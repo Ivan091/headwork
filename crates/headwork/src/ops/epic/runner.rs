@@ -32,7 +32,8 @@ use crate::ops::spawn::{Pumped, SpawnRequest, spawn};
 /// The same error is not logged again until the epic has a pass without one ([`headwork_store::EVENT_EPIC_RUNNER_OK`]).
 pub const EVENT_RUNNER_ERROR: &str = headwork_store::EVENT_EPIC_RUNNER_ERROR;
 
-/// The event of a ready child whose project headwork does not run (`item`, `epic`, `project`), once per child.
+/// The event of a ready child the runner may not start (`item`, `epic`, `project`, `reason` from [`child_refusal`]),
+/// once per child.
 pub const EVENT_CHILD_SKIPPED: &str = "epic-child-skipped";
 
 /// The event of a pass that started nothing because `[watch] many_sessions` left no room (`reason`, `live`, `limit`).
@@ -499,7 +500,8 @@ fn reconcile(store: &mut Store, env: &Env<'_>, epic: i64, failed: &mut bool) -> 
     Ok(())
 }
 
-/// What a child's spawn needs: the request's parts, its brief and its task's name.
+/// What a child's spawn needs: its task request (whose project and slug make the task's name), its brief, and whether
+/// it explores.
 #[derive(Debug)]
 struct ChildSpawn {
     request: TaskRequest,

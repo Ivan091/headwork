@@ -612,8 +612,11 @@ const TOOLS: &[ToolDef] = &[
         name: "plan_add",
         description: concat!(
             "Add a child to your epic with the brief its worker starts from (it stands alone: a `Goal:` line, what to change, ",
-            "how to tell it is done), its task kind (default `code`), model and review level. `after` names the items it ",
-            "waits for (any item); with one not done it starts blocked (`depends`). Exports `backlog.md`.",
+            "how to tell it is done; no `Writes:` line, the epic runner chooses what a child may write), its task kind ",
+            "(default `code`, one the runner starts: in `[epics] kinds`, never `review`, `silent`, main-only or an ",
+            "`extra_writable` kind), model and review level. It stays in the epic's project. `after` names the items it ",
+            "waits for (any item); with one not done it starts blocked (`depends`). Refused with the runner's own reason ",
+            "for a child it would never start. Exports `backlog.md`.",
         ),
         roles: WORKER,
         schema: || {
@@ -621,11 +624,11 @@ const TOOLS: &[ToolDef] = &[
                 json!({
                     "text": { "type": "string", "description": "The child's one-line text." },
                     "brief": { "type": "string", "description": "The full task brief." },
-                    "kind": { "type": "string", "description": "The task kind; `code` when absent." },
+                    "kind": { "type": "string", "description": "The task kind, one the runner starts; `code` when absent." },
                     "model": { "type": "string", "description": "The model; the kind's default when absent." },
                     "review": { "type": "integer", "minimum": 0, "maximum": 3, "description": "The planned review level." },
                     "after": { "type": "array", "items": { "type": "integer" }, "description": "Item ids it depends on." },
-                    "project": { "type": "string", "description": "The epic's project when absent." },
+                    "project": { "type": "string", "description": "The epic's project, the only one allowed; the epic's when absent." },
                     "section": { "type": "string", "description": "The epic's section when absent." },
                     "owner": { "type": "string", "enum": ["user", "agent"] },
                 }),
@@ -637,7 +640,7 @@ const TOOLS: &[ToolDef] = &[
         name: "plan_edit",
         description: concat!(
             "Change a child of your epic that is in the backlog or blocked and has no task yet: its text, brief, task kind, ",
-            "model or review level. Exports `backlog.md`.",
+            "model or review level, under `plan_add`'s rules (a kind the runner starts, no `Writes:` line). Exports `backlog.md`.",
         ),
         roles: WORKER,
         schema: || {
@@ -703,7 +706,8 @@ const TOOLS: &[ToolDef] = &[
         name: "plan_finish",
         description: concat!(
             "Mark your epic done: only when it needs no more work. Refused while a child is open (backlog, in progress, ",
-            "blocked), naming them; otherwise leave the epic in progress.",
+            "blocked), naming them, except the child linked to your own task (a re-plan's), which is finished with the ",
+            "epic; otherwise leave the epic in progress.",
         ),
         roles: WORKER,
         schema: || {

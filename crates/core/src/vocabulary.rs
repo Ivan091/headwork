@@ -594,7 +594,9 @@ text_enum!(
         /// the epic stays blocked with that note.
         EpicChurn => "epic-churn",
         /// The epic runner's newest step for an epic in progress failed (an `epic-runner-error` event not followed by
-        /// `epic-runner-ok`); it stands until a pass of that epic goes through.
+        /// `epic-runner-ok`), key `epic-runner-error:<epic>`; or the pass itself failed (events with a null epic), key
+        /// `epic-runner-error:pass`. It stands until a pass of that epic, or a whole pass, goes through, so it covers
+        /// errors that repeat; a one-shot spawn failure shows as the child's `task_lost` block.
         EpicRunnerError => "epic-runner-error",
     }
 );

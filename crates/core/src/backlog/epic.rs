@@ -165,8 +165,9 @@ pub fn holds_writes_line(brief: &str) -> bool {
 
 /// The brief the runner spawns a child with: no `Writes:` line but the plan file's.
 ///
-/// That is `brief` without its `Writes:` lines ([`brief_writes`] on each line), and, for an explore child, one `Writes:` line naming the epic's plan notes file (`plan`). So no grant comes from an
-/// explorer's plan: a child gets the plan file to write when it explores, and nothing otherwise.
+/// That is `brief` without its `Writes:` lines ([`brief_writes`] on each line), and, for an explore child, one
+/// `Writes:` line naming the epic's plan notes file (`plan`). So no grant comes from an explorer's plan: a child gets the
+/// plan file to write when it explores, and nothing otherwise.
 #[must_use]
 pub fn runner_brief(brief: &str, plan: Option<&str>) -> String {
     let kept: Vec<&str> = brief
@@ -374,8 +375,9 @@ pub const DEFAULT_CHILD_KIND: &str = "code";
 
 /// Why the runner does not start, and an explorer may not plan, a child: the one rule both share.
 ///
-/// The child is of `project` and task `kind` (its stored kind, [`DEFAULT_CHILD_KIND`] when unset) in an epic of `epic_project`: a project headwork does not run, one other than the
-/// epic's, or a kind [`child_kind_refusal`] refuses. `plan_add`, `plan_edit` and the runner all call it.
+/// The child is of `project` and task `kind` (its stored kind, [`DEFAULT_CHILD_KIND`] when unset) in an epic of
+/// `epic_project`; it is refused for a project headwork does not run, one other than the epic's, or a kind
+/// [`child_kind_refusal`] refuses. `plan_add`, `plan_edit` and the runner all call it.
 #[must_use]
 pub fn child_refusal(
     config: &crate::Config,
