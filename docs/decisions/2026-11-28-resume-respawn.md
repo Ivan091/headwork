@@ -9,3 +9,7 @@ row exists, even when its spawn fails later, so no item loops. Respawns and the 
 (spawns need the `normal` mode), and the orchestrator is resumed after them so its summary already holds `## Backlog`.
 A parked task whose items all ended is dropped and closed rather than restored; a refused drop restores it instead of
 leaving it parked.
+
+A task that was dropped on purpose is excluded from the respawn, the user's choice in review 85: the item stays blocked
+and the summary lists it as dropped on purpose (`NotRespawned::Dropped`, `ResumeFacts.task_dropped`). The respawn covers
+tasks that failed or otherwise ended without a drop.

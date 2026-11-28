@@ -15,7 +15,7 @@ use headwork_core::backlog::{
     LinkedState, NotRespawned, Respawned, ResumeAction, ResumeFacts, ResumeStanding, StillBlocked,
     Target, block_note_from_error, resume_action,
 };
-use headwork_core::{PermissionMode, TaskRequest};
+use headwork_core::{PermissionMode, TaskRequest, TaskState};
 use headwork_store::{BacklogFilter, BacklogMove, Store, Task, TaskId};
 
 use super::Env;
@@ -80,7 +80,12 @@ const fn linked_state(item: &BacklogItem) -> LinkedState {
     }
 }
 
-fn facts(store: &Store, item: &BacklogItem, standing: ResumeStanding) -> Result<ResumeFacts> {
+fn facts(
+    store: &Store,
+    item: &BacklogItem,
+    standing: ResumeStanding,
+    task_dropped: bool,
+) -> Result<ResumeFacts> {
     let plan = store.backlog_plan(item.id)?;
     Ok(ResumeFacts {
         kind: item.kind,
@@ -89,6 +94,7 @@ fn facts(store: &Store, item: &BacklogItem, standing: ResumeStanding) -> Result<
         respawns: store.backlog_respawns(item.id)?,
         standing,
         task: linked_state(item),
+        task_dropped,
     })
 }
 
@@ -134,7 +140,7 @@ fn settle_in_progress(
     if item.kind == ItemKind::Epic {
         return Ok(());
     }
-    let facts = facts(store, item, ResumeStanding::InProgress)?;
+    let facts = facts(store, item, ResumeStanding::InProgress, false)?;
     match resume_action(&facts) {
         ResumeAction::Back => {
             if let Some(task) = &item.task {
@@ -174,7 +180,8 @@ fn settle_in_progress(
         ResumeAction::Leave
         | ResumeAction::Respawn
         | ResumeAction::NeedsRespawn
-        | ResumeAction::Spent => {}
+        | ResumeAction::Spent
+        | ResumeAction::Dropped => {}
     }
     Ok(())
 }
@@ -198,7 +205,11 @@ fn settle_lost(
     old_task: Option<TaskId>,
 ) -> Result<()> {
     let item = store.backlog_item(id)?;
-    let facts = facts(store, &item, ResumeStanding::Lost)?;
+    let dropped = match old_task {
+        Some(task) => store.task(task)?.state == TaskState::Dropped,
+        None => false,
+    };
+    let facts = facts(store, &item, ResumeStanding::Lost, dropped)?;
     let note = item
         .draft
         .status
@@ -230,6 +241,7 @@ fn settle_lost(
         }
         ResumeAction::NeedsRespawn => out.section.blocked.push(blocked(NotRespawned::Needed)),
         ResumeAction::Spent => out.section.blocked.push(blocked(NotRespawned::Spent)),
+        ResumeAction::Dropped => out.section.blocked.push(blocked(NotRespawned::Dropped)),
         ResumeAction::Leave | ResumeAction::Back | ResumeAction::Block => {}
     }
     Ok(())

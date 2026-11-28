@@ -47,6 +47,8 @@ pub struct ResumeFacts {
     pub standing: ResumeStanding,
     /// Its linked task.
     pub task: LinkedState,
+    /// Whether the task it lost was dropped on purpose.
+    pub task_dropped: bool,
 }
 
 /// What a resume does with an item.
@@ -58,6 +60,8 @@ pub enum ResumeAction {
     Back,
     /// In progress with a linked task that is over: block it `task_lost`.
     Block,
+    /// Lost because its task was dropped on purpose: it stays blocked.
+    Dropped,
     /// Lost, and headwork may start a task for it once.
     Respawn,
     /// Lost, with nothing to respawn from: the orchestrator briefs it.
@@ -79,7 +83,9 @@ pub const fn resume_action(facts: &ResumeFacts) -> ResumeAction {
             LinkedState::Over => ResumeAction::Block,
         },
         ResumeStanding::Lost => {
-            if facts.respawns >= MAX_RESPAWNS {
+            if facts.task_dropped {
+                ResumeAction::Dropped
+            } else if facts.respawns >= MAX_RESPAWNS {
                 ResumeAction::Spent
             } else if facts.has_parent || facts.has_brief {
                 ResumeAction::Respawn
@@ -123,6 +129,8 @@ pub enum NotRespawned {
     Needed,
     /// It was respawned already.
     Spent,
+    /// Its task was dropped on purpose.
+    Dropped,
     /// The epic runner re-planned its block already.
     Replanned,
     /// The respawn was tried and failed.
@@ -238,6 +246,9 @@ pub fn render_backlog_section(section: &BacklogSection) -> String {
                     "needs a respawn: it has no brief, so brief it and spawn it".to_owned()
                 }
                 NotRespawned::Spent => "respawn spent: it was respawned once already".to_owned(),
+                NotRespawned::Dropped => {
+                    "its task was dropped on purpose; not respawned".to_owned()
+                }
                 NotRespawned::Replanned => "re-planned by the epic runner".to_owned(),
                 NotRespawned::Failed(error) => format!("respawn failed: {}", one_line_text(error)),
             };
@@ -285,6 +296,7 @@ mod tests {
         parent: bool,
         brief: bool,
         respawns: u32,
+        task_dropped: bool,
     ) -> ResumeFacts {
         ResumeFacts {
             kind,
@@ -293,6 +305,7 @@ mod tests {
             respawns,
             standing,
             task,
+            task_dropped,
         }
     }
 
@@ -303,24 +316,30 @@ mod tests {
         use ResumeAction as A;
         use ResumeStanding::{InProgress, Lost};
         let cases = [
-            (Epic, InProgress, L::Live, false, false, 0, A::Leave),
-            (Epic, Lost, L::None, false, true, 0, A::Leave),
-            (Item, InProgress, L::Live, false, false, 0, A::Back),
-            (Item, InProgress, L::Over, false, false, 0, A::Block),
-            (Item, InProgress, L::None, false, false, 0, A::Leave),
-            (Item, InProgress, L::None, true, false, 0, A::Leave),
-            (Item, InProgress, L::Over, true, false, 0, A::Block),
-            (Item, Lost, L::None, true, false, 0, A::Respawn),
-            (Item, Lost, L::None, false, true, 0, A::Respawn),
-            (Item, Lost, L::None, false, false, 0, A::NeedsRespawn),
-            (Item, Lost, L::None, true, true, 1, A::Spent),
-            (Item, Lost, L::None, false, false, 2, A::Spent),
+            (Epic, InProgress, L::Live, false, false, 0, false, A::Leave),
+            (Epic, Lost, L::None, false, true, 0, false, A::Leave),
+            (Item, InProgress, L::Live, false, false, 0, false, A::Back),
+            (Item, InProgress, L::Over, false, false, 0, false, A::Block),
+            (Item, InProgress, L::None, false, false, 0, false, A::Leave),
+            (Item, InProgress, L::None, true, false, 0, false, A::Leave),
+            (Item, InProgress, L::Over, true, false, 0, false, A::Block),
+            (Item, Lost, L::None, true, false, 0, false, A::Respawn),
+            (Item, Lost, L::None, false, true, 0, false, A::Respawn),
+            (Item, Lost, L::None, false, false, 0, false, A::NeedsRespawn),
+            (Item, Lost, L::None, true, true, 1, false, A::Spent),
+            (Item, Lost, L::None, false, false, 2, false, A::Spent),
+            (Item, Lost, L::None, false, true, 0, true, A::Dropped),
+            (Item, Lost, L::None, true, true, 0, true, A::Dropped),
+            (Item, Lost, L::None, true, true, 1, true, A::Dropped),
+            (Item, InProgress, L::Over, false, false, 0, true, A::Block),
         ];
-        for (kind, standing, task, parent, brief, respawns, want) in cases {
+        for (kind, standing, task, parent, brief, respawns, dropped, want) in cases {
             assert_eq!(
-                resume_action(&facts(kind, standing, task, parent, brief, respawns)),
+                resume_action(&facts(
+                    kind, standing, task, parent, brief, respawns, dropped
+                )),
                 want,
-                "{kind:?} {standing:?} {task:?} parent {parent} brief {brief} respawns {respawns}"
+                "{kind:?} {standing:?} {task:?} parent {parent} brief {brief} respawns {respawns} dropped {dropped}"
             );
         }
     }
@@ -361,6 +380,12 @@ mod tests {
                     why: NotRespawned::Spent,
                 },
                 StillBlocked {
+                    item: 9,
+                    text: "E".to_owned(),
+                    note: None,
+                    why: NotRespawned::Dropped,
+                },
+                StillBlocked {
                     item: 8,
                     text: "D".to_owned(),
                     note: None,
@@ -390,6 +415,10 @@ mod tests {
         assert!(text.contains("respawn spent"), "{text}");
         assert!(text.contains("respawn failed: no room"), "{text}");
         assert!(text.contains("re-planned by the epic runner"), "{text}");
+        assert!(
+            text.contains("its task was dropped on purpose; not respawned"),
+            "{text}"
+        );
         assert!(text.contains("- p-child"), "{text}");
         assert!(!text.contains("Dropped"), "{text}");
         assert!(text.contains("- bad thing"), "{text}");

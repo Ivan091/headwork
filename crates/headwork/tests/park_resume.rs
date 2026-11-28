@@ -3067,6 +3067,43 @@ fn a_child_whose_dependency_finished_during_the_park_is_started_by_the_runner_at
     );
 }
 
+fn failed_task(w: &mut World, slug: &str) -> Task {
+    let task = spawned_task(w, slug);
+    w.store
+        .transition(task.id, &Trigger::LaunchFailed, Actor::Tick)
+        .unwrap();
+    assert_eq!(
+        w.state(&task),
+        TaskState::Failed,
+        "the launch failure fails it"
+    );
+    w.store.task(task.id).unwrap()
+}
+
+fn spawned_task(w: &mut World, slug: &str) -> Task {
+    let request = SpawnRequest {
+        request: TaskRequest {
+            project: ProjectName::new("demo").unwrap(),
+            slug: Slug::new(slug).unwrap(),
+            kind: "task".to_owned(),
+            model: Some(Model::Haiku),
+            effort: None,
+            in_main: false,
+            keep: false,
+            close: headwork_core::CloseMode::Confirm,
+            review: None,
+            decision: None,
+        },
+        brief: &w.brief,
+        depends_on: None,
+        permission_mode: PermissionMode::Auto,
+        allow_ask: &[],
+        epic: None,
+    };
+    let env = env!(w);
+    spawn(&mut w.store, &env, &request).unwrap().0
+}
+
 fn lose_worktree(w: &World, slug: &str) {
     std::fs::remove_dir_all(w.dir.path().join(format!("demo-{slug}"))).unwrap();
 }
@@ -3256,9 +3293,7 @@ fn an_item_linked_to_a_task_that_is_over_is_blocked_then_respawned_and_an_unlink
     use headwork_store::BacklogMove;
     let mut w = world("ask");
     let item = backlog_item(&mut w, "Grout the tiles", Some("Goal: grout."));
-    let (task, _, _) = w.working("grout");
-    w.store.drop_task(task.id, Actor::User).unwrap();
-    let over = w.store.task(task.id).unwrap();
+    let over = failed_task(&mut w, "grout");
     link_item(&mut w, item, &over);
     let by_hand = backlog_item(&mut w, "Started by hand", Some("Goal: by hand."));
     w.store
@@ -3287,11 +3322,14 @@ fn a_child_the_epic_runner_already_re_planned_is_not_respawned_and_is_listed_as_
     let epic = epic_in_progress(&mut w, "Roof epic");
     let child = epic_child(&mut w, epic, "Shingle row");
     let replan = epic_child(&mut w, epic, "Re-plan the roof");
-    let (task, session, _) = w.working("shingle");
+    let task = spawned_task(&mut w, "shingle");
+    let session = String::new();
     link_item(&mut w, child, &task);
     let env = env!(w);
     park(&mut w.store, &env, quick(200)).unwrap();
-    w.store.drop_task(task.id, Actor::Tick).unwrap();
+    w.store
+        .transition(task.id, &Trigger::LaunchFailed, Actor::Tick)
+        .unwrap();
     let event = event_ids(&w, "backlog-moved", child, "blocked")
         .into_iter()
         .max()
@@ -3339,4 +3377,58 @@ fn a_resume_that_found_the_machine_already_resuming_still_respawns_an_item_lost_
     let report = resume_report(&mut w, &[&session]);
     assert_eq!(report.backlog.respawned.len(), 1, "{:?}", report.backlog);
     assert_eq!(w.store.backlog_respawns(item).unwrap(), 1);
+}
+
+#[test]
+fn an_item_whose_task_was_dropped_while_parked_is_not_respawned_and_is_listed_so() {
+    let mut w = world("ask");
+    let item = backlog_item(&mut w, "Sweep the yard", Some("Goal: sweep."));
+    let (task, session, _) = w.working("sweep");
+    link_item(&mut w, item, &task);
+    let env = env!(w);
+    park(&mut w.store, &env, quick(200)).unwrap();
+    w.store.drop_task(task.id, Actor::User).unwrap();
+    let before = task_count(&w);
+    let report = resume_report(&mut w, &[&session]);
+    assert!(report.backlog.respawned.is_empty(), "{:?}", report.backlog);
+    assert!(
+        report.backlog.blocked.iter().any(|entry| entry.item == item
+            && entry.why == headwork_core::backlog::NotRespawned::Dropped),
+        "{:?}",
+        report.backlog
+    );
+    assert_eq!(w.store.backlog_respawns(item).unwrap(), 0);
+    assert_eq!(task_count(&w), before);
+    let summary = std::fs::read_to_string(&report.summary).unwrap();
+    assert!(
+        summary.contains("its task was dropped on purpose; not respawned"),
+        "{summary}"
+    );
+}
+
+#[test]
+fn a_spawn_that_fails_after_its_task_row_exists_is_undone_counted_and_listed_as_failed() {
+    let mut w = world("ask");
+    let item = backlog_item(&mut w, "Nail the board", Some("Goal: nail."));
+    let (task, session, _) = w.working("nail");
+    link_item(&mut w, item, &task);
+    let env = env!(w);
+    park(&mut w.store, &env, quick(200)).unwrap();
+    lose_worktree(&w, "nail");
+    let briefs = w.home.root().join("briefs");
+    std::fs::create_dir_all(briefs.join("demo-nail-2.md")).unwrap();
+    let report = resume_report(&mut w, &[&session]);
+    assert!(report.backlog.respawned.is_empty(), "{:?}", report.backlog);
+    assert!(
+        matches!(
+            report.backlog.blocked.first().map(|entry| &entry.why),
+            Some(headwork_core::backlog::NotRespawned::Failed(_))
+        ),
+        "{:?}",
+        report.backlog
+    );
+    assert_eq!(w.store.backlog_respawns(item).unwrap(), 1);
+    let half_made = w.store.find_task("demo/nail-2").unwrap().unwrap();
+    assert_eq!(half_made.state, TaskState::Dropped);
+    assert_eq!(event_data(&w, "backlog-respawned").len(), 1);
 }
