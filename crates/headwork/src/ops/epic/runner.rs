@@ -73,6 +73,7 @@ fn log_error(
     failed: &mut bool,
 ) {
     *failed = true;
+    let error = &block_note_from_error(error);
     if store
         .runner_error_logged(epic, child, error)
         .unwrap_or(false)

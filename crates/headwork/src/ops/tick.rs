@@ -448,6 +448,7 @@ impl<'b> Run<'_, 'b> {
             let Some(error) = self.store.runner_failing(Some(item.id))? else {
                 continue;
             };
+            let error = headwork_core::backlog::block_note_from_error(&error);
             self.standing(
                 &format!("epic-runner-error:{}", item.id),
                 FindingId::EpicRunnerError,
@@ -460,7 +461,11 @@ impl<'b> Run<'_, 'b> {
                 )),
             )?;
         }
-        if let Some(error) = self.store.runner_failing(None)? {
+        if let Some(error) = self
+            .store
+            .runner_failing(None)?
+            .map(|error| headwork_core::backlog::block_note_from_error(&error))
+        {
             self.standing(
                 "epic-runner-error:pass",
                 FindingId::EpicRunnerError,

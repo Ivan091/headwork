@@ -568,6 +568,16 @@ pub(crate) fn write_move(
     step: &ItemMove,
     request: &BacklogMove<'_>,
 ) -> Result<BacklogItem, StoreError> {
+    write_move_logged(tx, before, step, request).map(|(item, _)| item)
+}
+
+/// As [`write_move`], returning also the id of the move's own `backlog-moved` event.
+pub(crate) fn write_move_logged(
+    tx: &Transaction<'_>,
+    before: &BacklogItem,
+    step: &ItemMove,
+    request: &BacklogMove<'_>,
+) -> Result<(BacklogItem, i64), StoreError> {
     let id = before.id;
     let old_task = before.task.as_ref().map(|task| task.id);
     let task = match step.link {
@@ -623,11 +633,12 @@ pub(crate) fn write_move(
         EVENT_BACKLOG_MOVED,
         &data,
     )?;
+    let event = tx.last_insert_rowid();
     for dependant in dependants(tx, id)? {
         settle_dependency_block(tx, dependant, request.by)?;
     }
     settle_dependency_block(tx, id, request.by)?;
-    load(tx, id)
+    Ok((load(tx, id)?, event))
 }
 
 /// Moves a dependant as headwork, in the transaction of the move that caused it; a refusal is logged as

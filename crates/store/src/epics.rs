@@ -13,6 +13,7 @@ use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 
 use crate::backlog::{
     BacklogMove, EVENT_BACKLOG_MOVED, ItemShape, add_shaped, check, load, today, write_move,
+    write_move_logged,
 };
 use crate::queries::insert_event;
 use crate::{NOW, Store, StoreError, TaskId};
@@ -381,13 +382,11 @@ impl Store {
             true,
         );
         let step = check(&tx, &item, &request)?;
-        let blocked = write_move(&tx, &item, &step, &request)?;
-        if let Some(event) = latest_block_event(&tx, epic)? {
-            tx.execute(
-                &format!("INSERT INTO epic_churn_blocks (epic_id, event_id, created_at) VALUES (?1, ?2, {NOW})"),
-                params![epic, event],
-            )?;
-        }
+        let (blocked, event) = write_move_logged(&tx, &item, &step, &request)?;
+        tx.execute(
+            &format!("INSERT INTO epic_churn_blocks (epic_id, event_id, created_at) VALUES (?1, ?2, {NOW})"),
+            params![epic, event],
+        )?;
         tx.execute(
             &format!(
                 "UPDATE epic_replans SET cleared_at = {NOW} WHERE epic_id = ?1 AND cleared_at IS NULL"
@@ -451,8 +450,8 @@ impl Store {
             .collect::<Result<_, _>>()?)
     }
 
-    /// The newest live task of `project` whose slug is `prefix` or starts with `<prefix>-`: the task the runner named
-    /// for a child (`e<epic>-<child>`).
+    /// The newest live task of `project` whose slug is `prefix` or starts with `<prefix>-`, matched case-sensitively
+    /// (`GLOB`): the task the runner named for a child (`e<epic>-<child>`).
     ///
     /// # Errors
     ///
@@ -465,7 +464,7 @@ impl Store {
         Ok(self
             .conn
             .query_row(
-                "SELECT id FROM tasks WHERE project = ?1 AND (slug = ?2 OR slug LIKE ?2 || '-%')
+                "SELECT id FROM tasks WHERE project = ?1 AND (slug = ?2 OR slug GLOB ?2 || '-*')
                  AND state NOT IN ('closed', 'dropped', 'failed') ORDER BY id DESC LIMIT 1",
                 params![project, prefix],
                 |row| row.get(0),
