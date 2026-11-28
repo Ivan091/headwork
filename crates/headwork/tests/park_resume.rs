@@ -2573,7 +2573,7 @@ fn the_kanban_board_joins_an_item_to_its_linked_lead_by_task_id() {
         &Options::default(),
     )
     .unwrap();
-    let working = board.columns[1]
+    let working = board.columns[2]
         .groups
         .iter()
         .find(|group| group.key == "working")
