@@ -3476,3 +3476,93 @@ fn an_epic_whose_runner_keeps_failing_is_a_standing_finding_logged_once() {
         "swept once the epic is no longer in progress"
     );
 }
+
+#[test]
+fn a_runner_error_clears_on_a_clean_pass_and_is_logged_again_when_it_returns() {
+    use headwork_core::backlog::{
+        BacklogActor, BacklogDraft, BacklogOwner, BacklogStatus, ItemKind, Target,
+    };
+    use headwork_store::{BacklogMove, ItemPlan, ItemShape};
+    let mut w = world();
+    let draft = |text: &str| BacklogDraft {
+        project: "demo".to_owned(),
+        section: None,
+        text: text.to_owned(),
+        notes: Vec::new(),
+        status: BacklogStatus::Backlog,
+        owner: BacklogOwner::Agent,
+        added: None,
+        not_before: None,
+        due: None,
+        done_on: None,
+        done_note: None,
+    };
+    let epic_shape = ItemShape {
+        kind: Some(ItemKind::Epic),
+        ..ItemShape::default()
+    };
+    let epic = w
+        .store
+        .add_backlog_item_shaped(
+            &draft("Recovering epic"),
+            Actor::User,
+            BacklogActor::User,
+            None,
+            &epic_shape,
+        )
+        .unwrap()
+        .id;
+    let start = BacklogMove::new(Target::InProgress, BacklogActor::User, Actor::User, true);
+    w.store.move_backlog_item(epic, &start).unwrap();
+    run_tick(&mut w);
+    assert_eq!(
+        count(&w, "epic-runner-error"),
+        1,
+        "no plan path for the re-plan"
+    );
+    let child_shape = ItemShape {
+        parent: Some(epic),
+        plan: ItemPlan {
+            brief: Some("Goal: piece".to_owned()),
+            task_kind: Some("code".to_owned()),
+            ..ItemPlan::default()
+        },
+        ..ItemShape::default()
+    };
+    let piece = w
+        .store
+        .add_backlog_item_shaped(
+            &draft("Piece"),
+            Actor::User,
+            BacklogActor::User,
+            None,
+            &child_shape,
+        )
+        .unwrap()
+        .id;
+    run_tick(&mut w);
+    assert_eq!(count(&w, "epic-runner-ok"), 1, "the start went through");
+    assert!(
+        w.store
+            .open_finding_keys(FindingId::EpicRunnerError)
+            .unwrap()
+            .is_empty(),
+        "cleared by the clean pass"
+    );
+    let task = w.store.backlog_item(piece).unwrap().task.unwrap();
+    w.store
+        .drop_task(headwork_store::TaskId(task.id), Actor::Orchestrator)
+        .unwrap();
+    run_tick(&mut w);
+    assert_eq!(
+        count(&w, "epic-runner-error"),
+        2,
+        "the same error, logged again after the clean pass"
+    );
+    assert_eq!(
+        w.store
+            .open_finding_keys(FindingId::EpicRunnerError)
+            .unwrap(),
+        [format!("epic-runner-error:{epic}")]
+    );
+}

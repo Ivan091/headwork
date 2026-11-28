@@ -847,3 +847,64 @@ fn a_planned_writes_line_never_reaches_the_task_and_an_explorer_gets_only_the_pl
         "{brief}"
     );
 }
+
+#[test]
+fn reconcile_leaves_a_hand_moved_child_alone_and_reads_only_the_newest_move() {
+    let mut rig = world_with("max_parallel = 0\n", "");
+    let epic = rig.epic("Hand epic");
+    let by_hand = rig.child(epic, "By hand", &[]);
+    let respawned = rig.child(epic, "Respawned", &[]);
+    let start = BacklogMove::new(Target::InProgress, BacklogActor::User, Actor::User, true);
+    rig.store.move_backlog_item(by_hand, &start).unwrap();
+    let claim = rig
+        .store
+        .claim_epic_child(respawned, 0, Actor::Tick)
+        .unwrap();
+    assert!(matches!(claim, headwork_store::EpicClaim::Claimed(_)));
+    let lost = BacklogMove::new(
+        Target::Blocked {
+            reason: BlockReason::TaskLost,
+            note: Some("gone".to_owned()),
+        },
+        BacklogActor::Headwork,
+        Actor::Tick,
+        true,
+    );
+    rig.store.move_backlog_item(respawned, &lost).unwrap();
+    rig.store.move_backlog_item(respawned, &start).unwrap();
+    rig.backdate_claim(by_hand);
+    let claims: Vec<i64> = rig
+        .store
+        .events(headwork_store::EventFilter {
+            task: None,
+            limit: 1000,
+        })
+        .unwrap()
+        .into_iter()
+        .filter(|event| {
+            event.kind == "backlog-moved"
+                && event.data["item"] == serde_json::json!(respawned)
+                && event.data["actor"] == serde_json::json!("headwork")
+                && event.data["to"] == serde_json::json!("in_progress")
+        })
+        .map(|event| event.id)
+        .collect();
+    assert_eq!(claims.len(), 1);
+    let conn = rusqlite::Connection::open(rig.home.root().join("state.db")).unwrap();
+    conn.execute(
+        "UPDATE events SET at = '2000-01-01T00:00:00.000Z' WHERE id = ?1",
+        [claims[0]],
+    )
+    .unwrap();
+    rig.pump();
+    assert_eq!(
+        rig.status(by_hand),
+        BacklogStatus::InProgress,
+        "a user's move is no claim"
+    );
+    assert_eq!(
+        rig.status(respawned),
+        BacklogStatus::InProgress,
+        "the newest move into in_progress, the user's respawn, decides, not the old claim"
+    );
+}

@@ -11,8 +11,8 @@ use headwork_core::backlog::{
 };
 use headwork_core::{Actor, EXPLORE_KIND};
 use headwork_store::{
-    BacklogMove, EVENT_EPIC_CHURN, EVENT_EPIC_REPLAN, EpicClaim, ItemPlan, ItemShape, NewReplan,
-    ReplanRow, Store,
+    BacklogMove, EVENT_EPIC_CHURN, EVENT_EPIC_REPLAN, EVENT_EPIC_RUNNER_ERROR,
+    EVENT_EPIC_RUNNER_OK, EpicClaim, ItemPlan, ItemShape, NewReplan, ReplanRow, Store,
 };
 
 fn store() -> Store {
@@ -437,4 +437,47 @@ fn every_explore_child_the_runner_starts_counts_once_toward_the_churn_cap() {
         2,
         "a trigger's re-plan counts once, not again at its claim"
     );
+}
+
+#[test]
+fn a_runner_error_stands_until_a_clean_pass_and_is_logged_again_after_it() {
+    let mut db = store();
+    let ep = epic(&mut db);
+    for epic in [Some(ep), None] {
+        let error = serde_json::json!({ "epic": epic, "child": null, "error": "no plan path" });
+        assert_eq!(db.runner_failing(epic).unwrap(), None);
+        assert!(!db.runner_error_logged(epic, None, "no plan path").unwrap());
+        db.append_event(Actor::Tick, None, None, EVENT_EPIC_RUNNER_ERROR, &error)
+            .unwrap();
+        assert_eq!(
+            db.runner_failing(epic).unwrap().as_deref(),
+            Some("no plan path")
+        );
+        assert!(
+            db.runner_error_logged(epic, None, "no plan path").unwrap(),
+            "{epic:?}: deduplicated"
+        );
+        assert!(
+            !db.runner_error_logged(epic, Some(9), "no plan path")
+                .unwrap(),
+            "keyed by child too"
+        );
+        db.append_event(
+            Actor::Tick,
+            None,
+            None,
+            EVENT_EPIC_RUNNER_OK,
+            &serde_json::json!({ "epic": epic }),
+        )
+        .unwrap();
+        assert_eq!(
+            db.runner_failing(epic).unwrap(),
+            None,
+            "{epic:?}: a clean pass ends it"
+        );
+        assert!(
+            !db.runner_error_logged(epic, None, "no plan path").unwrap(),
+            "and the error may be logged again"
+        );
+    }
 }
