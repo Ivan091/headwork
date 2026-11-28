@@ -501,6 +501,22 @@
     }, wait);
   }
 
+  window.kanbanProbe = {
+    setBoard: (value) => {
+      board = value;
+    },
+    setGroupByEpic: (value) => {
+      groupByEpic = value;
+    },
+    setCap: (key, value) => {
+      caps[key] = value;
+    },
+    visibleSets,
+    laneField,
+    lanes,
+    capCell,
+  };
+
   document.addEventListener("dash-change", schedule);
   projectSelect.addEventListener("change", load);
   searchInput.addEventListener("input", render);
