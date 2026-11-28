@@ -485,16 +485,16 @@ impl Store {
     }
 
     /// The error of `epic`'s newest runner status event when that is an [`EVENT_EPIC_RUNNER_ERROR`] (not followed by an
-    /// [`EVENT_EPIC_RUNNER_OK`]): the epic's runner is failing.
+    /// [`EVENT_EPIC_RUNNER_OK`]): the epic's runner is failing. `None` asks about the pass itself (events with no epic).
     ///
     /// # Errors
     ///
     /// Returns a read error, or the JSON error of a bad event.
-    pub fn runner_failing(&self, epic: i64) -> Result<Option<String>, StoreError> {
+    pub fn runner_failing(&self, epic: Option<i64>) -> Result<Option<String>, StoreError> {
         let latest: Option<(String, String)> = self
             .conn
             .query_row(
-                "SELECT type, data FROM events WHERE type IN (?1, ?2) AND json_extract(data, '$.epic') = ?3
+                "SELECT type, data FROM events WHERE type IN (?1, ?2) AND json_extract(data, '$.epic') IS ?3
                  ORDER BY id DESC LIMIT 1",
                 params![EVENT_EPIC_RUNNER_ERROR, EVENT_EPIC_RUNNER_OK, epic],
                 |row| Ok((row.get(0)?, row.get(1)?)),

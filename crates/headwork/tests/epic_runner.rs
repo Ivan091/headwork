@@ -62,7 +62,7 @@ fn world_with(epics: &str, extra: &str) -> World {
          worktree_new = \"builtin\"\nworktree_remove = \"builtin\"\nworktree_path = \"{{main}}-{{slug}}\"\n\
          deliver = \"pr\"\nmerge = \"deliver\"\nallowed_repos = [\"acme/demo\"]\n\n{extra}"
     );
-    let config = Config::parse(&text, "test").unwrap();
+    let config = Config::parse(&text.replace("@DIR@", &dir_text), "test").unwrap();
     let home = Home::at(Some(dir.path().join("home")))
         .unwrap()
         .with_claude_json(dir.path().join(".claude.json"))
@@ -208,6 +208,10 @@ impl World {
     }
 
     fn epic(&mut self, text: &str) -> i64 {
+        self.epic_in("demo", text)
+    }
+
+    fn epic_in(&mut self, project: &str, text: &str) -> i64 {
         let epic = self.add(
             text,
             &ItemShape {
@@ -215,6 +219,9 @@ impl World {
                 ..ItemShape::default()
             },
         );
+        if project != "demo" {
+            self.move_to(epic, project);
+        }
         let start = BacklogMove::new(Target::InProgress, BacklogActor::User, Actor::User, true);
         self.store.move_backlog_item(epic, &start).unwrap();
         epic
@@ -250,6 +257,16 @@ impl World {
             [id],
         )
         .unwrap();
+    }
+
+    fn move_to(&mut self, id: i64, project: &str) {
+        let edit = headwork_store::BacklogEdit {
+            project: Some(project.to_owned()),
+            ..headwork_store::BacklogEdit::default()
+        };
+        self.store
+            .edit_backlog_item(id, &edit, Actor::User)
+            .unwrap();
     }
 
     fn tasks(&self) -> usize {
@@ -699,5 +716,49 @@ fn two_epics_start_in_one_pass_and_a_planned_review_model_and_flag_decision_reac
         created.data["decided_by"],
         serde_json::Value::Null,
         "no review planned, no decision"
+    );
+}
+
+const OTHER_PROJECTS: &str = "[project.broken]\nmain = \"@DIR@/missing\"\nworktree_new = \"builtin\"\n\
+    worktree_remove = \"builtin\"\nworktree_path = \"{main}-{slug}\"\ndeliver = \"pr\"\nmerge = \"deliver\"\n\
+    allowed_repos = [\"acme/broken\"]\n\n[project.solo]\nmain = \"@DIR@/demo\"\nworktree_new = \"builtin\"\n\
+    worktree_remove = \"builtin\"\nworktree_path = \"{main}-{slug}\"\ndeliver = \"pr\"\nmerge = \"deliver\"\n\
+    allowed_repos = [\"acme/solo\"]\nmain_only = [\"code\"]\n";
+
+#[test]
+fn a_child_whose_pane_cannot_open_is_blocked_as_failed_to_start() {
+    let mut rig = world_with("max_parallel = 2\n", OTHER_PROJECTS);
+    let epic = rig.epic_in("broken", "Broken epic");
+    let piece = rig.child(epic, "Broken piece", &[]);
+    rig.move_to(piece, "broken");
+    let pumped = rig.pump();
+    assert!(
+        pumped
+            .iter()
+            .any(|line| matches!(line.outcome, Outcome::Failed { .. })),
+        "{pumped:?}"
+    );
+    let block = rig.status(piece).block().cloned().unwrap();
+    assert_eq!(block.reason, BlockReason::TaskLost);
+    assert_eq!(
+        block.note.as_deref(),
+        Some(format!("task broken-e{epic}-{piece}-broken-piece failed to start").as_str())
+    );
+}
+
+#[test]
+fn a_main_only_kind_is_skipped_with_its_reason() {
+    let mut rig = world_with("max_parallel = 2\n", OTHER_PROJECTS);
+    let epic = rig.epic_in("solo", "Solo epic");
+    let piece = rig.child(epic, "Solo piece", &[]);
+    rig.move_to(piece, "solo");
+    assert_eq!(started(&rig.pump()), Vec::<String>::new());
+    assert_eq!(rig.status(piece), BacklogStatus::Backlog);
+    let skipped = rig.events("epic-child-skipped");
+    assert_eq!(skipped.len(), 1, "{skipped:?}");
+    assert_eq!(skipped[0]["item"], serde_json::json!(piece));
+    assert!(
+        skipped[0]["reason"].as_str().unwrap().contains("main-only"),
+        "{skipped:?}"
     );
 }

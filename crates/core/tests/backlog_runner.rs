@@ -597,3 +597,29 @@ fn the_runner_starts_only_listed_kinds_that_widen_nothing() {
         assert!(refusal.contains(why), "{kind}: {refusal}");
     }
 }
+
+#[test]
+fn a_block_note_from_an_error_is_one_short_line_the_status_tag_holds() {
+    use headwork_core::backlog::{BLOCK_NOTE_CHARS, block_note_from_error};
+    let cases = [
+        ("plain error", "plain error"),
+        ("first line\nsecond\r\nthird", "first line second third"),
+        ("bad [tag] here", "bad tag here"),
+        ("  runs   of\t\twhite  ", "runs of white"),
+        ("", ""),
+    ];
+    for (text, note) in cases {
+        assert_eq!(block_note_from_error(text), note, "{text:?}");
+    }
+    let long = "é".repeat(BLOCK_NOTE_CHARS + 50);
+    let cut = block_note_from_error(&long);
+    assert_eq!(
+        cut.chars().count(),
+        BLOCK_NOTE_CHARS,
+        "cut by characters, not bytes"
+    );
+    assert_eq!(
+        block_note_from_error(&"x".repeat(BLOCK_NOTE_CHARS)).len(),
+        BLOCK_NOTE_CHARS
+    );
+}

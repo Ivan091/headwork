@@ -511,3 +511,18 @@ pub fn epic_step(facts: &EpicFacts, limits: &EpicLimits) -> EpicStep {
         skipped,
     }
 }
+
+/// The longest block note [`block_note_from_error`] makes.
+pub const BLOCK_NOTE_CHARS: usize = 300;
+
+/// A block note made from an error text: one line (newlines, `[` and `]`, which the status tag cannot hold, become
+/// spaces), whitespace runs squeezed to one space, at most [`BLOCK_NOTE_CHARS`] characters.
+#[must_use]
+pub fn block_note_from_error(text: &str) -> String {
+    let flat = text
+        .replace(['\n', '\r', '[', ']'], " ")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    flat.chars().take(BLOCK_NOTE_CHARS).collect()
+}

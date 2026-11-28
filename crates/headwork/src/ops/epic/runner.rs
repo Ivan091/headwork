@@ -8,8 +8,9 @@
 use anyhow::{Result, anyhow, bail};
 use headwork_core::backlog::{
     BacklogActor, BacklogDraft, BacklogItem, BacklogOwner, BacklogStatus, BlockReason, ChildBrief,
-    EpicLimits, EpicStep, ItemKind, ItemStatus, ReplanBrief, ReplanTrigger, Target, child_brief,
-    child_kind_refusal, child_slug, epic_step, replan_brief, with_writes_line,
+    EpicLimits, EpicStep, ItemKind, ItemStatus, ReplanBrief, ReplanTrigger, Target,
+    block_note_from_error, child_brief, child_kind_refusal, child_slug, epic_step, replan_brief,
+    with_writes_line,
 };
 use headwork_core::flags::review_from_number;
 use headwork_core::{
@@ -40,15 +41,23 @@ pub const EVENT_HELD: &str = "epic-held";
 /// Why a review planned for a child was chosen, in its spawn's flag decision.
 const PLANNED_REVIEW: &str = "planned by the epic explorer";
 
-/// The longest block note the runner writes for a failed spawn.
-const NOTE_CHARS: usize = 300;
-
 /// Runs one pass over every epic in progress and returns the starts as queue lines. Does nothing unless the machine is
 /// in `normal` mode; an error is logged as [`EVENT_RUNNER_ERROR`], never returned.
 pub fn run(store: &mut Store, env: &Env<'_>) -> Vec<Pumped> {
     let mut out = Vec::new();
-    if let Err(error) = pass(store, env, &mut out) {
-        log_error(store, env, None, None, &format!("{error:#}"), &mut false);
+    match pass(store, env, &mut out) {
+        Err(error) => log_error(store, env, None, None, &format!("{error:#}"), &mut false),
+        Ok(()) => {
+            if store.runner_failing(None).ok().flatten().is_some() {
+                drop(store.append_event(
+                    env.actor,
+                    None,
+                    None,
+                    headwork_store::EVENT_EPIC_RUNNER_OK,
+                    &serde_json::json!({ "epic": null }),
+                ));
+            }
+        }
     }
     out
 }
@@ -156,7 +165,7 @@ fn pass(store: &mut Store, env: &Env<'_>, out: &mut Vec<Pumped>) -> Result<()> {
                 &mut failed,
             );
         }
-        if !failed && store.runner_failing(epic.id)?.is_some() {
+        if !failed && store.runner_failing(Some(epic.id))?.is_some() {
             store.append_event(
                 env.actor,
                 None,
@@ -434,12 +443,7 @@ fn settle(
 /// Blocks a claimed child `task_lost` with `note` cut to one line the status tag can hold; the whole error is in the
 /// `epic-runner-error` event.
 fn lost(store: &mut Store, env: &Env<'_>, id: i64, note: &str) -> Result<()> {
-    let flat = note
-        .replace(['\n', '\r', '[', ']'], " ")
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ");
-    let note: String = flat.chars().take(NOTE_CHARS).collect();
+    let note = block_note_from_error(note);
     let block = BacklogMove::new(
         Target::Blocked {
             reason: BlockReason::TaskLost,
@@ -533,6 +537,10 @@ fn spawn_child(
     spawned.map_err(named)
 }
 
+/// The spawn of claimed child `child`: its request, brief and whether it explores.
+///
+/// The task never runs in the main checkout (`in_main: false`): [`child_skip`] refuses every kind main-only in the
+/// child's project before the claim, and this checks it again first.
 fn prepare(
     store: &Store,
     env: &Env<'_>,
@@ -592,10 +600,6 @@ fn prepare(
     } else {
         brief
     };
-    let in_main = env
-        .config
-        .project(&project)
-        .is_some_and(|config| config.is_main_only(&kind));
     let slug = free_slug(
         store,
         &project,
@@ -609,7 +613,7 @@ fn prepare(
             kind,
             model,
             effort: None,
-            in_main,
+            in_main: false,
             keep: false,
             review,
             decision,

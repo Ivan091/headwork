@@ -445,7 +445,7 @@ impl<'b> Run<'_, 'b> {
             .into_iter()
             .filter(|item| item.kind == headwork_core::backlog::ItemKind::Epic)
         {
-            let Some(error) = self.store.runner_failing(item.id)? else {
+            let Some(error) = self.store.runner_failing(Some(item.id))? else {
                 continue;
             };
             self.standing(
@@ -458,6 +458,16 @@ impl<'b> Run<'_, 'b> {
                     "the epic runner fails on epic #{}: {error}",
                     item.id
                 )),
+            )?;
+        }
+        if let Some(error) = self.store.runner_failing(None)? {
+            self.standing(
+                "epic-runner-error:pass",
+                FindingId::EpicRunnerError,
+                None,
+                Status::Standing,
+                &serde_json::json!({ "epic": null, "error": error }),
+                Some(&format!("the epic runner's pass fails: {error}")),
             )?;
         }
         self.sweep(FindingId::EpicRunnerError)
