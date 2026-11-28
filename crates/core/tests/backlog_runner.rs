@@ -26,6 +26,7 @@ fn child(id: i64, status: BacklogStatus) -> EpicChild {
         skip: None,
         block_event: None,
         block_replanned: false,
+        replan_counted: false,
     }
 }
 
@@ -662,6 +663,14 @@ fn a_ready_explore_child_at_max_replans_churns_instead_of_starting() {
     assert_eq!(epic_step(&chain, &LIMITS), EpicStep::Churn { replans: 5 });
     chain.replans = 4;
     assert_eq!(epic_step(&chain, &LIMITS), run(&[3]));
+    chain.replans = 5;
+    chain.children[1].replan_counted = true;
+    assert_eq!(
+        epic_step(&chain, &LIMITS),
+        run(&[3]),
+        "a trigger's own re-plan is counted already and starts"
+    );
+    chain.children[1].replan_counted = false;
     chain.replans = 50;
     let unlimited = EpicLimits {
         max_replans: 0,

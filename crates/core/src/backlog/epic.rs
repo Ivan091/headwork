@@ -281,6 +281,10 @@ pub fn replan_brief(brief: &ReplanBrief<'_>) -> String {
 
 /// One child of an epic, as the runner sees it.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent facts the runner reads, one per condition of a start or a trigger"
+)]
 pub struct EpicChild {
     /// Its id.
     pub id: i64,
@@ -301,6 +305,9 @@ pub struct EpicChild {
     pub block_event: Option<i64>,
     /// Whether its current block already caused a re-plan.
     pub block_replanned: bool,
+    /// Whether it is already counted toward `max_replans`: a re-plan a trigger added, or an explore child already
+    /// claimed once.
+    pub replan_counted: bool,
 }
 
 /// What the runner knows about one epic in progress.
@@ -490,8 +497,8 @@ fn trigger(facts: &EpicFacts) -> Option<ReplanTrigger> {
 /// `dep_cancelled` whose block caused no re-plan yet (an explore child too), else no open child at all, triggers a
 /// re-plan, or the churn block once `max_replans` re-plans are counted. Without a trigger, ready children start: in the
 /// backlog (so every dependency is done), owned by an agent, past `not_before`, with no refusal (`skip`). A ready
-/// explore child starts alone, unless `max_replans` re-plans are counted: then the epic churns instead, so a chain of
-/// planned explorers is capped too; other children start while fewer than `max_parallel` non-explore children are in
+/// explore child starts alone, unless it is not counted yet and `max_replans` re-plans are: then the epic churns
+/// instead, so a chain of planned explorers is capped too; other children start while fewer than `max_parallel` non-explore children are in
 /// progress, and never more than `room`.
 #[must_use]
 pub fn epic_step(facts: &EpicFacts, limits: &EpicLimits) -> EpicStep {
@@ -517,7 +524,8 @@ pub fn epic_step(facts: &EpicFacts, limits: &EpicLimits) -> EpicStep {
         .collect();
     let room = limits.room.unwrap_or(usize::MAX);
     if let Some(explore) = ready.iter().find(|child| child.explore) {
-        if limits.max_replans != 0 && facts.replans >= limits.max_replans {
+        if !explore.replan_counted && limits.max_replans != 0 && facts.replans >= limits.max_replans
+        {
             return EpicStep::Churn {
                 replans: facts.replans,
             };

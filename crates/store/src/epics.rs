@@ -102,6 +102,14 @@ fn block_replanned(conn: &Connection, item: i64, event: Option<i64>) -> Result<b
     )?)
 }
 
+fn replan_counted(conn: &Connection, child: i64) -> Result<bool, StoreError> {
+    Ok(conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM epic_replans WHERE child_id = ?1)",
+        params![child],
+        |row| row.get(0),
+    )?)
+}
+
 fn counted_replans(conn: &Connection, epic: i64) -> Result<u32, StoreError> {
     let count: i64 = conn.query_row(
         "SELECT count(DISTINCT child_id) FROM epic_replans WHERE epic_id = ?1 AND cleared_at IS NULL",
@@ -161,6 +169,7 @@ fn gather(
             not_before: child.draft.not_before.clone(),
             skip: skip(&child.draft.project, kind.as_deref()),
             block_replanned: blocked && block_replanned(conn, child.id, block_event)?,
+            replan_counted: replan_counted(conn, child.id)?,
             block_event,
             text: child.draft.text,
             status: child.draft.status,
