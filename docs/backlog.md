@@ -532,6 +532,7 @@ gathers the facts and the pure `core::backlog::epic_step` decides:
 |---|---|
 | a live explorer of the epic (a live task whose `epic_id` is the epic: its spun-up explorer or a re-plan child; or the live task linked to the epic), or an `explore` child `in_progress` (claimed, its task perhaps not created yet) | hold: nothing starts, no re-plan fires; running children keep running |
 | a re-plan trigger (below) and `[epics] max_replans` re-plans already counted | churn: the epic is blocked `decision` |
+| a re-plan trigger, and a re-plan child could never start (`child_refusal` refuses kind `explore` in the epic's project: main-only there, or an `extra_writable` entry covers it) | the epic is blocked `decision` with the note `re-plan cannot start: <reason>` and `epic-replan-refused` is logged; no child is added, and the digest shows the block |
 | a re-plan trigger | a re-plan child is added and started in the same pass |
 | a ready `explore` child not yet counted toward the churn cap, with `[epics] max_replans` re-plans counted | churn: the epic is blocked `decision`, so a chain of planned explorers is capped too |
 | a ready `explore` child | it starts alone |
@@ -570,8 +571,9 @@ way, and a link or block that fails is logged with it and left to the reconcile.
 
 **Reconcile.** Before its step, each pass settles every child of the epic headwork claimed more than ten minutes ago (the
 newest move into `in_progress` was headwork's) that still has no task: a crash, a killed tick or a failed link between
-claim and link. It is linked to the live task named for it (slug `e<epic>-<child>` or starting `e<epic>-<child>-`), or
-blocked `task_lost` with the note `claimed but never linked`; the slug is matched case-sensitively (`GLOB`). A child a user
+claim and link. It is linked to the live task with exactly the name the runner gives it (`child_slug`, or that slug with
+the runner's `-<number>` suffix, case-sensitive; a longer slug a user chose does not match), or blocked `task_lost` with the
+note `claimed but never linked`. A child a user
 moved to `in_progress` by hand is left alone, and only the newest move into `in_progress` counts.
 
 The spawn: project the child's; kind its `task_kind`, else `code`; model its `model`, else the kind's; review its `review`

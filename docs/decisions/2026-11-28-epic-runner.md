@@ -35,8 +35,9 @@ part of it.
    - A link or block that fails is logged with the spawn error and left to the reconcile below.
    - **Reconcile.** Every pass looks, before the step, for children of the epic headwork claimed more than ten minutes
      ago (the newest move into `in_progress` was headwork's) that are still in progress with no task: a crash, a killed
-     tick or a failed link between claim and link. Each is linked to the live task named for it (slug `e<epic>-<child>`
-     or starting `e<epic>-<child>-`, matched case-sensitively) or, with none, blocked `task_lost` with the note `claimed but never linked`, which
+     tick or a failed link between claim and link. Each is linked to the live task with exactly the name the runner
+     gives it (`child_slug`, or that slug with the runner's `-<number>` suffix, case-sensitive; a longer slug a user
+     chose does not match) or, with none, blocked `task_lost` with the note `claimed but never linked`, which
      a re-plan then answers. So a cut-off claim holds a `max_parallel` slot for ten minutes at most.
 3. **What may start.** In one pass, for each epic `in_progress`, in id order, the pure `core::backlog::epic_step`
    decides from facts the store gathers (`Store::epic_facts`): a child starts only in `backlog` (so every dependency
@@ -87,7 +88,11 @@ part of it.
    A trigger adds a child (actor headwork) of kind `explore`, text `Re-plan: <reason>`, with a generated brief
    (`core::backlog::replan_brief`: the epic, the reason, each cause with its note, the plan notes file on a `Writes:`
    line), records one `epic_replans` row per cause (or one with no cause), logs `epic-replan`, and starts it in the
-   same pass. Never two at once per epic follows from the trigger holders rule. A re-plan explorer may `plan_finish` the
+   same pass. Never two at once per epic follows from the trigger holders rule. When a trigger fires but the re-plan
+   child could never start (`child_refusal` refuses kind `explore` in the epic's project: main-only there, or covered by
+   an `extra_writable` entry, one with no `kinds` included), `epic_step` adds none: the epic is blocked `decision` with
+   the note `re-plan cannot start: <reason>` (the headwork epic decision row) and `epic-replan-refused` is logged, so the
+   digest shows it. A planned explore child refused the same way never holds the triggers. A re-plan explorer may `plan_finish` the
    epic: the child linked to the acting explorer's own task is left out of the open children its finish counts, and moves
    to `done` (note `finished the epic`) in the same transaction as the epic, so a done epic keeps no open child.
 9. **The churn cap.** `epic_replans` rows count, one per re-plan child, until they are cleared; every explore child the
