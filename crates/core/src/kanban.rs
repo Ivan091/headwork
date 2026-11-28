@@ -129,8 +129,10 @@ pub struct DepLabel {
 pub struct Card {
     /// The item, as `/api/backlog` serialises it.
     pub item: BacklogItem,
-    /// The lane it sits in.
+    /// The lane it sits in when the board groups by epic.
     pub lane: String,
+    /// The project lane it sits in when the board does not group by epic.
+    pub project_lane: String,
     /// Whether it waits on the user (the digest's rule).
     pub waiting: bool,
     /// Whether a future `not_before` holds it back.
@@ -161,6 +163,20 @@ pub struct EpicHead {
     pub counts: Vec<StatusCount>,
     /// The tokens its children's tasks spent.
     pub tokens: u64,
+}
+
+/// How many colours epics take turns in; the page's palette has this many.
+pub const EPIC_COLORS: usize = 12;
+
+/// An epic's colour and name, for the chips of its children.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct EpicTag {
+    /// The epic's item id.
+    pub id: i64,
+    /// Its text.
+    pub name: String,
+    /// Its colour, below [`EPIC_COLORS`]: the epic's rank by id among every epic, round the palette.
+    pub color: usize,
 }
 
 /// A run of In progress cards that share a task status.
@@ -211,6 +227,8 @@ pub struct Kanban {
     pub columns: Vec<Column>,
     /// The lanes that hold a card, by name.
     pub lanes: Vec<Lane>,
+    /// Every epic with its colour.
+    pub epics: Vec<EpicTag>,
     /// The open items that wait on the user, by the digest's rule.
     pub waiting: Vec<i64>,
     /// Top-level tasks no item links (started before every task got one).
@@ -298,9 +316,6 @@ pub fn build(
     cards.sort_by_key(|card| card.held);
     let mut lanes: BTreeMap<(String, i64), Lane> = BTreeMap::new();
     for card in &cards {
-        if !card.lane.starts_with("project:") {
-            continue;
-        }
         let project = card.item.draft.project.clone();
         lanes.entry((project.clone(), 0)).or_insert_with(|| Lane {
             key: lane_key(&project),
@@ -336,6 +351,7 @@ pub fn build(
         );
     }
     let lanes: Vec<Lane> = lanes.into_values().collect();
+    let tags = epic_tags(&epics);
     let columns = [
         (ANALYSIS, ItemStatus::Backlog),
         ("backlog", ItemStatus::Backlog),
@@ -361,9 +377,22 @@ pub fn build(
         today: today.to_string(),
         columns,
         lanes,
+        epics: tags,
         waiting: waiting.to_vec(),
         unlinked,
     }
+}
+
+fn epic_tags(epics: &BTreeMap<i64, &BacklogItem>) -> Vec<EpicTag> {
+    epics
+        .values()
+        .enumerate()
+        .map(|(rank, epic)| EpicTag {
+            id: epic.id,
+            name: epic.draft.text.clone(),
+            color: rank % EPIC_COLORS,
+        })
+        .collect()
 }
 
 fn counts(children: &[&BacklogItem]) -> Vec<StatusCount> {
@@ -406,6 +435,7 @@ fn card(
             .is_none_or(|task| group_of(task.status).is_none());
     Card {
         lane: epic.map_or_else(|| lane_key(&item.draft.project), epic_lane_key),
+        project_lane: lane_key(&item.draft.project),
         deps: item
             .deps
             .iter()
@@ -867,10 +897,19 @@ mod tests {
         let keys: Vec<&str> = board.lanes.iter().map(|lane| lane.key.as_str()).collect();
         assert_eq!(
             keys,
-            vec!["project:headwork", "epic:1"],
-            "project lane, then its epic"
+            vec!["project:headwork", "epic:1", "project:me-sim"],
+            "a project lane per card project, the epic after its project"
         );
         let head = board.lanes[1].epic.as_ref().expect("epic head");
+        assert_eq!(
+            board
+                .epics
+                .iter()
+                .map(|tag| (tag.id, tag.color))
+                .collect::<Vec<_>>(),
+            vec![(1, 0)],
+            "the first epic takes the first colour"
+        );
         assert_eq!(head.tokens, 1500, "summed tokens");
         let mut shared = items.to_vec();
         shared.push(child(6, "headwork", 1, BacklogStatus::Done, Some(8)));
@@ -925,6 +964,17 @@ mod tests {
             "loose item"
         );
         assert_eq!(lane_of(1), None, "the epic is no card");
+        let project_lane = board
+            .columns
+            .iter()
+            .flat_map(|column| column.cards.iter())
+            .find(|card| card.item.id == 2)
+            .map(|card| card.project_lane.clone());
+        assert_eq!(
+            project_lane.as_deref(),
+            Some("project:headwork"),
+            "a child keeps its project lane"
+        );
     }
 
     #[test]
@@ -945,8 +995,12 @@ mod tests {
             &date("2026-11-28"),
             &options,
         );
-        assert_eq!(board.lanes.len(), 1, "one lane");
-        assert_eq!(board.lanes[0].key, "epic:1", "the epic's lane");
+        let keys: Vec<&str> = board.lanes.iter().map(|lane| lane.key.as_str()).collect();
+        assert_eq!(
+            keys,
+            vec!["epic:1", "project:me-sim"],
+            "the epic's lane and the child's project"
+        );
         assert_eq!(board.columns[1].count, 1, "the child shows");
     }
 
@@ -1071,5 +1125,26 @@ mod tests {
                 prop_assert_eq!(seen, want);
             }
         }
+    }
+
+    #[test]
+    fn epic_colours_follow_the_rank_by_id_round_the_palette() {
+        let items: Vec<BacklogItem> = (1..=14).map(|id| epic(id, "p")).collect();
+        let board = build(
+            &items,
+            &[],
+            &[],
+            &BTreeMap::new(),
+            &BacklogDate::parse("2026-11-28").expect("date"),
+            &Options::default(),
+        );
+        let colors: Vec<usize> = board.epics.iter().map(|tag| tag.color).collect();
+        assert_eq!(colors[..3], [0, 1, 2], "ranks");
+        assert_eq!(colors[EPIC_COLORS], 0, "the palette starts over");
+        assert_eq!(
+            colors[..EPIC_COLORS].iter().collect::<BTreeSet<_>>().len(),
+            EPIC_COLORS,
+            "unique within one palette"
+        );
     }
 }
