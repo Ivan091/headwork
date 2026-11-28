@@ -506,7 +506,7 @@ text_enum!(
         AskOptionCount => "ask-option-count",
         /// An option means "needs changes"; the user types changes instead.
         AskChangesOption => "ask-changes-option",
-        /// The recommended option is not the first, or more than one is recommended.
+        /// Retired 2026-11-29: no check produces it; kept so events that hold it still read.
         AskRecommendedFirst => "ask-recommended-first",
         /// No push notification preceded the ask.
         AskPush => "ask-push",

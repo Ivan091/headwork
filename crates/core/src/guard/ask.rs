@@ -1,4 +1,4 @@
-//! The `AskUserQuestion` checks: at least two concrete options, the recommendation first, no "needs changes" option,
+//! The `AskUserQuestion` checks: at least two concrete options, no "needs changes" option,
 //! and the push or file the ask must follow.
 
 use super::Decision;
@@ -77,19 +77,6 @@ pub fn check_ask(questions: &[Question<'_>], facts: AskFacts) -> Decision {
                     "drop the option `{label}`: the user types changes in their own words, so every option must be a \
                      concrete choice"
                 ),
-            );
-        }
-        let recommended: Vec<usize> = question
-            .options
-            .iter()
-            .enumerate()
-            .filter(|(_, label)| label.to_lowercase().contains(RECOMMENDED))
-            .map(|(index, _)| index)
-            .collect();
-        if recommended.len() > 1 || recommended.iter().any(|index| *index != 0) {
-            return Decision::deny(
-                RuleId::AskRecommendedFirst,
-                "mark at most one option `(Recommended)` and put it first",
             );
         }
     }

@@ -115,7 +115,7 @@ and the reason. This log is closed: new decisions go into `docs/decisions/`, one
   is easy to dodge with `cd`.
 - 2026-11-13 The Stop gate's plain-question check applies even after an ask in the same turn. The gate gives up after
   3 blocks in one turn instead of trusting `stop_hook_active`, so a stuck model cannot loop.
-- 2026-11-13 `(Recommended)` on an ask option is optional, but when present it must be on the first option.
+- 2026-11-13 `(Recommended)` on an ask option is optional, but when present it must be on the first option (rule removed 2026-11-29, see `decisions/2026-11-29-remove-ask-recommended-first.md`).
 - 2026-11-13 In shadow mode an ask is still recorded, moves the task to `needs_user` and raises the blocked state:
   that is bookkeeping, not enforcement.
 - 2026-11-13 A hook that fails exits 1, which Claude Code shows but never treats as a block; only a rule deny in
