@@ -10,7 +10,7 @@ use headwork_core::backlog::{
     BacklogActor, BacklogDraft, BacklogItem, BacklogOwner, BacklogStatus, BlockReason, ChildBrief,
     EpicLimits, EpicStep, ItemKind, ItemStatus, ReplanBrief, ReplanTrigger, Target,
     block_note_from_error, child_brief, child_refusal, child_slug, epic_step, replan_brief,
-    with_writes_line,
+    runner_brief,
 };
 use headwork_core::flags::review_from_number;
 use headwork_core::{
@@ -571,12 +571,12 @@ fn prepare(
                 project: project.as_str(),
             })
         });
-    let brief = if explore {
-        let (roots, places) = crate::ops::explore::report_scope(env);
-        with_writes_line(&brief, &plan_path(env, epic)?, &roots, &places)
+    let plan = if explore {
+        Some(plan_path(env, epic)?)
     } else {
-        brief
+        None
     };
+    let brief = runner_brief(&brief, plan.as_deref());
     let slug = free_slug(
         store,
         &project,

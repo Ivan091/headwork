@@ -7,9 +7,8 @@ use headwork_core::backlog::{
     BacklogActor as A, BacklogDate, BacklogStatus, Block, BlockReason as R, ChildBrief, EpicChild,
     EpicFacts, EpicLimits, EpicStep, MoveFacts, MoveRefusal, ReplanBrief, ReplanCause,
     ReplanTrigger, ReturnTo, Target, child_brief, child_slug, epic_step, goal_line, replan_brief,
-    transition, with_writes_line,
+    transition,
 };
-use headwork_core::guard::{GuardPath, Places};
 
 fn date(text: &str) -> BacklogDate {
     BacklogDate::parse(text).unwrap()
@@ -401,31 +400,16 @@ fn a_child_brief_is_made_from_its_text_notes_and_epic() {
 }
 
 #[test]
-fn a_writes_line_is_added_only_when_the_report_guard_would_refuse() {
-    let roots = [GuardPath::new("/n")];
-    let places = Places {
-        home: None,
-        temp: None,
-    };
+fn the_runner_brief_drops_planned_writes_lines_and_adds_only_the_plan_file() {
+    use headwork_core::backlog::{holds_writes_line, runner_brief};
+    let planned = "Goal: x\n\nWrites: S:/notes/night.md\n- writes: S:/other.md\nKeep this.\n";
+    assert!(holds_writes_line(planned));
+    assert!(!holds_writes_line("Goal: x\n\nNo grant here.\n"));
+    assert_eq!(runner_brief(planned, None), "Goal: x\n\nKeep this.\n");
     assert_eq!(
-        with_writes_line("Goal: x\n", "/n/p.md", &roots, &places),
-        "Goal: x\n\nWrites: /n/p.md\n"
+        runner_brief(planned, Some("S:/notes/epics/7.md")),
+        "Goal: x\n\nKeep this.\n\nWrites: S:/notes/epics/7.md\n"
     );
-    let has = "Goal: x\n\n- writes: /n/other.md\n";
-    assert_eq!(
-        with_writes_line(has, "/n/p.md", &roots, &places),
-        has,
-        "a list marker and any case pass the guard"
-    );
-    for refused in [
-        "Goal: x\n\nWrites: notes/rel.md\n",
-        "Goal: x\n\nWrites: /elsewhere/r.md\n",
-    ] {
-        assert!(
-            with_writes_line(refused, "/n/p.md", &roots, &places).ends_with("\nWrites: /n/p.md\n"),
-            "{refused}: a path the guard refuses gets the plan line"
-        );
-    }
 }
 
 #[test]

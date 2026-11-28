@@ -13,7 +13,7 @@ use std::fmt::Write as _;
 use anyhow::{Context, Result, anyhow, bail};
 use headwork_core::backlog::{
     BacklogActor, BacklogItem, BacklogOwner, BacklogStatus, EpicBrief, ItemKind, ItemStatus,
-    LinkedTask, Target, child_refusal, epic_brief, epic_slug, plan_file_name,
+    LinkedTask, Target, child_refusal, epic_brief, epic_slug, holds_writes_line, plan_file_name,
 };
 use headwork_core::{
     CloseMode, EXPLORE_KIND, Model, PermissionMode, ProjectName, Slug, TaskRequest, TaskState,
@@ -403,6 +403,12 @@ impl PlanFields {
             .map(|brief| {
                 if brief.trim().is_empty() {
                     bail!("`brief` is empty: a child's brief stands alone as a worker brief");
+                }
+                if holds_writes_line(brief) {
+                    bail!(
+                        "`brief` holds a `Writes:` line: only the epic runner chooses what a child may write (the plan file \
+                         for an explore child, nothing for the rest), so leave it out"
+                    );
                 }
                 Ok(brief.trim_end().to_owned())
             })

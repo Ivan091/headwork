@@ -7,8 +7,7 @@
 use std::fmt::Write as _;
 
 use crate::backlog::{BacklogDate, BacklogStatus, BlockReason};
-use crate::guard::grants::explore_report_check;
-use crate::guard::{GuardPath, Places};
+use crate::guard::grants::brief_writes;
 
 /// How many characters of the epic's text the short slug keeps.
 const SHORT_CHARS: usize = 24;
@@ -157,17 +156,28 @@ pub fn child_brief(brief: &ChildBrief<'_>) -> String {
     out
 }
 
-/// `brief`, with a `Writes:` line naming `path` appended when the report guard would refuse it.
-///
-/// The `explore-no-report` guard's own rule ([`explore_report_check`] under `roots`) decides, so the spawn of an explore
-/// child the runner starts is never refused for its report.
+/// Whether `brief` holds a `Writes:` line as the write grants read one ([`brief_writes`]: any case, a list marker
+/// allowed): a planned brief may not, since only the runner chooses a child's grant.
 #[must_use]
-pub fn with_writes_line(brief: &str, path: &str, roots: &[GuardPath], places: &Places) -> String {
-    if explore_report_check(brief, roots, places).is_ok() {
-        brief.to_owned()
-    } else {
-        format!("{}\n\nWrites: {path}\n", brief.trim_end())
-    }
+pub fn holds_writes_line(brief: &str) -> bool {
+    !brief_writes(brief).is_empty()
+}
+
+/// The brief the runner spawns a child with: no `Writes:` line but the plan file's.
+///
+/// That is `brief` without its `Writes:` lines ([`brief_writes`] on each line), and, for an explore child, one `Writes:` line naming the epic's plan notes file (`plan`). So no grant comes from an
+/// explorer's plan: a child gets the plan file to write when it explores, and nothing otherwise.
+#[must_use]
+pub fn runner_brief(brief: &str, plan: Option<&str>) -> String {
+    let kept: Vec<&str> = brief
+        .lines()
+        .filter(|line| brief_writes(line).is_empty())
+        .collect();
+    let body = kept.join("\n");
+    plan.map_or_else(
+        || format!("{}\n", body.trim_end()),
+        |path| format!("{}\n\nWrites: {path}\n", body.trim_end()),
+    )
 }
 
 /// One child whose block caused a re-plan.

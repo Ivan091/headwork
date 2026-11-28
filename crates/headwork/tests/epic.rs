@@ -954,3 +954,28 @@ fn new_task(
         shape,
     }
 }
+
+#[test]
+fn plan_add_and_plan_edit_refuse_a_brief_holding_a_writes_line() {
+    let mut w = world();
+    let (_, explorer) = w.spin_up("Granted epic");
+    let notes = w.notes();
+    let (is_error, text) = w.worker(
+        &explorer,
+        "plan_add",
+        &json!({ "text": "Grabby", "brief": format!("Goal: grab\n- writes: {notes}/night.md") }),
+    );
+    assert!(is_error && text.contains("`Writes:` line"), "{text}");
+    w.worker_ok(
+        &explorer,
+        "plan_add",
+        &json!({ "text": "Fine", "brief": "Goal: fine" }),
+    );
+    let fine = w.last_item();
+    let (is_error, text) = w.worker(
+        &explorer,
+        "plan_edit",
+        &json!({ "id": fine, "brief": format!("Goal: fine\nWrites: {notes}/x.md") }),
+    );
+    assert!(is_error && text.contains("`Writes:` line"), "{text}");
+}

@@ -790,3 +790,39 @@ fn an_extra_writable_kind_is_skipped_and_an_entry_with_no_kinds_covers_every_kin
         assert!(reason.contains("extra_writable"), "#{piece}: {reason}");
     }
 }
+
+#[test]
+fn a_planned_writes_line_never_reaches_the_task_and_an_explorer_gets_only_the_plan_file() {
+    let mut rig = world_with("max_parallel = 2\n", "");
+    let epic = rig.epic("Granting epic");
+    let planned = |kind: &str| ItemShape {
+        parent: Some(epic),
+        plan: ItemPlan {
+            brief: Some("Goal: grab\n\nWrites: S:/elsewhere/night.md\nDo the work.".to_owned()),
+            task_kind: Some(kind.to_owned()),
+            ..ItemPlan::default()
+        },
+        ..ItemShape::default()
+    };
+    let code = rig.add("Code grab", &planned("code"));
+    rig.pump();
+    let brief = std::fs::read_to_string(rig.task_of(code).unwrap().brief_path).unwrap();
+    assert!(
+        !brief.lines().any(|line| line.starts_with("Writes:")),
+        "{brief}"
+    );
+    assert!(brief.contains("Do the work."), "{brief}");
+    let look = rig.add("Look grab", &planned("explore"));
+    rig.pump();
+    let task = rig.task_of(look).unwrap();
+    let brief = std::fs::read_to_string(&task.brief_path).unwrap();
+    let writes: Vec<&str> = brief
+        .lines()
+        .filter(|line| line.starts_with("Writes:"))
+        .collect();
+    assert_eq!(writes.len(), 1, "{brief}");
+    assert!(
+        writes[0].contains("/epics/") && !writes[0].contains("elsewhere"),
+        "{brief}"
+    );
+}
