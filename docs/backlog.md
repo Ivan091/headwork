@@ -620,3 +620,42 @@ headwork may block an `in_progress` epic, and only an epic, for `decision`), rec
 while the epic's current block is a recorded churn block (`Store::epic_churn_blocked`); the note is never parsed, so a block
 by hand with a similar note raises nothing. When the user unblocks it, the epic is `in_progress` with a fresh count, and a
 trigger still standing fires a re-plan at the next pass.
+
+## 14. Park and resume on statuses (P6)
+
+Phase P6 of the workflow proposal (section 5). Park changes no item status; resume settles the backlog once the machine is
+back to normal (`ops/resume_backlog.rs`, pure decisions in `core/src/backlog/resume.rs`). No store migration: the
+`respawns` column came with migration 0032.
+
+### Park
+
+The orchestrator's park notice (`park::orchestrator_park_prompt`) ends with one sentence naming every item in progress with
+its task and state, so its recap is shaped by the work; the mechanical orchestrator recap (`recap::orchestrator_mechanical`)
+gains a `## Backlog in progress` section, and the MCP `park` tool says the recap names them.
+
+### Resume
+
+1. In the restore loop, a parked or interrupted task whose linked items are all done or cancelled (the work is over) is
+   dropped through the checked drop and closed instead of restored (`TaskOutcome::Dropped`, event `drop-reason`); a close
+   that does not finish is named in the reason, and a refused drop resumes the task as usual.
+2. The summary is written and `finish_resume` puts the machine back to `normal`, since spawns need it.
+3. Every item in progress, epics aside (`resume_action`): a live linked task lists it as back in progress (with what
+   became of the task at this resume); no live task blocks it `task_lost` as headwork (note `no live task at resume
+   (task X is failed)`), except an epic child with no link at all, which the runner's claim reconcile settles.
+4. Every item blocked `task_lost` since the park began (or since this resume began when there was no park;
+   `Store::items_lost_since`, by the item's newest block `backlog-moved` event) follows decision D3: an epic child, or an
+   item with a stored brief, whose `respawns` is 0 is respawned once. The brief is the child's runner brief or the stored
+   one, with `## Before the restart` appended (the old task's handoff file and newest recap); the task is spawned through
+   `spawn_linked` (a `Respawn` move), and `Store::count_respawn` adds one to `respawns` and logs `backlog-respawned`
+   (`item`, `old_task`, `task`). A spawn that fails after its task row exists drops that row and still counts, so a failure
+   never retries forever. A plain item without a brief stays blocked as "needs a respawn"; one already respawned is
+   "respawn spent" (in an epic the runner then re-plans, outside one the digest lists it).
+5. The queue and the epic runner run once, so children whose dependencies finished during the park start.
+6. `## Backlog` is appended to `recaps/park-<id>.md` (or `crash-<stamp>.md`): back in progress, respawned, still blocked
+   (with the note and why no task was started), started by the runner, dropped because the item ended, and errors. Then
+   the orchestrator is resumed with the file. Nothing in this step fails the resume; errors are listed in the section.
+   `ResumeReport.backlog` carries the same lists.
+
+The orchestrator's rules say to read `## Backlog` after a resume and to spawn a "needs a respawn" item only on the
+user's word. Respawn applies at resume only; a task lost during normal running keeps its `task_lost` block (and its
+epic's re-plan) as before (`docs/decisions/2026-11-28-resume-respawn.md`).

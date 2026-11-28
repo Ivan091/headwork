@@ -257,6 +257,9 @@ The video flow (`docs/video-flow.md`, `core/src/video_flow.rs`, `ops/done_check.
 push outbox (`[machine] push_outbox`, cursor = the event `push-outbox-sent`), and a project's `done_check` runs me-studio's `pipeline-ack` on the
 `scenes` a worker's `done` names for the listed kinds (exit 1 refuses with the waiting scenes, exit 2 does not block).
 Milestone 6 is park and resume (`ops/park.rs`, `ops/resume.rs`), recaps (`ops/recap.rs`) and the jobs registry (`ops/jobs.rs`), stored by migration 0005.
+Resume settles the backlog after `finish_resume` (`docs/backlog.md`, section 14; `ops/resume_backlog.rs`, pure decisions in
+`core/src/backlog/resume.rs`): items whose task is gone are blocked `task_lost`, those lost since the park are respawned once
+(`respawns`, event `backlog-respawned`), the queue and the epic runner run, and the summary gains `## Backlog`.
 Workers open in split panes (`ops/place.rs`, pure choice in `core/src/layout.rs`, pane per session in migration
 0007); see "Panes" below.
 Token usage (`docs/usage.md`) is read from Claude Code's transcripts by `ops/usage.rs` (pure parsing in
