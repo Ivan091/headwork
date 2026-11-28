@@ -3566,3 +3566,51 @@ fn a_runner_error_clears_on_a_clean_pass_and_is_logged_again_when_it_returns() {
         [format!("epic-runner-error:{epic}")]
     );
 }
+
+#[test]
+fn a_failing_pass_raises_the_pass_finding_until_a_clean_pass() {
+    let mut w = world();
+    let conn = rusqlite::Connection::open(w.home.store_path()).unwrap();
+    conn.execute_batch("ALTER TABLE sessions RENAME TO sessions_away")
+        .unwrap();
+    run_tick(&mut w);
+    conn.execute_batch("ALTER TABLE sessions_away RENAME TO sessions")
+        .unwrap();
+    assert_eq!(
+        w.store
+            .open_finding_keys(FindingId::EpicRunnerError)
+            .unwrap(),
+        ["epic-runner-error:pass"]
+    );
+    let env = Env {
+        home: &w.home,
+        config: &w.config,
+        host: &w.host,
+        exe: Path::new("S:/bin/headwork.exe"),
+        actor: Actor::Tick,
+    };
+    headwork::ops::spawn::pump(&mut w.store, &env).unwrap();
+    let ok = w
+        .store
+        .events(EventFilter {
+            task: None,
+            limit: 500,
+        })
+        .unwrap()
+        .into_iter()
+        .find(|event| event.kind == "epic-runner-ok")
+        .unwrap();
+    assert_eq!(
+        ok.data["epic"],
+        serde_json::Value::Null,
+        "the pass's own ok"
+    );
+    run_tick(&mut w);
+    assert!(
+        w.store
+            .open_finding_keys(FindingId::EpicRunnerError)
+            .unwrap()
+            .is_empty(),
+        "swept after the clean pass"
+    );
+}
