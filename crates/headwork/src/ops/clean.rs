@@ -13,7 +13,7 @@ use headwork_core::clean::{
     AgentWorktree, BranchFate, GcBlock, Lock, Plan, TaskWorktree, plan_agent, plan_task,
 };
 use headwork_core::lifecycle::WorktreeEnd;
-use headwork_core::{JobState, ProjectConfig, ProjectName, SessionState};
+use headwork_core::{JobState, ProjectConfig, ProjectName, SessionState, TaskState};
 use headwork_store::{Store, TaskId, WorktreeRow};
 use serde::Serialize;
 
@@ -39,6 +39,8 @@ pub struct CleanReport {
     pub dry_run: bool,
     /// Each configured project.
     pub projects: Vec<ProjectClean>,
+    /// Close-claim lock files of closed tasks that were (or, in a dry run, would be) deleted.
+    pub locks_removed: usize,
 }
 
 impl CleanReport {
@@ -183,10 +185,53 @@ pub fn clean(store: &mut Store, env: &Env<'_>, options: CleanOptions) -> Result<
     for (name, project) in &env.config.projects {
         projects.push(clean_project(store, env, name, project, options)?);
     }
+    let locks_removed = sweep_close_locks(store, env, options.dry_run);
     Ok(CleanReport {
         dry_run: options.dry_run,
         projects,
+        locks_removed,
     })
+}
+
+/// Deletes `<home>/closing/<id>.lock` files of closed tasks that no finisher holds; a lock of any other task, one
+/// held now or a file not named after a task stays. Returns how many went (or would go in a dry run).
+fn sweep_close_locks(store: &Store, env: &Env<'_>, dry_run: bool) -> usize {
+    let folder = env.home.root().join("closing");
+    let Ok(entries) = std::fs::read_dir(&folder) else {
+        return 0;
+    };
+    let mut removed = 0;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Some(id) = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .and_then(|name| name.strip_suffix(".lock"))
+            .and_then(|id| id.parse::<i64>().ok())
+        else {
+            continue;
+        };
+        let closed = store
+            .task(TaskId(id))
+            .is_ok_and(|task| task.state == TaskState::Closed);
+        if !closed {
+            continue;
+        }
+        let Ok(file) = std::fs::OpenOptions::new().write(true).open(&path) else {
+            continue;
+        };
+        if file.try_lock().is_err() {
+            continue;
+        }
+        if !dry_run {
+            drop(file);
+            if std::fs::remove_file(&path).is_err() {
+                continue;
+            }
+        }
+        removed += 1;
+    }
+    removed
 }
 
 fn clean_project(

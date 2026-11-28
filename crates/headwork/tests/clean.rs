@@ -417,3 +417,31 @@ fn gc_runs_only_where_no_main_only_task_runs() {
         other => panic!("not skipped: {other:?}"),
     }
 }
+
+#[test]
+fn clean_deletes_the_close_locks_of_closed_tasks_only() {
+    let mut w = world();
+    let closed = spawn_task(&mut w, "sand", false);
+    let live = spawn_task(&mut w, "salt", false);
+    let env = env!(w);
+    let report = close(&mut w.store, &env, closed.id, None).unwrap();
+    assert_eq!(report.state, TaskState::Closed, "{report:?}");
+    let folder = w.home.root().join("closing");
+    std::fs::create_dir_all(&folder).unwrap();
+    let closed_lock = folder.join(format!("{}.lock", closed.id.0));
+    let live_lock = folder.join(format!("{}.lock", live.id.0));
+    let stray = folder.join("notes.txt");
+    for path in [&closed_lock, &live_lock, &stray] {
+        std::fs::write(path, "").unwrap();
+    }
+
+    let planned = run(&mut w, true, false);
+    assert_eq!(planned.locks_removed, 1, "{planned:?}");
+    assert!(closed_lock.exists(), "a dry run changes nothing");
+
+    let done = run(&mut w, false, false);
+    assert_eq!(done.locks_removed, 1, "{done:?}");
+    assert!(!closed_lock.exists(), "the closed task's lock went");
+    assert!(live_lock.exists(), "a live task's lock stays");
+    assert!(stray.exists(), "a file that is no lock stays");
+}
