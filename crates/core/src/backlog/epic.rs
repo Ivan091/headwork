@@ -489,8 +489,9 @@ fn trigger(facts: &EpicFacts) -> Option<ReplanTrigger> {
 /// Otherwise, with no explore child that can start ([`holds_triggers`]), a child blocked `task_lost`, `partial` or
 /// `dep_cancelled` whose block caused no re-plan yet (an explore child too), else no open child at all, triggers a
 /// re-plan, or the churn block once `max_replans` re-plans are counted. Without a trigger, ready children start: in the
-/// backlog (so every dependency is done), owned by an agent, past `not_before`, in a project headwork runs. A ready
-/// explore child starts alone; other children start while fewer than `max_parallel` non-explore children are in
+/// backlog (so every dependency is done), owned by an agent, past `not_before`, with no refusal (`skip`). A ready
+/// explore child starts alone, unless `max_replans` re-plans are counted: then the epic churns instead, so a chain of
+/// planned explorers is capped too; other children start while fewer than `max_parallel` non-explore children are in
 /// progress, and never more than `room`.
 #[must_use]
 pub fn epic_step(facts: &EpicFacts, limits: &EpicLimits) -> EpicStep {
@@ -516,6 +517,11 @@ pub fn epic_step(facts: &EpicFacts, limits: &EpicLimits) -> EpicStep {
         .collect();
     let room = limits.room.unwrap_or(usize::MAX);
     if let Some(explore) = ready.iter().find(|child| child.explore) {
+        if limits.max_replans != 0 && facts.replans >= limits.max_replans {
+            return EpicStep::Churn {
+                replans: facts.replans,
+            };
+        }
         let starts = if room == 0 {
             Vec::new()
         } else {

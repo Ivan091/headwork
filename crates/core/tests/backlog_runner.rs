@@ -651,3 +651,21 @@ fn an_explore_child_that_can_never_start_holds_no_trigger() {
         );
     }
 }
+
+#[test]
+fn a_ready_explore_child_at_max_replans_churns_instead_of_starting() {
+    let mut chain = facts(vec![
+        explore(2, BacklogStatus::Done),
+        explore(3, BacklogStatus::Backlog),
+    ]);
+    chain.replans = 5;
+    assert_eq!(epic_step(&chain, &LIMITS), EpicStep::Churn { replans: 5 });
+    chain.replans = 4;
+    assert_eq!(epic_step(&chain, &LIMITS), run(&[3]));
+    chain.replans = 50;
+    let unlimited = EpicLimits {
+        max_replans: 0,
+        ..LIMITS
+    };
+    assert_eq!(epic_step(&chain, &unlimited), run(&[3]), "0 is no limit");
+}
