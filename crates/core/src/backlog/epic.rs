@@ -352,6 +352,43 @@ pub enum EpicStep {
     },
 }
 
+/// The task kind of a child whose plan names none.
+pub const DEFAULT_CHILD_KIND: &str = "code";
+
+/// Why the runner does not start, and an explorer may not plan, a child: the one rule both share.
+///
+/// The child is of `project` and task `kind` (its stored kind, [`DEFAULT_CHILD_KIND`] when unset) in an epic of `epic_project`: a project headwork does not run, one other than the
+/// epic's, or a kind [`child_kind_refusal`] refuses. `plan_add`, `plan_edit` and the runner all call it.
+#[must_use]
+pub fn child_refusal(
+    config: &crate::Config,
+    epic_project: &str,
+    project: &str,
+    kind: Option<&str>,
+) -> Option<String> {
+    let Some(project_config) = crate::ProjectName::new(project)
+        .ok()
+        .and_then(|name| config.project(&name))
+    else {
+        return Some(format!("`{project}` is not a project headwork runs"));
+    };
+    if project != epic_project {
+        return Some(format!(
+            "`{project}` is not the epic's project `{epic_project}`: the epic runner starts children of the epic's project only"
+        ));
+    }
+    let kind = kind.unwrap_or(DEFAULT_CHILD_KIND);
+    child_kind_refusal(
+        kind,
+        &config.epics.kinds,
+        project_config.is_main_only(kind),
+        project_config
+            .extra_writable
+            .iter()
+            .any(|entry| !entry.kinds.is_empty() && entry.applies_to(kind)),
+    )
+}
+
 /// Why the runner does not start a child of task kind `kind`, if it does not.
 ///
 /// `review` and `silent` never (a reviewer's forced worktree removal, a close without the `Close` ask), nor a kind

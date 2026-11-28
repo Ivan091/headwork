@@ -9,7 +9,7 @@ use anyhow::{Result, anyhow, bail};
 use headwork_core::backlog::{
     BacklogActor, BacklogDraft, BacklogItem, BacklogOwner, BacklogStatus, BlockReason, ChildBrief,
     EpicLimits, EpicStep, ItemKind, ItemStatus, ReplanBrief, ReplanTrigger, Target,
-    block_note_from_error, child_brief, child_kind_refusal, child_slug, epic_step, replan_brief,
+    block_note_from_error, child_brief, child_refusal, child_slug, epic_step, replan_brief,
     with_writes_line,
 };
 use headwork_core::flags::review_from_number;
@@ -88,37 +88,13 @@ fn log_error(
     ));
 }
 
-/// Why the runner does not start a child of `project` and task `kind` (its stored kind, `code` when unset) in an epic of
-/// `epic_project`, if it does not: a project headwork does not run, one other than the epic's, or a kind
-/// [`child_kind_refusal`] refuses.
-#[must_use]
 fn child_skip(
     config: &Config,
     epic_project: &str,
     project: &str,
     kind: Option<&str>,
 ) -> Option<String> {
-    let Some(project_config) = ProjectName::new(project)
-        .ok()
-        .and_then(|name| config.project(&name))
-    else {
-        return Some(format!("project `{project}` is not one headwork runs"));
-    };
-    if project != epic_project {
-        return Some(format!(
-            "project `{project}` is not the epic's project `{epic_project}`"
-        ));
-    }
-    let kind = kind.unwrap_or(DEFAULT_CHILD_KIND);
-    child_kind_refusal(
-        kind,
-        &config.epics.kinds,
-        project_config.is_main_only(kind),
-        project_config
-            .extra_writable
-            .iter()
-            .any(|entry| !entry.kinds.is_empty() && entry.applies_to(kind)),
-    )
+    child_refusal(config, epic_project, project, kind)
 }
 
 /// What one pass carries from epic to epic.

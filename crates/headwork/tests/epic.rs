@@ -742,6 +742,10 @@ fn plan_edit_refuses_done_cancelled_and_blocked_children_a_live_task_works_on() 
 }
 
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one explorer walked through every plan_add refusal"
+)]
 fn plan_add_refuses_bad_dependencies_other_projects_and_kinds_and_takes_section_and_owner_overrides()
  {
     let mut w = world();
@@ -792,13 +796,19 @@ fn plan_add_refuses_bad_dependencies_other_projects_and_kinds_and_takes_section_
         is_error && text.contains("not the epic's project"),
         "{text}"
     );
-    for kind in ["review", "scene"] {
+    for (kind, why) in [
+        ("review", "never started by the epic runner"),
+        ("scene", "[epics] kinds"),
+    ] {
         let (is_error, text) = w.worker(
             &explorer,
             "plan_add",
             &json!({ "text": "Kind", "brief": "Goal: kind", "kind": kind }),
         );
-        assert!(is_error && text.contains("[epics] kinds"), "{kind}: {text}");
+        assert!(
+            is_error && text.contains(why),
+            "{kind}: the runner's own reason, {text}"
+        );
     }
     w.worker_ok(
         &explorer,
@@ -820,7 +830,10 @@ fn plan_add_refuses_bad_dependencies_other_projects_and_kinds_and_takes_section_
         "plan_edit",
         &json!({ "id": first, "kind": "silent" }),
     );
-    assert!(is_error && text.contains("[epics] kinds"), "{text}");
+    assert!(
+        is_error && text.contains("never started by the epic runner"),
+        "{text}"
+    );
     w.worker_ok(
         &explorer,
         "plan_add",

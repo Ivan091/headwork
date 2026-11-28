@@ -13,7 +13,7 @@ use std::fmt::Write as _;
 use anyhow::{Context, Result, anyhow, bail};
 use headwork_core::backlog::{
     BacklogActor, BacklogItem, BacklogOwner, BacklogStatus, EpicBrief, ItemKind, ItemStatus,
-    LinkedTask, Target, epic_brief, epic_slug, plan_file_name,
+    LinkedTask, Target, child_refusal, epic_brief, epic_slug, plan_file_name,
 };
 use headwork_core::{
     CloseMode, EXPLORE_KIND, Model, PermissionMode, ProjectName, Slug, TaskRequest, TaskState,
@@ -33,8 +33,7 @@ pub use runner::{EVENT_CHILD_SKIPPED, EVENT_HELD, EVENT_RUNNER_ERROR, run};
 /// The folder under the first `[hooks] brief_writable` root that holds the epics' plan notes.
 pub const PLAN_DIR: &str = "epics";
 
-/// The task kind of a child whose explorer names none.
-pub const DEFAULT_CHILD_KIND: &str = "code";
+pub use headwork_core::backlog::DEFAULT_CHILD_KIND;
 
 /// The refusal of a spin-up when no `[hooks] brief_writable` root can hold the plan notes.
 pub const NO_PLAN_PATH: &str = "epic-no-plan-path";
@@ -288,14 +287,11 @@ impl Explorer<'_> {
     }
 }
 
-/// Refuses a planned task kind outside `[epics] kinds`: the runner would never start it.
-fn plannable_kind(env: &Env<'_>, kind: Option<&str>) -> Result<()> {
-    match kind {
-        Some(kind) if !env.config.epics.kinds.iter().any(|own| own == kind) => bail!(
-            "`kind` `{kind}` is not in `[epics] kinds` ({}): the epic runner starts only those",
-            env.config.epics.kinds.join(", ")
-        ),
-        Some(_) | None => Ok(()),
+/// Refuses a child the runner would never start, with the runner's own reason ([`child_refusal`]).
+fn plannable(env: &Env<'_>, epic_project: &str, project: &str, kind: Option<&str>) -> Result<()> {
+    match child_refusal(env.config, epic_project, project.trim(), kind) {
+        Some(why) => bail!("{why}"),
+        None => Ok(()),
     }
 }
 
@@ -490,22 +486,16 @@ pub fn add(
     plan.task_kind = plan
         .task_kind
         .or_else(|| Some(DEFAULT_CHILD_KIND.to_owned()));
-    plannable_kind(env, plan.task_kind.as_deref())?;
     let epic = store.backlog_item(explorer.epic)?;
     let project = request
         .project
         .unwrap_or_else(|| epic.draft.project.clone());
-    let runs =
-        ProjectName::new(project.trim()).is_ok_and(|name| env.config.project(&name).is_some());
-    if !runs {
-        bail!("`{project}` is not a project headwork runs: a child is work a task can do");
-    }
-    if project.trim() != epic.draft.project {
-        bail!(
-            "`{project}` is not the epic's project `{}`: the epic runner starts children of the epic's project only",
-            epic.draft.project
-        );
-    }
+    plannable(
+        env,
+        &epic.draft.project,
+        &project,
+        plan.task_kind.as_deref(),
+    )?;
     let add = AddRequest {
         project,
         text: request.text,
@@ -562,7 +552,17 @@ pub fn edit(
         );
     }
     let plan = fields.checked()?;
-    plannable_kind(env, plan.task_kind.as_deref())?;
+    let epic = store.backlog_item(explorer.epic)?;
+    let kind = match plan.task_kind.clone() {
+        Some(kind) => Some(kind),
+        None => store.backlog_plan(id)?.task_kind,
+    };
+    plannable(
+        env,
+        &epic.draft.project,
+        &item.draft.project,
+        kind.as_deref(),
+    )?;
     let edit = BacklogEdit {
         text,
         plan,
