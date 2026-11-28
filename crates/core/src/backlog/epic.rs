@@ -6,7 +6,7 @@
 
 use std::fmt::Write as _;
 
-use crate::backlog::{BacklogDate, BacklogStatus, BlockReason, ItemStatus};
+use crate::backlog::{BacklogDate, BacklogStatus, BlockReason};
 use crate::guard::grants::explore_report_check;
 use crate::guard::{GuardPath, Places};
 
@@ -422,13 +422,16 @@ pub const fn counts_against_parallel(child: &EpicChild) -> bool {
     !child.explore
 }
 
-/// Whether a child holds the epic's re-plan triggers: an `explore` child in the backlog or in progress.
+/// Whether a child holds the epic's re-plan triggers: an `explore` child that can actually start, or runs.
 ///
-/// That is a re-plan about to run or running. A blocked explore child (lost, partial, waiting on a dependency) holds
-/// nothing, and its block is a cause like any child's. The store's re-plan recheck uses the same rule.
+/// That is one in progress, or ready in the backlog (owned by an agent, past `not_before`) with no refusal (`skip`). An
+/// explore child that can never start (the user's, refused, not yet due, blocked) holds nothing, and a blocked one's
+/// block is a cause like any child's. The store's re-plan recheck calls this too.
 #[must_use]
-pub const fn holds_triggers(explore: bool, status: ItemStatus) -> bool {
-    explore && matches!(status, ItemStatus::Backlog | ItemStatus::InProgress)
+pub fn holds_triggers(child: &EpicChild, today: &BacklogDate) -> bool {
+    child.explore
+        && (child.status == BacklogStatus::InProgress
+            || (ready(child, today) && child.skip.is_none()))
 }
 
 /// Whether a child holds the whole epic like a live explorer: an `explore` child in progress, claimed or running, whose
@@ -450,7 +453,7 @@ fn trigger(facts: &EpicFacts) -> Option<ReplanTrigger> {
     let held = facts
         .children
         .iter()
-        .any(|child| holds_triggers(child.explore, child.status.kind()));
+        .any(|child| holds_triggers(child, &facts.today));
     if held {
         return None;
     }
@@ -483,7 +486,7 @@ fn trigger(facts: &EpicFacts) -> Option<ReplanTrigger> {
 /// The runner's decision for one epic in progress (`docs/backlog.md`, section 13).
 ///
 /// A live explorer, or an explore child in progress (claimed, its task perhaps not created yet), holds everything.
-/// Otherwise, with no explore child in the backlog ([`holds_triggers`]), a child blocked `task_lost`, `partial` or
+/// Otherwise, with no explore child that can start ([`holds_triggers`]), a child blocked `task_lost`, `partial` or
 /// `dep_cancelled` whose block caused no re-plan yet (an explore child too), else no open child at all, triggers a
 /// re-plan, or the churn block once `max_replans` re-plans are counted. Without a trigger, ready children start: in the
 /// backlog (so every dependency is done), owned by an agent, past `not_before`, in a project headwork runs. A ready

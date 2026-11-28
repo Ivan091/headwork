@@ -55,6 +55,9 @@ pub enum ConfigError {
         /// The model.
         model: Model,
     },
+    /// `[epics] kinds` leaves out `explore`, the kind of the runner's re-plans: every epic would stall at its first one.
+    #[error("epics.kinds must hold `explore`: the epic runner's re-plans are explore tasks")]
+    EpicsWithoutExplore,
     /// `digest.push_hour` is not an hour of the day.
     #[error("digest.push_hour ({0}) must be from 0 to 23")]
     DigestHour(u8),
@@ -1149,6 +1152,9 @@ impl Config {
                 stop: self.watch.disk_stop_gb,
                 warn: self.watch.disk_warn_gb,
             });
+        }
+        if !self.epics.kinds.iter().any(|kind| kind == EXPLORE_KIND) {
+            return Err(ConfigError::EpicsWithoutExplore);
         }
         if self.digest.push_hour > 23 {
             return Err(ConfigError::DigestHour(self.digest.push_hour));

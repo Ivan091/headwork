@@ -182,6 +182,7 @@ fn a_blocked_explore_child_does_not_hold_the_next_re_plan() {
                     event: None,
                 }],
             },
+            |_, _| None,
             Actor::Tick,
         )
         .unwrap();
@@ -256,6 +257,7 @@ fn the_facts_carry_kinds_projects_block_causes_and_counted_re_plans() {
                 reason: "lost",
                 causes: &[cause],
             },
+            |_, _| None,
             Actor::Tick,
         )
         .unwrap()
@@ -274,6 +276,7 @@ fn the_facts_carry_kinds_projects_block_causes_and_counted_re_plans() {
                 reason: "again",
                 causes: &[],
             },
+            |_, _| None,
             Actor::Tick,
         )
         .unwrap()
@@ -313,6 +316,7 @@ fn a_block_again_later_is_a_new_cause() {
                     event: first,
                 }],
             },
+            |_, _| None,
             Actor::Tick,
         )
         .unwrap()
@@ -344,6 +348,7 @@ fn the_churn_block_holds_the_epic_for_a_decision_and_clears_the_count() {
                 reason: "plan complete?",
                 causes: &[],
             },
+            |_, _| None,
             Actor::Tick,
         )
         .unwrap()
@@ -419,6 +424,7 @@ fn every_explore_child_the_runner_starts_counts_once_toward_the_churn_cap() {
                 reason: "plan complete?",
                 causes: &[],
             },
+            |_, _| None,
             Actor::Tick,
         )
         .unwrap()

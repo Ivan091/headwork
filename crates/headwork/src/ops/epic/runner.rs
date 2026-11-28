@@ -295,6 +295,7 @@ fn add_replan(
             reason: &trigger.reason(),
             causes: &causes,
         },
+        |project, kind| child_skip(env.config, &epic.draft.project, project, kind),
         env.actor,
     )?;
     if added.is_some() {

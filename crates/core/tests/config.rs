@@ -1083,10 +1083,18 @@ fn epics_defaults_parse_and_any_value_is_taken() {
         vec!["code".to_owned(), "explore".to_owned()],
         "default kinds"
     );
-    let kinds = format!("{base}\n[epics]\nkinds = [\"code\", \"scene\"]\n");
+    let no_explore = format!("{base}\n[epics]\nkinds = [\"code\"]\n");
+    assert!(
+        matches!(
+            Config::parse(&no_explore, "no explore").unwrap_err(),
+            ConfigError::EpicsWithoutExplore
+        ),
+        "a kinds list without explore is refused"
+    );
+    let kinds = format!("{base}\n[epics]\nkinds = [\"code\", \"scene\", \"explore\"]\n");
     assert_eq!(
         Config::parse(&kinds, "kinds").unwrap().epics.kinds,
-        vec!["code".to_owned(), "scene".to_owned()]
+        vec!["code".to_owned(), "scene".to_owned(), "explore".to_owned()]
     );
     let unknown = format!("{base}\n[epics]\nmax_children = 1\n");
     assert!(Config::parse(&unknown, "unknown").is_err(), "unknown key");

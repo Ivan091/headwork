@@ -623,3 +623,31 @@ fn a_block_note_from_an_error_is_one_short_line_the_status_tag_holds() {
         BLOCK_NOTE_CHARS
     );
 }
+
+#[test]
+fn an_explore_child_that_can_never_start_holds_no_trigger() {
+    let lost = EpicChild {
+        block_event: Some(60),
+        ..child(2, blocked(R::TaskLost))
+    };
+    let users = EpicChild {
+        agent: false,
+        ..explore(3, BacklogStatus::Backlog)
+    };
+    let refused = EpicChild {
+        skip: Some("kind refused".to_owned()),
+        ..explore(4, BacklogStatus::Backlog)
+    };
+    let later = EpicChild {
+        not_before: Some(date("2026-12-24")),
+        ..explore(5, BacklogStatus::Backlog)
+    };
+    for holder in [users, refused, later] {
+        let id = holder.id;
+        let step = epic_step(&facts(vec![lost.clone(), holder]), &LIMITS);
+        assert!(
+            matches!(&step, EpicStep::Replan(ReplanTrigger::Blocked(causes)) if causes[0].child == 2),
+            "#{id}: {step:?}"
+        );
+    }
+}

@@ -6,14 +6,13 @@
 
 use headwork_core::backlog::{
     BacklogActor, BacklogDraft, BacklogItem, BacklogOwner, BacklogStatus, BlockReason, EpicChild,
-    EpicFacts, ItemKind, ItemStatus, LinkedTask, Target, holds_triggers,
+    EpicFacts, ItemKind, LinkedTask, Target, holds_triggers,
 };
 use headwork_core::{Actor, EXPLORE_KIND};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 
 use crate::backlog::{
-    BacklogFilter, BacklogMove, EVENT_BACKLOG_MOVED, ItemShape, add_shaped, check, load, today,
-    write_move,
+    BacklogMove, EVENT_BACKLOG_MOVED, ItemShape, add_shaped, check, load, today, write_move,
 };
 use crate::queries::insert_event;
 use crate::{NOW, Store, StoreError, TaskId};
@@ -134,19 +133,46 @@ fn children_in(conn: &Connection, epic: i64, status: &str) -> Result<(usize, usi
     Ok((explore, kinds.len() - explore))
 }
 
-/// How many explore children of `epic` hold its re-plan triggers ([`holds_triggers`]).
-fn trigger_holders(conn: &Connection, epic: i64) -> Result<usize, StoreError> {
-    let rows: Vec<(Option<String>, String)> = conn
-        .prepare("SELECT task_kind, status FROM backlog_items WHERE parent_id = ?1")?
-        .query_map(params![epic], |row| Ok((row.get(0)?, row.get(1)?)))?
+/// The facts of `epic`'s step, read on `conn` ([`Store::epic_facts`]).
+fn gather(
+    conn: &Connection,
+    epic: i64,
+    skip: &impl Fn(&str, Option<&str>) -> Option<String>,
+) -> Result<EpicFacts, StoreError> {
+    let item = load(conn, epic)?;
+    let ids: Vec<i64> = conn
+        .prepare("SELECT id FROM backlog_items WHERE parent_id = ?1 ORDER BY position, id")?
+        .query_map(params![epic], |row| row.get(0))?
         .collect::<Result<_, _>>()?;
-    let mut held = 0;
-    for (kind, status) in rows {
-        if holds_triggers(is_explore(kind.as_deref()), status.parse::<ItemStatus>()?) {
-            held += 1;
-        }
+    let mut children = Vec::with_capacity(ids.len());
+    for id in ids {
+        let child = load(conn, id)?;
+        let blocked = child.draft.status.block().is_some();
+        let block_event = if blocked {
+            latest_block_event(conn, child.id)?
+        } else {
+            None
+        };
+        let kind = task_kind(conn, child.id)?;
+        children.push(EpicChild {
+            id: child.id,
+            explore: is_explore(kind.as_deref()),
+            agent: child.draft.owner == BacklogOwner::Agent,
+            not_before: child.draft.not_before.clone(),
+            skip: skip(&child.draft.project, kind.as_deref()),
+            block_replanned: blocked && block_replanned(conn, child.id, block_event)?,
+            block_event,
+            text: child.draft.text,
+            status: child.draft.status,
+        });
     }
-    Ok(held)
+    Ok(EpicFacts {
+        epic,
+        explorer_live: explorer_live(conn, &item)?,
+        children,
+        replans: counted_replans(conn, epic)?,
+        today: today(conn)?,
+    })
 }
 
 impl Store {
@@ -162,39 +188,7 @@ impl Store {
         epic: i64,
         skip: impl Fn(&str, Option<&str>) -> Option<String>,
     ) -> Result<EpicFacts, StoreError> {
-        let item = load(&self.conn, epic)?;
-        let filter = BacklogFilter {
-            epic: Some(epic),
-            ..BacklogFilter::default()
-        };
-        let mut children = Vec::new();
-        for child in self.backlog_items(&filter)? {
-            let blocked = child.draft.status.block().is_some();
-            let block_event = if blocked {
-                latest_block_event(&self.conn, child.id)?
-            } else {
-                None
-            };
-            let kind = task_kind(&self.conn, child.id)?;
-            children.push(EpicChild {
-                id: child.id,
-                explore: is_explore(kind.as_deref()),
-                agent: child.draft.owner == BacklogOwner::Agent,
-                not_before: child.draft.not_before.clone(),
-                skip: skip(&child.draft.project, kind.as_deref()),
-                block_replanned: blocked && block_replanned(&self.conn, child.id, block_event)?,
-                block_event,
-                text: child.draft.text,
-                status: child.draft.status,
-            });
-        }
-        Ok(EpicFacts {
-            epic,
-            explorer_live: explorer_live(&self.conn, &item)?,
-            children,
-            replans: counted_replans(&self.conn, epic)?,
-            today: today(&self.conn)?,
-        })
+        gather(&self.conn, epic, &skip)
     }
 
     /// Claims child `child` for a start: in one immediate transaction it reads the child again and moves it from the
@@ -275,7 +269,7 @@ impl Store {
     /// Adds a re-plan child to an epic and records one `epic_replans` row per cause (one with no cause for "plan
     /// complete?"), logging `backlog-added` and `epic-replan`, in one immediate transaction. Adds nothing and returns
     /// `None` when the epic is not in progress or an explore child of it holds the triggers (in the backlog or in
-    /// progress, [`holds_triggers`]: another runner added one).
+    /// progress, [`holds_triggers`] with `skip` as the runner's refusal: another runner added one).
     ///
     /// # Errors
     ///
@@ -284,13 +278,21 @@ impl Store {
     pub fn add_epic_replan(
         &mut self,
         replan: &NewReplan<'_>,
+        skip: impl Fn(&str, Option<&str>) -> Option<String>,
         by: Actor,
     ) -> Result<Option<BacklogItem>, StoreError> {
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let epic = load(&tx, replan.epic)?;
-        if epic.draft.status != BacklogStatus::InProgress || trigger_holders(&tx, replan.epic)? > 0
+        if epic.draft.status != BacklogStatus::InProgress {
+            return Ok(None);
+        }
+        let facts = gather(&tx, replan.epic, &skip)?;
+        if facts
+            .children
+            .iter()
+            .any(|child| holds_triggers(child, &facts.today))
         {
             return Ok(None);
         }
