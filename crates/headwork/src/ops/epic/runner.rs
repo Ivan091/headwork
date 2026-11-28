@@ -10,7 +10,7 @@ use headwork_core::backlog::{
     BacklogActor, BacklogDraft, BacklogItem, BacklogOwner, BacklogStatus, BlockReason, ChildBrief,
     EpicLimits, EpicStep, ItemKind, ItemStatus, ReplanBrief, ReplanTrigger, Target,
     block_note_from_error, child_brief, child_refusal, child_slug, epic_step, replan_brief,
-    runner_brief,
+    replan_stuck_note, runner_brief,
 };
 use headwork_core::flags::review_from_number;
 use headwork_core::{
@@ -177,6 +177,15 @@ fn run_epic(
         };
         match epic_step(&facts, &limits) {
             EpicStep::Hold => return Ok(()),
+            EpicStep::ReplanRefused { reason } => {
+                if store
+                    .block_epic_replan_refused(epic.id, &replan_stuck_note(&reason), env.actor)?
+                    .is_some()
+                {
+                    drop(export_after(store, env));
+                }
+                return Ok(());
+            }
             EpicStep::Churn { replans } => {
                 if store
                     .block_epic_churn(epic.id, replans, env.actor)?
@@ -480,8 +489,9 @@ const NEVER_LINKED: &str = "claimed but never linked";
 /// task named for it (`e<epic>-<child>`, `-<words>`, `-2`), else blocked `task_lost` as [`NEVER_LINKED`].
 fn reconcile(store: &mut Store, env: &Env<'_>, epic: i64, failed: &mut bool) -> Result<()> {
     for id in store.stale_epic_claims(epic, CLAIM_GRACE_S)? {
-        let project = store.backlog_item(id)?.draft.project;
-        let task = store.live_task_with_slug_prefix(&project, &format!("e{epic}-{id}"))?;
+        let child = store.backlog_item(id)?;
+        let base = child_slug(epic, id, &child.draft.text);
+        let task = store.live_task_runner_named(&child.draft.project, &base)?;
         let moved = match task {
             Some(task) => link(store, env, id, task),
             None => lost(store, env, id, NEVER_LINKED),

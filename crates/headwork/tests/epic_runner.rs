@@ -744,7 +744,9 @@ const OTHER_PROJECTS: &str = "[project.broken]\nmain = \"@DIR@/missing\"\nworktr
     worktree_remove = \"builtin\"\nworktree_path = \"{main}-{slug}\"\ndeliver = \"pr\"\nmerge = \"deliver\"\n\
     allowed_repos = [\"acme/broken\"]\n\n[project.solo]\nmain = \"@DIR@/demo\"\nworktree_new = \"builtin\"\n\
     worktree_remove = \"builtin\"\nworktree_path = \"{main}-{slug}\"\ndeliver = \"pr\"\nmerge = \"deliver\"\n\
-    allowed_repos = [\"acme/solo\"]\nmain_only = [\"code\"]\n\n[project.wide]\nmain = \"@DIR@/demo\"\n\
+    allowed_repos = [\"acme/solo\"]\nmain_only = [\"code\"]\n\n[project.lonely]\nmain = \"@DIR@/demo\"\n\
+    worktree_new = \"builtin\"\nworktree_remove = \"builtin\"\nworktree_path = \"{main}-{slug}\"\ndeliver = \"pr\"\n\
+    merge = \"deliver\"\nallowed_repos = [\"acme/lonely\"]\nmain_only = [\"explore\"]\n\n[project.wide]\nmain = \"@DIR@/demo\"\n\
     worktree_new = \"builtin\"\nworktree_remove = \"builtin\"\nworktree_path = \"{main}-{slug}\"\ndeliver = \"pr\"\n\
     merge = \"deliver\"\nallowed_repos = [\"acme/wide\"]\nextra_writable = [{ path = \"@DIR@/shared\" }]\n\n\
     [project.narrow]\nmain = \"@DIR@/demo\"\nworktree_new = \"builtin\"\nworktree_remove = \"builtin\"\n\
@@ -907,4 +909,73 @@ fn reconcile_leaves_a_hand_moved_child_alone_and_reads_only_the_newest_move() {
         BacklogStatus::InProgress,
         "the newest move into in_progress, the user's respawn, decides, not the old claim"
     );
+}
+
+#[test]
+fn a_re_plan_that_could_never_start_blocks_the_epic_with_its_reason() {
+    let mut rig = world_with("max_parallel = 2\n", OTHER_PROJECTS);
+    let epic = rig.epic_in("lonely", "Lonely epic");
+    let piece = rig.child(epic, "Lonely piece", &[]);
+    rig.move_to(piece, "lonely");
+    rig.pump();
+    assert_eq!(rig.status(piece), BacklogStatus::InProgress);
+    rig.drop_child_task(piece);
+    let children = rig.children(epic).len();
+    rig.pump();
+    assert_eq!(rig.children(epic).len(), children, "no re-plan child added");
+    let block = rig.status(epic).block().cloned().unwrap();
+    assert_eq!(block.reason, BlockReason::Decision);
+    let note = block.note.unwrap();
+    assert!(
+        note.starts_with("re-plan cannot start: ") && note.contains("main-only"),
+        "{note}"
+    );
+    assert_eq!(rig.events("epic-replan-refused").len(), 1);
+}
+
+#[test]
+fn reconcile_links_only_a_task_with_the_runner_s_own_name() {
+    let mut rig = world_with("max_parallel = 0\n", "");
+    let epic = rig.epic("Named epic");
+    let piece = rig.child(epic, "Named piece", &[]);
+    let claim = rig.store.claim_epic_child(piece, 0, Actor::Tick).unwrap();
+    assert!(matches!(claim, headwork_store::EpicClaim::Claimed(_)));
+    let brief = rig.home.root().join("longer.md");
+    std::fs::write(&brief, "Goal: longer").unwrap();
+    let env = Env {
+        home: &rig.home,
+        config: &rig.config,
+        host: &rig.host,
+        exe: Path::new(EXE),
+        actor: Actor::Tick,
+    };
+    let request = headwork::ops::spawn::SpawnRequest {
+        request: headwork_core::TaskRequest {
+            project: headwork_core::ProjectName::new("demo").unwrap(),
+            slug: headwork_core::Slug::new(format!("e{epic}-{piece}-named-piece-by-hand")).unwrap(),
+            kind: "code".to_owned(),
+            model: None,
+            effort: None,
+            in_main: false,
+            keep: false,
+            close: headwork_core::CloseMode::Confirm,
+            review: None,
+            decision: None,
+        },
+        brief: &brief,
+        depends_on: None,
+        permission_mode: headwork_core::PermissionMode::Auto,
+        allow_ask: &[],
+        epic: None,
+    };
+    headwork::ops::spawn::spawn(&mut rig.store, &env, &request).unwrap();
+    rig.backdate_claim(piece);
+    rig.pump();
+    assert_eq!(
+        rig.task_of(piece),
+        None,
+        "a hand-spawned task with a longer slug is not the runner's"
+    );
+    let block = rig.status(piece).block().cloned().unwrap();
+    assert_eq!(block.note.as_deref(), Some("claimed but never linked"));
 }

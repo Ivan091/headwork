@@ -21,6 +21,10 @@ use crate::{NOW, Store, StoreError, TaskId};
 /// The event of a re-plan child the runner added (`epic`, `child`, `reason`, `causes`).
 pub const EVENT_EPIC_REPLAN: &str = "epic-replan";
 
+/// The event of an epic the runner blocked for the user's decision because its re-plan could never start (`epic`,
+/// `note`).
+pub const EVENT_EPIC_REPLAN_REFUSED: &str = "epic-replan-refused";
+
 /// The event of an epic the runner blocked for the user's decision after too many re-plans (`epic`, `replans`).
 pub const EVENT_EPIC_CHURN: &str = "epic-churn";
 
@@ -181,6 +185,7 @@ fn gather(
         explorer_live: explorer_live(conn, &item)?,
         children,
         replans: counted_replans(conn, epic)?,
+        replan_refusal: skip(&item.draft.project, Some(EXPLORE_KIND)),
         today: today(conn)?,
     })
 }
@@ -350,6 +355,49 @@ impl Store {
         Ok(Some(child))
     }
 
+    /// Blocks an epic in progress for the user's decision with `note` because its due re-plan could never start, and logs
+    /// `epic-replan-refused`, in one immediate transaction. Returns `None` when the epic is no longer in progress.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError::UnknownBacklogItem`] when there is no such item, [`StoreError::BacklogRefused`] when the guard
+    /// refuses, or a read or write error.
+    pub fn block_epic_replan_refused(
+        &mut self,
+        epic: i64,
+        note: &str,
+        by: Actor,
+    ) -> Result<Option<BacklogItem>, StoreError> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let item = load(&tx, epic)?;
+        if item.draft.status != BacklogStatus::InProgress {
+            return Ok(None);
+        }
+        let request = BacklogMove::new(
+            Target::Blocked {
+                reason: BlockReason::Decision,
+                note: Some(note.to_owned()),
+            },
+            BacklogActor::Headwork,
+            by,
+            true,
+        );
+        let step = check(&tx, &item, &request)?;
+        let blocked = write_move(&tx, &item, &step, &request)?;
+        insert_event(
+            &tx,
+            by,
+            None,
+            None,
+            EVENT_EPIC_REPLAN_REFUSED,
+            &serde_json::json!({ "epic": epic, "note": note }),
+        )?;
+        tx.commit()?;
+        Ok(Some(blocked))
+    }
+
     /// Blocks an epic in progress for the user's decision after `replans` re-plans (note `epic-churn: <n> re-plans`),
     /// clears its counted `epic_replans` rows and logs `epic-churn`, in one immediate transaction. Returns `None` when the
     /// epic is no longer in progress (another runner blocked it first).
@@ -450,27 +498,37 @@ impl Store {
             .collect::<Result<_, _>>()?)
     }
 
-    /// The newest live task of `project` whose slug is `prefix` or starts with `<prefix>-`, matched case-sensitively
-    /// (`GLOB`): the task the runner named for a child (`e<epic>-<child>`).
+    /// The newest live task of `project` whose slug is exactly a name the runner gives: `base` (`child_slug`), or `base`
+    /// with a `-<number>` suffix the runner adds when the name was taken. Case-sensitive; a longer slug a user chose
+    /// does not match.
     ///
     /// # Errors
     ///
     /// Returns a read error.
-    pub fn live_task_with_slug_prefix(
+    pub fn live_task_runner_named(
         &self,
         project: &str,
-        prefix: &str,
+        base: &str,
     ) -> Result<Option<TaskId>, StoreError> {
-        Ok(self
+        let rows: Vec<(i64, String)> = self
             .conn
-            .query_row(
-                "SELECT id FROM tasks WHERE project = ?1 AND (slug = ?2 OR slug GLOB ?2 || '-*')
-                 AND state NOT IN ('closed', 'dropped', 'failed') ORDER BY id DESC LIMIT 1",
-                params![project, prefix],
-                |row| row.get(0),
-            )
-            .optional()?
-            .map(TaskId))
+            .prepare(
+                "SELECT id, slug FROM tasks WHERE project = ?1 AND (slug = ?2 OR slug GLOB ?2 || '-[0-9]*')
+                 AND state NOT IN ('closed', 'dropped', 'failed') ORDER BY id DESC",
+            )?
+            .query_map(params![project, base], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect::<Result<_, _>>()?;
+        Ok(rows
+            .into_iter()
+            .find(|(_, slug)| {
+                slug.strip_prefix(base).is_some_and(|rest| {
+                    rest.is_empty()
+                        || rest
+                            .strip_prefix('-')
+                            .is_some_and(|number| number.bytes().all(|byte| byte.is_ascii_digit()))
+                })
+            })
+            .map(|(id, _)| TaskId(id)))
     }
 
     /// Whether the runner already logged `error` for `epic` and `child` since the epic's last error-free pass, so it is

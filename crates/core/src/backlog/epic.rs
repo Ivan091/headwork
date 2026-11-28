@@ -332,6 +332,9 @@ pub struct EpicFacts {
     pub children: Vec<EpicChild>,
     /// Its re-plans counted since the last churn block (`epic_replans` rows not cleared).
     pub replans: u32,
+    /// Why a re-plan child (kind `explore`, the epic's project) could not start, when [`child_refusal`] refuses it:
+    /// `explore` main-only in the project, or an `extra_writable` entry covering it.
+    pub replan_refusal: Option<String>,
     /// Today.
     pub today: BacklogDate,
 }
@@ -363,11 +366,23 @@ pub enum EpicStep {
     },
     /// Add a re-plan child for this trigger and start it.
     Replan(ReplanTrigger),
+    /// A re-plan is due but its child could never start ([`EpicFacts::replan_refusal`]): block the epic for the user's
+    /// decision with the note [`replan_stuck_note`] instead of adding it.
+    ReplanRefused {
+        /// Why the re-plan child could not start.
+        reason: String,
+    },
     /// The epic has had `max_replans` re-plans: block it for the user's decision instead.
     Churn {
         /// The counted re-plans.
         replans: u32,
     },
+}
+
+/// The block note of an epic whose due re-plan could never start: `re-plan cannot start: <reason>`, one line.
+#[must_use]
+pub fn replan_stuck_note(reason: &str) -> String {
+    block_note_from_error(&format!("re-plan cannot start: {reason}"))
 }
 
 /// The task kind of a child whose plan names none.
@@ -518,6 +533,12 @@ pub fn epic_step(facts: &EpicFacts, limits: &EpicLimits) -> EpicStep {
         return EpicStep::Hold;
     }
     if let Some(trigger) = trigger(facts) {
+        if let Some(reason) = &facts.replan_refusal {
+            drop(trigger);
+            return EpicStep::ReplanRefused {
+                reason: reason.clone(),
+            };
+        }
         if limits.max_replans != 0 && facts.replans >= limits.max_replans {
             return EpicStep::Churn {
                 replans: facts.replans,

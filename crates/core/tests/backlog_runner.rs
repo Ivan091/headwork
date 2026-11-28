@@ -50,6 +50,7 @@ fn facts(children: Vec<EpicChild>) -> EpicFacts {
         explorer_live: false,
         children,
         replans: 0,
+        replan_refusal: None,
         today: date("2026-11-28"),
     }
 }
@@ -661,4 +662,36 @@ fn a_ready_explore_child_at_max_replans_churns_instead_of_starting() {
         ..LIMITS
     };
     assert_eq!(epic_step(&chain, &unlimited), run(&[3]), "0 is no limit");
+}
+
+#[test]
+fn a_re_plan_that_could_never_start_blocks_the_epic_instead() {
+    use headwork_core::backlog::replan_stuck_note;
+    let refusal = Some("kind `explore` is main-only in the child's project".to_owned());
+    let lost = EpicChild {
+        block_event: Some(70),
+        ..child(2, blocked(R::TaskLost))
+    };
+    for children in [vec![lost.clone()], vec![child(3, BacklogStatus::Done)]] {
+        let mut stuck = facts(children);
+        stuck.replan_refusal.clone_from(&refusal);
+        assert_eq!(
+            epic_step(&stuck, &LIMITS),
+            EpicStep::ReplanRefused {
+                reason: refusal.clone().unwrap()
+            }
+        );
+    }
+    let mut running = facts(vec![lost, child(4, BacklogStatus::Backlog)]);
+    running.replan_refusal.clone_from(&refusal);
+    running.children[0].block_replanned = true;
+    assert_eq!(
+        epic_step(&running, &LIMITS),
+        run(&[4]),
+        "no trigger, no block: the rest runs"
+    );
+    assert_eq!(
+        replan_stuck_note("kind `explore` is main-only"),
+        "re-plan cannot start: kind `explore` is main-only"
+    );
 }
