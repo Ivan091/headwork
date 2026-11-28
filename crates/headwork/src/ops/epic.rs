@@ -35,6 +35,9 @@ pub const PLAN_DIR: &str = "epics";
 
 pub use headwork_core::backlog::DEFAULT_CHILD_KIND;
 
+/// The done note of a re-plan explorer's own child when it finishes the epic.
+pub const OWN_CHILD_NOTE: &str = "finished the epic";
+
 /// The refusal of a spin-up when no `[hooks] brief_writable` root can hold the plan notes.
 pub const NO_PLAN_PATH: &str = "epic-no-plan-path";
 
@@ -662,6 +665,10 @@ pub fn finish(
         );
     }
     let note = note.map(str::trim).filter(|note| !note.is_empty());
-    let item = store.move_backlog_item(explorer.epic, &explorer.moving(env, Target::Done, note))?;
+    let item = store.finish_epic_with_own_child(
+        explorer.epic,
+        &explorer.moving(env, Target::Done, note),
+        OWN_CHILD_NOTE,
+    )?;
     Ok(changed(store, env, &[item]))
 }

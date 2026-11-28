@@ -453,10 +453,20 @@ fn a_plan_complete_re_plan_explorer_finishes_the_epic_though_its_own_child_is_op
     );
     assert!(!is_error, "{text}");
     assert_eq!(rig.status(epic), BacklogStatus::Done);
+    let own = rig.store.backlog_item(replan.id).unwrap();
+    assert_eq!(
+        own.draft.status,
+        BacklogStatus::Done,
+        "finished with the epic"
+    );
+    assert_eq!(own.draft.done_note.as_deref(), Some("finished the epic"));
+    rig.store
+        .drop_task(explorer.id, Actor::Orchestrator)
+        .unwrap();
     assert_eq!(
         rig.status(replan.id),
-        BacklogStatus::InProgress,
-        "its own child stays with its task until the task ends"
+        BacklogStatus::Done,
+        "its explorer's later end blocks nothing"
     );
 }
 

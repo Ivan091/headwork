@@ -1107,6 +1107,46 @@ impl Store {
         Ok(item)
     }
 
+    /// Finishes epic `epic` for its explorer (`request`, a move to done by the explorer with `actor_task`), and in the same
+    /// transaction every open child linked to that task, the re-plan explorer's own child, to done by headwork with the
+    /// note `child_note`: so a finished epic never keeps an open child its explorer's later end could block.
+    ///
+    /// # Errors
+    ///
+    /// As [`Store::move_backlog_item`]; nothing moves when one move is refused.
+    pub fn finish_epic_with_own_child(
+        &mut self,
+        epic: i64,
+        request: &BacklogMove<'_>,
+        child_note: &str,
+    ) -> Result<BacklogItem, StoreError> {
+        let tx = self.conn.transaction()?;
+        if let Some(own) = request.actor_task {
+            let own_children: Vec<i64> = tx
+                .prepare(
+                    "SELECT id FROM backlog_items WHERE parent_id = ?1 AND task_id = ?2
+                     AND status IN ('backlog', 'in_progress', 'blocked') ORDER BY id",
+                )?
+                .query_map(params![epic, own.0], |row| row.get(0))?
+                .collect::<Result<_, _>>()?;
+            let done = BacklogMove {
+                actor_task: Some(own),
+                ..BacklogMove::new(Target::Done, BacklogActor::Headwork, request.by, true)
+                    .with_reason(Some(child_note))
+            };
+            for id in own_children {
+                let child = load(&tx, id)?;
+                let step = check(&tx, &child, &done)?;
+                write_move(&tx, &child, &step, &done)?;
+            }
+        }
+        let before = load(&tx, epic)?;
+        let step = check(&tx, &before, request)?;
+        let item = write_move(&tx, &before, &step, request)?;
+        tx.commit()?;
+        Ok(item)
+    }
+
     /// Makes `item` depend on `dep` and logs `backlog-depended`; an item in the backlog is blocked for `depends` in the same
     /// transaction while `dep` is not done.
     ///
