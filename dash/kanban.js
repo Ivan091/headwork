@@ -505,16 +505,7 @@
     setBoard: (value) => {
       board = value;
     },
-    setGroupByEpic: (value) => {
-      groupByEpic = value;
-    },
-    setCap: (key, value) => {
-      caps[key] = value;
-    },
-    visibleSets,
-    laneField,
-    lanes,
-    capCell,
+    render,
   };
 
   document.addEventListener("dash-change", schedule);
