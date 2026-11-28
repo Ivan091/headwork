@@ -315,10 +315,11 @@ struct SpawnFailure {
 
 /// Claims child `id`, spawns its task and links it. Returns whether a task now holds the child.
 ///
-/// A spawn that fails after its task row exists (the brief written, the queue pumped) links the child to that task, so
-/// the task's lifecycle settles it; with no row, or a task already over, the child is blocked `task_lost`. The spawn
-/// error is logged with the child either way, and a link or block that fails is logged with it and left to
-/// [`reconcile`].
+/// A spawn can fail after its task row exists, at any later step of `spawn_shaped`. The child is linked to that task only
+/// when the task is whole ([`whole`]: its brief file written and, for an explore task, its epic recorded), so the
+/// task's lifecycle settles it; a half-made task is dropped through the store's own transition, so it never starts,
+/// and the child is blocked `task_lost`, as with no row or a task already over. The spawn error is logged with the
+/// child either way, and a link or block that fails is logged with it and left to [`reconcile`].
 fn start_child(
     store: &mut Store,
     env: &Env<'_>,
@@ -337,10 +338,26 @@ fn start_child(
             settle(store, env, (epic.id, id), Some(task), None, failed)
         }
         Err(failure) => {
-            let task = failure
+            let found = failure
                 .name
                 .as_deref()
                 .and_then(|name| store.find_task(name).ok().flatten());
+            let task = match found {
+                Some(task) if !is_over(task.state) && !whole(&task) => {
+                    if let Err(error) = store.drop_task(task.id, env.actor) {
+                        log_error(
+                            store,
+                            env,
+                            Some(epic.id),
+                            Some(id),
+                            &format!("dropping the half-made task {}: {error}", task.name),
+                            failed,
+                        );
+                    }
+                    None
+                }
+                other => other,
+            };
             settle(
                 store,
                 env,
@@ -353,6 +370,13 @@ fn start_child(
     };
     drop(export_after(store, env));
     Ok(held)
+}
+
+/// Whether a task a failed spawn left is whole enough to run: its brief file exists and, for an explore task, its epic
+/// is recorded (without it the explorer has no `plan_*` tools).
+fn whole(task: &Task) -> bool {
+    std::path::Path::new(&task.brief_path).is_file()
+        && (task.kind != EXPLORE_KIND || task.epic.is_some())
 }
 
 const fn is_over(state: TaskState) -> bool {

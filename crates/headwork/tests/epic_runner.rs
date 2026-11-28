@@ -536,7 +536,7 @@ fn a_spawn_that_fails_before_its_task_exists_blocks_the_child_and_logs_the_error
 }
 
 #[test]
-fn a_spawn_that_fails_after_its_task_exists_links_the_child_to_that_task() {
+fn a_spawn_that_fails_after_its_task_exists_drops_the_half_made_task_and_blocks_the_child() {
     let mut rig = world();
     let epic = rig.epic("Half failing epic");
     let piece = rig.child(epic, "Row piece", &[]);
@@ -546,9 +546,20 @@ fn a_spawn_that_fails_after_its_task_exists_links_the_child_to_that_task() {
     );
     std::fs::create_dir_all(rig.home.brief_path(&name)).unwrap();
     rig.pump();
-    let task = rig.task_of(piece).unwrap();
-    assert_eq!(task.name.to_string(), name.to_string());
-    assert_eq!(rig.status(piece), BacklogStatus::InProgress);
+    assert_eq!(
+        rig.task_of(piece),
+        None,
+        "never linked to the half-made task"
+    );
+    let task = rig.store.find_task(&name.to_string()).unwrap().unwrap();
+    assert_eq!(
+        task.state,
+        TaskState::Dropped,
+        "dropped through its transition, so it never starts"
+    );
+    let block = rig.status(piece).block().cloned().unwrap();
+    assert_eq!(block.reason, BlockReason::TaskLost);
+    assert!(block.note.unwrap().starts_with("spawn failed"));
     let errors = rig.events("epic-runner-error");
     assert!(
         errors
