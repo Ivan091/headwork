@@ -47,7 +47,7 @@ pub struct ResumeFacts {
     pub standing: ResumeStanding,
     /// Its linked task.
     pub task: LinkedState,
-    /// Whether the task it lost was dropped on purpose.
+    /// Whether the task it lost was dropped on purpose (a recorded drop, whatever the task became after).
     pub task_dropped: bool,
 }
 

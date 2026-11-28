@@ -650,8 +650,9 @@ items, then "and N more"; when the store cannot be read it says so, with the err
    current park has not been resumed, even when an earlier resume failed half-way and left the machine `resuming`; since
    this resume began when there is no such park; `Store::items_lost_since`, by the item's newest block `backlog-moved`
    event) follows decision D3: an epic child, or an
-   item with a stored brief, whose `respawns` is 0 is respawned once, unless its lost task was dropped (`TaskState::Dropped`:
-   on purpose, by the user or the orchestrator): it then stays blocked, is listed as "its task was dropped on purpose; not
+   item with a stored brief, whose `respawns` is 0 is respawned once, unless its lost task was dropped on purpose, by the user or
+   the orchestrator (the cause is the recorded drop, `Store::task_was_dropped`, an event of the task's transition to
+   `dropped`, not the task's state now: a drop moves on to closing and closed): it then stays blocked, is listed as "its task was dropped on purpose; not
    respawned" and keeps its `respawns`. A respawn covers a task that failed, or one that ended otherwise and was blocked
    by step 3. The brief is the child's runner brief or the stored
    one, with `## Before the restart` appended (the old task's handoff file and newest recap); the task is spawned through

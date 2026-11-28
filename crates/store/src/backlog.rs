@@ -18,7 +18,7 @@ use headwork_core::{Actor, TaskState};
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
 use serde::Serialize;
 
-use crate::queries::insert_event;
+use crate::queries::{EVENT_TRANSITION, insert_event};
 use crate::{NOW, Store, StoreError, Task, TaskId};
 
 /// The event of a new item.
@@ -1417,6 +1417,21 @@ impl Store {
         Ok(self.conn.query_row(
             "SELECT COALESCE(MAX(id), 0) FROM events WHERE at < ?1",
             params![at],
+            |row| row.get(0),
+        )?)
+    }
+
+    /// Whether `task` was ever dropped: a `drop` transition to `dropped` is logged, and stays whatever the task became
+    /// after (closing, closed).
+    ///
+    /// # Errors
+    ///
+    /// Returns a read error.
+    pub fn task_was_dropped(&self, task: TaskId) -> Result<bool, StoreError> {
+        Ok(self.conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM events WHERE task_id = ?1 AND type = ?2 AND json_valid(data)
+             AND json_extract(data, '$.to') = 'dropped')",
+            params![task.0, EVENT_TRANSITION],
             |row| row.get(0),
         )?)
     }

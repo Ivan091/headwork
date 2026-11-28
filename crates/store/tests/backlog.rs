@@ -1842,3 +1842,30 @@ fn an_event_mark_before_a_time_is_the_last_event_before_it_and_gates_the_items_l
     let newest = store.last_event_id().unwrap();
     assert_eq!(store.items_lost_since(newest).unwrap().len(), 0);
 }
+
+#[test]
+fn a_task_was_dropped_stays_true_after_it_closes_and_is_false_for_a_task_never_dropped() {
+    let (mut store, config) = store();
+    let dropped = task(&mut store, &config, "dropped");
+    let failed = task(&mut store, &config, "other");
+    assert!(!store.task_was_dropped(dropped.id).unwrap());
+    store.drop_task(dropped.id, Actor::Orchestrator).unwrap();
+    assert!(store.task_was_dropped(dropped.id).unwrap());
+    store
+        .transition(dropped.id, &Trigger::BeginClosing, Actor::Tick)
+        .unwrap();
+    store
+        .transition(
+            dropped.id,
+            &Trigger::Cleaned(CleanupFacts {
+                pane_gone: true,
+                processes_gone: true,
+                worktree: WorktreeEnd::Removed,
+            }),
+            Actor::Tick,
+        )
+        .unwrap();
+    assert_eq!(store.task(dropped.id).unwrap().state, TaskState::Closed);
+    assert!(store.task_was_dropped(dropped.id).unwrap());
+    assert!(!store.task_was_dropped(failed.id).unwrap());
+}

@@ -3432,3 +3432,43 @@ fn a_spawn_that_fails_after_its_task_row_exists_is_undone_counted_and_listed_as_
     assert_eq!(half_made.state, TaskState::Dropped);
     assert_eq!(event_data(&w, "backlog-respawned").len(), 1);
 }
+
+#[test]
+fn an_item_whose_task_was_dropped_and_closed_while_parked_is_not_respawned_either() {
+    use headwork_core::lifecycle::{CleanupFacts, WorktreeEnd};
+    let mut w = world("ask");
+    let item = backlog_item(&mut w, "Rake the leaves", Some("Goal: rake."));
+    let (task, session, _) = w.working("rake");
+    link_item(&mut w, item, &task);
+    let env = env!(w);
+    park(&mut w.store, &env, quick(200)).unwrap();
+    w.store.drop_task(task.id, Actor::User).unwrap();
+    w.store
+        .transition(task.id, &Trigger::BeginClosing, Actor::Tick)
+        .unwrap();
+    w.store
+        .transition(
+            task.id,
+            &Trigger::Cleaned(CleanupFacts {
+                pane_gone: true,
+                processes_gone: true,
+                worktree: WorktreeEnd::Removed,
+            }),
+            Actor::Tick,
+        )
+        .unwrap();
+    assert_eq!(
+        w.state(&task),
+        TaskState::Closed,
+        "the drop ran to its close"
+    );
+    let report = resume_report(&mut w, &[&session]);
+    assert!(report.backlog.respawned.is_empty(), "{:?}", report.backlog);
+    assert!(
+        report.backlog.blocked.iter().any(|entry| entry.item == item
+            && entry.why == headwork_core::backlog::NotRespawned::Dropped),
+        "{:?}",
+        report.backlog
+    );
+    assert_eq!(w.store.backlog_respawns(item).unwrap(), 0);
+}

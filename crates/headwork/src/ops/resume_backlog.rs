@@ -15,7 +15,7 @@ use headwork_core::backlog::{
     LinkedState, NotRespawned, Respawned, ResumeAction, ResumeFacts, ResumeStanding, StillBlocked,
     Target, block_note_from_error, resume_action,
 };
-use headwork_core::{PermissionMode, TaskRequest, TaskState};
+use headwork_core::{PermissionMode, TaskRequest};
 use headwork_store::{BacklogFilter, BacklogMove, Store, Task, TaskId};
 
 use super::Env;
@@ -206,7 +206,7 @@ fn settle_lost(
 ) -> Result<()> {
     let item = store.backlog_item(id)?;
     let dropped = match old_task {
-        Some(task) => store.task(task)?.state == TaskState::Dropped,
+        Some(task) => store.task_was_dropped(task)?,
         None => false,
     };
     let facts = facts(store, &item, ResumeStanding::Lost, dropped)?;
