@@ -1617,8 +1617,8 @@ mod tests {
             String::from_utf8_lossy(&reply.body)
         );
         let body: serde_json::Value = serde_json::from_slice(&reply.body).unwrap();
-        assert_eq!(body["columns"].as_array().unwrap().len(), 4, "four columns");
-        assert_eq!(body["columns"][0]["count"], 1, "one backlog item");
+        assert_eq!(body["columns"].as_array().unwrap().len(), 5, "five columns");
+        assert_eq!(body["columns"][0]["count"], 1, "one item waits for analysis");
         assert_eq!(body["lanes"][0]["key"], "project:demo", "lane");
         assert_eq!(body["unlinked"].as_array().unwrap().len(), 0, "no tasks");
     }
@@ -1642,7 +1642,7 @@ mod tests {
             ".kb-card.kind-cancelled .kb-text {\n  text-decoration: line-through;",
             "#board .chip.kind-done {\n  color: var(--blue);",
             "#board .chip.kind-cancelled {\n  color: var(--violet);",
-            "grid-template-columns: repeat(4, minmax(220px, 1fr));",
+            "grid-template-columns: repeat(5, minmax(220px, 1fr));",
         ] {
             assert!(
                 css.replace("\r\n", "\n").contains(rule),
