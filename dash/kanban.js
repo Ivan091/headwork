@@ -3,6 +3,7 @@
 (function () {
   const RELOAD_MS = 1000;
   const COLUMNS = {
+    analysis: "Analysis",
     backlog: "Backlog",
     in_progress: "In progress",
     blocked: "Blocked",
@@ -287,7 +288,7 @@
   function columnBody(column, lane, text) {
     const body = make("div", "kb-col");
     const mine = (card) => card.lane === lane && matches(card, text);
-    if (column.status === "in_progress") {
+    if (column.key === "in_progress") {
       for (const group of column.groups) {
         const cards = group.cards.filter(mine);
         if (!cards.length) {
@@ -311,8 +312,8 @@
     root.append(strip(text));
     const heads = make("div", "kb-grid kb-heads");
     for (const column of board.columns) {
-      const head = make("div", "kb-head status-" + column.status);
-      head.append(make("span", "", COLUMNS[column.status] + " "), make("span", "kb-count", String(column.count)));
+      const head = make("div", "kb-head status-" + column.key);
+      head.append(make("span", "", COLUMNS[column.key] + " "), make("span", "kb-count", String(column.count)));
       if (column.cancelled) {
         head.append(make("span", "kb-cancelled-count", " · " + column.cancelled + " cancelled"));
       }

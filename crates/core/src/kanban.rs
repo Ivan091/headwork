@@ -11,10 +11,35 @@ use serde::Serialize;
 
 use crate::TaskState;
 use crate::TaskStatus;
-use crate::backlog::{BacklogDate, BacklogItem, BacklogStatus, ItemKind, ItemStatus};
+use crate::backlog::{BacklogDate, BacklogItem, BacklogOwner, BacklogStatus, ItemKind, ItemStatus};
 
 /// The key of the group of In progress cards whose task is gone or never was.
 pub const NO_TASK: &str = "no-task";
+
+/// The key of the Analysis column, which holds the Backlog items no agent has analyzed yet.
+pub const ANALYSIS: &str = "analysis";
+
+/// The prefix of the note (any case) with which an agent marks an item analyzed without splitting it.
+pub const ANALYZED_NOTE: &str = "analyzed";
+
+/// Whether an item waits for an agent's analysis.
+///
+/// It does while it is a plain Backlog item of an agent owner with no epic, no task and no note starting with
+/// [`ANALYZED_NOTE`]. An item split into an epic's children has a parent, an epic is a lane, and an item
+/// owned by the user never lands here.
+#[must_use]
+pub fn needs_analysis(item: &BacklogItem) -> bool {
+    item.kind == ItemKind::Item
+        && item.draft.status == BacklogStatus::Backlog
+        && item.draft.owner == BacklogOwner::Agent
+        && item.parent.is_none()
+        && item.task.is_none()
+        && !item
+            .draft
+            .notes
+            .iter()
+            .any(|note| note.trim_start().to_lowercase().starts_with(ANALYZED_NOTE))
+}
 
 /// The review open on a task.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -147,9 +172,11 @@ pub struct Group {
     pub cards: Vec<Card>,
 }
 
-/// One column: an item status.
+/// One column: an item status, or Analysis.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Column {
+    /// [`ANALYSIS`] for the Analysis column, else the item status word.
+    pub key: &'static str,
     /// The item status.
     pub status: ItemStatus,
     /// How many items it holds, shown or not.
@@ -180,7 +207,7 @@ pub struct Lane {
 pub struct Kanban {
     /// The store's date.
     pub today: String,
-    /// The four columns, in order: Backlog, In progress, Blocked, and Done with Cancelled.
+    /// The five columns, in order: Analysis, Backlog, In progress, Blocked, and Done with Cancelled.
     pub columns: Vec<Column>,
     /// The lanes that hold a card, by name.
     pub lanes: Vec<Lane>,
@@ -310,13 +337,14 @@ pub fn build(
     }
     let lanes: Vec<Lane> = lanes.into_values().collect();
     let columns = [
-        ItemStatus::Backlog,
-        ItemStatus::InProgress,
-        ItemStatus::Blocked,
-        ItemStatus::Done,
+        (ANALYSIS, ItemStatus::Backlog),
+        ("backlog", ItemStatus::Backlog),
+        ("in_progress", ItemStatus::InProgress),
+        ("blocked", ItemStatus::Blocked),
+        ("done", ItemStatus::Done),
     ]
     .into_iter()
-    .map(|status| column(status, &cards, options))
+    .map(|(key, status)| column(key, status, &cards, options))
     .collect();
     let unlinked = tasks
         .iter()
@@ -399,11 +427,14 @@ fn card(
     }
 }
 
-fn column(status: ItemStatus, cards: &[Card], options: &Options) -> Column {
+fn column(key: &'static str, status: ItemStatus, cards: &[Card], options: &Options) -> Column {
     let mut mine: Vec<Card> = cards
         .iter()
         .filter(|card| {
             let kind = card.item.draft.status.kind();
+            if status == ItemStatus::Backlog {
+                return kind == status && (needs_analysis(&card.item) == (key == ANALYSIS));
+            }
             kind == status || (status == ItemStatus::Done && kind == ItemStatus::Cancelled)
         })
         .cloned()
@@ -446,6 +477,7 @@ fn column(status: ItemStatus, cards: &[Card], options: &Options) -> Column {
         ItemStatus::Backlog | ItemStatus::Blocked => {}
     }
     Column {
+        key,
         status,
         count,
         cards: mine,
@@ -499,7 +531,7 @@ mod tests {
                 project: project.to_owned(),
                 section: None,
                 text: format!("item {id}"),
-                notes: Vec::new(),
+                notes: vec!["analyzed: no split needed".to_owned()],
                 status,
                 owner: BacklogOwner::Agent,
                 added: None,
@@ -544,7 +576,7 @@ mod tests {
     }
 
     fn group(board: &Kanban, key: &str) -> Vec<i64> {
-        board.columns[1]
+        board.columns[2]
             .groups
             .iter()
             .find(|group| group.key == key)
@@ -584,7 +616,7 @@ mod tests {
                 &Options::default(),
             );
             assert_eq!(group(&board, key), vec![1], "{status}");
-            let drift = board.columns[1]
+            let drift = board.columns[2]
                 .groups
                 .iter()
                 .flat_map(|group| &group.cards)
@@ -614,7 +646,7 @@ mod tests {
         );
         assert_eq!(group(&board, NO_TASK), vec![1, 2], "both under no task");
         assert!(
-            board.columns[1].groups[6]
+            board.columns[2].groups[6]
                 .cards
                 .iter()
                 .all(|card| card.drift),
@@ -696,8 +728,8 @@ mod tests {
             &date("2026-11-28"),
             &Options::default(),
         );
-        assert_eq!(board.columns.len(), 4, "four columns");
-        let done = &board.columns[3];
+        assert_eq!(board.columns.len(), 5, "five columns");
+        let done = &board.columns[4];
         assert_eq!(done.status, ItemStatus::Done, "merged column");
         assert_eq!(
             (done.count, done.cards.len(), done.more, done.cancelled),
@@ -717,8 +749,8 @@ mod tests {
                 ..Options::default()
             },
         );
-        assert_eq!(few.columns[3].cards.len(), 2, "one of each kind");
-        assert_eq!(few.columns[3].more, 25, "the rest counted");
+        assert_eq!(few.columns[4].cards.len(), 2, "one of each kind");
+        assert_eq!(few.columns[4].more, 25, "the rest counted");
     }
 
     #[test]
@@ -738,14 +770,14 @@ mod tests {
             &date("2026-11-28"),
             &Options::default(),
         );
-        let ids: Vec<i64> = board.columns[0]
+        let ids: Vec<i64> = board.columns[1]
             .cards
             .iter()
             .map(|card| card.item.id)
             .collect();
         assert_eq!(ids, vec![2, 1], "held last");
-        assert!(board.columns[0].cards[1].held, "held flag");
-        assert_eq!(board.columns[2].cards.len(), 1, "blocked column");
+        assert!(board.columns[1].cards[1].held, "held flag");
+        assert_eq!(board.columns[3].cards.len(), 1, "blocked column");
     }
 
     #[test]
@@ -770,7 +802,7 @@ mod tests {
         );
         assert_eq!(all.waiting, vec![2], "waiting passed on");
         assert!(
-            all.columns[0]
+            all.columns[1]
                 .cards
                 .iter()
                 .any(|card| card.item.id == 2 && card.waiting),
@@ -788,7 +820,7 @@ mod tests {
             },
         );
         assert_eq!(one.lanes.len(), 1, "one lane");
-        assert_eq!(one.columns[0].count, 1, "one card");
+        assert_eq!(one.columns[1].count, 1, "one card");
     }
 
     fn epic(id: i64, project: &str) -> BacklogItem {
@@ -915,7 +947,7 @@ mod tests {
         );
         assert_eq!(board.lanes.len(), 1, "one lane");
         assert_eq!(board.lanes[0].key, "epic:1", "the epic's lane");
-        assert_eq!(board.columns[0].count, 1, "the child shows");
+        assert_eq!(board.columns[1].count, 1, "the child shows");
     }
 
     #[test]
@@ -935,7 +967,7 @@ mod tests {
             &date("2026-11-28"),
             &Options::default(),
         );
-        let labels: Vec<(i64, ItemStatus)> = board.columns[0].cards[0]
+        let labels: Vec<(i64, ItemStatus)> = board.columns[1].cards[0]
             .deps
             .iter()
             .map(|dep| (dep.id, dep.status))
@@ -945,6 +977,57 @@ mod tests {
             vec![(2, ItemStatus::Done), (3, ItemStatus::InProgress)],
             "gone item left out"
         );
+    }
+
+    fn ids(column: &Column) -> Vec<i64> {
+        column.cards.iter().map(|card| card.item.id).collect()
+    }
+
+    fn build_of(items: &[BacklogItem]) -> Kanban {
+        build(
+            items,
+            &[],
+            &[],
+            &BTreeMap::new(),
+            &date("2026-11-28"),
+            &Options::default(),
+        )
+    }
+
+    #[test]
+    fn an_unanalyzed_agent_item_lands_in_analysis_and_leaves_it_by_marker_owner_epic_or_task() {
+        let mut raw = item(1, "headwork", BacklogStatus::Backlog, None);
+        raw.draft.notes.clear();
+        let mut marked = raw.clone();
+        marked.id = 2;
+        marked.draft.notes = vec!["  Analyzed: small, no split".to_owned()];
+        let mut mine = raw.clone();
+        mine.id = 3;
+        mine.draft.owner = BacklogOwner::User;
+        let mut split = raw.clone();
+        split.id = 4;
+        split.parent = Some(9);
+        let mut epic_item = raw.clone();
+        epic_item.id = 9;
+        epic_item.kind = ItemKind::Epic;
+        let mut linked = raw.clone();
+        linked.id = 5;
+        linked.task = Some(LinkedTask {
+            id: 7,
+            name: "headwork-t7".to_owned(),
+            state: TaskState::Working,
+        });
+        let mut started = raw.clone();
+        started.id = 6;
+        started.draft.status = BacklogStatus::InProgress;
+        let board = build_of(&[raw, marked, mine, split, epic_item, linked, started]);
+        assert_eq!(board.columns[0].key, ANALYSIS, "first column");
+        assert_eq!(ids(&board.columns[0]), vec![1], "only the raw item waits");
+        assert_eq!(board.columns[0].count, 1, "analysis count");
+        let mut backlog = ids(&board.columns[1]);
+        backlog.sort_unstable();
+        assert_eq!(backlog, vec![2, 3, 4, 5], "the rest of Backlog");
+        assert_eq!(board.columns[1].key, "backlog", "backlog key");
     }
 
     mod every_item_once {
@@ -967,7 +1050,11 @@ mod tests {
                             3 => BacklogStatus::Done,
                             _ => BacklogStatus::Cancelled,
                         };
-                        item(id, "headwork", status, None)
+                        let mut item = item(id, "headwork", status, None);
+                        if id % 2 == 0 {
+                            item.draft.notes.clear();
+                        }
+                        item
                     })
                     .collect();
                 let options = Options { project: None, done: usize::MAX };

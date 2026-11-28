@@ -39,7 +39,7 @@ body[data-view="board"] #board {
 
 .kb-grid {
   display: grid;
-  grid-template-columns: repeat(4, minmax(220px, 1fr));
+  grid-template-columns: repeat(5, minmax(220px, 1fr));
   gap: 10px;
   align-items: start;
 }
@@ -56,6 +56,10 @@ body[data-view="board"] #board {
   font-weight: 600;
   border-bottom: 2px solid var(--grey);
   padding-bottom: 3px;
+}
+
+.kb-head.status-analysis {
+  border-color: var(--blue);
 }
 
 .kb-head.status-in_progress {
