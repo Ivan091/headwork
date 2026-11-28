@@ -551,6 +551,41 @@ fn spawn_child(
     spawned.map_err(named)
 }
 
+/// A child's spawn made again after its task was lost: the request and brief of its first spawn, and the epic when it
+/// explores.
+#[derive(Debug)]
+pub(crate) struct ChildRespawn {
+    /// What the task is; its slug is free.
+    pub(crate) request: TaskRequest,
+    /// The brief, before anything about the lost task is added.
+    pub(crate) brief: String,
+    /// The epic an explore child's task is spun up for.
+    pub(crate) epic: Option<i64>,
+}
+
+/// The spawn of epic child `child` again, from what its epic planned for it.
+///
+/// # Errors
+///
+/// Fails when the child is in no epic, or [`prepare`] refuses it (a kind the project runs only in its main checkout, an
+/// unknown project, a bad planned model or review level).
+pub(crate) fn respawn_request(
+    store: &Store,
+    env: &Env<'_>,
+    child: &BacklogItem,
+) -> Result<ChildRespawn> {
+    let parent = child
+        .parent
+        .ok_or_else(|| anyhow!("#{} is in no epic", child.id))?;
+    let epic = store.backlog_item(parent)?;
+    let prepared = prepare(store, env, &epic, child)?;
+    Ok(ChildRespawn {
+        request: prepared.request,
+        brief: prepared.brief,
+        epic: prepared.explore.then_some(epic.id),
+    })
+}
+
 /// The spawn of claimed child `child`: its request, brief and whether it explores.
 ///
 /// The task never runs in the main checkout (`in_main: false`): [`child_skip`] refuses every kind main-only in the

@@ -22,6 +22,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use headwork_adapters::host::{SurfaceId, Target, TerminalHost};
+use headwork_core::backlog::{BacklogSection, render_backlog_section};
 use headwork_core::config::{CrashResume, ParkPolicy};
 use headwork_core::exit::ExitMode;
 use headwork_core::lifecycle::Trigger;
@@ -31,7 +32,7 @@ use serde::Serialize;
 
 use super::exit::ExitTarget;
 use super::place::{self, Opening};
-use super::{Env, jobs, park, spawn};
+use super::{Env, jobs, park, resume_backlog, spawn};
 
 /// How a resume runs.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -64,6 +65,11 @@ pub enum TaskOutcome {
     Failed {
         /// Why.
         error: String,
+    },
+    /// Not restored: every backlog item it worked on ended while it was parked, so it was dropped and closed.
+    Dropped {
+        /// Why, with what the close said when it did not finish.
+        reason: String,
     },
 }
 
@@ -103,6 +109,8 @@ pub struct ResumeReport {
     pub summary: String,
     /// Tasks started from the queue afterwards.
     pub queue_started: usize,
+    /// What became of the backlog: items back in progress, respawned, still blocked, started by the runner.
+    pub backlog: BacklogSection,
 }
 
 /// The permission mode Claude's transcript of a session last records, when it has one headwork knows.
@@ -171,6 +179,10 @@ pub fn resume(store: &mut Store, env: &Env<'_>, opts: &ResumeOptions) -> Result<
     wait_for_host(env.host, opts.wait_for_host)?;
     let park = store.current_park()?;
     let was_parked = store.machine_mode()? == MachineMode::Parked;
+    let since = match park.as_ref().filter(|_| was_parked) {
+        Some(park) => store.event_mark_before(&park.started_at)?,
+        None => store.last_event_id()?,
+    };
     store.set_machine_mode(MachineMode::Resuming, env.actor)?;
     let orchestrator = orchestrator_to_resume(store, env, park.as_ref().map(|p| p.id), was_parked)?;
     if let Some(OrchestratorPlan::Back {
@@ -193,8 +205,131 @@ pub fn resume(store: &mut Store, env: &Env<'_>, opts: &ResumeOptions) -> Result<
         orchestrator.as_ref().and_then(OrchestratorPlan::session),
     )?;
 
+    let tasks = restore_tasks(store, env, opts)?;
+
+    let jobs = restart_jobs(store, env)?;
+    let summary = write_summary(
+        store,
+        env,
+        park.as_ref().map(|p| p.id),
+        was_parked,
+        &tasks,
+        &jobs,
+        orchestrator.as_ref(),
+    )?;
+    store.finish_resume(
+        park.as_ref().map(|p| p.id),
+        &super::slashed(&summary),
+        env.actor,
+    )?;
+    let mut settled = resume_backlog::settle(store, env, since, &tasks);
+    settled
+        .section
+        .dropped
+        .extend(tasks.iter().filter_map(|task| match &task.outcome {
+            TaskOutcome::Dropped { reason } => Some(format!("{}: {reason}", task.name)),
+            TaskOutcome::Fresh { .. }
+            | TaskOutcome::Skipped { .. }
+            | TaskOutcome::Failed { .. } => None,
+        }));
+    append_backlog(&summary, &settled.section)?;
+    let orchestrator =
+        orchestrator.map(|plan| resume_orchestrator(store, env, opts, plan, &summary));
+    let pumped = settled.pumped;
+    drop(env.host.notify(&format!(
+            "headwork resumed {} session(s); summary at {}",
+            tasks
+                .iter()
+                .filter(|t| matches!(
+                    t.outcome,
+                    TaskOutcome::Fresh { .. }
+                ))
+                .count(),
+            super::slashed(&summary)
+        )));
+    Ok(ResumeReport {
+        park: park.map(|p| p.id),
+        tasks,
+        jobs,
+        orchestrator,
+        summary: super::slashed(&summary),
+        queue_started: pumped
+            .iter()
+            .filter(|p| matches!(p.outcome, spawn::Outcome::Started { .. }))
+            .count(),
+        backlog: settled.section,
+    })
+}
+
+/// Adds the `## Backlog` section to the summary file the orchestrator reads.
+fn append_backlog(summary: &Path, section: &BacklogSection) -> Result<()> {
+    use std::io::Write as _;
+    let mut file = std::fs::OpenOptions::new()
+        .append(true)
+        .open(summary)
+        .with_context(|| format!("opening {}", summary.display()))?;
+    file.write_all(render_backlog_section(section).as_bytes())
+        .with_context(|| format!("writing {}", summary.display()))
+}
+
+/// The id of a backlog item that ended while `task` was parked, when every item linked to the task is done or cancelled
+/// and there is at least one: the work is over, so the task is not restored.
+fn ended_item(store: &Store, task: &Task) -> Result<Option<i64>> {
+    let items = store.backlog_items_of_task(task.id)?;
+    Ok(items
+        .iter()
+        .all(|item| !item.draft.status.is_open())
+        .then(|| items.first().map(|item| item.id))
+        .flatten())
+}
+
+/// Drops and closes a parked task whose backlog item ended, through the checked drop; a close that did not finish is
+/// part of the reason. A refused drop returns `None`, and the task is resumed as usual.
+fn drop_ended(store: &mut Store, env: &Env<'_>, task: &Task, item: i64) -> Option<ResumedTask> {
+    let mut reason = format!("its backlog item #{item} ended while parked");
+    store.drop_task(task.id, env.actor).ok()?;
+    let outcome = store
+        .append_event(
+            env.actor,
+            Some(task.id),
+            None,
+            "drop-reason",
+            &serde_json::json!({ "user_words": "its backlog item ended while parked", "item": item }),
+        )
+        .map_err(anyhow::Error::from)
+        .and_then(|()| super::close::close(store, env, task.id, None));
+    match outcome {
+        Ok(report) => {
+            if let Some(pending) = report.pending {
+                let _ = write!(reason, " (close not finished: {pending})");
+            }
+        }
+        Err(error) => {
+            let _ = write!(reason, " (not closed: {error:#})");
+        }
+    }
+    Some(ResumedTask {
+        name: task.name.to_string(),
+        outcome: TaskOutcome::Dropped { reason },
+        open_question: None,
+    })
+}
+
+/// Brings each parked or interrupted task back, one outcome per task: dropped when its backlog items ended, skipped while its
+/// lead is not back or after a crash at logon, else a new session.
+fn restore_tasks(
+    store: &mut Store,
+    env: &Env<'_>,
+    opts: &ResumeOptions,
+) -> Result<Vec<ResumedTask>> {
     let mut tasks = Vec::new();
     for (task, crash) in to_resume(store)? {
+        if let Some(item) = ended_item(store, &task)?
+            && let Some(dropped) = drop_ended(store, env, &task, item)
+        {
+            tasks.push(dropped);
+            continue;
+        }
         if let Some(reason) = waiting_for_lead(store, &task)? {
             tasks.push(ResumedTask {
                 name: task.name.to_string(),
@@ -223,47 +358,7 @@ pub fn resume(store: &mut Store, env: &Env<'_>, opts: &ResumeOptions) -> Result<
         }
         tasks.push(resume_task(store, env, opts, &task, crash)?);
     }
-
-    let jobs = restart_jobs(store, env)?;
-    let summary = write_summary(
-        store,
-        env,
-        park.as_ref().map(|p| p.id),
-        was_parked,
-        &tasks,
-        &jobs,
-        orchestrator.as_ref(),
-    )?;
-    let orchestrator =
-        orchestrator.map(|plan| resume_orchestrator(store, env, opts, plan, &summary));
-    store.finish_resume(
-        park.as_ref().map(|p| p.id),
-        &super::slashed(&summary),
-        env.actor,
-    )?;
-    let pumped = spawn::pump(store, env)?;
-    drop(env.host.notify(&format!(
-            "headwork resumed {} session(s); summary at {}",
-            tasks
-                .iter()
-                .filter(|t| matches!(
-                    t.outcome,
-                    TaskOutcome::Fresh { .. }
-                ))
-                .count(),
-            super::slashed(&summary)
-        )));
-    Ok(ResumeReport {
-        park: park.map(|p| p.id),
-        tasks,
-        jobs,
-        orchestrator,
-        summary: super::slashed(&summary),
-        queue_started: pumped
-            .iter()
-            .filter(|p| matches!(p.outcome, spawn::Outcome::Started { .. }))
-            .count(),
-    })
+    Ok(tasks)
 }
 
 /// The parked tasks, then the interrupted ones (`true`), each oldest first, with every part moved behind the leads
@@ -532,6 +627,7 @@ fn write_summary(
             }
             TaskOutcome::Skipped { reason } => format!("not resumed: {reason}"),
             TaskOutcome::Failed { error } => format!("could not be resumed: {error}"),
+            TaskOutcome::Dropped { reason } => format!("dropped, not resumed: {reason}"),
         };
         let _ = writeln!(text, "- {}: {line}", task.name);
         if let Some(question) = &task.open_question {

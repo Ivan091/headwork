@@ -38,6 +38,22 @@ pub const ORCHESTRATOR_PARK_PROMPT: &str = "headwork: the machine is about to re
     request; what each task is doing and why it was shaped that way; the decisions you took and why; what waits on the \
     user; your exact next step; and the user's standing constraints and preferences. Do not start new work.";
 
+/// The park notice with the backlog items in progress added on one line.
+///
+/// Each is `#<id> <text> (task <name>)`, so the recap the orchestrator writes names the work and its task. The plain
+/// notice when no item is in progress or the store cannot be read.
+#[must_use]
+pub fn orchestrator_park_prompt(store: &Store) -> String {
+    let items = recap::in_progress_items(store).unwrap_or_default();
+    if items.is_empty() {
+        return ORCHESTRATOR_PARK_PROMPT.to_owned();
+    }
+    format!(
+        "{ORCHESTRATOR_PARK_PROMPT} Backlog items in progress: {}.",
+        items.join("; ")
+    )
+}
+
 /// How a park waits.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ParkOptions {
@@ -552,11 +568,12 @@ fn begin_orchestrator(
         }));
     }
     let surface = orchestrator_surface(env, &session);
+    let prompt = orchestrator_park_prompt(store);
     let problem = surface.as_ref().map_or_else(
         || Some("its pane is unknown, so it was not asked for a recap".to_owned()),
         |surface| {
             env.host
-                .send_text(surface, ORCHESTRATOR_PARK_PROMPT)
+                .send_text(surface, &prompt)
                 .and_then(|()| env.host.send_key(surface, Key::Enter))
                 .err()
                 .map(|error| format!("the park notice did not reach it: {error}"))

@@ -1726,3 +1726,67 @@ fn a_refused_dependency_at_add_writes_nothing() {
         "the new item was rolled back"
     );
 }
+
+#[test]
+fn a_counted_respawn_adds_one_and_logs_the_old_and_the_new_task() {
+    let (mut store, config) = store();
+    let item = store
+        .add_backlog_item(&draft("Do it"), Actor::Orchestrator)
+        .unwrap();
+    let first = task(&mut store, &config, "first");
+    let second = task(&mut store, &config, "second");
+    assert_eq!(store.backlog_respawns(item.id).unwrap(), 0);
+    let count = store
+        .count_respawn(item.id, Some(first.id), second.id, Actor::Orchestrator)
+        .unwrap();
+    assert_eq!((count, store.backlog_respawns(item.id).unwrap()), (1, 1));
+    let events = kinds(&store);
+    assert!(
+        events.contains(&headwork_store::EVENT_BACKLOG_RESPAWNED.to_owned()),
+        "{events:?}"
+    );
+    assert!(matches!(
+        store.count_respawn(999, None, second.id, Actor::Orchestrator),
+        Err(StoreError::UnknownBacklogItem(999))
+    ));
+}
+
+#[test]
+fn items_lost_since_a_mark_name_the_task_they_lost_and_skip_older_losses_and_other_blocks() {
+    let (mut store, config) = store();
+    let old = store
+        .add_backlog_item(&draft("Lost before"), Actor::Orchestrator)
+        .unwrap();
+    let recent = store
+        .add_backlog_item(&draft("Lost after"), Actor::Orchestrator)
+        .unwrap();
+    let other = store
+        .add_backlog_item(&draft("Blocked for a decision"), Actor::Orchestrator)
+        .unwrap();
+    let before = task(&mut store, &config, "before");
+    let after = task(&mut store, &config, "after");
+    link(&mut store, old.id, before.id).unwrap();
+    link(&mut store, recent.id, after.id).unwrap();
+    store.drop_task(before.id, Actor::Orchestrator).unwrap();
+    let mark = store.last_event_id().unwrap();
+    store.drop_task(after.id, Actor::Orchestrator).unwrap();
+    by_user(
+        &mut store,
+        other.id,
+        Target::Blocked {
+            reason: BlockReason::Decision,
+            note: Some("pick".to_owned()),
+        },
+        None,
+    )
+    .unwrap();
+    let lost = store.items_lost_since(mark).unwrap();
+    assert_eq!(
+        lost.iter()
+            .map(|l| (l.item, l.old_task))
+            .collect::<Vec<_>>(),
+        vec![(recent.id, Some(after.id))]
+    );
+    assert_eq!(store.items_lost_since(0).unwrap().len(), 2);
+    assert_eq!(store.event_mark_before("0000-01-01").unwrap(), 0);
+}

@@ -577,6 +577,11 @@ pub(crate) fn resumed(report: &ResumeReport) -> String {
     if report.queue_started > 0 {
         let _ = writeln!(text, "  {} queued task(s) started", report.queue_started);
     }
+    if !report.backlog.is_empty() {
+        text.push_str(&headwork_core::backlog::render_backlog_section(
+            &report.backlog,
+        ));
+    }
     let _ = writeln!(text, "summary for the orchestrator: {}", report.summary);
     text
 }
@@ -588,6 +593,7 @@ fn outcome_line(outcome: &TaskOutcome) -> String {
         }
         TaskOutcome::Skipped { reason } => format!("skipped: {reason}"),
         TaskOutcome::Failed { error } => format!("FAILED: {error}"),
+        TaskOutcome::Dropped { reason } => format!("dropped: {reason}"),
     }
 }
 

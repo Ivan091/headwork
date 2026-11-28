@@ -1166,7 +1166,9 @@ const TOOLS: &[ToolDef] = &[
                       panes close, and last it closes you (`/exit`, so your Remote Control session is archived) \
                       unless `keep_orchestrator`; the resume opens a new orchestrator from your recap. It runs in the \
                       background; read `board` for the machine mode. Write your own recap first, in the same turn: the \
-                      park takes it as yours; without one it asks you for it.",
+                      park takes it as yours; without one it asks you for it. The park notice and the \
+                      mechanical recap name each backlog item in progress with its task: put them in your recap, so \
+                      the resume's `## Backlog` section reads against it.",
         roles: ORCHESTRATOR,
         schema: || {
             object(
