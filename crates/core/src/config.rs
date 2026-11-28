@@ -1017,8 +1017,10 @@ pub struct EpicsConfig {
     pub max_parallel: u32,
     /// Re-plans of one epic before the runner blocks it for the user's decision (`epic-churn`); 0 is no limit.
     pub max_replans: u32,
-    /// The task kinds the runner starts and an explorer may plan; `review`, `silent`, a kind main-only in the child's
-    /// project and a kind of that project's `extra_writable` are never started, even when listed.
+    /// The task kinds the runner starts and an explorer may plan; must hold `explore` (the runner's re-plans). `review`,
+    /// `silent`, a kind main-only in the child's project and a kind an entry of that project's `extra_writable` applies
+    /// to are never started, even when listed; an entry with no `kinds` applies to every kind, so the runner starts
+    /// nothing in such a project.
     pub kinds: Vec<String>,
 }
 

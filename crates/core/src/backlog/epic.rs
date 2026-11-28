@@ -385,7 +385,7 @@ pub fn child_refusal(
         project_config
             .extra_writable
             .iter()
-            .any(|entry| !entry.kinds.is_empty() && entry.applies_to(kind)),
+            .any(|entry| entry.applies_to(kind)),
     )
 }
 

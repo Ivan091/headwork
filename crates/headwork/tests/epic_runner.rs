@@ -723,7 +723,12 @@ const OTHER_PROJECTS: &str = "[project.broken]\nmain = \"@DIR@/missing\"\nworktr
     worktree_remove = \"builtin\"\nworktree_path = \"{main}-{slug}\"\ndeliver = \"pr\"\nmerge = \"deliver\"\n\
     allowed_repos = [\"acme/broken\"]\n\n[project.solo]\nmain = \"@DIR@/demo\"\nworktree_new = \"builtin\"\n\
     worktree_remove = \"builtin\"\nworktree_path = \"{main}-{slug}\"\ndeliver = \"pr\"\nmerge = \"deliver\"\n\
-    allowed_repos = [\"acme/solo\"]\nmain_only = [\"code\"]\n";
+    allowed_repos = [\"acme/solo\"]\nmain_only = [\"code\"]\n\n[project.wide]\nmain = \"@DIR@/demo\"\n\
+    worktree_new = \"builtin\"\nworktree_remove = \"builtin\"\nworktree_path = \"{main}-{slug}\"\ndeliver = \"pr\"\n\
+    merge = \"deliver\"\nallowed_repos = [\"acme/wide\"]\nextra_writable = [{ path = \"@DIR@/shared\" }]\n\n\
+    [project.narrow]\nmain = \"@DIR@/demo\"\nworktree_new = \"builtin\"\nworktree_remove = \"builtin\"\n\
+    worktree_path = \"{main}-{slug}\"\ndeliver = \"pr\"\nmerge = \"deliver\"\nallowed_repos = [\"acme/narrow\"]\n\
+    extra_writable = [{ path = \"@DIR@/shared\", kinds = [\"code\"] }]\n";
 
 #[test]
 fn a_child_whose_pane_cannot_open_is_blocked_as_failed_to_start() {
@@ -761,4 +766,27 @@ fn a_main_only_kind_is_skipped_with_its_reason() {
         skipped[0]["reason"].as_str().unwrap().contains("main-only"),
         "{skipped:?}"
     );
+}
+
+#[test]
+fn an_extra_writable_kind_is_skipped_and_an_entry_with_no_kinds_covers_every_kind() {
+    let mut rig = world_with("max_parallel = 2\n", OTHER_PROJECTS);
+    let mut pieces = Vec::new();
+    for project in ["wide", "narrow"] {
+        let epic = rig.epic_in(project, &format!("{project} epic"));
+        let piece = rig.child(epic, &format!("{project} piece"), &[]);
+        rig.move_to(piece, project);
+        pieces.push(piece);
+    }
+    assert_eq!(started(&rig.pump()), Vec::<String>::new());
+    let skipped = rig.events("epic-child-skipped");
+    for piece in pieces {
+        assert_eq!(rig.status(piece), BacklogStatus::Backlog);
+        let reason = skipped
+            .iter()
+            .find(|event| event["item"] == serde_json::json!(piece))
+            .and_then(|event| event["reason"].as_str())
+            .unwrap();
+        assert!(reason.contains("extra_writable"), "#{piece}: {reason}");
+    }
 }
