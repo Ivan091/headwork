@@ -52,11 +52,11 @@ pub struct ResumeFacts {
 /// What a resume does with an item.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ResumeAction {
-    /// Nothing: an epic, or a child the epic runner settles.
+    /// Nothing: an epic, or an in-progress item with no linked task (the user may have started it by hand).
     Leave,
     /// Its task is live: list it as back in progress.
     Back,
-    /// In progress with no live task: block it `task_lost`.
+    /// In progress with a linked task that is over: block it `task_lost`.
     Block,
     /// Lost, and headwork may start a task for it once.
     Respawn,
@@ -75,8 +75,8 @@ pub const fn resume_action(facts: &ResumeFacts) -> ResumeAction {
     match facts.standing {
         ResumeStanding::InProgress => match facts.task {
             LinkedState::Live => ResumeAction::Back,
-            LinkedState::None if facts.has_parent => ResumeAction::Leave,
-            LinkedState::None | LinkedState::Over => ResumeAction::Block,
+            LinkedState::None => ResumeAction::Leave,
+            LinkedState::Over => ResumeAction::Block,
         },
         ResumeStanding::Lost => {
             if facts.respawns >= MAX_RESPAWNS {
@@ -123,6 +123,8 @@ pub enum NotRespawned {
     Needed,
     /// It was respawned already.
     Spent,
+    /// The epic runner re-planned its block already.
+    Replanned,
     /// The respawn was tried and failed.
     Failed(String),
 }
@@ -172,7 +174,7 @@ impl BacklogSection {
 
 const TEXT_CHARS: usize = 100;
 
-/// `text` on one line, cut to [`TEXT_CHARS`] characters.
+/// `text` on one line, cut to 100 characters.
 #[must_use]
 pub fn one_line_text(text: &str) -> String {
     let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -236,6 +238,7 @@ pub fn render_backlog_section(section: &BacklogSection) -> String {
                     "needs a respawn: it has no brief, so brief it and spawn it".to_owned()
                 }
                 NotRespawned::Spent => "respawn spent: it was respawned once already".to_owned(),
+                NotRespawned::Replanned => "re-planned by the epic runner".to_owned(),
                 NotRespawned::Failed(error) => format!("respawn failed: {}", one_line_text(error)),
             };
             let note = entry
@@ -304,7 +307,7 @@ mod tests {
             (Epic, Lost, L::None, false, true, 0, A::Leave),
             (Item, InProgress, L::Live, false, false, 0, A::Back),
             (Item, InProgress, L::Over, false, false, 0, A::Block),
-            (Item, InProgress, L::None, false, false, 0, A::Block),
+            (Item, InProgress, L::None, false, false, 0, A::Leave),
             (Item, InProgress, L::None, true, false, 0, A::Leave),
             (Item, InProgress, L::Over, true, false, 0, A::Block),
             (Item, Lost, L::None, true, false, 0, A::Respawn),
@@ -358,6 +361,12 @@ mod tests {
                     why: NotRespawned::Spent,
                 },
                 StillBlocked {
+                    item: 8,
+                    text: "D".to_owned(),
+                    note: None,
+                    why: NotRespawned::Replanned,
+                },
+                StillBlocked {
                     item: 7,
                     text: "C".to_owned(),
                     note: None,
@@ -380,6 +389,7 @@ mod tests {
         assert!(text.contains("needs a respawn"), "{text}");
         assert!(text.contains("respawn spent"), "{text}");
         assert!(text.contains("respawn failed: no room"), "{text}");
+        assert!(text.contains("re-planned by the epic runner"), "{text}");
         assert!(text.contains("- p-child"), "{text}");
         assert!(!text.contains("Dropped"), "{text}");
         assert!(text.contains("- bad thing"), "{text}");

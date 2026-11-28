@@ -15,20 +15,14 @@ use headwork_core::backlog::{
     LinkedState, NotRespawned, Respawned, ResumeAction, ResumeFacts, ResumeStanding, StillBlocked,
     Target, block_note_from_error, resume_action,
 };
-use headwork_core::flags::review_from_number;
-use headwork_core::{
-    CloseMode, DecidedBy, FlagDecision, Model, PermissionMode, ProjectName, TaskRequest,
-};
+use headwork_core::{PermissionMode, TaskRequest};
 use headwork_store::{BacklogFilter, BacklogMove, Store, Task, TaskId};
 
 use super::Env;
 use super::backlog::{export_after, spawn_linked};
-use super::epic::{self, DEFAULT_CHILD_KIND, free_slug, write_new};
+use super::epic::{self, DEFAULT_CHILD_KIND, PlannedDefaults, planned_request, write_new};
 use super::resume::{ResumedTask, TaskOutcome};
 use super::spawn::{self, Outcome, Pumped, SpawnRequest};
-
-/// Why a review planned on a backlog item was chosen, in its respawn's flag decision.
-const PLANNED_REVIEW: &str = "planned on the backlog item";
 
 /// What settling the backlog at a resume did.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -121,86 +115,122 @@ fn in_progress(
         ..BacklogFilter::default()
     })?;
     for item in items {
-        if item.kind == ItemKind::Epic {
-            continue;
+        if let Err(error) = settle_in_progress(store, env, tasks, section, &item) {
+            section
+                .errors
+                .push(format!("#{} in progress: {error:#}", item.id));
         }
-        let facts = facts(store, &item, ResumeStanding::InProgress)?;
-        match resume_action(&facts) {
-            ResumeAction::Back => {
-                if let Some(task) = &item.task {
-                    section.back.push(BackInProgress {
-                        item: item.id,
-                        text: item.draft.text.clone(),
-                        task: task.name.clone(),
-                        outcome: outcome_text(tasks, &task.name),
-                    });
-                }
+    }
+    Ok(())
+}
+
+fn settle_in_progress(
+    store: &mut Store,
+    env: &Env<'_>,
+    tasks: &[ResumedTask],
+    section: &mut BacklogSection,
+    item: &BacklogItem,
+) -> Result<()> {
+    if item.kind == ItemKind::Epic {
+        return Ok(());
+    }
+    let facts = facts(store, item, ResumeStanding::InProgress)?;
+    match resume_action(&facts) {
+        ResumeAction::Back => {
+            if let Some(task) = &item.task {
+                section.back.push(BackInProgress {
+                    item: item.id,
+                    text: item.draft.text.clone(),
+                    task: task.name.clone(),
+                    outcome: outcome_text(tasks, &task.name),
+                });
             }
-            ResumeAction::Block => {
-                let why = item.task.as_ref().map_or_else(
-                    || "no live task at resume (no task)".to_owned(),
-                    |task| {
-                        format!(
-                            "no live task at resume (task {} is {})",
-                            task.name, task.state
-                        )
-                    },
-                );
-                let request = BacklogMove::new(
-                    Target::Blocked {
-                        reason: BlockReason::TaskLost,
-                        note: Some(block_note_from_error(&why)),
-                    },
-                    BacklogActor::Headwork,
-                    env.actor,
-                    true,
-                );
-                if let Err(error) = store.move_backlog_item(item.id, &request) {
-                    section
-                        .errors
-                        .push(format!("blocking #{} as task_lost: {error}", item.id));
-                }
-            }
-            ResumeAction::Leave
-            | ResumeAction::Respawn
-            | ResumeAction::NeedsRespawn
-            | ResumeAction::Spent => {}
         }
+        ResumeAction::Block => {
+            let why = item.task.as_ref().map_or_else(
+                || "no live task at resume (no task)".to_owned(),
+                |task| {
+                    format!(
+                        "no live task at resume (task {} is {})",
+                        task.name, task.state
+                    )
+                },
+            );
+            let request = BacklogMove::new(
+                Target::Blocked {
+                    reason: BlockReason::TaskLost,
+                    note: Some(block_note_from_error(&why)),
+                },
+                BacklogActor::Headwork,
+                env.actor,
+                true,
+            );
+            if let Err(error) = store.move_backlog_item(item.id, &request) {
+                section
+                    .errors
+                    .push(format!("blocking #{} as task_lost: {error}", item.id));
+            }
+        }
+        ResumeAction::Leave
+        | ResumeAction::Respawn
+        | ResumeAction::NeedsRespawn
+        | ResumeAction::Spent => {}
     }
     Ok(())
 }
 
 fn lost(store: &mut Store, env: &Env<'_>, since: i64, out: &mut ResumeBacklog) -> Result<()> {
     for found in store.items_lost_since(since)? {
-        let item = store.backlog_item(found.item)?;
-        let facts = facts(store, &item, ResumeStanding::Lost)?;
-        let note = item
-            .draft
-            .status
-            .block()
-            .and_then(|block| block.note.clone());
-        let blocked = |why| StillBlocked {
-            item: item.id,
-            text: item.draft.text.clone(),
-            note: note.clone(),
-            why,
-        };
-        match resume_action(&facts) {
-            ResumeAction::Respawn => match respawn(store, env, &item, found.old_task) {
+        if let Err(error) = settle_lost(store, env, out, found.item, found.old_task) {
+            out.section
+                .errors
+                .push(format!("#{} lost its task: {error:#}", found.item));
+        }
+    }
+    Ok(())
+}
+
+fn settle_lost(
+    store: &mut Store,
+    env: &Env<'_>,
+    out: &mut ResumeBacklog,
+    id: i64,
+    old_task: Option<TaskId>,
+) -> Result<()> {
+    let item = store.backlog_item(id)?;
+    let facts = facts(store, &item, ResumeStanding::Lost)?;
+    let note = item
+        .draft
+        .status
+        .block()
+        .and_then(|block| block.note.clone());
+    let blocked = |why| StillBlocked {
+        item: item.id,
+        text: item.draft.text.clone(),
+        note: note.clone(),
+        why,
+    };
+    match resume_action(&facts) {
+        ResumeAction::Respawn => {
+            if item.parent.is_some() && store.block_replanned_now(item.id)? {
+                out.section.blocked.push(blocked(NotRespawned::Replanned));
+                return Ok(());
+            }
+            match respawn(store, env, &item, old_task) {
                 Ok(done) => {
                     out.section.respawned.push(done.respawned);
                     out.pumped.extend(done.pumped);
-                    out.section.errors.extend(done.unlinked);
+                    out.section.errors.extend(done.notes);
                 }
                 Err(error) => out
                     .section
                     .blocked
                     .push(blocked(NotRespawned::Failed(format!("{error:#}")))),
-            },
-            ResumeAction::NeedsRespawn => out.section.blocked.push(blocked(NotRespawned::Needed)),
-            ResumeAction::Spent => out.section.blocked.push(blocked(NotRespawned::Spent)),
-            ResumeAction::Leave | ResumeAction::Back | ResumeAction::Block => {}
+            }
         }
+        ResumeAction::NeedsRespawn => out.section.blocked.push(blocked(NotRespawned::Needed)),
+        ResumeAction::Spent => out.section.blocked.push(blocked(NotRespawned::Spent)),
+        ResumeAction::Leave | ResumeAction::Back | ResumeAction::Block => {}
     }
     Ok(())
 }
@@ -208,7 +238,7 @@ fn lost(store: &mut Store, env: &Env<'_>, since: i64, out: &mut ResumeBacklog) -
 struct Done {
     respawned: Respawned,
     pumped: Vec<Pumped>,
-    unlinked: Option<String>,
+    notes: Vec<String>,
 }
 
 /// What a respawn starts from.
@@ -256,17 +286,21 @@ fn respawn(
     let linked = match spawned {
         Ok(linked) => linked,
         Err(error) => {
-            if let Some(task) = store
-                .find_task(&name)?
-                .filter(|task| old_task != Some(task.id))
-            {
-                drop(store.drop_task(task.id, env.actor));
-                store.count_respawn(item.id, old_task, task.id, env.actor)?;
-            }
-            return Err(error);
+            let notes = undo_failed(store, env, item.id, old_task, &name);
+            return Err(if notes.is_empty() {
+                error
+            } else {
+                anyhow!("{error:#}; also: {}", notes.join("; "))
+            });
         }
     };
-    store.count_respawn(item.id, old_task, linked.task.id, env.actor)?;
+    let mut notes: Vec<String> = linked.unlinked.into_iter().collect();
+    if let Err(error) = store.count_respawn(item.id, old_task, linked.task.id, env.actor) {
+        notes.push(format!(
+            "#{} was respawned as {} but the respawn was not counted: {error}",
+            item.id, linked.task.name
+        ));
+    }
     Ok(Done {
         respawned: Respawned {
             item: item.id,
@@ -275,8 +309,32 @@ fn respawn(
             task: linked.task.name.to_string(),
         },
         pumped: linked.pumped,
-        unlinked: linked.unlinked,
+        notes,
     })
+}
+
+/// Drops the task a failed respawn left behind, if any, and counts the attempt; what went wrong on the way is returned.
+fn undo_failed(
+    store: &mut Store,
+    env: &Env<'_>,
+    item: i64,
+    old_task: Option<TaskId>,
+    name: &str,
+) -> Vec<String> {
+    let mut notes = Vec::new();
+    match store.find_task(name) {
+        Ok(Some(task)) if old_task != Some(task.id) => {
+            if let Err(error) = store.drop_task(task.id, env.actor) {
+                notes.push(format!("dropping {name}: {error}"));
+            }
+            if let Err(error) = store.count_respawn(item, old_task, task.id, env.actor) {
+                notes.push(format!("counting the respawn: {error}"));
+            }
+        }
+        Ok(_) => {}
+        Err(error) => notes.push(format!("looking for {name}: {error}")),
+    }
+    notes
 }
 
 fn remove(file: &Path) {
@@ -287,52 +345,21 @@ fn item_plan(store: &Store, env: &Env<'_>, item: &BacklogItem, old: Option<&Task
     let stored = store.backlog_plan(item.id)?;
     let brief = stored
         .brief
+        .clone()
         .filter(|brief| !brief.trim().is_empty())
         .ok_or_else(|| anyhow!("#{} has no stored brief", item.id))?;
-    let project = ProjectName::new(item.draft.project.clone())
-        .ok()
-        .filter(|project| env.config.project(project).is_some())
-        .ok_or_else(|| anyhow!("`{}` is not a project headwork runs", item.draft.project))?;
-    let kind = stored
-        .task_kind
-        .clone()
-        .or_else(|| old.map(|task| task.kind.clone()))
-        .unwrap_or_else(|| DEFAULT_CHILD_KIND.to_owned());
-    let model = match stored.model.as_deref() {
-        Some(text) => Some(
-            text.parse::<Model>()
-                .map_err(|error| anyhow!("the planned model: {error}"))?,
-        ),
-        None => old.map(|task| task.model),
+    let defaults = PlannedDefaults {
+        kind: old.map_or(DEFAULT_CHILD_KIND, |task| task.kind.as_str()),
+        model: old.map(|task| task.model),
+        in_main: old.is_some_and(|task| task.in_main),
     };
-    let review = stored
-        .review
-        .map(review_from_number)
-        .transpose()
-        .map_err(|level| anyhow!("the planned review level {level} is not 0 to 3"))?
-        .flatten();
-    let decision = stored.review.map(|_| FlagDecision {
-        decided_by: DecidedBy::Judged,
-        reason: PLANNED_REVIEW.to_owned(),
-    });
     let base = old.map_or_else(
         || format!("backlog-{}", item.id),
         |task| task.name.slug().as_str().to_owned(),
     );
-    let slug = free_slug(store, &project, &base)?;
+    let request = planned_request(store, env, &item.draft.project, &stored, &defaults, &base)?;
     Ok(Plan {
-        request: TaskRequest {
-            project,
-            slug,
-            close: CloseMode::default_for(&kind),
-            kind,
-            model,
-            effort: None,
-            in_main: old.is_some_and(|task| task.in_main),
-            keep: false,
-            review,
-            decision,
-        },
+        request,
         brief,
         epic: None,
     })

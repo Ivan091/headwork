@@ -474,6 +474,20 @@ impl Store {
         )?)
     }
 
+    /// Whether the epic runner already re-planned the block `item` is in now: an `epic_replans` row names the item and
+    /// its newest move into a block.
+    ///
+    /// # Errors
+    ///
+    /// Returns a read error.
+    pub fn block_replanned_now(&self, item: i64) -> Result<bool, StoreError> {
+        if load(&self.conn, item)?.draft.status.block().is_none() {
+            return Ok(false);
+        }
+        let event = latest_block_event(&self.conn, item)?;
+        block_replanned(&self.conn, item, event)
+    }
+
     /// The children of `epic` headwork claimed more than `grace_s` seconds ago that are still in progress with no task:
     /// the newest move of each into `in_progress` was headwork's, and no link followed. A child a user moved there by
     /// hand is not one.

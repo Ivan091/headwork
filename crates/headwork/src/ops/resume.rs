@@ -179,7 +179,7 @@ pub fn resume(store: &mut Store, env: &Env<'_>, opts: &ResumeOptions) -> Result<
     wait_for_host(env.host, opts.wait_for_host)?;
     let park = store.current_park()?;
     let was_parked = store.machine_mode()? == MachineMode::Parked;
-    let since = match park.as_ref().filter(|_| was_parked) {
+    let since = match park.as_ref().filter(|park| park.resumed_at.is_none()) {
         Some(park) => store.event_mark_before(&park.started_at)?,
         None => store.last_event_id()?,
     };
@@ -205,7 +205,7 @@ pub fn resume(store: &mut Store, env: &Env<'_>, opts: &ResumeOptions) -> Result<
         orchestrator.as_ref().and_then(OrchestratorPlan::session),
     )?;
 
-    let tasks = restore_tasks(store, env, opts)?;
+    let (tasks, task_notes) = restore_tasks(store, env, opts)?;
 
     let jobs = restart_jobs(store, env)?;
     let summary = write_summary(
@@ -223,6 +223,7 @@ pub fn resume(store: &mut Store, env: &Env<'_>, opts: &ResumeOptions) -> Result<
         env.actor,
     )?;
     let mut settled = resume_backlog::settle(store, env, since, &tasks);
+    settled.section.errors.splice(0..0, task_notes);
     settled
         .section
         .dropped
@@ -232,7 +233,15 @@ pub fn resume(store: &mut Store, env: &Env<'_>, opts: &ResumeOptions) -> Result<
             | TaskOutcome::Skipped { .. }
             | TaskOutcome::Failed { .. } => None,
         }));
-    append_backlog(&summary, &settled.section)?;
+    if let Err(error) = append_backlog(&summary, &settled.section) {
+        store.append_event(
+            env.actor,
+            None,
+            None,
+            "resume-summary-error",
+            &serde_json::json!({ "error": format!("{error:#}") }),
+        )?;
+    }
     let orchestrator =
         orchestrator.map(|plan| resume_orchestrator(store, env, opts, plan, &summary));
     let pumped = settled.pumped;
@@ -284,10 +293,20 @@ fn ended_item(store: &Store, task: &Task) -> Result<Option<i64>> {
 }
 
 /// Drops and closes a parked task whose backlog item ended, through the checked drop; a close that did not finish is
-/// part of the reason. A refused drop returns `None`, and the task is resumed as usual.
-fn drop_ended(store: &mut Store, env: &Env<'_>, task: &Task, item: i64) -> Option<ResumedTask> {
+/// part of the reason. A refused drop returns the refusal as a note, and the task is resumed as usual.
+fn drop_ended(
+    store: &mut Store,
+    env: &Env<'_>,
+    task: &Task,
+    item: i64,
+) -> std::result::Result<ResumedTask, String> {
     let mut reason = format!("its backlog item #{item} ended while parked");
-    store.drop_task(task.id, env.actor).ok()?;
+    if let Err(error) = store.drop_task(task.id, env.actor) {
+        return Err(format!(
+            "task {}: its item #{item} ended while parked, but the drop was refused: {error}; resumed",
+            task.name
+        ));
+    }
     let outcome = store
         .append_event(
             env.actor,
@@ -308,7 +327,7 @@ fn drop_ended(store: &mut Store, env: &Env<'_>, task: &Task, item: i64) -> Optio
             let _ = write!(reason, " (not closed: {error:#})");
         }
     }
-    Some(ResumedTask {
+    Ok(ResumedTask {
         name: task.name.to_string(),
         outcome: TaskOutcome::Dropped { reason },
         open_question: None,
@@ -321,14 +340,18 @@ fn restore_tasks(
     store: &mut Store,
     env: &Env<'_>,
     opts: &ResumeOptions,
-) -> Result<Vec<ResumedTask>> {
+) -> Result<(Vec<ResumedTask>, Vec<String>)> {
     let mut tasks = Vec::new();
+    let mut notes = Vec::new();
     for (task, crash) in to_resume(store)? {
-        if let Some(item) = ended_item(store, &task)?
-            && let Some(dropped) = drop_ended(store, env, &task, item)
-        {
-            tasks.push(dropped);
-            continue;
+        if let Some(item) = ended_item(store, &task)? {
+            match drop_ended(store, env, &task, item) {
+                Ok(dropped) => {
+                    tasks.push(dropped);
+                    continue;
+                }
+                Err(note) => notes.push(note),
+            }
         }
         if let Some(reason) = waiting_for_lead(store, &task)? {
             tasks.push(ResumedTask {
@@ -358,7 +381,7 @@ fn restore_tasks(
         }
         tasks.push(resume_task(store, env, opts, &task, crash)?);
     }
-    Ok(tasks)
+    Ok((tasks, notes))
 }
 
 /// The parked tasks, then the interrupted ones (`true`), each oldest first, with every part moved behind the leads

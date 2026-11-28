@@ -351,7 +351,7 @@ a cancel reason is never exported, so only its line count is checked.
 Migration 0032 gave items a `kind` (`item` or `epic`), a `parent_id`, and the columns `brief`, `task_kind`, `model`, `review`
 and `respawns`; the table `backlog_deps (item_id, depends_on_id, added_by_task, created_at)` holds the edges. Only `kind`,
 `parent_id` and the edges are used by this phase; the epic explorer (P4, section 12) writes and reads `brief`, `task_kind`,
-`model` and `review`, the epic runner (P5, section 13) reads them, and `respawns` waits for the respawn (P6).
+`model` and `review`, the epic runner (P5, section 13) reads them, and `respawns` counts the respawns of a resume (P6, section 14).
 Design: `S:/Code/notes/backlog-workflow-v2-proposal-2026-11-27.md`, section 3.
 
 ### Dependencies
@@ -631,31 +631,46 @@ back to normal (`ops/resume_backlog.rs`, pure decisions in `core/src/backlog/res
 
 The orchestrator's park notice (`park::orchestrator_park_prompt`) ends with one sentence naming every item in progress with
 its task and state, so its recap is shaped by the work; the mechanical orchestrator recap (`recap::orchestrator_mechanical`)
-gains a `## Backlog in progress` section, and the MCP `park` tool says the recap names them.
+gains a `## Backlog in progress` section, and the MCP `park` tool says the recap names them. The notice lists at most 20
+items, then "and N more"; when the store cannot be read it says so, with the error, instead of leaving the sentence out.
 
 ### Resume
 
 1. In the restore loop, a parked or interrupted task whose linked items are all done or cancelled (the work is over) is
    dropped through the checked drop and closed instead of restored (`TaskOutcome::Dropped`, event `drop-reason`); a close
-   that does not finish is named in the reason, and a refused drop resumes the task as usual.
+   that does not finish is named in the reason. A refused drop resumes the task as usual and is listed under `Errors` in
+   `## Backlog` ("task X: its item #N ended while parked, but the drop was refused: ...; resumed").
 2. The summary is written and `finish_resume` puts the machine back to `normal`, since spawns need it.
 3. Every item in progress, epics aside (`resume_action`): a live linked task lists it as back in progress (with what
    became of the task at this resume); no live task blocks it `task_lost` as headwork (note `no live task at resume
-   (task X is failed)`), except an epic child with no link at all, which the runner's claim reconcile settles.
-4. Every item blocked `task_lost` since the park began (or since this resume began when there was no park;
-   `Store::items_lost_since`, by the item's newest block `backlog-moved` event) follows decision D3: an epic child, or an
+   (task X is failed)`). An item with no link at all is left in progress, child or not: the user may have started it by
+   hand, and the runner's claim reconcile settles a stale epic claim. An error reading one item is listed under `Errors`
+   and the others go on.
+4. Every item blocked `task_lost` since the park began (`Store::event_mark_before` the park's `started_at`, whenever the
+   current park has not been resumed, even when an earlier resume failed half-way and left the machine `resuming`; since
+   this resume began when there is no such park; `Store::items_lost_since`, by the item's newest block `backlog-moved`
+   event) follows decision D3: an epic child, or an
    item with a stored brief, whose `respawns` is 0 is respawned once. The brief is the child's runner brief or the stored
    one, with `## Before the restart` appended (the old task's handoff file and newest recap); the task is spawned through
    `spawn_linked` (a `Respawn` move), and `Store::count_respawn` adds one to `respawns` and logs `backlog-respawned`
    (`item`, `old_task`, `task`). A spawn that fails after its task row exists drops that row and still counts, so a failure
-   never retries forever. A plain item without a brief stays blocked as "needs a respawn"; one already respawned is
+   never retries forever; the spawn error stays the reported error, and a failure of the clean-up (finding or dropping the
+   row, counting) is appended to it. A `count_respawn` failure after a started respawn does not make it "failed": it is
+   listed as respawned and the count error goes under `Errors`. An epic child whose block the epic runner already
+   re-planned (an `epic_replans` row for the child and its newest block event, `Store::block_replanned_now`) is not
+   respawned and is listed as "re-planned by the epic runner". A plain item without a brief stays blocked as "needs a respawn"; one already respawned is
    "respawn spent" (in an epic the runner then re-plans, outside one the digest lists it).
 5. The queue and the epic runner run once, so children whose dependencies finished during the park start.
 6. `## Backlog` is appended to `recaps/park-<id>.md` (or `crash-<stamp>.md`): back in progress, respawned, still blocked
    (with the note and why no task was started), started by the runner, dropped because the item ended, and errors. Then
-   the orchestrator is resumed with the file. Nothing in this step fails the resume; errors are listed in the section.
+   the orchestrator is resumed with the file. Nothing in this step fails the resume; errors are listed in the section,
+   and a failed append is logged as `resume-summary-error` while the orchestrator is resumed all the same.
    `ResumeReport.backlog` carries the same lists.
 
 The orchestrator's rules say to read `## Backlog` after a resume and to spawn a "needs a respawn" item only on the
 user's word. Respawn applies at resume only; a task lost during normal running keeps its `task_lost` block (and its
 epic's re-plan) as before (`docs/decisions/2026-11-28-resume-respawn.md`).
+
+The request of a respawned plain item and of a runner child is built by one function (`planned_request` in
+`ops/epic/runner.rs`): the planned kind, model and review level over the fallbacks (a child's defaults; a plain item's
+old task), one flag decision for a planned review (`planned by the epic explorer`) and a free slug.

@@ -586,6 +586,71 @@ pub(crate) fn respawn_request(
     })
 }
 
+/// What a planned request falls back to where the plan says nothing.
+#[derive(Debug, Clone)]
+pub(crate) struct PlannedDefaults<'a> {
+    /// The task kind.
+    pub(crate) kind: &'a str,
+    /// The model.
+    pub(crate) model: Option<Model>,
+    /// Whether the task runs in the main checkout.
+    pub(crate) in_main: bool,
+}
+
+/// The request for a task of a backlog item from its stored plan: the planned kind, model and review level over
+/// `defaults`, the flag decision of a planned review, and a free slug starting with `slug_base`.
+///
+/// # Errors
+///
+/// Fails when the project is not one headwork runs, the planned model or review level does not parse, or no slug is free.
+pub(crate) fn planned_request(
+    store: &Store,
+    env: &Env<'_>,
+    project: &str,
+    plan: &ItemPlan,
+    defaults: &PlannedDefaults<'_>,
+    slug_base: &str,
+) -> Result<TaskRequest> {
+    let project = ProjectName::new(project.to_owned())
+        .ok()
+        .filter(|project| env.config.project(project).is_some())
+        .ok_or_else(|| anyhow!("`{project}` is not a project headwork runs"))?;
+    let kind = plan
+        .task_kind
+        .clone()
+        .unwrap_or_else(|| defaults.kind.to_owned());
+    let model = match plan.model.as_deref() {
+        Some(text) => Some(
+            text.parse::<Model>()
+                .map_err(|error| anyhow!("the planned model: {error}"))?,
+        ),
+        None => defaults.model,
+    };
+    let review = plan
+        .review
+        .map(review_from_number)
+        .transpose()
+        .map_err(|level| anyhow!("the planned review level {level} is not 0 to 3"))?
+        .flatten();
+    let decision = plan.review.map(|_| FlagDecision {
+        decided_by: DecidedBy::Judged,
+        reason: PLANNED_REVIEW.to_owned(),
+    });
+    let slug = free_slug(store, &project, slug_base)?;
+    Ok(TaskRequest {
+        project,
+        slug,
+        close: CloseMode::default_for(&kind),
+        kind,
+        model,
+        effort: None,
+        in_main: defaults.in_main,
+        keep: false,
+        review,
+        decision,
+    })
+}
+
 /// The spawn of claimed child `child`: its request, brief and whether it explores.
 ///
 /// The task never runs in the main checkout (`in_main: false`): [`child_skip`] refuses every kind main-only in the
@@ -605,31 +670,22 @@ fn prepare(
     ) {
         bail!("the runner does not start #{}: {why}", child.id);
     }
-    let project = ProjectName::new(child.draft.project.clone())
-        .ok()
-        .filter(|project| env.config.project(project).is_some())
-        .ok_or_else(|| anyhow!("`{}` is not a project headwork runs", child.draft.project))?;
-    let kind = plan
-        .task_kind
-        .clone()
-        .unwrap_or_else(|| DEFAULT_CHILD_KIND.to_owned());
-    let explore = kind == EXPLORE_KIND;
-    let model = plan
-        .model
-        .as_deref()
-        .map(str::parse::<Model>)
-        .transpose()
-        .map_err(|error| anyhow!("the planned model: {error}"))?;
-    let review = plan
-        .review
-        .map(review_from_number)
-        .transpose()
-        .map_err(|level| anyhow!("the planned review level {level} is not 0 to 3"))?
-        .flatten();
-    let decision = plan.review.map(|_| FlagDecision {
-        decided_by: DecidedBy::Judged,
-        reason: PLANNED_REVIEW.to_owned(),
-    });
+    let defaults = PlannedDefaults {
+        kind: DEFAULT_CHILD_KIND,
+        model: None,
+        in_main: false,
+    };
+    let slug_base = child_slug(epic.id, child.id, &child.draft.text);
+    let request = planned_request(
+        store,
+        env,
+        &child.draft.project,
+        &plan,
+        &defaults,
+        &slug_base,
+    )?;
+    let explore = request.kind == EXPLORE_KIND;
+    let project = request.project.clone();
     let brief = plan
         .brief
         .filter(|brief| !brief.trim().is_empty())
@@ -649,24 +705,8 @@ fn prepare(
         None
     };
     let brief = runner_brief(&brief, plan.as_deref());
-    let slug = free_slug(
-        store,
-        &project,
-        &child_slug(epic.id, child.id, &child.draft.text),
-    )?;
     Ok(ChildSpawn {
-        request: TaskRequest {
-            project,
-            slug,
-            close: CloseMode::default_for(&kind),
-            kind,
-            model,
-            effort: None,
-            in_main: false,
-            keep: false,
-            review,
-            decision,
-        },
+        request,
         brief,
         explore,
     })

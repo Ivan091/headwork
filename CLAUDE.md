@@ -259,7 +259,9 @@ push outbox (`[machine] push_outbox`, cursor = the event `push-outbox-sent`), an
 Milestone 6 is park and resume (`ops/park.rs`, `ops/resume.rs`), recaps (`ops/recap.rs`) and the jobs registry (`ops/jobs.rs`), stored by migration 0005.
 Resume settles the backlog after `finish_resume` (`docs/backlog.md`, section 14; `ops/resume_backlog.rs`, pure decisions in
 `core/src/backlog/resume.rs`): items whose task is gone are blocked `task_lost`, those lost since the park are respawned once
-(`respawns`, event `backlog-respawned`), the queue and the epic runner run, and the summary gains `## Backlog`.
+(`respawns`, event `backlog-respawned`), a parked task whose items all ended is dropped and closed instead of restored,
+the queue and the epic runner run, and the summary gains `## Backlog`; the park notice and the mechanical orchestrator
+recap name the items in progress.
 Workers open in split panes (`ops/place.rs`, pure choice in `core/src/layout.rs`, pane per session in migration
 0007); see "Panes" below.
 Token usage (`docs/usage.md`) is read from Claude Code's transcripts by `ops/usage.rs` (pure parsing in

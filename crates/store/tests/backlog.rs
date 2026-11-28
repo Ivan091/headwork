@@ -1790,3 +1790,55 @@ fn items_lost_since_a_mark_name_the_task_they_lost_and_skip_older_losses_and_oth
     assert_eq!(store.items_lost_since(0).unwrap().len(), 2);
     assert_eq!(store.event_mark_before("0000-01-01").unwrap(), 0);
 }
+
+fn pause() {
+    std::thread::sleep(std::time::Duration::from_millis(15));
+}
+
+#[test]
+fn an_event_mark_before_a_time_is_the_last_event_before_it_and_gates_the_items_lost_after_it() {
+    assert_eq!(Store::open_in_memory().unwrap().last_event_id().unwrap(), 0);
+    let (mut store, config) = store();
+    let first = store
+        .add_backlog_item(&draft("Lost early"), Actor::Orchestrator)
+        .unwrap();
+    let second = store
+        .add_backlog_item(&draft("Lost late"), Actor::Orchestrator)
+        .unwrap();
+    let early = task(&mut store, &config, "early");
+    let late = task(&mut store, &config, "late");
+    link(&mut store, first.id, early.id).unwrap();
+    link(&mut store, second.id, late.id).unwrap();
+    pause();
+    store.drop_task(early.id, Actor::Orchestrator).unwrap();
+    pause();
+    store
+        .append_event(Actor::Tick, None, None, "probe", &serde_json::json!({}))
+        .unwrap();
+    pause();
+    store.drop_task(late.id, Actor::Orchestrator).unwrap();
+    let events = store
+        .events(EventFilter {
+            task: None,
+            limit: 500,
+        })
+        .unwrap();
+    let position = events
+        .iter()
+        .position(|event| event.kind == "probe")
+        .unwrap();
+    let probe = &events[position];
+    let before = events[position - 1].id;
+    let mark = store.event_mark_before(&probe.at).unwrap();
+    assert_eq!(mark, before);
+    assert!(mark < probe.id);
+    assert_eq!(store.last_event_id().unwrap(), events.last().unwrap().id);
+    let lost = store.items_lost_since(mark).unwrap();
+    assert_eq!(
+        lost.iter().map(|l| l.item).collect::<Vec<_>>(),
+        vec![second.id]
+    );
+    assert_eq!(store.items_lost_since(0).unwrap().len(), 2);
+    let newest = store.last_event_id().unwrap();
+    assert_eq!(store.items_lost_since(newest).unwrap().len(), 0);
+}
