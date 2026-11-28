@@ -521,6 +521,8 @@ text_enum!(
         /// An explorer (a task of kind `explore`) edits a file outside the scratchpad and its `Writes:` paths, or runs a git
         /// or `gh pr` write.
         ExploreWrite => "explore-write",
+        /// An explorer asks its `Backlog` or `Close` question while its report has open questions it has not asked.
+        ExploreQuestionsUnasked => "explore-questions-unasked",
         /// A lead stops while the review the user asked for has not started.
         ReviewUnstarted => "review-unstarted",
         /// A reviewer lead stops while its review has a ready node or a resolution waits on its verdict.

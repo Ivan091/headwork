@@ -5572,6 +5572,100 @@ fn an_explorer_adds_what_the_user_picked_with_a_source() {
 }
 
 #[test]
+fn an_answer_that_is_an_array_of_labels_counts_as_picks() {
+    let mut w = explore_world();
+    w.start();
+    let question = "Which scene ideas from the screenshot report (S:/Code/notes/r.md) should go on the me-sim backlog?";
+    let labels = [
+        "Chaos glass porthole",
+        "Jet vs glass porthole",
+        "Portal game vs real split",
+        "Light vs heavy saw split",
+    ];
+    let options: Vec<Value> = labels
+        .iter()
+        .map(|label| json!({ "label": label, "description": "d" }))
+        .collect();
+    let input = json!({
+        "tool_name": "AskUserQuestion",
+        "tool_input": { "questions": [{
+            "question": question, "header": "Backlog", "options": options, "multiSelect": true
+        }] },
+        "tool_response": { "answers": { question: labels } },
+    });
+    w.hook(HookEvent::PostToolUse, &input);
+    let picked: Vec<EventRecord> = w
+        .events()
+        .into_iter()
+        .filter(|event| event.kind == "backlog-picked")
+        .collect();
+    assert_eq!(picked.len(), 1);
+    assert_eq!(picked[0].data["count"], 4);
+    for text in ["One.", "Two.", "Three.", "Four."] {
+        let (is_error, reply) = add_item(&mut w, text);
+        assert!(!is_error, "{reply}");
+    }
+    let (is_error, reply) = add_item(&mut w, "Five.");
+    assert!(
+        is_error && reply.contains("is exactly `Backlog`"),
+        "{reply}"
+    );
+}
+
+#[test]
+fn an_explorer_with_open_questions_must_ask_them_before_the_backlog_ask() {
+    let mut w = world_of(
+        &format!(
+            "enforce = true
+{EXPLORE}"
+        ),
+        "",
+        false,
+        "explore",
+    );
+    w.start();
+    let notes = w.dir.path().join("notes");
+    std::fs::create_dir_all(&notes).unwrap();
+    std::fs::write(
+        notes.join("report.md"),
+        "# Report
+
+## Open questions for the user
+
+Q1. Which?
+
+## Backlog candidates
+",
+    )
+    .unwrap();
+    w.post("PushNotification", &json!({}));
+    let backlog = w.pre(
+        "AskUserQuestion",
+        &ask_input(&["Add it (Recommended)", "Skip it"], "Backlog"),
+    );
+    assert_eq!(backlog.exit, 2, "the open questions come first");
+    let rules: Vec<String> = w.denies().into_iter().map(|(_, rule)| rule).collect();
+    assert_eq!(rules, ["explore-questions-unasked"]);
+    let question = w.pre(
+        "AskUserQuestion",
+        &ask_input(&["Fast (Recommended)", "Slow"], "Q1"),
+    );
+    assert_eq!(question.exit, 0, "an open question is allowed");
+    let input = json!({
+        "tool_name": "AskUserQuestion",
+        "tool_input": ask_input(&["Fast (Recommended)", "Slow"], "Q1"),
+        "tool_response": { "answers": { "Ship?": "Fast (Recommended)" } },
+    });
+    w.hook(HookEvent::PostToolUse, &input);
+    w.post("PushNotification", &json!({}));
+    let backlog = w.pre(
+        "AskUserQuestion",
+        &ask_input(&["Add it (Recommended)", "Skip it"], "Backlog"),
+    );
+    assert_eq!(backlog.exit, 0, "answered, so the Backlog ask may follow");
+}
+
+#[test]
 fn an_explorer_adds_plain_items_only_never_an_epic_a_parent_or_a_dependency() {
     let mut w = explore_world();
     w.start();
@@ -5623,7 +5717,7 @@ fn explorer_rules_reach_an_exploration_and_no_one_else() {
     let mut explorer = world_of("brief_writable = [\"@DIR@/notes\"]", "", false, "explore");
     let text = context(&explorer.start());
     assert!(
-        text.contains("## You explore: a report, then the Backlog ask")
+        text.contains("## You explore: a report, your open questions, then the Backlog ask")
             && !text.contains("You are a part of an exploration"),
         "{text}"
     );

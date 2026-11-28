@@ -1082,6 +1082,20 @@ impl Store {
         Ok(item)
     }
 
+    /// How many asks of `task` the user answered (`ask-answered` events).
+    ///
+    /// # Errors
+    ///
+    /// Returns a read error.
+    pub fn answered_ask_count(&self, task: TaskId) -> Result<u64, StoreError> {
+        let count: i64 = self.conn.query_row(
+            "SELECT count(*) FROM events WHERE task_id = ?1 AND type = 'ask-answered'",
+            params![task.0],
+            |row| row.get(0),
+        )?;
+        Ok(u64::try_from(count).unwrap_or(0))
+    }
+
     /// The `count` of the newest `backlog-picked` event of `task` and the number of `backlog-added` events it logged
     /// after that event; `(0, 0)` when it has no pick.
     ///
