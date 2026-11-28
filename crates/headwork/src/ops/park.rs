@@ -38,6 +38,38 @@ pub const ORCHESTRATOR_PARK_PROMPT: &str = "headwork: the machine is about to re
     request; what each task is doing and why it was shaped that way; the decisions you took and why; what waits on the \
     user; your exact next step; and the user's standing constraints and preferences. Do not start new work.";
 
+const PROMPT_ITEMS: usize = 20;
+
+/// The park notice with the backlog items in progress added on one line.
+///
+/// Each is `#<id> <text> (task <name>)`, so the recap the orchestrator writes names the work and its task. The plain
+/// notice when no item is in progress, and a sentence saying so when the store cannot be read. At most 20
+/// items are listed, then a count of the rest.
+#[must_use]
+pub fn orchestrator_park_prompt(store: &Store) -> String {
+    let items = match recap::in_progress_items(store) {
+        Ok(items) => items,
+        Err(error) => {
+            return format!(
+                "{ORCHESTRATOR_PARK_PROMPT} The backlog items in progress could not be read: {error:#}."
+            );
+        }
+    };
+    if items.is_empty() {
+        return ORCHESTRATOR_PARK_PROMPT.to_owned();
+    }
+    let mut listed = items
+        .iter()
+        .take(PROMPT_ITEMS)
+        .cloned()
+        .collect::<Vec<_>>()
+        .join("; ");
+    if items.len() > PROMPT_ITEMS {
+        let _ = write!(listed, "; and {} more", items.len() - PROMPT_ITEMS);
+    }
+    format!("{ORCHESTRATOR_PARK_PROMPT} Backlog items in progress: {listed}.")
+}
+
 /// How a park waits.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ParkOptions {
@@ -552,11 +584,12 @@ fn begin_orchestrator(
         }));
     }
     let surface = orchestrator_surface(env, &session);
+    let prompt = orchestrator_park_prompt(store);
     let problem = surface.as_ref().map_or_else(
         || Some("its pane is unknown, so it was not asked for a recap".to_owned()),
         |surface| {
             env.host
-                .send_text(surface, ORCHESTRATOR_PARK_PROMPT)
+                .send_text(surface, &prompt)
                 .and_then(|()| env.host.send_key(surface, Key::Enter))
                 .err()
                 .map(|error| format!("the park notice did not reach it: {error}"))

@@ -9,8 +9,11 @@ use std::path::Path;
 use std::process::Command;
 
 use anyhow::{Context, Result};
+use headwork_core::backlog::{ItemStatus, one_line_text};
 use headwork_core::{Actor, RecapKind};
-use headwork_store::{BoardTask, EVENT_TOOL, EventFilter, EventRecord, NewRecap, Store, Task};
+use headwork_store::{
+    BacklogFilter, BoardTask, EVENT_TOOL, EventFilter, EventRecord, NewRecap, Store, Task,
+};
 
 use super::Env;
 
@@ -197,6 +200,28 @@ fn task_section(store: &Store, entry: &BoardTask, text: &mut String) -> Result<(
     Ok(())
 }
 
+/// The backlog items in progress, each as `#<id> <text> (task <name>, <state>)` on one line, in export order.
+///
+/// # Errors
+///
+/// Fails when the store fails.
+pub fn in_progress_items(store: &Store) -> Result<Vec<String>> {
+    Ok(store
+        .backlog_items(&BacklogFilter {
+            statuses: vec![ItemStatus::InProgress],
+            ..BacklogFilter::default()
+        })?
+        .into_iter()
+        .map(|item| {
+            let task = item.task.as_ref().map_or_else(
+                || "no task".to_owned(),
+                |task| format!("task {}, {}", task.name, task.state),
+            );
+            format!("#{} {} ({task})", item.id, one_line_text(&item.draft.text))
+        })
+        .collect())
+}
+
 /// A recap of the orchestrator built from the store: the board, the queue, the asks, the added rules, the jobs and the log.
 ///
 /// The orchestrator keeps no worktree and so no facts of its own; this is what a new orchestrator session needs to carry
@@ -219,6 +244,13 @@ pub fn orchestrator_mechanical(store: &Store, reason: &str) -> Result<String> {
     }
     for entry in &board.tasks {
         task_section(store, entry, &mut text)?;
+    }
+    let in_progress = in_progress_items(store)?;
+    if !in_progress.is_empty() {
+        text.push_str("\n## Backlog in progress\n\n");
+        for line in in_progress {
+            let _ = writeln!(text, "- {line}");
+        }
     }
     let queued = store.queued()?;
     if !queued.is_empty() {

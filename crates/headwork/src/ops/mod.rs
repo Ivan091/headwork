@@ -37,6 +37,7 @@ pub mod recap;
 pub mod relay;
 pub mod reload;
 pub mod resume;
+pub mod resume_backlog;
 pub mod review;
 pub mod review_loop;
 pub mod rules;

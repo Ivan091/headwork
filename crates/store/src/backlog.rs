@@ -18,7 +18,7 @@ use headwork_core::{Actor, TaskState};
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
 use serde::Serialize;
 
-use crate::queries::insert_event;
+use crate::queries::{EVENT_TRANSITION, insert_event};
 use crate::{NOW, Store, StoreError, Task, TaskId};
 
 /// The event of a new item.
@@ -44,6 +44,10 @@ pub const EVENT_BACKLOG_MOVE_REFUSED: &str = "backlog-move-refused";
 
 /// The event of a worker's `done` that said it did not finish the work (`outcome`, `note`, `items`).
 pub(crate) const EVENT_TASK_OUTCOME: &str = "task-outcome";
+
+/// The event of an item respawned by a resume (`item`, `old_task`, `task`); its `backlog_items.respawns` count went up in the
+/// same transaction.
+pub const EVENT_BACKLOG_RESPAWNED: &str = "backlog-respawned";
 
 /// The event of a dependency added (`item`, `depends_on`).
 pub const EVENT_BACKLOG_DEPENDED: &str = "backlog-depended";
@@ -80,6 +84,15 @@ pub struct BacklogFilter {
     pub statuses: Vec<ItemStatus>,
     /// Only the children of this epic.
     pub epic: Option<i64>,
+}
+
+/// An item blocked `task_lost`, with the task it lost.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LostItem {
+    /// The item.
+    pub item: i64,
+    /// The task it lost, from the move that blocked it.
+    pub old_task: Option<TaskId>,
 }
 
 /// Where a new item sits: its kind, its epic, the items it waits for, and what its explorer planned for its spawn.
@@ -1338,6 +1351,125 @@ impl Store {
             )
             .optional()?
             .ok_or(StoreError::UnknownBacklogItem(id))
+    }
+
+    /// How many times headwork respawned an item.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError::UnknownBacklogItem`] when there is none, or a read error.
+    pub fn backlog_respawns(&self, id: i64) -> Result<u32, StoreError> {
+        self.conn
+            .query_row(
+                "SELECT respawns FROM backlog_items WHERE id = ?1",
+                params![id],
+                |row| row.get(0),
+            )
+            .optional()?
+            .ok_or(StoreError::UnknownBacklogItem(id))
+    }
+
+    /// Counts a respawn of an item as started: adds one to its respawns and logs `backlog-respawned` with the old and the new
+    /// task, in one transaction. Returns the new count.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError::UnknownBacklogItem`] when there is none, or a write error.
+    pub fn count_respawn(
+        &mut self,
+        id: i64,
+        old_task: Option<TaskId>,
+        task: TaskId,
+        actor: Actor,
+    ) -> Result<u32, StoreError> {
+        let tx = self.conn.transaction()?;
+        let changed = tx.execute(
+            "UPDATE backlog_items SET respawns = respawns + 1 WHERE id = ?1",
+            params![id],
+        )?;
+        if changed == 0 {
+            return Err(StoreError::UnknownBacklogItem(id));
+        }
+        let count: u32 = tx.query_row(
+            "SELECT respawns FROM backlog_items WHERE id = ?1",
+            params![id],
+            |row| row.get(0),
+        )?;
+        insert_event(
+            &tx,
+            actor,
+            Some(task),
+            None,
+            EVENT_BACKLOG_RESPAWNED,
+            &serde_json::json!({ "item": id, "old_task": old_task.map(|old| old.0), "task": task.0 }),
+        )?;
+        tx.commit()?;
+        Ok(count)
+    }
+
+    /// The id of the newest event written before `at` (a stored timestamp such as a park's `started_at`), 0 when there is
+    /// none; the mark [`Store::items_lost_since`] takes.
+    ///
+    /// # Errors
+    ///
+    /// Returns a read error.
+    pub fn event_mark_before(&self, at: &str) -> Result<i64, StoreError> {
+        Ok(self.conn.query_row(
+            "SELECT COALESCE(MAX(id), 0) FROM events WHERE at < ?1",
+            params![at],
+            |row| row.get(0),
+        )?)
+    }
+
+    /// Whether `task` was ever dropped: a `drop` transition to `dropped` is logged, and stays whatever the task became
+    /// after (closing, closed).
+    ///
+    /// # Errors
+    ///
+    /// Returns a read error.
+    pub fn task_was_dropped(&self, task: TaskId) -> Result<bool, StoreError> {
+        Ok(self.conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM events WHERE task_id = ?1 AND type = ?2 AND json_valid(data)
+             AND json_extract(data, '$.to') = 'dropped')",
+            params![task.0, EVENT_TRANSITION],
+            |row| row.get(0),
+        )?)
+    }
+
+    /// The items blocked `task_lost` now whose newest move into a block was logged after event `mark`, with the task each
+    /// lost, in id order.
+    ///
+    /// # Errors
+    ///
+    /// Returns a read error.
+    pub fn items_lost_since(&self, mark: i64) -> Result<Vec<LostItem>, StoreError> {
+        let mut statement = self.conn.prepare(
+            "SELECT i.id,
+                    (SELECT json_extract(e.data, '$.task') FROM events e WHERE e.id =
+                        (SELECT max(m.id) FROM events m WHERE m.type = ?1 AND json_extract(m.data, '$.item') = i.id
+                         AND json_extract(m.data, '$.to') = 'blocked')),
+                    (SELECT max(m.id) FROM events m WHERE m.type = ?1 AND json_extract(m.data, '$.item') = i.id
+                     AND json_extract(m.data, '$.to') = 'blocked')
+             FROM backlog_items i WHERE i.status = 'blocked' AND i.blocked_reason = 'task_lost' ORDER BY i.id",
+        )?;
+        let rows = statement.query_map(params![EVENT_BACKLOG_MOVED], |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, Option<i64>>(1)?,
+                row.get::<_, Option<i64>>(2)?,
+            ))
+        })?;
+        let mut lost = Vec::new();
+        for row in rows {
+            let (item, old_task, event) = row?;
+            if event.is_some_and(|event| event > mark) {
+                lost.push(LostItem {
+                    item,
+                    old_task: old_task.map(TaskId),
+                });
+            }
+        }
+        Ok(lost)
     }
 
     /// The open children of an epic (backlog, in progress, blocked), in export order.

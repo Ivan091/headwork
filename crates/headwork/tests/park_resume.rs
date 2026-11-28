@@ -2737,3 +2737,738 @@ fn the_kanban_epic_lane_sums_the_tokens_of_its_children_tasks() {
         assert_eq!(card.lane, key, "a child sits in its epic's lane");
     }
 }
+
+fn agent_draft(text: &str) -> headwork_core::backlog::BacklogDraft {
+    let mut draft = headwork_core::backlog::parse(&format!(
+        "## demo
+
+- [ ] {text}
+"
+    ))
+    .items
+    .remove(0);
+    draft.status = headwork_core::backlog::BacklogStatus::Backlog;
+    draft
+}
+
+fn resume_report(w: &mut World, sessions: &[&str]) -> headwork::ops::resume::ResumeReport {
+    let opts = ResumeOptions {
+        logon: false,
+        wait_for_host: Duration::ZERO,
+        claude_dir: claude_dir_with(w, sessions),
+    };
+    let env = env!(w);
+    resume(&mut w.store, &env, &opts).unwrap()
+}
+
+fn backlog_item(w: &mut World, text: &str, brief: Option<&str>) -> i64 {
+    use headwork_core::backlog::BacklogActor;
+    use headwork_store::{ItemPlan, ItemShape};
+    w.store
+        .add_backlog_item_shaped(
+            &agent_draft(text),
+            Actor::User,
+            BacklogActor::User,
+            None,
+            &ItemShape {
+                plan: ItemPlan {
+                    brief: brief.map(str::to_owned),
+                    ..ItemPlan::default()
+                },
+                ..ItemShape::default()
+            },
+        )
+        .unwrap()
+        .id
+}
+
+fn link_item(w: &mut World, item: i64, task: &Task) {
+    use headwork_core::backlog::{BacklogActor, Target};
+    use headwork_store::BacklogMove;
+    w.store
+        .move_backlog_item(
+            item,
+            &BacklogMove {
+                link: Some(task.id),
+                ..BacklogMove::new(Target::InProgress, BacklogActor::User, Actor::User, true)
+            },
+        )
+        .unwrap();
+}
+
+fn item_status(w: &World, item: i64) -> headwork_core::backlog::BacklogStatus {
+    w.store.backlog_item(item).unwrap().draft.status
+}
+
+fn event_data(w: &World, kind: &str) -> Vec<serde_json::Value> {
+    w.store
+        .events(EventFilter {
+            task: None,
+            limit: 2000,
+        })
+        .unwrap()
+        .into_iter()
+        .filter(|event| event.kind == kind)
+        .map(|event| event.data)
+        .collect()
+}
+
+#[test]
+fn a_lost_item_with_a_brief_is_respawned_once_with_the_old_handoff() {
+    let mut w = world("ask");
+    let item = backlog_item(&mut w, "Sand the floor", Some("Goal: sand the floor."));
+    let (sand, session, _) = w.working("sand");
+    link_item(&mut w, item, &sand);
+    let env = env!(w);
+    park(&mut w.store, &env, quick(200)).unwrap();
+    std::fs::remove_dir_all(w.dir.path().join("demo-sand")).unwrap();
+    std::fs::write(w.home.handoff_path(&sand.name), "HANDOFF OF THE OLD TASK\n").unwrap();
+    let report = resume_report(&mut w, &[&session]);
+    assert!(
+        matches!(report.tasks[0].outcome, TaskOutcome::Failed { .. }),
+        "{report:?}"
+    );
+    assert_eq!(report.backlog.respawned.len(), 1, "{:?}", report.backlog);
+    let linked = w.store.backlog_item(item).unwrap();
+    assert_eq!(
+        linked.draft.status,
+        headwork_core::backlog::BacklogStatus::InProgress
+    );
+    let new = linked.task.unwrap();
+    assert_eq!(new.name, "demo-sand-2");
+    assert_eq!(w.store.backlog_respawns(item).unwrap(), 1);
+    let events = event_data(&w, "backlog-respawned");
+    assert_eq!(events.len(), 1, "{events:?}");
+    assert_eq!(events[0]["item"], serde_json::json!(item));
+    assert_eq!(events[0]["old_task"], serde_json::json!(sand.id.0));
+    let brief_path = w
+        .store
+        .task(headwork_store::TaskId(new.id))
+        .unwrap()
+        .brief_path;
+    let brief = std::fs::read_to_string(brief_path).unwrap();
+    assert!(brief.contains("Goal: sand the floor."), "{brief}");
+    assert!(brief.contains("## Before the restart"), "{brief}");
+    assert!(brief.contains("HANDOFF OF THE OLD TASK"), "{brief}");
+    let summary = std::fs::read_to_string(&report.summary).unwrap();
+    assert!(summary.contains("## Backlog"), "{summary}");
+    assert!(
+        summary.contains("respawned as demo-sand-2 after demo-sand"),
+        "{summary}"
+    );
+}
+
+#[test]
+fn a_plain_item_without_a_brief_stays_blocked_and_is_listed_as_needing_a_respawn() {
+    let mut w = world("ask");
+    let item = backlog_item(&mut w, "Paint the wall", None);
+    let (task, session, _) = w.working("paint");
+    link_item(&mut w, item, &task);
+    let env = env!(w);
+    park(&mut w.store, &env, quick(200)).unwrap();
+    std::fs::remove_dir_all(w.dir.path().join("demo-paint")).unwrap();
+    let report = resume_report(&mut w, &[&session]);
+    assert!(report.backlog.respawned.is_empty(), "{:?}", report.backlog);
+    assert_eq!(report.backlog.blocked.len(), 1, "{:?}", report.backlog);
+    assert_eq!(
+        report.backlog.blocked[0].why,
+        headwork_core::backlog::NotRespawned::Needed
+    );
+    let status = item_status(&w, item);
+    assert_eq!(
+        status.block().map(|block| block.reason),
+        Some(headwork_core::backlog::BlockReason::TaskLost)
+    );
+    let summary = std::fs::read_to_string(&report.summary).unwrap();
+    assert!(summary.contains("needs a respawn"), "{summary}");
+    assert_eq!(w.store.backlog_respawns(item).unwrap(), 0);
+}
+
+#[test]
+fn an_item_already_respawned_once_is_listed_as_spent_and_not_respawned_again() {
+    let mut w = world("ask");
+    let item = backlog_item(&mut w, "Plane the door", Some("Goal: plane."));
+    let (task, session, _) = w.working("plane");
+    link_item(&mut w, item, &task);
+    w.store
+        .count_respawn(item, None, task.id, Actor::User)
+        .unwrap();
+    let env = env!(w);
+    park(&mut w.store, &env, quick(200)).unwrap();
+    std::fs::remove_dir_all(w.dir.path().join("demo-plane")).unwrap();
+    let report = resume_report(&mut w, &[&session]);
+    assert!(report.backlog.respawned.is_empty(), "{:?}", report.backlog);
+    assert_eq!(
+        report.backlog.blocked[0].why,
+        headwork_core::backlog::NotRespawned::Spent
+    );
+    assert_eq!(w.store.backlog_respawns(item).unwrap(), 1);
+}
+
+#[test]
+fn a_parked_task_whose_item_ended_while_parked_is_dropped_not_restored() {
+    use headwork_core::backlog::{BacklogActor, Target};
+    use headwork_store::BacklogMove;
+    let mut w = world("ask");
+    let item = backlog_item(&mut w, "Wax the car", None);
+    let (task, session, _) = w.working("wax");
+    link_item(&mut w, item, &task);
+    let env = env!(w);
+    park(&mut w.store, &env, quick(200)).unwrap();
+    w.store
+        .move_backlog_item(
+            item,
+            &BacklogMove::new(Target::Done, BacklogActor::Headwork, Actor::Tick, true),
+        )
+        .unwrap();
+    assert_eq!(
+        item_status(&w, item),
+        headwork_core::backlog::BacklogStatus::Done
+    );
+    let report = resume_report(&mut w, &[&session]);
+    assert!(
+        matches!(&report.tasks[0].outcome, TaskOutcome::Dropped { reason } if reason.contains("ended while parked")),
+        "{report:?}"
+    );
+    assert!(
+        matches!(
+            w.state(&task),
+            TaskState::Dropped | TaskState::Closing | TaskState::Closed
+        ),
+        "{:?}",
+        w.state(&task)
+    );
+    assert!(
+        !panes_of(&w).iter().any(|pane| pane.contains("demo-wax")),
+        "no pane was opened for it: {:?}",
+        panes_of(&w)
+    );
+    let summary = std::fs::read_to_string(&report.summary).unwrap();
+    assert!(summary.contains("Dropped"), "{summary}");
+    assert_eq!(report.backlog.dropped.len(), 1);
+}
+
+#[test]
+fn an_item_whose_task_comes_back_is_listed_as_back_in_progress() {
+    let mut w = world("ask");
+    let item = backlog_item(&mut w, "Oil the hinge", None);
+    let (task, session, _) = w.working("oil");
+    link_item(&mut w, item, &task);
+    let env = env!(w);
+    park(&mut w.store, &env, quick(200)).unwrap();
+    let report = resume_report(&mut w, &[&session]);
+    assert_eq!(report.backlog.back.len(), 1, "{:?}", report.backlog);
+    assert_eq!(report.backlog.back[0].task, "demo-oil");
+    assert_eq!(
+        report.backlog.back[0].outcome.as_deref(),
+        Some("new session")
+    );
+    assert_eq!(
+        item_status(&w, item),
+        headwork_core::backlog::BacklogStatus::InProgress
+    );
+    let summary = std::fs::read_to_string(&report.summary).unwrap();
+    assert!(summary.contains("Back in progress"), "{summary}");
+}
+
+#[test]
+fn the_park_notice_and_the_mechanical_recap_name_the_items_in_progress_and_their_tasks() {
+    let mut w = world("ask");
+    let item = backlog_item(&mut w, "Buff the\nbrass", None);
+    let (task, _, _) = w.working("buff");
+    link_item(&mut w, item, &task);
+    let prompt = headwork::ops::park::orchestrator_park_prompt(&w.store);
+    assert!(
+        prompt.starts_with(headwork::ops::park::ORCHESTRATOR_PARK_PROMPT),
+        "{prompt}"
+    );
+    assert!(
+        prompt.contains(&format!("#{item} Buff the brass (task demo-buff")),
+        "{prompt}"
+    );
+    assert!(!prompt.contains('\n'), "{prompt}");
+    let recap = orchestrator_mechanical(&w.store, "test").unwrap();
+    assert!(recap.contains("## Backlog in progress"), "{recap}");
+    assert!(recap.contains("task demo-buff"), "{recap}");
+    let other = world("ask");
+    assert_eq!(
+        headwork::ops::park::orchestrator_park_prompt(&other.store),
+        headwork::ops::park::ORCHESTRATOR_PARK_PROMPT
+    );
+}
+
+#[test]
+fn a_child_whose_dependency_finished_during_the_park_is_started_by_the_runner_at_resume() {
+    use headwork_core::backlog::{BacklogActor, ItemKind, Target};
+    use headwork_store::{BacklogMove, ItemPlan, ItemShape};
+    let mut w = world_with("ask", "\n[epics]\nmax_parallel = 2\n");
+    let epic = w
+        .store
+        .add_backlog_item_shaped(
+            &agent_draft("Floor epic"),
+            Actor::User,
+            BacklogActor::User,
+            None,
+            &ItemShape {
+                kind: Some(ItemKind::Epic),
+                ..ItemShape::default()
+            },
+        )
+        .unwrap()
+        .id;
+    let child = |w: &mut World, text: &str, after: Vec<i64>| {
+        w.store
+            .add_backlog_item_shaped(
+                &agent_draft(text),
+                Actor::User,
+                BacklogActor::User,
+                None,
+                &ItemShape {
+                    parent: Some(epic),
+                    after,
+                    plan: ItemPlan {
+                        brief: Some(format!("Goal: {text}")),
+                        task_kind: Some("code".to_owned()),
+                        ..ItemPlan::default()
+                    },
+                    ..ItemShape::default()
+                },
+            )
+            .unwrap()
+            .id
+    };
+    let first = child(&mut w, "First board", Vec::new());
+    let second = child(&mut w, "Second board", vec![first]);
+    w.store
+        .move_backlog_item(
+            epic,
+            &BacklogMove::new(Target::InProgress, BacklogActor::User, Actor::User, true),
+        )
+        .unwrap();
+    let env = env!(w);
+    park(&mut w.store, &env, quick(200)).unwrap();
+    w.store
+        .move_backlog_item(
+            first,
+            &BacklogMove::new(Target::Done, BacklogActor::User, Actor::User, true),
+        )
+        .unwrap();
+    let report = resume_report(&mut w, &[]);
+    assert_eq!(
+        report.backlog.started,
+        vec![format!("demo-e{epic}-{second}-second-board")],
+        "{:?}",
+        report.backlog
+    );
+    assert_eq!(report.queue_started, 1);
+    assert_eq!(
+        item_status(&w, second),
+        headwork_core::backlog::BacklogStatus::InProgress
+    );
+}
+
+fn failed_task(w: &mut World, slug: &str) -> Task {
+    let task = spawned_task(w, slug);
+    w.store
+        .transition(task.id, &Trigger::LaunchFailed, Actor::Tick)
+        .unwrap();
+    assert_eq!(
+        w.state(&task),
+        TaskState::Failed,
+        "the launch failure fails it"
+    );
+    w.store.task(task.id).unwrap()
+}
+
+fn spawned_task(w: &mut World, slug: &str) -> Task {
+    let request = SpawnRequest {
+        request: TaskRequest {
+            project: ProjectName::new("demo").unwrap(),
+            slug: Slug::new(slug).unwrap(),
+            kind: "task".to_owned(),
+            model: Some(Model::Haiku),
+            effort: None,
+            in_main: false,
+            keep: false,
+            close: headwork_core::CloseMode::Confirm,
+            review: None,
+            decision: None,
+        },
+        brief: &w.brief,
+        depends_on: None,
+        permission_mode: PermissionMode::Auto,
+        allow_ask: &[],
+        epic: None,
+    };
+    let env = env!(w);
+    spawn(&mut w.store, &env, &request).unwrap().0
+}
+
+fn lose_worktree(w: &World, slug: &str) {
+    std::fs::remove_dir_all(w.dir.path().join(format!("demo-{slug}"))).unwrap();
+}
+
+fn task_count(w: &World) -> usize {
+    w.store.board(true).unwrap().tasks.len()
+}
+
+fn epic_in_progress(w: &mut World, text: &str) -> i64 {
+    use headwork_core::backlog::{BacklogActor, ItemKind, Target};
+    use headwork_store::{BacklogMove, ItemShape};
+    let epic = w
+        .store
+        .add_backlog_item_shaped(
+            &agent_draft(text),
+            Actor::User,
+            BacklogActor::User,
+            None,
+            &ItemShape {
+                kind: Some(ItemKind::Epic),
+                ..ItemShape::default()
+            },
+        )
+        .unwrap()
+        .id;
+    w.store
+        .move_backlog_item(
+            epic,
+            &BacklogMove::new(Target::InProgress, BacklogActor::User, Actor::User, true),
+        )
+        .unwrap();
+    epic
+}
+
+fn epic_child(w: &mut World, epic: i64, text: &str) -> i64 {
+    use headwork_core::backlog::BacklogActor;
+    use headwork_store::{ItemPlan, ItemShape};
+    w.store
+        .add_backlog_item_shaped(
+            &agent_draft(text),
+            Actor::User,
+            BacklogActor::User,
+            None,
+            &ItemShape {
+                parent: Some(epic),
+                plan: ItemPlan {
+                    brief: Some(format!("Goal: {text}")),
+                    task_kind: Some("code".to_owned()),
+                    ..ItemPlan::default()
+                },
+                ..ItemShape::default()
+            },
+        )
+        .unwrap()
+        .id
+}
+
+fn event_ids(w: &World, kind: &str, item: i64, to: &str) -> Vec<i64> {
+    w.store
+        .events(EventFilter {
+            task: None,
+            limit: 2000,
+        })
+        .unwrap()
+        .into_iter()
+        .filter(|event| {
+            event.kind == kind
+                && event.data["item"] == serde_json::json!(item)
+                && event.data["to"] == to
+        })
+        .map(|event| event.id)
+        .collect()
+}
+
+#[test]
+fn a_respawn_refused_before_any_task_exists_is_listed_as_failed_and_counts_nothing() {
+    use headwork_core::backlog::BacklogActor;
+    use headwork_store::{ItemPlan, ItemShape};
+    let mut w = world("ask");
+    let item = w
+        .store
+        .add_backlog_item_shaped(
+            &agent_draft("Stain the fence"),
+            Actor::User,
+            BacklogActor::User,
+            None,
+            &ItemShape {
+                plan: ItemPlan {
+                    brief: Some("Goal: stain.".to_owned()),
+                    model: Some("no-such-model".to_owned()),
+                    ..ItemPlan::default()
+                },
+                ..ItemShape::default()
+            },
+        )
+        .unwrap()
+        .id;
+    let (task, session, _) = w.working("stain");
+    link_item(&mut w, item, &task);
+    let env = env!(w);
+    park(&mut w.store, &env, quick(200)).unwrap();
+    lose_worktree(&w, "stain");
+    let before = task_count(&w);
+    let report = resume_report(&mut w, &[&session]);
+    assert!(report.backlog.respawned.is_empty(), "{:?}", report.backlog);
+    assert!(
+        matches!(
+            report.backlog.blocked.first().map(|entry| &entry.why),
+            Some(headwork_core::backlog::NotRespawned::Failed(_))
+        ),
+        "{:?}",
+        report.backlog
+    );
+    assert_eq!(w.store.backlog_respawns(item).unwrap(), 0);
+    assert_eq!(task_count(&w), before);
+    let summary = std::fs::read_to_string(&report.summary).unwrap();
+    assert!(summary.contains("respawn failed"), "{summary}");
+}
+
+#[test]
+fn a_respawn_whose_task_fails_to_start_is_counted_and_not_respawned_again() {
+    let mut w = world("ask");
+    let item = backlog_item(&mut w, "Tar the roof", Some("Goal: tar."));
+    let (task, session, _) = w.working("tar");
+    link_item(&mut w, item, &task);
+    let env = env!(w);
+    park(&mut w.store, &env, quick(200)).unwrap();
+    lose_worktree(&w, "tar");
+    let main = w.dir.path().join("demo");
+    git_in(&main, &["checkout", "-q", "-b", "tar-2"]);
+    git_in(
+        &main,
+        &["commit", "-q", "--allow-empty", "-m", "in the way"],
+    );
+    git_in(&main, &["checkout", "-q", "master"]);
+    let report = resume_report(&mut w, &[&session]);
+    assert_eq!(
+        w.store.backlog_respawns(item).unwrap(),
+        1,
+        "{:?}",
+        report.backlog
+    );
+    let newest = w.store.backlog_item(item).unwrap().task.unwrap();
+    assert_eq!(newest.state, TaskState::Failed, "{:?}", report.backlog);
+    let second = resume_report(&mut w, &[]);
+    assert!(second.backlog.respawned.is_empty(), "{:?}", second.backlog);
+    assert_eq!(w.store.backlog_respawns(item).unwrap(), 1);
+    assert!(
+        second
+            .backlog
+            .blocked
+            .iter()
+            .any(|entry| entry.item == item
+                && entry.why == headwork_core::backlog::NotRespawned::Spent),
+        "{:?}",
+        second.backlog
+    );
+}
+
+#[test]
+fn a_lost_epic_child_is_respawned_once_under_the_runners_name_and_linked() {
+    let mut w = world("ask");
+    let epic = epic_in_progress(&mut w, "Fence epic");
+    let child = epic_child(&mut w, epic, "Kid board");
+    let (task, session, _) = w.working("kid");
+    link_item(&mut w, child, &task);
+    let env = env!(w);
+    park(&mut w.store, &env, quick(200)).unwrap();
+    lose_worktree(&w, "kid");
+    let report = resume_report(&mut w, &[&session]);
+    assert_eq!(report.backlog.respawned.len(), 1, "{:?}", report.backlog);
+    let linked = w.store.backlog_item(child).unwrap();
+    assert_eq!(
+        linked.draft.status,
+        headwork_core::backlog::BacklogStatus::InProgress
+    );
+    assert_eq!(
+        linked.task.unwrap().name,
+        format!("demo-e{epic}-{child}-kid-board")
+    );
+    assert_eq!(w.store.backlog_respawns(child).unwrap(), 1);
+}
+
+#[test]
+fn an_item_linked_to_a_task_that_is_over_is_blocked_then_respawned_and_an_unlinked_one_is_left() {
+    use headwork_core::backlog::{BacklogActor, Target};
+    use headwork_store::BacklogMove;
+    let mut w = world("ask");
+    let item = backlog_item(&mut w, "Grout the tiles", Some("Goal: grout."));
+    let over = failed_task(&mut w, "grout");
+    link_item(&mut w, item, &over);
+    let by_hand = backlog_item(&mut w, "Started by hand", Some("Goal: by hand."));
+    w.store
+        .move_backlog_item(
+            by_hand,
+            &BacklogMove::new(Target::InProgress, BacklogActor::User, Actor::User, true),
+        )
+        .unwrap();
+    let report = resume_report(&mut w, &[]);
+    assert_eq!(event_ids(&w, "backlog-moved", item, "blocked").len(), 1);
+    assert_eq!(report.backlog.respawned.len(), 1, "{:?}", report.backlog);
+    assert_eq!(report.backlog.respawned[0].item, item);
+    assert_eq!(w.store.backlog_respawns(item).unwrap(), 1);
+    assert!(w.store.backlog_item(item).unwrap().task.is_some());
+    assert_eq!(
+        item_status(&w, by_hand),
+        headwork_core::backlog::BacklogStatus::InProgress
+    );
+    assert!(w.store.backlog_item(by_hand).unwrap().task.is_none());
+    assert_eq!(w.store.backlog_respawns(by_hand).unwrap(), 0);
+}
+
+#[test]
+fn a_child_the_epic_runner_already_re_planned_is_not_respawned_and_is_listed_as_re_planned() {
+    let mut w = world("ask");
+    let epic = epic_in_progress(&mut w, "Roof epic");
+    let child = epic_child(&mut w, epic, "Shingle row");
+    let replan = epic_child(&mut w, epic, "Re-plan the roof");
+    let task = spawned_task(&mut w, "shingle");
+    let session = String::new();
+    link_item(&mut w, child, &task);
+    let env = env!(w);
+    park(&mut w.store, &env, quick(200)).unwrap();
+    w.store
+        .transition(task.id, &Trigger::LaunchFailed, Actor::Tick)
+        .unwrap();
+    let event = event_ids(&w, "backlog-moved", child, "blocked")
+        .into_iter()
+        .max()
+        .unwrap();
+    let db = rusqlite::Connection::open(w.home.store_path()).unwrap();
+    db.execute(
+        "INSERT INTO epic_replans (epic_id, child_id, cause_item, cause_event, reason, created_at)
+         VALUES (?1, ?2, ?3, ?4, 'test', '2026-11-28T00:00:00Z')",
+        rusqlite::params![epic, replan, child, event],
+    )
+    .unwrap();
+    drop(db);
+    let report = resume_report(&mut w, &[&session]);
+    assert!(report.backlog.respawned.is_empty(), "{:?}", report.backlog);
+    assert!(
+        report
+            .backlog
+            .blocked
+            .iter()
+            .any(|entry| entry.item == child
+                && entry.why == headwork_core::backlog::NotRespawned::Replanned),
+        "{:?}",
+        report.backlog
+    );
+    assert_eq!(w.store.backlog_respawns(child).unwrap(), 0);
+    let summary = std::fs::read_to_string(&report.summary).unwrap();
+    assert!(
+        summary.contains("re-planned by the epic runner"),
+        "{summary}"
+    );
+}
+
+#[test]
+fn a_resume_that_found_the_machine_already_resuming_still_respawns_an_item_lost_during_the_park() {
+    let mut w = world("ask");
+    let item = backlog_item(&mut w, "Hang the door", Some("Goal: hang."));
+    let (task, session, _) = w.working("hang");
+    link_item(&mut w, item, &task);
+    let env = env!(w);
+    park(&mut w.store, &env, quick(200)).unwrap();
+    lose_worktree(&w, "hang");
+    w.store
+        .set_machine_mode(MachineMode::Resuming, Actor::User)
+        .unwrap();
+    let report = resume_report(&mut w, &[&session]);
+    assert_eq!(report.backlog.respawned.len(), 1, "{:?}", report.backlog);
+    assert_eq!(w.store.backlog_respawns(item).unwrap(), 1);
+}
+
+#[test]
+fn an_item_whose_task_was_dropped_while_parked_is_not_respawned_and_is_listed_so() {
+    let mut w = world("ask");
+    let item = backlog_item(&mut w, "Sweep the yard", Some("Goal: sweep."));
+    let (task, session, _) = w.working("sweep");
+    link_item(&mut w, item, &task);
+    let env = env!(w);
+    park(&mut w.store, &env, quick(200)).unwrap();
+    w.store.drop_task(task.id, Actor::User).unwrap();
+    let before = task_count(&w);
+    let report = resume_report(&mut w, &[&session]);
+    assert!(report.backlog.respawned.is_empty(), "{:?}", report.backlog);
+    assert!(
+        report.backlog.blocked.iter().any(|entry| entry.item == item
+            && entry.why == headwork_core::backlog::NotRespawned::Dropped),
+        "{:?}",
+        report.backlog
+    );
+    assert_eq!(w.store.backlog_respawns(item).unwrap(), 0);
+    assert_eq!(task_count(&w), before);
+    let summary = std::fs::read_to_string(&report.summary).unwrap();
+    assert!(
+        summary.contains("its task was dropped on purpose; not respawned"),
+        "{summary}"
+    );
+}
+
+#[test]
+fn a_spawn_that_fails_after_its_task_row_exists_is_undone_counted_and_listed_as_failed() {
+    let mut w = world("ask");
+    let item = backlog_item(&mut w, "Nail the board", Some("Goal: nail."));
+    let (task, session, _) = w.working("nail");
+    link_item(&mut w, item, &task);
+    let env = env!(w);
+    park(&mut w.store, &env, quick(200)).unwrap();
+    lose_worktree(&w, "nail");
+    let briefs = w.home.root().join("briefs");
+    std::fs::create_dir_all(briefs.join("demo-nail-2.md")).unwrap();
+    let report = resume_report(&mut w, &[&session]);
+    assert!(report.backlog.respawned.is_empty(), "{:?}", report.backlog);
+    assert!(
+        matches!(
+            report.backlog.blocked.first().map(|entry| &entry.why),
+            Some(headwork_core::backlog::NotRespawned::Failed(_))
+        ),
+        "{:?}",
+        report.backlog
+    );
+    assert_eq!(w.store.backlog_respawns(item).unwrap(), 1);
+    let half_made = w.store.find_task("demo/nail-2").unwrap().unwrap();
+    assert_eq!(half_made.state, TaskState::Dropped);
+    assert_eq!(event_data(&w, "backlog-respawned").len(), 1);
+}
+
+#[test]
+fn an_item_whose_task_was_dropped_and_closed_while_parked_is_not_respawned_either() {
+    use headwork_core::lifecycle::{CleanupFacts, WorktreeEnd};
+    let mut w = world("ask");
+    let item = backlog_item(&mut w, "Rake the leaves", Some("Goal: rake."));
+    let (task, session, _) = w.working("rake");
+    link_item(&mut w, item, &task);
+    let env = env!(w);
+    park(&mut w.store, &env, quick(200)).unwrap();
+    w.store.drop_task(task.id, Actor::User).unwrap();
+    w.store
+        .transition(task.id, &Trigger::BeginClosing, Actor::Tick)
+        .unwrap();
+    w.store
+        .transition(
+            task.id,
+            &Trigger::Cleaned(CleanupFacts {
+                pane_gone: true,
+                processes_gone: true,
+                worktree: WorktreeEnd::Removed,
+            }),
+            Actor::Tick,
+        )
+        .unwrap();
+    assert_eq!(
+        w.state(&task),
+        TaskState::Closed,
+        "the drop ran to its close"
+    );
+    let report = resume_report(&mut w, &[&session]);
+    assert!(report.backlog.respawned.is_empty(), "{:?}", report.backlog);
+    assert!(
+        report.backlog.blocked.iter().any(|entry| entry.item == item
+            && entry.why == headwork_core::backlog::NotRespawned::Dropped),
+        "{:?}",
+        report.backlog
+    );
+    assert_eq!(w.store.backlog_respawns(item).unwrap(), 0);
+}

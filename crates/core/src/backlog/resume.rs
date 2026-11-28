@@ -1,0 +1,443 @@
+//! Park and resume on stored statuses (`docs/backlog.md`, section 5 of the workflow proposal): what a resume does with
+//! each item that was in progress or lost its task, and the `## Backlog` section of the summary it writes.
+//!
+//! Pure: the binary reads the facts from the store and carries the decisions out.
+
+use std::fmt::Write as _;
+
+use serde::Serialize;
+
+use crate::backlog::ItemKind;
+
+/// How many respawns an item gets from headwork (decision D3).
+pub const MAX_RESPAWNS: u32 = 1;
+
+/// The task an item is linked to, as far as a resume cares.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LinkedState {
+    /// No task is linked.
+    None,
+    /// A live task is linked.
+    Live,
+    /// A task that ended is linked.
+    Over,
+}
+
+/// Where an item stands when a resume looks at it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ResumeStanding {
+    /// In progress.
+    InProgress,
+    /// Blocked `task_lost` while the machine was parked or resuming.
+    Lost,
+}
+
+/// What a resume knows about one item.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ResumeFacts {
+    /// An item, or an epic.
+    pub kind: ItemKind,
+    /// Whether it belongs to an epic.
+    pub has_parent: bool,
+    /// Whether a non-empty brief is stored for it.
+    pub has_brief: bool,
+    /// How many times headwork respawned it.
+    pub respawns: u32,
+    /// Its status.
+    pub standing: ResumeStanding,
+    /// Its linked task.
+    pub task: LinkedState,
+    /// Whether the task it lost was dropped on purpose (a recorded drop, whatever the task became after).
+    pub task_dropped: bool,
+}
+
+/// What a resume does with an item.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ResumeAction {
+    /// Nothing: an epic, or an in-progress item with no linked task (the user may have started it by hand).
+    Leave,
+    /// Its task is live: list it as back in progress.
+    Back,
+    /// In progress with a linked task that is over: block it `task_lost`.
+    Block,
+    /// Lost because its task was dropped on purpose: it stays blocked.
+    Dropped,
+    /// Lost, and headwork may start a task for it once.
+    Respawn,
+    /// Lost, with nothing to respawn from: the orchestrator briefs it.
+    NeedsRespawn,
+    /// Lost, and already respawned: it stays blocked.
+    Spent,
+}
+
+/// The decision for one item.
+#[must_use]
+pub const fn resume_action(facts: &ResumeFacts) -> ResumeAction {
+    if matches!(facts.kind, ItemKind::Epic) {
+        return ResumeAction::Leave;
+    }
+    match facts.standing {
+        ResumeStanding::InProgress => match facts.task {
+            LinkedState::Live => ResumeAction::Back,
+            LinkedState::None => ResumeAction::Leave,
+            LinkedState::Over => ResumeAction::Block,
+        },
+        ResumeStanding::Lost => {
+            if facts.task_dropped {
+                ResumeAction::Dropped
+            } else if facts.respawns >= MAX_RESPAWNS {
+                ResumeAction::Spent
+            } else if facts.has_parent || facts.has_brief {
+                ResumeAction::Respawn
+            } else {
+                ResumeAction::NeedsRespawn
+            }
+        }
+    }
+}
+
+/// An item whose task came back.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct BackInProgress {
+    /// The item.
+    pub item: i64,
+    /// Its text.
+    pub text: String,
+    /// Its task.
+    pub task: String,
+    /// What became of the task at the resume, when it was one of those resumed.
+    pub outcome: Option<String>,
+}
+
+/// An item headwork started a new task for.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Respawned {
+    /// The item.
+    pub item: i64,
+    /// Its text.
+    pub text: String,
+    /// The task it lost, when known.
+    pub old_task: Option<String>,
+    /// The new task.
+    pub task: String,
+}
+
+/// Why a lost item was not respawned.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub enum NotRespawned {
+    /// It has no brief to start from.
+    Needed,
+    /// It was respawned already.
+    Spent,
+    /// Its task was dropped on purpose.
+    Dropped,
+    /// The epic runner re-planned its block already.
+    Replanned,
+    /// The respawn was tried and failed.
+    Failed(String),
+}
+
+/// An item that stays blocked.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct StillBlocked {
+    /// The item.
+    pub item: i64,
+    /// Its text.
+    pub text: String,
+    /// Its block note.
+    pub note: Option<String>,
+    /// Why no task was started.
+    pub why: NotRespawned,
+}
+
+/// Everything a resume did to the backlog, for the summary.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct BacklogSection {
+    /// Items whose task came back.
+    pub back: Vec<BackInProgress>,
+    /// Items respawned.
+    pub respawned: Vec<Respawned>,
+    /// Items still blocked.
+    pub blocked: Vec<StillBlocked>,
+    /// Tasks the epic runner started.
+    pub started: Vec<String>,
+    /// Tasks dropped because their item ended while parked.
+    pub dropped: Vec<String>,
+    /// What went wrong.
+    pub errors: Vec<String>,
+}
+
+impl BacklogSection {
+    /// Whether nothing happened.
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.back.is_empty()
+            && self.respawned.is_empty()
+            && self.blocked.is_empty()
+            && self.started.is_empty()
+            && self.dropped.is_empty()
+            && self.errors.is_empty()
+    }
+}
+
+const TEXT_CHARS: usize = 100;
+
+/// `text` on one line, cut to 100 characters.
+#[must_use]
+pub fn one_line_text(text: &str) -> String {
+    let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if line.chars().count() <= TEXT_CHARS {
+        return line;
+    }
+    let mut cut: String = line.chars().take(TEXT_CHARS).collect();
+    cut.push_str("...");
+    cut
+}
+
+fn heading(out: &mut String, title: &str) {
+    let _ = writeln!(out, "\n### {title}\n");
+}
+
+/// The `## Backlog` section of the resume summary, one line per entry; empty lists are left out.
+#[must_use]
+pub fn render_backlog_section(section: &BacklogSection) -> String {
+    let mut out = String::from("\n## Backlog\n");
+    if section.is_empty() {
+        out.push_str("\nnothing changed\n");
+        return out;
+    }
+    if !section.back.is_empty() {
+        heading(&mut out, "Back in progress");
+        for entry in &section.back {
+            let outcome = entry
+                .outcome
+                .as_ref()
+                .map_or_else(String::new, |outcome| format!(" ({outcome})"));
+            let _ = writeln!(
+                out,
+                "- #{} {}: task {}{outcome}",
+                entry.item,
+                one_line_text(&entry.text),
+                entry.task
+            );
+        }
+    }
+    if !section.respawned.is_empty() {
+        heading(&mut out, "Respawned");
+        for entry in &section.respawned {
+            let old = entry
+                .old_task
+                .as_ref()
+                .map_or_else(|| "its lost task".to_owned(), Clone::clone);
+            let _ = writeln!(
+                out,
+                "- #{} {}: respawned as {} after {old}",
+                entry.item,
+                one_line_text(&entry.text),
+                entry.task
+            );
+        }
+    }
+    if !section.blocked.is_empty() {
+        heading(&mut out, "Still blocked");
+        for entry in &section.blocked {
+            let why = match &entry.why {
+                NotRespawned::Needed => {
+                    "needs a respawn: it has no brief, so brief it and spawn it".to_owned()
+                }
+                NotRespawned::Spent => "respawn spent: it was respawned once already".to_owned(),
+                NotRespawned::Dropped => {
+                    "its task was dropped on purpose; not respawned".to_owned()
+                }
+                NotRespawned::Replanned => "re-planned by the epic runner".to_owned(),
+                NotRespawned::Failed(error) => format!("respawn failed: {}", one_line_text(error)),
+            };
+            let note = entry
+                .note
+                .as_ref()
+                .map_or_else(String::new, |note| format!(" [{}]", one_line_text(note)));
+            let _ = writeln!(
+                out,
+                "- #{} {}{note}: {why}",
+                entry.item,
+                one_line_text(&entry.text)
+            );
+        }
+    }
+    if !section.started.is_empty() {
+        heading(&mut out, "Started by the runner");
+        for task in &section.started {
+            let _ = writeln!(out, "- {task}");
+        }
+    }
+    if !section.dropped.is_empty() {
+        heading(&mut out, "Dropped, their item ended while parked");
+        for line in &section.dropped {
+            let _ = writeln!(out, "- {}", one_line_text(line));
+        }
+    }
+    if !section.errors.is_empty() {
+        heading(&mut out, "Errors");
+        for error in &section.errors {
+            let _ = writeln!(out, "- {}", error.replace('\n', " "));
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const fn facts(
+        kind: ItemKind,
+        standing: ResumeStanding,
+        task: LinkedState,
+        parent: bool,
+        brief: bool,
+        respawns: u32,
+        task_dropped: bool,
+    ) -> ResumeFacts {
+        ResumeFacts {
+            kind,
+            has_parent: parent,
+            has_brief: brief,
+            respawns,
+            standing,
+            task,
+            task_dropped,
+        }
+    }
+
+    #[test]
+    fn each_standing_gets_its_action() {
+        use ItemKind::{Epic, Item};
+        use LinkedState as L;
+        use ResumeAction as A;
+        use ResumeStanding::{InProgress, Lost};
+        let cases = [
+            (Epic, InProgress, L::Live, false, false, 0, false, A::Leave),
+            (Epic, Lost, L::None, false, true, 0, false, A::Leave),
+            (Item, InProgress, L::Live, false, false, 0, false, A::Back),
+            (Item, InProgress, L::Over, false, false, 0, false, A::Block),
+            (Item, InProgress, L::None, false, false, 0, false, A::Leave),
+            (Item, InProgress, L::None, true, false, 0, false, A::Leave),
+            (Item, InProgress, L::Over, true, false, 0, false, A::Block),
+            (Item, Lost, L::None, true, false, 0, false, A::Respawn),
+            (Item, Lost, L::None, false, true, 0, false, A::Respawn),
+            (Item, Lost, L::None, false, false, 0, false, A::NeedsRespawn),
+            (Item, Lost, L::None, true, true, 1, false, A::Spent),
+            (Item, Lost, L::None, false, false, 2, false, A::Spent),
+            (Item, Lost, L::None, false, true, 0, true, A::Dropped),
+            (Item, Lost, L::None, true, true, 0, true, A::Dropped),
+            (Item, Lost, L::None, true, true, 1, true, A::Dropped),
+            (Item, InProgress, L::Over, false, false, 0, true, A::Block),
+        ];
+        for (kind, standing, task, parent, brief, respawns, dropped, want) in cases {
+            assert_eq!(
+                resume_action(&facts(
+                    kind, standing, task, parent, brief, respawns, dropped
+                )),
+                want,
+                "{kind:?} {standing:?} {task:?} parent {parent} brief {brief} respawns {respawns} dropped {dropped}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_empty_section_says_nothing_changed() {
+        let text = render_backlog_section(&BacklogSection::default());
+        assert!(text.contains("## Backlog"), "{text}");
+        assert!(text.contains("nothing changed"), "{text}");
+    }
+
+    #[test]
+    fn only_the_filled_lists_are_rendered_one_line_each() {
+        let section = BacklogSection {
+            back: vec![BackInProgress {
+                item: 3,
+                text: "Fix  the\nthing".to_owned(),
+                task: "p-fix".to_owned(),
+                outcome: Some("new session".to_owned()),
+            }],
+            respawned: vec![Respawned {
+                item: 4,
+                text: "Other".to_owned(),
+                old_task: Some("p-old".to_owned()),
+                task: "p-new".to_owned(),
+            }],
+            blocked: vec![
+                StillBlocked {
+                    item: 5,
+                    text: "A".to_owned(),
+                    note: Some("old task p-x".to_owned()),
+                    why: NotRespawned::Needed,
+                },
+                StillBlocked {
+                    item: 6,
+                    text: "B".to_owned(),
+                    note: None,
+                    why: NotRespawned::Spent,
+                },
+                StillBlocked {
+                    item: 9,
+                    text: "E".to_owned(),
+                    note: None,
+                    why: NotRespawned::Dropped,
+                },
+                StillBlocked {
+                    item: 8,
+                    text: "D".to_owned(),
+                    note: None,
+                    why: NotRespawned::Replanned,
+                },
+                StillBlocked {
+                    item: 7,
+                    text: "C".to_owned(),
+                    note: None,
+                    why: NotRespawned::Failed("no room".to_owned()),
+                },
+            ],
+            started: vec!["p-child".to_owned()],
+            dropped: Vec::new(),
+            errors: vec!["bad\nthing".to_owned()],
+        };
+        let text = render_backlog_section(&section);
+        assert!(
+            text.contains("- #3 Fix the thing: task p-fix (new session)"),
+            "{text}"
+        );
+        assert!(
+            text.contains("- #4 Other: respawned as p-new after p-old"),
+            "{text}"
+        );
+        assert!(text.contains("needs a respawn"), "{text}");
+        assert!(text.contains("respawn spent"), "{text}");
+        assert!(text.contains("respawn failed: no room"), "{text}");
+        assert!(text.contains("re-planned by the epic runner"), "{text}");
+        assert!(
+            text.contains("its task was dropped on purpose; not respawned"),
+            "{text}"
+        );
+        assert!(text.contains("- p-child"), "{text}");
+        assert!(!text.contains("Dropped"), "{text}");
+        assert!(text.contains("- bad thing"), "{text}");
+        assert!(!text.contains("nothing changed"), "{text}");
+    }
+
+    #[test]
+    fn long_texts_are_cut() {
+        let section = BacklogSection {
+            back: vec![BackInProgress {
+                item: 1,
+                text: "x".repeat(300),
+                task: "t".to_owned(),
+                outcome: None,
+            }],
+            ..BacklogSection::default()
+        };
+        let text = render_backlog_section(&section);
+        assert!(text.contains("..."), "{text}");
+        assert!(text.len() < 250, "{text}");
+    }
+}

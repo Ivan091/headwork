@@ -14,6 +14,7 @@ use crate::{TaskState, UnknownWord};
 
 mod deps;
 mod epic;
+mod resume;
 mod status;
 
 pub use deps::{
@@ -26,6 +27,11 @@ pub use epic::{
     child_kind_refusal, child_refusal, child_slug, counts_against_parallel, epic_brief, epic_slug,
     epic_step, holds_epic, holds_triggers, holds_writes_line, plan_file_name, replan_brief,
     replan_stuck_note, runner_brief, short_slug,
+};
+pub use resume::{
+    BackInProgress, BacklogSection, LinkedState, MAX_RESPAWNS, NotRespawned, Respawned,
+    ResumeAction, ResumeFacts, ResumeStanding, StillBlocked, one_line_text, render_backlog_section,
+    resume_action,
 };
 pub use status::{
     BacklogActor, BacklogStatus, Block, BlockReason, DateEffect, ItemMove, ItemStatus, LinkEffect,

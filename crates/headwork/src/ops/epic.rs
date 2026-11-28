@@ -29,6 +29,7 @@ use super::{Env, slashed};
 mod runner;
 
 pub use runner::{EVENT_CHILD_SKIPPED, EVENT_HELD, EVENT_RUNNER_ERROR, run};
+pub(crate) use runner::{PlannedDefaults, planned_request, respawn_request};
 
 /// The folder under the first `[hooks] brief_writable` root that holds the epics' plan notes.
 pub const PLAN_DIR: &str = "epics";
@@ -187,7 +188,7 @@ pub fn spin_up(store: &mut Store, env: &Env<'_>, epic: &BacklogItem) -> Result<S
 
 /// The first of `base`, `base-2`, `base-3`, ... that no task of `project` has ever used, so each spin-up of an epic gets a
 /// task name (and brief file) of its own.
-fn free_slug(store: &Store, project: &ProjectName, base: &str) -> Result<Slug> {
+pub(crate) fn free_slug(store: &Store, project: &ProjectName, base: &str) -> Result<Slug> {
     for n in 1..=SLUG_TRIES {
         let text = if n == 1 {
             base.to_owned()
@@ -203,7 +204,11 @@ fn free_slug(store: &Store, project: &ProjectName, base: &str) -> Result<Slug> {
 
 /// Writes `text` to a file in `dir` named after `stem` that did not exist before (`<stem>.md`, else `<stem>-2.md`, ...),
 /// so the removal after the spawn only ever removes a file this spin-up wrote.
-fn write_new(dir: &std::path::Path, stem: &str, text: &str) -> Result<std::path::PathBuf> {
+pub(crate) fn write_new(
+    dir: &std::path::Path,
+    stem: &str,
+    text: &str,
+) -> Result<std::path::PathBuf> {
     use std::io::Write as _;
     for n in 1..=SLUG_TRIES {
         let name = if n == 1 {
