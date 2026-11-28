@@ -388,3 +388,45 @@ fn a_child_s_plan_is_stored_at_add_and_changed_field_by_field() {
     assert_eq!(store.backlog_open_children(big).unwrap(), [planned.id]);
     assert_eq!(store.backlog_plan(planned.id + 100).ok(), None);
 }
+
+#[test]
+fn only_the_explorer_linked_to_its_own_open_child_may_finish_the_epic() {
+    let (mut store, config) = store();
+    let big = epic(&mut store, "Replanned epic");
+    let start = BacklogMove::new(Target::InProgress, BacklogActor::User, Actor::User, true);
+    store.move_backlog_item(big, &start).unwrap();
+    let own = child(&mut store, big, "Re-plan: plan complete?");
+    let replanner = task(&mut store, &config, "e1-2-re-plan");
+    link(&mut store, own, replanner.id);
+    let other = task(&mut store, &config, "other-explorer");
+    assert!(
+        refusal(by_explorer(&mut store, &other, big, big, Target::Done)).contains("open children"),
+        "an explorer with another task still meets the open child"
+    );
+    let no_task = BacklogMove {
+        actor_task: None,
+        actor_epic: Some(big),
+        ..BacklogMove::new(Target::Done, BacklogActor::Explorer, Actor::Worker, true)
+    };
+    assert!(
+        refusal(store.move_backlog_item(big, &no_task)).contains("open children"),
+        "an explorer move with no own task leaves nothing out"
+    );
+    let worker = BacklogMove {
+        actor_task: Some(replanner.id),
+        ..BacklogMove::new(Target::Done, BacklogActor::Worker, Actor::Worker, true)
+    };
+    assert!(
+        store.move_backlog_item(big, &worker).is_err(),
+        "a worker, even of the linked task, may not finish the epic"
+    );
+    assert_eq!(
+        store.backlog_item(big).unwrap().draft.status,
+        BacklogStatus::InProgress
+    );
+    by_explorer(&mut store, &replanner, big, big, Target::Done).unwrap();
+    assert_eq!(
+        store.backlog_item(big).unwrap().draft.status,
+        BacklogStatus::Done
+    );
+}

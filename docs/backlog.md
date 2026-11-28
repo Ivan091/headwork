@@ -283,7 +283,7 @@ tick, hooks).
 | `done`, `blocked` (linked to a task that is over) | the same | headwork: the link ends (`Unlink`) |
 | `in_progress` (an epic linked to the ending task) | the same | headwork: its explorer merged or closed, the link ends (`Unlink`, section 12) |
 | `backlog`, `in_progress`, `blocked` with no live task | `done` | user (`backlog done`), orchestrator (`backlog_done`) |
-| `in_progress` | `blocked` | worker on its own item (`item_block`) and the user and orchestrator (`decision`, `event`); headwork (`task_lost`, `partial`) |
+| `in_progress` | `blocked` | worker on its own item (`item_block`) and the user and orchestrator (`decision`, `event`); headwork (`task_lost`, `partial`); headwork (`decision`) on an epic, the runner's churn cap (section 13) |
 | `backlog` | `blocked` | user and orchestrator (`decision`, `event`); explorer (`depends`, its epic's children); headwork (`depends`, `dep_cancelled`) |
 | `blocked` (`depends`) | `blocked` (`dep_cancelled`), and back | headwork only, keeping the status before the block (section 11) |
 | `blocked` | the status before | user (`backlog unblock`), orchestrator (`backlog_unblock`), worker on its own item (`item_unblock`), headwork |
@@ -351,7 +351,7 @@ a cancel reason is never exported, so only its line count is checked.
 Migration 0032 gave items a `kind` (`item` or `epic`), a `parent_id`, and the columns `brief`, `task_kind`, `model`, `review`
 and `respawns`; the table `backlog_deps (item_id, depends_on_id, added_by_task, created_at)` holds the edges. Only `kind`,
 `parent_id` and the edges are used by this phase; the epic explorer (P4, section 12) writes and reads `brief`, `task_kind`,
-`model` and `review`, and `respawns` waits for the epic runner (P5).
+`model` and `review`, the epic runner (P5, section 13) reads them, and `respawns` waits for the respawn (P6).
 Design: `S:/Code/notes/backlog-workflow-v2-proposal-2026-11-27.md`, section 3.
 
 ### Dependencies
@@ -411,8 +411,8 @@ An epic is an item of kind `epic` that groups items: `backlog add --epic`, `back
 The kind and the parent are fixed at add time. `backlog list --epic N` and `backlog_list` with `epic` show an epic's
 children; a line shows `epic`, `in epic #N` and `after #a, #b`, and the JSON of an item carries `kind`, `parent` and `deps`
 (the ids it depends on). Since P4 (section 12) a start of an epic spawns its explorer, which adds, orders and cancels the
-children (`plan_add`, `plan_depend`, `plan_cancel`) and finishes the epic (`plan_finish`); nothing yet starts the children
-(the epic runner, P5).
+children (`plan_add`, `plan_depend`, `plan_cancel`) and finishes the epic (`plan_finish`); since P5 the epic runner
+(section 13) starts the children as their dependencies finish.
 
 ### The bridge to the task `depends_on`
 
@@ -423,9 +423,8 @@ item dependencies `--after` still works.
 
 ### Out of scope
 
-The epic explorer and its `plan_*` tools came with P4 (section 12). The epic runner that spawns children when their
-dependencies are done (P5) and the kanban board are later phases. The dashboard graph draws item nodes and edges in its own
-change.
+The epic explorer and its `plan_*` tools came with P4 (section 12), and the epic runner that spawns children when their
+dependencies are done with P5 (section 13). The dashboard graph draws item nodes and edges in its own change.
 
 ## 12. The epic explorer (P4)
 
@@ -452,8 +451,8 @@ only.
 
 A task of kind `explore`, not a part, whose row records an epic (`tasks.epic_id`, migration 0033), written once by the
 spawn: `ops::epic::epic_of`. The role is not read from the item link, so it survives `plan_finish` and the release of the
-epic at a merge, and a task merely linked to an epic's child gets no `plan_*` tools. P5's re-plan children will be spawned
-with `epic` set through the same spawn path. The tools that change the plan (`plan_add`, `plan_edit`, `plan_depend`,
+epic at a merge, and a task merely linked to an epic's child gets no `plan_*` tools. The epic runner (section 13) spawns
+every `explore` child, re-plans among them, with `epic` set through the same spawn path. The tools that change the plan (`plan_add`, `plan_edit`, `plan_depend`,
 `plan_undepend`, `plan_cancel`, `plan_finish`) are refused while the epic is not `in_progress`; `plan_list` always works.
 The `SessionStart` hook reads the same field for the rules, so they never change after the session starts. Its rules get the section
 "You explore an epic" instead of "You explore: a report, then the Backlog ask" (`rules/explorer.md`). It keeps the
@@ -468,20 +467,22 @@ explorer's task as the acting task and `actor_epic` its epic, logs its events wi
 | Tool | What it does |
 |---|---|
 | `plan_list` | the epic (id, text, project, status) and every child: status with its block, `deps`, `task_kind`, `model`, `review`, `has_brief`, the linked task and its state |
-| `plan_add` | a child of the epic (`text`, required `brief`, `kind` default `code`, `model`, `review` 0 to 3, `after`, `project` and `section` default the epic's, `owner`); a dependency may be any item, and an open one leaves the child blocked `depends`; the `Backlog` pick cap does not apply |
-| `plan_edit` | the text, brief, kind, model or review of a child in `backlog` or `blocked` with no live task |
+| `plan_add` | a child of the epic (`text`, required `brief` with no `Writes:` line, `kind` default `code`, `model`, `review` 0 to 3, `after`, `project` (only the epic's, its default), `section` default the epic's, `owner`); refused with the runner's own reason (`core::backlog::child_refusal`) for a child the runner would never start; a dependency may be any item, and an open one leaves the child blocked `depends`; the `Backlog` pick cap does not apply |
+| `plan_edit` | the text, brief, kind, model or review of a child in `backlog` or `blocked` with no live task, under `plan_add`'s rules |
 | `plan_depend`, `plan_undepend` | a child's dependencies, through the dependency guard, with the task as `added_by_task` |
 | `plan_cancel` | a child in `backlog` or `blocked` with no live task, through the guard; never drops a task |
-| `plan_finish` | the epic to `done`, its link ended; refused while a child is open, naming each (`#4 (backlog), #5 (in_progress)`) |
+| `plan_finish` | the epic to `done`, its link ended; refused while a child is open, naming each (`#4 (backlog), #5 (in_progress)`), except the child linked to the explorer's own task (a re-plan's), which moves to `done` (note `finished the epic`) in the same transaction |
 
-A `kind` is a kebab-case word (no list of task kinds exists to check it against) and a `model` a known model name.
-`plan_add` refuses a `project` headwork does not run, and `plan_add` and `plan_depend` refuse the epic itself as a
-dependency of its child.
+A `kind` is a kebab-case word that the runner starts (one of `[epics] kinds`, never `review`, `silent`, a kind main-only
+in the project or one an `extra_writable` entry applies to) and a `model` a known model name. `plan_add` refuses a `project`
+headwork does not run or other than the epic's, `plan_add` and `plan_edit` refuse a brief holding a `Writes:` line, and
+`plan_add` and `plan_depend` refuse the epic itself as a dependency of its child.
 
 ### Guard rows
 
 `BacklogMove::actor_epic` fills `MoveFacts::in_actor_epic` (the item's parent is the explorer's epic) and `is_actor_epic`
-(the item is that epic), and `is_epic` says the item is an epic; `open_children` counts an epic's children in `backlog`, `in_progress` or `blocked`. Every explorer
+(the item is that epic), and `is_epic` says the item is an epic; `open_children` counts an epic's children in `backlog`, `in_progress` or `blocked`,
+leaving out, for an explorer's move with its own task, the children linked to that task (section 13). Every explorer
 row needs `in_actor_epic`, except one on the epic itself: `in_progress` to `done` while `open_children` is 0 (move kind
 `finish`, link ended though the live task is the explorer's own), refused with `ChildrenOpen(n)` otherwise. Any other move
 of its epic by the explorer is `NotAllowed`, and an item outside the epic is `OutsideEpic`.
@@ -501,3 +502,121 @@ The file on the brief's `Writes:` line, under the first `[hooks] brief_writable`
 explorer write, commit and push it (`explore-write`). It holds the goal, the children in order with why, the dependency
 graph and open questions; the explorer sends it with `SendUserFile` and tells the orchestrator
 `finished: plan <path>, N children`.
+
+## 13. The epic runner (P5)
+
+Design: `S:/Code/notes/backlog-workflow-v2-proposal-2026-11-27.md`, section 2 (lifecycle steps 3 to 5) and the churn cap of
+section 10. Decisions: `docs/decisions/2026-11-28-epic-runner.md`. Migration 0034 adds `epic_replans` and
+`epic_churn_blocks`.
+
+### Where it runs
+
+`spawn::pump` is `pump_queue` (the queue, as before) followed by `ops::epic::run`, so every caller of `pump` runs it: the
+tick's `queue` stage, a close's finish, `headwork queue`, resume and the orchestrator's tools. A spawn (`spawn_shaped`)
+calls only `pump_queue`, so the runner's own spawns never re-enter it. It does nothing while the machine is not in `normal`
+mode, and its starts come back as `Pumped` lines like any queued start. An error never fails the pump: it is logged as
+`epic-runner-error` (`epic`, `child` when known, `error`), the same error of an epic only once until a pass of that epic
+goes through without one, which logs `epic-runner-ok`; an error of the pass itself carries a null `epic`, and so does the
+`epic-runner-ok` of the next whole pass. The tick stage `epics` keeps the standing finding `epic-runner-error` (key
+`epic-runner-error:<epic>`, or `epic-runner-error:pass` for the pass, with a notice) while the newest runner status is an
+error; error texts in the events and the notice are cut to one line of at most 300 characters (`block_note_from_error`).
+The finding stands only for errors that repeat across passes: a one-shot spawn failure is followed by a clean pass, and
+shows as the child's `task_lost` block (in the digest) and in the event log.
+
+### What starts
+
+For each epic `in_progress`, in id order, the runner first reconciles stale claims (below), then `Store::epic_facts`
+gathers the facts and the pure `core::backlog::epic_step` decides:
+
+| Facts | Step |
+|---|---|
+| a live explorer of the epic (a live task whose `epic_id` is the epic: its spun-up explorer or a re-plan child; or the live task linked to the epic), or an `explore` child `in_progress` (claimed, its task perhaps not created yet) | hold: nothing starts, no re-plan fires; running children keep running |
+| a re-plan trigger (below) and `[epics] max_replans` re-plans already counted | churn: the epic is blocked `decision` |
+| a re-plan trigger, and a re-plan child could never start (`child_refusal` refuses kind `explore` in the epic's project: main-only there, or an `extra_writable` entry covers it) | the epic is blocked `decision` with the note `re-plan cannot start: <reason>` and `epic-replan-refused` is logged; no child is added, and the digest shows the block |
+| a re-plan trigger | a re-plan child is added and started in the same pass |
+| a ready `explore` child not yet counted toward the churn cap, with `[epics] max_replans` re-plans counted | churn: the epic is blocked `decision`, so a chain of planned explorers is capped too |
+| a ready `explore` child | it starts alone |
+| otherwise | ready children start in export order while fewer than `[epics] max_parallel` non-`explore` children are `in_progress` |
+
+A child is ready when it is in `backlog` (so every dependency is done: one open or cancelled blocks it `depends` or
+`dep_cancelled`), owned by an agent (a child the user owns is theirs to do) and past its `not_before` (that day counts).
+The runner starts a ready child only in the epic's own project, which headwork runs, and of a task kind it starts: one of
+`[epics] kinds` (default `["code", "explore"]`, any layer; the config is refused without `explore`, the kind of every
+re-plan), and never `review` or `silent`, a kind main-only in that project, or one an entry of its `extra_writable` applies
+to, even when listed: an entry with no `kinds` applies to every kind, so the runner starts nothing in such a project. An
+explorer's plan alone is no go for widening what a worker may do. One pure rule, `core::backlog::child_refusal`, decides it
+for the runner and for `plan_add` and `plan_edit`, which refuse such a child with the same reason. Any other ready child is
+skipped and logged once per child as `epic-child-skipped` with the reason. `max_parallel` (default 3, 0 for no limit) counts children of every task kind but `explore`, including a child whose
+task waits in `queued`. With `[watch] many_sessions` set, a pass starts at most `many_sessions` minus the sessions live at
+its start: the room is shared by every epic of the pass and lowered only by a start that leaves a task holding its child;
+when it leaves no room for a ready child the pass logs `epic-held` (reason `many-sessions`) once. Worker caps and gates
+apply as for any spawn.
+
+### A start: claim, spawn, link
+
+`Store::claim_epic_child` reads the child again in an immediate transaction and moves it from `backlog` to `in_progress`
+with no task, as headwork through the guard, only while its epic is `in_progress`, no `explore` child of it is
+`in_progress`, and, for a child that is not `explore`, `max_parallel` holds. A second runner in another process (a tick, a
+close's finish) waits for the first and then finds the child `in_progress` and skips it. The claim of an `explore` child
+that no trigger added (an explorer planned it) records an `epic_replans` row with no cause, so it counts toward the churn
+cap. Then the ordinary `spawn` runs and the task is linked (`Relink`, allowed to headwork while no live task holds the
+item).
+
+A spawn can return an error after its task row exists (a later step of `spawn_shaped` failed). The runner finds that task by
+the name it chose and links the child to it only when the task is whole: its brief file written and, for an explore task,
+its epic recorded; then the task's lifecycle settles it. A half-made task is dropped through the store's own transition, so
+it never starts. With such a task, no row or a task already over (`failed`), the child is blocked `task_lost` with the
+error as its note (one line, at most 300 characters), which is a re-plan trigger. The spawn error is logged in `epic-runner-error` with the child either
+way, and a link or block that fails is logged with it and left to the reconcile.
+
+**Reconcile.** Before its step, each pass settles every child of the epic headwork claimed more than ten minutes ago (the
+newest move into `in_progress` was headwork's) that still has no task: a crash, a killed tick or a failed link between
+claim and link. It is linked to the live task with exactly the name the runner gives it (`child_slug`, or that slug with
+the runner's `-<number>` suffix, case-sensitive; a longer slug a user chose does not match), or blocked `task_lost` with the
+note `claimed but never linked`. A child a user
+moved to `in_progress` by hand is left alone, and only the newest move into `in_progress` counts.
+
+The spawn: project the child's; kind its `task_kind`, else `code`; model its `model`, else the kind's; review its `review`
+(decided by `judged`, reason `planned by the epic explorer`); close mode and main-only from the kind; slug
+`e<epic>-<child>-<first words>` (`core::backlog::child_slug`, then `-2`, `-3`). The brief is the stored one, else one made
+from the child's text and notes and the epic's text (`core::backlog::child_brief`). The runner alone chooses a child's write
+grant (`core::backlog::runner_brief`): every `Writes:` line of the brief is dropped (`plan_add` and `plan_edit` refuse one
+already), and an `explore` child, spawned with `epic` set so it is an epic explorer with the `plan_*` tools, gets one
+`Writes:` line naming the epic's plan notes file; any other child gets none.
+
+### Re-plans
+
+With no live explorer and no `explore` child holding the triggers (one that can actually start: ready in `backlog`, owned
+by an agent, past `not_before`, with no refusal; or `in_progress`: `core::backlog::holds_triggers`, which the store's recheck
+calls too), the step looks for a trigger, in this order:
+
+1. children blocked `task_lost`, `partial` or `dep_cancelled` whose block caused no re-plan yet: the cause is the id of the
+   `backlog-moved` event into that block, kept in `epic_replans.cause_event` with the child in `cause_item`, so an unchanged
+   block triggers once and a child blocked again later triggers again. An `explore` child that can never start (the
+   user's, refused, not yet due, or blocked: a lost re-plan, an explicit re-plan waiting `depends` on a lost child) holds
+   nothing, and a blocked one's block is a cause like any child's;
+2. no open child at all: "plan complete?".
+
+`Store::add_epic_replan` adds, in one immediate transaction that checks again that the epic is in progress and no `explore`
+child holds the triggers, a child (actor headwork) of kind `explore` with text `Re-plan: <reason>` (`#12 task_lost, #14
+partial` or `plan complete?`) and a generated brief (`core::backlog::replan_brief`: the epic, the reason, each cause with
+its note, the plan notes file on a `Writes:` line), one `epic_replans` row per cause (or one with no cause), and logs
+`epic-replan`. The runner then starts it in the same pass. A re-plan explorer may `plan_finish` the epic: the child linked
+to the acting explorer's own task does not count among the open children (`Store::backlog_open_children_except`, and the
+guard's `open_children` fact), and `Store::finish_epic_with_own_child` moves it to `done` (note `finished the epic`, by
+headwork) in the same transaction as the epic, so a done epic never keeps an open child its explorer's later end could
+block. An explicit re-plan needs nothing new: an explorer adds an
+`explore` child whose `after` names the children to look at, and the runner spawns it as an epic explorer once they are
+done.
+
+### The churn cap
+
+`epic_replans` rows count (one per re-plan child, and one per planned `explore` child the runner started) until they are
+cleared. When a trigger fires while the epic already has `[epics] max_replans` (default 5, 0 for no limit) counted
+re-plans, `Store::block_epic_churn` blocks the epic `decision` with the note `epic-churn: <n> re-plans` (a guard row:
+headwork may block an `in_progress` epic, and only an epic, for `decision`), records the id of that move's own
+`backlog-moved` event in `epic_churn_blocks` (always, in the same transaction), clears its rows (`cleared_at`; they still record which blocks caused a re-plan) and logs
+`epic-churn`. The digest lists the block, and the tick stage `epics` keeps the standing finding `epic-churn` with a notice
+while the epic's current block is a recorded churn block (`Store::epic_churn_blocked`); the note is never parsed, so a block
+by hand with a similar note raises nothing. When the user unblocks it, the epic is `in_progress` with a fresh count, and a
+trigger still standing fires a re-plan at the next pass.

@@ -3339,3 +3339,278 @@ fn outbox_push_skips_in_none_mode_sends_the_newest_on_an_unknown_cursor_and_leav
         "cursor"
     );
 }
+
+#[test]
+fn an_epic_blocked_for_churn_is_a_standing_finding_until_it_is_unblocked() {
+    use headwork_core::backlog::{
+        BacklogActor, BacklogDraft, BacklogOwner, BacklogStatus, ItemKind, Target,
+    };
+    use headwork_store::{BacklogMove, ItemShape};
+    let mut w = world();
+    let draft = BacklogDraft {
+        project: "demo".to_owned(),
+        section: None,
+        text: "Churning epic".to_owned(),
+        notes: Vec::new(),
+        status: BacklogStatus::Backlog,
+        owner: BacklogOwner::Agent,
+        added: None,
+        not_before: None,
+        due: None,
+        done_on: None,
+        done_note: None,
+    };
+    let shape = ItemShape {
+        kind: Some(ItemKind::Epic),
+        ..ItemShape::default()
+    };
+    let epic = w
+        .store
+        .add_backlog_item_shaped(&draft, Actor::User, BacklogActor::User, None, &shape)
+        .unwrap()
+        .id;
+    let start = BacklogMove::new(Target::InProgress, BacklogActor::User, Actor::User, true);
+    w.store.move_backlog_item(epic, &start).unwrap();
+    w.store
+        .block_epic_churn(epic, 5, Actor::Tick)
+        .unwrap()
+        .unwrap();
+    let report = run_tick(&mut w);
+    assert!(
+        rules(&report).contains(&(FindingId::EpicChurn, Status::Standing)),
+        "{:?}",
+        rules(&report)
+    );
+    assert_eq!(
+        w.store.open_finding_keys(FindingId::EpicChurn).unwrap(),
+        [format!("epic-churn:{epic}")]
+    );
+    let unblock = BacklogMove::new(Target::Unblock, BacklogActor::User, Actor::User, true);
+    w.store.move_backlog_item(epic, &unblock).unwrap();
+    run_tick(&mut w);
+    assert!(
+        w.store
+            .open_finding_keys(FindingId::EpicChurn)
+            .unwrap()
+            .is_empty(),
+        "cleared once the user unblocked it"
+    );
+    let by_hand = BacklogMove::new(
+        Target::Blocked {
+            reason: headwork_core::backlog::BlockReason::Decision,
+            note: Some("epic-churn: talk to X".to_owned()),
+        },
+        BacklogActor::User,
+        Actor::User,
+        true,
+    );
+    w.store.move_backlog_item(epic, &by_hand).unwrap();
+    run_tick(&mut w);
+    assert!(
+        w.store
+            .open_finding_keys(FindingId::EpicChurn)
+            .unwrap()
+            .is_empty(),
+        "a block by hand with the same note raises nothing"
+    );
+}
+
+#[test]
+fn an_epic_whose_runner_keeps_failing_is_a_standing_finding_logged_once() {
+    use headwork_core::backlog::{
+        BacklogActor, BacklogDraft, BacklogOwner, BacklogStatus, ItemKind, Target,
+    };
+    use headwork_store::{BacklogMove, ItemShape};
+    let mut w = world();
+    let draft = |text: &str| BacklogDraft {
+        project: "demo".to_owned(),
+        section: None,
+        text: text.to_owned(),
+        notes: Vec::new(),
+        status: BacklogStatus::Backlog,
+        owner: BacklogOwner::Agent,
+        added: None,
+        not_before: None,
+        due: None,
+        done_on: None,
+        done_note: None,
+    };
+    let shape = ItemShape {
+        kind: Some(ItemKind::Epic),
+        ..ItemShape::default()
+    };
+    let epic = w
+        .store
+        .add_backlog_item_shaped(
+            &draft("Failing epic"),
+            Actor::User,
+            BacklogActor::User,
+            None,
+            &shape,
+        )
+        .unwrap()
+        .id;
+    let start = BacklogMove::new(Target::InProgress, BacklogActor::User, Actor::User, true);
+    w.store.move_backlog_item(epic, &start).unwrap();
+    run_tick(&mut w);
+    run_tick(&mut w);
+    assert_eq!(
+        count(&w, "epic-runner-error"),
+        1,
+        "the same error is logged once"
+    );
+    assert_eq!(
+        w.store
+            .open_finding_keys(FindingId::EpicRunnerError)
+            .unwrap(),
+        [format!("epic-runner-error:{epic}")]
+    );
+    let done = BacklogMove::new(Target::Done, BacklogActor::User, Actor::User, true);
+    w.store.move_backlog_item(epic, &done).unwrap();
+    run_tick(&mut w);
+    assert!(
+        w.store
+            .open_finding_keys(FindingId::EpicRunnerError)
+            .unwrap()
+            .is_empty(),
+        "swept once the epic is no longer in progress"
+    );
+}
+
+#[test]
+fn a_runner_error_clears_on_a_clean_pass_and_is_logged_again_when_it_returns() {
+    use headwork_core::backlog::{
+        BacklogActor, BacklogDraft, BacklogOwner, BacklogStatus, ItemKind, Target,
+    };
+    use headwork_store::{BacklogMove, ItemPlan, ItemShape};
+    let mut w = world();
+    let draft = |text: &str| BacklogDraft {
+        project: "demo".to_owned(),
+        section: None,
+        text: text.to_owned(),
+        notes: Vec::new(),
+        status: BacklogStatus::Backlog,
+        owner: BacklogOwner::Agent,
+        added: None,
+        not_before: None,
+        due: None,
+        done_on: None,
+        done_note: None,
+    };
+    let epic_shape = ItemShape {
+        kind: Some(ItemKind::Epic),
+        ..ItemShape::default()
+    };
+    let epic = w
+        .store
+        .add_backlog_item_shaped(
+            &draft("Recovering epic"),
+            Actor::User,
+            BacklogActor::User,
+            None,
+            &epic_shape,
+        )
+        .unwrap()
+        .id;
+    let start = BacklogMove::new(Target::InProgress, BacklogActor::User, Actor::User, true);
+    w.store.move_backlog_item(epic, &start).unwrap();
+    run_tick(&mut w);
+    assert_eq!(
+        count(&w, "epic-runner-error"),
+        1,
+        "no plan path for the re-plan"
+    );
+    let child_shape = ItemShape {
+        parent: Some(epic),
+        plan: ItemPlan {
+            brief: Some("Goal: piece".to_owned()),
+            task_kind: Some("code".to_owned()),
+            ..ItemPlan::default()
+        },
+        ..ItemShape::default()
+    };
+    let piece = w
+        .store
+        .add_backlog_item_shaped(
+            &draft("Piece"),
+            Actor::User,
+            BacklogActor::User,
+            None,
+            &child_shape,
+        )
+        .unwrap()
+        .id;
+    run_tick(&mut w);
+    assert_eq!(count(&w, "epic-runner-ok"), 1, "the start went through");
+    assert!(
+        w.store
+            .open_finding_keys(FindingId::EpicRunnerError)
+            .unwrap()
+            .is_empty(),
+        "cleared by the clean pass"
+    );
+    let task = w.store.backlog_item(piece).unwrap().task.unwrap();
+    w.store
+        .drop_task(headwork_store::TaskId(task.id), Actor::Orchestrator)
+        .unwrap();
+    run_tick(&mut w);
+    assert_eq!(
+        count(&w, "epic-runner-error"),
+        2,
+        "the same error, logged again after the clean pass"
+    );
+    assert_eq!(
+        w.store
+            .open_finding_keys(FindingId::EpicRunnerError)
+            .unwrap(),
+        [format!("epic-runner-error:{epic}")]
+    );
+}
+
+#[test]
+fn a_failing_pass_raises_the_pass_finding_until_a_clean_pass() {
+    let mut w = world();
+    let conn = rusqlite::Connection::open(w.home.store_path()).unwrap();
+    conn.execute_batch("ALTER TABLE sessions RENAME TO sessions_away")
+        .unwrap();
+    run_tick(&mut w);
+    conn.execute_batch("ALTER TABLE sessions_away RENAME TO sessions")
+        .unwrap();
+    assert_eq!(
+        w.store
+            .open_finding_keys(FindingId::EpicRunnerError)
+            .unwrap(),
+        ["epic-runner-error:pass"]
+    );
+    let env = Env {
+        home: &w.home,
+        config: &w.config,
+        host: &w.host,
+        exe: Path::new("S:/bin/headwork.exe"),
+        actor: Actor::Tick,
+    };
+    headwork::ops::spawn::pump(&mut w.store, &env).unwrap();
+    let ok = w
+        .store
+        .events(EventFilter {
+            task: None,
+            limit: 500,
+        })
+        .unwrap()
+        .into_iter()
+        .find(|event| event.kind == "epic-runner-ok")
+        .unwrap();
+    assert_eq!(
+        ok.data["epic"],
+        serde_json::Value::Null,
+        "the pass's own ok"
+    );
+    run_tick(&mut w);
+    assert!(
+        w.store
+            .open_finding_keys(FindingId::EpicRunnerError)
+            .unwrap()
+            .is_empty(),
+        "swept after the clean pass"
+    );
+}

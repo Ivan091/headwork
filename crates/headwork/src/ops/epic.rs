@@ -5,13 +5,15 @@
 //! (`tasks.epic_id`, written once at spawn from [`SpawnRequest::epic`]). Its tools act as [`BacklogActor::Explorer`] with the
 //! explorer's task and its epic, so the status guard keeps them to that epic's children, and the epic itself only for
 //! `plan_finish`; the tools that change anything need the epic in progress.
+//!
+//! The epic runner ([`run`], `docs/backlog.md`, section 13) starts the children once the plan is written.
 
 use std::fmt::Write as _;
 
 use anyhow::{Context, Result, anyhow, bail};
 use headwork_core::backlog::{
     BacklogActor, BacklogItem, BacklogOwner, BacklogStatus, EpicBrief, ItemKind, ItemStatus,
-    LinkedTask, Target, epic_brief, epic_slug, plan_file_name,
+    LinkedTask, Target, child_refusal, epic_brief, epic_slug, holds_writes_line, plan_file_name,
 };
 use headwork_core::{
     CloseMode, EXPLORE_KIND, Model, PermissionMode, ProjectName, Slug, TaskRequest, TaskState,
@@ -24,11 +26,17 @@ use super::explore::is_explorer;
 use super::spawn::{Pumped, SpawnRequest};
 use super::{Env, slashed};
 
+mod runner;
+
+pub use runner::{EVENT_CHILD_SKIPPED, EVENT_HELD, EVENT_RUNNER_ERROR, run};
+
 /// The folder under the first `[hooks] brief_writable` root that holds the epics' plan notes.
 pub const PLAN_DIR: &str = "epics";
 
-/// The task kind of a child whose explorer names none.
-pub const DEFAULT_CHILD_KIND: &str = "code";
+pub use headwork_core::backlog::DEFAULT_CHILD_KIND;
+
+/// The done note of a re-plan explorer's own child when it finishes the epic.
+pub const OWN_CHILD_NOTE: &str = "finished the epic";
 
 /// The refusal of a spin-up when no `[hooks] brief_writable` root can hold the plan notes.
 pub const NO_PLAN_PATH: &str = "epic-no-plan-path";
@@ -282,6 +290,14 @@ impl Explorer<'_> {
     }
 }
 
+/// Refuses a child the runner would never start, with the runner's own reason ([`child_refusal`]).
+fn plannable(env: &Env<'_>, epic_project: &str, project: &str, kind: Option<&str>) -> Result<()> {
+    match child_refusal(env.config, epic_project, project.trim(), kind) {
+        Some(why) => bail!("{why}"),
+        None => Ok(()),
+    }
+}
+
 /// The epic in [`PlanView`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct PlanEpic {
@@ -391,6 +407,12 @@ impl PlanFields {
                 if brief.trim().is_empty() {
                     bail!("`brief` is empty: a child's brief stands alone as a worker brief");
                 }
+                if holds_writes_line(brief) {
+                    bail!(
+                        "`brief` holds a `Writes:` line: only the epic runner chooses what a child may write (the plan file \
+                         for an explore child, nothing for the rest), so leave it out"
+                    );
+                }
                 Ok(brief.trim_end().to_owned())
             })
             .transpose()?;
@@ -474,12 +496,15 @@ pub fn add(
         .task_kind
         .or_else(|| Some(DEFAULT_CHILD_KIND.to_owned()));
     let epic = store.backlog_item(explorer.epic)?;
-    let project = request.project.unwrap_or(epic.draft.project);
-    let runs =
-        ProjectName::new(project.trim()).is_ok_and(|name| env.config.project(&name).is_some());
-    if !runs {
-        bail!("`{project}` is not a project headwork runs: a child is work a task can do");
-    }
+    let project = request
+        .project
+        .unwrap_or_else(|| epic.draft.project.clone());
+    plannable(
+        env,
+        &epic.draft.project,
+        &project,
+        plan.task_kind.as_deref(),
+    )?;
     let add = AddRequest {
         project,
         text: request.text,
@@ -535,9 +560,21 @@ pub fn edit(
             task.name
         );
     }
+    let plan = fields.checked()?;
+    let epic = store.backlog_item(explorer.epic)?;
+    let kind = match plan.task_kind.clone() {
+        Some(kind) => Some(kind),
+        None => store.backlog_plan(id)?.task_kind,
+    };
+    plannable(
+        env,
+        &epic.draft.project,
+        &item.draft.project,
+        kind.as_deref(),
+    )?;
     let edit = BacklogEdit {
         text,
-        plan: fields.checked()?,
+        plan,
         ..BacklogEdit::default()
     };
     edit_for(store, env, id, &edit, Some(explorer.task.id))
@@ -601,6 +638,8 @@ pub fn cancel(
 
 /// Finishes the explorer's epic: in progress to done, its link ended; refused while a child is open, naming them.
 ///
+/// The child linked to the explorer's own task (a re-plan explorer's item) does not count: its task's end finishes it.
+///
 /// # Errors
 ///
 /// Fails when a child is open, the guard refuses, or the store fails.
@@ -611,7 +650,7 @@ pub fn finish(
     note: Option<&str>,
 ) -> Result<Change> {
     explorer.in_progress(store)?;
-    let open = store.backlog_open_children(explorer.epic)?;
+    let open = store.backlog_open_children_except(explorer.epic, explorer.task.id)?;
     if !open.is_empty() {
         let mut named = Vec::with_capacity(open.len());
         for id in &open {
@@ -626,6 +665,10 @@ pub fn finish(
         );
     }
     let note = note.map(str::trim).filter(|note| !note.is_empty());
-    let item = store.move_backlog_item(explorer.epic, &explorer.moving(env, Target::Done, note))?;
+    let item = store.finish_epic_with_own_child(
+        explorer.epic,
+        &explorer.moving(env, Target::Done, note),
+        OWN_CHILD_NOTE,
+    )?;
     Ok(changed(store, env, &[item]))
 }

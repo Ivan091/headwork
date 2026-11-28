@@ -55,6 +55,9 @@ pub enum ConfigError {
         /// The model.
         model: Model,
     },
+    /// `[epics] kinds` leaves out `explore`, the kind of the runner's re-plans: every epic would stall at its first one.
+    #[error("epics.kinds must hold `explore`: the epic runner's re-plans are explore tasks")]
+    EpicsWithoutExplore,
     /// `digest.push_hour` is not an hour of the day.
     #[error("digest.push_hour ({0}) must be from 0 to 23")]
     DigestHour(u8),
@@ -338,6 +341,9 @@ pub struct Config {
     /// The machine-wide CPU and GPU gates (`docs/decisions/2026-11-26-gates-in-headwork.md`).
     #[serde(default)]
     pub gates: GatesConfig,
+    /// The epic runner (`docs/backlog.md`, section 13).
+    #[serde(default)]
+    pub epics: EpicsConfig,
     /// Projects by name.
     #[serde(default, rename = "project")]
     pub projects: BTreeMap<ProjectName, ProjectConfig>,
@@ -1006,6 +1012,31 @@ impl Default for DigestConfig {
     }
 }
 
+/// `[epics]`: the epic runner (`docs/backlog.md`, section 13). Any layer may set it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct EpicsConfig {
+    /// Children of one epic in progress at once, explore children aside; 0 is no limit.
+    pub max_parallel: u32,
+    /// Re-plans of one epic before the runner blocks it for the user's decision (`epic-churn`); 0 is no limit.
+    pub max_replans: u32,
+    /// The task kinds the runner starts and an explorer may plan; must hold `explore` (the runner's re-plans). `review`,
+    /// `silent`, a kind main-only in the child's project and a kind an entry of that project's `extra_writable` applies
+    /// to are never started, even when listed; an entry with no `kinds` applies to every kind, so the runner starts
+    /// nothing in such a project.
+    pub kinds: Vec<String>,
+}
+
+impl Default for EpicsConfig {
+    fn default() -> Self {
+        Self {
+            max_parallel: 3,
+            max_replans: 5,
+            kinds: vec!["code".to_owned(), EXPLORE_KIND.to_owned()],
+        }
+    }
+}
+
 /// `[gates]`: the machine-wide slots heavy commands hold while they run (`docs/decisions/2026-11-26-gates-in-headwork.md`).
 ///
 /// Every key has a default, so a machine needs no change for the gates. The environment `HEADWORK_GATE_DIR` overrides
@@ -1121,6 +1152,9 @@ impl Config {
                 stop: self.watch.disk_stop_gb,
                 warn: self.watch.disk_warn_gb,
             });
+        }
+        if !self.epics.kinds.iter().any(|kind| kind == EXPLORE_KIND) {
+            return Err(ConfigError::EpicsWithoutExplore);
         }
         if self.digest.push_hour > 23 {
             return Err(ConfigError::DigestHour(self.digest.push_hour));
