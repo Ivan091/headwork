@@ -7,7 +7,7 @@
     backlog: "Backlog",
     in_progress: "In progress",
     blocked: "Blocked",
-    done: "Done and cancelled",
+    done: "Done / cancelled",
   };
   const GROUPS = {
     "needs-you": "Needs you",
@@ -26,6 +26,10 @@
   const graphButton = byId("view-graph");
   const boardButton = byId("view-board");
   const expanded = new Set();
+  const DEFAULT_CAP = 10;
+  const CAP_STEP = 10;
+  const caps = {};
+  let groupByEpic = false;
   let board = null;
   let timer = null;
   let loading = false;
@@ -90,6 +94,18 @@
       element.title = title;
     }
     return element;
+  }
+
+  function epicTag(id) {
+    return board.epics.find((tag) => tag.id === id);
+  }
+
+  function clip(text, limit) {
+    return text.length > limit ? text.slice(0, limit - 1).trimEnd() + "…" : text;
+  }
+
+  function epicChip(tag) {
+    return chip("#" + tag.id + " " + clip(tag.name, 30), "epic-chip epic-c" + tag.color, "epic #" + tag.id + ": " + tag.name);
   }
 
   function matches(card, text) {
@@ -157,18 +173,16 @@
 
   function renderCard(card, today) {
     const item = card.item;
-    const element = make("div", "kb-card kind-" + item.status + (card.waiting ? " waiting" : "") + (card.held ? " held" : "") + (card.drift ? " drift" : ""));
+    const tag = item.parent ? epicTag(item.parent) : undefined;
+    const element = make("div", "kb-card kind-" + item.status + (tag ? " has-epic epic-c" + tag.color : "") + (card.waiting ? " waiting" : "") + (card.held ? " held" : "") + (card.drift ? " drift" : ""));
     element.tabIndex = 0;
     const title = make("div", "kb-title");
     title.append(make("span", "kb-id", "#" + item.id + " "), make("span", "kb-text", item.text));
     element.append(title);
     const chips = make("div", "kb-chips");
     chips.append(chip(item.owner === "user" ? "you" : "agent", "owner-" + item.owner));
-    if (item.kind === "epic") {
-      chips.append(chip("epic"));
-    }
     if (item.parent) {
-      chips.append(chip("in epic #" + item.parent));
+      chips.append(tag ? epicChip(tag) : chip("in epic #" + item.parent));
     }
     if (card.deps && card.deps.length) {
       const labels = card.deps.map((dep) => "#" + dep.id + " " + dep.status.replace("_", " "));
@@ -235,12 +249,14 @@
   }
 
   function laneHead(lane) {
-    const head = make("h3", lane.epic ? "kb-epic" : "", lane.title);
+    const head = make("h3", lane.epic ? "kb-epic" : "", lane.epic ? clip(lane.title, 70) : lane.title);
+    head.title = lane.title;
     if (!lane.epic) {
       return head;
     }
     const epic = lane.epic;
-    const box = make("div", "kb-epic-head");
+    const tag = epicTag(epic.item.id);
+    const box = make("div", "kb-epic-head" + (tag ? " has-epic epic-c" + tag.color : ""));
     box.append(head);
     box.append(chip("epic · " + epic.item.status.replace("_", " "), "status-" + epic.item.status));
     epic.counts.forEach((entry) => box.append(chip(entry.count + " " + entry.status.replace("_", " "), "status-" + entry.status)));
@@ -285,9 +301,35 @@
     return box;
   }
 
-  function columnBody(column, lane, text) {
+  function ordered(column) {
+    if (column.key === "in_progress") {
+      return [].concat(...column.groups.map((group) => group.cards));
+    }
+    if (column.key === "done") {
+      return column.cards;
+    }
+    return column.cards
+      .slice()
+      .sort((a, b) => Number(b.waiting) - Number(a.waiting) || Number(a.held) - Number(b.held) || b.item.id - a.item.id);
+  }
+
+  function visibleSets(text) {
+    const sets = {};
+    for (const column of board.columns) {
+      const cap = caps[column.key] || DEFAULT_CAP;
+      const all = ordered(column).filter((card) => matches(card, text));
+      sets[column.key] = { shown: new Set(all.slice(0, cap)), total: all.length, hidden: Math.max(0, all.length - cap) };
+    }
+    return sets;
+  }
+
+  function laneField() {
+    return groupByEpic ? "lane" : "project_lane";
+  }
+
+  function columnBody(column, lane, shown) {
     const body = make("div", "kb-col");
-    const mine = (card) => card.lane === lane && matches(card, text);
+    const mine = (card) => card[laneField()] === lane && shown.has(card);
     if (column.key === "in_progress") {
       for (const group of column.groups) {
         const cards = group.cards.filter(mine);
@@ -299,8 +341,67 @@
       }
       return body;
     }
-    column.cards.filter(mine).forEach((card) => body.append(renderCard(card, board.today)));
+    ordered(column).filter(mine).forEach((card) => body.append(renderCard(card, board.today)));
     return body;
+  }
+
+  function lanes() {
+    if (!groupByEpic) {
+      return board.lanes.filter((lane) => !lane.epic);
+    }
+    const used = new Set();
+    board.columns.forEach((column) => ordered(column).forEach((card) => used.add(card.lane)));
+    return board.lanes.filter((lane) => lane.epic || used.has(lane.key));
+  }
+
+  function toolbar() {
+    const bar = make("div", "kb-toolbar");
+    const label = make("label", "kb-switch");
+    const box = make("input");
+    box.type = "checkbox";
+    box.checked = groupByEpic;
+    box.addEventListener("change", () => {
+      groupByEpic = box.checked;
+      render();
+    });
+    label.append(box, make("span", "", " group by epic"));
+    bar.append(label);
+    const legend = make("span", "kb-legend");
+    board.epics.forEach((tag) => legend.append(epicChip(tag)));
+    bar.append(legend);
+    return bar;
+  }
+
+  function capButton(text, onClick) {
+    const button = make("button", "kb-cap-btn", text);
+    button.type = "button";
+    button.addEventListener("click", () => {
+      onClick();
+      render();
+    });
+    return button;
+  }
+
+  function capCell(column, set) {
+    const cell = make("div", "kb-cap");
+    const cap = caps[column.key] || DEFAULT_CAP;
+    if (set.hidden > 0) {
+      cell.append(
+        capButton("show " + Math.min(CAP_STEP, set.hidden) + " more", () => {
+          caps[column.key] = cap + CAP_STEP;
+        }),
+        capButton("show all", () => {
+          caps[column.key] = Number.MAX_SAFE_INTEGER;
+        }),
+      );
+    } else if (set.total > DEFAULT_CAP && caps[column.key] > DEFAULT_CAP) {
+      cell.append(
+        capButton("show " + DEFAULT_CAP, () => {
+          delete caps[column.key];
+        }),
+      );
+    }
+    return cell;
   }
 
   function render() {
@@ -308,26 +409,39 @@
       return;
     }
     const text = searchInput.value.trim().toLowerCase();
+    const sets = visibleSets(text);
     root.replaceChildren();
+    root.append(toolbar());
     root.append(strip(text));
-    const heads = make("div", "kb-grid kb-heads");
+    const heads = make("div", "kb-heads");
+    const titles = make("div", "kb-grid");
+    const caprow = make("div", "kb-grid");
     for (const column of board.columns) {
+      const set = sets[column.key];
       const head = make("div", "kb-head status-" + column.key);
-      head.append(make("span", "", COLUMNS[column.key] + " "), make("span", "kb-count", String(column.count)));
+      const hidden = set.hidden + column.more;
+      const notes = [];
       if (column.cancelled) {
-        head.append(make("span", "kb-cancelled-count", " · " + column.cancelled + " cancelled"));
+        notes.push(column.cancelled + " cancelled");
       }
-      if (column.more) {
-        head.append(make("span", "kb-more-done", " · " + column.more + " older not shown"));
+      if (hidden) {
+        notes.push(hidden + " hidden");
       }
-      heads.append(head);
+      head.append(make("span", "kb-name", COLUMNS[column.key] + " "), make("span", "kb-count", String(column.count)));
+      if (notes.length) {
+        head.append(make("span", "kb-count", " · " + notes.join(" · ")));
+      }
+      head.title = COLUMNS[column.key] + ": " + column.count + (notes.length ? " · " + notes.join(" · ") : "");
+      titles.append(head);
+      caprow.append(capCell(column, set));
     }
+    heads.append(titles, caprow);
     root.append(heads);
-    for (const lane of board.lanes) {
+    for (const lane of lanes()) {
       const section = make("section", "kb-lane");
       section.append(laneHead(lane));
       const grid = make("div", "kb-grid");
-      board.columns.forEach((column) => grid.append(columnBody(column, lane.key, text)));
+      board.columns.forEach((column) => grid.append(columnBody(column, lane.key, sets[column.key].shown)));
       section.append(grid);
       root.append(section);
     }

@@ -1623,7 +1623,38 @@ mod tests {
             "one backlog item, none to analyze"
         );
         assert_eq!(body["lanes"][0]["key"], "project:demo", "lane");
+        assert_eq!(
+            body["columns"][1]["cards"][0]["project_lane"], "project:demo",
+            "a card names its project lane"
+        );
+        assert_eq!(body["epics"].as_array().unwrap().len(), 0, "no epics");
         assert_eq!(body["unlinked"].as_array().unwrap().len(), 0, "no tasks");
+    }
+
+    #[test]
+    fn the_board_groups_by_epic_only_on_request_colours_epics_and_caps_columns() {
+        let find = |path: &str| ASSETS.iter().find(|asset| asset.path == path).unwrap().body;
+        let script = find("/kanban.js");
+        let css = find("/kanban.css").replace("\r\n", "\n");
+        for needle in [
+            "let groupByEpic = false;",
+            r#"groupByEpic ? "lane" : "project_lane""#,
+            "const DEFAULT_CAP = 10;",
+            r#""show all""#,
+            r#"done: "Done / cancelled""#,
+            r#""epic-chip epic-c" + tag.color"#,
+            r#"" hidden""#,
+        ] {
+            assert!(script.contains(needle), "kanban.js lacks {needle}");
+        }
+        for rule in [
+            "--epic-11:",
+            ".epic-c11 {",
+            ".kb-head {\n  height: 24px;",
+            "white-space: nowrap;",
+        ] {
+            assert!(css.contains(rule), "kanban.css lacks {rule}");
+        }
     }
 
     #[test]
