@@ -1618,7 +1618,7 @@ mod tests {
         );
         let body: serde_json::Value = serde_json::from_slice(&reply.body).unwrap();
         assert_eq!(body["columns"].as_array().unwrap().len(), 5, "five columns");
-        assert_eq!(body["columns"][0]["count"], 1, "one item waits for analysis");
+        assert_eq!(body["columns"][1]["count"], 1, "one backlog item, none to analyze");
         assert_eq!(body["lanes"][0]["key"], "project:demo", "lane");
         assert_eq!(body["unlinked"].as_array().unwrap().len(), 0, "no tasks");
     }
