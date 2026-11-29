@@ -139,7 +139,7 @@ All `GET`, JSON, read only (the writes are in section 8a):
 | `/api/range` | first and last event times, for the slider |
 | `/api/stream` | server-sent events: the same changes as `/api/events`, pushed as they land |
 | `/api/gates` | the cpu and gpu slots, holders and waiters, read from the slot folders |
-| `/api/backlog?status=&project=&owner=` | the backlog items (status `open` by default: backlog, in progress and blocked; or one status, or `all`; the old `state` with `dropped` for cancelled is read for one release), each with `status`, `blocked_reason`, `blocked_note` and `status_before_block`, `waiting`: the ids of the open items that wait on the user by the "Needs you" digest's own rule (`core::digest::waiting_items`), and `today`; the page's read-only backlog drawer polls it every 30 s while open |
+| `/api/backlog?status=&project=&owner=` | the backlog items (status `open` by default: backlog, in progress and blocked; or one status, or `all`; the old `state` with `dropped` for cancelled is read for one release), each with `status`, `blocked_reason`, `blocked_note` and `status_before_block`, `waiting`: the ids of the open items that wait on the user by the "Needs you" digest's own rule (`core::digest::waiting_items`), and `today`; `analyzed`: the ids of the `backlog` items with an analysis logged (`Store::analysis_logged`), and `startable`: the ids of the `backlog` items a start accepts (`Store::item_analyzed`: analyzed, an epic's child or the user's own); the Backlog tab polls it every 30 s while open |
 | `/api/items/<id>/analysis` | what the Review panel shows for an item (section 7b): the item, its children with their plan rows, why it is blocked, its analyzer and the plan file's text; 404 for no such item; `GET` only |
 | `/api/kanban?project=&recent_days=<n>` | the kanban board (section 7a): five columns (`backlog`, `analyzing`, `review`, `in_progress`, `blocked`; done and cancelled items are no cards), each with its `key`, `count` and `cards`; Analyzing and In progress hold `groups` by the linked task's rolled-up status (`needs-you`, `working`, `in-review`, `merged`, `queued`, `paused`, `planned`, `no-task`); a card is the item as `/api/backlog` serialises it plus its `lane` (epic grouping), `project_lane`, `waiting`, `held`, `drift`, `analyzer`, `analysis_ready`, `planned` and `task` (id, state, status, model, effort, review, open pull requests, parts, tokens, estimate, findings, `waiting_for`, `silent`); also `epics` (every epic with its `color`), `lanes` (one per project, and one per epic: `epic` holds the epic item, its children's `counts` by status, done and cancelled included, and their summed `tokens`; an epic is a lane, not a card, and a card's `lane` is `epic:<id>` while its epic exists), a card's `deps` (`id` and `status` of each item it waits on), `waiting` (the digest's ids), `unlinked` (live tasks no item links), `today`, and `recent`: the items finished within `recent_days` (default 2, 1 to 30, today counting as the first), newest first, at most 12, each `{item, finished}`, with `recent_total` counting all of them and `recent_error` set when the store could not read them; `GET` only, no store write, no replay |
 | `/api/history?project=&epic=&outcome=&from=&to=&q=&after=&limit=` | the finished items, `done` and `cancelled`, newest finish first (section 7c): `{items, next, total}`, each item `{item, finished, children}` with `item` as `/api/backlog` serialises it; `outcome` is `done`, `cancelled` or `all`; `epic` keeps the children of that epic; `from` and `to` are `YYYY-MM-DD`; `q` is a case-insensitive text found in `#id`, text, done note or task name; `after` is the `next` of the page before; `limit` is 1 to 200 (default 50); `total` counts every match whatever the page; `GET` only, read only |
@@ -186,6 +186,13 @@ status lines of `ops/status.rs`) and the page files `dash/kanban.js` and `dash/k
 - **Columns** are the stages of the idea flow, in this order (`key`): Backlog (`backlog`: the open items nobody sent onward;
   the Backlog tab, phase F4, will take them over), Analyzing (`analyzing`), Review (`review`), In progress (`in_progress`),
   Blocked (`blocked`). There is no Done / cancelled column: an item that finishes leaves the columns at once. Under the Needs you strip a collapsed "Finished in the last 2 days (N)" strip lists those items as small cards (a blue edge and a `✓ done` badge, or a violet edge, a struck-through title and a `✕ cancelled` badge, so the two never rest on colour alone; at most 12, newest first) with a link "all in History", so a merge the user just watched does not vanish without a trace. In an epic lane the done and cancelled children are no cards either: the lane header counts them (`3 done, 1 cancelled`) and links to the History tab filtered by the epic. Held items (a future `not_before`) are dimmed and sorted last. `core::kanban::stage_of` puts a card
+
+  the Backlog tab, section 7d, takes them over), Analyzing (`analyzing`), Review (`review`), In progress (`in_progress`),
+  Blocked (`blocked`) and one Done / cancelled column (`done`: the newest 20 done cards by `done_on`, then the newest 20
+  cancelled ones, the rest counted ("older not shown"), the header also giving the cancelled count; phase F7 replaces it
+  by the History tab). A done card has a blue edge and a `✓ done` badge; a cancelled card a violet edge and tint, a
+  struck-through title and a `✕ cancelled` badge, so the two never rest on colour alone (both colours from the page's dark
+  and light palettes). Held items (a future `not_before`) are dimmed and sorted last. `core::kanban::stage_of` puts a card
   in its column from its stored status, so no store change is needed (`docs/decisions/2026-11-29-board-columns.md`):
   - **Analyzing**: in progress, and its linked task is its analyzer (a `backlog-moved` event of kind `analyze` names the
     task; `Store::is_analyzer`). Grouped like In progress (Working, Queued, ...).
@@ -257,6 +264,32 @@ loaded whole), `/api/history` in `ops/dash.rs` and the page files `dash/history.
   Backlog and the list reloads. A refusal is shown in the row.
 - **Live**: on the stream's `change` line the first page reloads, at most once a second, and only while the tab is shown and no
   further page was loaded.
+
+## 7d. The Backlog tab
+
+The header's views are `graph | backlog | board`; the chosen one is kept in the address (`#backlog`, `#board`) and in
+`localStorage`. The Backlog tab (`dash/backlog.js`, `dash/style.css`) replaces the old read-only drawer and its header
+button; `/api/backlog` stays and feeds it (`?status=backlog`, polled every 30 s while the tab is shown, and not while an
+input has focus).
+
+- **The list** holds the ideas: top-level items (no epic) with status `backlog`; an epic's children are part of its plan and
+  stay out. A row shows its id, text, project, owner, an `analyzed` badge (its id is in the answer's `analyzed`: an analysis
+  was logged), epic, `not before` and `due` marks and notes. Filters: project (also the header's project box), owner, stage
+  (not analyzed, analyzed, by the same `analyzed` list) and a text search.
+- **Add idea**: a project box (the projects of the header's box and of the items) and a text box send `POST /api/items`
+  (`{project, text}`). What is typed and the chosen project stay through every redraw and a refusal, and clear only when
+  the idea is added.
+- **Per row**: Analyze (`POST /api/items/analyze`, not for the user's own items, which the server refuses), Start
+  (`POST /api/items/<id>/start`, only for an id in `startable`; an idea never analyzed has no Start, as the user's answer Q1
+  says, `docs/backlog.md`, section 15) and Cancel (`POST /api/items/cancel`, after a confirm).
+- **For a selection**: a checkbox per row and one for every idea shown; Analyze selected sends one `ids` list of the
+  agent's items, Start selected starts the startable ones one by one and stops at the first refusal, Cancel selected sends
+  one `ids` list after a confirm. A selection ends in one message: the refusals with their reasons, or what was started.
+- Writes go through `headworkWrite` (token and header, section 8a). Without the page's token the tab is read only: no Add
+  box, checkboxes or buttons, and a line says to open the page with `headwork dash --open`. A refusal or failure is shown
+  beside the row or under the Add box with the server's own text; a successful write reloads the list, so an idea sent
+  to analysis leaves it for the board's Analyzing column. The 30 s reload waits while a text box has focus, and a failed
+  reload keeps the list and says so.
 
 ## 8. Security
 

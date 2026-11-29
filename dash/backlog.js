@@ -1,0 +1,444 @@
+"use strict";
+
+(function () {
+  const RELOAD_MS = 30000;
+  const byId = (id) => document.getElementById(id);
+  const root = byId("backlog-tab");
+  const projectSelect = byId("project");
+  const filter = { project: "", owner: "", stage: "", text: "" };
+  const selected = new Set();
+  const notices = new Map();
+  const draft = { project: "", text: "" };
+  let data = null;
+  let timer = null;
+  let loading = false;
+  let reloadAgain = false;
+  let message = null;
+
+  function make(tag, className, text) {
+    const element = document.createElement(tag);
+    if (className) {
+      element.className = className;
+    }
+    if (text !== undefined) {
+      element.textContent = text;
+    }
+    return element;
+  }
+
+  function shown() {
+    return document.body.dataset.view === "backlog";
+  }
+
+  function writable() {
+    return typeof window.headworkCanWrite === "function" && window.headworkCanWrite();
+  }
+
+  function itemPath(id, verb) {
+    return "/api/items/" + encodeURIComponent(String(id)) + "/" + verb;
+  }
+
+  function idSet(name) {
+    return new Set(data && data[name] ? data[name] : []);
+  }
+
+  function isIdea(item) {
+    return item.status === "backlog" && !item.parent;
+  }
+
+  function matches(item, analyzed) {
+    if (filter.project && item.project !== filter.project) {
+      return false;
+    }
+    if (filter.owner && item.owner !== filter.owner) {
+      return false;
+    }
+    if (filter.stage === "analyzed" && !analyzed.has(item.id)) {
+      return false;
+    }
+    if (filter.stage === "new" && analyzed.has(item.id)) {
+      return false;
+    }
+    const needle = filter.text.trim().toLowerCase();
+    const hay = "#" + item.id + " " + item.text + " " + item.project + " " + (item.section || "");
+    return !needle || hay.toLowerCase().includes(needle);
+  }
+
+  function visible() {
+    if (!data) {
+      return [];
+    }
+    const analyzed = idSet("analyzed");
+    return data.items.filter((item) => isIdea(item) && matches(item, analyzed));
+  }
+
+  function outcome(reply) {
+    const body = reply.body || {};
+    const ok = reply.status >= 200 && reply.status < 300;
+    const results = Array.isArray(body.results) ? body.results : [];
+    const reasons = results
+      .filter((one) => one.refused || one.error)
+      .map((one) => "#" + one.item + ": " + (one.refused || one.error));
+    if (body.error) {
+      reasons.unshift(body.error);
+    }
+    if (!ok && !reasons.length) {
+      reasons.push("refused (" + reply.status + ")");
+    }
+    if (reasons.length) {
+      return { text: reasons.join("; "), failed: !ok || reasons.length >= results.length };
+    }
+    return { text: body.warning ? "done, but: " + body.warning : "done", failed: false };
+  }
+
+  async function post(path, body) {
+    try {
+      return outcome(await window.headworkWrite(path, body));
+    } catch (error) {
+      return { text: error.message, failed: true };
+    }
+  }
+
+  async function finish(ids, result, owner) {
+    if (!result.failed) {
+      ids.forEach((id) => selected.delete(id));
+    }
+    if (owner === "item") {
+      notices.set(ids[0], result);
+    } else {
+      message = result;
+    }
+    await load();
+    render();
+    return !result.failed;
+  }
+
+  function send(path, body, ids, owner) {
+    message = null;
+    ids.forEach((id) => notices.delete(id));
+    return post(path, body).then((result) => finish(ids, result, owner));
+  }
+
+  function analyze(ids, owner) {
+    return send("/api/items/analyze", { ids }, ids, owner);
+  }
+
+  function cancel(ids, owner) {
+    const words = ids.length === 1 ? "this idea" : ids.length + " ideas";
+    if (window.confirm && !window.confirm("Cancel " + words + "?")) {
+      return Promise.resolve(false);
+    }
+    return send("/api/items/cancel", { ids }, ids, owner);
+  }
+
+  function start(id, owner) {
+    return send(itemPath(id, "start"), {}, [id], owner);
+  }
+
+  async function startAll(ids) {
+    message = null;
+    const done = [];
+    let stopped = null;
+    for (const id of ids) {
+      const result = await post(itemPath(id, "start"), {});
+      if (result.failed) {
+        stopped = "#" + id + ": " + result.text;
+        break;
+      }
+      done.push(id);
+    }
+    const started = done.length ? "started " + done.map((id) => "#" + id).join(", ") : "none started";
+    return finish(done, { text: started + (stopped ? "; stopped at " + stopped : ""), failed: stopped !== null }, "bar");
+  }
+
+  function button(text, title, handler) {
+    const element = make("button", "bl-act", text);
+    element.type = "button";
+    element.title = title;
+    element.addEventListener("click", (event) => {
+      event.stopPropagation();
+      handler();
+    });
+    return element;
+  }
+
+  function row(item, analyzed, startable) {
+    const box = make("div", "bl-row");
+    const pick = document.createElement("input");
+    pick.type = "checkbox";
+    pick.checked = selected.has(item.id);
+    pick.disabled = !writable();
+    pick.title = "select #" + item.id;
+    pick.addEventListener("change", () => {
+      if (pick.checked) {
+        selected.add(item.id);
+      } else {
+        selected.delete(item.id);
+      }
+      render();
+    });
+    const main = make("div", "bl-main");
+    const head = make("div", "bl-line");
+    head.append(make("span", "bl-id", "#" + item.id), make("span", "bl-text", item.text));
+    const chips = make("div", "bl-chips");
+    chips.append(make("span", "chip", item.project));
+    chips.append(make("span", "chip owner-" + item.owner, item.owner === "user" ? "you" : "agent"));
+    if (analyzed.has(item.id)) {
+      chips.append(make("span", "chip analyzed", "analyzed"));
+    }
+    if (item.kind === "epic") {
+      chips.append(make("span", "chip", "epic"));
+    }
+    if (item.not_before && data && item.not_before > data.today) {
+      chips.append(make("span", "chip held", "not before " + item.not_before));
+    }
+    if (item.due) {
+      chips.append(make("span", "chip" + (data && item.due < data.today ? " overdue" : ""), "due " + item.due));
+    }
+    main.append(head, chips);
+    item.notes.forEach((note) => main.append(make("div", "bl-note", note)));
+    const acts = make("div", "bl-acts");
+    if (writable()) {
+      if (item.owner !== "user") {
+        acts.append(button("Analyze", "send it to an analyzer", () => analyze([item.id], "item")));
+      }
+      if (startable.has(item.id)) {
+        acts.append(button("Start", "start it from its analysis", () => start(item.id, "item")));
+      }
+      acts.append(button("Cancel", "cancel this idea", () => cancel([item.id], "item")));
+    }
+    const note = notices.get(item.id);
+    if (note) {
+      acts.append(make("span", "bl-msg" + (note.failed ? " failed" : ""), note.text));
+    }
+    box.append(pick, main, acts);
+    return box;
+  }
+
+  function dropdown(label, value, choices, onChange) {
+    const element = document.createElement("select");
+    element.title = label;
+    choices.forEach(([choice, text]) => {
+      const option = document.createElement("option");
+      option.value = choice;
+      option.textContent = text;
+      element.append(option);
+    });
+    element.value = value;
+    element.addEventListener("change", () => onChange(element.value));
+    return element;
+  }
+
+  function projects() {
+    const names = new Set((data ? data.items : []).map((item) => item.project));
+    Array.from(projectSelect.options || []).forEach((option) => {
+      if (option.value) {
+        names.add(option.value);
+      }
+    });
+    return Array.from(names).sort();
+  }
+
+  function addBox() {
+    const form = make("form", "bl-add");
+    const names = projects();
+    if (!names.includes(draft.project)) {
+      draft.project = names.includes(filter.project) ? filter.project : names[0] || "";
+    }
+    const project = dropdown("project", draft.project, names.map((name) => [name, name]), (value) => {
+      draft.project = value;
+    });
+    const text = document.createElement("input");
+    text.type = "text";
+    text.placeholder = "Add an idea";
+    text.autocomplete = "off";
+    text.maxLength = 2000;
+    text.value = draft.text;
+    text.addEventListener("input", () => {
+      draft.text = text.value;
+    });
+    const submit = make("button", "bl-act", "Add idea");
+    submit.type = "submit";
+    form.append(project, text, submit);
+    form.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const words = draft.text.trim();
+      if (!words || !draft.project) {
+        message = { text: words ? "pick a project" : "write the idea first", failed: true };
+        render();
+        return;
+      }
+      message = null;
+      const result = await post("/api/items", { project: draft.project, text: words });
+      if (!result.failed) {
+        draft.text = "";
+        result.text = result.text === "done" ? "idea added" : result.text;
+      }
+      await finish([], result, "bar");
+    });
+    return form;
+  }
+
+  function controls(count) {
+    const bar = make("div", "bl-controls");
+    bar.append(
+      dropdown("project", filter.project, [["", "every project"]].concat(projects().map((name) => [name, name])), (value) => {
+        filter.project = value;
+        render();
+      }),
+      dropdown("owner", filter.owner, [["", "any owner"], ["user", "you"], ["agent", "agent"]], (value) => {
+        filter.owner = value;
+        render();
+      }),
+      dropdown("stage", filter.stage, [["", "new and analyzed"], ["new", "not analyzed"], ["analyzed", "analyzed"]], (value) => {
+        filter.stage = value;
+        render();
+      })
+    );
+    const find = document.createElement("input");
+    find.type = "search";
+    find.placeholder = "find an idea";
+    find.value = filter.text;
+    find.addEventListener("input", () => {
+      filter.text = find.value;
+      render();
+      const again = root.querySelector(".bl-controls input");
+      again.focus();
+      again.setSelectionRange(find.value.length, find.value.length);
+    });
+    bar.append(find, make("span", "note", count + (count === 1 ? " idea" : " ideas")));
+    return bar;
+  }
+
+  function selectionBar(items, startable) {
+    const bar = make("div", "bl-selection");
+    const ids = items.map((item) => item.id).filter((id) => selected.has(id));
+    const all = document.createElement("input");
+    all.type = "checkbox";
+    all.title = "select every idea shown";
+    all.checked = items.length > 0 && ids.length === items.length;
+    all.addEventListener("change", () => {
+      items.forEach((item) => (all.checked ? selected.add(item.id) : selected.delete(item.id)));
+      render();
+    });
+    bar.append(all, make("span", "note", ids.length + " selected"));
+    if (ids.length) {
+      const owners = new Map(items.map((item) => [item.id, item.owner]));
+      const agent = ids.filter((id) => owners.get(id) !== "user");
+      if (agent.length) {
+        bar.append(button("Analyze selected", "send the selection to analyzers", () => analyze(agent, "bar")));
+      }
+      const ready = ids.filter((id) => startable.has(id));
+      if (ready.length) {
+        bar.append(button("Start selected", "start the analyzed ones of the selection", () => startAll(ready)));
+      }
+      bar.append(button("Cancel selected", "cancel the selection", () => cancel(ids, "bar")));
+    }
+    return bar;
+  }
+
+  function render() {
+    root.replaceChildren();
+    if (!data) {
+      return;
+    }
+    const items = visible();
+    const analyzed = idSet("analyzed");
+    const startable = idSet("startable");
+    const head = make("div", "bl-head");
+    head.append(make("h2", "bl-heading", "Backlog"));
+    if (!writable()) {
+      head.append(make("span", "note", "read only: open the page with headwork dash --open to analyze, start or cancel"));
+    }
+    root.append(head);
+    if (writable()) {
+      root.append(addBox());
+    }
+    if (message) {
+      root.append(make("div", "bl-msg" + (message.failed ? " failed" : ""), message.text));
+    }
+    root.append(controls(items.length));
+    if (writable()) {
+      root.append(selectionBar(items, startable));
+    }
+    const list = make("div", "bl-list");
+    items.forEach((item) => list.append(row(item, analyzed, startable)));
+    if (!items.length) {
+      list.append(make("p", "note", "no ideas match"));
+    }
+    root.append(list);
+  }
+
+  async function load() {
+    if (!shown()) {
+      return;
+    }
+    if (loading) {
+      reloadAgain = true;
+      return;
+    }
+    loading = true;
+    try {
+      const response = await fetch("/api/backlog?status=backlog", { cache: "no-store" });
+      const body = await response.json();
+      if (!response.ok) {
+        throw new Error(body.error || response.statusText);
+      }
+      data = body;
+      const present = new Set(body.items.map((item) => item.id));
+      Array.from(selected).forEach((id) => {
+        if (!present.has(id)) {
+          selected.delete(id);
+        }
+      });
+      render();
+    } catch (error) {
+      if (data) {
+        message = { text: "cannot reload the backlog: " + error.message, failed: true };
+        render();
+      } else {
+        root.replaceChildren(make("p", "note", "cannot read the backlog: " + error.message));
+      }
+    } finally {
+      loading = false;
+      if (reloadAgain) {
+        reloadAgain = false;
+        load();
+      }
+    }
+  }
+
+  function typing() {
+    const active = document.activeElement;
+    return Boolean(active) && active.tagName === "INPUT" && (active.type === "text" || active.type === "search");
+  }
+
+  function onView() {
+    clearInterval(timer);
+    timer = null;
+    if (shown()) {
+      filter.project = projectSelect.value;
+      load();
+      timer = setInterval(() => {
+        if (!typing()) {
+          load();
+        }
+      }, RELOAD_MS);
+    }
+  }
+
+  window.backlogProbe = {
+    setData: (value) => {
+      data = value;
+    },
+    render,
+    filter,
+    selected,
+  };
+
+  document.addEventListener("dash-view", onView);
+  projectSelect.addEventListener("change", () => {
+    filter.project = projectSelect.value;
+    render();
+  });
+})();

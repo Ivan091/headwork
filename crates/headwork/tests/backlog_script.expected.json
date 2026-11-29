@@ -1,0 +1,90 @@
+{
+    "rows": 4,
+    "analyzeButtons": 3,
+    "startButtons": 2,
+    "analyzedBadges": 1,
+    "analyzedOnly": 1,
+    "notAnalyzed": 3,
+    "textMatch": 1,
+    "ownerMatch": 1,
+    "startPosted": [
+        {
+            "path": "/api/items/2/start",
+            "body": {}
+        }
+    ],
+    "startMessages": [
+        "done"
+    ],
+    "cancelPosted": [
+        {
+            "path": "/api/items/cancel",
+            "body": {
+                "ids": [
+                    1
+                ]
+            }
+        }
+    ],
+    "cancelDeclined": 0,
+    "selectionButtons": [
+        "Analyze selected",
+        "Start selected",
+        "Cancel selected"
+    ],
+    "analyzeSelectedPosted": [
+        {
+            "path": "/api/items/analyze",
+            "body": {
+                "ids": [
+                    1
+                ]
+            }
+        }
+    ],
+    "refusedReason": [
+        "#1: owner is user"
+    ],
+    "startSelectedPosted": [
+        "/api/items/2/start",
+        "/api/items/3/start"
+    ],
+    "startSelectedMessage": [
+        "started #2; stopped at #3: belongs to epic",
+        "done"
+    ],
+    "emptyProjects": [
+        2,
+        3
+    ],
+    "addFailed": {
+        "posted": [
+            {
+                "path": "/api/items",
+                "body": {
+                    "project": "demo",
+                    "text": "first idea"
+                }
+            }
+        ],
+        "kept": "first idea",
+        "messages": [
+            "no such project"
+        ]
+    },
+    "addDone": {
+        "posted": [
+            {
+                "path": "/api/items",
+                "body": {
+                    "project": "demo",
+                    "text": "first idea"
+                }
+            }
+        ],
+        "kept": "",
+        "messages": [
+            "idea added"
+        ]
+    }
+}

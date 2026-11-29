@@ -27,6 +27,7 @@
   const graphButton = byId("view-graph");
   const boardButton = byId("view-board");
   const historyButton = byId("view-history");
+  const backlogButton = byId("view-backlog");
   const expanded = new Set();
   const DEFAULT_CAP = 10;
   const CAP_STEP = 10;
@@ -61,13 +62,14 @@
     graphButton.classList.toggle("on", view === "graph");
     boardButton.classList.toggle("on", view === "board");
     historyButton.classList.toggle("on", view === "history");
+    backlogButton.classList.toggle("on", view === "backlog");
     try {
       localStorage.setItem("headwork-view", view);
     } catch (error) {
       status.title = String(error);
     }
     if (view !== "history") {
-      history.replaceState(null, "", view === "board" ? "#board" : location.pathname + location.search);
+      history.replaceState(null, "", view === "graph" ? location.pathname + location.search : "#" + view);
     }
     window.dispatchEvent(new Event("resize"));
     if (view === "board") {
@@ -77,14 +79,15 @@
   }
 
   function initialView() {
-    if (location.hash === "#board") {
-      return "board";
+    if (location.hash === "#board" || location.hash === "#backlog") {
+      return location.hash.slice(1);
     }
     if (location.hash.startsWith("#history")) {
       return "history";
     }
     try {
-      return localStorage.getItem("headwork-view") === "board" && location.hash === "" ? "board" : "graph";
+      const saved = localStorage.getItem("headwork-view");
+      return (saved === "board" || saved === "backlog") && location.hash === "" ? saved : "graph";
     } catch (error) {
       return "graph";
     }
@@ -812,5 +815,6 @@
   boardButton.addEventListener("click", () => setView("board"));
   historyButton.addEventListener("click", () => setView("history"));
   document.addEventListener("dash-open-history", () => setView("history"));
+  backlogButton.addEventListener("click", () => setView("backlog"));
   setView(initialView());
 })();
