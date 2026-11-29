@@ -2289,3 +2289,17 @@ fn only_a_plain_braced_name_is_one_word_so_commands_inside_an_expansion_are_seen
         assert_eq!(rule(hidden), Some(RuleId::WorkerForcePush), "{hidden}");
     }
 }
+
+#[test]
+fn the_retired_ask_recommended_first_id_still_parses() {
+    assert_eq!(
+        "ask-recommended-first".parse::<RuleId>().ok(),
+        Some(RuleId::AskRecommendedFirst),
+        "old events keep their rule id"
+    );
+    assert_eq!(
+        RuleId::AskRecommendedFirst.to_string(),
+        "ask-recommended-first",
+        "it prints as stored"
+    );
+}
