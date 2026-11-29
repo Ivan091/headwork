@@ -25,6 +25,8 @@ while read -r f; do
   fi
 done < <(git ls-files 'crates/*/tests/*.rs')
 if [[ "$fail" == 1 ]]; then
-  printf 'a literal date in a test ages out against the real clock; derive it from now, or run scripts/dated-tests.sh --write when it is intended\n'
+  printf 'a literal date in a test ages out against the real clock; derive it from now,
+'
+  printf 'or run scripts/dated-tests.sh --write when it is intended\n'
   exit 1
 fi
