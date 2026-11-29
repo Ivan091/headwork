@@ -485,7 +485,8 @@ impl<'b> Run<'_, 'b> {
         self.sweep(FindingId::EpicMergedEarly)
     }
 
-    /// For each live part of an integration epic (`docs/decisions/2026-11-29-epic-integration-branch.md`, points 5 to 7):
+    /// For each live part of an integration epic (`docs/decisions/2026-11-29-epic-integration-branch.md`, points 5 to 7),
+    /// each step on its own with its own `tick-error` key, so one failing step never skips or sweeps another's finding:
     /// moves its base to the epic branch once the dependency it started on is done and types the rebase notice into its
     /// pane once, records whether its branch adds a store migration and who holds the epic's one (`epic-migration-second`),
     /// and keeps `epic-merged-early` for a part merged while a dependency was not done.
@@ -493,12 +494,19 @@ impl<'b> Run<'_, 'b> {
         let parts = self.store.live_parts_of_integration_epics()?;
         self.fetch_part_projects(&parts)?;
         for part in parts {
-            if let Err(error) = self.integration_part(&part) {
-                self.error(
-                    &format!("integration-part:{}", part.name),
-                    Some(part.task),
-                    &format!("{error:#}"),
-                )?;
+            let steps = [
+                ("rebase", self.part_rebase(&part)),
+                ("migration", self.part_migration(&part)),
+                ("merged-early", self.part_merged_early(&part)),
+            ];
+            for (step, result) in steps {
+                if let Err(error) = result {
+                    self.error(
+                        &format!("integration-part:{}:{step}", part.name),
+                        Some(part.task),
+                        &format!("{error:#}"),
+                    )?;
+                }
             }
         }
         Ok(())
@@ -532,7 +540,7 @@ impl<'b> Run<'_, 'b> {
         Ok(())
     }
 
-    fn integration_part(&mut self, part: &IntegrationPart) -> Result<()> {
+    fn part_rebase(&mut self, part: &IntegrationPart) -> Result<()> {
         let actor = self.actor();
         let moved = part.dep_item.is_some()
             && part.dep_status == Some(ItemStatus::Done)
@@ -554,8 +562,7 @@ impl<'b> Run<'_, 'b> {
                 self.rebase_notice(part, moved.then_some(part.dep_item).flatten(), &base)?;
             }
         }
-        self.part_migration(part)?;
-        self.part_merged_early(part)
+        Ok(())
     }
 
     fn rebase_notice(

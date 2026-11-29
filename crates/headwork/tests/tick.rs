@@ -3840,6 +3840,56 @@ mod integration_epics {
     }
 
     #[test]
+    fn a_failed_migration_read_is_its_own_error_and_leaves_the_merged_early_finding_standing() {
+        let mut w = world_extra(
+            false,
+            10,
+            "migrations = \"db/migrations\"
+",
+        );
+        let epic = epic(&mut w);
+        let dep = child(&mut w, epic, "dependency");
+        let (task, _) = part(&mut w, epic, "sand", dep);
+        let dir = PathBuf::from(w.store.worktree_of(task.id).unwrap().unwrap().path);
+        w.git.set("sand", pr(PrState::Merged));
+        w.branches.fail(&dir, "git diff failed");
+        run_tick(&mut w);
+        assert_eq!(
+            w.store.open_finding_keys(FindingId::TickError).unwrap(),
+            ["tick-error:integration-part:demo-sand:migration"]
+        );
+        assert_eq!(
+            w.store
+                .open_finding_keys(FindingId::EpicMergedEarly)
+                .unwrap(),
+            ["epic-merged-early:demo-sand"]
+        );
+        run_tick(&mut w);
+        assert_eq!(
+            w.store
+                .open_finding_keys(FindingId::EpicMergedEarly)
+                .unwrap(),
+            ["epic-merged-early:demo-sand"],
+            "still standing while the read keeps failing"
+        );
+        w.branches.add(&dir, &[]);
+        run_tick(&mut w);
+        assert!(
+            w.store
+                .open_finding_keys(FindingId::TickError)
+                .unwrap()
+                .is_empty(),
+            "the error clears once the read works"
+        );
+        assert_eq!(
+            w.store
+                .open_finding_keys(FindingId::EpicMergedEarly)
+                .unwrap(),
+            ["epic-merged-early:demo-sand"]
+        );
+    }
+
+    #[test]
     fn a_part_merged_before_its_dependency_is_done_is_a_standing_finding() {
         let mut w = world();
         let epic = epic(&mut w);
