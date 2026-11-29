@@ -49,6 +49,7 @@ struct World {
     children: Vec<Child>,
     updates: FakeStarter,
     slots: headwork::ops::waiting::FakeSlots,
+    branches: headwork_adapters::branch_diff::FakeBranchDiff,
 }
 
 /// Records the updates the tick starts instead of starting them.
@@ -150,6 +151,7 @@ fn world_extra(enforce: bool, max_workers: u32, extra: &str) -> World {
         children: Vec::new(),
         updates: FakeStarter::default(),
         slots: headwork::ops::waiting::FakeSlots::default(),
+        branches: headwork_adapters::branch_diff::FakeBranchDiff::new(),
     }
 }
 
@@ -209,6 +211,7 @@ fn run_tick(w: &mut World) -> TickReport {
             limits: w.limits,
             updates: &w.updates,
             slots: &w.slots,
+            branches: &w.branches,
         },
     )
     .unwrap()
@@ -3467,7 +3470,7 @@ fn an_epic_whose_runner_keeps_failing_is_a_standing_finding_logged_once() {
             .unwrap(),
         [format!("epic-runner-error:{epic}")]
     );
-    let done = BacklogMove::new(Target::Done, BacklogActor::User, Actor::User, true);
+    let done = BacklogMove::new(Target::Done, BacklogActor::Headwork, Actor::Tick, true);
     w.store.move_backlog_item(epic, &done).unwrap();
     run_tick(&mut w);
     assert!(
@@ -3616,4 +3619,208 @@ fn a_failing_pass_raises_the_pass_finding_until_a_clean_pass() {
             .is_empty(),
         "swept after the clean pass"
     );
+}
+
+mod integration_epics {
+    use super::*;
+    use headwork_core::backlog::{
+        BacklogActor, BacklogDraft, BacklogOwner, BacklogStatus, ItemKind, MoveVia, Target,
+    };
+    use headwork_store::{BacklogMove, ItemShape};
+
+    const EPIC_BRANCH: &str = "epic-1-the-epic";
+
+    fn draft(text: &str) -> BacklogDraft {
+        BacklogDraft {
+            project: "demo".to_owned(),
+            section: None,
+            text: text.to_owned(),
+            notes: Vec::new(),
+            status: BacklogStatus::Backlog,
+            owner: BacklogOwner::Agent,
+            added: None,
+            not_before: None,
+            due: None,
+            done_on: None,
+            done_note: None,
+        }
+    }
+
+    fn item(w: &mut World, text: &str, shape: &ItemShape) -> i64 {
+        w.store
+            .add_backlog_item_shaped(&draft(text), Actor::User, BacklogActor::User, None, shape)
+            .unwrap()
+            .id
+    }
+
+    fn epic(w: &mut World) -> i64 {
+        let id = item(
+            w,
+            "The epic",
+            &ItemShape {
+                kind: Some(ItemKind::Epic),
+                ..ItemShape::default()
+            },
+        );
+        let start = BacklogMove::new(Target::InProgress, BacklogActor::User, Actor::User, true)
+            .with_via(MoveVia::Spawn);
+        w.store.move_backlog_item(id, &start).unwrap();
+        w.store.record_epic_branch(id, "demo", EPIC_BRANCH).unwrap();
+        id
+    }
+
+    fn child(w: &mut World, epic: i64, text: &str) -> i64 {
+        item(
+            w,
+            text,
+            &ItemShape {
+                parent: Some(epic),
+                ..ItemShape::default()
+            },
+        )
+    }
+
+    fn done(w: &mut World, item: i64) {
+        let finish = BacklogMove::new(Target::Done, BacklogActor::Headwork, Actor::Tick, true);
+        w.store.move_backlog_item(item, &finish).unwrap();
+    }
+
+    fn part(w: &mut World, epic: i64, slug: &str, dep: i64) -> (Task, i64) {
+        let (task, _) = working(w, slug);
+        let own = item(
+            w,
+            slug,
+            &ItemShape {
+                parent: Some(epic),
+                after: vec![dep],
+                ..ItemShape::default()
+            },
+        );
+        let start = BacklogMove {
+            link: Some(task.id),
+            ..BacklogMove::new(
+                Target::InProgress,
+                BacklogActor::Headwork,
+                Actor::Tick,
+                true,
+            )
+            .with_via(MoveVia::EarlyStart)
+        };
+        w.store.move_backlog_item(own, &start).unwrap();
+        w.store
+            .record_task_base(task.id, epic, "dep-branch", Some(dep))
+            .unwrap();
+        (task, own)
+    }
+
+    fn typed(w: &World, needle: &str) -> usize {
+        w.host
+            .calls()
+            .iter()
+            .filter(|call| call.starts_with("send ") && call.contains(needle))
+            .count()
+    }
+
+    #[test]
+    fn a_part_is_told_once_to_rebase_when_its_dependency_is_done() {
+        let mut w = world();
+        let epic = epic(&mut w);
+        let dep = child(&mut w, epic, "dependency");
+        let (task, _) = part(&mut w, epic, "sand", dep);
+        run_tick(&mut w);
+        assert_eq!(
+            w.store.task_base(task.id).unwrap().unwrap().base_branch,
+            "dep-branch",
+            "not done yet"
+        );
+        assert_eq!(typed(&w, "rebase onto"), 0);
+        done(&mut w, dep);
+        run_tick(&mut w);
+        let base = w.store.task_base(task.id).unwrap().unwrap();
+        assert_eq!(base.base_branch, EPIC_BRANCH);
+        assert_eq!(base.notified_base.as_deref(), Some(EPIC_BRANCH));
+        assert_eq!(typed(&w, &format!("#{dep} merged into {EPIC_BRANCH}")), 1);
+        assert_eq!(typed(&w, "git push --force-with-lease"), 1);
+        run_tick(&mut w);
+        assert_eq!(typed(&w, "rebase onto"), 1, "told once");
+        assert_eq!(count(&w, "epic-rebase-due"), 1, "logged once");
+    }
+
+    #[test]
+    fn a_second_part_adding_a_store_migration_is_a_standing_finding_until_it_stops() {
+        let mut w = world_extra(false, 10, "migrations = \"db/migrations\"\n");
+        let epic = epic(&mut w);
+        let dep = child(&mut w, epic, "dependency");
+        let (first, _) = part(&mut w, epic, "first", dep);
+        let (second, _) = part(&mut w, epic, "second", dep);
+        let path = |task: &Task| PathBuf::from(w.store.worktree_of(task.id).unwrap().unwrap().path);
+        let (first_dir, second_dir) = (path(&first), path(&second));
+        w.branches.add(&first_dir, &["db/migrations/0001_a.sql"]);
+        w.branches.add(&second_dir, &["db/migrations/0002_b.sql"]);
+        let report = run_tick(&mut w);
+        let second_lines: Vec<_> = report
+            .lines
+            .iter()
+            .filter(|line| line.rule == FindingId::EpicMigrationSecond)
+            .collect();
+        assert_eq!(second_lines.len(), 1, "{:?}", report.lines);
+        assert_eq!(second_lines[0].task.as_deref(), Some("demo-second"));
+        assert!(w.store.task_base(first.id).unwrap().unwrap().adds_migration);
+        assert_eq!(
+            w.store.epic_branch(epic).unwrap().unwrap().migration_item,
+            w.store
+                .backlog_items_of_task(first.id)
+                .unwrap()
+                .first()
+                .map(|item| item.id)
+        );
+        assert_eq!(
+            w.store
+                .open_finding_keys(FindingId::EpicMigrationSecond)
+                .unwrap(),
+            ["epic-migration-second:demo-second"]
+        );
+        w.branches.add(&second_dir, &[]);
+        run_tick(&mut w);
+        assert!(
+            w.store
+                .open_finding_keys(FindingId::EpicMigrationSecond)
+                .unwrap()
+                .is_empty(),
+            "cleared"
+        );
+        assert!(
+            !w.store
+                .task_base(second.id)
+                .unwrap()
+                .unwrap()
+                .adds_migration
+        );
+    }
+
+    #[test]
+    fn a_part_merged_before_its_dependency_is_done_is_a_standing_finding() {
+        let mut w = world();
+        let epic = epic(&mut w);
+        let dep = child(&mut w, epic, "dependency");
+        let (task, _) = part(&mut w, epic, "sand", dep);
+        w.git.set("sand", pr(PrState::Merged));
+        let report = run_tick(&mut w);
+        assert_eq!(state(&w, &task), TaskState::Merged);
+        assert!(
+            report
+                .lines
+                .iter()
+                .any(|line| line.rule == FindingId::EpicMergedEarly
+                    && line.status == Status::Standing),
+            "{:?}",
+            report.lines
+        );
+        assert_eq!(
+            w.store
+                .open_finding_keys(FindingId::EpicMergedEarly)
+                .unwrap(),
+            ["epic-merged-early:demo-sand"]
+        );
+    }
 }

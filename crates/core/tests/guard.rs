@@ -62,6 +62,8 @@ fn worker(branch: &str) -> Scope {
         orchestrator_repo_excludes: Vec::new(),
         reviewer: false,
         explorer: false,
+        merge_hold: None,
+        pr_base: None,
     }
 }
 
@@ -2302,4 +2304,32 @@ fn the_retired_ask_recommended_first_id_still_parses() {
         "ask-recommended-first",
         "it prints as stored"
     );
+}
+
+#[test]
+fn a_held_part_may_not_merge_and_must_open_its_pull_request_against_the_epic_branch() {
+    let rule_of = |scope: &Scope, command: &str| match check_tool(scope, &bash(command)) {
+        Decision::Allow => None,
+        Decision::Deny(verdict) => Some(verdict.rule),
+    };
+    let mut part = worker("sand");
+    part.merge_hold = Some("#3 waits on its dependency #2, not done yet".to_owned());
+    part.pr_base = Some("epic-7-x".to_owned());
+    let held = Some(RuleId::EpicMergeHold);
+    let table = [
+        ("gh pr merge 5 --squash", held),
+        ("gh pr view 5", None),
+        ("gh pr create --title t", held),
+        ("gh pr create --base master --title t", held),
+        ("gh pr create --base epic-7-xy", held),
+        ("gh pr create --base epic-7-x --title t", None),
+        ("gh pr create --base=epic-7-x", None),
+        ("gh pr create -B epic-7-x", None),
+    ];
+    for (command, expected) in table {
+        assert_eq!(rule_of(&part, command), expected, "{command}");
+    }
+    let free = worker("sand");
+    assert_eq!(rule_of(&free, "gh pr merge 5 --squash"), None);
+    assert_eq!(rule_of(&free, "gh pr create --title t"), None);
 }

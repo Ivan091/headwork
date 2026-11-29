@@ -5937,3 +5937,93 @@ fn done_check_refusal_is_logged_and_an_empty_check_is_a_config_error() {
                done_check = { kinds = [], command = [\"x\"] }\n";
     assert!(Config::parse(bad, "test").is_err(), "empty kinds");
 }
+
+#[test]
+fn a_part_may_not_merge_while_its_dependency_is_not_done() {
+    use headwork_core::backlog::{
+        BacklogActor, BacklogDraft, BacklogOwner, BacklogStatus, ItemKind, MoveVia, Target,
+    };
+    use headwork_store::{BacklogMove, ItemShape};
+    let mut w = world("", false);
+    w.start();
+    let draft = |text: &str| BacklogDraft {
+        project: "demo".to_owned(),
+        section: None,
+        text: text.to_owned(),
+        notes: Vec::new(),
+        status: BacklogStatus::Backlog,
+        owner: BacklogOwner::Agent,
+        added: None,
+        not_before: None,
+        due: None,
+        done_on: None,
+        done_note: None,
+    };
+    let add = |w: &mut World, text: &str, shape: &ItemShape| {
+        w.store
+            .add_backlog_item_shaped(&draft(text), Actor::User, BacklogActor::User, None, shape)
+            .unwrap()
+            .id
+    };
+    let epic = add(
+        &mut w,
+        "The epic",
+        &ItemShape {
+            kind: Some(ItemKind::Epic),
+            ..ItemShape::default()
+        },
+    );
+    let start = BacklogMove::new(Target::InProgress, BacklogActor::User, Actor::User, true)
+        .with_via(MoveVia::Spawn);
+    w.store.move_backlog_item(epic, &start).unwrap();
+    w.store
+        .record_epic_branch(epic, "demo", "epic-1-the-epic")
+        .unwrap();
+    let dep = add(
+        &mut w,
+        "dependency",
+        &ItemShape {
+            parent: Some(epic),
+            ..ItemShape::default()
+        },
+    );
+    let own = add(
+        &mut w,
+        "part",
+        &ItemShape {
+            parent: Some(epic),
+            after: vec![dep],
+            ..ItemShape::default()
+        },
+    );
+    let early = BacklogMove {
+        link: Some(w.task.id),
+        ..BacklogMove::new(
+            Target::InProgress,
+            BacklogActor::Headwork,
+            Actor::Tick,
+            true,
+        )
+        .with_via(MoveVia::EarlyStart)
+    };
+    w.store.move_backlog_item(own, &early).unwrap();
+    w.store
+        .record_task_base(w.task.id, epic, "dep-branch", Some(dep))
+        .unwrap();
+    w.pre("Bash", &json!({ "command": "gh pr merge 5 --squash" }));
+    assert_eq!(
+        w.denies(),
+        [("would-deny".to_owned(), "epic-merge-hold".to_owned())]
+    );
+    w.pre(
+        "Bash",
+        &json!({ "command": "gh pr create --base epic-1-the-epic --title t" }),
+    );
+    assert_eq!(w.denies().len(), 1, "the right base is allowed");
+    w.pre("Bash", &json!({ "command": "gh pr create --title t" }));
+    assert_eq!(w.denies().len(), 2, "a pull request against master is not");
+    let finish = BacklogMove::new(Target::Done, BacklogActor::User, Actor::User, true);
+    w.store.move_backlog_item(dep, &finish).unwrap();
+    w.pre("Bash", &json!({ "command": "gh pr merge 5 --squash" }));
+    assert_eq!(w.denies().len(), 2, "allowed once the dependency is done");
+}

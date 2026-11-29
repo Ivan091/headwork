@@ -6,6 +6,7 @@
 
 pub mod ask;
 mod backlog_cli;
+mod epic_merge;
 pub mod grants;
 mod heavy;
 pub mod paths;
@@ -260,6 +261,10 @@ pub struct Scope {
     /// The session is an explorer (a task of kind `explore`): it changes no tracked file of its folder, and writes only
     /// the scratchpad and its `Writes:` paths.
     pub explorer: bool,
+    /// Why `gh pr merge` is refused for this task (`epic-merge-hold`), when it is.
+    pub merge_hold: Option<String>,
+    /// The branch a part of an integration epic opens its pull request against (`epic-merge-hold`).
+    pub pr_base: Option<String>,
 }
 
 impl Scope {
@@ -506,6 +511,9 @@ fn check_worker_command(
     if scope.explorer
         && let Some(decision) = check_explorer_pr(command)
     {
+        return decision;
+    }
+    if let Some(decision) = epic_merge::check_epic_pr(scope, command) {
         return decision;
     }
     if !scope.reviewer

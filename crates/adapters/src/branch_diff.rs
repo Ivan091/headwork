@@ -1,0 +1,102 @@
+//! The files a branch adds against its base, for the tick's one-store-migration-per-epic check.
+
+use std::cell::RefCell;
+use std::collections::BTreeMap;
+use std::fmt;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+/// Which files a worktree's branch adds.
+pub trait BranchDiff: fmt::Debug {
+    /// The files under `folder` that the branch checked out in `worktree` adds against `origin/<base>`, after a fetch of
+    /// that branch.
+    ///
+    /// # Errors
+    ///
+    /// Returns the failure to run git, or git's own error.
+    fn added_files(&self, worktree: &Path, base: &str, folder: &str) -> io::Result<Vec<String>>;
+}
+
+/// Git on the machine.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct SystemBranchDiff;
+
+fn git(worktree: &Path, args: &[&str]) -> io::Result<String> {
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(worktree)
+        .args(args)
+        .stdin(Stdio::null())
+        .output()?;
+    if !output.status.success() {
+        return Err(io::Error::other(format!(
+            "git {} failed: {}",
+            args.join(" "),
+            String::from_utf8_lossy(&output.stderr).trim()
+        )));
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+impl BranchDiff for SystemBranchDiff {
+    fn added_files(&self, worktree: &Path, base: &str, folder: &str) -> io::Result<Vec<String>> {
+        git(worktree, &["fetch", "origin", base])?;
+        let range = format!("origin/{base}...HEAD");
+        let out = git(
+            worktree,
+            &[
+                "diff",
+                "--name-only",
+                "--diff-filter=A",
+                &range,
+                "--",
+                folder,
+            ],
+        )?;
+        Ok(out.lines().map(str::to_owned).collect())
+    }
+}
+
+/// Added files in memory: a worktree maps to what it adds, or to an error.
+#[derive(Debug, Default)]
+pub struct FakeBranchDiff {
+    added: RefCell<BTreeMap<PathBuf, Result<Vec<String>, String>>>,
+}
+
+impl FakeBranchDiff {
+    /// A fake that reports nothing added until told.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Sets the files `worktree`'s branch adds.
+    pub fn add(&self, worktree: &Path, files: &[&str]) {
+        self.added.borrow_mut().insert(
+            worktree.to_path_buf(),
+            Ok(files.iter().map(|file| (*file).to_owned()).collect()),
+        );
+    }
+
+    /// Makes the read of `worktree` fail with `message`.
+    pub fn fail(&self, worktree: &Path, message: &str) {
+        self.added
+            .borrow_mut()
+            .insert(worktree.to_path_buf(), Err(message.to_owned()));
+    }
+}
+
+impl BranchDiff for FakeBranchDiff {
+    fn added_files(&self, worktree: &Path, _base: &str, folder: &str) -> io::Result<Vec<String>> {
+        match self.added.borrow().get(worktree) {
+            Some(Ok(files)) => Ok(files
+                .iter()
+                .filter(|file| file.starts_with(folder))
+                .cloned()
+                .collect()),
+            Some(Err(message)) => Err(io::Error::other(message.clone())),
+            None => Ok(Vec::new()),
+        }
+    }
+}

@@ -2740,6 +2740,7 @@ fn tick_command(
                 limits: Limits::from_config(&ctx.config.watch),
                 updates: &updates,
                 slots: &slots,
+                branches: &headwork_adapters::branch_diff::SystemBranchDiff,
             },
         )
     })?;

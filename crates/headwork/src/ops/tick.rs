@@ -10,9 +10,11 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Result, bail};
+use headwork_adapters::branch_diff::BranchDiff;
 use headwork_adapters::disk::{Disks, large_files, volume_of};
 use headwork_adapters::git::GitHost;
 use headwork_adapters::host::{Choice, Key, SurfaceId, WorkspaceId};
+use headwork_core::backlog::ItemStatus;
 use headwork_core::exit::ExitMode;
 use headwork_core::gate::{GateClass, Owner, lasted_minutes};
 use headwork_core::lifecycle::{CloseCause, CloseFacts, MergeSource, PrEnd};
@@ -20,7 +22,7 @@ use headwork_core::watch::{self, DiskLevel, Limits, MergedSession, Runaway, Stuc
 use headwork_core::{
     Actor, AskState, FindingId, MachineMode, SessionState, TaskShape, TaskState, Trigger,
 };
-use headwork_store::{SessionRow, Store, Task, TaskId};
+use headwork_store::{IntegrationPart, SessionRow, Store, Task, TaskId};
 use serde::Serialize;
 
 use super::close::{RemovalMode, finish, removal_status, remove_worktree, surface_present};
@@ -104,6 +106,8 @@ pub struct TickEnv<'a> {
     /// The processes, to tell whether a session that waits on the user runs anything; [`super::waiting::LiveSlots`]
     /// in production.
     pub slots: &'a dyn super::waiting::SlotProbe,
+    /// The files a part's branch adds against its base; [`headwork_adapters::branch_diff::SystemBranchDiff`] in production.
+    pub branches: &'a dyn BranchDiff,
 }
 
 /// Event: the tick took away a gate slot or waiter file whose process is gone.
@@ -406,7 +410,7 @@ impl<'b> Run<'_, 'b> {
     /// that churn block stands (`Store::epic_churn_blocked`, `docs/backlog.md`, section 13).
     fn epics(&mut self) -> Result<()> {
         let blocked = self.store.backlog_items(&headwork_store::BacklogFilter {
-            statuses: vec![headwork_core::backlog::ItemStatus::Blocked],
+            statuses: vec![ItemStatus::Blocked],
             ..headwork_store::BacklogFilter::default()
         })?;
         for item in blocked {
@@ -438,7 +442,7 @@ impl<'b> Run<'_, 'b> {
         }
         self.sweep(FindingId::EpicChurn)?;
         let running = self.store.backlog_items(&headwork_store::BacklogFilter {
-            statuses: vec![headwork_core::backlog::ItemStatus::InProgress],
+            statuses: vec![ItemStatus::InProgress],
             ..headwork_store::BacklogFilter::default()
         })?;
         for item in running
@@ -475,7 +479,157 @@ impl<'b> Run<'_, 'b> {
                 Some(&format!("the epic runner's pass fails: {error}")),
             )?;
         }
-        self.sweep(FindingId::EpicRunnerError)
+        self.sweep(FindingId::EpicRunnerError)?;
+        self.integration_parts()?;
+        self.sweep(FindingId::EpicMigrationSecond)?;
+        self.sweep(FindingId::EpicMergedEarly)
+    }
+
+    /// For each live part of an integration epic (`docs/decisions/2026-11-29-epic-integration-branch.md`, points 5 to 7):
+    /// moves its base to the epic branch once the dependency it started on is done and types the rebase notice into its
+    /// pane once, records whether its branch adds a store migration and who holds the epic's one (`epic-migration-second`),
+    /// and keeps `epic-merged-early` for a part merged while a dependency was not done.
+    fn integration_parts(&mut self) -> Result<()> {
+        for part in self.store.live_parts_of_integration_epics()? {
+            if let Err(error) = self.integration_part(&part) {
+                self.error(
+                    &format!("integration-part:{}", part.name),
+                    Some(part.task),
+                    &format!("{error:#}"),
+                )?;
+            }
+        }
+        Ok(())
+    }
+
+    fn integration_part(&mut self, part: &IntegrationPart) -> Result<()> {
+        let actor = self.actor();
+        let moved = part.dep_item.is_some()
+            && part.dep_status == Some(ItemStatus::Done)
+            && self.store.move_base_to_epic(part.task, actor)?;
+        let Some(base) = self
+            .store
+            .task_base(part.task)?
+            .map(|base| base.base_branch)
+        else {
+            return Ok(());
+        };
+        if part.notified_base.as_deref() != Some(base.as_str()) {
+            let rebased = moved
+                || self
+                    .store
+                    .seconds_since_event(part.task, headwork_store::EVENT_EPIC_REBASE_DUE)?
+                    .is_some();
+            if rebased {
+                self.rebase_notice(part, moved.then_some(part.dep_item).flatten(), &base)?;
+            }
+        }
+        self.part_migration(part)?;
+        self.part_merged_early(part)
+    }
+
+    fn rebase_notice(
+        &mut self,
+        part: &IntegrationPart,
+        dep: Option<i64>,
+        base: &str,
+    ) -> Result<()> {
+        let surface = self
+            .store
+            .session_of(part.task)?
+            .filter(super::park::session_alive)
+            .and_then(|session| session.host_surface)
+            .map(SurfaceId);
+        if let Some(surface) = surface {
+            let merged = dep.map_or_else(|| "its dependency".to_owned(), |dep| format!("#{dep}"));
+            let text = format!(
+                "headwork: {merged} merged into {base}; rebase onto origin/{base} (git fetch, git rebase) and update your pull \
+                 request with git push --force-with-lease."
+            );
+            self.env().host.send_text(&surface, &text)?;
+            self.env().host.send_key(&surface, Key::Enter)?;
+        }
+        self.store.mark_rebase_notified(part.task, base)?;
+        Ok(())
+    }
+
+    fn part_migration(&mut self, part: &IntegrationPart) -> Result<()> {
+        let task = self.store.task(part.task)?;
+        let Some(folder) = self
+            .env()
+            .config
+            .project(task.project())
+            .and_then(|project| project.migrations.clone())
+        else {
+            return Ok(());
+        };
+        let (Some(worktree), Some(base)) = (&part.worktree, self.store.task_base(part.task)?)
+        else {
+            return Ok(());
+        };
+        let added = self
+            .t
+            .branches
+            .added_files(Path::new(worktree), &base.base_branch, &folder)?;
+        let adds = !added.is_empty();
+        if adds != part.adds_migration {
+            self.store.set_adds_migration(part.task, adds)?;
+        }
+        let Some(item) = self
+            .store
+            .backlog_items_of_task(part.task)?
+            .first()
+            .map(|item| item.id)
+        else {
+            return Ok(());
+        };
+        if !adds {
+            return Ok(());
+        }
+        let holder = self.store.claim_epic_migration(part.epic, item)?;
+        if holder != item {
+            self.standing(
+                &format!("epic-migration-second:{}", part.name),
+                FindingId::EpicMigrationSecond,
+                Some(part.task),
+                Status::Standing,
+                &serde_json::json!({ "epic": part.epic, "item": item, "holder": holder, "files": added }),
+                Some(&format!(
+                    "{} adds a store migration, but epic #{} holds one already (#{holder}): one store migration per epic",
+                    part.name, part.epic
+                )),
+            )?;
+        }
+        Ok(())
+    }
+
+    fn part_merged_early(&mut self, part: &IntegrationPart) -> Result<()> {
+        if self.store.task(part.task)?.state != TaskState::Merged {
+            return Ok(());
+        }
+        let mut waiting = Vec::new();
+        for item in self.store.backlog_items_of_task(part.task)? {
+            for dep in item.deps {
+                if self.store.backlog_item(dep)?.draft.status.kind() != ItemStatus::Done {
+                    waiting.push(dep);
+                }
+            }
+        }
+        if waiting.is_empty() {
+            return Ok(());
+        }
+        self.standing(
+            &format!("epic-merged-early:{}", part.name),
+            FindingId::EpicMergedEarly,
+            Some(part.task),
+            Status::Standing,
+            &serde_json::json!({ "epic": part.epic, "dependencies": waiting }),
+            Some(&format!(
+                "{} merged into its epic branch while its dependencies {waiting:?} were not done",
+                part.name
+            )),
+        )?;
+        Ok(())
     }
 
     /// Copies the store once a day (`docs/store-backup.md`); quiet unless a copy is made or fails.

@@ -654,11 +654,7 @@ pub fn scope_for(
                         .iter()
                         .map(|helper| GuardPath::new(&slashed(Path::new(&helper.path)))),
                 );
-                scope.fable_allowed = store.fable_allowed(task.id)?;
-                scope.allowed_user_only = store.user_only_allowed(task.id)?;
-                scope.task_name = Some(task.name.to_string());
-                scope.reviewer = task.kind == REVIEW_KIND;
-                scope.explorer = task.kind == EXPLORE_KIND;
+                task_facts(&mut scope, store, task, command)?;
                 if let Some(project) = config.project(task.project()) {
                     let main = env.home.expand(&project.main);
                     writable.push(GuardPath::new(&slashed(&main.join(SUBAGENT_WORKTREES))));
@@ -698,6 +694,73 @@ pub fn scope_for(
     scope.user_only = config.all_user_only();
     scope.writable = writable;
     Ok(scope)
+}
+
+/// The facts of a worker's task: its Fable allowance, allowed user-only commands, name, kind flags and, for a part of an
+/// integration epic, its pull request base and merge hold.
+fn task_facts(scope: &mut Scope, store: &Store, task: &Task, command: Option<&str>) -> Result<()> {
+    scope.fable_allowed = store.fable_allowed(task.id)?;
+    scope.allowed_user_only = store.user_only_allowed(task.id)?;
+    scope.task_name = Some(task.name.to_string());
+    scope.reviewer = task.kind == REVIEW_KIND;
+    scope.explorer = task.kind == EXPLORE_KIND;
+    if command.is_some_and(|command| command.contains("gh"))
+        && let Ok(Some(EpicPr { base, hold })) = epic_merge_facts(store, task)
+    {
+        scope.pr_base = base;
+        scope.merge_hold = hold;
+    }
+    Ok(())
+}
+
+/// The pull request base and the merge hold of a task of an integration epic.
+struct EpicPr {
+    base: Option<String>,
+    hold: Option<String>,
+}
+
+/// The pull request base and the merge hold of a task of an integration epic (rule `epic-merge-hold`), or `None` for a task
+/// that is neither a part nor the epic's integration child.
+fn epic_merge_facts(store: &Store, task: &Task) -> Result<Option<EpicPr>, StoreError> {
+    let Some(item) = store
+        .backlog_items_of_task(task.id)?
+        .into_iter()
+        .find(|item| item.kind == headwork_core::backlog::ItemKind::Item)
+    else {
+        return Ok(None);
+    };
+    let base = store.task_base(task.id)?;
+    let Some(epic) = base.as_ref().map(|base| base.epic).or(item.parent) else {
+        return Ok(None);
+    };
+    let Some(branch) = store.epic_branch(epic)? else {
+        return Ok(None);
+    };
+    let integration = branch.integration_item == Some(item.id);
+    if base.is_none() && !integration {
+        return Ok(None);
+    }
+    let mut deps_not_done = Vec::new();
+    for dep in &item.deps {
+        if store.backlog_item(*dep)?.draft.status.kind() != headwork_core::backlog::ItemStatus::Done
+        {
+            deps_not_done.push(*dep);
+        }
+    }
+    let facts = headwork_core::backlog::MergeFacts {
+        item: item.id,
+        deps_not_done,
+        adds_migration: base.as_ref().is_some_and(|base| base.adds_migration),
+        migration_holder: branch.migration_item,
+        integration,
+        open_children: store.backlog_open_children_except(epic, task.id)?.len(),
+        open_important_findings: store.epic_tasks_open_important_findings(epic)?,
+    };
+    let pr_base = (!integration && base.is_some()).then_some(branch.branch);
+    Ok(Some(EpicPr {
+        base: pr_base,
+        hold: headwork_core::backlog::merge_hold(&facts),
+    }))
 }
 
 /// The paths outside its folder a task may write: its project's `extra_writable` for its kind, and the files its brief
