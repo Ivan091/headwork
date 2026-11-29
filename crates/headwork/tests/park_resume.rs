@@ -3652,3 +3652,17 @@ fn a_logon_resume_acts_on_a_crashed_orchestrator_with_no_park_and_a_normal_machi
     assert!(!report.is_nothing_parked(), "{report:?}");
     assert!(report.orchestrator.is_some(), "{report:?}");
 }
+
+#[test]
+fn a_logon_resume_acts_when_the_machine_is_parked_even_with_no_park_row_and_no_tasks() {
+    let mut w = world("never");
+    w.store
+        .set_machine_mode(MachineMode::Parked, Actor::User)
+        .unwrap();
+    assert!(w.store.current_park().unwrap().is_none());
+    let env = env!(w);
+    let opts = logon_options(&w, &[]);
+    let report = resume(&mut w.store, &env, &opts).unwrap();
+    assert!(!report.is_nothing_parked(), "{report:?}");
+    assert_eq!(w.store.machine_mode().unwrap(), MachineMode::Normal);
+}
