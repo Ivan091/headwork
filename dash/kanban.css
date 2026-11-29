@@ -39,7 +39,7 @@ body[data-view="board"] #board {
 
 .kb-grid {
   display: grid;
-  grid-template-columns: repeat(6, minmax(220px, 1fr));
+  grid-template-columns: repeat(5, minmax(220px, 1fr));
   gap: 10px;
   align-items: start;
 }
@@ -107,10 +107,6 @@ body[data-view="board"] #board {
 
 .kb-head.status-blocked {
   border-color: var(--red);
-}
-
-.kb-head.status-done {
-  border-color: var(--faded);
 }
 
 .kb-count {
@@ -468,4 +464,14 @@ body[data-view="board"] #board {
   overflow: auto;
   white-space: pre-wrap;
   font-size: 12px;
+}
+
+.kb-finished {
+  border-color: var(--line);
+  margin: 8px 0;
+}
+
+.kb-finished summary {
+  cursor: pointer;
+  font-weight: 600;
 }

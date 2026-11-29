@@ -6,14 +6,17 @@ use anyhow::Result;
 use headwork_core::backlog::{BacklogItem, ItemStatus};
 use headwork_core::digest::waiting_items;
 use headwork_core::gate::GateClass;
-use headwork_core::kanban::{CardReview, Kanban, Marks, Options, TaskCard, build};
+use headwork_core::kanban::{CardReview, Finished, Kanban, Marks, Options, TaskCard, build};
 use headwork_core::usage::UsageConfig;
-use headwork_store::{BacklogFilter, Store, TaskId, all_models};
+use headwork_store::{BacklogFilter, HistoryFilter, Store, TaskId, all_models};
 
 use crate::ops::status::{StatusLine, lines_waiting};
 
+/// The most cards on the Finished strip.
+pub const RECENT_CARDS: usize = 12;
+
 /// The board: every item (an epic as a lane, its children's tokens summed), the top-level tasks not closed,
-/// and the ids waiting on the user.
+/// the ids waiting on the user, and the items finished lately.
 ///
 /// `waiting` holds the live gate waiters as `(task id, class)`; `prices` makes the estimate.
 ///
@@ -46,7 +49,7 @@ pub fn kanban(
         .map(|task| (task.id, all_models(&usage.tree(TaskId(task.id))).total()))
         .collect();
     let marks = marks(store, &open)?;
-    Ok(build(
+    let mut board = build(
         &items,
         &tasks,
         &waiting_ids,
@@ -54,7 +57,27 @@ pub fn kanban(
         &today,
         &marks,
         options,
-    ))
+    );
+    match store.backlog_history(&HistoryFilter {
+        project: options.project.clone(),
+        within_days: Some(options.recent_days),
+        limit: RECENT_CARDS,
+        ..HistoryFilter::default()
+    }) {
+        Ok(finished) => {
+            board.recent_total = finished.total;
+            board.recent = finished
+                .items
+                .into_iter()
+                .map(|row| Finished {
+                    item: row.item,
+                    finished: row.finished,
+                })
+                .collect();
+        }
+        Err(error) => board.recent_error = Some(error.to_string()),
+    }
+    Ok(board)
 }
 
 /// The items under analysis (in progress, linked to their analyzer) and the blocked ones whose newest block is an analysis.

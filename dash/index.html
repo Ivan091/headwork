@@ -6,11 +6,12 @@
 <title>headwork graph</title>
 <link rel="stylesheet" href="/style.css">
 <link rel="stylesheet" href="/kanban.css">
+<link rel="stylesheet" href="/history.css">
 </head>
 <body>
 <header>
   <strong class="brand">headwork</strong>
-  <span id="views"><button id="view-graph" type="button" class="on">graph</button><button id="view-board" type="button">board</button></span>
+  <span id="views"><button id="view-graph" type="button" class="on">graph</button><button id="view-board" type="button">board</button><button id="view-history" type="button">history</button></span>
   <select id="scope" title="which tasks">
     <option value="live">live</option>
     <option value="all">all tasks</option>
@@ -42,6 +43,7 @@
 <main>
   <div id="graph"></div>
   <div id="board" aria-label="kanban board"></div>
+  <div id="history" aria-label="history of finished items"></div>
   <aside id="gates" aria-label="gate slots" hidden></aside>
   <aside id="legend" hidden aria-label="legend"></aside>
   <aside id="backlog" aria-label="backlog" hidden></aside>
@@ -77,5 +79,6 @@
 <script src="/untangle.js"></script>
 <script src="/app.js"></script>
 <script src="/kanban.js"></script>
+<script src="/history.js"></script>
 </body>
 </html>
