@@ -99,6 +99,7 @@ main_only = ["probe"]
 
 fn request<'a>(brief: &'a Path, slug: &str, in_main: bool) -> SpawnRequest<'a> {
     SpawnRequest {
+        base: None,
         request: TaskRequest {
             project: ProjectName::new("demo").unwrap(),
             slug: Slug::new(slug).unwrap(),

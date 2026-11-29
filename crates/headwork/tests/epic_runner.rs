@@ -55,6 +55,18 @@ fn world_with(epics: &str, extra: &str) -> World {
     std::fs::create_dir(&main).unwrap();
     git(&main, &["init", "-q", "-b", "master"]);
     git(&main, &["commit", "-q", "--allow-empty", "-m", "init"]);
+    let origin = dir.path().join("origin.git");
+    std::fs::create_dir(&origin).unwrap();
+    git(&origin, &["init", "-q", "--bare", "-b", "master"]);
+    let origin_text = origin.display().to_string().replace('\\', "/");
+    git(&main, &["remote", "add", "origin", &origin_text]);
+    git(&main, &["push", "-q", "origin", "master"]);
+    git(&main, &["fetch", "-q", "origin"]);
+    let epics = if epics.contains("integration") {
+        epics.to_owned()
+    } else {
+        format!("integration = false\n{epics}")
+    };
     let main_text = main.display().to_string().replace('\\', "/");
     let text = format!(
         "[machine]\nhost = \"wmux\"\n\n[hooks]\nbrief_writable = [\"{dir_text}/notes\"]\n\n\
@@ -164,6 +176,19 @@ impl World {
                 .transition(task.id, &trigger, Actor::Tick)
                 .unwrap();
         }
+    }
+
+    fn merge_in_review(&mut self, task: &Task) {
+        self.store
+            .transition(
+                task.id,
+                &Trigger::Merged {
+                    source: MergeSource::GitHost,
+                    policy: MergePolicy::Deliver,
+                },
+                Actor::Tick,
+            )
+            .unwrap();
     }
 
     fn drop_child_task(&mut self, id: i64) {
@@ -611,6 +636,7 @@ fn a_stale_claim_is_linked_to_its_task_or_blocked_as_never_linked() {
         actor: Actor::Tick,
     };
     let request = headwork::ops::spawn::SpawnRequest {
+        base: None,
         request: headwork_core::TaskRequest {
             project: headwork_core::ProjectName::new("demo").unwrap(),
             slug: headwork_core::Slug::new(format!("e{epic}-{found}-found-piece")).unwrap(),
@@ -994,6 +1020,7 @@ fn reconcile_links_only_a_task_with_the_runner_s_own_name() {
         actor: Actor::Tick,
     };
     let request = headwork::ops::spawn::SpawnRequest {
+        base: None,
         request: headwork_core::TaskRequest {
             project: headwork_core::ProjectName::new("demo").unwrap(),
             slug: headwork_core::Slug::new(format!("e{epic}-{piece}-named-piece-by-hand")).unwrap(),
@@ -1022,4 +1049,769 @@ fn reconcile_links_only_a_task_with_the_runner_s_own_name() {
     );
     let block = rig.status(piece).block().cloned().unwrap();
     assert_eq!(block.note.as_deref(), Some("claimed but never linked"));
+}
+
+fn integration_world() -> World {
+    world_with("max_parallel = 3\nintegration = true\n", "")
+}
+
+impl World {
+    fn origin_has(&self, branch: &str) -> bool {
+        Command::new("git")
+            .args(["rev-parse", "--verify", "--quiet"])
+            .arg(format!("refs/heads/{branch}"))
+            .current_dir(self.dir.path().join("origin.git"))
+            .output()
+            .unwrap()
+            .status
+            .success()
+    }
+
+    fn push_branch(&self, branch: &str) {
+        git(
+            &self.dir.path().join("demo"),
+            &[
+                "push",
+                "-q",
+                "origin",
+                &format!("master:refs/heads/{branch}"),
+            ],
+        );
+    }
+
+    fn in_review_with_pr(&mut self, task: &Task, number: i64) {
+        for trigger in [
+            Trigger::SessionStarted(SessionFacts {
+                session_matches: true,
+                launcher_alive: true,
+            }),
+            Trigger::ReviewOpened { repo_allowed: true },
+        ] {
+            self.store
+                .transition(task.id, &trigger, Actor::Tick)
+                .unwrap();
+        }
+        self.record_pr(task, number, "open");
+    }
+
+    fn record_pr(&mut self, task: &Task, number: i64, state: &str) {
+        self.store
+            .record_pr(
+                task.id,
+                &headwork_store::PrSeen {
+                    repo: "acme/demo",
+                    number,
+                    url: &format!("https://example.test/demo/pull/{number}"),
+                    state,
+                },
+                Actor::Tick,
+            )
+            .unwrap();
+    }
+
+    fn brief_of(task: &Task) -> String {
+        std::fs::read_to_string(&task.brief_path).unwrap()
+    }
+
+    fn moves_of(&self, id: i64) -> Vec<serde_json::Value> {
+        self.events("backlog-moved")
+            .into_iter()
+            .filter(|data| data["item"] == serde_json::json!(id))
+            .collect()
+    }
+
+    fn resume_backlog(&mut self) -> headwork::ops::resume_backlog::ResumeBacklog {
+        let env = Env {
+            home: &self.home,
+            config: &self.config,
+            host: &self.host,
+            exe: Path::new(EXE),
+            actor: Actor::Tick,
+        };
+        headwork::ops::resume_backlog::settle(&mut self.store, &env, 0, &[])
+    }
+
+    fn fail(&mut self, id: i64) {
+        let task = self.task_of(id).unwrap();
+        self.store
+            .transition(task.id, &Trigger::LaunchFailed, Actor::Tick)
+            .unwrap();
+        assert_eq!(
+            self.status(id).block().map(|block| block.reason),
+            Some(BlockReason::TaskLost),
+            "#{id}"
+        );
+    }
+}
+
+fn epic_branch_of(rig: &World, epic: i64) -> String {
+    rig.store.epic_branch(epic).unwrap().unwrap().branch
+}
+
+#[test]
+fn an_integration_epic_creates_its_branch_once_and_starts_parts_on_it() {
+    let mut rig = integration_world();
+    let epic = rig.epic("Sand epic");
+    let a = rig.child(epic, "A piece", &[]);
+    let b = rig.child(epic, "B piece", &[a]);
+    assert!(rig.store.epic_branch(epic).unwrap().is_none());
+    let pumped = rig.pump();
+    assert_eq!(started(&pumped).len(), 1, "{pumped:?}");
+    let name = headwork_core::backlog::epic_branch_name(epic, "Sand epic");
+    assert_eq!(epic_branch_of(&rig, epic), name);
+    assert!(rig.origin_has(&name), "pushed to origin");
+    let first = rig.store.epic_branch(epic).unwrap().unwrap();
+    let task = rig.task_of(a).unwrap();
+    let base = rig.store.task_base(task.id).unwrap().unwrap();
+    assert_eq!(
+        (base.epic, base.base_branch.as_str(), base.dep_item),
+        (epic, name.as_str(), None)
+    );
+    let brief = World::brief_of(&task);
+    assert!(brief.contains("## Branch"), "{brief}");
+    assert!(
+        brief.contains(&format!("gh pr create --base {name}")),
+        "{brief}"
+    );
+    let dir = rig
+        .dir
+        .path()
+        .join(format!("demo-{}", task.slug().as_str()));
+    assert!(dir.is_dir(), "worktree made");
+    rig.merge(&task);
+    rig.pump();
+    assert_eq!(
+        rig.store.epic_branch(epic).unwrap().unwrap(),
+        first,
+        "recorded once"
+    );
+    let second = rig.task_of(b).unwrap();
+    assert_eq!(
+        rig.store.task_base(second.id).unwrap().unwrap().base_branch,
+        name
+    );
+}
+
+#[test]
+fn an_epic_with_a_part_done_by_hand_before_its_branch_still_gets_one() {
+    let mut rig = integration_world();
+    let epic = rig.epic("Old epic");
+    let first = rig.child(epic, "First piece", &[]);
+    let second = rig.child(epic, "Second piece", &[first]);
+    let done = BacklogMove::new(Target::Done, BacklogActor::User, Actor::User, true);
+    rig.store.move_backlog_item(first, &done).unwrap();
+    let pumped = rig.pump();
+    assert_eq!(started(&pumped).len(), 1, "{pumped:?}");
+    assert!(rig.store.epic_branch(epic).unwrap().is_some());
+    assert!(rig.origin_has(&headwork_core::backlog::epic_branch_name(epic, "Old epic")));
+    let task = rig.task_of(second).unwrap();
+    assert!(rig.store.task_base(task.id).unwrap().is_some());
+}
+
+#[test]
+fn an_explore_child_gets_no_branch_and_no_base() {
+    let mut rig = integration_world();
+    let epic = rig.epic("Plan epic");
+    let explore = rig.child_of_kind(epic, "Look around", EXPLORE_KIND, &[]);
+    rig.pump();
+    assert!(rig.store.epic_branch(epic).unwrap().is_none());
+    let task = rig.task_of(explore).unwrap();
+    assert!(rig.store.task_base(task.id).unwrap().is_none());
+    assert!(!World::brief_of(&task).contains("## Branch"));
+}
+
+#[test]
+fn a_child_starts_early_on_its_one_code_done_dependency_and_not_on_two() {
+    let mut rig = integration_world();
+    let epic = rig.epic("Early epic");
+    let a = rig.child(epic, "A piece", &[]);
+    let b = rig.child(epic, "B piece", &[]);
+    let dependent = rig.child(epic, "Dependent piece", &[a]);
+    let both = rig.child(epic, "Both piece", &[a, b]);
+    rig.pump();
+    let (task_a, task_b) = (rig.task_of(a).unwrap(), rig.task_of(b).unwrap());
+    assert!(rig.status(dependent).block().is_some());
+    rig.pump();
+    assert!(
+        rig.status(dependent).block().is_some(),
+        "a is not in review"
+    );
+    rig.push_branch(task_a.slug().as_str());
+    rig.in_review_with_pr(&task_a, 1);
+    rig.in_review_with_pr(&task_b, 2);
+    let pumped = rig.pump();
+    assert_eq!(started(&pumped).len(), 1, "{pumped:?}");
+    assert_eq!(rig.status(dependent), BacklogStatus::InProgress);
+    assert!(
+        rig.status(both).block().is_some(),
+        "two dependencies are open"
+    );
+    let early = rig.task_of(dependent).unwrap();
+    let base = rig.store.task_base(early.id).unwrap().unwrap();
+    assert_eq!(base.base_branch, task_a.slug().as_str());
+    assert_eq!(base.dep_item, Some(a));
+    let name = epic_branch_of(&rig, epic);
+    let brief = World::brief_of(&early);
+    for part in [
+        format!("starts from `origin/{}`", task_a.slug().as_str()),
+        format!("gh pr create --base {name}"),
+        format!("before #{a}'s review ended"),
+    ] {
+        assert!(brief.contains(&part), "{part}: {brief}");
+    }
+    let vias: Vec<_> = rig
+        .moves_of(dependent)
+        .into_iter()
+        .map(|data| data["kind"].clone())
+        .collect();
+    assert!(vias.contains(&serde_json::json!("early_start")), "{vias:?}");
+    assert_eq!(vias.last(), Some(&serde_json::json!("relink")), "{vias:?}");
+}
+
+#[test]
+fn a_failed_branch_creation_starts_nothing_and_logs_the_epic_runner_error() {
+    let mut rig = integration_world();
+    git(
+        &rig.dir.path().join("demo"),
+        &["remote", "remove", "origin"],
+    );
+    let epic = rig.epic("Broken epic");
+    let a = rig.child(epic, "A piece", &[]);
+    let pumped = rig.pump();
+    assert!(started(&pumped).is_empty(), "{pumped:?}");
+    assert_eq!(rig.status(a), BacklogStatus::Backlog);
+    assert_eq!(rig.tasks(), 0);
+    assert!(rig.store.epic_branch(epic).unwrap().is_none());
+    let errors = rig.events(headwork_store::EVENT_EPIC_RUNNER_ERROR);
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert_eq!(errors[0]["epic"], serde_json::json!(epic));
+    assert!(
+        errors[0]["error"]
+            .as_str()
+            .unwrap()
+            .contains("integration branch"),
+        "{errors:?}"
+    );
+}
+
+#[test]
+fn plan_finish_on_an_integration_epic_adds_the_integration_child_which_finishes_the_epic() {
+    let mut rig = integration_world();
+    let epic = rig.epic("Whole epic");
+    let only = rig.child(epic, "Only piece", &[]);
+    rig.pump();
+    let task = rig.task_of(only).unwrap();
+    rig.merge(&task);
+    let pumped = rig.pump();
+    assert_eq!(started(&pumped).len(), 1, "{pumped:?}");
+    let replan = rig.children(epic).last().unwrap().clone();
+    let explorer = rig.task_of(replan.id).unwrap();
+    let (is_error, text) = rig.worker_tool(&explorer, "plan_finish", &serde_json::json!({}));
+    assert!(!is_error, "{text}");
+    assert!(
+        text.contains("merges into master through child #"),
+        "{text}"
+    );
+    assert_eq!(rig.status(epic), BacklogStatus::InProgress, "not finished");
+    let row = rig.store.epic_branch(epic).unwrap().unwrap();
+    let integration = row.integration_item.unwrap();
+    let item = rig.store.backlog_item(integration).unwrap();
+    assert_eq!(
+        item.draft.text,
+        format!("Integrate epic #{epic} into master")
+    );
+    assert_eq!(item.parent, Some(epic));
+    assert_eq!(rig.store.backlog_plan(integration).unwrap().review, Some(1));
+    assert_eq!(rig.status(replan.id), BacklogStatus::Done, "own child done");
+    rig.store
+        .drop_task(explorer.id, Actor::Orchestrator)
+        .unwrap();
+    let pumped = rig.pump();
+    assert_eq!(started(&pumped).len(), 1, "{pumped:?}");
+    let task = rig.task_of(integration).unwrap();
+    assert_eq!(
+        task.review_plan.map(headwork_core::review::Level::number),
+        Some(1)
+    );
+    let base = rig.store.task_base(task.id).unwrap().unwrap();
+    assert_eq!(base.base_branch, row.branch);
+    let created = rig
+        .store
+        .events(headwork_store::EventFilter {
+            task: Some(task.id),
+            limit: 100,
+        })
+        .unwrap()
+        .into_iter()
+        .find(|event| event.kind == "task-created")
+        .unwrap();
+    assert_eq!(created.data["decided_by"], serde_json::json!("judged"));
+    assert_eq!(
+        created.data["reason"],
+        serde_json::json!(headwork_core::backlog::INTEGRATION_REVIEW_REASON)
+    );
+    rig.merge(&task);
+    rig.pump();
+    assert_eq!(
+        rig.status(epic),
+        BacklogStatus::Done,
+        "finished by the runner"
+    );
+    assert_eq!(
+        rig.store
+            .backlog_item(epic)
+            .unwrap()
+            .draft
+            .done_note
+            .as_deref(),
+        Some("merged into master")
+    );
+}
+
+fn early_pair(rig: &mut World) -> (i64, i64, i64, Task) {
+    let epic = rig.epic("Pair epic");
+    let a = rig.child(epic, "A piece", &[]);
+    let b = rig.child(epic, "B piece", &[a]);
+    rig.pump();
+    let task_a = rig.task_of(a).unwrap();
+    rig.push_branch(task_a.slug().as_str());
+    rig.in_review_with_pr(&task_a, 1);
+    rig.pump();
+    assert_eq!(rig.status(b), BacklogStatus::InProgress, "b starts early");
+    (epic, a, b, task_a)
+}
+
+#[test]
+fn a_lost_early_child_is_respawned_on_its_dependency_s_branch_while_it_is_code_done() {
+    let mut rig = integration_world();
+    let (_, a, b, task_a) = early_pair(&mut rig);
+    rig.fail(b);
+    let report = rig.resume_backlog();
+    assert!(report.section.errors.is_empty(), "{:?}", report.section);
+    assert_eq!(report.section.respawned.len(), 1, "{:?}", report.section);
+    assert_eq!(rig.status(b), BacklogStatus::InProgress);
+    let task = rig.task_of(b).unwrap();
+    let base = rig.store.task_base(task.id).unwrap().unwrap();
+    assert_eq!(base.base_branch, task_a.slug().as_str());
+    assert_eq!(base.dep_item, Some(a));
+}
+
+#[test]
+fn a_lost_early_child_is_respawned_on_the_epic_branch_once_its_dependency_is_done() {
+    let mut rig = integration_world();
+    let (epic, _, b, task_a) = early_pair(&mut rig);
+    rig.fail(b);
+    rig.merge_in_review(&task_a);
+    let report = rig.resume_backlog();
+    assert_eq!(report.section.respawned.len(), 1, "{:?}", report.section);
+    let task = rig.task_of(b).unwrap();
+    let base = rig.store.task_base(task.id).unwrap().unwrap();
+    assert_eq!(base.base_branch, epic_branch_of(&rig, epic));
+    assert_eq!(base.dep_item, None);
+}
+
+#[test]
+fn a_lost_early_child_waits_when_its_dependency_is_no_longer_code_done() {
+    let mut rig = integration_world();
+    let (_, _, b, task_a) = early_pair(&mut rig);
+    rig.fail(b);
+    rig.record_pr(&task_a, 1, "closed");
+    let report = rig.resume_backlog();
+    assert!(report.section.respawned.is_empty(), "{:?}", report.section);
+    assert_eq!(report.section.blocked.len(), 1, "{:?}", report.section);
+    assert!(matches!(
+        report.section.blocked[0].why,
+        headwork_core::backlog::NotRespawned::WaitsOnDependency(_)
+    ));
+    assert_eq!(
+        rig.status(b).block().map(|block| block.reason),
+        Some(BlockReason::TaskLost)
+    );
+}
+
+#[test]
+fn a_re_planned_child_holds_the_integration_child_again_and_a_second_plan_finish_only_ends_its_own_child()
+ {
+    let mut rig = integration_world();
+    let epic = rig.epic("Whole epic");
+    let a = rig.child(epic, "A piece", &[]);
+    let b = rig.child(epic, "B piece", &[]);
+    rig.pump();
+    rig.fail(b);
+    rig.pump();
+    let first = rig.children(epic).last().unwrap().clone();
+    let first_explorer = rig.task_of(first.id).unwrap();
+    let (is_error, text) = rig.worker_tool(&first_explorer, "plan_finish", &serde_json::json!({}));
+    assert!(!is_error, "{text}");
+    let integration = rig
+        .store
+        .epic_branch(epic)
+        .unwrap()
+        .unwrap()
+        .integration_item
+        .unwrap();
+    assert_eq!(
+        rig.status(integration).block().map(|block| block.reason),
+        Some(BlockReason::Depends)
+    );
+    rig.store
+        .drop_task(first_explorer.id, Actor::Orchestrator)
+        .unwrap();
+    rig.fail(a);
+    rig.pump();
+    let second = rig.children(epic).last().unwrap().clone();
+    assert!(second.id > first.id, "a second re-plan child");
+    assert!(
+        rig.store
+            .backlog_item(integration)
+            .unwrap()
+            .deps
+            .contains(&second.id),
+        "the re-plan child holds the integration child"
+    );
+    let explorer = rig.task_of(second.id).unwrap();
+    let (is_error, text) = rig.worker_tool(
+        &explorer,
+        "plan_add",
+        &serde_json::json!({ "text": "Late piece", "brief": "Goal: do the late piece." }),
+    );
+    assert!(!is_error, "{text}");
+    let late = rig.children(epic).last().unwrap().clone();
+    let item = rig.store.backlog_item(integration).unwrap();
+    assert!(item.deps.contains(&late.id), "{:?}", item.deps);
+    assert_eq!(
+        item.draft.status.block().map(|block| block.reason),
+        Some(BlockReason::Depends)
+    );
+    let (is_error, text) = rig.worker_tool(&explorer, "plan_finish", &serde_json::json!({}));
+    assert!(!is_error, "{text}");
+    assert!(text.contains("already merges"), "{text}");
+    assert_eq!(rig.status(second.id), BacklogStatus::Done, "own child done");
+    assert_eq!(rig.status(epic), BacklogStatus::InProgress);
+    assert_eq!(
+        rig.store
+            .epic_branch(epic)
+            .unwrap()
+            .unwrap()
+            .integration_item,
+        Some(integration),
+        "no second integration child"
+    );
+}
+
+fn origin_git(rig: &World, args: &[&str]) -> String {
+    let output = Command::new("git")
+        .args(args)
+        .current_dir(rig.dir.path().join("origin.git"))
+        .output()
+        .unwrap();
+    String::from_utf8_lossy(&output.stdout).trim().to_owned()
+}
+
+fn out_of(dir: &Path, args: &[&str]) -> String {
+    let output = Command::new("git")
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .unwrap();
+    String::from_utf8_lossy(&output.stdout).trim().to_owned()
+}
+
+fn master_commit(rig: &World, file: &str, text: &str) -> String {
+    let main = rig.dir.path().join("demo");
+    std::fs::write(main.join(file), text).unwrap();
+    git(&main, &["add", "."]);
+    git(&main, &["commit", "-q", "-m", text]);
+    git(&main, &["push", "-q", "origin", "master"]);
+    origin_git(rig, &["rev-parse", "refs/heads/master"])
+}
+
+fn outside_done_part(rig: &mut World, with_dependency: bool) -> (i64, i64, String) {
+    let outside = rig.add("Outside work", &ItemShape::default());
+    let finish = BacklogMove::new(Target::Done, BacklogActor::User, Actor::User, true);
+    rig.store.move_backlog_item(outside, &finish).unwrap();
+    let epic = rig.epic("Sand epic");
+    let branch = headwork_core::backlog::epic_branch_name(epic, "Sand epic");
+    rig.push_branch(&branch);
+    let after = [outside];
+    let part = rig.child(
+        epic,
+        "Dependent piece",
+        if with_dependency { &after } else { &[] },
+    );
+    (epic, part, branch)
+}
+
+#[test]
+fn a_part_with_a_done_dependency_outside_the_epic_starts_after_the_epic_branch_took_the_default_branch()
+ {
+    let mut rig = integration_world();
+    let (epic, part, branch) = outside_done_part(&mut rig, true);
+    let commit = master_commit(&rig, "from_master.txt", "master moved");
+    rig.pump();
+    assert_eq!(rig.status(part), BacklogStatus::InProgress);
+    let contains = Command::new("git")
+        .args([
+            "merge-base",
+            "--is-ancestor",
+            &commit,
+            &format!("refs/heads/{branch}"),
+        ])
+        .current_dir(rig.dir.path().join("origin.git"))
+        .status()
+        .unwrap();
+    assert!(contains.success(), "the epic branch holds master's commit");
+    let synced = rig.events("epic-branch-synced");
+    assert_eq!(synced.len(), 1, "{synced:?}");
+    assert_eq!(synced[0]["epic"], epic);
+    assert_eq!(synced[0]["children"], serde_json::json!([part]));
+    assert_eq!(synced[0]["branch"], branch);
+    assert_eq!(
+        synced[0]["head"],
+        origin_git(&rig, &["rev-parse", &format!("refs/heads/{branch}")])
+    );
+    rig.pump();
+    assert_eq!(rig.events("epic-branch-synced").len(), 1, "no second sync");
+}
+
+#[test]
+fn a_conflicting_default_branch_blocks_the_part_and_leaves_the_epic_branch_alone() {
+    let mut rig = integration_world();
+    let (_, part, branch) = outside_done_part(&mut rig, true);
+    let clone = rig.dir.path().join("scratch");
+    let origin = rig.dir.path().join("origin.git").display().to_string();
+    git(rig.dir.path(), &["clone", "-q", &origin, "scratch"]);
+    git(&clone, &["checkout", "-q", &branch]);
+    std::fs::write(clone.join("same.txt"), "epic side").unwrap();
+    git(&clone, &["add", "."]);
+    git(&clone, &["commit", "-q", "-m", "epic side"]);
+    git(&clone, &["push", "-q", "origin", &branch]);
+    master_commit(&rig, "same.txt", "master side");
+    let before = origin_git(&rig, &["rev-parse", &format!("refs/heads/{branch}")]);
+    rig.pump();
+    let status = rig.status(part);
+    assert_eq!(
+        status.block().map(|block| block.reason),
+        Some(BlockReason::Decision),
+        "{status:?}"
+    );
+    assert_eq!(
+        status
+            .block()
+            .and_then(|block| block.note.clone())
+            .as_deref(),
+        Some("epic branch could not take master: merge conflict")
+    );
+    assert!(rig.task_of(part).is_none(), "nothing started");
+    assert_eq!(
+        origin_git(&rig, &["rev-parse", &format!("refs/heads/{branch}")]),
+        before
+    );
+    assert_eq!(rig.events("epic-branch-synced").len(), 0);
+}
+
+#[test]
+fn a_part_without_an_outside_dependency_triggers_no_sync() {
+    let mut rig = integration_world();
+    let (_, part, branch) = outside_done_part(&mut rig, false);
+    let before = origin_git(&rig, &["rev-parse", &format!("refs/heads/{branch}")]);
+    master_commit(&rig, "from_master.txt", "master moved");
+    rig.pump();
+    assert_eq!(rig.status(part), BacklogStatus::InProgress);
+    assert_eq!(rig.events("epic-branch-synced").len(), 0);
+    assert_eq!(
+        origin_git(&rig, &["rev-parse", &format!("refs/heads/{branch}")]),
+        before
+    );
+}
+
+#[test]
+fn a_part_with_an_outside_dependency_never_starts_early_and_starts_with_the_sync_once_its_sibling_is_done()
+ {
+    let mut rig = integration_world();
+    let outside = rig.add("Outside work", &ItemShape::default());
+    let finish = BacklogMove::new(Target::Done, BacklogActor::User, Actor::User, true);
+    rig.store.move_backlog_item(outside, &finish).unwrap();
+    let epic = rig.epic("Outside epic");
+    let a = rig.child(epic, "A piece", &[]);
+    let b = rig.child(epic, "B piece", &[a, outside]);
+    rig.pump();
+    let task_a = rig.task_of(a).unwrap();
+    rig.push_branch(task_a.slug().as_str());
+    rig.in_review_with_pr(&task_a, 1);
+    let commit = master_commit(&rig, "from_master.txt", "master moved");
+    rig.pump();
+    let status = rig.status(b);
+    assert_eq!(
+        status.block().map(|block| block.reason),
+        Some(BlockReason::Depends),
+        "{status:?}"
+    );
+    assert!(rig.task_of(b).is_none(), "no early start");
+    assert!(
+        rig.moves_of(b)
+            .iter()
+            .all(|data| data["kind"] != serde_json::json!("early_start")),
+        "no early claim"
+    );
+    assert_eq!(rig.events("epic-branch-synced").len(), 0);
+    rig.merge_in_review(&task_a);
+    rig.pump();
+    assert_eq!(rig.status(b), BacklogStatus::InProgress);
+    assert_eq!(rig.events("epic-branch-synced").len(), 1);
+    let branch = epic_branch_of(&rig, epic);
+    let contains = Command::new("git")
+        .args([
+            "merge-base",
+            "--is-ancestor",
+            &commit,
+            &format!("refs/heads/{branch}"),
+        ])
+        .current_dir(rig.dir.path().join("origin.git"))
+        .status()
+        .unwrap();
+    assert!(contains.success(), "the epic branch holds master's commit");
+    let base = rig
+        .store
+        .task_base(rig.task_of(b).unwrap().id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(base.base_branch, branch);
+}
+
+#[test]
+fn a_sync_conflict_whose_block_is_refused_is_logged_and_lets_another_part_start() {
+    let mut rig = integration_world();
+    let (epic, part, branch) = outside_done_part(&mut rig, true);
+    let free = rig.child(epic, "Free piece", &[]);
+    let clone = rig.dir.path().join("scratch");
+    let origin = rig.dir.path().join("origin.git").display().to_string();
+    git(rig.dir.path(), &["clone", "-q", &origin, "scratch"]);
+    git(&clone, &["checkout", "-q", &branch]);
+    std::fs::write(clone.join("same.txt"), "epic side").unwrap();
+    git(&clone, &["add", "."]);
+    git(&clone, &["commit", "-q", "-m", "epic side"]);
+    git(&clone, &["push", "-q", "origin", &branch]);
+    master_commit(&rig, "same.txt", "master side");
+    let db = rusqlite::Connection::open(rig.home.store_path()).unwrap();
+    db.execute_batch(&format!(
+        "CREATE TRIGGER refuse_block BEFORE UPDATE ON backlog_items WHEN NEW.id = {part} AND NEW.status = 'blocked' \
+         BEGIN SELECT RAISE(ABORT, 'refused'); END;"
+    ))
+    .unwrap();
+    rig.pump();
+    assert_eq!(rig.status(part), BacklogStatus::Backlog);
+    assert_eq!(rig.status(free), BacklogStatus::InProgress);
+    let errors = rig.events("epic-runner-error");
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert_eq!(errors[0]["child"], part);
+    rig.pump();
+    assert_eq!(rig.events("epic-runner-error").len(), 1, "logged once");
+    db.execute_batch("DROP TRIGGER refuse_block;").unwrap();
+    rig.pump();
+    let status = rig.status(part);
+    assert_eq!(
+        status.block().map(|block| block.reason),
+        Some(BlockReason::Decision),
+        "the refused block is retried on the next pass: {status:?}"
+    );
+    assert_eq!(
+        rig.events("epic-runner-error").len(),
+        1,
+        "still logged once"
+    );
+}
+
+#[test]
+fn a_failed_sync_logs_the_epic_error_once_holds_only_the_part_that_needs_it_and_starts_the_others()
+{
+    let mut rig = integration_world();
+    let (epic, part, _) = outside_done_part(&mut rig, true);
+    let free = rig.child(epic, "Free piece", &[]);
+    master_commit(&rig, "from_master.txt", "master moved");
+    let hook = rig.dir.path().join("origin.git/hooks/pre-receive");
+    std::fs::write(
+        &hook,
+        "#!/bin/sh
+echo rejected >&2
+exit 1
+",
+    )
+    .unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    rig.pump();
+    assert_eq!(
+        rig.status(part),
+        BacklogStatus::Backlog,
+        "held for the next pass"
+    );
+    assert_eq!(
+        rig.status(free),
+        BacklogStatus::InProgress,
+        "the others start"
+    );
+    let errors = rig.events("epic-runner-error");
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert_eq!(errors[0]["epic"], epic);
+    assert!(errors[0]["child"].is_null(), "{errors:?}");
+    assert_eq!(rig.events("epic-branch-synced").len(), 0);
+    rig.pump();
+    assert_eq!(rig.events("epic-runner-error").len(), 1, "logged once");
+    assert_eq!(rig.status(part), BacklogStatus::Backlog);
+    std::fs::remove_file(&hook).unwrap();
+    rig.pump();
+    assert_eq!(
+        rig.status(part),
+        BacklogStatus::InProgress,
+        "retried once it works"
+    );
+    assert_eq!(rig.events("epic-branch-synced").len(), 1);
+}
+
+#[test]
+fn the_sync_scratch_worktree_sits_beside_the_main_checkout_and_is_removed() {
+    let mut rig = integration_world();
+    let (_, part, _) = outside_done_part(&mut rig, true);
+    master_commit(&rig, "from_master.txt", "master moved");
+    rig.pump();
+    assert_eq!(rig.status(part), BacklogStatus::InProgress);
+    let listed = out_of(
+        &rig.dir.path().join("demo"),
+        &["worktree", "list", "--porcelain"],
+    );
+    assert!(!listed.contains("epic-sync"), "{listed}");
+    assert!(!rig.dir.path().join("demo-epic-sync-1").exists());
+}
+
+#[test]
+fn a_part_whose_outside_dependency_waits_in_an_unmerged_epic_is_skipped_once_until_that_epic_is_done()
+ {
+    let mut rig = integration_world();
+    let other = rig.epic("Other epic");
+    let other_part = rig.child(other, "Other piece", &[]);
+    rig.store
+        .record_epic_branch(other, "demo", "epic-other")
+        .unwrap();
+    let finish = BacklogMove::new(Target::Done, BacklogActor::User, Actor::User, true);
+    rig.store.move_backlog_item(other_part, &finish).unwrap();
+    let epic = rig.epic("Sand epic");
+    let part = rig.child(epic, "Dependent piece", &[other_part]);
+    rig.pump();
+    assert_eq!(rig.status(part), BacklogStatus::Backlog);
+    let skipped = rig.events("epic-child-skipped");
+    assert_eq!(skipped.len(), 1, "{skipped:?}");
+    assert_eq!(skipped[0]["item"], part);
+    assert_eq!(
+        skipped[0]["reason"],
+        format!("waits for #{other_part} to reach the default branch")
+    );
+    rig.pump();
+    assert_eq!(rig.events("epic-child-skipped").len(), 1, "logged once");
+    rig.store.move_backlog_item(other, &finish).unwrap();
+    rig.pump();
+    assert_eq!(rig.status(part), BacklogStatus::InProgress);
 }

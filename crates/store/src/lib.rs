@@ -11,6 +11,7 @@ mod error;
 mod graph;
 mod history;
 mod hooks;
+mod integration;
 mod leftovers;
 mod migrate;
 mod migrations;
@@ -49,6 +50,9 @@ pub use history::{HISTORY_LIMIT_MAX, HistoryCursor, HistoryFilter, HistoryPage, 
 pub use hooks::{
     EVENT_DENY, EVENT_PROMPT, EVENT_READDRESSED, EVENT_TOOL, EVENT_TOOL_PRE,
     EVENT_USER_ONLY_ALLOWED, EVENT_WOULD_DENY, HookSession, RulesVersion, TurnSoFar,
+};
+pub use integration::{
+    EVENT_EPIC_REBASE_DUE, EVENT_GATE_RELEASED, EpicBranch, IntegrationPart, TaskBase,
 };
 pub use leftovers::EVENT_RC_ARCHIVED;
 pub use migrate::{MIGRATIONS, migrate};

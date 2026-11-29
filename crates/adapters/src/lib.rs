@@ -3,6 +3,8 @@
 //! Each concern sits behind a small type or trait, so the binary's lifecycle code can be tested with
 //! [`host::fake::FakeHost`] and temporary folders.
 
+pub mod branch_diff;
+pub mod branches;
 pub mod disk;
 pub mod gate;
 pub mod git;

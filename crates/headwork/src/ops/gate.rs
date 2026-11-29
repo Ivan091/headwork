@@ -50,7 +50,7 @@ pub const EVENT_GATE_WAIT: &str = "gate-wait";
 /// Event: a gate took a slot (`waited_s`).
 pub const EVENT_GATE_ACQUIRED: &str = "gate-acquired";
 /// Event: a gate gave its slot back (`held_s`, `exit`).
-pub const EVENT_GATE_RELEASED: &str = "gate-released";
+pub const EVENT_GATE_RELEASED: &str = headwork_store::EVENT_GATE_RELEASED;
 
 /// The slot root for this home's config: `$HEADWORK_GATE_DIR`, else `[gates] dir`, else the default.
 #[must_use]

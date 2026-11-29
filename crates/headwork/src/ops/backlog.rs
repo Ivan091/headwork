@@ -230,6 +230,9 @@ pub struct Change {
     /// What the queue pump after the start of an epic started (the epic runner's children).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub queue: Vec<Pumped>,
+    /// What `plan_finish` did on an integration epic: it added the integration child instead of finishing the epic.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub integration: Option<String>,
 }
 
 impl Change {
@@ -252,6 +255,10 @@ impl Change {
         }
         for pumped in &self.queue {
             out.push_str(&pumped_line(pumped));
+            out.push('\n');
+        }
+        if let Some(text) = &self.integration {
+            out.push_str(text);
             out.push('\n');
         }
         out.push_str(&self.export.summary());
@@ -684,6 +691,7 @@ pub(super) fn changed(store: &mut Store, env: &Env<'_>, items: &[BacklogItem]) -
         spawned: None,
         spawn_failed: None,
         queue: Vec::new(),
+        integration: None,
     }
 }
 
@@ -746,6 +754,22 @@ pub fn add_for(
     mover: BacklogActor,
     task: Option<TaskId>,
 ) -> Result<Change> {
+    let item = add_item_for(store, env, request, mover, task)?;
+    Ok(changed(store, env, &[item]))
+}
+
+/// [`add_for`] without the export: the item it added.
+///
+/// # Errors
+///
+/// As [`add_for`].
+pub fn add_item_for(
+    store: &mut Store,
+    env: &Env<'_>,
+    request: &AddRequest,
+    mover: BacklogActor,
+    task: Option<TaskId>,
+) -> Result<BacklogItem> {
     let found = backlog::normalize(request.text.trim());
     let today = store.backlog_today()?;
     let draft = BacklogDraft {
@@ -764,8 +788,7 @@ pub fn add_for(
         done_on: None,
         done_note: None,
     };
-    let item = store.add_backlog_item_shaped(&draft, env.actor, mover, task, &request.shape)?;
-    Ok(changed(store, env, &[item]))
+    Ok(store.add_backlog_item_shaped(&draft, env.actor, mover, task, &request.shape)?)
 }
 
 /// Makes `id` depend on each of `deps`, in one transaction (all or nothing), and exports. An item in the backlog is blocked for

@@ -351,6 +351,7 @@ fn plan(env: &Env<'_>, sources: Sources<'_>, child: &Found) -> Result<AdoptTask,
         branch: slug,
         main: &main_text,
         worktree: "",
+        base: None,
     };
     let expected = vars
         .expand(&project.worktree_path)

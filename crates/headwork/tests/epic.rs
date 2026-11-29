@@ -62,7 +62,7 @@ fn world_with(writable: bool) -> World {
         String::new()
     };
     let text = format!(
-        "[machine]\nhost = \"wmux\"\nmax_workers = 8\n\n{hooks}[project.demo]\nmain = \"{main_text}\"\n\
+        "[machine]\nhost = \"wmux\"\nmax_workers = 8\n\n[epics]\nintegration = false\n\n{hooks}[project.demo]\nmain = \"{main_text}\"\n\
          worktree_new = \"builtin\"\nworktree_remove = \"builtin\"\nworktree_path = \"{{main}}-{{slug}}\"\n\
          deliver = \"pr\"\nmerge = \"deliver\"\nallowed_repos = [\"acme/demo\"]\nmain_only = [\"release\"]\n\n\
          [project.beta]\nmain = \"{main_text}-beta\"\nworktree_new = \"builtin\"\nworktree_remove = \"builtin\"\n\
@@ -1749,4 +1749,48 @@ fn analysis_finish_writes_the_plan_file_headwork_named_even_when_a_note_starts_w
         !Path::new(&decoy).exists(),
         "the note's path is never written"
     );
+}
+
+#[test]
+fn plan_add_with_a_lost_integration_child_adds_the_child_and_no_edge() {
+    use headwork_core::Actor;
+    use headwork_core::backlog::{BacklogActor, Target};
+    use headwork_store::{BacklogMove, EpicClaim};
+    let mut w = world();
+    let (epic, explorer) = w.spin_up("Lost integration");
+    w.worker_ok(
+        &explorer,
+        "plan_add",
+        &json!({ "text": "Integrate", "brief": "Goal: integrate\n" }),
+    );
+    let integration = w.last_item();
+    w.store.record_epic_branch(epic, "demo", "epic-x").unwrap();
+    w.store.set_integration_item(epic, integration).unwrap();
+    let claim = w
+        .store
+        .claim_epic_child(integration, 0, Actor::Tick)
+        .unwrap();
+    assert!(matches!(claim, EpicClaim::Claimed(_)), "{claim:?}");
+    let lost = BacklogMove::new(
+        Target::Blocked {
+            reason: BlockReason::TaskLost,
+            note: Some("task failed".to_owned()),
+        },
+        BacklogActor::Headwork,
+        Actor::Tick,
+        true,
+    );
+    w.store.move_backlog_item(integration, &lost).unwrap();
+    w.worker_ok(
+        &explorer,
+        "plan_add",
+        &json!({ "text": "Late piece", "brief": "Goal: late\n" }),
+    );
+    let late = w.last_item();
+    assert_ne!(late, integration);
+    assert_eq!(
+        w.store.backlog_item(integration).unwrap().deps,
+        Vec::<i64>::new()
+    );
+    assert_eq!(w.status(late), BacklogStatus::Backlog);
 }

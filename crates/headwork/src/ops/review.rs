@@ -108,7 +108,7 @@ pub fn start_in(store: &mut Store, env: &Env<'_>, lead: &Task, mode: StartMode) 
         );
     }
     let head = worktrees.resolve(&dir, "HEAD")?;
-    let base = base_of(env, lead, &dir, &head)?;
+    let base = base_of(store, env, lead, &dir, &head)?;
     let slug = part_slug(store, lead)?;
     let path = env.worktree_dir(lead, slug.as_str())?;
     let path_text = slashed(&path);
@@ -146,9 +146,20 @@ pub fn start_in(store: &mut Store, env: &Env<'_>, lead: &Task, mode: StartMode) 
     })
 }
 
-fn base_of(env: &Env<'_>, lead: &Task, dir: &Path, head: &str) -> Result<String> {
+fn base_of(store: &Store, env: &Env<'_>, lead: &Task, dir: &Path, head: &str) -> Result<String> {
     let worktrees = env.worktrees(lead)?;
-    for candidate in BASE_CANDIDATES {
+    let part_base = if store.is_integration_task(lead.id)? {
+        None
+    } else {
+        store
+            .task_base(lead.id)?
+            .map(|base| format!("origin/{}", base.base_branch))
+    };
+    for candidate in part_base
+        .iter()
+        .map(String::as_str)
+        .chain(BASE_CANDIDATES.iter().copied())
+    {
         if worktrees.resolve(dir, candidate).is_ok()
             && let Ok(base) = worktrees.merge_base(dir, candidate, head)
         {
@@ -195,6 +206,7 @@ fn spawn_reviewer(
     let file = incoming.join(format!("{}-{slug}.md", lead.project()));
     std::fs::write(&file, text).with_context(|| format!("writing {}", file.display()))?;
     let request = SpawnRequest {
+        base: None,
         request: TaskRequest {
             project: lead.project().clone(),
             slug,

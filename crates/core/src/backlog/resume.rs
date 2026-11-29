@@ -198,6 +198,8 @@ pub enum NotRespawned {
     Replanned,
     /// The task it lost was its analyzer (`docs/backlog.md`, section 15): the user analyzes it again.
     Reanalyze,
+    /// A child of an integration epic whose dependencies are not done and cannot be started on: it waits for them.
+    WaitsOnDependency(String),
     /// The respawn was tried and failed.
     Failed(String),
 }
@@ -317,6 +319,9 @@ pub fn render_backlog_section(section: &BacklogSection) -> String {
                 NotRespawned::Replanned => "re-planned by the epic runner".to_owned(),
                 NotRespawned::Reanalyze => {
                     "its analyzer was lost; re-analyze it with `backlog analyze`".to_owned()
+                }
+                NotRespawned::WaitsOnDependency(why) => {
+                    format!("waits on its dependency: {}", one_line_text(why))
                 }
                 NotRespawned::Failed(error) => format!("respawn failed: {}", one_line_text(error)),
             };

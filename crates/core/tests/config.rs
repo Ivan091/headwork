@@ -6,7 +6,7 @@ use std::path::Path;
 
 use headwork_core::config::{
     ConfigError, Delivery, HostKind, ParkPolicy, PushMode, RETIRED_PROJECT_KEYS, TaskVars,
-    TemplateProblem, WorktreeCommand, check_template, expand_home,
+    TemplateProblem, WorktreeCommand, check_template, expand_home, takes_integration,
 };
 use headwork_core::gate::GateClass;
 use headwork_core::lifecycle::MergePolicy;
@@ -396,6 +396,7 @@ fn task_templates_expand() {
         branch: "sand",
         main: "S:/Code/me-sim/me-sim",
         worktree: "",
+        base: None,
     };
     assert_eq!(
         vars.expand("{main}-{slug}").unwrap(),
@@ -1098,4 +1099,83 @@ fn epics_defaults_parse_and_any_value_is_taken() {
     );
     let unknown = format!("{base}\n[epics]\nmax_children = 1\n");
     assert!(Config::parse(&unknown, "unknown").is_err(), "unknown key");
+}
+
+#[test]
+fn epics_integration_is_on_with_a_review_of_one_and_only_one_or_two_is_taken() {
+    let base = "[machine]\nhost = \"wmux\"\n";
+    let config = Config::parse(base, "minimal").unwrap();
+    assert!(config.epics.integration, "integration is on by default");
+    assert_eq!(config.epics.integration_review, 1, "default review");
+    let set = format!("{base}\n[epics]\nintegration = false\nintegration_review = 2\n");
+    let config = Config::parse(&set, "set").unwrap();
+    assert!(!config.epics.integration, "integration off");
+    assert_eq!(config.epics.integration_review, 2, "review 2");
+    for level in [0_u8, 3] {
+        let bad = format!("{base}\n[epics]\nintegration_review = {level}\n");
+        assert!(
+            matches!(
+                Config::parse(&bad, "bad").unwrap_err(),
+                ConfigError::IntegrationReview(found) if found == level
+            ),
+            "review {level} is refused"
+        );
+    }
+}
+
+#[test]
+fn a_project_takes_integration_with_the_builtin_command_or_a_base_template() {
+    let mut me_sim = machine().project(&project("me-sim")).unwrap().clone();
+    me_sim.worktree_new = WorktreeCommand::Builtin;
+    assert!(takes_integration(&me_sim), "builtin");
+    me_sim.worktree_new =
+        WorktreeCommand::Command("scripts/worktree.sh new {slug} {base}".to_owned());
+    assert!(takes_integration(&me_sim), "a template with base");
+    me_sim.worktree_new = WorktreeCommand::Command("scripts/worktree.sh new {slug}".to_owned());
+    assert!(!takes_integration(&me_sim), "a template without base");
+}
+
+#[test]
+fn the_migrations_folder_is_a_project_key_an_overlay_fills_only_when_unset() {
+    let mut me_sim = machine().project(&project("me-sim")).unwrap().clone();
+    assert_eq!(me_sim.migrations, None, "unset by default");
+    let overlay =
+        ProjectOverlay::parse("migrations = \"crates/store/migrations\"\n", "overlay").unwrap();
+    let filled = me_sim.clone().with_overlay(overlay.clone());
+    assert_eq!(
+        filled.migrations.as_deref(),
+        Some("crates/store/migrations"),
+        "the overlay fills an unset folder"
+    );
+    me_sim.migrations = Some("db/migrations".to_owned());
+    assert_eq!(
+        me_sim.with_overlay(overlay).migrations.as_deref(),
+        Some("db/migrations"),
+        "the machine's folder stays"
+    );
+}
+
+#[test]
+fn base_expands_to_the_task_base_or_head() {
+    let vars = TaskVars {
+        slug: "sand",
+        branch: "sand",
+        main: "S:/Code/me-sim/me-sim",
+        worktree: "",
+        base: None,
+    };
+    assert_eq!(
+        vars.expand("new {slug} {base}").unwrap(),
+        "new sand HEAD",
+        "no base"
+    );
+    let based = TaskVars {
+        base: Some("origin/epic-7-sand"),
+        ..vars
+    };
+    assert_eq!(
+        based.expand("new {slug} {base}").unwrap(),
+        "new sand origin/epic-7-sand",
+        "a base"
+    );
 }

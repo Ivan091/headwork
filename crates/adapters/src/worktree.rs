@@ -85,7 +85,8 @@ impl Worktrees {
         self
     }
 
-    /// Makes the task's worktree: `git worktree add -b <branch> <worktree>` for `builtin`, else the template.
+    /// Makes the task's worktree: `git worktree add -b <branch> <worktree>` for `builtin`, else the template. A task with
+    /// a base ([`TaskVars::base`]) fetches `origin` first and starts its branch from that ref.
     ///
     /// A `builtin` worktree reuses a branch of that name left by an earlier task when it is empty (no commits beyond
     /// the main checkout's `HEAD` or its upstream): it is reset to `HEAD` with `-B`. A branch with commits of its own is never reset;
@@ -108,10 +109,26 @@ impl Worktrees {
                     } else {
                         "-b"
                     };
-                self.git(&["worktree", "add", flag, vars.branch, vars.worktree])
+                let mut args = vec!["worktree", "add", flag, vars.branch, vars.worktree];
+                if let Some(base) = vars.base {
+                    self.fetch_origin()?;
+                    args.push(base);
+                }
+                self.git(&args)
             }
-            WorktreeCommand::Command(template) => self.script(&vars.expand(template)?),
+            WorktreeCommand::Command(template) => {
+                if vars.base.is_some() {
+                    self.fetch_origin()?;
+                }
+                self.script(&vars.expand(template)?)
+            }
         }
+    }
+
+    /// The main checkout the commands run in.
+    #[must_use]
+    pub fn main(&self) -> &Path {
+        &self.main
     }
 
     /// Deletes `branch` when it holds no commits beyond the main checkout's `HEAD` or that branch's upstream, so its
@@ -224,7 +241,7 @@ impl Worktrees {
         Ok(true)
     }
 
-    fn succeeds(&self, args: &[&str]) -> Result<bool, WorktreeError> {
+    pub(crate) fn succeeds(&self, args: &[&str]) -> Result<bool, WorktreeError> {
         let shown = format!("git {}", args.join(" "));
         match self.output(Command::new("git").args(args), &shown) {
             Ok(_) => Ok(true),
@@ -558,7 +575,11 @@ impl Worktrees {
             .map(drop)
     }
 
-    fn output(&self, command: &mut Command, shown: &str) -> Result<String, WorktreeError> {
+    pub(crate) fn output(
+        &self,
+        command: &mut Command,
+        shown: &str,
+    ) -> Result<String, WorktreeError> {
         let program = command.get_program().to_string_lossy().into_owned();
         let run_error = |source| WorktreeError::Run {
             program: program.clone(),

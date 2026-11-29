@@ -148,6 +148,7 @@ impl World {
 
     fn working(&mut self, slug: &str) -> (Task, String, u32) {
         let request = SpawnRequest {
+            base: None,
             request: TaskRequest {
                 project: ProjectName::new("demo").unwrap(),
                 slug: Slug::new(slug).unwrap(),
@@ -485,6 +486,7 @@ fn spawn_park_resume_round_trip() {
             &mut w.store,
             &env,
             &SpawnRequest {
+                base: None,
                 request: TaskRequest {
                     project: ProjectName::new("demo").unwrap(),
                     slug: Slug::new("late").unwrap(),
@@ -3039,7 +3041,7 @@ fn the_park_notice_and_the_mechanical_recap_name_the_items_in_progress_and_their
 fn a_child_whose_dependency_finished_during_the_park_is_started_by_the_runner_at_resume() {
     use headwork_core::backlog::{BacklogActor, ItemKind, Target};
     use headwork_store::{BacklogMove, ItemPlan, ItemShape};
-    let mut w = world_with("ask", "\n[epics]\nmax_parallel = 2\n");
+    let mut w = world_with("ask", "\n[epics]\nintegration = false\nmax_parallel = 2\n");
     let epic = w
         .store
         .add_backlog_item_shaped(
@@ -3121,6 +3123,7 @@ fn failed_task(w: &mut World, slug: &str) -> Task {
 
 fn spawned_task(w: &mut World, slug: &str) -> Task {
     let request = SpawnRequest {
+        base: None,
         request: TaskRequest {
             project: ProjectName::new("demo").unwrap(),
             slug: Slug::new(slug).unwrap(),

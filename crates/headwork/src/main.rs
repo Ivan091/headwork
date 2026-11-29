@@ -1812,6 +1812,7 @@ fn spawn_command(
         args.reason.as_deref(),
     )?;
     let request = SpawnRequest {
+        base: None,
         request: TaskRequest {
             project: ProjectName::new(args.project)?,
             slug: Slug::new(args.slug)?,
@@ -2740,6 +2741,7 @@ fn tick_command(
                 limits: Limits::from_config(&ctx.config.watch),
                 updates: &updates,
                 slots: &slots,
+                branches: &headwork_adapters::branch_diff::SystemBranchDiff,
             },
         )
     })?;

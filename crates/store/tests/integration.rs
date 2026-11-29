@@ -1,0 +1,927 @@
+//! The epic integration branch in the store (`docs/decisions/2026-11-29-epic-integration-branch.md`): epic branches and
+//! part bases, the code-done facts of a child's dependencies, the early claim, and the findings that hold the final merge.
+
+#![expect(
+    clippy::unwrap_used,
+    reason = "tests fail loudly on an unexpected error"
+)]
+
+use std::collections::BTreeSet;
+use std::path::Path;
+
+use headwork_core::backlog::{
+    BacklogActor, BacklogDraft, BacklogStatus, BlockReason, ItemKind, ItemStatus, MoveVia, Target,
+    parse,
+};
+use headwork_core::lifecycle::{MergePolicy, MergeSource, SessionFacts};
+use headwork_core::review::{Flow, Level, ReviewTrigger, ready};
+use headwork_core::{
+    Actor, Config, EXPLORE_KIND, NodeState, PermissionMode, ProjectName, Resolution, Severity,
+    Slug, TaskRequest, TaskShape, Trigger,
+};
+use headwork_store::{
+    BacklogMove, EVENT_EPIC_REBASE_DUE, EVENT_GATE_RELEASED, EpicClaim, EventFilter, EventRecord,
+    ItemPlan, ItemShape, NewFinding, NewTask, PrSeen, Store, StoreError, Task, TaskId,
+};
+
+fn store() -> (Store, Config) {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/config.toml");
+    let config = Config::parse(&std::fs::read_to_string(path).unwrap(), "config.toml").unwrap();
+    let mut store = Store::open_in_memory().unwrap();
+    store.sync_projects(&config).unwrap();
+    (store, config)
+}
+
+fn draft(text: &str) -> BacklogDraft {
+    let mut draft = parse(&format!("## demo\n\n- [ ] {text}\n")).items.remove(0);
+    draft.status = BacklogStatus::Backlog;
+    draft
+}
+
+fn shaped(store: &mut Store, text: &str, shape: &ItemShape) -> i64 {
+    store
+        .add_backlog_item_shaped(
+            &draft(text),
+            Actor::Orchestrator,
+            BacklogActor::Orchestrator,
+            None,
+            shape,
+        )
+        .unwrap()
+        .id
+}
+
+fn epic(store: &mut Store) -> i64 {
+    let id = shaped(
+        store,
+        "The epic",
+        &ItemShape {
+            kind: Some(ItemKind::Epic),
+            ..ItemShape::default()
+        },
+    );
+    let start = BacklogMove::new(Target::InProgress, BacklogActor::User, Actor::User, true)
+        .with_via(MoveVia::Spawn);
+    store.move_backlog_item(id, &start).unwrap();
+    id
+}
+
+fn child(store: &mut Store, epic: i64, text: &str, kind: &str, after: &[i64]) -> i64 {
+    shaped(
+        store,
+        text,
+        &ItemShape {
+            parent: Some(epic),
+            after: after.to_vec(),
+            plan: ItemPlan {
+                task_kind: Some(kind.to_owned()),
+                ..ItemPlan::default()
+            },
+            ..ItemShape::default()
+        },
+    )
+}
+
+fn task(store: &mut Store, config: &Config, slug: &str) -> Task {
+    store
+        .create_task(
+            config,
+            &NewTask {
+                request: TaskRequest {
+                    project: ProjectName::new("me-sim").unwrap(),
+                    slug: Slug::new(slug).unwrap(),
+                    kind: "scene".to_owned(),
+                    model: None,
+                    effort: None,
+                    in_main: false,
+                    keep: false,
+                    close: headwork_core::CloseMode::Confirm,
+                    review: None,
+                    decision: None,
+                },
+                brief_path: format!("briefs/me-sim-{slug}.md"),
+                depends_on: None,
+                permission_mode: PermissionMode::Auto,
+                shape: TaskShape::Lead,
+            },
+            Actor::Orchestrator,
+        )
+        .unwrap()
+}
+
+fn started(store: &mut Store, config: &Config, slug: &str) -> Task {
+    let task = task(store, config, slug);
+    store.start_task(config, task.id, Actor::Tick).unwrap();
+    store
+        .transition(
+            task.id,
+            &Trigger::SessionStarted(SessionFacts {
+                session_matches: true,
+                launcher_alive: true,
+            }),
+            Actor::Tick,
+        )
+        .unwrap();
+    store
+        .record_worktree(task.id, &format!("S:/w/{slug}"), slug, Actor::Tick)
+        .unwrap();
+    store.task(task.id).unwrap()
+}
+
+fn to_review(store: &mut Store, task: TaskId) {
+    store
+        .transition(
+            task,
+            &Trigger::ReviewOpened { repo_allowed: true },
+            Actor::Tick,
+        )
+        .unwrap();
+}
+
+fn open_pr(store: &mut Store, task: TaskId, number: i64) {
+    store
+        .record_pr(
+            task,
+            &PrSeen {
+                repo: "Ivan091/demo",
+                number,
+                url: &format!("https://example.test/demo/pull/{number}"),
+                state: "open",
+            },
+            Actor::Tick,
+        )
+        .unwrap();
+}
+
+fn gate(store: &Store, task: TaskId, exit: u8) {
+    gate_of(store, task, "bash scripts/check.sh", exit);
+}
+
+fn gate_of(store: &Store, task: TaskId, command: &str, exit: u8) {
+    store
+        .append_event(
+            Actor::Worker,
+            Some(task),
+            None,
+            EVENT_GATE_RELEASED,
+            &serde_json::json!({ "class": "cpu", "command": command, "held_s": 1, "exit": exit }),
+        )
+        .unwrap();
+}
+
+fn link(store: &mut Store, item: i64, task: TaskId) {
+    let start = BacklogMove {
+        link: Some(task),
+        ..BacklogMove::new(
+            Target::InProgress,
+            BacklogActor::Headwork,
+            Actor::Tick,
+            true,
+        )
+    };
+    store.move_backlog_item(item, &start).unwrap();
+}
+
+/// An epic with child `a` in progress, linked to task `t-a` in review with an open pull request, and `b` waiting on it.
+fn code_done_pair(store: &mut Store, config: &Config) -> (i64, i64, i64, Task) {
+    let ep = epic(store);
+    let a = child(store, ep, "A", "code", &[]);
+    let b = child(store, ep, "B", "code", &[a]);
+    let t = started(store, config, "t-a");
+    link(store, a, t.id);
+    to_review(store, t.id);
+    open_pr(store, t.id, 1);
+    (ep, a, b, t)
+}
+
+fn events_of(store: &Store, kind: &str) -> Vec<EventRecord> {
+    store
+        .events(EventFilter {
+            task: None,
+            limit: 10_000,
+        })
+        .unwrap()
+        .into_iter()
+        .filter(|event| event.kind == kind)
+        .collect()
+}
+
+fn deps_of(store: &Store, epic: i64, child: i64) -> Vec<(i64, bool, Option<String>)> {
+    store
+        .epic_facts(epic, true, |_, _| None)
+        .unwrap()
+        .children
+        .into_iter()
+        .find(|found| found.id == child)
+        .unwrap()
+        .deps
+        .into_iter()
+        .map(|dep| (dep.item, dep.done, dep.code_done))
+        .collect()
+}
+
+#[test]
+fn an_epic_branch_is_recorded_once_with_its_integration_child_and_one_migration() {
+    let (mut db, _) = store();
+    let ep = epic(&mut db);
+    let other = epic(&mut db);
+    let a = child(&mut db, ep, "A", "code", &[]);
+    let b = child(&mut db, ep, "B", "code", &[]);
+    assert_eq!(db.epic_branch(ep).unwrap(), None, "none yet");
+    let row = db
+        .record_epic_branch(ep, "demo", "epic-1-the-epic")
+        .unwrap();
+    assert_eq!((row.epic, row.branch.as_str()), (ep, "epic-1-the-epic"));
+    let again = db.record_epic_branch(ep, "demo", "epic-1-other").unwrap();
+    assert_eq!(again, row, "an existing row comes back unchanged");
+    assert!(
+        db.record_epic_branch(other, "demo", "epic-1-the-epic")
+            .is_err(),
+        "one branch per epic"
+    );
+    db.set_integration_item(ep, b).unwrap();
+    assert_eq!(
+        db.claim_epic_migration(ep, a).unwrap(),
+        a,
+        "the first takes it"
+    );
+    assert_eq!(
+        db.claim_epic_migration(ep, b).unwrap(),
+        a,
+        "the second sees the holder"
+    );
+    assert_eq!(
+        db.claim_epic_migration(ep, a).unwrap(),
+        a,
+        "the holder keeps it"
+    );
+    let row = db.epic_branch(ep).unwrap().unwrap();
+    assert_eq!(
+        (row.integration_item, row.migration_item),
+        (Some(b), Some(a))
+    );
+    assert!(matches!(
+        db.set_integration_item(other, a),
+        Err(StoreError::NoEpicBranch(found)) if found == other
+    ));
+    assert!(matches!(
+        db.claim_epic_migration(other, a),
+        Err(StoreError::NoEpicBranch(_))
+    ));
+}
+
+#[test]
+fn a_part_base_moves_to_the_epic_branch_once_and_logs_the_rebase() {
+    let (mut db, config) = store();
+    let (ep, a, b, _) = code_done_pair(&mut db, &config);
+    db.record_epic_branch(ep, "demo", "epic-1-the-epic")
+        .unwrap();
+    assert!(matches!(
+        db.claim_epic_child_early(b, a, 0, Actor::Tick).unwrap(),
+        EpicClaim::Claimed(_)
+    ));
+    let part = started(&mut db, &config, "t-b");
+    let relink = BacklogMove {
+        link: Some(part.id),
+        ..BacklogMove::new(
+            Target::InProgress,
+            BacklogActor::Headwork,
+            Actor::Tick,
+            true,
+        )
+        .with_via(MoveVia::EarlyStart)
+    };
+    db.move_backlog_item(b, &relink).unwrap();
+    assert_eq!(db.task_base(part.id).unwrap(), None);
+    let base = db.record_task_base(part.id, ep, "t-a", Some(a)).unwrap();
+    assert_eq!((base.base_branch.as_str(), base.dep_item), ("t-a", Some(a)));
+    assert!(!base.adds_migration && base.notified_base.is_none());
+    db.set_adds_migration(part.id, true).unwrap();
+    let parts = db.live_parts_of_integration_epics().unwrap();
+    assert_eq!(parts.len(), 1, "{parts:?}");
+    let found = &parts[0];
+    assert_eq!(found.task, part.id);
+    assert_eq!(found.name, "me-sim-t-b");
+    assert_eq!(found.dep_status, Some(ItemStatus::InProgress));
+    assert_eq!(found.worktree.as_deref(), Some("S:/w/t-b"));
+    assert_eq!(found.branch.as_deref(), Some("t-b"));
+    assert!(found.adds_migration);
+    assert!(db.move_base_to_epic(part.id, Actor::Tick).unwrap(), "moved");
+    assert!(
+        !db.move_base_to_epic(part.id, Actor::Tick).unwrap(),
+        "already there"
+    );
+    let base = db.task_base(part.id).unwrap().unwrap();
+    assert_eq!(
+        (base.base_branch.as_str(), base.dep_item),
+        ("epic-1-the-epic", None)
+    );
+    let events = events_of(&db, EVENT_EPIC_REBASE_DUE);
+    assert_eq!(events.len(), 1, "logged once");
+    assert_eq!(events[0].data["from"], "t-a");
+    assert_eq!(events[0].data["to"], "epic-1-the-epic");
+    db.mark_rebase_notified(part.id, "epic-1-the-epic").unwrap();
+    assert_eq!(
+        db.task_base(part.id)
+            .unwrap()
+            .unwrap()
+            .notified_base
+            .as_deref(),
+        Some("epic-1-the-epic")
+    );
+    let stranger = TaskId(9999);
+    assert!(matches!(
+        db.move_base_to_epic(stranger, Actor::Tick),
+        Err(StoreError::NoTaskBase(9999))
+    ));
+    assert!(matches!(
+        db.set_adds_migration(stranger, true),
+        Err(StoreError::NoTaskBase(_))
+    ));
+}
+
+#[test]
+fn a_dependency_is_code_done_in_review_with_an_open_pull_request_and_no_failed_gate() {
+    let (mut db, config) = store();
+    let ep = epic(&mut db);
+    let a = child(&mut db, ep, "A", "code", &[]);
+    let b = child(&mut db, ep, "B", "code", &[a]);
+    assert_eq!(
+        deps_of(&db, ep, b),
+        vec![(a, false, None)],
+        "in the backlog"
+    );
+    let t = started(&mut db, &config, "t-a");
+    link(&mut db, a, t.id);
+    assert_eq!(deps_of(&db, ep, b), vec![(a, false, None)], "working");
+    to_review(&mut db, t.id);
+    assert_eq!(
+        deps_of(&db, ep, b),
+        vec![(a, false, None)],
+        "no pull request"
+    );
+    open_pr(&mut db, t.id, 1);
+    let code_done = vec![(a, false, Some("t-a".to_owned()))];
+    assert_eq!(
+        deps_of(&db, ep, b),
+        code_done,
+        "no gate run counts as passed"
+    );
+    gate(&db, t.id, 1);
+    assert_eq!(
+        deps_of(&db, ep, b),
+        vec![(a, false, None)],
+        "the newest gate failed"
+    );
+    gate(&db, t.id, 0);
+    assert_eq!(deps_of(&db, ep, b), code_done, "the newest gate passed");
+    gate_of(&db, t.id, "cargo test -p headwork-core", 1);
+    assert_eq!(
+        deps_of(&db, ep, b),
+        code_done,
+        "a failed test run is not the full gate"
+    );
+    gate(&db, t.id, 1);
+    gate_of(&db, t.id, "cargo test -p headwork-core", 0);
+    assert_eq!(
+        deps_of(&db, ep, b),
+        vec![(a, false, None)],
+        "a passed test run does not clear a failed check"
+    );
+    gate(&db, t.id, 0);
+    let facts = db.epic_facts(ep, true, |_, _| None).unwrap();
+    assert!(facts.integration);
+    assert_eq!(
+        (facts.branch.as_deref(), facts.integration_item),
+        (None, None)
+    );
+    db.record_epic_branch(ep, "demo", "epic-1-the-epic")
+        .unwrap();
+    db.set_integration_item(ep, b).unwrap();
+    let facts = db.epic_facts(ep, false, |_, _| None).unwrap();
+    assert!(!facts.integration);
+    assert_eq!(
+        (facts.branch.as_deref(), facts.integration_item),
+        (Some("epic-1-the-epic"), Some(b))
+    );
+}
+
+#[test]
+fn an_early_claim_starts_a_child_on_its_one_code_done_dependency() {
+    let (mut db, config) = store();
+    let (_, a, b, _) = code_done_pair(&mut db, &config);
+    let claim = db.claim_epic_child_early(b, a, 0, Actor::Tick).unwrap();
+    let EpicClaim::Claimed(item) = claim else {
+        unreachable!("{claim:?}")
+    };
+    assert_eq!(item.draft.status, BacklogStatus::InProgress);
+    assert!(item.task.is_none(), "no task yet");
+    let kind = events_of(&db, headwork_store::EVENT_BACKLOG_MOVED)
+        .into_iter()
+        .rev()
+        .find(|event| event.data["item"] == b)
+        .unwrap()
+        .data["kind"]
+        .clone();
+    assert_eq!(kind, "early_start");
+    assert!(
+        matches!(
+            db.claim_epic_child_early(b, a, 0, Actor::Tick).unwrap(),
+            EpicClaim::Skipped(_)
+        ),
+        "a second claim finds it in progress"
+    );
+}
+
+#[test]
+fn an_early_claim_skips_when_the_facts_no_longer_hold() {
+    let (mut db, config) = store();
+    let (ep, first, second, t) = code_done_pair(&mut db, &config);
+    let (a, b) = (first, second);
+    let skipped = |db: &mut Store, child: i64, dep: i64, max: u32| {
+        matches!(
+            db.claim_epic_child_early(child, dep, max, Actor::Tick)
+                .unwrap(),
+            EpicClaim::Skipped(_)
+        )
+    };
+    assert!(skipped(&mut db, b, a, 1), "max_parallel 1: a runs");
+    let free = child(&mut db, ep, "C", "code", &[]);
+    let two = child(&mut db, ep, "D", "code", &[a, free]);
+    assert!(skipped(&mut db, two, a, 0), "two dependencies are not done");
+    let explorer = child(&mut db, ep, "E", EXPLORE_KIND, &[a]);
+    assert!(
+        skipped(&mut db, explorer, a, 0),
+        "an explore child never starts early"
+    );
+    db.record_epic_branch(ep, "demo", "epic-1-the-epic")
+        .unwrap();
+    let last = child(&mut db, ep, "F", "code", &[a]);
+    db.set_integration_item(ep, last).unwrap();
+    assert!(
+        skipped(&mut db, last, a, 0),
+        "the integration child never starts early"
+    );
+    gate(&db, t.id, 2);
+    assert!(skipped(&mut db, b, a, 0), "a failed gate: not code-done");
+    gate(&db, t.id, 0);
+    assert!(skipped(&mut db, b, free, 0), "not its dependency");
+    assert!(skipped(&mut db, free, a, 0), "in the backlog, not blocked");
+    assert!(!skipped(&mut db, b, a, 0), "the facts hold again");
+}
+
+#[test]
+fn an_early_child_stays_in_progress_when_its_dependency_is_done_or_cancelled() {
+    for finish in [Target::Done, Target::Cancelled] {
+        let (mut db, config) = store();
+        let (_, a, b, t) = code_done_pair(&mut db, &config);
+        assert!(matches!(
+            db.claim_epic_child_early(b, a, 0, Actor::Tick).unwrap(),
+            EpicClaim::Claimed(_)
+        ));
+        if finish == Target::Done {
+            db.transition(
+                t.id,
+                &Trigger::Merged {
+                    source: MergeSource::GitHost,
+                    policy: MergePolicy::Deliver,
+                },
+                Actor::Tick,
+            )
+            .unwrap();
+        } else {
+            db.drop_task(t.id, Actor::User).unwrap();
+            let cancel = BacklogMove::new(Target::Cancelled, BacklogActor::User, Actor::User, true)
+                .with_reason(Some("not wanted"));
+            db.move_backlog_item(a, &cancel).unwrap();
+        }
+        let dep = db.backlog_item(a).unwrap().draft.status.kind();
+        assert_eq!(
+            dep,
+            if finish == Target::Done {
+                ItemStatus::Done
+            } else {
+                ItemStatus::Cancelled
+            }
+        );
+        assert_eq!(
+            db.backlog_item(b).unwrap().draft.status,
+            BacklogStatus::InProgress,
+            "{finish:?}"
+        );
+    }
+}
+
+fn code() -> Flow {
+    Flow::parse(include_str!("../../../flows/code.toml")).unwrap()
+}
+
+fn important(store: &mut Store, task: TaskId, summary: &str) -> i64 {
+    let flow = code();
+    let review = store
+        .request_review(task, "code", Level::Standard, "", Actor::Hook)
+        .unwrap();
+    let review = store
+        .move_review(review.id, ReviewTrigger::Start, false, false, Actor::Worker)
+        .unwrap();
+    let review = store
+        .set_review_target(review.id, None, "base", "head")
+        .unwrap();
+    let first = ready(
+        &flow,
+        Level::Standard,
+        &store.review_progress(&review).unwrap(),
+    );
+    store.take_review_nodes(&review, &first).unwrap();
+    let finding = NewFinding {
+        file: Some("src/lib.rs"),
+        line: Some(7),
+        severity: Severity::Important,
+        summary,
+        scenario: "x",
+    };
+    let instance = &first[0];
+    store
+        .finish_review_node(
+            &review,
+            instance,
+            NodeState::Done,
+            &[finding],
+            &[],
+            Actor::Worker,
+        )
+        .unwrap()[0]
+}
+
+#[test]
+fn the_open_important_findings_of_every_task_of_the_epic_are_counted() {
+    let (mut db, config) = store();
+    let (ep, a, _, t) = code_done_pair(&mut db, &config);
+    let other = epic(&mut db);
+    let x = child(&mut db, other, "X", "code", &[]);
+    let stranger = started(&mut db, &config, "t-x");
+    link(&mut db, x, stranger.id);
+    assert_eq!(db.epic_tasks_open_important_findings(ep).unwrap(), 0);
+    let finding = important(&mut db, t.id, "off by one");
+    let foreign = important(&mut db, stranger.id, "elsewhere");
+    for (resolution, counted) in [
+        (Resolution::Open, 1),
+        (Resolution::FixRejected, 1),
+        (Resolution::Asked, 1),
+        (Resolution::Fixed, 0),
+        (Resolution::UserDropped, 0),
+    ] {
+        db.resolve_finding(finding, resolution, None, false)
+            .unwrap();
+        db.resolve_finding(foreign, Resolution::Open, None, false)
+            .unwrap();
+        assert_eq!(
+            db.epic_tasks_open_important_findings(ep).unwrap(),
+            counted,
+            "{resolution:?}"
+        );
+    }
+    db.resolve_finding(finding, Resolution::Open, None, false)
+        .unwrap();
+    db.drop_task(t.id, Actor::User).unwrap();
+    assert_eq!(
+        db.backlog_item(a).unwrap().task,
+        None,
+        "a lost task's link ends"
+    );
+    assert_eq!(
+        db.epic_tasks_open_important_findings(ep).unwrap(),
+        1,
+        "an earlier link still counts"
+    );
+}
+
+#[test]
+fn the_integration_child_depends_on_every_open_child_but_the_explorer_s_own() {
+    let (mut db, config) = store();
+    let ep = epic(&mut db);
+    let a = child(&mut db, ep, "A", "code", &[]);
+    let b = child(&mut db, ep, "B", "code", &[a]);
+    let own = child(&mut db, ep, "Re-plan", "explore", &[]);
+    let explorer = started(&mut db, &config, "t-explorer");
+    link(&mut db, own, explorer.id);
+    let plan = ItemPlan {
+        brief: Some("Goal: integrate".to_owned()),
+        task_kind: Some("code".to_owned()),
+        review: Some(1),
+        ..ItemPlan::default()
+    };
+    let integrate = draft("Integrate epic");
+    let refused = db.add_integration_child(
+        ep,
+        explorer.id,
+        (&integrate, plan.clone()),
+        "finished the epic",
+        Actor::Worker,
+    );
+    assert!(
+        matches!(refused, Err(StoreError::NoEpicBranch(_))),
+        "{refused:?}"
+    );
+    db.record_epic_branch(ep, "me-sim", "epic-1-the-epic")
+        .unwrap();
+    let added = db
+        .add_integration_child(
+            ep,
+            explorer.id,
+            (&integrate, plan.clone()),
+            "finished the epic",
+            Actor::Worker,
+        )
+        .unwrap();
+    assert_eq!(added.parent, Some(ep));
+    let mut deps = added.deps.clone();
+    deps.sort_unstable();
+    assert_eq!(deps, vec![a, b]);
+    assert_eq!(
+        db.epic_branch(ep).unwrap().unwrap().integration_item,
+        Some(added.id)
+    );
+    assert_eq!(db.backlog_plan(added.id).unwrap().review, Some(1));
+    assert_eq!(
+        db.backlog_item(own).unwrap().draft.status,
+        BacklogStatus::Done
+    );
+    let again = db.add_integration_child(
+        ep,
+        explorer.id,
+        (&integrate, plan),
+        "finished the epic",
+        Actor::Worker,
+    );
+    assert!(
+        matches!(again, Err(StoreError::BacklogAddRefused(_))),
+        "{again:?}"
+    );
+}
+
+#[test]
+fn the_epic_migration_slot_is_freed_only_by_a_cancelled_lost_or_clear_done_holder() {
+    let (mut db, config) = store();
+    let holder = |db: &mut Store, name: &str| {
+        let ep = epic(db);
+        db.record_epic_branch(ep, "demo", &format!("epic-{name}"))
+            .unwrap();
+        let item = child(db, ep, name, "code", &[]);
+        let t = started(db, &config, name);
+        link(db, item, t.id);
+        db.record_task_base(t.id, ep, &format!("epic-{name}"), None)
+            .unwrap();
+        db.set_adds_migration(t.id, true).unwrap();
+        assert_eq!(db.claim_epic_migration(ep, item).unwrap(), item);
+        (ep, item, t)
+    };
+    let none = BTreeSet::new();
+    let (kept_ep, _, _) = holder(&mut db, "t-keeps");
+    let (respawn_ep, respawn_item, respawn_task) = holder(&mut db, "t-respawn");
+    let (done_ep, done_item, _) = holder(&mut db, "t-done");
+    let (clear_ep, clear_item, _) = holder(&mut db, "t-clear");
+    let (lost_ep, lost, lost_task) = holder(&mut db, "t-lost");
+    assert!(
+        db.release_epic_migrations(&none).unwrap().is_empty(),
+        "all still hold one"
+    );
+    db.set_adds_migration(respawn_task.id, false).unwrap();
+    db.drop_task(lost_task.id, Actor::Orchestrator).unwrap();
+    let finish = BacklogMove::new(Target::Done, BacklogActor::Headwork, Actor::Tick, true);
+    db.move_backlog_item(done_item, &finish).unwrap();
+    db.move_backlog_item(clear_item, &finish).unwrap();
+    let freed = db
+        .release_epic_migrations(&BTreeSet::from([clear_ep, respawn_ep, kept_ep]))
+        .unwrap();
+    assert_eq!(freed, [(clear_ep, clear_item), (lost_ep, lost)]);
+    let slot = |db: &Store, ep| db.epic_branch(ep).unwrap().unwrap().migration_item;
+    assert_eq!(slot(&db, clear_ep), None, "done, none left on the branch");
+    assert_eq!(slot(&db, lost_ep), None, "its task was lost");
+    assert_eq!(
+        slot(&db, respawn_ep),
+        Some(respawn_item),
+        "a respawned holder keeps it although its branch adds none for now"
+    );
+    assert_eq!(
+        slot(&db, done_ep),
+        Some(done_item),
+        "a done holder keeps it while its migration is on the epic branch"
+    );
+    assert!(slot(&db, kept_ep).is_some(), "an active holder keeps it");
+    assert_eq!(
+        db.done_migration_holders().unwrap(),
+        [(done_ep, "epic-t-done".to_owned(), "demo".to_owned())]
+    );
+    let (cancel_ep, cancelled, task) = holder(&mut db, "t-cancelled");
+    db.drop_task(task.id, Actor::Orchestrator).unwrap();
+    let cancel = BacklogMove::new(Target::Cancelled, BacklogActor::User, Actor::User, true);
+    db.move_backlog_item(cancelled, &cancel).unwrap();
+    assert_eq!(
+        db.release_epic_migrations(&none).unwrap(),
+        [(cancel_ep, cancelled)]
+    );
+}
+
+fn integration_child(db: &mut Store) -> (i64, i64) {
+    let ep = epic(db);
+    db.record_epic_branch(ep, "demo", &format!("epic-x-{ep}"))
+        .unwrap();
+    let integration = child(db, ep, "Integrate", "code", &[]);
+    db.set_integration_item(ep, integration).unwrap();
+    (ep, integration)
+}
+
+#[test]
+fn a_new_child_holds_a_waiting_integration_child_and_leaves_a_lost_one_alone() {
+    let (mut db, _) = store();
+    let (ep, integration) = integration_child(&mut db);
+    let first = child(&mut db, ep, "First", "code", &[]);
+    assert_eq!(
+        db.backlog_item(integration).unwrap().deps,
+        vec![first],
+        "the backlog case still adds the edge"
+    );
+
+    let (ep, integration) = integration_child(&mut db);
+    assert!(matches!(
+        db.claim_epic_child(integration, 0, Actor::Tick).unwrap(),
+        EpicClaim::Claimed(_)
+    ));
+    let lost = BacklogMove::new(
+        Target::Blocked {
+            reason: BlockReason::TaskLost,
+            note: Some("task failed".to_owned()),
+        },
+        BacklogActor::Headwork,
+        Actor::Tick,
+        true,
+    );
+    db.move_backlog_item(integration, &lost).unwrap();
+    let late = child(&mut db, ep, "Late", "code", &[]);
+    assert_eq!(
+        db.backlog_item(integration).unwrap().deps,
+        Vec::<i64>::new(),
+        "a lost integration child takes no edge it would refuse"
+    );
+    let shape = ItemShape {
+        parent: Some(ep),
+        plan: ItemPlan {
+            task_kind: Some(EXPLORE_KIND.to_owned()),
+            brief: Some("Goal: re-plan".to_owned()),
+            ..ItemPlan::default()
+        },
+        ..ItemShape::default()
+    };
+    let added = db
+        .add_epic_replan(
+            &headwork_store::NewReplan {
+                epic: ep,
+                draft: &draft("Re-plan"),
+                shape: &shape,
+                reason: "lost",
+                causes: &[headwork_store::ReplanRow {
+                    item: late,
+                    event: None,
+                }],
+            },
+            |_, _| None,
+            Actor::Tick,
+        )
+        .unwrap();
+    assert!(
+        added.is_some(),
+        "the re-plan child is added, not rolled back"
+    );
+    assert_eq!(
+        db.backlog_item(integration).unwrap().deps,
+        Vec::<i64>::new()
+    );
+}
+
+#[test]
+fn an_epic_whose_only_started_child_lost_its_task_or_was_cancelled_still_counts_as_started() {
+    let (mut db, config) = store();
+    let ep = epic(&mut db);
+    let waiting = child(&mut db, ep, "Waiting", "code", &[]);
+    let explorer = child(&mut db, ep, "Re-plan", EXPLORE_KIND, &[]);
+    let t_explorer = started(&mut db, &config, "t-explore");
+    link(&mut db, explorer, t_explorer.id);
+    assert!(
+        !db.epic_started_part(ep).unwrap(),
+        "only an explore child ran"
+    );
+    let t_part = started(&mut db, &config, "t-part");
+    link(&mut db, waiting, t_part.id);
+    assert!(db.epic_started_part(ep).unwrap(), "in progress now");
+    let lost = BacklogMove::new(
+        Target::Blocked {
+            reason: BlockReason::TaskLost,
+            note: Some("task failed".to_owned()),
+        },
+        BacklogActor::Headwork,
+        Actor::Tick,
+        true,
+    );
+    db.move_backlog_item(waiting, &lost).unwrap();
+    let after = db.backlog_item(waiting).unwrap();
+    assert!(after.task.is_none(), "the link was cleared");
+    assert!(db.epic_started_part(ep).unwrap(), "it ever had a task");
+
+    let other = epic(&mut db);
+    let once = child(&mut db, other, "Once", "code", &[]);
+    let t_once = started(&mut db, &config, "t-once");
+    link(&mut db, once, t_once.id);
+    db.move_backlog_item(once, &lost).unwrap();
+    let cancel = BacklogMove::new(Target::Cancelled, BacklogActor::User, Actor::User, true);
+    db.move_backlog_item(once, &cancel).unwrap();
+    assert!(
+        db.epic_started_part(other).unwrap(),
+        "cancelled after a task ran"
+    );
+
+    let user_epic = epic(&mut db);
+    let by_hand = child(&mut db, user_epic, "By hand", "code", &[]);
+    let finish = BacklogMove::new(Target::Done, BacklogActor::User, Actor::User, true);
+    db.move_backlog_item(by_hand, &finish).unwrap();
+    assert!(
+        !db.epic_started_part(user_epic).unwrap(),
+        "a child marked done by hand ran no task"
+    );
+}
+
+#[test]
+fn a_done_child_of_a_cancelled_integration_epic_blocks_its_dependants_dep_cancelled() {
+    let (mut db, _) = store();
+    let e1 = epic(&mut db);
+    let e2 = epic(&mut db);
+    db.record_epic_branch(e2, "demo", "epic-e2").unwrap();
+    let b = child(&mut db, e2, "B", "code", &[]);
+    let finish = BacklogMove::new(Target::Done, BacklogActor::User, Actor::User, true);
+    db.move_backlog_item(b, &finish).unwrap();
+    let a = child(&mut db, e1, "A", "code", &[b]);
+    assert_eq!(
+        db.backlog_item(a).unwrap().draft.status,
+        BacklogStatus::Backlog,
+        "B is done and its epic runs"
+    );
+    let cancel = BacklogMove::new(Target::Cancelled, BacklogActor::User, Actor::User, true);
+    db.move_backlog_item(e2, &cancel).unwrap();
+    let blocked = db.backlog_item(a).unwrap().draft.status;
+    let block = blocked.block().unwrap();
+    assert_eq!(block.reason, BlockReason::DepCancelled);
+    assert_eq!(
+        block.note.as_deref(),
+        Some(format!("#{b} cancelled").as_str())
+    );
+}
+
+#[test]
+fn a_partial_holder_keeps_the_migration_slot_while_its_migration_is_on_the_epic_branch() {
+    let (mut db, config) = store();
+    let holder = |db: &mut Store, name: &str| {
+        let ep = epic(db);
+        db.record_epic_branch(ep, "demo", &format!("epic-{name}"))
+            .unwrap();
+        let item = child(db, ep, name, "code", &[]);
+        let t = started(db, &config, name);
+        link(db, item, t.id);
+        db.record_task_base(t.id, ep, &format!("epic-{name}"), None)
+            .unwrap();
+        db.set_adds_migration(t.id, true).unwrap();
+        assert_eq!(db.claim_epic_migration(ep, item).unwrap(), item);
+        let partial = BacklogMove::new(
+            Target::Blocked {
+                reason: BlockReason::Partial,
+                note: Some("partial".to_owned()),
+            },
+            BacklogActor::Headwork,
+            Actor::Tick,
+            true,
+        );
+        db.move_backlog_item(item, &partial).unwrap();
+        (ep, item)
+    };
+    let (merged_ep, merged) = holder(&mut db, "t-merged");
+    let (clear_ep, clear) = holder(&mut db, "t-clear");
+    assert_eq!(
+        db.done_migration_holders()
+            .unwrap()
+            .iter()
+            .map(|row| row.0)
+            .collect::<Vec<_>>(),
+        [merged_ep, clear_ep],
+        "a partial holder needs a verdict too"
+    );
+    let freed = db
+        .release_epic_migrations(&BTreeSet::from([clear_ep]))
+        .unwrap();
+    assert_eq!(freed, [(clear_ep, clear)]);
+    let slot = |db: &Store, ep| db.epic_branch(ep).unwrap().unwrap().migration_item;
+    assert_eq!(
+        slot(&db, merged_ep),
+        Some(merged),
+        "its migration is on the branch"
+    );
+    assert_eq!(slot(&db, clear_ep), None, "the branch adds none");
+}

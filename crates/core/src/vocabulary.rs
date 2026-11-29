@@ -527,6 +527,9 @@ text_enum!(
         ReviewUnstarted => "review-unstarted",
         /// A reviewer lead stops while its review has a ready node or a resolution waits on its verdict.
         ReviewUnfinished => "review-unfinished",
+        /// A part of an integration epic runs `gh pr merge` while its dependencies are not done or a second store migration
+        /// of the epic is in it, or opens its pull request against another branch than the epic's.
+        EpicMergeHold => "epic-merge-hold",
     }
 );
 
@@ -600,6 +603,12 @@ text_enum!(
         /// `epic-runner-error:pass`. It stands until a pass of that epic, or a whole pass, goes through, so it covers
         /// errors that repeat; a one-shot spawn failure shows as the child's `task_lost` block.
         EpicRunnerError => "epic-runner-error",
+        /// A part of an integration epic adds a store migration while another child holds the epic's one, key
+        /// `epic-migration-second:<task>`.
+        EpicMigrationSecond => "epic-migration-second",
+        /// A part of an integration epic reached `merged` while a dependency of its item was not done, key
+        /// `epic-merged-early:<task>`.
+        EpicMergedEarly => "epic-merged-early",
     }
 );
 

@@ -348,6 +348,13 @@ pub enum MoveVia {
     Analyze,
     /// The analysis is ready for the user's review: the analyzer ended, or (F2) the analyzer says so.
     Analysis,
+    /// The epic runner starts a child of an integration epic before its last dependency is done: that dependency's code
+    /// is done and in review (`docs/decisions/2026-11-29-epic-integration-branch.md`, point 4). The claim and the link of
+    /// the spawned task that follows both go through it.
+    EarlyStart,
+    /// The epic runner blocks a child in the backlog for a decision because its epic branch could not take the default
+    /// branch (a merge conflict, `docs/decisions/2026-11-29-epic-integration-branch.md`, point 11).
+    EpicSync,
 }
 
 /// What kind of move the guard allowed.
@@ -358,6 +365,8 @@ pub enum MoveKind {
     Add,
     /// Backlog to in progress.
     Start,
+    /// Blocked for `depends` to in progress, before the one dependency left is done ([`MoveVia::EarlyStart`]).
+    EarlyStart,
     /// In progress again, for a new task, after the old one ended.
     Relink,
     /// Blocked (task lost, partial) back to in progress.
@@ -528,9 +537,14 @@ const fn moved(from: Option<ItemStatus>, to: BacklogStatus, kind: MoveKind) -> I
 /// never moves the item again; everything else keeps both.
 fn with_effects(step: ItemMove) -> ItemMove {
     let (link, dates) = match (step.kind, &step.to) {
-        (MoveKind::Start | MoveKind::Relink | MoveKind::Respawn | MoveKind::Analyze, _) => {
-            (LinkEffect::Set, DateEffect::Keep)
-        }
+        (
+            MoveKind::Start
+            | MoveKind::EarlyStart
+            | MoveKind::Relink
+            | MoveKind::Respawn
+            | MoveKind::Analyze,
+            _,
+        ) => (LinkEffect::Set, DateEffect::Keep),
         (MoveKind::MergeFinish, _) => (LinkEffect::Keep, DateEffect::Stamp),
         (MoveKind::Finish | MoveKind::Cancel, _) => (LinkEffect::Clear, DateEffect::Stamp),
         (MoveKind::Unlink, BacklogStatus::Done) => (LinkEffect::Clear, DateEffect::Renote),
@@ -666,11 +680,16 @@ fn decide(
         Target::Backlog => to_backlog(from, actor, facts),
         Target::InProgress if facts.via == MoveVia::Analyze => analyze(from, actor, facts)
             .map(|()| moved(kind, BacklogStatus::InProgress, MoveKind::Analyze)),
+        Target::InProgress if facts.via == MoveVia::EarlyStart => early_start(from, actor, facts)
+            .map(|kind_of| moved(kind, BacklogStatus::InProgress, kind_of)),
         Target::InProgress => {
             start(from, actor, facts).map(|kind_of| moved(kind, BacklogStatus::InProgress, kind_of))
         }
         Target::Blocked { reason, note } if facts.via == MoveVia::Analysis => {
             analysis(from, *reason, note.as_ref(), actor, facts)
+        }
+        Target::Blocked { reason, note } if facts.via == MoveVia::EpicSync => {
+            epic_sync_block(from, *reason, note.as_ref(), actor)
         }
         Target::Blocked { reason, note } => {
             block(from, *reason, note.as_ref(), actor, facts.is_epic)
@@ -798,6 +817,52 @@ fn analyze(
     Ok(())
 }
 
+/// An early start ([`MoveVia::EarlyStart`]), headwork's only: the epic runner's claim moves an item blocked for
+/// `depends` from the backlog to in progress while no dependency is cancelled and at most one is not yet done, and its
+/// link then relinks the claimed item, in progress, to the spawned task whatever its dependencies. A respawn after a lost
+/// task ([`MoveKind::Respawn`], from blocked `task_lost` or `partial`) takes the same early step. Both need no live task
+/// on it and a project a task can work in. The store checks the rest (the dependency left is code-done) in the claim's
+/// transaction.
+fn early_start(
+    from: &BacklogStatus,
+    actor: BacklogActor,
+    facts: &MoveFacts<'_>,
+) -> Result<MoveKind, MoveRefusal> {
+    let kind = match from {
+        BacklogStatus::Blocked(Block {
+            reason: BlockReason::Depends,
+            before: ReturnTo::Backlog,
+            ..
+        }) if actor == BacklogActor::Headwork => MoveKind::EarlyStart,
+        BacklogStatus::Blocked(Block {
+            reason: BlockReason::TaskLost | BlockReason::Partial,
+            ..
+        }) if actor == BacklogActor::Headwork => MoveKind::Respawn,
+        BacklogStatus::InProgress if actor == BacklogActor::Headwork => MoveKind::Relink,
+        BacklogStatus::Blocked(_)
+        | BacklogStatus::InProgress
+        | BacklogStatus::Backlog
+        | BacklogStatus::Done
+        | BacklogStatus::Cancelled => {
+            return Err(not_allowed(actor, Some(from.kind()), &Target::InProgress));
+        }
+    };
+    if let Some(task) = facts.live_task {
+        return Err(MoveRefusal::TaskWorks(task.to_owned()));
+    }
+    if !facts.has_project {
+        return Err(MoveRefusal::NoProject);
+    }
+    if kind != MoveKind::Relink && (facts.open_dependencies > 1 || facts.cancelled_dependencies > 0)
+    {
+        return Err(MoveRefusal::Dependencies {
+            open: facts.open_dependencies,
+            cancelled: facts.cancelled_dependencies,
+        });
+    }
+    Ok(kind)
+}
+
 /// The analysis is ready for review: an in-progress item is blocked for a decision by headwork at its analyzer's end (the
 /// ending task is the one linked to it) or by the analyzer itself, the worker linked to it.
 fn analysis(
@@ -824,6 +889,35 @@ fn analysis(
             before: ReturnTo::InProgress,
         }),
         MoveKind::Analysis,
+    ))
+}
+
+/// An item in the backlog is blocked for a decision because its epic branch could not take the default branch
+/// ([`MoveVia::EpicSync`]), headwork's only.
+fn epic_sync_block(
+    from: &BacklogStatus,
+    reason: BlockReason,
+    note: Option<&String>,
+    actor: BacklogActor,
+) -> Result<ItemMove, MoveRefusal> {
+    if actor != BacklogActor::Headwork
+        || *from != BacklogStatus::Backlog
+        || reason != BlockReason::Decision
+    {
+        return Err(not_allowed(
+            actor,
+            Some(from.kind()),
+            &Target::Blocked { reason, note: None },
+        ));
+    }
+    Ok(moved(
+        Some(ItemStatus::Backlog),
+        BacklogStatus::Blocked(Block {
+            reason,
+            note: note.cloned(),
+            before: ReturnTo::Backlog,
+        }),
+        MoveKind::Block,
     ))
 }
 
@@ -958,7 +1052,9 @@ fn start(
 
 /// Who may block an item for which reason, by the status it is blocked from. headwork blocks an in-progress item for a
 /// lost or partial task, and an in-progress epic, and only an epic, for `decision` (the epic runner's churn cap,
-/// `docs/backlog.md`, section 13).
+/// `docs/backlog.md`, section 13); it blocks an item in the backlog for `depends` and `dep_cancelled` only. The one other
+/// block it makes, a backlog item for `decision` when its epic branch could not take the default branch, goes through
+/// [`MoveVia::EpicSync`], not through here.
 fn block_allowed(
     before: ReturnTo,
     reason: BlockReason,
@@ -975,7 +1071,9 @@ fn block_allowed(
         (ReturnTo::InProgress, A::Headwork) => {
             matches!(reason, R::TaskLost | R::Partial) || (is_epic && reason == R::Decision)
         }
-        (ReturnTo::Backlog, A::Headwork) => matches!(reason, R::Depends | R::DepCancelled),
+        (ReturnTo::Backlog, A::Headwork) => {
+            matches!(reason, R::Depends | R::DepCancelled)
+        }
         (ReturnTo::Backlog, A::Explorer) => matches!(reason, R::Depends),
         (ReturnTo::InProgress, A::Explorer) | (ReturnTo::Backlog, A::Worker) => {
             return Err(MoveRefusal::NotAllowed {

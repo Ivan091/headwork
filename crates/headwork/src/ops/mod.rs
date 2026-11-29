@@ -127,15 +127,25 @@ impl Env<'_> {
     ///
     /// Fails when the project is not configured or the template is bad.
     pub fn worktree_dir(&self, task: &Task, slug: &str) -> Result<PathBuf> {
-        let main_text = slashed(&self.main_path(task)?);
+        self.project_worktree_dir(self.project(task)?, slug)
+    }
+
+    /// The folder `project`'s `worktree_path` gives a worktree whose slug and branch are `slug`, for work that has no task
+    /// yet.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the template is bad.
+    pub fn project_worktree_dir(&self, project: &ProjectConfig, slug: &str) -> Result<PathBuf> {
+        let main_text = slashed(&self.home.expand(&project.main));
         let vars = TaskVars {
             slug,
             branch: slug,
             main: &main_text,
             worktree: "",
+            base: None,
         };
-        let template = &self.project(task)?.worktree_path;
-        Ok(self.home.expand(&vars.expand(template)?))
+        Ok(self.home.expand(&vars.expand(&project.worktree_path)?))
     }
 
     /// The shell that runs commands: `[machine] shell`, else Git Bash.
@@ -151,6 +161,12 @@ impl Env<'_> {
     /// Fails when the project left the config.
     pub fn worktrees(&self, task: &Task) -> Result<Worktrees> {
         Ok(Worktrees::new(self.shell(), self.main_path(task)?))
+    }
+
+    /// Runs git commands in `project`'s main checkout, for work that has no task yet.
+    #[must_use]
+    pub fn project_worktrees(&self, project: &ProjectConfig) -> Worktrees {
+        Worktrees::new(self.shell(), self.home.expand(&project.main))
     }
 }
 

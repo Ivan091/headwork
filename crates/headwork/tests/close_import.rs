@@ -119,6 +119,7 @@ macro_rules! env {
 
 fn spawn_task(w: &mut World, slug: &str, in_main: bool, keep: bool) -> (Task, Vec<Pumped>) {
     let request = SpawnRequest {
+        base: None,
         request: TaskRequest {
             project: ProjectName::new("demo").unwrap(),
             slug: Slug::new(slug).unwrap(),

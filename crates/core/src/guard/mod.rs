@@ -6,6 +6,7 @@
 
 pub mod ask;
 mod backlog_cli;
+mod epic_merge;
 pub mod grants;
 mod heavy;
 pub mod paths;
@@ -260,6 +261,26 @@ pub struct Scope {
     /// The session is an explorer (a task of kind `explore`): it changes no tracked file of its folder, and writes only
     /// the scratchpad and its `Writes:` paths.
     pub explorer: bool,
+    /// What the epic integration branch asks of this task's pull requests (`epic-merge-hold`).
+    pub epic_pr: EpicPr,
+}
+
+/// What the epic integration branch asks of a task's pull requests (rule `epic-merge-hold`).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum EpicPr {
+    /// The task is neither a part nor the integration child of an integration epic, or its facts were not asked for.
+    #[default]
+    NotEpic,
+    /// The epic facts could not be read: `gh pr merge` and `gh pr create` are both refused, with this error.
+    Unread(String),
+    /// A part, or the integration child, of an integration epic.
+    Part {
+        /// The branch the part opens its pull request against; `None` for the integration child, which targets the
+        /// default branch.
+        base: Option<String>,
+        /// Why `gh pr merge` is refused for the task, when it is.
+        hold: Option<String>,
+    },
 }
 
 impl Scope {
@@ -506,6 +527,9 @@ fn check_worker_command(
     if scope.explorer
         && let Some(decision) = check_explorer_pr(command)
     {
+        return decision;
+    }
+    if let Some(decision) = epic_merge::check_epic_pr(scope, command) {
         return decision;
     }
     if !scope.reviewer

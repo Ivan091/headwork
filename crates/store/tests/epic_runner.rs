@@ -224,7 +224,7 @@ fn the_facts_carry_kinds_projects_block_causes_and_counted_re_plans() {
     assert!(claimed(&db.claim_epic_child(a, 3, Actor::Tick).unwrap()));
     lose(&mut db, a);
     let facts = db
-        .epic_facts(ep, |project, _| {
+        .epic_facts(ep, false, |project, _| {
             (project != "demo").then(|| "elsewhere".to_owned())
         })
         .unwrap();
@@ -265,7 +265,9 @@ fn the_facts_carry_kinds_projects_block_causes_and_counted_re_plans() {
         .unwrap()
         .unwrap();
     assert_eq!(added.parent, Some(ep));
-    let facts = db.epic_facts(ep, |_, _| Some("never".to_owned())).unwrap();
+    let facts = db
+        .epic_facts(ep, false, |_, _| Some("never".to_owned()))
+        .unwrap();
     assert_eq!(facts.replans, 1);
     assert!(facts.children[0].block_replanned, "the cause is recorded");
     assert_eq!(facts.children[0].skip.as_deref(), Some("never"));
@@ -304,7 +306,7 @@ fn a_block_again_later_is_a_new_cause() {
     let a = child(&mut db, ep, "A", "code", &[]);
     assert!(claimed(&db.claim_epic_child(a, 3, Actor::Tick).unwrap()));
     lose(&mut db, a);
-    let first = db.epic_facts(ep, |_, _| None).unwrap().children[0].block_event;
+    let first = db.epic_facts(ep, false, |_, _| None).unwrap().children[0].block_event;
     let shape = replan_shape(ep);
     let replan = db
         .add_epic_replan(
@@ -328,7 +330,7 @@ fn a_block_again_later_is_a_new_cause() {
     let respawn = BacklogMove::new(Target::InProgress, BacklogActor::User, Actor::User, true);
     db.move_backlog_item(a, &respawn).unwrap();
     lose(&mut db, a);
-    let facts = db.epic_facts(ep, |_, _| None).unwrap();
+    let facts = db.epic_facts(ep, false, |_, _| None).unwrap();
     assert_ne!(facts.children[0].block_event, first);
     assert!(
         !facts.children[0].block_replanned,
@@ -357,7 +359,7 @@ fn the_churn_block_holds_the_epic_for_a_decision_and_clears_the_count() {
         .unwrap();
     let cancel = BacklogMove::new(Target::Cancelled, BacklogActor::User, Actor::User, true);
     db.move_backlog_item(replan.id, &cancel).unwrap();
-    assert_eq!(db.epic_facts(ep, |_, _| None).unwrap().replans, 1);
+    assert_eq!(db.epic_facts(ep, false, |_, _| None).unwrap().replans, 1);
     assert!(!db.epic_churn_blocked(ep).unwrap());
     let blocked = db.block_epic_churn(ep, 1, Actor::Tick).unwrap().unwrap();
     assert!(db.epic_churn_blocked(ep).unwrap(), "recorded by its event");
@@ -388,7 +390,7 @@ fn the_churn_block_holds_the_epic_for_a_decision_and_clears_the_count() {
     );
     db.move_backlog_item(ep, &unblock).unwrap();
     assert_eq!(
-        db.epic_facts(ep, |_, _| None).unwrap().replans,
+        db.epic_facts(ep, false, |_, _| None).unwrap().replans,
         0,
         "a fresh count"
     );
@@ -410,7 +412,7 @@ fn every_explore_child_the_runner_starts_counts_once_toward_the_churn_cap() {
         &db.claim_epic_child(planned, 3, Actor::Tick).unwrap()
     ));
     assert_eq!(
-        db.epic_facts(ep, |_, _| None).unwrap().replans,
+        db.epic_facts(ep, false, |_, _| None).unwrap().replans,
         1,
         "a planned explore child counts"
     );
@@ -435,7 +437,7 @@ fn every_explore_child_the_runner_starts_counts_once_toward_the_churn_cap() {
         &db.claim_epic_child(replan.id, 3, Actor::Tick).unwrap()
     ));
     assert_eq!(
-        db.epic_facts(ep, |_, _| None).unwrap().replans,
+        db.epic_facts(ep, false, |_, _| None).unwrap().replans,
         2,
         "a trigger's re-plan counts once, not again at its claim"
     );

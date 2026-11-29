@@ -52,7 +52,7 @@ Take the ready items (`backlog`, owner agent, analyzed or covered by a plan step
   merged, no fan-in. Group work that belongs together in an epic (`backlog_add` with `epic`, children with `parent`):
   the analyzer plans its children and the epic runner starts them as their dependencies finish, so they are not
   spawned by hand and need no wave of their own.
-- At most one store migration in flight per project (migration numbers collide).
+- At most one store migration in flight per project (migration numbers collide), outside an integration epic, which holds one for the whole epic (docs/backlog.md, section 16).
 - Sessions are uncapped unless a cap key (`[machine] max_workers`, a project's own) is set; the tick's `many-sessions`
   finding warns past 20 live ones, so keep a wave well under that. CPU and GPU work waits on the `[gates]` slots
   (`cpu` 3, `gpu` 2; `headwork gate run`, gated jobs): builds, renders and training share a wave only as far as those

@@ -88,6 +88,7 @@ fn the_tick_sees_a_pane_no_task_owns_in_the_real_host() {
                 exe: Path::new("headwork"),
             },
             slots: &headwork::ops::waiting::FakeSlots::default(),
+            branches: &headwork_adapters::branch_diff::FakeBranchDiff::new(),
         },
     );
     host.close_workspace(&workspace).unwrap();
@@ -172,6 +173,7 @@ fn workers_split_panes_and_take_them_away_in_the_real_host() {
     };
     let start = |store: &mut headwork_store::Store, slug: &str| {
         let request = SpawnRequest {
+            base: None,
             request: TaskRequest {
                 project: ProjectName::new("headwork-test").unwrap(),
                 slug: Slug::new(slug).unwrap(),
@@ -323,6 +325,7 @@ fn open_two(layout: &str) -> Vec<(String, Shape)> {
     };
     for slug in ["a", "b"] {
         let request = SpawnRequest {
+            base: None,
             request: TaskRequest {
                 project: ProjectName::new("headwork-test").unwrap(),
                 slug: Slug::new(slug).unwrap(),
@@ -489,6 +492,7 @@ fn a_lead_gets_a_workspace_and_its_part_a_tab_in_the_real_cmux() {
         &mut store,
         &env,
         &SpawnRequest {
+            base: None,
             request: request("lead"),
             brief: &brief,
             depends_on: None,
