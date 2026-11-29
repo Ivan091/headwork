@@ -525,7 +525,7 @@ fn important(store: &mut Store, task: TaskId, summary: &str) -> i64 {
         .move_review(review.id, ReviewTrigger::Start, false, false, Actor::Worker)
         .unwrap();
     let review = store
-        .set_review_target(review.id, None, "base", "head")
+        .set_review_target(review.id, None, "base", "head", Actor::Tick)
         .unwrap();
     let first = ready(
         &flow,

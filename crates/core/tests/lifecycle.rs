@@ -7,7 +7,7 @@
 
 use headwork_core::lifecycle::{
     CleanupFacts, CloseCause, CloseFacts, CloseGo, Dependency, FableGate, FinishFacts, MergePolicy,
-    MergeSource, ParkedFacts, PrEnd, SessionFacts, StartFacts, WorktreeEnd,
+    MergeSource, ParkedFacts, PrEnd, SessionFacts, SlotClaim, StartFacts, WorktreeEnd,
 };
 use headwork_core::{MachineMode, PartSlots, Refusal, TaskSnapshot, TaskState, Trigger, apply};
 use proptest::prelude::*;
@@ -15,6 +15,7 @@ use proptest::prelude::*;
 use TaskState as S;
 
 const FREE: StartFacts = StartFacts {
+    slot: SlotClaim::Worker,
     live_workers: 2,
     waiting_workers: 0,
     max_workers: Some(10),
@@ -799,6 +800,7 @@ fn start_facts() -> impl Strategy<Value = StartFacts> {
                 fable,
                 machine,
             )| StartFacts {
+                slot: SlotClaim::Worker,
                 live_workers,
                 waiting_workers,
                 max_workers,
@@ -1039,4 +1041,125 @@ fn the_analysis_unfinished_refusal_names_its_rule_and_the_way_out() {
     assert!(text.starts_with("analysis-unfinished:"), "{text}");
     assert!(text.contains("`analysis_finish`"), "{text}");
     assert!(text.contains("before `done`"), "{text}");
+}
+
+const REVIEW: StartFacts = StartFacts {
+    slot: SlotClaim::Review,
+    ..FREE
+};
+
+#[test]
+fn a_review_claim_skips_every_slot_cap() {
+    let crowded = StartFacts {
+        live_workers: 10,
+        waiting_workers: 4,
+        project_live: 3,
+        part_slots: Some(PartSlots {
+            live: 2,
+            max_parts: 2,
+        }),
+        ..REVIEW
+    };
+    assert_eq!(
+        headwork_core::lifecycle::check_start(&crowded),
+        Ok(()),
+        "a review part starts past every cap"
+    );
+    assert!(
+        apply(&task(S::Queued), &Trigger::Start(crowded)).is_ok(),
+        "the transition passes"
+    );
+    for facts in [
+        StartFacts {
+            live_workers: 10,
+            ..REVIEW
+        },
+        StartFacts {
+            live_workers: 7,
+            waiting_workers: 7,
+            ..REVIEW
+        },
+        StartFacts {
+            project_live: 3,
+            ..REVIEW
+        },
+        StartFacts {
+            part_slots: Some(PartSlots {
+                live: 2,
+                max_parts: 2,
+            }),
+            ..REVIEW
+        },
+    ] {
+        assert_eq!(
+            headwork_core::lifecycle::check_start(&facts),
+            Ok(()),
+            "{facts:?}"
+        );
+    }
+}
+
+#[test]
+fn a_review_claim_still_obeys_the_other_guards() {
+    assert_eq!(
+        refused_start(StartFacts {
+            machine: MachineMode::Parked,
+            ..REVIEW
+        }),
+        Refusal::MachineMode(MachineMode::Parked),
+        "parked"
+    );
+    assert_eq!(
+        refused_start(StartFacts {
+            machine: MachineMode::Parking,
+            ..REVIEW
+        }),
+        Refusal::MachineMode(MachineMode::Parking),
+        "parking"
+    );
+    assert_eq!(
+        refused_start(StartFacts {
+            dependency: Dependency::Waiting,
+            ..REVIEW
+        }),
+        Refusal::DependencyNotMerged,
+        "dependency"
+    );
+    assert_eq!(
+        refused_start(StartFacts {
+            fable: FableGate::Waiting,
+            ..REVIEW
+        }),
+        Refusal::FableNotAllowed,
+        "fable"
+    );
+    assert_eq!(
+        refused_start(StartFacts {
+            main_only_kind_busy: true,
+            ..REVIEW
+        }),
+        Refusal::MainOnlyKindBusy,
+        "main-only kind"
+    );
+}
+
+#[test]
+fn only_a_part_of_kind_review_claims_a_review_slot() {
+    use headwork_core::{REVIEW_KIND, TaskShape};
+    let part = TaskShape::Part { parent: 1_u32 };
+    for (kind, shape, expected) in [
+        (REVIEW_KIND, part, SlotClaim::Review),
+        (REVIEW_KIND, TaskShape::Plain, SlotClaim::Worker),
+        (REVIEW_KIND, TaskShape::Lead, SlotClaim::Worker),
+        ("task", part, SlotClaim::Worker),
+        ("explore", part, SlotClaim::Worker),
+        ("", part, SlotClaim::Worker),
+        ("Review", part, SlotClaim::Worker),
+    ] {
+        assert_eq!(
+            SlotClaim::for_task(kind, shape),
+            expected,
+            "{kind} {shape:?}"
+        );
+    }
 }

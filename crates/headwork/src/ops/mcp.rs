@@ -3006,13 +3006,15 @@ fn items<T: serde::de::DeserializeOwned>(args: &Value) -> Result<Vec<T>> {
 }
 
 /// The kind, main-checkout flag and model of a part: a part of an exploration explores too, on Sonnet unless told otherwise.
+/// A part never takes the `review` kind from its lead: only the review start creates review parts, which skip the queue.
 fn part_kind(
     lead: &Task,
     carries_go: bool,
     model: Option<Model>,
     models: &headwork_core::config::ModelsConfig,
 ) -> (String, bool, Option<Model>) {
-    let kind = if carries_go || lead.kind == headwork_core::EXPLORE_KIND {
+    let inherits = carries_go || lead.kind == headwork_core::EXPLORE_KIND;
+    let kind = if inherits && lead.kind != headwork_core::REVIEW_KIND {
         lead.kind.clone()
     } else {
         "task".to_owned()

@@ -811,7 +811,8 @@ pub struct LeadsConfig {
     /// New top-level tasks are leads. Off by default until the lead's placement and `part_spawn` are built
     /// (`docs/decisions.md`, 2026-11-21).
     pub enabled: bool,
-    /// At most this many live parts per lead at once; a part beyond it waits in the queue behind its lead. Absent or 0
+    /// At most this many live parts per lead at once; an ordinary part beyond it waits in the queue behind its lead, a review
+    /// part starts past it (`docs/decisions/2026-11-29-review-parts-skip-queue.md`). Absent or 0
     /// means no limit: a part then waits only for the machine and project slots.
     #[serde(
         deserialize_with = "deserialize_max_parts",

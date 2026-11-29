@@ -86,7 +86,13 @@ blocking. A closing task whose session ended frees its worker slot, and so does 
 or `OverflowFull` without `max_workers`; with it, `idle_overflow` absent means 4). `doctor` (check `config-keys`) warns while any of
 these keys is set, and the tick raises the standing finding `many-sessions` with a notice while more than `[watch] many_sessions` (20; 0
 is off) sessions are live; it refuses nothing (`docs/decisions/2026-11-26-gates-in-headwork.md`). With a cap set, queued tasks may start until all
-sessions reach `max_workers` plus `idle_overflow`, and an answered session works again at once, over the cap if need be. A session idle at its prompt in `in_review` (`[watch] idle_free_review_min`, 60) or `merged` (`idle_free_merged_min`, 30) that runs
+sessions reach `max_workers` plus `idle_overflow`, and an answered session works again at once, over the cap if need be. A review part
+(kind `review`, shape part) is the exception: `check_start` lets it in past `max_workers`, `idle_overflow`, the project cap and its lead's `max_parts`
+(`StartFacts.slot = SlotClaim::Review`, set by `Store::start_facts`), because its lead holds a slot while it waits on the part, so making it queue
+can deadlock, and it runs no builds (0 `gate-acquired` events: a gate holder is a running command, never a session waiting on a review, so
+gates cannot deadlock either). It still counts as a slot holder for every other task, so ordinary tasks wait while reviews run. A lead has at most one live
+review part (a respawn replaces the old part), so reviews add at most one session per lead under review: up to 2x `max_workers` on the machine.
+Machine mode, main-only kinds, dependencies and the Fable approval still apply to it (`docs/decisions/2026-11-29-review-parts-skip-queue.md`). A session idle at its prompt in `in_review` (`[watch] idle_free_review_min`, 60) or `merged` (`idle_free_merged_min`, 30) that runs
 nothing frees its slot the same way after at least that long (the screen is compared over two ticks): `sessions.idle_since`, migration 0025,
 event `session-idle`, standing finding `idle-slot` with a notice. Its next hook call takes the slot back, and the tick never closes it. A limit
 of 0 means that state gets only the ordinary `stuck` finding at `stuck_after_min`. A standing finding with a notice is told again after `[watch] retell_after_h` hours (6; per kind in `[watch.retell_after_h_by_rule]`; event `finding-told`), `board` and `status` list open findings, and a task the tick failed, interrupted or began closing on its own leaves a `source = "tick"` notice for the orchestrator's next prompt (`docs/decisions/2026-11-26-tick-tells-again.md`). The stuck check also covers `in_review`, `merged` and
@@ -139,7 +145,9 @@ R4 surfaces them: `board` prints a lead's open review under it (`Store::review_s
 `in review (level N)` (`review requested (level N)` before it starts), `doctor` validates every flow (check `flows`: a broken one fails while reviews are on, warns while
 off), and the built-in `plan` flow (target `files`) reviews plan documents; the event log carries `review-requested`,
 `review-start`, `review-node`, `review-deliver`, `review-resolve`, `review-verdict`, `review-answer`, `review-finish`,
-`review-cancel`, `review-fail`, `review-respawned` and `review-refused`. The planned live trial at each level remains. A reviewer part that dies is
+`review-cancel`, `review-fail`, `review-respawned`, `review-queued` and `review-refused`. `review-queued` is logged on the implementing lead once the
+reviewer part has left `queued` (from `set_review_target`, `record_review_respawn` or `start_task`), once per part, with `{review, part, queued_s}`:
+the seconds between the part's creation and its first move to `spawning`, 0 when it started at once (`Store::note_review_queued`). The planned live trial at each level remains. A reviewer part that dies is
 replaced once and then fails its review (`ops/review_watch.rs`, the tick stage `reviews`, finding `review-failed`; `docs/review-flows.md`, section 15).
 Explorations (`docs/decisions/2026-11-27-explore-kind.md`): kind `explore` (`EXPLORE_KIND`) is for audits and read-only research. Spawn
 refuses a top-level one whose brief has no `Writes:` path under `[hooks] brief_writable` (`explore-no-report`,

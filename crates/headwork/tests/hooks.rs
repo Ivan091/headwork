@@ -6157,7 +6157,7 @@ fn the_integration_child_is_held_while_another_child_or_an_important_finding_is_
         .unwrap();
     let review = w
         .store
-        .set_review_target(review.id, None, "base", "head")
+        .set_review_target(review.id, None, "base", "head", Actor::Tick)
         .unwrap();
     let nodes = ready(
         &flow,
