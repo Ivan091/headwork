@@ -1007,8 +1007,8 @@ branch adds a file there against its base (`task_bases.adds_migration`). The fir
 `epic-migration-second` and the merge hold above. The integration child renumbers the migration after the newest on master when
 master moved on, so it is never checked for migrations itself, a file a part's branch took from the default branch (one the default branch has already) is not the part's own, and its review diffs against the default branch, not the epic branch.
 The slot is released (`Store::release_epic_migrations`, run by the tick before the claims) only when the holder is cancelled,
-blocked `task_lost` or `partial` with no live task, or `done` while the epic branch itself adds no file in the migrations folder
-against `origin/<default>` (one per-epic read through the `BranchDiff` adapter, filtered as a part's is). A holder whose branch
+blocked `task_lost` with no live task, or `done` or blocked `partial` (its migration may have merged into the epic branch) while the epic branch itself adds no file in the migrations folder
+against `origin/<default>` (one per-epic read through the `BranchDiff` adapter, filtered as a part's is, after the tick's per-project fetch). A holder whose branch
 stops adding a migration while it is still open (a respawn, a merge commit whose three-dot diff is empty) keeps the slot, and a read
 that fails is a tick error that keeps it.
 

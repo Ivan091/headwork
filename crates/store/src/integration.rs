@@ -352,7 +352,8 @@ impl Store {
         )?)
     }
 
-    /// The epics whose migration slot a done item holds, with the epic branch to read: the `(epic, branch, project)` rows
+    /// The epics whose migration slot a done item or one blocked `partial` holds, with the epic branch to read: the
+    /// `(epic, branch, project)` rows
     /// [`Store::release_epic_migrations`] needs a verdict on.
     ///
     /// # Errors
@@ -364,17 +365,18 @@ impl Store {
             .prepare(
                 "SELECT e.epic_id, e.branch, e.project FROM epic_branches e
                  JOIN backlog_items b ON b.id = e.migration_item
-                 WHERE b.status = 'done' ORDER BY e.epic_id",
+                 WHERE b.status = 'done' OR (b.status = 'blocked' AND b.blocked_reason = 'partial') ORDER BY e.epic_id",
             )?
             .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
             .collect::<Result<_, _>>()?)
     }
 
     /// Frees the epic migration slot of every epic whose holder no longer needs it, and returns the `(epic, holder)` pairs
-    /// freed: the holder item is cancelled, or blocked `task_lost` or `partial` with no live task, or it is done and its
-    /// epic is in `branch_clear` (the epic branch itself adds no migration against the default branch, so none is in
-    /// flight). A holder that is not done keeps the slot while it runs, even when its branch adds nothing at the moment, and
-    /// a done holder keeps it until its migration is gone from the epic branch's diff.
+    /// freed: the holder item is cancelled, or blocked `task_lost` with no live task, or it is done or blocked `partial` (its
+    /// migration may have merged into the epic branch) and its epic is in `branch_clear` (the epic branch itself adds no
+    /// migration against the default branch, so none is in flight). A holder that is not done keeps the slot while it runs,
+    /// even when its branch adds nothing at the moment, and a done or partial holder keeps it until its migration is gone
+    /// from the epic branch's diff.
     ///
     /// # Errors
     ///
@@ -395,15 +397,24 @@ impl Store {
         let mut freed = Vec::new();
         for (epic, holder) in held {
             let item = load(&tx, holder)?;
-            let lost = item.draft.status.block().is_some_and(|block| {
-                matches!(block.reason, BlockReason::TaskLost | BlockReason::Partial)
-            }) && !item
-                .task
-                .as_ref()
-                .is_some_and(headwork_core::backlog::LinkedTask::is_live);
+            let merged_may_be_on_branch = item
+                .draft
+                .status
+                .block()
+                .is_some_and(|block| block.reason == BlockReason::Partial);
+            let lost = item
+                .draft
+                .status
+                .block()
+                .is_some_and(|block| block.reason == BlockReason::TaskLost)
+                && !item
+                    .task
+                    .as_ref()
+                    .is_some_and(headwork_core::backlog::LinkedTask::is_live);
             let release = match item.draft.status.kind() {
                 ItemStatus::Cancelled => true,
                 ItemStatus::Done => branch_clear.contains(&epic),
+                ItemStatus::Blocked if merged_may_be_on_branch => branch_clear.contains(&epic),
                 ItemStatus::Backlog | ItemStatus::InProgress | ItemStatus::Blocked => lost,
             };
             if release {

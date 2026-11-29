@@ -10,7 +10,8 @@ use std::collections::BTreeSet;
 use std::path::Path;
 
 use headwork_core::backlog::{
-    BacklogActor, BacklogDraft, BacklogStatus, ItemKind, ItemStatus, MoveVia, Target, parse,
+    BacklogActor, BacklogDraft, BacklogStatus, BlockReason, ItemKind, ItemStatus, MoveVia, Target,
+    parse,
 };
 use headwork_core::lifecycle::{MergePolicy, MergeSource, SessionFacts};
 use headwork_core::review::{Flow, Level, ReviewTrigger, ready};
@@ -749,7 +750,7 @@ fn a_new_child_holds_a_waiting_integration_child_and_leaves_a_lost_one_alone() {
     ));
     let lost = BacklogMove::new(
         Target::Blocked {
-            reason: headwork_core::backlog::BlockReason::TaskLost,
+            reason: BlockReason::TaskLost,
             note: Some("task failed".to_owned()),
         },
         BacklogActor::Headwork,
@@ -815,7 +816,7 @@ fn an_epic_whose_only_started_child_lost_its_task_or_was_cancelled_still_counts_
     assert!(db.epic_started_part(ep).unwrap(), "in progress now");
     let lost = BacklogMove::new(
         Target::Blocked {
-            reason: headwork_core::backlog::BlockReason::TaskLost,
+            reason: BlockReason::TaskLost,
             note: Some("task failed".to_owned()),
         },
         BacklogActor::Headwork,
@@ -868,6 +869,59 @@ fn a_done_child_of_a_cancelled_integration_epic_blocks_its_dependants_dep_cancel
     db.move_backlog_item(e2, &cancel).unwrap();
     let blocked = db.backlog_item(a).unwrap().draft.status;
     let block = blocked.block().unwrap();
-    assert_eq!(block.reason, headwork_core::backlog::BlockReason::DepCancelled);
-    assert_eq!(block.note.as_deref(), Some(format!("#{b} cancelled").as_str()));
+    assert_eq!(block.reason, BlockReason::DepCancelled);
+    assert_eq!(
+        block.note.as_deref(),
+        Some(format!("#{b} cancelled").as_str())
+    );
+}
+
+#[test]
+fn a_partial_holder_keeps_the_migration_slot_while_its_migration_is_on_the_epic_branch() {
+    let (mut db, config) = store();
+    let holder = |db: &mut Store, name: &str| {
+        let ep = epic(db);
+        db.record_epic_branch(ep, "demo", &format!("epic-{name}"))
+            .unwrap();
+        let item = child(db, ep, name, "code", &[]);
+        let t = started(db, &config, name);
+        link(db, item, t.id);
+        db.record_task_base(t.id, ep, &format!("epic-{name}"), None)
+            .unwrap();
+        db.set_adds_migration(t.id, true).unwrap();
+        assert_eq!(db.claim_epic_migration(ep, item).unwrap(), item);
+        let partial = BacklogMove::new(
+            Target::Blocked {
+                reason: BlockReason::Partial,
+                note: Some("partial".to_owned()),
+            },
+            BacklogActor::Headwork,
+            Actor::Tick,
+            true,
+        );
+        db.move_backlog_item(item, &partial).unwrap();
+        (ep, item)
+    };
+    let (merged_ep, merged) = holder(&mut db, "t-merged");
+    let (clear_ep, clear) = holder(&mut db, "t-clear");
+    assert_eq!(
+        db.done_migration_holders()
+            .unwrap()
+            .iter()
+            .map(|row| row.0)
+            .collect::<Vec<_>>(),
+        [merged_ep, clear_ep],
+        "a partial holder needs a verdict too"
+    );
+    let freed = db
+        .release_epic_migrations(&BTreeSet::from([clear_ep]))
+        .unwrap();
+    assert_eq!(freed, [(clear_ep, clear)]);
+    let slot = |db: &Store, ep| db.epic_branch(ep).unwrap().unwrap().migration_item;
+    assert_eq!(
+        slot(&db, merged_ep),
+        Some(merged),
+        "its migration is on the branch"
+    );
+    assert_eq!(slot(&db, clear_ep), None, "the branch adds none");
 }
