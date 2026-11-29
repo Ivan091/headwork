@@ -23,6 +23,8 @@ pub enum ReviewTrigger {
     Finish,
     /// The lead closed, or the user dropped the review part.
     Cancel,
+    /// The reviewer part died and could not be brought back.
+    Fail,
 }
 
 impl ReviewTrigger {
@@ -37,6 +39,7 @@ impl ReviewTrigger {
             Self::Answer => "answer",
             Self::Finish => "finish",
             Self::Cancel => "cancel",
+            Self::Fail => "fail",
         }
     }
 }
@@ -92,7 +95,7 @@ pub enum ReviewRefusal {
 /// `requested` → `running` → `delivered` → `rechecking`, and from there: `asking` while a dispute waits on the user,
 /// `delivered` again while a finding waits on the lead (a rejected fix, a finding the user kept), `running` when another
 /// round is due, else it stays `rechecking` until `finish`. `finish` also ends a delivered round with nothing in it.
-/// `cancel` ends any open review.
+/// `cancel` ends any open review, and so does `fail` when its reviewer part died for good.
 ///
 /// # Errors
 ///
@@ -107,8 +110,9 @@ pub const fn apply(
         trigger: trigger.name(),
     };
     match (from, trigger) {
-        (ReviewState::Done | ReviewState::Cancelled, _) => Err(wrong),
+        (ReviewState::Done | ReviewState::Cancelled | ReviewState::Failed, _) => Err(wrong),
         (_, ReviewTrigger::Cancel) => Ok(ReviewState::Cancelled),
+        (_, ReviewTrigger::Fail) => Ok(ReviewState::Failed),
         (ReviewState::Requested, ReviewTrigger::Start) => Ok(ReviewState::Running),
         (ReviewState::Running, ReviewTrigger::Deliver) => {
             if facts.round_complete {

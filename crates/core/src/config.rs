@@ -854,6 +854,9 @@ pub struct ReviewsConfig {
     pub max_round_findings: u32,
     /// At most this many findings delivered over every review of one task; the rest are listed. 0 is no cap.
     pub max_task_findings: u32,
+    /// A running or rechecking review whose reviewer part is interrupted or has no live session, and which made no node
+    /// progress for this many minutes, gets its reviewer respawned once, then fails. 0 never times out.
+    pub stall_after_min: u32,
 }
 
 impl ReviewsConfig {
@@ -874,6 +877,7 @@ impl Default for ReviewsConfig {
             floor: Severity::Doubt,
             max_round_findings: 20,
             max_task_findings: 40,
+            stall_after_min: 30,
         }
     }
 }

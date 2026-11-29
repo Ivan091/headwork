@@ -139,7 +139,8 @@ R4 surfaces them: `board` prints a lead's open review under it (`Store::review_s
 `in review (level N)` (`review requested (level N)` before it starts), `doctor` validates every flow (check `flows`: a broken one fails while reviews are on, warns while
 off), and the built-in `plan` flow (target `files`) reviews plan documents; the event log carries `review-requested`,
 `review-start`, `review-node`, `review-deliver`, `review-resolve`, `review-verdict`, `review-answer`, `review-finish`,
-`review-cancel` and `review-refused`. The planned live trial at each level remains.
+`review-cancel`, `review-fail`, `review-respawned` and `review-refused`. The planned live trial at each level remains. A reviewer part that dies is
+replaced once and then fails its review (`ops/review_watch.rs`, the tick stage `reviews`, finding `review-failed`; `docs/review-flows.md`, section 15).
 Explorations (`docs/decisions/2026-11-27-explore-kind.md`): kind `explore` (`EXPLORE_KIND`) is for audits and read-only research. Spawn
 refuses a top-level one whose brief has no `Writes:` path under `[hooks] brief_writable` (`explore-no-report`,
 `explore_report_check` in `core/src/guard/grants.rs`), the kind defaults to Opus (`ModelsConfig::for_kind`) and a silent close, and

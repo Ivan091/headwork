@@ -517,7 +517,7 @@ fn every_transition_and_guard() {
         round_due: true,
         ..facts()
     };
-    let table: [(S, T, ReviewFacts, Result<S, ReviewRefusal>); 24] = [
+    let table: [(S, T, ReviewFacts, Result<S, ReviewRefusal>); 33] = [
         (S::Requested, T::Start, facts(), Ok(S::Running)),
         (
             S::Requested,
@@ -605,6 +605,47 @@ fn every_transition_and_guard() {
             Err(ReviewRefusal::WrongState {
                 from: S::Cancelled,
                 trigger: "start",
+            }),
+        ),
+        (S::Requested, T::Fail, facts(), Ok(S::Failed)),
+        (S::Running, T::Fail, facts(), Ok(S::Failed)),
+        (S::Delivered, T::Fail, facts(), Ok(S::Failed)),
+        (S::Rechecking, T::Fail, facts(), Ok(S::Failed)),
+        (S::Asking, T::Fail, facts(), Ok(S::Failed)),
+        (
+            S::Done,
+            T::Fail,
+            facts(),
+            Err(ReviewRefusal::WrongState {
+                from: S::Done,
+                trigger: "fail",
+            }),
+        ),
+        (
+            S::Cancelled,
+            T::Fail,
+            facts(),
+            Err(ReviewRefusal::WrongState {
+                from: S::Cancelled,
+                trigger: "fail",
+            }),
+        ),
+        (
+            S::Failed,
+            T::Fail,
+            facts(),
+            Err(ReviewRefusal::WrongState {
+                from: S::Failed,
+                trigger: "fail",
+            }),
+        ),
+        (
+            S::Failed,
+            T::Cancel,
+            facts(),
+            Err(ReviewRefusal::WrongState {
+                from: S::Failed,
+                trigger: "cancel",
             }),
         ),
     ];
@@ -704,6 +745,7 @@ fn trigger() -> impl Strategy<Value = ReviewTrigger> {
         Just(ReviewTrigger::Answer),
         Just(ReviewTrigger::Finish),
         Just(ReviewTrigger::Cancel),
+        Just(ReviewTrigger::Fail),
     ]
 }
 
@@ -738,7 +780,10 @@ proptest! {
                     );
                 }
                 if before == ReviewState::Requested {
-                    prop_assert!(matches!(next, ReviewState::Running | ReviewState::Cancelled), "started out of order");
+                    prop_assert!(
+                        matches!(next, ReviewState::Running | ReviewState::Cancelled | ReviewState::Failed),
+                        "started out of order"
+                    );
                 }
                 state = next;
             }

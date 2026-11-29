@@ -510,3 +510,174 @@ fn late_commits_are_flagged_and_reset_when_the_next_round_starts() {
         "the next round starts clean"
     );
 }
+
+#[test]
+fn the_failed_state_migration_keeps_reviews_nodes_and_findings() {
+    let mut conn = rusqlite::Connection::open_in_memory().unwrap();
+    conn.pragma_update(None, "foreign_keys", true).unwrap();
+    let rebuild = headwork_store::MIGRATIONS
+        .iter()
+        .position(|sql| sql.contains("reviews_new"))
+        .unwrap();
+    for (number, sql) in headwork_store::MIGRATIONS.iter().take(rebuild).enumerate() {
+        conn.execute_batch(sql).unwrap();
+        conn.pragma_update(None, "user_version", i64::try_from(number + 1).unwrap())
+            .unwrap();
+    }
+    conn.execute(
+        "INSERT INTO projects (name, main_path, config_hash) VALUES ('demo', 'S:/demo', 'h')",
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO tasks (project, slug, kind, state, model, brief_path, queued_at, updated_at)
+         VALUES ('demo', 'lead', 'task', 'working', 'haiku', 'b.md', 'now', 'now')",
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO reviews (task_id, flow, level, state, requested_at, base_sha, head_sha, reviewed_sha, late_commits, round)
+         VALUES (1, 'code', 2, 'rechecking', '2026-11-29T10:00:00.000Z', 'b', 'h', 'h', 1, 2)",
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO review_nodes (review_id, round, node, state) VALUES (1, 1, 'bugs', 'done')",
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO review_findings (review_id, round, node, severity, summary, scenario, resolution)
+         VALUES (1, 1, 'bugs', 'important', 's', 'x', 'open')",
+        [],
+    )
+    .unwrap();
+    headwork_store::migrate(&mut conn).unwrap();
+    let violations: i64 = conn
+        .query_row("SELECT COUNT(*) FROM pragma_foreign_key_check", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    assert_eq!(violations, 0, "every foreign key holds");
+    let row: (String, i64, i64, String, i64) = conn
+        .query_row(
+            "SELECT state, round, late_commits, reviewed_sha, respawns FROM reviews WHERE id = 1",
+            [],
+            |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                ))
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        row,
+        ("rechecking".to_owned(), 2, 1, "h".to_owned(), 0),
+        "the review kept its columns"
+    );
+    for (table, want) in [("review_nodes", 1_i64), ("review_findings", 1)] {
+        let n: i64 = conn
+            .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(n, want, "{table} kept");
+    }
+    conn.execute("UPDATE reviews SET state = 'failed' WHERE id = 1", [])
+        .unwrap();
+    let indexes: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name IN ('reviews_task', 'reviews_part')",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(indexes, 2, "both indexes are back");
+}
+
+#[test]
+fn a_respawn_swaps_the_part_counts_and_logs_and_a_failed_review_finishes() {
+    let (mut store, task) = store_with_task();
+    let review = store
+        .request_review(task, "code", Level::Standard, "", Actor::Hook)
+        .unwrap();
+    let respawned = store
+        .record_review_respawn(review.id, task, Actor::Tick)
+        .unwrap();
+    assert_eq!(
+        (respawned.part_id, respawned.respawns, respawned.state),
+        (Some(task), 1, ReviewState::Requested),
+        "{respawned:?}"
+    );
+    let events = store
+        .events(EventFilter {
+            task: Some(task),
+            limit: 100,
+        })
+        .unwrap();
+    assert!(
+        events.iter().any(|event| event.kind == "review-respawned"),
+        "logged"
+    );
+    let failed = store
+        .move_review(review.id, ReviewTrigger::Fail, false, false, Actor::Tick)
+        .unwrap();
+    assert_eq!(failed.state, ReviewState::Failed, "failed");
+    assert!(failed.finished_at.is_some(), "finished_at set");
+    assert!(store.open_review(task).unwrap().is_none(), "no longer open");
+}
+
+#[test]
+fn a_respawn_forgets_running_nodes_and_keeps_done_nodes_and_findings() {
+    let (mut store, task) = store_with_task();
+    let review = store
+        .request_review(task, "code", Level::Standard, "", Actor::Hook)
+        .unwrap();
+    let review = store
+        .move_review(review.id, ReviewTrigger::Start, false, false, Actor::Worker)
+        .unwrap();
+    let done = Instance {
+        node: NodeId::new("correctness").unwrap(),
+        item: 0,
+    };
+    let running = Instance {
+        node: NodeId::new("tests").unwrap(),
+        item: 0,
+    };
+    store
+        .take_review_nodes(&review, &[done.clone(), running.clone()])
+        .unwrap();
+    let ids = store
+        .finish_review_node(
+            &review,
+            &done,
+            NodeState::Done,
+            &[finding("race")],
+            &[],
+            Actor::Worker,
+        )
+        .unwrap();
+    store
+        .record_review_respawn(review.id, task, Actor::Tick)
+        .unwrap();
+    let progress = store.review_progress(&review).unwrap();
+    assert_eq!(
+        progress.instances.get(&done),
+        Some(&NodeState::Done),
+        "a done node stays"
+    );
+    assert_eq!(
+        progress.instances.get(&running),
+        None,
+        "a running node is forgotten, so the new reviewer takes it again"
+    );
+    assert_eq!(
+        store.review_findings(review.id).unwrap().len(),
+        ids.len(),
+        "findings stay"
+    );
+}

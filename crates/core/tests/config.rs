@@ -1179,3 +1179,21 @@ fn base_expands_to_the_task_base_or_head() {
         "a base"
     );
 }
+
+#[test]
+fn the_review_stall_window_defaults_to_thirty_minutes_and_zero_never_times_out() {
+    let base = "[machine]\nhost = \"wmux\"\n";
+    let config = Config::parse(base, "minimal").unwrap();
+    assert_eq!(config.reviews.stall_after_min, 30, "default");
+    let set = format!("{base}\n[reviews]\nstall_after_min = 0\n");
+    assert_eq!(
+        Config::parse(&set, "set").unwrap().reviews.stall_after_min,
+        0,
+        "zero turns the time-out off"
+    );
+    for bad in ["stall_after_min = -1", "stall_after_min = \"soon\""] {
+        let text = format!("{base}\n[reviews]\n{bad}\n");
+        let error = Config::parse(&text, "bad").unwrap_err();
+        assert!(matches!(error, ConfigError::Parse { .. }), "{bad}: {error}");
+    }
+}

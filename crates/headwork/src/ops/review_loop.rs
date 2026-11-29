@@ -6,6 +6,7 @@
 
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
+use std::path::Path;
 
 use anyhow::{Result, bail};
 use headwork_core::review::{
@@ -227,18 +228,47 @@ fn target_of(
     narrowed: bool,
 ) -> Result<ReviewTarget> {
     let dir = env.task_dir(part)?;
+    target_in(env, part, &dir, review, loaded, narrowed)
+}
+
+/// What a replacement reviewer's round reviews: the target [`target_of`] gives the running part, with the checkout at
+/// `dir` and the narrowing the round's progress says.
+///
+/// # Errors
+///
+/// Fails when the store or the flow does, or when the round's changed files cannot be read.
+pub(super) fn respawn_target(
+    store: &Store,
+    env: &Env<'_>,
+    task: &Task,
+    dir: &Path,
+    review: &ReviewRow,
+    loaded: &LoadedFlow,
+) -> Result<ReviewTarget> {
+    let narrowed = progress_of(store, env, loaded, review)?.active.is_some();
+    target_in(env, task, dir, review, loaded, narrowed)
+}
+
+fn target_in(
+    env: &Env<'_>,
+    task: &Task,
+    dir: &Path,
+    review: &ReviewRow,
+    loaded: &LoadedFlow,
+    narrowed: bool,
+) -> Result<ReviewTarget> {
     let (Some(base), Some(head)) = (review.base_sha.clone(), review.head_sha.clone()) else {
         bail!("review {} has no pinned commits", review.id);
     };
     let round_base = review.round_base_sha.clone().filter(|_| narrowed);
     let fixes_only = round_base.is_some();
-    let worktrees = env.worktrees(part)?;
+    let worktrees = env.worktrees(task)?;
     let (base, changed) = if let Some(round_base) = round_base {
-        let changed = worktrees.changed_files(&dir, &round_base, &head)?;
+        let changed = worktrees.changed_files(dir, &round_base, &head)?;
         (round_base, changed)
     } else {
         let changed = worktrees
-            .changed_files(&dir, &base, &head)
+            .changed_files(dir, &base, &head)
             .unwrap_or_default();
         (base, changed)
     };
@@ -246,7 +276,7 @@ fn target_of(
         kind: loaded.flow.target(),
         base,
         head,
-        worktree: slashed(&dir),
+        worktree: slashed(dir),
         changed,
         fixes_only,
     })
@@ -899,7 +929,8 @@ fn after_recheck(store: &Store, review: ReviewRow) -> Result<Step> {
         ReviewState::Requested
         | ReviewState::Rechecking
         | ReviewState::Done
-        | ReviewState::Cancelled => (
+        | ReviewState::Cancelled
+        | ReviewState::Failed => (
             Vec::new(),
             None,
             "Everything is settled: call `review_finish`.".to_owned(),
@@ -1054,7 +1085,8 @@ pub fn reviewer_busy(store: &Store, env: &Env<'_>, part: &Task) -> Result<bool> 
         | ReviewState::Delivered
         | ReviewState::Asking
         | ReviewState::Done
-        | ReviewState::Cancelled => Ok(false),
+        | ReviewState::Cancelled
+        | ReviewState::Failed => Ok(false),
     }
 }
 
@@ -1065,6 +1097,6 @@ const fn state_hint(state: ReviewState) -> &'static str {
         ReviewState::Delivered => "the implementing lead answers with `review_resolve`",
         ReviewState::Rechecking => "re-check the answers with `review_verdict`",
         ReviewState::Asking => "the user answers the dispute ask",
-        ReviewState::Done | ReviewState::Cancelled => "it is over",
+        ReviewState::Done | ReviewState::Cancelled | ReviewState::Failed => "it is over",
     }
 }

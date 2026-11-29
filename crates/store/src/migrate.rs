@@ -41,6 +41,7 @@ pub const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0033_task_epic.sql"),
     include_str!("../migrations/0034_epic_replans.sql"),
     include_str!("../migrations/0035_epic_integration.sql"),
+    include_str!("../migrations/0036_review_failed.sql"),
 ];
 
 /// Applies the migrations the database lacks, each in its own immediate transaction.
