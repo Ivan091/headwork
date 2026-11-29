@@ -1,9 +1,11 @@
 //! The night runner (the night list decision in `docs/decisions`) against a temporary home, the fake host and an in-process
-//! store: a pump starts the flagged, analyzed items only while night is on, up to `[night] max_running`, and a start that
-//! fails clears the flag.
+//! store: a pump starts the flagged, analyzed items only while night is on (the window or the switch), as headwork, up to
+//! `[night] max_running` and `[watch] many_sessions`, each after a claim; a start that fails after its claim blocks the
+//! item `task_lost` and keeps the flag, and a claim no task took is blocked by a later pass.
 
 #![expect(
     clippy::unwrap_used,
+    clippy::panic,
     reason = "tests fail loudly on an unexpected error"
 )]
 
@@ -15,11 +17,11 @@ use headwork::ops::Env;
 use headwork::ops::spawn::{Pumped, pump};
 use headwork_adapters::host::fake::FakeHost;
 use headwork_core::backlog::{
-    BacklogActor, BacklogDraft, BacklogOwner, BacklogStatus, ItemKind, Target,
+    BacklogActor, BacklogDraft, BacklogOwner, BacklogStatus, BlockReason, ItemKind, MoveVia, Target,
 };
 use headwork_core::night::NightSwitch;
 use headwork_core::{Actor, Config, MachineMode};
-use headwork_store::{BacklogEdit, ItemPlan, ItemShape, Store};
+use headwork_store::{BacklogEdit, BacklogMove, ItemPlan, ItemShape, NightClaim, Store};
 
 const EXE: &str = "S:/bin/headwork.exe";
 
@@ -43,6 +45,10 @@ fn git(dir: &Path, args: &[&str]) {
 }
 
 fn world(night: &str) -> World {
+    world_with(night, true)
+}
+
+fn world_with(night: &str, plan_folder: bool) -> World {
     let dir = tempfile::tempdir().unwrap();
     let dir_text = dir.path().display().to_string().replace('\\', "/");
     let main = dir.path().join("demo");
@@ -57,8 +63,13 @@ fn world(night: &str) -> World {
     git(&main, &["push", "-q", "origin", "master"]);
     git(&main, &["fetch", "-q", "origin"]);
     let main_text = main.display().to_string().replace('\\', "/");
+    let hooks = if plan_folder {
+        format!("[hooks]\nbrief_writable = [\"{dir_text}/notes\"]\n\n")
+    } else {
+        String::new()
+    };
     let text = format!(
-        "[machine]\nhost = \"wmux\"\n\n[hooks]\nbrief_writable = [\"{dir_text}/notes\"]\n\n\
+        "[machine]\nhost = \"wmux\"\n\n{hooks}\
          [epics]\nintegration = false\n\n[project.demo]\nmain = \"{main_text}\"\n\
          worktree_new = \"builtin\"\nworktree_remove = \"builtin\"\nworktree_path = \"{{main}}-{{slug}}\"\n\
          deliver = \"pr\"\nmerge = \"deliver\"\nallowed_repos = [\"acme/demo\"]\n\n{night}"
@@ -97,25 +108,36 @@ fn draft(text: &str) -> BacklogDraft {
 
 impl World {
     fn pump(&mut self) -> Vec<Pumped> {
+        self.pump_as(Actor::Tick)
+    }
+
+    fn pump_as(&mut self, actor: Actor) -> Vec<Pumped> {
         let env = Env {
             home: &self.home,
             config: &self.config,
             host: &self.host,
             exe: Path::new(EXE),
-            actor: Actor::Tick,
+            actor,
         };
         pump(&mut self.store, &env).unwrap()
     }
 
     fn flagged(&mut self, text: &str, analyzed: bool) -> i64 {
+        self.add(&draft(text), ItemKind::Item, analyzed)
+    }
+
+    fn add(&mut self, draft: &BacklogDraft, kind: ItemKind, analyzed: bool) -> i64 {
         let id = self
             .store
             .add_backlog_item_shaped(
-                &draft(text),
+                draft,
                 Actor::Orchestrator,
                 BacklogActor::Orchestrator,
                 None,
-                &ItemShape::default(),
+                &ItemShape {
+                    kind: Some(kind),
+                    ..ItemShape::default()
+                },
             )
             .unwrap()
             .id;
@@ -132,6 +154,50 @@ impl World {
         }
         self.set_flag(id, true);
         id
+    }
+
+    /// Puts item `id` where an analyzer leaves it: in progress, then blocked `decision` by a move of kind `analysis`.
+    fn in_review(&mut self, id: i64) {
+        self.store
+            .move_backlog_item(
+                id,
+                &BacklogMove::new(Target::InProgress, BacklogActor::User, Actor::User, true)
+                    .with_via(MoveVia::Spawn),
+            )
+            .unwrap();
+        self.store
+            .move_backlog_item(
+                id,
+                &BacklogMove::new(
+                    Target::Blocked {
+                        reason: BlockReason::Decision,
+                        note: Some("analysis ready".to_owned()),
+                    },
+                    BacklogActor::User,
+                    Actor::User,
+                    true,
+                ),
+            )
+            .unwrap();
+        self.store
+            .append_event(
+                Actor::Worker,
+                None,
+                None,
+                "backlog-moved",
+                &serde_json::json!({ "item": id, "to": "blocked", "kind": "analysis" }),
+            )
+            .unwrap();
+    }
+
+    fn backdate_moves(&self, id: i64) {
+        let conn = rusqlite::Connection::open(self.home.root().join("state.db")).unwrap();
+        conn.execute(
+            "UPDATE events SET at = '2000-01-01T00:00:00.000Z' WHERE type = 'backlog-moved'
+             AND json_extract(data, '$.item') = ?1",
+            [id],
+        )
+        .unwrap();
     }
 
     fn set_flag(&mut self, id: i64, on: bool) {
@@ -167,6 +233,10 @@ impl World {
 
 const WINDOW_OFF: &str = "[night]\nfrom_hour = 3\nuntil_hour = 3\nmax_running = 2\n";
 
+fn local_hour() -> u8 {
+    Store::open_in_memory().unwrap().local_hour().unwrap()
+}
+
 #[test]
 fn a_flagged_analyzed_item_starts_while_the_switch_is_on_and_not_while_it_is_off() {
     let mut w = world(WINDOW_OFF);
@@ -190,6 +260,33 @@ fn a_flagged_analyzed_item_starts_while_the_switch_is_on_and_not_while_it_is_off
 }
 
 #[test]
+fn the_configured_window_starts_an_item_without_a_switch_and_a_closed_one_does_not() {
+    let hour = local_hour();
+    let open = format!(
+        "[night]\nfrom_hour = {hour}\nuntil_hour = {}\nmax_running = 2\n",
+        (hour + 2) % 24
+    );
+    let mut w = world(&open);
+    let id = w.flagged("Window work", true);
+    assert_eq!(w.store.night_switch().unwrap(), None, "no switch");
+    w.pump();
+    assert_eq!(
+        w.status(id),
+        BacklogStatus::InProgress,
+        "the window is open"
+    );
+    let closed = format!(
+        "[night]\nfrom_hour = {}\nuntil_hour = {}\nmax_running = 2\n",
+        (hour + 2) % 24,
+        (hour + 3) % 24
+    );
+    let mut w = world(&closed);
+    let id = w.flagged("Not yet", true);
+    w.pump();
+    assert_eq!(w.status(id), BacklogStatus::Backlog, "the window is closed");
+}
+
+#[test]
 fn an_unflagged_or_unanalyzed_item_is_left_alone() {
     let mut w = world(WINDOW_OFF);
     w.store.set_night_switch(NightSwitch::On, 7).unwrap();
@@ -200,6 +297,79 @@ fn an_unflagged_or_unanalyzed_item_is_left_alone() {
     assert_eq!(w.status(raw), BacklogStatus::Backlog);
     assert_eq!(w.status(plain), BacklogStatus::Backlog);
     assert!(w.events("night-started").is_empty(), "nothing started");
+}
+
+#[test]
+fn an_item_of_a_project_headwork_does_not_run_is_left_alone() {
+    let mut w = world(WINDOW_OFF);
+    w.store.set_night_switch(NightSwitch::On, 7).unwrap();
+    let id = w.add(
+        &BacklogDraft {
+            project: "elsewhere".to_owned(),
+            ..draft("Foreign work")
+        },
+        ItemKind::Item,
+        true,
+    );
+    assert!(w.pump().is_empty(), "nothing starts");
+    let item = w.store.backlog_item(id).unwrap();
+    assert_eq!(item.draft.status, BacklogStatus::Backlog);
+    assert!(item.night_ok, "the flag stays");
+    assert!(w.events("night-start-failed").is_empty(), "never claimed");
+}
+
+#[test]
+fn an_item_in_review_is_approved_and_started() {
+    let mut w = world(WINDOW_OFF);
+    w.store.set_night_switch(NightSwitch::On, 7).unwrap();
+    let id = w.flagged("Reviewed work", true);
+    w.in_review(id);
+    assert!(w.store.analysis_blocked(id).unwrap(), "in review");
+    let lines = w.pump();
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    let item = w.store.backlog_item(id).unwrap();
+    assert_eq!(item.draft.status, BacklogStatus::InProgress);
+    assert!(item.task.is_some(), "linked to its task");
+    assert_eq!(w.events("night-started").len(), 1);
+}
+
+#[test]
+fn an_epic_moves_to_in_progress_and_no_task_is_named_for_it() {
+    let mut w = world(WINDOW_OFF);
+    w.store.set_night_switch(NightSwitch::On, 7).unwrap();
+    let id = w.add(&draft("Night epic"), ItemKind::Epic, true);
+    w.pump();
+    assert_eq!(w.status(id), BacklogStatus::InProgress);
+    let started = w.events("night-started");
+    assert_eq!(started.len(), 1, "{started:?}");
+    assert_eq!(started[0]["item"], serde_json::json!(id));
+    assert!(started[0]["task"].is_null(), "{started:?}");
+}
+
+#[test]
+fn a_pump_run_by_a_worker_still_starts_items_as_headwork() {
+    let mut w = world(WINDOW_OFF);
+    w.store.set_night_switch(NightSwitch::On, 7).unwrap();
+    let plain = w.flagged("Worker pumped", true);
+    let reviewed = w.flagged("Worker pumped review", true);
+    w.in_review(reviewed);
+    w.pump_as(Actor::Worker);
+    assert_eq!(w.status(plain), BacklogStatus::InProgress);
+    assert_eq!(w.status(reviewed), BacklogStatus::InProgress);
+    assert!(w.events("night-start-failed").is_empty(), "nothing refused");
+    let claims: Vec<serde_json::Value> = w
+        .events("backlog-moved")
+        .into_iter()
+        .filter(|data| data["to"] == "in_progress")
+        .collect();
+    for id in [plain, reviewed] {
+        assert!(
+            claims
+                .iter()
+                .any(|data| data["item"] == id && data["actor"] == "headwork"),
+            "{claims:?}"
+        );
+    }
 }
 
 #[test]
@@ -244,13 +414,31 @@ fn max_running_bounds_the_flagged_items_in_progress_and_a_done_one_frees_a_slot(
         Some("done for the test"),
     )
     .unwrap();
+    assert!(
+        !w.store.backlog_item(ids[0]).unwrap().night_ok,
+        "a cancel clears the flag"
+    );
     w.pump();
     assert_eq!(w.status(ids[2]), BacklogStatus::InProgress);
     assert_eq!(w.events("night-started").len(), 3);
 }
 
 #[test]
-fn a_start_that_fails_clears_the_flag_and_logs_why() {
+fn many_sessions_bounds_the_starts_of_a_pass() {
+    let mut w = world(&format!("{WINDOW_OFF}\n[watch]\nmany_sessions = 1\n"));
+    w.store.set_night_switch(NightSwitch::On, 7).unwrap();
+    let ids: Vec<i64> = (1..=3)
+        .map(|n| w.flagged(&format!("Roomy item {n}"), true))
+        .collect();
+    w.pump();
+    assert_eq!(w.status(ids[0]), BacklogStatus::InProgress);
+    assert_eq!(w.status(ids[1]), BacklogStatus::Backlog);
+    assert_eq!(w.status(ids[2]), BacklogStatus::Backlog);
+    assert_eq!(w.events("night-started").len(), 1);
+}
+
+#[test]
+fn a_plan_that_does_not_parse_is_never_claimed() {
     let mut w = world(WINDOW_OFF);
     w.store.set_night_switch(NightSwitch::On, 7).unwrap();
     let id = w.flagged("Broken plan", true);
@@ -269,7 +457,30 @@ fn a_start_that_fails_clears_the_flag_and_logs_why() {
         .unwrap();
     w.pump();
     let item = w.store.backlog_item(id).unwrap();
-    assert!(!item.night_ok, "the flag is cleared");
+    assert_eq!(item.draft.status, BacklogStatus::Backlog);
+    assert!(item.night_ok, "the flag stays");
+    assert!(w.events("night-start-failed").is_empty(), "never claimed");
+}
+
+#[test]
+fn a_start_that_fails_after_the_claim_blocks_task_lost_keeps_the_flag_and_logs_why() {
+    let mut w = world_with(WINDOW_OFF, false);
+    w.store.set_night_switch(NightSwitch::On, 7).unwrap();
+    let id = w.flagged("No plan folder", true);
+    w.pump();
+    let item = w.store.backlog_item(id).unwrap();
+    let Some(block) = item.draft.status.block() else {
+        panic!("blocked: {:?}", item.draft.status);
+    };
+    assert_eq!(block.reason, BlockReason::TaskLost);
+    assert!(
+        block
+            .note
+            .as_deref()
+            .is_some_and(|note| note.contains("brief_writable")),
+        "{block:?}"
+    );
+    assert!(item.night_ok, "the flag stays");
     let failed = w.events("night-start-failed");
     assert_eq!(failed.len(), 1, "{failed:?}");
     assert_eq!(failed[0]["item"], serde_json::json!(id));
@@ -280,6 +491,46 @@ fn a_start_that_fails_clears_the_flag_and_logs_why() {
         "{failed:?}"
     );
     w.pump();
-    assert_eq!(w.events("night-start-failed").len(), 1, "tried once");
+    assert_eq!(
+        w.events("night-start-failed").len(),
+        1,
+        "a blocked item is not tried again"
+    );
     assert_eq!(item.kind, ItemKind::Item);
+}
+
+#[test]
+fn the_claim_refuses_a_second_claim_and_one_past_max_running() {
+    let mut w = world(WINDOW_OFF);
+    let first = w.flagged("Claimed once", true);
+    let second = w.flagged("Over the limit", true);
+    let claim = w.store.claim_night_item(first, 1, Actor::Tick).unwrap();
+    assert!(matches!(claim, NightClaim::Claimed(_)), "{claim:?}");
+    assert_eq!(w.status(first), BacklogStatus::InProgress);
+    let again = w.store.claim_night_item(first, 0, Actor::Tick).unwrap();
+    assert!(matches!(again, NightClaim::Skipped(_)), "{again:?}");
+    let over = w.store.claim_night_item(second, 1, Actor::Tick).unwrap();
+    assert!(matches!(over, NightClaim::Skipped(_)), "{over:?}");
+    assert_eq!(w.status(second), BacklogStatus::Backlog);
+    let unlimited = w.store.claim_night_item(second, 0, Actor::Tick).unwrap();
+    assert!(matches!(unlimited, NightClaim::Claimed(_)), "{unlimited:?}");
+}
+
+#[test]
+fn a_claim_no_task_took_is_blocked_task_lost_by_the_next_pass() {
+    let mut w = world(WINDOW_OFF);
+    let id = w.flagged("Cut off", true);
+    let claim = w.store.claim_night_item(id, 0, Actor::Tick).unwrap();
+    assert!(matches!(claim, NightClaim::Claimed(_)), "{claim:?}");
+    w.pump();
+    assert_eq!(w.status(id), BacklogStatus::InProgress, "inside the grace");
+    w.backdate_moves(id);
+    w.pump();
+    let item = w.store.backlog_item(id).unwrap();
+    let Some(block) = item.draft.status.block() else {
+        panic!("blocked: {:?}", item.draft.status);
+    };
+    assert_eq!(block.reason, BlockReason::TaskLost);
+    assert_eq!(block.note.as_deref(), Some("claimed but never linked"));
+    assert!(item.night_ok, "the flag stays");
 }

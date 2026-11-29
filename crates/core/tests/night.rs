@@ -1,6 +1,8 @@
-//! The night trigger: the window across midnight, inside a day, empty, and the switch over both.
+//! The night trigger: the window across midnight, inside a day, empty, and the switch over both; and the moves that end
+//! an item's night approval.
 
-use headwork_core::night::{NightSwitch, night_active};
+use headwork_core::backlog::MoveKind;
+use headwork_core::night::{NightSwitch, ends_night_approval, night_active};
 
 #[test]
 fn the_window_and_the_switch_decide_whether_night_is_on() {
@@ -37,4 +39,29 @@ fn the_switch_reads_and_prints_its_word() {
     assert_eq!(NightSwitch::parse("off"), Some(NightSwitch::Off), "off");
     assert_eq!(NightSwitch::parse("maybe"), None, "other words");
     assert_eq!(NightSwitch::On.as_str(), "on", "printed");
+}
+
+#[test]
+fn only_an_end_a_return_to_the_backlog_or_a_new_analysis_ends_the_approval() {
+    let cases = [
+        (MoveKind::Add, false),
+        (MoveKind::Start, false),
+        (MoveKind::EarlyStart, false),
+        (MoveKind::Relink, false),
+        (MoveKind::Respawn, false),
+        (MoveKind::Finish, true),
+        (MoveKind::MergeFinish, true),
+        (MoveKind::Block, false),
+        (MoveKind::Unblock, false),
+        (MoveKind::Cancel, true),
+        (MoveKind::Reopen, true),
+        (MoveKind::Unfinish, false),
+        (MoveKind::Unlink, false),
+        (MoveKind::Analyze, true),
+        (MoveKind::Analysis, false),
+        (MoveKind::Later, true),
+    ];
+    for (kind, expected) in cases {
+        assert_eq!(ends_night_approval(kind), expected, "{kind:?}");
+    }
 }
