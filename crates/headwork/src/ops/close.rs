@@ -962,6 +962,7 @@ pub(super) fn remove_worktree(
         branch: &worktree.branch,
         main: &main,
         worktree: &worktree.path,
+        base: None,
     };
     let command = if task.kind == REVIEW_KIND {
         &WorktreeCommand::Builtin

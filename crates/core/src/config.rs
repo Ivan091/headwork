@@ -13,10 +13,10 @@ use crate::names::ProjectName;
 use crate::vocabulary::{CloseMode, FindingId, Model, RuleId, Severity};
 
 /// Placeholders a command template may use.
-pub const PLACEHOLDERS: &[&str] = &["slug", "branch", "main", "worktree", "out", "temp"];
+pub const PLACEHOLDERS: &[&str] = &["slug", "branch", "main", "worktree", "base", "out", "temp"];
 
 /// Keys a project-local file may set.
-pub const OVERLAY_KEYS: &[&str] = &["long_jobs", "user_only"];
+pub const OVERLAY_KEYS: &[&str] = &["long_jobs", "user_only", "migrations"];
 
 /// Why a configuration is not valid.
 #[derive(Debug, thiserror::Error)]
@@ -58,6 +58,10 @@ pub enum ConfigError {
     /// `[epics] kinds` leaves out `explore`, the kind of the runner's re-plans: every epic would stall at its first one.
     #[error("epics.kinds must hold `explore`: the epic runner's re-plans are explore tasks")]
     EpicsWithoutExplore,
+    /// `[epics] integration_review` is not 1 or 2: the integration child's review is never skipped, and a level 3 review
+    /// of a whole epic's diff is not offered.
+    #[error("epics.integration_review ({0}) must be 1 or 2")]
+    IntegrationReview(u8),
     /// `digest.push_hour` is not an hour of the day.
     #[error("digest.push_hour ({0}) must be from 0 to 23")]
     DigestHour(u8),
@@ -706,6 +710,10 @@ pub struct ProjectConfig {
     /// project is headwork itself.
     #[serde(default)]
     pub install: bool,
+    /// The folder of the project's store migrations, relative to a checkout: an integration epic holds one migration
+    /// in it (`docs/decisions/2026-11-29-epic-integration-branch.md`, point 7). A project-local file may set it.
+    #[serde(default)]
+    pub migrations: Option<String>,
 }
 
 /// One entry of a project's `extra_writable`: a file or folder outside the task's own folder that its workers may write,
@@ -781,6 +789,10 @@ pub struct ProjectOverlay {
     /// More commands only the user runs.
     #[serde(default)]
     pub user_only: Vec<String>,
+    /// The project's migrations folder, when the machine config names none. Naming it only adds the epic's migration
+    /// hold, so it narrows what a worker may do and never widens it.
+    #[serde(default)]
+    pub migrations: Option<String>,
 }
 
 /// The overflow used when `[machine] max_workers` is set and `idle_overflow` is not.
@@ -1025,6 +1037,12 @@ pub struct EpicsConfig {
     /// to are never started, even when listed; an entry with no `kinds` applies to every kind, so the runner starts
     /// nothing in such a project.
     pub kinds: Vec<String>,
+    /// Whether an epic whose project [`takes_integration`] runs on an epic integration branch: its parts merge into the
+    /// epic branch, a dependent may start before its predecessor's review ends, and one integration child merges the
+    /// whole epic into the default branch (`docs/decisions/2026-11-29-epic-integration-branch.md`).
+    pub integration: bool,
+    /// The review level of the integration child: 1 or 2.
+    pub integration_review: u8,
 }
 
 impl Default for EpicsConfig {
@@ -1033,7 +1051,21 @@ impl Default for EpicsConfig {
             max_parallel: 3,
             max_replans: 5,
             kinds: vec!["code".to_owned(), EXPLORE_KIND.to_owned()],
+            integration: true,
+            integration_review: 1,
         }
+    }
+}
+
+/// Whether a project's epics can run on an integration branch.
+///
+/// It can when it creates its worktrees with the built-in command, or with a `worktree_new` template that names `{base}`,
+/// the ref a new branch starts from. Any other template could start a part on the wrong base.
+#[must_use]
+pub fn takes_integration(project: &ProjectConfig) -> bool {
+    match &project.worktree_new {
+        WorktreeCommand::Builtin => true,
+        WorktreeCommand::Command(template) => template.contains("{base}"),
     }
 }
 
@@ -1155,6 +1187,11 @@ impl Config {
         }
         if !self.epics.kinds.iter().any(|kind| kind == EXPLORE_KIND) {
             return Err(ConfigError::EpicsWithoutExplore);
+        }
+        if !matches!(self.epics.integration_review, 1 | 2) {
+            return Err(ConfigError::IntegrationReview(
+                self.epics.integration_review,
+            ));
         }
         if self.digest.push_hour > 23 {
             return Err(ConfigError::DigestHour(self.digest.push_hour));
@@ -1390,11 +1427,14 @@ impl ProjectConfig {
         self.main_only.iter().any(|main_only| main_only == kind)
     }
 
-    /// Adds a project-local overlay's commands.
+    /// Adds a project-local overlay's commands, and its migrations folder when the machine config names none.
     #[must_use]
     pub fn with_overlay(mut self, overlay: ProjectOverlay) -> Self {
         self.long_jobs.extend(overlay.long_jobs);
         self.user_only.extend(overlay.user_only);
+        if self.migrations.is_none() {
+            self.migrations = overlay.migrations;
+        }
         self
     }
 }
@@ -1487,7 +1527,14 @@ pub struct TaskVars<'a> {
     pub main: &'a str,
     /// The task's worktree, empty until it is known.
     pub worktree: &'a str,
+    /// The ref the task's new branch starts from (`origin/<base branch>` for a part of an integration epic); `{base}` is
+    /// [`DEFAULT_BASE`] when there is none.
+    pub base: Option<&'a str>,
 }
+
+/// What `{base}` expands to for a task with no base of its own: the main checkout's `HEAD`, where the built-in command
+/// starts a branch.
+pub const DEFAULT_BASE: &str = "HEAD";
 
 impl<'a> TaskVars<'a> {
     /// The value of a placeholder.
@@ -1498,6 +1545,7 @@ impl<'a> TaskVars<'a> {
             "branch" => Some(self.branch),
             "main" => Some(self.main),
             "worktree" => Some(self.worktree),
+            "base" => Some(self.base.unwrap_or(DEFAULT_BASE)),
             _ => None,
         }
     }

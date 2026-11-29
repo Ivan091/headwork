@@ -1,0 +1,701 @@
+//! The epic integration branch's pure parts (`docs/decisions/2026-11-29-epic-integration-branch.md`): the branch name,
+//! early starts and the finish in the runner's step, the merge hold, the integration child's brief, a part's `## Branch`
+//! section and the guard row of an early start.
+
+#![expect(
+    clippy::unwrap_used,
+    reason = "tests fail loudly on a bad date or a refused move"
+)]
+
+use headwork_core::backlog::{
+    BacklogActor as A, BacklogDate, BacklogStatus, Block, BlockReason as R, ChildDep, EpicChild,
+    EpicFacts, EpicLimits, EpicStep, LinkEffect, MergeFacts, MoveFacts, MoveKind, MoveRefusal,
+    MoveVia, ReplanTrigger, ReturnTo, Start, Target, branch_section, early_ready, epic_branch_name,
+    epic_step, holds_writes_line, integration_brief, integration_text, merge_hold, transition,
+};
+use proptest::prelude::*;
+
+fn date(text: &str) -> BacklogDate {
+    BacklogDate::parse(text).unwrap()
+}
+
+fn depends() -> BacklogStatus {
+    BacklogStatus::Blocked(Block {
+        reason: R::Depends,
+        note: Some("#2".to_owned()),
+        before: ReturnTo::Backlog,
+    })
+}
+
+const fn done(item: i64) -> ChildDep {
+    ChildDep {
+        item,
+        done: true,
+        code_done: None,
+    }
+}
+
+const fn open(item: i64) -> ChildDep {
+    ChildDep {
+        item,
+        done: false,
+        code_done: None,
+    }
+}
+
+fn code_done(item: i64) -> ChildDep {
+    ChildDep {
+        item,
+        done: false,
+        code_done: Some(format!("e1-{item}-branch")),
+    }
+}
+
+fn child(id: i64, status: BacklogStatus, deps: Vec<ChildDep>) -> EpicChild {
+    EpicChild {
+        id,
+        text: format!("child {id}"),
+        status,
+        explore: false,
+        agent: true,
+        not_before: None,
+        skip: None,
+        block_event: None,
+        block_replanned: false,
+        replan_counted: false,
+        deps,
+    }
+}
+
+fn facts(children: Vec<EpicChild>) -> EpicFacts {
+    EpicFacts {
+        epic: 1,
+        explorer_live: false,
+        children,
+        replans: 0,
+        replan_refusal: None,
+        today: date("2026-11-29"),
+        integration: true,
+        branch: Some("epic-1-sand".to_owned()),
+        integration_item: None,
+    }
+}
+
+const LIMITS: EpicLimits = EpicLimits {
+    max_parallel: 3,
+    max_replans: 5,
+    room: None,
+};
+
+fn early(child: i64, dep: i64) -> Start {
+    Start {
+        child,
+        early_on: Some((dep, format!("e1-{dep}-branch"))),
+    }
+}
+
+#[test]
+fn the_epic_branch_is_named_after_the_epic_and_its_first_words() {
+    assert_eq!(
+        epic_branch_name(276, "Epic integration branch, start before review"),
+        "epic-276-epic-integration-branch"
+    );
+    assert_eq!(epic_branch_name(9, "!!"), "epic-9", "no word");
+    assert_eq!(
+        integration_text(276, "master"),
+        "Integrate epic #276 into master"
+    );
+}
+
+#[test]
+fn a_child_is_ready_early_only_on_exactly_one_code_done_dependency() {
+    let base = || child(5, depends(), vec![done(2), code_done(3)]);
+    let ready = facts(vec![base()]);
+    assert_eq!(
+        early_ready(&base(), &ready),
+        Some((3, "e1-3-branch".to_owned())),
+        "one code-done dependency, the rest done"
+    );
+    let cases: Vec<(&str, EpicChild, Option<i64>, bool)> = vec![
+        (
+            "two not done",
+            child(5, depends(), vec![code_done(2), code_done(3)]),
+            None,
+            true,
+        ),
+        (
+            "the one left is not code-done",
+            child(5, depends(), vec![done(2), open(3)]),
+            None,
+            true,
+        ),
+        (
+            "all done",
+            child(5, depends(), vec![done(2), done(3)]),
+            None,
+            true,
+        ),
+        (
+            "explore",
+            EpicChild {
+                explore: true,
+                ..base()
+            },
+            None,
+            true,
+        ),
+        ("the integration child", base(), Some(5), true),
+        (
+            "the user's",
+            EpicChild {
+                agent: false,
+                ..base()
+            },
+            None,
+            true,
+        ),
+        (
+            "not yet due",
+            EpicChild {
+                not_before: Some(date("2026-11-30")),
+                ..base()
+            },
+            None,
+            true,
+        ),
+        (
+            "refused",
+            EpicChild {
+                skip: Some("no".to_owned()),
+                ..base()
+            },
+            None,
+            true,
+        ),
+        (
+            "blocked dep_cancelled",
+            EpicChild {
+                status: BacklogStatus::Blocked(Block {
+                    reason: R::DepCancelled,
+                    note: None,
+                    before: ReturnTo::Backlog,
+                }),
+                ..base()
+            },
+            None,
+            true,
+        ),
+        (
+            "in the backlog",
+            EpicChild {
+                status: BacklogStatus::Backlog,
+                ..base()
+            },
+            None,
+            true,
+        ),
+        ("no integration", base(), None, false),
+    ];
+    for (name, candidate, integration_item, integration) in cases {
+        let epic = EpicFacts {
+            integration_item,
+            integration,
+            ..facts(vec![candidate.clone()])
+        };
+        assert_eq!(early_ready(&candidate, &epic), None, "{name}");
+    }
+}
+
+#[test]
+fn early_starts_follow_the_ready_ones_under_max_parallel_and_room() {
+    let children = vec![
+        child(2, BacklogStatus::InProgress, Vec::new()),
+        child(3, BacklogStatus::Backlog, Vec::new()),
+        child(4, depends(), vec![code_done(2)]),
+        child(5, depends(), vec![open(2)]),
+        child(6, depends(), vec![code_done(2)]),
+    ];
+    let cases = [
+        (
+            0,
+            None,
+            vec![Start::ready(3), early(4, 2), early(6, 2)],
+            false,
+        ),
+        (3, None, vec![Start::ready(3), early(4, 2)], false),
+        (2, None, vec![Start::ready(3)], false),
+        (0, Some(2), vec![Start::ready(3), early(4, 2)], true),
+        (0, Some(0), vec![], true),
+    ];
+    for (max_parallel, room, starts, held) in cases {
+        let limits = EpicLimits {
+            max_parallel,
+            room,
+            ..LIMITS
+        };
+        assert_eq!(
+            epic_step(&facts(children.clone()), &limits),
+            EpicStep::Run {
+                starts,
+                skipped: Vec::new(),
+                held
+            },
+            "max_parallel {max_parallel}, room {room:?}"
+        );
+    }
+}
+
+#[test]
+fn a_ready_explore_child_starts_alone_with_no_early_start() {
+    let explore = EpicChild {
+        explore: true,
+        ..child(3, BacklogStatus::Backlog, Vec::new())
+    };
+    let children = vec![
+        child(2, BacklogStatus::InProgress, Vec::new()),
+        explore,
+        child(4, depends(), vec![code_done(2)]),
+    ];
+    assert_eq!(
+        epic_step(&facts(children), &LIMITS),
+        EpicStep::Run {
+            starts: vec![Start::ready(3)],
+            skipped: Vec::new(),
+            held: false
+        }
+    );
+}
+
+#[test]
+fn a_done_integration_child_finishes_the_epic_instead_of_a_plan_complete_re_plan() {
+    let finished = EpicFacts {
+        integration_item: Some(4),
+        ..facts(vec![
+            child(2, BacklogStatus::Done, Vec::new()),
+            child(3, BacklogStatus::Cancelled, Vec::new()),
+            child(4, BacklogStatus::Done, vec![done(2)]),
+        ])
+    };
+    assert_eq!(epic_step(&finished, &LIMITS), EpicStep::Finish);
+    let running = EpicFacts {
+        integration_item: Some(4),
+        ..facts(vec![
+            child(2, BacklogStatus::Done, Vec::new()),
+            child(4, BacklogStatus::InProgress, vec![done(2)]),
+        ])
+    };
+    assert_eq!(
+        epic_step(&running, &LIMITS),
+        EpicStep::Run {
+            starts: Vec::new(),
+            skipped: Vec::new(),
+            held: false
+        },
+        "an open integration child: no plan complete"
+    );
+    let other_open = EpicFacts {
+        integration_item: Some(4),
+        ..facts(vec![
+            child(2, BacklogStatus::Backlog, Vec::new()),
+            child(4, BacklogStatus::Done, Vec::new()),
+        ])
+    };
+    assert_eq!(
+        epic_step(&other_open, &LIMITS),
+        EpicStep::Run {
+            starts: vec![Start::ready(2)],
+            skipped: Vec::new(),
+            held: false
+        },
+        "another child open: no finish"
+    );
+    let cancelled = EpicFacts {
+        integration_item: Some(4),
+        ..facts(vec![
+            child(2, BacklogStatus::Done, Vec::new()),
+            child(4, BacklogStatus::Cancelled, Vec::new()),
+        ])
+    };
+    assert_eq!(
+        epic_step(&cancelled, &LIMITS),
+        EpicStep::Replan(ReplanTrigger::PlanComplete),
+        "a cancelled integration child re-plans"
+    );
+    let live = EpicFacts {
+        explorer_live: true,
+        ..finished
+    };
+    assert_eq!(
+        epic_step(&live, &LIMITS),
+        EpicStep::Hold,
+        "a live explorer holds"
+    );
+}
+
+#[test]
+fn the_merge_hold_names_its_reason_in_order() {
+    let free = MergeFacts {
+        item: 5,
+        deps_not_done: Vec::new(),
+        adds_migration: false,
+        migration_holder: None,
+        integration: false,
+        open_children: 2,
+        open_important_findings: 3,
+    };
+    let cases: Vec<(&str, MergeFacts, Option<&str>)> = vec![
+        ("nothing holds a part", free.clone(), None),
+        (
+            "a dependency not done",
+            MergeFacts {
+                deps_not_done: vec![3],
+                ..free.clone()
+            },
+            Some("dependency #3"),
+        ),
+        (
+            "dependencies not done beat a second migration",
+            MergeFacts {
+                deps_not_done: vec![3, 4],
+                adds_migration: true,
+                migration_holder: Some(2),
+                ..free.clone()
+            },
+            Some("dependencies #3, #4"),
+        ),
+        (
+            "a second migration",
+            MergeFacts {
+                adds_migration: true,
+                migration_holder: Some(2),
+                ..free.clone()
+            },
+            Some("belongs to #2"),
+        ),
+        (
+            "its own migration",
+            MergeFacts {
+                adds_migration: true,
+                migration_holder: Some(5),
+                ..free.clone()
+            },
+            None,
+        ),
+        (
+            "the first migration",
+            MergeFacts {
+                adds_migration: true,
+                ..free.clone()
+            },
+            None,
+        ),
+        (
+            "the integration child with open findings",
+            MergeFacts {
+                integration: true,
+                ..free.clone()
+            },
+            Some("3 unresolved important review finding"),
+        ),
+        (
+            "the integration child with open children",
+            MergeFacts {
+                integration: true,
+                open_important_findings: 0,
+                ..free.clone()
+            },
+            Some("2 other open child"),
+        ),
+        (
+            "the integration child, free",
+            MergeFacts {
+                integration: true,
+                open_important_findings: 0,
+                open_children: 0,
+                ..free
+            },
+            None,
+        ),
+    ];
+    for (name, case, want) in cases {
+        let found = merge_hold(&case);
+        match want {
+            Some(text) => assert!(
+                found.as_deref().is_some_and(|reason| reason.contains(text)),
+                "{name}: {found:?}"
+            ),
+            None => assert_eq!(found, None, "{name}"),
+        }
+    }
+}
+
+#[test]
+fn the_integration_brief_merges_the_epic_branch_into_the_default_branch() {
+    let brief = integration_brief(7, "Sand physics", "epic-7-sand-physics", "master");
+    assert!(
+        brief.starts_with("Goal: Integrate epic #7 into master\n"),
+        "{brief}"
+    );
+    for part in [
+        "origin/epic-7-sand-physics",
+        "renumber it after the newest migration on `master`",
+        "full gate",
+        "gh pr create --base master",
+        "full CI",
+        "merge it",
+    ] {
+        assert!(brief.contains(part), "{part}: {brief}");
+    }
+    assert!(!holds_writes_line(&brief), "no Writes: line");
+}
+
+#[test]
+fn a_part_brief_branch_section_names_its_base_target_and_early_start() {
+    let plain = branch_section("epic-7-sand", "epic-7-sand", None);
+    assert!(plain.starts_with("## Branch\n"), "{plain}");
+    assert!(
+        plain.contains("starts from `origin/epic-7-sand`"),
+        "{plain}"
+    );
+    assert!(plain.contains("gh pr create --base epic-7-sand"), "{plain}");
+    assert!(plain.contains("one store migration"), "{plain}");
+    assert!(!plain.contains("before #"), "{plain}");
+    let early = branch_section("e7-3-grains", "epic-7-sand", Some((3, "e7-3-grains")));
+    for part in [
+        "starts from `origin/e7-3-grains`",
+        "gh pr create --base epic-7-sand",
+        "before #3's review ended",
+        "Do not merge until #3 is done",
+        "gh pr merge",
+        "rebase onto `origin/epic-7-sand`",
+    ] {
+        assert!(early.contains(part), "{part}: {early}");
+    }
+}
+
+const EARLY: MoveFacts<'static> = MoveFacts {
+    live_task: None,
+    linked_to_actor: false,
+    in_actor_epic: false,
+    is_actor_epic: false,
+    open_children: 0,
+    is_epic: false,
+    has_project: true,
+    links_another_task: false,
+    open_dependencies: 1,
+    cancelled_dependencies: 0,
+    reason: None,
+    via: MoveVia::EarlyStart,
+    analyzed: true,
+    analysis_block: false,
+};
+
+#[test]
+fn headwork_starts_a_depends_blocked_child_early_and_links_its_task() {
+    let step = transition(Some(&depends()), &Target::InProgress, A::Headwork, &EARLY).unwrap();
+    assert_eq!(step.to, BacklogStatus::InProgress);
+    assert_eq!(step.kind, MoveKind::EarlyStart);
+    assert_eq!(step.link, LinkEffect::Set);
+    assert_eq!(
+        serde_json::to_value(MoveVia::EarlyStart).ok(),
+        Some(serde_json::json!("early_start"))
+    );
+}
+
+#[test]
+fn the_link_after_an_early_claim_relinks_whatever_the_dependencies_and_only_for_headwork() {
+    let waiting = MoveFacts {
+        open_dependencies: 2,
+        cancelled_dependencies: 1,
+        ..EARLY
+    };
+    let step = transition(
+        Some(&BacklogStatus::InProgress),
+        &Target::InProgress,
+        A::Headwork,
+        &waiting,
+    )
+    .unwrap();
+    assert_eq!((step.kind, step.link), (MoveKind::Relink, LinkEffect::Set));
+    let live = MoveFacts {
+        live_task: Some("headwork-x"),
+        ..EARLY
+    };
+    assert_eq!(
+        transition(
+            Some(&BacklogStatus::InProgress),
+            &Target::InProgress,
+            A::Headwork,
+            &live
+        ),
+        Err(MoveRefusal::TaskWorks("headwork-x".to_owned()))
+    );
+    for actor in [A::User, A::Orchestrator] {
+        assert!(
+            transition(
+                Some(&BacklogStatus::InProgress),
+                &Target::InProgress,
+                actor,
+                &EARLY
+            )
+            .is_err(),
+            "{actor}"
+        );
+    }
+}
+
+#[test]
+fn an_early_start_is_refused_to_anyone_but_headwork_and_from_any_other_status() {
+    for actor in [A::User, A::Orchestrator, A::Explorer, A::Worker] {
+        let facts = MoveFacts {
+            linked_to_actor: true,
+            in_actor_epic: true,
+            ..EARLY
+        };
+        assert!(
+            transition(Some(&depends()), &Target::InProgress, actor, &facts).is_err(),
+            "{actor}"
+        );
+    }
+    let others = [
+        BacklogStatus::Backlog,
+        BacklogStatus::Done,
+        BacklogStatus::Cancelled,
+        BacklogStatus::Blocked(Block {
+            reason: R::DepCancelled,
+            note: None,
+            before: ReturnTo::Backlog,
+        }),
+        BacklogStatus::Blocked(Block {
+            reason: R::Depends,
+            note: None,
+            before: ReturnTo::InProgress,
+        }),
+        BacklogStatus::Blocked(Block {
+            reason: R::Decision,
+            note: None,
+            before: ReturnTo::Backlog,
+        }),
+    ];
+    for from in &others {
+        assert!(
+            matches!(
+                transition(Some(from), &Target::InProgress, A::Headwork, &EARLY),
+                Err(MoveRefusal::NotAllowed { .. })
+            ),
+            "from {from}"
+        );
+    }
+}
+
+#[test]
+fn an_early_start_is_refused_with_a_live_task_no_project_or_too_many_waiting_dependencies() {
+    let cases: Vec<(MoveFacts<'static>, MoveRefusal)> = vec![
+        (
+            MoveFacts {
+                live_task: Some("headwork-x"),
+                ..EARLY
+            },
+            MoveRefusal::TaskWorks("headwork-x".to_owned()),
+        ),
+        (
+            MoveFacts {
+                has_project: false,
+                ..EARLY
+            },
+            MoveRefusal::NoProject,
+        ),
+        (
+            MoveFacts {
+                open_dependencies: 2,
+                ..EARLY
+            },
+            MoveRefusal::Dependencies {
+                open: 2,
+                cancelled: 0,
+            },
+        ),
+        (
+            MoveFacts {
+                cancelled_dependencies: 1,
+                ..EARLY
+            },
+            MoveRefusal::Dependencies {
+                open: 1,
+                cancelled: 1,
+            },
+        ),
+    ];
+    for (facts, want) in cases {
+        assert_eq!(
+            transition(Some(&depends()), &Target::InProgress, A::Headwork, &facts),
+            Err(want.clone()),
+            "{want}"
+        );
+    }
+}
+
+fn any_dep() -> impl Strategy<Value = ChildDep> {
+    (1_i64..5, 0_u8..3).prop_map(|(item, state)| match state {
+        0 => done(item),
+        1 => open(item),
+        _ => code_done(item),
+    })
+}
+
+fn any_child(id: i64) -> impl Strategy<Value = EpicChild> {
+    (
+        0_u8..4,
+        any::<bool>(),
+        proptest::collection::vec(any_dep(), 0..3),
+    )
+        .prop_map(move |(status, explore, deps)| {
+            let status = match status {
+                0 => BacklogStatus::Backlog,
+                1 => BacklogStatus::InProgress,
+                2 => depends(),
+                _ => BacklogStatus::Done,
+            };
+            EpicChild {
+                explore,
+                ..child(id, status, deps)
+            }
+        })
+}
+
+proptest! {
+    #[test]
+    fn early_starts_never_take_explore_or_the_integration_child_nor_break_the_limits(
+        children in (any_child(10), any_child(11), any_child(12), any_child(13), any_child(14)),
+        integration_item in proptest::option::of(10_i64..15),
+        max_parallel in 0_u32..4,
+        room in proptest::option::of(0_usize..4),
+    ) {
+        let (a, b, c, d, e) = children;
+        let epic = EpicFacts { integration_item, ..facts(vec![a, b, c, d, e]) };
+        let limits = EpicLimits { max_parallel, max_replans: 0, room };
+        if let EpicStep::Run { starts, .. } = epic_step(&epic, &limits) {
+            prop_assert!(starts.len() <= room.unwrap_or(usize::MAX), "room");
+            let explore_start = starts.iter().any(|start| {
+                epic.children.iter().any(|child| child.id == start.child && child.explore)
+            });
+            if !explore_start && max_parallel != 0 {
+                let running = epic
+                    .children
+                    .iter()
+                    .filter(|child| !child.explore && child.status == BacklogStatus::InProgress)
+                    .count();
+                prop_assert!(
+                    starts.is_empty() || running + starts.len() <= usize::try_from(max_parallel).unwrap(),
+                    "max_parallel"
+                );
+            }
+            for start in starts.iter().filter(|start| start.early_on.is_some()) {
+                let child = epic.children.iter().find(|child| child.id == start.child).unwrap();
+                prop_assert!(!child.explore, "an explore child started early");
+                prop_assert!(Some(child.id) != integration_item, "the integration child started early");
+                prop_assert_eq!(child.status.clone(), depends());
+            }
+        }
+    }
+}

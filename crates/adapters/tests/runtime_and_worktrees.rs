@@ -165,6 +165,7 @@ fn builtin_worktrees_are_made_listed_and_removed() {
         branch: "sand",
         main: &main_text,
         worktree: &worktree_text,
+        base: None,
     };
     let worktrees = Worktrees::new("bash", &main);
     worktrees.create(&WorktreeCommand::Builtin, &vars).unwrap();
@@ -189,6 +190,7 @@ fn a_failing_script_is_reported() {
         branch: "sand",
         main: "",
         worktree: "",
+        base: None,
     };
     let error = Worktrees::new("bash", &main)
         .create(
@@ -205,6 +207,7 @@ const fn script_vars() -> TaskVars<'static> {
         branch: "sand",
         main: "",
         worktree: "",
+        base: None,
     }
 }
 

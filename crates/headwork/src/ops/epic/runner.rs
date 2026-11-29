@@ -15,7 +15,7 @@ use headwork_core::backlog::{
 use headwork_core::flags::review_from_number;
 use headwork_core::{
     CloseMode, Config, DecidedBy, EXPLORE_KIND, FlagDecision, MachineMode, Model, PermissionMode,
-    ProjectName, TaskRequest, TaskState,
+    ProjectName, TaskRequest, TaskState, takes_integration,
 };
 use headwork_store::{
     BacklogFilter, BacklogMove, EpicClaim, ItemPlan, ItemShape, NewReplan, ReplanRow, Store, Task,
@@ -166,8 +166,13 @@ fn run_epic(
 ) -> Result<()> {
     let config = env.config;
     reconcile(store, env, epic.id, failed)?;
+    let integration = config.epics.integration
+        && ProjectName::new(epic.draft.project.as_str())
+            .ok()
+            .and_then(|name| config.project(&name))
+            .is_some_and(takes_integration);
     for _ in 0..2 {
-        let facts = store.epic_facts(epic.id, |project, kind| {
+        let facts = store.epic_facts(epic.id, integration, |project, kind| {
             child_skip(config, &epic.draft.project, project, kind)
         })?;
         let limits = EpicLimits {
@@ -200,6 +205,10 @@ fn run_epic(
                     return Ok(());
                 }
             }
+            EpicStep::Finish => {
+                finish_integrated(store, env, epic)?;
+                return Ok(());
+            }
             EpicStep::Run {
                 starts,
                 skipped,
@@ -222,10 +231,12 @@ fn run_epic(
                         }),
                     )?;
                 }
-                for id in starts {
-                    if start_child(store, env, epic, id, out, failed)?
-                        && let Some(left) = state.room.as_mut()
-                    {
+                for start in starts {
+                    let held = match start.early_on {
+                        None => start_child(store, env, epic, start.child, out, failed)?,
+                        Some((dep, branch)) => start_child_early(epic, start.child, dep, &branch),
+                    };
+                    if held && let Some(left) = state.room.as_mut() {
                         *left = left.saturating_sub(1);
                     }
                 }
@@ -234,6 +245,26 @@ fn run_epic(
         }
     }
     Ok(())
+}
+
+/// The note an integration epic is finished with once its integration child merged.
+const MERGED_NOTE: &str = "merged into master";
+
+/// Finishes integration epic `epic` (done, [`MERGED_NOTE`]) as headwork: its integration child is done and no other
+/// child is open, so it is merged into the default branch.
+fn finish_integrated(store: &mut Store, env: &Env<'_>, epic: &BacklogItem) -> Result<()> {
+    let finish = BacklogMove::new(Target::Done, BacklogActor::Headwork, env.actor, true)
+        .with_reason(Some(MERGED_NOTE));
+    store.move_backlog_item(epic.id, &finish)?;
+    drop(export_after(store, env));
+    Ok(())
+}
+
+/// Starts child `child` of integration epic `epic` early on dependency `dep`'s branch `branch`: not wired yet (step B of
+/// `docs/decisions/2026-11-29-epic-integration-branch.md` claims it with [`Store::claim_epic_child_early`] and spawns it
+/// from that base), so it starts nothing and returns false.
+const fn start_child_early(_epic: &BacklogItem, _child: i64, _dep: i64, _branch: &str) -> bool {
+    false
 }
 
 fn skip_once(store: &Store, env: &Env<'_>, epic: i64, id: i64, why: &str) -> Result<()> {

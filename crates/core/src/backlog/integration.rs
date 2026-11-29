@@ -1,0 +1,157 @@
+//! The epic integration branch (`docs/decisions/2026-11-29-epic-integration-branch.md`): the epic branch's name, the
+//! merge hold a part's `gh pr merge` waits behind, the integration child's text and brief, and the `## Branch` section of a
+//! part's brief.
+//!
+//! Pure: the store gathers the facts, the guard and the runner act on the answers.
+
+use std::fmt::Write as _;
+
+use crate::backlog::epic::short_slug;
+
+/// The reason recorded with the integration child's review level, decided by `judged`.
+pub const INTEGRATION_REVIEW_REASON: &str = "the epic's integration review";
+
+/// The name of epic `id`'s integration branch: `epic-<id>-<short slug of the text>`, or `epic-<id>` when the text gives
+/// no word.
+#[must_use]
+pub fn epic_branch_name(id: i64, text: &str) -> String {
+    match short_slug(text) {
+        short if short.is_empty() => format!("epic-{id}"),
+        short => format!("epic-{id}-{short}"),
+    }
+}
+
+/// The text of epic `epic`'s integration child: `Integrate epic #<epic> into <default branch>`.
+#[must_use]
+pub fn integration_text(epic: i64, default_branch: &str) -> String {
+    format!("Integrate epic #{epic} into {default_branch}")
+}
+
+/// What the merge hold of a task of an integration epic is decided from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MergeFacts {
+    /// The task's item.
+    pub item: i64,
+    /// The item's dependencies that are not done (failed, lost, cancelled, blocked or still in review).
+    pub deps_not_done: Vec<i64>,
+    /// Whether the task's branch adds a store migration against its base.
+    pub adds_migration: bool,
+    /// The child that holds the epic's store migration, when one does.
+    pub migration_holder: Option<i64>,
+    /// Whether the item is the epic's integration child.
+    pub integration: bool,
+    /// How many children of the epic other than the item are open.
+    pub open_children: usize,
+    /// How many important review findings of the epic's tasks are unresolved (`open`, `fix-rejected` or `asked`).
+    pub open_important_findings: usize,
+}
+
+fn ids(items: &[i64]) -> String {
+    items
+        .iter()
+        .map(|id| format!("#{id}"))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// Why `gh pr merge` is refused for a task of an integration epic, if it is: the rule `epic-merge-hold`.
+///
+/// Checked in order (`docs/decisions/2026-11-29-epic-integration-branch.md`, point 6): a dependency not done, a second
+/// store migration, then for the integration child an unresolved important finding or another open child.
+#[must_use]
+pub fn merge_hold(facts: &MergeFacts) -> Option<String> {
+    if !facts.deps_not_done.is_empty() {
+        let noun = if facts.deps_not_done.len() == 1 {
+            "dependency"
+        } else {
+            "dependencies"
+        };
+        return Some(format!(
+            "#{item} waits on its {noun} {deps}, not done yet: merge once they are done",
+            item = facts.item,
+            deps = ids(&facts.deps_not_done),
+        ));
+    }
+    if facts.adds_migration
+        && let Some(holder) = facts
+            .migration_holder
+            .filter(|holder| *holder != facts.item)
+    {
+        return Some(format!(
+            "#{item} adds a store migration, and the epic's one migration belongs to #{holder}: one store migration per epic",
+            item = facts.item,
+        ));
+    }
+    if facts.integration {
+        if facts.open_important_findings > 0 {
+            return Some(format!(
+                "the integration child #{item} waits on {count} unresolved important review finding(s) of the epic's tasks",
+                item = facts.item,
+                count = facts.open_important_findings,
+            ));
+        }
+        if facts.open_children > 0 {
+            return Some(format!(
+                "the integration child #{item} waits on {count} other open child(ren) of the epic",
+                item = facts.item,
+                count = facts.open_children,
+            ));
+        }
+    }
+    None
+}
+
+/// The brief of the integration child of epic `epic`, which merges the epic branch into the default branch in one pull
+/// request. It has no `Writes:` line.
+#[must_use]
+pub fn integration_brief(
+    epic: i64,
+    epic_text: &str,
+    epic_branch: &str,
+    default_branch: &str,
+) -> String {
+    format!(
+        "Goal: {goal}\n\n\
+         Epic #{epic} ({epic_text}) is done on its integration branch `{epic_branch}`: every part merged into it. You bring \
+         the whole epic into `{default_branch}` in one pull request.\n\n\
+         ## Branch\n\n\
+         - Your branch starts from `origin/{epic_branch}`; nothing is committed on `{epic_branch}` itself.\n\
+         - Fetch and merge or rebase onto `origin/{default_branch}`. When the epic adds a store migration whose number \
+         `{default_branch}` has taken since, renumber it after the newest migration on `{default_branch}` and fix what \
+         counts migrations or the schema version.\n\
+         - Run the full gate (not only the quick one) and fix what fails.\n\
+         - Open one pull request into `{default_branch}` (`gh pr create --base {default_branch}`), wait for the full CI to \
+         pass, then merge it. headwork refuses the merge while an important review finding of any task of the epic is \
+         unresolved or another child of the epic is open.\n",
+        goal = integration_text(epic, default_branch),
+    )
+}
+
+/// The `## Branch` section of a part's brief in an integration epic.
+///
+/// The part starts from `origin/<base>` and its pull request targets `epic_branch`; when it starts early on dependency
+/// `#N`'s branch (`early_on`), it waits for `#N` to be done before it merges and rebases onto `origin/<epic_branch>` when
+/// told.
+#[must_use]
+pub fn branch_section(base: &str, epic_branch: &str, early_on: Option<(i64, &str)>) -> String {
+    let mut out = format!(
+        "## Branch\n\n\
+         - Your branch starts from `origin/{base}`.\n\
+         - Your pull request targets the epic branch `{epic_branch}`, never the default branch: open it with \
+         `gh pr create --base {epic_branch}`. Its merge moves the epic branch; the epic reaches the default branch in one \
+         final merge.\n"
+    );
+    if let Some((dep, branch)) = early_on {
+        let _infallible = writeln!(
+            out,
+            "- You started on #{dep}'s branch `{branch}` before #{dep}'s review ended. Do not merge until #{dep} is done: \
+             headwork refuses `gh pr merge` until then. When #{dep} merges you will be told to rebase onto \
+             `origin/{epic_branch}` (it then holds #{dep}'s commits and fixes) and push with `--force-with-lease`."
+        );
+    }
+    out.push_str(
+        "- The epic holds one store migration: add one only when your part needs it, and expect a hold when another part \
+         already added one.\n",
+    );
+    out
+}

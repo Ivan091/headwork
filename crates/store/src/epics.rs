@@ -15,6 +15,7 @@ use crate::backlog::{
     BacklogMove, EVENT_BACKLOG_MOVED, ItemShape, add_shaped, check, load, today, write_move,
     write_move_logged,
 };
+use crate::integration::{child_deps, read_epic_branch};
 use crate::queries::insert_event;
 use crate::{NOW, Store, StoreError, TaskId};
 
@@ -81,6 +82,11 @@ fn is_explore(kind: Option<&str>) -> bool {
     kind == Some(EXPLORE_KIND)
 }
 
+/// Whether item `id`'s task kind is `explore`.
+pub(crate) fn is_explore_item(conn: &Connection, id: i64) -> Result<bool, StoreError> {
+    Ok(is_explore(task_kind(conn, id)?.as_deref()))
+}
+
 fn task_kind(conn: &Connection, id: i64) -> Result<Option<String>, StoreError> {
     Ok(conn.query_row(
         "SELECT task_kind FROM backlog_items WHERE id = ?1",
@@ -134,7 +140,11 @@ fn explorer_live(conn: &Connection, epic: &BacklogItem) -> Result<bool, StoreErr
 }
 
 /// The children of `epic` with `status`, split into explore children and the rest.
-fn children_in(conn: &Connection, epic: i64, status: &str) -> Result<(usize, usize), StoreError> {
+pub(crate) fn children_in(
+    conn: &Connection,
+    epic: i64,
+    status: &str,
+) -> Result<(usize, usize), StoreError> {
     let kinds: Vec<Option<String>> = conn
         .prepare("SELECT task_kind FROM backlog_items WHERE parent_id = ?1 AND status = ?2")?
         .query_map(params![epic, status], |row| row.get(0))?
@@ -150,6 +160,7 @@ fn children_in(conn: &Connection, epic: i64, status: &str) -> Result<(usize, usi
 fn gather(
     conn: &Connection,
     epic: i64,
+    integration: bool,
     skip: &impl Fn(&str, Option<&str>) -> Option<String>,
 ) -> Result<EpicFacts, StoreError> {
     let item = load(conn, epic)?;
@@ -167,6 +178,7 @@ fn gather(
             None
         };
         let kind = task_kind(conn, child.id)?;
+        let deps = child_deps(conn, &child)?;
         children.push(EpicChild {
             id: child.id,
             explore: is_explore(kind.as_deref()),
@@ -176,10 +188,12 @@ fn gather(
             block_replanned: blocked && block_replanned(conn, child.id, block_event)?,
             replan_counted: replan_counted(conn, child.id)?,
             block_event,
+            deps,
             text: child.draft.text,
             status: child.draft.status,
         });
     }
+    let branch = read_epic_branch(conn, epic)?;
     Ok(EpicFacts {
         epic,
         explorer_live: explorer_live(conn, &item)?,
@@ -187,13 +201,18 @@ fn gather(
         replans: counted_replans(conn, epic)?,
         replan_refusal: skip(&item.draft.project, Some(EXPLORE_KIND)),
         today: today(conn)?,
+        integration,
+        integration_item: branch.as_ref().and_then(|row| row.integration_item),
+        branch: branch.map(|row| row.branch),
     })
 }
 
 impl Store {
     /// What the runner decides epic `epic`'s step from: whether an explorer of it is live, each child with its status,
-    /// kind, owner, first day and block cause, the counted re-plans and today. `skip` says why the runner may not start a
-    /// child of a project and task kind (as stored, none when unset), or nothing when it may.
+    /// kind, owner, first day, block cause and dependencies (done, or code-done with a branch), the counted re-plans,
+    /// today, and the epic's integration branch and child. `integration` says whether the epic may run on an integration
+    /// branch (the caller's config and project); `skip` says why the runner may not start a child of a project and task
+    /// kind (as stored, none when unset), or nothing when it may.
     ///
     /// # Errors
     ///
@@ -201,9 +220,10 @@ impl Store {
     pub fn epic_facts(
         &self,
         epic: i64,
+        integration: bool,
         skip: impl Fn(&str, Option<&str>) -> Option<String>,
     ) -> Result<EpicFacts, StoreError> {
-        gather(&self.conn, epic, &skip)
+        gather(&self.conn, epic, integration, &skip)
     }
 
     /// Claims child `child` for a start: in one immediate transaction it reads the child again and moves it from the
@@ -303,7 +323,7 @@ impl Store {
         if epic.draft.status != BacklogStatus::InProgress {
             return Ok(None);
         }
-        let facts = gather(&tx, replan.epic, &skip)?;
+        let facts = gather(&tx, replan.epic, false, &skip)?;
         if facts
             .children
             .iter()

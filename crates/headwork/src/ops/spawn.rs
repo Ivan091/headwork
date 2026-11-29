@@ -306,6 +306,7 @@ fn open_pane(store: &mut Store, env: &Env<'_>, task: &Task) -> Result<String> {
                 branch: slug,
                 main: &main_text,
                 worktree: &dir_text,
+                base: None,
             };
             env.worktrees(task)?.create(&project.worktree_new, &vars)?;
             ensure!(

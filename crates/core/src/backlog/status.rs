@@ -348,6 +348,10 @@ pub enum MoveVia {
     Analyze,
     /// The analysis is ready for the user's review: the analyzer ended, or (F2) the analyzer says so.
     Analysis,
+    /// The epic runner starts a child of an integration epic before its last dependency is done: that dependency's code
+    /// is done and in review (`docs/decisions/2026-11-29-epic-integration-branch.md`, point 4). The claim and the link of
+    /// the spawned task that follows both go through it.
+    EarlyStart,
 }
 
 /// What kind of move the guard allowed.
@@ -358,6 +362,8 @@ pub enum MoveKind {
     Add,
     /// Backlog to in progress.
     Start,
+    /// Blocked for `depends` to in progress, before the one dependency left is done ([`MoveVia::EarlyStart`]).
+    EarlyStart,
     /// In progress again, for a new task, after the old one ended.
     Relink,
     /// Blocked (task lost, partial) back to in progress.
@@ -528,9 +534,14 @@ const fn moved(from: Option<ItemStatus>, to: BacklogStatus, kind: MoveKind) -> I
 /// never moves the item again; everything else keeps both.
 fn with_effects(step: ItemMove) -> ItemMove {
     let (link, dates) = match (step.kind, &step.to) {
-        (MoveKind::Start | MoveKind::Relink | MoveKind::Respawn | MoveKind::Analyze, _) => {
-            (LinkEffect::Set, DateEffect::Keep)
-        }
+        (
+            MoveKind::Start
+            | MoveKind::EarlyStart
+            | MoveKind::Relink
+            | MoveKind::Respawn
+            | MoveKind::Analyze,
+            _,
+        ) => (LinkEffect::Set, DateEffect::Keep),
         (MoveKind::MergeFinish, _) => (LinkEffect::Keep, DateEffect::Stamp),
         (MoveKind::Finish | MoveKind::Cancel, _) => (LinkEffect::Clear, DateEffect::Stamp),
         (MoveKind::Unlink, BacklogStatus::Done) => (LinkEffect::Clear, DateEffect::Renote),
@@ -666,6 +677,8 @@ fn decide(
         Target::Backlog => to_backlog(from, actor, facts),
         Target::InProgress if facts.via == MoveVia::Analyze => analyze(from, actor, facts)
             .map(|()| moved(kind, BacklogStatus::InProgress, MoveKind::Analyze)),
+        Target::InProgress if facts.via == MoveVia::EarlyStart => early_start(from, actor, facts)
+            .map(|kind_of| moved(kind, BacklogStatus::InProgress, kind_of)),
         Target::InProgress => {
             start(from, actor, facts).map(|kind_of| moved(kind, BacklogStatus::InProgress, kind_of))
         }
@@ -796,6 +809,48 @@ fn analyze(
         });
     }
     Ok(())
+}
+
+/// An early start ([`MoveVia::EarlyStart`]), headwork's only: the epic runner's claim moves an item blocked for
+/// `depends` from the backlog to in progress while no dependency is cancelled and at most one is not yet done, and its
+/// link then relinks the claimed item, in progress, to the spawned task whatever its dependencies. Both need no live task
+/// on it and a project a task can work in. The store checks the rest (the dependency left is code-done) in the claim's
+/// transaction.
+fn early_start(
+    from: &BacklogStatus,
+    actor: BacklogActor,
+    facts: &MoveFacts<'_>,
+) -> Result<MoveKind, MoveRefusal> {
+    let kind = match from {
+        BacklogStatus::Blocked(Block {
+            reason: BlockReason::Depends,
+            before: ReturnTo::Backlog,
+            ..
+        }) if actor == BacklogActor::Headwork => MoveKind::EarlyStart,
+        BacklogStatus::InProgress if actor == BacklogActor::Headwork => MoveKind::Relink,
+        BacklogStatus::Blocked(_)
+        | BacklogStatus::InProgress
+        | BacklogStatus::Backlog
+        | BacklogStatus::Done
+        | BacklogStatus::Cancelled => {
+            return Err(not_allowed(actor, Some(from.kind()), &Target::InProgress));
+        }
+    };
+    if let Some(task) = facts.live_task {
+        return Err(MoveRefusal::TaskWorks(task.to_owned()));
+    }
+    if !facts.has_project {
+        return Err(MoveRefusal::NoProject);
+    }
+    if kind == MoveKind::EarlyStart
+        && (facts.open_dependencies > 1 || facts.cancelled_dependencies > 0)
+    {
+        return Err(MoveRefusal::Dependencies {
+            open: facts.open_dependencies,
+            cancelled: facts.cancelled_dependencies,
+        });
+    }
+    Ok(kind)
 }
 
 /// The analysis is ready for review: an in-progress item is blocked for a decision by headwork at its analyzer's end (the

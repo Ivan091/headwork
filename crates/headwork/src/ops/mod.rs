@@ -132,6 +132,7 @@ impl Env<'_> {
             branch: slug,
             main: &main_text,
             worktree: "",
+            base: None,
         };
         let template = &self.project(task)?.worktree_path;
         Ok(self.home.expand(&vars.expand(template)?))

@@ -64,6 +64,7 @@ pub fn add(store: &mut Store, env: &Env<'_>, task: &Task, slug: &str) -> Result<
         branch: slug.as_str(),
         main: &main,
         worktree: &path,
+        base: None,
     };
     env.worktrees(task)?
         .create(&env.project(task)?.worktree_new, &vars)?;
@@ -130,6 +131,7 @@ pub fn remove_one(
         branch: &helper.branch,
         main: &main,
         worktree: &helper.path,
+        base: None,
     };
     let worktrees = env.worktrees(task)?;
     if helper.self_made {
