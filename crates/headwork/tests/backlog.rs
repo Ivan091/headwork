@@ -473,6 +473,7 @@ macro_rules! env {
 
 fn request<'a>(brief: &'a Path, slug: &str) -> SpawnRequest<'a> {
     SpawnRequest {
+        base: None,
         request: TaskRequest {
             project: ProjectName::new("demo").unwrap(),
             slug: Slug::new(slug).unwrap(),

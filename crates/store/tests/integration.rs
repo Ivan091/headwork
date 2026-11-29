@@ -575,3 +575,67 @@ fn the_open_important_findings_of_every_task_of_the_epic_are_counted() {
         "an earlier link still counts"
     );
 }
+
+#[test]
+fn the_integration_child_depends_on_every_open_child_but_the_explorer_s_own() {
+    let (mut db, config) = store();
+    let ep = epic(&mut db);
+    let a = child(&mut db, ep, "A", "code", &[]);
+    let b = child(&mut db, ep, "B", "code", &[a]);
+    let own = child(&mut db, ep, "Re-plan", "explore", &[]);
+    let explorer = started(&mut db, &config, "t-explorer");
+    link(&mut db, own, explorer.id);
+    let plan = ItemPlan {
+        brief: Some("Goal: integrate".to_owned()),
+        task_kind: Some("code".to_owned()),
+        review: Some(1),
+        ..ItemPlan::default()
+    };
+    let integrate = draft("Integrate epic");
+    let refused = db.add_integration_child(
+        ep,
+        explorer.id,
+        (&integrate, plan.clone()),
+        "finished the epic",
+        Actor::Worker,
+    );
+    assert!(
+        matches!(refused, Err(StoreError::NoEpicBranch(_))),
+        "{refused:?}"
+    );
+    db.record_epic_branch(ep, "me-sim", "epic-1-the-epic")
+        .unwrap();
+    let added = db
+        .add_integration_child(
+            ep,
+            explorer.id,
+            (&integrate, plan.clone()),
+            "finished the epic",
+            Actor::Worker,
+        )
+        .unwrap();
+    assert_eq!(added.parent, Some(ep));
+    let mut deps = added.deps.clone();
+    deps.sort_unstable();
+    assert_eq!(deps, vec![a, b]);
+    assert_eq!(
+        db.epic_branch(ep).unwrap().unwrap().integration_item,
+        Some(added.id)
+    );
+    assert_eq!(db.backlog_plan(added.id).unwrap().review, Some(1));
+    assert_eq!(
+        db.backlog_item(own).unwrap().draft.status,
+        BacklogStatus::Done
+    );
+    let again = db.add_integration_child(
+        ep,
+        explorer.id,
+        (&integrate, plan),
+        "finished the epic",
+        Actor::Worker,
+    );
+    assert!(
+        matches!(again, Err(StoreError::BacklogAddRefused(_))),
+        "{again:?}"
+    );
+}

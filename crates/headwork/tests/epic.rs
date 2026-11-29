@@ -62,7 +62,7 @@ fn world_with(writable: bool) -> World {
         String::new()
     };
     let text = format!(
-        "[machine]\nhost = \"wmux\"\nmax_workers = 8\n\n{hooks}[project.demo]\nmain = \"{main_text}\"\n\
+        "[machine]\nhost = \"wmux\"\nmax_workers = 8\n\n[epics]\nintegration = false\n\n{hooks}[project.demo]\nmain = \"{main_text}\"\n\
          worktree_new = \"builtin\"\nworktree_remove = \"builtin\"\nworktree_path = \"{{main}}-{{slug}}\"\n\
          deliver = \"pr\"\nmerge = \"deliver\"\nallowed_repos = [\"acme/demo\"]\nmain_only = [\"release\"]\n\n\
          [project.beta]\nmain = \"{main_text}-beta\"\nworktree_new = \"builtin\"\nworktree_remove = \"builtin\"\n\

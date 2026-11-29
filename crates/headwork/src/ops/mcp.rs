@@ -2497,6 +2497,7 @@ impl<'a> Server<'a> {
         let file = incoming.join(format!("{project}-{slug}.md"));
         std::fs::write(&file, brief).with_context(|| format!("writing {}", file.display()))?;
         let request = SpawnRequest {
+            base: None,
             request: TaskRequest {
                 project,
                 slug,
@@ -2598,6 +2599,7 @@ impl<'a> Server<'a> {
         let file = incoming.join(format!("{project}-{slug}.md"));
         std::fs::write(&file, brief).with_context(|| format!("writing {}", file.display()))?;
         let request = SpawnRequest {
+            base: None,
             request: TaskRequest {
                 project,
                 slug,

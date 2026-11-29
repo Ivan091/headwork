@@ -152,6 +152,12 @@ impl Env<'_> {
     pub fn worktrees(&self, task: &Task) -> Result<Worktrees> {
         Ok(Worktrees::new(self.shell(), self.main_path(task)?))
     }
+
+    /// Runs git commands in `project`'s main checkout, for work that has no task yet.
+    #[must_use]
+    pub fn project_worktrees(&self, project: &ProjectConfig) -> Worktrees {
+        Worktrees::new(self.shell(), self.home.expand(&project.main))
+    }
 }
 
 /// The terminal host the config names.

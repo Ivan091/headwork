@@ -230,6 +230,9 @@ pub struct Change {
     /// What the queue pump after the start of an epic started (the epic runner's children).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub queue: Vec<Pumped>,
+    /// What `plan_finish` did on an integration epic: it added the integration child instead of finishing the epic.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub integration: Option<String>,
 }
 
 impl Change {
@@ -252,6 +255,10 @@ impl Change {
         }
         for pumped in &self.queue {
             out.push_str(&pumped_line(pumped));
+            out.push('\n');
+        }
+        if let Some(text) = &self.integration {
+            out.push_str(text);
             out.push('\n');
         }
         out.push_str(&self.export.summary());
@@ -684,6 +691,7 @@ pub(super) fn changed(store: &mut Store, env: &Env<'_>, items: &[BacklogItem]) -
         spawned: None,
         spawn_failed: None,
         queue: Vec::new(),
+        integration: None,
     }
 }
 

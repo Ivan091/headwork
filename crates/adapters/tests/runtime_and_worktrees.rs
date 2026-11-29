@@ -5,6 +5,7 @@
 use std::path::Path;
 use std::process::Command;
 
+use headwork_adapters::branches::EnsuredBranch;
 use headwork_adapters::runtime::ClaudeLaunch;
 use headwork_adapters::shell::default_shell;
 use headwork_adapters::worktree::{WorktreeError, Worktrees, parse_porcelain, same_path};
@@ -267,4 +268,137 @@ fn porcelain_and_paths() {
         same_path(Path::new("S:\\Code\\X\\"), Path::new("s:/code/x")),
         "same path"
     );
+}
+
+fn repo_with_origin() -> tempfile::TempDir {
+    let dir = repo();
+    let main = dir.path().join("main");
+    let origin = dir.path().join("origin.git");
+    std::fs::create_dir(&origin).unwrap();
+    git(&origin, &["init", "-q", "--bare", "-b", "master"]);
+    git(
+        &main,
+        &["remote", "add", "origin", &origin.display().to_string()],
+    );
+    git(&main, &["push", "-q", "origin", "master"]);
+    git(&main, &["fetch", "-q", "origin"]);
+    dir
+}
+
+fn head_of(dir: &Path, reference: &str) -> String {
+    let output = Command::new("git")
+        .args(["rev-parse", reference])
+        .current_dir(dir)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{reference}");
+    String::from_utf8(output.stdout).unwrap().trim().to_owned()
+}
+
+#[test]
+fn a_worktree_with_a_base_starts_its_branch_from_the_fetched_ref() {
+    let dir = repo_with_origin();
+    let main = dir.path().join("main");
+    let other = dir.path().join("other");
+    git(
+        dir.path(),
+        &[
+            "clone",
+            "-q",
+            &dir.path().join("origin.git").display().to_string(),
+            "other",
+        ],
+    );
+    git(&other, &["checkout", "-q", "-b", "epic-1-sand"]);
+    git(
+        &other,
+        &["commit", "-q", "--allow-empty", "-m", "on the epic"],
+    );
+    git(&other, &["push", "-q", "origin", "epic-1-sand"]);
+    let worktree = dir.path().join("main-part");
+    let (main_text, worktree_text) = (main.display().to_string(), worktree.display().to_string());
+    let vars = TaskVars {
+        slug: "part",
+        branch: "part",
+        main: &main_text,
+        worktree: &worktree_text,
+        base: Some("origin/epic-1-sand"),
+    };
+    Worktrees::new("bash", &main)
+        .create(&WorktreeCommand::Builtin, &vars)
+        .unwrap();
+    assert_eq!(
+        head_of(&worktree, "HEAD"),
+        head_of(&other, "HEAD"),
+        "started from the epic branch, fetched on the way"
+    );
+}
+
+#[test]
+fn a_template_gets_the_base_and_a_fetch() {
+    let dir = repo_with_origin();
+    let main = dir.path().join("main");
+    let marker = dir.path().join("marker");
+    let vars = TaskVars {
+        base: Some("origin/epic-2"),
+        ..script_vars()
+    };
+    Worktrees::new("bash", &main)
+        .create(
+            &WorktreeCommand::Command("echo {base} > ../marker".to_owned()),
+            &vars,
+        )
+        .unwrap();
+    assert_eq!(
+        std::fs::read_to_string(&marker).unwrap().trim(),
+        "origin/epic-2"
+    );
+}
+
+#[test]
+fn a_remote_branch_is_created_from_the_default_branch_once_and_never_forced() {
+    let dir = repo_with_origin();
+    let main = dir.path().join("main");
+    let origin = dir.path().join("origin.git");
+    let worktrees = Worktrees::new("bash", &main);
+    assert_eq!(worktrees.default_branch().unwrap(), "master");
+    assert_eq!(
+        worktrees.ensure_remote_branch("epic-3-sand").unwrap(),
+        EnsuredBranch::Created
+    );
+    assert_eq!(
+        head_of(&origin, "refs/heads/epic-3-sand"),
+        head_of(&origin, "refs/heads/master")
+    );
+    assert!(worktrees.remote_branch_exists("epic-3-sand").unwrap());
+    git(&main, &["commit", "-q", "--allow-empty", "-m", "ahead"]);
+    git(&main, &["push", "-q", "origin", "master"]);
+    assert_eq!(
+        worktrees.ensure_remote_branch("epic-3-sand").unwrap(),
+        EnsuredBranch::Existing
+    );
+    assert_ne!(
+        head_of(&origin, "refs/heads/epic-3-sand"),
+        head_of(&origin, "refs/heads/master"),
+        "an existing branch is left alone"
+    );
+}
+
+#[test]
+fn the_default_branch_falls_back_to_main_and_a_missing_origin_fails() {
+    let dir = repo();
+    let main = dir.path().join("main");
+    let worktrees = Worktrees::new("bash", &main);
+    assert!(worktrees.fetch_origin().is_err(), "no origin");
+    assert!(worktrees.ensure_remote_branch("epic-4").is_err());
+    let origin = dir.path().join("origin.git");
+    std::fs::create_dir(&origin).unwrap();
+    git(&origin, &["init", "-q", "--bare", "-b", "main"]);
+    git(
+        &main,
+        &["remote", "add", "origin", &origin.display().to_string()],
+    );
+    git(&main, &["push", "-q", "origin", "master:refs/heads/main"]);
+    git(&main, &["fetch", "-q", "origin"]);
+    assert_eq!(worktrees.default_branch().unwrap(), "main");
 }

@@ -5,12 +5,12 @@
 //! Each start is a claim ([`Store::claim_epic_child`]), the ordinary [`spawn`], then the link; the pure decision is
 //! [`epic_step`]. The runner is best effort: an error is logged as [`EVENT_RUNNER_ERROR`] and never fails the pump.
 
-use anyhow::{Result, anyhow, bail};
+use anyhow::{Context, Result, anyhow, bail};
 use headwork_core::backlog::{
     BacklogActor, BacklogDraft, BacklogItem, BacklogOwner, BacklogStatus, BlockReason, ChildBrief,
-    EpicLimits, EpicStep, ItemKind, ItemStatus, ReplanBrief, ReplanTrigger, Target,
-    block_note_from_error, child_brief, child_refusal, child_slug, epic_step, replan_brief,
-    replan_stuck_note, runner_brief,
+    EpicLimits, EpicStep, INTEGRATION_REVIEW_REASON, ItemKind, ItemStatus, MoveVia, ReplanBrief,
+    ReplanTrigger, Target, block_note_from_error, branch_section, child_brief, child_refusal,
+    child_slug, epic_branch_name, epic_step, replan_brief, replan_stuck_note, runner_brief,
 };
 use headwork_core::flags::review_from_number;
 use headwork_core::{
@@ -18,14 +18,14 @@ use headwork_core::{
     ProjectName, TaskRequest, TaskState, takes_integration,
 };
 use headwork_store::{
-    BacklogFilter, BacklogMove, EpicClaim, ItemPlan, ItemShape, NewReplan, ReplanRow, Store, Task,
-    TaskId,
+    BacklogFilter, BacklogMove, EpicBranch, EpicClaim, ItemPlan, ItemShape, NewReplan, ReplanRow,
+    Store, Task, TaskId,
 };
 
 use super::{DEFAULT_CHILD_KIND, epic_plan_file, free_slug, write_new};
 use crate::ops::Env;
 use crate::ops::backlog::export_after;
-use crate::ops::spawn::{Explored, Pumped, SpawnRequest, spawn};
+use crate::ops::spawn::{Explored, PartBase, Pumped, SpawnRequest, spawn};
 
 /// The event of a runner step that failed (`error`, `epic` and `child` when they are known); the pump goes on.
 ///
@@ -231,11 +231,18 @@ fn run_epic(
                         }),
                     )?;
                 }
+                let parts = starts.iter().any(|start| {
+                    facts
+                        .children
+                        .iter()
+                        .any(|child| child.id == start.child && !child.explore)
+                });
+                if integration && parts {
+                    ensure_epic_branch(store, env, epic)?;
+                }
                 for start in starts {
-                    let held = match start.early_on {
-                        None => start_child(store, env, epic, start.child, out, failed)?,
-                        Some((dep, branch)) => start_child_early(epic, start.child, dep, &branch),
-                    };
+                    let held =
+                        start_child(store, env, epic, (start.child, start.early_on), out, failed)?;
                     if held && let Some(left) = state.room.as_mut() {
                         *left = left.saturating_sub(1);
                     }
@@ -260,11 +267,30 @@ fn finish_integrated(store: &mut Store, env: &Env<'_>, epic: &BacklogItem) -> Re
     Ok(())
 }
 
-/// Starts child `child` of integration epic `epic` early on dependency `dep`'s branch `branch`: not wired yet (step B of
-/// `docs/decisions/2026-11-29-epic-integration-branch.md` claims it with [`Store::claim_epic_child_early`] and spawns it
-/// from that base), so it starts nothing and returns false.
-const fn start_child_early(_epic: &BacklogItem, _child: i64, _dep: i64, _branch: &str) -> bool {
-    false
+/// Makes sure integration epic `epic` has its branch: when none is recorded, `origin/<epic branch>` is created from the
+/// default branch (fetched first) and recorded. Nothing is forced and an existing remote branch is left alone.
+///
+/// # Errors
+///
+/// Fails when the project is not one headwork runs, or the fetch, the default branch lookup, the push or the store fails.
+fn ensure_epic_branch(store: &mut Store, env: &Env<'_>, epic: &BacklogItem) -> Result<EpicBranch> {
+    if let Some(row) = store.epic_branch(epic.id)? {
+        return Ok(row);
+    }
+    let project = ProjectName::new(epic.draft.project.as_str())
+        .ok()
+        .and_then(|name| env.config.project(&name))
+        .ok_or_else(|| anyhow!("`{}` is not a project headwork runs", epic.draft.project))?;
+    let name = epic_branch_name(epic.id, &epic.draft.text);
+    env.project_worktrees(project)
+        .ensure_remote_branch(&name)
+        .with_context(|| {
+            format!(
+                "creating the integration branch `{name}` of epic #{}",
+                epic.id
+            )
+        })?;
+    Ok(store.record_epic_branch(epic.id, &epic.draft.project, &name)?)
 }
 
 fn skip_once(store: &Store, env: &Env<'_>, epic: i64, id: i64, why: &str) -> Result<()> {
@@ -366,18 +392,27 @@ fn start_child(
     store: &mut Store,
     env: &Env<'_>,
     epic: &BacklogItem,
-    id: i64,
+    (id, early_on): (i64, Option<(i64, String)>),
     out: &mut Vec<Pumped>,
     failed: &mut bool,
 ) -> Result<bool> {
-    let claim = store.claim_epic_child(id, env.config.epics.max_parallel, env.actor)?;
+    let max_parallel = env.config.epics.max_parallel;
+    let claim = match &early_on {
+        None => store.claim_epic_child(id, max_parallel, env.actor)?,
+        Some((dep, _)) => store.claim_epic_child_early(id, *dep, max_parallel, env.actor)?,
+    };
+    let via = if early_on.is_some() {
+        MoveVia::EarlyStart
+    } else {
+        MoveVia::Plain
+    };
     let EpicClaim::Claimed(child) = claim else {
         return Ok(false);
     };
-    let held = match spawn_child(store, env, epic, &child) {
+    let held = match spawn_child(store, env, epic, &child, early_on.as_ref()) {
         Ok((task, pumped)) => {
             out.extend(pumped);
-            settle(store, env, (epic.id, id), Some(task), None, failed)
+            settle(store, env, (epic.id, id, via), Some(task), None, failed)
         }
         Err(failure) => {
             let found = failure
@@ -403,7 +438,7 @@ fn start_child(
             settle(
                 store,
                 env,
-                (epic.id, id),
+                (epic.id, id, via),
                 task,
                 Some(&failure.error),
                 failed,
@@ -433,7 +468,7 @@ const fn is_over(state: TaskState) -> bool {
 fn settle(
     store: &mut Store,
     env: &Env<'_>,
-    (epic, id): (i64, i64),
+    (epic, id, via): (i64, i64, MoveVia),
     task: Option<Task>,
     spawn_error: Option<&anyhow::Error>,
     failed: &mut bool,
@@ -450,7 +485,7 @@ fn settle(
         );
     }
     let (moved, held) = match task {
-        Some(task) if !is_over(task.state) => (link(store, env, id, task.id), true),
+        Some(task) if !is_over(task.state) => (link(store, env, id, (task.id, via)), true),
         Some(task) => (
             lost(
                 store,
@@ -500,10 +535,11 @@ fn lost(store: &mut Store, env: &Env<'_>, id: i64, note: &str) -> Result<()> {
     Ok(())
 }
 
-fn link(store: &mut Store, env: &Env<'_>, id: i64, task: TaskId) -> Result<()> {
+fn link(store: &mut Store, env: &Env<'_>, id: i64, (task, via): (TaskId, MoveVia)) -> Result<()> {
     let link = BacklogMove {
         link: Some(task),
         ..BacklogMove::new(Target::InProgress, BacklogActor::Headwork, env.actor, true)
+            .with_via(via)
     };
     store.move_backlog_item(id, &link)?;
     Ok(())
@@ -524,7 +560,9 @@ fn reconcile(store: &mut Store, env: &Env<'_>, epic: i64, failed: &mut bool) -> 
         let base = child_slug(epic, id, &child.draft.text);
         let task = store.live_task_runner_named(&child.draft.project, &base)?;
         let moved = match task {
-            Some(task) => link(store, env, id, task),
+            Some(task) => {
+                claimed_via(store, &child).and_then(|via| link(store, env, id, (task, via)))
+            }
             None => lost(store, env, id, NEVER_LINKED),
         };
         if let Err(error) = moved {
@@ -541,6 +579,17 @@ fn reconcile(store: &mut Store, env: &Env<'_>, epic: i64, failed: &mut bool) -> 
     Ok(())
 }
 
+/// The move that links a claimed child to its task: [`MoveVia::EarlyStart`] when a dependency of it is not done (an early
+/// claim), else a plain link.
+fn claimed_via(store: &Store, child: &BacklogItem) -> Result<MoveVia> {
+    for dep in &child.deps {
+        if store.backlog_item(*dep)?.draft.status != BacklogStatus::Done {
+            return Ok(MoveVia::EarlyStart);
+        }
+    }
+    Ok(MoveVia::Plain)
+}
+
 /// What a child's spawn needs: its task request (whose project and slug make the task's name), its brief, and whether
 /// it explores.
 #[derive(Debug)]
@@ -548,6 +597,28 @@ struct ChildSpawn {
     request: TaskRequest,
     brief: String,
     explore: bool,
+    part: Option<PartStart>,
+}
+
+/// Where a part of an integration epic starts (`docs/decisions/2026-11-29-epic-integration-branch.md`, point 3).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct PartStart {
+    /// The epic.
+    pub(crate) epic: i64,
+    /// The branch the part starts from: the epic branch, or the dependency's branch for an early start.
+    pub(crate) branch: String,
+    /// The dependency it starts on early.
+    pub(crate) dep_item: Option<i64>,
+}
+
+impl PartStart {
+    pub(crate) fn base(&self) -> PartBase<'_> {
+        PartBase {
+            epic: self.epic,
+            branch: &self.branch,
+            dep_item: self.dep_item,
+        }
+    }
 }
 
 fn spawn_child(
@@ -555,9 +626,10 @@ fn spawn_child(
     env: &Env<'_>,
     epic: &BacklogItem,
     child: &BacklogItem,
+    early_on: Option<&(i64, String)>,
 ) -> Result<(Task, Vec<Pumped>), SpawnFailure> {
     let unnamed = |error| SpawnFailure { name: None, error };
-    let prepared = prepare(store, env, epic, child).map_err(unnamed)?;
+    let prepared = prepare(store, env, epic, child, early_on).map_err(unnamed)?;
     let name = format!("{}/{}", prepared.request.project, prepared.request.slug);
     let named = |error| SpawnFailure {
         name: Some(name.clone()),
@@ -576,6 +648,7 @@ fn spawn_child(
         permission_mode: PermissionMode::Auto,
         allow_ask: &[],
         epic: prepared.explore.then_some(Explored::Epic(epic.id)),
+        base: prepared.part.as_ref().map(PartStart::base),
     };
     let spawned = spawn(store, env, &request);
     std::fs::remove_file(&file).ok();
@@ -592,6 +665,17 @@ pub(crate) struct ChildRespawn {
     pub(crate) brief: String,
     /// The epic an explore child's task is spun up for.
     pub(crate) epic: Option<i64>,
+    /// Where a part of an integration epic starts, computed afresh.
+    pub(crate) part: Option<PartStart>,
+}
+
+/// What a respawn of an epic child comes to.
+#[derive(Debug)]
+pub(crate) enum Respawn {
+    /// The child starts again.
+    Ready(ChildRespawn),
+    /// The child of an integration epic waits for its dependencies: it stays blocked. Says which and why.
+    Waiting(String),
 }
 
 /// The spawn of epic child `child` again, from what its epic planned for it.
@@ -604,17 +688,71 @@ pub(crate) fn respawn_request(
     store: &Store,
     env: &Env<'_>,
     child: &BacklogItem,
-) -> Result<ChildRespawn> {
+) -> Result<Respawn> {
     let parent = child
         .parent
         .ok_or_else(|| anyhow!("#{} is in no epic", child.id))?;
     let epic = store.backlog_item(parent)?;
-    let prepared = prepare(store, env, &epic, child)?;
-    Ok(ChildRespawn {
+    let early = match respawn_base(store, &epic, child)? {
+        RespawnBase::Epic => None,
+        RespawnBase::Early(dep, branch) => Some((dep, branch)),
+        RespawnBase::Wait(why) => return Ok(Respawn::Waiting(why)),
+    };
+    let prepared = prepare(store, env, &epic, child, early.as_ref())?;
+    Ok(Respawn::Ready(ChildRespawn {
         request: prepared.request,
         brief: prepared.brief,
         epic: prepared.explore.then_some(epic.id),
-    })
+        part: prepared.part,
+    }))
+}
+
+/// Where a respawned child of an epic starts, computed afresh.
+#[derive(Debug, PartialEq, Eq)]
+enum RespawnBase {
+    /// On the epic branch, or with no base when the epic has no integration branch: every dependency is done.
+    Epic,
+    /// On the branch of its one dependency that is not done but code-done, the item and its branch.
+    Early(i64, String),
+    /// Not respawned: it waits on its dependencies.
+    Wait(String),
+}
+
+/// The base of a respawn of `child` in `epic`: the epic branch when every dependency is done, the dependency's branch when
+/// exactly one is not done and it is code-done, else it waits (`docs/decisions/2026-11-29-epic-integration-branch.md`,
+/// point 9). An epic with no integration branch, an explore child and a child with no dependency need no base.
+fn respawn_base(store: &Store, epic: &BacklogItem, child: &BacklogItem) -> Result<RespawnBase> {
+    let Some(branch) = store.epic_branch(epic.id)? else {
+        return Ok(RespawnBase::Epic);
+    };
+    if store
+        .backlog_plan(child.id)?
+        .task_kind
+        .as_deref()
+        .is_some_and(|kind| kind == EXPLORE_KIND)
+    {
+        return Ok(RespawnBase::Epic);
+    }
+    let facts = store.epic_facts(epic.id, true, |_, _| None)?;
+    let Some(fact) = facts.children.iter().find(|fact| fact.id == child.id) else {
+        return Ok(RespawnBase::Epic);
+    };
+    let waiting: Vec<_> = fact.deps.iter().filter(|dep| !dep.done).collect();
+    match waiting.as_slice() {
+        [] => Ok(RespawnBase::Epic),
+        [only] if branch.integration_item != Some(child.id) => {
+            Ok(only.code_done.as_ref().map_or_else(
+                || RespawnBase::Wait(format!("#{} is not code-done", only.item)),
+                |code| RespawnBase::Early(only.item, code.clone()),
+            ))
+        }
+        many => Ok(RespawnBase::Wait(
+            many.iter()
+                .map(|dep| format!("#{}", dep.item))
+                .collect::<Vec<_>>()
+                .join(", "),
+        )),
+    }
 }
 
 /// What a planned request falls back to where the plan says nothing.
@@ -691,6 +829,7 @@ fn prepare(
     env: &Env<'_>,
     epic: &BacklogItem,
     child: &BacklogItem,
+    early: Option<&(i64, String)>,
 ) -> Result<ChildSpawn> {
     let plan = store.backlog_plan(child.id)?;
     if let Some(why) = child_skip(
@@ -735,10 +874,66 @@ fn prepare(
     } else {
         None
     };
-    let brief = runner_brief(&brief, plan.as_deref());
+    let mut brief = runner_brief(&brief, plan.as_deref());
+    let mut request = request;
+    let part = part_start(store, epic, child, explore, early)?;
+    if let (Some(part), Some(row)) = (&part, store.epic_branch(epic.id)?) {
+        if row.integration_item == Some(child.id) {
+            request.review = review_from_number(env.config.epics.integration_review)
+                .map_err(|level| anyhow!("[epics] integration_review {level} is not 1 or 2"))?;
+            request.decision = Some(FlagDecision {
+                decided_by: DecidedBy::Judged,
+                reason: INTEGRATION_REVIEW_REASON.to_owned(),
+            });
+        } else {
+            let early_on = part.dep_item.map(|dep| (dep, part.branch.as_str()));
+            brief = format!(
+                "{}\n\n{}",
+                brief.trim_end(),
+                branch_section(&part.branch, &row.branch, early_on)
+            );
+        }
+    }
     Ok(ChildSpawn {
         request,
         brief,
         explore,
+        part,
     })
+}
+
+/// Where the part `child` of `epic` starts, when the epic has an integration branch and the child is not `explore`: the
+/// epic branch, or the branch of the dependency it starts on early (`early`).
+fn part_start(
+    store: &Store,
+    epic: &BacklogItem,
+    child: &BacklogItem,
+    explore: bool,
+    early: Option<&(i64, String)>,
+) -> Result<Option<PartStart>> {
+    if explore {
+        return Ok(None);
+    }
+    let Some(row) = store.epic_branch(epic.id)? else {
+        return Ok(None);
+    };
+    if row.integration_item == Some(child.id) {
+        return Ok(Some(PartStart {
+            epic: epic.id,
+            branch: row.branch,
+            dep_item: None,
+        }));
+    }
+    Ok(Some(match early {
+        Some((dep, branch)) => PartStart {
+            epic: epic.id,
+            branch: branch.clone(),
+            dep_item: Some(*dep),
+        },
+        None => PartStart {
+            epic: epic.id,
+            branch: row.branch,
+            dep_item: None,
+        },
+    }))
 }

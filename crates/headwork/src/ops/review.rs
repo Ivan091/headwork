@@ -202,6 +202,7 @@ fn spawn_reviewer(
     let file = incoming.join(format!("{}-{slug}.md", lead.project()));
     std::fs::write(&file, text).with_context(|| format!("writing {}", file.display()))?;
     let request = SpawnRequest {
+        base: None,
         request: TaskRequest {
             project: lead.project().clone(),
             slug,

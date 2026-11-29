@@ -1812,6 +1812,7 @@ fn spawn_command(
         args.reason.as_deref(),
     )?;
     let request = SpawnRequest {
+        base: None,
         request: TaskRequest {
             project: ProjectName::new(args.project)?,
             slug: Slug::new(args.slug)?,

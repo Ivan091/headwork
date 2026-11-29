@@ -114,7 +114,7 @@ fn world_extra(enforce: bool, max_workers: u32, extra: &str) -> World {
     git_in(&main, &["commit", "-q", "--allow-empty", "-m", "init"]);
     let main_text = main.display().to_string().replace('\\', "/");
     let text = format!(
-        "[machine]\nhost = \"wmux\"\nmax_workers = {max_workers}\n\n[hooks]\nenforce = {enforce}\n\n\
+        "[machine]\nhost = \"wmux\"\nmax_workers = {max_workers}\n\n[epics]\nintegration = false\n\n[hooks]\nenforce = {enforce}\n\n\
          [project.demo]\nmain = \"{main_text}\"\nworktree_new = \"builtin\"\nworktree_remove = \"builtin\"\n\
          worktree_path = \"{{main}}-{{slug}}\"\ndeliver = \"pr\"\nmerge = \"deliver\"\n\
          allowed_repos = [\"acme/demo\"]\n{extra}"
@@ -165,6 +165,7 @@ fn world() -> World {
 
 fn spawn_task(w: &mut World, slug: &str) -> Task {
     let request = SpawnRequest {
+        base: None,
         request: TaskRequest {
             project: ProjectName::new("demo").unwrap(),
             slug: Slug::new(slug).unwrap(),
@@ -2281,6 +2282,7 @@ fn a_dependency_closed_from_review_counts_merged_once_its_pull_request_merged() 
         .unwrap();
     let env = env_as!(w, Actor::User);
     let request = SpawnRequest {
+        base: None,
         request: TaskRequest {
             project: ProjectName::new("demo").unwrap(),
             slug: Slug::new("second").unwrap(),
@@ -2667,6 +2669,7 @@ fn a_queued_task_on_a_gone_dependency_is_told_once_and_logged_once() {
     let mut w = world();
     let gone = spawn_task(&mut w, "engine");
     let request = SpawnRequest {
+        base: None,
         request: TaskRequest {
             project: ProjectName::new("demo").unwrap(),
             slug: Slug::new("scene").unwrap(),

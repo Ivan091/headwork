@@ -813,7 +813,8 @@ fn analyze(
 
 /// An early start ([`MoveVia::EarlyStart`]), headwork's only: the epic runner's claim moves an item blocked for
 /// `depends` from the backlog to in progress while no dependency is cancelled and at most one is not yet done, and its
-/// link then relinks the claimed item, in progress, to the spawned task whatever its dependencies. Both need no live task
+/// link then relinks the claimed item, in progress, to the spawned task whatever its dependencies. A respawn after a lost
+/// task ([`MoveKind::Respawn`], from blocked `task_lost` or `partial`) takes the same early step. Both need no live task
 /// on it and a project a task can work in. The store checks the rest (the dependency left is code-done) in the claim's
 /// transaction.
 fn early_start(
@@ -827,6 +828,10 @@ fn early_start(
             before: ReturnTo::Backlog,
             ..
         }) if actor == BacklogActor::Headwork => MoveKind::EarlyStart,
+        BacklogStatus::Blocked(Block {
+            reason: BlockReason::TaskLost | BlockReason::Partial,
+            ..
+        }) if actor == BacklogActor::Headwork => MoveKind::Respawn,
         BacklogStatus::InProgress if actor == BacklogActor::Headwork => MoveKind::Relink,
         BacklogStatus::Blocked(_)
         | BacklogStatus::InProgress
@@ -842,8 +847,7 @@ fn early_start(
     if !facts.has_project {
         return Err(MoveRefusal::NoProject);
     }
-    if kind == MoveKind::EarlyStart
-        && (facts.open_dependencies > 1 || facts.cancelled_dependencies > 0)
+    if kind != MoveKind::Relink && (facts.open_dependencies > 1 || facts.cancelled_dependencies > 0)
     {
         return Err(MoveRefusal::Dependencies {
             open: facts.open_dependencies,

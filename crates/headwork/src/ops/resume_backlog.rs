@@ -21,7 +21,9 @@ use serde::Serialize;
 
 use super::Env;
 use super::backlog::{export_after, spawn_linked};
-use super::epic::{self, DEFAULT_CHILD_KIND, PlannedDefaults, planned_request, write_new};
+use super::epic::{
+    self, DEFAULT_CHILD_KIND, PartStart, PlannedDefaults, Respawn, planned_request, write_new,
+};
 use super::resume::{ResumedTask, TaskOutcome};
 use super::spawn::{self, Outcome, Pumped, SpawnRequest};
 
@@ -238,12 +240,16 @@ fn settle_lost(
                 return Ok(());
             }
             match respawn(store, env, &item, old_task) {
-                Ok(done) => {
+                Ok(Attempt::Done(done)) => {
                     out.section.respawned.push(done.respawned);
                     out.pumped.extend(done.pumped);
                     out.section.errors.extend(done.unlinked);
                     out.section.errors.extend(done.uncounted);
                 }
+                Ok(Attempt::Waiting(why)) => out
+                    .section
+                    .blocked
+                    .push(blocked(NotRespawned::WaitsOnDependency(why))),
                 Err(error) => out
                     .section
                     .blocked
@@ -302,7 +308,10 @@ pub fn retry(store: &mut Store, env: &Env<'_>, id: i64) -> Result<Retried> {
     if let Some(refusal) = retry_refusal(&facts) {
         bail!("#{id} {refusal}");
     }
-    let done = respawn(store, env, &item, old_task)?;
+    let done = match respawn(store, env, &item, old_task)? {
+        Attempt::Done(done) => done,
+        Attempt::Waiting(why) => bail!("#{id} waits on a dependency: {why}"),
+    };
     Ok(Retried {
         respawned: done.respawned,
         queue: done.pumped,
@@ -323,6 +332,13 @@ struct Plan {
     request: TaskRequest,
     brief: String,
     epic: Option<i64>,
+    part: Option<PartStart>,
+}
+
+/// What a respawn came to: a new task, or a wait for the dependencies of a child of an integration epic.
+enum Attempt {
+    Done(Done),
+    Waiting(String),
 }
 
 fn respawn(
@@ -330,20 +346,32 @@ fn respawn(
     env: &Env<'_>,
     item: &BacklogItem,
     old_task: Option<TaskId>,
-) -> Result<Done> {
+) -> Result<Attempt> {
     let old = old_task.map(|id| store.task(id)).transpose()?;
     let mut plan = if item.parent.is_some() {
-        let child = epic::respawn_request(store, env, item)?;
-        Plan {
-            request: child.request,
-            brief: child.brief,
-            epic: child.epic,
+        match epic::respawn_request(store, env, item)? {
+            Respawn::Ready(child) => Plan {
+                request: child.request,
+                brief: child.brief,
+                epic: child.epic,
+                part: child.part,
+            },
+            Respawn::Waiting(why) => return Ok(Attempt::Waiting(why)),
         }
     } else {
         item_plan(store, env, item, old.as_ref())?
     };
     plan.brief
         .push_str(&before_the_restart(store, env, old.as_ref()));
+    let via = if plan
+        .part
+        .as_ref()
+        .is_some_and(|part| part.dep_item.is_some())
+    {
+        headwork_core::backlog::MoveVia::EarlyStart
+    } else {
+        headwork_core::backlog::MoveVia::Spawn
+    };
     let name = format!("{}/{}", plan.request.project, plan.request.slug);
     let incoming = env.home.root().join("incoming");
     std::fs::create_dir_all(&incoming)
@@ -351,6 +379,7 @@ fn respawn(
     let stem = format!("{}-{}", plan.request.project, plan.request.slug);
     let file = write_new(&incoming, &stem, &plan.brief)?;
     let request = SpawnRequest {
+        base: plan.part.as_ref().map(PartStart::base),
         request: plan.request,
         brief: &file,
         depends_on: None,
@@ -358,13 +387,7 @@ fn respawn(
         allow_ask: &[],
         epic: plan.epic.map(spawn::Explored::Epic),
     };
-    let spawned = spawn_linked(
-        store,
-        env,
-        &request,
-        Some(item.id),
-        headwork_core::backlog::MoveVia::Spawn,
-    );
+    let spawned = spawn_linked(store, env, &request, Some(item.id), via);
     remove(&file);
     let linked = match spawned {
         Ok(linked) => linked,
@@ -386,7 +409,7 @@ fn respawn(
                 item.id, linked.task.name
             )
         });
-    Ok(Done {
+    Ok(Attempt::Done(Done {
         respawned: Respawned {
             item: item.id,
             text: item.draft.text.clone(),
@@ -396,7 +419,7 @@ fn respawn(
         pumped: linked.pumped,
         unlinked: linked.unlinked,
         uncounted,
-    })
+    }))
 }
 
 /// Drops the task a failed respawn left behind, if any, and counts the attempt; what went wrong on the way is returned.
@@ -448,6 +471,7 @@ fn item_plan(store: &Store, env: &Env<'_>, item: &BacklogItem, old: Option<&Task
         request,
         brief,
         epic: None,
+        part: None,
     })
 }
 

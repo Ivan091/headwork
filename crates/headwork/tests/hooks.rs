@@ -133,6 +133,7 @@ fn world_flagged(
     std::fs::write(&brief, brief_text).unwrap();
     let host = FakeHost::new();
     let request = SpawnRequest {
+        base: None,
         request: TaskRequest {
             project: ProjectName::new("demo").unwrap(),
             slug: Slug::new("sand").unwrap(),
@@ -3537,6 +3538,7 @@ fn a_freed_slot_runs_the_queue_when_a_task_waits() {
     w.start();
     let brief = w.dir.path().join("brief.md");
     let request = SpawnRequest {
+        base: None,
         request: TaskRequest {
             project: ProjectName::new("demo").unwrap(),
             slug: Slug::new("next").unwrap(),

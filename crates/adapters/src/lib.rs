@@ -4,6 +4,7 @@
 //! [`host::fake::FakeHost`] and temporary folders.
 
 pub mod branch_diff;
+pub mod branches;
 pub mod disk;
 pub mod gate;
 pub mod git;

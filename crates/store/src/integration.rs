@@ -3,13 +3,16 @@
 //! dependency's code is done, the early claim of a child and the review findings that hold the final merge.
 
 use headwork_core::backlog::{
-    BacklogActor, BacklogItem, BacklogStatus, Block, BlockReason, ChildDep, ItemKind, ItemStatus,
-    MoveVia, ReturnTo, Target,
+    BacklogActor, BacklogDraft, BacklogItem, BacklogStatus, Block, BlockReason, ChildDep, ItemKind,
+    ItemStatus, MoveVia, ReturnTo, Target,
 };
 use headwork_core::{Actor, TaskState};
 use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, params};
 
-use crate::backlog::{BacklogMove, EVENT_BACKLOG_MOVED, check, load, write_move};
+use crate::backlog::{
+    BacklogMove, EVENT_BACKLOG_MOVED, ItemPlan, ItemShape, add_shaped, check, load,
+    open_children_except, write_move,
+};
 use crate::epics::EpicClaim;
 use crate::queries::insert_event;
 use crate::{NOW, Store, StoreError, TaskId};
@@ -582,5 +585,75 @@ impl Store {
         let claimed = write_move(&tx, &item, &step, &request)?;
         tx.commit()?;
         Ok(EpicClaim::Claimed(Box::new(claimed)))
+    }
+
+    /// Adds the integration child of epic `epic` for the explorer task `explorer`
+    /// (`docs/decisions/2026-11-29-epic-integration-branch.md`, point 8) in one immediate transaction: a child described by
+    /// `draft` and `plan`, depending on every open child of the epic except the explorer's own, recorded as the epic's
+    /// integration child; and every open child linked to the explorer's task moves to done by headwork with `own_note`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError::NoEpicBranch`] when the epic has no branch, [`StoreError::BacklogAddRefused`] when the epic is
+    /// not in progress or already has a live integration child, or a read or write error; nothing changes then.
+    pub fn add_integration_child(
+        &mut self,
+        epic: i64,
+        explorer: TaskId,
+        (draft, plan): (&BacklogDraft, ItemPlan),
+        own_note: &str,
+        by: Actor,
+    ) -> Result<BacklogItem, StoreError> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let parent = load(&tx, epic)?;
+        if parent.draft.status != BacklogStatus::InProgress {
+            return Err(StoreError::BacklogAddRefused(format!(
+                "epic #{epic} is {}, not in progress",
+                parent.draft.status.kind()
+            )));
+        }
+        let branch = require_branch(&tx, epic)?;
+        if let Some(existing) = branch.integration_item {
+            let status = load(&tx, existing)?.draft.status;
+            if status != BacklogStatus::Cancelled {
+                return Err(StoreError::BacklogAddRefused(format!(
+                    "epic #{epic} has its integration child #{existing} already ({})",
+                    status.kind()
+                )));
+            }
+        }
+        let own: Vec<i64> = tx
+            .prepare(
+                "SELECT id FROM backlog_items WHERE parent_id = ?1 AND task_id = ?2
+                 AND status IN ('backlog', 'in_progress', 'blocked') ORDER BY id",
+            )?
+            .query_map(params![epic, explorer.0], |row| row.get(0))?
+            .collect::<Result<_, _>>()?;
+        let after = open_children_except(&tx, epic, Some(explorer))?;
+        let shape = ItemShape {
+            kind: None,
+            parent: Some(epic),
+            after,
+            plan,
+        };
+        let child = add_shaped(&tx, draft, by, BacklogActor::Headwork, None, &shape)?;
+        let done = BacklogMove {
+            actor_task: Some(explorer),
+            ..BacklogMove::new(Target::Done, BacklogActor::Headwork, by, true)
+                .with_reason(Some(own_note))
+        };
+        for id in own {
+            let item = load(&tx, id)?;
+            let step = check(&tx, &item, &done)?;
+            write_move(&tx, &item, &step, &done)?;
+        }
+        tx.execute(
+            "UPDATE epic_branches SET integration_item = ?2 WHERE epic_id = ?1",
+            params![epic, child.id],
+        )?;
+        tx.commit()?;
+        Ok(child)
     }
 }
