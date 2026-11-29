@@ -65,6 +65,14 @@ pub enum ConfigError {
     /// `digest.push_hour` is not an hour of the day.
     #[error("digest.push_hour ({0}) must be from 0 to 23")]
     DigestHour(u8),
+    /// `night.from_hour` or `night.until_hour` is not an hour of the day.
+    #[error("night.{key} ({hour}) must be from 0 to 23")]
+    NightHour {
+        /// The key, `from_hour` or `until_hour`.
+        key: &'static str,
+        /// The value.
+        hour: u8,
+    },
     /// The stop threshold is not below the warning threshold.
     #[error("watch.disk_stop_gb ({stop}) must be below watch.disk_warn_gb ({warn})")]
     DiskThresholds {
@@ -342,6 +350,9 @@ pub struct Config {
     /// The "Needs you" digest (`docs/backlog.md`).
     #[serde(default)]
     pub digest: DigestConfig,
+    /// The night list (`docs/decisions/2026-11-29-night-list.md`).
+    #[serde(default)]
+    pub night: NightConfig,
     /// The machine-wide CPU and GPU gates (`docs/decisions/2026-11-26-gates-in-headwork.md`).
     #[serde(default)]
     pub gates: GatesConfig,
@@ -1068,6 +1079,28 @@ impl Default for DigestConfig {
     }
 }
 
+/// `[night]`: the night list (`docs/decisions/2026-11-29-night-list.md`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct NightConfig {
+    /// The local hour (0 to 23) from which night is on.
+    pub from_hour: u8,
+    /// The local hour (0 to 23) at which night ends; equal to `from_hour` turns the window off.
+    pub until_hour: u8,
+    /// Items with the night flag in progress at once; 0 is no limit.
+    pub max_running: u32,
+}
+
+impl Default for NightConfig {
+    fn default() -> Self {
+        Self {
+            from_hour: 23,
+            until_hour: 7,
+            max_running: 3,
+        }
+    }
+}
+
 /// `[epics]`: the epic runner (`docs/backlog.md`, section 13). Any layer may set it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]
@@ -1239,6 +1272,14 @@ impl Config {
         }
         if self.digest.push_hour > 23 {
             return Err(ConfigError::DigestHour(self.digest.push_hour));
+        }
+        for (key, hour) in [
+            ("from_hour", self.night.from_hour),
+            ("until_hour", self.night.until_hour),
+        ] {
+            if hour > 23 {
+                return Err(ConfigError::NightHour { key, hour });
+            }
         }
         if self.update.enabled {
             let project = &self.update.project;

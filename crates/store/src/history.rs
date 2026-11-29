@@ -178,8 +178,8 @@ impl Store {
             },
             |row| {
                 let item = RawBacklogItem::read(row)?;
-                let finished: String = row.get(22)?;
-                let children: i64 = row.get(23)?;
+                let finished: String = row.get(23)?;
+                let children: i64 = row.get(24)?;
                 Ok((item, finished, children))
             },
         )?;

@@ -43,8 +43,8 @@ const ORCHESTRATOR_GIT: &[&str] = &["commit", "push", "merge", "rebase", "cherry
 
 /// Subcommands of the headwork CLI that change the machine's state and belong to the orchestrator or the user.
 ///
-/// A worker may run only `close` of its own task and `reap --dry-run` among them, and in a project with `install =
-/// true` also `install` and a plain `update`.
+/// A worker may run only `close` of its own task, `reap --dry-run` and the bare `night` (its read) among them, and in a
+/// project with `install = true` also `install` and a plain `update`.
 pub const ADMIN_COMMANDS: &[&str] = &[
     "spawn",
     "queue",
@@ -63,6 +63,7 @@ pub const ADMIN_COMMANDS: &[&str] = &[
     "install",
     "update",
     "reap",
+    "night",
 ];
 
 /// Git subcommands that change a repository, its index or its working tree whatever their arguments.
@@ -675,6 +676,9 @@ fn check_admin(scope: &Scope, command: &SimpleCommand) -> Option<Decision> {
         return None;
     }
     if sub == "reap" && args.iter().any(|arg| arg == "--dry-run") {
+        return None;
+    }
+    if sub == "night" && words.next().is_none() {
         return None;
     }
     Some(Decision::deny(

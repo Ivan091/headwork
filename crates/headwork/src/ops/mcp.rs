@@ -423,6 +423,7 @@ const TOOLS: &[ToolDef] = &[
                     "project": { "type": "string" },
                     "owner": { "type": "string", "enum": ["user", "agent"] },
                     "epic": { "type": "integer", "description": "Only the children of this epic." },
+                    "night": { "type": "boolean", "description": "Only the items on the night list." },
                     "status": {
                         "type": "string",
                         "enum": ["open", "backlog", "in_progress", "blocked", "done", "cancelled", "all"],
@@ -840,6 +841,7 @@ const TOOLS: &[ToolDef] = &[
                     "not_before": { "type": "string", "description": "YYYY-MM-DD, or `none` to clear it." },
                     "due": { "type": "string", "description": "YYYY-MM-DD, or `none` to clear it." },
                     "append": { "type": "string", "description": "A note line to add." },
+                    "night_ok": { "type": "boolean", "description": "Put the item on the night list (true) or take it off (false)." },
                 }),
                 &["id"],
             )
@@ -1967,6 +1969,7 @@ impl<'a> Server<'a> {
             word("status"),
             word("state"),
             optional_integer(args, "epic")?,
+            flag(args, "night"),
         )?;
         to_text(
             &items
@@ -2237,6 +2240,7 @@ impl<'a> Server<'a> {
             append: optional("append").map(str::to_owned),
             added: None,
             plan: headwork_store::ItemPlan::default(),
+            night_ok: args.get("night_ok").and_then(Value::as_bool),
         };
         to_text(&super::backlog::edit(
             self.store,

@@ -826,6 +826,10 @@ fn worker_admin_table() {
         ("headwork reap --json", Some(RuleId::WorkerAdmin)),
         ("headwork reap --dry-run", None),
         ("headwork.exe reap --dry-run --json", None),
+        ("headwork night", None),
+        ("headwork night --json", None),
+        ("headwork night on", Some(RuleId::WorkerAdmin)),
+        ("headwork night off --json", Some(RuleId::WorkerAdmin)),
         ("headwork root", Some(RuleId::WorkerAdmin)),
         ("headwork.exe queue --order a,b", Some(RuleId::WorkerAdmin)),
         (

@@ -230,6 +230,16 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
+    /// Show whether night is on (the night list starts its items only then), or hold it on or off until the next
+    /// `[night] until_hour`.
+    Night {
+        /// `on` or `off`; the state is only shown when absent.
+        #[arg(value_parser = ["on", "off"])]
+        mode: Option<String>,
+        /// Print the state as JSON.
+        #[arg(long)]
+        json: bool,
+    },
     /// Show a task's newest recap.
     Recap {
         /// A task, as `<project>-<slug>` or `<project>/<slug>`.
@@ -636,6 +646,9 @@ struct BacklogListArgs {
     /// Only the children of this epic (its id).
     #[arg(long, value_name = "ID")]
     epic: Option<i64>,
+    /// Only the items on the night list.
+    #[arg(long)]
+    night: bool,
     /// Print JSON instead of text.
     #[arg(long)]
     json: bool,
@@ -825,6 +838,9 @@ enum BacklogAction {
         /// Add a sub-bullet.
         #[arg(long, value_name = "NOTE")]
         append: Option<String>,
+        /// Put the item on the night list (`on`) or take it off (`off`).
+        #[arg(long, value_name = "on|off", value_parser = ["on", "off"])]
+        night: Option<String>,
         /// Print JSON instead of text.
         #[arg(long)]
         json: bool,
@@ -1299,6 +1315,7 @@ fn run(cli: Cli, out: &mut impl Write) -> Result<ExitCode> {
         | Command::Retitle { .. }
         | Command::Recap { .. }
         | Command::Digest { .. }
+        | Command::Night { .. }
         | Command::ShadowReport { .. }
         | Command::Usage { .. }
         | Command::Clean { .. }
@@ -1354,6 +1371,7 @@ fn run(cli: Cli, out: &mut impl Write) -> Result<ExitCode> {
         }
         Command::Recap { name } => recap_command(&store, ctx.config, &name, out),
         Command::Digest { json } => digest_command(&store, &ctx, json, out),
+        Command::Night { mode, json } => night_command(&store, &ctx, mode.as_deref(), json, out),
         Command::Retitle { name } => retitle_command(&store, &ctx, name.as_deref(), out),
         Command::ShadowReport { since, json } => {
             shadow_command(&store, &ctx, since.as_deref(), json, out)
@@ -1591,6 +1609,26 @@ fn digest_command(
         writeln!(out, "nothing waits on you")?;
     } else {
         out.write_all(digest.render().as_bytes())?;
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn night_command(
+    store: &Store,
+    ctx: &Ctx<'_>,
+    mode: Option<&str>,
+    json: bool,
+    out: &mut impl Write,
+) -> Result<ExitCode> {
+    use headwork::ops::night;
+    let status = match mode.and_then(headwork_core::night::NightSwitch::parse) {
+        Some(mode) => night::set(store, ctx.config, Identity::from_env().actor(), mode)?,
+        None => night::status(store, ctx.config)?,
+    };
+    if json {
+        json_out(out, &status)?;
+    } else {
+        out.write_all(status.text().as_bytes())?;
     }
     Ok(ExitCode::SUCCESS)
 }
@@ -1968,6 +2006,7 @@ fn backlog_list_command(
         filter.status.as_deref(),
         filter.state.as_deref(),
         filter.epic,
+        filter.night,
     )?;
     if filter.json {
         json_out(out, &items)?;
@@ -2063,6 +2102,7 @@ fn backlog_change_command(
             not_before,
             due,
             append,
+            night,
             json,
         } => {
             let edit = headwork_store::BacklogEdit {
@@ -2075,6 +2115,7 @@ fn backlog_change_command(
                 append,
                 added: None,
                 plan: headwork_store::ItemPlan::default(),
+                night_ok: night.map(|word| word == "on"),
             };
             (act(&mut |env| list::edit(store, env, id, &edit))?, json)
         }

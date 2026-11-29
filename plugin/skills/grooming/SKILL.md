@@ -1,6 +1,6 @@
 ---
 name: grooming
-description: The orchestrator's backlog grooming, as in scrum. It sorts the open backlog items by their stored status, owner and dependencies, proposes drops, orders the work in waves with project, model, review level and dependencies, puts the user's decisions in one batched ask, and hands the approved waves to headwork:planning. Use it in the orchestrator session when the user asks for a plan or what to do next, or when the "Needs you" digest shows backlog items no task owns.
+description: The orchestrator's backlog grooming, as in scrum. It sorts the open backlog items by their stored status, owner and dependencies, proposes drops, orders the work in waves with project, model, review level and dependencies, puts the user's decisions in one batched ask, and hands the approved waves to headwork:planning; before bed it fills the night list (independent ready items headwork starts on its own overnight). Use it in the orchestrator session when the user asks for a plan or what to do next, when the "Needs you" digest shows backlog items no task owns, or before the user goes to bed.
 ---
 
 # Grooming the backlog
@@ -80,3 +80,25 @@ ask. Send the plan with `SendUserFile` first, so the user decides with it in fro
   and push it there.
 - Hand wave 1 to `headwork:planning`. Groom again when the user asks, when new items pile up, or when a wave's results
   change the order.
+
+## 7. Night fill
+
+Before the user goes to bed (they say good night, or the evening grooming), fill the night list so the machine keeps
+working while they sleep (`docs/decisions/2026-11-29-night-list.md`). headwork starts flagged items on its own once
+`[night] from_hour` passes or the user runs `headwork night on`, at most `[night] max_running` at a time, in id order.
+
+- Read the flagged items first: `backlog_list` with `night: true`. Clear the flag (`backlog_edit` with `night_ok: false`)
+  on any the day made stale.
+- Propose at least 3 items per active project (one with a running task or open items) that can start tonight without
+  anyone: owner agent, analyzed (or in Review, whose analysis the flag approves), past `not_before`, no open dependency,
+  not an epic's child (flag the epic instead), and outside any chain still waiting on a merge (an item whose dependency is
+  `in_progress` or in review is not ready, and neither is the next link of that chain). Prefer items that touch different
+  code, so their pull requests do not collide; keep store migrations to one per project.
+- Warn in the ask when the night plan is a single chain (every proposed item depends, directly or through others, on the
+  same unfinished item): one stuck review or ask then stops the whole night. Name the chain and add independent items, or
+  say plainly that there are none.
+- One `AskUserQuestion` headed `Night`, multiSelect, one option per proposed item (`#<id> <project>: <text>`), with the
+  plan sent by `SendUserFile` first. The pick is the approval: set `night_ok: true` with `backlog_edit` on exactly the
+  picked items, never on others.
+- Say when night starts (the hour, or that the user may run `headwork night on` now) and that `headwork night off`
+  skips one night.

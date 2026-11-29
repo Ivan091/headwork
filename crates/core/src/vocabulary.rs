@@ -617,6 +617,8 @@ text_enum!(
         /// `epic-runner-error:pass`. It stands until a pass of that epic, or a whole pass, goes through, so it covers
         /// errors that repeat; a one-shot spawn failure shows as the child's `task_lost` block.
         EpicRunnerError => "epic-runner-error",
+        /// The night runner's newest pass failed (a `night-error` event not followed by `night-ok`), key `night-error`.
+        NightError => "night-error",
         /// A part of an integration epic adds a store migration while another child holds the epic's one, key
         /// `epic-migration-second:<task>`.
         EpicMigrationSecond => "epic-migration-second",

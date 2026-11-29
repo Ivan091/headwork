@@ -333,6 +333,8 @@ pub struct BacklogItem {
     pub parent: Option<i64>,
     /// The ids of the items it depends on, in ascending order.
     pub deps: Vec<i64>,
+    /// Whether the user approved starting it on the night list (`docs/decisions/2026-11-29-night-list.md`); not exported.
+    pub night_ok: bool,
     /// What the row holds besides those.
     #[serde(flatten)]
     pub draft: BacklogDraft,
@@ -370,6 +372,9 @@ impl BacklogItem {
             if let Some(date) = date {
                 facts.push(format!("{label} {date}"));
             }
+        }
+        if self.night_ok {
+            facts.push("night".to_owned());
         }
         if let Some(task) = &self.task {
             facts.push(format!("task {}, {}", task.name, task.state));
@@ -1485,6 +1490,7 @@ mod tests {
             kind: ItemKind::Item,
             parent: None,
             deps: Vec::new(),
+            night_ok: false,
             draft: draft.clone(),
         }
     }

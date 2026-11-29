@@ -118,7 +118,7 @@ quiet there, since setting `[backlog] file` is followed by the import step of th
 ## 5. Commands and tools
 
 ```bash
-headwork backlog [list] [--project P] [--owner user|agent] [--status open|backlog|in_progress|blocked|done|cancelled|all] [--json]
+headwork backlog [list] [--project P] [--owner user|agent] [--status open|backlog|in_progress|blocked|done|cancelled|all] [--epic ID] [--night] [--json]
 headwork backlog add <project> <text> [--section S] [--owner user|agent] [--not-before D] [--due D] [--note N]...
 headwork backlog analyze <id>... [--note N]   # spawn an analyzer per item (section 15)
 headwork backlog later <id>          # an item in Review back to the backlog (section 15)
@@ -129,7 +129,7 @@ headwork backlog cancel <id> [--reason R]
 headwork backlog done <id> [--note N]
 headwork backlog reopen <id>
 headwork backlog retry <id>          # the dashboard's Retry: respawn an item blocked task_lost or partial (section 15)
-headwork backlog edit <id> [--text T] [--project P] [--section S|none] [--owner O] [--not-before D|none] [--due D|none] [--append T]
+headwork backlog edit <id> [--text T] [--project P] [--section S|none] [--owner O] [--not-before D|none] [--due D|none] [--append T] [--night on|off]
 headwork backlog import [--file P] [--dry-run] [--json]
 headwork backlog export [--file P] [--json]
 ```
@@ -537,8 +537,9 @@ section 10. Decisions: `docs/decisions/2026-11-28-epic-runner.md`. Migration 003
 
 ### Where it runs
 
-`spawn::pump` is `pump_queue` (the queue, as before) followed by `ops::epic::run`, so every caller of `pump` runs it: the
-tick's `queue` stage, a close's finish, `headwork queue`, resume and the orchestrator's tools. A spawn (`spawn_shaped`)
+`spawn::pump` is `pump_queue` (the queue, as before), then `ops::night::run` (the night runner, section 17), then
+`ops::epic::run`, so every caller of `pump` runs it: the tick's `queue` stage, a close's finish, `headwork queue`, resume
+and the orchestrator's tools. An epic the night runner starts gets its children in the same pass. A spawn (`spawn_shaped`)
 calls only `pump_queue`, so the runner's own spawns never re-enter it. It does nothing while the machine is not in `normal`
 mode, and its starts come back as `Pumped` lines like any queued start. An error never fails the pump: it is logged as
 `epic-runner-error` (`epic`, `child` when known, `error`), the same error of an epic only once until a pass of that epic
@@ -1059,3 +1060,90 @@ Store functions are in `crates/store/src/integration.rs`, the pure rules in `cra
 Rework: a finding on a predecessor can invalidate a dependent's work; the rebase notice and the merge hold keep it out of the epic
 branch until the predecessor is done. One large release: a bad final merge breaks the running orchestrator; the integration review
 and the full CI are the guard, and `headwork update --to <tag>` rolls back.
+
+## 17. The night list
+
+Decision: `docs/decisions/2026-11-29-night-list.md`. Migration 0037 adds `backlog_items.night_ok` and the one-row
+`night_switch` table.
+
+A flagged item (`night_ok`) is one the user approved to start overnight without anyone. The flag is set and cleared with
+`backlog edit <id> --night on|off` and the `night_ok` field of `backlog_edit`; `backlog list --night` (the `night` filter
+of `backlog_list`) shows only flagged items, a list line carries the fact `night`, and the JSON carries `night_ok`. It is
+never exported to `backlog.md`. The orchestrator sets it only on the items the user picked in the night fill ask
+(`headwork:grooming`, section 7). Setting it on an item never analyzed is refused, naming `backlog analyze`: such an item
+can never start, and its analysis would clear the flag anyway.
+
+```bash
+headwork night [--json]          # is night on, and why (window or switch, until when)
+headwork night on | off          # hold night on, or off for one night, until the next [night] until_hour
+```
+
+Night is on inside the local window from `[night] from_hour` (default 23) to `[night] until_hour` (default 7; equal hours
+turn the window off), or while the switch says so; a switch in force wins over the window. A worker may read it
+(`headwork night` with no argument, flags such as `--json` aside, is exempt from the guard rule `worker-admin`); `on` and
+`off` are the orchestrator's.
+
+### What starts
+
+While night is on and the machine is in `normal` mode, `spawn::pump` (queue, then the night runner, then the epic runner;
+so the tick, `headwork queue`, a close's finish and resume all run it) starts ready flagged items in id order. Ready:
+top-level, owner agent, analyzed, past `not_before`, in a project headwork runs, and in `backlog` or in Review (blocked
+`decision` by its analysis: the flag approves the analysis). An item that is not ready is left alone and never claimed.
+An item of a project this machine's config does not run is skipped silently every pass on purpose: the backlog is shared
+by machines that run different projects, so it is no fault of the item. A plain item's stored plan is not checked before
+the claim: a plan that does not make a task request (an unknown model, say) fails its start after the claim, so the item
+is blocked `task_lost` with the parse error instead of being skipped silently forever.
+
+The runner always acts as headwork (`Actor::Tick`), whoever ran the pump, so a pump a worker's close runs starts items
+the same way. Each start is a claim, then the start:
+
+- The claim (`Store::claim_night_item`) is one immediate transaction: it reads the item again and moves it to
+  `in_progress` with no task, as headwork, from `backlog`, or out of Review by an unblock, only if it still has the flag,
+  is still ready, and fewer than `[night] max_running` (default 3, 0 for no limit) flagged items are `in_progress`.
+  A second pump at the same time finds the item `in_progress` and skips it, so one item never gets two tasks. The
+  claim's `backlog-moved` event carries the reason `night claim` (`NIGHT_CLAIM_REASON`), which tells it from headwork's
+  other moves into `in_progress`.
+- The start is `start_item` (the pump-free part of `backlog start`, also used by `backlog unblock`): a plain item spawns its
+  task from its stored plan, linked to it. A claimed epic needs nothing more: its runner starts its children in the same
+  pass.
+- A task that started but whose link to the item was refused counts as started: `night-started` names it with
+  `unlinked: true`, its queue lines go out as for any start, and the runner links the item to it again right away. When
+  that link is refused too, the item stays `in_progress` with no task and the stale-claim reconcile links it later; it is
+  never blocked `task_lost` while its task runs, so a Retry cannot spawn a duplicate.
+
+The starts of one pass are also bounded by `[watch] many_sessions` minus the live sessions, as in the epic runner's pass
+(0 for no limit); worker caps and gates apply as to any spawn. The pass stops once `max_running` flagged items are
+`in_progress` instead of trying a claim for every remaining candidate. A store error on one candidate before its claim
+is logged as `night-error` and the pass goes on with the next.
+
+### Failures and stale claims
+
+A start that fails after its claim blocks the item `task_lost` with the error as its note (one line of at most 300
+characters, `block_note_from_error`), so it shows in the "Needs you" digest and the dashboard's Retry respawns it. The flag
+stays. A store write that fails inside the pass (the block, an event) is logged as `night-error` together with the start's
+error, never in its place.
+
+At the start of every pass, before the window is checked, the runner settles stale claims: a top-level plain item
+`in_progress` with no task whose newest move into `in_progress` was the runner's night claim (by its reason, whatever the
+flag says now, so a claim whose flag the user cleared within the grace is still settled) more than 10 minutes ago is
+linked to the live task named for it (its item slug, or that slug with `-<number>`), else blocked `task_lost` with the
+note `claimed but never linked`. A closed, dropped or failed task with that slug is not linked.
+
+### The flag's lifetime
+
+The store clears `night_ok` in the same transaction as the move whenever an item is finished (`done`), cancelled, moved back
+to `backlog` (reopen, later) or analyzed again (an `analyze` move: a new analysis needs a new approval). It stays through
+`in_progress` and blocks, so a running flagged item still counts toward `max_running` and a failed start keeps its approval
+for the Retry. A move that clears a set flag says so with `night_cleared: true` in its `backlog-moved` event.
+
+### Events
+
+- `night-started` (`item`, `task`: the spawned task, null for an epic) per start; a task whose spawn could not link it adds
+  `unlinked: true`, `linked` (whether the link made again right away took) and `why`;
+- `night-start-failed` (`item`, `error`) when a claimed item could not start and was blocked `task_lost`;
+- `night-switch` (`mode`, `until`) for `headwork night on|off`;
+- `night-error` (`error`) when the pass, or a store write inside it, fails, the same error once until the next error-free pass;
+- `night-ok` after a full pass (the machine `normal`, night on, every candidate tried) with no error that follows a
+  `night-error`; a pass that stops early because the machine is not `normal` or night is off proves nothing and logs none.
+  The tick stage `night`, right after `epics` and with its own `tick-error` key, keeps the standing finding `night-error`
+  (notice `the night runner fails: <error>`) while the newest of the two is a `night-error`.

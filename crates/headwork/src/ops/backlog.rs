@@ -18,7 +18,7 @@ use headwork_core::backlog::{
 use headwork_core::config::ProjectConfig;
 use headwork_core::{Actor, CloseMode, Config, EXPLORE_KIND, ProjectName, TaskRequest, TaskState};
 use headwork_store::{
-    BacklogEdit, BacklogFilter, BacklogMove, ImportCounts, ItemShape, Store, Task, TaskId,
+    BacklogEdit, BacklogFilter, BacklogMove, ImportCounts, ItemPlan, ItemShape, Store, Task, TaskId,
 };
 use serde::Serialize;
 use sha2::{Digest, Sha256};
@@ -936,14 +936,36 @@ pub fn cancel(store: &mut Store, env: &Env<'_>, id: i64, reason: Option<&str>) -
 
 /// Starts an item (`docs/backlog.md`, section 15): backlog to in progress.
 ///
-/// The guard refuses an item never analyzed, except the user's own (`For you`), which only moves. An analyzed epic moves
-/// (its plan exists) and the queue pump runs, so the epic runner starts its ready children; an analyzed plain item spawns
-/// its task from its stored plan, linked to it.
+/// It is [`start_item`], then for an analyzed epic of an agent the queue pump, so the epic runner starts its ready
+/// children.
 ///
 /// # Errors
 ///
-/// As [`move_item`]; for a plain item, as [`spawn_planned`].
+/// As [`start_item`].
 pub fn start(store: &mut Store, env: &Env<'_>, id: i64) -> Result<Change> {
+    let item = store.backlog_item(id)?;
+    let runs_epic = item.kind == ItemKind::Epic
+        && item.parent.is_none()
+        && item.draft.owner != BacklogOwner::User
+        && store.item_analyzed(id)?;
+    let mut change = start_item(store, env, id)?;
+    if runs_epic {
+        change.queue = super::spawn::pump(store, env)?;
+    }
+    Ok(change)
+}
+
+/// A start without the queue pump: what [`start`] and [`approve_item`] do to the item, and what the night runner does
+/// after its claim.
+///
+/// The guard refuses an item never analyzed, except the user's own (`For you`), which only moves. An analyzed epic moves
+/// to in progress (its plan exists; its runner starts the children in the next pump); an analyzed plain item spawns its
+/// task from its stored plan ([`spawn_planned`]), linked to it, also when it is already in progress with no task.
+///
+/// # Errors
+///
+/// Refuses an epic's child, and as [`move_item`]; for a plain item, as [`spawn_planned`].
+pub fn start_item(store: &mut Store, env: &Env<'_>, id: i64) -> Result<Change> {
     let item = store.backlog_item(id)?;
     if let Some(parent) = item.parent {
         return Err(Refusal::guard(format!(
@@ -951,16 +973,19 @@ pub fn start(store: &mut Store, env: &Env<'_>, id: i64) -> Result<Change> {
         ))
         .into());
     }
-    if item.draft.owner == BacklogOwner::User || !store.item_analyzed(id)? {
+    if item.draft.owner == BacklogOwner::User
+        || !store.item_analyzed(id)?
+        || item.kind == ItemKind::Epic
+    {
         return move_item(store, env, None, id, Target::InProgress, None);
     }
-    if item.kind == ItemKind::Epic {
-        let mut change = move_item(store, env, None, id, Target::InProgress, None)?;
-        change.queue = super::spawn::pump(store, env)?;
-        return Ok(change);
-    }
-    let started = spawn_planned(store, env, &item)?;
-    let item = store.backlog_item(id)?;
+    spawn_item(store, env, &item)
+}
+
+/// [`spawn_planned`] of `item`, as the change of the item it linked.
+fn spawn_item(store: &mut Store, env: &Env<'_>, item: &BacklogItem) -> Result<Change> {
+    let started = spawn_planned(store, env, item)?;
+    let item = store.backlog_item(item.id)?;
     let mut change = changed(store, env, &[item]);
     change.spawned = Some(started);
     Ok(change)
@@ -992,24 +1017,7 @@ pub fn start_or_approve(store: &mut Store, env: &Env<'_>, id: i64) -> Result<Cha
 /// Fails when the project is not one headwork runs, a planned field does not parse, or the spawn fails.
 pub fn spawn_planned(store: &mut Store, env: &Env<'_>, item: &BacklogItem) -> Result<Started> {
     let plan = store.backlog_plan(item.id)?;
-    let kind = plan
-        .task_kind
-        .clone()
-        .unwrap_or_else(|| DEFAULT_CHILD_KIND.to_owned());
-    let in_main = planned_item_project(env.config, &item.draft.project)?.is_main_only(&kind);
-    let defaults = PlannedDefaults {
-        kind: DEFAULT_CHILD_KIND,
-        model: None,
-        in_main,
-    };
-    let request = planned_request(
-        store,
-        env,
-        &item.draft.project,
-        &plan,
-        &defaults,
-        &item_slug(item.id, &item.draft.text),
-    )?;
+    let request = planned_item_request(store, env, item, &plan)?;
     let analysis = Some(analysis_path(env, item)?);
     let brief = plan
         .brief
@@ -1042,6 +1050,37 @@ The item's analysis, read only: {path}
     let brief = runner_brief(&brief, report.as_deref());
     let spawned = spawn_with_brief(store, env, request, &brief, (item.id, None, MoveVia::Spawn))?;
     Ok(Started::of(item.id, analysis, spawned))
+}
+
+/// The task request of analyzed plain item `item`'s start from its stored `plan` ([`spawn_planned`]); it only reads.
+///
+/// # Errors
+///
+/// Fails when the project is not one headwork runs or a planned field does not parse.
+pub(crate) fn planned_item_request(
+    store: &Store,
+    env: &Env<'_>,
+    item: &BacklogItem,
+    plan: &ItemPlan,
+) -> Result<TaskRequest> {
+    let kind = plan
+        .task_kind
+        .clone()
+        .unwrap_or_else(|| DEFAULT_CHILD_KIND.to_owned());
+    let in_main = planned_item_project(env.config, &item.draft.project)?.is_main_only(&kind);
+    let defaults = PlannedDefaults {
+        kind: DEFAULT_CHILD_KIND,
+        model: None,
+        in_main,
+    };
+    planned_request(
+        store,
+        env,
+        &item.draft.project,
+        plan,
+        &defaults,
+        &item_slug(item.id, &item.draft.text),
+    )
 }
 
 /// The project an analyzed plain item's start spawns its task in ([`spawn_planned`]): one headwork runs.
@@ -1256,31 +1295,42 @@ pub fn block(
 
 /// Takes a blocked item back to the status it had before its block.
 ///
-/// An item blocked by its analysis (`docs/backlog.md`, section 15) is the user's start after the review: it goes back to
-/// in progress, then an epic runs the queue pump (the epic runner starts its ready children) and a plain item spawns its
-/// task from its stored plan ([`spawn_planned`]). A spawn that fails after the unblock is said in
-/// [`Change::spawn_failed`]; the item stays in progress.
+/// It is [`approve_item`], then for an epic blocked by its analysis the queue pump (the epic runner starts its ready
+/// children).
 ///
 /// # Errors
 ///
 /// As [`move_item`].
 pub fn unblock(store: &mut Store, env: &Env<'_>, id: i64) -> Result<Change> {
     let analysis = store.analysis_blocked(id)?;
-    let mut change = move_item(store, env, None, id, Target::Unblock, None)?;
-    if !analysis {
-        return Ok(change);
-    }
-    let item = store.backlog_item(id)?;
-    if item.kind == ItemKind::Epic {
+    let mut change = approve_item(store, env, id)?;
+    if analysis && store.backlog_item(id)?.kind == ItemKind::Epic {
         change.queue = super::spawn::pump(store, env)?;
+    }
+    Ok(change)
+}
+
+/// An unblock without the queue pump.
+///
+/// An item blocked by its analysis (`docs/backlog.md`, section 15) is the user's start after the review: it goes back to
+/// in progress, and a plain item then spawns its task from its stored plan ([`spawn_planned`]). A spawn that fails after the
+/// unblock is said in [`Change::spawn_failed`]; the item stays in progress.
+///
+/// # Errors
+///
+/// As [`move_item`].
+pub fn approve_item(store: &mut Store, env: &Env<'_>, id: i64) -> Result<Change> {
+    let analysis = store.analysis_blocked(id)?;
+    let mut change = move_item(store, env, None, id, Target::Unblock, None)?;
+    let item = store.backlog_item(id)?;
+    if !analysis || item.kind == ItemKind::Epic {
         return Ok(change);
     }
-    match spawn_planned(store, env, &item) {
+    match spawn_item(store, env, &item) {
         Ok(started) => {
-            let item = store.backlog_item(id)?;
-            change.items = vec![item.line()];
-            change.spawned = Some(started);
-            change.export = export_after(store, env);
+            change.items = started.items;
+            change.spawned = started.spawned;
+            change.export = started.export;
         }
         Err(error) => change.spawn_failed = Some(format!("{error:#}")),
     }
@@ -1303,7 +1353,8 @@ pub fn reopen(store: &mut Store, env: &Env<'_>, id: i64) -> Result<Change> {
 ///
 /// # Errors
 ///
-/// Fails when the item is unknown, a field cannot be written to the file, or the store fails.
+/// Refuses setting the night flag on an item never analyzed (an analysis clears the flag, and only an analyzed item
+/// starts). Fails when the item is unknown, a field cannot be written to the file, or the store fails.
 pub fn edit(store: &mut Store, env: &Env<'_>, id: i64, edit: &BacklogEdit) -> Result<Change> {
     edit_for(store, env, id, edit, None)
 }
@@ -1334,6 +1385,13 @@ pub fn edit_for(
         .section
         .map(|section| section.map(|section| section.trim().to_owned()));
     edit.append = edit.append.map(|note| clean_note(&note));
+    if edit.night_ok == Some(true) && !store.item_analyzed(id)? {
+        return Err(Refusal::guard(format!(
+            "#{id} was never analyzed, so the night runner could never start it: run `headwork backlog analyze {id}` and \
+             set the night flag once its analysis is done"
+        ))
+        .into());
+    }
     let item = store.edit_backlog_item_for(id, &edit, env.actor, task)?;
     Ok(changed(store, env, &[item]))
 }
@@ -1503,6 +1561,7 @@ pub fn list(
     status: Option<&str>,
     state: Option<&str>,
     epic: Option<i64>,
+    night: bool,
 ) -> Result<Vec<BacklogItem>> {
     let statuses = match (status, state) {
         (Some(word), _) => statuses(word)?,
@@ -1514,6 +1573,7 @@ pub fn list(
         owner,
         statuses,
         epic,
+        night,
     })?)
 }
 

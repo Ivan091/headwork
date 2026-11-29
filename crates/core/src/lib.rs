@@ -20,6 +20,7 @@ pub mod leftover;
 pub mod lifecycle;
 pub mod migrate;
 pub mod names;
+pub mod night;
 pub mod platform;
 pub mod process;
 pub mod reap;
@@ -36,8 +37,8 @@ pub mod watch;
 pub use admission::{AdmissionRefusal, Admitted, TaskRequest, admit};
 pub use config::{
     BacklogConfig, Config, ConfigError, DigestConfig, EXPLORE_KIND, GatesConfig, LayoutConfig,
-    LayoutMode, LeadsConfig, ProjectConfig, ProjectOverlay, REVIEW_KIND, ReviewsConfig,
-    SILENT_KIND, UnsettledFallback, UpdateConfig, takes_integration,
+    LayoutMode, LeadsConfig, NightConfig, ProjectConfig, ProjectOverlay, REVIEW_KIND,
+    ReviewsConfig, SILENT_KIND, UnsettledFallback, UpdateConfig, takes_integration,
 };
 pub use flags::{DecidedBy, DecisionError, FlagDecision, FlagPrompt, PlanMoment, PlannedReview};
 pub use guard::{Decision, Verdict};

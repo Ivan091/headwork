@@ -623,6 +623,7 @@ mod tests {
             kind: ItemKind::Item,
             parent: None,
             deps: Vec::new(),
+            night_ok: false,
             draft: BacklogDraft {
                 project: project.to_owned(),
                 section: None,
