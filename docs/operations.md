@@ -97,7 +97,7 @@ its summary. Run once, it resumes at every logon:
 schtasks /Create /SC ONLOGON /DELAY 0001:00 /RU "%USERNAME%" /TN "headwork resume" /TR "\"<path to headwork.exe>\" resume --logon --wait 180" /F
 ```
 
-`resume --logon` acts only when a park is left unresumed (or a task is parked or interrupted): with nothing parked, or after a
+`resume --logon` acts only when a park is left unresumed, a task is parked or interrupted (crash-interrupted ones follow `machine.resume_after_crash`) or an orchestrator needs to come back: with nothing parked, or after a
 resume has run, it exits at once without waiting for the host, so the task is safe at every logon and safe to run twice. Closed
 and cancelled tasks are never parked, so it never brings them back.
 
