@@ -920,7 +920,7 @@ worktrees with the built-in command, or with a `worktree_new` template that uses
 so a template that cannot start a branch from a given ref never puts a part on the wrong base. An epic is an integration epic from
 the first start of one of its children that is not `explore`: that start creates the epic branch. Once it has its branch it stays
 one, even when `[epics] integration` is turned off later, so its parts keep targeting the epic branch. An epic that started a part before it had a branch (one already running when this
-arrived) keeps running as before; a part counts as started when it is in progress or done, or ever had a task linked, so a cancelled or lost one still counts.
+arrived) keeps running as before; a part counts as started when a task is linked to it or ever was (a `backlog-moved` event names one), so a cancelled or lost one still counts; a child the user marked done with no task does not.
 
 ### The epic branch
 
@@ -966,12 +966,19 @@ started on becomes `done`, the tick's `epics` stage moves the part's base to the
 fixes, are in it then) and push with `--force-with-lease`. The notice is sent once per base change (`task_bases.notified_base`), and marked sent only after it was typed into
 a live pane: a part with no live session keeps it pending and gets it at the first tick where its pane is there.
 
-The epic branch stays off the default branch until the integration child. Before a part whose dependency outside the epic (an item
-that is not a child of it) is `done` starts, the runner merges `origin/<default branch>` into `origin/<epic branch>` itself when it
-is not an ancestor yet (`Worktrees::sync_branch_with_default`): in a temporary detached worktree, with the hardened git path, pushed
-never forced, and logs `epic-branch-synced` (epic, child, branch, default, head). A merge conflict is aborted, leaves the epic branch
-as it was, starts nothing for the child and blocks it `decision` (back to the backlog on unblock) with the note `epic branch could
-not take <default>: merge conflict`; any other failure is an `epic-runner-error`. A part with no such dependency syncs nothing.
+The epic branch stays off the default branch until the integration child. Once per epic and pass, after `epic_step` decided the
+starts and before they run, the runner looks at the plain starts of parts with a done dependency outside the epic whose code is on
+the default branch (`ChildDep::reached_default`, the one predicate that decides "outside the epic" and "on the default branch"). When
+there are any, it merges `origin/<default branch>` into `origin/<epic branch>` itself unless it is an ancestor already
+(`Worktrees::sync_branch_with_default`): in a detached worktree beside the main checkout (`<main>-epic-sync-<epic>`, built from
+the project's `worktree_path`, removed whatever the outcome), with the checkout's own git identity (a missing one is an error), pushed
+never forced, and logs `epic-branch-synced` (epic, children, branch, default, head). A merge conflict is aborted, leaves the epic
+branch as it was, and blocks each such child `decision` through `MoveVia::EpicSync` (back to the backlog on unblock) with the note
+`epic branch could not take <default>: merge conflict`; a block that is refused is logged once and retried on the next pass. Any
+other failure (fetch, push, git) never propagates: it is logged as `epic-runner-error` with the epic and no child, once, and only
+the starts that needed the sync wait for the next pass; the others start. A dependency outside the epic that is a child of another
+epic with an integration branch has not reached the default branch even when it is `done` (`ChildDep::on_default`): a part that
+depends on it is skipped with the reason `waits for #N to reach the default branch` (logged once) until that epic is done.
 
 ### Failure, cancel, blocker: the merge hold
 
@@ -999,9 +1006,11 @@ branch adds a file there against its base (`task_bases.adds_migration`). The fir
 (`epic_branches.migration_item`, `Store::claim_epic_migration`). A second part that adds one gets the finding
 `epic-migration-second` and the merge hold above. The integration child renumbers the migration after the newest on master when
 master moved on, so it is never checked for migrations itself, a file a part's branch took from the default branch (one the default branch has already) is not the part's own, and its review diffs against the default branch, not the epic branch.
-The slot is released (`Store::release_epic_migrations`, run by the tick before the claims) when the holder is cancelled, blocked
-`task_lost`, or its live task no longer adds a migration; a holder that is `done` keeps it, since its migration is in the epic
-branch and later parts diff against it.
+The slot is released (`Store::release_epic_migrations`, run by the tick before the claims) only when the holder is cancelled,
+blocked `task_lost` or `partial` with no live task, or `done` while the epic branch itself adds no file in the migrations folder
+against `origin/<default>` (one per-epic read through the `BranchDiff` adapter, filtered as a part's is). A holder whose branch
+stops adding a migration while it is still open (a respawn, a merge commit whose three-dot diff is empty) keeps the slot, and a read
+that fails is a tick error that keeps it.
 
 ### The final merge
 

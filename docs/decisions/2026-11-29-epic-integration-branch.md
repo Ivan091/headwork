@@ -94,3 +94,12 @@ before; `tasks.depends_on` stays the order of ad-hoc tasks.
     was. The tick's migration check ignores a file the part's branch took from the default branch.
     The tick fetches `origin` once per project through the hardened git path and reads each part's migrations and base
     from what was fetched, each step on its own with its own `tick-error` key.
+
+12. **Amendments after review 97, round 2.** The sync is one step per epic and pass, before the starts: an error of it never
+    fails the pass (`epic-runner-error` with the epic only, then the starts that needed it wait while the others start), a
+    conflict blocks through the dedicated `MoveVia::EpicSync`, and its scratch worktree sits beside the main checkout; the merge
+    commit has the checkout's own identity. A dependency outside the epic that sits in another epic's unmerged integration branch
+    has not reached the default branch (`ChildDep::on_default`): its dependants wait, and `ChildDep::reached_default` is the one
+    predicate for the sync. A part counts as started only with a linked task (now or ever). The migration slot is released for a
+    cancelled or lost holder, or a done one whose epic branch adds no migration against the default branch, never on a holder's
+    own `adds_migration` flag, and an unreadable default branch is an error of the migration check, not an empty set.
