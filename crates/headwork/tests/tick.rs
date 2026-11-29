@@ -4210,6 +4210,23 @@ mod review_part_failure {
         .unwrap();
     }
 
+    fn age_tasks(w: &World, part: &Task, minutes: u32) {
+        let db = rusqlite::Connection::open(w.home.store_path()).unwrap();
+        db.execute(
+            &format!(
+                "UPDATE tasks SET updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-{minutes} minutes') WHERE id = {}",
+                part.id.0
+            ),
+            [],
+        )
+        .unwrap();
+    }
+
+    fn sql(w: &World, statement: &str) {
+        let db = rusqlite::Connection::open(w.home.store_path()).unwrap();
+        db.execute(statement, []).unwrap();
+    }
+
     fn lose_pane(w: &World, part: &Task) {
         let session = w.store.session_of(part.id).unwrap().unwrap();
         w.host
@@ -4343,6 +4360,7 @@ mod review_part_failure {
         assert_eq!(review_of(&w, &lead).respawns, 0, "within the window");
 
         age_review(&w, 120);
+        age_tasks(&w, &part, 120);
         run_tick(&mut w);
         let after = review_of(&w, &lead);
         assert_eq!(
@@ -4365,6 +4383,7 @@ mod review_part_failure {
         lose_pane(&w, &part);
         run_tick(&mut w);
         age_review(&w, 120);
+        age_tasks(&w, &part, 120);
         let report = run_tick(&mut w);
         assert_eq!(review_of(&w, &lead).respawns, 0, "nothing acted");
         assert!(
@@ -4381,7 +4400,7 @@ mod review_part_failure {
         let mut w = world_extra(true, 10, REVIEWS);
         let (lead, _, part) = running_review(&mut w);
         assert_eq!(state(&w, &part), TaskState::Spawning, "starting");
-        age_review(&w, 600);
+        age_review(&w, 120);
         w.limits.spawn_timeout = 100_000;
         run_tick(&mut w);
         assert_eq!(review_of(&w, &lead).respawns, 0, "a starting part waits");
@@ -4389,17 +4408,273 @@ mod review_part_failure {
     }
 
     #[test]
-    fn a_zero_stall_window_never_times_out_but_dead_parts_are_still_handled() {
+    fn a_zero_stall_window_never_times_out() {
         let mut w = world_extra(true, 10, &format!("{REVIEWS}stall_after_min = 0\n"));
         let (lead, _, part) = running_review(&mut w);
         started_part(&mut w, &part);
         lose_pane(&w, &part);
         run_tick(&mut w);
         age_review(&w, 6000);
+        age_tasks(&w, &part, 6000);
         run_tick(&mut w);
         assert_eq!(review_of(&w, &lead).respawns, 0, "no timeout");
-        w.store.drop_task(part.id, Actor::User).unwrap();
+        assert_eq!(
+            review_of(&w, &lead).state,
+            ReviewState::Running,
+            "still running"
+        );
+    }
+
+    #[test]
+    fn a_zero_stall_window_still_handles_a_dead_part() {
+        let mut w = world_extra(true, 10, &format!("{REVIEWS}stall_after_min = 0\n"));
+        let (lead, _, part) = running_review(&mut w);
+        fail_launch(&mut w, &part);
         run_tick(&mut w);
         assert_eq!(review_of(&w, &lead).respawns, 1, "a dead part is respawned");
+    }
+
+    #[test]
+    fn a_dropped_part_is_left_to_the_close_path() {
+        let mut w = world_extra(true, 10, REVIEWS);
+        let (lead, _, part) = running_review(&mut w);
+        started_part(&mut w, &part);
+        w.store.drop_task(part.id, Actor::User).unwrap();
+        age_review(&w, 120);
+        age_tasks(&w, &part, 120);
+        run_tick(&mut w);
+        assert_eq!(
+            review_of(&w, &lead).respawns,
+            0,
+            "no respawn of a dropped part"
+        );
+    }
+
+    #[test]
+    fn a_part_interrupted_for_a_moment_is_not_silent() {
+        let mut w = world_extra(true, 10, REVIEWS);
+        let (lead, _, part) = running_review(&mut w);
+        started_part(&mut w, &part);
+        lose_pane(&w, &part);
+        run_tick(&mut w);
+        assert_eq!(state(&w, &part), TaskState::Interrupted, "interrupted");
+        age_review(&w, 120);
+        run_tick(&mut w);
+        assert_eq!(review_of(&w, &lead).respawns, 0, "interrupted just now");
+        age_tasks(&w, &part, 120);
+        run_tick(&mut w);
+        assert_eq!(review_of(&w, &lead).respawns, 1, "interrupted long enough");
+    }
+
+    #[test]
+    fn only_a_running_or_rechecking_review_stalls() {
+        let mut w = world_extra(true, 10, REVIEWS);
+        let (lead, _, part) = running_review(&mut w);
+        started_part(&mut w, &part);
+        lose_pane(&w, &part);
+        run_tick(&mut w);
+        age_review(&w, 120);
+        age_tasks(&w, &part, 120);
+        for other in ["delivered", "asking"] {
+            sql(&w, &format!("UPDATE reviews SET state = '{other}'"));
+            run_tick(&mut w);
+            let review = review_of(&w, &lead);
+            assert_eq!(
+                (review.respawns, review.state.as_str()),
+                (0, other),
+                "{other} never stalls"
+            );
+        }
+        sql(&w, "UPDATE reviews SET state = 'rechecking'");
+        run_tick(&mut w);
+        let review = review_of(&w, &lead);
+        assert_eq!(
+            (review.respawns, review.state),
+            (1, ReviewState::Rechecking),
+            "{review:?}"
+        );
+    }
+
+    #[test]
+    fn a_live_part_is_not_silent_however_old_its_review() {
+        let mut w = world_extra(true, 10, REVIEWS);
+        let (lead, _, part) = running_review(&mut w);
+        started_part(&mut w, &part);
+        age_review(&w, 120);
+        age_tasks(&w, &part, 120);
+        run_tick(&mut w);
+        assert_eq!(state(&w, &part), TaskState::Working, "still working");
+        assert_eq!(
+            review_of(&w, &lead).respawns,
+            0,
+            "a live reviewer keeps its review"
+        );
+    }
+
+    #[test]
+    fn node_activity_resets_the_stall_clock() {
+        let mut w = world_extra(true, 10, REVIEWS);
+        let (lead, review, part) = running_review(&mut w);
+        started_part(&mut w, &part);
+        lose_pane(&w, &part);
+        run_tick(&mut w);
+        age_review(&w, 120);
+        age_tasks(&w, &part, 120);
+        sql(
+            &w,
+            &format!(
+                "INSERT INTO review_nodes (review_id, round, node, item, state, started_at) VALUES ({}, 1, 'correctness', 0, 'running', \
+                 strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-5 minutes'))",
+                review.id
+            ),
+        );
+        run_tick(&mut w);
+        assert_eq!(
+            review_of(&w, &lead).respawns,
+            0,
+            "a node moved five minutes ago"
+        );
+        sql(
+            &w,
+            "UPDATE review_nodes SET started_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-90 minutes')",
+        );
+        run_tick(&mut w);
+        let after = review_of(&w, &lead);
+        assert_eq!(after.respawns, 1, "the node went quiet too");
+        assert!(
+            w.store
+                .review_progress(&after)
+                .unwrap()
+                .instances
+                .is_empty(),
+            "the running node of the dead reviewer was forgotten"
+        );
+    }
+
+    #[test]
+    fn a_respawn_in_a_narrowed_round_reviews_only_the_fix_commits() {
+        let mut w = world_extra(false, 10, REVIEWS);
+        let (lead, review, part) = running_review(&mut w);
+        let main = w.dir.path().join("demo");
+        let rev = |dir: &Path| {
+            let out = Command::new("git")
+                .args(["rev-parse", "HEAD"])
+                .current_dir(dir)
+                .output()
+                .unwrap();
+            String::from_utf8(out.stdout).unwrap().trim().to_owned()
+        };
+        let head = review.head_sha.unwrap();
+        git_in(&main, &["commit", "-q", "--allow-empty", "-m", "later"]);
+        let other = rev(&main);
+        assert_ne!(other, head, "a second commit");
+        sql(
+            &w,
+            &format!(
+                "UPDATE reviews SET round = 2, base_sha = '{other}', round_base_sha = '{head}'"
+            ),
+        );
+        fail_launch(&mut w, &part);
+        run_tick(&mut w);
+        let after = review_of(&w, &lead);
+        assert_eq!(after.respawns, 1, "respawned");
+        let new_part = w.store.task(after.part_id.unwrap()).unwrap();
+        let brief = std::fs::read_to_string(&new_part.brief_path).unwrap();
+        assert!(
+            brief.contains(&format!("base `{head}`")),
+            "the brief starts at the head the round before reviewed: {brief}"
+        );
+        assert!(
+            !brief.contains(&format!("base `{other}`")),
+            "not at the whole branch's base: {brief}"
+        );
+    }
+
+    #[test]
+    fn a_respawn_that_cannot_start_fails_the_review_and_cleans_its_checkout() {
+        let mut w = world_extra(false, 10, REVIEWS);
+        let (lead, _, part) = running_review(&mut w);
+        let incoming = w.home.root().join("incoming");
+        std::fs::remove_dir_all(&incoming).ok();
+        std::fs::write(&incoming, "in the way").unwrap();
+        fail_launch(&mut w, &part);
+        run_tick(&mut w);
+        let after = review_of(&w, &lead);
+        assert_eq!(after.state, ReviewState::Failed, "the review failed");
+        assert_eq!(after.respawns, 0, "no respawn was recorded");
+        assert!(w.store.open_review(lead.id).unwrap().is_none(), "not open");
+        let checkout = w.dir.path().join("demo-plan-review-2");
+        assert!(!checkout.exists(), "the new checkout was removed again");
+        assert!(
+            notices_with(&w, "its replacement could not start") == 1,
+            "the notice says why: {:?}",
+            UpdateState::load(&w.home).notices
+        );
+    }
+
+    #[test]
+    fn a_stale_checkout_in_the_way_fails_the_review() {
+        let mut w = world_extra(false, 10, REVIEWS);
+        let (lead, _, part) = running_review(&mut w);
+        let stale = w.dir.path().join("demo-plan-review-2");
+        std::fs::create_dir(&stale).unwrap();
+        fail_launch(&mut w, &part);
+        run_tick(&mut w);
+        assert_eq!(review_of(&w, &lead).state, ReviewState::Failed, "failed");
+        assert!(stale.exists(), "what was in the way is left alone");
+        assert_eq!(
+            notices_with(&w, "exists already"),
+            1,
+            "the notice names the cause"
+        );
+    }
+
+    #[test]
+    fn the_failure_notice_is_typed_into_the_leads_live_pane() {
+        let mut w = world_extra(false, 10, REVIEWS);
+        let (lead, _, part) = running_review(&mut w);
+        fail_launch(&mut w, &part);
+        run_tick(&mut w);
+        let second = w.store.task(review_of(&w, &lead).part_id.unwrap()).unwrap();
+        fail_launch(&mut w, &second);
+        run_tick(&mut w);
+        let pane = surface(&w, &lead);
+        let calls = w.host.calls();
+        assert!(
+            calls
+                .iter()
+                .any(|call| call.starts_with(&format!(
+                    "send {pane} headwork: review 1 of demo-plan failed"
+                )) && call.contains("after headwork had already replaced it once")),
+            "{calls:?}"
+        );
+        assert!(
+            calls
+                .iter()
+                .any(|call| call.starts_with(&format!("send-key {pane} Enter"))),
+            "{calls:?}"
+        );
+    }
+
+    #[test]
+    fn a_review_that_fails_ends_an_interrupted_reviewer_part() {
+        let mut w = world_extra(true, 10, REVIEWS);
+        let (lead, _, part) = running_review(&mut w);
+        started_part(&mut w, &part);
+        lose_pane(&w, &part);
+        run_tick(&mut w);
+        sql(&w, "UPDATE reviews SET respawns = 1");
+        age_review(&w, 120);
+        age_tasks(&w, &part, 120);
+        run_tick(&mut w);
+        assert_eq!(review_of(&w, &lead).state, ReviewState::Failed, "failed");
+        assert!(
+            !matches!(
+                state(&w, &part),
+                TaskState::Interrupted | TaskState::Working
+            ),
+            "the part no longer waits for a resume: {:?}",
+            state(&w, &part)
+        );
     }
 }
