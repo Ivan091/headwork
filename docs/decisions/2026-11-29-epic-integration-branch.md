@@ -10,7 +10,8 @@ before; `tasks.depends_on` stays the order of ad-hoc tasks.
    worktrees with the built-in command, or with a `worktree_new` template that uses the new variable `{base}` (the ref a
    new branch starts from); any other project runs its epics as before, so a template that cannot start a branch from a
    given ref never gets a part on the wrong base. The epic is an integration epic from its first start of a child that
-   is not `explore` on: that start creates the epic branch.
+   is not `explore` on: that start creates the epic branch. It stays one when the key is turned off later, so its parts
+   keep targeting the epic branch.
 
 2. **The epic branch.** One branch per epic, `epic-<id>-<first words>` (`core::backlog::epic_branch_name`), created by
    the runner from `origin/<default branch>` after a fetch and pushed to `origin`. Migration 0035 records it in
@@ -47,8 +48,8 @@ before; `tasks.depends_on` stays the order of ad-hoc tasks.
    adds a store migration and the epic's migration belongs to another child (point 7), or (c) it is the integration
    child and an important review finding of any task of the epic is unresolved (`open`, `fix-rejected` or `asked`), or
    another child is open. The refusal names the reason. A failed or cancelled predecessor blocks its own item as today
-   (`task_lost`, `dep_cancelled` on waiting dependents), which triggers the epic's re-plan; the re-plan brief names the
-   children that started early on it, and the explorer decides whether they are rebased elsewhere or cancelled. The
+   (`task_lost`, `dep_cancelled` on waiting dependents), which triggers the epic's re-plan; the re-plan explorer sees the
+   children that started early on it in progress, held from merging, and decides whether they are rebased elsewhere or cancelled. The
    rules are in shadow mode like every guard rule until `hooks.enforce`; the tick's `epics` stage backs them with the
    standing finding `epic-merged-early` for a part merged while a dependency was not done.
 

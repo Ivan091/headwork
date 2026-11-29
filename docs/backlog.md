@@ -918,7 +918,8 @@ epic, and an epic that cannot take it, behave as in sections 11 and 13.
 worktrees with the built-in command, or with a `worktree_new` template that uses `{base}`, the ref a new branch starts from
 (`TaskVars.base`; without a base of its own it expands to the main checkout's `HEAD`). Any other project runs its epics as before,
 so a template that cannot start a branch from a given ref never puts a part on the wrong base. An epic is an integration epic from
-the first start of one of its children that is not `explore`: that start creates the epic branch.
+the first start of one of its children that is not `explore`: that start creates the epic branch. Once it has its branch it stays
+one, even when `[epics] integration` is turned off later, so its parts keep targeting the epic branch.
 
 ### The epic branch
 
@@ -974,8 +975,8 @@ checked in this order):
    `asked`), or another child of the epic is open.
 
 A failed or cancelled predecessor blocks its own item as before (`task_lost`, `dep_cancelled` on its dependants), which triggers the
-epic's re-plan (section 13). The re-plan brief names the children that started early on it, and the explorer decides whether they
-are rebased elsewhere or cancelled. Like every guard rule, `epic-merge-hold` is in shadow mode until `hooks.enforce`; the tick's
+epic's re-plan (section 13). The re-plan explorer sees the children that started early on it in progress, held from merging, and
+decides whether they are rebased elsewhere or cancelled. Like every guard rule, `epic-merge-hold` is in shadow mode until `hooks.enforce`; the tick's
 `epics` stage backs it with the standing finding `epic-merged-early` for a part merged while a dependency was not done.
 
 ### One store migration per epic
