@@ -4047,6 +4047,33 @@ mod integration_epics {
     }
 
     #[test]
+    fn a_holder_done_in_the_tick_its_migration_lands_keeps_the_slot_read_after_the_fetch() {
+        let (mut w, epic, first, _) = two_parts_adding_migrations();
+        let dir = PathBuf::from(w.store.worktree_of(first.0.id).unwrap().unwrap().path);
+        w.branches.add(&dir, &[]);
+        w.git.set("first", pr(PrState::Merged));
+        w.branches
+            .add_branch_on_fetch(EPIC_BRANCH, &["db/migrations/0001_a.sql"]);
+        run_tick(&mut w);
+        assert_eq!(
+            w.store.backlog_item(first.1).unwrap().draft.status,
+            BacklogStatus::Done
+        );
+        assert_eq!(
+            holder_of(&w, epic),
+            Some(first.1),
+            "the release read the fetched epic branch"
+        );
+        assert_eq!(
+            w.store
+                .open_finding_keys(FindingId::EpicMigrationSecond)
+                .unwrap(),
+            ["epic-migration-second:demo-second"],
+            "the second part stays held"
+        );
+    }
+
+    #[test]
     fn a_done_holder_with_no_migration_on_the_epic_branch_releases_the_slot() {
         let (mut w, epic, first, _) = two_parts_adding_migrations();
         w.git.set("first", pr(PrState::Merged));

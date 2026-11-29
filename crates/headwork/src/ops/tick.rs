@@ -492,9 +492,9 @@ impl<'b> Run<'_, 'b> {
     /// pane once, records whether its branch adds a store migration and who holds the epic's one (`epic-migration-second`),
     /// and keeps `epic-merged-early` for a part merged while a dependency was not done.
     fn integration_parts(&mut self) -> Result<()> {
-        self.release_migrations()?;
         let parts = self.store.live_parts_of_integration_epics()?;
         self.fetch_part_projects(&parts)?;
+        self.release_migrations()?;
         for part in parts {
             let steps = [
                 ("rebase", self.part_rebase(&part)),
@@ -552,7 +552,8 @@ impl<'b> Run<'_, 'b> {
         Ok(())
     }
 
-    /// Fetches `origin` once for each project that has a live part and a migrations folder, before the parts are checked; a
+    /// Fetches `origin` once for each project that has a live part and a migrations folder, before the slot is released and
+    /// the parts are checked; a
     /// failed fetch is recorded once for the project, and the parts are read against what is there.
     fn fetch_part_projects(&mut self, parts: &[IntegrationPart]) -> Result<()> {
         let mut fetched = BTreeSet::new();

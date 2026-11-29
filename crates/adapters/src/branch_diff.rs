@@ -133,6 +133,7 @@ pub struct FakeBranchDiff {
     fetched: RefCell<Vec<PathBuf>>,
     fetch_failure: RefCell<Option<String>>,
     branches: RefCell<BTreeMap<String, Result<Vec<String>, String>>>,
+    on_fetch: RefCell<Vec<(String, Vec<String>)>>,
 }
 
 impl FakeBranchDiff {
@@ -156,6 +157,15 @@ impl FakeBranchDiff {
             branch.to_owned(),
             Ok(files.iter().map(|file| (*file).to_owned()).collect()),
         );
+    }
+
+    /// Queues the files `origin/<branch>` adds once the next fetch has run, as a push that lands on `origin` meanwhile; until
+    /// then reads return what they did.
+    pub fn add_branch_on_fetch(&self, branch: &str, files: &[&str]) {
+        self.on_fetch.borrow_mut().push((
+            branch.to_owned(),
+            files.iter().map(|file| (*file).to_owned()).collect(),
+        ));
     }
 
     /// Makes the read of `origin/<branch>` fail with `message`.
@@ -187,6 +197,9 @@ impl FakeBranchDiff {
 impl BranchDiff for FakeBranchDiff {
     fn fetch(&self, main: &Path) -> io::Result<()> {
         self.fetched.borrow_mut().push(main.to_path_buf());
+        for (branch, files) in self.on_fetch.borrow_mut().drain(..) {
+            self.branches.borrow_mut().insert(branch, Ok(files));
+        }
         self.fetch_failure
             .borrow()
             .as_ref()
