@@ -189,6 +189,11 @@ fn a_push_the_origin_rejects_is_an_error_and_the_scratch_removed() {
     rig.advance("epic", "epic.txt", "epic moved");
     let hook = rig.origin().join("hooks/pre-receive");
     std::fs::write(&hook, "#!/bin/sh\necho no >&2\nexit 1\n").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
     let before = rig.rev("refs/heads/epic");
     assert!(rig.sync().is_err());
     assert_eq!(rig.rev("refs/heads/epic"), before);
