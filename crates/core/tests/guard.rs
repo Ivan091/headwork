@@ -1252,18 +1252,8 @@ fn ask_table() {
             met,
             Some(RuleId::AskChangesOption),
         ),
-        (
-            &["Drop it", "Ship it (Recommended)"],
-            "Ship",
-            met,
-            Some(RuleId::AskRecommendedFirst),
-        ),
-        (
-            &["A (Recommended)", "B (Recommended)"],
-            "Ship",
-            met,
-            Some(RuleId::AskRecommendedFirst),
-        ),
+        (&["Drop it", "Ship it (Recommended)"], "Ship", met, None),
+        (&["A (Recommended)", "B (Recommended)"], "Ship", met, None),
         (
             &["Ship it (Recommended)", "Drop it"],
             "Ship",
