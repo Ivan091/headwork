@@ -15,7 +15,7 @@ use crate::backlog::{
     BacklogMove, EVENT_BACKLOG_MOVED, ItemShape, add_shaped, check, load, today, write_move,
     write_move_logged,
 };
-use crate::integration::{child_deps, read_epic_branch};
+use crate::integration::{child_deps, hold_integration_child_for, read_epic_branch};
 use crate::queries::insert_event;
 use crate::{NOW, Store, StoreError, TaskId};
 
@@ -339,6 +339,7 @@ impl Store {
             None,
             replan.shape,
         )?;
+        hold_integration_child_for(&tx, replan.epic, child.id, by)?;
         let rows: Vec<(Option<i64>, Option<i64>)> = if replan.causes.is_empty() {
             vec![(None, None)]
         } else {

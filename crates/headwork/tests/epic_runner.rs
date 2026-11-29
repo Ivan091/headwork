@@ -1412,3 +1412,73 @@ fn a_lost_early_child_waits_when_its_dependency_is_no_longer_code_done() {
         Some(BlockReason::TaskLost)
     );
 }
+
+#[test]
+fn a_re_planned_child_holds_the_integration_child_again_and_a_second_plan_finish_only_ends_its_own_child()
+ {
+    let mut rig = integration_world();
+    let epic = rig.epic("Whole epic");
+    let a = rig.child(epic, "A piece", &[]);
+    let b = rig.child(epic, "B piece", &[]);
+    rig.pump();
+    rig.fail(b);
+    rig.pump();
+    let first = rig.children(epic).last().unwrap().clone();
+    let first_explorer = rig.task_of(first.id).unwrap();
+    let (is_error, text) = rig.worker_tool(&first_explorer, "plan_finish", &serde_json::json!({}));
+    assert!(!is_error, "{text}");
+    let integration = rig
+        .store
+        .epic_branch(epic)
+        .unwrap()
+        .unwrap()
+        .integration_item
+        .unwrap();
+    assert_eq!(
+        rig.status(integration).block().map(|block| block.reason),
+        Some(BlockReason::Depends)
+    );
+    rig.store
+        .drop_task(first_explorer.id, Actor::Orchestrator)
+        .unwrap();
+    rig.fail(a);
+    rig.pump();
+    let second = rig.children(epic).last().unwrap().clone();
+    assert!(second.id > first.id, "a second re-plan child");
+    assert!(
+        rig.store
+            .backlog_item(integration)
+            .unwrap()
+            .deps
+            .contains(&second.id),
+        "the re-plan child holds the integration child"
+    );
+    let explorer = rig.task_of(second.id).unwrap();
+    let (is_error, text) = rig.worker_tool(
+        &explorer,
+        "plan_add",
+        &serde_json::json!({ "text": "Late piece", "brief": "Goal: do the late piece." }),
+    );
+    assert!(!is_error, "{text}");
+    let late = rig.children(epic).last().unwrap().clone();
+    let item = rig.store.backlog_item(integration).unwrap();
+    assert!(item.deps.contains(&late.id), "{:?}", item.deps);
+    assert_eq!(
+        item.draft.status.block().map(|block| block.reason),
+        Some(BlockReason::Depends)
+    );
+    let (is_error, text) = rig.worker_tool(&explorer, "plan_finish", &serde_json::json!({}));
+    assert!(!is_error, "{text}");
+    assert!(text.contains("already merges"), "{text}");
+    assert_eq!(rig.status(second.id), BacklogStatus::Done, "own child done");
+    assert_eq!(rig.status(epic), BacklogStatus::InProgress);
+    assert_eq!(
+        rig.store
+            .epic_branch(epic)
+            .unwrap()
+            .unwrap()
+            .integration_item,
+        Some(integration),
+        "no second integration child"
+    );
+}

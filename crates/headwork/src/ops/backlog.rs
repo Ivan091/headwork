@@ -754,6 +754,22 @@ pub fn add_for(
     mover: BacklogActor,
     task: Option<TaskId>,
 ) -> Result<Change> {
+    let item = add_item_for(store, env, request, mover, task)?;
+    Ok(changed(store, env, &[item]))
+}
+
+/// [`add_for`] without the export: the item it added.
+///
+/// # Errors
+///
+/// As [`add_for`].
+pub fn add_item_for(
+    store: &mut Store,
+    env: &Env<'_>,
+    request: &AddRequest,
+    mover: BacklogActor,
+    task: Option<TaskId>,
+) -> Result<BacklogItem> {
     let found = backlog::normalize(request.text.trim());
     let today = store.backlog_today()?;
     let draft = BacklogDraft {
@@ -772,8 +788,7 @@ pub fn add_for(
         done_on: None,
         done_note: None,
     };
-    let item = store.add_backlog_item_shaped(&draft, env.actor, mover, task, &request.shape)?;
-    Ok(changed(store, env, &[item]))
+    Ok(store.add_backlog_item_shaped(&draft, env.actor, mover, task, &request.shape)?)
 }
 
 /// Makes `id` depend on each of `deps`, in one transaction (all or nothing), and exports. An item in the backlog is blocked for

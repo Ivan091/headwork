@@ -7,10 +7,10 @@ use headwork_core::backlog::{
     ItemStatus, MoveVia, ReturnTo, Target,
 };
 use headwork_core::{Actor, TaskState};
-use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, params};
+use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehavior, params};
 
 use crate::backlog::{
-    BacklogMove, EVENT_BACKLOG_MOVED, ItemPlan, ItemShape, add_shaped, check, load,
+    BacklogMove, EVENT_BACKLOG_MOVED, ItemPlan, ItemShape, add_dependency, add_shaped, check, load,
     open_children_except, write_move,
 };
 use crate::epics::EpicClaim;
@@ -638,13 +638,7 @@ impl Store {
                 )));
             }
         }
-        let own: Vec<i64> = tx
-            .prepare(
-                "SELECT id FROM backlog_items WHERE parent_id = ?1 AND task_id = ?2
-                 AND status IN ('backlog', 'in_progress', 'blocked') ORDER BY id",
-            )?
-            .query_map(params![epic, explorer.0], |row| row.get(0))?
-            .collect::<Result<_, _>>()?;
+        let own = open_children_of_task(&tx, epic, explorer)?;
         let after = open_children_except(&tx, epic, Some(explorer))?;
         let shape = ItemShape {
             kind: None,
@@ -653,16 +647,7 @@ impl Store {
             plan,
         };
         let child = add_shaped(&tx, draft, by, BacklogActor::Headwork, None, &shape)?;
-        let done = BacklogMove {
-            actor_task: Some(explorer),
-            ..BacklogMove::new(Target::Done, BacklogActor::Headwork, by, true)
-                .with_reason(Some(own_note))
-        };
-        for id in own {
-            let item = load(&tx, id)?;
-            let step = check(&tx, &item, &done)?;
-            write_move(&tx, &item, &step, &done)?;
-        }
+        finish_children(&tx, &own, explorer, own_note, by)?;
         tx.execute(
             "UPDATE epic_branches SET integration_item = ?2 WHERE epic_id = ?1",
             params![epic, child.id],
@@ -670,4 +655,99 @@ impl Store {
         tx.commit()?;
         Ok(child)
     }
+
+    /// The integration child of epic `epic` while it is open (in the backlog, blocked or in progress), else `None`.
+    ///
+    /// # Errors
+    ///
+    /// Returns a read error.
+    pub fn open_integration_child(&self, epic: i64) -> Result<Option<BacklogItem>, StoreError> {
+        let Some(id) = read_epic_branch(&self.conn, epic)?.and_then(|row| row.integration_item)
+        else {
+            return Ok(None);
+        };
+        let item = load(&self.conn, id)?;
+        Ok(matches!(
+            item.draft.status.kind(),
+            ItemStatus::Backlog | ItemStatus::Blocked | ItemStatus::InProgress
+        )
+        .then_some(item))
+    }
+
+    /// Finishes the open children of epic `epic` that are linked to the explorer task `explorer` (done by headwork with
+    /// `own_note`), and nothing else: the explorer's end on an epic whose integration child exists already.
+    ///
+    /// # Errors
+    ///
+    /// Returns a read or write error; nothing changes then.
+    pub fn finish_explorer_children(
+        &mut self,
+        epic: i64,
+        explorer: TaskId,
+        own_note: &str,
+        by: Actor,
+    ) -> Result<(), StoreError> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let own = open_children_of_task(&tx, epic, explorer)?;
+        finish_children(&tx, &own, explorer, own_note, by)?;
+        tx.commit()?;
+        Ok(())
+    }
+}
+
+/// Makes `child`, just added to epic `epic`, a dependency of the epic's integration child while that child waits in the
+/// backlog or blocked, so it is blocked for `depends` again; an integration child in progress is left alone, its merge held
+/// by the open-children case of the merge hold.
+pub(crate) fn hold_integration_child_for(
+    tx: &Transaction<'_>,
+    epic: i64,
+    child: i64,
+    by: Actor,
+) -> Result<(), StoreError> {
+    let Some(integration) = read_epic_branch(tx, epic)?.and_then(|row| row.integration_item) else {
+        return Ok(());
+    };
+    if matches!(
+        load(tx, integration)?.draft.status.kind(),
+        ItemStatus::Backlog | ItemStatus::Blocked
+    ) {
+        add_dependency(tx, integration, child, by, None)?;
+    }
+    Ok(())
+}
+
+fn open_children_of_task(
+    conn: &Connection,
+    epic: i64,
+    task: TaskId,
+) -> Result<Vec<i64>, StoreError> {
+    Ok(conn
+        .prepare(
+            "SELECT id FROM backlog_items WHERE parent_id = ?1 AND task_id = ?2
+             AND status IN ('backlog', 'in_progress', 'blocked') ORDER BY id",
+        )?
+        .query_map(params![epic, task.0], |row| row.get(0))?
+        .collect::<Result<_, _>>()?)
+}
+
+fn finish_children(
+    conn: &Transaction<'_>,
+    children: &[i64],
+    explorer: TaskId,
+    own_note: &str,
+    by: Actor,
+) -> Result<(), StoreError> {
+    let done = BacklogMove {
+        actor_task: Some(explorer),
+        ..BacklogMove::new(Target::Done, BacklogActor::Headwork, by, true)
+            .with_reason(Some(own_note))
+    };
+    for &id in children {
+        let item = load(conn, id)?;
+        let step = check(conn, &item, &done)?;
+        write_move(conn, &item, &step, &done)?;
+    }
+    Ok(())
 }

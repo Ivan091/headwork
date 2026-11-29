@@ -22,7 +22,9 @@ use headwork_store::{
 };
 use serde::Serialize;
 
-use super::backlog::{AddRequest, Change, LinkedSpawn, add_for, changed, edit_for, spawn_linked};
+use super::backlog::{
+    AddRequest, Change, LinkedSpawn, add_item_for, changed, edit_for, spawn_linked,
+};
 use super::explore::is_explorer;
 use super::spawn::{Explored, SpawnRequest};
 use super::{Env, slashed};
@@ -540,13 +542,37 @@ pub fn add(
             plan,
         },
     };
-    add_for(
+    let item = add_item_for(
         store,
         env,
         &add,
         BacklogActor::Explorer,
         Some(explorer.task.id),
-    )
+    )?;
+    let waiting = match store.open_integration_child(explorer.epic)? {
+        Some(integration)
+            if matches!(
+                integration.draft.status.kind(),
+                ItemStatus::Backlog | ItemStatus::Blocked
+            ) =>
+        {
+            store.add_backlog_dependencies(
+                integration.id,
+                &[item.id],
+                env.actor,
+                Some(explorer.task.id),
+            )?;
+            true
+        }
+        Some(_) | None => false,
+    };
+    let mut change = changed(store, env, &[item]);
+    if waiting {
+        change.integration = Some(
+            "the epic's integration child now waits on this child too: it merges the epic once every child is done".to_owned(),
+        );
+    }
+    Ok(change)
 }
 
 /// Changes a child of the explorer's epic that is in the backlog or blocked with no live task: its text and its plan.
@@ -679,6 +705,22 @@ pub fn finish(
         );
     }
     if let Some(branch) = store.epic_branch(explorer.epic)? {
+        if let Some(integration) = store.open_integration_child(explorer.epic)? {
+            store.finish_explorer_children(
+                explorer.epic,
+                explorer.task.id,
+                OWN_CHILD_NOTE,
+                env.actor,
+            )?;
+            let mut change = changed(store, env, std::slice::from_ref(&integration));
+            change.integration = Some(format!(
+                "epic #{} already merges into its default branch through child #{} ({}): your own child is finished",
+                explorer.epic,
+                integration.id,
+                integration.draft.status.kind()
+            ));
+            return Ok(change);
+        }
         return add_integration_child(store, env, explorer, &branch);
     }
     let open = store.backlog_open_children_except(explorer.epic, explorer.task.id)?;

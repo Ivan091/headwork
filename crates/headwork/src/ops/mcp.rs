@@ -745,7 +745,9 @@ const TOOLS: &[ToolDef] = &[
         description: concat!(
             "Mark your epic done: only when it needs no more work. Refused while a child is open (backlog, in progress, ",
             "blocked), naming them, except the child linked to your own task (a re-plan's), which is finished with the ",
-            "epic; otherwise leave the epic in progress.",
+            "epic; otherwise leave the epic in progress. On an integration epic (one with an epic branch) it does not finish ",
+            "the epic: it adds the integration child, which merges the epic branch into the default branch once every ",
+            "other child is done, and finishes your own child; when that child exists already, it only finishes your own.",
         ),
         roles: WORKER,
         schema: || {

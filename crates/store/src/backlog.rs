@@ -800,7 +800,7 @@ const fn refused(id: i64, reason: String) -> StoreError {
 
 /// Records "`item` depends on `dep`" after the dependency guard, and blocks an item in the backlog for `depends` while the
 /// dependency is not done. An item already blocked keeps its block; an edge that exists is left as it is.
-fn add_dependency(
+pub(crate) fn add_dependency(
     tx: &Transaction<'_>,
     item: i64,
     dep: i64,
