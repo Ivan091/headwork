@@ -10,7 +10,7 @@ use std::path::Path;
 
 use headwork_core::backlog::{
     BacklogActor, BacklogDraft, BacklogItem, BacklogOwner, BacklogStatus, BlockReason, ItemKind,
-    ItemStatus, ReturnTo, Target, parse,
+    ItemStatus, MoveVia, ReturnTo, Target, parse,
 };
 use headwork_core::lifecycle::{CleanupFacts, MergePolicy, MergeSource, SessionFacts, WorktreeEnd};
 use headwork_core::{
@@ -46,7 +46,9 @@ fn by_user(
 ) -> Result<BacklogItem, StoreError> {
     store.move_backlog_item(
         id,
-        &BacklogMove::new(target, BacklogActor::User, Actor::User, true).with_reason(reason),
+        &BacklogMove::new(target, BacklogActor::User, Actor::User, true)
+            .with_reason(reason)
+            .with_via(MoveVia::Spawn),
     )
 }
 
@@ -61,6 +63,7 @@ fn link(store: &mut Store, id: i64, task: TaskId) -> Result<BacklogItem, StoreEr
                 Actor::Orchestrator,
                 true,
             )
+            .with_via(MoveVia::Spawn)
         },
     )
 }

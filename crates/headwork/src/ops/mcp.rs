@@ -520,10 +520,40 @@ const TOOLS: &[ToolDef] = &[
     ToolDef {
         name: "backlog_start",
         description: concat!(
-            "Spin a backlog item up: backlog to in progress, and export `backlog.md`. A plain item spawns nothing; `spawn` with ",
-            "`backlog` links a task and moves the item itself. An epic spawns its explorer (kind `explore`, linked to it, with ",
-            "a plan notes file under the first `[hooks] brief_writable` folder); `spawned` names the task. Refused for an item ",
-            "whose project headwork does not run.",
+            "Start an analyzed backlog item: backlog to in progress, and export `backlog.md`. Refused for an item never ",
+            "analyzed (use `backlog_analyze`, or `spawn` with `backlog`), except a `For you` item, which only moves. An ",
+            "analyzed plain item spawns its task from its stored plan (`spawned` names it); an analyzed epic moves and the ",
+            "epic runner starts its ready children. Refused for an item whose project headwork does not run.",
+        ),
+        roles: ORCHESTRATOR,
+        schema: || object(json!({ "id": { "type": "integer" } }), &["id"]),
+    },
+    ToolDef {
+        name: "backlog_analyze",
+        description: concat!(
+            "Analyze backlog items, each on its own: spawn an `explore` analyzer linked to the item (in progress) that writes ",
+            "its analysis (Summary, Verdict, Estimate, Questions) under the first `[hooks] brief_writable` folder, ",
+            "`ideas/<id>-<slug>.md`; an epic's analyzer also plans its children. When the analyzer ends, the item is blocked ",
+            "`decision` (\"analysis ready\") for the user's review: `backlog_unblock` starts it, `backlog_analyze` again ",
+            "re-analyzes it (with the user's words as `note`), `backlog_later` parks it, `backlog_cancel` drops it. Refused ",
+            "per item for an epic's child, a `For you` item, a project headwork does not run, a live task.",
+        ),
+        roles: ORCHESTRATOR,
+        schema: || {
+            object(
+                json!({
+                    "ids": { "type": "array", "items": { "type": "integer" }, "description": "The items to analyze." },
+                    "note": { "type": "string", "description": "The user's words for a re-analysis, added as a note line." },
+                }),
+                &["ids"],
+            )
+        },
+    },
+    ToolDef {
+        name: "backlog_later",
+        description: concat!(
+            "Park a backlog item blocked for a decision (an analysis under review) back in the backlog, its link ended, and ",
+            "export `backlog.md`. Refused while a live task works on it.",
         ),
         roles: ORCHESTRATOR,
         schema: || object(json!({ "id": { "type": "integer" } }), &["id"]),
@@ -565,7 +595,11 @@ const TOOLS: &[ToolDef] = &[
     },
     ToolDef {
         name: "backlog_unblock",
-        description: "Take a blocked backlog item back to the status it had before its block, and export `backlog.md`.",
+        description: concat!(
+            "Take a blocked backlog item back to the status it had before its block, and export `backlog.md`. An item ",
+            "blocked by its analysis is the user's start after the review: an epic's runner starts its children, a plain ",
+            "item spawns its task from its stored plan (`spawned`).",
+        ),
         roles: ORCHESTRATOR,
         schema: || object(json!({ "id": { "type": "integer" } }), &["id"]),
     },
@@ -1527,7 +1561,8 @@ impl<'a> Server<'a> {
         Ok(())
     }
 
-    /// The calling session's task and the epic it explores, when it is an epic explorer.
+    /// The calling session's task and the epic it explores, when it is an epic explorer: an analyzer of a plain item is
+    /// none, so the `plan_*` tools never reach it and `plan_finish` never finishes a plain item.
     fn epic_explorer(&self) -> Result<Option<(Task, i64)>> {
         let Some((session, Role::Worker)) = self.identity.managed() else {
             return Ok(None);
@@ -1541,7 +1576,7 @@ impl<'a> Server<'a> {
             return Ok(None);
         };
         let task = self.store.task(id)?;
-        Ok(super::epic::epic_of(&task).map(|epic| (task, epic)))
+        Ok(super::epic::explored_epic(self.store, &task)?.map(|epic| (task, epic)))
     }
 
     fn epic_tool(&mut self, name: &str, args: &Value) -> Result<String> {
@@ -1928,7 +1963,30 @@ impl<'a> Server<'a> {
                     Some(&note),
                 )?)
             }
-            "backlog_unblock" => self.backlog_move(args, Target::Unblock, None),
+            "backlog_unblock" => to_text(&super::backlog::unblock(
+                self.store,
+                &self.env,
+                backlog_id(args)?,
+            )?),
+            "backlog_later" => to_text(&super::backlog::later(
+                self.store,
+                &self.env,
+                backlog_id(args)?,
+            )?),
+            "backlog_analyze" => {
+                let ids: Vec<i64> = args
+                    .get("ids")
+                    .and_then(Value::as_array)
+                    .context("`ids` is a list of item ids")?
+                    .iter()
+                    .map(|id| id.as_i64().context("`ids` holds item ids as integers"))
+                    .collect::<Result<_>>()?;
+                if ids.is_empty() {
+                    bail!("`ids` must name at least one item id");
+                }
+                let note = args.get("note").and_then(Value::as_str);
+                to_text(&super::backlog::analyze(self.store, &self.env, &ids, note)?)
+            }
             "backlog_reopen" => self.backlog_move(args, Target::Backlog, None),
             other => bail!("unknown tool `{other}`"),
         }
@@ -2344,7 +2402,13 @@ impl<'a> Server<'a> {
             ),
         };
         reap(self.store, &self.env)?;
-        let result = super::backlog::spawn_linked(self.store, &self.env, &request, item);
+        let result = super::backlog::spawn_linked(
+            self.store,
+            &self.env,
+            &request,
+            item,
+            headwork_core::backlog::MoveVia::Spawn,
+        );
         std::fs::remove_file(&file).ok();
         let spawned = result?;
         to_text(&json!({

@@ -324,6 +324,30 @@ pub struct MoveFacts<'a> {
     pub cancelled_dependencies: usize,
     /// The note of a finish or the reason of a cancel the move came with.
     pub reason: Option<&'a str>,
+    /// Why the move is made: a bare move, a spawn linking a task, an analyzer's spawn, an analysis ready for review.
+    pub via: MoveVia,
+    /// Whether it was ever analyzed (a move of kind [`MoveKind::Analysis`] is logged for it) or is an epic's child, whose
+    /// epic's plan is its analysis (`docs/backlog.md`, section 15).
+    pub analyzed: bool,
+    /// Whether it is blocked by its analysis: the newest move into its block is of kind [`MoveKind::Analysis`]. Only such a
+    /// block is parked with a later.
+    pub analysis_block: bool,
+}
+
+/// Why a move is made (`docs/backlog.md`, section 15): the guard tells a bare start from a spawn and an analysis by it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MoveVia {
+    /// A move on its own, by the CLI or a tool.
+    #[default]
+    Plain,
+    /// A task is spawned and linked in the same operation: `spawn --backlog`, the epic runner, a respawn, a start from the
+    /// stored plan.
+    Spawn,
+    /// An analyzer (an `explore` task, `backlog analyze`) is spawned and linked.
+    Analyze,
+    /// The analysis is ready for the user's review: the analyzer ended, or (F2) the analyzer says so.
+    Analysis,
 }
 
 /// What kind of move the guard allowed.
@@ -355,6 +379,13 @@ pub enum MoveKind {
     Unfinish,
     /// The link to a task that is over ends; the status stays, and a done item's note becomes the move's.
     Unlink,
+    /// To in progress, linked to its analyzer (`backlog analyze`), from the backlog or a block for a decision, a lost task or
+    /// a partial one (a re-analysis).
+    Analyze,
+    /// In progress to blocked for a decision: the analysis is ready for the user's review.
+    Analysis,
+    /// Blocked for a decision back to the backlog: the user parks it for later.
+    Later,
 }
 
 /// What a move does to the item's link to a task.
@@ -454,6 +485,11 @@ pub enum MoveRefusal {
         /// The reason given.
         reason: BlockReason,
     },
+    /// A bare start of an item that was never analyzed (`docs/backlog.md`, section 15).
+    #[error(
+        "it was never analyzed: run `backlog analyze` first, or spawn a task for it with `spawn --backlog`"
+    )]
+    NotAnalyzed,
     /// A move the table has no row for, for this actor.
     #[error("the {actor} may not move an item from {from} to {to}")]
     NotAllowed {
@@ -488,16 +524,19 @@ const fn moved(from: Option<ItemStatus>, to: BacklogStatus, kind: MoveKind) -> I
 /// date and ends the link, except headwork's finish of an item whose task still lives (merged), which keeps it so the
 /// task can take it back; a cancel stamps and ends the link; a reopen clears the date and ends the link (a done item
 /// may still be linked to its merged task); an unfinish clears the date; a block for a lost
-/// task ends the link; everything else keeps both.
+/// task ends the link; an analyze links the analyzer; an analysis block and a later end the link, so an analyzer's later end
+/// never moves the item again; everything else keeps both.
 fn with_effects(step: ItemMove) -> ItemMove {
     let (link, dates) = match (step.kind, &step.to) {
-        (MoveKind::Start | MoveKind::Relink | MoveKind::Respawn, _) => {
+        (MoveKind::Start | MoveKind::Relink | MoveKind::Respawn | MoveKind::Analyze, _) => {
             (LinkEffect::Set, DateEffect::Keep)
         }
         (MoveKind::MergeFinish, _) => (LinkEffect::Keep, DateEffect::Stamp),
         (MoveKind::Finish | MoveKind::Cancel, _) => (LinkEffect::Clear, DateEffect::Stamp),
         (MoveKind::Unlink, BacklogStatus::Done) => (LinkEffect::Clear, DateEffect::Renote),
-        (MoveKind::Unlink, _) => (LinkEffect::Clear, DateEffect::Keep),
+        (MoveKind::Unlink | MoveKind::Analysis | MoveKind::Later, _) => {
+            (LinkEffect::Clear, DateEffect::Keep)
+        }
         (MoveKind::Reopen, _) => (LinkEffect::Clear, DateEffect::Clear),
         (MoveKind::Unfinish, _) => (LinkEffect::Keep, DateEffect::Clear),
         (MoveKind::Block, BacklogStatus::Blocked(block))
@@ -624,20 +663,14 @@ fn decide(
     }
     let kind = Some(from.kind());
     match to {
-        Target::Backlog => match from {
-            BacklogStatus::Done | BacklogStatus::Cancelled
-                if matches!(actor, A::User | A::Orchestrator) =>
-            {
-                Ok(moved(kind, BacklogStatus::Backlog, MoveKind::Reopen))
-            }
-            BacklogStatus::Backlog => Err(MoveRefusal::Already(ItemStatus::Backlog)),
-            BacklogStatus::Done
-            | BacklogStatus::Cancelled
-            | BacklogStatus::InProgress
-            | BacklogStatus::Blocked(_) => Err(refuse()),
-        },
+        Target::Backlog => to_backlog(from, actor, facts),
+        Target::InProgress if facts.via == MoveVia::Analyze => analyze(from, actor, facts)
+            .map(|()| moved(kind, BacklogStatus::InProgress, MoveKind::Analyze)),
         Target::InProgress => {
             start(from, actor, facts).map(|kind_of| moved(kind, BacklogStatus::InProgress, kind_of))
+        }
+        Target::Blocked { reason, note } if facts.via == MoveVia::Analysis => {
+            analysis(from, *reason, note.as_ref(), actor, facts)
         }
         Target::Blocked { reason, note } => {
             block(from, *reason, note.as_ref(), actor, facts.is_epic)
@@ -679,6 +712,39 @@ fn decide(
     }
 }
 
+/// Back to the backlog: a done or cancelled item reopened, or an item blocked by its analysis parked for later. Any other
+/// block (a churn block, a decision block by a worker or by hand) is refused.
+fn to_backlog(
+    from: &BacklogStatus,
+    actor: BacklogActor,
+    facts: &MoveFacts<'_>,
+) -> Result<ItemMove, MoveRefusal> {
+    use BacklogActor as A;
+    let kind = Some(from.kind());
+    let refuse = || not_allowed(actor, kind, &Target::Backlog);
+    match from {
+        BacklogStatus::Done | BacklogStatus::Cancelled
+            if matches!(actor, A::User | A::Orchestrator) =>
+        {
+            Ok(moved(kind, BacklogStatus::Backlog, MoveKind::Reopen))
+        }
+        BacklogStatus::Blocked(Block {
+            reason: BlockReason::Decision,
+            ..
+        }) if matches!(actor, A::User | A::Orchestrator) && facts.analysis_block => {
+            facts.live_task.map_or_else(
+                || Ok(moved(kind, BacklogStatus::Backlog, MoveKind::Later)),
+                |task| Err(MoveRefusal::TaskWorks(task.to_owned())),
+            )
+        }
+        BacklogStatus::Backlog => Err(MoveRefusal::Already(ItemStatus::Backlog)),
+        BacklogStatus::Done
+        | BacklogStatus::Cancelled
+        | BacklogStatus::InProgress
+        | BacklogStatus::Blocked(_) => Err(refuse()),
+    }
+}
+
 /// The one move an explorer makes on its epic itself: in progress to done once no child is open (`plan_finish`). The link
 /// ends even though the live task is the explorer's own.
 fn finish_epic(
@@ -697,6 +763,68 @@ fn finish_epic(
         )),
         _ => Err(not_allowed(BacklogActor::Explorer, Some(from.kind()), to)),
     }
+}
+
+/// An analyzer's spawn: the user or the orchestrator moves an item in the backlog, or blocked for a decision, a lost task
+/// or a partial one (a re-analysis), to in progress, linked to the analyzer, under a start's checks.
+fn analyze(
+    from: &BacklogStatus,
+    actor: BacklogActor,
+    facts: &MoveFacts<'_>,
+) -> Result<(), MoveRefusal> {
+    let from_allowed = matches!(
+        from,
+        BacklogStatus::Backlog
+            | BacklogStatus::Blocked(Block {
+                reason: BlockReason::Decision | BlockReason::TaskLost | BlockReason::Partial,
+                ..
+            })
+    );
+    if !from_allowed || !matches!(actor, BacklogActor::User | BacklogActor::Orchestrator) {
+        return Err(not_allowed(actor, Some(from.kind()), &Target::InProgress));
+    }
+    if let Some(task) = facts.live_task {
+        return Err(MoveRefusal::TaskWorks(task.to_owned()));
+    }
+    if !facts.has_project {
+        return Err(MoveRefusal::NoProject);
+    }
+    if facts.open_dependencies > 0 || facts.cancelled_dependencies > 0 {
+        return Err(MoveRefusal::Dependencies {
+            open: facts.open_dependencies,
+            cancelled: facts.cancelled_dependencies,
+        });
+    }
+    Ok(())
+}
+
+/// The analysis is ready for review: an in-progress item is blocked for a decision by headwork at its analyzer's end (the
+/// ending task is the one linked to it) or by the analyzer itself, the worker linked to it.
+fn analysis(
+    from: &BacklogStatus,
+    reason: BlockReason,
+    note: Option<&String>,
+    actor: BacklogActor,
+    facts: &MoveFacts<'_>,
+) -> Result<ItemMove, MoveRefusal> {
+    let by_analyzer =
+        facts.linked_to_actor && matches!(actor, BacklogActor::Headwork | BacklogActor::Worker);
+    if *from != BacklogStatus::InProgress || reason != BlockReason::Decision || !by_analyzer {
+        return Err(not_allowed(
+            actor,
+            Some(from.kind()),
+            &Target::Blocked { reason, note: None },
+        ));
+    }
+    Ok(moved(
+        Some(ItemStatus::InProgress),
+        BacklogStatus::Blocked(Block {
+            reason: BlockReason::Decision,
+            note: note.cloned(),
+            before: ReturnTo::InProgress,
+        }),
+        MoveKind::Analysis,
+    ))
 }
 
 fn block(
@@ -788,6 +916,13 @@ fn start(
         return Ok(MoveKind::Unfinish);
     }
     let kind = match from {
+        BacklogStatus::Backlog
+            if matches!(actor, A::User | A::Orchestrator)
+                && facts.via == MoveVia::Plain
+                && !facts.analyzed =>
+        {
+            return Err(MoveRefusal::NotAnalyzed);
+        }
         BacklogStatus::Backlog if matches!(actor, A::User | A::Orchestrator | A::Headwork) => {
             MoveKind::Start
         }
@@ -966,6 +1101,12 @@ pub enum TaskEndEffect {
         /// `task <name> ended, the epic stays in progress`.
         note: String,
     },
+    /// The item's analyzer merged or closed: the item is blocked for a decision with this note, the analysis ready for the
+    /// user's review, and the link ends.
+    Analyzed {
+        /// `analysis ready: task <name> ended`.
+        note: String,
+    },
 }
 
 impl TaskEndEffect {
@@ -983,6 +1124,22 @@ impl TaskEndEffect {
                 note: Some(note.clone()),
             },
             Self::Release { .. } => Target::Unlink,
+            Self::Analyzed { note } => Target::Blocked {
+                reason: BlockReason::Decision,
+                note: Some(note.clone()),
+            },
+        }
+    }
+
+    /// Why the move this effect asks for is made: an analysis for [`TaskEndEffect::Analyzed`], a plain move otherwise.
+    #[must_use]
+    pub const fn via(&self) -> MoveVia {
+        match self {
+            Self::Analyzed { .. } => MoveVia::Analysis,
+            Self::Finish { .. }
+            | Self::Lost { .. }
+            | Self::Partial { .. }
+            | Self::Release { .. } => MoveVia::Plain,
         }
     }
 }
@@ -1049,6 +1206,35 @@ pub fn on_task_end(
             | TaskState::Parked,
             _,
         ) => None,
+    }
+}
+
+/// What the end of an item's analyzer (`backlog analyze`, `docs/backlog.md`, section 15) does to its in-progress item.
+///
+/// Plain item or epic alike: merged or closed, whatever the outcome, the item is blocked for the user's
+/// review of the analysis ([`TaskEndEffect::Analyzed`], never finished or released, so no epic reaches the runner before
+/// the user's start); dropped or failed, it is blocked as `task_lost`.
+#[must_use]
+pub fn on_analyzer_end(state: TaskState, task_name: &str) -> Option<TaskEndEffect> {
+    match state {
+        TaskState::Merged | TaskState::Closed => Some(TaskEndEffect::Analyzed {
+            note: format!("analysis ready: task {task_name} ended"),
+        }),
+        TaskState::Dropped => Some(TaskEndEffect::Lost {
+            note: format!("task {task_name} dropped"),
+        }),
+        TaskState::Failed => Some(TaskEndEffect::Lost {
+            note: format!("task {task_name} failed"),
+        }),
+        TaskState::Queued
+        | TaskState::Spawning
+        | TaskState::Working
+        | TaskState::NeedsUser
+        | TaskState::InReview
+        | TaskState::Closing
+        | TaskState::Interrupted
+        | TaskState::Parking
+        | TaskState::Parked => None,
     }
 }
 

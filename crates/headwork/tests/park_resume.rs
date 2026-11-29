@@ -2563,6 +2563,7 @@ fn the_kanban_board_joins_an_item_to_its_linked_lead_by_task_id() {
             &BacklogMove {
                 link: Some(lead.id),
                 ..BacklogMove::new(Target::InProgress, BacklogActor::User, Actor::User, true)
+                    .with_via(headwork_core::backlog::MoveVia::Spawn)
             },
         )
         .unwrap();
@@ -2791,6 +2792,7 @@ fn link_item(w: &mut World, item: i64, task: &Task) {
             &BacklogMove {
                 link: Some(task.id),
                 ..BacklogMove::new(Target::InProgress, BacklogActor::User, Actor::User, true)
+                    .with_via(headwork_core::backlog::MoveVia::Spawn)
             },
         )
         .unwrap();
@@ -2856,6 +2858,42 @@ fn a_lost_item_with_a_brief_is_respawned_once_with_the_old_handoff() {
         summary.contains("respawned as demo-sand-2 after demo-sand"),
         "{summary}"
     );
+}
+
+#[test]
+fn an_item_whose_lost_task_was_its_analyzer_stays_blocked_and_is_listed_to_re_analyze() {
+    use headwork_core::backlog::{BacklogActor, Target};
+    use headwork_store::BacklogMove;
+    let mut w = world("ask");
+    let item = backlog_item(&mut w, "Weigh the idea", Some("Goal: weigh the idea."));
+    let (analyzer, session, _) = w.working("idea");
+    w.store
+        .move_backlog_item(
+            item,
+            &BacklogMove {
+                link: Some(analyzer.id),
+                ..BacklogMove::new(Target::InProgress, BacklogActor::User, Actor::User, true)
+                    .with_via(headwork_core::backlog::MoveVia::Analyze)
+            },
+        )
+        .unwrap();
+    let env = env!(w);
+    park(&mut w.store, &env, quick(200)).unwrap();
+    std::fs::remove_dir_all(w.dir.path().join("demo-idea")).unwrap();
+    let report = resume_report(&mut w, &[&session]);
+    assert!(report.backlog.respawned.is_empty(), "{:?}", report.backlog);
+    assert_eq!(report.backlog.blocked.len(), 1, "{:?}", report.backlog);
+    assert_eq!(
+        report.backlog.blocked[0].why,
+        headwork_core::backlog::NotRespawned::Reanalyze
+    );
+    assert_eq!(
+        item_status(&w, item).block().map(|block| block.reason),
+        Some(headwork_core::backlog::BlockReason::TaskLost)
+    );
+    assert_eq!(w.store.backlog_respawns(item).unwrap(), 0);
+    let summary = std::fs::read_to_string(&report.summary).unwrap();
+    assert!(summary.contains("re-analyze it"), "{summary}");
 }
 
 #[test]
@@ -3042,7 +3080,8 @@ fn a_child_whose_dependency_finished_during_the_park_is_started_by_the_runner_at
     w.store
         .move_backlog_item(
             epic,
-            &BacklogMove::new(Target::InProgress, BacklogActor::User, Actor::User, true),
+            &BacklogMove::new(Target::InProgress, BacklogActor::User, Actor::User, true)
+                .with_via(headwork_core::backlog::MoveVia::Spawn),
         )
         .unwrap();
     let env = env!(w);
@@ -3132,7 +3171,8 @@ fn epic_in_progress(w: &mut World, text: &str) -> i64 {
     w.store
         .move_backlog_item(
             epic,
-            &BacklogMove::new(Target::InProgress, BacklogActor::User, Actor::User, true),
+            &BacklogMove::new(Target::InProgress, BacklogActor::User, Actor::User, true)
+                .with_via(headwork_core::backlog::MoveVia::Spawn),
         )
         .unwrap();
     epic
@@ -3299,7 +3339,8 @@ fn an_item_linked_to_a_task_that_is_over_is_blocked_then_respawned_and_an_unlink
     w.store
         .move_backlog_item(
             by_hand,
-            &BacklogMove::new(Target::InProgress, BacklogActor::User, Actor::User, true),
+            &BacklogMove::new(Target::InProgress, BacklogActor::User, Actor::User, true)
+                .with_via(headwork_core::backlog::MoveVia::Spawn),
         )
         .unwrap();
     let report = resume_report(&mut w, &[]);

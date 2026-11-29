@@ -17,7 +17,7 @@ use headwork::ops::spawn::{Outcome, Pumped, pump};
 use headwork_adapters::git::FakeGit;
 use headwork_adapters::host::fake::FakeHost;
 use headwork_core::backlog::{
-    BacklogActor, BacklogDraft, BacklogOwner, BacklogStatus, BlockReason, ItemKind, Target,
+    BacklogActor, BacklogDraft, BacklogOwner, BacklogStatus, BlockReason, ItemKind, MoveVia, Target,
 };
 use headwork_core::lifecycle::{MergePolicy, MergeSource, SessionFacts, Trigger};
 use headwork_core::{Actor, Config, EXPLORE_KIND, Role, TaskState};
@@ -26,7 +26,7 @@ use headwork_store::{BacklogMove, ItemPlan, ItemShape, Store, Task, TaskId};
 const EXE: &str = "S:/bin/headwork.exe";
 
 struct World {
-    _dir: tempfile::TempDir,
+    dir: tempfile::TempDir,
     home: Home,
     config: Config,
     store: Store,
@@ -70,7 +70,7 @@ fn world_with(epics: &str, extra: &str) -> World {
     let mut store = home.open_store().unwrap();
     store.sync_projects(&config).unwrap();
     World {
-        _dir: dir,
+        dir,
         home,
         config,
         store,
@@ -222,7 +222,8 @@ impl World {
         if project != "demo" {
             self.move_to(epic, project);
         }
-        let start = BacklogMove::new(Target::InProgress, BacklogActor::User, Actor::User, true);
+        let start = BacklogMove::new(Target::InProgress, BacklogActor::User, Actor::User, true)
+            .with_via(MoveVia::Spawn);
         self.store.move_backlog_item(epic, &start).unwrap();
         epic
     }
@@ -307,7 +308,8 @@ fn the_runner_starts_children_in_order_re_plans_a_lost_one_and_blocks_on_churn()
         started(&rig.pump()).is_empty(),
         "nothing runs while the epic is in the backlog"
     );
-    let start = BacklogMove::new(Target::InProgress, BacklogActor::User, Actor::User, true);
+    let start = BacklogMove::new(Target::InProgress, BacklogActor::User, Actor::User, true)
+        .with_via(MoveVia::Spawn);
     rig.store.move_backlog_item(epic, &start).unwrap();
 
     let first = rig.pump();
@@ -387,7 +389,7 @@ fn the_runner_starts_children_in_order_re_plans_a_lost_one_and_blocks_on_churn()
     assert_eq!(explorer.epic, Some(epic), "spawned as an epic explorer");
     let brief = std::fs::read_to_string(&explorer.brief_path).unwrap();
     assert!(
-        brief.contains("Writes: ") && brief.contains("/epics/"),
+        brief.contains("Writes: ") && brief.contains("/ideas/"),
         "{brief}"
     );
     assert!(brief.contains("task_lost"), "{brief}");
@@ -845,8 +847,49 @@ fn a_planned_writes_line_never_reaches_the_task_and_an_explorer_gets_only_the_pl
         .collect();
     assert_eq!(writes.len(), 1, "{brief}");
     assert!(
-        writes[0].contains("/epics/") && !writes[0].contains("elsewhere"),
+        writes[0].contains(&format!("/ideas/{epic}-granting-epic.md"))
+            && !writes[0].contains("elsewhere"),
         "{brief}"
+    );
+}
+
+#[test]
+fn an_explore_child_of_a_legacy_epic_writes_the_epics_plan_file_that_exists() {
+    let mut rig = world_with(
+        "max_parallel = 2
+",
+        "",
+    );
+    let epic = rig.epic("Old epic");
+    let notes = rig.dir.path().join("notes").join("epics");
+    std::fs::create_dir_all(&notes).unwrap();
+    std::fs::write(
+        notes.join(format!("{epic}-old-epic.md")),
+        "# plan
+",
+    )
+    .unwrap();
+    let look = rig.add(
+        "Look again",
+        &ItemShape {
+            parent: Some(epic),
+            plan: ItemPlan {
+                brief: Some(
+                    "Goal: look
+"
+                    .to_owned(),
+                ),
+                task_kind: Some(EXPLORE_KIND.to_owned()),
+                ..ItemPlan::default()
+            },
+            ..ItemShape::default()
+        },
+    );
+    rig.pump();
+    let brief = std::fs::read_to_string(rig.task_of(look).unwrap().brief_path).unwrap();
+    assert!(
+        brief.contains(&format!("/epics/{epic}-old-epic.md")) && !brief.contains("/ideas/"),
+        "the P4 epic keeps its plan file: {brief}"
     );
 }
 
@@ -856,7 +899,8 @@ fn reconcile_leaves_a_hand_moved_child_alone_and_reads_only_the_newest_move() {
     let epic = rig.epic("Hand epic");
     let by_hand = rig.child(epic, "By hand", &[]);
     let respawned = rig.child(epic, "Respawned", &[]);
-    let start = BacklogMove::new(Target::InProgress, BacklogActor::User, Actor::User, true);
+    let start = BacklogMove::new(Target::InProgress, BacklogActor::User, Actor::User, true)
+        .with_via(MoveVia::Spawn);
     rig.store.move_backlog_item(by_hand, &start).unwrap();
     let claim = rig
         .store

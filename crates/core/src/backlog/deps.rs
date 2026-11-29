@@ -267,6 +267,60 @@ pub const fn check_parent(kind: ItemKind, parent: Option<ParentFacts>) -> Result
     Ok(())
 }
 
+/// What the guard of an item becoming an epic knows (`docs/backlog.md`, section 15).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MakeEpicFacts {
+    /// Whether it is an item or an epic already.
+    pub kind: ItemKind,
+    /// Whether it belongs to an epic.
+    pub has_parent: bool,
+    /// Where it stands.
+    pub status: ItemStatus,
+    /// Whether the acting task is its analyzer: the task a move of kind `analyze` linked to it.
+    pub actor_is_analyzer: bool,
+}
+
+/// Why an item may not become an epic.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum KindRefusal {
+    /// It is an epic already; an epic never becomes an item again.
+    #[error("it is an epic already")]
+    AlreadyEpic,
+    /// It belongs to an epic, which is one level deep.
+    #[error("it is a child of an epic: epics are one level deep")]
+    Child,
+    /// It is not in progress, so no analysis runs on it.
+    #[error(
+        "it is {0}, not under analysis: only an item in progress with its analyzer becomes an epic"
+    )]
+    NotUnderAnalysis(ItemStatus),
+    /// The acting task is not its analyzer.
+    #[error("only its analyzer makes an item an epic")]
+    NotItsAnalyzer,
+}
+
+/// The guard of an item becoming an epic, once and never back: a plain item with no parent, in progress, made an epic by
+/// its own analyzer.
+///
+/// # Errors
+///
+/// Returns the [`KindRefusal`] that names why.
+pub const fn check_make_epic(facts: &MakeEpicFacts) -> Result<(), KindRefusal> {
+    if matches!(facts.kind, ItemKind::Epic) {
+        return Err(KindRefusal::AlreadyEpic);
+    }
+    if facts.has_parent {
+        return Err(KindRefusal::Child);
+    }
+    if !matches!(facts.status, ItemStatus::InProgress) {
+        return Err(KindRefusal::NotUnderAnalysis(facts.status));
+    }
+    if !facts.actor_is_analyzer {
+        return Err(KindRefusal::NotItsAnalyzer);
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 #[expect(clippy::unwrap_used, reason = "tests")]
 mod tests {

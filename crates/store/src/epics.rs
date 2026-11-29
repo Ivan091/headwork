@@ -90,7 +90,7 @@ fn task_kind(conn: &Connection, id: i64) -> Result<Option<String>, StoreError> {
 }
 
 /// The id of the newest `backlog-moved` event that moved `item` into a block.
-fn latest_block_event(conn: &Connection, item: i64) -> Result<Option<i64>, StoreError> {
+pub(crate) fn latest_block_event(conn: &Connection, item: i64) -> Result<Option<i64>, StoreError> {
     Ok(conn.query_row(
         "SELECT max(id) FROM events WHERE type = ?1 AND json_extract(data, '$.item') = ?2
          AND json_extract(data, '$.to') = 'blocked'",

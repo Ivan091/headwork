@@ -18,15 +18,16 @@ mod resume;
 mod status;
 
 pub use deps::{
-    DepNode, DepRefusal, ItemKind, ParentFacts, WaitingDependencies, check_dependency,
-    check_parent, dependency_block, would_cycle,
+    DepNode, DepRefusal, ItemKind, KindRefusal, MakeEpicFacts, ParentFacts, WaitingDependencies,
+    check_dependency, check_make_epic, check_parent, dependency_block, would_cycle,
 };
 pub use epic::{
-    BLOCK_NOTE_CHARS, ChildBrief, DEFAULT_CHILD_KIND, EpicBrief, EpicChild, EpicFacts, EpicLimits,
-    EpicStep, ReplanBrief, ReplanCause, ReplanTrigger, block_note_from_error, child_brief,
-    child_kind_refusal, child_refusal, child_slug, counts_against_parallel, epic_brief, epic_slug,
-    epic_step, holds_epic, holds_triggers, holds_writes_line, plan_file_name, replan_brief,
-    replan_stuck_note, runner_brief, short_slug,
+    AnalysisBrief, BLOCK_NOTE_CHARS, ChildBrief, DEFAULT_CHILD_KIND, EpicChild, EpicFacts,
+    EpicLimits, EpicStep, ItemBrief, ReplanBrief, ReplanCause, ReplanTrigger, analysis_brief,
+    analysis_slug, block_note_from_error, child_brief, child_kind_refusal, child_refusal,
+    child_slug, counts_against_parallel, epic_step, holds_epic, holds_triggers, holds_writes_line,
+    item_brief, item_slug, plan_file_name, replan_brief, replan_stuck_note, runner_brief,
+    short_slug,
 };
 pub use resume::{
     BackInProgress, BacklogSection, LinkedState, MAX_RESPAWNS, NotRespawned, Respawned,
@@ -35,8 +36,8 @@ pub use resume::{
 };
 pub use status::{
     BacklogActor, BacklogStatus, Block, BlockReason, DateEffect, ItemMove, ItemStatus, LinkEffect,
-    LinkedEnd, MoveFacts, MoveKind, MoveRefusal, ReturnTo, Target, TaskEndEffect, TaskOutcome,
-    on_linked_end, on_task_end, transition,
+    LinkedEnd, MoveFacts, MoveKind, MoveRefusal, MoveVia, ReturnTo, Target, TaskEndEffect,
+    TaskOutcome, on_analyzer_end, on_linked_end, on_task_end, transition,
 };
 
 /// The project of items that sit outside every `##` heading, and of the Done and Cancelled (or Dropped) sections.

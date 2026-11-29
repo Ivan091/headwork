@@ -22,7 +22,7 @@ use headwork_store::{
     TaskId,
 };
 
-use super::{DEFAULT_CHILD_KIND, free_slug, plan_path, write_new};
+use super::{DEFAULT_CHILD_KIND, epic_plan_file, free_slug, write_new};
 use crate::ops::Env;
 use crate::ops::backlog::export_after;
 use crate::ops::spawn::{Pumped, SpawnRequest, spawn};
@@ -258,7 +258,7 @@ fn add_replan(
     epic: &BacklogItem,
     trigger: &ReplanTrigger,
 ) -> Result<bool> {
-    let plan = plan_path(env, epic)?;
+    let plan = epic_plan_file(env, epic)?;
     let brief = replan_brief(&ReplanBrief {
         epic: epic.id,
         epic_text: &epic.draft.text,
@@ -700,7 +700,7 @@ fn prepare(
             })
         });
     let plan = if explore {
-        Some(plan_path(env, epic)?)
+        Some(epic_plan_file(env, epic)?)
     } else {
         None
     };

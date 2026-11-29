@@ -494,7 +494,17 @@ fn usage_estimates_priced_models_and_lists_the_rest() {
     std::fs::write(home.path().join("config.toml"), config).unwrap();
     let folder = home.path().join(".claude/projects/S--w");
     std::fs::create_dir_all(&folder).unwrap();
-    let haiku = assistant_line("m2", 1, 1000, 0).replace("claude-opus-5-5", "claude-haiku-5-5");
+    let an_hour_ago: String = rusqlite::Connection::open_in_memory()
+        .unwrap()
+        .query_row(
+            "SELECT strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-1 hour')",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let haiku = assistant_line("m2", 1, 1000, 0)
+        .replace("claude-opus-5-5", "claude-haiku-5-5")
+        .replace("2026-11-22T10:00:00.000Z", &an_hour_ago);
     let lines = [assistant_line("m1", 1, 1_000_000, 100_000), haiku];
     std::fs::write(folder.join("0a.jsonl"), lines.join("\n") + "\n").unwrap();
 

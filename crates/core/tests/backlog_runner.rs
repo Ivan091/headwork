@@ -5,7 +5,7 @@
 
 use headwork_core::backlog::{
     BacklogActor as A, BacklogDate, BacklogStatus, Block, BlockReason as R, ChildBrief, EpicChild,
-    EpicFacts, EpicLimits, EpicStep, MoveFacts, MoveRefusal, ReplanBrief, ReplanCause,
+    EpicFacts, EpicLimits, EpicStep, MoveFacts, MoveRefusal, MoveVia, ReplanBrief, ReplanCause,
     ReplanTrigger, ReturnTo, Target, child_brief, child_slug, epic_step, goal_line, replan_brief,
     transition,
 };
@@ -481,6 +481,9 @@ const PLAIN: MoveFacts<'static> = MoveFacts {
     open_dependencies: 0,
     cancelled_dependencies: 0,
     reason: None,
+    via: MoveVia::Plain,
+    analyzed: true,
+    analysis_block: false,
 };
 
 const EPIC: MoveFacts<'static> = MoveFacts {

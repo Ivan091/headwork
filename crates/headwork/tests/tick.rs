@@ -3369,7 +3369,8 @@ fn an_epic_blocked_for_churn_is_a_standing_finding_until_it_is_unblocked() {
         .add_backlog_item_shaped(&draft, Actor::User, BacklogActor::User, None, &shape)
         .unwrap()
         .id;
-    let start = BacklogMove::new(Target::InProgress, BacklogActor::User, Actor::User, true);
+    let start = BacklogMove::new(Target::InProgress, BacklogActor::User, Actor::User, true)
+        .with_via(headwork_core::backlog::MoveVia::Spawn);
     w.store.move_backlog_item(epic, &start).unwrap();
     w.store
         .block_epic_churn(epic, 5, Actor::Tick)
@@ -3450,7 +3451,8 @@ fn an_epic_whose_runner_keeps_failing_is_a_standing_finding_logged_once() {
         )
         .unwrap()
         .id;
-    let start = BacklogMove::new(Target::InProgress, BacklogActor::User, Actor::User, true);
+    let start = BacklogMove::new(Target::InProgress, BacklogActor::User, Actor::User, true)
+        .with_via(headwork_core::backlog::MoveVia::Spawn);
     w.store.move_backlog_item(epic, &start).unwrap();
     run_tick(&mut w);
     run_tick(&mut w);
@@ -3512,7 +3514,8 @@ fn a_runner_error_clears_on_a_clean_pass_and_is_logged_again_when_it_returns() {
         )
         .unwrap()
         .id;
-    let start = BacklogMove::new(Target::InProgress, BacklogActor::User, Actor::User, true);
+    let start = BacklogMove::new(Target::InProgress, BacklogActor::User, Actor::User, true)
+        .with_via(headwork_core::backlog::MoveVia::Spawn);
     w.store.move_backlog_item(epic, &start).unwrap();
     run_tick(&mut w);
     assert_eq!(

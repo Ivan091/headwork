@@ -9,8 +9,8 @@
 use std::path::Path;
 
 use headwork_core::backlog::{
-    BacklogActor, BacklogDraft, BacklogItem, BacklogStatus, Block, BlockReason, ItemKind, ReturnTo,
-    Target, parse,
+    BacklogActor, BacklogDraft, BacklogItem, BacklogStatus, Block, BlockReason, ItemKind, MoveVia,
+    ReturnTo, Target, parse,
 };
 use headwork_core::lifecycle::{CleanupFacts, WorktreeEnd};
 use headwork_core::{
@@ -107,6 +107,7 @@ fn link(store: &mut Store, id: i64, task: TaskId) {
             &BacklogMove {
                 link: Some(task),
                 ..BacklogMove::new(Target::InProgress, BacklogActor::User, Actor::User, true)
+                    .with_via(MoveVia::Spawn)
             },
         )
         .unwrap();
@@ -393,7 +394,8 @@ fn a_child_s_plan_is_stored_at_add_and_changed_field_by_field() {
 fn only_the_explorer_linked_to_its_own_open_child_may_finish_the_epic() {
     let (mut store, config) = store();
     let big = epic(&mut store, "Replanned epic");
-    let start = BacklogMove::new(Target::InProgress, BacklogActor::User, Actor::User, true);
+    let start = BacklogMove::new(Target::InProgress, BacklogActor::User, Actor::User, true)
+        .with_via(MoveVia::Spawn);
     store.move_backlog_item(big, &start).unwrap();
     let own = child(&mut store, big, "Re-plan: plan complete?");
     let replanner = task(&mut store, &config, "e1-2-re-plan");

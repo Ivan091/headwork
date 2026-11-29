@@ -3,8 +3,8 @@
 use headwork_core::TaskState;
 use headwork_core::backlog::{
     BacklogActor as A, BacklogStatus, Block, BlockReason as R, DateEffect, ItemKind, ItemStatus,
-    LinkEffect, LinkedEnd, MoveFacts, MoveKind, MoveRefusal, ReturnTo, Target, TaskEndEffect,
-    TaskOutcome, on_linked_end, on_task_end, transition,
+    LinkEffect, LinkedEnd, MoveFacts, MoveKind, MoveRefusal, MoveVia, ReturnTo, Target,
+    TaskEndEffect, TaskOutcome, on_linked_end, on_task_end, transition,
 };
 
 fn blocked(reason: R, before: ReturnTo) -> BacklogStatus {
@@ -41,6 +41,9 @@ const PLAIN: MoveFacts<'static> = MoveFacts {
     open_dependencies: 0,
     cancelled_dependencies: 0,
     reason: None,
+    via: MoveVia::Plain,
+    analyzed: true,
+    analysis_block: false,
 };
 
 const OWN: MoveFacts<'static> = MoveFacts {

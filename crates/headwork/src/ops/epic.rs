@@ -1,29 +1,27 @@
-//! The epic explorer (`docs/backlog.md`, section 12): the explore task a spin-up of an epic spawns, and the `plan_*`
-//! tools it plans the epic's children with.
+//! The epic explorer (`docs/backlog.md`, section 12): the explore task that plans an epic's children.
 //!
-//! An epic explorer is a task of kind `explore`, not a part, whose row records the epic it was spun up for
+//! It plans them with the `plan_*` tools; since the idea flow (section 15) it is the epic's analyzer, spawned by
+//! `backlog analyze`.
+//!
+//! An epic explorer is a task of kind `explore`, not a part, whose row records the epic it was spawned for
 //! (`tasks.epic_id`, written once at spawn from [`SpawnRequest::epic`]). Its tools act as [`BacklogActor::Explorer`] with the
 //! explorer's task and its epic, so the status guard keeps them to that epic's children, and the epic itself only for
 //! `plan_finish`; the tools that change anything need the epic in progress.
 //!
 //! The epic runner ([`run`], `docs/backlog.md`, section 13) starts the children once the plan is written.
 
-use std::fmt::Write as _;
-
 use anyhow::{Context, Result, anyhow, bail};
 use headwork_core::backlog::{
-    BacklogActor, BacklogItem, BacklogOwner, BacklogStatus, EpicBrief, ItemKind, ItemStatus,
-    LinkedTask, Target, child_refusal, epic_brief, epic_slug, holds_writes_line, plan_file_name,
+    BacklogActor, BacklogItem, BacklogOwner, BacklogStatus, ItemKind, ItemStatus, LinkedTask,
+    MoveVia, Target, child_refusal, holds_writes_line, plan_file_name,
 };
-use headwork_core::{
-    CloseMode, EXPLORE_KIND, Model, PermissionMode, ProjectName, Slug, TaskRequest, TaskState,
-};
+use headwork_core::{Model, PermissionMode, ProjectName, Slug, TaskRequest};
 use headwork_store::{BacklogEdit, BacklogFilter, BacklogMove, ItemPlan, ItemShape, Store, Task};
 use serde::Serialize;
 
-use super::backlog::{AddRequest, Change, add_for, changed, edit_for, spawn_linked};
+use super::backlog::{AddRequest, Change, LinkedSpawn, add_for, changed, edit_for, spawn_linked};
 use super::explore::is_explorer;
-use super::spawn::{Pumped, SpawnRequest};
+use super::spawn::SpawnRequest;
 use super::{Env, slashed};
 
 mod runner;
@@ -34,67 +32,42 @@ pub(crate) use runner::{PlannedDefaults, planned_request, respawn_request};
 /// The folder under the first `[hooks] brief_writable` root that holds the epics' plan notes.
 pub const PLAN_DIR: &str = "epics";
 
+/// The folder under the first `[hooks] brief_writable` root that holds the items' analyses (`docs/backlog.md`, section 15).
+pub const IDEAS_DIR: &str = "ideas";
+
 pub use headwork_core::backlog::DEFAULT_CHILD_KIND;
 
 /// The done note of a re-plan explorer's own child when it finishes the epic.
 pub const OWN_CHILD_NOTE: &str = "finished the epic";
 
-/// The refusal of a spin-up when no `[hooks] brief_writable` root can hold the plan notes.
+/// The refusal of an analysis or a re-plan when no `[hooks] brief_writable` root can hold the plan file.
 pub const NO_PLAN_PATH: &str = "epic-no-plan-path";
 
-/// The epic `task` explores: the epic recorded on it at spawn, when it is an explorer (kind `explore`, not a part).
+/// The epic `task` explores: the item recorded on it at spawn, when it is an explorer (kind `explore`, not a part). The
+/// item of an analyzer may be a plain item; [`explored_epic`] also checks that it is an epic.
 #[must_use]
 pub fn epic_of(task: &Task) -> Option<i64> {
     task.epic.filter(|_| is_explorer(task))
 }
 
-/// How many explorer slugs a spin-up tries before it gives up: `epic-<id>-<words>`, then `-2` up to this.
-const SLUG_TRIES: usize = 100;
-
-/// What the spin-up of an epic started.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct StartedExplorer {
-    /// The epic.
-    pub epic: i64,
-    /// The explorer task's name.
-    pub task: String,
-    /// Its state: queued, or already spawning.
-    pub state: TaskState,
-    /// The plan notes file on its brief's `Writes:` line.
-    pub plan: String,
-    /// The queued tasks the spawn started.
-    pub queue: Vec<Pumped>,
-    /// Why the epic was not linked to the task, when the link was refused after the task started.
-    pub unlinked: Option<String>,
-    /// Whether the epic moved to in progress, linked to the task; false exactly when `unlinked` says why.
-    pub epic_in_progress: bool,
-}
-
-impl StartedExplorer {
-    /// The spin-up as text lines.
-    #[must_use]
-    pub fn text(&self) -> String {
-        let mut out = format!(
-            "explorer {} {} for epic #{}, plan {}\n",
-            self.task, self.state, self.epic, self.plan
-        );
-        if let Some(why) = &self.unlinked {
-            let _infallible = writeln!(
-                out,
-                "epic #{} was NOT moved to in progress and is not linked to {}; the explorer runs anyway: {why}",
-                self.epic, self.task
-            );
-        }
-        out
-    }
-}
-
-/// The plan notes file of an epic: `<first [hooks] brief_writable root>/epics/<id>-<slug>.md`.
+/// The epic `task` explores and plans with the `plan_*` tools: [`epic_of`], when that item is an epic. An analyzer of a plain
+/// item explores no epic.
 ///
 /// # Errors
 ///
-/// Refuses with [`NO_PLAN_PATH`] when `[hooks] brief_writable` is empty.
-pub fn plan_path(env: &Env<'_>, epic: &BacklogItem) -> Result<String> {
+/// Fails when the store does.
+pub fn explored_epic(store: &Store, task: &Task) -> Result<Option<i64>> {
+    let Some(id) = epic_of(task) else {
+        return Ok(None);
+    };
+    Ok((store.backlog_item(id)?.kind == ItemKind::Epic).then_some(id))
+}
+
+/// How many slugs and brief file names a spawn tries before it gives up: `<base>`, then `-2` up to this.
+const SLUG_TRIES: usize = 100;
+
+/// A file for `item` under `dir` below the first `[hooks] brief_writable` root: `<root>/<dir>/<id>-<slug>.md`.
+fn writable_file(env: &Env<'_>, dir: &str, item: &BacklogItem) -> Result<String> {
     let root = env
         .config
         .hooks
@@ -103,90 +76,84 @@ pub fn plan_path(env: &Env<'_>, epic: &BacklogItem) -> Result<String> {
         .map(|dir| slashed(&env.home.expand(dir)))
         .ok_or_else(|| {
             anyhow!(
-                "{NO_PLAN_PATH}: an epic's explorer writes its plan under the first `[hooks] brief_writable` folder, and none \
-                 is set; set it, then spin the epic up again"
+                "{NO_PLAN_PATH}: an epic's explorer and an item's analyzer write their plan under the first \
+                 `[hooks] brief_writable` folder, and none is set; set it, then try again"
             )
         })?;
     Ok(format!(
-        "{}/{PLAN_DIR}/{}",
+        "{}/{dir}/{}",
         root.trim_end_matches('/'),
-        plan_file_name(epic.id, &epic.draft.text)
+        plan_file_name(item.id, &item.draft.text)
     ))
 }
 
-/// Spins an epic up: spawns its explorer, linked to the epic.
-///
-/// The explorer is a task of kind `explore` with the kind's model and close mode and a brief made from the epic; the epic
-/// moves to in progress through the same guard as any spawn for an item.
+/// The plan notes file of an epic: `<first [hooks] brief_writable root>/epics/<id>-<slug>.md`.
 ///
 /// # Errors
 ///
-/// Refuses before anything moves when no `[hooks] brief_writable` folder is set ([`NO_PLAN_PATH`]), the epic's project is
-/// not one headwork runs, or the guard refuses the start; fails as [`spawn_linked`] does.
-pub fn spin_up(store: &mut Store, env: &Env<'_>, epic: &BacklogItem) -> Result<StartedExplorer> {
-    if epic.kind != ItemKind::Epic {
-        bail!("#{} is not an epic", epic.id);
+/// Refuses with [`NO_PLAN_PATH`] when `[hooks] brief_writable` is empty.
+pub fn plan_path(env: &Env<'_>, epic: &BacklogItem) -> Result<String> {
+    writable_file(env, PLAN_DIR, epic)
+}
+
+/// The plan file of an epic as its explorers write it: its analysis file under `ideas/` ([`analysis_path`]), or the
+/// legacy `epics/` file ([`plan_path`]) when that one exists, for an epic P4's spin-up planned.
+///
+/// # Errors
+///
+/// Refuses with [`NO_PLAN_PATH`] when `[hooks] brief_writable` is empty.
+pub fn epic_plan_file(env: &Env<'_>, epic: &BacklogItem) -> Result<String> {
+    let legacy = plan_path(env, epic)?;
+    if std::path::Path::new(&legacy).is_file() {
+        return Ok(legacy);
     }
-    let plan = plan_path(env, epic)?;
-    let project = ProjectName::new(epic.draft.project.clone())
-        .ok()
-        .filter(|project| env.config.project(project).is_some())
-        .ok_or_else(|| {
-            anyhow!(
-                "epic #{} is in `{}`, which is not a project headwork runs: no explorer can start",
-                epic.id,
-                epic.draft.project
-            )
-        })?;
-    let in_main = env
-        .config
-        .project(&project)
-        .is_some_and(|config| config.is_main_only(EXPLORE_KIND));
-    let brief = epic_brief(&EpicBrief {
-        id: epic.id,
-        text: &epic.draft.text,
-        notes: &epic.draft.notes,
-        project: project.as_str(),
-        plan_path: &plan,
-    });
-    let slug = free_slug(store, &project, &epic_slug(epic.id, &epic.draft.text))?;
+    analysis_path(env, epic)
+}
+
+/// The analysis file of an item: `<first [hooks] brief_writable root>/ideas/<id>-<slug>.md`.
+///
+/// # Errors
+///
+/// Refuses with [`NO_PLAN_PATH`] when `[hooks] brief_writable` is empty.
+pub fn analysis_path(env: &Env<'_>, item: &BacklogItem) -> Result<String> {
+    writable_file(env, IDEAS_DIR, item)
+}
+
+/// Spawns a task for backlog item `item` from a brief text, linked to the item by a move made for `via`: the brief goes to
+/// a file of its own in `<home>/incoming`, which is removed after the spawn. `epic` is recorded on the task (an explorer's
+/// epic, an analyzer's item).
+///
+/// # Errors
+///
+/// Fails when the brief cannot be written, or as [`spawn_linked`] does.
+pub(crate) fn spawn_with_brief(
+    store: &mut Store,
+    env: &Env<'_>,
+    request: TaskRequest,
+    brief: &str,
+    (item, epic, via): (i64, Option<i64>, MoveVia),
+) -> Result<LinkedSpawn> {
     let incoming = env.home.root().join("incoming");
     std::fs::create_dir_all(&incoming).context("creating the incoming briefs folder")?;
-    let file = write_new(&incoming, &format!("{project}-{slug}"), &brief)?;
-    let request = SpawnRequest {
-        request: TaskRequest {
-            project,
-            slug,
-            kind: EXPLORE_KIND.to_owned(),
-            model: None,
-            effort: None,
-            in_main,
-            keep: false,
-            close: CloseMode::default_for(EXPLORE_KIND),
-            review: None,
-            decision: None,
-        },
+    let file = write_new(
+        &incoming,
+        &format!("{}-{}", request.project, request.slug),
+        brief,
+    )?;
+    let spawn = SpawnRequest {
+        request,
         brief: &file,
         depends_on: None,
         permission_mode: PermissionMode::Auto,
         allow_ask: &[],
-        epic: Some(epic.id),
+        epic,
     };
-    let spawned = spawn_linked(store, env, &request, Some(epic.id));
+    let spawned = spawn_linked(store, env, &spawn, Some(item), via);
     std::fs::remove_file(&file).ok();
-    let spawned = spawned?;
-    Ok(StartedExplorer {
-        epic: epic.id,
-        task: spawned.task.name.to_string(),
-        state: spawned.task.state,
-        plan,
-        queue: spawned.pumped,
-        epic_in_progress: spawned.unlinked.is_none(),
-        unlinked: spawned.unlinked,
-    })
+    spawned
 }
 
-/// The first of `base`, `base-2`, `base-3`, ... that no task of `project` has ever used, so each spin-up of an epic gets a
+/// The first of `base`, `base-2`, `base-3`, ... that no task of `project` has ever used, so each spawn for an item gets a
 /// task name (and brief file) of its own.
 pub(crate) fn free_slug(store: &Store, project: &ProjectName, base: &str) -> Result<Slug> {
     for n in 1..=SLUG_TRIES {
@@ -199,11 +166,11 @@ pub(crate) fn free_slug(store: &Store, project: &ProjectName, base: &str) -> Res
             return Ok(Slug::new(text)?);
         }
     }
-    bail!("every explorer slug from `{base}` to `{base}-{SLUG_TRIES}` is taken in `{project}`")
+    bail!("every slug from `{base}` to `{base}-{SLUG_TRIES}` is taken in `{project}`")
 }
 
 /// Writes `text` to a file in `dir` named after `stem` that did not exist before (`<stem>.md`, else `<stem>-2.md`, ...),
-/// so the removal after the spawn only ever removes a file this spin-up wrote.
+/// so the removal after the spawn only ever removes a file this spawn wrote.
 pub(crate) fn write_new(
     dir: &std::path::Path,
     stem: &str,
@@ -478,8 +445,8 @@ pub struct PlanAdd {
 
 /// Adds a child to the explorer's epic with its stored plan, and exports.
 ///
-/// With a dependency not done it starts blocked for `depends`. The `Backlog` pick cap does not apply: the spin-up was the
-/// user's go for the whole epic.
+/// With a dependency not done it starts blocked for `depends`. The `Backlog` pick cap does not apply: the user reviews the
+/// whole plan before the epic starts.
 ///
 /// # Errors
 ///

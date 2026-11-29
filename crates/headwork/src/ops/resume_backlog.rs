@@ -221,7 +221,16 @@ fn settle_lost(
         note: note.clone(),
         why,
     };
-    match resume_action(&facts) {
+    let action = resume_action(&facts);
+    let lost_analyzer = match old_task {
+        Some(task) => store.is_analyzer(item.id, task)?,
+        None => false,
+    };
+    if lost_analyzer && matches!(action, ResumeAction::Respawn | ResumeAction::NeedsRespawn) {
+        out.section.blocked.push(blocked(NotRespawned::Reanalyze));
+        return Ok(());
+    }
+    match action {
         ResumeAction::Respawn => {
             if item.parent.is_some() && store.block_replanned_now(item.id)? {
                 out.section.blocked.push(blocked(NotRespawned::Replanned));
@@ -293,7 +302,13 @@ fn respawn(
         allow_ask: &[],
         epic: plan.epic,
     };
-    let spawned = spawn_linked(store, env, &request, Some(item.id));
+    let spawned = spawn_linked(
+        store,
+        env,
+        &request,
+        Some(item.id),
+        headwork_core::backlog::MoveVia::Spawn,
+    );
     remove(&file);
     let linked = match spawned {
         Ok(linked) => linked,

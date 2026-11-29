@@ -133,6 +133,8 @@ pub enum NotRespawned {
     Dropped,
     /// The epic runner re-planned its block already.
     Replanned,
+    /// The task it lost was its analyzer (`docs/backlog.md`, section 15): the user analyzes it again.
+    Reanalyze,
     /// The respawn was tried and failed.
     Failed(String),
 }
@@ -250,6 +252,9 @@ pub fn render_backlog_section(section: &BacklogSection) -> String {
                     "its task was dropped on purpose; not respawned".to_owned()
                 }
                 NotRespawned::Replanned => "re-planned by the epic runner".to_owned(),
+                NotRespawned::Reanalyze => {
+                    "its analyzer was lost; re-analyze it with `backlog analyze`".to_owned()
+                }
                 NotRespawned::Failed(error) => format!("respawn failed: {}", one_line_text(error)),
             };
             let note = entry
