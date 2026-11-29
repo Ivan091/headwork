@@ -88,12 +88,14 @@ pub struct AnalysisBrief<'a> {
     pub note: Option<&'a str>,
     /// The plan file, on the brief's `Writes:` line.
     pub plan_path: &'a str,
+    /// The fixed sections of an earlier analysis in the plan file (`crate::backlog::previous_digest`), for a re-analysis.
+    pub previous: Option<&'a str>,
 }
 
 /// The brief of item `brief.id`'s analyzer (`docs/backlog.md`, section 15).
 ///
-/// A `Goal:` line, the item's text and notes, the user's words when given, the plan file's fixed headings, what to do for
-/// an epic or a plain item, how to finish, the project and a `Writes:` line naming the plan file.
+/// A `Goal:` line, the item's text and notes, the previous analysis and the user's words when given, the plan file's
+/// headings, the `analysis_*` tools for each verdict, how to finish, the project and a `Writes:` line naming the plan file.
 #[must_use]
 pub fn analysis_brief(brief: &AnalysisBrief<'_>) -> String {
     let AnalysisBrief {
@@ -104,12 +106,12 @@ pub fn analysis_brief(brief: &AnalysisBrief<'_>) -> String {
         epic,
         note,
         plan_path,
+        previous,
     } = *brief;
     let mut out = format!(
         "Goal: Analyze backlog item #{id} ({project}): {text}\n\n\
          You analyze backlog item #{id} of project {project}. This is analysis only: read the code and the docs read only, \
-         change nothing in the repository, and write the analysis to the plan file named on the `Writes:` line. A previous \
-         analysis may already be in that file: read it and update it instead of starting over.\n\n\
+         change nothing in the repository, and write the analysis to the plan file named on the `Writes:` line.\n\n\
          ## The item\n\n#{id} {text}\n"
     );
     if !notes.is_empty() {
@@ -118,35 +120,58 @@ pub fn analysis_brief(brief: &AnalysisBrief<'_>) -> String {
             let _infallible = writeln!(out, "- {line}");
         }
     }
+    match previous {
+        Some(digest) => {
+            let _infallible = write!(
+                out,
+                "\n## The previous analysis\n\n\
+                 {plan_path} holds an earlier analysis of this item: read it and update it instead of starting over. The \
+                 item's stored brief, or an epic's children (`plan_list`), are still there: update them, never add them \
+                 again. Its fixed sections were:\n\n{}\n",
+                digest.trim_end()
+            );
+        }
+        None => out.push_str(
+            "\nA previous analysis may already be in the plan file: read it and update it instead of starting over.\n",
+        ),
+    }
     if let Some(words) = note {
-        let _infallible = write!(
-            out,
-            "\n## The user's words for this analysis\n\n> {words}\n"
-        );
+        let title = if previous.is_some() {
+            "The user's answers and words"
+        } else {
+            "The user's words for this analysis"
+        };
+        let _infallible = write!(out, "\n## {title}\n\n> {words}\n");
     }
     out.push_str(
         "\n## The plan file\n\n\
-         Start it with these headings, in this order, then add any free sections you need:\n\n\
-         - `## Summary`: what the item asks for and what you found, in a few lines.\n\
-         - `## Verdict`: one of `single` (one task does it), `epic: N children` (it takes N tasks), `reject` (not worth \
-         doing, and why).\n\
-         - `## Estimate`: the size of the work and what makes it larger or smaller.\n\
-         - `## Questions`: at most 5 questions the user must answer before the work starts; say `none` when there are \
-         none.\n\n",
+         `analysis_finish` writes its fixed headings, in this order: `## Summary` (what the item asks for and what you \
+         found), `## Verdict` (`single`, `epic: N children` or `reject`), `## Estimate` (the size of the work and how you \
+         made it), `## Questions` (at most 5 the user must answer before the work starts). Write your own sections (what \
+         and why, the children in order, risks) under other `## ` headings; headwork keeps them.\n\n\
+         ## Your verdict\n\n",
     );
     if epic {
         out.push_str(
-            "The item is an epic: plan its children with `plan_add` as an epic explorer does, order them with \
-             `plan_depend` and check them with `plan_list`. Do not call `plan_finish`: the user reviews the plan first.\n\n",
+            "- The item is an epic already: plan its children with `plan_add`, order them with `plan_depend` and check \
+             them with `plan_list`, then verdict `epic`. Never call `plan_finish`: the user reviews the plan first.\n",
         );
     } else {
-        out.push_str("The plan file is your whole output: add no backlog items.\n\n");
+        out.push_str(
+            "- One task does it: store its brief with `analysis_brief` (it stands alone as a worker brief: a `Goal:` \
+             line, what to change, how to tell it is done; no `Writes:` line), then verdict `single`.\n\
+             - It takes several tasks: `analysis_split` makes the item an epic, then plan its children with `plan_add`, \
+             order them with `plan_depend` and check them with `plan_list`, then verdict `epic`. Never call \
+             `plan_finish`: the user reviews the plan first.\n",
+        );
     }
     let _infallible = write!(
         out,
-        "No `Backlog` ask. When the plan file is written, send it to the user with `SendUserFile`, then finish with `done`: \
-         headwork then blocks the item for the user's review (\"analysis ready\"), and the user starts it, analyzes it \
-         again, parks it with `later` or cancels it.\n\nProject: {project}\n\nWrites: {plan_path}\n"
+        "- Not worth doing: verdict `reject`, and say why in the summary.\n\n\
+         Then call `analysis_finish` (summary, verdict, estimate, at most 5 questions): it writes the fixed headings and \
+         blocks the item for the user's review (\"analysis ready\"). Commit and push the plan file, send it to the user \
+         with `SendUserFile`, send the orchestrator one line, then finish with `done` (refused before `analysis_finish`). \
+         No `Backlog` ask, no `Close` ask.\n\nProject: {project}\n\nWrites: {plan_path}\n"
     );
     out
 }

@@ -1664,6 +1664,28 @@ impl Store {
         analysis_block(&self.conn, &load(&self.conn, item)?)
     }
 
+    /// Whether `task` analyzes an item that is still under analysis: an item linked to it is `in_progress` and `task` is
+    /// its analyzer ([`Self::is_analyzer`]). The lifecycle guard `analysis-unfinished` refuses its `done` while it holds.
+    ///
+    /// # Errors
+    ///
+    /// Returns a read error.
+    pub fn analysis_unfinished(&self, task: TaskId) -> Result<bool, StoreError> {
+        let linked: Vec<i64> = self
+            .conn
+            .prepare("SELECT id FROM backlog_items WHERE task_id = ?1 AND status = ?2 ORDER BY id")?
+            .query_map(params![task.0, ItemStatus::InProgress.as_str()], |row| {
+                row.get(0)
+            })?
+            .collect::<Result<_, _>>()?;
+        for item in linked {
+            if is_analyzer(&self.conn, item, task)? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     /// Makes item `id` an epic for its analyzer `actor_task` ([`check_make_epic`]: a plain item with no parent, in
     /// progress, and `actor_task` its analyzer) and logs `backlog-kind`, in one transaction. Never back.
     ///

@@ -398,6 +398,7 @@ fn the_analyzer_brief_holds_the_goal_the_item_the_headings_the_finish_and_the_wr
         epic: false,
         note: None,
         plan_path: "S:/Code/notes/ideas/7-backlog-workflow-v2.md",
+        previous: None,
     });
     assert!(
         plain.starts_with("Goal: Analyze backlog item #7 (headwork): Backlog workflow v2\n"),
@@ -419,8 +420,11 @@ fn the_analyzer_brief_holds_the_goal_the_item_the_headings_the_finish_and_the_wr
         "`epic: N children`",
         "`reject`",
         "`## Estimate`",
-        "`## Questions`: at most 5",
-        "add no backlog items",
+        "`## Questions` (at most 5",
+        "`analysis_brief`",
+        "`analysis_split`",
+        "`analysis_finish`",
+        "refused before `analysis_finish`",
         "SendUserFile",
         "`done`",
         "analysis ready",
@@ -429,8 +433,8 @@ fn the_analyzer_brief_holds_the_goal_the_item_the_headings_the_finish_and_the_wr
     ] {
         assert!(plain.contains(part), "{part:?} in {plain}");
     }
-    assert!(!plain.contains("plan_add"), "{plain}");
     assert!(!plain.contains("The user's words"), "{plain}");
+    assert!(!plain.contains("The previous analysis"), "{plain}");
     let epic = analysis_brief(&AnalysisBrief {
         id: 8,
         text: "Bare",
@@ -439,18 +443,52 @@ fn the_analyzer_brief_holds_the_goal_the_item_the_headings_the_finish_and_the_wr
         epic: true,
         note: Some("split it in two"),
         plan_path: "/n/ideas/8-bare.md",
+        previous: None,
     });
     assert!(!epic.contains("\n- first"), "{epic}");
     for part in [
         "plan_add",
         "plan_depend",
         "plan_list",
-        "Do not call `plan_finish`",
+        "Never call `plan_finish`",
         "> split it in two\n",
     ] {
         assert!(epic.contains(part), "{part:?} in {epic}");
     }
-    assert!(!epic.contains("add no backlog items"), "{epic}");
+    assert!(!epic.contains("analysis_split"), "{epic}");
+    assert!(
+        epic.contains("## The user's words for this analysis"),
+        "{epic}"
+    );
+}
+
+#[test]
+fn a_re_analysis_brief_carries_the_previous_analysis_and_the_user_s_answers() {
+    let digest = "## Summary\n\nOld findings.\n\n## Questions\n\n1. Which project?\n";
+    let brief = analysis_brief(&AnalysisBrief {
+        id: 9,
+        text: "Voice ideas",
+        notes: &[],
+        project: "headwork",
+        epic: false,
+        note: Some("headwork is the default"),
+        plan_path: "/n/ideas/9-voice-ideas.md",
+        previous: Some(digest),
+    });
+    for part in [
+        "## The previous analysis",
+        "/n/ideas/9-voice-ideas.md holds an earlier analysis",
+        "Old findings.",
+        "1. Which project?",
+        "never add them again",
+        "## The user's answers and words\n\n> headwork is the default\n",
+    ] {
+        assert!(brief.contains(part), "{part:?} in {brief}");
+    }
+    assert!(
+        !brief.contains("The user's words for this analysis"),
+        "{brief}"
+    );
 }
 
 #[test]

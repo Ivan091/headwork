@@ -1,0 +1,231 @@
+//! The analyzer's report (`docs/backlog.md`, section 15, idea flow F2): the verdict, the report's checks, the verdict
+//! checks against the item, and the plan file's fixed headings.
+
+#![expect(
+    clippy::unwrap_used,
+    reason = "tests fail loudly on an unexpected error"
+)]
+
+use headwork_core::backlog::{
+    AnalysisReport, ItemKind, MAX_QUESTIONS, ReportRefusal, Verdict, VerdictFacts, VerdictRefusal,
+    check_verdict, previous_digest, ready_note, render_plan, verdict_line,
+};
+use proptest::prelude::*;
+
+fn report(questions: &[&str]) -> AnalysisReport {
+    let questions: Vec<String> = questions.iter().map(|q| (*q).to_owned()).collect();
+    AnalysisReport::new("It asks for X.", "S, 1M tokens", &questions).unwrap()
+}
+
+#[test]
+fn a_verdict_reads_and_writes_its_three_words() {
+    for (word, verdict) in [
+        ("single", Verdict::Single),
+        ("epic", Verdict::Epic),
+        ("reject", Verdict::Reject),
+    ] {
+        assert_eq!(word.parse::<Verdict>().unwrap(), verdict, "{word}");
+        assert_eq!(verdict.to_string(), word, "{word}");
+    }
+    assert!("Single".parse::<Verdict>().is_err(), "case matters");
+    assert!("partial".parse::<Verdict>().is_err(), "no partial verdict");
+}
+
+#[test]
+fn a_report_needs_a_summary_an_estimate_and_at_most_five_questions_none_empty() {
+    let many: Vec<String> = (0..=MAX_QUESTIONS).map(|n| format!("q{n}")).collect();
+    let cases: [(&str, &str, Vec<String>, ReportRefusal); 6] = [
+        ("  ", "S", vec![], ReportRefusal::EmptySummary),
+        ("sum", "\n", vec![], ReportRefusal::EmptyEstimate),
+        (
+            "sum",
+            "S",
+            many,
+            ReportRefusal::TooManyQuestions { count: 6 },
+        ),
+        (
+            "sum",
+            "S",
+            vec!["ok".to_owned(), " \t".to_owned()],
+            ReportRefusal::EmptyQuestion { number: 2 },
+        ),
+        (
+            "sum\n## Verdict\nsneaky",
+            "S",
+            vec![],
+            ReportRefusal::HeadingLine { field: "summary" },
+        ),
+        (
+            "sum",
+            "S",
+            vec!["## Why".to_owned()],
+            ReportRefusal::HeadingLine { field: "questions" },
+        ),
+    ];
+    for (summary, estimate, questions, refusal) in cases {
+        assert_eq!(
+            AnalysisReport::new(summary, estimate, &questions),
+            Err(refusal.clone()),
+            "{refusal}"
+        );
+    }
+    let five: Vec<String> = (1..=MAX_QUESTIONS)
+        .map(|n| format!(" q{n}\n more "))
+        .collect();
+    let ok = AnalysisReport::new("  sum  ", " S ", &five).unwrap();
+    assert_eq!(ok.summary(), "sum");
+    assert_eq!(ok.estimate(), "S");
+    assert_eq!(ok.questions()[0], "q1 more", "folded to one line");
+    assert_eq!(ok.questions().len(), MAX_QUESTIONS);
+}
+
+#[test]
+fn a_verdict_is_checked_against_the_item_s_kind_brief_and_children() {
+    let item = |has_brief| VerdictFacts {
+        kind: ItemKind::Item,
+        has_brief,
+        open_children: 0,
+    };
+    let epic = |open_children| VerdictFacts {
+        kind: ItemKind::Epic,
+        has_brief: false,
+        open_children,
+    };
+    let rows = [
+        (Verdict::Single, item(true), Ok(())),
+        (Verdict::Single, item(false), Err(VerdictRefusal::NoBrief)),
+        (Verdict::Single, epic(2), Err(VerdictRefusal::SingleForEpic)),
+        (Verdict::Epic, item(true), Err(VerdictRefusal::NotEpic)),
+        (Verdict::Epic, epic(0), Err(VerdictRefusal::NoChildren)),
+        (Verdict::Epic, epic(3), Ok(())),
+        (Verdict::Reject, item(false), Ok(())),
+        (Verdict::Reject, epic(0), Ok(())),
+    ];
+    for (verdict, facts, expected) in rows {
+        assert_eq!(
+            check_verdict(verdict, facts),
+            expected,
+            "{verdict} {facts:?}"
+        );
+    }
+    assert!(
+        VerdictRefusal::NoBrief
+            .to_string()
+            .contains("`analysis_brief` first")
+    );
+    assert!(
+        VerdictRefusal::NotEpic
+            .to_string()
+            .contains("`analysis_split` first")
+    );
+    assert!(
+        VerdictRefusal::NoChildren
+            .to_string()
+            .contains("`plan_add`")
+    );
+    assert!(
+        VerdictRefusal::SingleForEpic
+            .to_string()
+            .contains("it is an epic: verdict `epic` or `reject`")
+    );
+}
+
+#[test]
+fn the_verdict_line_and_the_ready_note() {
+    assert_eq!(verdict_line(Verdict::Single, 0), "single");
+    assert_eq!(verdict_line(Verdict::Epic, 3), "epic: 3 children");
+    assert_eq!(verdict_line(Verdict::Reject, 2), "reject");
+    assert_eq!(
+        ready_note("epic: 3 children"),
+        "analysis ready: epic: 3 children"
+    );
+}
+
+#[test]
+fn render_writes_the_fixed_sections_first_and_keeps_the_title_and_the_free_sections() {
+    let existing = "# Idea 7\n\nintro line\n\n## What and why\n\nBecause.\n\n## summary\n\nold summary\n\n\
+                    ## Risks\n\n- one\n- two\n\n## Questions\n\n1. old?\n";
+    let text = render_plan(
+        existing,
+        &report(&["Which project?", "Who reviews?"]),
+        "single",
+    );
+    assert_eq!(
+        text,
+        "# Idea 7\n\nintro line\n\n## Summary\n\nIt asks for X.\n\n## Verdict\n\nsingle\n\n## Estimate\n\n\
+         S, 1M tokens\n\n## Questions\n\n1. Which project?\n2. Who reviews?\n\n## What and why\n\nBecause.\n\n\
+         ## Risks\n\n- one\n- two\n"
+    );
+    assert!(!text.contains("old summary"), "{text}");
+    assert!(!text.contains("old?"), "{text}");
+}
+
+#[test]
+fn render_of_an_empty_file_and_no_questions_says_none() {
+    let text = render_plan("", &report(&[]), "reject");
+    assert_eq!(
+        text,
+        "## Summary\n\nIt asks for X.\n\n## Verdict\n\nreject\n\n## Estimate\n\nS, 1M tokens\n\n## Questions\n\nnone\n"
+    );
+}
+
+#[test]
+fn the_digest_holds_the_fixed_sections_of_an_earlier_plan() {
+    let plan = render_plan(
+        "## Children\n\n1. a\n",
+        &report(&["Which project?"]),
+        "epic: 2 children",
+    );
+    let digest = previous_digest(&plan).unwrap();
+    for part in [
+        "## Summary\n\nIt asks for X.",
+        "## Verdict\n\nepic: 2 children",
+        "## Estimate",
+        "## Questions\n\n1. Which project?",
+    ] {
+        assert!(digest.contains(part), "{part:?} in {digest}");
+    }
+    assert!(!digest.contains("Children"), "{digest}");
+    assert_eq!(
+        previous_digest("# t\n\n## QUESTIONS\n\n1. q\n").as_deref(),
+        Some("## Questions\n\n1. q\n")
+    );
+    assert_eq!(previous_digest("# t\n\n## Notes\n\nfree\n"), None);
+    assert_eq!(previous_digest(""), None);
+}
+
+fn line() -> impl Strategy<Value = String> {
+    prop_oneof![
+        "[a-z ]{0,12}".prop_map(|s| s),
+        Just("## Summary".to_owned()),
+        Just("## Notes".to_owned()),
+        Just("## questions".to_owned()),
+        Just("# Title".to_owned()),
+        Just(String::new()),
+        Just("### sub".to_owned()),
+    ]
+}
+
+proptest! {
+    #[test]
+    fn rendering_twice_gives_the_same_text(lines in prop::collection::vec(line(), 0..20), n in 0..=MAX_QUESTIONS) {
+        let existing = lines.join("\n");
+        let questions: Vec<String> = (0..n).map(|i| format!("question {i}")).collect();
+        let report = AnalysisReport::new("sum", "est", &questions).unwrap();
+        let once = render_plan(&existing, &report, "single");
+        let twice = render_plan(&once, &report, "single");
+        prop_assert_eq!(&once, &twice);
+        prop_assert!(once.contains("## Summary\n\nsum\n"), "{}", once);
+    }
+}
+
+#[test]
+fn render_keeps_the_indent_of_a_free_section_s_first_line() {
+    let existing = "## Sketch\n\n    fn main() {}\n    more\n\n";
+    let text = render_plan(existing, &report(&[]), "single");
+    assert!(
+        text.ends_with("## Sketch\n\n    fn main() {}\n    more\n"),
+        "{text}"
+    );
+    assert_eq!(render_plan(&text, &report(&[]), "single"), text);
+}

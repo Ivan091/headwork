@@ -104,6 +104,10 @@ const EPIC_TOOLS: &[&str] = &[
     "plan_finish",
 ];
 
+/// The worker tools only an item's analyzer (`docs/backlog.md`, section 15) sees and may call; each call checks that its item is
+/// still under analysis.
+const ANALYSIS_TOOLS: &[&str] = &["analysis_brief", "analysis_split", "analysis_finish"];
+
 /// The worker tools only a reviewer lead (a part of kind `review`) sees and may call.
 const REVIEWER_TOOLS: &[&str] = &[
     "review_next",
@@ -752,6 +756,62 @@ const TOOLS: &[ToolDef] = &[
         },
     },
     ToolDef {
+        name: "analysis_brief",
+        description: concat!(
+            "Store the plan of the item you analyze when one task does it: the brief its task starts from (it stands alone: ",
+            "a `Goal:` line, what to change, how to tell it is done; no `Writes:` line), its task kind (default `code`), ",
+            "model and review level, under `plan_add`'s rules. Refused for an epic. Then `analysis_finish` with verdict ",
+            "`single`.",
+        ),
+        roles: WORKER,
+        schema: || {
+            object(
+                json!({
+                    "brief": { "type": "string", "description": "The full task brief." },
+                    "kind": { "type": "string", "description": "The task kind; `code` when absent." },
+                    "model": { "type": "string", "description": "The model; the kind's default when absent." },
+                    "review": { "type": "integer", "minimum": 0, "maximum": 3, "description": "The planned review level." },
+                }),
+                &["brief"],
+            )
+        },
+    },
+    ToolDef {
+        name: "analysis_split",
+        description: concat!(
+            "Make the item you analyze an epic, once and never back, when it takes several tasks; the `plan_*` tools then ",
+            "reach it: add its children with `plan_add`, then `analysis_finish` with verdict `epic`.",
+        ),
+        roles: WORKER,
+        schema: || object(json!({}), &[]),
+    },
+    ToolDef {
+        name: "analysis_finish",
+        description: concat!(
+            "Finish your analysis: writes `## Summary`, `## Verdict`, `## Estimate` and `## Questions` into the plan file ",
+            "(your own sections stay) and blocks the item for the user's review (\"analysis ready\"). Verdict `single` needs ",
+            "`analysis_brief` first, `epic` needs `analysis_split` and children, `reject` always fits. Then commit and push ",
+            "the plan file, send it with SendUserFile, and call `done`.",
+        ),
+        roles: WORKER,
+        schema: || {
+            object(
+                json!({
+                    "summary": { "type": "string", "description": "What the item asks for and what you found." },
+                    "verdict": { "type": "string", "enum": ["single", "epic", "reject"] },
+                    "estimate": { "type": "string", "description": "The size of the work and how you made the estimate." },
+                    "questions": {
+                        "type": "array",
+                        "items": { "type": "string" },
+                        "maxItems": 5,
+                        "description": "At most 5 questions the user must answer before the work starts.",
+                    },
+                }),
+                &["summary", "verdict", "estimate"],
+            )
+        },
+    },
+    ToolDef {
         name: "backlog_reopen",
         description: "Take a done or cancelled backlog item back to the backlog, and export `backlog.md`.",
         roles: ORCHESTRATOR,
@@ -1369,6 +1429,7 @@ impl<'a> Server<'a> {
         let reviewer = self.is_reviewer();
         let sees_backlog = role == Role::Orchestrator || self.is_explorer();
         let plans = self.epic_explorer().ok().flatten().is_some();
+        let analyzes = self.analyzer_task().ok().flatten().is_some();
         TOOLS
             .iter()
             .filter(|tool| tool.roles.contains(&role))
@@ -1376,6 +1437,7 @@ impl<'a> Server<'a> {
             .filter(|tool| reviewer || !REVIEWER_TOOLS.contains(&tool.name))
             .filter(|tool| sees_backlog || !EXPLORER_TOOLS.contains(&tool.name))
             .filter(|tool| plans || !EPIC_TOOLS.contains(&tool.name))
+            .filter(|tool| analyzes || !ANALYSIS_TOOLS.contains(&tool.name))
             .map(|tool| {
                 json!({
                     "name": tool.name,
@@ -1431,6 +1493,7 @@ impl<'a> Server<'a> {
         self.check_explorer_tool(name, role)?;
         match name {
             plan if EPIC_TOOLS.contains(&plan) => self.epic_tool(plan, args),
+            analysis if ANALYSIS_TOOLS.contains(&analysis) => self.analysis_tool(analysis, args),
             "board" => self.board(&session, role, args),
             "inbox" => self.inbox(&session, role),
             "status" => self.status(args),
@@ -1577,6 +1640,59 @@ impl<'a> Server<'a> {
         };
         let task = self.store.task(id)?;
         Ok(super::epic::explored_epic(self.store, &task)?.map(|epic| (task, epic)))
+    }
+
+    /// The calling session's task when it is an item's analyzer ([`super::analysis::Analyzer::of`]), whatever its item's
+    /// status: the tools check that at each call.
+    fn analyzer_task(&self) -> Result<Option<Task>> {
+        let Some((session, Role::Worker)) = self.identity.managed() else {
+            return Ok(None);
+        };
+        let Ok(task) = self.own_task(session) else {
+            return Ok(None);
+        };
+        let analyzes = super::analysis::Analyzer::of(self.store, &task)?.is_some();
+        Ok(analyzes.then_some(task))
+    }
+
+    fn analysis_tool(&mut self, name: &str, args: &Value) -> Result<String> {
+        use super::analysis::{self, Analyzer};
+        let task = self.analyzer_task()?;
+        let Some(analyzer) = task
+            .as_ref()
+            .map(|task| Analyzer::of(self.store, task))
+            .transpose()?
+            .flatten()
+        else {
+            bail!(
+                "`{name}` is an analyzer's tool (a task of kind `explore` that `backlog analyze` spawned for an item); your task is not one"
+            );
+        };
+        match name {
+            "analysis_brief" => to_text(&analysis::brief(
+                self.store,
+                &self.env,
+                &analyzer,
+                &text(args, "brief")?,
+                &plan_fields(args)?,
+            )?),
+            "analysis_split" => to_text(&analysis::split(self.store, &self.env, &analyzer)?),
+            "analysis_finish" => {
+                let verdict: headwork_core::backlog::Verdict =
+                    text(args, "verdict")?.trim().parse().map_err(|error| {
+                        anyhow!("`verdict` must be `single`, `epic` or `reject`: {error}")
+                    })?;
+                let report = headwork_core::backlog::AnalysisReport::new(
+                    &text(args, "summary")?,
+                    &text(args, "estimate")?,
+                    &strings(args, "questions")?,
+                )?;
+                to_text(&analysis::finish(
+                    self.store, &self.env, &analyzer, &report, verdict,
+                )?)
+            }
+            other => bail!("unknown tool `{other}`"),
+        }
     }
 
     fn epic_tool(&mut self, name: &str, args: &Value) -> Result<String> {
@@ -2039,6 +2155,15 @@ impl<'a> Server<'a> {
             let reason = text(args, "reason")?.parse()?;
             let note = text(args, "note")?;
             let id = self.own_item(task, args, ItemStatus::InProgress)?;
+            if let Some(analyzer) = super::analysis::Analyzer::of(self.store, task)?
+                && analyzer.item == id
+                && analyzer.analyzing(self.store)?
+            {
+                bail!(
+                    "#{id} is under your analysis: block it for the user's review with `analysis_finish` (the questions you \
+                     could not settle go in its `questions`, or verdict `reject`)"
+                );
+            }
             to_text(&super::backlog::block(
                 self.store,
                 &self.env,
@@ -2939,6 +3064,40 @@ fn spawn_flags(args: &Value, kind: &str, reason_key: &str) -> Result<super::flag
         args.get("decided_by").and_then(Value::as_str),
         args.get(reason_key).and_then(Value::as_str),
     )
+}
+
+/// A list of strings under `key`; empty when absent.
+fn strings(args: &Value, key: &str) -> Result<Vec<String>> {
+    match args.get(key) {
+        None | Some(Value::Null) => Ok(Vec::new()),
+        Some(Value::Array(items)) => items
+            .iter()
+            .map(|item| {
+                item.as_str()
+                    .map(str::to_owned)
+                    .ok_or_else(|| anyhow!("`{key}` holds strings"))
+            })
+            .collect(),
+        Some(_) => bail!("`{key}` is a list of strings"),
+    }
+}
+
+/// The plan fields of a tool call: `brief`, `kind`, `model` and `review`.
+fn plan_fields(args: &Value) -> Result<super::epic::PlanFields> {
+    let optional = |key| args.get(key).and_then(Value::as_str).map(str::to_owned);
+    Ok(super::epic::PlanFields {
+        brief: optional("brief"),
+        kind: optional("kind"),
+        model: optional("model"),
+        review: match args.get("review") {
+            None | Some(Value::Null) => None,
+            Some(value) => Some(
+                value
+                    .as_u64()
+                    .ok_or_else(|| anyhow!("`review` must be 0, 1, 2 or 3"))?,
+            ),
+        },
+    })
 }
 
 /// A list of item ids under `key`; empty when absent.

@@ -266,7 +266,12 @@ fn a_merged_analyzer_blocks_its_epic_for_review_and_never_releases_it() {
     let (mut store, config) = store();
     let id = epic(&mut store, "Epic to weigh");
     let analyzer = analyze(&mut store, &config, id, "idea-2");
+    assert!(store.analysis_unfinished(analyzer.id).unwrap());
     to_merged(&mut store, &config, &analyzer);
+    assert!(
+        !store.analysis_unfinished(analyzer.id).unwrap(),
+        "the merge blocked the item, so the merged-grace close is never held"
+    );
     assert_eq!(
         store.backlog_item(id).unwrap().draft.status,
         in_review("me-sim-idea-2")
@@ -516,4 +521,36 @@ fn analyzed_stays_true_for_good_through_text_edits_a_cancel_and_a_reopen() {
             .is_ok(),
         "a bare start passes after a reopen"
     );
+}
+
+#[test]
+fn an_analyzer_is_unfinished_while_its_item_is_under_analysis_and_a_plain_worker_never_is() {
+    let (mut store, config) = store();
+    let id = plain(&mut store, "Weigh me");
+    let analyzer = analyze(&mut store, &config, id, "idea-9");
+    assert!(store.analysis_unfinished(analyzer.id).unwrap());
+    let ready = BacklogMove {
+        actor_task: Some(analyzer.id),
+        ..BacklogMove::new(
+            Target::Blocked {
+                reason: BlockReason::Decision,
+                note: Some("analysis ready: single".to_owned()),
+            },
+            BacklogActor::Worker,
+            Actor::Worker,
+            true,
+        )
+        .with_via(MoveVia::Analysis)
+    };
+    store.move_backlog_item(id, &ready).unwrap();
+    assert!(
+        !store.analysis_unfinished(analyzer.id).unwrap(),
+        "the analysis block ends it"
+    );
+    let other = plain(&mut store, "Worked");
+    let worker = task(&mut store, &config, "worker-9");
+    store
+        .move_backlog_item(other, &start(MoveVia::Spawn, Some(worker.id)))
+        .unwrap();
+    assert!(!store.analysis_unfinished(worker.id).unwrap());
 }
