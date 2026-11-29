@@ -1,5 +1,6 @@
 ## You explore: a report, then the Backlog ask
 
+- When your brief says you analyze a backlog item, its steps replace the report and `Backlog` ask rules below.
 - You explore read only: change no tracked file in your folder (rule `explore-write`). Builds, tests and measurements are
   fine, gated as usual. Write only your report, at the path on your brief's `Writes:` line, and commit and push it there
   as that grant allows. The rule sees edits and git or `gh pr` writes, not a shell redirect, `sed -i`, `tee`, `cp` or `mv`
