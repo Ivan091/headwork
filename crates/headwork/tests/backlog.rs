@@ -1082,3 +1082,151 @@ fn the_cli_adds_epics_children_and_dependencies_and_lists_them() {
         "a worker does not order the backlog"
     );
 }
+
+fn analysis_world() -> World {
+    let mut w = world();
+    let notes = forward(&w.dir.path().join("notes"));
+    let text = format!(
+        "[machine]\nhost = \"wmux\"\nmax_workers = 4\n\n[hooks]\nbrief_writable = [\"{notes}\"]\n\n[project.demo]\nmain = \"{}\"\n\
+         worktree_new = \"builtin\"\nworktree_remove = \"builtin\"\nworktree_path = \"{{main}}-{{slug}}\"\n\
+         deliver = \"pr\"\nmerge = \"deliver\"\nallowed_repos = [\"acme/demo\"]\n",
+        forward(&w.dir.path().join("demo"))
+    );
+    std::fs::write(w.dir.path().join("home").join("config.toml"), &text).unwrap();
+    w.config = Config::parse(&text, "test").unwrap();
+    w
+}
+
+fn cli(w: &World, args: &[&str]) -> Output {
+    Command::new(std::env!("CARGO_BIN_EXE_headwork"))
+        .current_dir(w.dir.path())
+        .args(args)
+        .env("HEADWORK_HOME", w.dir.path().join("home"))
+        .env("HEADWORK_CLAUDE_JSON", w.dir.path().join(".claude.json"))
+        .env("HEADWORK_CLAUDE_DIR", w.dir.path().join(".claude"))
+        .env_remove("HEADWORK_ROLE")
+        .env_remove("HEADWORK_SESSION")
+        .output()
+        .unwrap()
+}
+
+fn cli_ok(w: &World, args: &[&str]) -> String {
+    let output = cli(w, args);
+    assert!(
+        output.status.success(),
+        "{args:?}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8(output.stdout).unwrap()
+}
+
+fn add_in(w: &mut World, project: &str, text: &str, parent: Option<i64>, epic: bool) -> i64 {
+    let env = env!(w);
+    backlog::add(
+        &mut w.store,
+        &env,
+        &AddRequest {
+            project: project.to_owned(),
+            text: text.to_owned(),
+            section: None,
+            owner: None,
+            not_before: None,
+            due: None,
+            notes: Vec::new(),
+            shape: ItemShape {
+                kind: epic.then_some(headwork_core::backlog::ItemKind::Epic),
+                parent,
+                ..ItemShape::default()
+            },
+        },
+    )
+    .unwrap();
+    w.store
+        .backlog_items(&BacklogFilter::default())
+        .unwrap()
+        .last()
+        .unwrap()
+        .id
+}
+
+#[test]
+fn the_cli_analyze_reports_each_item_in_text_and_json_and_later_parks_an_item_in_review() {
+    let mut w = analysis_world();
+    let epic = add_in(&mut w, "demo", "Holder", None, true);
+    let child = add_in(&mut w, "demo", "A child", Some(epic), false);
+    let mine = add_in(&mut w, "demo", "For you: mine", None, false);
+    let elsewhere = add_in(&mut w, "nowhere", "Elsewhere", None, false);
+    let idea = add_in(&mut w, "demo", "Weigh me", None, false);
+    let env = env!(w);
+    let spawned = backlog::analyze(&mut w.store, &env, &[idea], None).unwrap();
+    let analyzer = spawned[0].spawned.as_ref().unwrap().task.clone();
+    let task = w.store.find_task(&analyzer).unwrap().unwrap();
+    w.store
+        .transition(
+            task.id,
+            &headwork_core::Trigger::ForceClose,
+            Actor::Orchestrator,
+        )
+        .unwrap();
+    w.store
+        .transition(
+            task.id,
+            &headwork_core::Trigger::Cleaned(headwork_core::lifecycle::CleanupFacts {
+                pane_gone: true,
+                processes_gone: true,
+                worktree: headwork_core::lifecycle::WorktreeEnd::Removed,
+            }),
+            Actor::Tick,
+        )
+        .unwrap();
+    let ids = [child, mine, elsewhere].map(|id| id.to_string());
+    let text = cli_ok(&w, &["backlog", "analyze", &ids[0], &ids[1], &ids[2]]);
+    assert!(
+        text.contains(&format!(
+            "#{child} not analyzed: #{child} belongs to epic #{epic}'s plan"
+        )),
+        "{text}"
+    );
+    assert!(
+        text.contains(&format!("#{mine} not analyzed")) && text.contains("For you"),
+        "{text}"
+    );
+    assert!(
+        text.contains(&format!("#{elsewhere} not analyzed"))
+            && text.contains("not a project headwork runs"),
+        "{text}"
+    );
+    let json: serde_json::Value = serde_json::from_str(&cli_ok(
+        &w,
+        &["backlog", "analyze", &ids[0], &ids[2], "--json"],
+    ))
+    .unwrap();
+    assert_eq!(json.as_array().unwrap().len(), 2, "{json}");
+    assert_eq!(json[0]["item"], serde_json::json!(child), "{json}");
+    assert!(
+        json[1]["refused"]
+            .as_str()
+            .unwrap()
+            .contains("not a project"),
+        "{json}"
+    );
+    let usage = cli(&w, &["backlog", "analyze"]);
+    assert!(!usage.status.success(), "analyze needs an id");
+    let parked = cli_ok(&w, &["backlog", "later", &idea.to_string()]);
+    assert!(parked.contains("Weigh me"), "{parked}");
+    assert_eq!(
+        w.store.backlog_item(idea).unwrap().draft.status,
+        BacklogStatus::Backlog
+    );
+    let refused = cli(&w, &["backlog", "later", &idea.to_string(), "--json"]);
+    assert!(
+        String::from_utf8_lossy(&refused.stderr).contains("already backlog"),
+        "{}",
+        String::from_utf8_lossy(&refused.stderr)
+    );
+    let mine_blocked = cli(&w, &["backlog", "later", &mine.to_string()]);
+    assert!(
+        !mine_blocked.status.success(),
+        "an item in the backlog is not parked"
+    );
+}
