@@ -3,8 +3,8 @@
 //! dependency's code is done, the early claim of a child and the review findings that hold the final merge.
 
 use headwork_core::backlog::{
-    BacklogActor, BacklogDraft, BacklogItem, BacklogStatus, Block, BlockReason, ChildDep, ItemKind,
-    ItemStatus, MoveVia, ReturnTo, Target,
+    BacklogActor, BacklogDraft, BacklogItem, BacklogStatus, Block, BlockReason, ChildDep, GateRun,
+    ItemKind, ItemStatus, MoveVia, ReturnTo, Target, gate_passed,
 };
 use headwork_core::{Actor, TaskState};
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehavior, params};
@@ -140,7 +140,7 @@ fn read_task_base(conn: &Connection, task: TaskId) -> Result<Option<TaskBase>, S
 }
 
 /// The branch of dependency `dep` when its code is done and the item is not: in progress, its live linked task in review
-/// with an open pull request recorded, and the newest `gate-released` of that task exited 0 (or it has none). The branch
+/// with an open pull request recorded, and its gate runs passed (`headwork_core::backlog::gate_passed`). The branch
 /// is the task's newest worktree that is not removed.
 pub(crate) fn code_done_branch(
     conn: &Connection,
@@ -164,14 +164,19 @@ pub(crate) fn code_done_branch(
     if !open_pr {
         return Ok(None);
     }
-    let exit: Option<Option<i64>> = conn
-        .query_row(
-            "SELECT json_extract(data, '$.exit') FROM events WHERE task_id = ?1 AND type = ?2 ORDER BY id DESC LIMIT 1",
-            params![task.id, EVENT_GATE_RELEASED],
-            |row| row.get(0),
-        )
-        .optional()?;
-    if exit.flatten().is_some_and(|code| code != 0) {
+    let runs: Vec<GateRun> = conn
+        .prepare(
+            "SELECT json_extract(data, '$.command'), json_extract(data, '$.exit') FROM events
+             WHERE task_id = ?1 AND type = ?2 ORDER BY id",
+        )?
+        .query_map(params![task.id, EVENT_GATE_RELEASED], |row| {
+            Ok(GateRun {
+                command: row.get::<_, Option<String>>(0)?.unwrap_or_default(),
+                exit: row.get(1)?,
+            })
+        })?
+        .collect::<Result<_, _>>()?;
+    if !gate_passed(&runs) {
         return Ok(None);
     }
     Ok(conn

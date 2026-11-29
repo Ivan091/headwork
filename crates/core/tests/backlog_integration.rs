@@ -9,9 +9,10 @@
 
 use headwork_core::backlog::{
     BacklogActor as A, BacklogDate, BacklogStatus, Block, BlockReason as R, ChildDep, EpicChild,
-    EpicFacts, EpicLimits, EpicStep, LinkEffect, MergeFacts, MoveFacts, MoveKind, MoveRefusal,
-    MoveVia, ReplanTrigger, ReturnTo, Start, Target, branch_section, early_ready, epic_branch_name,
-    epic_step, holds_writes_line, integration_brief, integration_text, merge_hold, transition,
+    EpicFacts, EpicLimits, EpicStep, GateRun, LinkEffect, MergeFacts, MoveFacts, MoveKind,
+    MoveRefusal, MoveVia, ReplanTrigger, ReturnTo, Start, Target, branch_section, early_ready,
+    epic_branch_name, epic_step, gate_passed, holds_writes_line, integration_brief,
+    integration_text, merge_hold, transition,
 };
 use proptest::prelude::*;
 
@@ -709,5 +710,69 @@ proptest! {
                 prop_assert_eq!(child.status.clone(), depends());
             }
         }
+    }
+}
+
+fn run(command: &str, exit: Option<i64>) -> GateRun {
+    GateRun {
+        command: command.to_owned(),
+        exit,
+    }
+}
+
+#[test]
+fn only_the_newest_check_script_run_decides_whether_the_gate_passed() {
+    let cases: Vec<(&str, Vec<GateRun>, bool)> = vec![
+        ("no run counts as passed", vec![], true),
+        (
+            "the newest check passed",
+            vec![
+                run("bash scripts/check.sh", Some(1)),
+                run("bash scripts/check.sh", Some(0)),
+            ],
+            true,
+        ),
+        (
+            "the newest check failed",
+            vec![
+                run("bash scripts/check.sh", Some(0)),
+                run("bash scripts/check.sh --quick", Some(1)),
+            ],
+            false,
+        ),
+        (
+            "a passing test run does not clear a failed check",
+            vec![
+                run("bash scripts/check.sh", Some(1)),
+                run("cargo test -p headwork-core", Some(0)),
+            ],
+            false,
+        ),
+        (
+            "a failing test run does not fail a passed check",
+            vec![
+                run("bash scripts/check.sh", Some(0)),
+                run("cargo test -p headwork-core", Some(101)),
+            ],
+            true,
+        ),
+        (
+            "runs of other commands only count as none",
+            vec![run("cargo clippy", Some(1))],
+            true,
+        ),
+        (
+            "a windows path and a missing exit",
+            vec![run(r"bash S:\Code\x\scripts\check.sh", None)],
+            false,
+        ),
+        (
+            "a script merely named like it",
+            vec![run("bash scripts/recheck.sh", Some(1))],
+            true,
+        ),
+    ];
+    for (name, runs, want) in cases {
+        assert_eq!(gate_passed(&runs), want, "{name}");
     }
 }

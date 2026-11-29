@@ -36,8 +36,8 @@ pub use epic::{
     replan_stuck_note, runner_brief, short_slug,
 };
 pub use integration::{
-    INTEGRATION_REVIEW_REASON, MergeFacts, branch_section, epic_branch_name, integration_brief,
-    integration_text, merge_hold,
+    GateRun, INTEGRATION_REVIEW_REASON, MergeFacts, branch_section, epic_branch_name, gate_passed,
+    integration_brief, integration_text, merge_hold,
 };
 pub use resume::{
     BackInProgress, BacklogSection, LinkedState, MAX_RESPAWNS, NotRespawned, Respawned,

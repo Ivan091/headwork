@@ -46,6 +46,35 @@ pub struct MergeFacts {
     pub open_important_findings: usize,
 }
 
+/// One run of a command under a gate (`gate-released`): the command line and its exit code.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GateRun {
+    /// The command line that ran under the gate.
+    pub command: String,
+    /// Its exit code, when the event recorded one.
+    pub exit: Option<i64>,
+}
+
+impl GateRun {
+    /// Whether the command runs `check.sh`, the full or the quick gate: a word of it whose last path segment is `check.sh`.
+    #[must_use]
+    pub fn runs_check_script(&self) -> bool {
+        self.command
+            .split_whitespace()
+            .any(|word| word.rsplit(['/', '\\']).next() == Some("check.sh"))
+    }
+}
+
+/// Whether a task's code passed the gate, from its gate runs oldest first: only runs of `check.sh` count, the newest of them
+/// must have exited 0, and a task with none counts as passed (`docs/decisions/2026-11-29-epic-integration-branch.md`,
+/// point 4). A test run of one crate neither fails nor clears the gate.
+#[must_use]
+pub fn gate_passed(runs: &[GateRun]) -> bool {
+    runs.iter()
+        .rfind(|run| run.runs_check_script())
+        .is_none_or(|run| run.exit == Some(0))
+}
+
 fn ids(items: &[i64]) -> String {
     items
         .iter()

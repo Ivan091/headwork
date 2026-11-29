@@ -152,13 +152,17 @@ fn open_pr(store: &mut Store, task: TaskId, number: i64) {
 }
 
 fn gate(store: &Store, task: TaskId, exit: u8) {
+    gate_of(store, task, "bash scripts/check.sh", exit);
+}
+
+fn gate_of(store: &Store, task: TaskId, command: &str, exit: u8) {
     store
         .append_event(
             Actor::Worker,
             Some(task),
             None,
             EVENT_GATE_RELEASED,
-            &serde_json::json!({ "class": "cpu", "command": "check", "held_s": 1, "exit": exit }),
+            &serde_json::json!({ "class": "cpu", "command": command, "held_s": 1, "exit": exit }),
         )
         .unwrap();
 }
@@ -369,6 +373,20 @@ fn a_dependency_is_code_done_in_review_with_an_open_pull_request_and_no_failed_g
     );
     gate(&db, t.id, 0);
     assert_eq!(deps_of(&db, ep, b), code_done, "the newest gate passed");
+    gate_of(&db, t.id, "cargo test -p headwork-core", 1);
+    assert_eq!(
+        deps_of(&db, ep, b),
+        code_done,
+        "a failed test run is not the full gate"
+    );
+    gate(&db, t.id, 1);
+    gate_of(&db, t.id, "cargo test -p headwork-core", 0);
+    assert_eq!(
+        deps_of(&db, ep, b),
+        vec![(a, false, None)],
+        "a passed test run does not clear a failed check"
+    );
+    gate(&db, t.id, 0);
     let facts = db.epic_facts(ep, true, |_, _| None).unwrap();
     assert!(facts.integration);
     assert_eq!(
