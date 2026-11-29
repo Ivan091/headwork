@@ -491,6 +491,7 @@ impl<'b> Run<'_, 'b> {
     /// pane once, records whether its branch adds a store migration and who holds the epic's one (`epic-migration-second`),
     /// and keeps `epic-merged-early` for a part merged while a dependency was not done.
     fn integration_parts(&mut self) -> Result<()> {
+        self.store.release_epic_migrations()?;
         let parts = self.store.live_parts_of_integration_epics()?;
         self.fetch_part_projects(&parts)?;
         for part in parts {
@@ -614,6 +615,9 @@ impl<'b> Run<'_, 'b> {
         let adds = !added.is_empty();
         if adds != part.adds_migration {
             self.store.set_adds_migration(part.task, adds)?;
+            if !adds {
+                self.store.release_epic_migrations()?;
+            }
         }
         let Some(item) = self
             .store

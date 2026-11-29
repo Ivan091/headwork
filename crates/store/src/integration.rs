@@ -296,6 +296,54 @@ impl Store {
         )?)
     }
 
+    /// Frees the epic migration slot of every epic whose holder no longer needs it, and returns the `(epic, holder)` pairs
+    /// freed: the holder item is cancelled, blocked because its task was lost, or its newest live task no longer adds a
+    /// migration. A holder that is done keeps the slot: its migration is in the epic branch, so later parts diff against it
+    /// and add none.
+    ///
+    /// # Errors
+    ///
+    /// Returns a read or write error.
+    pub fn release_epic_migrations(&mut self) -> Result<Vec<(i64, i64)>, StoreError> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let held: Vec<(i64, i64)> = tx
+            .prepare(
+                "SELECT epic_id, migration_item FROM epic_branches WHERE migration_item IS NOT NULL ORDER BY epic_id",
+            )?
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect::<Result<_, _>>()?;
+        let mut freed = Vec::new();
+        for (epic, holder) in held {
+            let item = load(&tx, holder)?;
+            let lost = item
+                .draft
+                .status
+                .block()
+                .is_some_and(|block| block.reason == BlockReason::TaskLost);
+            let release = match item.draft.status.kind() {
+                ItemStatus::Cancelled => true,
+                ItemStatus::Done => false,
+                _ if lost => true,
+                _ => match item.task.as_ref().filter(|task| task.is_live()) {
+                    Some(task) => read_task_base(&tx, TaskId(task.id))?
+                        .is_some_and(|base| !base.adds_migration),
+                    None => false,
+                },
+            };
+            if release {
+                tx.execute(
+                    "UPDATE epic_branches SET migration_item = NULL WHERE epic_id = ?1",
+                    params![epic],
+                )?;
+                freed.push((epic, holder));
+            }
+        }
+        tx.commit()?;
+        Ok(freed)
+    }
+
     /// Task `task`'s base, when it is a part of an integration epic.
     ///
     /// # Errors

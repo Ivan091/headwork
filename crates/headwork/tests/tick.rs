@@ -3916,6 +3916,90 @@ mod integration_epics {
         assert!(w.store.task_base(first.id).unwrap().unwrap().adds_migration);
     }
 
+    fn two_parts_adding_migrations() -> (World, i64, (Task, i64), (Task, i64)) {
+        let mut w = world_extra(
+            false,
+            10,
+            "migrations = \"db/migrations\"
+",
+        );
+        let epic = epic(&mut w);
+        let dep = child(&mut w, epic, "dependency");
+        let first = part(&mut w, epic, "first", dep);
+        let second = part(&mut w, epic, "second", dep);
+        for (task, name) in [(&first.0, "0001_a"), (&second.0, "0002_b")] {
+            let dir = PathBuf::from(w.store.worktree_of(task.id).unwrap().unwrap().path);
+            w.branches
+                .add(&dir, &[format!("db/migrations/{name}.sql").as_str()]);
+        }
+        run_tick(&mut w);
+        assert_eq!(
+            w.store
+                .open_finding_keys(FindingId::EpicMigrationSecond)
+                .unwrap(),
+            ["epic-migration-second:demo-second"]
+        );
+        (w, epic, first, second)
+    }
+
+    fn holder_of(w: &World, epic: i64) -> Option<i64> {
+        w.store.epic_branch(epic).unwrap().unwrap().migration_item
+    }
+
+    #[test]
+    fn the_migration_slot_passes_on_when_its_holder_drops_the_migration() {
+        let (mut w, epic, first, second) = two_parts_adding_migrations();
+        let dir = PathBuf::from(w.store.worktree_of(first.0.id).unwrap().unwrap().path);
+        w.branches.add(&dir, &[]);
+        run_tick(&mut w);
+        assert_eq!(holder_of(&w, epic), Some(second.1));
+        assert!(
+            w.store
+                .open_finding_keys(FindingId::EpicMigrationSecond)
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            w.store
+                .task_base(second.0.id)
+                .unwrap()
+                .unwrap()
+                .adds_migration
+        );
+    }
+
+    #[test]
+    fn the_migration_slot_passes_on_when_its_holder_is_cancelled() {
+        let (mut w, epic, first, second) = two_parts_adding_migrations();
+        w.store.drop_task(first.0.id, Actor::Orchestrator).unwrap();
+        let cancel = BacklogMove::new(Target::Cancelled, BacklogActor::User, Actor::User, true);
+        w.store.move_backlog_item(first.1, &cancel).unwrap();
+        run_tick(&mut w);
+        assert_eq!(holder_of(&w, epic), Some(second.1));
+        assert!(
+            w.store
+                .open_finding_keys(FindingId::EpicMigrationSecond)
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn a_merged_holder_keeps_the_migration_slot() {
+        let (mut w, epic, first, _) = two_parts_adding_migrations();
+        w.git.set("first", pr(PrState::Merged));
+        let done = BacklogMove::new(Target::Done, BacklogActor::Headwork, Actor::Tick, true);
+        w.store.move_backlog_item(first.1, &done).unwrap();
+        run_tick(&mut w);
+        assert_eq!(holder_of(&w, epic), Some(first.1));
+        assert_eq!(
+            w.store
+                .open_finding_keys(FindingId::EpicMigrationSecond)
+                .unwrap(),
+            ["epic-migration-second:demo-second"]
+        );
+    }
+
     #[test]
     fn a_part_merged_before_its_dependency_is_done_is_a_standing_finding() {
         let mut w = world();
