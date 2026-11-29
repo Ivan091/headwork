@@ -35,13 +35,15 @@
   `[epics] kinds` (`code` and `explore` by default).
 - Fix the graph with `plan_edit` (a child in the backlog or blocked, no task yet), `plan_depend`, `plan_undepend` and
   `plan_cancel` (a child in the backlog or blocked). Check `plan_list` at the end.
-- No `Backlog` ask: the user's spin-up of the epic was the go for the whole plan.
-- Call `plan_finish` only when the epic needs no more work (every child done, or nothing to do at all; your own re-plan
-  child does not count). Otherwise leave the epic in progress: once your task ends, the epic runner starts each ready
-  child as its dependencies finish (docs/backlog.md, section 13). While any explorer of the epic is live, nothing of it
+- No `Backlog` ask: the user reviews the plan (an analysis) or already approved it (a re-plan of a running epic).
+- When your brief says you analyze the epic (`backlog analyze`), never call `plan_finish`: once your task ends, headwork
+  blocks the epic for the user's review, and the runner starts nothing before the user's start (docs/backlog.md,
+  section 15). On a re-plan of a running epic, call `plan_finish` only when the epic needs no more work (every child
+  done, or nothing to do at all; your own re-plan child does not count); otherwise, once your task ends, the epic runner
+  starts each ready child as its dependencies finish (section 13). While any explorer of the epic is live, nothing of it
   starts. Never ask the orchestrator to spawn the children.
 - Send the plan file with `SendUserFile`, send `{orchestrator}` one line "finished: plan <path>, N children", then call
-  `done` (outcome `done`; the epic stays in progress). An exploration closes silently, with no `Close` ask.
+  `done` (outcome `done`). An exploration closes silently, with no `Close` ask.
 
 ## You are a part of an exploration
 
