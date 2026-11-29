@@ -3673,18 +3673,22 @@ mod integration_epics {
     }
 
     fn child(w: &mut World, epic: i64, text: &str) -> i64 {
-        item(
-            w,
-            text,
-            &ItemShape {
-                parent: Some(epic),
-                ..ItemShape::default()
-            },
-        )
+        let shape = ItemShape {
+            parent: Some(epic),
+            ..ItemShape::default()
+        };
+        let draft = BacklogDraft {
+            owner: BacklogOwner::User,
+            ..draft(text)
+        };
+        w.store
+            .add_backlog_item_shaped(&draft, Actor::User, BacklogActor::User, None, &shape)
+            .unwrap()
+            .id
     }
 
     fn done(w: &mut World, item: i64) {
-        let finish = BacklogMove::new(Target::Done, BacklogActor::Headwork, Actor::Tick, true);
+        let finish = BacklogMove::new(Target::Done, BacklogActor::User, Actor::User, true);
         w.store.move_backlog_item(item, &finish).unwrap();
     }
 
