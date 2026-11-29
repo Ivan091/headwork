@@ -689,7 +689,8 @@ pub(crate) fn check(
 }
 
 /// Writes an allowed move and its `backlog-moved` event, applying the move's link and date effects ([`ItemMove`]); a move that
-/// ends the night approval ([`headwork_core::night::ends_night_approval`]) clears `night_ok` with it.
+/// ends the night approval ([`headwork_core::night::ends_night_approval`]) of a flagged item clears `night_ok` with it and
+/// says so with `night_cleared: true` in the event.
 pub(crate) fn write_move(
     tx: &Transaction<'_>,
     before: &BacklogItem,
@@ -743,13 +744,14 @@ pub(crate) fn write_move_logged(
             done_note,
         ],
     )?;
-    if headwork_core::night::ends_night_approval(step.kind) {
+    let night_cleared = before.night_ok && headwork_core::night::ends_night_approval(step.kind);
+    if night_cleared {
         tx.execute(
             "UPDATE backlog_items SET night_ok = 0 WHERE id = ?1",
             params![id],
         )?;
     }
-    let data = serde_json::json!({
+    let mut data = serde_json::json!({
         "item": id,
         "from": step.from,
         "to": step.to.kind(),
@@ -759,6 +761,9 @@ pub(crate) fn write_move_logged(
         "blocked_reason": step.to.block().map(|block| block.reason),
         "task": task.or(old_task),
     });
+    if night_cleared && let Some(fields) = data.as_object_mut() {
+        fields.insert("night_cleared".to_owned(), serde_json::Value::Bool(true));
+    }
     insert_event(
         tx,
         request.by,

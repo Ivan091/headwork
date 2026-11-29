@@ -1052,8 +1052,7 @@ The item's analysis, read only: {path}
     Ok(Started::of(item.id, analysis, spawned))
 }
 
-/// The task request of analyzed plain item `item`'s start from its stored `plan` ([`spawn_planned`]); it only reads, so the
-/// night runner checks it before its claim.
+/// The task request of analyzed plain item `item`'s start from its stored `plan` ([`spawn_planned`]); it only reads.
 ///
 /// # Errors
 ///
@@ -1354,7 +1353,8 @@ pub fn reopen(store: &mut Store, env: &Env<'_>, id: i64) -> Result<Change> {
 ///
 /// # Errors
 ///
-/// Fails when the item is unknown, a field cannot be written to the file, or the store fails.
+/// Refuses setting the night flag on an item never analyzed (an analysis clears the flag, and only an analyzed item
+/// starts). Fails when the item is unknown, a field cannot be written to the file, or the store fails.
 pub fn edit(store: &mut Store, env: &Env<'_>, id: i64, edit: &BacklogEdit) -> Result<Change> {
     edit_for(store, env, id, edit, None)
 }
@@ -1385,6 +1385,13 @@ pub fn edit_for(
         .section
         .map(|section| section.map(|section| section.trim().to_owned()));
     edit.append = edit.append.map(|note| clean_note(&note));
+    if edit.night_ok == Some(true) && !store.item_analyzed(id)? {
+        return Err(Refusal::guard(format!(
+            "#{id} was never analyzed, so the night runner could never start it: run `headwork backlog analyze {id}` and \
+             set the night flag once its analysis is done"
+        ))
+        .into());
+    }
     let item = store.edit_backlog_item_for(id, &edit, env.actor, task)?;
     Ok(changed(store, env, &[item]))
 }

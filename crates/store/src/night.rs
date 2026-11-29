@@ -25,6 +25,10 @@ pub const EVENT_NIGHT_ERROR: &str = "night-error";
 /// The event of a night pass that went through without an error after a failing one.
 pub const EVENT_NIGHT_OK: &str = "night-ok";
 
+/// The `reason` of the `backlog-moved` event of a night claim: what tells the night runner's claims from other moves
+/// headwork makes into `in_progress` (an epic runner's claim, a spawn's link).
+pub const NIGHT_CLAIM_REASON: &str = "night claim";
+
 /// What a night claim found.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NightClaim {
@@ -236,7 +240,8 @@ impl Store {
         } else {
             Target::InProgress
         };
-        let request = BacklogMove::new(target, BacklogActor::Headwork, by, true);
+        let request = BacklogMove::new(target, BacklogActor::Headwork, by, true)
+            .with_reason(Some(NIGHT_CLAIM_REASON));
         let step = match check(&tx, &item, &request) {
             Ok(step) => step,
             Err(StoreError::BacklogRefused { reason, .. }) => {
@@ -249,9 +254,10 @@ impl Store {
         Ok(NightClaim::Claimed(Box::new(claimed)))
     }
 
-    /// The flagged plain items headwork claimed more than `grace_s` seconds ago that are still in progress with no task:
-    /// top-level, not an epic, and the newest move of each into `in_progress` was headwork's. An item a user moved there by
-    /// hand is not one.
+    /// The plain items the night runner claimed more than `grace_s` seconds ago that are still in progress with no task:
+    /// top-level, not an epic, and the newest move of each into `in_progress` was headwork's night claim (reason
+    /// [`NIGHT_CLAIM_REASON`]). The flag does not matter, so a claim whose flag the user cleared is still settled; an item a
+    /// user moved there by hand, or that a later link or move took over, is not one.
     ///
     /// # Errors
     ///
@@ -264,13 +270,14 @@ impl Store {
                  JOIN events e ON e.id = (
                      SELECT max(id) FROM events WHERE type = ?1 AND json_extract(data, '$.item') = t.id
                      AND json_extract(data, '$.to') = 'in_progress')
-                 WHERE t.night_ok = 1 AND t.parent_id IS NULL AND t.kind <> 'epic'
+                 WHERE t.parent_id IS NULL AND t.kind <> 'epic'
                  AND t.status = 'in_progress' AND t.task_id IS NULL
                  AND json_extract(e.data, '$.actor') = 'headwork'
+                 AND json_extract(e.data, '$.reason') = ?3
                  AND e.at < strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-' || ?2 || ' seconds')
                  ORDER BY t.id",
             )?
-            .query_map(params![EVENT_BACKLOG_MOVED, grace_s], |row| row.get(0))?
+            .query_map(params![EVENT_BACKLOG_MOVED, grace_s, NIGHT_CLAIM_REASON], |row| row.get(0))?
             .collect::<Result<_, _>>()?)
     }
 }

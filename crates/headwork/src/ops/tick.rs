@@ -217,6 +217,7 @@ pub fn tick(store: &mut Store, tick_env: &TickEnv<'_>) -> Result<TickReport> {
     run.stage("migrations", Run::migrations)?;
     run.stage("backlog", Run::backlog)?;
     run.stage("epics", Run::epics)?;
+    run.stage("night", Run::night)?;
     run.stage("store_backup", Run::store_backup)?;
     run.stage("digest", Run::digest)?;
     run.stage("push_outbox", Run::push_outbox)?;
@@ -484,6 +485,14 @@ impl<'b> Run<'_, 'b> {
             )?;
         }
         self.sweep(FindingId::EpicRunnerError)?;
+        self.integration_parts()?;
+        self.sweep(FindingId::EpicMigrationSecond)?;
+        self.sweep(FindingId::EpicMergedEarly)
+    }
+
+    /// Keeps the standing finding `night-error` while the night runner's newest status event is a `night-error`
+    /// (`Store::night_failing`, `docs/backlog.md`, section 17), in a stage of its own so a failing epics stage never hides it.
+    fn night(&mut self) -> Result<()> {
         if let Some(error) = self.store.night_failing()? {
             self.standing(
                 "night-error",
@@ -494,10 +503,7 @@ impl<'b> Run<'_, 'b> {
                 Some(&format!("the night runner fails: {error}")),
             )?;
         }
-        self.sweep(FindingId::NightError)?;
-        self.integration_parts()?;
-        self.sweep(FindingId::EpicMigrationSecond)?;
-        self.sweep(FindingId::EpicMergedEarly)
+        self.sweep(FindingId::NightError)
     }
 
     /// For each live part of an integration epic (`docs/decisions/2026-11-29-epic-integration-branch.md`, points 5 to 7),

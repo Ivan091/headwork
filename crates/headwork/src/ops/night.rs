@@ -6,9 +6,11 @@
 //!
 //! Each start is a claim ([`Store::claim_night_item`]: the item moves to in progress, approved out of its analysis review
 //! when it was there), then for a plain item the start of [`start_item`] (its task from its stored plan, linked to it); an
-//! epic's runner takes over in the same pump. A start that fails after the claim blocks the item `task_lost` with the
-//! error as its note, so it shows in the "Needs you" digest and the dashboard's Retry takes it; the flag stays. A claim
-//! no task took within ten minutes is blocked the same way at the start of the next pass.
+//! epic's runner takes over in the same pump. A start that fails after the claim (a stored plan that does not parse
+//! included) blocks the item `task_lost` with the error as its note, so it shows in the "Needs you" digest and the
+//! dashboard's Retry takes it; the flag stays. A task that started but was not linked counts as started. A claim no task
+//! took within ten minutes is linked to the live task named for it, else blocked the same way, at the start of the next
+//! pass.
 
 use anyhow::{Result, anyhow};
 use headwork_core::backlog::{
@@ -20,11 +22,14 @@ use headwork_core::{Actor, Config, MachineMode};
 use headwork_store::{BacklogMove, NightClaim, NightState, Store, TaskId};
 use serde::Serialize;
 
-use super::backlog::{export_after, planned_item_project, planned_item_request, start_item};
+use super::backlog::{export_after, planned_item_project, start_item};
 use super::spawn::Pumped;
 use crate::ops::Env;
 
 /// The event of an item the night runner started (`item`, `task`: the spawned task, none for an epic).
+///
+/// A task whose spawn could not link it adds `unlinked: true`, `linked` (whether the link made again right away took)
+/// and `why`.
 pub const EVENT_NIGHT_STARTED: &str = "night-started";
 
 /// The event of an item the night runner claimed and could not start, now blocked `task_lost` (`item`, `error`).
@@ -42,7 +47,7 @@ const NEVER_LINKED: &str = "claimed but never linked";
 /// Starts the flagged items that are ready while night is on and returns the queue lines of the spawns.
 ///
 /// Does nothing unless the machine is in `normal` mode; acts as headwork ([`Actor::Tick`]) whoever ran the pump; never
-/// fails the pump.
+/// fails the pump. Only a pass that reached the candidates and logged no error ends a failing streak with `night-ok`.
 pub fn run(store: &mut Store, env: &Env<'_>) -> Vec<Pumped> {
     let env = Env {
         actor: Actor::Tick,
@@ -50,10 +55,14 @@ pub fn run(store: &mut Store, env: &Env<'_>) -> Vec<Pumped> {
     };
     let mut out = Vec::new();
     let mut failed = false;
-    if let Err(error) = pass(store, &env, &mut out, &mut failed) {
-        log_error(store, &env, &format!("{error:#}"), &mut failed);
-    }
-    if !failed && store.night_failing().ok().flatten().is_some() {
+    let full = match pass(store, &env, &mut out, &mut failed) {
+        Ok(full) => full,
+        Err(error) => {
+            log_error(store, &env, &format!("{error:#}"), &mut failed);
+            false
+        }
+    };
+    if full && !failed && store.night_failing().ok().flatten().is_some() {
         drop(store.append_event(
             env.actor,
             None,
@@ -81,9 +90,15 @@ fn log_error(store: &Store, env: &Env<'_>, error: &str, failed: &mut bool) {
     ));
 }
 
-fn pass(store: &mut Store, env: &Env<'_>, out: &mut Vec<Pumped>, failed: &mut bool) -> Result<()> {
+/// One pass; returns whether it reached the candidates (the machine is normal and night is on).
+fn pass(
+    store: &mut Store,
+    env: &Env<'_>,
+    out: &mut Vec<Pumped>,
+    failed: &mut bool,
+) -> Result<bool> {
     if store.machine_mode()? != MachineMode::Normal {
-        return Ok(());
+        return Ok(false);
     }
     reconcile(store, env, failed)?;
     let night = &env.config.night;
@@ -94,7 +109,7 @@ fn pass(store: &mut Store, env: &Env<'_>, out: &mut Vec<Pumped>, failed: &mut bo
         night.until_hour,
         switch,
     ) {
-        return Ok(());
+        return Ok(false);
     }
     let limit = env.config.watch.many_sessions;
     let live = store.live_session_pids()?.len();
@@ -107,66 +122,122 @@ fn pass(store: &mut Store, env: &Env<'_>, out: &mut Vec<Pumped>, failed: &mut bo
         if room == Some(0) {
             break;
         }
-        if !ready(store, env, &item)? {
-            continue;
-        }
-        let NightClaim::Claimed(claimed) =
-            store.claim_night_item(item.id, night.max_running, env.actor)?
-        else {
-            continue;
-        };
-        match begin(store, env, &claimed) {
-            Ok(task) => {
-                if task.is_some()
-                    && let Some(left) = room.as_mut()
-                {
-                    *left = left.saturating_sub(1);
-                }
-                let name = task.as_ref().map(|(name, _)| name.as_str());
-                if let Err(error) = store.append_event(
-                    env.actor,
-                    None,
-                    None,
-                    EVENT_NIGHT_STARTED,
-                    &serde_json::json!({ "item": item.id, "task": name }),
-                ) {
+        if night.max_running != 0 {
+            match store.night_running() {
+                Ok(running) if running >= night.max_running => break,
+                Ok(_) => {}
+                Err(error) => {
                     log_error(store, env, &format!("{error:#}"), failed);
-                }
-                if let Some((_, pumped)) = task {
-                    out.extend(pumped);
+                    break;
                 }
             }
-            Err(error) => fail(store, env, item.id, &format!("{error:#}"), failed),
         }
+        if let Err(error) = candidate(store, env, &item, out, &mut room, failed) {
+            log_error(
+                store,
+                env,
+                &format!("the night start of #{} failed: {error:#}", item.id),
+                failed,
+            );
+        }
+    }
+    Ok(true)
+}
+
+/// Claims and starts candidate `item` when it is ready; an error before the claim is the caller's to log, one after it
+/// blocks the item ([`fail`]).
+fn candidate(
+    store: &mut Store,
+    env: &Env<'_>,
+    item: &BacklogItem,
+    out: &mut Vec<Pumped>,
+    room: &mut Option<usize>,
+    failed: &mut bool,
+) -> Result<()> {
+    if !ready(store, env, item)? {
+        return Ok(());
+    }
+    let NightClaim::Claimed(claimed) =
+        store.claim_night_item(item.id, env.config.night.max_running, env.actor)?
+    else {
+        return Ok(());
+    };
+    match begin(store, env, &claimed) {
+        Ok(begun) => {
+            if begun.is_some()
+                && let Some(left) = room.as_mut()
+            {
+                *left = left.saturating_sub(1);
+            }
+            let data = begun.as_ref().map_or_else(
+                || serde_json::json!({ "item": item.id, "task": null }),
+                |begun| started_data(item.id, begun),
+            );
+            if let Err(error) =
+                store.append_event(env.actor, None, None, EVENT_NIGHT_STARTED, &data)
+            {
+                log_error(store, env, &format!("{error:#}"), failed);
+            }
+            if let Some(begun) = begun {
+                out.extend(begun.queue);
+            }
+        }
+        Err(error) => fail(store, env, item.id, &format!("{error:#}"), failed),
     }
     Ok(())
 }
 
-/// Whether a candidate is worth a claim: its project is one headwork runs, it was analyzed, it is in the backlog or
-/// blocked by its analysis, and a plain item's stored plan makes a task request. The claim checks the item again.
+/// The data of the `night-started` event of plain item `item`'s task.
+fn started_data(item: i64, begun: &Begun) -> serde_json::Value {
+    begun.unlinked.as_ref().map_or_else(
+        || serde_json::json!({ "item": item, "task": begun.task }),
+        |why| {
+            serde_json::json!({
+                "item": item,
+                "task": begun.task,
+                "unlinked": true,
+                "linked": begun.linked,
+                "why": block_note_from_error(why),
+            })
+        },
+    )
+}
+
+/// Whether a candidate is worth a claim: its project is one headwork runs, it was analyzed, and it is in the backlog or
+/// blocked by its analysis. The claim checks the item again.
+///
+/// An item of a project headwork does not run is skipped, unclaimed and silent, every pass: that is the machine's config
+/// (the same backlog serves machines that run different projects), not a fault of the item. A plain item's stored plan is
+/// not checked here: a plan that does not make a task request fails its start after the claim, so the item is blocked
+/// `task_lost` with the parse error ([`fail`]).
 fn ready(store: &Store, env: &Env<'_>, item: &BacklogItem) -> Result<bool> {
     if planned_item_project(env.config, &item.draft.project).is_err()
         || !store.item_analyzed(item.id)?
     {
         return Ok(false);
     }
-    if item.draft.status.kind() != ItemStatus::Backlog && !store.analysis_blocked(item.id)? {
-        return Ok(false);
-    }
-    if item.kind == ItemKind::Epic {
-        return Ok(true);
-    }
-    let plan = store.backlog_plan(item.id)?;
-    Ok(planned_item_request(store, env, item, &plan).is_ok())
+    Ok(item.draft.status.kind() == ItemStatus::Backlog || store.analysis_blocked(item.id)?)
 }
 
-/// Starts claimed item `item`: nothing more for an epic (its runner takes over), the task of a plain item. Returns the
-/// task's name and its queue lines; a task that runs without the link is a failure.
-fn begin(
-    store: &mut Store,
-    env: &Env<'_>,
-    item: &BacklogItem,
-) -> Result<Option<(String, Vec<Pumped>)>> {
+/// The task a night start spawned.
+#[derive(Debug)]
+struct Begun {
+    /// The task's name.
+    task: String,
+    /// The queued tasks the spawn started.
+    queue: Vec<Pumped>,
+    /// Why the spawn's link to the item was refused after the task started.
+    unlinked: Option<String>,
+    /// Whether the link made again right after such a refusal took.
+    linked: bool,
+}
+
+/// Starts claimed item `item`: nothing more for an epic (its runner takes over), the task of a plain item.
+///
+/// A task that started but whose link to the item was refused still counts as started: the item is linked to it again
+/// right away ([`link_started`]); when that is refused too, the item stays in progress for the reconcile, which links it
+/// to the live task named for it.
+fn begin(store: &mut Store, env: &Env<'_>, item: &BacklogItem) -> Result<Option<Begun>> {
     if item.kind == ItemKind::Epic {
         drop(export_after(store, env));
         return Ok(None);
@@ -174,10 +245,25 @@ fn begin(
     let started = start_item(store, env, item.id)?
         .spawned
         .ok_or_else(|| anyhow!("the start of #{} spawned no task", item.id))?;
-    if let Some(why) = started.unlinked {
-        return Err(anyhow!(why));
+    let linked = started.unlinked.is_some() && link_started(store, env, item.id, &started.task);
+    Ok(Some(Begun {
+        task: started.task,
+        queue: started.queue,
+        unlinked: started.unlinked,
+        linked,
+    }))
+}
+
+/// Links item `id` to its started task `name`, as the reconcile's relink does; returns whether the link took.
+fn link_started(store: &mut Store, env: &Env<'_>, id: i64, name: &str) -> bool {
+    let linked = match store.find_task(name) {
+        Ok(Some(task)) => link(store, env, id, TaskId(task.id.0)).is_ok(),
+        Ok(None) | Err(_) => false,
+    };
+    if linked {
+        drop(export_after(store, env));
     }
-    Ok(Some((started.task, started.queue)))
+    linked
 }
 
 /// Blocks claimed item `id` `task_lost` with `error` as its note and logs `night-start-failed`; a write that fails is
