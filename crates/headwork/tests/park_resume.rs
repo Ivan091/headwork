@@ -3518,7 +3518,7 @@ fn an_item_whose_task_was_dropped_and_closed_while_parked_is_not_respawned_eithe
 }
 
 #[test]
-fn a_logon_resume_with_nothing_parked_does_nothing_and_a_second_one_after_a_resume_too() {
+fn a_logon_resume_with_nothing_parked_does_nothing_and_a_second_one_too() {
     let mut w = world("never");
     let env = env!(w);
     let opts = ResumeOptions {
@@ -3535,4 +3535,134 @@ fn a_logon_resume_with_nothing_parked_does_nothing_and_a_second_one_after_a_resu
     );
     let again = resume(&mut w.store, &env, &opts).unwrap();
     assert!(again.is_nothing_parked(), "safe to run twice: {again:?}");
+}
+
+#[test]
+fn a_park_with_no_tasks_is_resumed_once_at_logon_and_the_second_logon_does_nothing() {
+    let mut w = world("never");
+    let env = env!(w);
+    park(&mut w.store, &env, quick(1_000)).unwrap();
+    let opts = ResumeOptions {
+        logon: true,
+        wait_for_host: Duration::ZERO,
+        claude_dir: claude_dir_with(&w, &[]),
+    };
+    let first = resume(&mut w.store, &env, &opts).unwrap();
+    assert!(
+        !first.is_nothing_parked(),
+        "an unresumed park is resumed: {first:?}"
+    );
+    assert!(first.park.is_some(), "{first:?}");
+    let second = resume(&mut w.store, &env, &opts).unwrap();
+    assert!(second.is_nothing_parked(), "no resume twice: {second:?}");
+}
+
+#[test]
+fn a_logon_resume_brings_a_parked_task_back_once() {
+    let mut w = world("never");
+    let (sand, sand_session, _pid) = w.working("sand");
+    w.store
+        .add_recap(
+            &NewRecap {
+                task_id: Some(sand.id),
+                session_id: Some(&sand_session),
+                kind: RecapKind::Session,
+                body: "Next: compare the clips.",
+            },
+            Actor::Worker,
+        )
+        .unwrap();
+    let env = env!(w);
+    park(&mut w.store, &env, quick(5_000)).unwrap();
+    let opts = ResumeOptions {
+        logon: true,
+        wait_for_host: Duration::ZERO,
+        claude_dir: claude_dir_with(&w, &[&sand_session]),
+    };
+    let first = resume(&mut w.store, &env, &opts).unwrap();
+    assert!(
+        first
+            .tasks
+            .iter()
+            .any(|t| matches!(t.outcome, TaskOutcome::Fresh { .. })),
+        "the parked task comes back: {first:?}"
+    );
+    let second = resume(&mut w.store, &env, &opts).unwrap();
+    assert!(second.is_nothing_parked(), "safe to run twice: {second:?}");
+}
+
+fn logon_options(w: &World, sessions: &[&str]) -> ResumeOptions {
+    ResumeOptions {
+        logon: true,
+        wait_for_host: Duration::ZERO,
+        claude_dir: claude_dir_with(w, sessions),
+    }
+}
+
+#[test]
+fn a_logon_resume_acts_on_an_unresumed_park_even_when_the_machine_mode_is_normal() {
+    let mut w = world("never");
+    let env = env!(w);
+    park(&mut w.store, &env, quick(1_000)).unwrap();
+    w.store
+        .set_machine_mode(MachineMode::Normal, Actor::User)
+        .unwrap();
+    assert!(
+        w.store
+            .current_park()
+            .unwrap()
+            .is_some_and(|park| park.resumed_at.is_none())
+    );
+    let opts = logon_options(&w, &[]);
+    let report = resume(&mut w.store, &env, &opts).unwrap();
+    assert!(!report.is_nothing_parked(), "{report:?}");
+}
+
+#[test]
+fn a_logon_resume_acts_on_an_interrupted_task_with_no_park_and_a_normal_machine() {
+    let mut w = world("never");
+    let (sand, session, pid) = w.working("sand");
+    w.store
+        .transition(
+            sand.id,
+            &Trigger::ProcessLost {
+                machine: MachineMode::Normal,
+            },
+            Actor::Tick,
+        )
+        .unwrap();
+    assert!(headwork_adapters::proc::kill_tree(pid).unwrap());
+    assert!(w.store.current_park().unwrap().is_none());
+    let env = env!(w);
+    let opts = logon_options(&w, &[&session]);
+    let report = resume(&mut w.store, &env, &opts).unwrap();
+    assert!(!report.is_nothing_parked(), "{report:?}");
+    assert_eq!(report.tasks.len(), 1, "{report:?}");
+}
+
+#[test]
+fn a_logon_resume_acts_on_a_crashed_orchestrator_with_no_park_and_a_normal_machine() {
+    let mut w = world("never");
+    let (orchestrator, root_pid, _) = w.orchestrator();
+    assert!(headwork_adapters::proc::kill_tree(root_pid).unwrap());
+    assert!(w.store.current_park().unwrap().is_none());
+    let env = env!(w);
+    let opts = logon_options(&w, &[&orchestrator]);
+    let report = resume(&mut w.store, &env, &opts).unwrap();
+    assert!(!report.is_nothing_parked(), "{report:?}");
+    assert!(report.orchestrator.is_some(), "{report:?}");
+}
+
+#[test]
+fn a_logon_resume_acts_when_the_machine_is_parked_even_with_no_park_row_and_no_tasks() {
+    let mut w = world("never");
+    w.store
+        .set_machine_mode(MachineMode::Parked, Actor::User)
+        .unwrap();
+    assert!(w.store.current_park().unwrap().is_none());
+    let env = env!(w);
+    let opts = logon_options(&w, &[]);
+    let report = resume(&mut w.store, &env, &opts).unwrap();
+    assert!(!report.is_nothing_parked(), "{report:?}");
+    assert_eq!(w.store.machine_mode().unwrap(), MachineMode::Normal);
 }
