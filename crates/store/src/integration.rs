@@ -330,12 +330,13 @@ impl Store {
             let release = match item.draft.status.kind() {
                 ItemStatus::Cancelled => true,
                 ItemStatus::Done => false,
-                _ if lost => true,
-                _ => match item.task.as_ref().filter(|task| task.is_live()) {
-                    Some(task) => read_task_base(&tx, TaskId(task.id))?
-                        .is_some_and(|base| !base.adds_migration),
-                    None => false,
-                },
+                ItemStatus::Backlog | ItemStatus::InProgress | ItemStatus::Blocked => {
+                    lost || match item.task.as_ref().filter(|task| task.is_live()) {
+                        Some(task) => read_task_base(&tx, TaskId(task.id))?
+                            .is_some_and(|base| !base.adds_migration),
+                        None => false,
+                    }
+                }
             };
             if release {
                 tx.execute(

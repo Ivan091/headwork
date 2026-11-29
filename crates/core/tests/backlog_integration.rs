@@ -334,6 +334,10 @@ fn a_done_integration_child_finishes_the_epic_instead_of_a_plan_complete_re_plan
 }
 
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one table of every case of the merge hold"
+)]
 fn the_merge_hold_names_its_reason_in_order() {
     let free = MergeFacts {
         item: 5,

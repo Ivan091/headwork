@@ -3856,12 +3856,7 @@ mod integration_epics {
 
     #[test]
     fn origin_is_fetched_once_per_project_and_a_failed_fetch_is_recorded_once() {
-        let mut w = world_extra(
-            false,
-            10,
-            "migrations = \"db/migrations\"
-",
-        );
+        let mut w = world_extra(false, 10, "migrations = \"db/migrations\"\n");
         let epic = epic(&mut w);
         let dep = child(&mut w, epic, "dependency");
         let (first, _) = part(&mut w, epic, "first", dep);
@@ -3890,12 +3885,7 @@ mod integration_epics {
 
     #[test]
     fn a_failed_migration_read_is_its_own_error_and_leaves_the_merged_early_finding_standing() {
-        let mut w = world_extra(
-            false,
-            10,
-            "migrations = \"db/migrations\"
-",
-        );
+        let mut w = world_extra(false, 10, "migrations = \"db/migrations\"\n");
         let epic = epic(&mut w);
         let dep = child(&mut w, epic, "dependency");
         let (task, _) = part(&mut w, epic, "sand", dep);
@@ -3940,12 +3930,7 @@ mod integration_epics {
 
     #[test]
     fn the_integration_child_is_never_checked_for_migrations() {
-        let mut w = world_extra(
-            false,
-            10,
-            "migrations = \"db/migrations\"
-",
-        );
+        let mut w = world_extra(false, 10, "migrations = \"db/migrations\"\n");
         let epic = epic(&mut w);
         let dep = child(&mut w, epic, "dependency");
         let (first, _) = part(&mut w, epic, "first", dep);
@@ -3959,19 +3944,21 @@ mod integration_epics {
             w.store
                 .open_finding_keys(FindingId::EpicMigrationSecond)
                 .unwrap()
-                .is_empty()
+                .is_empty(),
+            "no second finding"
         );
-        assert!(!w.store.task_base(last.id).unwrap().unwrap().adds_migration);
-        assert!(w.store.task_base(first.id).unwrap().unwrap().adds_migration);
+        assert!(
+            !w.store.task_base(last.id).unwrap().unwrap().adds_migration,
+            "the integration child is not read"
+        );
+        assert!(
+            w.store.task_base(first.id).unwrap().unwrap().adds_migration,
+            "a part is"
+        );
     }
 
     fn two_parts_adding_migrations() -> (World, i64, (Task, i64), (Task, i64)) {
-        let mut w = world_extra(
-            false,
-            10,
-            "migrations = \"db/migrations\"
-",
-        );
+        let mut w = world_extra(false, 10, "migrations = \"db/migrations\"\n");
         let epic = epic(&mut w);
         let dep = child(&mut w, epic, "dependency");
         let first = part(&mut w, epic, "first", dep);
@@ -3986,13 +3973,18 @@ mod integration_epics {
             w.store
                 .open_finding_keys(FindingId::EpicMigrationSecond)
                 .unwrap(),
-            ["epic-migration-second:demo-second"]
+            ["epic-migration-second:demo-second"],
+            "the second part is flagged"
         );
         (w, epic, first, second)
     }
 
     fn holder_of(w: &World, epic: i64) -> Option<i64> {
-        w.store.epic_branch(epic).unwrap().unwrap().migration_item
+        w.store
+            .epic_branch(epic)
+            .ok()
+            .flatten()
+            .and_then(|row| row.migration_item)
     }
 
     #[test]
@@ -4006,7 +3998,8 @@ mod integration_epics {
             w.store
                 .open_finding_keys(FindingId::EpicMigrationSecond)
                 .unwrap()
-                .is_empty()
+                .is_empty(),
+            "no second finding"
         );
         assert!(
             w.store
@@ -4029,7 +4022,8 @@ mod integration_epics {
             w.store
                 .open_finding_keys(FindingId::EpicMigrationSecond)
                 .unwrap()
-                .is_empty()
+                .is_empty(),
+            "no second finding"
         );
     }
 

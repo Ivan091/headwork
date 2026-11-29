@@ -65,9 +65,11 @@ impl GateRun {
     }
 }
 
-/// Whether a task's code passed the gate, from its gate runs oldest first: only runs of `check.sh` count, the newest of them
-/// must have exited 0, and a task with none counts as passed (`docs/decisions/2026-11-29-epic-integration-branch.md`,
-/// point 4). A test run of one crate neither fails nor clears the gate.
+/// Whether a task's code passed the gate, from its gate runs oldest first.
+///
+/// Only runs of `check.sh` count, the newest of them must have exited 0, and a task with none counts as passed
+/// (`docs/decisions/2026-11-29-epic-integration-branch.md`, point 4). A test run of one crate neither fails nor clears the
+/// gate.
 #[must_use]
 pub fn gate_passed(runs: &[GateRun]) -> bool {
     runs.iter()
@@ -86,7 +88,8 @@ fn ids(items: &[i64]) -> String {
 /// Why `gh pr merge` is refused for a task of an integration epic, if it is: the rule `epic-merge-hold`.
 ///
 /// Checked in order (`docs/decisions/2026-11-29-epic-integration-branch.md`, point 6): a dependency not done, a second
-/// store migration (never for the integration child, which renumbers the epic's one), then for the integration child an unresolved important finding or another open child.
+/// store migration (never for the integration child, which renumbers the epic's one), then for the integration child an
+/// unresolved important finding or another open child.
 #[must_use]
 pub fn merge_hold(facts: &MergeFacts) -> Option<String> {
     if !facts.deps_not_done.is_empty() {

@@ -119,10 +119,10 @@ impl FakeBranchDiff {
 impl BranchDiff for FakeBranchDiff {
     fn fetch(&self, main: &Path) -> io::Result<()> {
         self.fetched.borrow_mut().push(main.to_path_buf());
-        match self.fetch_failure.borrow().as_ref() {
-            Some(message) => Err(io::Error::other(message.clone())),
-            None => Ok(()),
-        }
+        self.fetch_failure
+            .borrow()
+            .as_ref()
+            .map_or(Ok(()), |message| Err(io::Error::other(message.clone())))
     }
 
     fn added_files(&self, worktree: &Path, _base: &str, folder: &str) -> io::Result<Vec<String>> {
