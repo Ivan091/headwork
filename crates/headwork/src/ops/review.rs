@@ -320,7 +320,7 @@ fn level_rules(flow: &Flow, level: Level) -> String {
     };
     let unsettled = match spec.unsettled {
         Unsettled::Accept => "a dispute you do not accept is accepted anyway",
-        Unsettled::Ask => "a dispute you do not accept goes to the user",
+        Unsettled::Keep => "a dispute you do not accept stays a finding the lead fixes",
     };
     let rounds = if spec.rounds > 1 {
         let scope = if flow.nodes_at(level).any(|node| node.every_round) {

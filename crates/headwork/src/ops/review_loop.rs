@@ -9,28 +9,20 @@ use std::fmt::Write as _;
 use std::path::Path;
 
 use anyhow::{Result, bail};
+use headwork_core::digest::{DecidedBy, DecidedFact};
 use headwork_core::review::{
-    Candidate, DisputeCall, FindingText, Instance, Limits, ListReason, NodeId, Progress,
+    Candidate, DisputeCall, FindingText, Instance, LevelSpec, Limits, ListReason, NodeId, Progress,
     ReviewTarget, ReviewTrigger, ReviewerView, Seen, compose, meets_floor, members, ready,
     repeat_of, round_complete, round_due, round_scope, select, settle_dispute,
 };
 use headwork_core::{
     Actor, FindingVerdict, NodeState, Resolution, ReviewState, Severity, UnsettledFallback,
 };
-use headwork_store::{FindingRow, NewFinding, ReviewRow, Store, Task};
+use headwork_store::{EVENT_REVIEW_UNSETTLED, FindingRow, NewFinding, ReviewRow, Store, Task};
 use serde::{Deserialize, Serialize};
 
 use super::flows::{LoadedFlow, load_flow};
 use super::{Env, slashed};
-
-/// The header of the reviewer lead's ask about disputes it could not settle.
-pub const DISPUTE_HEADER: &str = "Dispute";
-
-/// The option that keeps a disputed finding.
-pub const KEEP_OPTION: &str = "Keep the finding";
-
-/// The option that drops a disputed finding.
-pub const DROP_OPTION: &str = "Drop it";
 
 /// One node instance to run, with the exact prompt for its subagent.
 #[derive(Debug, Clone, Serialize)]
@@ -138,9 +130,12 @@ pub struct Verdict {
     /// For a fixed finding: `accepted` or `rejected`.
     #[serde(default)]
     pub fix: Option<FixCall>,
-    /// For a disputed finding: `accepted` or `kept`.
+    /// For a disputed finding: `accepts`, `keeps` or `cited`.
     #[serde(default)]
     pub dispute: Option<DisputeView>,
+    /// The `file:line` of the brief or recorded user decision a `cited` dispute rests on; required with `cited` only.
+    #[serde(default)]
+    pub citation: Option<String>,
     /// Why, for the implementing lead.
     #[serde(default)]
     pub note: Option<String>,
@@ -150,17 +145,22 @@ pub struct Verdict {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum DisputeView {
-    /// The dispute meets the level's bar.
-    Accepted,
-    /// The finding still stands.
-    Kept,
+    /// The dispute meets the level's bar. `accepted` is read as the same word.
+    #[serde(alias = "accepted")]
+    Accepts,
+    /// The finding still stands. `kept` is read as the same word.
+    #[serde(alias = "kept")]
+    Keeps,
+    /// The dispute cites the brief or a recorded user decision as `file:line`, and the re-check confirmed the line.
+    Cited,
 }
 
 impl From<DisputeView> for ReviewerView {
     fn from(view: DisputeView) -> Self {
         match view {
-            DisputeView::Accepted => Self::Accepts,
-            DisputeView::Kept => Self::Keeps,
+            DisputeView::Accepts => Self::Accepts,
+            DisputeView::Keeps => Self::Keeps,
+            DisputeView::Cited => Self::Cited,
         }
     }
 }
@@ -769,6 +769,12 @@ pub fn resolve(store: &mut Store, env: &Env<'_>, lead: &Task, items: &[Resolve])
         if row.resolution == Some(Resolution::UserKept) && item.action == LeadAction::Disputed {
             bail!("the user kept finding {}: fix it", item.id);
         }
+        if row.resolution == Some(Resolution::ReviewerKept) && item.action == LeadAction::Disputed {
+            bail!(
+                "the reviewer kept finding {}: it must be fixed, not disputed again",
+                item.id
+            );
+        }
         if item.note.trim().is_empty() {
             bail!(
                 "finding {}: give a note (the commit of a fix, the reason of a dispute)",
@@ -824,7 +830,8 @@ pub fn resolve(store: &mut Store, env: &Env<'_>, lead: &Task, items: &[Resolve])
 ///
 /// # Errors
 ///
-/// Refuses while a fixed or disputed finding is left out, a verdict of the wrong kind, or a review not re-checking.
+/// Refuses while a fixed or disputed finding is left out, a verdict of the wrong kind, a `cited` dispute without its
+/// citation (or a citation without `cited`), or a review not re-checking.
 pub fn verdict(store: &mut Store, env: &Env<'_>, part: &Task, items: &[Verdict]) -> Result<Step> {
     let review = open_of_part(store, part)?;
     if review.state != ReviewState::Rechecking {
@@ -860,29 +867,31 @@ pub fn verdict(store: &mut Store, env: &Env<'_>, part: &Task, items: &[Verdict])
         let Some(row) = waiting.iter().find(|row| row.id == item.id) else {
             bail!("finding {} waits on no verdict", item.id);
         };
-        let call = match (row.resolution, item.fix, item.dispute) {
-            (Some(Resolution::Fixed), Some(FixCall::Accepted), None) => {
-                (Resolution::FixAccepted, false)
-            }
-            (Some(Resolution::Fixed), Some(FixCall::Rejected), None) => {
-                (Resolution::FixRejected, false)
-            }
-            (Some(Resolution::Disputed), None, Some(view)) => {
-                match settle_dispute(spec, view.into(), row.argued) {
-                    DisputeCall::Accept => (Resolution::DisputeAccepted, false),
-                    DisputeCall::ArgueBack => (Resolution::Open, true),
-                    DisputeCall::AskUser => (Resolution::Asked, false),
-                }
-            }
-            _ => bail!(
-                "finding {}: give `fix` for a fixed finding, `dispute` for a disputed one",
-                item.id
-            ),
-        };
-        calls.push((item, call));
+        let call = decide(spec, row, item)?;
+        calls.push((row, item, call));
     }
-    for (item, (resolution, argued)) in calls {
-        store.resolve_finding(item.id, resolution, item.note.as_deref(), argued)?;
+    let lead = store.task(review.task_id)?;
+    let session = store.session_of(part.id)?.map(|session| session.id);
+    for (row, _, call) in &calls {
+        if let Some((by, fallback)) = call.decided {
+            record_decided(
+                store,
+                env,
+                &lead,
+                session.as_deref(),
+                &Decided {
+                    review: review.id,
+                    finding: row,
+                    by,
+                    fallback,
+                    citation: call.citation.clone(),
+                },
+            )?;
+        }
+    }
+    for (_, item, call) in calls {
+        let note = call.note.as_deref().or(item.note.as_deref());
+        store.resolve_finding(item.id, call.resolution, note, call.argued)?;
     }
     let round_due = due(store, &loaded, &review)?;
     let review = store.move_review(
@@ -895,6 +904,130 @@ pub fn verdict(store: &mut Store, env: &Env<'_>, part: &Task, items: &[Verdict])
     after_recheck(store, review)
 }
 
+fn decide(spec: &LevelSpec, row: &FindingRow, item: &Verdict) -> Result<Decision> {
+    let citation = item
+        .citation
+        .as_deref()
+        .map(str::trim)
+        .filter(|citation| !citation.is_empty());
+    if citation.is_some() && item.dispute != Some(DisputeView::Cited) {
+        bail!(
+            "finding {}: `citation` goes with `dispute: \"cited\"` only",
+            item.id
+        );
+    }
+    if item.dispute == Some(DisputeView::Cited) && citation.is_none() {
+        bail!(
+            "finding {}: `dispute: \"cited\"` needs a `citation` as `file:line`",
+            item.id
+        );
+    }
+    Ok(match (row.resolution, item.fix, item.dispute) {
+        (Some(Resolution::Fixed), Some(FixCall::Accepted), None) => {
+            Decision::plain(Resolution::FixAccepted, false)
+        }
+        (Some(Resolution::Fixed), Some(FixCall::Rejected), None) => {
+            Decision::plain(Resolution::FixRejected, false)
+        }
+        (Some(Resolution::Disputed), None, Some(view)) => {
+            match settle_dispute(spec, view.into(), row.argued) {
+                DisputeCall::Accept => Decision::plain(Resolution::DisputeAccepted, false),
+                DisputeCall::ArgueBack => Decision::plain(Resolution::Open, true),
+                DisputeCall::Keep => Decision {
+                    resolution: Resolution::ReviewerKept,
+                    argued: false,
+                    decided: Some((DecidedBy::Reviewer, UnsettledFallback::Keep)),
+                    note: item.note.clone(),
+                    citation: None,
+                },
+                DisputeCall::CitedAccept => Decision {
+                    resolution: Resolution::CitedAccepted,
+                    argued: false,
+                    decided: Some((DecidedBy::Cited, UnsettledFallback::Accept)),
+                    note: Some(cited_note(
+                        item.note.as_deref(),
+                        citation.unwrap_or_default(),
+                    )),
+                    citation: citation.map(str::to_owned),
+                },
+            }
+        }
+        _ => bail!(
+            "finding {}: give `fix` for a fixed finding, `dispute` for a disputed one",
+            item.id
+        ),
+    })
+}
+
+struct Decision {
+    resolution: Resolution,
+    argued: bool,
+    decided: Option<(DecidedBy, UnsettledFallback)>,
+    note: Option<String>,
+    citation: Option<String>,
+}
+
+impl Decision {
+    const fn plain(resolution: Resolution, argued: bool) -> Self {
+        Self {
+            resolution,
+            argued,
+            decided: None,
+            note: None,
+            citation: None,
+        }
+    }
+}
+
+fn cited_note(note: Option<&str>, citation: &str) -> String {
+    note.map(str::trim)
+        .filter(|note| !note.is_empty())
+        .map_or_else(
+            || citation.to_owned(),
+            |note| format!("{note} ({citation})"),
+        )
+}
+
+/// A finding the review settled without the user, for the digest's "Decided for you".
+pub(super) struct Decided<'a> {
+    pub(super) review: i64,
+    pub(super) finding: &'a FindingRow,
+    pub(super) by: DecidedBy,
+    pub(super) fallback: UnsettledFallback,
+    pub(super) citation: Option<String>,
+}
+
+/// Appends the `review-unsettled` event of a finding settled without the user, unless one records it already.
+pub(super) fn record_decided(
+    store: &Store,
+    env: &Env<'_>,
+    lead: &Task,
+    session: Option<&str>,
+    decided: &Decided<'_>,
+) -> Result<()> {
+    if store.unsettled_logged(decided.review, decided.finding.id)? {
+        return Ok(());
+    }
+    let fact = DecidedFact {
+        review: decided.review,
+        lead: lead.name.to_string(),
+        finding: decided.finding.id,
+        summary: decided.finding.summary.clone(),
+        fallback: decided.fallback,
+        waited_min: 0,
+        by: decided.by,
+        citation: decided.citation.clone(),
+    };
+    store.append_event(
+        env.actor,
+        Some(lead.id),
+        session,
+        EVENT_REVIEW_UNSETTLED,
+        &serde_json::to_value(&fact)?,
+    )?;
+    Ok(())
+}
+
 fn after_recheck(store: &Store, review: ReviewRow) -> Result<Step> {
     let lead = store.task(review.task_id)?.name.to_string();
     let all = store.review_findings(review.id)?;
@@ -904,11 +1037,9 @@ fn after_recheck(store: &Store, review: ReviewRow) -> Result<Step> {
                 .filter(|row| row.resolution == Some(Resolution::Asked))
                 .collect(),
             None,
-            format!(
-                "Ask the user in one AskUserQuestion headed `{DISPUTE_HEADER}`, one question per finding below, each \
-                 starting `Finding <id>:` with its summary, the dispute and your view, and the options `{KEEP_OPTION}` \
-                 and `{DROP_OPTION}`. headwork reads the answers."
-            ),
+            "A review an older build left asking: the tick settles it within a minute and the findings it keeps go to the \
+             implementing lead as findings to fix. Nothing for you to do until the review moves."
+                .to_owned(),
         ),
         ReviewState::Delivered => (
             all.into_iter()
@@ -916,8 +1047,9 @@ fn after_recheck(store: &Store, review: ReviewRow) -> Result<Step> {
                 .collect(),
             Some(lead.clone()),
             format!(
-                "Send `{lead}` the findings below with `SendMessage`: rejected fixes and disputes you argue back on, \
-                 with your notes; it answers with `review_resolve` again."
+                "Send `{lead}` the findings below with `SendMessage`: rejected fixes, disputes you argue back on and \
+                 findings you kept, with your notes. Kept findings are to be fixed, not disputed again; it answers with \
+                 `review_resolve` again."
             ),
         ),
         ReviewState::Running => (
@@ -965,12 +1097,14 @@ pub fn finish(store: &mut Store, env: &Env<'_>, part: &Task) -> Result<Step> {
             .filter(|row| row.resolution.is_some_and(|r| wanted.contains(&r)))
             .count()
     };
+    let cited = count(&[Resolution::CitedAccepted]);
+    let accepted = count(&[Resolution::DisputeAccepted]) + cited;
     let next = format!(
-        "Review {} is finished: {} fixed, {} disputes accepted, {} dropped by the user. Send `{lead}` this outcome in one \
-         line with `SendMessage`, report `done`, then close yourself with `done`.",
+        "Review {} is finished: {} fixed (findings you kept ended as fixes), {accepted} disputes accepted ({cited} on a \
+         citation), {} dropped by the user in an older build. Send `{lead}` this outcome in one line with \
+         `SendMessage`, report `done`, then close yourself with `done`.",
         review.id,
         count(&[Resolution::FixAccepted]),
-        count(&[Resolution::DisputeAccepted]),
         count(&[Resolution::UserDropped]),
     );
     Ok(Step {
@@ -982,73 +1116,20 @@ pub fn finish(store: &mut Store, env: &Env<'_>, part: &Task) -> Result<Step> {
     })
 }
 
-/// Records the user's answers to a `Dispute` ask of a reviewer lead.
-///
-/// `Keep the finding` keeps it for the implementing lead to fix, `Drop it` drops it; a question names its finding as
-/// `Finding <id>`. When no dispute waits any more the review moves on.
+/// Moves a review an older build left in `asking` on, once no finding waits on the user: to `delivered` when findings wait
+/// on the lead, else as a re-check would.
 ///
 /// # Errors
 ///
-/// Fails when the store fails.
-pub fn answer_disputes(
+/// Fails when the flow does not load or the store refuses the move.
+pub(super) fn move_past_asking(
     store: &mut Store,
     env: &Env<'_>,
     part: &Task,
-    answers: &[(String, String)],
-) -> Result<bool> {
-    let decisions: Vec<(i64, Resolution)> = answers
-        .iter()
-        .filter_map(|(question, answer)| {
-            let id = finding_number(question)?;
-            let answer = answer.trim().to_lowercase();
-            if answer.starts_with("keep") {
-                Some((id, Resolution::UserKept))
-            } else if answer.starts_with("drop") {
-                Some((id, Resolution::UserDropped))
-            } else {
-                None
-            }
-        })
-        .collect();
-    resolve_disputes(store, env, part, &decisions)
-}
-
-/// Settles the `Dispute` findings of the reviewer part's review the user decided, each as `user-kept` or `user-dropped`.
-///
-/// A finding that is not asked is skipped. When no dispute waits any more the review moves on. Returns whether the review
-/// was in `asking`.
-///
-/// # Errors
-///
-/// Fails when the store fails.
-pub fn resolve_disputes(
-    store: &mut Store,
-    env: &Env<'_>,
-    part: &Task,
-    decisions: &[(i64, Resolution)],
-) -> Result<bool> {
-    let Ok(review) = open_of_part(store, part) else {
-        return Ok(false);
-    };
-    if review.state != ReviewState::Asking {
-        return Ok(false);
-    }
-    let asked: Vec<i64> = store
-        .review_findings(review.id)?
-        .into_iter()
-        .filter(|row| row.resolution == Some(Resolution::Asked))
-        .map(|row| row.id)
-        .collect();
-    for (id, resolution) in decisions {
-        if asked.contains(id) {
-            store.resolve_finding(*id, *resolution, None, false)?;
-        }
-    }
-    if store.finding_counts(&review)?.asked > 0 {
-        return Ok(true);
-    }
-    let loaded = flow_of(env, part, &review)?;
-    let round_due = due(store, &loaded, &review)?;
+    review: &ReviewRow,
+) -> Result<()> {
+    let loaded = flow_of(env, part, review)?;
+    let round_due = due(store, &loaded, review)?;
     store.move_review(
         review.id,
         ReviewTrigger::Answer,
@@ -1056,53 +1137,7 @@ pub fn resolve_disputes(
         round_due,
         Actor::Hook,
     )?;
-    Ok(true)
-}
-
-/// Settles every `Dispute` finding of the reviewer part's review that still waits for the user.
-///
-/// `keep` settles as `user-kept`, `accept` as `user-dropped`, as the user's answers would. Returns the findings it
-/// settled. The review moves on afterwards, with `resolve_disputes` and no decisions, so the caller can log the
-/// decisions in between.
-///
-/// # Errors
-///
-/// Fails when the store fails.
-pub fn settle_unanswered(
-    store: &mut Store,
-    part: &Task,
-    fallback: UnsettledFallback,
-) -> Result<Vec<FindingRow>> {
-    let Ok(review) = open_of_part(store, part) else {
-        return Ok(Vec::new());
-    };
-    if review.state != ReviewState::Asking {
-        return Ok(Vec::new());
-    }
-    let asked: Vec<FindingRow> = store
-        .review_findings(review.id)?
-        .into_iter()
-        .filter(|row| row.resolution == Some(Resolution::Asked))
-        .collect();
-    let resolution = match fallback {
-        UnsettledFallback::Keep => Resolution::UserKept,
-        UnsettledFallback::Accept => Resolution::UserDropped,
-    };
-    for row in &asked {
-        store.resolve_finding(row.id, resolution, None, false)?;
-    }
-    Ok(asked)
-}
-
-fn finding_number(question: &str) -> Option<i64> {
-    let lower = question.to_lowercase();
-    let at = lower.find("finding")?;
-    let rest = lower
-        .get(at + "finding".len()..)?
-        .trim_start()
-        .trim_start_matches('#');
-    let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
-    digits.parse().ok()
+    Ok(())
 }
 
 /// Cancels the open review a closing or dropped task belongs to, as its implementing lead or its reviewer lead.
@@ -1155,7 +1190,7 @@ const fn state_hint(state: ReviewState) -> &'static str {
         ReviewState::Running => "call `review_next`",
         ReviewState::Delivered => "the implementing lead answers with `review_resolve`",
         ReviewState::Rechecking => "re-check the answers with `review_verdict`",
-        ReviewState::Asking => "the user answers the dispute ask",
+        ReviewState::Asking => "an older build left it asking: the tick settles it",
         ReviewState::Done | ReviewState::Cancelled | ReviewState::Failed => "it is over",
     }
 }

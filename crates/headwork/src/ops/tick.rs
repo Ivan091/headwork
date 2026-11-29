@@ -1553,7 +1553,7 @@ impl<'b> Run<'_, 'b> {
                 }
             }
         }
-        self.unsettled_disputes(env)?;
+        self.asking_reviews(env)?;
         for review in self.store.failed_reviews()? {
             let lead = self.store.task(review.task_id)?;
             if matches!(
@@ -1583,64 +1583,50 @@ impl<'b> Run<'_, 'b> {
         self.sweep(FindingId::ReviewFailed)
     }
 
-    /// Settles a review's `Dispute` ask nobody answered within `[reviews] unsettled_timeout_min` with `[reviews]
-    /// unsettled_fallback`, one finding at a time, so the digest can list each decision.
-    fn unsettled_disputes(&mut self, env: &Env<'_>) -> Result<()> {
-        let watched = super::review_watch::settle_unsettled(self.store, env, self.enforce)?;
+    /// Settles every review an older build left in `asking`, on every tick and whatever `[hooks] enforce` says: disputes
+    /// no longer ask the user, so each asked finding is kept, one finding at a time so the digest can list it.
+    fn asking_reviews(&mut self, env: &Env<'_>) -> Result<()> {
+        let watched = super::review_watch::settle_asking(self.store, env)?;
         for (id, error) in &watched.errors {
-            self.error(&format!("review-unsettled:{id}"), None, error)?;
+            self.error(&format!("review-asking:{id}"), None, error)?;
         }
-        for unsettled in watched.settled {
+        for settled in watched.settled {
             if let Some(surface) = self
                 .store
-                .session_of(unsettled.part.id)?
+                .session_of(settled.part.id)?
                 .and_then(|session| session.host_surface)
-                .filter(|_| unsettled.applied && self.report.host_up)
+                .filter(|_| self.report.host_up)
             {
                 drop(env.host.clear_blocked(&SurfaceId(surface)));
             }
-            for finding in &unsettled.findings {
+            for finding in &settled.findings {
                 let detail = serde_json::json!({
-                    "review": unsettled.review.id,
+                    "review": settled.review.id,
                     "finding": finding.id,
                     "summary": finding.summary,
-                    "fallback": unsettled.fallback.as_str(),
-                    "waited_min": unsettled.waited_min,
+                    "fallback": UnsettledFallback::Keep.as_str(),
                 });
                 self.report.lines.push(Line {
                     rule: FindingId::ReviewUnsettled,
-                    task: Some(unsettled.lead.name.to_string()),
-                    status: if unsettled.applied {
-                        Status::Applied
-                    } else {
-                        Status::Shadow
-                    },
+                    task: Some(settled.lead.name.to_string()),
+                    status: Status::Applied,
                     detail: detail.to_string(),
                 });
             }
-            if let Some(error) = &unsettled.ask_error {
-                self.error(
-                    &format!("review-unsettled-ask:{}", unsettled.review.id),
-                    Some(unsettled.lead.id),
-                    error,
-                )?;
-            }
-            if unsettled.applied && unsettled.fallback == UnsettledFallback::Keep {
-                let list: Vec<String> = unsettled
+            if !settled.findings.is_empty() {
+                let list: Vec<String> = settled
                     .findings
                     .iter()
                     .map(|finding| format!("{} ({})", finding.id, finding.summary))
                     .collect();
                 self.tell_lead(
-                    &unsettled.lead,
+                    &settled.lead,
                     &format!(
                         concat!(
-                            "headwork: the user did not answer the dispute ask of review {} in {} min, so the ",
-                            "finding(s) {} stand: fix them and answer each with `review_resolve`. The reviewer ",
-                            "lead's dialog may still be open; its late answer changes nothing."
+                            "headwork: disputes no longer ask the user, so review {} keeps the finding(s) {}: fix them ",
+                            "and answer each with `review_resolve`."
                         ),
-                        unsettled.review.id,
-                        unsettled.waited_min,
+                        settled.review.id,
                         list.join(", ")
                     ),
                 );

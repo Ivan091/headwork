@@ -593,7 +593,8 @@ text_enum!(
         /// A review ended `failed` because its reviewer part died twice; it stands while the lead is open and no newer review
         /// exists.
         ReviewFailed => "review-failed",
-        /// A disputed finding was settled without the user: kept or accepted on a citation by the reviewer, or settled by the tick in a review an older build left asking.
+        /// A disputed finding was settled without the user: kept, or accepted on a citation, by the reviewer, or by the tick in
+        /// a review an older build left asking.
         ReviewUnsettled => "review-unsettled",
         /// A part is still open while its lead is closed, closing, dropped or failed.
         OrphanPart => "orphan-part",

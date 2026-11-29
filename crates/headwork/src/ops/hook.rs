@@ -1297,13 +1297,6 @@ fn post_tool(store: &mut Store, call: &Call<'_>) -> Result<HookReply> {
             for pattern in allowed_patterns(call.env.config, asked, &response) {
                 store.allow_user_only(task.id, &call.session.id, &pattern, Actor::Hook)?;
             }
-            if task.kind == REVIEW_KIND {
-                let answers = dispute_answers(asked, &response);
-                if !answers.is_empty() {
-                    let env = call.env.ops_env();
-                    super::review_loop::answer_disputes(store, &env, task, &answers)?;
-                }
-            }
             if task.kind == EXPLORE_KIND {
                 super::explore::record_backlog_picks(
                     store,
@@ -1385,26 +1378,6 @@ pub const EVENT_CLOSE_GO: &str = "close-go";
 /// The event of a `Close` ask the user answered "keep it open".
 pub const EVENT_CLOSE_KEPT: &str = "close-kept";
 
-/// Whether an answered ask gives the go to close: a question headed `Close` whose chosen answer starts with `Close`.
-/// The questions of an ask headed `Dispute` with the user's answer to each.
-fn dispute_answers(asked: &Value, response: &Value) -> Vec<(String, String)> {
-    let answers = response.get("answers");
-    questions(asked)
-        .into_iter()
-        .filter(|(_, header, _)| {
-            header
-                .trim()
-                .eq_ignore_ascii_case(super::review_loop::DISPUTE_HEADER)
-        })
-        .filter_map(|(question, _, _)| {
-            let answer = answers
-                .and_then(|answers| answers.get(&question))
-                .and_then(Value::as_str)?;
-            Some((question, answer.to_owned()))
-        })
-        .collect()
-}
-
 fn close_kept(asked: &Value, response: &Value) -> bool {
     let answers = response.get("answers");
     questions(asked)
@@ -1418,6 +1391,7 @@ fn close_kept(asked: &Value, response: &Value) -> bool {
         })
 }
 
+/// Whether an answered ask gives the go to close: a question headed `Close` whose chosen answer starts with `Close`.
 fn close_go(asked: &Value, response: &Value) -> bool {
     let answers = response.get("answers");
     questions(asked)

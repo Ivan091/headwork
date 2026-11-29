@@ -560,7 +560,7 @@ fn every_transition_and_guard() {
             verdicts,
             Err(ReviewRefusal::VerdictsOpen(1)),
         ),
-        (S::Rechecking, T::Verdict, asked, Ok(S::Asking)),
+        (S::Rechecking, T::Verdict, asked, Ok(S::Rechecking)),
         (S::Rechecking, T::Verdict, lead, Ok(S::Delivered)),
         (S::Rechecking, T::Verdict, due, Ok(S::Running)),
         (S::Rechecking, T::Finish, facts(), Ok(S::Done)),
