@@ -971,7 +971,7 @@ starts and before they run, the runner looks at the plain starts of parts with a
 the default branch (`ChildDep::reached_default`, the one predicate that decides "outside the epic" and "on the default branch"). When
 there are any, it merges `origin/<default branch>` into `origin/<epic branch>` itself unless it is an ancestor already
 (`Worktrees::sync_branch_with_default`): in a detached worktree beside the main checkout (`<main>-epic-sync-<epic>`, built from
-the project's `worktree_path`, removed whatever the outcome), with the checkout's own git identity (a missing one is an error), pushed
+the project's `worktree_path`, removed whatever the outcome), with the checkout's own git identity (a missing name or email falls back to `headwork <headwork@headwork.invalid>`, never overriding a configured one), pushed
 never forced, and logs `epic-branch-synced` (epic, children, branch, default, head). A merge conflict is aborted, leaves the epic
 branch as it was, and blocks each such child `decision` through `MoveVia::EpicSync` (back to the backlog on unblock) with the note
 `epic branch could not take <default>: merge conflict`; a block that is refused is logged once and retried on the next pass. Any

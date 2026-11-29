@@ -8,6 +8,13 @@ use std::process::Command;
 
 use crate::worktree::{WorktreeError, Worktrees};
 
+/// The committer name used for a merge in a checkout that has none.
+pub const FALLBACK_NAME: &str = "headwork";
+
+/// The committer email used for a merge in a checkout that has none: the reserved `.invalid` top level domain, so it can
+/// never belong to a real account.
+pub const FALLBACK_EMAIL: &str = "headwork@headwork.invalid";
+
 /// What [`Worktrees::ensure_remote_branch`] found or made.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EnsuredBranch {
@@ -108,7 +115,7 @@ impl Worktrees {
     /// Brings `origin/<default>` into `origin/<branch>` when it is not an ancestor of it: after a fetch, the merge is made in
     /// a detached worktree at `scratch`, pushed to `<branch>` (never forced) and the worktree removed, whatever the outcome.
     /// A merge that conflicts is aborted and leaves `origin` as it was. The merge commit takes the identity of the
-    /// checkout's own git config.
+    /// checkout's own git config; a name or an email it lacks is replaced by [`FALLBACK_NAME`] and [`FALLBACK_EMAIL`].
     ///
     /// # Errors
     ///
@@ -138,6 +145,26 @@ impl Worktrees {
         merged
     }
 
+    fn fallback_identity(&self, path: &Path) -> Vec<String> {
+        let mut args = Vec::new();
+        for (key, fallback) in [("user.name", FALLBACK_NAME), ("user.email", FALLBACK_EMAIL)] {
+            let configured = self
+                .output(
+                    Command::new("git")
+                        .arg("-C")
+                        .arg(path)
+                        .args(["config", "--get", key]),
+                    &format!("git config --get {key}"),
+                )
+                .is_ok_and(|value| !value.trim().is_empty());
+            if !configured {
+                args.push("-c".to_owned());
+                args.push(format!("{key}={fallback}"));
+            }
+        }
+        args
+    }
+
     fn merge_and_push(
         &self,
         path: &Path,
@@ -148,6 +175,7 @@ impl Worktrees {
             Command::new("git")
                 .arg("-C")
                 .arg(path)
+                .args(self.fallback_identity(path))
                 .args(["merge", "--no-edit", upstream]),
             &format!("git merge --no-edit {upstream}"),
         );

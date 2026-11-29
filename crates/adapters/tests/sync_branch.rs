@@ -208,6 +208,29 @@ fn a_merge_that_fails_without_a_conflict_is_an_error_and_the_scratch_removed() {
 }
 
 #[test]
+fn a_checkout_without_an_identity_merges_with_the_fallback_identity() {
+    let rig = rig();
+    git(&rig.main(), &["config", "user.name", ""]);
+    git(&rig.main(), &["config", "user.email", ""]);
+    rig.advance("master", "master.txt", "master moved");
+    rig.advance("epic", "epic.txt", "epic moved");
+    assert!(matches!(rig.sync().unwrap(), SyncedBranch::Merged(_)));
+    assert_eq!(
+        out(
+            &rig.origin(),
+            &[
+                "log",
+                "-1",
+                "--format=%an <%ae> %cn <%ce>",
+                "refs/heads/epic"
+            ]
+        ),
+        "headwork <headwork@headwork.invalid> headwork <headwork@headwork.invalid>"
+    );
+    rig.no_scratch_left();
+}
+
+#[test]
 fn a_leftover_scratch_folder_is_replaced() {
     let rig = rig();
     rig.advance("master", "master.txt", "master moved");

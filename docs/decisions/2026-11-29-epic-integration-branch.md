@@ -98,7 +98,8 @@ before; `tasks.depends_on` stays the order of ad-hoc tasks.
 12. **Amendments after review 97, round 2.** The sync is one step per epic and pass, before the starts: an error of it never
     fails the pass (`epic-runner-error` with the epic only, then the starts that needed it wait while the others start), a
     conflict blocks through the dedicated `MoveVia::EpicSync`, and its scratch worktree sits beside the main checkout; the merge
-    commit has the checkout's own identity. A dependency outside the epic that sits in another epic's unmerged integration branch
+    commit has the checkout's own identity, and `headwork <headwork@headwork.invalid>` (a reserved TLD) for a name or
+    email it lacks. A dependency outside the epic that sits in another epic's unmerged integration branch
     has not reached the default branch (`ChildDep::on_default`): its dependants wait, and `ChildDep::reached_default` is the one
     predicate for the sync. A part counts as started only with a linked task (now or ever). The migration slot is released for a
     cancelled or lost holder, or a done one whose epic branch adds no migration against the default branch, never on a holder's
