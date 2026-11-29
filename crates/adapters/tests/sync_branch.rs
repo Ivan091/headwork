@@ -196,6 +196,18 @@ fn a_push_the_origin_rejects_is_an_error_and_the_scratch_removed() {
 }
 
 #[test]
+fn a_merge_that_fails_without_a_conflict_is_an_error_and_the_scratch_removed() {
+    let rig = rig();
+    rig.advance("master", "master.txt", "master moved");
+    rig.advance("epic", "epic.txt", "epic moved");
+    git(&rig.main(), &["config", "merge.ff", "only"]);
+    let before = rig.rev("refs/heads/epic");
+    assert!(rig.sync().is_err());
+    assert_eq!(rig.rev("refs/heads/epic"), before);
+    rig.no_scratch_left();
+}
+
+#[test]
 fn a_leftover_scratch_folder_is_replaced() {
     let rig = rig();
     rig.advance("master", "master.txt", "master moved");

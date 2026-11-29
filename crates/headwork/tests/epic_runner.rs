@@ -1738,6 +1738,11 @@ exit 1
 ",
     )
     .unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
     rig.pump();
     assert_eq!(
         rig.status(part),
