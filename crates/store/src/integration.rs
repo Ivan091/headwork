@@ -6,7 +6,7 @@ use headwork_core::backlog::{
     BacklogActor, BacklogDraft, BacklogItem, BacklogStatus, Block, BlockReason, ChildDep, GateRun,
     ItemKind, ItemStatus, MoveVia, ReturnTo, Target, gate_passed,
 };
-use headwork_core::{Actor, TaskState};
+use headwork_core::{Actor, EXPLORE_KIND, TaskState};
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehavior, params};
 
 use crate::backlog::{
@@ -216,6 +216,22 @@ fn require_branch(conn: &Connection, epic: i64) -> Result<EpicBranch, StoreError
 }
 
 impl Store {
+    /// Whether a child of epic `epic` that is not `explore` was ever started: it is `in_progress` or `done`, or it has a linked
+    /// task.
+    ///
+    /// # Errors
+    ///
+    /// Returns a read error.
+    pub fn epic_started_part(&self, epic: i64) -> Result<bool, StoreError> {
+        Ok(self.conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM backlog_items WHERE parent_id = ?1
+               AND COALESCE(task_kind, '') != ?2
+               AND (status IN ('in_progress', 'done') OR task_id IS NOT NULL))",
+            params![epic, EXPLORE_KIND],
+            |row| row.get(0),
+        )?)
+    }
+
     /// Epic `epic`'s integration branch, when one is recorded.
     ///
     /// # Errors

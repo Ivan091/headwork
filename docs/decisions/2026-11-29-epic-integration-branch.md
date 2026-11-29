@@ -11,7 +11,8 @@ before; `tasks.depends_on` stays the order of ad-hoc tasks.
    new branch starts from); any other project runs its epics as before, so a template that cannot start a branch from a
    given ref never gets a part on the wrong base. The epic is an integration epic from its first start of a child that
    is not `explore` on: that start creates the epic branch. It stays one when the key is turned off later, so its parts
-   keep targeting the epic branch.
+   keep targeting the epic branch. An epic that started a part before it had a branch (one already running when this
+   arrived) keeps running as before.
 
 2. **The epic branch.** One branch per epic, `epic-<id>-<first words>` (`core::backlog::epic_branch_name`), created by
    the runner from `origin/<default branch>` after a fetch and pushed to `origin`. Migration 0035 records it in

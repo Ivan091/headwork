@@ -21,6 +21,24 @@ pub fn epic_branch_name(id: i64, text: &str) -> String {
     }
 }
 
+/// Whether an epic runs as an integration epic.
+///
+/// The config turns it on, its project takes it, and either it has its branch already or no non-explore child started
+/// before it had one (`docs/decisions/2026-11-29-epic-integration-branch.md`, point 1).
+#[must_use]
+#[expect(
+    clippy::fn_params_excessive_bools,
+    reason = "four independent facts the runner reads, one per condition"
+)]
+pub const fn becomes_integration(
+    config_on: bool,
+    takes: bool,
+    has_branch: bool,
+    started_parts: bool,
+) -> bool {
+    config_on && takes && (has_branch || !started_parts)
+}
+
 /// The text of epic `epic`'s integration child: `Integrate epic #<epic> into <default branch>`.
 #[must_use]
 pub fn integration_text(epic: i64, default_branch: &str) -> String {

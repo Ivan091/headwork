@@ -1193,6 +1193,22 @@ fn an_integration_epic_creates_its_branch_once_and_starts_parts_on_it() {
 }
 
 #[test]
+fn an_epic_with_a_part_done_before_its_branch_keeps_the_old_behaviour() {
+    let mut rig = integration_world();
+    let epic = rig.epic("Old epic");
+    let first = rig.child(epic, "First piece", &[]);
+    let second = rig.child(epic, "Second piece", &[first]);
+    let done = BacklogMove::new(Target::Done, BacklogActor::User, Actor::User, true);
+    rig.store.move_backlog_item(first, &done).unwrap();
+    let pumped = rig.pump();
+    assert_eq!(started(&pumped).len(), 1, "{pumped:?}");
+    assert!(rig.store.epic_branch(epic).unwrap().is_none());
+    assert!(!rig.origin_has(&headwork_core::backlog::epic_branch_name(epic, "Old epic")));
+    let task = rig.task_of(second).unwrap();
+    assert!(rig.store.task_base(task.id).unwrap().is_none());
+}
+
+#[test]
 fn an_explore_child_gets_no_branch_and_no_base() {
     let mut rig = integration_world();
     let epic = rig.epic("Plan epic");

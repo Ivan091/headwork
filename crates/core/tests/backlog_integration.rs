@@ -10,9 +10,9 @@
 use headwork_core::backlog::{
     BacklogActor as A, BacklogDate, BacklogStatus, Block, BlockReason as R, ChildDep, EpicChild,
     EpicFacts, EpicLimits, EpicStep, GateRun, LinkEffect, MergeFacts, MoveFacts, MoveKind,
-    MoveRefusal, MoveVia, ReplanTrigger, ReturnTo, Start, Target, branch_section, early_ready,
-    epic_branch_name, epic_step, gate_passed, holds_writes_line, integration_brief,
-    integration_text, merge_hold, transition,
+    MoveRefusal, MoveVia, ReplanTrigger, ReturnTo, Start, Target, becomes_integration,
+    branch_section, early_ready, epic_branch_name, epic_step, gate_passed, holds_writes_line,
+    integration_brief, integration_text, merge_hold, transition,
 };
 use proptest::prelude::*;
 
@@ -805,5 +805,25 @@ fn only_the_newest_check_script_run_decides_whether_the_gate_passed() {
     ];
     for (name, runs, want) in cases {
         assert_eq!(gate_passed(&runs), want, "{name}");
+    }
+}
+
+#[test]
+fn an_epic_that_started_parts_before_its_branch_stays_off_integration() {
+    let table = [
+        (true, true, false, false, true),
+        (true, true, false, true, false),
+        (true, true, true, true, true),
+        (true, true, true, false, true),
+        (false, true, false, false, false),
+        (false, true, true, true, false),
+        (true, false, false, false, false),
+    ];
+    for (config_on, takes, has_branch, started_parts, expected) in table {
+        assert_eq!(
+            becomes_integration(config_on, takes, has_branch, started_parts),
+            expected,
+            "config {config_on}, takes {takes}, branch {has_branch}, started {started_parts}"
+        );
     }
 }
