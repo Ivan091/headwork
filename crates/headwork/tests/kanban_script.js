@@ -49,6 +49,7 @@ const sandbox = {
     createElement: (tag) => new Element(tag),
     body: { dataset: {} },
     addEventListener() {},
+    dispatchEvent() {},
   },
   window: { dispatchEvent() {} },
   localStorage: { getItem: () => null, setItem() {} },
@@ -81,8 +82,8 @@ backlog[0].waiting = true;
 const board = {
   today: "2026-11-28",
   columns: [
-    { key: "backlog", count: 25, cards: backlog, groups: [], more: 0, cancelled: 0 },
-    { key: "in_progress", count: 0, cards: [], groups: [{ key: "working", cards: [] }], more: 0, cancelled: 0 },
+    { key: "backlog", count: 25, cards: backlog, groups: [] },
+    { key: "in_progress", count: 0, cards: [], groups: [{ key: "working", cards: [] }] },
   ],
   lanes: [
     { key: "project:demo", title: "demo", epic: null },
@@ -172,16 +173,14 @@ const blocked = [
   stageCard(16, "blocked", { blocked_reason: "event" }, {}),
   stageCard(18, "blocked", { blocked_reason: "partial" }, {}),
 ];
-const done = [stageCard(19, "done", {}, {})];
 const staged = {
   today: "2026-11-28",
   columns: [
-    { key: "backlog", count: 0, cards: [], groups: [], more: 0, cancelled: 0 },
-    { key: "analyzing", count: 1, cards: [], groups: groups(analyzing), more: 0, cancelled: 0 },
-    { key: "review", count: 2, cards: review, groups: [], more: 0, cancelled: 0 },
-    { key: "in_progress", count: 3, cards: [], groups: groups(progress), more: 0, cancelled: 0 },
-    { key: "blocked", count: 3, cards: blocked, groups: [], more: 0, cancelled: 0 },
-    { key: "done", count: 1, cards: done, groups: [], more: 0, cancelled: 0 },
+    { key: "backlog", count: 0, cards: [], groups: [] },
+    { key: "analyzing", count: 1, cards: [], groups: groups(analyzing) },
+    { key: "review", count: 2, cards: review, groups: [] },
+    { key: "in_progress", count: 3, cards: [], groups: groups(progress) },
+    { key: "blocked", count: 3, cards: blocked, groups: [] },
   ],
   lanes: [{ key: "project:demo", title: "demo", epic: null }],
   epics: [],

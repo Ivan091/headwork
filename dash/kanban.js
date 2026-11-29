@@ -8,7 +8,6 @@
     review: "Review",
     in_progress: "In progress",
     blocked: "Blocked",
-    done: "Done / cancelled",
   };
   const GROUPS = {
     "needs-you": "Needs you",
@@ -27,6 +26,7 @@
   const status = byId("status");
   const graphButton = byId("view-graph");
   const boardButton = byId("view-board");
+  const historyButton = byId("view-history");
   const expanded = new Set();
   const DEFAULT_CAP = 10;
   const CAP_STEP = 10;
@@ -60,21 +60,28 @@
     document.body.dataset.view = view;
     graphButton.classList.toggle("on", view === "graph");
     boardButton.classList.toggle("on", view === "board");
+    historyButton.classList.toggle("on", view === "history");
     try {
       localStorage.setItem("headwork-view", view);
     } catch (error) {
       status.title = String(error);
     }
-    history.replaceState(null, "", view === "board" ? "#board" : location.pathname + location.search);
+    if (view !== "history") {
+      history.replaceState(null, "", view === "board" ? "#board" : location.pathname + location.search);
+    }
     window.dispatchEvent(new Event("resize"));
     if (view === "board") {
       load();
     }
+    document.dispatchEvent(new Event("dash-view"));
   }
 
   function initialView() {
     if (location.hash === "#board") {
       return "board";
+    }
+    if (location.hash.startsWith("#history")) {
+      return "history";
     }
     try {
       return localStorage.getItem("headwork-view") === "board" && location.hash === "" ? "board" : "graph";
@@ -519,6 +526,13 @@
     box.append(head);
     box.append(chip("epic · " + epic.item.status.replace("_", " "), "status-" + epic.item.status));
     epic.counts.forEach((entry) => box.append(chip(entry.count + " " + entry.status.replace("_", " "), "status-" + entry.status)));
+    if (epic.counts.some((entry) => entry.status === "done" || entry.status === "cancelled")) {
+      const link = make("button", "chip link", "finished in History");
+      link.type = "button";
+      link.title = "the done and cancelled children of this epic";
+      link.addEventListener("click", () => showHistory({ epic: String(epic.item.id) }));
+      box.append(link);
+    }
     if (epic.tokens) {
       box.append(chip(short(epic.tokens), "tokens", "tokens its children's tasks spent"));
     }
@@ -534,6 +548,34 @@
     taskChips({ task: task }, chips);
     element.append(chips);
     return element;
+  }
+
+  function showHistory(filters) {
+    document.dispatchEvent(new CustomEvent("dash-open-history", { detail: filters }));
+  }
+
+  function finishedStrip(text) {
+    const recent = (board.recent || []).filter((entry) => matches(entry, text));
+    const box = make("details", "kb-strip kb-finished");
+    const total = board.recent_total || recent.length;
+    box.append(make("summary", "", "Finished in the last 2 days (" + total + ")"));
+    const row = make("div", "kb-strip-cards");
+    recent.forEach((entry) => {
+      const card = renderCard({ item: entry.item }, board.today);
+      card.append(make("div", "kb-note", "finished " + entry.finished));
+      row.append(card);
+    });
+    if (board.recent_error) {
+      row.append(make("span", "note", "cannot read the finished items: " + board.recent_error));
+    } else if (!recent.length) {
+      row.append(make("span", "note", "nothing finished lately"));
+    }
+    const all = make("button", "chip link", "all in History");
+    all.type = "button";
+    all.addEventListener("click", () => showHistory({}));
+    row.append(all);
+    box.append(row);
+    return box;
   }
 
   function strip(text) {
@@ -563,9 +605,6 @@
   function ordered(column) {
     if (column.groups.length) {
       return [].concat(...column.groups.map((group) => group.cards));
-    }
-    if (column.key === "done") {
-      return column.cards;
     }
     return column.cards
       .slice()
@@ -672,19 +711,16 @@
     root.replaceChildren();
     root.append(toolbar());
     root.append(strip(text));
+    root.append(finishedStrip(text));
     const heads = make("div", "kb-heads");
     const titles = make("div", "kb-grid");
     const caprow = make("div", "kb-grid");
     for (const column of board.columns) {
       const set = sets[column.key];
       const head = make("div", "kb-head status-" + column.key);
-      const hidden = set.hidden + column.more;
       const notes = [];
-      if (column.cancelled) {
-        notes.push(column.cancelled + " cancelled");
-      }
-      if (hidden) {
-        notes.push(hidden + " hidden");
+      if (set.hidden) {
+        notes.push(set.hidden + " hidden");
       }
       head.append(make("span", "kb-name", COLUMNS[column.key] + " "), make("span", "kb-count", String(column.count)));
       if (notes.length) {
@@ -774,5 +810,7 @@
   searchInput.addEventListener("input", render);
   graphButton.addEventListener("click", () => setView("graph"));
   boardButton.addEventListener("click", () => setView("board"));
+  historyButton.addEventListener("click", () => setView("history"));
+  document.addEventListener("dash-open-history", () => setView("history"));
   setView(initialView());
 })();

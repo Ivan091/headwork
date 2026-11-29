@@ -17,7 +17,10 @@ use anyhow::{Context, Result, anyhow, bail};
 use headwork_core::backlog::{BacklogItem, BacklogOwner, ItemStatus};
 use headwork_core::digest::waiting_items;
 use headwork_core::graph::{Edge, Node, Shape, task_node};
-use headwork_store::{BacklogFilter, SpendOf, Store, TaskId};
+use headwork_store::{
+    BacklogFilter, HISTORY_LIMIT_MAX, HistoryCursor, HistoryFilter, HistoryPage, SpendOf, Store,
+    TaskId,
+};
 
 use crate::ops::dash_write::{self, WriteHeaders, WritePath, Writes};
 use crate::ops::install::Stamp;
@@ -103,6 +106,16 @@ pub const ASSETS: &[Asset] = &[
         body: include_str!("../../../../dash/kanban.css"),
     },
     Asset {
+        path: "/history.js",
+        content_type: "text/javascript; charset=utf-8",
+        body: include_str!("../../../../dash/history.js"),
+    },
+    Asset {
+        path: "/history.css",
+        content_type: "text/css; charset=utf-8",
+        body: include_str!("../../../../dash/history.css"),
+    },
+    Asset {
         path: "/token.js",
         content_type: "text/javascript; charset=utf-8",
         body: include_str!("../../../../dash/token.js"),
@@ -136,10 +149,12 @@ pub enum Route {
     Gates,
     /// The backlog and the ids waiting on the user: `/api/backlog?state=&project=&owner=`.
     Backlog(BacklogQuery),
-    /// The kanban board: `/api/kanban?project=&done=<n>`.
+    /// The kanban board: `/api/kanban?project=&recent_days=<n>`.
     Kanban(KanbanQuery),
     /// What the Review panel shows for an item: `/api/items/<id>/analysis`.
     Analysis(i64),
+    /// The finished items, newest first, in pages: `/api/history?project=&epic=&outcome=&from=&to=&q=&after=&limit=`.
+    History(HistoryQuery),
     /// Server-sent events: a `change` naming the newest event id whenever the log grows: `/api/stream`.
     Stream,
     /// A backlog write: `POST` to a path of [`WritePath`], answered by [`Writes::answer`].
@@ -154,26 +169,36 @@ pub enum Route {
     BadRequest(String),
 }
 
-/// What `/api/kanban` is asked for: one project, and how many Done cards.
+/// What `/api/kanban` is asked for: one project, and how many days the Finished strip looks back.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct KanbanQuery {
     /// Only this project.
     pub project: Option<String>,
-    /// How many Done cards to show.
-    pub done: usize,
+    /// Items finished within this many days are on the Finished strip.
+    pub recent_days: u32,
 }
 
 impl Default for KanbanQuery {
     fn default() -> Self {
         Self {
             project: None,
-            done: headwork_core::backlog::DONE_KEPT,
+            recent_days: RECENT_DAYS,
         }
     }
 }
 
-/// The most Done cards `/api/kanban` shows.
-const DONE_MAX: usize = 1000;
+/// The days the Finished strip looks back by default.
+const RECENT_DAYS: u32 = 2;
+
+/// The most days the Finished strip may look back.
+const RECENT_DAYS_MAX: u32 = 30;
+
+/// What `/api/history` is asked for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HistoryQuery {
+    /// The filters and the page.
+    pub filter: HistoryFilter,
+}
 
 /// What `/api/backlog` is asked for: the items of some statuses (the open ones by default, every status when empty), of one
 /// project and one owner.
@@ -327,6 +352,9 @@ pub fn route(method: &str, url: &str, host: Option<&str>, port: u16) -> Route {
             Ok(_) | Err(_) => Route::BadRequest("an item id and no parameters".to_owned()),
         };
     }
+    if path == "/api/history" {
+        return history_query(query).map_or_else(Route::BadRequest, Route::History);
+    }
     if path == "/api/stream" {
         return Route::Stream;
     }
@@ -380,19 +408,77 @@ fn kanban_query(query: &str) -> Result<KanbanQuery, String> {
         match key {
             "project" if !value.is_empty() => found.project = Some(value),
             "project" => {}
-            "done" => {
-                found.done = value
-                    .parse::<usize>()
+            "recent_days" => {
+                found.recent_days = value
+                    .parse::<u32>()
                     .ok()
-                    .filter(|count| (1..=DONE_MAX).contains(count))
+                    .filter(|days| (1..=RECENT_DAYS_MAX).contains(days))
                     .ok_or_else(|| {
-                        format!("`done` is not a count from 1 to {DONE_MAX}: {value}")
+                        format!("`recent_days` is not a count from 1 to {RECENT_DAYS_MAX}: {value}")
                     })?;
             }
             other => return Err(format!("unknown parameter `{other}`")),
         }
     }
     Ok(found)
+}
+
+fn history_date(key: &str, value: &str) -> Result<Option<String>, String> {
+    if value.is_empty() {
+        return Ok(None);
+    }
+    headwork_core::backlog::BacklogDate::parse(value)
+        .map(|date| Some(date.to_string()))
+        .map_err(|_| format!("`{key}` is not a date YYYY-MM-DD: {value}"))
+}
+
+fn history_query(query: &str) -> Result<HistoryQuery, String> {
+    let mut filter = HistoryFilter::default();
+    for pair in query.split('&').filter(|pair| !pair.is_empty()) {
+        let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
+        let value = decode(value).ok_or_else(|| format!("`{key}` does not decode"))?;
+        match key {
+            "project" if !value.is_empty() => filter.project = Some(value),
+            "epic" if !value.is_empty() => {
+                filter.epic = Some(
+                    value
+                        .parse::<i64>()
+                        .ok()
+                        .filter(|id| *id > 0)
+                        .ok_or_else(|| format!("`epic` is not an item id: {value}"))?,
+                );
+            }
+            "outcome" => {
+                filter.outcome = match value.as_str() {
+                    "" | "all" => None,
+                    "done" => Some(ItemStatus::Done),
+                    "cancelled" => Some(ItemStatus::Cancelled),
+                    _ => return Err(format!("`outcome` is done, cancelled or all: {value}")),
+                };
+            }
+            "from" => filter.from = history_date(key, &value)?,
+            "to" => filter.to = history_date(key, &value)?,
+            "q" if !value.is_empty() => filter.text = Some(value),
+            "after" if !value.is_empty() => {
+                filter.after = Some(
+                    HistoryCursor::parse(&value)
+                        .ok_or_else(|| format!("`after` is not a cursor: {value}"))?,
+                );
+            }
+            "limit" => {
+                filter.limit = value
+                    .parse::<usize>()
+                    .ok()
+                    .filter(|count| (1..=HISTORY_LIMIT_MAX).contains(count))
+                    .ok_or_else(|| {
+                        format!("`limit` is not a count from 1 to {HISTORY_LIMIT_MAX}: {value}")
+                    })?;
+            }
+            "project" | "epic" | "q" | "after" => {}
+            other => return Err(format!("unknown parameter `{other}`")),
+        }
+    }
+    Ok(HistoryQuery { filter })
 }
 
 fn kanban_answer(db: &Path, query: &KanbanQuery) -> Result<headwork_core::kanban::Kanban> {
@@ -416,9 +502,14 @@ fn kanban_answer(db: &Path, query: &KanbanQuery) -> Result<headwork_core::kanban
         &waiting,
         &headwork_core::kanban::Options {
             project: query.project.clone(),
-            done: query.done,
+            recent_days: query.recent_days,
         },
     )
+}
+
+fn history_answer(db: &Path, query: &HistoryQuery) -> Result<HistoryPage> {
+    let store = Store::open_read_only(db)?;
+    Ok(store.backlog_history(&query.filter)?)
 }
 
 fn backlog_query(query: &str) -> Result<BacklogQuery, String> {
@@ -638,6 +729,10 @@ pub fn answer(db: &Path, route: &Route) -> Answer {
         Route::Analysis(id) => match super::dash_analysis::analysis(db, *id) {
             Ok(Some(reply)) => Answer::json(200, &reply),
             Ok(None) => Answer::error(404, "no such item"),
+            Err(error) => Answer::error(500, &format!("{error:#}")),
+        },
+        Route::History(query) => match history_answer(db, query) {
+            Ok(page) => Answer::json(200, &page),
             Err(error) => Answer::error(500, &format!("{error:#}")),
         },
         Route::Stream => Answer::error(500, "the stream is served by its own thread"),
@@ -1901,17 +1996,23 @@ mod tests {
             Route::Kanban(KanbanQuery::default())
         );
         assert_eq!(
-            route("GET", "/api/kanban?project=me-sim&done=5", host, 8740),
+            route(
+                "GET",
+                "/api/kanban?project=me-sim&recent_days=5",
+                host,
+                8740
+            ),
             Route::Kanban(KanbanQuery {
                 project: Some("me-sim".to_owned()),
-                done: 5,
+                recent_days: 5,
             })
         );
         for bad in [
             "/api/kanban?x=1",
-            "/api/kanban?done=0",
-            "/api/kanban?done=abc",
-            "/api/kanban?done=5000",
+            "/api/kanban?recent_days=0",
+            "/api/kanban?recent_days=abc",
+            "/api/kanban?recent_days=5000",
+            "/api/kanban?done=5",
         ] {
             assert!(
                 matches!(route("GET", bad, host, 8740), Route::BadRequest(_)),
@@ -1923,6 +2024,201 @@ mod tests {
             Route::MethodNotAllowed
         );
         assert_eq!(route("GET", "/api/kanban", None, 8740), Route::BadHost);
+    }
+
+    #[test]
+    fn the_history_route_takes_its_filters_and_page_and_is_get_only() {
+        let host = Some("127.0.0.1:8740");
+        assert_eq!(
+            route("GET", "/api/history", host, 8740),
+            Route::History(HistoryQuery {
+                filter: HistoryFilter::default()
+            })
+        );
+        let full = route(
+            "GET",
+            concat!(
+                "/api/history?project=me-sim&epic=250&outcome=cancelled&from=2026-11-01&to=2026-11-30",
+                "&q=pull%20request&after=2026-11-29:42&limit=10"
+            ),
+            host,
+            8740,
+        );
+        let wanted = HistoryFilter {
+            project: Some("me-sim".to_owned()),
+            epic: Some(250),
+            outcome: Some(ItemStatus::Cancelled),
+            from: Some("2026-11-01".to_owned()),
+            to: Some("2026-11-30".to_owned()),
+            within_days: None,
+            text: Some("pull request".to_owned()),
+            after: HistoryCursor::parse("2026-11-29:42"),
+            limit: 10,
+        };
+        assert_eq!(full, Route::History(HistoryQuery { filter: wanted }));
+        for bad in [
+            "/api/history?x=1",
+            "/api/history?epic=0",
+            "/api/history?epic=abc",
+            "/api/history?outcome=open",
+            "/api/history?from=yesterday",
+            "/api/history?to=2026-13-40",
+            "/api/history?after=nonsense",
+            "/api/history?limit=0",
+            "/api/history?limit=201",
+        ] {
+            assert!(
+                matches!(route("GET", bad, host, 8740), Route::BadRequest(_)),
+                "{bad}"
+            );
+        }
+        assert_eq!(
+            route("POST", "/api/history", host, 8740),
+            Route::MethodNotAllowed
+        );
+        assert_eq!(route("GET", "/api/history", None, 8740), Route::BadHost);
+    }
+
+    #[test]
+    fn the_history_answer_pages_finished_items_and_the_board_strip_lists_the_recent_ones() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("state.db");
+        let mut store = Store::open(&db).unwrap();
+        let mut ids = Vec::new();
+        for text in ["one", "two", "three"] {
+            let item = store
+                .add_backlog_item(
+                    &headwork_core::backlog::BacklogDraft {
+                        project: "demo".to_owned(),
+                        section: None,
+                        text: text.to_owned(),
+                        notes: Vec::new(),
+                        status: headwork_core::backlog::BacklogStatus::Backlog,
+                        owner: BacklogOwner::User,
+                        added: None,
+                        not_before: None,
+                        due: None,
+                        done_on: None,
+                        done_note: None,
+                    },
+                    headwork_core::Actor::User,
+                )
+                .unwrap();
+            ids.push(item.id);
+        }
+        for (id, target) in [
+            (ids[0], headwork_core::backlog::Target::Done),
+            (ids[1], headwork_core::backlog::Target::Cancelled),
+        ] {
+            store
+                .move_backlog_item(
+                    id,
+                    &headwork_store::BacklogMove::new(
+                        target,
+                        headwork_core::backlog::BacklogActor::User,
+                        headwork_core::Actor::User,
+                        true,
+                    ),
+                )
+                .unwrap();
+        }
+        drop(store);
+        let first = answer(
+            &db,
+            &route("GET", "/api/history?limit=1", Some("127.0.0.1:8740"), 8740),
+        );
+        assert_eq!(
+            first.status,
+            200,
+            "{}",
+            String::from_utf8_lossy(&first.body)
+        );
+        let body: serde_json::Value = serde_json::from_slice(&first.body).unwrap();
+        assert_eq!(body["total"], 2, "two finished");
+        assert_eq!(
+            body["items"].as_array().unwrap().len(),
+            1,
+            "one on the page"
+        );
+        assert_eq!(
+            body["items"][0]["item"]["id"], ids[1],
+            "the cancelled one is newest"
+        );
+        let cursor = body["next"].as_str().unwrap().to_owned();
+        let second = answer(
+            &db,
+            &route(
+                "GET",
+                &format!("/api/history?limit=1&after={cursor}"),
+                Some("127.0.0.1:8740"),
+                8740,
+            ),
+        );
+        let body: serde_json::Value = serde_json::from_slice(&second.body).unwrap();
+        assert_eq!(body["items"][0]["item"]["id"], ids[0], "the next page");
+        assert!(body["next"].is_null(), "the end");
+        let board = answer(&db, &Route::Kanban(KanbanQuery::default()));
+        let board: serde_json::Value = serde_json::from_slice(&board.body).unwrap();
+        assert_eq!(board["recent_total"], 2, "both finished today");
+        assert_eq!(board["recent"].as_array().unwrap().len(), 2);
+        let on_board: usize = board["columns"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|column| column["cards"].as_array().unwrap().len())
+            .sum();
+        assert_eq!(on_board, 1, "only the open item is a card");
+    }
+
+    #[test]
+    fn the_history_tab_is_a_page_view_that_writes_text_only_and_reopens_through_the_write_route() {
+        let find = |path: &str| ASSETS.iter().find(|asset| asset.path == path).unwrap().body;
+        let script = find("/history.js");
+        for banned in [
+            "innerHTML",
+            "outerHTML",
+            "insertAdjacentHTML",
+            "document.write",
+            "eval(",
+        ] {
+            assert!(!script.contains(banned), "history.js uses {banned}");
+        }
+        for needle in [
+            r#"headworkWrite("/api/items/" + encodeURIComponent(String(row.item.id)) + "/reopen""#,
+            "window.headworkCanWrite()",
+            r#"fetch("/api/history?" + "#,
+            "location.hash",
+            r#"rel = "noopener noreferrer""#,
+            r#""hs-row kind-" + item.status"#,
+        ] {
+            assert!(script.contains(needle), "history.js lacks {needle}");
+        }
+        assert!(
+            !script.contains("method:"),
+            "the tab writes through token.js only"
+        );
+        let css = find("/history.css").replace("\r\n", "\n");
+        for rule in [
+            ".hs-row.kind-done {\n  border-left-color: var(--blue);",
+            ".hs-row.kind-cancelled {\n  border-left-color: var(--violet);",
+            ".hs-row.kind-cancelled .hs-text {\n  text-decoration: line-through;",
+        ] {
+            assert!(css.contains(rule), "history.css lacks {rule}");
+        }
+        let page = ASSETS[0].body;
+        assert!(page.contains(r#"id="view-history""#), "the History button");
+        assert!(page.contains(r#"id="history""#), "the History pane");
+        assert!(page.contains("/history.css"), "the page loads history.css");
+        assert!(
+            page.find("/kanban.js").unwrap() < page.find("/history.js").unwrap(),
+            "history.js loads after kanban.js"
+        );
+        let board = find("/kanban.js");
+        assert!(
+            board.contains("Finished in the last 2 days"),
+            "the Finished strip"
+        );
+        assert!(!board.contains("Done / cancelled"), "no merged Done column");
     }
 
     #[test]
@@ -1957,7 +2253,12 @@ mod tests {
             String::from_utf8_lossy(&reply.body)
         );
         let body: serde_json::Value = serde_json::from_slice(&reply.body).unwrap();
-        assert_eq!(body["columns"].as_array().unwrap().len(), 6, "six columns");
+        assert_eq!(body["columns"].as_array().unwrap().len(), 5, "five columns");
+        assert_eq!(
+            body["recent"].as_array().unwrap().len(),
+            0,
+            "nothing finished"
+        );
         assert_eq!(body["columns"][0]["count"], 1, "one backlog item");
         assert_eq!(body["lanes"][0]["key"], "project:demo", "lane");
         assert_eq!(
@@ -1978,7 +2279,6 @@ mod tests {
             r#"groupByEpic ? "lane" : "project_lane""#,
             "const DEFAULT_CAP = 10;",
             r#""show all""#,
-            r#"done: "Done / cancelled""#,
             r#""epic-chip epic-c" + tag.color"#,
             r#"" hidden""#,
         ] {
@@ -2013,7 +2313,7 @@ mod tests {
             ".kb-card.kind-cancelled .kb-text {\n  text-decoration: line-through;",
             "#board .chip.kind-done {\n  color: var(--blue);",
             "#board .chip.kind-cancelled {\n  color: var(--violet);",
-            "grid-template-columns: repeat(6, minmax(220px, 1fr));",
+            "grid-template-columns: repeat(5, minmax(220px, 1fr));",
         ] {
             assert!(
                 css.replace("\r\n", "\n").contains(rule),

@@ -1,0 +1,115 @@
+body[data-view="history"] #graph,
+body[data-view="history"] #board,
+body[data-view="history"] #timeline,
+body[data-view="history"] #scope,
+body[data-view="history"] #layout,
+body[data-view="history"] #fit,
+body[data-view="history"] #legend-toggle,
+body[data-view="history"] #unfocus,
+body[data-view="history"] #gates-toggle,
+body[data-view="history"] #backlog-toggle,
+body[data-view="history"] #search,
+body[data-view="history"] header label,
+body[data-view="history"] #focus,
+body[data-view="history"] #replay-task {
+  display: none;
+}
+
+#history {
+  display: none;
+}
+
+body[data-view="history"] #history {
+  display: block;
+  flex: 1;
+  min-width: 0;
+  overflow: auto;
+  padding: 10px 14px;
+  font-size: 13px;
+}
+
+.hs-form {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+  align-items: center;
+}
+
+.hs-count {
+  color: var(--muted);
+}
+
+.hs-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-width: 980px;
+}
+
+.hs-row {
+  padding: 6px 10px;
+  border: 1px solid var(--line);
+  border-left: 4px solid var(--line);
+  border-radius: 6px;
+  background: var(--surface);
+}
+
+.hs-row.nested {
+  margin-left: 28px;
+}
+
+.hs-row.kind-done {
+  border-left-color: var(--blue);
+}
+
+.hs-row.kind-cancelled {
+  border-left-color: var(--violet);
+}
+
+.hs-row.kind-cancelled .hs-text {
+  text-decoration: line-through;
+}
+
+.hs-id {
+  color: var(--muted);
+}
+
+.hs-chips,
+.hs-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+  margin-top: 4px;
+}
+
+.hs-chips .chip {
+  padding: 0 6px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  font-size: 11px;
+}
+
+.hs-chips .chip.kind-done {
+  color: var(--blue);
+  border-color: var(--blue);
+}
+
+.hs-chips .chip.kind-cancelled {
+  color: var(--violet);
+  border-color: var(--violet);
+}
+
+.hs-note {
+  margin-top: 4px;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+.hs-result {
+  color: var(--muted);
+}
+
+.hs-more {
+  margin: 10px 0;
+}

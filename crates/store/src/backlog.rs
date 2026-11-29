@@ -72,7 +72,7 @@ pub const EVENT_BACKLOG_EXPORTED: &str = "backlog-exported";
 
 const TODAY: &str = "date('now', 'localtime')";
 
-const COLUMNS: &str = "t.id, t.project, t.section, t.text, t.notes, t.status, t.owner, t.added, t.not_before, t.due, \
+pub(crate) const COLUMNS: &str = "t.id, t.project, t.section, t.text, t.notes, t.status, t.owner, t.added, t.not_before, t.due, \
                        t.done_on, t.done_note, t.task_id, k.project, k.slug, k.state, t.position, t.blocked_reason, \
                        t.blocked_note, t.status_before_block, t.kind, t.parent_id";
 
@@ -228,7 +228,7 @@ pub struct BacklogFile {
     pub configured_at: Option<String>,
 }
 
-struct RawBacklogItem {
+pub(crate) struct RawBacklogItem {
     id: i64,
     project: String,
     section: Option<String>,
@@ -246,7 +246,7 @@ struct RawBacklogItem {
 }
 
 impl RawBacklogItem {
-    fn read(row: &Row<'_>) -> rusqlite::Result<Self> {
+    pub(crate) fn read(row: &Row<'_>) -> rusqlite::Result<Self> {
         let task_id: Option<i64> = row.get(12)?;
         let task = match task_id {
             Some(id) => Some((id, row.get(13)?, row.get(14)?, row.get(15)?)),
@@ -270,7 +270,7 @@ impl RawBacklogItem {
         })
     }
 
-    fn into_backlog_item(self, conn: &Connection) -> Result<BacklogItem, StoreError> {
+    pub(crate) fn into_backlog_item(self, conn: &Connection) -> Result<BacklogItem, StoreError> {
         let id = self.id;
         let mut item = self.parse().map_err(|source| StoreError::BadBacklogRow {
             id,

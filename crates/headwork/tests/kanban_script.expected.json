@@ -21,8 +21,7 @@
             "Analyzing",
             "Review",
             "In progress",
-            "Blocked",
-            "Done / cancelled"
+            "Blocked"
         ],
         "readOnlyButtons": [
             "Open the review",

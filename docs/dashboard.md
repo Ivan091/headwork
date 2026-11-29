@@ -141,7 +141,8 @@ All `GET`, JSON, read only (the writes are in section 8a):
 | `/api/gates` | the cpu and gpu slots, holders and waiters, read from the slot folders |
 | `/api/backlog?status=&project=&owner=` | the backlog items (status `open` by default: backlog, in progress and blocked; or one status, or `all`; the old `state` with `dropped` for cancelled is read for one release), each with `status`, `blocked_reason`, `blocked_note` and `status_before_block`, `waiting`: the ids of the open items that wait on the user by the "Needs you" digest's own rule (`core::digest::waiting_items`), and `today`; the page's read-only backlog drawer polls it every 30 s while open |
 | `/api/items/<id>/analysis` | what the Review panel shows for an item (section 7b): the item, its children with their plan rows, why it is blocked, its analyzer and the plan file's text; 404 for no such item; `GET` only |
-| `/api/kanban?project=&done=<n>` | the kanban board (section 7a): six columns (`backlog`, `analyzing`, `review`, `in_progress`, `blocked`, `done`; the `done` column holds the done and the cancelled items, told apart by each card's `item.status`), each with its `key`, `count` and `cards`; Analyzing and In progress hold `groups` by the linked task's rolled-up status (`needs-you`, `working`, `in-review`, `merged`, `queued`, `paused`, `planned`, `no-task`); a card is the item as `/api/backlog` serialises it plus its `lane` (epic grouping), `project_lane`, `waiting`, `held`, `drift`, `analyzer`, `analysis_ready`, `planned` and `task` (id, state, status, model, effort, review, open pull requests, parts, tokens, estimate, findings, `waiting_for`, `silent`); also `epics` (every epic with its `color`), `lanes` (one per project, and one per epic: `epic` holds the epic item, its children's `counts` by status and their summed `tokens`; an epic is a lane, not a card, and a card's `lane` is `epic:<id>` while its epic exists), a card's `deps` (`id` and `status` of each item it waits on), `waiting` (the digest's ids), `unlinked` (live tasks no item links) and `today`; `done` (default 20, at most 1000) cuts the Done / cancelled column to that many done cards (newest `done_on` first) and that many cancelled ones (newest id first), `more` counts the rest and `cancelled` counts every cancelled item; `GET` only, no store write, no replay |
+| `/api/kanban?project=&recent_days=<n>` | the kanban board (section 7a): five columns (`backlog`, `analyzing`, `review`, `in_progress`, `blocked`; done and cancelled items are no cards), each with its `key`, `count` and `cards`; Analyzing and In progress hold `groups` by the linked task's rolled-up status (`needs-you`, `working`, `in-review`, `merged`, `queued`, `paused`, `planned`, `no-task`); a card is the item as `/api/backlog` serialises it plus its `lane` (epic grouping), `project_lane`, `waiting`, `held`, `drift`, `analyzer`, `analysis_ready`, `planned` and `task` (id, state, status, model, effort, review, open pull requests, parts, tokens, estimate, findings, `waiting_for`, `silent`); also `epics` (every epic with its `color`), `lanes` (one per project, and one per epic: `epic` holds the epic item, its children's `counts` by status, done and cancelled included, and their summed `tokens`; an epic is a lane, not a card, and a card's `lane` is `epic:<id>` while its epic exists), a card's `deps` (`id` and `status` of each item it waits on), `waiting` (the digest's ids), `unlinked` (live tasks no item links), `today`, and `recent`: the items finished within `recent_days` (default 2, 1 to 30, today counting as the first), newest first, at most 12, each `{item, finished}`, with `recent_total` counting all of them and `recent_error` set when the store could not read them; `GET` only, no store write, no replay |
+| `/api/history?project=&epic=&outcome=&from=&to=&q=&after=&limit=` | the finished items, `done` and `cancelled`, newest finish first (section 7c): `{items, next, total}`, each item `{item, finished, children}` with `item` as `/api/backlog` serialises it; `outcome` is `done`, `cancelled` or `all`; `epic` keeps the children of that epic; `from` and `to` are `YYYY-MM-DD`; `q` is a case-insensitive text found in `#id`, text, done note or task name; `after` is the `next` of the page before; `limit` is 1 to 200 (default 50); `total` counts every match whatever the page; `GET` only, read only |
 
 **Live:** the page opens `/api/stream`; the server polls the `events` table every second for ids above the last one it
 sent (cheap: the primary key) and pushes the mapped changes. A dropped stream falls back to polling `/api/events`.
@@ -176,7 +177,7 @@ messages pulse and nodes appear in the order they happened.
 
 ## 7a. The board
 
-`graph | board` buttons at the left of the header switch the page between the graph and the kanban board (`#board` in
+`graph | board | history` buttons at the left of the header switch the page between the graph, the kanban board and the History tab (`#board` in
 the URL, remembered in localStorage). The board reads the store only; its buttons (section 7b) write through the token-guarded routes of section 8a. Its code is `core/src/kanban.rs`
 (pure: items, tasks and the waiting ids in, columns out), `ops/kanban.rs` (the facts from the read-only store and the
 status lines of `ops/status.rs`) and the page files `dash/kanban.js` and `dash/kanban.css`; `app.js` only dispatches a
@@ -184,11 +185,7 @@ status lines of `ops/status.rs`) and the page files `dash/kanban.js` and `dash/k
 
 - **Columns** are the stages of the idea flow, in this order (`key`): Backlog (`backlog`: the open items nobody sent onward;
   the Backlog tab, phase F4, will take them over), Analyzing (`analyzing`), Review (`review`), In progress (`in_progress`),
-  Blocked (`blocked`) and one Done / cancelled column (`done`: the newest 20 done cards by `done_on`, then the newest 20
-  cancelled ones, the rest counted ("older not shown"), the header also giving the cancelled count; phase F7 replaces it
-  by the History tab). A done card has a blue edge and a `✓ done` badge; a cancelled card a violet edge and tint, a
-  struck-through title and a `✕ cancelled` badge, so the two never rest on colour alone (both colours from the page's dark
-  and light palettes). Held items (a future `not_before`) are dimmed and sorted last. `core::kanban::stage_of` puts a card
+  Blocked (`blocked`). There is no Done / cancelled column: an item that finishes leaves the columns at once. Under the Needs you strip a collapsed "Finished in the last 2 days (N)" strip lists those items as small cards (a blue edge and a `✓ done` badge, or a violet edge, a struck-through title and a `✕ cancelled` badge, so the two never rest on colour alone; at most 12, newest first) with a link "all in History", so a merge the user just watched does not vanish without a trace. In an epic lane the done and cancelled children are no cards either: the lane header counts them (`3 done, 1 cancelled`) and links to the History tab filtered by the epic. Held items (a future `not_before`) are dimmed and sorted last. `core::kanban::stage_of` puts a card
   in its column from its stored status, so no store change is needed (`docs/decisions/2026-11-29-board-columns.md`):
   - **Analyzing**: in progress, and its linked task is its analyzer (a `backlog-moved` event of kind `analyze` names the
     task; `Store::is_analyzer`). Grouped like In progress (Working, Queued, ...).
@@ -203,7 +200,7 @@ status lines of `ops/status.rs`) and the page files `dash/kanban.js` and `dash/k
   Paused, Planned, No task (an in progress item whose task is gone or over: the card is marked as drift).
 - **Lanes** are projects by default: a card sits in its project's lane (`project_lane`). The toolbar switch "group by epic" (off by default, kept in the page only) swaps them for the epic lanes: an epic's lane (`lane`, `epic:<id>`) holds its children (whatever their project) in the column of their own status, under a header with the epic's status, its children's count per status and the tokens their tasks spent. An epic is no card. The header's project filter narrows the board to one project, keeping the epic lane of a child it shows. When a card has dependencies it shows `after #12 done, #14 backlog` (highlighted while one is open). The search box filters cards by id, text or task name. The graph's task panel lists the item (`#id · status`) the task works on.
 - **Epic colours**: `epics` lists every epic with a `color` (0 to 11): its rank by id among all epics, round a twelve-colour palette (`--epic-N` in `kanban.css`, a lighter set in dark mode, apart from the done blue, the cancelled violet and the status colours), so a colour never changes while no earlier epic appears (`docs/decisions/2026-11-28-kanban-epic-colors.md`). Each child card carries a chip `#id name` with a coloured dot (tooltip: the epic) and a coloured top edge; the epic's lane header takes the same colour; cards with no epic have none. A legend of the chips sits in the toolbar. Colour is never the only cue: the chip names the epic.
-- **Cap**: each column shows at most 10 cards (`DEFAULT_CAP`), whatever the lanes or the grouping: Backlog and Blocked with the cards waiting on you first, held last, then newest id first; In progress in its group order; Done and cancelled as served. The header stays one line (`Backlog 25 · 15 hidden`, the full text in its tooltip) and a row under it offers `show 10 more`, `show all` and, once raised, `show 10`. The choice is per column, kept in the page and gone on reload. The Done and cancelled column keeps its server trim (20 of each) with the cap on top.
+- **Cap**: each column shows at most 10 cards (`DEFAULT_CAP`), whatever the lanes or the grouping: Backlog and Blocked with the cards waiting on you first, held last, then newest id first; In progress in its group order. The header stays one line (`Backlog 25 · 15 hidden`, the full text in its tooltip) and a row under it offers `show 10 more`, `show all` and, once raised, `show 10`. The choice is per column, kept in the page and gone on reload.
 - **Needs you strip** at the top: the cards in the Needs you group and the items the digest says wait on the user
   (`core::digest::waiting_items`), each card once.
 - **Cards** show the id, text, owner, dates, the block reason and, for a linked task, a task chip (opens the shared side
@@ -235,6 +232,31 @@ the board.
 | Review panel, another decision | Unblock | `POST /api/items/<id>/unblock` | no |
 | Blocked `task_lost`, `partial` | Retry, Re-analyze | `retry`, `reanalyze` | no |
 | Blocked `event` | Unblock | `POST /api/items/<id>/unblock` | no |
+
+## 7c. The History tab
+
+The third view, `history` (`#history` in the URL), lists every item in `done` or `cancelled`, newest finish first. Its code is
+`Store::backlog_history` (`store/src/history.rs`, the filters and the keyset in one SQL query, so a long history is never
+loaded whole), `/api/history` in `ops/dash.rs` and the page files `dash/history.js` and `dash/history.css`.
+
+- **Finish time**: the item's `done_on`, stamped on a done and on a cancelled move alike (the local date of its last update when
+  it is missing); no column is added, no migration.
+- **Rows** show `#id`, the text (struck through when cancelled), a `✓ done` chip with a blue edge or a `✕ cancelled` chip with
+  a violet edge, the finish date, the project, `in epic #N`, the linked task's name and the done note, with each URL in it a link
+  (opened in a new tab with `noopener`). Colour is never the only cue: the chip names the outcome.
+- **Epics**: an epic row has a button `show N children` that loads its finished children (`epic=<id>`, their own outcomes) under
+  it. Without an epic or text filter, the children of a finished epic are left out of the list, because their epic row holds
+  them; the children of an epic that is still open are listed with an `in epic #N` chip.
+- **Filters**: outcome, epic, from and to dates, a text box, and the header's project select; "clear filters" resets them. They
+  live in the URL hash (`#history&epic=250&outcome=done&from=2026-11-01`), so a view can be bookmarked. The board's epic lane
+  and its Finished strip open the tab with their filter through the `dash-open-history` event.
+- **Paging**: 50 rows a page and a `load more` button; the cursor is the last row's `<finish date>:<id>`, so a page is never
+  repeated or skipped while items finish meanwhile.
+- **Reopen**: a button on every row, shown only when the page holds the write token (section 8a). It sends
+  `POST /api/items/<id>/reopen` with the token and its header through `headworkWrite`, as the user; the item goes back to the
+  Backlog and the list reloads. A refusal is shown in the row.
+- **Live**: on the stream's `change` line the first page reloads, at most once a second, and only while the tab is shown and no
+  further page was loaded.
 
 ## 8. Security
 

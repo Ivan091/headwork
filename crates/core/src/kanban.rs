@@ -1,11 +1,12 @@
 //! The kanban board of the dashboard (`docs/dashboard.md`, section 6a): backlog items and the tasks that work on them in,
 //! columns, groups and lanes out.
 //!
-//! Columns are the stages an item passes (`docs/dashboard.md`, section 6a): Backlog, Analyzing (in progress under its
+//! Columns are the open stages an item passes (`docs/dashboard.md`, section 6a): Backlog, Analyzing (in progress under its
 //! analyzer), Review (blocked on a decision, an analysis ready among them), In progress (with the Planned children of a
-//! started epic), Blocked, and Done with Cancelled merged (`status` Done, its cards told apart by their item status).
-//! [`stage_of`] puts a card in its column. The tasks' statuses nest inside Analyzing and In progress as groups, in the
-//! order the user should look at them. [`build`] is pure: facts in, board out.
+//! started epic) and Blocked. Done and cancelled items are no cards: they leave the board for the History tab and, for
+//! two days, the Finished strip ([`Kanban::recent`]). [`stage_of`] puts a card in its column. The tasks' statuses nest
+//! inside Analyzing and In progress as groups, in the order the user should look at them. [`build`] is pure: facts in,
+//! board out.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -92,17 +93,26 @@ pub struct TaskCard {
 pub struct Options {
     /// Only this project.
     pub project: Option<String>,
-    /// How many Done cards and how many Cancelled cards to show in the merged column, the newest first.
-    pub done: usize,
+    /// How many days the Finished strip looks back, counting today as the first; the caller reads the strip from the store.
+    pub recent_days: u32,
 }
 
 impl Default for Options {
     fn default() -> Self {
         Self {
             project: None,
-            done: crate::backlog::DONE_KEPT,
+            recent_days: 2,
         }
     }
+}
+
+/// An item that finished lately, for the Finished strip under the board.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Finished {
+    /// The item, done or cancelled.
+    pub item: BacklogItem,
+    /// The day it finished, `YYYY-MM-DD`.
+    pub finished: String,
 }
 
 /// One dependency of a card: the item it waits on and where that item stands.
@@ -200,10 +210,6 @@ pub struct Column {
     pub cards: Vec<Card>,
     /// The groups, for In progress.
     pub groups: Vec<Group>,
-    /// How many Done and Cancelled cards the limit left out.
-    pub more: usize,
-    /// How many of the column's items are cancelled, shown or not (only the merged Done column).
-    pub cancelled: usize,
 }
 
 /// A swimlane: a project, or an epic holding its children.
@@ -222,8 +228,14 @@ pub struct Lane {
 pub struct Kanban {
     /// The store's date.
     pub today: String,
-    /// The six columns, in order ([`COLUMN_KEYS`]): Backlog, Analyzing, Review, In progress, Blocked, and Done with Cancelled.
+    /// The five columns, in order ([`COLUMN_KEYS`]): Backlog, Analyzing, Review, In progress and Blocked.
     pub columns: Vec<Column>,
+    /// The items finished in the last days, newest first, filled by the caller from the store; [`build`] leaves it empty.
+    pub recent: Vec<Finished>,
+    /// How many items finished in those days, shown or not.
+    pub recent_total: usize,
+    /// Why the caller could not read the Finished strip, shown in place of it.
+    pub recent_error: Option<String>,
     /// The lanes that hold a card, by name.
     pub lanes: Vec<Lane>,
     /// Every epic with its colour.
@@ -261,14 +273,7 @@ pub const GROUPS: [&str; 8] = [
 ];
 
 /// The column keys in the order the board shows them.
-pub const COLUMN_KEYS: [&str; 6] = [
-    "backlog",
-    "analyzing",
-    "review",
-    "in_progress",
-    "blocked",
-    "done",
-];
+pub const COLUMN_KEYS: [&str; 5] = ["backlog", "analyzing", "review", "in_progress", "blocked"];
 
 /// The column a card stands in.
 ///
@@ -282,8 +287,7 @@ pub fn stage_of(card: &Card) -> &'static str {
         BacklogStatus::InProgress if card.analyzer => "analyzing",
         BacklogStatus::InProgress => "in_progress",
         BacklogStatus::Blocked(block) if block.reason == BlockReason::Decision => "review",
-        BacklogStatus::Blocked(_) => "blocked",
-        BacklogStatus::Done | BacklogStatus::Cancelled => "done",
+        BacklogStatus::Blocked(_) | BacklogStatus::Done | BacklogStatus::Cancelled => "blocked",
     }
 }
 
@@ -291,8 +295,7 @@ const fn column_status(key: &str) -> ItemStatus {
     match key.as_bytes() {
         b"backlog" => ItemStatus::Backlog,
         b"analyzing" | b"in_progress" => ItemStatus::InProgress,
-        b"review" | b"blocked" => ItemStatus::Blocked,
-        _ => ItemStatus::Done,
+        _ => ItemStatus::Blocked,
     }
 }
 
@@ -389,7 +392,7 @@ pub fn build(
     let tags = epic_tags(&epics);
     let columns = COLUMN_KEYS
         .into_iter()
-        .map(|key| column(key, &cards, options))
+        .map(|key| column(key, &cards))
         .collect();
     let unlinked = tasks
         .iter()
@@ -405,6 +408,9 @@ pub fn build(
     Kanban {
         today: today.to_string(),
         columns,
+        recent: Vec::new(),
+        recent_total: 0,
+        recent_error: None,
         lanes,
         epics: tags,
         waiting: waiting.to_vec(),
@@ -424,12 +430,13 @@ fn started_epics(epics: &BTreeMap<i64, &BacklogItem>, marks: &Marks) -> BTreeSet
 }
 
 fn is_card(item: &BacklogItem, marks: &Marks) -> bool {
-    item.kind == ItemKind::Item
-        || match item.draft.status.kind() {
-            ItemStatus::InProgress => marks.analyzing.contains(&item.id),
-            ItemStatus::Blocked => true,
-            ItemStatus::Backlog | ItemStatus::Done | ItemStatus::Cancelled => false,
-        }
+    item.draft.status.kind().is_open()
+        && (item.kind == ItemKind::Item
+            || match item.draft.status.kind() {
+                ItemStatus::InProgress => marks.analyzing.contains(&item.id),
+                ItemStatus::Blocked => true,
+                ItemStatus::Backlog | ItemStatus::Done | ItemStatus::Cancelled => false,
+            })
 }
 
 fn epic_lane(epic: &BacklogItem, children: &[&BacklogItem], spend: &BTreeMap<i64, u64>) -> Lane {
@@ -538,7 +545,7 @@ fn card(
     }
 }
 
-fn column(key: &'static str, cards: &[Card], options: &Options) -> Column {
+fn column(key: &'static str, cards: &[Card]) -> Column {
     let status = column_status(key);
     let mut mine: Vec<Card> = cards
         .iter()
@@ -546,8 +553,6 @@ fn column(key: &'static str, cards: &[Card], options: &Options) -> Column {
         .cloned()
         .collect();
     let count = mine.len();
-    let mut more = 0;
-    let mut cancelled = 0;
     let mut groups = Vec::new();
     match status {
         ItemStatus::InProgress => {
@@ -564,23 +569,7 @@ fn column(key: &'static str, cards: &[Card], options: &Options) -> Column {
                 .collect();
             mine.clear();
         }
-        ItemStatus::Done | ItemStatus::Cancelled => {
-            let (mut gone, mut done): (Vec<Card>, Vec<Card>) = mine
-                .into_iter()
-                .partition(|card| card.item.draft.status.kind() == ItemStatus::Cancelled);
-            cancelled = gone.len();
-            done.sort_by(|a, b| {
-                (&b.item.draft.done_on, b.item.id).cmp(&(&a.item.draft.done_on, a.item.id))
-            });
-            gone.sort_by_key(|card| std::cmp::Reverse(card.item.id));
-            more =
-                done.len().saturating_sub(options.done) + gone.len().saturating_sub(options.done);
-            done.truncate(options.done);
-            gone.truncate(options.done);
-            done.extend(gone);
-            mine = done;
-        }
-        ItemStatus::Backlog | ItemStatus::Blocked => {}
+        ItemStatus::Backlog | ItemStatus::Blocked | ItemStatus::Done | ItemStatus::Cancelled => {}
     }
     Column {
         key,
@@ -588,8 +577,6 @@ fn column(key: &'static str, cards: &[Card], options: &Options) -> Column {
         count,
         cards: mine,
         groups,
-        more,
-        cancelled,
     }
 }
 
@@ -823,16 +810,12 @@ mod tests {
     }
 
     #[test]
-    fn done_and_cancelled_share_one_column_trimmed_by_kind() {
-        let mut items: Vec<BacklogItem> = (1..=25)
-            .map(|id| {
-                let mut done = item(id, "headwork", BacklogStatus::Done, None);
-                done.draft.done_on = Some(date(&format!("2026-11-{:02}", id.min(28))));
-                done
-            })
+    fn finished_items_are_no_cards_and_have_no_column() {
+        let mut items: Vec<BacklogItem> = (1..=3)
+            .map(|id| item(id, "headwork", BacklogStatus::Done, None))
             .collect();
         items.push(item(30, "headwork", BacklogStatus::Cancelled, None));
-        items.push(item(31, "headwork", BacklogStatus::Cancelled, None));
+        items.push(item(31, "headwork", BacklogStatus::Backlog, None));
         let board = build(
             &items,
             &[],
@@ -842,30 +825,10 @@ mod tests {
             &Marks::default(),
             &Options::default(),
         );
-        assert_eq!(board.columns.len(), 6, "six columns");
-        let done = &board.columns[5];
-        assert_eq!(done.status, ItemStatus::Done, "merged column");
-        assert_eq!(
-            (done.count, done.cards.len(), done.more, done.cancelled),
-            (27, 22, 5, 2),
-            "done trimmed, cancelled kept"
-        );
-        assert_eq!(done.cards[0].item.id, 25, "newest done first");
-        assert_eq!(done.cards[20].item.id, 31, "cancelled after, newest first");
-        let few = build(
-            &items,
-            &[],
-            &[],
-            &BTreeMap::new(),
-            &date("2026-11-28"),
-            &Marks::default(),
-            &Options {
-                done: 1,
-                ..Options::default()
-            },
-        );
-        assert_eq!(few.columns[5].cards.len(), 2, "one of each kind");
-        assert_eq!(few.columns[5].more, 25, "the rest counted");
+        assert_eq!(board.columns.len(), 5, "five columns");
+        let cards: usize = board.columns.iter().map(|column| column.cards.len()).sum();
+        assert_eq!(cards, 1, "only the open item is a card");
+        assert!(board.recent.is_empty(), "the caller fills the strip");
     }
 
     #[test]
@@ -1193,19 +1156,12 @@ mod tests {
     }
 
     #[test]
-    fn the_columns_are_backlog_analyzing_review_in_progress_blocked_and_done_in_that_order() {
+    fn the_columns_are_backlog_analyzing_review_in_progress_and_blocked_in_that_order() {
         let board = board_marked(&[], &Marks::default());
         let keys: Vec<&str> = board.columns.iter().map(|column| column.key).collect();
         assert_eq!(
             keys,
-            [
-                "backlog",
-                "analyzing",
-                "review",
-                "in_progress",
-                "blocked",
-                "done"
-            ]
+            ["backlog", "analyzing", "review", "in_progress", "blocked"]
         );
     }
 
@@ -1350,7 +1306,7 @@ mod tests {
                     }
                     items.push(made);
                 }
-                let options = Options { project: None, done: usize::MAX };
+                let options = Options::default();
                 let board = build(&items, &[], &[], &BTreeMap::new(), &date("2026-11-28"), &marks, &options);
                 let mut seen: Vec<i64> = Vec::new();
                 for column in &board.columns {
@@ -1363,12 +1319,13 @@ mod tests {
                 let want: Vec<i64> = items
                     .iter()
                     .filter(|item| {
-                        item.kind == ItemKind::Item
-                            || match item.draft.status.kind() {
-                                ItemStatus::InProgress => marks.analyzing.contains(&item.id),
-                                ItemStatus::Blocked => true,
-                                ItemStatus::Backlog | ItemStatus::Done | ItemStatus::Cancelled => false,
-                            }
+                        item.draft.status.kind().is_open()
+                            && (item.kind == ItemKind::Item
+                                || match item.draft.status.kind() {
+                                    ItemStatus::InProgress => marks.analyzing.contains(&item.id),
+                                    ItemStatus::Blocked => true,
+                                    ItemStatus::Backlog | ItemStatus::Done | ItemStatus::Cancelled => false,
+                                })
                     })
                     .map(|item| item.id)
                     .collect();
@@ -1419,10 +1376,6 @@ mod tests {
     fn every_stage_branch_has_its_column() {
         let started = epic_with(9, BacklogStatus::InProgress);
         let table = [
-            (
-                with_parent(item(1, "headwork", BacklogStatus::Cancelled, None), 9),
-                "done",
-            ),
             (
                 with_parent(
                     item(

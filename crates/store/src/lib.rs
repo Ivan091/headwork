@@ -9,6 +9,7 @@ mod digest;
 mod epics;
 mod error;
 mod graph;
+mod history;
 mod hooks;
 mod leftovers;
 mod migrate;
@@ -44,6 +45,7 @@ pub use epics::{
 };
 pub use error::StoreError;
 pub use graph::{EventMark, EventRange, SpendOf};
+pub use history::{HISTORY_LIMIT_MAX, HistoryCursor, HistoryFilter, HistoryPage, HistoryRow};
 pub use hooks::{
     EVENT_DENY, EVENT_PROMPT, EVENT_READDRESSED, EVENT_TOOL, EVENT_TOOL_PRE,
     EVENT_USER_ONLY_ALLOWED, EVENT_WOULD_DENY, HookSession, RulesVersion, TurnSoFar,
