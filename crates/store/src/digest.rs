@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 
 use headwork_core::FindingId;
-use headwork_core::digest::{AskFact, FindingFact, NoteFact, PrFact};
+use headwork_core::digest::{AskFact, DecidedFact, FindingFact, NoteFact, PrFact};
 use rusqlite::params;
 
 use crate::{Store, StoreError};
@@ -135,6 +135,52 @@ impl Store {
                 .push(url);
         }
         Ok(grouped.into_values().collect())
+    }
+
+    /// The unanswered `Dispute` findings the tick settled (`review-unsettled`) within the last `hours`, oldest first.
+    ///
+    /// # Errors
+    ///
+    /// Returns a read error.
+    pub fn digest_decided(&self, hours: u32) -> Result<Vec<DecidedFact>, StoreError> {
+        let mut statement = self.conn.prepare(
+            "SELECT e.data, t.project || '-' || t.slug FROM events e LEFT JOIN tasks t ON t.id = e.task_id
+             WHERE e.type = 'finding' AND json_extract(e.data, '$.rule') = ?1
+               AND julianday('now') - julianday(e.at) <= ?2 / 24.0
+             ORDER BY e.id",
+        )?;
+        let rows = statement
+            .query_map(params![FindingId::ReviewUnsettled.as_str(), hours], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
+            })?;
+        let mut decided = Vec::new();
+        for row in rows {
+            let (data, lead) = row?;
+            let value: serde_json::Value = serde_json::from_str(&data)?;
+            let detail = value.get("detail").unwrap_or(&serde_json::Value::Null);
+            let text = |key: &str| {
+                detail
+                    .get(key)
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned()
+            };
+            let number = |key: &str| {
+                detail
+                    .get(key)
+                    .and_then(serde_json::Value::as_i64)
+                    .unwrap_or_default()
+            };
+            decided.push(DecidedFact {
+                review: number("review"),
+                lead: lead.unwrap_or_default(),
+                finding: number("finding"),
+                summary: text("summary"),
+                fallback: text("fallback"),
+                waited_min: u64::try_from(number("waited_min")).unwrap_or(0),
+            });
+        }
+        Ok(decided)
     }
 
     /// Whether the daily push is due: the local hour is `hour` or later and no `digest-pushed` event carries today's

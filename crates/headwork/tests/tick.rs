@@ -4157,8 +4157,8 @@ mod integration_epics {
 
 mod review_part_failure {
     use headwork::ops::review::{StartMode, start_in};
-    use headwork_core::ReviewState;
     use headwork_core::review::Level;
+    use headwork_core::{Resolution, ReviewState};
     use headwork_store::ReviewRow;
 
     use super::*;
@@ -4247,6 +4247,125 @@ mod review_part_failure {
         let pid = child.id();
         w.children.push(child);
         start(w, part, pid, pid);
+    }
+
+    fn asking_review(w: &mut World) -> (Task, ReviewRow) {
+        let (lead, review, _) = running_review(w);
+        sql(
+            w,
+            &format!(
+                concat!(
+                    "INSERT INTO review_findings (review_id, round, node, severity, summary, scenario, resolution) ",
+                    "VALUES ({}, 1, 'design', 'important', 'wrong layer', 'it breaks', 'asked')"
+                ),
+                review.id
+            ),
+        );
+        sql(w, "UPDATE reviews SET state = 'asking'");
+        (lead.clone(), review_of(w, &lead))
+    }
+
+    fn resolution_of_first(w: &World, review: &ReviewRow) -> Option<Resolution> {
+        w.store.review_findings(review.id).unwrap()[0].resolution
+    }
+
+    #[test]
+    fn an_unanswered_dispute_keeps_the_finding_after_the_timeout_and_the_digest_says_so() {
+        let mut w = world_extra(true, 10, REVIEWS);
+        let (lead, review) = asking_review(&mut w);
+
+        age_review(&w, 30);
+        let report = run_tick(&mut w);
+        assert_eq!(
+            resolution_of_first(&w, &review),
+            Some(Resolution::Asked),
+            "inside the timeout nothing moves: {:?}",
+            report.lines
+        );
+
+        age_review(&w, 90);
+        let report = run_tick(&mut w);
+        assert_eq!(
+            resolution_of_first(&w, &review),
+            Some(Resolution::UserKept),
+            "the finding is kept: {:?}",
+            report.lines
+        );
+        assert_eq!(
+            review_of(&w, &lead).state,
+            ReviewState::Delivered,
+            "the lead has it to fix"
+        );
+        assert!(
+            report
+                .lines
+                .iter()
+                .any(|line| line.rule == FindingId::ReviewUnsettled
+                    && line.status == Status::Applied),
+            "{:?}",
+            report.lines
+        );
+        assert_eq!(count(&w, "finding"), 1, "logged once");
+        let text = headwork::ops::digest::digest(&w.store, &w.config)
+            .unwrap()
+            .render();
+        assert!(
+            text.contains(
+                "Decided for you
+- review 1 of demo-plan: kept finding 1 (wrong layer)"
+            ) && text.contains("to reverse"),
+            "{text}"
+        );
+
+        run_tick(&mut w);
+        assert_eq!(
+            count(&w, "finding"),
+            1,
+            "a second tick decides nothing more"
+        );
+    }
+
+    #[test]
+    fn the_accept_fallback_drops_the_finding() {
+        let extra = format!(
+            "{REVIEWS}unsettled_fallback = \"accept\"
+unsettled_timeout_min = 10
+"
+        );
+        let mut w = world_extra(true, 10, &extra);
+        let (_, review) = asking_review(&mut w);
+        age_review(&w, 15);
+        run_tick(&mut w);
+        assert_eq!(
+            resolution_of_first(&w, &review),
+            Some(Resolution::UserDropped)
+        );
+    }
+
+    #[test]
+    fn a_zero_timeout_never_decides_and_shadow_mode_only_reports() {
+        let off = format!(
+            "{REVIEWS}unsettled_timeout_min = 0
+"
+        );
+        let mut w = world_extra(true, 10, &off);
+        let (_, review) = asking_review(&mut w);
+        age_review(&w, 600);
+        run_tick(&mut w);
+        assert_eq!(resolution_of_first(&w, &review), Some(Resolution::Asked));
+
+        let mut w = world_extra(false, 10, REVIEWS);
+        let (_, review) = asking_review(&mut w);
+        age_review(&w, 600);
+        let report = run_tick(&mut w);
+        assert_eq!(resolution_of_first(&w, &review), Some(Resolution::Asked));
+        assert!(
+            report.lines.iter().any(
+                |line| line.rule == FindingId::ReviewUnsettled && line.status == Status::Shadow
+            ),
+            "{:?}",
+            report.lines
+        );
     }
 
     #[test]
