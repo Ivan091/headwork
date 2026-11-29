@@ -4084,6 +4084,40 @@ mod integration_epics {
     }
 
     #[test]
+    fn a_failed_fetch_keeps_the_slot_of_a_done_holder_the_stale_branch_would_release() {
+        let (mut w, epic, first, _) = two_parts_adding_migrations();
+        w.git.set("first", pr(PrState::Merged));
+        let done = BacklogMove::new(Target::Done, BacklogActor::Headwork, Actor::Tick, true);
+        w.store.move_backlog_item(first.1, &done).unwrap();
+        w.branches.fail_fetch("network is down");
+        run_tick(&mut w);
+        assert_eq!(holder_of(&w, epic), Some(first.1));
+    }
+
+    #[test]
+    fn a_done_holder_in_a_project_with_no_live_part_is_fetched_and_judged_on_the_fresh_branch() {
+        let (mut w, epic, first, second) = two_parts_adding_migrations();
+        let done = BacklogMove::new(Target::Done, BacklogActor::Headwork, Actor::Tick, true);
+        w.store.move_backlog_item(first.1, &done).unwrap();
+        w.store.drop_task(first.0.id, Actor::Orchestrator).unwrap();
+        w.store.drop_task(second.0.id, Actor::Orchestrator).unwrap();
+        w.branches
+            .add_branch_on_fetch(EPIC_BRANCH, &["db/migrations/0001_a.sql"]);
+        let before = w.branches.fetched().len();
+        run_tick(&mut w);
+        assert_eq!(
+            w.branches.fetched().len(),
+            before + 1,
+            "the project is fetched"
+        );
+        assert_eq!(
+            holder_of(&w, epic),
+            Some(first.1),
+            "judged on the fetched branch"
+        );
+    }
+
+    #[test]
     fn a_failed_epic_branch_read_keeps_the_slot_of_a_done_holder() {
         let (mut w, epic, first, _) = two_parts_adding_migrations();
         w.git.set("first", pr(PrState::Merged));

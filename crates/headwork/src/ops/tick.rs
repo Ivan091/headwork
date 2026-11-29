@@ -180,6 +180,7 @@ pub fn tick(store: &mut Store, tick_env: &TickEnv<'_>) -> Result<TickReport> {
         enforce: env.config.hooks.enforce,
         seen: BTreeMap::new(),
         stopped: Vec::new(),
+        fetched: BTreeSet::new(),
         report: TickReport {
             enforce: env.config.hooks.enforce,
             host_up: env.host.ping().is_ok(),
@@ -232,6 +233,7 @@ struct Run<'a, 'b> {
     enforce: bool,
     seen: BTreeMap<FindingId, Vec<String>>,
     stopped: Vec<String>,
+    fetched: BTreeSet<String>,
     report: TickReport,
 }
 
@@ -520,6 +522,9 @@ impl<'b> Run<'_, 'b> {
     fn release_migrations(&mut self) -> Result<()> {
         let mut clear = BTreeSet::new();
         for (epic, branch, project) in self.store.done_migration_holders()? {
+            if !self.fetched.contains(&project) {
+                continue;
+            }
             let Some((main, folder)) = ProjectName::new(project.as_str())
                 .ok()
                 .and_then(|name| self.env().config.project(&name))
@@ -552,30 +557,34 @@ impl<'b> Run<'_, 'b> {
         Ok(())
     }
 
-    /// Fetches `origin` once for each project that has a live part and a migrations folder, before the slot is released and
-    /// the parts are checked; a
-    /// failed fetch is recorded once for the project, and the parts are read against what is there.
+    /// Fetches `origin` once for each project with a migrations folder that has a live part or an epic whose migration slot
+    /// a done or partial holder keeps, before the slot is released and the parts are checked. A failed fetch is recorded
+    /// once for the project and leaves it out of the projects `release_migrations` may judge this tick.
     fn fetch_part_projects(&mut self, parts: &[IntegrationPart]) -> Result<()> {
-        let mut fetched = BTreeSet::new();
+        let mut projects = BTreeSet::new();
         for part in parts {
-            let task = self.store.task(part.task)?;
-            let Some(project) = self
-                .env()
-                .config
-                .project(task.project())
+            projects.insert(self.store.task(part.task)?.project().to_string());
+        }
+        for (_, _, project) in self.store.done_migration_holders()? {
+            projects.insert(project);
+        }
+        for name in projects {
+            let Some(project) = ProjectName::new(name.as_str())
+                .ok()
+                .and_then(|project| self.env().config.project(&project))
                 .filter(|project| project.migrations.is_some())
             else {
                 continue;
             };
-            if !fetched.insert(task.project().to_string()) {
-                continue;
-            }
-            if let Err(error) = self.t.branches.fetch(Path::new(&project.main)) {
-                self.error(
-                    &format!("integration-fetch:{}", task.project()),
+            match self.t.branches.fetch(Path::new(&project.main)) {
+                Ok(()) => {
+                    self.fetched.insert(name);
+                }
+                Err(error) => self.error(
+                    &format!("integration-fetch:{name}"),
                     None,
                     &format!("{error:#}"),
-                )?;
+                )?,
             }
         }
         Ok(())
