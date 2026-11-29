@@ -964,3 +964,107 @@ fn start_whose_spawn_fails_after_the_unblock_answers_500_and_logs_the_error() {
     assert_eq!(last["status"], 500, "{last}");
     assert_eq!(last["error"], error.as_str(), "{last}");
 }
+
+#[derive(Clone, Default)]
+struct Capture(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+
+impl Write for Capture {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0
+            .lock()
+            .map_err(|_| std::io::Error::other("poisoned"))?
+            .extend_from_slice(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+fn free_port() -> u16 {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.local_addr().unwrap().port()
+}
+
+#[test]
+fn open_target_is_writable_only_with_a_token_the_running_server_accepts() {
+    let (w, port, token, db) = serve_world();
+    let home = w.home.root();
+    let items = count(&db);
+    let events = dash_events(&w).len();
+    let other = Token::random();
+    std::fs::write(dash_write::token_file(home, port), other.hex()).unwrap();
+    assert!(
+        !dash_write::token_accepted(port, &other),
+        "a stale token is refused"
+    );
+    assert!(
+        matches!(
+            dash_write::open_target(home, port),
+            dash_write::OpenTarget::ReadOnly(_)
+        ),
+        "a stale saved token opens the read-only page"
+    );
+    std::fs::write(dash_write::token_file(home, port), token.hex()).unwrap();
+    assert!(dash_write::token_accepted(port, &token), "the real token");
+    assert_eq!(
+        dash_write::open_target(home, port),
+        dash_write::OpenTarget::Writable(dash_write::page_url(port, &token)),
+        "the server's own token opens the writable page"
+    );
+    assert_eq!(count(&db), items, "the probe added no item");
+    assert_eq!(dash_events(&w).len(), events, "the probe logged no event");
+}
+
+#[test]
+fn a_server_whose_token_could_not_be_saved_says_so_and_opens_read_only() {
+    let w = analysis_world();
+    let port = free_port();
+    std::fs::create_dir_all(dash_write::token_file(w.home.root(), port)).unwrap();
+    let out = Capture::default();
+    let options = DashOptions {
+        bind: IpAddr::V4(Ipv4Addr::LOCALHOST),
+        port,
+        db: w.home.store_path(),
+        takeover: false,
+        open: false,
+        writes: Writes::new(Token::random(), w.home.root().to_path_buf()),
+    };
+    let mut sink = out.clone();
+    std::thread::spawn(move || {
+        drop(dash::serve(&options, &mut sink));
+    });
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !dash::is_serving(port) {
+        assert!(Instant::now() < deadline, "the server did not start");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let printed = String::from_utf8_lossy(&out.0.lock().unwrap()).into_owned();
+    assert!(printed.contains("the token was not saved"), "{printed}");
+    assert!(
+        matches!(
+            dash_write::open_target(w.home.root(), port),
+            dash_write::OpenTarget::ReadOnly(_)
+        ),
+        "no usable token is saved"
+    );
+}
+
+#[test]
+fn nothing_listening_means_no_token_is_accepted_and_the_page_is_read_only() {
+    let dir = tempfile::tempdir().unwrap();
+    let port = free_port();
+    let token = Token::random();
+    dash_write::save_token(dir.path(), port, &token).unwrap();
+    let started = Instant::now();
+    assert!(!dash_write::token_accepted(port, &token), "no server");
+    assert!(
+        matches!(
+            dash_write::open_target(dir.path(), port),
+            dash_write::OpenTarget::ReadOnly(_)
+        ),
+        "read only without a server"
+    );
+    assert!(started.elapsed() < Duration::from_secs(5), "no hang");
+}

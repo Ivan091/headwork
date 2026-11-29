@@ -19,6 +19,7 @@
 use std::io::{Read, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError};
+use std::time::Duration;
 
 use anyhow::{Context, Result};
 use headwork_adapters::gate::GateError;
@@ -211,7 +212,7 @@ pub fn starting_token(saved: Option<Token>, keep: bool) -> Token {
 pub enum OpenTarget {
     /// The page with the token saved for that port.
     Writable(String),
-    /// The read-only page: no token is saved for that port.
+    /// The read-only page: no token is saved for that port, or the running server does not accept the saved one.
     ReadOnly(String),
 }
 
@@ -222,7 +223,7 @@ impl OpenTarget {
         match self {
             Self::Writable(url) => format!("port {port} is already served; opened {url}"),
             Self::ReadOnly(url) => format!(
-                "port {port} is already served; opened {url}, read only: no token is saved for port {port}. \
+                "port {port} is already served; opened {url}, read only: no token this server accepts is saved for port {port}. \
                  For a writable page, stop that server and run `headwork dash --open` again."
             ),
         }
@@ -237,14 +238,53 @@ impl OpenTarget {
     }
 }
 
-/// What `headwork dash --open` opens for a server already running on `port`: its page with the token saved for that port,
-/// else the read-only page.
+/// What `headwork dash --open` opens for a server already running on `port`: its page with the token saved for that port
+/// when the server accepts it ([`token_accepted`]), else the read-only page.
 #[must_use]
 pub fn open_target(home: &Path, port: u16) -> OpenTarget {
-    saved_token(home, port).map_or_else(
-        || OpenTarget::ReadOnly(format!("http://127.0.0.1:{port}/")),
-        |token| OpenTarget::Writable(page_url(port, &token)),
-    )
+    saved_token(home, port)
+        .filter(|token| token_accepted(port, token))
+        .map_or_else(
+            || OpenTarget::ReadOnly(format!("http://127.0.0.1:{port}/")),
+            |token| OpenTarget::Writable(page_url(port, &token)),
+        )
+}
+
+/// Whether the server running on `port` accepts `token`, asked without any side effect.
+///
+/// It sends `POST /api/items` with the page's headers and the body `[]`. The server admits the request (origin, JSON
+/// type, token), reads the body and parses it before it tries the write lock, opens the store or logs an event; a
+/// non-object body fails that parse with 400, while a wrong token fails the admission with 403. So 400 means the token
+/// was admitted and nothing ran. Any other answer, a refused connection or a timeout (about one second) means no.
+#[must_use]
+pub fn token_accepted(port: u16, token: &Token) -> bool {
+    probe_status(port, token) == Some(400)
+}
+
+fn probe_status(port: u16, token: &Token) -> Option<u16> {
+    let timeout = Duration::from_secs(1);
+    let address = std::net::SocketAddr::from(([127, 0, 0, 1], port));
+    let mut stream = std::net::TcpStream::connect_timeout(&address, timeout).ok()?;
+    stream.set_read_timeout(Some(timeout)).ok()?;
+    stream.set_write_timeout(Some(timeout)).ok()?;
+    let request = format!(
+        "POST /api/items HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nOrigin: http://127.0.0.1:{port}\r\n\
+         Content-Type: application/json\r\nX-Headwork-Token: {}\r\nContent-Length: 2\r\nConnection: close\r\n\r\n[]",
+        token.hex()
+    );
+    stream.write_all(request.as_bytes()).ok()?;
+    let mut line = Vec::new();
+    let mut byte = [0_u8; 1];
+    while line.len() < 64 && !line.ends_with(b"\r\n") {
+        if stream.read(&mut byte).ok()? == 0 {
+            break;
+        }
+        line.extend_from_slice(&byte);
+    }
+    String::from_utf8_lossy(&line)
+        .split_whitespace()
+        .nth(1)
+        .and_then(|code| code.parse().ok())
 }
 
 /// A write a path names.
@@ -1457,25 +1497,12 @@ mod tests {
         let other = Token::random();
         save_token(dir.path(), 8740, &token).unwrap();
         save_token(dir.path(), 8741, &other).unwrap();
-        assert_eq!(
-            saved_token(dir.path(), 8740),
-            Some(token.clone()),
-            "read back"
-        );
-        assert_eq!(
-            saved_token(dir.path(), 8741),
-            Some(other.clone()),
-            "its own port"
-        );
-        assert_eq!(
-            open_target(dir.path(), 8740),
-            OpenTarget::Writable(page_url(8740, &token)),
-            "the port's own token"
-        );
+        assert_eq!(saved_token(dir.path(), 8740), Some(token), "read back");
+        assert_eq!(saved_token(dir.path(), 8741), Some(other), "its own port");
         assert_eq!(
             open_target(dir.path(), 8741).url(),
-            page_url(8741, &other),
-            "never another port's"
+            "http://127.0.0.1:8741/",
+            "no server on the port accepts the saved token"
         );
         let again = Token::random();
         save_token(dir.path(), 8740, &again).unwrap();
@@ -1531,7 +1558,7 @@ mod tests {
         );
         let read_only = OpenTarget::ReadOnly("http://127.0.0.1:8740/".to_owned()).message(8740);
         assert!(
-            read_only.contains("read only: no token is saved for port 8740")
+            read_only.contains("read only: no token this server accepts is saved for port 8740")
                 && read_only.contains("stop that server and run `headwork dash --open` again"),
             "{read_only}"
         );
@@ -1813,7 +1840,7 @@ mod tests {
         let flag = Arc::new(AtomicBool::new(false));
         let guard = writes.hold();
         let thread = after_a_pause(&writes, &flag);
-        std::thread::sleep(std::time::Duration::from_millis(200));
+        std::thread::sleep(Duration::from_millis(200));
         assert!(
             !flag.load(Ordering::SeqCst),
             "the restart waits for the lock"

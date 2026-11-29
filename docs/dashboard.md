@@ -268,8 +268,10 @@ and saves nothing: it starts `headwork dash --port <port>`, with `--open` when `
 only for the replacement an update starts (with `--takeover`), and only when the old server's save succeeded, so open
 pages keep writing across the update exactly when the saved token is the one they hold. The token never travels in an
 environment variable, which children would inherit. Each server saves its token in `<home>/dash-token-<port>` (written
-whole, renamed into place), so `headwork dash --open` on a running server opens that port's page with its own token; when
-none is saved it opens the read-only page and says so: no token is saved for that port, so stop that server and run
+whole, renamed into place), so `headwork dash --open` on a running server checks the saved token against that server with a
+side-effect-free probe (an admitted `POST /api/items` with the body `[]`, which the body parse answers 400 before any lock,
+store access or event, while a wrong token is 403) and opens the page with it only when the server accepts it; when none is
+saved, or the server does not accept it, it opens the read-only page and says so, so stop that server and run
 `headwork dash --open` again for a writable page. On Unix the file is created 0600; on Windows it inherits the home folder's access
 list, which in the user's profile admits the user, the system and administrators. A fragment is never sent in a request,
 and no `GET` answer holds the token, so a page that can read the board cannot write.
