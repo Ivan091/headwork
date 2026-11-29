@@ -1,6 +1,6 @@
-//! The epic explorer's spin-up (`docs/backlog.md`, section 12): the slug of its task, the name of its plan notes file and
-//! the brief it starts from; and the epic runner (`docs/backlog.md`, section 13): the slug and brief of a child's task, the
-//! re-plan child's brief, and [`epic_step`], the decision what one epic does in one pass.
+//! The analyzer (`docs/backlog.md`, section 15): the slug of its task, the name of its plan file and the brief it starts
+//! from, and the brief of an analyzed item's task; and the epic runner (`docs/backlog.md`, section 13): the slug and
+//! brief of a child's task, the re-plan child's brief, and [`epic_step`], the decision what one epic does in one pass.
 //!
 //! Pure: the binary reads the epic from the store, writes the brief to a file and spawns the task.
 
@@ -41,17 +41,28 @@ pub fn short_slug(text: &str) -> String {
     out
 }
 
-/// The slug of the explorer task of epic `id`: `epic-<id>-<short slug of the text>`, or `epic-<id>` when the text gives
-/// no word.
+/// The slug of item `id`'s analyzer task (`backlog analyze`): `idea-<id>-<short slug of the text>`, or `idea-<id>` when
+/// the text gives no word.
 #[must_use]
-pub fn epic_slug(id: i64, text: &str) -> String {
+pub fn analysis_slug(id: i64, text: &str) -> String {
     match short_slug(text) {
-        short if short.is_empty() => format!("epic-{id}"),
-        short => format!("epic-{id}-{short}"),
+        short if short.is_empty() => format!("idea-{id}"),
+        short => format!("idea-{id}-{short}"),
     }
 }
 
-/// The file name of epic `id`'s plan notes, under `<brief_writable root>/epics/`: `<id>-<short slug>.md`, or `<id>.md`.
+/// The slug of the task a start spawns for analyzed item `id` from its stored plan: `item-<id>-<short slug of the text>`,
+/// or `item-<id>` when the text gives no word.
+#[must_use]
+pub fn item_slug(id: i64, text: &str) -> String {
+    match short_slug(text) {
+        short if short.is_empty() => format!("item-{id}"),
+        short => format!("item-{id}-{short}"),
+    }
+}
+
+/// The file name of an epic's plan notes (under `epics/`) or an item's analysis (under `ideas/`), below the first
+/// `[hooks] brief_writable` root: `<id>-<short slug>.md`, or `<id>.md`.
 #[must_use]
 pub fn plan_file_name(id: i64, text: &str) -> String {
     match short_slug(text) {
@@ -60,46 +71,128 @@ pub fn plan_file_name(id: i64, text: &str) -> String {
     }
 }
 
-/// What the explorer's brief is made of.
+/// What an analyzer's brief is made of.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct EpicBrief<'a> {
-    /// The epic's id.
+pub struct AnalysisBrief<'a> {
+    /// The item's id.
     pub id: i64,
-    /// The epic's text.
+    /// The item's text.
     pub text: &'a str,
-    /// The epic's notes, one line each.
+    /// The item's notes, one line each.
     pub notes: &'a [String],
-    /// The epic's project.
+    /// The item's project.
     pub project: &'a str,
-    /// The plan notes file, on the brief's `Writes:` line.
+    /// Whether the item is an epic: the analyzer then plans its children with the `plan_*` tools.
+    pub epic: bool,
+    /// The user's words for a re-analysis, quoted in the brief.
+    pub note: Option<&'a str>,
+    /// The plan file, on the brief's `Writes:` line.
     pub plan_path: &'a str,
 }
 
-/// The brief of epic `brief.id`'s explorer: a `Goal:` line, the epic's text and notes, the project and a `Writes:` line
-/// naming the plan notes file.
+/// The brief of item `brief.id`'s analyzer (`docs/backlog.md`, section 15).
+///
+/// A `Goal:` line, the item's text and notes, the user's words when given, the plan file's fixed headings, what to do for
+/// an epic or a plain item, how to finish, the project and a `Writes:` line naming the plan file.
 #[must_use]
-pub fn epic_brief(brief: &EpicBrief<'_>) -> String {
-    let EpicBrief {
+pub fn analysis_brief(brief: &AnalysisBrief<'_>) -> String {
+    let AnalysisBrief {
         id,
         text,
         notes,
         project,
+        epic,
+        note,
         plan_path,
     } = *brief;
     let mut out = format!(
-        "Goal: Plan epic #{id}: {text}\n\n\
-         You explore epic #{id} of project {project}, read only. Plan it as your rules say (\"You explore an epic\"): write \
-         the plan to the file below, create the epic's children with `plan_add`, order them, and check them with \
-         `plan_list`. The user's spin-up of the epic is the go for the whole plan: no `Backlog` ask.\n\n\
-         ## The epic\n\n#{id} {text}\n"
+        "Goal: Analyze backlog item #{id} ({project}): {text}\n\n\
+         You analyze backlog item #{id} of project {project}. This is analysis only: read the code and the docs read only, \
+         change nothing in the repository, and write the analysis to the plan file named on the `Writes:` line. A previous \
+         analysis may already be in that file: read it and update it instead of starting over.\n\n\
+         ## The item\n\n#{id} {text}\n"
     );
     if !notes.is_empty() {
         out.push('\n');
-        for note in notes {
-            let _infallible = writeln!(out, "- {note}");
+        for line in notes {
+            let _infallible = writeln!(out, "- {line}");
         }
     }
-    let _infallible = write!(out, "\nProject: {project}\n\nWrites: {plan_path}\n");
+    if let Some(words) = note {
+        let _infallible = write!(
+            out,
+            "\n## The user's words for this analysis\n\n> {words}\n"
+        );
+    }
+    out.push_str(
+        "\n## The plan file\n\n\
+         Start it with these headings, in this order, then add any free sections you need:\n\n\
+         - `## Summary`: what the item asks for and what you found, in a few lines.\n\
+         - `## Verdict`: one of `single` (one task does it), `epic: N children` (it takes N tasks), `reject` (not worth \
+         doing, and why).\n\
+         - `## Estimate`: the size of the work and what makes it larger or smaller.\n\
+         - `## Questions`: at most 5 questions the user must answer before the work starts; say `none` when there are \
+         none.\n\n",
+    );
+    if epic {
+        out.push_str(
+            "The item is an epic: plan its children with `plan_add` as an epic explorer does, order them with \
+             `plan_depend` and check them with `plan_list`. Do not call `plan_finish`: the user reviews the plan first.\n\n",
+        );
+    } else {
+        out.push_str("The plan file is your whole output: add no backlog items.\n\n");
+    }
+    let _infallible = write!(
+        out,
+        "No `Backlog` ask. When the plan file is written, send it to the user with `SendUserFile`, then finish with `done`: \
+         headwork then blocks the item for the user's review (\"analysis ready\"), and the user starts it, analyzes it \
+         again, parks it with `later` or cancels it.\n\nProject: {project}\n\nWrites: {plan_path}\n"
+    );
+    out
+}
+
+/// What the brief of an analyzed item's task is made of, when its stored plan holds no brief.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ItemBrief<'a> {
+    /// The item's id.
+    pub id: i64,
+    /// The item's text.
+    pub text: &'a str,
+    /// The item's notes, one line each.
+    pub notes: &'a [String],
+    /// The item's project.
+    pub project: &'a str,
+    /// The analysis file, when one can be named.
+    pub analysis: Option<&'a str>,
+}
+
+/// The brief a start spawns an analyzed plain item's task with when its stored plan has none: a `Goal:` line from its text,
+/// where its analysis is, its notes and the project.
+#[must_use]
+pub fn item_brief(brief: &ItemBrief<'_>) -> String {
+    let ItemBrief {
+        id,
+        text,
+        notes,
+        project,
+        analysis,
+    } = *brief;
+    let mut out =
+        format!("Goal: {text}\n\nBacklog item #{id}, started by the user after its analysis.");
+    if let Some(path) = analysis {
+        let _infallible = write!(
+            out,
+            " The analysis is in {path}: read it first, it is what the user approved."
+        );
+    }
+    out.push('\n');
+    if !notes.is_empty() {
+        out.push('\n');
+        for line in notes {
+            let _infallible = writeln!(out, "- {line}");
+        }
+    }
+    let _infallible = write!(out, "\nProject: {project}\n");
     out
 }
 

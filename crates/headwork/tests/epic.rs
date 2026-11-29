@@ -1,5 +1,6 @@
-//! The epic explorer (`docs/backlog.md`, section 12): a spin-up of an epic spawns its explorer, and the `plan_*` tools only
-//! an epic explorer sees, called through the MCP server against a temporary home, the fake host and an in-process store.
+//! The epic explorer (`docs/backlog.md`, section 12) and the analyzer (section 15): an analysis spawns the analyzer, the
+//! `plan_*` tools only an epic's analyzer sees, the review and the start after it, called through the MCP server against
+//! a temporary home, the fake host and an in-process store.
 
 #![expect(
     clippy::unwrap_used,
@@ -231,8 +232,8 @@ impl World {
 
     fn spin_up(&mut self, text: &str) -> (i64, String) {
         let epic = self.add_epic(text);
-        let started = self.ok("backlog_start", &json!({ "id": epic }));
-        let task = started["spawned"]["task"].as_str().unwrap().to_owned();
+        let started = self.ok("backlog_analyze", &json!({ "ids": [epic] }));
+        let task = started[0]["spawned"]["task"].as_str().unwrap().to_owned();
         (epic, task)
     }
 }
@@ -248,20 +249,25 @@ const PLAN: &[&str] = &[
 ];
 
 #[test]
-fn spinning_up_an_epic_spawns_its_explorer_linked_to_it_with_the_plan_file_on_its_writes_line() {
+fn analyzing_an_epic_spawns_its_explorer_linked_to_it_with_the_plan_file_on_its_writes_line() {
     let mut w = world();
     let epic = w.add_epic("Backlog workflow v2");
     w.ok(
         "backlog_edit",
         &json!({ "id": epic, "append": "keep the store pure" }),
     );
-    let started = w.ok("backlog_start", &json!({ "id": epic }));
-    let name = format!("demo-epic-{epic}-backlog-workflow-v2");
-    let plan = format!("{}/epics/{epic}-backlog-workflow-v2.md", w.notes());
-    assert_eq!(started["spawned"]["task"], json!(name), "{started}");
-    assert_eq!(started["spawned"]["epic"], json!(epic));
-    assert_eq!(started["spawned"]["plan"], json!(plan));
-    assert_eq!(started["spawned"]["unlinked"], Value::Null);
+    let started = w.ok(
+        "backlog_analyze",
+        &json!({ "ids": [epic], "note": "split the store part out" }),
+    );
+    let name = format!("demo-idea-{epic}-backlog-workflow-v2");
+    let plan = format!("{}/ideas/{epic}-backlog-workflow-v2.md", w.notes());
+    let spawned = &started[0]["spawned"];
+    assert_eq!(started[0]["item"], json!(epic), "{started}");
+    assert_eq!(spawned["task"], json!(name), "{started}");
+    assert_eq!(spawned["item"], json!(epic));
+    assert_eq!(spawned["plan"], json!(plan));
+    assert_eq!(spawned["unlinked"], Value::Null);
     let task = w.store.find_task(&name).unwrap().unwrap();
     assert_eq!(task.kind, "explore");
     assert_eq!(task.model, Model::Opus, "the kind's default model");
@@ -269,76 +275,242 @@ fn spinning_up_an_epic_spawns_its_explorer_linked_to_it_with_the_plan_file_on_it
     let item = w.store.backlog_item(epic).unwrap();
     assert_eq!(item.draft.status, BacklogStatus::InProgress);
     assert_eq!(item.task.map(|task| task.name), Some(name));
+    assert_eq!(
+        item.draft.notes,
+        ["keep the store pure", "split the store part out"],
+        "the user's words are a note line"
+    );
     let brief = std::fs::read_to_string(&task.brief_path).unwrap();
     assert!(
-        brief.starts_with(&format!("Goal: Plan epic #{epic}: Backlog workflow v2")),
+        brief.starts_with(&format!(
+            "Goal: Analyze backlog item #{epic} (demo): Backlog workflow v2"
+        )),
         "{brief}"
     );
-    assert!(brief.contains(&format!("Writes: {plan}")), "{brief}");
-    assert!(brief.contains("- keep the store pure"), "{brief}");
-    assert!(brief.contains("Project: demo"), "{brief}");
-    assert_eq!(started["spawned"]["epic_in_progress"], json!(true));
+    for part in [
+        format!("Writes: {plan}"),
+        "- keep the store pure".to_owned(),
+        "> split the store part out".to_owned(),
+        "plan_add".to_owned(),
+        "Project: demo".to_owned(),
+    ] {
+        assert!(brief.contains(&part), "{part} in {brief}");
+    }
     assert_eq!(task.epic, Some(epic), "the role is recorded on the task");
     assert_eq!(headwork::ops::epic::epic_of(&task), Some(epic));
+    assert!(w.store.is_analyzer(epic, task.id).unwrap());
 }
 
 #[test]
-fn the_cli_start_of_an_epic_spawns_its_explorer_as_the_user_and_a_plain_item_only_moves() {
+fn analyze_refuses_each_item_on_its_own_and_a_bare_start_of_an_idea_is_refused() {
     let mut w = world();
-    let epic = w.add_epic("Epic by hand");
+    let epic = w.add_epic("Holder");
     w.ok(
         "backlog_add",
-        &json!({ "project": "demo", "text": "Plain" }),
+        &json!({ "project": "demo", "text": "Child", "parent": epic }),
     );
-    let plain = w.last_item();
-    let env = Env {
-        home: &w.home,
-        config: &w.config,
-        host: &w.host,
-        exe: Path::new(EXE),
-        actor: Actor::User,
+    let child = w.last_item();
+    w.ok(
+        "backlog_add",
+        &json!({ "project": "demo", "text": "For you: mine" }),
+    );
+    let mine = w.last_item();
+    w.ok(
+        "backlog_add",
+        &json!({ "project": "alpha", "text": "Elsewhere" }),
+    );
+    let elsewhere = w.last_item();
+    w.ok(
+        "backlog_add",
+        &json!({ "project": "demo", "text": "Good idea" }),
+    );
+    let good = w.last_item();
+    let (is_error, text) = w.tool("backlog_start", &json!({ "id": good }));
+    assert!(is_error && text.contains("never analyzed"), "{text}");
+    let results = w.ok(
+        "backlog_analyze",
+        &json!({ "ids": [child, mine, elsewhere, good] }),
+    );
+    let refused = |index: usize| {
+        results[index]["refused"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned()
     };
-    let change = headwork::ops::backlog::start(&mut w.store, &env, epic).unwrap();
-    let spawned = change.spawned.as_ref().unwrap();
-    assert_eq!(spawned.task, format!("demo-epic-{epic}-epic-by-hand"));
     assert!(
-        change.text().contains("explorer demo-epic-"),
-        "{}",
-        change.text()
+        refused(0).contains(&format!("epic #{epic}'s plan")),
+        "{results}"
     );
-    let plain_change = headwork::ops::backlog::start(&mut w.store, &env, plain).unwrap();
-    assert!(plain_change.spawned.is_none());
-    assert_eq!(w.status(plain), BacklogStatus::InProgress);
-    assert!(w.store.backlog_item(plain).unwrap().task.is_none());
-    let started = w
-        .store
-        .events(headwork_store::EventFilter {
-            task: None,
-            limit: 200,
-        })
-        .unwrap()
-        .into_iter()
-        .find(|event| event.kind == "backlog-moved" && event.data["item"] == json!(epic))
-        .unwrap();
-    assert_eq!(started.data["actor"], json!("user"));
+    assert!(refused(1).contains("For you"), "{results}");
+    assert!(
+        refused(2).contains("not a project headwork runs"),
+        "{results}"
+    );
+    assert_eq!(
+        results[3]["spawned"]["task"],
+        json!(format!("demo-idea-{good}-good-idea")),
+        "{results}"
+    );
+    let (is_error, text) = w.tool("backlog_analyze", &json!({ "ids": [good] }));
+    assert!(
+        !is_error && text.contains("may not move an item from in_progress"),
+        "a live analyzer refuses a second one: {text}"
+    );
+    let (is_error, text) = w.tool("backlog_analyze", &json!({ "ids": [] }));
+    assert!(is_error && text.contains("at least one"), "{text}");
+    w.ok("backlog_start", &json!({ "id": mine }));
+    assert_eq!(
+        w.status(mine),
+        BacklogStatus::InProgress,
+        "a For you item only moves"
+    );
 }
 
 #[test]
-fn a_spin_up_without_a_brief_writable_folder_is_refused_before_anything_moves() {
+fn an_analysis_without_a_brief_writable_folder_is_refused_before_anything_moves() {
     let mut w = world_with(false);
     let epic = w.add_epic("Nowhere to write");
-    let (is_error, text) = w.tool("backlog_start", &json!({ "id": epic }));
+    let results = w.ok("backlog_analyze", &json!({ "ids": [epic] }));
+    let text = results[0]["refused"].as_str().unwrap_or_default();
     assert!(
-        is_error && text.contains("epic-no-plan-path") && text.contains("brief_writable"),
-        "{text}"
+        text.contains("epic-no-plan-path") && text.contains("brief_writable"),
+        "{results}"
     );
     assert_eq!(w.status(epic), BacklogStatus::Backlog);
     assert!(w.store.backlog_item(epic).unwrap().task.is_none());
     assert!(
         w.store
-            .find_task(&format!("demo-epic-{epic}-nowhere-to-write"))
+            .find_task(&format!("demo-idea-{epic}-nowhere-to-write"))
             .unwrap()
             .is_none()
+    );
+}
+
+fn close_task(w: &mut World, name: &str) {
+    let task = w.store.find_task(name).unwrap().unwrap();
+    w.store
+        .transition(task.id, &Trigger::ForceClose, Actor::Orchestrator)
+        .unwrap();
+    w.store
+        .transition(
+            task.id,
+            &Trigger::Cleaned(headwork_core::lifecycle::CleanupFacts {
+                pane_gone: true,
+                processes_gone: true,
+                worktree: headwork_core::lifecycle::WorktreeEnd::Removed,
+            }),
+            Actor::Tick,
+        )
+        .unwrap();
+}
+
+#[test]
+fn a_plain_item_s_analyzer_gets_no_plan_tools_and_its_close_puts_the_item_in_review() {
+    let mut w = world();
+    w.ok(
+        "backlog_add",
+        &json!({ "project": "demo", "text": "Plain idea" }),
+    );
+    let id = w.last_item();
+    let started = w.ok("backlog_analyze", &json!({ "ids": [id] }));
+    let analyzer = started[0]["spawned"]["task"].as_str().unwrap().to_owned();
+    let names = w.tool_names(&analyzer);
+    for tool in PLAN {
+        assert!(!names.contains(&(*tool).to_owned()), "{tool} in {names:?}");
+    }
+    let (is_error, text) = w.worker(&analyzer, "plan_finish", &json!({}));
+    assert!(is_error && text.contains("not one"), "{text}");
+    assert_eq!(
+        w.status(id),
+        BacklogStatus::InProgress,
+        "plan_finish never finishes a plain item"
+    );
+    let task = w.store.find_task(&analyzer).unwrap().unwrap();
+    assert_eq!(
+        headwork::ops::epic::explored_epic(&w.store, &task).unwrap(),
+        None
+    );
+    let brief = std::fs::read_to_string(&task.brief_path).unwrap();
+    assert!(
+        brief.contains("add no backlog items") && !brief.contains("plan_add"),
+        "{brief}"
+    );
+    close_task(&mut w, &analyzer);
+    assert_eq!(
+        w.status(id),
+        BacklogStatus::Blocked(headwork_core::backlog::Block {
+            reason: BlockReason::Decision,
+            note: Some(format!("analysis ready: task {analyzer} ended")),
+            before: headwork_core::backlog::ReturnTo::InProgress,
+        })
+    );
+    let later = w.ok("backlog_later", &json!({ "id": id }));
+    assert!(
+        later["items"][0].as_str().unwrap().contains("Plain idea"),
+        "{later}"
+    );
+    assert_eq!(w.status(id), BacklogStatus::Backlog);
+    let (is_error, text) = w.tool("backlog_later", &json!({ "id": id }));
+    assert!(is_error && text.contains("already backlog"), "{text}");
+}
+
+#[test]
+fn the_start_after_review_spawns_a_plain_item_s_task_from_its_plan() {
+    let mut w = world();
+    w.ok(
+        "backlog_add",
+        &json!({ "project": "demo", "text": "Ship it" }),
+    );
+    let id = w.last_item();
+    let started = w.ok("backlog_analyze", &json!({ "ids": [id] }));
+    let analyzer = started[0]["spawned"]["task"].as_str().unwrap().to_owned();
+    close_task(&mut w, &analyzer);
+    let change = w.ok("backlog_unblock", &json!({ "id": id }));
+    let task = format!("demo-item-{id}-ship-it");
+    assert_eq!(change["spawned"]["task"], json!(task), "{change}");
+    let item = w.store.backlog_item(id).unwrap();
+    assert_eq!(item.draft.status, BacklogStatus::InProgress);
+    assert_eq!(item.task.map(|linked| linked.name), Some(task.clone()));
+    let spawned = w.store.find_task(&task).unwrap().unwrap();
+    assert_eq!(spawned.kind, "code", "the default kind of a plan");
+    let brief = std::fs::read_to_string(&spawned.brief_path).unwrap();
+    let analysis = format!("{}/ideas/{id}-ship-it.md", w.notes());
+    assert!(brief.starts_with("Goal: Ship it"), "{brief}");
+    assert!(
+        brief.contains(&analysis) && !brief.contains(&format!("Writes: {analysis}")),
+        "{brief}"
+    );
+    assert!(!w.store.is_analyzer(id, spawned.id).unwrap());
+}
+
+#[test]
+fn the_start_after_review_of_an_epic_lets_the_runner_start_its_children() {
+    let mut w = world();
+    let (epic, analyzer) = w.spin_up("Runner epic");
+    w.worker_ok(
+        &analyzer,
+        "plan_add",
+        &json!({ "text": "First piece", "brief": "Goal: first piece\n" }),
+    );
+    let child = w.last_item();
+    close_task(&mut w, &analyzer);
+    assert_eq!(
+        w.status(epic).block().map(|block| block.reason),
+        Some(BlockReason::Decision),
+        "an analyzed epic waits for the user's start"
+    );
+    assert_eq!(
+        w.status(child),
+        BacklogStatus::Backlog,
+        "nothing ran before the start"
+    );
+    let change = w.ok("backlog_unblock", &json!({ "id": epic }));
+    assert_eq!(w.status(epic), BacklogStatus::InProgress, "{change}");
+    assert_eq!(w.status(child), BacklogStatus::InProgress, "{change}");
+    let linked = w.store.backlog_item(child).unwrap().task.unwrap();
+    assert!(
+        linked.name.starts_with(&format!("demo-e{epic}-{child}")),
+        "{linked:?}"
     );
 }
 
@@ -655,7 +827,7 @@ fn an_epic_explorer_s_rules_give_the_epic_section_instead_of_the_report_one() {
 }
 
 #[test]
-fn a_respawn_after_a_lost_explorer_gets_a_task_name_of_its_own() {
+fn a_re_analysis_after_a_lost_analyzer_gets_a_task_name_of_its_own() {
     let mut w = world();
     let (epic, first) = w.spin_up("Lost once");
     let task = w.store.find_task(&first).unwrap().unwrap();
@@ -664,8 +836,8 @@ fn a_respawn_after_a_lost_explorer_gets_a_task_name_of_its_own() {
         w.status(epic).block().map(|block| block.reason),
         Some(BlockReason::TaskLost)
     );
-    let again = w.ok("backlog_start", &json!({ "id": epic }));
-    let second = again["spawned"]["task"].as_str().unwrap().to_owned();
+    let again = w.ok("backlog_analyze", &json!({ "ids": [epic] }));
+    let second = again[0]["spawned"]["task"].as_str().unwrap().to_owned();
     assert_eq!(second, format!("{first}-2"), "{again}");
     assert_eq!(w.status(epic), BacklogStatus::InProgress);
     assert_eq!(w.explorer_of(epic).name.to_string(), second);

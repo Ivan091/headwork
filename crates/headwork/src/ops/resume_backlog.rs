@@ -293,7 +293,13 @@ fn respawn(
         allow_ask: &[],
         epic: plan.epic,
     };
-    let spawned = spawn_linked(store, env, &request, Some(item.id));
+    let spawned = spawn_linked(
+        store,
+        env,
+        &request,
+        Some(item.id),
+        headwork_core::backlog::MoveVia::Spawn,
+    );
     remove(&file);
     let linked = match spawned {
         Ok(linked) => linked,

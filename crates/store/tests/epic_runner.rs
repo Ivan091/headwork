@@ -7,7 +7,8 @@
 )]
 
 use headwork_core::backlog::{
-    BacklogActor, BacklogDraft, BacklogItem, BacklogStatus, BlockReason, ItemKind, Target, parse,
+    BacklogActor, BacklogDraft, BacklogItem, BacklogStatus, BlockReason, ItemKind, MoveVia, Target,
+    parse,
 };
 use headwork_core::{Actor, EXPLORE_KIND};
 use headwork_store::{
@@ -47,7 +48,8 @@ fn epic(store: &mut Store) -> i64 {
         },
     )
     .id;
-    let start = BacklogMove::new(Target::InProgress, BacklogActor::User, Actor::User, true);
+    let start = BacklogMove::new(Target::InProgress, BacklogActor::User, Actor::User, true)
+        .with_via(MoveVia::Spawn);
     store.move_backlog_item(id, &start).unwrap();
     id
 }

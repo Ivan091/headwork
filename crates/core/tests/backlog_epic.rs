@@ -1,11 +1,12 @@
-//! The epic explorer's guard rows, the task-end rows of an epic and the spin-up's brief (`docs/backlog.md`, section 12).
+//! The epic explorer's guard rows, the task-end rows of an epic (`docs/backlog.md`, section 12) and the analyzer's slug and
+//! brief (section 15).
 
 use headwork_core::TaskState;
 use headwork_core::backlog::{
-    BacklogActor as A, BacklogStatus, Block, BlockReason as R, DateEffect, EpicBrief, ItemKind,
-    ItemStatus, LinkEffect, MoveFacts, MoveKind, MoveRefusal, ReturnTo, Target, TaskEndEffect,
-    TaskOutcome, epic_brief, epic_slug, goal_line, on_task_end, plan_file_name, short_slug,
-    transition,
+    AnalysisBrief, BacklogActor as A, BacklogStatus, Block, BlockReason as R, DateEffect,
+    ItemBrief, ItemKind, ItemStatus, LinkEffect, MoveFacts, MoveKind, MoveRefusal, MoveVia,
+    ReturnTo, Target, TaskEndEffect, TaskOutcome, analysis_brief, analysis_slug, goal_line,
+    item_brief, item_slug, on_task_end, plan_file_name, short_slug, transition,
 };
 
 const PLAIN: MoveFacts<'static> = MoveFacts {
@@ -20,6 +21,8 @@ const PLAIN: MoveFacts<'static> = MoveFacts {
     open_dependencies: 0,
     cancelled_dependencies: 0,
     reason: None,
+    via: MoveVia::Plain,
+    analyzed: true,
 };
 
 const OWN_EPIC: MoveFacts<'static> = MoveFacts {
@@ -343,7 +346,7 @@ fn releasing_an_epic_unlinks_it_in_progress_only_for_its_own_ending_task() {
 }
 
 #[test]
-fn the_explorer_slug_and_plan_file_come_from_the_epic_s_first_words() {
+fn the_analyzer_slug_the_item_slug_and_plan_file_come_from_the_item_s_first_words() {
     let cases = [
         ("Backlog workflow v2: epics!", "backlog-workflow-v2"),
         ("Épic façade (big) one two three", "pic-fa-ade-big"),
@@ -365,51 +368,116 @@ fn the_explorer_slug_and_plan_file_come_from_the_epic_s_first_words() {
         assert!(short.len() <= 24 && !short.ends_with('-'), "{short}");
     }
     assert_eq!(
-        epic_slug(7, "Backlog workflow v2"),
-        "epic-7-backlog-workflow-v2"
+        analysis_slug(7, "Backlog workflow v2"),
+        "idea-7-backlog-workflow-v2"
     );
-    assert_eq!(epic_slug(7, "!!!"), "epic-7");
+    assert_eq!(analysis_slug(7, "!!!"), "idea-7");
+    assert_eq!(
+        item_slug(7, "Backlog workflow v2"),
+        "item-7-backlog-workflow-v2"
+    );
+    assert_eq!(item_slug(7, ""), "item-7");
     assert_eq!(
         plan_file_name(7, "Backlog workflow v2"),
         "7-backlog-workflow-v2.md"
     );
     assert_eq!(plan_file_name(7, ""), "7.md");
-    assert!(headwork_core::Slug::new(epic_slug(12, "Épic, façade (big)!")).is_ok());
+    assert!(headwork_core::Slug::new(analysis_slug(12, "Épic, façade (big)!")).is_ok());
+    assert!(headwork_core::Slug::new(item_slug(12, "Épic, façade (big)!")).is_ok());
 }
 
 #[test]
-fn the_explorer_brief_holds_the_goal_the_epic_the_project_and_the_writes_line() {
+fn the_analyzer_brief_holds_the_goal_the_item_the_headings_the_finish_and_the_writes_line() {
     let notes = vec!["first note".to_owned(), "second note".to_owned()];
-    let brief = epic_brief(&EpicBrief {
+    let plain = analysis_brief(&AnalysisBrief {
         id: 7,
         text: "Backlog workflow v2",
         notes: &notes,
         project: "headwork",
-        plan_path: "S:/Code/notes/epics/7-backlog-workflow-v2.md",
+        epic: false,
+        note: None,
+        plan_path: "S:/Code/notes/ideas/7-backlog-workflow-v2.md",
     });
     assert!(
-        brief.starts_with("Goal: Plan epic #7: Backlog workflow v2\n"),
-        "{brief}"
+        plain.starts_with("Goal: Analyze backlog item #7 (headwork): Backlog workflow v2\n"),
+        "{plain}"
     );
     assert_eq!(
-        goal_line(&brief).as_deref(),
-        Some("Plan epic #7: Backlog workflow v2")
+        goal_line(&plain).as_deref(),
+        Some("Analyze backlog item #7 (headwork): Backlog workflow v2")
     );
     for part in [
         "#7 Backlog workflow v2",
         "- first note\n- second note\n",
+        "analysis only",
+        "read only",
+        "previous",
+        "`## Summary`",
+        "`## Verdict`",
+        "`single`",
+        "`epic: N children`",
+        "`reject`",
+        "`## Estimate`",
+        "`## Questions`: at most 5",
+        "add no backlog items",
+        "SendUserFile",
+        "`done`",
+        "analysis ready",
         "Project: headwork\n",
-        "\nWrites: S:/Code/notes/epics/7-backlog-workflow-v2.md\n",
-        "plan_add",
+        "\nWrites: S:/Code/notes/ideas/7-backlog-workflow-v2.md\n",
     ] {
-        assert!(brief.contains(part), "{part:?} in {brief}");
+        assert!(plain.contains(part), "{part:?} in {plain}");
     }
-    let bare = epic_brief(&EpicBrief {
+    assert!(!plain.contains("plan_add"), "{plain}");
+    assert!(!plain.contains("The user's words"), "{plain}");
+    let epic = analysis_brief(&AnalysisBrief {
         id: 8,
         text: "Bare",
         notes: &[],
         project: "demo",
-        plan_path: "/n/epics/8-bare.md",
+        epic: true,
+        note: Some("split it in two"),
+        plan_path: "/n/ideas/8-bare.md",
     });
-    assert!(!bare.contains("\n- "), "{bare}");
+    assert!(!epic.contains("\n- first"), "{epic}");
+    for part in [
+        "plan_add",
+        "plan_depend",
+        "plan_list",
+        "Do not call `plan_finish`",
+        "> split it in two\n",
+    ] {
+        assert!(epic.contains(part), "{part:?} in {epic}");
+    }
+    assert!(!epic.contains("add no backlog items"), "{epic}");
+}
+
+#[test]
+fn an_analyzed_item_s_brief_names_its_analysis_when_it_has_no_stored_one() {
+    let notes = vec!["keep it small".to_owned()];
+    let brief = item_brief(&ItemBrief {
+        id: 4,
+        text: "Faster export",
+        notes: &notes,
+        project: "headwork",
+        analysis: Some("/n/ideas/4-faster-export.md"),
+    });
+    assert_eq!(goal_line(&brief).as_deref(), Some("Faster export"));
+    for part in [
+        "#4",
+        "/n/ideas/4-faster-export.md",
+        "- keep it small\n",
+        "Project: headwork\n",
+    ] {
+        assert!(brief.contains(part), "{part:?} in {brief}");
+    }
+    assert!(!brief.contains("Writes:"), "{brief}");
+    let bare = item_brief(&ItemBrief {
+        id: 5,
+        text: "Bare",
+        notes: &[],
+        project: "demo",
+        analysis: None,
+    });
+    assert!(!bare.contains("analysis is in"), "{bare}");
 }

@@ -10,18 +10,23 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, bail};
 use headwork_core::backlog::{
-    self, BacklogActor, BacklogDate, BacklogDraft, BacklogItem, BacklogOwner, BacklogStatus,
-    BlockReason, ExportFacts, ExportPlan, ItemKind, ItemStatus, Target, Unparsed, clean_note,
+    self, AnalysisBrief, BacklogActor, BacklogDate, BacklogDraft, BacklogItem, BacklogOwner,
+    BacklogStatus, BlockReason, ExportFacts, ExportPlan, ItemBrief, ItemKind, ItemStatus, MoveVia,
+    Target, Unparsed, analysis_brief, analysis_slug, clean_note, item_brief, item_slug,
+    runner_brief,
 };
-use headwork_core::{Actor, Config};
+use headwork_core::{Actor, CloseMode, Config, EXPLORE_KIND, ProjectName, TaskRequest, TaskState};
 use headwork_store::{
     BacklogEdit, BacklogFilter, BacklogMove, ImportCounts, ItemShape, Store, Task, TaskId,
 };
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 
-use super::epic::StartedExplorer;
-use super::spawn::{Pumped, SpawnRequest, spawn};
+use super::epic::{
+    DEFAULT_CHILD_KIND, PlannedDefaults, analysis_path, free_slug, planned_request,
+    spawn_with_brief,
+};
+use super::spawn::{Outcome, Pumped, SpawnRequest, spawn};
 use super::{Env, slashed, stage_file};
 use crate::home::Home;
 
@@ -214,13 +219,20 @@ pub struct Change {
     pub items: Vec<String>,
     /// The export that followed.
     pub export: Export,
-    /// The explorer the spin-up of an epic started.
+    /// The task a start spawned from the item's stored plan.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub spawned: Option<StartedExplorer>,
+    pub spawned: Option<Started>,
+    /// Why the start of an analyzed item spawned no task after it moved, when it failed: the item stays in progress, and
+    /// `spawn --backlog` links a task to it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub spawn_failed: Option<String>,
+    /// What the queue pump after the start of an epic started (the epic runner's children).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub queue: Vec<Pumped>,
 }
 
 impl Change {
-    /// The change as text: the item lines, then the export outcome.
+    /// The change as text: the item lines, what a start spawned, then the export outcome.
     #[must_use]
     pub fn text(&self) -> String {
         let mut out = String::new();
@@ -231,8 +243,74 @@ impl Change {
         if let Some(spawned) = &self.spawned {
             out.push_str(&spawned.text());
         }
+        if let Some(why) = &self.spawn_failed {
+            let _infallible = writeln!(
+                out,
+                "no task was spawned: {why}; the item stays in progress, and `spawn --backlog` links a task to it"
+            );
+        }
+        for pumped in &self.queue {
+            out.push_str(&pumped_line(pumped));
+            out.push('\n');
+        }
         out.push_str(&self.export.summary());
         out.push('\n');
+        out
+    }
+}
+
+fn pumped_line(pumped: &Pumped) -> String {
+    match &pumped.outcome {
+        Outcome::Started { surface } => format!("started {} ({surface})", pumped.name),
+        Outcome::Waiting { reason } => format!("{} waits: {reason}", pumped.name),
+        Outcome::Failed { error } => format!("{} failed: {error}", pumped.name),
+    }
+}
+
+/// A task spawned for a backlog item: an analyzer, or the task a start spawns from the item's stored plan.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Started {
+    /// The item.
+    pub item: i64,
+    /// The task's name.
+    pub task: String,
+    /// Its state: queued, or already spawning.
+    pub state: TaskState,
+    /// The analysis file: on an analyzer's `Writes:` line, or named in a started task's brief.
+    pub plan: Option<String>,
+    /// The queued tasks the spawn started.
+    pub queue: Vec<Pumped>,
+    /// Why the item was not linked to the task, when the link was refused after the task started.
+    pub unlinked: Option<String>,
+}
+
+impl Started {
+    fn of(item: i64, plan: Option<String>, spawned: LinkedSpawn) -> Self {
+        Self {
+            item,
+            task: spawned.task.name.to_string(),
+            state: spawned.task.state,
+            plan,
+            queue: spawned.pumped,
+            unlinked: spawned.unlinked,
+        }
+    }
+
+    /// The spawn as text lines.
+    #[must_use]
+    pub fn text(&self) -> String {
+        let mut out = format!("task {} {} for #{}", self.task, self.state, self.item);
+        if let Some(plan) = &self.plan {
+            let _infallible = write!(out, ", analysis {plan}");
+        }
+        out.push('\n');
+        if let Some(why) = &self.unlinked {
+            let _infallible = writeln!(
+                out,
+                "#{} was NOT linked to {}; the task runs anyway: {why}",
+                self.item, self.task
+            );
+        }
         out
     }
 }
@@ -596,6 +674,8 @@ pub(super) fn changed(store: &mut Store, env: &Env<'_>, items: &[BacklogItem]) -
         items: items.iter().map(BacklogItem::line).collect(),
         export: export_after(store, env),
         spawned: None,
+        spawn_failed: None,
+        queue: Vec::new(),
     }
 }
 
@@ -811,22 +891,235 @@ pub fn cancel(store: &mut Store, env: &Env<'_>, id: i64, reason: Option<&str>) -
     move_item(store, env, None, id, Target::Cancelled, reason)
 }
 
-/// Spins an item up: backlog to in progress. A plain item spawns nothing (`spawn --backlog` links a task); an epic spawns
-/// its explorer, linked to it ([`super::epic::spin_up`]), and the change names the task.
+/// Starts an item (`docs/backlog.md`, section 15): backlog to in progress.
+///
+/// The guard refuses an item never analyzed, except the user's own (`For you`), which only moves. An analyzed epic moves
+/// (its plan exists) and the queue pump runs, so the epic runner starts its ready children; an analyzed plain item spawns
+/// its task from its stored plan, linked to it.
 ///
 /// # Errors
 ///
-/// As [`move_item`]; for an epic, as [`super::epic::spin_up`].
+/// As [`move_item`]; for a plain item, as [`spawn_planned`].
 pub fn start(store: &mut Store, env: &Env<'_>, id: i64) -> Result<Change> {
     let item = store.backlog_item(id)?;
+    if item.draft.owner == BacklogOwner::User || !store.item_analyzed(id)? {
+        return move_item(store, env, None, id, Target::InProgress, None);
+    }
     if item.kind == ItemKind::Epic {
-        let started = super::epic::spin_up(store, env, &item)?;
-        let item = store.backlog_item(id)?;
-        let mut change = changed(store, env, &[item]);
-        change.spawned = Some(started);
+        let mut change = move_item(store, env, None, id, Target::InProgress, None)?;
+        change.queue = super::spawn::pump(store, env)?;
         return Ok(change);
     }
-    move_item(store, env, None, id, Target::InProgress, None)
+    let started = spawn_planned(store, env, &item)?;
+    let item = store.backlog_item(id)?;
+    let mut change = changed(store, env, &[item]);
+    change.spawned = Some(started);
+    Ok(change)
+}
+
+/// Spawns the task of analyzed plain item `item` from its stored plan, as the epic runner spawns a child.
+///
+/// It takes the planned kind (`code` when unset), model and review level, the stored brief (else one made from the item,
+/// naming its analysis file) with no `Writes:` line but the analysis file's for an `explore` task, linked to the item by a spawn.
+///
+/// # Errors
+///
+/// Fails when the project is not one headwork runs, a planned field does not parse, or the spawn fails.
+pub fn spawn_planned(store: &mut Store, env: &Env<'_>, item: &BacklogItem) -> Result<Started> {
+    let plan = store.backlog_plan(item.id)?;
+    let kind = plan
+        .task_kind
+        .clone()
+        .unwrap_or_else(|| DEFAULT_CHILD_KIND.to_owned());
+    let in_main = ProjectName::new(item.draft.project.clone())
+        .ok()
+        .and_then(|project| {
+            env.config
+                .project(&project)
+                .map(|config| config.is_main_only(&kind))
+        })
+        .unwrap_or(false);
+    let defaults = PlannedDefaults {
+        kind: DEFAULT_CHILD_KIND,
+        model: None,
+        in_main,
+    };
+    let request = planned_request(
+        store,
+        env,
+        &item.draft.project,
+        &plan,
+        &defaults,
+        &item_slug(item.id, &item.draft.text),
+    )?;
+    let analysis = analysis_path(env, item).ok();
+    let brief = plan
+        .brief
+        .filter(|brief| !brief.trim().is_empty())
+        .unwrap_or_else(|| {
+            item_brief(&ItemBrief {
+                id: item.id,
+                text: &item.draft.text,
+                notes: &item.draft.notes,
+                project: &item.draft.project,
+                analysis: analysis.as_deref(),
+            })
+        });
+    let writes = analysis.as_deref().filter(|_| request.kind == EXPLORE_KIND);
+    let brief = runner_brief(&brief, writes);
+    let spawned = spawn_with_brief(store, env, request, &brief, (item.id, None, MoveVia::Spawn))?;
+    Ok(Started::of(item.id, analysis, spawned))
+}
+
+/// What `backlog analyze` did for one item.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct AnalyzeResult {
+    /// The item.
+    pub item: i64,
+    /// The analyzer spawned for it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub spawned: Option<Started>,
+    /// Why no analyzer was spawned.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub refused: Option<String>,
+}
+
+impl AnalyzeResult {
+    /// The result as text lines.
+    #[must_use]
+    pub fn text(&self) -> String {
+        match (&self.spawned, &self.refused) {
+            (Some(spawned), _) => spawned.text(),
+            (None, Some(why)) => format!("#{} not analyzed: {why}\n", self.item),
+            (None, None) => format!("#{} not analyzed\n", self.item),
+        }
+    }
+}
+
+/// The text of several analyze results, one item after another.
+#[must_use]
+pub fn analyze_text(results: &[AnalyzeResult]) -> String {
+    results.iter().map(AnalyzeResult::text).collect()
+}
+
+/// Analyzes each of `ids` on its own (`docs/backlog.md`, section 15); one refusal does not stop the others.
+///
+/// Each gets an `explore` analyzer linked to the item that writes its analysis to
+/// `<first [hooks] brief_writable root>/ideas/<id>-<slug>.md`.
+///
+/// An item of an epic, the user's own item, an item of a project headwork does not run, and a setup with no `[hooks]
+/// brief_writable` folder are refused before anything moves; then the status guard (from the backlog, or blocked for a
+/// decision, a lost or a partial task: a re-analysis). `note`, the user's words, is added to the item as a note line and
+/// quoted in the brief.
+///
+/// # Errors
+///
+/// Fails only when the store fails before an item is looked at; each item's own failure is its result's refusal.
+pub fn analyze(
+    store: &mut Store,
+    env: &Env<'_>,
+    ids: &[i64],
+    note: Option<&str>,
+) -> Result<Vec<AnalyzeResult>> {
+    let note = note.map(str::trim).filter(|note| !note.is_empty());
+    let mut results = Vec::with_capacity(ids.len());
+    for &id in ids {
+        results.push(match analyze_one(store, env, id, note) {
+            Ok(started) => AnalyzeResult {
+                item: id,
+                spawned: Some(started),
+                refused: None,
+            },
+            Err(error) => AnalyzeResult {
+                item: id,
+                spawned: None,
+                refused: Some(format!("{error:#}")),
+            },
+        });
+    }
+    Ok(results)
+}
+
+fn analyze_one(store: &mut Store, env: &Env<'_>, id: i64, note: Option<&str>) -> Result<Started> {
+    let item = store.backlog_item(id)?;
+    if let Some(parent) = item.parent {
+        bail!("#{id} belongs to epic #{parent}'s plan: analyze the epic instead");
+    }
+    if item.draft.owner == BacklogOwner::User {
+        bail!("#{id} is for you (owner user): a `For you` item is not analyzed");
+    }
+    let project = ProjectName::new(item.draft.project.clone())
+        .ok()
+        .filter(|project| env.config.project(project).is_some())
+        .ok_or_else(|| {
+            anyhow::anyhow!(
+                "#{id} is in `{}`, which is not a project headwork runs: no analyzer can start",
+                item.draft.project
+            )
+        })?;
+    let plan = analysis_path(env, &item)?;
+    let check = BacklogMove::new(
+        Target::InProgress,
+        backlog_actor(env.actor),
+        env.actor,
+        true,
+    )
+    .with_via(MoveVia::Analyze);
+    store.check_backlog_move(id, &check)?;
+    let item = match note {
+        Some(line) => {
+            let append = BacklogEdit {
+                append: Some(clean_note(line)),
+                ..BacklogEdit::default()
+            };
+            store.edit_backlog_item(id, &append, env.actor)?
+        }
+        None => item,
+    };
+    let brief = analysis_brief(&AnalysisBrief {
+        id,
+        text: &item.draft.text,
+        notes: &item.draft.notes,
+        project: project.as_str(),
+        epic: item.kind == ItemKind::Epic,
+        note,
+        plan_path: &plan,
+    });
+    let in_main = env
+        .config
+        .project(&project)
+        .is_some_and(|config| config.is_main_only(EXPLORE_KIND));
+    let slug = free_slug(store, &project, &analysis_slug(id, &item.draft.text))?;
+    let request = TaskRequest {
+        project,
+        slug,
+        kind: EXPLORE_KIND.to_owned(),
+        model: None,
+        effort: None,
+        in_main,
+        keep: false,
+        close: CloseMode::default_for(EXPLORE_KIND),
+        review: None,
+        decision: None,
+    };
+    let spawned = spawn_with_brief(
+        store,
+        env,
+        request,
+        &brief,
+        (id, Some(id), MoveVia::Analyze),
+    )?;
+    Ok(Started::of(id, Some(plan), spawned))
+}
+
+/// Parks an item blocked for a decision (an analysis under review) back in the backlog, its link ended; refused while a live
+/// task works on it.
+///
+/// # Errors
+///
+/// As [`move_item`].
+pub fn later(store: &mut Store, env: &Env<'_>, id: i64) -> Result<Change> {
+    move_item(store, env, None, id, Target::Backlog, None)
 }
 
 /// Blocks an item for `reason` (the user and the orchestrator give `decision` or `event`) with a note.
@@ -858,11 +1151,35 @@ pub fn block(
 
 /// Takes a blocked item back to the status it had before its block.
 ///
+/// An item blocked by its analysis (`docs/backlog.md`, section 15) is the user's start after the review: it goes back to
+/// in progress, then an epic runs the queue pump (the epic runner starts its ready children) and a plain item spawns its
+/// task from its stored plan ([`spawn_planned`]). A spawn that fails after the unblock is said in
+/// [`Change::spawn_failed`]; the item stays in progress.
+///
 /// # Errors
 ///
 /// As [`move_item`].
 pub fn unblock(store: &mut Store, env: &Env<'_>, id: i64) -> Result<Change> {
-    move_item(store, env, None, id, Target::Unblock, None)
+    let analysis = store.analysis_blocked(id)?;
+    let mut change = move_item(store, env, None, id, Target::Unblock, None)?;
+    if !analysis {
+        return Ok(change);
+    }
+    let item = store.backlog_item(id)?;
+    if item.kind == ItemKind::Epic {
+        change.queue = super::spawn::pump(store, env)?;
+        return Ok(change);
+    }
+    match spawn_planned(store, env, &item) {
+        Ok(started) => {
+            let item = store.backlog_item(id)?;
+            change.items = vec![item.line()];
+            change.spawned = Some(started);
+            change.export = export_after(store, env);
+        }
+        Err(error) => change.spawn_failed = Some(format!("{error:#}")),
+    }
+    Ok(change)
 }
 
 /// Takes a done or cancelled item back to the backlog and exports.
@@ -930,7 +1247,8 @@ pub struct LinkedSpawn {
 /// `spawn` for a task that comes from a backlog item: the item moves to in progress, linked to the task.
 ///
 /// The guard runs before the spawn (from the backlog, from in progress with no live task, or a respawn of an item blocked
-/// as `task_lost` or `partial`); the move runs after it. A move refused after the task started leaves the task running
+/// as `task_lost` or `partial`; an analyzer's also from a block for a decision), both moves made for `via` (a spawn, or an
+/// analyzer's spawn); the move runs after it. A move refused after the task started leaves the task running
 /// unlinked and says so in [`LinkedSpawn::unlinked`], so the caller can tell the user.
 ///
 /// # Errors
@@ -941,6 +1259,7 @@ pub fn spawn_linked(
     env: &Env<'_>,
     request: &SpawnRequest<'_>,
     item: Option<i64>,
+    via: MoveVia,
 ) -> Result<LinkedSpawn> {
     let link = |task: Option<TaskId>| BacklogMove {
         link: task,
@@ -950,6 +1269,7 @@ pub fn spawn_linked(
             env.actor,
             true,
         )
+        .with_via(via)
     };
     if let Some(id) = item {
         let deps = store.backlog_item(id)?.deps;

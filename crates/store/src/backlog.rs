@@ -9,10 +9,10 @@ use std::collections::HashSet;
 
 use headwork_core::backlog::{
     BacklogActor, BacklogDate, BacklogDraft, BacklogItem, BacklogOwner, BacklogStatus, DateEffect,
-    DepNode, ItemKind, ItemMove, ItemStatus, LinkEffect, LinkedEnd, LinkedTask, MoveFacts,
-    MoveRefusal, ParentFacts, Target, TaskEndEffect, TaskOutcome, WaitingDependencies,
-    check_dependency, check_parent, dependency_block, identity, on_linked_end, on_task_end,
-    transition,
+    DepNode, ItemKind, ItemMove, ItemStatus, LinkEffect, LinkedEnd, LinkedTask, MakeEpicFacts,
+    MoveFacts, MoveKind, MoveRefusal, MoveVia, ParentFacts, Target, TaskEndEffect, TaskOutcome,
+    WaitingDependencies, check_dependency, check_make_epic, check_parent, dependency_block,
+    identity, on_analyzer_end, on_linked_end, on_task_end, transition,
 };
 use headwork_core::{Actor, TaskState};
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
@@ -58,8 +58,11 @@ pub const EVENT_BACKLOG_UNDEPENDED: &str = "backlog-undepended";
 /// The event of an item's fields changed.
 pub const EVENT_BACKLOG_EDITED: &str = "backlog-edited";
 
-/// The event of a task recorded as the explorer of an epic (`epic`).
+/// The event of a task recorded as the explorer of an epic, or the analyzer of an item (`epic`).
 pub const EVENT_TASK_EPIC: &str = "task-epic";
+
+/// The event of an item made an epic by its analyzer (`item`, `from`, `to`, `task`).
+pub const EVENT_BACKLOG_KIND: &str = "backlog-kind";
 
 /// The event of an import.
 pub const EVENT_BACKLOG_IMPORTED: &str = "backlog-imported";
@@ -141,6 +144,8 @@ pub struct BacklogMove<'a> {
     pub link: Option<TaskId>,
     /// The acting explorer's epic: its children are in its reach, and the epic itself only for `plan_finish`.
     pub actor_epic: Option<i64>,
+    /// Why the move is made (`docs/backlog.md`, section 15): plain unless a spawn, an analyzer's spawn or an analysis.
+    pub via: MoveVia,
 }
 
 impl<'a> BacklogMove<'a> {
@@ -157,6 +162,7 @@ impl<'a> BacklogMove<'a> {
             reason: None,
             link: None,
             actor_epic: None,
+            via: MoveVia::Plain,
         }
     }
 
@@ -164,6 +170,12 @@ impl<'a> BacklogMove<'a> {
     #[must_use]
     pub fn with_reason(self, reason: Option<&'a str>) -> Self {
         Self { reason, ..self }
+    }
+
+    /// The same move made for `via`.
+    #[must_use]
+    pub fn with_via(self, via: MoveVia) -> Self {
+        Self { via, ..self }
     }
 }
 
@@ -508,7 +520,7 @@ fn facts<'a>(
     item: &'a BacklogItem,
     request: &BacklogMove<'a>,
     waiting: &WaitingDependencies,
-    open_children: usize,
+    (open_children, analyzed): (usize, bool),
 ) -> MoveFacts<'a> {
     let live_task = item
         .task
@@ -535,7 +547,49 @@ fn facts<'a>(
         open_dependencies: waiting.open.len(),
         cancelled_dependencies: waiting.cancelled.len(),
         reason: request.reason,
+        via: request.via,
+        analyzed,
     }
+}
+
+/// Whether `task` is the analyzer of `item`: a `backlog-moved` event of kind `analyze` linked it to the item. A P4 epic
+/// explorer also records the epic on its task, but its link was a start, never an analyze.
+pub(crate) fn is_analyzer(conn: &Connection, item: i64, task: TaskId) -> Result<bool, StoreError> {
+    Ok(conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM events WHERE type = ?1 AND json_valid(data)
+         AND json_extract(data, '$.item') = ?2 AND json_extract(data, '$.kind') = ?3
+         AND json_extract(data, '$.task') = ?4)",
+        params![
+            EVENT_BACKLOG_MOVED,
+            item,
+            kind_word(MoveKind::Analyze),
+            task.0
+        ],
+        |row| row.get(0),
+    )?)
+}
+
+/// Whether `item` was ever analyzed: a `backlog-moved` event of kind `analysis` (its analysis block) is logged for it, or it
+/// has a parent, whose epic's plan is its analysis. The user's own item (`For you`) counts as analyzed: it is never
+/// analyzed, and the user starts it to say they work on it.
+pub(crate) fn item_analyzed(conn: &Connection, item: &BacklogItem) -> Result<bool, StoreError> {
+    if item.parent.is_some() || item.draft.owner == BacklogOwner::User {
+        return Ok(true);
+    }
+    Ok(conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM events WHERE type = ?1 AND json_valid(data)
+         AND json_extract(data, '$.item') = ?2 AND json_extract(data, '$.kind') = ?3)",
+        params![EVENT_BACKLOG_MOVED, item.id, kind_word(MoveKind::Analysis)],
+        |row| row.get(0),
+    )?)
+}
+
+/// The word a `backlog-moved` event's `kind` holds for `kind`.
+fn kind_word(kind: MoveKind) -> String {
+    serde_json::to_value(kind)
+        .ok()
+        .and_then(|value| value.as_str().map(str::to_owned))
+        .unwrap_or_default()
 }
 
 pub(crate) fn check(
@@ -552,11 +606,12 @@ pub(crate) fn check(
     } else {
         0
     };
+    let analyzed = item_analyzed(conn, item)?;
     transition(
         Some(&item.draft.status),
         &request.target,
         request.actor,
-        &facts(item, request, &waiting, children),
+        &facts(item, request, &waiting, (children, analyzed)),
     )
     .map_err(|refusal| {
         let reason = if matches!(refusal, MoveRefusal::Dependencies { .. }) {
@@ -806,7 +861,8 @@ fn headwork_move(
 ///
 /// Every in-progress item follows the task-end table ([`on_task_end`]): a merged task, or a closed one whose item never
 /// saw the merge, finishes it (a merged task keeps the link); a dropped or failed one blocks it as `task_lost`. An epic is
-/// never finished by its explorer's end: merged or closed, it stays in progress and its link ends. The other
+/// never finished by its explorer's end: merged or closed, it stays in progress and its link ends. An item whose analyzer
+/// ends ([`is_analyzer`]) follows [`on_analyzer_end`] instead: merged or closed, it is blocked for the user's review. The other
 /// linked items follow [`on_linked_end`]: back in review, a done item is in progress again; over, a done item loses its
 /// link and gets a note naming every merged pull request, and a blocked one loses its link and keeps its block. A move
 /// the guard refuses is logged as `backlog-move-refused` and never fails the transition.
@@ -829,17 +885,25 @@ pub(crate) fn task_ended(
     let name = task.name.to_string();
     for id in in_progress {
         let kind = load(tx, id)?.kind;
-        let Some(effect) = on_task_end(to, TaskOutcome::Done, kind, &merged, &name) else {
+        let effect = if is_analyzer(tx, id, task.id)? {
+            on_analyzer_end(to, &name)
+        } else {
+            on_task_end(to, TaskOutcome::Done, kind, &merged, &name)
+        };
+        let Some(effect) = effect else {
             continue;
         };
         let note = match &effect {
             TaskEndEffect::Finish { note } | TaskEndEffect::Release { note } => Some(note.as_str()),
-            TaskEndEffect::Lost { .. } | TaskEndEffect::Partial { .. } => None,
+            TaskEndEffect::Lost { .. }
+            | TaskEndEffect::Partial { .. }
+            | TaskEndEffect::Analyzed { .. } => None,
         };
         let request = BacklogMove {
             actor_task: Some(task.id),
             ..BacklogMove::new(effect.target(), BacklogActor::Headwork, actor, true)
                 .with_reason(note)
+                .with_via(effect.via())
         };
         headwork_move(tx, task, id, &request)?;
     }
@@ -1509,12 +1573,13 @@ impl Store {
         open_children_except(&self.conn, epic, Some(own_task))
     }
 
-    /// Records that `task` was spun up to explore epic `epic` (`docs/backlog.md`, section 12) and logs `task-epic`.
+    /// Records that `task` was spun up to explore epic `epic` (`docs/backlog.md`, section 12), or to analyze item `epic`
+    /// (section 15), and logs `task-epic`.
     ///
     /// # Errors
     ///
-    /// Returns [`StoreError::BacklogRefused`] when `epic` is not an epic, [`StoreError::UnknownBacklogItem`] when there is
-    /// no such item, or a write error.
+    /// Returns [`StoreError::BacklogRefused`] when `epic` is an epic's child (not an epic, and never analyzed on its own),
+    /// [`StoreError::UnknownBacklogItem`] when there is no such item, or a write error.
     pub fn set_task_epic(
         &mut self,
         task: TaskId,
@@ -1522,8 +1587,13 @@ impl Store {
         actor: Actor,
     ) -> Result<(), StoreError> {
         let tx = self.conn.transaction()?;
-        if load(&tx, epic)?.kind != ItemKind::Epic {
-            return Err(refused(epic, "it is not an epic".to_owned()));
+        if let Some(parent) = load(&tx, epic)?.parent {
+            return Err(refused(
+                epic,
+                format!(
+                    "it is not an epic: it belongs to epic #{parent}, whose plan it is part of"
+                ),
+            ));
         }
         tx.execute(
             &format!("UPDATE tasks SET epic_id = ?2, updated_at = {NOW} WHERE id = ?1"),
@@ -1539,6 +1609,93 @@ impl Store {
         )?;
         tx.commit()?;
         Ok(())
+    }
+
+    /// Whether `task` is the analyzer of `item`: a move of kind `analyze` linked it (`docs/backlog.md`, section 15).
+    ///
+    /// # Errors
+    ///
+    /// Returns a read error.
+    pub fn is_analyzer(&self, item: i64, task: TaskId) -> Result<bool, StoreError> {
+        is_analyzer(&self.conn, item, task)
+    }
+
+    /// Whether `item` was ever analyzed (a move of kind `analysis` is logged for it), belongs to an epic, or is the user's
+    /// own.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError::UnknownBacklogItem`] when there is none, or a read error.
+    pub fn item_analyzed(&self, item: i64) -> Result<bool, StoreError> {
+        item_analyzed(&self.conn, &load(&self.conn, item)?)
+    }
+
+    /// Whether `item` is blocked now by an analysis: blocked, and the newest `backlog-moved` event into a block is of kind
+    /// `analysis`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError::UnknownBacklogItem`] when there is none, or a read error.
+    pub fn analysis_blocked(&self, item: i64) -> Result<bool, StoreError> {
+        if load(&self.conn, item)?.draft.status.block().is_none() {
+            return Ok(false);
+        }
+        let kind: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT json_extract(data, '$.kind') FROM events WHERE id = (
+                 SELECT max(id) FROM events WHERE type = ?1 AND json_extract(data, '$.item') = ?2
+                 AND json_extract(data, '$.to') = 'blocked')",
+                params![EVENT_BACKLOG_MOVED, item],
+                |row| row.get(0),
+            )
+            .optional()?
+            .flatten();
+        Ok(kind.as_deref() == Some(kind_word(MoveKind::Analysis).as_str()))
+    }
+
+    /// Makes item `id` an epic for its analyzer `actor_task` ([`check_make_epic`]: a plain item with no parent, in
+    /// progress, and `actor_task` its analyzer) and logs `backlog-kind`, in one transaction. Never back.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError::BacklogRefused`] with the guard's reason, [`StoreError::UnknownBacklogItem`] when there is no
+    /// such item, or a read or write error.
+    pub fn make_epic(
+        &mut self,
+        id: i64,
+        actor_task: TaskId,
+        by: Actor,
+    ) -> Result<BacklogItem, StoreError> {
+        let tx = self.conn.transaction()?;
+        let item = load(&tx, id)?;
+        check_make_epic(&MakeEpicFacts {
+            kind: item.kind,
+            has_parent: item.parent.is_some(),
+            status: item.draft.status.kind(),
+            actor_is_analyzer: is_analyzer(&tx, id, actor_task)?,
+        })
+        .map_err(|refusal| refused(id, refusal.to_string()))?;
+        tx.execute(
+            &format!("UPDATE backlog_items SET kind = ?2, updated_at = {NOW} WHERE id = ?1"),
+            params![id, ItemKind::Epic.as_str()],
+        )?;
+        insert_event(
+            &tx,
+            by,
+            Some(actor_task),
+            None,
+            EVENT_BACKLOG_KIND,
+            &serde_json::json!({
+                "item": id,
+                "from": ItemKind::Item.as_str(),
+                "to": ItemKind::Epic.as_str(),
+                "task": actor_task.0,
+            }),
+        )?;
+        let item = load(&tx, id)?;
+        tx.commit()?;
+        Ok(item)
     }
 
     /// What importing `drafts` would do: new items, items the store already holds by text, and repeats within the list.

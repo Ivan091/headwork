@@ -345,16 +345,15 @@ fn the_status_tools_start_block_unblock_cancel_and_reopen() {
     let id = w.add("demo", "Spin me up");
     let elsewhere = w.add("alpha", "No project here");
     let (is_error, text) = w.tool("backlog_start", &json!({ "id": elsewhere }));
-    assert!(is_error && text.contains("not one headwork runs"), "{text}");
-    w.ok("backlog_start", &json!({ "id": id }));
+    assert!(is_error && text.contains("never analyzed"), "{text}");
+    let (is_error, text) = w.tool("backlog_start", &json!({ "id": id }));
+    assert!(
+        is_error && text.contains("backlog analyze"),
+        "a bare start of an idea is refused: {text}"
+    );
     assert_eq!(
         w.store.backlog_item(id).unwrap().draft.status,
-        BacklogStatus::InProgress
-    );
-    let progress = w.listed(&json!({ "status": "in_progress" }));
-    assert!(
-        progress.len() == 1 && progress[0].contains("in_progress"),
-        "{progress:?}"
+        BacklogStatus::Backlog
     );
     w.ok(
         "backlog_block",
@@ -376,7 +375,7 @@ fn the_status_tools_start_block_unblock_cancel_and_reopen() {
     w.ok("backlog_unblock", &json!({ "id": id }));
     assert_eq!(
         w.store.backlog_item(id).unwrap().draft.status,
-        BacklogStatus::InProgress
+        BacklogStatus::Backlog
     );
     let (is_error, text) = w.tool("backlog_cancel", &json!({ "id": id }));
     assert!(is_error && text.contains("reason"), "{text}");

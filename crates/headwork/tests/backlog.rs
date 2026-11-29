@@ -15,7 +15,7 @@ use headwork::ops::backlog::{self, AddRequest, Export};
 use headwork::ops::close::close;
 use headwork::ops::spawn::SpawnRequest;
 use headwork_adapters::host::fake::FakeHost;
-use headwork_core::backlog::BacklogStatus;
+use headwork_core::backlog::{BacklogStatus, MoveVia};
 use headwork_core::{
     Actor, Config, Model, PermissionMode, ProjectName, Slug, TaskRequest, TaskState,
 };
@@ -520,9 +520,15 @@ fn a_task_spawned_for_an_item_finishes_it_when_the_task_closes_and_the_file_foll
     );
     let id = w.store.backlog_items(&BacklogFilter::default()).unwrap()[0].id;
     let refused = {
-        let task = backlog::spawn_linked(&mut w.store, &env, &request(&w.brief, "sand"), Some(id))
-            .unwrap()
-            .task;
+        let task = backlog::spawn_linked(
+            &mut w.store,
+            &env,
+            &request(&w.brief, "sand"),
+            Some(id),
+            MoveVia::Spawn,
+        )
+        .unwrap()
+        .task;
         assert_eq!(
             w.store.backlog_item(id).unwrap().task.map(|task| task.name),
             Some("demo-sand".to_owned())
@@ -532,8 +538,13 @@ fn a_task_spawned_for_an_item_finishes_it_when_the_task_closes_and_the_file_foll
             in_file.contains("[in progress: task demo-sand "),
             "{in_file}"
         );
-        let second =
-            backlog::spawn_linked(&mut w.store, &env, &request(&w.brief, "other"), Some(id));
+        let second = backlog::spawn_linked(
+            &mut w.store,
+            &env,
+            &request(&w.brief, "other"),
+            Some(id),
+            MoveVia::Spawn,
+        );
         assert!(second.is_err(), "a live task holds the item");
         assert!(
             w.store.find_task("demo-other").unwrap().is_none(),
@@ -623,8 +634,14 @@ fn a_task_for_an_item_that_is_done_cancelled_or_unknown_is_refused_before_it_exi
         (dropped, "gone", "cancelled"),
         (4242, "nobody", "no backlog item"),
     ] {
-        let refused = backlog::spawn_linked(&mut w.store, &env, &request(&w.brief, slug), Some(id))
-            .unwrap_err();
+        let refused = backlog::spawn_linked(
+            &mut w.store,
+            &env,
+            &request(&w.brief, slug),
+            Some(id),
+            MoveVia::Spawn,
+        )
+        .unwrap_err();
         assert!(refused.to_string().contains(words), "{refused}");
         assert!(
             w.store
@@ -641,8 +658,14 @@ fn a_failing_export_after_a_close_is_logged_and_the_close_still_succeeds() {
     let mut w = world_at("blocker/backlog.md");
     std::fs::write(w.dir.path().join("blocker"), "a file, not a folder").unwrap();
     let env = env!(w);
-    let spawned =
-        backlog::spawn_linked(&mut w.store, &env, &request(&w.brief, "sand"), None).unwrap();
+    let spawned = backlog::spawn_linked(
+        &mut w.store,
+        &env,
+        &request(&w.brief, "sand"),
+        None,
+        MoveVia::Spawn,
+    )
+    .unwrap();
     let report = close(&mut w.store, &env, spawned.task.id, None).unwrap();
     assert_eq!(report.state, TaskState::Closed, "{report:?}");
     assert!(
@@ -890,7 +913,7 @@ fn the_status_commands_move_an_item_through_the_guard() {
     let id = id_of(&m.ok(&["backlog", "add", "me-sim", "Move me"]));
     let refused = m.run(&["backlog", "start", &id]);
     assert!(
-        String::from_utf8_lossy(&refused.stderr).contains("its project is not one headwork runs"),
+        String::from_utf8_lossy(&refused.stderr).contains("never analyzed"),
         "{}",
         String::from_utf8_lossy(&refused.stderr)
     );

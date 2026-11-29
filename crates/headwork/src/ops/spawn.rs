@@ -183,6 +183,7 @@ pub fn spawn_shaped(
             .parent()
             .map(|lead| store.task(lead).map(|lead| lead.name.to_string()))
             .transpose()?;
+        let epic = super::epic::explored_epic(store, &task)?.is_some();
         let rules = rules::current(store, env.home, env.config, env.host)?.render(
             Role::Worker,
             env.config,
@@ -191,7 +192,7 @@ pub fn spawn_shaped(
                 task: &task,
                 dir: &dir,
                 parent: parent.as_deref(),
-                epic: super::epic::epic_of(&task).is_some(),
+                epic,
             }),
         );
         format!("{}\n\n{rules}", brief.trim_end())

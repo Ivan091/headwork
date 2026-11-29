@@ -2563,6 +2563,7 @@ fn the_kanban_board_joins_an_item_to_its_linked_lead_by_task_id() {
             &BacklogMove {
                 link: Some(lead.id),
                 ..BacklogMove::new(Target::InProgress, BacklogActor::User, Actor::User, true)
+                    .with_via(headwork_core::backlog::MoveVia::Spawn)
             },
         )
         .unwrap();
@@ -2791,6 +2792,7 @@ fn link_item(w: &mut World, item: i64, task: &Task) {
             &BacklogMove {
                 link: Some(task.id),
                 ..BacklogMove::new(Target::InProgress, BacklogActor::User, Actor::User, true)
+                    .with_via(headwork_core::backlog::MoveVia::Spawn)
             },
         )
         .unwrap();
@@ -3042,7 +3044,8 @@ fn a_child_whose_dependency_finished_during_the_park_is_started_by_the_runner_at
     w.store
         .move_backlog_item(
             epic,
-            &BacklogMove::new(Target::InProgress, BacklogActor::User, Actor::User, true),
+            &BacklogMove::new(Target::InProgress, BacklogActor::User, Actor::User, true)
+                .with_via(headwork_core::backlog::MoveVia::Spawn),
         )
         .unwrap();
     let env = env!(w);
@@ -3132,7 +3135,8 @@ fn epic_in_progress(w: &mut World, text: &str) -> i64 {
     w.store
         .move_backlog_item(
             epic,
-            &BacklogMove::new(Target::InProgress, BacklogActor::User, Actor::User, true),
+            &BacklogMove::new(Target::InProgress, BacklogActor::User, Actor::User, true)
+                .with_via(headwork_core::backlog::MoveVia::Spawn),
         )
         .unwrap();
     epic
@@ -3299,7 +3303,8 @@ fn an_item_linked_to_a_task_that_is_over_is_blocked_then_respawned_and_an_unlink
     w.store
         .move_backlog_item(
             by_hand,
-            &BacklogMove::new(Target::InProgress, BacklogActor::User, Actor::User, true),
+            &BacklogMove::new(Target::InProgress, BacklogActor::User, Actor::User, true)
+                .with_via(headwork_core::backlog::MoveVia::Spawn),
         )
         .unwrap();
     let report = resume_report(&mut w, &[]);

@@ -17,7 +17,7 @@ use headwork::ops::spawn::{Outcome, Pumped, pump};
 use headwork_adapters::git::FakeGit;
 use headwork_adapters::host::fake::FakeHost;
 use headwork_core::backlog::{
-    BacklogActor, BacklogDraft, BacklogOwner, BacklogStatus, BlockReason, ItemKind, Target,
+    BacklogActor, BacklogDraft, BacklogOwner, BacklogStatus, BlockReason, ItemKind, MoveVia, Target,
 };
 use headwork_core::lifecycle::{MergePolicy, MergeSource, SessionFacts, Trigger};
 use headwork_core::{Actor, Config, EXPLORE_KIND, Role, TaskState};
@@ -222,7 +222,8 @@ impl World {
         if project != "demo" {
             self.move_to(epic, project);
         }
-        let start = BacklogMove::new(Target::InProgress, BacklogActor::User, Actor::User, true);
+        let start = BacklogMove::new(Target::InProgress, BacklogActor::User, Actor::User, true)
+            .with_via(MoveVia::Spawn);
         self.store.move_backlog_item(epic, &start).unwrap();
         epic
     }
@@ -307,7 +308,8 @@ fn the_runner_starts_children_in_order_re_plans_a_lost_one_and_blocks_on_churn()
         started(&rig.pump()).is_empty(),
         "nothing runs while the epic is in the backlog"
     );
-    let start = BacklogMove::new(Target::InProgress, BacklogActor::User, Actor::User, true);
+    let start = BacklogMove::new(Target::InProgress, BacklogActor::User, Actor::User, true)
+        .with_via(MoveVia::Spawn);
     rig.store.move_backlog_item(epic, &start).unwrap();
 
     let first = rig.pump();
@@ -856,7 +858,8 @@ fn reconcile_leaves_a_hand_moved_child_alone_and_reads_only_the_newest_move() {
     let epic = rig.epic("Hand epic");
     let by_hand = rig.child(epic, "By hand", &[]);
     let respawned = rig.child(epic, "Respawned", &[]);
-    let start = BacklogMove::new(Target::InProgress, BacklogActor::User, Actor::User, true);
+    let start = BacklogMove::new(Target::InProgress, BacklogActor::User, Actor::User, true)
+        .with_via(MoveVia::Spawn);
     rig.store.move_backlog_item(by_hand, &start).unwrap();
     let claim = rig
         .store

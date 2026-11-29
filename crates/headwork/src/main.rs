@@ -713,9 +713,32 @@ enum BacklogAction {
         #[arg(long)]
         json: bool,
     },
-    /// Spin an item up: backlog to in progress. A plain item spawns nothing (`spawn --backlog` links a task); an epic spawns
-    /// its explorer, an `explore` task linked to it that plans its children.
+    /// Start an analyzed item: backlog to in progress. Refused for an item never analyzed (`backlog analyze` first, or
+    /// `spawn --backlog`), except a `For you` item, which only moves. An analyzed plain item spawns its task from its
+    /// stored plan; an analyzed epic moves and the epic runner starts its ready children.
     Start {
+        /// The item's id.
+        id: i64,
+        /// Print JSON instead of text.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Analyze items, each on its own: an `explore` analyzer linked to the item writes its analysis under the first
+    /// `[hooks] brief_writable` folder (`ideas/<id>-<slug>.md`); when it ends, the item is blocked `decision` for your
+    /// review (`backlog unblock` starts it, `backlog analyze` again re-analyzes, `backlog later` parks it).
+    Analyze {
+        /// The items' ids.
+        #[arg(required = true)]
+        ids: Vec<i64>,
+        /// Your words for a re-analysis, added to each item as a note line and quoted in the brief.
+        #[arg(long)]
+        note: Option<String>,
+        /// Print JSON instead of text.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Park an item blocked for a decision (an analysis under review) back in the backlog.
+    Later {
         /// The item's id.
         id: i64,
         /// Print JSON instead of text.
@@ -1793,7 +1816,13 @@ fn spawn_command(
     };
     let spawned = ctx.with_env(|env| {
         reap(store, env)?;
-        headwork::ops::backlog::spawn_linked(store, env, &request, args.backlog)
+        headwork::ops::backlog::spawn_linked(
+            store,
+            env,
+            &request,
+            args.backlog,
+            headwork_core::backlog::MoveVia::Spawn,
+        )
     })?;
     if args.json {
         json_out(
@@ -1867,9 +1896,21 @@ fn backlog_command(
         ordering @ (BacklogAction::Depend { .. } | BacklogAction::Undepend { .. }) => {
             backlog_order_command(store, ctx, ordering, out)?;
         }
+        BacklogAction::Analyze { ids, note, json } => {
+            let actor = Identity::from_env().actor();
+            let results = ctx.with_actor(actor, |env| {
+                list::analyze(store, env, &ids, note.as_deref())
+            })?;
+            if json {
+                json_out(out, &results)?;
+            } else {
+                out.write_all(list::analyze_text(&results).as_bytes())?;
+            }
+        }
         changing @ (BacklogAction::Add { .. }
         | BacklogAction::Done { .. }
         | BacklogAction::Start { .. }
+        | BacklogAction::Later { .. }
         | BacklogAction::Cancel { .. }
         | BacklogAction::Block { .. }
         | BacklogAction::Unblock { .. }
@@ -1976,6 +2017,7 @@ fn backlog_change_command(
             (act(&mut |env| list::unblock(store, env, id))?, json)
         }
         BacklogAction::Reopen { id, json } => (act(&mut |env| list::reopen(store, env, id))?, json),
+        BacklogAction::Later { id, json } => (act(&mut |env| list::later(store, env, id))?, json),
         BacklogAction::Edit {
             id,
             text,
@@ -2003,6 +2045,7 @@ fn backlog_change_command(
         BacklogAction::List(_)
         | BacklogAction::Depend { .. }
         | BacklogAction::Undepend { .. }
+        | BacklogAction::Analyze { .. }
         | BacklogAction::Import { .. }
         | BacklogAction::Export { .. } => {
             return Ok(());
@@ -2035,6 +2078,8 @@ fn backlog_order_command(
         | BacklogAction::Add { .. }
         | BacklogAction::Done { .. }
         | BacklogAction::Start { .. }
+        | BacklogAction::Analyze { .. }
+        | BacklogAction::Later { .. }
         | BacklogAction::Cancel { .. }
         | BacklogAction::Block { .. }
         | BacklogAction::Unblock { .. }
