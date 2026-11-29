@@ -12,7 +12,10 @@ use headwork_core::backlog::{
     BacklogActor, BacklogDraft, BacklogStatus, BlockReason, MoveVia, Target, parse,
 };
 use headwork_core::night::NightSwitch;
-use headwork_store::{BacklogEdit, BacklogFilter, BacklogMove, ItemShape, NightClaim, Store};
+use headwork_store::{
+    BacklogEdit, BacklogFilter, BacklogMove, EventFilter, ItemShape, NIGHT_CLAIM_REASON,
+    NightClaim, Store,
+};
 
 fn draft(text: &str) -> BacklogDraft {
     let mut draft = parse(&format!("## me-sim\n\n- [ ] {text}\n"))
@@ -381,7 +384,10 @@ fn a_finish_a_cancel_a_reopen_a_later_and_an_analyze_clear_the_flag_and_a_block_
             }),
         )
         .unwrap();
-    assert!(store.backlog_item(parked).unwrap().night_ok);
+    assert!(
+        store.backlog_item(parked).unwrap().night_ok,
+        "a block for a decision keeps it"
+    );
     store
         .append_event(
             Actor::Worker,
@@ -426,7 +432,105 @@ fn a_stale_claim_is_one_headwork_made_with_no_task_past_the_grace() {
         [],
     )
     .unwrap();
-    assert_eq!(store.stale_night_claims(600).unwrap(), [claimed]);
+    assert_eq!(
+        store.stale_night_claims(600).unwrap(),
+        [claimed],
+        "only the night claim past the grace"
+    );
+}
+
+fn backdate(path: &std::path::Path) {
+    rusqlite::Connection::open(path)
+        .unwrap()
+        .execute(
+            "UPDATE events SET at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-1 day') WHERE type = 'backlog-moved'",
+            [],
+        )
+        .unwrap();
+}
+
+#[test]
+fn a_stale_claim_is_found_by_its_move_whatever_its_flag_and_another_headwork_move_is_not_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("state.db");
+    let mut store = Store::open(&path).unwrap();
+    let cleared = add(&mut store, "Claimed then unflagged");
+    let other = add(&mut store, "Moved by headwork");
+    for id in [cleared, other] {
+        flag(&mut store, id, true);
+        analyzed(&store, id);
+    }
+    assert!(
+        matches!(
+            store.claim_night_item(cleared, 0, Actor::Tick).unwrap(),
+            NightClaim::Claimed(_)
+        ),
+        "claimed"
+    );
+    flag(&mut store, cleared, false);
+    store
+        .move_backlog_item(
+            other,
+            &BacklogMove::new(
+                Target::InProgress,
+                BacklogActor::Headwork,
+                Actor::Tick,
+                true,
+            ),
+        )
+        .unwrap();
+    let claim = store
+        .events(EventFilter {
+            task: None,
+            limit: 100,
+        })
+        .unwrap()
+        .into_iter()
+        .find(|event| {
+            event.kind == "backlog-moved"
+                && event.data["item"] == cleared
+                && event.data["to"] == "in_progress"
+        })
+        .unwrap();
+    assert_eq!(claim.data["reason"], NIGHT_CLAIM_REASON, "{:?}", claim.data);
+    backdate(&path);
+    assert_eq!(
+        store.stale_night_claims(600).unwrap(),
+        [cleared],
+        "the claim counts with its flag cleared, a plain headwork move does not"
+    );
+}
+
+#[test]
+fn a_move_that_clears_a_set_flag_says_so_in_its_event() {
+    let mut store = Store::open_in_memory().unwrap();
+    let flagged = add(&mut store, "Flagged cancel");
+    let plain = add(&mut store, "Plain cancel");
+    flag(&mut store, flagged, true);
+    for id in [flagged, plain] {
+        store
+            .move_backlog_item(id, &mover(Target::Cancelled))
+            .unwrap();
+    }
+    let moves: Vec<serde_json::Value> = store
+        .events(EventFilter {
+            task: None,
+            limit: 100,
+        })
+        .unwrap()
+        .into_iter()
+        .filter(|event| event.kind == "backlog-moved")
+        .map(|event| event.data)
+        .collect();
+    let of = |id: i64| {
+        moves
+            .iter()
+            .find(|data| data["item"] == id)
+            .cloned()
+            .unwrap()
+    };
+    assert_eq!(of(flagged)["night_cleared"], true, "{moves:?}");
+    assert!(of(plain).get("night_cleared").is_none(), "{moves:?}");
 }
 
 #[test]

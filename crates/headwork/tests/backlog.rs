@@ -1272,6 +1272,23 @@ fn the_cli_flags_an_item_for_the_night_lists_the_flagged_and_switches_night() {
     let m = Machine::new(false);
     m.ok(&["backlog", "add", "me-sim", "Overnight work"]);
     m.ok(&["backlog", "add", "me-sim", "Daytime work"]);
+    let raw = m.run(&["backlog", "edit", "1", "--night", "on"]);
+    assert!(
+        !raw.status.success(),
+        "an item never analyzed takes no flag"
+    );
+    let why = String::from_utf8_lossy(&raw.stderr);
+    assert!(why.contains("backlog analyze"), "{why}");
+    Store::open(&m.dir.path().join("home").join("state.db"))
+        .unwrap()
+        .append_event(
+            Actor::Worker,
+            None,
+            None,
+            "backlog-moved",
+            &serde_json::json!({ "item": 1, "kind": "analysis" }),
+        )
+        .unwrap();
     let edited = m.ok(&["backlog", "edit", "1", "--night", "on"]);
     assert!(edited.contains("night"), "{edited}");
     let listed = m.ok(&["backlog", "list", "--night"]);

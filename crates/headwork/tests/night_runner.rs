@@ -1,7 +1,8 @@
 //! The night runner (the night list decision in `docs/decisions`) against a temporary home, the fake host and an in-process
 //! store: a pump starts the flagged, analyzed items only while night is on (the window or the switch), as headwork, up to
-//! `[night] max_running` and `[watch] many_sessions`, each after a claim; a start that fails after its claim blocks the
-//! item `task_lost` and keeps the flag, and a claim no task took is blocked by a later pass.
+//! `[night] max_running` and `[watch] many_sessions`, each after a claim; a start that fails after its claim (a plan that
+//! does not parse included) blocks the item `task_lost` and keeps the flag, a task started without its link counts as
+//! started, and a claim no task took is linked to the live task named for it or blocked by a later pass.
 
 #![expect(
     clippy::unwrap_used,
@@ -198,6 +199,34 @@ impl World {
             [id],
         )
         .unwrap();
+    }
+
+    fn sql(&self, statement: &str) {
+        rusqlite::Connection::open(self.home.root().join("state.db"))
+            .unwrap()
+            .execute_batch(statement)
+            .unwrap();
+    }
+
+    /// Makes every write that links a backlog item to a task fail while `on`, as a link refused after a spawn would.
+    fn refuse_links(&self, on: bool) {
+        self.sql(if on {
+            "CREATE TRIGGER refuse_links BEFORE UPDATE OF task_id ON backlog_items WHEN NEW.task_id IS NOT NULL
+             BEGIN SELECT RAISE(ABORT, 'link refused for the test'); END;"
+        } else {
+            "DROP TRIGGER refuse_links;"
+        });
+    }
+
+    fn edit_as_user(&mut self, id: i64, edit: &BacklogEdit) -> anyhow::Result<()> {
+        let env = Env {
+            home: &self.home,
+            config: &self.config,
+            host: &self.host,
+            exe: Path::new(EXE),
+            actor: Actor::User,
+        };
+        headwork::ops::backlog::edit(&mut self.store, &env, id, edit).map(drop)
     }
 
     fn set_flag(&mut self, id: i64, on: bool) {
@@ -438,7 +467,7 @@ fn many_sessions_bounds_the_starts_of_a_pass() {
 }
 
 #[test]
-fn a_plan_that_does_not_parse_is_never_claimed() {
+fn a_plan_that_does_not_parse_is_blocked_task_lost_after_its_claim() {
     let mut w = world(WINDOW_OFF);
     w.store.set_night_switch(NightSwitch::On, 7).unwrap();
     let id = w.flagged("Broken plan", true);
@@ -455,11 +484,23 @@ fn a_plan_that_does_not_parse_is_never_claimed() {
             Actor::User,
         )
         .unwrap();
-    w.pump();
+    assert!(w.pump().is_empty(), "no task starts");
     let item = w.store.backlog_item(id).unwrap();
-    assert_eq!(item.draft.status, BacklogStatus::Backlog);
+    let Some(block) = item.draft.status.block() else {
+        panic!("blocked: {:?}", item.draft.status);
+    };
+    assert_eq!(block.reason, BlockReason::TaskLost, "{block:?}");
+    assert!(
+        block
+            .note
+            .as_deref()
+            .is_some_and(|note| note.contains("no-such-model")),
+        "{block:?}"
+    );
     assert!(item.night_ok, "the flag stays");
-    assert!(w.events("night-start-failed").is_empty(), "never claimed");
+    let failed = w.events("night-start-failed");
+    assert_eq!(failed.len(), 1, "{failed:?}");
+    assert_eq!(failed[0]["item"], serde_json::json!(id), "{failed:?}");
 }
 
 #[test]
@@ -533,4 +574,155 @@ fn a_claim_no_task_took_is_blocked_task_lost_by_the_next_pass() {
     assert_eq!(block.reason, BlockReason::TaskLost);
     assert_eq!(block.note.as_deref(), Some("claimed but never linked"));
     assert!(item.night_ok, "the flag stays");
+}
+
+/// Starts flagged item `text` while every link is refused, so its task runs unlinked; returns the item and its task.
+fn unlinked_start(w: &mut World, text: &str) -> (i64, headwork_store::Task) {
+    w.store.set_night_switch(NightSwitch::On, 7).unwrap();
+    let id = w.flagged(text, true);
+    w.refuse_links(true);
+    let lines = w.pump();
+    w.refuse_links(false);
+    assert_eq!(lines.len(), 1, "the queue lines are kept: {lines:?}");
+    let started = w.events("night-started");
+    assert_eq!(started.len(), 1, "{started:?}");
+    assert_eq!(started[0]["unlinked"], true, "{started:?}");
+    assert_eq!(started[0]["linked"], false, "{started:?}");
+    let name = started[0]["task"].as_str().unwrap().to_owned();
+    let task = w.store.find_task(&name).unwrap().unwrap();
+    (id, task)
+}
+
+#[test]
+fn a_task_started_without_its_link_counts_as_started_and_the_reconcile_links_it() {
+    let mut w = world(WINDOW_OFF);
+    let (id, task) = unlinked_start(&mut w, "Unlinked work");
+    let item = w.store.backlog_item(id).unwrap();
+    assert_eq!(
+        item.draft.status,
+        BacklogStatus::InProgress,
+        "left in progress"
+    );
+    assert!(item.task.is_none(), "not linked yet");
+    assert!(
+        w.events("night-start-failed").is_empty(),
+        "not a failed start"
+    );
+    w.backdate_moves(id);
+    w.pump();
+    let item = w.store.backlog_item(id).unwrap();
+    assert_eq!(
+        item.draft.status,
+        BacklogStatus::InProgress,
+        "still running"
+    );
+    assert_eq!(
+        item.task.map(|linked| linked.id),
+        Some(task.id.0),
+        "linked to its task"
+    );
+}
+
+#[test]
+fn the_reconcile_links_a_live_task_whose_slug_has_a_number() {
+    let mut w = world(WINDOW_OFF);
+    let (id, task) = unlinked_start(&mut w, "Numbered work");
+    w.sql(&format!(
+        "UPDATE tasks SET slug = slug || '-2' WHERE id = {}",
+        task.id.0
+    ));
+    w.backdate_moves(id);
+    w.pump();
+    let item = w.store.backlog_item(id).unwrap();
+    assert_eq!(
+        item.task.map(|linked| linked.id),
+        Some(task.id.0),
+        "linked to the numbered task"
+    );
+}
+
+#[test]
+fn the_reconcile_blocks_a_claim_whose_task_with_its_slug_is_closed_or_dropped() {
+    for state in ["closed", "dropped"] {
+        let mut w = world(WINDOW_OFF);
+        let (id, task) = unlinked_start(&mut w, "Ended work");
+        w.sql(&format!(
+            "UPDATE tasks SET state = '{state}' WHERE id = {}",
+            task.id.0
+        ));
+        w.backdate_moves(id);
+        w.pump();
+        let item = w.store.backlog_item(id).unwrap();
+        let Some(block) = item.draft.status.block() else {
+            panic!("{state}: blocked: {:?}", item.draft.status);
+        };
+        assert_eq!(block.reason, BlockReason::TaskLost, "{state}");
+        assert_eq!(
+            block.note.as_deref(),
+            Some("claimed but never linked"),
+            "{state}"
+        );
+        assert!(item.task.is_none(), "{state}: an ended task is not linked");
+    }
+}
+
+#[test]
+fn a_claim_whose_flag_was_cleared_inside_the_grace_is_still_settled() {
+    let mut w = world(WINDOW_OFF);
+    let id = w.flagged("Unflagged after the claim", true);
+    let claim = w.store.claim_night_item(id, 0, Actor::Tick).unwrap();
+    assert!(matches!(claim, NightClaim::Claimed(_)), "{claim:?}");
+    w.set_flag(id, false);
+    w.backdate_moves(id);
+    w.pump();
+    let item = w.store.backlog_item(id).unwrap();
+    let Some(block) = item.draft.status.block() else {
+        panic!("blocked: {:?}", item.draft.status);
+    };
+    assert_eq!(block.reason, BlockReason::TaskLost, "{block:?}");
+}
+
+#[test]
+fn night_ok_follows_only_a_pass_that_reached_the_candidates() {
+    let mut w = world(WINDOW_OFF);
+    w.store
+        .append_event(
+            Actor::Tick,
+            None,
+            None,
+            "night-error",
+            &serde_json::json!({ "error": "disk full" }),
+        )
+        .unwrap();
+    w.pump();
+    assert!(w.events("night-ok").is_empty(), "the window is closed");
+    w.store
+        .set_machine_mode(MachineMode::Parking, Actor::User)
+        .unwrap();
+    w.store.set_night_switch(NightSwitch::On, 7).unwrap();
+    w.pump();
+    assert!(w.events("night-ok").is_empty(), "the machine is not normal");
+    w.store
+        .set_machine_mode(MachineMode::Normal, Actor::User)
+        .unwrap();
+    w.pump();
+    assert_eq!(w.events("night-ok").len(), 1, "a full pass");
+}
+
+#[test]
+fn the_night_flag_is_refused_on_an_item_never_analyzed() {
+    let mut w = world(WINDOW_OFF);
+    let raw = w.flagged("Raw idea", false);
+    w.set_flag(raw, false);
+    let ready = w.flagged("Analyzed idea", true);
+    w.set_flag(ready, false);
+    let on = BacklogEdit {
+        night_ok: Some(true),
+        ..BacklogEdit::default()
+    };
+    let error = w.edit_as_user(raw, &on).unwrap_err();
+    assert!(error.to_string().contains("backlog analyze"), "{error:#}");
+    assert!(!w.store.backlog_item(raw).unwrap().night_ok, "still off");
+    w.edit_as_user(ready, &on).unwrap();
+    assert!(w.store.backlog_item(ready).unwrap().night_ok, "set");
 }
