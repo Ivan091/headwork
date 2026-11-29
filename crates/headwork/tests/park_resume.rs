@@ -3590,3 +3590,65 @@ fn a_logon_resume_brings_a_parked_task_back_once() {
     let second = resume(&mut w.store, &env, &opts).unwrap();
     assert!(second.is_nothing_parked(), "safe to run twice: {second:?}");
 }
+
+fn logon_options(w: &World, sessions: &[&str]) -> ResumeOptions {
+    ResumeOptions {
+        logon: true,
+        wait_for_host: Duration::ZERO,
+        claude_dir: claude_dir_with(w, sessions),
+    }
+}
+
+#[test]
+fn a_logon_resume_acts_on_an_unresumed_park_even_when_the_machine_mode_is_normal() {
+    let mut w = world("never");
+    let env = env!(w);
+    park(&mut w.store, &env, quick(1_000)).unwrap();
+    w.store
+        .set_machine_mode(MachineMode::Normal, Actor::User)
+        .unwrap();
+    assert!(
+        w.store
+            .current_park()
+            .unwrap()
+            .is_some_and(|park| park.resumed_at.is_none())
+    );
+    let opts = logon_options(&w, &[]);
+    let report = resume(&mut w.store, &env, &opts).unwrap();
+    assert!(!report.is_nothing_parked(), "{report:?}");
+}
+
+#[test]
+fn a_logon_resume_acts_on_an_interrupted_task_with_no_park_and_a_normal_machine() {
+    let mut w = world("never");
+    let (sand, session, pid) = w.working("sand");
+    w.store
+        .transition(
+            sand.id,
+            &Trigger::ProcessLost {
+                machine: MachineMode::Normal,
+            },
+            Actor::Tick,
+        )
+        .unwrap();
+    assert!(headwork_adapters::proc::kill_tree(pid).unwrap());
+    assert!(w.store.current_park().unwrap().is_none());
+    let env = env!(w);
+    let opts = logon_options(&w, &[&session]);
+    let report = resume(&mut w.store, &env, &opts).unwrap();
+    assert!(!report.is_nothing_parked(), "{report:?}");
+    assert_eq!(report.tasks.len(), 1, "{report:?}");
+}
+
+#[test]
+fn a_logon_resume_acts_on_a_crashed_orchestrator_with_no_park_and_a_normal_machine() {
+    let mut w = world("never");
+    let (orchestrator, root_pid, _) = w.orchestrator();
+    assert!(headwork_adapters::proc::kill_tree(root_pid).unwrap());
+    assert!(w.store.current_park().unwrap().is_none());
+    let env = env!(w);
+    let opts = logon_options(&w, &[&orchestrator]);
+    let report = resume(&mut w.store, &env, &opts).unwrap();
+    assert!(!report.is_nothing_parked(), "{report:?}");
+    assert!(report.orchestrator.is_some(), "{report:?}");
+}
