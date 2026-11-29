@@ -498,6 +498,8 @@ text_enum!(
         HeavyUngated => "heavy-ungated",
         /// A worker or an explorer runs a writing `headwork backlog` subcommand (add, done, start, cancel, ...).
         WorkerBacklogCli => "worker-backlog-cli",
+        /// A worker or an explorer reads a dashboard token file or sends a write to the dashboard's loopback API.
+        WorkerDashWrite => "worker-dash-write",
         /// A worker runs an orchestrator command of the headwork CLI (spawn, queue, park, close of another task...).
         WorkerAdmin => "worker-admin" | "child-admin",
         /// A worker runs a git write (commit, push, reset...) against a folder outside its writable folders.

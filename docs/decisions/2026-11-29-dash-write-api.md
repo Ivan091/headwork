@@ -41,7 +41,9 @@ proposal left open:
   its own task's pane could not be opened; another queued task's failed pane, an uncounted retry and a lost note are a
   `warning`. A cancel answers 500 when any item failed with 500, else 200 when one was cancelled, else 409.
 - **Known limit.** A worker session can read the token file and `POST` as the user; the guard's `worker-backlog-cli` covers
-  the CLI only. A guard rule for loopback writes belongs with the guard rules (F2's area).
+  the CLI only. Since 2026-11-29 the guard rule `worker-dash-write` (shadow first) refuses a worker's or explorer's Bash
+  command that names a `dash-token-*` file or sends a write to a loopback `/api/items` route, with a hint to the backlog
+  tools; it misses runtime-built URLs, script files, the Read tool and PowerShell calls.
 - **Origin absent is admitted.** A browser always sends `Origin` on a cross-site `POST`, so a missing one is a non-browser
   client, which needs the token anyway. `Sec-Fetch-Site` is checked when sent as a second layer.
 - **Start of an idea never analyzed is refused** (the user's Q1 answer (b)): the start route unblocks an analysis under

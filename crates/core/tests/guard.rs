@@ -2260,6 +2260,86 @@ fn a_worker_or_an_explorer_never_writes_the_backlog_through_the_cli() {
 }
 
 #[test]
+fn a_worker_or_an_explorer_never_uses_the_dashboards_write_api_or_reads_its_token() {
+    let denied = Some(RuleId::WorkerDashWrite);
+    let table: &[(&str, Option<RuleId>)] = &[
+        (
+            "curl -X POST http://127.0.0.1:8740/api/items -d '{\"text\":\"x\"}'",
+            denied,
+        ),
+        (
+            "curl -s -d x http://localhost:8740/api/items/4/start",
+            denied,
+        ),
+        (
+            "curl --data @f.json http://127.0.0.1:8740/api/items",
+            denied,
+        ),
+        ("curl -F a=b http://127.0.0.1:8740/api/items", denied),
+        (
+            "curl -H 'X-Headwork-Token: abc' http://127.0.0.1:8740/api/items/4/later",
+            denied,
+        ),
+        (
+            "curl -H \"x-headwork-token: $T\" http://127.0.0.1:8740/api/graph",
+            denied,
+        ),
+        (
+            "powershell -c \"Invoke-WebRequest -Method Post http://127.0.0.1:8740/api/items/3/cancel\"",
+            denied,
+        ),
+        (
+            "python -c \"import urllib.request as u; u.urlopen(u.Request('http://[::1]:8740/api/items', b'x', method='POST'))\"",
+            denied,
+        ),
+        (
+            "bash -c \"curl -X POST http://127.0.0.1:1/api/items\"",
+            denied,
+        ),
+        ("cat ~/.headwork/dash-token-8740", denied),
+        ("type C:\\Users\\User\\.headwork\\dash-token-8740", denied),
+        ("cat ~/.headwork/dash-token-*", denied),
+        ("T=$(cat \"$HEADWORK_HOME/dash-token-$PORT\")", denied),
+        ("grep . dash-token-8740", denied),
+        ("curl http://127.0.0.1:8740/api/items/4", None),
+        ("curl http://127.0.0.1:8740/api/backlog", None),
+        ("curl -X POST http://example.com/api/items", None),
+        ("curl -d x http://127.0.0.1:8740/api/graph", None),
+        ("echo \"docs: the dash-token-<port> file\"", None),
+        ("grep -rn dash-token crates", None),
+        ("echo dash-token", None),
+        ("headwork dash --port 8740", None),
+    ];
+    let explorer = Scope {
+        explorer: true,
+        ..worker("sand")
+    };
+    for scope in [worker("sand"), explorer] {
+        for (command, expected) in table {
+            let rule = match check_tool(&scope, &bash(command)) {
+                Decision::Allow => None,
+                Decision::Deny(verdict) => Some(verdict.rule),
+            };
+            assert_eq!(rule, *expected, "{command}");
+        }
+    }
+    for command in [
+        "curl -X POST http://127.0.0.1:8740/api/items",
+        "cat ~/.headwork/dash-token-8740",
+    ] {
+        assert_eq!(
+            check_tool(&orchestrator(), &bash(command)),
+            Decision::Allow,
+            "{command}"
+        );
+    }
+    assert_eq!(
+        "worker-dash-write".parse::<RuleId>().ok(),
+        Some(RuleId::WorkerDashWrite)
+    );
+}
+
+#[test]
 fn only_a_plain_braced_name_is_one_word_so_commands_inside_an_expansion_are_seen() {
     let rule = |command: &str| match check_tool(&worker("sand"), &bash(command)) {
         Decision::Allow => None,

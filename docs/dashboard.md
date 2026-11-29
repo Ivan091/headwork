@@ -367,7 +367,9 @@ and no `GET` answer holds the token, so a page that can read the board cannot wr
 What the token adds beyond the origin checks: a request with no `Origin` (any non-browser client, another account on the
 machine) needs it. What it does not stop: the user's own processes, which can read the file, and could open the store
 anyway. That includes headwork's own worker sessions, which the guard keeps off `headwork backlog` writes
-(`worker-backlog-cli`) but not off a loopback `POST`; a guard rule for that is left to the guard's own work. `dash/token.js` runs first: it
+(`worker-backlog-cli`) and, with `worker-dash-write`, off a loopback write to `/api/items` and off any command naming a
+`dash-token-*` file (`core/src/guard/dash_write.rs`; shadow until `worker-dash-write` is in `[hooks] enforce_rules`; the
+orchestrator and unmanaged sessions are not covered; the Read tool and PowerShell calls do not reach the guard yet). `dash/token.js` runs first: it
 moves the token into the tab's `sessionStorage`, takes it out of the address bar, and offers `headworkWrite(path, body)`
 and `headworkCanWrite()`; a tab opened without it stays read only.
 
