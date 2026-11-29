@@ -9,14 +9,15 @@
 use std::fmt::Write as _;
 use std::path::Path;
 
-use anyhow::{Context, Result, anyhow};
+use anyhow::{Context, Result, anyhow, bail};
 use headwork_core::backlog::{
     BackInProgress, BacklogActor, BacklogItem, BacklogSection, BlockReason, ItemKind, ItemStatus,
-    LinkedState, NotRespawned, Respawned, ResumeAction, ResumeFacts, ResumeStanding, StillBlocked,
-    Target, block_note_from_error, resume_action,
+    LinkedState, NotRespawned, Respawned, ResumeAction, ResumeFacts, ResumeStanding, RetryFacts,
+    StillBlocked, Target, block_note_from_error, resume_action, retry_refusal,
 };
 use headwork_core::{PermissionMode, TaskRequest};
 use headwork_store::{BacklogFilter, BacklogMove, Store, Task, TaskId};
+use serde::Serialize;
 
 use super::Env;
 use super::backlog::{export_after, spawn_linked};
@@ -240,7 +241,8 @@ fn settle_lost(
                 Ok(done) => {
                     out.section.respawned.push(done.respawned);
                     out.pumped.extend(done.pumped);
-                    out.section.errors.extend(done.notes);
+                    out.section.errors.extend(done.unlinked);
+                    out.section.errors.extend(done.uncounted);
                 }
                 Err(error) => out
                     .section
@@ -256,10 +258,64 @@ fn settle_lost(
     Ok(())
 }
 
+/// What the user's retry of a lost item did.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Retried {
+    /// The item, the task it lost and the new task.
+    pub respawned: Respawned,
+    /// The queued tasks the spawn started.
+    pub queue: Vec<Pumped>,
+    /// Why the new task runs unlinked from the item, when the link was refused after it started.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unlinked: Option<String>,
+    /// Why the respawn was not counted, when counting it failed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub uncounted: Option<String>,
+}
+
+/// The user's retry of a top-level plain item whose task was lost or ended partial (`docs/backlog.md`, section 15).
+///
+/// It is the same respawn a resume makes, with its brief, its "Before the restart" handoff, its undo of a half-spawned task and its
+/// respawn count. Who may be retried is the core guard [`retry_refusal`]: the resume's respawn cap and its rule for a
+/// dropped task do not apply, since the retry is the user's own act, and it is counted.
+///
+/// # Errors
+///
+/// Refused as [`retry_refusal`] refuses (the item is not blocked as `task_lost` or `partial`, belongs to an epic or is
+/// one, was never analyzed, or lost its analyzer); fails as the respawn does.
+pub fn retry(store: &mut Store, env: &Env<'_>, id: i64) -> Result<Retried> {
+    let item = store.backlog_item(id)?;
+    let block = item.draft.status.block().map(|block| block.reason);
+    let lost = matches!(block, Some(BlockReason::TaskLost | BlockReason::Partial));
+    let old_task = if lost { store.blocked_task(id)? } else { None };
+    let lost_analyzer = match old_task {
+        Some(task) => store.is_analyzer(id, task)?,
+        None => false,
+    };
+    let facts = RetryFacts {
+        block,
+        has_parent: item.parent.is_some(),
+        kind: item.kind,
+        analyzed: store.item_analyzed(id)?,
+        lost_analyzer,
+    };
+    if let Some(refusal) = retry_refusal(&facts) {
+        bail!("#{id} {refusal}");
+    }
+    let done = respawn(store, env, &item, old_task)?;
+    Ok(Retried {
+        respawned: done.respawned,
+        queue: done.pumped,
+        unlinked: done.unlinked,
+        uncounted: done.uncounted,
+    })
+}
+
 struct Done {
     respawned: Respawned,
     pumped: Vec<Pumped>,
-    notes: Vec<String>,
+    unlinked: Option<String>,
+    uncounted: Option<String>,
 }
 
 /// What a respawn starts from.
@@ -317,17 +373,19 @@ fn respawn(
             return Err(if notes.is_empty() {
                 error
             } else {
-                anyhow!("{error:#}; also: {}", notes.join("; "))
+                error.context(format!("also: {}", notes.join("; ")))
             });
         }
     };
-    let mut notes: Vec<String> = linked.unlinked.into_iter().collect();
-    if let Err(error) = store.count_respawn(item.id, old_task, linked.task.id, env.actor) {
-        notes.push(format!(
-            "#{} was respawned as {} but the respawn was not counted: {error}",
-            item.id, linked.task.name
-        ));
-    }
+    let uncounted = store
+        .count_respawn(item.id, old_task, linked.task.id, env.actor)
+        .err()
+        .map(|error| {
+            format!(
+                "#{} was respawned as {} but the respawn was not counted: {error}",
+                item.id, linked.task.name
+            )
+        });
     Ok(Done {
         respawned: Respawned {
             item: item.id,
@@ -336,7 +394,8 @@ fn respawn(
             task: linked.task.name.to_string(),
         },
         pumped: linked.pumped,
-        notes,
+        unlinked: linked.unlinked,
+        uncounted,
     })
 }
 

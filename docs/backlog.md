@@ -864,6 +864,14 @@ task, which needs a report path, writes `<analysis file stem>-report.md`. A star
 At a resume, an item whose lost task was its analyzer is never respawned: it stays blocked `task_lost` and the summary lists
 it as "its analyzer was lost; re-analyze it" (`NotRespawned::Reanalyze`).
 
+**Retry** (`ops::resume_backlog::retry`, the dashboard's Retry, `docs/dashboard.md`, section 8a) is the user's respawn of
+an analyzed plain top-level item blocked `task_lost` or `partial`: the resume's own respawn (brief from the stored plan,
+"Before the restart" handoff, undo of a half-spawned task, `count_respawn`), without the resume's respawn cap or its rule
+for a dropped task (the user's retry overrides a drop), counted all the same. Who may be retried is the pure guard
+`core::backlog::retry_refusal`: it refuses an item not blocked by a lost or partial task, an epic's child (its runner
+respawns it), an epic, an item never analyzed and an item whose lost task was its analyzer (re-analyze it). The dashboard's Start is `ops::backlog::start_or_approve`: the unblock above for an analysis under review, else
+`backlog start`. Neither has a CLI verb yet.
+
 ### Item to epic
 
 `Store::make_epic(id, actor_task, by)` makes an item an epic once and never back, in one transaction: the pure guard

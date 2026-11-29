@@ -49,7 +49,7 @@ cargo run -p headwork -- board             # projects, tasks (parts indented und
 cargo run -p headwork -- status [--all] [--json]   # one line per top-level task, rolled up from its parts
 cargo run -p headwork -- log [<name>]      # the event log, all or one task
 cargo run -p headwork -- graph [--json] [--at T] [--all | --task <name>]   # the agents working together as nodes and edges (docs/dashboard.md)
-cargo run -p headwork -- dash [--port 8740] [--open]   # the agent graph as a web page on http://127.0.0.1:8740/, read only, until Ctrl+C
+cargo run -p headwork -- dash [--port 8740] [--open]   # the agent graph as a web page on http://127.0.0.1:8740/#t=<token>, backlog writes behind the token, until Ctrl+C
 cargo run -p headwork -- spawn <project> <slug> <brief> [--main] [--model M] [--close confirm|silent] [--review N --decided-by user|judged --reason "..."] [--allow-ask "<cmd>"]... [--backlog ID]   # a task in its own pane, or queued
 cargo run -p headwork -- queue [--order a,b]   # order the queue, start every queued task that fits
 cargo run -p headwork -- close <name> [--force]   # close a task, verified; --force: stuck in closing, PRs merged (or dropped, none), no job

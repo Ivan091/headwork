@@ -19,13 +19,14 @@ user's answers are in section 11 and are worked into the sections above.
 
 ## 2. Shape: `headwork dash`, a page served by the binary
 
-`headwork dash [--port 8740] [--open]` serves one page on `127.0.0.1` only, read only over `state.db` (a second
-connection with `query_only`, so the dashboard can never write). No Node, no build step, no extra service; the page
+`headwork dash [--port 8740] [--open]` serves one page on `127.0.0.1` only. Every `GET` reads `state.db` through a second
+connection with `query_only`; the only writes are the backlog's `POST` routes of section 8a, each behind the per-run token. No Node, no build step, no extra service; the page
 ships inside the binary.
 
 Open by default: starting the orchestrator (`headwork orchestrator`, `resume`) runs `ops::dash::ensure`. With `[dash] enabled`
 (default on) and nothing listening on `[dash] port` (8740) it starts a detached `headwork dash` and, with `[dash] open`
-(default on), opens the page in the browser. A server already running is left alone and the page is not opened again.
+(default on), opens the page in the browser with the token in its fragment (section 8a). A server already running is left
+alone and the page is not opened again; `headwork dash --open` while one runs opens its page with the token it saved.
 
 - **Server:** `tiny_http` (synchronous, no async runtime, small) on a thread pool of std threads, in a new module
   `ops/dash/`. JSON endpoints plus the static page. The graph building is pure, in `core/src/graph.rs` (facts in, nodes
@@ -127,7 +128,7 @@ short labels the caller gave the `Agent` call, never prompts or output. A nested
 
 ## 6. Endpoints
 
-All `GET`, JSON, read only:
+All `GET`, JSON, read only (the writes are in section 8a):
 
 | Path | Returns |
 |---|---|
@@ -205,10 +206,93 @@ status lines of `ops/status.rs`) and the page files `dash/kanban.js` and `dash/k
 ## 8. Security
 
 - Binds `127.0.0.1` only; a `--bind` other than loopback is refused.
-- Read only: `query_only` connection, no endpoint changes anything (section 10 has the later actions).
+- Reads go through a `query_only` connection; the only writes are the backlog routes of section 8a, which never touch a
+  task except through the backlog's own ops.
 - No message bodies, prompts or transcripts are ever served, only what the store already holds (reports, recaps,
   ask questions, finding summaries) plus the new message summaries.
 - `Host` header checked against `127.0.0.1:<port>` and `localhost:<port>` (blocks DNS rebinding).
+
+## 8a. Backlog writes
+
+The idea flow's buttons (`docs/backlog.md`, section 15; phase F3 of the proposal
+`S:/Code/notes/kanban-idea-flow-proposal-2026-11-28.md`) write through these routes, all `POST`, JSON in and out
+(`ops/dash_write.rs`):
+
+| Route | Body | Runs |
+|---|---|---|
+| `/api/items` | `{project, text, notes?, section?}` | `backlog add` |
+| `/api/items/analyze` | `{ids: [..], note?}` | `backlog analyze` |
+| `/api/items/cancel` | `{ids: [..], reason?}` | `backlog cancel`, each id on its own |
+| `/api/items/<id>/start` | `{}` | `ops::backlog::start_or_approve`: `backlog unblock` of an analysis under review, else `backlog start` (refused for an idea never analyzed) |
+| `/api/items/<id>/reanalyze` | `{note?, answers?: [{n, answer}]}` | `backlog analyze` with the note and answers as one note line (its guard takes an idea or a blocked item) |
+| `/api/items/<id>/later` | `{}` | `backlog later` |
+| `/api/items/<id>/retry` | `{}` | `ops::resume_backlog::retry`: the resume's respawn (brief, handoff, undo, respawn count) for an analyzed plain top-level item blocked `task_lost` or `partial`, admitted by the core guard `retry_refusal`; an item that lost its analyzer, an epic, an epic's child and an item never analyzed are refused with 409 (re-analyze it) |
+| `/api/items/<id>/unblock` | `{}` | `backlog unblock` |
+| `/api/items/<id>/reopen` | `{}` | `backlog reopen` |
+
+A write answers:
+
+- 200 with the op's change (`results` per item for analyze and cancel, 200 when at least one item was done);
+- 409 with the guard's or op's text when it is refused;
+- 500 when the store, the disk, the config, the terminal host or another adapter failed; when a spawn after the move
+  failed, a task was spawned and runs unlinked (a start, an analysis, or a retry), or the pane of the write's own task
+  could not be opened. For those after the move the body still holds the change, and `error` says what failed. A failed
+  pane of another queued task the pump touched, an uncounted retry and a lost analysis note are a `warning` beside a 200.
+  For analyze and re-analyze an item whose analyzer could not be spawned at all is that item's `refused` in `results`,
+  so a batch where none started answers 409 whatever the cause. A cancel gives each refused item its own `status` in
+  `results` and answers 500 when any item failed with 500, else 200 when one was cancelled, else 409;
+- 503 `{"error": "another write is running; try again"}` when another write holds the lock;
+- 400 for a body that does not parse, has an unknown field or passes a limit (100 ids, 2,000 characters per text, 20
+  notes or answers); 413 for a body over 16 KiB; 403 or 415 when it is not admitted.
+
+Which failure is 500 is decided fail safe (`dash_write::failure_status`): the first typed cause in the error's chain
+decides, a `StoreError` by an exhaustive match of its variants (refusals 409, broken data or SQLite 500), an I/O, JSON,
+config or adapter error 500. An error with no typed cause is an op's own refusal, raised as a plain message, and is 409.
+
+Admission, in order, against a hostile page in the user's browser (a plain form post, a `fetch`, DNS rebinding):
+
+1. The `Host` header names this loopback server (section 8), so a rebound name never reaches a route.
+2. An `Origin`, when sent, is `http://127.0.0.1:<port>` or `http://localhost:<port>`; `null` and every other origin are
+   refused. A `Sec-Fetch-Site`, when sent, is `same-origin` or `none`.
+3. `Content-Type` is `application/json`: a form post (urlencoded, multipart, text/plain) is refused with 415.
+4. `X-Headwork-Token` holds the per-run token, compared in constant time.
+
+The custom header and the JSON type make any cross-site `fetch` need a preflight; the server answers `OPTIONS` with 405 and
+sends no CORS header, so the browser never sends the write. No `GET` has a side effect.
+
+The token is 32 bytes from the system's random source (two version-4 UUIDs, 244 random bits), made per run by the
+server itself. `headwork dash` prints `http://127.0.0.1:<port>/#t=<token>`; with `--open` the server opens that address
+itself, after it has bound the port and saved its token, so the page never races a server that is not up yet and is
+writable even when the save failed. The caller that starts the server for the orchestrator (`ops::dash::ensure`) makes
+and saves nothing: it starts `headwork dash --port <port>`, with `--open` when `[dash] open` is set. `--keep-token` is
+only for the replacement an update starts (with `--takeover`), and only when the old server's save succeeded, so open
+pages keep writing across the update exactly when the saved token is the one they hold. The token never travels in an
+environment variable, which children would inherit. Each server saves its token in `<home>/dash-token-<port>` (written
+whole, renamed into place), so `headwork dash --open` on a running server checks the saved token against that server with a
+side-effect-free probe (an admitted `POST /api/items` with the body `[]`, which the body parse answers 400 before any lock,
+store access or event, while a wrong token is 403) and opens the page with it only when the server accepts it; when none is
+saved, or the server does not accept it, it opens the read-only page and says so, so stop that server and run
+`headwork dash --open` again for a writable page. On Unix the file is created 0600; on Windows it inherits the home folder's access
+list, which in the user's profile admits the user, the system and administrators. A fragment is never sent in a request,
+and no `GET` answer holds the token, so a page that can read the board cannot write.
+
+What the token adds beyond the origin checks: a request with no `Origin` (any non-browser client, another account on the
+machine) needs it. What it does not stop: the user's own processes, which can read the file, and could open the store
+anyway. That includes headwork's own worker sessions, which the guard keeps off `headwork backlog` writes
+(`worker-backlog-cli`) but not off a loopback `POST`; a guard rule for that is left to the guard's own work. `dash/token.js` runs first: it
+moves the token into the tab's `sessionStorage`, takes it out of the address bar, and offers `headworkWrite(path, body)`
+and `headworkCanWrite()`; a tab opened without it stays read only.
+
+Each admitted write tries the server's write lock (one write at a time, so a double click cannot start two tasks for one
+item; an update's restart waits for the write in flight and keeps new ones out). A write that finds it held is answered
+503 at once and logs nothing, so no request worker ever waits on another write. Holding the lock, it opens the store writable for that call,
+loads the config, and runs the same `ops::backlog` function as the CLI with actor user, then logs a `dash-write` event
+(`{action, items, status, error?, warning?, refused?}`), so the event log tells a dashboard write from a CLI one, refused
+or not. A request refused before admission (403, 413, 415, 400) writes nothing, not even an event, so a hostile page
+cannot fill the store, and neither does a 503; an admitted write that fails before its op runs, because the home, the config, the store, the
+terminal host or the headwork program cannot be found or opened, answers 500 without an event, since the store it would log to may be what failed. The
+server sends a write's response before it releases the lock (`dash_write::HeldAnswer`), and an update's restart takes the lock before it exits. No route reaches a task other than through those ops: a start or retry spawns the item's
+task, an analyze its analyzer, and a cancel drops the item's own live task first, as `backlog cancel` does.
 
 ## 9. Milestones (worker-days, one worker each)
 
@@ -224,10 +308,10 @@ D1 first; D2 and D3 in order; D4 last. Each milestone is usable on its own: D1 g
 
 ## 10. Later (not in this plan's milestones)
 
-- **Actions** (the user's answer: read only first): answer an ask, send a message to a session, close or drop a task
+- **Actions** (the user's answer: read only first; the backlog writes of section 8a are built): answer an ask, send a message to a session, close or drop a task
   from the page, each a `POST` through the same guarded ops the CLI and MCP tools use (`ops/answer.rs`,
-  `ops/close.rs`), behind a per-run token printed by `headwork dash` and required on every `POST`, recorded with actor
-  `dash`.
+  `ops/close.rs`), behind the per-run token of section 8a, with actor user and a `dash-write` event, as the backlog
+  writes are.
 - **Neo4j export:** `headwork graph export --cypher` writes the D1 graph as Cypher `MERGE` statements for ad-hoc queries
   in Neo4j Browser.
 - **Obsidian export:** one note per task with `[[links]]`, for a static map in Obsidian's graph view.

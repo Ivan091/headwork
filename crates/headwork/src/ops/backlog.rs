@@ -928,6 +928,20 @@ pub fn start(store: &mut Store, env: &Env<'_>, id: i64) -> Result<Change> {
     Ok(change)
 }
 
+/// The dashboard's Start: the user's approval of an analysis under review (its [`unblock`]), else a [`start`] (whose
+/// guard refuses an idea never analyzed).
+///
+/// # Errors
+///
+/// As [`unblock`] or [`start`].
+pub fn start_or_approve(store: &mut Store, env: &Env<'_>, id: i64) -> Result<Change> {
+    if store.analysis_blocked(id)? {
+        unblock(store, env, id)
+    } else {
+        start(store, env, id)
+    }
+}
+
 /// Spawns the task of analyzed top-level item `item` from its stored plan, with the epic runner's request builder.
 ///
 /// It takes the planned kind (`code` when unset), model and review level (`planned_request`), the stored brief (else one

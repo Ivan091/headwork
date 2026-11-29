@@ -7,6 +7,7 @@ pub mod clean;
 pub mod close;
 pub mod config_sync;
 pub mod dash;
+pub mod dash_write;
 pub mod digest;
 pub mod doctor;
 pub mod done_check;

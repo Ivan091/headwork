@@ -341,6 +341,15 @@ pub(crate) fn load(conn: &Connection, id: i64) -> Result<BacklogItem, StoreError
     .into_backlog_item(conn)
 }
 
+/// The subquery for the id of the newest [`EVENT_BACKLOG_MOVED`] event into a block of the item `item` names (a
+/// placeholder or a column), the event type bound as `?1`.
+fn newest_block_move(item: &str) -> String {
+    format!(
+        "(SELECT max(m.id) FROM events m WHERE m.type = ?1 AND json_extract(m.data, '$.item') = {item}
+          AND json_extract(m.data, '$.to') = 'blocked')"
+    )
+}
+
 fn dependencies(conn: &Connection, id: i64) -> Result<Vec<i64>, StoreError> {
     Ok(conn
         .prepare(
@@ -1538,6 +1547,25 @@ impl Store {
         )?)
     }
 
+    /// The task item `item`'s newest move into a block names: for an item blocked `task_lost` or `partial`, the task it lost,
+    /// whose link the block cleared.
+    ///
+    /// # Errors
+    ///
+    /// Returns a read error.
+    pub fn blocked_task(&self, item: i64) -> Result<Option<TaskId>, StoreError> {
+        let sql = format!(
+            "SELECT json_extract(e.data, '$.task') FROM events e WHERE e.id = {}",
+            newest_block_move("?2")
+        );
+        let task: Option<i64> = self
+            .conn
+            .query_row(&sql, params![EVENT_BACKLOG_MOVED, item], |row| row.get(0))
+            .optional()?
+            .flatten();
+        Ok(task.map(TaskId))
+    }
+
     /// The items blocked `task_lost` now whose newest move into a block was logged after event `mark`, with the task each
     /// lost, in id order.
     ///
@@ -1545,15 +1573,11 @@ impl Store {
     ///
     /// Returns a read error.
     pub fn items_lost_since(&self, mark: i64) -> Result<Vec<LostItem>, StoreError> {
-        let mut statement = self.conn.prepare(
-            "SELECT i.id,
-                    (SELECT json_extract(e.data, '$.task') FROM events e WHERE e.id =
-                        (SELECT max(m.id) FROM events m WHERE m.type = ?1 AND json_extract(m.data, '$.item') = i.id
-                         AND json_extract(m.data, '$.to') = 'blocked')),
-                    (SELECT max(m.id) FROM events m WHERE m.type = ?1 AND json_extract(m.data, '$.item') = i.id
-                     AND json_extract(m.data, '$.to') = 'blocked')
+        let newest = newest_block_move("i.id");
+        let mut statement = self.conn.prepare(&format!(
+            "SELECT i.id, (SELECT json_extract(e.data, '$.task') FROM events e WHERE e.id = {newest}), {newest}
              FROM backlog_items i WHERE i.status = 'blocked' AND i.blocked_reason = 'task_lost' ORDER BY i.id",
-        )?;
+        ))?;
         let rows = statement.query_map(params![EVENT_BACKLOG_MOVED], |row| {
             Ok((
                 row.get::<_, i64>(0)?,
