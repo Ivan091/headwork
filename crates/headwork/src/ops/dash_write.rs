@@ -816,6 +816,8 @@ const fn store_status(error: &StoreError) -> u16 {
         | StoreError::NameTaken(_)
         | StoreError::UnknownRule(_)
         | StoreError::NotALead { .. }
+        | StoreError::NoEpicBranch(_)
+        | StoreError::NoTaskBase(_)
         | StoreError::InvalidBacklogItem(_) => 409,
         StoreError::Sqlite(_)
         | StoreError::SchemaTooNew { .. }
@@ -1736,6 +1738,7 @@ mod tests {
             spawned: None,
             spawn_failed: None,
             queue: Vec::new(),
+            integration: None,
         }
     }
 
