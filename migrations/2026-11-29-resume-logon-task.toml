@@ -9,4 +9,4 @@ check = "schtasks /Query /TN \"headwork resume\""
 
 [[step]]
 kind = "user"
-say = "Create the logon task once: run the one-line schtasks command that `headwork park` prints at its end (also in docs/operations.md, section Restart)."
+say = "Create the logon task once: run the schtasks command that `headwork park` prints at its end (docs/operations.md, Restart)."
