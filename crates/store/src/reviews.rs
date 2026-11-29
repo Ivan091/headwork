@@ -23,6 +23,10 @@ pub const EVENT_REVIEW_REQUESTED: &str = "review-requested";
 /// The event a review logs when its reviewer part is replaced.
 pub const EVENT_REVIEW_RESPAWNED: &str = "review-respawned";
 
+/// The event logged on the implementing lead once its review's reviewer part has left the queue, with the seconds it
+/// waited there.
+pub const EVENT_REVIEW_QUEUED: &str = "review-queued";
+
 /// A review.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ReviewRow {
@@ -358,6 +362,51 @@ fn into_finding(raw: RawFinding) -> Result<FindingRow, StoreError> {
     })
 }
 
+pub(crate) fn note_review_queued_in(conn: &Connection, id: i64) -> Result<(), StoreError> {
+    let Some(review) = review_in(conn, id)? else {
+        return Ok(());
+    };
+    let Some(part) = review.part_id else {
+        return Ok(());
+    };
+    let left_queue: Option<bool> = conn
+        .query_row(
+            "SELECT state != 'queued' FROM tasks WHERE id = ?1",
+            params![part.0],
+            |row| row.get(0),
+        )
+        .optional()?;
+    if left_queue != Some(true) {
+        return Ok(());
+    }
+    let logged: bool = conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM events WHERE task_id = ?1 AND type = ?2 AND json_extract(data, '$.part') = ?3)",
+        params![review.task_id.0, EVENT_REVIEW_QUEUED, part.0],
+        |row| row.get(0),
+    )?;
+    if logged {
+        return Ok(());
+    }
+    let queued_s: i64 = conn.query_row(
+        "SELECT COALESCE((
+             SELECT MAX(0, CAST(ROUND((julianday(MIN(e.at)) - julianday(t.queued_at)) * 86400) AS INTEGER))
+             FROM events e
+             WHERE e.task_id = t.id AND e.type = 'transition' AND json_extract(e.data, '$.to') = 'spawning'
+         ), 0)
+         FROM tasks t WHERE t.id = ?1",
+        params![part.0],
+        |row| row.get(0),
+    )?;
+    insert_event(
+        conn,
+        Actor::Tick,
+        Some(review.task_id),
+        None,
+        EVENT_REVIEW_QUEUED,
+        &serde_json::json!({ "review": id, "part": part.0, "queued_s": queued_s }),
+    )
+}
+
 fn review_in(conn: &Connection, id: i64) -> Result<Option<ReviewRow>, StoreError> {
     conn.query_row(
         &format!("SELECT {REVIEW_COLUMNS} FROM reviews WHERE id = ?1"),
@@ -614,9 +663,43 @@ impl Store {
         if changed == 0 {
             return Err(ReviewError::Unknown(id));
         }
+        note_review_queued_in(&tx, id)?;
         let row = review_in(&tx, id)?.ok_or(ReviewError::Unknown(id))?;
         tx.commit()?;
         Ok(row)
+    }
+
+    /// Logs `review-queued` on the implementing lead once the review's reviewer part has left `queued`, with the
+    /// seconds the part waited between its creation and its first move to `spawning` (0 when it never queued). Logs
+    /// nothing when the review has no part, the part still queues, or the part's figure is already logged.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ReviewError::Unknown`] or a store error.
+    pub fn note_review_queued(&mut self, id: i64) -> Result<(), ReviewError> {
+        review_in(&self.conn, id)?.ok_or(ReviewError::Unknown(id))?;
+        note_review_queued_in(&self.conn, id)?;
+        Ok(())
+    }
+
+    /// The open review whose reviewer part is `part`.
+    ///
+    /// # Errors
+    ///
+    /// Returns a read error.
+    pub fn open_review_of_part(&self, part: TaskId) -> Result<Option<ReviewRow>, StoreError> {
+        let raw = self
+            .conn
+            .query_row(
+                &format!(
+                    "SELECT {REVIEW_COLUMNS} FROM reviews WHERE part_id = ?1
+                     AND state NOT IN ('done', 'cancelled', 'failed') ORDER BY id DESC LIMIT 1"
+                ),
+                params![part.0],
+                read_review,
+            )
+            .optional()?;
+        raw.map(into_review).transpose()
     }
 
     /// The nodes that had an important finding fixed in one round of a review, by the definition
@@ -695,6 +778,7 @@ impl Store {
                 "respawns": before.respawns + 1,
             }),
         )?;
+        note_review_queued_in(&tx, id)?;
         let row = review_in(&tx, id)?.ok_or(ReviewError::Unknown(id))?;
         tx.commit()?;
         Ok(row)

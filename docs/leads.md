@@ -165,8 +165,8 @@ rest through Bash):
 | `part_drop {name}` | a lead | its own parts |
 | `board`, `inbox` | a lead | itself and its parts |
 
-**Slots.** A part takes a slot under the machine's `max_workers` and the project cap like every task, so the machine
-never runs more sessions than today. A lead has no part limit of its own unless `[leads] max_parts` is set (absent or 0 = no limit; `docs/decisions/2026-11-26-no-part-limit.md`). A part that does not
+**Slots.** A part takes a slot under the machine's `max_workers` and the project cap like every task. A review part is the exception: it
+starts past those caps and `max_parts` (it still counts as a slot holder; `docs/decisions/2026-11-29-review-parts-skip-queue.md`). A lead has no part limit of its own unless `[leads] max_parts` is set (absent or 0 = no limit; `docs/decisions/2026-11-26-no-part-limit.md`). A part that does not
 fit waits in the queue right behind its lead's `queue_rank`, ahead of tasks queued later, so a started task finishes
 before new tasks start. The lead holds its own slot while it waits for its parts.
 
@@ -198,7 +198,7 @@ line when the task finishes or fails. This is the "task x is finished successful
 
 1. Status: one line per task when asked, plus one unprompted line when a task finishes or fails.
 2. The lead starts its parts itself, with `part_spawn`.
-3. Parts count against the machine's `max_workers` and the project cap, with no per-lead limit unless `max_parts` is set.
+3. Parts count against the machine's `max_workers` and the project cap, with no per-lead limit unless `max_parts` is set (review parts skip these caps since 2026-11-29).
 4. Every top-level task is a lead.
 5. A lead's close is refused while a part runs; only the orchestrator's forced close ends the parts first.
 6. Parts in another project go through the orchestrator as a new task.

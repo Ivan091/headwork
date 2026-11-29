@@ -42,9 +42,22 @@ pub enum FableGate {
     Waiting,
 }
 
+/// How a task claims its place among the machine's sessions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SlotClaim {
+    /// An ordinary task that waits for a worker slot.
+    Worker,
+    /// A review part, let in past the machine's `max_workers` and `idle_overflow`, the project cap and the lead's
+    /// `max_parts`, because its lead holds a slot while it waits on it, so making it queue can deadlock, and it runs
+    /// no builds.
+    Review,
+}
+
 /// Facts for `queued` → `spawning`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StartFacts {
+    /// How the task claims its place among the sessions.
+    pub slot: SlotClaim,
     /// Tasks on the machine that take a worker slot now: sessions starting, working or closing, not those that wait on
     /// the user and run nothing else (`crate::slots`).
     pub live_workers: u32,
@@ -605,7 +618,8 @@ pub const fn check_start(facts: &StartFacts) -> Result<(), Refusal> {
     if !matches!(facts.machine, MachineMode::Normal | MachineMode::Resuming) {
         return Err(Refusal::MachineMode(facts.machine));
     }
-    if let Some(max) = facts.max_workers {
+    let capped = matches!(facts.slot, SlotClaim::Worker);
+    if capped && let Some(max) = facts.max_workers {
         if facts.live_workers >= max {
             return Err(Refusal::NoFreeSlot { max });
         }
@@ -622,12 +636,14 @@ pub const fn check_start(facts: &StartFacts) -> Result<(), Refusal> {
             });
         }
     }
-    if let Some(cap) = facts.project_cap
+    if capped
+        && let Some(cap) = facts.project_cap
         && facts.project_live >= cap
     {
         return Err(Refusal::ProjectCapReached { cap });
     }
-    if let Some(slots) = facts.part_slots
+    if capped
+        && let Some(slots) = facts.part_slots
         && !slots.has_room()
     {
         return Err(Refusal::PartCapReached {

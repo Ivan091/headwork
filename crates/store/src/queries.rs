@@ -1,6 +1,6 @@
 //! Reads and writes of tasks, sessions, asks, projects and events.
 
-use headwork_core::lifecycle::{Dependency, FableGate, StartFacts, droppable};
+use headwork_core::lifecycle::{Dependency, FableGate, SlotClaim, StartFacts, droppable};
 use headwork_core::review::Level;
 use headwork_core::{
     Actor, AskKind, AskState, CloseMode, Config, DecidedBy, Effort, MachineMode, PartSlots,
@@ -659,7 +659,13 @@ impl Store {
         actor: Actor,
     ) -> Result<Step, StoreError> {
         let facts = self.start_facts(config, id)?;
-        self.transition(id, &Trigger::Start(facts), actor)
+        let step = self.transition(id, &Trigger::Start(facts), actor)?;
+        if matches!(facts.slot, SlotClaim::Review)
+            && let Some(review) = self.open_review_of_part(id)?
+        {
+            crate::reviews::note_review_queued_in(&self.conn, review.id)?;
+        }
+        Ok(step)
     }
 
     fn start_facts(&self, config: &Config, id: TaskId) -> Result<StartFacts, StoreError> {
@@ -669,7 +675,15 @@ impl Store {
         let working = live.iter().filter(|other| other.works());
         let project = task.project().as_str();
         let project_config = config.project(task.project());
+        let slot = if task.kind == headwork_core::config::REVIEW_KIND
+            && matches!(task.shape, TaskShape::Part { .. })
+        {
+            SlotClaim::Review
+        } else {
+            SlotClaim::Worker
+        };
         Ok(StartFacts {
+            slot,
             live_workers: count(working.clone().count())?,
             waiting_workers: count(live.iter().filter(|other| other.waits()).count())?,
             max_workers: config.machine.max_workers.map(std::num::NonZeroU32::get),
