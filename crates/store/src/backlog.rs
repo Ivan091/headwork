@@ -688,7 +688,8 @@ pub(crate) fn check(
     })
 }
 
-/// Writes an allowed move and its `backlog-moved` event, applying the move's link and date effects ([`ItemMove`]).
+/// Writes an allowed move and its `backlog-moved` event, applying the move's link and date effects ([`ItemMove`]); a move that
+/// ends the night approval ([`headwork_core::night::ends_night_approval`]) clears `night_ok` with it.
 pub(crate) fn write_move(
     tx: &Transaction<'_>,
     before: &BacklogItem,
@@ -742,6 +743,12 @@ pub(crate) fn write_move_logged(
             done_note,
         ],
     )?;
+    if headwork_core::night::ends_night_approval(step.kind) {
+        tx.execute(
+            "UPDATE backlog_items SET night_ok = 0 WHERE id = ?1",
+            params![id],
+        )?;
+    }
     let data = serde_json::json!({
         "item": id,
         "from": step.from,
@@ -1159,23 +1166,6 @@ impl Store {
             }
         }
         Ok(items)
-    }
-
-    /// Clears an item's night flag and logs `backlog-edited`.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`StoreError::UnknownBacklogItem`] when there is none, or a write error.
-    pub fn clear_night_ok(&mut self, id: i64, actor: Actor) -> Result<(), StoreError> {
-        let tx = self.conn.transaction()?;
-        tx.execute(
-            &format!("UPDATE backlog_items SET night_ok = 0, updated_at = {NOW} WHERE id = ?1"),
-            params![id],
-        )?;
-        let item = load(&tx, id)?;
-        event(&tx, actor, None, EVENT_BACKLOG_EDITED, &item)?;
-        tx.commit()?;
-        Ok(())
     }
 
     /// Adds an item last and logs `backlog-added`; `actor` moves it as [`BacklogActor::from_actor`] says, never as an

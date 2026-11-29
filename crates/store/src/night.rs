@@ -1,13 +1,41 @@
 //! What the night runner reads and writes (`docs/decisions/2026-11-29-night-list.md`): the switch, the local hour, the
-//! flagged items that may start and how many are running.
+//! flagged items that may start, their claim, the claims never linked and how many are running.
 
-use headwork_core::backlog::BacklogItem;
+use headwork_core::Actor;
+use headwork_core::backlog::{BacklogActor, BacklogItem, ItemStatus, Target};
 use headwork_core::night::NightSwitch;
-use rusqlite::{OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::Serialize;
 
-use crate::backlog::{COLUMNS, RawBacklogItem};
+use crate::backlog::{
+    BacklogMove, COLUMNS, EVENT_BACKLOG_MOVED, RawBacklogItem, analysis_block, check,
+    item_analyzed, load, write_move,
+};
 use crate::{NOW, Store, StoreError};
+
+/// The rows of `backlog_items t` the night runner may start: flagged, top-level, an agent's, in `backlog` or blocked
+/// `decision`, and past their `not_before`.
+const CANDIDATE: &str = "t.night_ok = 1 AND t.parent_id IS NULL AND t.owner = 'agent'
+    AND (t.status = 'backlog' OR (t.status = 'blocked' AND t.blocked_reason = 'decision'))
+    AND (t.not_before IS NULL OR t.not_before <= date('now', 'localtime'))";
+
+/// What a night claim found.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NightClaim {
+    /// The item moved to in progress as headwork with no task; the caller spawns a plain item's task and links it.
+    Claimed(Box<BacklogItem>),
+    /// The item is not to start now, and why: another pump took it, the user changed it, the limit is reached.
+    Skipped(String),
+}
+
+fn running(conn: &Connection) -> Result<u32, StoreError> {
+    let count: i64 = conn.query_row(
+        "SELECT count(*) FROM backlog_items WHERE night_ok = 1 AND status = 'in_progress'",
+        [],
+        |row| row.get(0),
+    )?;
+    Ok(u32::try_from(count).unwrap_or(u32::MAX))
+}
 
 /// The switch while it holds: its word and the UTC time it holds until.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -90,10 +118,7 @@ impl Store {
     pub fn night_candidates(&self) -> Result<Vec<BacklogItem>, StoreError> {
         let mut statement = self.conn.prepare(&format!(
             "SELECT {COLUMNS} FROM backlog_items t LEFT JOIN tasks k ON k.id = t.task_id
-             WHERE t.night_ok = 1 AND t.parent_id IS NULL AND t.owner = 'agent'
-               AND (t.status = 'backlog' OR (t.status = 'blocked' AND t.blocked_reason = 'decision'))
-               AND (t.not_before IS NULL OR t.not_before <= date('now', 'localtime'))
-             ORDER BY t.id"
+             WHERE {CANDIDATE} ORDER BY t.id"
         ))?;
         let rows = statement.query_map([], RawBacklogItem::read)?;
         let mut items = Vec::new();
@@ -109,11 +134,96 @@ impl Store {
     ///
     /// Returns a read error.
     pub fn night_running(&self) -> Result<u32, StoreError> {
-        let count: i64 = self.conn.query_row(
-            "SELECT count(*) FROM backlog_items WHERE night_ok = 1 AND status = 'in_progress'",
-            [],
+        running(&self.conn)
+    }
+
+    /// Claims flagged item `id` for a night start: in one immediate transaction it reads the item again and moves it to
+    /// in progress with no task, as headwork through the status guard, from the backlog or, for an item blocked by its
+    /// analysis, by approving it (an unblock). It skips, changing nothing, unless the item is still a candidate (flagged,
+    /// top-level, an agent's, past its `not_before`), analyzed, in the backlog or blocked by its analysis, and fewer than
+    /// `max_running` (0: no limit) flagged items are in progress. A second pump then finds it in progress and skips it.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError::UnknownBacklogItem`] when there is no such item, or a read or write error.
+    pub fn claim_night_item(
+        &mut self,
+        id: i64,
+        max_running: u32,
+        by: Actor,
+    ) -> Result<NightClaim, StoreError> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let item = load(&tx, id)?;
+        let candidate: bool = tx.query_row(
+            &format!(
+                "SELECT EXISTS (SELECT 1 FROM backlog_items t WHERE t.id = ?1 AND {CANDIDATE})"
+            ),
+            params![id],
             |row| row.get(0),
         )?;
-        Ok(u32::try_from(count).unwrap_or(u32::MAX))
+        if !candidate {
+            return Ok(NightClaim::Skipped(format!(
+                "#{id} is {}, not a flagged item ready to start",
+                item.draft.status.kind()
+            )));
+        }
+        if !item_analyzed(&tx, &item)? {
+            return Ok(NightClaim::Skipped(format!("#{id} was never analyzed")));
+        }
+        let review = item.draft.status.kind() == ItemStatus::Blocked;
+        if review && !analysis_block(&tx, &item)? {
+            return Ok(NightClaim::Skipped(format!(
+                "#{id} is blocked, not by its analysis"
+            )));
+        }
+        let now = running(&tx)?;
+        if max_running != 0 && now >= max_running {
+            return Ok(NightClaim::Skipped(format!(
+                "{now} flagged items are in progress, max_running {max_running}"
+            )));
+        }
+        let target = if review {
+            Target::Unblock
+        } else {
+            Target::InProgress
+        };
+        let request = BacklogMove::new(target, BacklogActor::Headwork, by, true);
+        let step = match check(&tx, &item, &request) {
+            Ok(step) => step,
+            Err(StoreError::BacklogRefused { reason, .. }) => {
+                return Ok(NightClaim::Skipped(format!("#{id}: {reason}")));
+            }
+            Err(error) => return Err(error),
+        };
+        let claimed = write_move(&tx, &item, &step, &request)?;
+        tx.commit()?;
+        Ok(NightClaim::Claimed(Box::new(claimed)))
+    }
+
+    /// The flagged plain items headwork claimed more than `grace_s` seconds ago that are still in progress with no task:
+    /// top-level, not an epic, and the newest move of each into `in_progress` was headwork's. An item a user moved there by
+    /// hand is not one.
+    ///
+    /// # Errors
+    ///
+    /// Returns a read error.
+    pub fn stale_night_claims(&self, grace_s: u32) -> Result<Vec<i64>, StoreError> {
+        Ok(self
+            .conn
+            .prepare(
+                "SELECT t.id FROM backlog_items t
+                 JOIN events e ON e.id = (
+                     SELECT max(id) FROM events WHERE type = ?1 AND json_extract(data, '$.item') = t.id
+                     AND json_extract(data, '$.to') = 'in_progress')
+                 WHERE t.night_ok = 1 AND t.parent_id IS NULL AND t.kind <> 'epic'
+                 AND t.status = 'in_progress' AND t.task_id IS NULL
+                 AND json_extract(e.data, '$.actor') = 'headwork'
+                 AND e.at < strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-' || ?2 || ' seconds')
+                 ORDER BY t.id",
+            )?
+            .query_map(params![EVENT_BACKLOG_MOVED, grace_s], |row| row.get(0))?
+            .collect::<Result<_, _>>()?)
     }
 }

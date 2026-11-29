@@ -3,6 +3,8 @@
 
 use serde::Serialize;
 
+use crate::backlog::MoveKind;
+
 /// The state `headwork night on|off` holds until the next `until_hour`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -59,5 +61,32 @@ pub const fn night_active(
         Some(NightSwitch::On) => true,
         Some(NightSwitch::Off) => false,
         None => in_window(local_hour, from_hour, until_hour),
+    }
+}
+
+/// Whether a move of `kind` ends the user's night approval of the item, so the store clears its `night_ok` with the move.
+///
+/// A finish or a cancel ends it (the work is over), a reopen or a later (back in the backlog for another day), and an
+/// analyze (a new analysis needs a new approval). A start, a block and its respawn keep it, so a running flagged item still
+/// counts toward `[night] max_running`.
+#[must_use]
+pub const fn ends_night_approval(kind: MoveKind) -> bool {
+    match kind {
+        MoveKind::Finish
+        | MoveKind::MergeFinish
+        | MoveKind::Cancel
+        | MoveKind::Reopen
+        | MoveKind::Later
+        | MoveKind::Analyze => true,
+        MoveKind::Add
+        | MoveKind::Start
+        | MoveKind::EarlyStart
+        | MoveKind::Relink
+        | MoveKind::Respawn
+        | MoveKind::Block
+        | MoveKind::Unblock
+        | MoveKind::Unfinish
+        | MoveKind::Unlink
+        | MoveKind::Analysis => false,
     }
 }
