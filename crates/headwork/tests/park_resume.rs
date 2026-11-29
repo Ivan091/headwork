@@ -3516,3 +3516,23 @@ fn an_item_whose_task_was_dropped_and_closed_while_parked_is_not_respawned_eithe
     );
     assert_eq!(w.store.backlog_respawns(item).unwrap(), 0);
 }
+
+#[test]
+fn a_logon_resume_with_nothing_parked_does_nothing_and_a_second_one_after_a_resume_too() {
+    let mut w = world("never");
+    let env = env!(w);
+    let opts = ResumeOptions {
+        logon: true,
+        wait_for_host: Duration::ZERO,
+        claude_dir: claude_dir_with(&w, &[]),
+    };
+    let report = resume(&mut w.store, &env, &opts).unwrap();
+    assert!(report.is_nothing_parked(), "{report:?}");
+    assert_eq!(w.store.machine_mode().unwrap(), MachineMode::Normal);
+    assert!(
+        w.store.current_park().unwrap().is_none(),
+        "no park row is made"
+    );
+    let again = resume(&mut w.store, &env, &opts).unwrap();
+    assert!(again.is_nothing_parked(), "safe to run twice: {again:?}");
+}

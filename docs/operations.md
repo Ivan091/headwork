@@ -89,12 +89,17 @@ back as new Claude sessions with an empty context (resume never continues the ol
 the session knew: its own, or a mechanical one from the store, and after a crash the handoff file is built at resume),
 with the same names and Remote Control, the permission mode each was last in (its transcript's last `permissionMode`,
 else the one its hooks reported), registered jobs restart, and
-`<home>/recaps/park-<id>.md` is the summary for the orchestrator. Nothing installs a logon task. To resume at logon the user
-would run:
+`<home>/recaps/park-<id>.md` is the summary for the orchestrator. Nothing installs a logon task: creating it is the user's
+step (migration note `migrations/2026-11-29-resume-logon-task.toml`), and `headwork park` prints the exact command at the end of
+its summary. Run once, it resumes at every logon:
 
 ```bash
-schtasks /Create /SC ONLOGON /DELAY 0001:00 /TN "headwork resume" /TR "\"S:\Code\headwork\headwork\target\release\headwork.exe\" resume --logon --wait 180"
+schtasks /Create /SC ONLOGON /DELAY 0001:00 /RU "%USERNAME%" /TN "headwork resume" /TR "\"<path to headwork.exe>\" resume --logon --wait 180" /F
 ```
+
+`resume --logon` acts only when a park is left unresumed (or a task is parked or interrupted): with nothing parked, or after a
+resume has run, it exits at once without waiting for the host, so the task is safe at every logon and safe to run twice. Closed
+and cancelled tasks are never parked, so it never brings them back.
 
 `--logon` leaves sessions a crash interrupted to `machine.resume_after_crash`; by hand they are resumed too.
 
