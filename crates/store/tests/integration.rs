@@ -838,4 +838,13 @@ fn an_epic_whose_only_started_child_lost_its_task_or_was_cancelled_still_counts_
         db.epic_started_part(other).unwrap(),
         "cancelled after a task ran"
     );
+
+    let user_epic = epic(&mut db);
+    let by_hand = child(&mut db, user_epic, "By hand", "code", &[]);
+    let finish = BacklogMove::new(Target::Done, BacklogActor::User, Actor::User, true);
+    db.move_backlog_item(by_hand, &finish).unwrap();
+    assert!(
+        !db.epic_started_part(user_epic).unwrap(),
+        "a child marked done by hand ran no task"
+    );
 }
