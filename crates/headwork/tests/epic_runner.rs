@@ -26,7 +26,7 @@ use headwork_store::{BacklogMove, ItemPlan, ItemShape, Store, Task, TaskId};
 const EXE: &str = "S:/bin/headwork.exe";
 
 struct World {
-    _dir: tempfile::TempDir,
+    dir: tempfile::TempDir,
     home: Home,
     config: Config,
     store: Store,
@@ -70,7 +70,7 @@ fn world_with(epics: &str, extra: &str) -> World {
     let mut store = home.open_store().unwrap();
     store.sync_projects(&config).unwrap();
     World {
-        _dir: dir,
+        dir,
         home,
         config,
         store,
@@ -861,7 +861,7 @@ fn an_explore_child_of_a_legacy_epic_writes_the_epics_plan_file_that_exists() {
         "",
     );
     let epic = rig.epic("Old epic");
-    let notes = rig._dir.path().join("notes").join("epics");
+    let notes = rig.dir.path().join("notes").join("epics");
     std::fs::create_dir_all(&notes).unwrap();
     std::fs::write(
         notes.join(format!("{epic}-old-epic.md")),
