@@ -282,6 +282,9 @@ pub struct Started {
     pub queue: Vec<Pumped>,
     /// Why the item was not linked to the task, when the link was refused after the task started.
     pub unlinked: Option<String>,
+    /// Why the user's note was not added to the item after the analyzer started; the brief quotes it all the same.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub note_failed: Option<String>,
 }
 
 impl Started {
@@ -293,6 +296,7 @@ impl Started {
             plan,
             queue: spawned.pumped,
             unlinked: spawned.unlinked,
+            note_failed: None,
         }
     }
 
@@ -310,6 +314,9 @@ impl Started {
                 "#{} was NOT linked to {}; the task runs anyway: {why}",
                 self.item, self.task
             );
+        }
+        if let Some(why) = &self.note_failed {
+            let _infallible = writeln!(out, "the note was not added to #{}: {why}", self.item);
         }
         out
     }
@@ -957,7 +964,7 @@ pub fn spawn_planned(store: &mut Store, env: &Env<'_>, item: &BacklogItem) -> Re
         &defaults,
         &item_slug(item.id, &item.draft.text),
     )?;
-    let analysis = analysis_path(env, item).ok();
+    let analysis = Some(analysis_path(env, item)?);
     let brief = plan
         .brief
         .filter(|brief| !brief.trim().is_empty())
@@ -1029,8 +1036,8 @@ pub fn analyze_text(results: &[AnalyzeResult]) -> String {
 ///
 /// An item of an epic, the user's own item, an item of a project headwork does not run, and a setup with no `[hooks]
 /// brief_writable` folder are refused before anything moves; then the status guard (from the backlog, or blocked for a
-/// decision, a lost or a partial task: a re-analysis). `note`, the user's words, is added to the item as a note line and
-/// quoted in the brief.
+/// decision, a lost or a partial task: a re-analysis). `note`, the user's words, is quoted in the brief and added to the
+/// item as a note line once the analyzer is spawned, so a refused item keeps its notes.
 ///
 /// # Errors
 ///
@@ -1086,16 +1093,6 @@ fn analyze_one(store: &mut Store, env: &Env<'_>, id: i64, note: Option<&str>) ->
     )
     .with_via(MoveVia::Analyze);
     store.check_backlog_move(id, &check)?;
-    let item = match note {
-        Some(line) => {
-            let append = BacklogEdit {
-                append: Some(clean_note(line)),
-                ..BacklogEdit::default()
-            };
-            store.edit_backlog_item(id, &append, env.actor)?
-        }
-        None => item,
-    };
     let brief = analysis_brief(&AnalysisBrief {
         id,
         text: &item.draft.text,
@@ -1129,7 +1126,17 @@ fn analyze_one(store: &mut Store, env: &Env<'_>, id: i64, note: Option<&str>) ->
         &brief,
         (id, Some(id), MoveVia::Analyze),
     )?;
-    Ok(Started::of(id, Some(plan), spawned))
+    let mut started = Started::of(id, Some(plan), spawned);
+    if let Some(line) = note {
+        let append = BacklogEdit {
+            append: Some(clean_note(line)),
+            ..BacklogEdit::default()
+        };
+        if let Err(error) = edit(store, env, id, &append) {
+            started.note_failed = Some(format!("{error:#}"));
+        }
+    }
+    Ok(started)
 }
 
 /// Parks an item blocked for a decision (an analysis under review) back in the backlog, its link ended; refused while a live

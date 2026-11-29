@@ -351,7 +351,14 @@ fn analyze_refuses_each_item_on_its_own_and_a_bare_start_of_an_idea_is_refused()
         json!(format!("demo-idea-{good}-good-idea")),
         "{results}"
     );
-    let (is_error, text) = w.tool("backlog_analyze", &json!({ "ids": [good] }));
+    let (is_error, text) = w.tool(
+        "backlog_analyze",
+        &json!({ "ids": [good], "note": "once more" }),
+    );
+    assert!(
+        w.store.backlog_item(good).unwrap().draft.notes.is_empty(),
+        "a refused analysis adds no note"
+    );
     assert!(
         !is_error && text.contains("may not move an item from in_progress"),
         "a live analyzer refuses a second one: {text}"
