@@ -343,7 +343,7 @@ fn a_template_gets_the_base_and_a_fetch() {
         base: Some("origin/epic-2"),
         ..script_vars()
     };
-    Worktrees::new("bash", &main)
+    Worktrees::new(default_shell(), &main)
         .create(
             &WorktreeCommand::Command("echo {base} > ../marker".to_owned()),
             &vars,
