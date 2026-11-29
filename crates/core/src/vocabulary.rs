@@ -347,14 +347,16 @@ text_enum!(
         Done => "done",
         /// Ended before it finished: the lead closed or the user dropped the review part.
         Cancelled => "cancelled",
+        /// Ended because its reviewer part died and could not be brought back.
+        Failed => "failed",
     }
 );
 
 impl ReviewState {
-    /// Whether the review is still open: every state but `done` and `cancelled`.
+    /// Whether the review is still open: every state but `done`, `cancelled` and `failed`.
     #[must_use]
     pub const fn is_open(self) -> bool {
-        !matches!(self, Self::Done | Self::Cancelled)
+        !matches!(self, Self::Done | Self::Cancelled | Self::Failed)
     }
 }
 
@@ -574,6 +576,11 @@ text_enum!(
         AskStale => "ask-stale",
         /// A starting session stopped at Claude Code's folder trust prompt and the user is asked.
         TrustPrompt => "trust-prompt",
+        /// A review's reviewer part died or went silent and a new one took the review over.
+        ReviewRespawned => "review-respawned",
+        /// A review ended `failed` because its reviewer part died twice; it stands while the lead is open and no newer review
+        /// exists.
+        ReviewFailed => "review-failed",
         /// A part is still open while its lead is closed, closing, dropped or failed.
         OrphanPart => "orphan-part",
         /// A part's tab runs outside its lead's workspace (the user moved it).

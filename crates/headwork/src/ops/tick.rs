@@ -202,6 +202,7 @@ pub fn tick(store: &mut Store, tick_env: &TickEnv<'_>) -> Result<TickReport> {
     run.stage("merged_grace", Run::merged_grace)?;
     run.stage("closing", Run::closing)?;
     run.stage("parts", Run::parts)?;
+    run.stage("reviews", Run::reviews)?;
     run.stage("gates", Run::gates)?;
     run.stage("disks", Run::disks)?;
     run.stage("runaway", Run::runaway)?;
@@ -1444,6 +1445,90 @@ impl<'b> Run<'_, 'b> {
         }
         self.sweep(FindingId::OrphanPart)?;
         self.sweep(FindingId::StrayTab)
+    }
+
+    /// Replaces the reviewer part of an open review once when it died or went silent, and fails the review the second time
+    /// (`docs/review-flows.md`, "When the reviewer part dies"). A failed review of a lead that is still open stands as
+    /// `review-failed` until the lead gets a newer review or ends.
+    fn reviews(&mut self) -> Result<()> {
+        let env = self.env();
+        let actions = super::review_watch::watch(self.store, env, self.enforce)?;
+        for action in actions {
+            let detail = serde_json::json!({
+                "review": action.review.id,
+                "part": action.part.name.to_string(),
+                "cause": action.cause.phrase(),
+            });
+            match &action.outcome {
+                super::review_watch::Outcome::Respawned { part } => {
+                    let mut detail = detail;
+                    detail["new_part"] = serde_json::json!(part);
+                    self.applied(FindingId::ReviewRespawned, Some(action.lead.id), detail)?;
+                }
+                super::review_watch::Outcome::Failed { error } => {
+                    let text = super::review_watch::failed_notice(&action);
+                    let mut detail = detail;
+                    detail["message"] = serde_json::json!(text);
+                    detail["respawn_error"] = serde_json::json!(error);
+                    self.applied(FindingId::ReviewFailed, Some(action.lead.id), detail)?;
+                    self.tell_lead(&action.lead, &text);
+                    self.tell_orchestrator(text)?;
+                }
+                super::review_watch::Outcome::Stalled => {
+                    self.report.lines.push(Line {
+                        rule: FindingId::ReviewRespawned,
+                        task: Some(action.lead.name.to_string()),
+                        status: Status::Shadow,
+                        detail: detail.to_string(),
+                    });
+                }
+            }
+        }
+        for review in self.store.failed_reviews()? {
+            let lead = self.store.task(review.task_id)?;
+            if matches!(
+                lead.state,
+                TaskState::Closing | TaskState::Closed | TaskState::Dropped
+            ) || self
+                .store
+                .reviews_of(lead.id)?
+                .last()
+                .is_none_or(|last| last.id != review.id)
+            {
+                continue;
+            }
+            self.standing(
+                &format!("review-failed:{}", review.id),
+                FindingId::ReviewFailed,
+                Some(lead.id),
+                Status::Standing,
+                &serde_json::json!({ "review": review.id, "lead": lead.name.to_string() }),
+                Some(&format!(
+                    "Review {} of {} failed: its reviewer part died and could not be brought back. Ask for a new review \
+                     or go on without one",
+                    review.id, lead.name
+                )),
+            )?;
+        }
+        self.sweep(FindingId::ReviewFailed)
+    }
+
+    fn tell_lead(&self, lead: &Task, text: &str) {
+        let surface = self
+            .store
+            .session_of(lead.id)
+            .ok()
+            .flatten()
+            .filter(super::park::session_alive)
+            .and_then(|session| session.host_surface)
+            .map(SurfaceId);
+        let Some(surface) = surface.filter(|_| self.report.host_up) else {
+            return;
+        };
+        let host = self.env().host;
+        if host.send_text(&surface, text).is_ok() {
+            drop(host.send_key(&surface, Key::Enter));
+        }
     }
 
     fn stray_tab(&mut self, part: &Task, lead: TaskId) -> Result<()> {

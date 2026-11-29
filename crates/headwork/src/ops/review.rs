@@ -173,7 +173,7 @@ fn base_of(store: &Store, env: &Env<'_>, lead: &Task, dir: &Path, head: &str) ->
 }
 
 /// `<lead slug>-review` for the first review of a lead, `-review-2` and on for later ones whose name is free.
-fn part_slug(store: &Store, lead: &Task) -> Result<Slug> {
+pub(super) fn part_slug(store: &Store, lead: &Task) -> Result<Slug> {
     let count = store.reviews_of(lead.id)?.len();
     let mut n = count.max(1);
     loop {
@@ -191,7 +191,7 @@ fn part_slug(store: &Store, lead: &Task) -> Result<Slug> {
     }
 }
 
-fn spawn_reviewer(
+pub(super) fn spawn_reviewer(
     store: &mut Store,
     env: &Env<'_>,
     lead: &Task,

@@ -198,6 +198,8 @@ a `command` node (run `scripts/check.sh` in the review worktree) and a `gate` no
 
 ## 7. Store: migration 0019
 
+Migration 0036 adds the state `failed` and `reviews.respawns` (section 15).
+
 ```sql
 CREATE TABLE reviews (
     id INTEGER PRIMARY KEY,
@@ -246,8 +248,8 @@ its shape.
 
 `core/src/review/` holds the pure parts: the command parser, the flow model and its validation, which nodes are ready
 given the level and the finished ones, the review's state machine (`requested` → `running` → `delivered` →
-`rechecking` → `running` (round 2) or `asking` or `done`; `cancelled` from any state when the lead closes or the user
-drops the part), and the dispute decision by level. Table tests per transition and guard, `proptest` over random node
+`rechecking` → `running` (round 2) or `asking` or `done`; `cancelled` from any open state when the lead closes or the user
+drops the part; `failed` from any open state when the reviewer part died and its one respawn failed too, trigger `fail`, section 15), and the dispute decision by level. Table tests per transition and guard, `proptest` over random node
 completions (a plain node never runs before its inputs, an `each` instance never before the input its group comes
 from; a review never delivers with a ready node).
 
@@ -301,9 +303,10 @@ parallel = 6                            # at most this many nodes running at onc
 floor = "doubt"                         # lightest severity delivered (important > doubt > nit); "nit" delivers all
 max_round_findings = 20                 # at most this many delivered per round; 0 is no cap
 max_task_findings = 40                  # at most this many delivered over every review of one task; 0 is no cap
+stall_after_min = 30                    # a silent reviewer part is replaced after this many minutes without progress; 0 never
 ```
 
-Section 13 explains the last three.
+Section 13 explains the three caps, section 15 the last key.
 
 ## 11. Board, status, log
 
@@ -312,12 +315,12 @@ running, 3 finding(s) · 2.4M tokens`; findings so far, over every round up to t
 reviewer lead and its subagents spent; not repeated on its parts), `status` ends the task's line with `in review (level
 2)`, or `review requested (level 2)` while the review has not started (`in review (level 2, 2.4M review tokens)` once
 the review spent tokens, `reviews 2.4M tokens` after it), and the event log carries `review-requested`, `review-start`,
-`review-node`, `review-deliver`, `review-resolve`, `review-verdict`, `review-answer`, `review-finish`, `review-cancel`
-and `review-refused` (a refused trigger).
+`review-node`, `review-deliver`, `review-resolve`, `review-verdict`, `review-answer`, `review-finish`, `review-cancel`,
+`review-fail`, `review-respawned` and `review-refused` (a refused trigger).
 
 `status --json` gives each task's entry a `review` field: `null` when no review is open, else
 `{"level": 2, "flow": "code", "round": 1, "state": "running", "focus": "", "findings_awaiting_lead": 0}`
-(`level` 1 to 3; `state` one of `requested`, `running`, `delivered`, `rechecking`, `asking`), and a `review_tokens`
+(`level` 1 to 3; `state` one of `requested`, `running`, `delivered`, `rechecking`, `asking`; a `failed` review is no longer open), and a `review_tokens`
 field: the fresh tokens of every review of the task, 0 when none spent any.
 
 ## 12. Milestones (worker-days, one worker each)
@@ -400,6 +403,39 @@ Level 1 (no verify node, one round) is unchanged, byte for byte, unless commits 
   one more fix-scoped round (`round_base_sha..head_sha`) even at level 1, and a new round clears the flag. With no
   findings the lead answers `review_resolve` with no items, which moves the head, and the reviewer's empty
   `review_verdict` starts that round (`docs/decisions/2026-11-27-review-auto-start.md`).
+
+## 15. When the reviewer part dies (2026-11-29)
+
+A review lives as long as its reviewer part, a task of kind `review`. Review 83 stayed `running` for 13.5 hours after
+its part went `spawning` to `failed` (`launch-failed`): nothing tied a dead part back to its review, and the lead's `done`
+waited on it. The tick stage `reviews` (after `parts`; `ops/review_watch.rs`) now looks at every open review that has a
+part:
+
+- The part is dead when its task is `failed`, `dropped`, `closing` or `closed`. Closing or dropping a part through the
+  lead or the user cancels its review first, so in practice a dead part is a `failed` one.
+- The part is silent when the review is `running` or `rechecking`, the part is `interrupted` (or `working` or
+  `needs_user` with no live session), and the review made no progress (the latest node start or finish, review event or,
+  failing those, its request) for `[reviews] stall_after_min` minutes (30; 0 never times out). A part that is `queued`,
+  `spawning`, `parking` or `parked` is never silent: queue waits and parks are legitimate.
+
+The first time a part is dead or silent, the review is respawned: the old part is dropped and closed (a silent one;
+the review is let go of it first, so its close does not cancel the review), a new reviewer part for the same review
+starts on the next free slug (`<lead>-review-2`) in a fresh detached worktree at the pinned head, with the same brief
+(`fixes_only` in a later round), and `reviews.part_id` and `reviews.respawns` are updated (event `review-respawned`,
+finding rule `review-respawned`). The review keeps its state, round, nodes and findings. It continues the review the user
+ordered, so it does not go through `review-unrequested`. Nodes the dead reviewer lead had running are forgotten, so the
+new one takes them again with `review_next`; finished nodes and findings stay.
+
+The second time, or when the replacement cannot start, the review moves to `failed` (trigger `fail`, event
+`review-fail`, `finished_at` set). One message goes to the implementing lead (typed into its live pane, else left in the
+event log) and to the orchestrator (a tick notice): "headwork: review N of LEAD failed: its reviewer part PART failed at
+launch after headwork had already replaced it once. The review is over; your `done` no longer waits on it. Ask the user whether to request a new review
+(`review <level>` in your tab) or go on without one." A standing finding `review-failed:<review id>` tells the user,
+while the lead is still open and has no newer review; it clears when either changes.
+
+Dead parts are handled whatever `[hooks] enforce` says, as a spawn timeout is; a silent part is respawned only when
+enforcement is on (in shadow mode the tick reports a `shadow` line). `docs/decisions/2026-11-29-review-part-failure.md`
+gives the reasons.
 
 ## Deferred
 

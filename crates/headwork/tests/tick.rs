@@ -4154,3 +4154,252 @@ mod integration_epics {
         );
     }
 }
+
+mod review_part_failure {
+    use headwork::ops::review::{StartMode, start_in};
+    use headwork_core::ReviewState;
+    use headwork_core::review::Level;
+    use headwork_store::ReviewRow;
+
+    use super::*;
+
+    const REVIEWS: &str =
+        "\n[leads]\nenabled = true\n\n[reviews]\nenabled = true\nlead_model = \"haiku\"\n";
+
+    fn running_review(w: &mut World) -> (Task, ReviewRow, Task) {
+        let lead = spawn_task(w, "plan");
+        let child = sleeper();
+        let pid = child.id();
+        w.children.push(child);
+        start(w, &lead, pid, pid);
+        let lead = w.store.task(lead.id).unwrap();
+        w.store
+            .request_review(lead.id, "code", Level::Standard, "", Actor::Hook)
+            .unwrap();
+        let env = Env {
+            home: &w.home,
+            config: &w.config,
+            host: &w.host,
+            exe: Path::new("S:/bin/headwork.exe"),
+            actor: Actor::User,
+        };
+        let started = start_in(&mut w.store, &env, &lead, StartMode::Auto).unwrap();
+        let part = w.store.find_task(&started.part).unwrap().unwrap();
+        (lead, started.review, part)
+    }
+
+    fn review_of(w: &World, lead: &Task) -> ReviewRow {
+        w.store.reviews_of(lead.id).unwrap().pop().unwrap()
+    }
+
+    fn fail_launch(w: &mut World, part: &Task) {
+        w.store
+            .transition(part.id, &Trigger::LaunchFailed, Actor::User)
+            .unwrap();
+    }
+
+    fn age_review(w: &World, minutes: u32) {
+        let db = rusqlite::Connection::open(w.home.store_path()).unwrap();
+        let ago = format!("strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-{minutes} minutes')");
+        db.execute(&format!("UPDATE reviews SET requested_at = {ago}"), [])
+            .unwrap();
+        db.execute(
+            &format!("UPDATE events SET at = {ago} WHERE type LIKE 'review-%'"),
+            [],
+        )
+        .unwrap();
+    }
+
+    fn lose_pane(w: &World, part: &Task) {
+        let session = w.store.session_of(part.id).unwrap().unwrap();
+        w.host
+            .close_surface(&SurfaceId(session.host_surface.unwrap()))
+            .unwrap();
+    }
+
+    fn notices_with(w: &World, needle: &str) -> usize {
+        UpdateState::load(&w.home)
+            .notices
+            .iter()
+            .filter(|notice| notice.text.contains(needle))
+            .count()
+    }
+
+    fn started_part(w: &mut World, part: &Task) {
+        let child = sleeper();
+        let pid = child.id();
+        w.children.push(child);
+        start(w, part, pid, pid);
+    }
+
+    #[test]
+    fn a_part_that_failed_at_launch_is_respawned_once_then_the_review_fails() {
+        let mut w = world_extra(false, 10, REVIEWS);
+        let (lead, review, part) = running_review(&mut w);
+        assert_eq!(review.state, ReviewState::Running, "started");
+        fail_launch(&mut w, &part);
+
+        let report = run_tick(&mut w);
+        let again = review_of(&w, &lead);
+        assert_eq!(again.state, ReviewState::Running, "the review goes on");
+        assert_eq!(again.respawns, 1, "one respawn");
+        let new_part = again.part_id.unwrap();
+        assert_ne!(new_part, part.id, "a new part runs it");
+        assert_eq!(
+            w.store.task(new_part).unwrap().name.to_string(),
+            "demo-plan-review-2",
+            "the next free slug"
+        );
+        assert!(
+            report
+                .lines
+                .iter()
+                .any(|line| line.rule == FindingId::ReviewRespawned
+                    && line.status == Status::Applied),
+            "{:?}",
+            report.lines
+        );
+        assert_eq!(count(&w, "review-respawned"), 1, "logged");
+        assert!(
+            w.store.open_review(lead.id).unwrap().is_some(),
+            "the lead still waits on the review"
+        );
+
+        let second = w.store.task(new_part).unwrap();
+        fail_launch(&mut w, &second);
+        let report = run_tick(&mut w);
+        let failed = review_of(&w, &lead);
+        assert_eq!(failed.state, ReviewState::Failed, "second death ends it");
+        assert!(failed.finished_at.is_some(), "finished");
+        assert!(
+            w.store.open_review(lead.id).unwrap().is_none(),
+            "the lead's done no longer waits"
+        );
+        assert_eq!(
+            notices_with(&w, "review 1 of demo-plan failed"),
+            1,
+            "the orchestrator was told"
+        );
+        assert_eq!(
+            w.store.open_finding_keys(FindingId::ReviewFailed).unwrap(),
+            [format!("review-failed:{}", failed.id)],
+            "the finding stands"
+        );
+        assert!(
+            rules(&report).contains(&(FindingId::ReviewFailed, Status::Standing)),
+            "{:?}",
+            report.lines
+        );
+        run_tick(&mut w);
+        assert_eq!(
+            notices_with(&w, "review 1 of demo-plan failed"),
+            1,
+            "told once"
+        );
+        assert_eq!(review_of(&w, &lead).respawns, 1, "no third try");
+    }
+
+    #[test]
+    fn a_review_failed_finding_clears_when_the_lead_is_gone() {
+        let mut w = world_extra(false, 10, REVIEWS);
+        let (lead, _, part) = running_review(&mut w);
+        fail_launch(&mut w, &part);
+        run_tick(&mut w);
+        let second = review_of(&w, &lead).part_id.unwrap();
+        let second = w.store.task(second).unwrap();
+        fail_launch(&mut w, &second);
+        run_tick(&mut w);
+        assert_eq!(
+            w.store
+                .open_finding_keys(FindingId::ReviewFailed)
+                .unwrap()
+                .len(),
+            1,
+            "stands"
+        );
+        w.store.drop_task(lead.id, Actor::User).unwrap();
+        run_tick(&mut w);
+        assert!(
+            w.store
+                .open_finding_keys(FindingId::ReviewFailed)
+                .unwrap()
+                .is_empty(),
+            "swept once the lead is dropped"
+        );
+    }
+
+    #[test]
+    fn a_silent_part_is_respawned_after_the_stall_window_only() {
+        let mut w = world_extra(true, 10, REVIEWS);
+        let (lead, _, part) = running_review(&mut w);
+        started_part(&mut w, &part);
+        lose_pane(&w, &part);
+        run_tick(&mut w);
+        assert_eq!(state(&w, &part), TaskState::Interrupted, "the pane is gone");
+        assert_eq!(review_of(&w, &lead).respawns, 0, "the review just moved");
+
+        age_review(&w, 10);
+        run_tick(&mut w);
+        assert_eq!(review_of(&w, &lead).respawns, 0, "within the window");
+
+        age_review(&w, 120);
+        run_tick(&mut w);
+        let after = review_of(&w, &lead);
+        assert_eq!(
+            (after.state, after.respawns),
+            (ReviewState::Running, 1),
+            "{after:?}"
+        );
+        assert_ne!(after.part_id, Some(part.id), "a new part");
+        assert!(
+            w.store.open_review(lead.id).unwrap().is_some(),
+            "the review was not cancelled by ending the old part"
+        );
+    }
+
+    #[test]
+    fn a_stall_is_only_reported_in_shadow_mode() {
+        let mut w = world_extra(false, 10, REVIEWS);
+        let (lead, _, part) = running_review(&mut w);
+        started_part(&mut w, &part);
+        lose_pane(&w, &part);
+        run_tick(&mut w);
+        age_review(&w, 120);
+        let report = run_tick(&mut w);
+        assert_eq!(review_of(&w, &lead).respawns, 0, "nothing acted");
+        assert!(
+            report.lines.iter().any(
+                |line| line.rule == FindingId::ReviewRespawned && line.status == Status::Shadow
+            ),
+            "{:?}",
+            report.lines
+        );
+    }
+
+    #[test]
+    fn a_starting_part_never_stalls() {
+        let mut w = world_extra(true, 10, REVIEWS);
+        let (lead, _, part) = running_review(&mut w);
+        assert_eq!(state(&w, &part), TaskState::Spawning, "starting");
+        age_review(&w, 600);
+        w.limits.spawn_timeout = 100_000;
+        run_tick(&mut w);
+        assert_eq!(review_of(&w, &lead).respawns, 0, "a starting part waits");
+        assert_eq!(review_of(&w, &lead).part_id, Some(part.id), "same part");
+    }
+
+    #[test]
+    fn a_zero_stall_window_never_times_out_but_dead_parts_are_still_handled() {
+        let mut w = world_extra(true, 10, &format!("{REVIEWS}stall_after_min = 0\n"));
+        let (lead, _, part) = running_review(&mut w);
+        started_part(&mut w, &part);
+        lose_pane(&w, &part);
+        run_tick(&mut w);
+        age_review(&w, 6000);
+        run_tick(&mut w);
+        assert_eq!(review_of(&w, &lead).respawns, 0, "no timeout");
+        w.store.drop_task(part.id, Actor::User).unwrap();
+        run_tick(&mut w);
+        assert_eq!(review_of(&w, &lead).respawns, 1, "a dead part is respawned");
+    }
+}

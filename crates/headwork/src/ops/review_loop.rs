@@ -899,7 +899,8 @@ fn after_recheck(store: &Store, review: ReviewRow) -> Result<Step> {
         ReviewState::Requested
         | ReviewState::Rechecking
         | ReviewState::Done
-        | ReviewState::Cancelled => (
+        | ReviewState::Cancelled
+        | ReviewState::Failed => (
             Vec::new(),
             None,
             "Everything is settled: call `review_finish`.".to_owned(),
@@ -1054,7 +1055,8 @@ pub fn reviewer_busy(store: &Store, env: &Env<'_>, part: &Task) -> Result<bool> 
         | ReviewState::Delivered
         | ReviewState::Asking
         | ReviewState::Done
-        | ReviewState::Cancelled => Ok(false),
+        | ReviewState::Cancelled
+        | ReviewState::Failed => Ok(false),
     }
 }
 
@@ -1065,6 +1067,6 @@ const fn state_hint(state: ReviewState) -> &'static str {
         ReviewState::Delivered => "the implementing lead answers with `review_resolve`",
         ReviewState::Rechecking => "re-check the answers with `review_verdict`",
         ReviewState::Asking => "the user answers the dispute ask",
-        ReviewState::Done | ReviewState::Cancelled => "it is over",
+        ReviewState::Done | ReviewState::Cancelled | ReviewState::Failed => "it is over",
     }
 }

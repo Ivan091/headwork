@@ -43,6 +43,7 @@ pub mod resume;
 pub mod resume_backlog;
 pub mod review;
 pub mod review_loop;
+pub mod review_watch;
 pub mod rules;
 pub mod schedule;
 pub mod session_procs;

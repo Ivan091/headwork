@@ -20,6 +20,9 @@ use crate::{NOW, Store, StoreError};
 /// The event a new review logs.
 pub const EVENT_REVIEW_REQUESTED: &str = "review-requested";
 
+/// The event a review logs when its reviewer part is replaced.
+pub const EVENT_REVIEW_RESPAWNED: &str = "review-respawned";
+
 /// A review.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ReviewRow {
@@ -47,6 +50,8 @@ pub struct ReviewRow {
     /// Whether the implementing lead's `HEAD` had moved past `head_sha` when this round was delivered; the next round
     /// starting resets it.
     pub late_commits: bool,
+    /// How many times the reviewer part was replaced after it died or stalled.
+    pub respawns: u32,
     /// The round, from 1.
     pub round: u8,
     /// Where it is.
@@ -209,7 +214,7 @@ impl From<rusqlite::Error> for ReviewError {
 }
 
 const REVIEW_COLUMNS: &str = "id, task_id, part_id, flow, level, focus, base_sha, head_sha, round, state, requested_at, finished_at, \
-     reviewed_sha, round_base_sha, late_commits";
+     reviewed_sha, round_base_sha, late_commits, respawns";
 
 type RawReview = (
     i64,
@@ -224,6 +229,7 @@ type RawReview = (
     String,
     Option<String>,
     bool,
+    i64,
 );
 
 fn read_review(row: &rusqlite::Row<'_>) -> rusqlite::Result<RawReview> {
@@ -240,6 +246,7 @@ fn read_review(row: &rusqlite::Row<'_>) -> rusqlite::Result<RawReview> {
         row.get(10)?,
         row.get(11)?,
         row.get::<_, i64>(14)? != 0,
+        row.get(15)?,
     ))
 }
 
@@ -261,6 +268,7 @@ fn into_review(raw: RawReview) -> Result<ReviewRow, StoreError> {
         requested_at,
         finished_at,
         late_commits,
+        respawns,
     ) = raw;
     Ok(ReviewRow {
         id,
@@ -274,6 +282,7 @@ fn into_review(raw: RawReview) -> Result<ReviewRow, StoreError> {
         reviewed_sha,
         round_base_sha,
         late_commits,
+        respawns: u32::try_from(respawns).map_err(|_| StoreError::OutOfRange(respawns))?,
         round: small(round)?,
         state: state.parse()?,
         requested_at,
@@ -364,7 +373,7 @@ fn open_review_in(conn: &Connection, task: TaskId) -> Result<Option<ReviewRow>, 
     conn.query_row(
         &format!(
             "SELECT {REVIEW_COLUMNS} FROM reviews WHERE (task_id = ?1 OR part_id = ?1) \
-             AND state NOT IN ('done', 'cancelled') ORDER BY id DESC LIMIT 1"
+             AND state NOT IN ('done', 'cancelled', 'failed') ORDER BY id DESC LIMIT 1"
         ),
         params![task.0],
         read_review,
@@ -650,6 +659,139 @@ impl Store {
         review_in(&self.conn, id)?.ok_or(ReviewError::Unknown(id))
     }
 
+    /// Hands a review to a new reviewer part after the old one died or stalled, counts the respawn and logs
+    /// `review-respawned`. The review keeps its state, round, finished nodes and findings; nodes the dead reviewer had running are
+    /// forgotten, so the new one takes them again.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ReviewError::Unknown`] or a store error.
+    pub fn record_review_respawn(
+        &mut self,
+        id: i64,
+        part: TaskId,
+        actor: Actor,
+    ) -> Result<ReviewRow, ReviewError> {
+        let tx = self.conn.transaction()?;
+        let before = review_in(&tx, id)?.ok_or(ReviewError::Unknown(id))?;
+        tx.execute(
+            "UPDATE reviews SET part_id = ?2, respawns = respawns + 1 WHERE id = ?1",
+            params![id, part.0],
+        )?;
+        tx.execute(
+            "DELETE FROM review_nodes WHERE review_id = ?1 AND state = 'running'",
+            params![id],
+        )?;
+        insert_event(
+            &tx,
+            actor,
+            Some(before.task_id),
+            None,
+            EVENT_REVIEW_RESPAWNED,
+            &serde_json::json!({
+                "review": id,
+                "from": before.part_id.map(|task| task.0),
+                "to": part.0,
+                "respawns": before.respawns + 1,
+            }),
+        )?;
+        let row = review_in(&tx, id)?.ok_or(ReviewError::Unknown(id))?;
+        tx.commit()?;
+        Ok(row)
+    }
+
+    /// Every open review that has a reviewer part, oldest first.
+    ///
+    /// # Errors
+    ///
+    /// Returns a read error.
+    pub fn reviews_with_part(&self) -> Result<Vec<ReviewRow>, StoreError> {
+        let raws = self
+            .conn
+            .prepare(&format!(
+                "SELECT {REVIEW_COLUMNS} FROM reviews WHERE part_id IS NOT NULL \
+                 AND state NOT IN ('done', 'cancelled', 'failed') ORDER BY id"
+            ))?
+            .query_map([], read_review)?
+            .collect::<Result<Vec<_>, _>>()?;
+        raws.into_iter().map(into_review).collect()
+    }
+
+    /// Every review that ended `failed`, oldest first.
+    ///
+    /// # Errors
+    ///
+    /// Returns a read error.
+    pub fn failed_reviews(&self) -> Result<Vec<ReviewRow>, StoreError> {
+        let raws = self
+            .conn
+            .prepare(&format!(
+                "SELECT {REVIEW_COLUMNS} FROM reviews WHERE state = 'failed' ORDER BY id"
+            ))?
+            .query_map([], read_review)?
+            .collect::<Result<Vec<_>, _>>()?;
+        raws.into_iter().map(into_review).collect()
+    }
+
+    /// Lets go of the reviewer part of an open review, so ending that part no longer cancels the review.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ReviewError::Unknown`] or a store error.
+    pub fn release_review_part(&mut self, id: i64) -> Result<ReviewRow, ReviewError> {
+        let changed = self.conn.execute(
+            "UPDATE reviews SET part_id = NULL WHERE id = ?1",
+            params![id],
+        )?;
+        if changed == 0 {
+            return Err(ReviewError::Unknown(id));
+        }
+        review_in(&self.conn, id)?.ok_or(ReviewError::Unknown(id))
+    }
+
+    /// How many seconds ago the review last moved (see [`Store::review_activity`]).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ReviewError::Unknown`] or a store error.
+    pub fn review_idle_s(&self, id: i64) -> Result<u64, ReviewError> {
+        let at = self.review_activity(id)?;
+        let seconds: Option<i64> = self
+            .conn
+            .query_row(
+                "SELECT CAST((julianday('now') - julianday(?1)) * 86400 AS INTEGER)",
+                params![at],
+                |row| row.get(0),
+            )
+            .map_err(StoreError::from)?;
+        Ok(seconds.and_then(|s| u64::try_from(s).ok()).unwrap_or(0))
+    }
+
+    /// When the review last moved: the latest node start or finish, review event (its start, a move, a respawn) or, when
+    /// none, the request.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ReviewError::Unknown`] or a store error.
+    pub fn review_activity(&self, id: i64) -> Result<String, ReviewError> {
+        let review = review_in(&self.conn, id)?.ok_or(ReviewError::Unknown(id))?;
+        let nodes: Option<String> = self.conn.query_row(
+            "SELECT MAX(MAX(COALESCE(started_at, ''), COALESCE(finished_at, ''))) FROM review_nodes WHERE review_id = ?1",
+            params![id],
+            |row| row.get(0),
+        ).map_err(StoreError::from)?;
+        let events: Option<String> = self.conn.query_row(
+            "SELECT MAX(at) FROM events WHERE task_id = ?1 AND type LIKE 'review-%' AND json_extract(data, '$.review') = ?2",
+            params![review.task_id.0, id],
+            |row| row.get(0),
+        ).map_err(StoreError::from)?;
+        Ok([nodes, events, Some(review.requested_at)]
+            .into_iter()
+            .flatten()
+            .max()
+            .unwrap_or_default())
+    }
+
     /// How many findings of the review wait on whom, up to its current round.
     ///
     /// # Errors
@@ -701,7 +843,7 @@ impl Store {
                  round_base_sha = CASE WHEN ?3 = 1 THEN reviewed_sha ELSE round_base_sha END, \
                  reviewed_sha = CASE WHEN ?3 = 1 AND reviewed_sha IS NOT NULL THEN head_sha ELSE reviewed_sha END, \
                  late_commits = CASE WHEN ?3 = 1 THEN 0 ELSE late_commits END, \
-                 finished_at = CASE WHEN ?2 IN ('done', 'cancelled') THEN {NOW} ELSE finished_at END WHERE id = ?1"
+                 finished_at = CASE WHEN ?2 IN ('done', 'cancelled', 'failed') THEN {NOW} ELSE finished_at END WHERE id = ?1"
             ),
             params![id, to.as_str(), i64::from(next_round)],
         )?;
