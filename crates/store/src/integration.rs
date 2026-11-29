@@ -216,18 +216,22 @@ fn require_branch(conn: &Connection, epic: i64) -> Result<EpicBranch, StoreError
 }
 
 impl Store {
-    /// Whether a child of epic `epic` that is not `explore` was ever started: it is `in_progress` or `done`, or it has a linked
-    /// task.
+    /// Whether a child of epic `epic` that is not `explore` was ever started: it is `in_progress` or `done` now, or a task was
+    /// ever linked to it (a [`EVENT_BACKLOG_MOVED`] event of the child that names a task), so a child that was cancelled or
+    /// lost its task since still counts.
     ///
     /// # Errors
     ///
     /// Returns a read error.
     pub fn epic_started_part(&self, epic: i64) -> Result<bool, StoreError> {
         Ok(self.conn.query_row(
-            "SELECT EXISTS (SELECT 1 FROM backlog_items WHERE parent_id = ?1
-               AND COALESCE(task_kind, '') != ?2
-               AND (status IN ('in_progress', 'done') OR task_id IS NOT NULL))",
-            params![epic, EXPLORE_KIND],
+            "SELECT EXISTS (SELECT 1 FROM backlog_items child WHERE child.parent_id = ?1
+               AND COALESCE(child.task_kind, '') != ?2
+               AND (child.status IN ('in_progress', 'done') OR child.task_id IS NOT NULL
+                    OR EXISTS (SELECT 1 FROM events WHERE type = ?3
+                               AND json_extract(data, '$.item') = child.id
+                               AND json_extract(data, '$.task') IS NOT NULL)))",
+            params![epic, EXPLORE_KIND, EVENT_BACKLOG_MOVED],
             |row| row.get(0),
         )?)
     }

@@ -920,7 +920,7 @@ worktrees with the built-in command, or with a `worktree_new` template that uses
 so a template that cannot start a branch from a given ref never puts a part on the wrong base. An epic is an integration epic from
 the first start of one of its children that is not `explore`: that start creates the epic branch. Once it has its branch it stays
 one, even when `[epics] integration` is turned off later, so its parts keep targeting the epic branch. An epic that started a part before it had a branch (one already running when this
-arrived) keeps running as before.
+arrived) keeps running as before; a part counts as started when it is in progress or done, or ever had a task linked, so a cancelled or lost one still counts.
 
 ### The epic branch
 

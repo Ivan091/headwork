@@ -782,3 +782,45 @@ fn a_new_child_holds_a_waiting_integration_child_and_leaves_a_lost_one_alone() {
         Vec::<i64>::new()
     );
 }
+
+#[test]
+fn an_epic_whose_only_started_child_lost_its_task_or_was_cancelled_still_counts_as_started() {
+    let (mut db, config) = store();
+    let ep = epic(&mut db);
+    let waiting = child(&mut db, ep, "Waiting", "code", &[]);
+    let explorer = child(&mut db, ep, "Re-plan", EXPLORE_KIND, &[]);
+    let t_explorer = started(&mut db, &config, "t-explore");
+    link(&mut db, explorer, t_explorer.id);
+    assert!(
+        !db.epic_started_part(ep).unwrap(),
+        "only an explore child ran"
+    );
+    let t_part = started(&mut db, &config, "t-part");
+    link(&mut db, waiting, t_part.id);
+    assert!(db.epic_started_part(ep).unwrap(), "in progress now");
+    let lost = BacklogMove::new(
+        Target::Blocked {
+            reason: headwork_core::backlog::BlockReason::TaskLost,
+            note: Some("task failed".to_owned()),
+        },
+        BacklogActor::Headwork,
+        Actor::Tick,
+        true,
+    );
+    db.move_backlog_item(waiting, &lost).unwrap();
+    let after = db.backlog_item(waiting).unwrap();
+    assert!(after.task.is_none(), "the link was cleared");
+    assert!(db.epic_started_part(ep).unwrap(), "it ever had a task");
+
+    let other = epic(&mut db);
+    let once = child(&mut db, other, "Once", "code", &[]);
+    let t_once = started(&mut db, &config, "t-once");
+    link(&mut db, once, t_once.id);
+    db.move_backlog_item(once, &lost).unwrap();
+    let cancel = BacklogMove::new(Target::Cancelled, BacklogActor::User, Actor::User, true);
+    db.move_backlog_item(once, &cancel).unwrap();
+    assert!(
+        db.epic_started_part(other).unwrap(),
+        "cancelled after a task ran"
+    );
+}
