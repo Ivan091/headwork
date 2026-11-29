@@ -374,7 +374,7 @@ fn own_steps(
         running_job: super::jobs::has_running_job(store, id)?,
         report_sent: store.report_sent(id)?,
         live_parts: store.live_parts(id)?,
-        analysis_unfinished: store.analysis_unfinished(id)?,
+        analysis_unfinished: super::analysis::unfinished(store, env, id)?,
         go: close_go(store, env.config, task)?,
         pr,
     };

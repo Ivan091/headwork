@@ -1673,7 +1673,8 @@ impl<'a> Server<'a> {
                 self.store,
                 &self.env,
                 &analyzer,
-                &plan_fields(args, Some(text(args, "brief")?))?,
+                &text(args, "brief")?,
+                &plan_fields(args)?,
             )?),
             "analysis_split" => to_text(&analysis::split(self.store, &self.env, &analyzer)?),
             "analysis_finish" => {
@@ -3065,7 +3066,7 @@ fn spawn_flags(args: &Value, kind: &str, reason_key: &str) -> Result<super::flag
     )
 }
 
-/// A list of item ids under `key`; empty when absent.
+/// A list of strings under `key`; empty when absent.
 fn strings(args: &Value, key: &str) -> Result<Vec<String>> {
     match args.get(key) {
         None | Some(Value::Null) => Ok(Vec::new()),
@@ -3081,10 +3082,11 @@ fn strings(args: &Value, key: &str) -> Result<Vec<String>> {
     }
 }
 
-fn plan_fields(args: &Value, brief: Option<String>) -> Result<super::epic::PlanFields> {
+/// The plan fields of a tool call: `brief`, `kind`, `model` and `review`.
+fn plan_fields(args: &Value) -> Result<super::epic::PlanFields> {
     let optional = |key| args.get(key).and_then(Value::as_str).map(str::to_owned);
     Ok(super::epic::PlanFields {
-        brief: brief.or_else(|| optional("brief")),
+        brief: optional("brief"),
         kind: optional("kind"),
         model: optional("model"),
         review: match args.get("review") {
@@ -3098,6 +3100,7 @@ fn plan_fields(args: &Value, brief: Option<String>) -> Result<super::epic::PlanF
     })
 }
 
+/// A list of item ids under `key`; empty when absent.
 fn ids(args: &Value, key: &str) -> Result<Vec<i64>> {
     match args.get(key) {
         None | Some(Value::Null) => Ok(Vec::new()),

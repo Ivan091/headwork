@@ -266,7 +266,12 @@ fn a_merged_analyzer_blocks_its_epic_for_review_and_never_releases_it() {
     let (mut store, config) = store();
     let id = epic(&mut store, "Epic to weigh");
     let analyzer = analyze(&mut store, &config, id, "idea-2");
+    assert!(store.analysis_unfinished(analyzer.id).unwrap());
     to_merged(&mut store, &config, &analyzer);
+    assert!(
+        !store.analysis_unfinished(analyzer.id).unwrap(),
+        "the merge blocked the item, so the merged-grace close is never held"
+    );
     assert_eq!(
         store.backlog_item(id).unwrap().draft.status,
         in_review("me-sim-idea-2")

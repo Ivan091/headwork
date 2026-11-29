@@ -25,7 +25,7 @@ use headwork_store::{
 use super::{DEFAULT_CHILD_KIND, epic_plan_file, free_slug, write_new};
 use crate::ops::Env;
 use crate::ops::backlog::export_after;
-use crate::ops::spawn::{Pumped, SpawnRequest, spawn};
+use crate::ops::spawn::{Explored, Pumped, SpawnRequest, spawn};
 
 /// The event of a runner step that failed (`error`, `epic` and `child` when they are known); the pump goes on.
 ///
@@ -544,7 +544,7 @@ fn spawn_child(
         depends_on: None,
         permission_mode: PermissionMode::Auto,
         allow_ask: &[],
-        epic: prepared.explore.then_some(epic.id),
+        epic: prepared.explore.then_some(Explored::Epic(epic.id)),
     };
     let spawned = spawn(store, env, &request);
     std::fs::remove_file(&file).ok();

@@ -37,8 +37,29 @@ pub struct SpawnRequest<'a> {
     pub permission_mode: PermissionMode,
     /// User-only commands the user asked a worker to run: the worker's first action is the `Allow` ask for them.
     pub allow_ask: &'a [String],
-    /// The epic an explorer is spun up for (`docs/backlog.md`, section 12), recorded on the task.
-    pub epic: Option<i64>,
+    /// The item an explorer is spawned for, recorded on the task: an epic it plans (`docs/backlog.md`, section 12) or an
+    /// item it analyzes (section 15).
+    pub epic: Option<Explored>,
+}
+
+/// The item an explorer is spawned for, recorded on its task (`tasks.epic_id`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Explored {
+    /// An epic it plans: a re-plan explorer of the epic runner, or a respawn.
+    Epic(i64),
+    /// An item it analyzes (`backlog analyze`). Its rules are the analyzer's from the spawn on, before the analyze move
+    /// links the task, so rules baked into the brief without the plugin are right too.
+    Analysis(i64),
+}
+
+impl Explored {
+    /// The item's id.
+    #[must_use]
+    pub const fn item(self) -> i64 {
+        match self {
+            Self::Epic(id) | Self::Analysis(id) => id,
+        }
+    }
 }
 
 /// What happened to one queued task when the queue was run.
@@ -157,8 +178,8 @@ pub fn spawn_shaped(
         },
         env.actor,
     )?;
-    if let Some(epic) = new.epic {
-        store.set_task_epic(task.id, epic, env.actor)?;
+    if let Some(explored) = new.epic {
+        store.set_task_epic(task.id, explored.item(), env.actor)?;
     }
     let task = store.task(task.id)?;
     if !asks.is_empty() {
@@ -193,7 +214,7 @@ pub fn spawn_shaped(
                 dir: &dir,
                 parent: parent.as_deref(),
                 epic,
-                analyzer: false,
+                analyzer: matches!(new.epic, Some(Explored::Analysis(_))),
             }),
         );
         format!("{}\n\n{rules}", brief.trim_end())

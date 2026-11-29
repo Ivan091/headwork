@@ -15,6 +15,7 @@ use headwork_core::backlog::{
     Target, Unparsed, analysis_brief, analysis_slug, clean_note, item_brief, item_slug,
     runner_brief,
 };
+use headwork_core::config::ProjectConfig;
 use headwork_core::{Actor, CloseMode, Config, EXPLORE_KIND, ProjectName, TaskRequest, TaskState};
 use headwork_store::{
     BacklogEdit, BacklogFilter, BacklogMove, ImportCounts, ItemShape, Store, Task, TaskId,
@@ -943,14 +944,7 @@ pub fn spawn_planned(store: &mut Store, env: &Env<'_>, item: &BacklogItem) -> Re
         .task_kind
         .clone()
         .unwrap_or_else(|| DEFAULT_CHILD_KIND.to_owned());
-    let in_main = ProjectName::new(item.draft.project.clone())
-        .ok()
-        .and_then(|project| {
-            env.config
-                .project(&project)
-                .map(|config| config.is_main_only(&kind))
-        })
-        .unwrap_or(false);
+    let in_main = planned_item_project(env.config, &item.draft.project)?.is_main_only(&kind);
     let defaults = PlannedDefaults {
         kind: DEFAULT_CHILD_KIND,
         model: None,
@@ -996,6 +990,26 @@ The item's analysis, read only: {path}
     let brief = runner_brief(&brief, report.as_deref());
     let spawned = spawn_with_brief(store, env, request, &brief, (item.id, None, MoveVia::Spawn))?;
     Ok(Started::of(item.id, analysis, spawned))
+}
+
+/// The project an analyzed plain item's start spawns its task in ([`spawn_planned`]): one headwork runs.
+///
+/// Every task kind starts there, a main-only one in the main checkout, whatever `[epics] kinds` says: the user's start
+/// after the review is the go, not the epic runner's policy.
+///
+/// # Errors
+///
+/// Refuses a project headwork does not run.
+pub(crate) fn planned_item_project<'c>(
+    config: &'c Config,
+    project: &str,
+) -> Result<&'c ProjectConfig> {
+    ProjectName::new(project.to_owned())
+        .ok()
+        .and_then(|name| config.project(&name))
+        .ok_or_else(|| {
+            anyhow::anyhow!("`{project}` is not a project headwork runs: the item's start could not spawn its task there")
+        })
 }
 
 /// What `backlog analyze` did for one item.

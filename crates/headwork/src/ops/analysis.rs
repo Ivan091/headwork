@@ -12,12 +12,12 @@ use headwork_core::backlog::{
     MoveVia, Target, Verdict, VerdictFacts, check_verdict, ready_note, render_plan, verdict_line,
 };
 use headwork_core::guard::grants::brief_writes;
-use headwork_store::{BacklogEdit, BacklogFilter, BacklogMove, Store, Task};
+use headwork_store::{BacklogEdit, BacklogFilter, BacklogMove, Store, Task, TaskId};
 use serde::Serialize;
 
 use super::Env;
-use super::backlog::{Change, changed, edit_for};
-use super::epic::{DEFAULT_CHILD_KIND, PlanFields, analysis_path, epic_of, plannable};
+use super::backlog::{Change, changed, edit_for, planned_item_project};
+use super::epic::{BriefOf, DEFAULT_CHILD_KIND, PlanFields, analysis_path, epic_of};
 
 /// What the analyzer does once `analysis_finish` blocked its item.
 pub const NEXT_AFTER_FINISH: &str =
@@ -89,12 +89,13 @@ impl<'a> Analyzer<'a> {
 ///
 /// # Errors
 ///
-/// Fails when the item is not under analysis, is an epic, the brief is missing, a field is invalid, the kind is one a start
-/// would never spawn, or the store fails.
+/// Fails when the item is not under analysis, is an epic, the brief is empty or holds a `Writes:` line, a field is invalid,
+/// the item's project is not one its start can spawn in ([`planned_item_project`]), or the store fails.
 pub fn brief(
     store: &mut Store,
     env: &Env<'_>,
     analyzer: &Analyzer<'_>,
+    brief: &str,
     fields: &PlanFields,
 ) -> Result<Change> {
     let item = analyzer.item(store)?;
@@ -104,19 +105,15 @@ pub fn brief(
             item.id
         );
     }
-    if fields.brief.is_none() {
-        bail!("`brief` is required: it stands alone as the brief the item's task starts from");
-    }
-    let mut plan = fields.checked()?;
+    let fields = PlanFields {
+        brief: Some(brief.to_owned()),
+        ..fields.clone()
+    };
+    let mut plan = fields.checked_as(BriefOf::Item)?;
     plan.task_kind = plan
         .task_kind
         .or_else(|| Some(DEFAULT_CHILD_KIND.to_owned()));
-    plannable(
-        env,
-        &item.draft.project,
-        &item.draft.project,
-        plan.task_kind.as_deref(),
-    )?;
+    planned_item_project(env.config, &item.draft.project)?;
     let edit = BacklogEdit {
         plan,
         ..BacklogEdit::default()
@@ -242,12 +239,12 @@ pub fn finish(
     })
 }
 
-/// The plan file of the analyzer: the first path on its own brief's `Writes:` line, which headwork wrote at the spawn, else
-/// the item's analysis file ([`analysis_path`]).
+/// The plan file of the analyzer: the last path on a `Writes:` line of its own brief, the one headwork appended at the
+/// spawn (an item note quoted above it may start with `writes:` too), else the item's analysis file ([`analysis_path`]).
 fn plan_file(env: &Env<'_>, task: &Task, item: &BacklogItem) -> Result<String> {
     std::fs::read_to_string(&task.brief_path)
         .ok()
-        .and_then(|brief| brief_writes(&brief).first().map(|path| (*path).to_owned()))
+        .and_then(|brief| brief_writes(&brief).last().map(|path| (*path).to_owned()))
         .map_or_else(|| analysis_path(env, item), Ok)
 }
 
@@ -265,4 +262,17 @@ fn write_plan(path: &str, report: &AnalysisReport, line: &str) -> Result<()> {
     }
     std::fs::write(file, render_plan(&existing, report, line))
         .with_context(|| format!("writing the plan file {path}"))
+}
+
+/// The fact the lifecycle guard `analysis-unfinished` reads for task `id`.
+///
+/// It holds when the task is the analyzer of an item still under analysis ([`Store::analysis_unfinished`]) and its
+/// session has the analysis tools, which come with the plugin ([`super::launch::plugin_loaded`]). Without the plugin it
+/// has no `analysis_finish`, so its close is not held: its end puts the item in Review as an analyzer's end does.
+///
+/// # Errors
+///
+/// Fails when the store does.
+pub fn unfinished(store: &Store, env: &Env<'_>, id: TaskId) -> Result<bool> {
+    Ok(super::launch::plugin_loaded(env.home, env.config) && store.analysis_unfinished(id)?)
 }

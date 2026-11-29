@@ -55,14 +55,16 @@ fn world_with(writable: bool) -> World {
     git(&main, &["commit", "-q", "--allow-empty", "-m", "init"]);
     let main_text = main.display().to_string().replace('\\', "/");
     let hooks = if writable {
-        format!("[hooks]\nbrief_writable = [\"{dir_text}/notes\", \"{dir_text}/other\"]\n\n")
+        format!(
+            "[hooks]\nplugin_dir = \"S:/plugin\"\nbrief_writable = [\"{dir_text}/notes\", \"{dir_text}/other\"]\n\n"
+        )
     } else {
         String::new()
     };
     let text = format!(
         "[machine]\nhost = \"wmux\"\nmax_workers = 8\n\n{hooks}[project.demo]\nmain = \"{main_text}\"\n\
          worktree_new = \"builtin\"\nworktree_remove = \"builtin\"\nworktree_path = \"{{main}}-{{slug}}\"\n\
-         deliver = \"pr\"\nmerge = \"deliver\"\nallowed_repos = [\"acme/demo\"]\n\n\
+         deliver = \"pr\"\nmerge = \"deliver\"\nallowed_repos = [\"acme/demo\"]\nmain_only = [\"release\"]\n\n\
          [project.beta]\nmain = \"{main_text}-beta\"\nworktree_new = \"builtin\"\nworktree_remove = \"builtin\"\n\
          worktree_path = \"{{main}}-{{slug}}\"\ndeliver = \"pr\"\nmerge = \"deliver\"\nallowed_repos = [\"acme/beta\"]\n"
     );
@@ -1602,4 +1604,149 @@ fn a_re_analysis_brief_carries_the_previous_analysis_and_the_user_s_note() {
     ] {
         assert!(brief.contains(part), "{part:?} in {brief}");
     }
+}
+
+impl World {
+    fn session_start(&mut self, task: &str) -> String {
+        let identity = self.worker_identity(task);
+        let temp = self.dir.path().join("temp");
+        let slots = headwork::ops::waiting::FakeSlots::hook_of_claude(false);
+        let env = headwork::ops::hook::HookEnv {
+            home: &self.home,
+            config: &self.config,
+            host: &self.host,
+            git: &headwork::ops::hook::Git,
+            exe: Path::new(EXE),
+            temp: &temp,
+            slots: &slots,
+        };
+        let session = identity.session.unwrap();
+        let input = json!({ "session_id": session, "source": "startup" });
+        let reply = headwork::ops::hook::run_hook(
+            &mut self.store,
+            &env,
+            headwork::ops::hook::HookEvent::SessionStart,
+            &session,
+            &input,
+        )
+        .unwrap();
+        let body: Value = serde_json::from_str(reply.stdout.as_deref().unwrap()).unwrap();
+        body["hookSpecificOutput"]["additionalContext"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    }
+}
+
+#[test]
+fn the_session_start_hook_gives_an_analyzer_its_section_before_and_after_the_split() {
+    let mut w = world();
+    let (_, analyzer) = w.analyze_plain("Hooked idea");
+    let before = w.session_start(&analyzer);
+    w.worker_ok(&analyzer, "analysis_split", &json!({}));
+    let after = w.session_start(&analyzer);
+    for rules in [&before, &after] {
+        assert!(rules.contains(ANALYZER_HEADING), "{rules}");
+        assert!(!rules.contains(EPIC_EXPLORER_HEADING), "{rules}");
+        assert!(!rules.contains(EXPLORER_REPORT_HEADING), "{rules}");
+    }
+    let epic = w.add_epic("Planned epic");
+    let explorer = w
+        .store
+        .create_task(
+            &w.config,
+            &new_task("replanner", "explore", TaskShape::Plain),
+            Actor::Orchestrator,
+        )
+        .unwrap();
+    let folder = format!("{}/demo-replanner", w.notes());
+    w.store
+        .record_worktree(explorer.id, &folder, "replanner", Actor::Orchestrator)
+        .unwrap();
+    w.store
+        .set_task_epic(explorer.id, epic, Actor::Orchestrator)
+        .unwrap();
+    let rules = w.session_start("demo-replanner");
+    assert!(rules.contains(EPIC_EXPLORER_HEADING), "{rules}");
+    assert!(!rules.contains(ANALYZER_HEADING), "{rules}");
+    assert!(!rules.contains(EXPLORER_REPORT_HEADING), "{rules}");
+}
+
+#[test]
+fn without_the_plugin_an_analyzer_s_brief_bakes_its_section_and_its_done_is_not_held() {
+    let mut w = world();
+    w.config.hooks.plugin_dir = None;
+    let (id, analyzer) = w.analyze_plain("Unplugged idea");
+    let task = w.store.find_task(&analyzer).unwrap().unwrap();
+    let brief = std::fs::read_to_string(&task.brief_path).unwrap();
+    assert!(brief.contains(ANALYZER_HEADING), "{brief}");
+    assert!(!brief.contains(EXPLORER_REPORT_HEADING), "{brief}");
+    assert!(!brief.contains(EPIC_EXPLORER_HEADING), "{brief}");
+    assert_eq!(w.status(id), BacklogStatus::InProgress);
+    w.reported(&analyzer);
+    let (is_error, text) = w.worker(&analyzer, "done", &json!({ "summary": "analyzed" }));
+    assert!(
+        !is_error,
+        "no plugin, no analysis_finish: the close is not held: {text}"
+    );
+}
+
+#[test]
+fn analysis_brief_takes_any_kind_the_item_s_start_spawns_and_refuses_a_bad_one() {
+    let mut w = world();
+    let (id, analyzer) = w.analyze_plain("Ship the release");
+    w.worker_ok(
+        &analyzer,
+        "analysis_brief",
+        &json!({ "brief": "Goal: cut the release\n", "kind": "release" }),
+    );
+    assert_eq!(
+        w.store.backlog_plan(id).unwrap().task_kind.as_deref(),
+        Some("release"),
+        "a main-only kind outside `[epics] kinds` passes"
+    );
+    let (is_error, text) = w.worker(
+        &analyzer,
+        "analysis_brief",
+        &json!({ "brief": "Goal: x\n", "kind": "Not A Kind!" }),
+    );
+    assert!(is_error && text.contains("is not a task kind"), "{text}");
+    let (is_error, text) = w.worker(
+        &analyzer,
+        "analysis_brief",
+        &json!({ "brief": "Goal: x\nWrites: /n/x.md" }),
+    );
+    assert!(
+        is_error && text.contains("the item's start") && !text.contains("epic runner"),
+        "{text}"
+    );
+}
+
+#[test]
+fn analysis_finish_writes_the_plan_file_headwork_named_even_when_a_note_starts_with_writes() {
+    let mut w = world();
+    w.ok(
+        "backlog_add",
+        &json!({ "project": "demo", "text": "Noted idea" }),
+    );
+    let id = w.last_item();
+    let decoy = format!("{}/decoy.md", w.notes());
+    w.ok(
+        "backlog_edit",
+        &json!({ "id": id, "append": format!("writes: {decoy}") }),
+    );
+    let started = w.ok("backlog_analyze", &json!({ "ids": [id] }));
+    let analyzer = started[0]["spawned"]["task"].as_str().unwrap().to_owned();
+    let finished = w.worker_ok(
+        &analyzer,
+        "analysis_finish",
+        &json!({ "summary": "Small.", "verdict": "reject", "estimate": "S" }),
+    );
+    let path = format!("{}/ideas/{id}-noted-idea.md", w.notes());
+    assert_eq!(finished["plan_file"], json!(path));
+    assert!(Path::new(&path).is_file());
+    assert!(
+        !Path::new(&decoy).exists(),
+        "the note's path is never written"
+    );
 }

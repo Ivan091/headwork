@@ -21,7 +21,7 @@ use serde::Serialize;
 
 use super::backlog::{AddRequest, Change, LinkedSpawn, add_for, changed, edit_for, spawn_linked};
 use super::explore::is_explorer;
-use super::spawn::SpawnRequest;
+use super::spawn::{Explored, SpawnRequest};
 use super::{Env, slashed};
 
 mod runner;
@@ -140,13 +140,20 @@ pub(crate) fn spawn_with_brief(
         &format!("{}-{}", request.project, request.slug),
         brief,
     )?;
+    let explored = epic.map(|id| {
+        if via == MoveVia::Analyze {
+            Explored::Analysis(id)
+        } else {
+            Explored::Epic(id)
+        }
+    });
     let spawn = SpawnRequest {
         request,
         brief: &file,
         depends_on: None,
         permission_mode: PermissionMode::Auto,
         allow_ask: &[],
-        epic,
+        epic: explored,
     };
     let spawned = spawn_linked(store, env, &spawn, Some(item), via);
     std::fs::remove_file(&file).ok();
@@ -263,12 +270,7 @@ impl Explorer<'_> {
 }
 
 /// Refuses a child the runner would never start, with the runner's own reason ([`child_refusal`]).
-pub(crate) fn plannable(
-    env: &Env<'_>,
-    epic_project: &str,
-    project: &str,
-    kind: Option<&str>,
-) -> Result<()> {
+fn plannable(env: &Env<'_>, epic_project: &str, project: &str, kind: Option<&str>) -> Result<()> {
     match child_refusal(env.config, epic_project, project.trim(), kind) {
         Some(why) => bail!("{why}"),
         None => Ok(()),
@@ -377,17 +379,23 @@ pub struct PlanFields {
 
 impl PlanFields {
     pub(crate) fn checked(&self) -> Result<ItemPlan> {
+        self.checked_as(BriefOf::Child)
+    }
+
+    /// The fields checked as the plan of `of`: the brief stands alone and holds no `Writes:` line, the kind is a slug,
+    /// the model one headwork knows and the review level 0 to 3.
+    pub(crate) fn checked_as(&self, of: BriefOf) -> Result<ItemPlan> {
         let brief = self
             .brief
             .as_deref()
             .map(|brief| {
                 if brief.trim().is_empty() {
-                    bail!("`brief` is empty: a child's brief stands alone as a worker brief");
+                    bail!("`brief` is empty: {}", of.stands_alone());
                 }
                 if holds_writes_line(brief) {
                     bail!(
-                        "`brief` holds a `Writes:` line: only the epic runner chooses what a child may write (the plan file \
-                         for an explore child, nothing for the rest), so leave it out"
+                        "`brief` holds a `Writes:` line: {}, so leave it out",
+                        of.writes()
                     );
                 }
                 Ok(brief.trim_end().to_owned())
@@ -428,6 +436,37 @@ impl PlanFields {
             model,
             review,
         })
+    }
+}
+
+/// Whose plan a brief is: an epic's child, which the epic runner starts, or an analyzed plain item, which the user's start
+/// after the review spawns.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum BriefOf {
+    /// An epic's child.
+    Child,
+    /// An analyzed plain item.
+    Item,
+}
+
+impl BriefOf {
+    const fn stands_alone(self) -> &'static str {
+        match self {
+            Self::Child => "a child's brief stands alone as a worker brief",
+            Self::Item => "the item's brief stands alone as the brief its task starts from",
+        }
+    }
+
+    const fn writes(self) -> &'static str {
+        match self {
+            Self::Child => {
+                "only the epic runner chooses what a child may write (the plan file for an explore child, nothing for the rest)"
+            }
+            Self::Item => {
+                "only the item's start chooses what its task may write (a report beside the analysis file for an explore \
+                 task, nothing for the rest)"
+            }
+        }
     }
 }
 
