@@ -311,6 +311,53 @@ pub fn render_plan(existing: &str, report: &AnalysisReport, verdict_line: &str) 
     out
 }
 
+/// What the dashboard's Review panel reads from a plan file: the four fixed sections, each as text.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize)]
+pub struct PlanView {
+    /// The `## Summary` body.
+    pub summary: String,
+    /// The `## Verdict` body, e.g. `epic: 3 children`.
+    pub verdict: String,
+    /// The `## Estimate` body.
+    pub estimate: String,
+    /// The `## Questions` list, one entry per numbered line; empty when the section says `none` or is absent.
+    pub questions: Vec<String>,
+}
+
+/// The fixed sections of a plan file as the Review panel shows them; a section that is absent is empty.
+#[must_use]
+pub fn plan_view(text: &str) -> PlanView {
+    let (_, found) = sections(text);
+    let body = |index: usize| {
+        found
+            .iter()
+            .find(|section| section.fixed() == Some(index))
+            .map(Section::body)
+            .unwrap_or_default()
+    };
+    let questions = body(3);
+    PlanView {
+        summary: body(0),
+        verdict: body(1),
+        estimate: body(2),
+        questions: if questions.trim().eq_ignore_ascii_case("none") {
+            Vec::new()
+        } else {
+            questions
+                .lines()
+                .map(str::trim)
+                .filter(|line| !line.is_empty())
+                .map(|line| {
+                    let rest = line.trim_start_matches(|c: char| c.is_ascii_digit());
+                    rest.strip_prefix(['.', ')'])
+                        .map_or(line, str::trim_start)
+                        .to_owned()
+                })
+                .collect()
+        },
+    }
+}
+
 /// The fixed sections of an earlier plan file (`## Summary`, `## Verdict`, `## Estimate`, `## Questions`, those present,
 /// in that order), for a re-analysis brief; `None` when none is present.
 #[must_use]

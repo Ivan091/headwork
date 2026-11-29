@@ -142,4 +142,92 @@ find((node) => node.className === "kb-lane").forEach((lane) => {
   cardsOfLane[lane.children[0].tag === "div" ? "epic" : "project"] = count;
 });
 results.cardsOfLane = cardsOfLane;
-process.stdout.write(JSON.stringify(results));
+
+const stageItem = (id, status, extra) => ({ id, status, owner: "agent", text: "item " + id, notes: [], deps: [], ...extra });
+const stageCard = (id, status, extra, flags) => ({
+  item: stageItem(id, status, extra),
+  lane: "project:demo",
+  project_lane: "project:demo",
+  waiting: false,
+  held: false,
+  deps: [],
+  ...flags,
+});
+const groups = (cards) => [
+  { key: "working", cards: cards.filter((card) => !card.planned) },
+  { key: "planned", cards: cards.filter((card) => card.planned) },
+];
+const analyzing = [stageCard(11, "in_progress", {}, { analyzer: true })];
+const progress = [stageCard(12, "in_progress", {}, {}), stageCard(13, "backlog", {}, { planned: true })];
+const review = [stageCard(14, "blocked", { blocked_reason: "decision", blocked_note: "analysis ready: epic" }, { analysis_ready: true })];
+const blocked = [
+  stageCard(15, "blocked", { blocked_reason: "task_lost" }, {}),
+  stageCard(16, "blocked", { blocked_reason: "event" }, {}),
+];
+const staged = {
+  today: "2026-11-28",
+  columns: [
+    { key: "backlog", count: 0, cards: [], groups: [], more: 0, cancelled: 0 },
+    { key: "analyzing", count: 1, cards: [], groups: groups(analyzing), more: 0, cancelled: 0 },
+    { key: "review", count: 1, cards: review, groups: [], more: 0, cancelled: 0 },
+    { key: "in_progress", count: 2, cards: [], groups: groups(progress), more: 0, cancelled: 0 },
+    { key: "blocked", count: 2, cards: blocked, groups: [], more: 0, cancelled: 0 },
+  ],
+  lanes: [{ key: "project:demo", title: "demo", epic: null }],
+  epics: [],
+  waiting: [],
+  unlinked: [],
+};
+const analysisReply = {
+  review: "analysis",
+  brief: null,
+  children: [{ item: stageItem(21, "backlog", { deps: [] }), task_kind: "code", model: "sonnet", review: 1 }],
+  analyzer: null,
+  plan: { verdict: "epic: 1 child", estimate: "S", summary: "Do it", questions: ["Which?"], text: "# plan", truncated: false },
+};
+
+const heading = () => find((node) => node.className.startsWith("kb-head ")).map((node) => node.children[0].textContent.trim());
+const labels = () => find((node) => node.className === "kb-act").map((node) => node.textContent);
+const texts = (className) => find((node) => node.className === className).map((node) => node.textContent);
+
+(async () => {
+  const calls = [];
+  sandbox.window.headworkCanWrite = () => false;
+  probe.setBoard(staged);
+  probe.render();
+  results.headings = heading();
+  results.readOnlyButtons = labels();
+  results.groupTitles = find((node) => node.className.startsWith("kb-group ")).map((node) => node.textContent);
+  results.readyChip = find((node) => node.className === "chip status-review").map((node) => node.textContent);
+
+  sandbox.window.headworkCanWrite = () => true;
+  sandbox.window.confirm = () => true;
+  sandbox.window.headworkWrite = async (path, body) => {
+    calls.push([path, body]);
+    return { status: 200, body: {} };
+  };
+  sandbox.fetch = async (url) => {
+    calls.push([url]);
+    return { ok: true, json: async () => analysisReply };
+  };
+  probe.render();
+  results.writableButtons = labels();
+  find((node) => node.className === "kb-act" && node.textContent === "Open the review")[0].click();
+  await new Promise((resolve) => setImmediate(resolve));
+  results.panelFacts = find((node) => node.className === "kb-fact").map((node) => node.children.map((part) => part.textContent).join(""));
+  results.panelChildren = texts("kb-child");
+  results.panelQuestions = texts("kb-question");
+  results.panelButtons = labels();
+  const answer = find((node) => node.className === "kb-answer")[0];
+  answer.value = "the second";
+  answer.handlers.input();
+  const press = (text) => find((node) => node.className === "kb-act" && node.textContent === text)[0].click();
+  press("Re-analyze");
+  await new Promise((resolve) => setImmediate(resolve));
+  press("Retry");
+  await new Promise((resolve) => setImmediate(resolve));
+  press("Unblock");
+  await new Promise((resolve) => setImmediate(resolve));
+  results.calls = calls;
+  process.stdout.write(JSON.stringify(results));
+})();

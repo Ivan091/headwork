@@ -36,6 +36,21 @@ fn the_board_script_caps_columns_and_picks_lanes_by_the_switch() {
         "lanesEpic": 2,
         "cardsEpic": 10,
         "cardsOfLane": { "project": 4, "epic": 6 },
+        "headings": ["Backlog", "Analyzing", "Review", "In progress", "Blocked"],
+        "readOnlyButtons": ["Open the review"],
+        "groupTitles": ["Working (1)", "Working (1)", "Planned (1)"],
+        "readyChip": ["analysis ready"],
+        "writableButtons": ["Open the review", "Unblock", "Retry", "Re-analyze"],
+        "panelFacts": ["Verdict epic: 1 child", "Estimate S", "Summary Do it"],
+        "panelChildren": ["1. #21 item 21 · code sonnet review 1"],
+        "panelQuestions": ["1. Which?"],
+        "panelButtons": ["Start", "Re-analyze", "Later", "Unblock", "Retry", "Re-analyze"],
+        "calls": [
+            ["/api/items/14/analysis"],
+            ["/api/items/14/reanalyze", { "answers": [{ "n": 1, "answer": "the second" }] }],
+            ["/api/items/15/retry", {}],
+            ["/api/items/16/unblock", {}],
+        ],
     });
     assert_eq!(got, expected, "the rendered board");
 }

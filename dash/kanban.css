@@ -39,7 +39,7 @@ body[data-view="board"] #board {
 
 .kb-grid {
   display: grid;
-  grid-template-columns: repeat(5, minmax(220px, 1fr));
+  grid-template-columns: repeat(6, minmax(220px, 1fr));
   gap: 10px;
   align-items: start;
 }
@@ -93,8 +93,12 @@ body[data-view="board"] #board {
   gap: 4px;
 }
 
-.kb-head.status-analysis {
+.kb-head.status-analyzing {
   border-color: var(--blue);
+}
+
+.kb-head.status-review {
+  border-color: var(--amber);
 }
 
 .kb-head.status-in_progress {
@@ -396,4 +400,72 @@ body[data-view="board"] #board {
   margin-right: 4px;
   border-radius: 50%;
   background: var(--epic);
+}
+
+#board .chip.status-review {
+  color: var(--amber);
+}
+
+#board .chip.status-planned {
+  color: var(--muted);
+}
+
+.kb-acts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 6px;
+}
+
+.kb-act {
+  padding: 1px 8px;
+  border: 1px solid var(--blue);
+  border-radius: 8px;
+  font-size: 12px;
+  color: var(--blue);
+  background: transparent;
+  cursor: pointer;
+}
+
+.kb-msg {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.kb-msg.failed {
+  color: var(--red);
+}
+
+.kb-panel {
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px solid var(--line);
+  cursor: default;
+}
+
+.kb-panel h5 {
+  margin: 6px 0 2px;
+  font-size: 12px;
+}
+
+.kb-fact,
+.kb-child,
+.kb-question {
+  margin: 2px 0;
+  overflow-wrap: anywhere;
+}
+
+.kb-answer {
+  display: block;
+  box-sizing: border-box;
+  width: 100%;
+  margin: 2px 0 4px;
+}
+
+.kb-plan pre {
+  max-height: 320px;
+  overflow: auto;
+  white-space: pre-wrap;
+  font-size: 12px;
 }

@@ -138,6 +138,8 @@ pub enum Route {
     Backlog(BacklogQuery),
     /// The kanban board: `/api/kanban?project=&done=<n>`.
     Kanban(KanbanQuery),
+    /// What the Review panel shows for an item: `/api/items/<id>/analysis`.
+    Analysis(i64),
     /// Server-sent events: a `change` naming the newest event id whenever the log grows: `/api/stream`.
     Stream,
     /// A backlog write: `POST` to a path of [`WritePath`], answered by [`Writes::answer`].
@@ -315,6 +317,15 @@ pub fn route(method: &str, url: &str, host: Option<&str>, port: u16) -> Route {
     }
     if path == "/api/kanban" {
         return kanban_query(query).map_or_else(Route::BadRequest, Route::Kanban);
+    }
+    if let Some(id) = path
+        .strip_prefix("/api/items/")
+        .and_then(|rest| rest.strip_suffix("/analysis"))
+    {
+        return match id.parse::<i64>() {
+            Ok(id) if query.is_empty() && id > 0 => Route::Analysis(id),
+            Ok(_) | Err(_) => Route::BadRequest("an item id and no parameters".to_owned()),
+        };
     }
     if path == "/api/stream" {
         return Route::Stream;
@@ -622,6 +633,11 @@ pub fn answer(db: &Path, route: &Route) -> Answer {
         },
         Route::Kanban(query) => match kanban_answer(db, query) {
             Ok(board) => Answer::json(200, &board),
+            Err(error) => Answer::error(500, &format!("{error:#}")),
+        },
+        Route::Analysis(id) => match super::dash_analysis::analysis(db, *id) {
+            Ok(Some(reply)) => Answer::json(200, &reply),
+            Ok(None) => Answer::error(404, "no such item"),
             Err(error) => Answer::error(500, &format!("{error:#}")),
         },
         Route::Stream => Answer::error(500, "the stream is served by its own thread"),
@@ -1941,14 +1957,11 @@ mod tests {
             String::from_utf8_lossy(&reply.body)
         );
         let body: serde_json::Value = serde_json::from_slice(&reply.body).unwrap();
-        assert_eq!(body["columns"].as_array().unwrap().len(), 5, "five columns");
-        assert_eq!(
-            body["columns"][1]["count"], 1,
-            "one backlog item, none to analyze"
-        );
+        assert_eq!(body["columns"].as_array().unwrap().len(), 6, "six columns");
+        assert_eq!(body["columns"][0]["count"], 1, "one backlog item");
         assert_eq!(body["lanes"][0]["key"], "project:demo", "lane");
         assert_eq!(
-            body["columns"][1]["cards"][0]["project_lane"], "project:demo",
+            body["columns"][0]["cards"][0]["project_lane"], "project:demo",
             "a card names its project lane"
         );
         assert_eq!(body["epics"].as_array().unwrap().len(), 0, "no epics");
@@ -2000,7 +2013,7 @@ mod tests {
             ".kb-card.kind-cancelled .kb-text {\n  text-decoration: line-through;",
             "#board .chip.kind-done {\n  color: var(--blue);",
             "#board .chip.kind-cancelled {\n  color: var(--violet);",
-            "grid-template-columns: repeat(5, minmax(220px, 1fr));",
+            "grid-template-columns: repeat(6, minmax(220px, 1fr));",
         ] {
             assert!(
                 css.replace("\r\n", "\n").contains(rule),
