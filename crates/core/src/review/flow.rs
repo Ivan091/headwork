@@ -195,8 +195,10 @@ pub enum DisputeRule {
 pub enum Unsettled {
     /// The dispute is accepted anyway.
     Accept,
-    /// The dispute goes to the user.
-    Ask,
+    /// The reviewer's keep stands: the finding stays and the implementing lead fixes it. The TOML value `ask` still
+    /// parses as this one, a deprecated alias kept for one release, since disputes no longer ask the user (#290).
+    #[serde(alias = "ask")]
+    Keep,
 }
 
 /// What a level means in one flow.

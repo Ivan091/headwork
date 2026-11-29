@@ -872,14 +872,14 @@ pub struct ReviewsConfig {
     /// A running or rechecking review whose reviewer part is interrupted or has no live session, and which made no node
     /// progress for this many minutes, gets its reviewer respawned once, then fails. 0 never times out.
     pub stall_after_min: u32,
-    /// A `Dispute` ask of a review that nobody answered for this many minutes is settled by `unsettled_fallback`. 0 never
-    /// times out.
+    /// Ignored since disputes stopped asking the user (#290); still parsed so old configs load.
     pub unsettled_timeout_min: u32,
-    /// What settles an unanswered `Dispute` ask once `unsettled_timeout_min` ran out.
+    /// Ignored since disputes stopped asking the user (#290); still parsed so old configs load.
     pub unsettled_fallback: UnsettledFallback,
 }
 
-/// What happens to a disputed finding whose `Dispute` ask nobody answered in time (`[reviews] unsettled_fallback`).
+/// What `[reviews] unsettled_fallback` names, and what a decided finding's outcome is: ignored as a setting since disputes
+/// stopped asking the user (#290).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum UnsettledFallback {
