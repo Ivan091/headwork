@@ -33,10 +33,13 @@ cargo clippy --workspace --all-targets --locked -- -D warnings
 if [[ "$quick" == false ]]; then
   step "cargo test"
   cargo test --workspace --locked
-
-  step "cargo doc"
-  RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked
 fi
+
+step "cargo doc"
+RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked
+
+step "dated tests"
+bash scripts/dated-tests.sh
 
 step "untangle tests"
 node dash/untangle.test.js
@@ -98,7 +101,7 @@ else
 fi
 
 if [[ "$quick" == true ]]; then
-  printf '\nquick checks passed; tests and docs run in the pull request gate\n'
+  printf '\nquick checks passed; tests run in the pull request gate\n'
 else
   printf '\nall checks passed\n'
 fi
