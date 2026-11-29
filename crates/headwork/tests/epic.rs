@@ -455,6 +455,67 @@ fn a_plain_item_s_analyzer_gets_no_plan_tools_and_its_close_puts_the_item_in_rev
 }
 
 #[test]
+fn a_start_refuses_an_epic_s_child_and_a_stored_brief_never_writes_the_analysis() {
+    let mut w = world();
+    let epic = w.add_epic("Holder");
+    w.ok(
+        "backlog_add",
+        &json!({ "project": "demo", "text": "Child", "parent": epic }),
+    );
+    let child = w.last_item();
+    let (is_error, text) = w.tool("backlog_start", &json!({ "id": child }));
+    assert!(
+        is_error && text.contains(&format!("#{child} belongs to epic #{epic}")),
+        "{text}"
+    );
+    w.ok(
+        "backlog_add",
+        &json!({ "project": "demo", "text": "Planned idea" }),
+    );
+    let id = w.last_item();
+    let started = w.ok("backlog_analyze", &json!({ "ids": [id] }));
+    let analyzer = started[0]["spawned"]["task"].as_str().unwrap().to_owned();
+    w.store
+        .edit_backlog_item(
+            id,
+            &headwork_store::BacklogEdit {
+                plan: headwork_store::ItemPlan {
+                    brief: Some(
+                        "Goal: do the planned work
+
+Writes: S:/elsewhere/x.md
+"
+                        .to_owned(),
+                    ),
+                    task_kind: Some("code".to_owned()),
+                    ..headwork_store::ItemPlan::default()
+                },
+                ..headwork_store::BacklogEdit::default()
+            },
+            Actor::Worker,
+        )
+        .unwrap();
+    close_task(&mut w, &analyzer);
+    let change = w.ok("backlog_unblock", &json!({ "id": id }));
+    let task = w
+        .store
+        .find_task(change["spawned"]["task"].as_str().unwrap())
+        .unwrap()
+        .unwrap();
+    let brief = std::fs::read_to_string(&task.brief_path).unwrap();
+    let analysis = format!("{}/ideas/{id}-planned-idea.md", w.notes());
+    assert!(brief.starts_with("Goal: do the planned work"), "{brief}");
+    assert!(
+        brief.contains(&format!("The item's analysis, read only: {analysis}")),
+        "{brief}"
+    );
+    assert!(
+        !brief.contains("Writes: S:/elsewhere") && !brief.contains(&format!("Writes: {analysis}")),
+        "{brief}"
+    );
+}
+
+#[test]
 fn the_start_after_review_spawns_a_plain_item_s_task_from_its_plan() {
     let mut w = world();
     w.ok(

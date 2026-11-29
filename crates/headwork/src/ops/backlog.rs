@@ -902,6 +902,9 @@ pub fn cancel(store: &mut Store, env: &Env<'_>, id: i64, reason: Option<&str>) -
 /// As [`move_item`]; for a plain item, as [`spawn_planned`].
 pub fn start(store: &mut Store, env: &Env<'_>, id: i64) -> Result<Change> {
     let item = store.backlog_item(id)?;
+    if let Some(parent) = item.parent {
+        bail!("#{id} belongs to epic #{parent}: its runner starts it once the epic is started");
+    }
     if item.draft.owner == BacklogOwner::User || !store.item_analyzed(id)? {
         return move_item(store, env, None, id, Target::InProgress, None);
     }
@@ -917,10 +920,12 @@ pub fn start(store: &mut Store, env: &Env<'_>, id: i64) -> Result<Change> {
     Ok(change)
 }
 
-/// Spawns the task of analyzed plain item `item` from its stored plan, as the epic runner spawns a child.
+/// Spawns the task of analyzed top-level item `item` from its stored plan, with the epic runner's request builder.
 ///
-/// It takes the planned kind (`code` when unset), model and review level, the stored brief (else one made from the item,
-/// naming its analysis file) with no `Writes:` line but the analysis file's for an `explore` task, linked to the item by a spawn.
+/// It takes the planned kind (`code` when unset), model and review level ([`planned_request`]), the stored brief (else one
+/// made from the item), linked to the item by a spawn. The analysis file is named as read-only context and is never on a
+/// `Writes:` line: a planned `Writes:` line is dropped ([`runner_brief`]), and an `explore` task, which needs a report
+/// path, writes `<analysis file stem>-report.md` beside it.
 ///
 /// # Errors
 ///
@@ -965,8 +970,23 @@ pub fn spawn_planned(store: &mut Store, env: &Env<'_>, item: &BacklogItem) -> Re
                 analysis: analysis.as_deref(),
             })
         });
-    let writes = analysis.as_deref().filter(|_| request.kind == EXPLORE_KIND);
-    let brief = runner_brief(&brief, writes);
+    let brief = match analysis.as_deref() {
+        Some(path) if !brief.contains(path) => {
+            format!(
+                "{}
+
+The item's analysis, read only: {path}
+",
+                brief.trim_end()
+            )
+        }
+        _ => brief,
+    };
+    let report = analysis
+        .as_deref()
+        .filter(|_| request.kind == EXPLORE_KIND)
+        .map(|path| format!("{}-report.md", path.trim_end_matches(".md")));
+    let brief = runner_brief(&brief, report.as_deref());
     let spawned = spawn_with_brief(store, env, request, &brief, (item.id, None, MoveVia::Spawn))?;
     Ok(Started::of(item.id, analysis, spawned))
 }

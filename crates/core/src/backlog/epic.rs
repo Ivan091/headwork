@@ -182,7 +182,7 @@ pub fn item_brief(brief: &ItemBrief<'_>) -> String {
     if let Some(path) = analysis {
         let _infallible = write!(
             out,
-            " The analysis is in {path}: read it first, it is what the user approved."
+            " The analysis is in {path}: read it first (read only), it is what the user approved."
         );
     }
     out.push('\n');
