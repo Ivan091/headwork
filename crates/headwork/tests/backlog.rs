@@ -622,6 +622,34 @@ fn add_item(store: &mut Store, env: &Env<'_>, text: &str) -> i64 {
 }
 
 #[test]
+fn a_spawn_for_an_item_never_analyzed_links_it_while_a_bare_start_is_refused() {
+    let mut w = world();
+    let env = env!(w);
+    let id = add_item(&mut w.store, &env, "Orchestrator's own task");
+    let refused = backlog::start(&mut w.store, &env, id).unwrap_err();
+    assert!(refused.to_string().contains("never analyzed"), "{refused}");
+    let task = backlog::spawn_linked(
+        &mut w.store,
+        &env,
+        &request(&w.brief, "own"),
+        Some(id),
+        MoveVia::Spawn,
+    )
+    .unwrap()
+    .task;
+    let item = w.store.backlog_item(id).unwrap();
+    assert_eq!(item.draft.status, BacklogStatus::InProgress);
+    assert_eq!(
+        item.task.map(|linked| linked.name),
+        Some(task.name.to_string())
+    );
+    assert!(
+        !w.store.item_analyzed(id).unwrap(),
+        "a spawned task is the item's work and needs no analysis block (decision 2026-11-29-idea-flow-f1)"
+    );
+}
+
+#[test]
 fn a_task_for_an_item_that_is_done_cancelled_or_unknown_is_refused_before_it_exists() {
     let mut w = world();
     let env = env!(w);
