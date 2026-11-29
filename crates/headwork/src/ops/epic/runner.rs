@@ -245,33 +245,57 @@ fn run_epic(
                         }),
                     )?;
                 }
-                let parts = starts.iter().any(|start| {
-                    facts
-                        .children
-                        .iter()
-                        .any(|child| child.id == start.child && !child.explore)
-                });
-                if integration && parts {
-                    ensure_epic_branch(store, env, epic)?;
-                }
-                let needing = needing_sync(&facts, &starts);
-                let dropped = if integration && !needing.is_empty() {
-                    sync_epic_branch(store, env, epic, &needing, failed)
-                } else {
-                    Vec::new()
-                };
-                for start in starts
-                    .into_iter()
-                    .filter(|start| !dropped.contains(&start.child))
-                {
-                    let held =
-                        start_child(store, env, epic, (start.child, start.early_on), out, failed)?;
-                    if held && let Some(left) = state.room.as_mut() {
-                        *left = left.saturating_sub(1);
-                    }
-                }
+                let integration_starts = integration.then_some(&facts);
+                begin(
+                    store,
+                    env,
+                    (epic, integration_starts),
+                    starts,
+                    state,
+                    out,
+                    failed,
+                )?;
                 return Ok(());
             }
+        }
+    }
+    Ok(())
+}
+
+/// Runs the planned `starts` of `epic`: for an integration epic (`facts` given) first its branch, then the one sync the starts
+/// that need it share, then each start the sync did not hold back.
+fn begin(
+    store: &mut Store,
+    env: &Env<'_>,
+    (epic, integration): (&BacklogItem, Option<&EpicFacts>),
+    starts: Vec<Start>,
+    state: &mut Pass,
+    out: &mut Vec<Pumped>,
+    failed: &mut bool,
+) -> Result<()> {
+    let mut dropped = Vec::new();
+    if let Some(facts) = integration {
+        let parts = starts.iter().any(|start| {
+            facts
+                .children
+                .iter()
+                .any(|child| child.id == start.child && !child.explore)
+        });
+        if parts {
+            ensure_epic_branch(store, env, epic)?;
+        }
+        let needing = needing_sync(facts, &starts);
+        if !needing.is_empty() {
+            dropped = sync_epic_branch(store, env, epic, &needing, failed);
+        }
+    }
+    for start in starts
+        .into_iter()
+        .filter(|start| !dropped.contains(&start.child))
+    {
+        let held = start_child(store, env, epic, (start.child, start.early_on), out, failed)?;
+        if held && let Some(left) = state.room.as_mut() {
+            *left = left.saturating_sub(1);
         }
     }
     Ok(())

@@ -133,7 +133,7 @@ fn a_default_branch_that_moved_is_merged_with_the_checkouts_identity_and_the_scr
     rig.advance("epic", "epic.txt", "epic moved");
     let before = rig.rev("refs/heads/epic");
     let SyncedBranch::Merged(head) = rig.sync().unwrap() else {
-        panic!("expected a merge");
+        unreachable!("expected a merge");
     };
     assert_eq!(head, rig.rev("refs/heads/epic"));
     assert_ne!(head, before);

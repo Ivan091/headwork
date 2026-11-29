@@ -280,7 +280,7 @@ fn a_ready_part_whose_outside_dependency_has_not_reached_the_default_branch_is_s
         ..done(8)
     };
     let epic = facts(vec![
-        child(2, BacklogStatus::Backlog, vec![waiting.clone(), done(1)]),
+        child(2, BacklogStatus::Backlog, vec![waiting, done(1)]),
         child(3, BacklogStatus::Backlog, vec![landed]),
         child(4, BacklogStatus::Backlog, Vec::new()),
     ]);
@@ -288,7 +288,7 @@ fn a_ready_part_whose_outside_dependency_has_not_reached_the_default_branch_is_s
         starts, skipped, ..
     } = epic_step(&epic, &LIMITS)
     else {
-        panic!("expected a run");
+        unreachable!("expected a run");
     };
     assert_eq!(
         skipped,
@@ -301,7 +301,7 @@ fn a_ready_part_whose_outside_dependency_has_not_reached_the_default_branch_is_s
         ..epic
     };
     let EpicStep::Run { skipped, .. } = epic_step(&plain, &LIMITS) else {
-        panic!("expected a run");
+        unreachable!("expected a run");
     };
     assert!(
         skipped.is_empty(),

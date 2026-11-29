@@ -382,7 +382,10 @@ impl Store {
             let item = load(&tx, holder)?;
             let lost = item.draft.status.block().is_some_and(|block| {
                 matches!(block.reason, BlockReason::TaskLost | BlockReason::Partial)
-            }) && !item.task.as_ref().is_some_and(|task| task.is_live());
+            }) && !item
+                .task
+                .as_ref()
+                .is_some_and(headwork_core::backlog::LinkedTask::is_live);
             let release = match item.draft.status.kind() {
                 ItemStatus::Cancelled => true,
                 ItemStatus::Done => branch_clear.contains(&epic),
