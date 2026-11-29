@@ -49,17 +49,17 @@ impl CleanReport {
     pub fn failed(&self) -> bool {
         !self.locks.errors.is_empty()
             || self.projects.iter().any(|project| {
-            project.error.is_some()
-                || matches!(project.gc, Some(GcOutcome::Failed { .. }))
-                || project
-                    .worktrees
-                    .iter()
-                    .any(|worktree| matches!(worktree.outcome, Outcome::Failed { .. }))
-                || project
-                    .branches
-                    .iter()
-                    .any(|branch| matches!(branch.outcome, BranchOutcome::Failed { .. }))
-        })
+                project.error.is_some()
+                    || matches!(project.gc, Some(GcOutcome::Failed { .. }))
+                    || project
+                        .worktrees
+                        .iter()
+                        .any(|worktree| matches!(worktree.outcome, Outcome::Failed { .. }))
+                    || project
+                        .branches
+                        .iter()
+                        .any(|branch| matches!(branch.outcome, BranchOutcome::Failed { .. }))
+            })
     }
 }
 
@@ -204,7 +204,9 @@ fn sweep_close_locks(store: &Store, env: &Env<'_>, dry_run: bool) -> LockSweep {
         Ok(entries) => entries,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return sweep,
         Err(error) => {
-            sweep.errors.push(format!("reading {}: {error}", folder.display()));
+            sweep
+                .errors
+                .push(format!("reading {}: {error}", folder.display()));
             return sweep;
         }
     };
@@ -224,7 +226,9 @@ fn sweep_close_locks(store: &Store, env: &Env<'_>, dry_run: bool) -> LockSweep {
         let file = match std::fs::OpenOptions::new().write(true).open(&path) {
             Ok(file) => file,
             Err(error) => {
-                sweep.errors.push(format!("opening {}: {error}", path.display()));
+                sweep
+                    .errors
+                    .push(format!("opening {}: {error}", path.display()));
                 continue;
             }
         };
@@ -232,14 +236,18 @@ fn sweep_close_locks(store: &Store, env: &Env<'_>, dry_run: bool) -> LockSweep {
             Ok(()) => {}
             Err(std::fs::TryLockError::WouldBlock) => continue,
             Err(std::fs::TryLockError::Error(error)) => {
-                sweep.errors.push(format!("locking {}: {error}", path.display()));
+                sweep
+                    .errors
+                    .push(format!("locking {}: {error}", path.display()));
                 continue;
             }
         }
         if !dry_run {
             drop(file);
             if let Err(error) = std::fs::remove_file(&path) {
-                sweep.errors.push(format!("removing {}: {error}", path.display()));
+                sweep
+                    .errors
+                    .push(format!("removing {}: {error}", path.display()));
                 continue;
             }
         }

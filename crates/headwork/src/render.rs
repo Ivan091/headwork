@@ -997,9 +997,17 @@ pub(crate) fn cleaned(report: &CleanReport) -> String {
         }
     }
     if report.locks.removed > 0 {
-        let verb = if report.dry_run { "would remove" } else { "removed" };
-        let _ = writeln!(text, "
-close locks: {verb} {}", report.locks.removed);
+        let verb = if report.dry_run {
+            "would remove"
+        } else {
+            "removed"
+        };
+        let _ = writeln!(
+            text,
+            "
+close locks: {verb} {}",
+            report.locks.removed
+        );
     }
     for error in &report.locks.errors {
         let _ = writeln!(text, "close locks: {error}");
@@ -1148,7 +1156,10 @@ mod tests {
         };
         let text = super::cleaned(&report);
         assert!(text.contains("close locks: would remove 2"), "{text}");
-        assert!(text.contains("close locks: removing x.lock: denied"), "{text}");
+        assert!(
+            text.contains("close locks: removing x.lock: denied"),
+            "{text}"
+        );
     }
 
     use std::path::Path;

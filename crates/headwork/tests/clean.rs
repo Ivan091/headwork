@@ -438,10 +438,20 @@ fn clean_deletes_the_close_locks_of_closed_tasks_only() {
     let orphan_lock = close_lock_path(&root, headwork_store::TaskId(9999));
     let stray = folder.join("notes.txt");
     let named_oddly = folder.join("x.lock");
-    for path in [&closed_lock, &held_lock, &live_lock, &orphan_lock, &stray, &named_oddly] {
+    for path in [
+        &closed_lock,
+        &held_lock,
+        &live_lock,
+        &orphan_lock,
+        &stray,
+        &named_oddly,
+    ] {
         std::fs::write(path, "").unwrap();
     }
-    let holder = std::fs::OpenOptions::new().write(true).open(&held_lock).unwrap();
+    let holder = std::fs::OpenOptions::new()
+        .write(true)
+        .open(&held_lock)
+        .unwrap();
     holder.try_lock().unwrap();
 
     let planned = run(&mut w, true, false);

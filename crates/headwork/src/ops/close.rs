@@ -671,7 +671,11 @@ pub fn close_lock_path(home: &Path, id: TaskId) -> PathBuf {
 /// The task a close-claim lock file belongs to; `None` for any other file name.
 #[must_use]
 pub fn close_lock_task(path: &Path) -> Option<i64> {
-    path.file_name()?.to_str()?.strip_suffix(".lock")?.parse().ok()
+    path.file_name()?
+        .to_str()?
+        .strip_suffix(".lock")?
+        .parse()
+        .ok()
 }
 
 /// Takes the task's close claim: an exclusive lock on `<home>/closing/<id>.lock`, held until the returned file drops
