@@ -145,7 +145,7 @@ R4 surfaces them: `board` prints a lead's open review under it (`Store::review_s
 `in review (level N)` (`review requested (level N)` before it starts), `doctor` validates every flow (check `flows`: a broken one fails while reviews are on, warns while
 off), and the built-in `plan` flow (target `files`) reviews plan documents; the event log carries `review-requested`,
 `review-start`, `review-node`, `review-deliver`, `review-resolve`, `review-verdict`, `review-answer`, `review-finish`,
-`review-cancel`, `review-fail`, `review-respawned`, `review-queued` and `review-refused`. `review-queued` is logged on the implementing lead once the
+`review-cancel`, `review-fail`, `review-respawned`, `review-unsettled` (`docs/review-flows.md`, section 16), `review-queued` and `review-refused`. `review-queued` is logged on the implementing lead once the
 reviewer part has left `queued` (from `set_review_target`, `record_review_respawn` or `start_task`), once per part, with `{review, part, queued_s}`:
 the seconds between the part's creation and its first move to `spawning`, 0 when it started at once (`Store::note_review_queued`). The planned live trial at each level remains. A reviewer part that dies is
 replaced once and then fails its review (`ops/review_watch.rs`, the tick stage `reviews`, finding `review-failed`; `docs/review-flows.md`, section 15).

@@ -1225,8 +1225,11 @@ unsettled_fallback = \"accept\"
     let bad = format!(
         "{base}
 [reviews]
-unsettled_fallback = \"drop\"
+unsettled_fallback = \"discard\"
 "
     );
-    assert!(Config::parse(&bad, "bad").is_err(), "only keep and accept");
+    assert!(
+        Config::parse(&bad, "bad").is_err(),
+        "only keep and accept (drop)"
+    );
 }

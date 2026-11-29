@@ -322,7 +322,7 @@ reviewer lead and its subagents spent; not repeated on its parts), `status` ends
 2)`, or `review requested (level 2)` while the review has not started (`in review (level 2, 2.4M review tokens)` once
 the review spent tokens, `reviews 2.4M tokens` after it), and the event log carries `review-requested`, `review-start`,
 `review-node`, `review-deliver`, `review-resolve`, `review-verdict`, `review-answer`, `review-finish`, `review-cancel`,
-`review-fail`, `review-respawned` and `review-refused` (a refused trigger).
+`review-fail`, `review-respawned`, `review-unsettled` (a disputed finding settled by the fallback) and `review-refused` (a refused trigger).
 
 `status --json` gives each task's entry a `review` field: `null` when no review is open, else
 `{"level": 2, "flow": "code", "round": 1, "state": "running", "focus": "", "findings_awaiting_lead": 0}`
@@ -451,18 +451,28 @@ gives the reasons.
 ## 16. A Dispute ask nobody answers (2026-11-29)
 
 Ask 555 (a level-2 `Dispute`) waited 9.3 hours overnight and held its review, its lead and the chain behind it. The tick
-stage `reviews` now looks at every review in `asking` (`ops/review_watch.rs`, `settle_unsettled`). When its last move
-(the verdict that raised the ask) is older than `[reviews] unsettled_timeout_min` (60; 0 never), each finding still
-`asked` is settled with `[reviews] unsettled_fallback` through the path the user's answer takes (`answer_disputes`):
-`keep` is `Keep the finding` (`user-kept`, the lead fixes it and cannot dispute it again), `accept` is `Drop it`
-(`user-dropped`). The ask row is answered with a line naming the fallback, the pane's blocked state is cleared, and one
-tick finding `review-unsettled` is logged per finding (event `finding`, detail: review, finding, summary, fallback,
-minutes waited). Without `[hooks] enforce` the tick only reports it as shadow. A late answer to the old dialog finds the
-review no longer `asking` and changes nothing; the reviewer lead's dialog stays open until the user closes it.
+stage `reviews` now looks at every review in `asking` (`ops/review_watch.rs`, `settle_unsettled`). When its open ask is
+older than `[reviews] unsettled_timeout_min` (60; 0 never; the review's last move counts when no ask is open), each
+finding still `asked` is settled with `[reviews] unsettled_fallback` through the code the user's answer takes
+(`resolve_disputes`, which `answer_disputes` also calls): `keep` is `user-kept` (the lead fixes it and cannot dispute it
+again), `accept` (also written `drop`) is `user-dropped`. Then the ask row is answered with a line naming the fallback, the
+part's `ask-answered` transition runs, the pane's blocked state is cleared, and one event `review-unsettled` is logged per
+finding (a `DecidedFact`: review, lead, finding, summary, fallback, minutes waited; the tick report line is the finding
+rule of the same name). For `keep` the tick also types a notice into the implementing lead's pane naming the findings,
+since only the reviewer part knew them. Without `[hooks] enforce` the tick only reports it as shadow. A late answer to the
+old dialog finds the review no longer `asking` and changes nothing; the reviewer lead's dialog stays open until the user
+closes it, because a dialog cannot be dismissed from outside. The steps run in an order that loses nothing, and each can be repeated: the `review-unsettled` events are written first (one
+per finding, skipped when it exists), then the findings are settled, the ask is answered and the part leaves
+`needs_user`, and the review moves on. If a step fails, the next tick finds either the findings still asked (and
+repeats the steps) or an `asking` review with decided findings and none asked (and answers the ask and moves it on); a
+failure to answer the ask is reported as the tick error `review-unsettled-ask`.
 
-The digest lists these decisions for 48 hours under `Decided for you`, one line per finding with the review, the lead,
-the finding and how to reverse it: for `keep`, tell the lead to leave the finding or reopen it; for `accept`, tell the lead
-to fix it anyway.
+The digest lists the decisions of the last 48 hours under `Decided for you` (not counted in the ten lines of `Needs you`),
+one line per finding with the review, the lead, the finding and how to reverse it: for `keep`, tell the lead to leave the
+finding or reopen it; for `accept`, tell the lead to fix it anyway. At most four are listed, then a count; in the
+session-start digest they shrink to one count line before any `Needs you` line is cut. Decisions alone make the digest
+non-empty, so they also trigger the daily push. Until this section, sections 2 and 8 read as if a `Dispute` ask waits
+forever: it waits at most `unsettled_timeout_min`.
 
 ## Deferred
 
