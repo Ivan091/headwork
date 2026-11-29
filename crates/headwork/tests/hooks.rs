@@ -1610,6 +1610,7 @@ fn mcp_tools_follow_the_role() {
             "backlog_block",
             "backlog_unblock",
             "backlog_reopen",
+            "backlog_retry",
             "backlog_edit",
             "rules",
             "rule_add",

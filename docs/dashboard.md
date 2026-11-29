@@ -335,7 +335,8 @@ A write answers:
 
 Which failure is 500 is decided fail safe (`dash_write::failure_status`): the first typed cause in the error's chain
 decides, a `StoreError` by an exhaustive match of its variants (refusals 409, broken data or SQLite 500), an I/O, JSON,
-config or adapter error 500. An error with no typed cause is an op's own refusal, raised as a plain message, and is 409.
+config or adapter error 500. An op's own refusal is a typed `ops::refusal::Refusal` (a kind: not found, wrong state, guard
+or bad input; all answer 409), so an error with no known type is a fault and is 500, never guessed from its text.
 
 Admission, in order, against a hostile page in the user's browser (a plain form post, a `fetch`, DNS rebinding):
 

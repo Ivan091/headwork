@@ -9,7 +9,7 @@
 use std::fmt::Write as _;
 use std::path::Path;
 
-use anyhow::{Context, Result, anyhow, bail};
+use anyhow::{Context, Result};
 use headwork_core::backlog::{
     BackInProgress, BacklogActor, BacklogItem, BacklogSection, BlockReason, ItemKind, ItemStatus,
     LinkedState, NotRespawned, Respawned, ResumeAction, ResumeFacts, ResumeStanding, RetryFacts,
@@ -24,6 +24,7 @@ use super::backlog::{export_after, spawn_linked};
 use super::epic::{
     self, DEFAULT_CHILD_KIND, PartStart, PlannedDefaults, Respawn, planned_request, write_new,
 };
+use super::refusal::Refusal;
 use super::resume::{ResumedTask, TaskOutcome};
 use super::spawn::{self, Outcome, Pumped, SpawnRequest};
 
@@ -279,6 +280,25 @@ pub struct Retried {
     pub uncounted: Option<String>,
 }
 
+impl Retried {
+    /// The retry in words: the new task, the task it replaces and what went wrong around it.
+    #[must_use]
+    pub fn text(&self) -> String {
+        let mut text = format!(
+            "#{} respawned as {}",
+            self.respawned.item, self.respawned.task
+        );
+        if let Some(old) = &self.respawned.old_task {
+            let _ = write!(text, " (was {old})");
+        }
+        text.push('\n');
+        for problem in self.unlinked.iter().chain(&self.uncounted) {
+            let _ = writeln!(text, "warning: {problem}");
+        }
+        text
+    }
+}
+
 /// The user's retry of a top-level plain item whose task was lost or ended partial (`docs/backlog.md`, section 15).
 ///
 /// It is the same respawn a resume makes, with its brief, its "Before the restart" handoff, its undo of a half-spawned task and its
@@ -306,11 +326,13 @@ pub fn retry(store: &mut Store, env: &Env<'_>, id: i64) -> Result<Retried> {
         lost_analyzer,
     };
     if let Some(refusal) = retry_refusal(&facts) {
-        bail!("#{id} {refusal}");
+        return Err(Refusal::wrong_state(format!("#{id} {refusal}")).into());
     }
     let done = match respawn(store, env, &item, old_task)? {
         Attempt::Done(done) => done,
-        Attempt::Waiting(why) => bail!("#{id} waits on a dependency: {why}"),
+        Attempt::Waiting(why) => {
+            return Err(Refusal::wrong_state(format!("#{id} waits on a dependency: {why}")).into());
+        }
     };
     Ok(Retried {
         respawned: done.respawned,
@@ -456,7 +478,7 @@ fn item_plan(store: &Store, env: &Env<'_>, item: &BacklogItem, old: Option<&Task
         .brief
         .clone()
         .filter(|brief| !brief.trim().is_empty())
-        .ok_or_else(|| anyhow!("#{} has no stored brief", item.id))?;
+        .ok_or_else(|| Refusal::wrong_state(format!("#{} has no stored brief", item.id)))?;
     let defaults = PlannedDefaults {
         kind: old.map_or(DEFAULT_CHILD_KIND, |task| task.kind.as_str()),
         model: old.map(|task| task.model),

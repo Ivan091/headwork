@@ -8,7 +8,7 @@ use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
 use headwork_core::backlog::{
     self, AnalysisBrief, BacklogActor, BacklogDate, BacklogDraft, BacklogItem, BacklogOwner,
     BacklogStatus, BlockReason, ExportFacts, ExportPlan, ItemBrief, ItemKind, ItemStatus, MoveVia,
@@ -27,6 +27,7 @@ use super::epic::{
     DEFAULT_CHILD_KIND, PlannedDefaults, analysis_path, free_slug, planned_request,
     spawn_with_brief,
 };
+use super::refusal::Refusal;
 use super::spawn::{Outcome, Pumped, SpawnRequest, spawn};
 use super::{Env, slashed, stage_file};
 use crate::home::Home;
@@ -710,7 +711,10 @@ pub fn import(
     actor: Actor,
 ) -> Result<ImportReport> {
     let Some(path) = target(home, config, file) else {
-        bail!("no backlog file: set [backlog] file in the config or pass --file");
+        return Err(Refusal::bad_input(
+            "no backlog file: set [backlog] file in the config or pass --file",
+        )
+        .into());
     };
     let bytes = std::fs::read(&path).with_context(|| format!("reading {}", path.display()))?;
     let text = String::from_utf8(bytes)
@@ -801,7 +805,9 @@ pub fn add_item_for(
 /// cycle) or the store fails; nothing changes then.
 pub fn depend(store: &mut Store, env: &Env<'_>, id: i64, deps: &[i64]) -> Result<Change> {
     if backlog_actor(env.actor) == BacklogActor::Worker {
-        bail!("a worker does not change dependencies: ask the orchestrator");
+        return Err(
+            Refusal::guard("a worker does not change dependencies: ask the orchestrator").into(),
+        );
     }
     let item = store.add_backlog_dependencies(id, deps, env.actor, None)?;
     Ok(changed(store, env, &[item]))
@@ -815,7 +821,9 @@ pub fn depend(store: &mut Store, env: &Env<'_>, id: i64, deps: &[i64]) -> Result
 /// Fails when a worker asks, `id` does not depend on `dep`, or the store fails.
 pub fn undepend(store: &mut Store, env: &Env<'_>, id: i64, dep: i64) -> Result<Change> {
     if backlog_actor(env.actor) == BacklogActor::Worker {
-        bail!("a worker does not change dependencies: ask the orchestrator");
+        return Err(
+            Refusal::guard("a worker does not change dependencies: ask the orchestrator").into(),
+        );
     }
     let item = store.remove_backlog_dependency(id, dep, env.actor, None)?;
     Ok(changed(store, env, &[item]))
@@ -881,14 +889,18 @@ fn drop_live_task(
         return Ok(());
     };
     if !item.draft.status.is_open() {
-        bail!(
+        return Err(Refusal::wrong_state(format!(
             "it is {}: only an open item is cancelled",
             item.draft.status.kind()
-        );
+        ))
+        .into());
     }
     let reason = reason.map(str::trim).filter(|reason| !reason.is_empty());
     if env.actor == Actor::Orchestrator && reason.is_none() {
-        bail!("the orchestrator cancels an item only with a reason (the user's words)");
+        return Err(Refusal::guard(
+            "the orchestrator cancels an item only with a reason (the user's words)",
+        )
+        .into());
     }
     let id = TaskId(task.id);
     store.drop_task(id, env.actor)?;
@@ -934,7 +946,10 @@ pub fn cancel(store: &mut Store, env: &Env<'_>, id: i64, reason: Option<&str>) -
 pub fn start(store: &mut Store, env: &Env<'_>, id: i64) -> Result<Change> {
     let item = store.backlog_item(id)?;
     if let Some(parent) = item.parent {
-        bail!("#{id} belongs to epic #{parent}: its runner starts it once the epic is started");
+        return Err(Refusal::guard(format!(
+            "#{id} belongs to epic #{parent}: its runner starts it once the epic is started"
+        ))
+        .into());
     }
     if item.draft.owner == BacklogOwner::User || !store.item_analyzed(id)? {
         return move_item(store, env, None, id, Target::InProgress, None);
@@ -1045,7 +1060,8 @@ pub(crate) fn planned_item_project<'c>(
         .ok()
         .and_then(|name| config.project(&name))
         .ok_or_else(|| {
-            anyhow::anyhow!("`{project}` is not a project headwork runs: the item's start could not spawn its task there")
+            Refusal::not_found(format!("`{project}` is not a project headwork runs: the item's start could not spawn its task there"))
+                .into()
         })
 }
 
@@ -1122,19 +1138,25 @@ pub fn analyze(
 fn analyze_one(store: &mut Store, env: &Env<'_>, id: i64, note: Option<&str>) -> Result<Started> {
     let item = store.backlog_item(id)?;
     if let Some(parent) = item.parent {
-        bail!("#{id} belongs to epic #{parent}'s plan: analyze the epic instead");
+        return Err(Refusal::guard(format!(
+            "#{id} belongs to epic #{parent}'s plan: analyze the epic instead"
+        ))
+        .into());
     }
     if item.draft.owner == BacklogOwner::User {
-        bail!("#{id} is for you (owner user): a `For you` item is not analyzed");
+        return Err(Refusal::guard(format!(
+            "#{id} is for you (owner user): a `For you` item is not analyzed"
+        ))
+        .into());
     }
     let project = ProjectName::new(item.draft.project.clone())
         .ok()
         .filter(|project| env.config.project(project).is_some())
         .ok_or_else(|| {
-            anyhow::anyhow!(
+            Refusal::not_found(format!(
                 "#{id} is in `{}`, which is not a project headwork runs: no analyzer can start",
                 item.draft.project
-            )
+            ))
         })?;
     let plan = analysis_path(env, &item)?;
     let check = BacklogMove::new(
@@ -1358,11 +1380,12 @@ pub fn spawn_linked(
         let deps = store.backlog_item(id)?.deps;
         if request.depends_on.is_some() && !deps.is_empty() {
             let ids: Vec<String> = deps.iter().map(|dep| format!("#{dep}")).collect();
-            bail!(
+            return Err(Refusal::guard(format!(
                 "backlog item {id} depends on {}: its order comes from those items, so `--after` (a task dependency) is refused; \
                  remove the item dependencies or drop `--after`",
                 ids.join(", ")
-            );
+            ))
+            .into());
         }
         store.check_backlog_move(id, &link(None))?;
     }
@@ -1460,7 +1483,10 @@ pub fn old_state(word: &str) -> Result<Vec<ItemStatus>> {
     match word {
         "open" | "done" | "all" => statuses(word),
         "dropped" => Ok(vec![ItemStatus::Cancelled]),
-        other => bail!("unknown state `{other}`: open, done, dropped or all (use --status)"),
+        other => Err(Refusal::bad_input(format!(
+            "unknown state `{other}`: open, done, dropped or all (use --status)"
+        ))
+        .into()),
     }
 }
 

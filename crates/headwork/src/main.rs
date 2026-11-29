@@ -784,6 +784,14 @@ enum BacklogAction {
         #[arg(long)]
         json: bool,
     },
+    /// Respawn a blocked item whose task was lost or ended partial.
+    Retry {
+        /// The item's id.
+        id: i64,
+        /// Print JSON instead of text.
+        #[arg(long)]
+        json: bool,
+    },
     /// Take a done or cancelled item back to the backlog.
     Reopen {
         /// The item's id.
@@ -1913,6 +1921,17 @@ fn backlog_command(
         ordering @ (BacklogAction::Depend { .. } | BacklogAction::Undepend { .. }) => {
             backlog_order_command(store, ctx, ordering, out)?;
         }
+        BacklogAction::Retry { id, json } => {
+            let actor = Identity::from_env().actor();
+            let retried = ctx.with_actor(actor, |env| {
+                headwork::ops::resume_backlog::retry(store, env, id)
+            })?;
+            if json {
+                json_out(out, &retried)?;
+            } else {
+                out.write_all(retried.text().as_bytes())?;
+            }
+        }
         BacklogAction::Analyze { ids, note, json } => {
             let actor = Identity::from_env().actor();
             let results = ctx.with_actor(actor, |env| {
@@ -2063,6 +2082,7 @@ fn backlog_change_command(
         | BacklogAction::Depend { .. }
         | BacklogAction::Undepend { .. }
         | BacklogAction::Analyze { .. }
+        | BacklogAction::Retry { .. }
         | BacklogAction::Import { .. }
         | BacklogAction::Export { .. } => {
             return Ok(());
@@ -2101,6 +2121,7 @@ fn backlog_order_command(
         | BacklogAction::Block { .. }
         | BacklogAction::Unblock { .. }
         | BacklogAction::Reopen { .. }
+        | BacklogAction::Retry { .. }
         | BacklogAction::Edit { .. }
         | BacklogAction::Import { .. }
         | BacklogAction::Export { .. } => return Ok(()),
