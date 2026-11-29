@@ -927,13 +927,13 @@ pub fn start(store: &mut Store, env: &Env<'_>, id: i64) -> Result<Change> {
     Ok(change)
 }
 
-/// The user's go for an item, as the dashboard's Start button means it: the [`unblock`] of an analysis under review, else
-/// a [`start`] (whose guard refuses an idea never analyzed).
+/// The dashboard's Start: the user's approval of an analysis under review (its [`unblock`]), else a [`start`] (whose
+/// guard refuses an idea never analyzed).
 ///
 /// # Errors
 ///
 /// As [`unblock`] or [`start`].
-pub fn start_or_go(store: &mut Store, env: &Env<'_>, id: i64) -> Result<Change> {
+pub fn start_or_approve(store: &mut Store, env: &Env<'_>, id: i64) -> Result<Change> {
     if store.analysis_blocked(id)? {
         unblock(store, env, id)
     } else {

@@ -223,20 +223,31 @@ The idea flow's buttons (`docs/backlog.md`, section 15; phase F3 of the proposal
 | `/api/items` | `{project, text, notes?, section?}` | `backlog add` |
 | `/api/items/analyze` | `{ids: [..], note?}` | `backlog analyze` |
 | `/api/items/cancel` | `{ids: [..], reason?}` | `backlog cancel`, each id on its own |
-| `/api/items/<id>/start` | `{}` | `ops::backlog::start_or_go`: `backlog unblock` of an analysis under review, else `backlog start` (refused for an idea never analyzed) |
+| `/api/items/<id>/start` | `{}` | `ops::backlog::start_or_approve`: `backlog unblock` of an analysis under review, else `backlog start` (refused for an idea never analyzed) |
 | `/api/items/<id>/reanalyze` | `{note?, answers?: [{n, answer}]}` | `backlog analyze` with the note and answers as one note line (its guard takes an idea or a blocked item) |
 | `/api/items/<id>/later` | `{}` | `backlog later` |
-| `/api/items/<id>/retry` | `{}` | `ops::resume_backlog::retry`: the resume's respawn (brief, handoff, undo, respawn count) for an analyzed plain top-level item blocked `task_lost` or `partial`; an item that lost its analyzer is re-analyzed instead |
+| `/api/items/<id>/retry` | `{}` | `ops::resume_backlog::retry`: the resume's respawn (brief, handoff, undo, respawn count) for an analyzed plain top-level item blocked `task_lost` or `partial`, admitted by the core guard `retry_refusal`; an item that lost its analyzer, an epic, an epic's child and an item never analyzed are refused with 409 (re-analyze it) |
 | `/api/items/<id>/unblock` | `{}` | `backlog unblock` |
 | `/api/items/<id>/reopen` | `{}` | `backlog reopen` |
 
-A write answers 200 with the op's change (`results` per item for analyze and cancel, 200 when at least one item was done);
-409 with the guard's or op's text when it is refused; 500 when the store, the disk, the config or the terminal host failed,
-a spawn after the move failed, a pane could not be opened, or a task was spawned and runs unlinked (for analyze and
-re-analyze an item whose analyzer could not be spawned at all is that item's `refused` in `results`, so a batch where none
-started answers 409 whatever the cause) (the body still holds the change, and `error` says what failed); 400 for a body that does not
-parse, has an unknown field or passes a limit (100 ids, 2,000 characters per text, 20 notes or answers); 413 for a body
-over 16 KiB; 403 or 415 when it is not admitted.
+A write answers:
+
+- 200 with the op's change (`results` per item for analyze and cancel, 200 when at least one item was done);
+- 409 with the guard's or op's text when it is refused;
+- 500 when the store, the disk, the config, the terminal host or another adapter failed; when a spawn after the move
+  failed, a task was spawned and runs unlinked (a start, an analysis, or a retry), or the pane of the write's own task
+  could not be opened. For those after the move the body still holds the change, and `error` says what failed. A failed
+  pane of another queued task the pump touched, an uncounted retry and a lost analysis note are a `warning` beside a 200.
+  For analyze and re-analyze an item whose analyzer could not be spawned at all is that item's `refused` in `results`,
+  so a batch where none started answers 409 whatever the cause. A cancel gives each refused item its own `status` in
+  `results` and answers 500 when any item failed with 500, else 200 when one was cancelled, else 409;
+- 503 `{"error": "another write is running; try again"}` when another write holds the lock;
+- 400 for a body that does not parse, has an unknown field or passes a limit (100 ids, 2,000 characters per text, 20
+  notes or answers); 413 for a body over 16 KiB; 403 or 415 when it is not admitted.
+
+Which failure is 500 is decided fail safe (`dash_write::failure_status`): the first typed cause in the error's chain
+decides, a `StoreError` by an exhaustive match of its variants (refusals 409, broken data or SQLite 500), an I/O, JSON,
+config or adapter error 500. An error with no typed cause is an op's own refusal, raised as a plain message, and is 409.
 
 Admission, in order, against a hostile page in the user's browser (a plain form post, a `fetch`, DNS rebinding):
 
@@ -249,13 +260,17 @@ Admission, in order, against a hostile page in the user's browser (a plain form 
 The custom header and the JSON type make any cross-site `fetch` need a preflight; the server answers `OPTIONS` with 405 and
 sends no CORS header, so the browser never sends the write. No `GET` has a side effect.
 
-The token is 32 bytes from the system's random source (two version-4 UUIDs, 244 random bits), made per run. `headwork dash`
-prints `http://127.0.0.1:<port>/#t=<token>` and `--open` opens it; the caller that starts the server for the orchestrator
-(`ops::dash::ensure`) makes the token, saves it and starts the server with `--keep-token`, so it opens that address; a
-server an update replaces starts its successor the same way, so open pages keep writing. The token never travels in an
+The token is 32 bytes from the system's random source (two version-4 UUIDs, 244 random bits), made per run by the
+server itself. `headwork dash` prints `http://127.0.0.1:<port>/#t=<token>`; with `--open` the server opens that address
+itself, after it has bound the port and saved its token, so the page never races a server that is not up yet and is
+writable even when the save failed. The caller that starts the server for the orchestrator (`ops::dash::ensure`) makes
+and saves nothing: it starts `headwork dash --port <port>`, with `--open` when `[dash] open` is set. `--keep-token` is
+only for the replacement an update starts (with `--takeover`), and only when the old server's save succeeded, so open
+pages keep writing across the update exactly when the saved token is the one they hold. The token never travels in an
 environment variable, which children would inherit. Each server saves its token in `<home>/dash-token-<port>` (written
-whole, renamed into place), so `headwork dash --open` on a running server opens that port's page with its own token, or
-the read-only page when none is saved. On Unix the file is created 0600; on Windows it inherits the home folder's access
+whole, renamed into place), so `headwork dash --open` on a running server opens that port's page with its own token; when
+none is saved it opens the read-only page and says so: no token is saved for that port, so stop that server and run
+`headwork dash --open` again for a writable page. On Unix the file is created 0600; on Windows it inherits the home folder's access
 list, which in the user's profile admits the user, the system and administrators. A fragment is never sent in a request,
 and no `GET` answer holds the token, so a page that can read the board cannot write.
 
@@ -266,14 +281,15 @@ anyway. That includes headwork's own worker sessions, which the guard keeps off 
 moves the token into the tab's `sessionStorage`, takes it out of the address bar, and offers `headworkWrite(path, body)`
 and `headworkCanWrite()`; a tab opened without it stays read only.
 
-Each admitted write takes the server's write lock (one write at a time, so a double click cannot start two tasks for one
-item; an update's restart waits for the write in flight and keeps new ones out), opens the store writable for that call,
+Each admitted write tries the server's write lock (one write at a time, so a double click cannot start two tasks for one
+item; an update's restart waits for the write in flight and keeps new ones out). A write that finds it held is answered
+503 at once and logs nothing, so no request worker ever waits on another write. Holding the lock, it opens the store writable for that call,
 loads the config, and runs the same `ops::backlog` function as the CLI with actor user, then logs a `dash-write` event
 (`{action, items, status, error?, warning?, refused?}`), so the event log tells a dashboard write from a CLI one, refused
 or not. A request refused before admission (403, 413, 415, 400) writes nothing, not even an event, so a hostile page
-cannot fill the store; an admitted write that fails before its op runs, because the home, the config, the store, the
+cannot fill the store, and neither does a 503; an admitted write that fails before its op runs, because the home, the config, the store, the
 terminal host or the headwork program cannot be found or opened, answers 500 without an event, since the store it would log to may be what failed. The
-server sends a write's response before it releases the lock, and an update's restart takes the lock before it exits. No route reaches a task other than through those ops: a start or retry spawns the item's
+server sends a write's response before it releases the lock (`dash_write::HeldAnswer`), and an update's restart takes the lock before it exits. No route reaches a task other than through those ops: a start or retry spawns the item's
 task, an analyze its analyzer, and a cancel drops the item's own live task first, as `backlog cancel` does.
 
 ## 9. Milestones (worker-days, one worker each)

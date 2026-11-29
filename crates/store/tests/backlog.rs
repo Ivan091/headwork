@@ -1794,6 +1794,49 @@ fn items_lost_since_a_mark_name_the_task_they_lost_and_skip_older_losses_and_oth
     assert_eq!(store.event_mark_before("0000-01-01").unwrap(), 0);
 }
 
+#[test]
+fn the_blocked_task_is_the_one_the_newest_block_names_and_none_without_one() {
+    let (mut store, config) = store();
+    let item = store
+        .add_backlog_item(&draft("Lost twice"), Actor::Orchestrator)
+        .unwrap();
+    assert_eq!(store.blocked_task(item.id).unwrap(), None, "never blocked");
+    let first = task(&mut store, &config, "first");
+    let second = task(&mut store, &config, "second");
+    link(&mut store, item.id, first.id).unwrap();
+    store.drop_task(first.id, Actor::Orchestrator).unwrap();
+    assert_eq!(
+        store.blocked_task(item.id).unwrap(),
+        Some(first.id),
+        "one block"
+    );
+    by_user(&mut store, item.id, Target::Unblock, None).unwrap();
+    link(&mut store, item.id, second.id).unwrap();
+    store.drop_task(second.id, Actor::Orchestrator).unwrap();
+    assert_eq!(
+        store.blocked_task(item.id).unwrap(),
+        Some(second.id),
+        "two blocks: the newest"
+    );
+    by_user(&mut store, item.id, Target::Unblock, None).unwrap();
+    let blocked = by_user(
+        &mut store,
+        item.id,
+        Target::Blocked {
+            reason: BlockReason::Decision,
+            note: Some("pick".to_owned()),
+        },
+        None,
+    )
+    .unwrap();
+    assert!(blocked.task.is_none(), "{blocked:?}");
+    assert_eq!(
+        store.blocked_task(item.id).unwrap(),
+        None,
+        "the newest block names no task"
+    );
+}
+
 fn pause() {
     std::thread::sleep(std::time::Duration::from_millis(15));
 }

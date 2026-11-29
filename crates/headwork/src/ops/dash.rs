@@ -19,7 +19,7 @@ use headwork_core::digest::waiting_items;
 use headwork_core::graph::{Edge, Node, Shape, task_node};
 use headwork_store::{BacklogFilter, SpendOf, Store, TaskId};
 
-use crate::ops::dash_write::{self, Token, WriteHeaders, WritePath, Writes};
+use crate::ops::dash_write::{self, WriteHeaders, WritePath, Writes};
 use crate::ops::install::Stamp;
 use serde::Serialize;
 
@@ -221,9 +221,10 @@ pub fn open_in_browser(url: &str) {
 
 /// Starts the dashboard by default.
 ///
-/// When `[dash]` is `enabled` and nothing listens on `port`, starts a detached `headwork dash` that outlives the caller
-/// and, with `open`, opens the page. A page already served is left alone. Returns whether a server was started;
-/// a failure to start only means the user runs `headwork dash` by hand.
+/// When `[dash]` is `enabled` and nothing listens on `port`, starts a detached `headwork dash` ([`ensure_args`]) that
+/// outlives the caller; the server makes its own token and, with `open`, opens its page once it has bound the port and
+/// saved the token, so no page waits on a server that is not there yet. A page already served is left alone. Returns
+/// whether a server was started; a failure to start only means the user runs `headwork dash` by hand.
 #[must_use]
 pub fn ensure(
     config: &headwork_core::config::DashConfig,
@@ -233,34 +234,51 @@ pub fn ensure(
     if !config.enabled || is_serving(config.port) {
         return false;
     }
-    let token = Token::random();
-    let saved = dash_write::save_token(home.root(), config.port, &token).is_ok();
     let mut command = std::process::Command::new(exe);
     command
-        .args(server_args(config.port, saved, false))
+        .args(ensure_args(config))
         .env(crate::home::HOME_VAR, home.root())
         .current_dir(home.root());
-    if headwork_adapters::proc::spawn_detached(&mut command).is_err() {
-        return false;
-    }
-    if config.open {
-        open_in_browser(&dash_write::open_url(home.root(), config.port));
-    }
-    true
+    headwork_adapters::proc::spawn_detached(&mut command).is_ok()
+}
+
+/// The arguments of the server [`ensure`] starts: its port, `--open` when `[dash] open` is set, never `--keep-token`.
+#[must_use]
+pub fn ensure_args(config: &headwork_core::config::DashConfig) -> Vec<String> {
+    server_args(
+        config.port,
+        ServerStart {
+            keep_token: false,
+            takeover: false,
+            open: config.open,
+        },
+    )
+}
+
+/// How headwork starts a `headwork dash` of its own.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ServerStart {
+    /// Use the token saved for the port: only for the server that replaces one an update outdated, when the old server
+    /// saved its token.
+    pub keep_token: bool,
+    /// Keep trying to take the port from the server this one replaces.
+    pub takeover: bool,
+    /// Open the page once the server listens.
+    pub open: bool,
 }
 
 /// The arguments of a `headwork dash` started by headwork itself on `port`.
-///
-/// `--keep-token` when a token was saved for it (the caller that opens its page, or the server an update replaces),
-/// `--takeover` for that replacement.
 #[must_use]
-pub fn server_args(port: u16, keep_token: bool, takeover: bool) -> Vec<String> {
+pub fn server_args(port: u16, start: ServerStart) -> Vec<String> {
     let mut args = vec!["dash".to_owned(), "--port".to_owned(), port.to_string()];
-    if keep_token {
-        args.push("--keep-token".to_owned());
-    }
-    if takeover {
-        args.push("--takeover".to_owned());
+    for (on, flag) in [
+        (start.keep_token, "--keep-token"),
+        (start.takeover, "--takeover"),
+        (start.open, "--open"),
+    ] {
+        if on {
+            args.push(flag.to_owned());
+        }
     }
     args
 }
@@ -723,7 +741,14 @@ fn watch_build(
             }
             let mut command = std::process::Command::new(&installed);
             command
-                .args(server_args(port, token_saved, true))
+                .args(server_args(
+                    port,
+                    ServerStart {
+                        keep_token: token_saved,
+                        takeover: true,
+                        open: false,
+                    },
+                ))
                 .env(crate::home::HOME_VAR, writes.home());
             dash_write::restart_when_idle(
                 &writes,
@@ -745,6 +770,8 @@ pub struct DashOptions {
     pub db: PathBuf,
     /// Whether this server replaces one an update outdated: it keeps trying to bind the port for a while.
     pub takeover: bool,
+    /// Whether to open the page, with this server's token, once the port is bound and the token saved.
+    pub open: bool,
     /// The per-run token and the home folder the writes open.
     pub writes: Writes,
 }
@@ -769,6 +796,9 @@ pub fn url(options: &DashOptions) -> String {
 }
 
 /// Serves the page until the process ends, writing its address to `out` first.
+///
+/// It binds the port, saves its token for `headwork dash --open`, then, with `open`, opens its page with its own token
+/// (writable even when the save failed, since this server holds the token).
 ///
 /// # Errors
 ///
@@ -815,6 +845,9 @@ pub fn serve(options: &DashOptions, out: &mut impl Write) -> Result<()> {
     }
     writeln!(out, "{line}")?;
     out.flush()?;
+    if options.open {
+        open_in_browser(&url(options));
+    }
     let streams = Arc::new(AtomicUsize::new(0));
     let workers: Vec<_> = (0..WORKERS)
         .map(|_| {
@@ -957,12 +990,8 @@ fn open_stream(request: tiny_http::Request, db: &Path, streams: &Arc<AtomicUsize
     });
 }
 
-/// One request as the server handles it: what it asks for, its body, and the one response it gets.
+/// What a routed request gives the server: its headers, its body, and the one response it gets.
 trait Exchange {
-    /// The method.
-    fn method(&self) -> String;
-    /// The URL: path and query.
-    fn url(&self) -> String;
     /// A header's value.
     fn header(&self, field: &'static str) -> Option<String>;
     /// The body.
@@ -972,14 +1001,6 @@ trait Exchange {
 }
 
 impl Exchange for tiny_http::Request {
-    fn method(&self) -> String {
-        self.method().as_str().to_owned()
-    }
-
-    fn url(&self) -> String {
-        self.url().to_owned()
-    }
-
     fn header(&self, field: &'static str) -> Option<String> {
         self.headers()
             .iter()
@@ -1010,8 +1031,8 @@ fn handle(
     writes: &Writes,
 ) {
     let found = route(
-        &Exchange::method(&request),
-        &Exchange::url(&request),
+        request.method().as_str(),
+        request.url(),
         Exchange::header(&request, "Host").as_deref(),
         port,
     );
@@ -1023,7 +1044,7 @@ fn handle(
 }
 
 /// Answers a routed request other than the live stream: a write through [`Writes::answer_held`], whose response is sent
-/// before its write lock is released ([`dash_write::respond_then_release`]), anything else through [`answer`].
+/// before its write lock is released ([`dash_write::HeldAnswer::respond`]), anything else through [`answer`].
 fn dispatch(mut request: impl Exchange, found: &Route, db: &Path, port: u16, writes: &Writes) {
     let Route::Write(path) = *found else {
         request.respond(answer(db, found));
@@ -1039,28 +1060,70 @@ fn dispatch(mut request: impl Exchange, found: &Route, db: &Path, port: u16, wri
         content_type: content_type.as_deref(),
         token: token.as_deref(),
     };
-    let written = writes.answer_held(path, &headers, port, request.body());
-    dash_write::respond_then_release(written, |written| {
-        request.respond(Answer::json(written.status, &written.body));
-    });
+    let held = writes.answer_held(path, &headers, port, request.body());
+    held.respond(|written| request.respond(Answer::json(written.status, &written.body)));
 }
 
 #[cfg(test)]
 #[expect(clippy::unwrap_used, reason = "tests fail loudly on a bad fixture")]
 mod tests {
     use super::*;
+    use crate::ops::dash_write::Token;
 
     #[test]
     fn the_server_args_carry_the_port_and_only_the_flags_asked_for() {
-        let kept = server_args(8740, true, false);
-        assert_eq!(kept, ["dash", "--port", "8740", "--keep-token"]);
-        let replaced = server_args(8740, false, true);
-        assert_eq!(replaced, ["dash", "--port", "8740", "--takeover"]);
-        assert!(!kept.iter().any(|arg| arg == "--takeover"), "{kept:?}");
-        assert!(
-            !replaced.iter().any(|arg| arg == "--keep-token"),
-            "{replaced:?}"
+        let replaced = server_args(
+            8740,
+            ServerStart {
+                keep_token: true,
+                takeover: true,
+                open: false,
+            },
         );
+        assert_eq!(
+            replaced,
+            ["dash", "--port", "8740", "--keep-token", "--takeover"]
+        );
+        assert_eq!(
+            server_args(8740, ServerStart::default()),
+            ["dash", "--port", "8740"]
+        );
+        let opened = ServerStart {
+            open: true,
+            ..ServerStart::default()
+        };
+        assert_eq!(
+            server_args(8741, opened),
+            ["dash", "--port", "8741", "--open"]
+        );
+    }
+
+    #[test]
+    fn ensure_starts_a_server_that_opens_its_own_page_and_never_keeps_a_token() {
+        for open in [false, true] {
+            let config = headwork_core::config::DashConfig {
+                enabled: true,
+                open,
+                port: 8742,
+            };
+            let args = ensure_args(&config);
+            assert_eq!(
+                args.iter().any(|arg| arg == "--open"),
+                open,
+                "open {open}: {args:?}"
+            );
+            assert!(
+                !args
+                    .iter()
+                    .any(|arg| arg == "--keep-token" || arg == "--takeover"),
+                "{args:?}"
+            );
+            assert_eq!(
+                args.get(..3),
+                Some(&["dash", "--port", "8742"].map(str::to_owned)[..]),
+                "{args:?}"
+            );
+        }
     }
 
     #[test]
@@ -1247,6 +1310,7 @@ mod tests {
             port: 0,
             db: PathBuf::from("x.db"),
             takeover: false,
+            open: false,
             writes: Writes::new(Token::random(), PathBuf::from("home")),
         };
         let error = serve(&options, &mut Vec::new()).unwrap_err().to_string();
@@ -1261,14 +1325,6 @@ mod tests {
     }
 
     impl Exchange for Probe<'_> {
-        fn method(&self) -> String {
-            "POST".to_owned()
-        }
-
-        fn url(&self) -> String {
-            "/api/items".to_owned()
-        }
-
         fn header(&self, field: &'static str) -> Option<String> {
             self.headers
                 .iter()

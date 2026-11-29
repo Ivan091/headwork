@@ -49,6 +49,13 @@ fn the_token_script_takes_the_token_from_the_fragment_and_posts_with_it() {
         "rejectedFetches": 0,
         "throwingDefined": "function",
         "throwingCanWrite": false,
+        "upperStored": true,
+        "upperCanWrite": true,
+        "fullDefined": "function",
+        "fullStale": false,
+        "fullCanWrite": false,
+        "fullCleared": ["/?x=1"],
+        "fullMessage": "read only: a write needs the page's token: open the page with `headwork dash --open`",
     });
     assert_eq!(got, expected, "the token script");
 }

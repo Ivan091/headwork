@@ -7,7 +7,7 @@ use std::fmt::Write as _;
 
 use serde::Serialize;
 
-use crate::backlog::ItemKind;
+use crate::backlog::{BlockReason, ItemKind};
 
 /// How many respawns an item gets from headwork (decision D3).
 pub const MAX_RESPAWNS: u32 = 1;
@@ -93,6 +93,69 @@ pub const fn resume_action(facts: &ResumeFacts) -> ResumeAction {
                 ResumeAction::NeedsRespawn
             }
         }
+    }
+}
+
+/// What the user's retry of a lost item knows about it (`docs/backlog.md`, section 15).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RetryFacts {
+    /// Its block's reason, when it is blocked.
+    pub block: Option<BlockReason>,
+    /// Whether it belongs to an epic.
+    pub has_parent: bool,
+    /// An item, or an epic.
+    pub kind: ItemKind,
+    /// Whether an analysis of it was ever accepted.
+    pub analyzed: bool,
+    /// Whether the task its block names was its analyzer.
+    pub lost_analyzer: bool,
+}
+
+/// Why the user's retry of an item is refused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum RetryRefusal {
+    /// It is not blocked `task_lost` or `partial`.
+    #[error("is not blocked by a lost or partial task: only such an item is retried")]
+    NotLost,
+    /// It belongs to an epic, whose runner respawns it.
+    #[error("belongs to an epic: its runner respawns it")]
+    EpicChild,
+    /// It is an epic.
+    #[error("is an epic: re-analyze it, or unblock it so its runner goes on")]
+    Epic,
+    /// No analysis of it was ever accepted.
+    #[error("was never analyzed: re-analyze it")]
+    NotAnalyzed,
+    /// The task it lost was its analyzer.
+    #[error("lost its analyzer: re-analyze it; a retry would start work no one reviewed")]
+    LostAnalyzer,
+}
+
+/// Why the user may not retry an item, or `None` when the retry is admitted.
+///
+/// Checked in this order: it is blocked `task_lost` or `partial`, it belongs to no epic, it is no epic, it was analyzed,
+/// and the task it lost was not its analyzer (a retry never starts work no one reviewed).
+///
+/// The retry is the user's own act, so it ignores what keeps a resume from respawning: the respawn cap
+/// ([`MAX_RESPAWNS`]) and the drop of the lost task (`task_dropped`), since the user's retry overrides a drop. It is
+/// counted as a respawn all the same.
+#[must_use]
+pub const fn retry_refusal(facts: &RetryFacts) -> Option<RetryRefusal> {
+    if !matches!(
+        facts.block,
+        Some(BlockReason::TaskLost | BlockReason::Partial)
+    ) {
+        Some(RetryRefusal::NotLost)
+    } else if facts.has_parent {
+        Some(RetryRefusal::EpicChild)
+    } else if matches!(facts.kind, ItemKind::Epic) {
+        Some(RetryRefusal::Epic)
+    } else if !facts.analyzed {
+        Some(RetryRefusal::NotAnalyzed)
+    } else if facts.lost_analyzer {
+        Some(RetryRefusal::LostAnalyzer)
+    } else {
+        None
     }
 }
 
@@ -347,6 +410,76 @@ mod tests {
                 "{kind:?} {standing:?} {task:?} parent {parent} brief {brief} respawns {respawns} dropped {dropped}"
             );
         }
+    }
+
+    #[test]
+    fn a_retry_admits_only_an_analyzed_top_level_item_that_lost_a_worker() {
+        use BlockReason::{Decision, Depends, Partial, TaskLost};
+        use ItemKind::{Epic, Item};
+        use RetryRefusal as R;
+        let cases = [
+            (Some(TaskLost), false, Item, true, false, None),
+            (Some(Partial), false, Item, true, false, None),
+            (None, false, Item, true, false, Some(R::NotLost)),
+            (Some(Decision), false, Item, true, false, Some(R::NotLost)),
+            (Some(Depends), true, Epic, false, true, Some(R::NotLost)),
+            (Some(TaskLost), true, Item, true, false, Some(R::EpicChild)),
+            (Some(TaskLost), true, Epic, false, true, Some(R::EpicChild)),
+            (Some(TaskLost), false, Epic, true, false, Some(R::Epic)),
+            (Some(Partial), false, Epic, false, true, Some(R::Epic)),
+            (
+                Some(TaskLost),
+                false,
+                Item,
+                false,
+                false,
+                Some(R::NotAnalyzed),
+            ),
+            (
+                Some(Partial),
+                false,
+                Item,
+                false,
+                true,
+                Some(R::NotAnalyzed),
+            ),
+            (
+                Some(TaskLost),
+                false,
+                Item,
+                true,
+                true,
+                Some(R::LostAnalyzer),
+            ),
+            (
+                Some(Partial),
+                false,
+                Item,
+                true,
+                true,
+                Some(R::LostAnalyzer),
+            ),
+        ];
+        for (block, has_parent, kind, analyzed, lost_analyzer, want) in cases {
+            let facts = RetryFacts {
+                block,
+                has_parent,
+                kind,
+                analyzed,
+                lost_analyzer,
+            };
+            assert_eq!(retry_refusal(&facts), want, "{facts:?}");
+        }
+        assert!(
+            RetryRefusal::LostAnalyzer
+                .to_string()
+                .starts_with("lost its analyzer"),
+            "the ops prefix the item id"
+        );
+        assert!(
+            !RetryRefusal::NotLost.to_string().contains('#'),
+            "no item id in core"
+        );
     }
 
     #[test]

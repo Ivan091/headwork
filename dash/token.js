@@ -12,6 +12,24 @@
   }
 
   /**
+   * Saves `token` in `tab`; when the storage refuses it (full, or blocked), drops any older token so the page reads as
+   * read only rather than writing with a stale one, and never throws.
+   */
+  function remember(tab, token) {
+    try {
+      tab.setItem(KEY, token);
+      return true;
+    } catch (error) {
+      try {
+        tab.removeItem(KEY);
+      } catch (ignored) {
+        return false;
+      }
+      return false;
+    }
+  }
+
+  /**
    * Moves the token from the fragment `#t=<token>` that `headwork dash` opens into this tab's sessionStorage and takes it
    * out of the address bar, so it is never sent, bookmarked or shown again (docs/dashboard.md, section 8a).
    */
@@ -27,7 +45,7 @@
         const token = part.slice(2).toLowerCase();
         const tab = store();
         if (TOKEN.test(token) && tab !== null) {
-          tab.setItem(KEY, token);
+          remember(tab, token);
         }
       } else {
         kept.push(part);
@@ -52,7 +70,7 @@
   async function headworkWrite(path, body) {
     const sent = token();
     if (sent === null) {
-      throw new Error("read only: open the address `headwork dash` printed to write");
+      throw new Error("read only: a write needs the page's token: open the page with `headwork dash --open`");
     }
     const response = await fetch(path, {
       method: "POST",
@@ -70,9 +88,9 @@
     return { status: response.status, body: answer };
   }
 
-  takeFromFragment();
   window.headworkCanWrite = function () {
     return token() !== null;
   };
   window.headworkWrite = headworkWrite;
+  takeFromFragment();
 })();

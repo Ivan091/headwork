@@ -31,8 +31,8 @@ pub use epic::{
 };
 pub use resume::{
     BackInProgress, BacklogSection, LinkedState, MAX_RESPAWNS, NotRespawned, Respawned,
-    ResumeAction, ResumeFacts, ResumeStanding, StillBlocked, one_line_text, render_backlog_section,
-    resume_action,
+    ResumeAction, ResumeFacts, ResumeStanding, RetryFacts, RetryRefusal, StillBlocked,
+    one_line_text, render_backlog_section, resume_action, retry_refusal,
 };
 pub use status::{
     BacklogActor, BacklogStatus, Block, BlockReason, DateEffect, ItemMove, ItemStatus, LinkEffect,

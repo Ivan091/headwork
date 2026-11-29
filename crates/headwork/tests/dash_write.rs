@@ -512,7 +512,7 @@ fn retry_refuses_what_it_must_not_respawn() {
 
     let cases = [
         (never, "never analyzed"),
-        (child, "belongs to epic"),
+        (child, "belongs to an epic"),
         (epic, "is an epic"),
         (idle, "is not blocked"),
     ];
@@ -649,6 +649,7 @@ fn serve_world() -> (World, u16, Token, PathBuf) {
         port,
         db: db.clone(),
         takeover: false,
+        open: false,
         writes: Writes::new(token.clone(), w.home.root().to_path_buf()),
     };
     std::thread::spawn(move || {
@@ -873,38 +874,47 @@ fn post_item(writes: &Writes, hex: &str, text: &str) -> WriteAnswer {
 }
 
 #[test]
-fn two_concurrent_writes_both_land_and_a_held_lock_blocks_a_write() {
+fn a_write_while_the_lock_is_held_answers_503_at_once_and_lands_after_the_release() {
     let w = analysis_world();
     let token = Token::random();
     let hex = token.hex();
     let db = w.home.store_path();
     let writes = Writes::new(token, w.home.root().to_path_buf());
-
-    let threads: Vec<_> = ["one", "two"]
-        .into_iter()
-        .map(|text| {
-            let writes = writes.clone();
-            let hex = hex.clone();
-            std::thread::spawn(move || post_item(&writes, &hex, text))
-        })
-        .collect();
-    for thread in threads {
-        let answer = thread.join().unwrap();
-        assert_eq!(answer.status, 200, "{}", answer.body);
-    }
-    assert_eq!(count(&db), 2);
+    let events = dash_events(&w).len();
 
     let guard = writes.hold();
-    let blocked = {
-        let writes = writes.clone();
-        std::thread::spawn(move || post_item(&writes, &hex, "three"))
-    };
-    std::thread::sleep(Duration::from_millis(300));
-    assert_eq!(count(&db), 2, "the held lock keeps the write out");
+    let refused = post_item(&writes, &hex, "one");
+    assert_eq!(refused.status, 503, "{}", refused.body);
+    assert_eq!(refused.body["error"], "another write is running; try again");
+    assert_eq!(count(&db), 0, "the held lock keeps the write out");
+    assert_eq!(dash_events(&w).len(), events, "a 503 logs no event");
     drop(guard);
-    let answer = blocked.join().unwrap();
-    assert_eq!(answer.status, 200, "{}", answer.body);
-    assert_eq!(count(&db), 3);
+
+    let landed = post_item(&writes, &hex, "one");
+    assert_eq!(landed.status, 200, "{}", landed.body);
+    assert_eq!(count(&db), 1);
+
+    let mut threads = Vec::new();
+    for text in ["two", "three"] {
+        let writes = writes.clone();
+        let hex = hex.clone();
+        threads.push(std::thread::spawn(move || post_item(&writes, &hex, text)));
+    }
+    let statuses: Vec<u16> = threads
+        .into_iter()
+        .map(|thread| thread.join().unwrap().status)
+        .collect();
+    assert!(
+        statuses.iter().all(|status| matches!(status, 200 | 503)),
+        "{statuses:?}"
+    );
+    let landed = statuses.iter().filter(|status| **status == 200).count();
+    assert!(landed >= 1, "{statuses:?}");
+    assert_eq!(
+        count(&db),
+        1 + landed,
+        "each 200 is one item, each 503 none"
+    );
 }
 
 #[test]

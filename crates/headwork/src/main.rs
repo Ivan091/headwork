@@ -359,14 +359,14 @@ enum Command {
         /// The address to bind; loopback only.
         #[arg(long, default_value = "127.0.0.1")]
         bind: std::net::IpAddr,
-        /// Open the page in the default browser, with its token; when a server already runs on the port, open its page with
-        /// the token it saved instead of starting another.
+        /// Open the page in the default browser, with its token, once the server listens; when a server already runs on the
+        /// port, open its page with the token it saved (read only when none is saved) instead of starting another.
         #[arg(long)]
         open: bool,
         /// Keep trying to take the port from the server this one replaces after an update.
         #[arg(long, hide = true)]
         takeover: bool,
-        /// Use the token saved for this port (set by headwork when it starts the server or replaces it after an update).
+        /// Use the token saved for this port (set by headwork only for the server that replaces one after an update).
         #[arg(long, hide = true)]
         keep_token: bool,
     },
@@ -1701,13 +1701,22 @@ fn dash_command(
     keep_token: bool,
     out: &mut impl Write,
 ) -> Result<ExitCode> {
-    use headwork::ops::dash_write::{Writes, open_url, saved_token, starting_token};
+    use headwork::ops::dash_write::{OpenTarget, Writes, open_target, saved_token, starting_token};
     let home = Home::locate()?;
     home.open_store()?;
     if open && headwork::ops::dash::is_serving(port) {
-        let url = open_url(home.root(), port);
-        headwork::ops::dash::open_in_browser(&url);
-        writeln!(out, "port {port} is already served; opened {url}")?;
+        let target = open_target(home.root(), port);
+        headwork::ops::dash::open_in_browser(target.url());
+        match &target {
+            OpenTarget::Writable(url) => {
+                writeln!(out, "port {port} is already served; opened {url}")?;
+            }
+            OpenTarget::ReadOnly(url) => writeln!(
+                out,
+                "port {port} is already served; opened {url}, read only: no token is saved for port {port}. \
+                 For a writable page, stop that server and run `headwork dash --open` again."
+            )?,
+        }
         return Ok(ExitCode::SUCCESS);
     }
     let options = headwork::ops::dash::DashOptions {
@@ -1715,14 +1724,12 @@ fn dash_command(
         port,
         db: home.store_path(),
         takeover,
+        open,
         writes: Writes::new(
             starting_token(saved_token(home.root(), port), keep_token),
             home.root().to_path_buf(),
         ),
     };
-    if open {
-        headwork::ops::dash::open_in_browser(&headwork::ops::dash::url(&options));
-    }
     headwork::ops::dash::serve(&options, out)?;
     Ok(ExitCode::SUCCESS)
 }

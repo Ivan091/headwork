@@ -7,13 +7,19 @@ const HEX = "ab".repeat(32);
 
 function load(hash, options) {
   const settings = options || {};
-  const stored = {};
+  const stored = Object.assign({}, settings.seed || {});
   const replaced = [];
   const fetched = [];
   const sessionStorage = {
     getItem: (key) => (key in stored ? stored[key] : null),
     setItem: (key, value) => {
+      if (settings.throwingSet) {
+        throw new Error("QuotaExceededError");
+      }
       stored[key] = value;
+    },
+    removeItem: (key) => {
+      delete stored[key];
     },
   };
   const window = {};
@@ -95,6 +101,23 @@ async function main() {
   const throwing = load("#t=" + HEX, { throwing: true });
   out.throwingDefined = typeof throwing.window.headworkWrite;
   out.throwingCanWrite = throwing.window.headworkCanWrite();
+
+  const upper = load("#t=" + HEX.toUpperCase());
+  out.upperStored = upper.stored["headwork-token"] === HEX;
+  out.upperCanWrite = upper.window.headworkCanWrite();
+
+  const full = load("#t=" + HEX, { throwingSet: true, seed: { "headwork-token": "cd".repeat(32) } });
+  out.fullDefined = typeof full.window.headworkWrite;
+  out.fullStale = "headwork-token" in full.stored;
+  out.fullCanWrite = full.window.headworkCanWrite();
+  out.fullCleared = full.replaced.map((args) => args[2]);
+  let fullMessage = null;
+  try {
+    await full.window.headworkWrite("/api/items", {});
+  } catch (error) {
+    fullMessage = String(error.message);
+  }
+  out.fullMessage = fullMessage;
 
   process.stdout.write(JSON.stringify(out));
 }
