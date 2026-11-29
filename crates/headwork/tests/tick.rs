@@ -4890,8 +4890,11 @@ fn a_failing_night_runner_stands_as_a_finding_until_a_pass_goes_through() {
     );
     conn.execute_batch("ALTER TABLE night_switch_off RENAME TO night_switch")
         .unwrap();
+    w.store
+        .set_night_switch(headwork_core::night::NightSwitch::On, 7)
+        .unwrap();
     run_tick(&mut w);
-    assert_eq!(count(&w, "night-ok"), 1, "a clean pass clears it");
+    assert_eq!(count(&w, "night-ok"), 1, "a clean night pass clears it");
     assert!(
         w.store
             .open_finding_keys(FindingId::NightError)
