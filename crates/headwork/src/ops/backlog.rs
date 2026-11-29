@@ -929,9 +929,9 @@ pub fn start(store: &mut Store, env: &Env<'_>, id: i64) -> Result<Change> {
 
 /// Spawns the task of analyzed top-level item `item` from its stored plan, with the epic runner's request builder.
 ///
-/// It takes the planned kind (`code` when unset), model and review level ([`planned_request`]), the stored brief (else one
+/// It takes the planned kind (`code` when unset), model and review level (`planned_request`), the stored brief (else one
 /// made from the item), linked to the item by a spawn. The analysis file is named as read-only context and is never on a
-/// `Writes:` line: a planned `Writes:` line is dropped ([`runner_brief`]), and an `explore` task, which needs a report
+/// `Writes:` line: a planned `Writes:` line is dropped (`runner_brief`), and an `explore` task, which needs a report
 /// path, writes `<analysis file stem>-report.md` beside it.
 ///
 /// # Errors
