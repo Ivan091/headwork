@@ -6,6 +6,7 @@
 
 use anyhow::{Result, anyhow, bail};
 use headwork_core::backlog::adds_left;
+use headwork_core::guard::ask::Precondition;
 use headwork_core::guard::grants::{brief_report, explore_report_check};
 use headwork_core::guard::{GuardPath, Places};
 use headwork_core::{Actor, EXPLORE_KIND, TaskShape};
@@ -86,13 +87,27 @@ pub fn picked_labels(asked: &Value, answers: Option<&Value>) -> Option<Vec<Strin
         found = true;
         let Some(answer) = answers
             .and_then(|answers| answers.get(&question))
-            .and_then(Value::as_str)
+            .and_then(answer_text)
         else {
             continue;
         };
-        picks.extend(named_options(answer, options));
+        picks.extend(named_options(&answer, options));
     }
     found.then_some(picks)
+}
+
+fn answer_text(answer: &Value) -> Option<String> {
+    match answer {
+        Value::String(text) => Some(text.clone()),
+        Value::Array(labels) => Some(
+            labels
+                .iter()
+                .filter_map(Value::as_str)
+                .collect::<Vec<_>>()
+                .join(", "),
+        ),
+        Value::Null | Value::Bool(_) | Value::Number(_) | Value::Object(_) => None,
+    }
 }
 
 fn is_decline(label: &str) -> bool {
@@ -194,8 +209,9 @@ pub fn add(
     let (picked, added) = store.backlog_pick_counts(task.id)?;
     if adds_left(picked, added) == 0 {
         bail!(
-            "{UNASKED}: ask the user with one AskUserQuestion headed `{BACKLOG_HEADER}` first and add only what they \
-             picked; no pick is left to add"
+            "{UNASKED}: no pick is left to add. Ask the user with one AskUserQuestion whose `header` is exactly \
+             `{BACKLOG_HEADER}` and whose options are the candidates (typed text picks nothing), and add only what they \
+             picked; if you already asked, check the header and whether the picks are all added"
         );
     }
     request.text = with_source(
@@ -210,6 +226,41 @@ pub fn add(
         headwork_core::backlog::BacklogActor::Explorer,
         Some(task.id),
     )
+}
+
+/// Whether `report` has a heading naming its open questions.
+#[must_use]
+pub fn has_open_questions(report: &str) -> bool {
+    report.lines().any(|line| {
+        let line = line.trim_start();
+        line.starts_with('#') && line.to_lowercase().contains("open question")
+    })
+}
+
+/// `Missing` while the explorer's report has an `Open questions` heading and no ask of the task was answered yet.
+///
+/// # Errors
+///
+/// Fails when the store does.
+pub fn open_questions_precondition(
+    store: &Store,
+    env: &Env<'_>,
+    task: &Task,
+) -> Result<Precondition> {
+    let Some(path) = report_path(env, task) else {
+        return Ok(Precondition::NotRequired);
+    };
+    let Ok(report) = std::fs::read_to_string(&path) else {
+        return Ok(Precondition::NotRequired);
+    };
+    if !has_open_questions(&report) {
+        return Ok(Precondition::NotRequired);
+    }
+    if store.answered_ask_count(task.id)? > 0 {
+        Ok(Precondition::Met)
+    } else {
+        Ok(Precondition::Missing)
+    }
 }
 
 fn has_source(text: &str) -> bool {
@@ -311,6 +362,33 @@ mod tests {
             let want: Vec<String> = want.iter().map(|label| (*label).to_owned()).collect();
             assert_eq!(got, Some(want), "{answer}");
         }
+    }
+
+    #[test]
+    fn a_multi_select_answer_may_be_an_array_of_labels() {
+        let screenshot = json!({ "questions": [{
+            "question": "Which scene ideas from the screenshot report (S:/Code/notes/r.md) should go on the me-sim backlog?",
+            "header": "Backlog", "multiSelect": true,
+            "options": [
+                { "label": "Chaos glass porthole" }, { "label": "Jet vs glass porthole" },
+                { "label": "Portal game vs real split" }, { "label": "Light vs heavy saw split" }
+            ]
+        }] });
+        let question = "Which scene ideas from the screenshot report (S:/Code/notes/r.md) should go on the me-sim backlog?";
+        let four = json!({ question: [
+            "Chaos glass porthole", "Jet vs glass porthole", "Portal game vs real split", "Light vs heavy saw split"
+        ] });
+        assert_eq!(
+            picked_labels(&screenshot, Some(&four)).map(|picks| picks.len()),
+            Some(4)
+        );
+        let joined = json!({ question: "Chaos glass porthole, Jet vs glass porthole" });
+        assert_eq!(
+            picked_labels(&screenshot, Some(&joined)).map(|picks| picks.len()),
+            Some(2)
+        );
+        let none = json!({ question: [] });
+        assert_eq!(picked_labels(&screenshot, Some(&none)), Some(Vec::new()));
     }
 
     #[test]

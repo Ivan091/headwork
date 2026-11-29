@@ -1235,8 +1235,36 @@ fn ask_table() {
     let met = AskFacts {
         push: Precondition::Met,
         review_file: Precondition::Met,
+        open_questions: Precondition::NotRequired,
     };
     let table: &[(&[&str], &str, AskFacts, Option<RuleId>)] = &[
+        (
+            &["Add it (Recommended)", "Skip it"],
+            "Backlog",
+            AskFacts {
+                open_questions: Precondition::Missing,
+                ..met
+            },
+            Some(RuleId::ExploreQuestionsUnasked),
+        ),
+        (
+            &["Add it (Recommended)", "Skip it"],
+            "Backlog",
+            AskFacts {
+                open_questions: Precondition::Met,
+                ..met
+            },
+            None,
+        ),
+        (
+            &["Yes (Recommended)", "No"],
+            "Open",
+            AskFacts {
+                open_questions: Precondition::Missing,
+                ..met
+            },
+            None,
+        ),
         (&["Ship it (Recommended)", "Drop it"], "Ship", met, None),
         (&["Ship it"], "Ship", met, Some(RuleId::AskOptionCount)),
         (&["a", "b", "c", "d", "e"], "Ship", met, None),

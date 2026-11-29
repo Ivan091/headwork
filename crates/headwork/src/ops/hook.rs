@@ -993,6 +993,12 @@ fn ask_decision(store: &Store, call: &Call<'_>, tool_input: &Value) -> Result<De
         }
         Some(_) | None => Precondition::NotRequired,
     };
+    let open_questions = match call.task {
+        Some(task) if super::explore::is_explorer(task) => {
+            super::explore::open_questions_precondition(store, &call.env.ops_env(), task)?
+        }
+        Some(_) | None => Precondition::NotRequired,
+    };
     let parsed = questions(tool_input);
     let questions: Vec<Question<'_>> = parsed
         .iter()
@@ -1001,7 +1007,14 @@ fn ask_decision(store: &Store, call: &Call<'_>, tool_input: &Value) -> Result<De
             options: options.iter().map(String::as_str).collect(),
         })
         .collect();
-    Ok(check_ask(&questions, AskFacts { push, review_file }))
+    Ok(check_ask(
+        &questions,
+        AskFacts {
+            push,
+            review_file,
+            open_questions,
+        },
+    ))
 }
 
 fn open_ask(store: &mut Store, call: &Call<'_>, tool_input: &Value) -> Result<()> {
