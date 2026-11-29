@@ -1183,8 +1183,8 @@ const TOOLS: &[ToolDef] = &[
     },
     ToolDef {
         name: "review_verdict",
-        description: "A reviewer lead's tool: record your re-check of every fixed or disputed finding, each from a \
-                      fresh subagent: `fix` accepted or rejected, or `dispute` accepted or kept, with a note. headwork \
+        description: "A reviewer lead's tool: record your re-check of every fixed or disputed finding, from one batched \
+                      re-check subagent per resolve call: `fix` accepted or rejected, or `dispute` accepted or kept, with a note. headwork \
                       applies the level's dispute rule and says what comes next.",
         roles: WORKER,
         schema: || {
