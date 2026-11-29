@@ -151,6 +151,10 @@ An epic explorer (section 12) also has the `plan_*` tools: `plan_add` adds its e
 `plan_add` with `after`, `plan_depend` and `plan_undepend` order them. `backlog_analyze` on an epic spawns that explorer
 (section 15).
 
+An explorer asks its report's open questions before its `Backlog` ask: at most four per ask, recommended option
+first, the answers in a `User's answers` section of the report, and only then the `Backlog` question
+(`docs/decisions/2026-11-29-explorer-open-questions.md`, guard rule `explore-questions-unasked`).
+
 ## 6. The spawn link
 
 `headwork spawn ... --backlog <id>` and the `backlog` argument of the MCP `spawn` tool tie a task to an item.
@@ -809,6 +813,14 @@ it as "its analyzer was lost; re-analyze it" (`NotRespawned::Reanalyze`).
 acting task is its analyzer, and refuses with a named reason otherwise (`AlreadyEpic`, `Child`, `NotUnderAnalysis`,
 `NotItsAnalyzer`); it logs `backlog-kind` (`item`, `from: "item"`, `to: "epic"`, `task`). No CLI or tool calls it in F1;
 F2's `analysis_split` will.
+
+### The orchestrator and its skills
+
+`rules/orchestrator.md` and the skills `headwork:grooming` and `headwork:planning` follow this model: they read the stored
+status, owner and dependencies (no class table), order items with `backlog_depend` and epics, and never analyze or start
+on their own: ideas are added with `backlog_add`, and `backlog_analyze` and `backlog_start` run on the user's word. Telling
+the user of "analysis ready" belongs to F2 (the orchestrator-rule part of idea flow F6, pending F2;
+`docs/decisions/2026-11-29-skills-follow-backlog-v2.md`).
 
 ### CLI and tools
 
