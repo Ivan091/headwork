@@ -37,6 +37,7 @@ use serde::{Deserialize, Serialize};
 
 use super::Env;
 use super::backlog::{self, AddRequest, AnalyzeResult, Change};
+use super::refusal::Refusal;
 use super::resume_backlog::{self, Retried};
 use super::spawn::{Outcome, Pumped};
 use crate::home::Home;
@@ -770,20 +771,20 @@ pub fn run(store: &mut Store, env: &Env<'_>, action: &WriteAction) -> WriteAnswe
 
 /// The status of a failed op: the first cause in `error`'s chain that is classified decides.
 ///
-/// A [`StoreError`] is a refusal (409) or broken data or infrastructure (500), each variant named, so a new store variant
-/// needs a decision: that part fails safe. An I/O, JSON, TOML or config error, or an error of an adapter (terminal host,
-/// process, git host, notes, trust, worktree, gate, release, timed run), is 500. An error with no classified cause is a
-/// refusal (409): the ops raise their own refusals as plain messages (`bail!`), and every infrastructure failure they
-/// meet reaches them as one of the typed errors above, which they keep as the cause under their context. The default is
-/// 409 rather than 500 because a plain message cannot be told apart from an unknown error type through `anyhow`:
-/// defaulting to 500 would report every guard refusal of the ops as a server fault. An error type of a crate not listed
-/// here is the gap.
+/// A [`Refusal`] is the op declining the caller's request, answered by its kind. A [`StoreError`] is a refusal (409) or
+/// broken data or infrastructure (500), each variant named, so a new store variant needs a decision: that part fails
+/// safe. An I/O, JSON, TOML or config error, or an error of an adapter (terminal host, process, git host, notes, trust,
+/// worktree, gate, release, timed run), is 500. An error with no classified cause is 500: a refusal the ops raise must be
+/// a [`Refusal`], so an error of no known type is a fault, never a guess from its text.
 #[must_use]
 pub fn failure_status(error: &anyhow::Error) -> u16 {
-    error.chain().find_map(cause_status).unwrap_or(409)
+    error.chain().find_map(cause_status).unwrap_or(500)
 }
 
 fn cause_status(cause: &(dyn std::error::Error + 'static)) -> Option<u16> {
+    if let Some(refusal) = cause.downcast_ref::<Refusal>() {
+        return Some(refusal.kind().status());
+    }
     if let Some(store) = cause.downcast_ref::<StoreError>() {
         return Some(store_status(store));
     }
@@ -1607,8 +1608,11 @@ mod tests {
 
     #[test]
     fn an_infrastructure_failure_is_500_and_a_refusal_409() {
-        let refusal = anyhow::anyhow!("#3 is already backlog");
-        assert_eq!(failure_status(&refusal), 409, "an ad-hoc refusal");
+        let refusal =
+            anyhow::Error::from(Refusal::wrong_state("#3 is already backlog")).context("starting");
+        assert_eq!(failure_status(&refusal), 409, "a typed refusal");
+        let plain = anyhow::anyhow!("#3 is already backlog");
+        assert_eq!(failure_status(&plain), 500, "an untyped error is a fault");
         let disk = anyhow::Error::from(std::io::Error::other("disk full")).context("exporting");
         assert_eq!(failure_status(&disk), 500, "io");
         let json = anyhow::Error::from(serde_json::from_str::<u8>("x").unwrap_err());

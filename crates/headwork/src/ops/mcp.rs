@@ -814,6 +814,12 @@ const TOOLS: &[ToolDef] = &[
         },
     },
     ToolDef {
+        name: "backlog_retry",
+        description: "Respawn a blocked top-level plain backlog item whose task was lost or ended partial, as the dashboard's retry does.",
+        roles: ORCHESTRATOR,
+        schema: || object(json!({ "id": { "type": "integer" } }), &["id"]),
+    },
+    ToolDef {
         name: "backlog_reopen",
         description: "Take a done or cancelled backlog item back to the backlog, and export `backlog.md`.",
         roles: ORCHESTRATOR,
@@ -2106,6 +2112,11 @@ impl<'a> Server<'a> {
                 to_text(&super::backlog::analyze(self.store, &self.env, &ids, note)?)
             }
             "backlog_reopen" => self.backlog_move(args, Target::Backlog, None),
+            "backlog_retry" => to_text(&super::resume_backlog::retry(
+                self.store,
+                &self.env,
+                backlog_id(args)?,
+            )?),
             other => bail!("unknown tool `{other}`"),
         }
     }

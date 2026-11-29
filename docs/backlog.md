@@ -128,6 +128,7 @@ headwork backlog unblock <id>
 headwork backlog cancel <id> [--reason R]
 headwork backlog done <id> [--note N]
 headwork backlog reopen <id>
+headwork backlog retry <id>          # the dashboard's Retry: respawn an item blocked task_lost or partial (section 15)
 headwork backlog edit <id> [--text T] [--project P] [--section S|none] [--owner O] [--not-before D|none] [--due D|none] [--append T]
 headwork backlog import [--file P] [--dry-run] [--json]
 headwork backlog export [--file P] [--json]
@@ -143,7 +144,7 @@ as an import reads a line (date groups become the fields, a `For you:` prefix th
 refuse what is left with the reason; the store refuses it too.
 
 The orchestrator has `backlog_list` (with `status`), `backlog_add`, `backlog_analyze`, `backlog_later`, `backlog_start`, `backlog_block`, `backlog_unblock`,
-`backlog_cancel` (its `reason` is required), `backlog_done`, `backlog_reopen` and `backlog_edit` with the same filters and
+`backlog_cancel` (its `reason` is required), `backlog_done`, `backlog_reopen`, `backlog_retry` (the respawn of a lost item) and `backlog_edit` with the same filters and
 fields; each returns the item lines and the export outcome. Workers have none of them, except an explorer (a task of kind `explore`, not a part):
 it has `backlog_list` and a narrow `backlog_add` that adds only what the user picked in its `Backlog` ask (`backlog-unasked`
 otherwise), logs `backlog-added` with its task and appends ` Source: <report>, task <name>` (`docs/decisions/2026-11-27-explore-kind.md`).
@@ -883,7 +884,8 @@ an analyzed plain top-level item blocked `task_lost` or `partial`: the resume's 
 for a dropped task (the user's retry overrides a drop), counted all the same. Who may be retried is the pure guard
 `core::backlog::retry_refusal`: it refuses an item not blocked by a lost or partial task, an epic's child (its runner
 respawns it), an epic, an item never analyzed and an item whose lost task was its analyzer (re-analyze it). The dashboard's Start is `ops::backlog::start_or_approve`: the unblock above for an analysis under review, else
-`backlog start`. Neither has a CLI verb yet.
+`backlog start`. Retry is `headwork backlog retry <id>` and the orchestrator's `backlog_retry`; they call the same op and refuse as it
+does. An op's refusals are a typed `ops::refusal::Refusal`, which the dashboard answers as 409; an error of any other type is a 500.
 
 ### Item to epic
 

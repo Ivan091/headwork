@@ -340,6 +340,14 @@ fn the_old_todo_tool_names_and_spawn_argument_still_work() {
 }
 
 #[test]
+fn backlog_retry_refuses_an_item_that_lost_no_task() {
+    let mut w = world();
+    let id = w.add("demo", "Never lost");
+    let (is_error, text) = w.tool("backlog_retry", &json!({ "id": id }));
+    assert!(is_error && text.contains(&format!("#{id}")), "{text}");
+}
+
+#[test]
 fn the_status_tools_start_block_unblock_cancel_and_reopen() {
     let mut w = world();
     let id = w.add("demo", "Spin me up");

@@ -1253,6 +1253,13 @@ fn the_cli_analyze_reports_each_item_in_text_and_json_and_later_parks_an_item_in
         "{}",
         String::from_utf8_lossy(&refused.stderr)
     );
+    let retried = cli(&w, &["backlog", "retry", &idea.to_string()]);
+    assert!(
+        !retried.status.success()
+            && String::from_utf8_lossy(&retried.stderr).contains(&format!("#{idea}")),
+        "{}",
+        String::from_utf8_lossy(&retried.stderr)
+    );
     let mine_blocked = cli(&w, &["backlog", "later", &mine.to_string()]);
     assert!(
         !mine_blocked.status.success(),
