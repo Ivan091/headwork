@@ -32,24 +32,36 @@ stage, a close's finish, `headwork queue`, resume) runs it, and an epic the nigh
 pass. It does nothing while the machine is not in `normal` mode.
 
 An item is ready when it has `night_ok`, is top-level (an epic's child is its runner's), is owned by an agent, is
-analyzed, is past its `not_before`, its project is one headwork runs, and it is either in `backlog` (so every dependency is
-done) or in Review (blocked `decision` by its analysis: the flag approves the analysis). Ready items start in id order
-while fewer than `[night] max_running` (default 3, 0 for no limit) flagged items are `in_progress`; finished ones
-(`done`) no longer count, so a slot frees when an item's task merges. Worker caps, gates and `[watch] many_sessions` apply
-as to any spawn: a task that has no slot waits in the queue.
+analyzed, is past its `not_before`, its project is one headwork runs, a plain item's plan makes a task request, and it is
+either in `backlog` (so every dependency is done) or in Review (blocked `decision` by its analysis: the flag approves the
+analysis). Ready items start in id order while fewer than `[night] max_running` (default 3, 0 for no limit) flagged items
+are `in_progress`, and while `[watch] many_sessions` minus the live sessions leaves room, as in the epic runner's pass.
 
-A start is the same as the user's `backlog start` or Review start (`start_or_approve`), without that call's own pump: a
-plain item spawns from its stored plan, an epic moves to `in_progress` and its runner takes over. Each start logs
-`night-started` (`item`, `task`). A start that fails clears the item's flag and logs `night-start-failed` (`item`,
-`error`), so one broken item is tried once, not on every tick; the item is left as the failure left it.
+The runner always acts as headwork, whoever ran the pump. Each start is a claim, then the start. The claim
+(`Store::claim_night_item`) is one immediate transaction that reads the item again and moves it to `in_progress` with no
+task, from `backlog` or out of Review, only if it is still flagged and ready and `max_running` leaves room; a second pump
+then finds it `in_progress` and skips it. The start is `start_item`, the pump-free part of the user's `backlog start`
+that `backlog unblock` also uses: a plain item spawns its task from its stored plan, linked to it; an epic needs nothing
+more, its runner takes over in the same pass. Each start logs `night-started` (`item`, `task`).
+
+A start that fails after its claim blocks the item `task_lost` with the error as the note and logs `night-start-failed`
+(`item`, `error`): it shows in the "Needs you" digest, the dashboard's Retry respawns it, and it is not tried again by
+itself. A claim no task took within 10 minutes (a crash, a killed tick) is blocked the same way, with the note `claimed
+but never linked`, at the start of a later pass. A store write that fails inside the pass is logged as `night-error`
+with the start's error.
+
+The flag lasts while the item runs: the store clears it with the move when the item is finished, cancelled, back in the
+backlog (reopen, later) or analyzed again, and keeps it through `in_progress` and blocks, so a running flagged item
+counts toward `max_running` and a failed start keeps its approval for the Retry. `headwork night on|off` logs
+`night-switch` (`mode`, `until`).
 
 ## Why not more
 
 - No new statuses and no new queue: the flag only says "the user already said go"; everything after the start is the
   existing lifecycle.
-- A cap on flagged items rather than on sessions: the existing caps already bound sessions; `max_running` bounds how much
-  unreviewed work one night produces.
+- A cap on flagged items as well as on sessions: `[watch] many_sessions` bounds sessions, as for the epic runner;
+  `max_running` bounds how much unreviewed work one night produces.
 - The window is in hours, not minutes, to match `digest.push_hour` and keep the config check trivial.
-- No claim step like the epic runner's: two pumps at once (a tick and a close's finish) can both pick an item, and the
-  second start is refused by the spawn link's guard before any task exists. That refusal clears the flag of an item that
-  is already running, which is harmless, and `max_running` can be passed by one for a moment.
+- The flag is not one-shot on the start: an item that runs keeps it until it ends, so `max_running` counts it, and a
+  failed start keeps it for the Retry. Finishing, cancelling, reopening, a later and a new analysis clear it, so an old
+  approval never starts an item again.

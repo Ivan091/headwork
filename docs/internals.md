@@ -161,7 +161,12 @@ only it, use `EXPLORER_TOOLS` (`backlog_list`, `backlog_add`, `ops/mcp.rs`): hea
 `backlog analyze` (the orchestrator's `backlog_analyze`) of an epic spawns, or a runner's re-plan, linked to it and recorded on its task (`tasks.epic_id`, migration
 0033), with a generated brief whose `Writes:` line is the plan notes file under the first `[hooks] brief_writable` root; it plans the
 epic's children with `EPIC_TOOLS` (no `Backlog` ask; `plan_add` is exempt from the pick cap), and its task's end blocks an analyzed epic for the user's review (a re-plan's end leaves it in progress).
-The epic runner (`docs/backlog.md`, section 13; `ops/epic/runner.rs`, `ops::epic::run` after every `pump`'s queue, pure step
+The night runner (`docs/backlog.md`, section 17; `ops/night.rs`, `ops::night::run` between every `pump`'s queue and the epic runner;
+`core/src/night.rs` for the window, the switch and `ends_night_approval`; `store/src/night.rs` for the switch, the candidates, the claim
+`claim_night_item`, the stale claims and the running count; migration 0037; `[night]`; `docs/decisions/2026-11-29-night-list.md`) acts as
+headwork, claims each ready flagged item, starts it with `ops::backlog::start_item`, blocks a failed start `task_lost`, reconciles claims
+no task took, and logs `night-started`, `night-start-failed`, `night-switch` and `night-error`.
+The epic runner (`docs/backlog.md`, section 13; `ops/epic/runner.rs`, `ops::epic::run` after every `pump`'s queue and night runner, pure step
 `core::backlog::epic_step`, migration 0034 `epic_replans`; `docs/decisions/2026-11-28-epic-runner.md`) claims, spawns and links each
 ready child of an epic in progress up to `[epics] max_parallel`, adds and starts an `explore` re-plan child when a child is blocked
 `task_lost`, `partial` or `dep_cancelled` or none is open, starts only `[epics] kinds` of the epic's project, reconciles claims left

@@ -118,7 +118,7 @@ quiet there, since setting `[backlog] file` is followed by the import step of th
 ## 5. Commands and tools
 
 ```bash
-headwork backlog [list] [--project P] [--owner user|agent] [--status open|backlog|in_progress|blocked|done|cancelled|all] [--json]
+headwork backlog [list] [--project P] [--owner user|agent] [--status open|backlog|in_progress|blocked|done|cancelled|all] [--epic ID] [--night] [--json]
 headwork backlog add <project> <text> [--section S] [--owner user|agent] [--not-before D] [--due D] [--note N]...
 headwork backlog analyze <id>... [--note N]   # spawn an analyzer per item (section 15)
 headwork backlog later <id>          # an item in Review back to the backlog (section 15)
@@ -535,8 +535,9 @@ section 10. Decisions: `docs/decisions/2026-11-28-epic-runner.md`. Migration 003
 
 ### Where it runs
 
-`spawn::pump` is `pump_queue` (the queue, as before) followed by `ops::epic::run`, so every caller of `pump` runs it: the
-tick's `queue` stage, a close's finish, `headwork queue`, resume and the orchestrator's tools. A spawn (`spawn_shaped`)
+`spawn::pump` is `pump_queue` (the queue, as before), then `ops::night::run` (the night runner, section 17), then
+`ops::epic::run`, so every caller of `pump` runs it: the tick's `queue` stage, a close's finish, `headwork queue`, resume
+and the orchestrator's tools. An epic the night runner starts gets its children in the same pass. A spawn (`spawn_shaped`)
 calls only `pump_queue`, so the runner's own spawns never re-enter it. It does nothing while the machine is not in `normal`
 mode, and its starts come back as `Pumped` lines like any queued start. An error never fails the pump: it is logged as
 `epic-runner-error` (`epic`, `child` when known, `error`), the same error of an epic only once until a pass of that epic
@@ -1075,13 +1076,51 @@ headwork night on | off          # hold night on, or off for one night, until th
 ```
 
 Night is on inside the local window from `[night] from_hour` (default 23) to `[night] until_hour` (default 7; equal hours
-turn the window off), or while the switch says so; a switch in force wins over the window. While night is on and the machine
-is in `normal` mode, `spawn::pump` (queue, then the night runner, then the epic runner; so the tick, `headwork queue`, a
-close's finish and resume all run it) starts ready flagged items in id order while fewer than `[night] max_running`
-(default 3, 0 for no limit) flagged items are `in_progress`. Ready: top-level, owner agent, analyzed, past `not_before`,
-in a project headwork runs, and in `backlog` or in Review (the flag approves the analysis). A plain item spawns from its
-plan as `backlog start` does; an epic moves to `in_progress` and its runner starts its children in the same pass. Worker
-caps, gates and `[watch] many_sessions` apply as to any spawn.
+turn the window off), or while the switch says so; a switch in force wins over the window.
 
-Events: `night-started` (`item`, `task`) per start; `night-start-failed` (`item`, `error`) when a start fails, which also
-clears the item's flag so it is tried once.
+### What starts
+
+While night is on and the machine is in `normal` mode, `spawn::pump` (queue, then the night runner, then the epic runner;
+so the tick, `headwork queue`, a close's finish and resume all run it) starts ready flagged items in id order. Ready:
+top-level, owner agent, analyzed, past `not_before`, in a project headwork runs, a plan that makes a task request (a plain
+item), and in `backlog` or in Review (blocked `decision` by its analysis: the flag approves the analysis). An item that is
+not ready is left alone and never claimed.
+
+The runner always acts as headwork (`Actor::Tick`), whoever ran the pump, so a pump a worker's close runs starts items
+the same way. Each start is a claim, then the start:
+
+- The claim (`Store::claim_night_item`) is one immediate transaction: it reads the item again and moves it to
+  `in_progress` with no task, as headwork, from `backlog`, or out of Review by an unblock, only if it still has the flag,
+  is still ready, and fewer than `[night] max_running` (default 3, 0 for no limit) flagged items are `in_progress`.
+  A second pump at the same time finds the item `in_progress` and skips it, so one item never gets two tasks.
+- The start is `start_item` (the pump-free part of `backlog start`, also used by `backlog unblock`): a plain item spawns its
+  task from its stored plan, linked to it. A claimed epic needs nothing more: its runner starts its children in the same
+  pass.
+
+The starts of one pass are also bounded by `[watch] many_sessions` minus the live sessions, as in the epic runner's pass
+(0 for no limit); worker caps and gates apply as to any spawn.
+
+### Failures and stale claims
+
+A start that fails after its claim blocks the item `task_lost` with the error as its note (one line of at most 300
+characters, `block_note_from_error`), so it shows in the "Needs you" digest and the dashboard's Retry respawns it. The flag
+stays. A store write that fails inside the pass (the block, an event) is logged as `night-error` together with the start's
+error, never in its place.
+
+At the start of every pass, before the window is checked, the runner settles stale claims: a flagged plain item
+`in_progress` with no task whose newest move into `in_progress` was headwork's more than 10 minutes ago is linked to the
+live task named for it (its item slug), else blocked `task_lost` with the note `claimed but never linked`.
+
+### The flag's lifetime
+
+The store clears `night_ok` in the same transaction as the move whenever an item is finished (`done`), cancelled, moved back
+to `backlog` (reopen, later) or analyzed again (an `analyze` move: a new analysis needs a new approval). It stays through
+`in_progress` and blocks, so a running flagged item still counts toward `max_running` and a failed start keeps its approval
+for the Retry.
+
+### Events
+
+- `night-started` (`item`, `task`: the spawned task, null for an epic) per start;
+- `night-start-failed` (`item`, `error`) when a claimed item could not start and was blocked `task_lost`;
+- `night-switch` (`mode`, `until`) for `headwork night on|off`;
+- `night-error` (`error`) when the pass, or a store write inside it, fails.
