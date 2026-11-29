@@ -7,10 +7,21 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
+use crate::shell::default_shell;
+use crate::worktree::Worktrees;
+
 /// Which files a worktree's branch adds.
 pub trait BranchDiff: fmt::Debug {
-    /// The files under `folder` that the branch checked out in `worktree` adds against `origin/<base>`, after a fetch of
-    /// that branch.
+    /// Fetches `origin` in the main checkout `main`, once for all the worktrees of its project: the fetch never prompts and
+    /// has a timeout.
+    ///
+    /// # Errors
+    ///
+    /// Returns the failure to run git, its own error, or the timeout.
+    fn fetch(&self, main: &Path) -> io::Result<()>;
+
+    /// The files under `folder` that the branch checked out in `worktree` adds against `origin/<base>` as last fetched.
+    /// It only reads.
     ///
     /// # Errors
     ///
@@ -40,8 +51,13 @@ fn git(worktree: &Path, args: &[&str]) -> io::Result<String> {
 }
 
 impl BranchDiff for SystemBranchDiff {
+    fn fetch(&self, main: &Path) -> io::Result<()> {
+        Worktrees::new(default_shell(), main)
+            .fetch_origin()
+            .map_err(|error| io::Error::other(error.to_string()))
+    }
+
     fn added_files(&self, worktree: &Path, base: &str, folder: &str) -> io::Result<Vec<String>> {
-        git(worktree, &["fetch", "origin", base])?;
         let range = format!("origin/{base}...HEAD");
         let out = git(
             worktree,
@@ -62,6 +78,8 @@ impl BranchDiff for SystemBranchDiff {
 #[derive(Debug, Default)]
 pub struct FakeBranchDiff {
     added: RefCell<BTreeMap<PathBuf, Result<Vec<String>, String>>>,
+    fetched: RefCell<Vec<PathBuf>>,
+    fetch_failure: RefCell<Option<String>>,
 }
 
 impl FakeBranchDiff {
@@ -79,6 +97,17 @@ impl FakeBranchDiff {
         );
     }
 
+    /// Makes every fetch fail with `message`.
+    pub fn fail_fetch(&self, message: &str) {
+        *self.fetch_failure.borrow_mut() = Some(message.to_owned());
+    }
+
+    /// The main checkouts fetched so far, in order.
+    #[must_use]
+    pub fn fetched(&self) -> Vec<PathBuf> {
+        self.fetched.borrow().clone()
+    }
+
     /// Makes the read of `worktree` fail with `message`.
     pub fn fail(&self, worktree: &Path, message: &str) {
         self.added
@@ -88,6 +117,14 @@ impl FakeBranchDiff {
 }
 
 impl BranchDiff for FakeBranchDiff {
+    fn fetch(&self, main: &Path) -> io::Result<()> {
+        self.fetched.borrow_mut().push(main.to_path_buf());
+        match self.fetch_failure.borrow().as_ref() {
+            Some(message) => Err(io::Error::other(message.clone())),
+            None => Ok(()),
+        }
+    }
+
     fn added_files(&self, worktree: &Path, _base: &str, folder: &str) -> io::Result<Vec<String>> {
         match self.added.borrow().get(worktree) {
             Some(Ok(files)) => Ok(files

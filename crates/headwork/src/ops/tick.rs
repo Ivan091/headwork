@@ -6,7 +6,7 @@
 //! grace, runaway writers) is enforcement and runs only with `hooks.enforce`; in shadow mode the tick reports each as
 //! a `shadow` finding and acts on none. A finding that stands is logged once and cleared when it ends.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Result, bail};
@@ -490,11 +490,41 @@ impl<'b> Run<'_, 'b> {
     /// pane once, records whether its branch adds a store migration and who holds the epic's one (`epic-migration-second`),
     /// and keeps `epic-merged-early` for a part merged while a dependency was not done.
     fn integration_parts(&mut self) -> Result<()> {
-        for part in self.store.live_parts_of_integration_epics()? {
+        let parts = self.store.live_parts_of_integration_epics()?;
+        self.fetch_part_projects(&parts)?;
+        for part in parts {
             if let Err(error) = self.integration_part(&part) {
                 self.error(
                     &format!("integration-part:{}", part.name),
                     Some(part.task),
+                    &format!("{error:#}"),
+                )?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Fetches `origin` once for each project that has a live part and a migrations folder, before the parts are checked; a
+    /// failed fetch is recorded once for the project, and the parts are read against what is there.
+    fn fetch_part_projects(&mut self, parts: &[IntegrationPart]) -> Result<()> {
+        let mut fetched = BTreeSet::new();
+        for part in parts {
+            let task = self.store.task(part.task)?;
+            let Some(project) = self
+                .env()
+                .config
+                .project(task.project())
+                .filter(|project| project.migrations.is_some())
+            else {
+                continue;
+            };
+            if !fetched.insert(task.project().to_string()) {
+                continue;
+            }
+            if let Err(error) = self.t.branches.fetch(Path::new(&project.main)) {
+                self.error(
+                    &format!("integration-fetch:{}", task.project()),
+                    None,
                     &format!("{error:#}"),
                 )?;
             }

@@ -3806,6 +3806,40 @@ mod integration_epics {
     }
 
     #[test]
+    fn origin_is_fetched_once_per_project_and_a_failed_fetch_is_recorded_once() {
+        let mut w = world_extra(
+            false,
+            10,
+            "migrations = \"db/migrations\"
+",
+        );
+        let epic = epic(&mut w);
+        let dep = child(&mut w, epic, "dependency");
+        let (first, _) = part(&mut w, epic, "first", dep);
+        part(&mut w, epic, "second", dep);
+        let first_dir = PathBuf::from(w.store.worktree_of(first.id).unwrap().unwrap().path);
+        w.branches.add(&first_dir, &["db/migrations/0001_a.sql"]);
+        w.branches.fail_fetch("network is down");
+        run_tick(&mut w);
+        assert_eq!(w.branches.fetched().len(), 1, "once for the project");
+        assert_eq!(
+            w.store.open_finding_keys(FindingId::TickError).unwrap(),
+            ["tick-error:integration-fetch:demo"]
+        );
+        assert!(
+            w.store.task_base(first.id).unwrap().unwrap().adds_migration,
+            "the read goes on with what is there"
+        );
+        w.branches.fail_fetch("network is still down");
+        run_tick(&mut w);
+        assert_eq!(
+            w.store.open_finding_keys(FindingId::TickError).unwrap(),
+            ["tick-error:integration-fetch:demo"],
+            "the same finding stands"
+        );
+    }
+
+    #[test]
     fn a_part_merged_before_its_dependency_is_done_is_a_standing_finding() {
         let mut w = world();
         let epic = epic(&mut w);
