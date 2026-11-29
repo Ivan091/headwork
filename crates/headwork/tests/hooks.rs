@@ -5666,6 +5666,40 @@ Q1. Which?
 }
 
 #[test]
+fn an_explorer_without_open_questions_or_a_report_file_may_ask_backlog_at_once() {
+    let mut w = world_of(
+        "enforce = true
+{EXPLORE}"
+            .replace("{EXPLORE}", EXPLORE)
+            .as_str(),
+        "",
+        false,
+        "explore",
+    );
+    w.start();
+    w.post("PushNotification", &json!({}));
+    let ask = || ask_input(&["Add it (Recommended)", "Skip it"], "Backlog");
+    assert_eq!(
+        w.pre("AskUserQuestion", &ask()).exit,
+        0,
+        "no report file yet"
+    );
+    let notes = w.dir.path().join("notes");
+    std::fs::create_dir_all(&notes).unwrap();
+    std::fs::write(
+        notes.join("report.md"),
+        "# Report
+
+no open questions remain
+
+## Backlog candidates
+",
+    )
+    .unwrap();
+    assert_eq!(w.pre("AskUserQuestion", &ask()).exit, 0, "no such heading");
+}
+
+#[test]
 fn an_explorer_adds_plain_items_only_never_an_epic_a_parent_or_a_dependency() {
     let mut w = explore_world();
     w.start();
