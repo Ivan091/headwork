@@ -162,8 +162,18 @@ pub fn integration_brief(
 /// The part starts from `origin/<base>` and its pull request targets `epic_branch`; when it starts early on dependency
 /// `#N`'s branch (`early_on`), it waits for `#N` to be done before it merges and rebases onto `origin/<epic_branch>` when
 /// told.
+///
+/// The epic branch stays off the default branch until the integration child, so a part whose dependencies `outside` the epic
+/// are done is told to fetch and merge `origin/<default_branch>` into its branch before it starts: its pull request then
+/// brings their code into the epic branch.
 #[must_use]
-pub fn branch_section(base: &str, epic_branch: &str, early_on: Option<(i64, &str)>) -> String {
+pub fn branch_section(
+    base: &str,
+    epic_branch: &str,
+    early_on: Option<(i64, &str)>,
+    default_branch: &str,
+    outside: &[i64],
+) -> String {
     let mut out = format!(
         "## Branch\n\n\
          - Your branch starts from `origin/{base}`.\n\
@@ -177,6 +187,16 @@ pub fn branch_section(base: &str, epic_branch: &str, early_on: Option<(i64, &str
             "- You started on #{dep}'s branch `{branch}` before #{dep}'s review ended. Do not merge until #{dep} is done: \
              headwork refuses `gh pr merge` until then. When #{dep} merges you will be told to rebase onto \
              `origin/{epic_branch}` (it then holds #{dep}'s commits and fixes) and push with `--force-with-lease`."
+        );
+    }
+    if !outside.is_empty() {
+        let _infallible = writeln!(
+            out,
+            "- Before you start, run `git fetch` and `git merge origin/{default_branch}` into your branch: {deps} \
+             outside the epic {verb} done and merged into `{default_branch}`, which the epic branch does not hold yet. Your \
+             pull request then brings that code into `{epic_branch}`.",
+            deps = ids(outside),
+            verb = if outside.len() == 1 { "is" } else { "are" },
         );
     }
     out.push_str(

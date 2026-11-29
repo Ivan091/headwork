@@ -1482,3 +1482,23 @@ fn a_re_planned_child_holds_the_integration_child_again_and_a_second_plan_finish
         "no second integration child"
     );
 }
+
+#[test]
+fn a_part_whose_dependency_outside_the_epic_is_done_is_told_to_merge_the_default_branch() {
+    let mut rig = integration_world();
+    let outside = rig.add("Outside work", &ItemShape::default());
+    let finish = BacklogMove::new(Target::Done, BacklogActor::User, Actor::User, true);
+    rig.store.move_backlog_item(outside, &finish).unwrap();
+    let epic = rig.epic("Sand epic");
+    let inside = rig.child(epic, "Inside piece", &[]);
+    let part = rig.child(epic, "Dependent piece", &[outside]);
+    rig.pump();
+    let brief = World::brief_of(&rig.task_of(part).unwrap());
+    assert!(
+        brief.contains("git fetch` and `git merge origin/master`")
+            && brief.contains(&format!("#{outside} outside the epic is done")),
+        "{brief}"
+    );
+    let plain = World::brief_of(&rig.task_of(inside).unwrap());
+    assert!(!plain.contains("git merge"), "{plain}");
+}

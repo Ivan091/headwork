@@ -887,10 +887,20 @@ fn prepare(
             });
         } else {
             let early_on = part.dep_item.map(|dep| (dep, part.branch.as_str()));
+            let outside = done_outside_epic(store, epic, child)?;
+            let default = if outside.is_empty() {
+                String::new()
+            } else {
+                let project = env
+                    .config
+                    .project(&project)
+                    .ok_or_else(|| anyhow!("`{project}` is not a project headwork runs"))?;
+                env.project_worktrees(project).default_branch()?
+            };
             brief = format!(
                 "{}\n\n{}",
                 brief.trim_end(),
-                branch_section(&part.branch, &row.branch, early_on)
+                branch_section(&part.branch, &row.branch, early_on, &default, &outside)
             );
         }
     }
@@ -900,6 +910,19 @@ fn prepare(
         explore,
         part,
     })
+}
+
+/// The dependencies of `child` that are done and not children of `epic`: their code is in the default branch, not on the
+/// epic branch.
+fn done_outside_epic(store: &Store, epic: &BacklogItem, child: &BacklogItem) -> Result<Vec<i64>> {
+    let mut outside = Vec::new();
+    for &id in &child.deps {
+        let dep = store.backlog_item(id)?;
+        if dep.parent != Some(epic.id) && dep.draft.status.kind() == ItemStatus::Done {
+            outside.push(id);
+        }
+    }
+    Ok(outside)
 }
 
 /// Where the part `child` of `epic` starts, when the epic has an integration branch and the child is not `explore`: the
