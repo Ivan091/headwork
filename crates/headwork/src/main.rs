@@ -1701,22 +1701,13 @@ fn dash_command(
     keep_token: bool,
     out: &mut impl Write,
 ) -> Result<ExitCode> {
-    use headwork::ops::dash_write::{OpenTarget, Writes, open_target, saved_token, starting_token};
+    use headwork::ops::dash_write::{Writes, open_target, saved_token, starting_token};
     let home = Home::locate()?;
     home.open_store()?;
     if open && headwork::ops::dash::is_serving(port) {
         let target = open_target(home.root(), port);
         headwork::ops::dash::open_in_browser(target.url());
-        match &target {
-            OpenTarget::Writable(url) => {
-                writeln!(out, "port {port} is already served; opened {url}")?;
-            }
-            OpenTarget::ReadOnly(url) => writeln!(
-                out,
-                "port {port} is already served; opened {url}, read only: no token is saved for port {port}. \
-                 For a writable page, stop that server and run `headwork dash --open` again."
-            )?,
-        }
+        writeln!(out, "{}", target.message(port))?;
         return Ok(ExitCode::SUCCESS);
     }
     let options = headwork::ops::dash::DashOptions {

@@ -153,7 +153,8 @@ pub fn token_file(home: &Path, port: u16) -> PathBuf {
     home.join(format!("{TOKEN_FILE_PREFIX}{port}"))
 }
 
-/// Saves the token of the server on `port` ([`token_file`]), whole or not at all.
+/// Saves the token of the server on `port` ([`token_file`]), whole or not at all; a failed save also removes the file a
+/// server before it left, so `headwork dash --open` never pairs this server with an old token.
 ///
 /// It is written beside the file and renamed over it. On Unix the file is created readable by the user alone (0600); on
 /// Windows it inherits the home folder's access list, which in the user's profile admits the user, the system and
@@ -182,6 +183,7 @@ pub fn save_token(home: &Path, port: u16, token: &Token) -> Result<()> {
         .and_then(|()| std::fs::rename(&temp, &file));
     if let Err(error) = written {
         std::fs::remove_file(&temp).ok();
+        std::fs::remove_file(&file).ok();
         return Err(error).with_context(|| format!("writing {}", file.display()));
     }
     Ok(())
@@ -214,6 +216,17 @@ pub enum OpenTarget {
 }
 
 impl OpenTarget {
+    /// The line `headwork dash --open` prints for a server already running on `port`.
+    #[must_use]
+    pub fn message(&self, port: u16) -> String {
+        match self {
+            Self::Writable(url) => format!("port {port} is already served; opened {url}"),
+            Self::ReadOnly(url) => format!(
+                "port {port} is already served; opened {url}, read only: no token is saved for port {port}.                  For a writable page, stop that server and run `headwork dash --open` again."
+            ),
+        }
+    }
+
     /// The address to open.
     #[must_use]
     pub fn url(&self) -> &str {
@@ -714,13 +727,15 @@ pub fn run(store: &mut Store, env: &Env<'_>, action: &WriteAction) -> WriteAnswe
     WriteAnswer { status, body }
 }
 
-/// The status of a failed op, fail safe: the first cause in `error`'s chain that is classified decides.
+/// The status of a failed op: the first cause in `error`'s chain that is classified decides.
 ///
-/// A [`StoreError`] is a refusal (409) or broken data or infrastructure (500), each variant named, so a new variant
-/// needs a decision. An I/O, JSON or config error, or an error of an adapter (terminal host, process, git host, notes,
+/// A [`StoreError`] is a refusal (409) or broken data or infrastructure (500), each variant named, so a new store variant
+/// needs a decision: that part fails safe. An I/O, JSON or config error, or an error of an adapter (terminal host, process, git host, notes,
 /// trust, worktree, gate, release, timed run), is 500. An error with no classified cause is a refusal (409): the ops
 /// raise their own refusals as plain messages (`bail!`), and every infrastructure failure they meet reaches them as one
-/// of the typed errors above, which they keep as the cause under their context.
+/// of the typed errors above, which they keep as the cause under their context. The default is 409 rather than 500
+/// because a plain message cannot be told apart from an unknown error type through `anyhow`: defaulting to 500 would
+/// report every guard refusal of the ops as a server fault. An error type of a crate not listed here is the gap.
 #[must_use]
 pub fn failure_status(error: &anyhow::Error) -> u16 {
     error.chain().find_map(cause_status).unwrap_or(409)
@@ -741,7 +756,8 @@ fn cause_status(cause: &(dyn std::error::Error + 'static)) -> Option<u16> {
         || cause.is::<WorktreeError>()
         || cause.is::<GateError>()
         || cause.is::<ReleaseError>()
-        || cause.is::<TimedError>();
+        || cause.is::<TimedError>()
+        || cause.is::<toml::de::Error>();
     broken.then_some(500)
 }
 
@@ -1477,6 +1493,55 @@ mod tests {
         assert!(
             matches!(open_target(dir.path(), 8742), OpenTarget::ReadOnly(_)),
             "a broken file opens the read-only page"
+        );
+    }
+
+    #[test]
+    fn a_failed_save_leaves_no_old_token_for_the_port() {
+        let dir = tempfile::tempdir().unwrap();
+        save_token(dir.path(), 8740, &Token::random()).unwrap();
+        let blocked = dir.path().join(format!(
+            "{TOKEN_FILE_PREFIX}8740.{}.tmp",
+            std::process::id()
+        ));
+        std::fs::create_dir(&blocked).unwrap();
+        assert!(
+            save_token(dir.path(), 8740, &Token::random()).is_err(),
+            "the temporary file cannot be written"
+        );
+        assert_eq!(
+            saved_token(dir.path(), 8740),
+            None,
+            "the old server's token is gone"
+        );
+        assert!(
+            matches!(open_target(dir.path(), 8740), OpenTarget::ReadOnly(_)),
+            "so --open opens the read-only page"
+        );
+    }
+
+    #[test]
+    fn the_open_message_says_when_the_page_is_read_only_and_how_to_get_a_writable_one() {
+        let writable = OpenTarget::Writable("http://127.0.0.1:8740/#t=x".to_owned()).message(8740);
+        assert_eq!(
+            writable, "port 8740 is already served; opened http://127.0.0.1:8740/#t=x",
+            "writable"
+        );
+        let read_only = OpenTarget::ReadOnly("http://127.0.0.1:8740/".to_owned()).message(8740);
+        assert!(
+            read_only.contains("read only: no token is saved for port 8740")
+                && read_only.contains("stop that server and run `headwork dash --open` again"),
+            "{read_only}"
+        );
+    }
+
+    #[test]
+    fn a_config_parse_error_is_500() {
+        let parse = toml::from_str::<toml::Value>("= broken").unwrap_err();
+        assert_eq!(
+            failure_status(&anyhow::Error::from(parse).context("loading config")),
+            500,
+            "toml"
         );
     }
 
