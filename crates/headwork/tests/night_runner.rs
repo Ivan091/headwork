@@ -1,4 +1,4 @@
-//! The night runner (`docs/decisions/2026-11-29-night-list.md`) against a temporary home, the fake host and an in-process
+//! The night runner (the night list decision in `docs/decisions`) against a temporary home, the fake host and an in-process
 //! store: a pump starts the flagged, analyzed items only while night is on, up to `[night] max_running`, and a start that
 //! fails clears the flag.
 
