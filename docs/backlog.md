@@ -692,12 +692,12 @@ The request of a respawned plain item and of a runner child is built by one func
 `ops/epic/runner.rs`): the planned kind, model and review level over the fallbacks (a child's defaults; a plain item's
 old task), one flag decision for a planned review (`planned by the epic explorer`) and a free slug.
 
-## 15. Ideas and analysis (idea flow F1)
+## 15. Ideas and analysis (idea flow F1, F2)
 
 Design: `S:/Code/notes/kanban-idea-flow-proposal-2026-11-28.md`, sections 2, 3, 6 and 11, with the user's answers at its
 end (Q1: every idea goes through Analyze first; Q5: no limit on analyzers, no `[analysis]` config key). Decisions:
-`docs/decisions/2026-11-29-idea-flow-f1.md`. No store migration: every fact below is a column that exists or an event the
-store already logs. F2 (the analyzer's own `analysis_*` tools) and the dashboard columns come later.
+`docs/decisions/2026-11-29-idea-flow-f1.md` and `docs/decisions/2026-11-29-idea-flow-f2.md`. No store migration: every fact
+below is a column that exists or an event the store already logs. The dashboard columns come later.
 
 ### Stages and their stored facts
 
@@ -705,7 +705,7 @@ store already logs. F2 (the analyzer's own `analysis_*` tools) and the dashboard
 |---|---|
 | Idea | `backlog`, never analyzed: no `backlog-moved` event of kind `analysis` names it |
 | Analyze | `in_progress`, linked to its analyzer by a move of kind `analyze` (`MoveVia::Analyze`); the analyzer's `tasks.epic_id` is the item |
-| Review | `blocked` (`decision`, note `analysis ready: task <name> ended`), moved there by a move of kind `analysis` |
+| Review | `blocked` (`decision`, note `analysis ready: <verdict>` from `analysis_finish`, or `analysis ready: task <name> ended` after a forced close), moved there by a move of kind `analysis` |
 | Ready (parked) | `backlog`, analyzed: moved back by a move of kind `later`, or analyzed before and reopened |
 | Started | `in_progress`, linked to the task spawned from the stored plan, or (an epic) run by the epic runner |
 
@@ -723,7 +723,7 @@ the event stays in the log, so a later, a text edit, a cancel and a reopen all k
 | `plain` | a move on its own: the CLI, the tools |
 | `spawn` | a spawn that links a task in the same operation: `spawn --backlog`, the MCP `spawn` with `backlog`, a resume respawn, a start from the stored plan |
 | `analyze` | `backlog analyze`: the analyzer's spawn and link |
-| `analysis` | the analysis is ready: headwork at the analyzer's end (F2: the analyzer itself) |
+| `analysis` | the analysis is ready: the analyzer's `analysis_finish`, or headwork at the analyzer's end (a forced close) |
 
 ### Guard rows
 
@@ -732,7 +732,7 @@ the event stays in the log, so a later, a text edit, a cancel and a reopen all k
 | `backlog`; `blocked` (`decision`, `task_lost`, `partial`) | `in_progress` with `via analyze` | user, orchestrator; refused with `TaskWorks` while a live task is linked, `NoProject`, `Dependencies` as a start | `analyze` (links the analyzer) |
 | `backlog` (never analyzed) | `in_progress` with `via plain` | user, orchestrator: refused, `NotAnalyzed` ("it was never analyzed: run `backlog analyze` first, or spawn a task for it with `spawn --backlog`") | |
 | `backlog` | `in_progress` with `via spawn`, or by headwork | as section 10 | `start` |
-| `in_progress` | `blocked` (`decision`) with `via analysis` | headwork when the ending task is the one linked to it (`linked_to_actor`), a worker on its own item (F2) | `analysis` (ends the link) |
+| `in_progress` | `blocked` (`decision`) with `via analysis` | headwork when the ending task is the one linked to it (`linked_to_actor`), the analyzer on its own item (`analysis_finish`) | `analysis` (ends the link) |
 | `blocked` (`decision`) by an analysis (`MoveFacts::analysis_block`: the newest move into the block is of kind `analysis`, `Store::analysis_blocked`) | `backlog` | user, orchestrator; refused with `TaskWorks` while a live task is linked; any other `decision` block (the runner's churn block, a worker's or a hand block) is `NotAllowed` | `later` (ends the link) |
 
 Any other actor or starting status with `via analyze` is `NotAllowed`, and so is a block with `via analysis` that is not
@@ -757,17 +757,64 @@ item that has no parent), spawned through `ops::epic::spawn_with_brief` (the bri
 the spawn, then `spawn_linked`). Its brief (`core::backlog::analysis_brief`) has the goal line `Analyze backlog item #<id>
 (<project>): <text>`, the item's notes, the user's words, a `Writes:` line naming the plan file
 `<first brief_writable root>/ideas/<id>-<first words>.md` (`ops::epic::IDEAS_DIR`, `plan_file_name`), and says: analysis
-only, read only on code; a previous analysis may be in the file (update it); the file's fixed headings `## Summary`,
-`## Verdict` (`single`, `epic: N children`, `reject`), `## Estimate`, `## Questions` (at most 5), then free sections; for an
-epic, plan its children with `plan_add` as an epic explorer does, never `plan_finish`; for a plain item, the plan file
-alone; send it with `SendUserFile`; finish with `done`.
+only, read only on code; a previous analysis may be in the file (update it); `analysis_finish` writes the fixed headings
+and the analyzer writes free sections; one task: `analysis_brief`; several: `analysis_split`, then `plan_add` and
+`plan_depend`, never `plan_finish`; not worth doing: verdict `reject`; then `analysis_finish`, commit and push the plan file,
+`SendUserFile`, one line to the orchestrator, `done` (refused before `analysis_finish`); no `Backlog` or `Close` ask.
 
 An analyzer is told from a P4 epic explorer (which also records its epic on its task) by the event that linked it: a
 `backlog-moved` of kind `analyze` with `task` = the analyzer (`Store::is_analyzer`). The `plan_*` tools reach only an
-explorer whose recorded item is an epic (`ops::epic::explored_epic`), so an analyzer of a plain item never sees them and
-`plan_finish` never finishes a plain item; its rules get the report section, not the epic one.
+explorer whose recorded item is an epic (`ops::epic::explored_epic`), so an analyzer of a plain item never sees them until
+`analysis_split` and `plan_finish` never finishes a plain item. An analyzer's rules get the section `## You analyze an idea`
+of `rules/explorer.md` instead of the report and epic sections, before and after the split (`Card::analyzer`).
+
+### The analyzer's tools (F2)
+
+`ANALYSIS_TOOLS` (`ops/mcp.rs`, worker role) are listed for every analyzer (`ops::analysis::Analyzer::of`: an explorer whose
+recorded item it was linked to by a move of kind `analyze`), and each call is checked against the item: it acts only while
+the item is under analysis, `in_progress` and linked to the calling task; otherwise it is refused naming the item's status
+(an analysis block: "its analysis is already finished and waits for the user's review"). Any other task is refused ("an
+analyzer's tool").
+
+| Tool | What it does |
+|---|---|
+| `analysis_brief` `{brief, kind?, model?, review?}` | stores a plain item's plan for a single-task verdict through the same edit as `plan_edit` (`edit_for`, the analyzer's task on the event), under `plan_add`'s checks (`PlanFields::checked`: no `Writes:` line; `plannable` in the item's project); kind `code` when absent. Refused for an epic ("plan its children with `plan_add`") |
+| `analysis_split` `{}` | `Store::make_epic`: the item becomes an epic once and never back; a stored brief stays. The `plan_*` tools reach the analyzer from then on |
+| `analysis_finish` `{summary, verdict, estimate, questions?}` | checks the report (`core::backlog::AnalysisReport`: summary and estimate not empty, at most 5 questions, none empty, no `## ` line) and the verdict (`check_verdict`), writes the plan file, then blocks the item `decision` with the note `analysis ready: <verdict line>` by a `Worker` move `via analysis`, and exports. Returns the item, the verdict line, the plan file, the new status and `next` ("commit and push the plan file, send it with SendUserFile, then call `done`") |
+
+Verdict checks (`core::backlog::check_verdict` on the item's kind, whether a brief that is not empty is stored, and its
+children not cancelled): `single` needs a plain item with a stored brief ("call `analysis_brief` first"; an epic: "it is an
+epic: verdict `epic` or `reject`"), `epic` needs an epic ("call `analysis_split` first") with at least one child not
+cancelled ("add children with `plan_add`"), `reject` always fits. The verdict line is `single`, `epic: N children` or
+`reject`.
+
+The plan file is the first path on the `Writes:` line of the analyzer's own brief (`tasks.brief_path`), else
+`ops::epic::analysis_path`. `core::backlog::render_plan` keeps any text before the first `## ` line (a `# title`), then writes
+`## Summary`, `## Verdict`, `## Estimate` and `## Questions` (a numbered list, or `none`) in that order, then every other
+`## ` section of the file in its order; older copies of the four (headings matched without regard to case) are dropped, and
+rendering its own output again changes nothing. The file is written before the block, so a retry after a failed block is
+harmless.
+
+`plan_finish` is refused for an analyzer while its item is under analysis ("an analyzer never finishes the plan: the user
+reviews it"), and so is `item_block` on that item (the block for review is `analysis_finish`'s).
+
+The lifecycle guard `analysis-unfinished` (`Refusal::AnalysisUnfinished`, the fact `analysis_unfinished` of `FinishFacts`
+and `CloseFacts`, from `Store::analysis_unfinished`: the task is the analyzer of an item linked to it that is `in_progress`)
+refuses the analyzer's own `done` and `headwork close <name>` (`ops::close::own_steps`) and the tick's merged-grace close
+until `analysis_finish` blocked the item. There is no `partial` escape. A force close by the user or the orchestrator stays
+unguarded, and the analyzer's end then puts the item in Review as below.
+
+### Re-analysis
+
+`backlog analyze` of an item whose plan file exists reads it and passes its fixed sections (`core::backlog::previous_digest`)
+into the brief (`AnalysisBrief::previous`): a section `## The previous analysis` names the plan file, says the item's stored
+brief or its children (`plan_list`) are still there to update, not to add again, and quotes the digest; the user's note is
+then titled `## The user's answers and words`.
 
 ### The analyzer's end
+
+After `analysis_finish` the item is blocked and no longer linked, so the analyzer's end moves it no more. The table below is
+the fallback for an analyzer that ends without it (a forced close, or a merge before the call).
 
 `task_ended` uses `on_analyzer_end` for an in-progress item whose linked ending task is its analyzer: `merged` or
 `closed`, whatever the outcome, block it `decision` with the note `analysis ready: task <name> ended`
@@ -791,7 +838,7 @@ for the user's start. A worker's `done` with `partial` still blocks the item `pa
 `backlog start` (`backlog_start`) on an analyzed item in the backlog (after a later) does the same as a start from Review:
 an epic moves to `in_progress` with no explorer (its plan exists) and the pump runs; a plain item spawns from its plan. An
 epic's child is refused (`#N belongs to epic #P: its runner starts it once the epic is started`). A plain item spawns
-from its stored plan, else the kind's defaults and a generic brief until F2 writes the plan: `planned_request` (the epic
+from its stored plan, else (no `analysis_brief` stored) the kind's defaults and a generic brief: `planned_request` (the epic
 runner's request builder) with the planned kind (`code` when unset), model and review level, slug
 `item-<id>-<first words>` (`core::backlog::item_slug`), no epic recorded, the stored brief or, when it is empty,
 `core::backlog::item_brief` (its text, notes and the analysis file to read first), through `runner_brief`. The analysis
@@ -807,8 +854,8 @@ it as "its analyzer was lost; re-analyze it" (`NotRespawned::Reanalyze`).
 `Store::make_epic(id, actor_task, by)` makes an item an epic once and never back, in one transaction: the pure guard
 `core::backlog::check_make_epic` allows it only for a plain item (`ItemKind::Item`) with no parent, `in_progress`, whose
 acting task is its analyzer, and refuses with a named reason otherwise (`AlreadyEpic`, `Child`, `NotUnderAnalysis`,
-`NotItsAnalyzer`); it logs `backlog-kind` (`item`, `from: "item"`, `to: "epic"`, `task`). No CLI or tool calls it in F1;
-F2's `analysis_split` will.
+`NotItsAnalyzer`); it logs `backlog-kind` (`item`, `from: "item"`, `to: "epic"`, `task`). The analyzer's `analysis_split`
+calls it.
 
 ### CLI and tools
 
