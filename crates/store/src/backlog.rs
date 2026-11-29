@@ -75,7 +75,7 @@ const TODAY: &str = "date('now', 'localtime')";
 
 pub(crate) const COLUMNS: &str = "t.id, t.project, t.section, t.text, t.notes, t.status, t.owner, t.added, t.not_before, t.due, \
                        t.done_on, t.done_note, t.task_id, k.project, k.slug, k.state, t.position, t.blocked_reason, \
-                       t.blocked_note, t.status_before_block, t.kind, t.parent_id";
+                       t.blocked_note, t.status_before_block, t.kind, t.parent_id, t.night_ok";
 
 /// Which items to list; an absent field matches everything.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -88,6 +88,8 @@ pub struct BacklogFilter {
     pub statuses: Vec<ItemStatus>,
     /// Only the children of this epic.
     pub epic: Option<i64>,
+    /// Only the items with the night flag.
+    pub night: bool,
 }
 
 /// An item blocked `task_lost`, with the task it lost.
@@ -201,6 +203,8 @@ pub struct BacklogEdit {
     pub added: Option<BacklogDate>,
     /// The brief, task kind, model and review level to set; a field that is `None` stays.
     pub plan: ItemPlan,
+    /// The new night flag.
+    pub night_ok: Option<bool>,
 }
 
 /// What an import did, or would do.
@@ -244,6 +248,7 @@ pub(crate) struct RawBacklogItem {
     position: i64,
     kind: String,
     parent: Option<i64>,
+    night_ok: bool,
 }
 
 impl RawBacklogItem {
@@ -268,6 +273,7 @@ impl RawBacklogItem {
             position: row.get(16)?,
             kind: row.get(20)?,
             parent: row.get(21)?,
+            night_ok: row.get(22)?,
         })
     }
 
@@ -301,6 +307,7 @@ impl RawBacklogItem {
             kind: self.kind.parse()?,
             parent: self.parent,
             deps: Vec::new(),
+            night_ok: self.night_ok,
             draft: BacklogDraft {
                 project: self.project,
                 section: self.section,
@@ -1132,13 +1139,15 @@ impl Store {
         let mut statement = self.conn.prepare(&format!(
             "SELECT {COLUMNS} FROM backlog_items t LEFT JOIN tasks k ON k.id = t.task_id
              WHERE (?1 IS NULL OR t.project = ?1) AND (?2 IS NULL OR t.owner = ?2) AND (?3 IS NULL OR t.parent_id = ?3)
+               AND (?4 = 0 OR t.night_ok = 1)
              ORDER BY t.position, t.id"
         ))?;
         let rows = statement.query_map(
             params![
                 filter.project,
                 filter.owner.map(BacklogOwner::as_str),
-                filter.epic
+                filter.epic,
+                filter.night
             ],
             RawBacklogItem::read,
         )?;
@@ -1150,6 +1159,23 @@ impl Store {
             }
         }
         Ok(items)
+    }
+
+    /// Clears an item's night flag and logs `backlog-edited`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError::UnknownBacklogItem`] when there is none, or a write error.
+    pub fn clear_night_ok(&mut self, id: i64, actor: Actor) -> Result<(), StoreError> {
+        let tx = self.conn.transaction()?;
+        tx.execute(
+            &format!("UPDATE backlog_items SET night_ok = 0, updated_at = {NOW} WHERE id = ?1"),
+            params![id],
+        )?;
+        let item = load(&tx, id)?;
+        event(&tx, actor, None, EVENT_BACKLOG_EDITED, &item)?;
+        tx.commit()?;
+        Ok(())
     }
 
     /// Adds an item last and logs `backlog-added`; `actor` moves it as [`BacklogActor::from_actor`] says, never as an
@@ -1462,6 +1488,14 @@ impl Store {
             ),
             params![id, plan.brief, plan.task_kind, plan.model, plan.review],
         )?;
+        if let Some(night_ok) = edit.night_ok {
+            tx.execute(
+                &format!(
+                    "UPDATE backlog_items SET night_ok = ?2, updated_at = {NOW} WHERE id = ?1"
+                ),
+                params![id, night_ok],
+            )?;
+        }
         let item = load(&tx, id)?;
         event(&tx, actor, task, EVENT_BACKLOG_EDITED, &item)?;
         tx.commit()?;

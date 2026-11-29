@@ -480,6 +480,7 @@ mod tests {
             kind: crate::backlog::ItemKind::Item,
             parent: None,
             deps: Vec::new(),
+            night_ok: false,
             draft: BacklogDraft {
                 project: "demo".to_owned(),
                 section: None,

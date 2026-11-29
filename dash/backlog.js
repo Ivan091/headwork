@@ -186,6 +186,9 @@
     if (analyzed.has(item.id)) {
       chips.append(make("span", "chip analyzed", "analyzed"));
     }
+    if (item.night_ok) {
+      chips.append(make("span", "chip", "night"));
+    }
     if (item.kind === "epic") {
       chips.append(make("span", "chip", "epic"));
     }

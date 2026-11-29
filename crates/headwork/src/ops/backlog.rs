@@ -1503,6 +1503,7 @@ pub fn list(
     status: Option<&str>,
     state: Option<&str>,
     epic: Option<i64>,
+    night: bool,
 ) -> Result<Vec<BacklogItem>> {
     let statuses = match (status, state) {
         (Some(word), _) => statuses(word)?,
@@ -1514,6 +1515,7 @@ pub fn list(
         owner,
         statuses,
         epic,
+        night,
     })?)
 }
 

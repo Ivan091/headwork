@@ -1266,3 +1266,49 @@ fn the_cli_analyze_reports_each_item_in_text_and_json_and_later_parks_an_item_in
         "an item in the backlog is not parked"
     );
 }
+
+#[test]
+fn the_cli_flags_an_item_for_the_night_lists_the_flagged_and_switches_night() {
+    let m = Machine::new(false);
+    m.ok(&["backlog", "add", "me-sim", "Overnight work"]);
+    m.ok(&["backlog", "add", "me-sim", "Daytime work"]);
+    let edited = m.ok(&["backlog", "edit", "1", "--night", "on"]);
+    assert!(edited.contains("night"), "{edited}");
+    let listed = m.ok(&["backlog", "list", "--night"]);
+    assert!(
+        listed.contains("Overnight work") && listed.contains("night"),
+        "{listed}"
+    );
+    assert!(!listed.contains("Daytime work"), "{listed}");
+    let json: serde_json::Value =
+        serde_json::from_str(&m.ok(&["backlog", "list", "--json"])).unwrap();
+    assert_eq!(json[0]["night_ok"], serde_json::json!(true), "{json}");
+    assert_eq!(json[1]["night_ok"], serde_json::json!(false), "{json}");
+    m.ok(&["backlog", "edit", "1", "--night", "off"]);
+    assert!(
+        m.ok(&["backlog", "list", "--night"])
+            .contains("no matching"),
+        "off clears it"
+    );
+    assert!(
+        !m.run(&["backlog", "edit", "1", "--night", "maybe"])
+            .status
+            .success()
+    );
+
+    let on = m.ok(&["night", "on"]);
+    assert!(
+        on.contains("night is on") && on.contains("switched on until"),
+        "{on}"
+    );
+    let shown: serde_json::Value = serde_json::from_str(&m.ok(&["night", "--json"])).unwrap();
+    assert_eq!(shown["active"], serde_json::json!(true), "{shown}");
+    assert_eq!(shown["by"], "switch", "{shown}");
+    let off = m.ok(&["night", "off"]);
+    assert!(
+        off.contains("night is off") && off.contains("switched off until"),
+        "{off}"
+    );
+    let shown: serde_json::Value = serde_json::from_str(&m.ok(&["night", "--json"])).unwrap();
+    assert_eq!(shown["active"], serde_json::json!(false), "{shown}");
+}

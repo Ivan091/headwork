@@ -129,7 +129,7 @@ headwork backlog cancel <id> [--reason R]
 headwork backlog done <id> [--note N]
 headwork backlog reopen <id>
 headwork backlog retry <id>          # the dashboard's Retry: respawn an item blocked task_lost or partial (section 15)
-headwork backlog edit <id> [--text T] [--project P] [--section S|none] [--owner O] [--not-before D|none] [--due D|none] [--append T]
+headwork backlog edit <id> [--text T] [--project P] [--section S|none] [--owner O] [--not-before D|none] [--due D|none] [--append T] [--night on|off]
 headwork backlog import [--file P] [--dry-run] [--json]
 headwork backlog export [--file P] [--json]
 ```
@@ -1057,3 +1057,31 @@ Store functions are in `crates/store/src/integration.rs`, the pure rules in `cra
 Rework: a finding on a predecessor can invalidate a dependent's work; the rebase notice and the merge hold keep it out of the epic
 branch until the predecessor is done. One large release: a bad final merge breaks the running orchestrator; the integration review
 and the full CI are the guard, and `headwork update --to <tag>` rolls back.
+
+## 17. The night list
+
+Decision: `docs/decisions/2026-11-29-night-list.md`. Migration 0037 adds `backlog_items.night_ok` and the one-row
+`night_switch` table.
+
+A flagged item (`night_ok`) is one the user approved to start overnight without anyone. The flag is set and cleared with
+`backlog edit <id> --night on|off` and the `night_ok` field of `backlog_edit`; `backlog list --night` (the `night` filter
+of `backlog_list`) shows only flagged items, a list line carries the fact `night`, and the JSON carries `night_ok`. It is
+never exported to `backlog.md`. The orchestrator sets it only on the items the user picked in the night fill ask
+(`headwork:grooming`, section 7).
+
+```bash
+headwork night [--json]          # is night on, and why (window or switch, until when)
+headwork night on | off          # hold night on, or off for one night, until the next [night] until_hour
+```
+
+Night is on inside the local window from `[night] from_hour` (default 23) to `[night] until_hour` (default 7; equal hours
+turn the window off), or while the switch says so; a switch in force wins over the window. While night is on and the machine
+is in `normal` mode, `spawn::pump` (queue, then the night runner, then the epic runner; so the tick, `headwork queue`, a
+close's finish and resume all run it) starts ready flagged items in id order while fewer than `[night] max_running`
+(default 3, 0 for no limit) flagged items are `in_progress`. Ready: top-level, owner agent, analyzed, past `not_before`,
+in a project headwork runs, and in `backlog` or in Review (the flag approves the analysis). A plain item spawns from its
+plan as `backlog start` does; an epic moves to `in_progress` and its runner starts its children in the same pass. Worker
+caps, gates and `[watch] many_sessions` apply as to any spawn.
+
+Events: `night-started` (`item`, `task`) per start; `night-start-failed` (`item`, `error`) when a start fails, which also
+clears the item's flag so it is tried once.

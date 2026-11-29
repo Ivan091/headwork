@@ -1233,3 +1233,44 @@ unsettled_fallback = \"discard\"
         "only keep and accept (drop)"
     );
 }
+
+#[test]
+fn night_defaults_parse_and_a_bad_hour_is_refused() {
+    let base = "[machine]\nhost = \"wmux\"\n";
+    let config = Config::parse(base, "minimal").unwrap();
+    assert_eq!(
+        (
+            config.night.from_hour,
+            config.night.until_hour,
+            config.night.max_running
+        ),
+        (23, 7, 3),
+        "defaults"
+    );
+    let set = format!("{base}\n[night]\nfrom_hour = 22\nuntil_hour = 6\nmax_running = 0\n");
+    let config = Config::parse(&set, "set").unwrap();
+    assert_eq!(
+        (
+            config.night.from_hour,
+            config.night.until_hour,
+            config.night.max_running
+        ),
+        (22, 6, 0),
+        "set values"
+    );
+    for (line, key, hour) in [
+        ("from_hour = 24", "from_hour", 24),
+        ("until_hour = 25", "until_hour", 25),
+    ] {
+        let bad = format!("{base}\n[night]\n{line}\n");
+        assert!(
+            matches!(
+                Config::parse(&bad, "bad").unwrap_err(),
+                ConfigError::NightHour { key: k, hour: h } if k == key && h == hour
+            ),
+            "{line}"
+        );
+    }
+    let unknown = format!("{base}\n[night]\nbogus = 1\n");
+    assert!(Config::parse(&unknown, "unknown").is_err(), "unknown key");
+}

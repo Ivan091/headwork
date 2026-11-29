@@ -267,14 +267,18 @@ fn keeps_brief(path: &Path, brief: &str) -> Result<()> {
     Ok(())
 }
 
-/// Runs the queue ([`pump_queue`]), then the epic runner ([`super::epic::run`]), which starts the ready children of the
-/// epics in progress; its starts come back as further lines. The runner never fails the pump.
+/// Runs the queue ([`pump_queue`]), then the night runner and the epic runner.
+///
+/// The night runner ([`super::night::run`]) starts the flagged items while night is on, then the epic runner
+/// ([`super::epic::run`]) starts the ready children of the epics in progress; their starts come back as further lines.
+/// The runners never fail the pump.
 ///
 /// # Errors
 ///
 /// Fails only when the store fails.
 pub fn pump(store: &mut Store, env: &Env<'_>) -> Result<Vec<Pumped>> {
     let mut out = pump_queue(store, env)?;
+    out.extend(super::night::run(store, env));
     out.extend(super::epic::run(store, env));
     Ok(out)
 }

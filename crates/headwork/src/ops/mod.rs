@@ -32,6 +32,7 @@ pub mod leftovers;
 pub mod lost;
 pub mod mcp;
 pub mod migrate;
+pub mod night;
 pub mod park;
 pub mod place;
 pub mod prs;
