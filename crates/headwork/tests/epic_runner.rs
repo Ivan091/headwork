@@ -1508,6 +1508,15 @@ fn origin_git(rig: &World, args: &[&str]) -> String {
     String::from_utf8_lossy(&output.stdout).trim().to_owned()
 }
 
+fn out_of(dir: &Path, args: &[&str]) -> String {
+    let output = Command::new("git")
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .unwrap();
+    String::from_utf8_lossy(&output.stdout).trim().to_owned()
+}
+
 fn master_commit(rig: &World, file: &str, text: &str) -> String {
     let main = rig.dir.path().join("demo");
     std::fs::write(main.join(file), text).unwrap();
@@ -1555,6 +1564,7 @@ fn a_part_with_a_done_dependency_outside_the_epic_starts_after_the_epic_branch_t
     let synced = rig.events("epic-branch-synced");
     assert_eq!(synced.len(), 1, "{synced:?}");
     assert_eq!(synced[0]["epic"], epic);
+    assert_eq!(synced[0]["children"], serde_json::json!([part]));
     assert_eq!(synced[0]["branch"], branch);
     assert_eq!(
         synced[0]["head"],
@@ -1697,4 +1707,106 @@ fn a_sync_conflict_whose_block_is_refused_is_logged_and_lets_another_part_start(
     assert_eq!(errors[0]["child"], part);
     rig.pump();
     assert_eq!(rig.events("epic-runner-error").len(), 1, "logged once");
+    db.execute_batch("DROP TRIGGER refuse_block;").unwrap();
+    rig.pump();
+    let status = rig.status(part);
+    assert_eq!(
+        status.block().map(|block| block.reason),
+        Some(BlockReason::Decision),
+        "the refused block is retried on the next pass: {status:?}"
+    );
+    assert_eq!(
+        rig.events("epic-runner-error").len(),
+        1,
+        "still logged once"
+    );
+}
+
+#[test]
+fn a_failed_sync_logs_the_epic_error_once_holds_only_the_part_that_needs_it_and_starts_the_others()
+{
+    let mut rig = integration_world();
+    let (epic, part, _) = outside_done_part(&mut rig, true);
+    let free = rig.child(epic, "Free piece", &[]);
+    master_commit(&rig, "from_master.txt", "master moved");
+    let hook = rig.dir.path().join("origin.git/hooks/pre-receive");
+    std::fs::write(
+        &hook,
+        "#!/bin/sh
+echo rejected >&2
+exit 1
+",
+    )
+    .unwrap();
+    rig.pump();
+    assert_eq!(
+        rig.status(part),
+        BacklogStatus::Backlog,
+        "held for the next pass"
+    );
+    assert_eq!(
+        rig.status(free),
+        BacklogStatus::InProgress,
+        "the others start"
+    );
+    let errors = rig.events("epic-runner-error");
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert_eq!(errors[0]["epic"], epic);
+    assert!(errors[0]["child"].is_null(), "{errors:?}");
+    assert_eq!(rig.events("epic-branch-synced").len(), 0);
+    rig.pump();
+    assert_eq!(rig.events("epic-runner-error").len(), 1, "logged once");
+    assert_eq!(rig.status(part), BacklogStatus::Backlog);
+    std::fs::remove_file(&hook).unwrap();
+    rig.pump();
+    assert_eq!(
+        rig.status(part),
+        BacklogStatus::InProgress,
+        "retried once it works"
+    );
+    assert_eq!(rig.events("epic-branch-synced").len(), 1);
+}
+
+#[test]
+fn the_sync_scratch_worktree_sits_beside_the_main_checkout_and_is_removed() {
+    let mut rig = integration_world();
+    let (_, part, _) = outside_done_part(&mut rig, true);
+    master_commit(&rig, "from_master.txt", "master moved");
+    rig.pump();
+    assert_eq!(rig.status(part), BacklogStatus::InProgress);
+    let listed = out_of(
+        &rig.dir.path().join("demo"),
+        &["worktree", "list", "--porcelain"],
+    );
+    assert!(!listed.contains("epic-sync"), "{listed}");
+    assert!(!rig.dir.path().join("demo-epic-sync-1").exists());
+}
+
+#[test]
+fn a_part_whose_outside_dependency_waits_in_an_unmerged_epic_is_skipped_once_until_that_epic_is_done()
+ {
+    let mut rig = integration_world();
+    let other = rig.epic("Other epic");
+    let other_part = rig.child(other, "Other piece", &[]);
+    rig.store
+        .record_epic_branch(other, "demo", "epic-other")
+        .unwrap();
+    let finish = BacklogMove::new(Target::Done, BacklogActor::User, Actor::User, true);
+    rig.store.move_backlog_item(other_part, &finish).unwrap();
+    let epic = rig.epic("Sand epic");
+    let part = rig.child(epic, "Dependent piece", &[other_part]);
+    rig.pump();
+    assert_eq!(rig.status(part), BacklogStatus::Backlog);
+    let skipped = rig.events("epic-child-skipped");
+    assert_eq!(skipped.len(), 1, "{skipped:?}");
+    assert_eq!(skipped[0]["item"], part);
+    assert_eq!(
+        skipped[0]["reason"],
+        format!("waits for #{other_part} to reach the default branch")
+    );
+    rig.pump();
+    assert_eq!(rig.events("epic-child-skipped").len(), 1, "logged once");
+    rig.store.move_backlog_item(other, &finish).unwrap();
+    rig.pump();
+    assert_eq!(rig.status(part), BacklogStatus::InProgress);
 }

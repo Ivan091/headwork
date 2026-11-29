@@ -9,10 +9,11 @@ use anyhow::{Context, Result, anyhow, bail};
 use headwork_adapters::branches::SyncedBranch;
 use headwork_core::backlog::{
     BacklogActor, BacklogDraft, BacklogItem, BacklogOwner, BacklogStatus, BlockReason,
-    BranchProgress, ChildBrief, EpicLimits, EpicStep, INTEGRATION_REVIEW_REASON, IntegrationFacts,
-    ItemKind, ItemStatus, MoveVia, ReplanBrief, ReplanTrigger, Target, becomes_integration,
-    block_note_from_error, branch_section, child_brief, child_refusal, child_slug,
-    epic_branch_name, epic_step, replan_brief, replan_stuck_note, runner_brief,
+    BranchProgress, ChildBrief, ChildDep, EpicFacts, EpicLimits, EpicStep,
+    INTEGRATION_REVIEW_REASON, IntegrationFacts, ItemKind, ItemStatus, MoveVia, ReplanBrief,
+    ReplanTrigger, Start, Target, becomes_integration, block_note_from_error, branch_section,
+    child_brief, child_refusal, child_slug, epic_branch_name, epic_step, replan_brief,
+    replan_stuck_note, runner_brief,
 };
 use headwork_core::flags::review_from_number;
 use headwork_core::{
@@ -41,8 +42,8 @@ pub const EVENT_CHILD_SKIPPED: &str = "epic-child-skipped";
 /// The event of a pass that started nothing because `[watch] many_sessions` left no room (`reason`, `live`, `limit`).
 pub const EVENT_HELD: &str = "epic-held";
 
-/// The event of an epic branch that took the default branch before a part with a done dependency outside the epic started
-/// (`epic`, `child`, `branch`, `default`, `head`).
+/// The event of an epic branch that took the default branch before the parts with a done dependency outside the epic started
+/// (`epic`, `children`, `branch`, `default`, `head`).
 pub const EVENT_BRANCH_SYNCED: &str = "epic-branch-synced";
 
 /// Why a review planned for a child was chosen, in its spawn's flag decision.
@@ -253,7 +254,16 @@ fn run_epic(
                 if integration && parts {
                     ensure_epic_branch(store, env, epic)?;
                 }
-                for start in starts {
+                let needing = needing_sync(&facts, &starts);
+                let dropped = if integration && !needing.is_empty() {
+                    sync_epic_branch(store, env, epic, &needing, failed)
+                } else {
+                    Vec::new()
+                };
+                for start in starts
+                    .into_iter()
+                    .filter(|start| !dropped.contains(&start.child))
+                {
                     let held =
                         start_child(store, env, epic, (start.child, start.early_on), out, failed)?;
                     if held && let Some(left) = state.room.as_mut() {
@@ -409,9 +419,6 @@ fn start_child(
     out: &mut Vec<Pumped>,
     failed: &mut bool,
 ) -> Result<bool> {
-    if !sync_epic_branch(store, env, epic, id, failed)? {
-        return Ok(false);
-    }
     let max_parallel = env.config.epics.max_parallel;
     let claim = match &early_on {
         None => store.claim_epic_child(id, max_parallel, env.actor)?,
@@ -470,41 +477,75 @@ fn sync_conflict_note(default: &str) -> String {
     format!("epic branch could not take {default}: merge conflict")
 }
 
-/// Before part `id` of integration epic `epic` starts: when a dependency of it outside the epic is done, merges
-/// `origin/<default branch>` into `origin/<epic branch>` unless it is an ancestor already, pushes it (never forced) and
-/// logs `epic-branch-synced`. Returns `false` and blocks the child `decision` when the merge conflicts (a refused or failed block is
-/// logged, never returned): the merge is aborted, the epic branch is unchanged and nothing starts for the child.
-/// A part with no done dependency outside the epic, an explore child, the integration child and an epic without a branch sync nothing.
+/// The planned plain starts of a part that needs the epic branch to take the default branch first: a child that is not
+/// `explore` with a done dependency outside the epic that reached the default branch ([`ChildDep::reached_default`]).
+fn needing_sync(facts: &EpicFacts, starts: &[Start]) -> Vec<i64> {
+    starts
+        .iter()
+        .filter(|start| start.early_on.is_none())
+        .filter(|start| facts.integration_item != Some(start.child))
+        .filter_map(|start| facts.children.iter().find(|child| child.id == start.child))
+        .filter(|child| !child.explore && child.deps.iter().any(ChildDep::reached_default))
+        .map(|child| child.id)
+        .collect()
+}
+
+/// Before the parts `needing` of integration epic `epic` start, once for the epic: merges `origin/<default branch>` into
+/// `origin/<epic branch>` unless it is an ancestor already, pushes it (never forced) and logs `epic-branch-synced`. Returns
+/// the children that may not start in this pass, all of `needing` when the sync did not happen.
 ///
-/// # Errors
-///
-/// Fails when the project is not one headwork runs, or git or the store fails.
+/// An error of any step (the project, the fetch, a git step, the push) never propagates: it is logged as
+/// `epic-runner-error` with the epic and no child, once until the epic has a pass without one, and the pass goes on with
+/// the starts that need no sync. A merge conflict blocks each child `decision` ([`MoveVia::EpicSync`]); the epic branch is
+/// unchanged, a block that is refused or fails is logged with the child, and the child is tried again in the next pass.
 fn sync_epic_branch(
     store: &mut Store,
     env: &Env<'_>,
     epic: &BacklogItem,
-    id: i64,
+    needing: &[i64],
     failed: &mut bool,
-) -> Result<bool> {
-    let Some(row) = store.epic_branch(epic.id)? else {
-        return Ok(true);
-    };
-    let child = store.backlog_item(id)?;
-    let plan = store.backlog_plan(id)?;
-    if row.integration_item == Some(id)
-        || plan.task_kind.as_deref() == Some(EXPLORE_KIND)
-        || done_outside_epic(store, epic, &child)?.is_empty()
-    {
-        return Ok(true);
+) -> Vec<i64> {
+    match try_sync(store, env, epic, needing) {
+        Ok(Some(default)) => {
+            for &id in needing {
+                block_on_conflict(store, env, epic.id, id, &default, failed);
+            }
+            needing.to_vec()
+        }
+        Ok(None) => Vec::new(),
+        Err(error) => {
+            log_error(
+                store,
+                env,
+                Some(epic.id),
+                None,
+                &format!("{error:#}"),
+                failed,
+            );
+            needing.to_vec()
+        }
     }
-    let project = ProjectName::new(child.draft.project.as_str())
+}
+
+/// Runs the sync of `epic`'s branch; returns the default branch's name when the merge conflicted, else `None`.
+fn try_sync(
+    store: &Store,
+    env: &Env<'_>,
+    epic: &BacklogItem,
+    needing: &[i64],
+) -> Result<Option<String>> {
+    let row = store
+        .epic_branch(epic.id)?
+        .ok_or_else(|| anyhow!("epic #{} has no integration branch", epic.id))?;
+    let project = ProjectName::new(epic.draft.project.as_str())
         .ok()
         .and_then(|name| env.config.project(&name))
-        .ok_or_else(|| anyhow!("`{}` is not a project headwork runs", child.draft.project))?;
+        .ok_or_else(|| anyhow!("`{}` is not a project headwork runs", epic.draft.project))?;
     let worktrees = env.project_worktrees(project);
+    let scratch = env.project_worktree_dir(project, &format!("epic-sync-{}", epic.id))?;
     let default = worktrees.default_branch()?;
     let synced = worktrees
-        .sync_branch_with_default(&row.branch, &default, &std::env::temp_dir())
+        .sync_branch_with_default(&row.branch, &default, &scratch)
         .with_context(|| {
             format!(
                 "merging origin/{default} into the integration branch `{}` of epic #{}",
@@ -512,7 +553,7 @@ fn sync_epic_branch(
             )
         })?;
     match synced {
-        SyncedBranch::Current => Ok(true),
+        SyncedBranch::Current => Ok(None),
         SyncedBranch::Merged(head) => {
             store.append_event(
                 env.actor,
@@ -521,38 +562,48 @@ fn sync_epic_branch(
                 EVENT_BRANCH_SYNCED,
                 &serde_json::json!({
                     "epic": epic.id,
-                    "child": id,
+                    "children": needing,
                     "branch": row.branch,
                     "default": default,
                     "head": head,
                 }),
             )?;
-            Ok(true)
+            Ok(None)
         }
-        SyncedBranch::Conflict => {
-            let block = BacklogMove::new(
-                Target::Blocked {
-                    reason: BlockReason::Decision,
-                    note: Some(sync_conflict_note(&default)),
-                },
-                BacklogActor::Headwork,
-                env.actor,
-                true,
-            )
-            .with_via(MoveVia::EpicSync);
-            match store.move_backlog_item(id, &block) {
-                Ok(_) => drop(export_after(store, env)),
-                Err(error) => log_error(
-                    store,
-                    env,
-                    Some(epic.id),
-                    Some(id),
-                    &format!("blocking #{id} on the sync conflict failed: {error}"),
-                    failed,
-                ),
-            }
-            Ok(false)
-        }
+        SyncedBranch::Conflict => Ok(Some(default)),
+    }
+}
+
+/// Blocks child `id` `decision` because its epic branch could not take `default`; a refused or failed block is logged with
+/// the child and left for the next pass.
+fn block_on_conflict(
+    store: &mut Store,
+    env: &Env<'_>,
+    epic: i64,
+    id: i64,
+    default: &str,
+    failed: &mut bool,
+) {
+    let block = BacklogMove::new(
+        Target::Blocked {
+            reason: BlockReason::Decision,
+            note: Some(sync_conflict_note(default)),
+        },
+        BacklogActor::Headwork,
+        env.actor,
+        true,
+    )
+    .with_via(MoveVia::EpicSync);
+    match store.move_backlog_item(id, &block) {
+        Ok(_) => drop(export_after(store, env)),
+        Err(error) => log_error(
+            store,
+            env,
+            Some(epic),
+            Some(id),
+            &format!("blocking #{id} on the sync conflict failed: {error}"),
+            failed,
+        ),
     }
 }
 
@@ -1007,19 +1058,6 @@ fn prepare(
         explore,
         part,
     })
-}
-
-/// The dependencies of `child` that are done and not children of `epic`: their code is in the default branch, not on the
-/// epic branch.
-fn done_outside_epic(store: &Store, epic: &BacklogItem, child: &BacklogItem) -> Result<Vec<i64>> {
-    let mut outside = Vec::new();
-    for &id in &child.deps {
-        let dep = store.backlog_item(id)?;
-        if dep.parent != Some(epic.id) && dep.draft.status.kind() == ItemStatus::Done {
-            outside.push(id);
-        }
-    }
-    Ok(outside)
 }
 
 /// Where the part `child` of `epic` starts, when the epic has an integration branch and the child is not `explore`: the

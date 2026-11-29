@@ -5,7 +5,6 @@
 
 use std::path::Path;
 use std::process::Command;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::worktree::{WorktreeError, Worktrees};
 
@@ -107,12 +106,14 @@ impl Worktrees {
     }
 
     /// Brings `origin/<default>` into `origin/<branch>` when it is not an ancestor of it: after a fetch, the merge is made in
-    /// a temporary detached worktree under `scratch`, pushed to `<branch>` (never forced) and the worktree removed. A merge
-    /// that conflicts is aborted and leaves `origin` as it was.
+    /// a detached worktree at `scratch`, pushed to `<branch>` (never forced) and the worktree removed, whatever the outcome.
+    /// A merge that conflicts is aborted and leaves `origin` as it was. The merge commit takes the identity of the
+    /// checkout's own git config.
     ///
     /// # Errors
     ///
-    /// Returns a [`WorktreeError`] when the fetch, a git step other than a conflicting merge, or the push fails.
+    /// Returns a [`WorktreeError`] when the fetch, a git step other than a conflicting merge (a missing committer identity
+    /// among them), or the push fails, or `scratch` is in the way.
     pub fn sync_branch_with_default(
         &self,
         branch: &str,
@@ -124,13 +125,14 @@ impl Worktrees {
         if self.succeeds(&["merge-base", "--is-ancestor", &upstream, &remote])? {
             return Ok(SyncedBranch::Current);
         }
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |elapsed| elapsed.as_nanos());
-        let path = scratch.join(format!("headwork-epic-sync-{}-{nanos}", std::process::id()));
-        let shown = path.to_string_lossy().into_owned();
+        let shown = scratch.to_string_lossy().replace('\\', "/");
+        if scratch.exists() {
+            drop(self.remove_detached(&shown));
+            drop(self.prune());
+        }
         self.add_detached(&shown, &remote)?;
-        let merged = self.merge_and_push(&path, &upstream, branch);
+        let path = scratch;
+        let merged = self.merge_and_push(path, &upstream, branch);
         drop(self.remove_detached(&shown));
         drop(self.prune());
         merged
@@ -146,8 +148,7 @@ impl Worktrees {
             Command::new("git")
                 .arg("-C")
                 .arg(path)
-                .args(["merge", "--no-edit", upstream])
-                .envs(IDENTITY),
+                .args(["merge", "--no-edit", upstream]),
             &format!("git merge --no-edit {upstream}"),
         );
         if let Err(error) = merge {
@@ -188,11 +189,3 @@ impl Worktrees {
         Ok(SyncedBranch::Merged(head))
     }
 }
-
-/// The identity of the merge commit headwork makes on an epic branch.
-const IDENTITY: [(&str, &str); 4] = [
-    ("GIT_AUTHOR_NAME", "headwork"),
-    ("GIT_AUTHOR_EMAIL", "headwork@users.noreply.github.com"),
-    ("GIT_COMMITTER_NAME", "headwork"),
-    ("GIT_COMMITTER_EMAIL", "headwork@users.noreply.github.com"),
-];
