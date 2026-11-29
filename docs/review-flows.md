@@ -193,7 +193,9 @@ a `command` node (run `scripts/check.sh` in the review worktree) and a `gate` no
   level's pushback, the target (base and head commit, the worktree path, the changed files), the focus, and for an
   `each` node the findings of its group. The reviewer rules forbid adding anything else, so reviewers do not anchor on
   each other or on the reviewer lead's opinion.
-- Re-checks and the second round are new subagents too, given the finding, the lead's resolution and the new diff.
+- Re-checks and the second round are new subagents too. One re-check subagent serves a whole `review_resolve` call: it is
+  given every finding of the call, the lead's resolution of each and the new diff, and returns one verdict per finding
+  (the same batching as verify, `docs/decisions/2026-11-29-batched-rechecks.md`).
   A second round's prompt names its scope: only the fix commits and the direct callers of what they changed.
 
 ## 7. Store: migration 0019
@@ -263,7 +265,7 @@ from; a review never delivers with a ready node).
 | `review_node_done {node, item?, findings[] or verdict or verdicts[]}` | reviewer lead | stores a plain node's findings, or a verify instance's `verdict` (one finding) or `verdicts` (`[{id, verdict}]`, every finding of its `checks` once, none outside, never both); a malformed one is refused with the shape, and so is a plain node a narrowed round leaves out or an `each` item (also a failed one) that names no group |
 | `review_deliver {summary}` | reviewer lead | refused while a node is ready or running (`review-nodes-open`); returns the findings numbered (confirmed and plausible only after a verify stage, within the floor and the caps of section 13), the `listed` ones (below the floor or over a cap, with the reason) to pass on for information only, and the implementing lead's address, for the reviewer lead to send with `SendMessage` |
 | `review_resolve {items: [{id, fixed or disputed, note}]}` | implementing lead | one entry per open finding; refused while one is missing or the fixes are uncommitted; pins the new `head_sha` and returns the reviewer lead's address, for a `SendMessage` that wakes it |
-| `review_verdict {items: [{id, fix accepted or rejected, dispute accepted or kept}]}` | reviewer lead | the re-check, from fresh subagents; a kept dispute at `unsettled = "ask"` makes the review `asking` |
+| `review_verdict {items: [{id, fix accepted or rejected, dispute accepted or kept}]}` | reviewer lead | the re-check, one verdict per finding from one batched subagent; a kept dispute at `unsettled = "ask"` makes the review `asking` |
 | `review_finish {}` | reviewer lead | refused while a finding is open, a round is due, or an ask waits; closes the review, then the part closes itself |
 
 Rules:
@@ -388,6 +390,9 @@ diff. Three changes:
   file across nodes (`docs/decisions/2026-11-27-batched-verify.md`). The instance's `item` is the group's smallest
   finding id, `review_next` lists its members as `checks`, and its prompt lists every finding and asks for one verdict
   each, judged on its own. A group of one keeps the one-finding prompt.
+- **Batched re-checks.** The reviewer lead re-checks the answers of one `review_resolve` call with a single subagent that
+  returns a verdict for each finding, instead of one subagent per finding; `review_verdict` still takes every answer at
+  once.
 - **Fix-scoped later rounds.** In a flow with an `every_round` node at the level (the `code` flow marks
   `correctness`), a later round runs the `every_round` nodes, the plain nodes that had an `important` finding fixed in
   the previous round (delivered and fixed, the fix accepted or awaiting its verdict: the same definition that makes the
