@@ -232,7 +232,9 @@ The idea flow's buttons (`docs/backlog.md`, section 15; phase F3 of the proposal
 
 A write answers 200 with the op's change (`results` per item for analyze and cancel, 200 when at least one item was done);
 409 with the guard's or op's text when it is refused; 500 when the store, the disk, the config or the terminal host failed,
-a spawn after the move failed, or a task was spawned and runs unlinked (the body still holds the change, and `error` says what failed); 400 for a body that does not
+a spawn after the move failed, a pane could not be opened, or a task was spawned and runs unlinked (for analyze and
+re-analyze an item whose analyzer could not be spawned at all is that item's `refused` in `results`, so a batch where none
+started answers 409 whatever the cause) (the body still holds the change, and `error` says what failed); 400 for a body that does not
 parse, has an unknown field or passes a limit (100 ids, 2,000 characters per text, 20 notes or answers); 413 for a body
 over 16 KiB; 403 or 415 when it is not admitted.
 
@@ -269,8 +271,8 @@ item; an update's restart waits for the write in flight and keeps new ones out),
 loads the config, and runs the same `ops::backlog` function as the CLI with actor user, then logs a `dash-write` event
 (`{action, items, status, error?, warning?, refused?}`), so the event log tells a dashboard write from a CLI one, refused
 or not. A request refused before admission (403, 413, 415, 400) writes nothing, not even an event, so a hostile page
-cannot fill the store; an admitted write that fails before its op runs, because the home, the config, the store or the
-terminal host cannot be opened, answers 500 without an event, since the store it would log to may be what failed. The
+cannot fill the store; an admitted write that fails before its op runs, because the home, the config, the store, the
+terminal host or the headwork program cannot be found or opened, answers 500 without an event, since the store it would log to may be what failed. The
 server sends a write's response before it releases the lock, and an update's restart takes the lock before it exits. No route reaches a task other than through those ops: a start or retry spawns the item's
 task, an analyze its analyzer, and a cancel drops the item's own live task first, as `backlog cancel` does.
 

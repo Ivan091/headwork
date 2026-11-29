@@ -995,15 +995,16 @@ fn handle(
             content_type: content_type.as_deref(),
             token: token.as_deref(),
         };
-        let (written, held) = writes.answer_held(path, &headers, port, request.as_reader());
-        let reply = Answer::json(written.status, &written.body);
-        let mut response =
-            tiny_http::Response::from_data(reply.body).with_status_code(reply.status);
-        for header in security_headers(reply.content_type) {
-            response.add_header(header);
-        }
-        drop(request.respond(response));
-        drop(held);
+        let written = writes.answer_held(path, &headers, port, request.as_reader());
+        dash_write::respond_then_release(written, |written| {
+            let reply = Answer::json(written.status, &written.body);
+            let mut response =
+                tiny_http::Response::from_data(reply.body).with_status_code(reply.status);
+            for header in security_headers(reply.content_type) {
+                response.add_header(header);
+            }
+            drop(request.respond(response));
+        });
         return;
     } else {
         answer(db, &found)

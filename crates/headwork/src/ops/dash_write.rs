@@ -28,6 +28,7 @@ use serde::{Deserialize, Serialize};
 use super::Env;
 use super::backlog::{self, AddRequest, AnalyzeResult, Change};
 use super::resume_backlog::{self, Retried};
+use super::spawn::{Outcome, Pumped};
 use crate::home::Home;
 
 /// The header that carries the token.
@@ -627,8 +628,10 @@ pub struct ItemOutcome {
     pub refused: Option<String>,
 }
 
-/// What a write answers: its HTTP status (200 done; 409 refused by the guard or an op; 500 when the store, the disk or a
-/// spawn failed, or a task was spawned and not linked) and its JSON body.
+/// What a write answers: its HTTP status and its JSON body.
+///
+/// The status is 200 done; 409 refused by the guard or an op; 500 when the store, the disk or a spawn failed, a pane could
+/// not be opened, or a task was spawned and not linked.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WriteAnswer {
     /// The HTTP status.
@@ -769,60 +772,71 @@ fn act(store: &mut Store, env: &Env<'_>, action: &WriteAction) -> Result<WriteAn
 
 /// A change that moved its item but whose spawn failed, or whose task runs unlinked, answers 500 with the change and why.
 fn changed(change: &Change) -> WriteAnswer {
-    let unlinked = change
-        .spawned
-        .as_ref()
-        .and_then(|started| started.unlinked.clone());
-    let mut answer = WriteAnswer {
-        status: 200,
-        body: serde_json::to_value(change).unwrap_or_default(),
-    };
-    if let Some(why) = change.spawn_failed.clone().or(unlinked) {
-        answer.status = 500;
-        answer.body["error"] = serde_json::Value::String(why);
+    let mut problems: Vec<String> = change.spawn_failed.iter().cloned().collect();
+    if let Some(started) = &change.spawned {
+        problems.extend(started.unlinked.iter().cloned());
+        problems.extend(failed_starts(&started.queue));
     }
-    answer
+    problems.extend(failed_starts(&change.queue));
+    with_problems(
+        serde_json::to_value(change).unwrap_or_default(),
+        200,
+        &problems,
+    )
 }
 
 fn retried(retried: &Retried) -> WriteAnswer {
-    let mut answer = WriteAnswer {
-        status: 200,
-        body: serde_json::to_value(retried).unwrap_or_default(),
-    };
-    if !retried.notes.is_empty() {
-        answer.status = 500;
-        answer.body["error"] = serde_json::Value::String(retried.notes.join("; "));
+    let mut problems = retried.notes.clone();
+    problems.extend(failed_starts(&retried.queue));
+    with_problems(
+        serde_json::to_value(retried).unwrap_or_default(),
+        200,
+        &problems,
+    )
+}
+
+/// The queued tasks whose pane could not be opened (the task is `failed`), one line each.
+fn failed_starts(queue: &[Pumped]) -> Vec<String> {
+    queue
+        .iter()
+        .filter_map(|pumped| match &pumped.outcome {
+            Outcome::Failed { error } => Some(format!(
+                "{}: the pane could not be opened: {error}",
+                pumped.name
+            )),
+            Outcome::Started { .. } | Outcome::Waiting { .. } => None,
+        })
+        .collect()
+}
+
+/// `body` answered with `status`, or 500 with the problems as its `error` when there are any.
+fn with_problems(mut body: serde_json::Value, status: u16, problems: &[String]) -> WriteAnswer {
+    if problems.is_empty() {
+        return WriteAnswer { status, body };
     }
-    answer
+    body["error"] = serde_json::Value::String(problems.join("; "));
+    WriteAnswer { status: 500, body }
 }
 
 fn analyzed(results: &[AnalyzeResult]) -> WriteAnswer {
     let any = results.iter().any(|result| result.spawned.is_some());
-    let unlinked: Vec<String> = results
-        .iter()
-        .filter_map(|result| result.spawned.as_ref()?.unlinked.clone())
-        .collect();
-    let notes: Vec<String> = results
-        .iter()
-        .filter_map(|result| {
-            let started = result.spawned.as_ref()?;
-            let why = started.note_failed.as_ref()?;
-            Some(format!("#{}: the note was not added: {why}", result.item))
-        })
-        .collect();
+    let mut problems = Vec::new();
+    let mut notes = Vec::new();
+    for result in results {
+        let Some(started) = &result.spawned else {
+            continue;
+        };
+        problems.extend(started.unlinked.iter().cloned());
+        problems.extend(failed_starts(&started.queue));
+        if let Some(why) = &started.note_failed {
+            notes.push(format!("#{}: the note was not added: {why}", result.item));
+        }
+    }
     let mut body = serde_json::json!({ "results": results });
     if !notes.is_empty() {
         body["warning"] = serde_json::Value::String(notes.join("; "));
     }
-    let status = if !unlinked.is_empty() {
-        body["error"] = serde_json::Value::String(unlinked.join("; "));
-        500
-    } else if any {
-        200
-    } else {
-        409
-    };
-    WriteAnswer { status, body }
+    with_problems(body, if any { 200 } else { 409 }, &problems)
 }
 
 fn done(value: &impl Serialize) -> Result<WriteAnswer> {
@@ -862,6 +876,12 @@ impl Writes {
     #[must_use]
     pub fn home(&self) -> &Path {
         &self.home
+    }
+
+    /// Whether a write holds the lock now.
+    #[must_use]
+    pub fn busy(&self) -> bool {
+        self.lock.try_lock().is_err()
     }
 
     /// Waits for the write in flight, if any, and keeps every other write out while the guard lives.
@@ -929,6 +949,17 @@ impl Writes {
         };
         Ok(run(&mut store, &env, action))
     }
+}
+
+/// Sends a write's answer through `respond`, then releases the write lock it ran under, in that order, so an update's
+/// restart (which takes the lock) never cuts a finished write's response.
+pub fn respond_then_release(
+    written: (WriteAnswer, Option<MutexGuard<'_, ()>>),
+    respond: impl FnOnce(WriteAnswer),
+) {
+    let (answer, held) = written;
+    respond(answer);
+    drop(held);
 }
 
 /// Restarts the server for a new build once no write runs.
@@ -1489,6 +1520,100 @@ mod tests {
             !exited.load(Ordering::SeqCst),
             "no exit when the replacement did not start"
         );
+    }
+
+    fn failed_pane() -> Pumped {
+        Pumped {
+            name: "demo-task".to_owned(),
+            outcome: Outcome::Failed {
+                error: "wmux is not running".to_owned(),
+            },
+        }
+    }
+
+    #[test]
+    fn a_pane_that_could_not_be_opened_answers_500_on_every_spawning_route() {
+        let start = changed(&Change {
+            spawned: Some(backlog::Started {
+                queue: vec![failed_pane()],
+                ..started(1)
+            }),
+            ..plain_change()
+        });
+        assert_eq!(start.status, 500, "{}", start.body);
+        assert!(
+            start.body["error"]
+                .as_str()
+                .unwrap()
+                .contains("wmux is not running"),
+            "{}",
+            start.body
+        );
+        let pumped = changed(&Change {
+            queue: vec![failed_pane()],
+            ..plain_change()
+        });
+        assert_eq!(pumped.status, 500, "an epic's pump: {}", pumped.body);
+        let waiting = changed(&Change {
+            queue: vec![Pumped {
+                name: "demo-task".to_owned(),
+                outcome: Outcome::Waiting {
+                    reason: "slots full".to_owned(),
+                },
+            }],
+            ..plain_change()
+        });
+        assert_eq!(
+            waiting.status, 200,
+            "a queued task is no failure: {}",
+            waiting.body
+        );
+        let analyze = analyzed(&[AnalyzeResult {
+            item: 4,
+            spawned: Some(backlog::Started {
+                queue: vec![failed_pane()],
+                ..started(4)
+            }),
+            refused: None,
+        }]);
+        assert_eq!(analyze.status, 500, "{}", analyze.body);
+    }
+
+    #[test]
+    fn a_write_is_answered_before_its_lock_is_released() {
+        let dir = tempfile::tempdir().unwrap();
+        let writes = Writes::new(Token::random(), dir.path().to_path_buf());
+        let hex = writes.token().hex();
+        let body = br#"{"project":"demo","text":"x"}"#;
+        let written = writes.answer_held(WritePath::Add, &good(&hex), PORT, &body[..]);
+        let mut held_while_answering = None;
+        respond_then_release(written, |answer| {
+            assert_eq!(
+                answer.status, 500,
+                "no config in an empty home: {}",
+                answer.body
+            );
+            held_while_answering = Some(writes.busy());
+        });
+        assert_eq!(
+            held_while_answering,
+            Some(true),
+            "the response is sent under the lock"
+        );
+        assert!(!writes.busy(), "and the lock is released after it");
+        let refused = writes.answer_held(
+            WritePath::Add,
+            &WriteHeaders {
+                token: None,
+                ..good(&hex)
+            },
+            PORT,
+            &body[..],
+        );
+        respond_then_release(refused, |answer| {
+            assert_eq!(answer.status, 403, "{}", answer.body);
+            assert!(!writes.busy(), "a refused write never takes the lock");
+        });
     }
 
     #[test]
