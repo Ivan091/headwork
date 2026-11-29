@@ -1,0 +1,743 @@
+//! The dashboard write API: each route through `dash_write::run` against the fake host, and the live server over raw HTTP.
+
+#![expect(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    reason = "tests fail loudly on an unexpected error"
+)]
+
+use std::io::{Read, Write};
+use std::net::{IpAddr, Ipv4Addr, TcpStream};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::{Duration, Instant};
+
+use headwork::home::Home;
+use headwork::ops::Env;
+use headwork::ops::backlog::{self, AddRequest};
+use headwork::ops::dash::{self, DashOptions};
+use headwork::ops::dash_write::{
+    self, EVENT_DASH_WRITE, ItemVerb, Token, WriteAction, WriteAnswer, WritePath, Writes,
+};
+use headwork_adapters::host::fake::FakeHost;
+use headwork_core::backlog::{BacklogStatus, BlockReason, ItemStatus};
+use headwork_core::lifecycle::{CleanupFacts, WorktreeEnd};
+use headwork_core::{Actor, Config, Trigger};
+use headwork_store::{BacklogFilter, EventFilter, ItemShape, Store};
+
+struct World {
+    _dir: tempfile::TempDir,
+    home: Home,
+    config: Config,
+    store: Store,
+    host: FakeHost,
+}
+
+fn forward(path: &Path) -> String {
+    path.display().to_string().replace('\\', "/")
+}
+
+fn git(dir: &Path, args: &[&str]) {
+    let status = Command::new("git")
+        .args([
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+            "-c",
+            "commit.gpgsign=false",
+        ])
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .unwrap()
+        .status;
+    assert!(status.success(), "git {args:?}");
+}
+
+fn analysis_world() -> World {
+    let dir = tempfile::tempdir().unwrap();
+    let main = dir.path().join("demo");
+    std::fs::create_dir(&main).unwrap();
+    git(&main, &["init", "-q", "-b", "master"]);
+    git(&main, &["commit", "-q", "--allow-empty", "-m", "init"]);
+    let notes = forward(&dir.path().join("notes"));
+    let text = format!(
+        "[machine]\nhost = \"wmux\"\nmax_workers = 4\n\n[hooks]\nbrief_writable = [\"{notes}\"]\n\n[project.demo]\nmain = \"{}\"\n\
+         worktree_new = \"builtin\"\nworktree_remove = \"builtin\"\nworktree_path = \"{{main}}-{{slug}}\"\n\
+         deliver = \"pr\"\nmerge = \"deliver\"\nallowed_repos = [\"acme/demo\"]\n\n[watch]\nexit_grace_s = 2\n",
+        forward(&main)
+    );
+    let config = Config::parse(&text, "test").unwrap();
+    let home = Home::at(Some(dir.path().join("home")))
+        .unwrap()
+        .with_claude_json(dir.path().join(".claude.json"))
+        .with_claude_dir(dir.path().join(".claude"));
+    std::fs::create_dir_all(home.root()).unwrap();
+    std::fs::write(home.config_path(), &text).unwrap();
+    let mut store = home.open_store().unwrap();
+    store.sync_projects(&config).unwrap();
+    World {
+        _dir: dir,
+        home,
+        config,
+        store,
+        host: FakeHost::new(),
+    }
+}
+
+macro_rules! env {
+    ($w:expr) => {
+        Env {
+            home: &$w.home,
+            config: &$w.config,
+            host: &$w.host,
+            exe: Path::new("S:/bin/headwork.exe"),
+            actor: Actor::User,
+        }
+    };
+}
+
+fn add_item(w: &mut World, text: &str) -> i64 {
+    let env = env!(w);
+    backlog::add(
+        &mut w.store,
+        &env,
+        &AddRequest {
+            project: "demo".to_owned(),
+            text: text.to_owned(),
+            section: None,
+            owner: None,
+            not_before: None,
+            due: None,
+            notes: Vec::new(),
+            shape: ItemShape::default(),
+        },
+    )
+    .unwrap();
+    w.store
+        .backlog_items(&BacklogFilter::default())
+        .unwrap()
+        .last()
+        .unwrap()
+        .id
+}
+
+const fn item_path(id: i64, verb: ItemVerb) -> WritePath {
+    WritePath::Item { id, verb }
+}
+
+fn write(w: &mut World, path: WritePath, action: &WriteAction) -> WriteAnswer {
+    let env = env!(w);
+    dash_write::run(&mut w.store, &env, action, path)
+}
+
+fn item_write(w: &mut World, id: i64, verb: ItemVerb) -> WriteAnswer {
+    write(w, item_path(id, verb), &WriteAction::Item { id, verb })
+}
+
+fn status(w: &World, id: i64) -> BacklogStatus {
+    w.store.backlog_item(id).unwrap().draft.status
+}
+
+fn analyzer_of(answer: &WriteAnswer) -> String {
+    answer.body["results"][0]["spawned"]["task"]
+        .as_str()
+        .unwrap()
+        .to_owned()
+}
+
+fn close_analyzer(w: &mut World, name: &str) {
+    let task = w.store.find_task(name).unwrap().unwrap();
+    w.store
+        .transition(task.id, &Trigger::ForceClose, Actor::Orchestrator)
+        .unwrap();
+    w.store
+        .transition(
+            task.id,
+            &Trigger::Cleaned(CleanupFacts {
+                pane_gone: true,
+                processes_gone: true,
+                worktree: WorktreeEnd::Removed,
+            }),
+            Actor::Tick,
+        )
+        .unwrap();
+}
+
+fn in_review(w: &mut World, text: &str) -> i64 {
+    let id = add_item(w, text);
+    let answer = write(
+        w,
+        WritePath::Analyze,
+        &WriteAction::Analyze {
+            ids: vec![id],
+            note: None,
+        },
+    );
+    assert_eq!(answer.status, 200, "{}", answer.body);
+    let name = analyzer_of(&answer);
+    close_analyzer(w, &name);
+    assert!(w.store.analysis_blocked(id).unwrap(), "{id} is in review");
+    id
+}
+
+fn dash_events(w: &World) -> Vec<serde_json::Value> {
+    w.store
+        .events(EventFilter {
+            task: None,
+            limit: 500,
+        })
+        .unwrap()
+        .into_iter()
+        .filter(|event| event.kind == EVENT_DASH_WRITE)
+        .map(|event| event.data)
+        .collect()
+}
+
+fn last_event(w: &World, action: &str, items: &[i64]) {
+    let events = dash_events(w);
+    let last = events.last().expect("a dash-write event");
+    assert_eq!(last["action"], action, "{last}");
+    assert_eq!(last["items"], serde_json::json!(items), "{last}");
+}
+
+#[test]
+fn add_creates_the_item_and_logs_the_write() {
+    let mut w = analysis_world();
+    let action = WriteAction::Add {
+        project: "demo".to_owned(),
+        text: "A new idea".to_owned(),
+        notes: Vec::new(),
+        section: None,
+    };
+    let answer = write(&mut w, WritePath::Add, &action);
+    assert_eq!(answer.status, 200, "{}", answer.body);
+    let items = w.store.backlog_items(&BacklogFilter::default()).unwrap();
+    assert!(
+        items
+            .iter()
+            .any(|item| item.draft.text.contains("A new idea"))
+    );
+    last_event(&w, "add", &[]);
+    assert_eq!(dash_events(&w)[0]["status"], 200);
+}
+
+#[test]
+fn analyze_spawns_an_analyzer_and_refuses_a_for_you_item() {
+    let mut w = analysis_world();
+    let idea = add_item(&mut w, "Weigh me");
+    let answer = write(
+        &mut w,
+        WritePath::Analyze,
+        &WriteAction::Analyze {
+            ids: vec![idea],
+            note: None,
+        },
+    );
+    assert_eq!(answer.status, 200, "{}", answer.body);
+    assert_eq!(status(&w, idea), BacklogStatus::InProgress);
+    assert!(w.store.find_task(&analyzer_of(&answer)).unwrap().is_some());
+    last_event(&w, "analyze", &[idea]);
+    let mine = add_item(&mut w, "For you: mine");
+    let refused = write(
+        &mut w,
+        WritePath::Analyze,
+        &WriteAction::Analyze {
+            ids: vec![mine],
+            note: None,
+        },
+    );
+    assert_eq!(refused.status, 409, "{}", refused.body);
+    assert!(
+        refused.body["results"][0]["refused"]
+            .as_str()
+            .unwrap()
+            .contains("For you"),
+        "{}",
+        refused.body
+    );
+    last_event(&w, "analyze", &[mine]);
+}
+
+#[test]
+fn start_on_an_idea_never_analyzed_is_refused() {
+    let mut w = analysis_world();
+    let idea = add_item(&mut w, "Never weighed");
+    let answer = item_write(&mut w, idea, ItemVerb::Start);
+    assert_eq!(answer.status, 409, "{}", answer.body);
+    assert!(
+        answer.body["error"]
+            .as_str()
+            .unwrap()
+            .contains("never analyzed"),
+        "{}",
+        answer.body
+    );
+    assert_eq!(status(&w, idea), BacklogStatus::Backlog);
+    let last = dash_events(&w).pop().unwrap();
+    assert_eq!(last["action"], "start", "{last}");
+    assert_eq!(last["status"], 409, "{last}");
+    assert!(
+        last["error"].as_str().unwrap().contains("never analyzed"),
+        "{last}"
+    );
+}
+
+#[test]
+fn start_on_an_item_under_review_unblocks_it_and_spawns_from_the_plan() {
+    let mut w = analysis_world();
+    let id = in_review(&mut w, "Approve it");
+    let answer = item_write(&mut w, id, ItemVerb::Start);
+    assert_eq!(answer.status, 200, "{}", answer.body);
+    assert!(!w.store.analysis_blocked(id).unwrap());
+    assert_eq!(status(&w, id), BacklogStatus::InProgress);
+    let spawned = answer.body.get("spawned").is_some();
+    let failed = answer.body.get("spawn_failed").is_some();
+    assert!(
+        spawned ^ failed,
+        "exactly one of spawned and spawn_failed: {}",
+        answer.body
+    );
+    assert!(
+        spawned,
+        "the plain item spawned from its plan: {}",
+        answer.body
+    );
+    last_event(&w, "start", &[id]);
+}
+
+#[test]
+fn later_parks_an_item_under_review_back_in_the_backlog() {
+    let mut w = analysis_world();
+    let id = in_review(&mut w, "Park me");
+    let answer = item_write(&mut w, id, ItemVerb::Later);
+    assert_eq!(answer.status, 200, "{}", answer.body);
+    assert_eq!(status(&w, id), BacklogStatus::Backlog);
+    last_event(&w, "later", &[id]);
+}
+
+#[test]
+fn reanalyze_with_a_note_spawns_again_and_keeps_the_note() {
+    let mut w = analysis_world();
+    let id = in_review(&mut w, "Look again");
+    let action = WriteAction::Reanalyze {
+        id,
+        note: Some("narrow it to the CLI".to_owned()),
+    };
+    let answer = write(&mut w, item_path(id, ItemVerb::Reanalyze), &action);
+    assert_eq!(answer.status, 200, "{}", answer.body);
+    assert_eq!(status(&w, id), BacklogStatus::InProgress);
+    let notes = format!("{:?}", w.store.backlog_item(id).unwrap().draft.notes);
+    assert!(notes.contains("narrow it to the CLI"), "{notes}");
+    last_event(&w, "reanalyze", &[id]);
+}
+
+#[test]
+fn cancel_reports_each_item_and_answers_409_when_none_was_cancelled() {
+    let mut w = analysis_world();
+    let first = add_item(&mut w, "Cancel me");
+    let second = add_item(&mut w, "Cancelled already");
+    let env = env!(w);
+    backlog::cancel(&mut w.store, &env, second, None).unwrap();
+    let both = WriteAction::Cancel {
+        ids: vec![first, second],
+        reason: Some("not needed".to_owned()),
+    };
+    let answer = write(&mut w, WritePath::Cancel, &both);
+    assert_eq!(answer.status, 200, "{}", answer.body);
+    let results = answer.body["results"].as_array().unwrap();
+    assert_eq!(results.len(), 2, "{}", answer.body);
+    assert!(
+        results[0].get("change").is_some() && results[0].get("refused").is_none(),
+        "{}",
+        answer.body
+    );
+    assert!(
+        results[1].get("refused").is_some() && results[1].get("change").is_none(),
+        "{}",
+        answer.body
+    );
+    assert_eq!(status(&w, first).kind(), ItemStatus::Cancelled);
+    last_event(&w, "cancel", &[first, second]);
+    let only = WriteAction::Cancel {
+        ids: vec![second],
+        reason: None,
+    };
+    let refused = write(&mut w, WritePath::Cancel, &only);
+    assert_eq!(refused.status, 409, "{}", refused.body);
+    assert!(
+        refused.body["results"][0]["refused"].is_string(),
+        "{}",
+        refused.body
+    );
+}
+
+#[test]
+fn retry_respawns_a_lost_item_and_refuses_one_in_the_backlog() {
+    let mut w = analysis_world();
+    let id = add_item(&mut w, "Lose me");
+    let answer = write(
+        &mut w,
+        WritePath::Analyze,
+        &WriteAction::Analyze {
+            ids: vec![id],
+            note: None,
+        },
+    );
+    let name = analyzer_of(&answer);
+    let task = w.store.find_task(&name).unwrap().unwrap();
+    w.store.drop_task(task.id, Actor::Orchestrator).unwrap();
+    assert_eq!(
+        status(&w, id).block().map(|block| block.reason),
+        Some(BlockReason::TaskLost)
+    );
+    let retried = item_write(&mut w, id, ItemVerb::Retry);
+    assert_eq!(retried.status, 200, "{}", retried.body);
+    let spawned = retried.body["spawned"]["task"].as_str().unwrap();
+    assert!(
+        w.store.find_task(spawned).unwrap().is_some(),
+        "{}",
+        retried.body
+    );
+    assert_ne!(spawned, name, "a new task");
+    last_event(&w, "retry", &[id]);
+    let idle = add_item(&mut w, "Just waiting");
+    let refused = item_write(&mut w, idle, ItemVerb::Retry);
+    assert_eq!(refused.status, 409, "{}", refused.body);
+    assert_eq!(status(&w, idle), BacklogStatus::Backlog);
+}
+
+#[test]
+fn unblock_takes_an_event_block_back_to_its_previous_status() {
+    let mut w = analysis_world();
+    let id = add_item(&mut w, "Wait for it");
+    let env = env!(w);
+    backlog::block(
+        &mut w.store,
+        &env,
+        None,
+        id,
+        BlockReason::Event,
+        Some("a release"),
+    )
+    .unwrap();
+    assert_eq!(
+        status(&w, id).block().map(|block| block.reason),
+        Some(BlockReason::Event)
+    );
+    let answer = item_write(&mut w, id, ItemVerb::Unblock);
+    assert_eq!(answer.status, 200, "{}", answer.body);
+    assert_eq!(status(&w, id), BacklogStatus::Backlog);
+    last_event(&w, "unblock", &[id]);
+}
+
+#[test]
+fn reopen_takes_a_done_item_back_to_the_backlog() {
+    let mut w = analysis_world();
+    let id = add_item(&mut w, "Finished");
+    let env = env!(w);
+    backlog::finish(&mut w.store, &env, id, Some("done")).unwrap();
+    assert_eq!(status(&w, id).kind(), ItemStatus::Done);
+    let answer = item_write(&mut w, id, ItemVerb::Reopen);
+    assert_eq!(answer.status, 200, "{}", answer.body);
+    assert_eq!(status(&w, id), BacklogStatus::Backlog);
+    last_event(&w, "reopen", &[id]);
+}
+
+struct Reply {
+    status: u16,
+    head: String,
+    body: String,
+}
+
+fn send(port: u16, request: &[u8]) -> Reply {
+    let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .unwrap();
+    drop(stream.write_all(request));
+    let mut raw = Vec::new();
+    drop(stream.read_to_end(&mut raw));
+    let text = String::from_utf8_lossy(&raw).into_owned();
+    let (head, body) = text.split_once("\r\n\r\n").unwrap_or((&text, ""));
+    let status = head
+        .split_whitespace()
+        .nth(1)
+        .and_then(|code| code.parse().ok())
+        .unwrap_or(0);
+    Reply {
+        status,
+        head: head.to_ascii_lowercase(),
+        body: body.to_owned(),
+    }
+}
+
+type Headers = Vec<(&'static str, String)>;
+
+fn request(method: &str, path: &str, port: u16, extra: &Headers, body: &str) -> Vec<u8> {
+    let mut lines = vec![format!("{method} {path} HTTP/1.1")];
+    if !extra
+        .iter()
+        .any(|(name, _)| name.eq_ignore_ascii_case("host"))
+    {
+        lines.push(format!("Host: 127.0.0.1:{port}"));
+    }
+    lines.extend(extra.iter().map(|(name, value)| format!("{name}: {value}")));
+    lines.push(format!("Content-Length: {}", body.len()));
+    lines.push("Connection: close".to_owned());
+    let text = format!("{}\r\n\r\n{body}", lines.join("\r\n"));
+    text.into_bytes()
+}
+
+fn good(port: u16, token: &str) -> Headers {
+    vec![
+        ("Content-Type", "application/json".to_owned()),
+        ("X-Headwork-Token", token.to_owned()),
+        ("Origin", format!("http://127.0.0.1:{port}")),
+    ]
+}
+
+fn without(mut headers: Headers, name: &str) -> Headers {
+    headers.retain(|(field, _)| !field.eq_ignore_ascii_case(name));
+    headers
+}
+
+fn with(mut headers: Headers, name: &'static str, value: &str) -> Headers {
+    headers.retain(|(field, _)| !field.eq_ignore_ascii_case(name));
+    headers.push((name, value.to_owned()));
+    headers
+}
+
+fn count(db: &Path) -> usize {
+    Store::open_read_only(db)
+        .unwrap()
+        .backlog_items(&BacklogFilter::default())
+        .unwrap()
+        .len()
+}
+
+fn serve_world() -> (World, u16, Token, PathBuf) {
+    let w = analysis_world();
+    let port = {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.local_addr().unwrap().port()
+    };
+    let token = Token::random();
+    let db = w.home.store_path();
+    let options = DashOptions {
+        bind: IpAddr::V4(Ipv4Addr::LOCALHOST),
+        port,
+        db: db.clone(),
+        takeover: false,
+        writes: Writes {
+            token: token.clone(),
+            home: w.home.root().to_path_buf(),
+        },
+    };
+    std::thread::spawn(move || {
+        drop(dash::serve(&options, &mut std::io::sink()));
+    });
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !dash::is_serving(port) {
+        assert!(Instant::now() < deadline, "the server did not start");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    (w, port, token, db)
+}
+
+#[test]
+fn the_live_server_admits_only_a_page_write_and_never_answers_cors() {
+    let (w, port, token, db) = serve_world();
+    let hex = token.hex();
+    let page = send(port, &request("GET", "/", port, &Vec::new(), ""));
+    assert_eq!(page.status, 200, "{}", page.head);
+    assert!(!page.body.contains(&hex), "the page holds no token");
+    let listing = send(port, &request("GET", "/api/backlog", port, &Vec::new(), ""));
+    assert_eq!(listing.status, 200, "{}", listing.head);
+    assert!(
+        !listing.body.contains(&hex),
+        "no GET answer holds the token"
+    );
+    assert!(
+        !page.head.contains("access-control-allow-origin"),
+        "{}",
+        page.head
+    );
+    assert_eq!(dash_write::saved_token(w.home.root()), Some(token));
+    assert_eq!(
+        std::fs::read_to_string(w.home.root().join("dash-token"))
+            .unwrap()
+            .trim(),
+        hex
+    );
+
+    let json = r#"{"project":"demo","text":"From the page"}"#;
+    let before = count(&db);
+    let ok = send(
+        port,
+        &request("POST", "/api/items", port, &good(port, &hex), json),
+    );
+    assert_eq!(ok.status, 200, "{} {}", ok.head, ok.body);
+    assert!(
+        !ok.head.contains("access-control-allow-origin"),
+        "{}",
+        ok.head
+    );
+    assert_eq!(count(&db), before + 1);
+
+    refused_writes(port, &hex, &db);
+    drop(w);
+}
+
+type Case = (&'static str, Vec<u8>, &'static [u16]);
+
+fn refusal_cases(port: u16, hex: &str) -> Vec<Case> {
+    let json = r#"{"project":"demo","text":"From the page"}"#;
+    let wrong = "0".repeat(64);
+    vec![
+        (
+            "no token",
+            request(
+                "POST",
+                "/api/items",
+                port,
+                &without(good(port, hex), "X-Headwork-Token"),
+                json,
+            ),
+            &[403],
+        ),
+        (
+            "wrong token",
+            request(
+                "POST",
+                "/api/items",
+                port,
+                &with(good(port, hex), "X-Headwork-Token", &wrong),
+                json,
+            ),
+            &[403],
+        ),
+        (
+            "foreign origin",
+            request(
+                "POST",
+                "/api/items",
+                port,
+                &with(good(port, hex), "Origin", "http://evil.example"),
+                json,
+            ),
+            &[403],
+        ),
+        (
+            "cross-site fetch",
+            request(
+                "POST",
+                "/api/items",
+                port,
+                &with(good(port, hex), "Sec-Fetch-Site", "cross-site"),
+                json,
+            ),
+            &[403],
+        ),
+    ]
+}
+
+fn transport_cases(port: u16, hex: &str) -> Vec<Case> {
+    let json = r#"{"project":"demo","text":"From the page"}"#;
+    let big = format!("{json}{}", " ".repeat(17 * 1024));
+    let form = "project=demo&text=cross-site";
+    let rebinding = {
+        let mut headers = good(port, hex);
+        headers.push(("Host", format!("evil.example:{port}")));
+        headers
+    };
+    let preflight: Headers = vec![
+        ("Access-Control-Request-Method", "POST".to_owned()),
+        ("Origin", "http://evil.example".to_owned()),
+    ];
+    let form_headers: Headers = vec![(
+        "Content-Type",
+        "application/x-www-form-urlencoded".to_owned(),
+    )];
+    vec![
+        (
+            "form post",
+            request("POST", "/api/items", port, &form_headers, form),
+            &[415, 403],
+        ),
+        (
+            "text/plain",
+            request(
+                "POST",
+                "/api/items",
+                port,
+                &with(good(port, hex), "Content-Type", "text/plain"),
+                json,
+            ),
+            &[415],
+        ),
+        (
+            "rebinding host",
+            request("POST", "/api/items", port, &rebinding, json),
+            &[403],
+        ),
+        (
+            "oversized body",
+            request("POST", "/api/items", port, &good(port, hex), &big),
+            &[413],
+        ),
+        (
+            "preflight",
+            request("OPTIONS", "/api/items", port, &preflight, ""),
+            &[405],
+        ),
+        (
+            "post to a read route",
+            request("POST", "/api/graph", port, &good(port, hex), "{}"),
+            &[405],
+        ),
+        (
+            "get on a write path",
+            request("GET", "/api/items/1/start", port, &Vec::new(), ""),
+            &[404, 405],
+        ),
+    ]
+}
+
+fn refused_writes(port: u16, hex: &str, db: &Path) {
+    let before = count(db);
+    for (name, bytes, expected) in refusal_cases(port, hex)
+        .into_iter()
+        .chain(transport_cases(port, hex))
+    {
+        let reply = send(port, &bytes);
+        assert!(
+            expected.contains(&reply.status),
+            "{name}: {} {}",
+            reply.head,
+            reply.body
+        );
+        assert!(
+            !reply.head.contains("access-control-allow-origin"),
+            "{name}: {}",
+            reply.head
+        );
+        assert!(
+            !reply.body.contains(hex),
+            "{name}: the token is never echoed"
+        );
+    }
+    assert_eq!(count(db), before, "no refused request changed the store");
+    let written = Store::open_read_only(db)
+        .unwrap()
+        .events(EventFilter {
+            task: None,
+            limit: 100,
+        })
+        .unwrap()
+        .into_iter()
+        .filter(|event| event.kind == EVENT_DASH_WRITE)
+        .count();
+    assert_eq!(written, 1, "only the admitted write was logged");
+}
