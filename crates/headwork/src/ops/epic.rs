@@ -263,7 +263,12 @@ impl Explorer<'_> {
 }
 
 /// Refuses a child the runner would never start, with the runner's own reason ([`child_refusal`]).
-fn plannable(env: &Env<'_>, epic_project: &str, project: &str, kind: Option<&str>) -> Result<()> {
+pub(crate) fn plannable(
+    env: &Env<'_>,
+    epic_project: &str,
+    project: &str,
+    kind: Option<&str>,
+) -> Result<()> {
     match child_refusal(env.config, epic_project, project.trim(), kind) {
         Some(why) => bail!("{why}"),
         None => Ok(()),
@@ -371,7 +376,7 @@ pub struct PlanFields {
 }
 
 impl PlanFields {
-    fn checked(&self) -> Result<ItemPlan> {
+    pub(crate) fn checked(&self) -> Result<ItemPlan> {
         let brief = self
             .brief
             .as_deref()
@@ -614,7 +619,8 @@ pub fn cancel(
 ///
 /// # Errors
 ///
-/// Fails when a child is open, the guard refuses, or the store fails.
+/// Fails when a child is open, the explorer is the analyzer of its epic while the epic is under analysis (the user reviews
+/// the plan), the guard refuses, or the store fails.
 pub fn finish(
     store: &mut Store,
     env: &Env<'_>,
@@ -622,6 +628,13 @@ pub fn finish(
     note: Option<&str>,
 ) -> Result<Change> {
     explorer.in_progress(store)?;
+    if let Some(analyzer) = super::analysis::Analyzer::of(store, explorer.task)?
+        && analyzer.analyzing(store)?
+    {
+        bail!(
+            "an analyzer never finishes the plan: the user reviews it; call `analysis_finish` with verdict `epic` instead"
+        );
+    }
     let open = store.backlog_open_children_except(explorer.epic, explorer.task.id)?;
     if !open.is_empty() {
         let mut named = Vec::with_capacity(open.len());

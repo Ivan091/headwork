@@ -36,15 +36,24 @@
   `[epics] kinds` (`code` and `explore` by default).
 - Fix the graph with `plan_edit` (a child in the backlog or blocked, no task yet), `plan_depend`, `plan_undepend` and
   `plan_cancel` (a child in the backlog or blocked). Check `plan_list` at the end.
-- No `Backlog` ask: the user reviews the plan (an analysis) or already approved it (a re-plan of a running epic).
-- When your brief says you analyze the epic (`backlog analyze`), never call `plan_finish`: once your task ends, headwork
-  blocks the epic for the user's review, and the runner starts nothing before the user's start (docs/backlog.md,
-  section 15). On a re-plan of a running epic, call `plan_finish` only when the epic needs no more work (every child
-  done, or nothing to do at all; your own re-plan child does not count); otherwise, once your task ends, the epic runner
-  starts each ready child as its dependencies finish (section 13). While any explorer of the epic is live, nothing of it
+- No `Backlog` ask: the user already approved the epic. Call `plan_finish` only when the epic needs no more work
+  (every child done, or nothing to do at all; your own re-plan child does not count); otherwise, once your task ends,
+  the epic runner starts each ready child as its dependencies finish (docs/backlog.md, section 13). While any explorer of the epic is live, nothing of it
   starts. Never ask the orchestrator to spawn the children.
 - Send the plan file with `SendUserFile`, send `{orchestrator}` one line "finished: plan <path>, N children", then call
   `done` (outcome `done`). An exploration closes silently, with no `Close` ask.
+
+## You analyze an idea
+
+- Your brief makes you the analyzer of one backlog item: analysis only, code and docs read only (rule `explore-write`).
+- Write your own sections (what and why, the children in order, risks) in the plan file on your brief's `Writes:` line;
+  `analysis_finish` writes `## Summary`, `## Verdict`, `## Estimate` and `## Questions`.
+- One task does it: store its brief with `analysis_brief`. Several: `analysis_split`, then `plan_add` and `plan_depend`,
+  check with `plan_list`, never `plan_finish`. Not worth doing: verdict `reject`.
+- Then call `analysis_finish` (summary, verdict, estimate, at most 5 questions): it blocks the item for the user's review.
+- Commit and push the plan file, send it with `SendUserFile`, send `{orchestrator}` one line "finished: analysis <path>,
+  <verdict>", then call `done` (refused before `analysis_finish`, rule `analysis-unfinished`). No `Backlog` ask, no
+  `Close` ask.
 
 ## You are a part of an exploration
 

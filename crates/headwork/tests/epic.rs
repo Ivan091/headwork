@@ -13,7 +13,9 @@ use std::process::Command;
 use headwork::home::Home;
 use headwork::ops::Env;
 use headwork::ops::mcp::{Identity, Server};
-use headwork::ops::rules::{Card, EPIC_EXPLORER_HEADING, EXPLORER_REPORT_HEADING, RuleFiles};
+use headwork::ops::rules::{
+    ANALYZER_HEADING, Card, EPIC_EXPLORER_HEADING, EXPLORER_REPORT_HEADING, RuleFiles,
+};
 use headwork_adapters::git::FakeGit;
 use headwork_adapters::host::fake::FakeHost;
 use headwork_core::backlog::{BacklogStatus, BlockReason, ItemStatus};
@@ -439,7 +441,7 @@ fn a_plain_item_s_analyzer_gets_no_plan_tools_and_its_close_puts_the_item_in_rev
     );
     let brief = std::fs::read_to_string(&task.brief_path).unwrap();
     assert!(
-        brief.contains("add no backlog items") && !brief.contains("plan_add"),
+        brief.contains("`analysis_brief`") && brief.contains("`analysis_split`"),
         "{brief}"
     );
     close_task(&mut w, &analyzer);
@@ -753,9 +755,7 @@ fn an_epic_explorer_plans_children_orders_them_and_finishes_the_epic_when_none_i
     assert_eq!(w.store.backlog_item(first).unwrap().deps, [outside]);
     let (is_error, text) = w.worker(&explorer, "plan_finish", &json!({}));
     assert!(
-        is_error
-            && text.contains(&format!("#{first} (blocked)"))
-            && text.contains(&format!("#{second} (blocked)")),
+        is_error && text.contains("an analyzer never finishes the plan"),
         "{text}"
     );
     w.worker_ok(
@@ -765,13 +765,36 @@ fn an_epic_explorer_plans_children_orders_them_and_finishes_the_epic_when_none_i
     );
     w.worker_ok(&explorer, "plan_cancel", &json!({ "id": first }));
     assert_eq!(w.status(first), BacklogStatus::Cancelled);
-    let done = w.worker_ok(&explorer, "plan_finish", &json!({ "note": "nothing left" }));
+    let (is_error, text) = w.worker(
+        &explorer,
+        "analysis_finish",
+        &json!({
+            "summary": "Nothing left once both pieces were folded away.",
+            "verdict": "epic",
+            "estimate": "none",
+        }),
+    );
     assert!(
-        done["items"][0].as_str().unwrap().contains("done"),
+        is_error && text.contains("add children with `plan_add`"),
+        "{text}"
+    );
+    let done = w.worker_ok(
+        &explorer,
+        "analysis_finish",
+        &json!({
+            "summary": "Nothing left once both pieces were folded away.",
+            "verdict": "reject",
+            "estimate": "none",
+        }),
+    );
+    assert_eq!(
+        done["blocked_note"],
+        json!("analysis ready: reject"),
         "{done}"
     );
     let item = w.store.backlog_item(epic).unwrap();
-    assert_eq!((item.draft.status, item.task), (BacklogStatus::Done, None));
+    assert_eq!(item.draft.status.kind(), ItemStatus::Blocked);
+    assert_eq!(item.task, None, "the analysis block ends the link");
     let task = w.store.find_task(&explorer).unwrap().unwrap();
     let logged = w
         .store
@@ -862,7 +885,7 @@ fn the_plan_tools_refuse_items_outside_the_epic_started_children_and_bad_fields(
     );
     let (is_error, text) = w.worker(&explorer, "plan_finish", &json!({}));
     assert!(
-        is_error && text.contains(&format!("#{started} (in_progress)")),
+        is_error && text.contains("an analyzer never finishes the plan"),
         "{text}"
     );
 }
@@ -907,6 +930,7 @@ fn an_epic_explorer_s_rules_give_the_epic_section_instead_of_the_report_one() {
                 dir: &dir,
                 parent: None,
                 epic,
+                analyzer: false,
             }),
         )
     };
@@ -951,19 +975,19 @@ fn a_re_analysis_after_a_lost_analyzer_gets_a_task_name_of_its_own() {
 }
 
 #[test]
-fn the_role_survives_the_finish_and_the_changing_tools_need_the_epic_in_progress() {
+fn the_role_survives_the_analysis_and_the_changing_tools_need_the_epic_in_progress() {
     let mut w = world();
     let (epic, explorer) = w.spin_up("Short epic");
     w.worker_ok(
         &explorer,
-        "plan_finish",
-        &json!({ "note": "nothing to do" }),
+        "analysis_finish",
+        &json!({ "summary": "Nothing to do.", "verdict": "reject", "estimate": "none" }),
     );
-    assert_eq!(w.status(epic), BacklogStatus::Done);
+    assert_eq!(w.status(epic).kind(), ItemStatus::Blocked);
     let names = w.tool_names(&explorer);
     assert!(names.contains(&"plan_list".to_owned()), "{names:?}");
     let listed = w.worker_ok(&explorer, "plan_list", &json!({}));
-    assert_eq!(listed["epic"]["status"], json!("done"));
+    assert_eq!(listed["epic"]["status"], json!("blocked"));
     for (tool, args) in [
         ("plan_add", json!({ "text": "Late", "brief": "Goal: late" })),
         ("plan_edit", json!({ "id": epic, "text": "x" })),
@@ -1202,6 +1226,7 @@ fn an_explore_part_or_an_explorer_only_linked_to_a_child_gets_no_plan_tools() {
             dir: &dir,
             parent: None,
             epic: headwork::ops::epic::epic_of(&linked).is_some(),
+            analyzer: false,
         }),
     );
     assert!(rules.contains(EXPLORER_REPORT_HEADING), "{rules}");
@@ -1256,4 +1281,325 @@ fn plan_add_and_plan_edit_refuse_a_brief_holding_a_writes_line() {
         &json!({ "id": fine, "brief": format!("Goal: fine\nWrites: {notes}/x.md") }),
     );
     assert!(is_error && text.contains("`Writes:` line"), "{text}");
+}
+
+const ANALYSIS: &[&str] = &["analysis_brief", "analysis_split", "analysis_finish"];
+
+impl World {
+    fn analyze_plain(&mut self, text: &str) -> (i64, String) {
+        self.ok("backlog_add", &json!({ "project": "demo", "text": text }));
+        let id = self.last_item();
+        let started = self.ok("backlog_analyze", &json!({ "ids": [id] }));
+        let analyzer = started[0]["spawned"]["task"].as_str().unwrap().to_owned();
+        (id, analyzer)
+    }
+
+    fn reported(&self, task: &str) {
+        let id = self.store.find_task(task).unwrap().unwrap().id;
+        self.store
+            .append_event(
+                Actor::Hook,
+                Some(id),
+                None,
+                "tool-used",
+                &json!({ "tool": "SendMessage" }),
+            )
+            .unwrap();
+    }
+}
+
+#[test]
+fn only_an_analyzer_lists_and_calls_the_analysis_tools() {
+    let mut w = world();
+    let (_, analyzer) = w.analyze_plain("Weigh the idea");
+    let names = w.tool_names(&analyzer);
+    for tool in ANALYSIS {
+        assert!(names.contains(&(*tool).to_owned()), "{tool} in {names:?}");
+    }
+    let notes = w.notes();
+    w.ok(
+        "spawn",
+        &json!({ "project": "demo", "slug": "look", "kind": "explore",
+                 "brief": format!("Look around.\nWrites: {notes}/look.md") }),
+    );
+    w.ok(
+        "backlog_add",
+        &json!({ "project": "demo", "text": "Plain work" }),
+    );
+    let plain = w.last_item();
+    w.ok(
+        "spawn",
+        &json!({ "project": "demo", "slug": "work", "kind": "code", "backlog": plain,
+                 "brief": "Goal: plain work\n" }),
+    );
+    for task in ["demo-look", "demo-work"] {
+        let names = w.tool_names(task);
+        for tool in ANALYSIS {
+            assert!(
+                !names.contains(&(*tool).to_owned()),
+                "{task}: {tool} in {names:?}"
+            );
+            let (is_error, text) = w.worker(task, tool, &json!({}));
+            assert!(
+                is_error && text.contains("an analyzer's tool"),
+                "{task} {tool}: {text}"
+            );
+        }
+    }
+    let (is_error, text) = w.worker(
+        "demo-work",
+        "item_block",
+        &json!({ "reason": "event", "note": "waits" }),
+    );
+    assert!(!is_error, "a plain worker still blocks its item: {text}");
+}
+
+#[test]
+fn analysis_brief_stores_a_plain_item_s_plan_and_refuses_a_writes_line_and_an_epic() {
+    let mut w = world();
+    let (id, analyzer) = w.analyze_plain("Small fix");
+    let (is_error, text) = w.worker(
+        &analyzer,
+        "analysis_brief",
+        &json!({ "brief": "Goal: fix\nWrites: /tmp/x.md" }),
+    );
+    assert!(is_error && text.contains("`Writes:` line"), "{text}");
+    let (is_error, text) = w.worker(
+        &analyzer,
+        "analysis_brief",
+        &json!({ "brief": "Goal: fix", "review": 7 }),
+    );
+    assert!(is_error && text.contains("`review`"), "{text}");
+    w.worker_ok(
+        &analyzer,
+        "analysis_brief",
+        &json!({ "brief": "Goal: fix it\n", "model": "haiku", "review": 1 }),
+    );
+    let plan = w.store.backlog_plan(id).unwrap();
+    assert_eq!(plan.brief.as_deref(), Some("Goal: fix it"));
+    assert_eq!(plan.task_kind.as_deref(), Some("code"), "the default kind");
+    assert_eq!(plan.model.as_deref(), Some("haiku"));
+    assert_eq!(plan.review, Some(1));
+    let (epic, epic_analyzer) = w.spin_up("Big plan");
+    let (is_error, text) = w.worker(
+        &epic_analyzer,
+        "analysis_brief",
+        &json!({ "brief": "Goal: all of it" }),
+    );
+    assert!(is_error && text.contains("is an epic"), "{text}");
+    assert_eq!(w.store.backlog_plan(epic).unwrap().brief, None);
+}
+
+#[test]
+fn analysis_split_makes_the_item_an_epic_and_the_plan_tools_reach_it() {
+    let mut w = world();
+    let (id, analyzer) = w.analyze_plain("Large change");
+    let names = w.tool_names(&analyzer);
+    assert!(!names.contains(&"plan_add".to_owned()), "{names:?}");
+    let split = w.worker_ok(&analyzer, "analysis_split", &json!({}));
+    assert!(
+        split["next"].as_str().unwrap().contains("plan_add"),
+        "{split}"
+    );
+    assert_eq!(
+        w.store.backlog_item(id).unwrap().kind,
+        headwork_core::backlog::ItemKind::Epic
+    );
+    let names = w.tool_names(&analyzer);
+    for tool in PLAN.iter().chain(ANALYSIS) {
+        assert!(names.contains(&(*tool).to_owned()), "{tool} in {names:?}");
+    }
+    w.worker_ok(
+        &analyzer,
+        "plan_add",
+        &json!({ "text": "First piece", "brief": "Goal: first\n" }),
+    );
+    let (is_error, text) = w.worker(&analyzer, "analysis_split", &json!({}));
+    assert!(is_error && text.contains("epic already"), "{text}");
+    let (is_error, text) = w.worker(&analyzer, "plan_finish", &json!({}));
+    assert!(
+        is_error && text.contains("an analyzer never finishes the plan"),
+        "{text}"
+    );
+    assert_eq!(w.status(id), BacklogStatus::InProgress);
+}
+
+#[test]
+fn analysis_finish_checks_the_verdict_writes_the_fixed_headings_and_puts_the_item_in_review() {
+    let mut w = world();
+    let (id, analyzer) = w.analyze_plain("Voice ideas");
+    let report = |verdict: &str| {
+        json!({
+            "summary": "The orchestrator already receives voice text.",
+            "verdict": verdict,
+            "estimate": "M, 2-4M tokens",
+            "questions": ["Should a voice idea name its project?"],
+        })
+    };
+    for (verdict, why) in [
+        ("single", "`analysis_brief` first"),
+        ("epic", "`analysis_split` first"),
+        ("partial", "`verdict` must be"),
+    ] {
+        let (is_error, text) = w.worker(&analyzer, "analysis_finish", &report(verdict));
+        assert!(is_error && text.contains(why), "{verdict}: {text}");
+    }
+    let six: Vec<String> = (1..=6).map(|n| format!("q{n}?")).collect();
+    let (is_error, text) = w.worker(
+        &analyzer,
+        "analysis_finish",
+        &json!({ "summary": "s", "verdict": "reject", "estimate": "e", "questions": six }),
+    );
+    assert!(is_error && text.contains("at most 5"), "{text}");
+    w.reported(&analyzer);
+    let (is_error, text) = w.worker(&analyzer, "done", &json!({ "summary": "analyzed" }));
+    assert!(is_error && text.contains("analysis-unfinished"), "{text}");
+    assert_eq!(
+        w.status(id),
+        BacklogStatus::InProgress,
+        "a refused done moves nothing"
+    );
+    let path = format!("{}/ideas/{id}-voice-ideas.md", w.notes());
+    std::fs::create_dir_all(Path::new(&path).parent().unwrap()).unwrap();
+    std::fs::write(
+        &path,
+        "# Voice ideas\n\n## What and why\n\nThe phone dictates.\n\n## Summary\n\nstale\n",
+    )
+    .unwrap();
+    w.worker_ok(
+        &analyzer,
+        "analysis_brief",
+        &json!({ "brief": "Goal: add `headwork idea <text>`\n" }),
+    );
+    let finished = w.worker_ok(&analyzer, "analysis_finish", &report("single"));
+    assert_eq!(finished["item"], json!(id));
+    assert_eq!(finished["verdict"], json!("single"));
+    assert_eq!(finished["plan_file"], json!(path));
+    assert_eq!(finished["status"], json!("blocked"));
+    assert!(
+        finished["next"].as_str().unwrap().contains("SendUserFile"),
+        "{finished}"
+    );
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert_eq!(
+        text,
+        "# Voice ideas\n\n## Summary\n\nThe orchestrator already receives voice text.\n\n## Verdict\n\nsingle\n\n\
+         ## Estimate\n\nM, 2-4M tokens\n\n## Questions\n\n1. Should a voice idea name its project?\n\n\
+         ## What and why\n\nThe phone dictates.\n"
+    );
+    assert_eq!(
+        w.status(id),
+        BacklogStatus::Blocked(headwork_core::backlog::Block {
+            reason: BlockReason::Decision,
+            note: Some("analysis ready: single".to_owned()),
+            before: headwork_core::backlog::ReturnTo::InProgress,
+        })
+    );
+    assert!(
+        w.store.analysis_blocked(id).unwrap(),
+        "a move of kind analysis"
+    );
+    assert!(w.store.item_analyzed(id).unwrap());
+    let (is_error, text) = w.worker(&analyzer, "analysis_finish", &report("single"));
+    assert!(is_error && text.contains("already finished"), "{text}");
+    let (is_error, text) = w.worker(&analyzer, "done", &json!({ "summary": "analyzed" }));
+    assert!(!is_error, "done passes after analysis_finish: {text}");
+    let later = w.ok("backlog_later", &json!({ "id": id }));
+    assert!(
+        later["items"][0].as_str().unwrap().contains("Voice ideas"),
+        "{later}"
+    );
+    assert_eq!(w.status(id), BacklogStatus::Backlog);
+}
+
+#[test]
+fn an_analyzer_s_item_block_is_refused_and_an_epic_verdict_needs_children() {
+    let mut w = world();
+    let (epic, analyzer) = w.spin_up("Epic to weigh");
+    let (is_error, text) = w.worker(
+        &analyzer,
+        "item_block",
+        &json!({ "reason": "decision", "note": "my call" }),
+    );
+    assert!(is_error && text.contains("`analysis_finish`"), "{text}");
+    let finish = json!({ "summary": "Two pieces.", "verdict": "epic", "estimate": "S" });
+    let (is_error, text) = w.worker(&analyzer, "analysis_finish", &finish);
+    assert!(is_error && text.contains("`plan_add`"), "{text}");
+    let single = json!({ "summary": "One.", "verdict": "single", "estimate": "S" });
+    let (is_error, text) = w.worker(&analyzer, "analysis_finish", &single);
+    assert!(is_error && text.contains("it is an epic"), "{text}");
+    for piece in ["First piece", "Second piece"] {
+        w.worker_ok(
+            &analyzer,
+            "plan_add",
+            &json!({ "text": piece, "brief": format!("Goal: {piece}\n") }),
+        );
+    }
+    let finished = w.worker_ok(&analyzer, "analysis_finish", &finish);
+    assert_eq!(finished["verdict"], json!("epic: 2 children"));
+    assert_eq!(
+        finished["blocked_note"],
+        json!("analysis ready: epic: 2 children")
+    );
+    assert!(w.store.analysis_blocked(epic).unwrap());
+}
+
+#[test]
+fn an_analyzer_gets_the_analyzer_rules_section_and_a_plain_explorer_does_not() {
+    let mut w = world();
+    let (_, analyzer) = w.analyze_plain("Ruled idea");
+    let task = w.store.find_task(&analyzer).unwrap().unwrap();
+    let files = RuleFiles::load(&w.home, &w.config, &[], "orchestrator").unwrap();
+    let dir = w.dir.path().join("demo");
+    let render = |epic, analyzer| {
+        files.render(
+            Role::Worker,
+            &w.config,
+            Path::new(EXE),
+            Some(&Card {
+                task: &task,
+                dir: &dir,
+                parent: None,
+                epic,
+                analyzer,
+            }),
+        )
+    };
+    for epic in [false, true] {
+        let rules = render(epic, true);
+        assert!(rules.contains(ANALYZER_HEADING), "{rules}");
+        assert!(!rules.contains(EXPLORER_REPORT_HEADING), "{rules}");
+        assert!(!rules.contains(EPIC_EXPLORER_HEADING), "{rules}");
+        assert!(rules.contains("analysis-unfinished"), "{rules}");
+    }
+    let plain = render(false, false);
+    assert!(!plain.contains(ANALYZER_HEADING), "{plain}");
+    assert!(plain.contains(EXPLORER_REPORT_HEADING), "{plain}");
+}
+
+#[test]
+fn a_re_analysis_brief_carries_the_previous_analysis_and_the_user_s_note() {
+    let mut w = world();
+    let (id, analyzer) = w.analyze_plain("Second look");
+    w.worker_ok(
+        &analyzer,
+        "analysis_finish",
+        &json!({ "summary": "First findings.", "verdict": "reject", "estimate": "S",
+                 "questions": ["Is it still wanted?"] }),
+    );
+    let again = w.ok(
+        "backlog_analyze",
+        &json!({ "ids": [id], "note": "yes, still wanted" }),
+    );
+    let second = again[0]["spawned"]["task"].as_str().unwrap().to_owned();
+    let task = w.store.find_task(&second).unwrap().unwrap();
+    let brief = std::fs::read_to_string(&task.brief_path).unwrap();
+    for part in [
+        "## The previous analysis",
+        "## Summary\n\nFirst findings.",
+        "1. Is it still wanted?",
+        "## The user's answers and words\n\n> yes, still wanted\n",
+    ] {
+        assert!(brief.contains(part), "{part:?} in {brief}");
+    }
 }

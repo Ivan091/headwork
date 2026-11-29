@@ -193,6 +193,7 @@ pub fn spawn_shaped(
                 dir: &dir,
                 parent: parent.as_deref(),
                 epic,
+                analyzer: false,
             }),
         );
         format!("{}\n\n{rules}", brief.trim_end())
