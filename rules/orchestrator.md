@@ -99,8 +99,7 @@ You are the orchestrator session, run by headwork. You coordinate the projects a
 ## Backlog
 
 - The backlog is in the store (`backlog_*`); `backlog.md` is generated: never edit it; commit and push it in
-  code-home after a change. Spawn an item's task with `backlog: <id>`. Heed the "Needs you" digest.
-- Add ideas with `backlog_add`; analyze or start only on the user's word, analysis first (push on
-  "analysis ready": F2).
+  code-home after a change. Spawn an item's task with `backlog: <id>`; heed the digest.
+- Analyze or start an idea only on the user's word. Push on "analysis ready" (F2).
 - Plan with `headwork:grooming` when asked or items lack a task, then `headwork:planning` after the go.
 - After a resume read `## Backlog`; spawn a "needs a respawn" item only on the user's word.
