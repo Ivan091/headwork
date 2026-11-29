@@ -372,11 +372,34 @@ fn update_refuses_a_tag_that_is_not_a_release() {
     );
 }
 
+/// An RFC 3339 UTC timestamp one day ago, so fixture rows stay inside the doctor's seven-day window.
+fn yesterday() -> String {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_secs())
+        .saturating_sub(86_400);
+    let days = i64::try_from(secs / 86_400).unwrap_or(0) + 719_468;
+    let era = days.div_euclid(146_097);
+    let day_of_era = days.rem_euclid(146_097);
+    let year_of_era =
+        (day_of_era - day_of_era / 1_460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    let shifted_month = (5 * day_of_year + 2) / 153;
+    let day = day_of_year - (153 * shifted_month + 2) / 5 + 1;
+    let month = if shifted_month < 10 {
+        shifted_month + 3
+    } else {
+        shifted_month - 9
+    };
+    let year = year_of_era + era * 400 + i64::from(month <= 2);
+    format!("{year:04}-{month:02}-{day:02}T10:00:00.000Z")
+}
+
 fn assistant_line(id: &str, block: u32, input: u64, output: u64) -> String {
     serde_json::json!({
         "type": "assistant",
         "uuid": format!("u{id}{block}"),
-        "timestamp": "2026-11-22T10:00:00.000Z",
+        "timestamp": yesterday(),
         "effort": "high",
         "cwd": "S:/w",
         "message": {
