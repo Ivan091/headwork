@@ -14,10 +14,10 @@ use headwork_core::clean::{
 };
 use headwork_core::lifecycle::WorktreeEnd;
 use headwork_core::{JobState, ProjectConfig, ProjectName, SessionState, TaskState};
-use headwork_store::{Store, TaskId, WorktreeRow};
+use headwork_store::{Store, StoreError, TaskId, WorktreeRow};
 use serde::Serialize;
 
-use super::close::RemovalMode;
+use super::close::{RemovalMode, close_lock_folder, close_lock_task};
 use super::{Env, slashed};
 
 /// The folder, inside a main checkout, where Claude Code puts its agents' worktrees.
@@ -39,15 +39,16 @@ pub struct CleanReport {
     pub dry_run: bool,
     /// Each configured project.
     pub projects: Vec<ProjectClean>,
-    /// Close-claim lock files of closed tasks that were (or, in a dry run, would be) deleted.
-    pub locks_removed: usize,
+    /// The sweep of close-claim lock files of closed tasks.
+    pub locks: LockSweep,
 }
 
 impl CleanReport {
     /// Whether a removal or `git gc` failed.
     #[must_use]
     pub fn failed(&self) -> bool {
-        self.projects.iter().any(|project| {
+        !self.locks.errors.is_empty()
+            || self.projects.iter().any(|project| {
             project.error.is_some()
                 || matches!(project.gc, Some(GcOutcome::Failed { .. }))
                 || project
@@ -185,53 +186,75 @@ pub fn clean(store: &mut Store, env: &Env<'_>, options: CleanOptions) -> Result<
     for (name, project) in &env.config.projects {
         projects.push(clean_project(store, env, name, project, options)?);
     }
-    let locks_removed = sweep_close_locks(store, env, options.dry_run);
+    let locks = sweep_close_locks(store, env, options.dry_run);
     Ok(CleanReport {
         dry_run: options.dry_run,
         projects,
-        locks_removed,
+        locks,
     })
 }
 
 /// Deletes `<home>/closing/<id>.lock` files of closed tasks that no finisher holds; a lock of any other task, one
-/// held now or a file not named after a task stays. Returns how many went (or would go in a dry run).
-fn sweep_close_locks(store: &Store, env: &Env<'_>, dry_run: bool) -> usize {
-    let folder = env.home.root().join("closing");
-    let Ok(entries) = std::fs::read_dir(&folder) else {
-        return 0;
+/// held now or a file not named after a task stays. Counts what went (or would go in a dry run) and keeps every
+/// failure it met as text.
+fn sweep_close_locks(store: &Store, env: &Env<'_>, dry_run: bool) -> LockSweep {
+    let folder = close_lock_folder(env.home.root());
+    let mut sweep = LockSweep::default();
+    let entries = match std::fs::read_dir(&folder) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return sweep,
+        Err(error) => {
+            sweep.errors.push(format!("reading {}: {error}", folder.display()));
+            return sweep;
+        }
     };
-    let mut removed = 0;
     for entry in entries.flatten() {
         let path = entry.path();
-        let Some(id) = path
-            .file_name()
-            .and_then(|name| name.to_str())
-            .and_then(|name| name.strip_suffix(".lock"))
-            .and_then(|id| id.parse::<i64>().ok())
-        else {
+        let Some(id) = close_lock_task(&path) else {
             continue;
         };
-        let closed = store
-            .task(TaskId(id))
-            .is_ok_and(|task| task.state == TaskState::Closed);
-        if !closed {
-            continue;
-        }
-        let Ok(file) = std::fs::OpenOptions::new().write(true).open(&path) else {
-            continue;
-        };
-        if file.try_lock().is_err() {
-            continue;
-        }
-        if !dry_run {
-            drop(file);
-            if std::fs::remove_file(&path).is_err() {
+        match store.task(TaskId(id)) {
+            Ok(task) if task.state == TaskState::Closed => {}
+            Ok(_) | Err(StoreError::UnknownTask(_)) => continue,
+            Err(error) => {
+                sweep.errors.push(format!("task {id}: {error}"));
                 continue;
             }
         }
-        removed += 1;
+        let file = match std::fs::OpenOptions::new().write(true).open(&path) {
+            Ok(file) => file,
+            Err(error) => {
+                sweep.errors.push(format!("opening {}: {error}", path.display()));
+                continue;
+            }
+        };
+        match file.try_lock() {
+            Ok(()) => {}
+            Err(std::fs::TryLockError::WouldBlock) => continue,
+            Err(std::fs::TryLockError::Error(error)) => {
+                sweep.errors.push(format!("locking {}: {error}", path.display()));
+                continue;
+            }
+        }
+        if !dry_run {
+            drop(file);
+            if let Err(error) = std::fs::remove_file(&path) {
+                sweep.errors.push(format!("removing {}: {error}", path.display()));
+                continue;
+            }
+        }
+        sweep.removed += 1;
     }
-    removed
+    sweep
+}
+
+/// What the sweep of close-claim locks did.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct LockSweep {
+    /// Lock files of closed tasks deleted, or in a dry run that would be.
+    pub removed: usize,
+    /// What went wrong, one line each; the sweep goes on past each.
+    pub errors: Vec<String>,
 }
 
 fn clean_project(

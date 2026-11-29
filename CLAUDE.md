@@ -78,7 +78,7 @@ cargo run -p headwork -- flow check [<name>] [--json]   # validate the review fl
 cargo run -p headwork -- migrate list [--json] [--no-fetch] | show <note> | apply <note> [--from N --confirmed] [--machine M] | mark <note> applied|skipped --reason "..." | check [<path>]   # migration notes (docs/migrations.md)
 cargo run -p headwork -- update [--dry-run] [--wait M] [--to TAG] [--json]   # install the newest GitHub release, smoke-tested (docs/autoupdate.md)
 target/release/headwork.exe install       # install this build into ~/.local/bin while the old one runs
-cargo run -p headwork -- clean [--dry-run] [--gc]   # remove worktrees of merged/closed tasks and finished agent worktrees; gc quiet main checkouts
+cargo run -p headwork -- clean [--dry-run] [--gc]   # remove worktrees of merged/closed tasks, finished agent worktrees and closed tasks' close locks; gc quiet main checkouts
 cargo run -p headwork -- shadow-report [--since 24h|7d|2026-11-19|<RFC 3339>]   # would-deny events by rule id, optionally from a time on
 cargo run -p headwork -- usage [--by task|model|role|agent|day|delegation|...] [--since 7d] [--task N] [--unmanaged] [--backfill] [--gaps]   # tokens by type (docs/usage.md)
 cargo run -p headwork -- orchestrator      # run the orchestrator session, recorded in the store (old name: root)

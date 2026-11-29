@@ -28,7 +28,8 @@ asks are superseded, at close and by the tick. A running task whose session ende
 becomes `interrupted` through `ops/lost.rs`, called by the `SessionEnd` hook, `board` and the tick alike.
 A task may deliver in several pull requests: close and the tick find them through one lookup (`ops/prs.rs`: recorded
 URLs, the stored branch, the branch checked out), a later pull request takes a `merged` task back to `in_review`, and
-`finish` takes a close claim (`<home>/closing/<id>.lock`) so two finishers never run one close.
+`finish` takes a close claim (`<home>/closing/<id>.lock`) so two finishers never run one close; `headwork clean` deletes the lock files of closed tasks that no finisher holds
+(`locks` in its report, `docs/decisions/2026-11-29-clean-sweeps-close-locks.md`).
 A lead gets helper worktrees for its parts from the worker tool `worktree_add` (`ops/helpers.rs`, migration 0012): made by
 the project's `worktree_new` at `worktree_path` with the part's slug, writable for the task, removed at close (one that
 holds work stays and is logged). A worktree a worker makes itself with `git worktree add` is recorded the same way by the
@@ -55,7 +56,7 @@ its transition (`docs/decisions/2026-11-25-worktree-removal-backoff.md`).
 The `ask-push` rule counts a `PushNotification` recorded at `PreToolUse` (event `tool-pre`) only for a short grace
 (`PRE_ONLY_GRACE_SECS`, 5 s: the same batch of tool calls), a completed one (`tool-used`) when it came since the turn's
 prompt and no more than 600 s ago, and an identical re-ask within 120 s of its deny is not logged again.
-`headwork clean` (`ops/clean.rs`, pure decisions in `core/src/clean.rs`) removes the worktrees of merged (session
+`headwork clean` (`ops/clean.rs`, pure decisions in `core/src/clean.rs`; it also sweeps close locks, see above) removes the worktrees of merged (session
 ended) and closed tasks through the project's own `worktree_remove`, and Claude Code agent worktrees inside main
 checkouts (`.claude/worktrees/agent-*`) whose locking agent is gone and whose branch is merged (branch deleted with
 `git branch -d`), superseded by commits of the same subjects, or gone upstream (branch kept). It never touches a dirty

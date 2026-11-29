@@ -11,7 +11,7 @@
 //! its own pane as its last act. `finish` waits for the launcher to be gone, removes the worktree, verifies, and marks
 //! the task `closed`.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
 
@@ -656,13 +656,31 @@ fn finish_within(
 /// What a finisher reports when another one already runs the same close.
 pub const ANOTHER_FINISHER: &str = "another finisher is closing this task";
 
+/// The folder of the close-claim lock files.
+#[must_use]
+pub fn close_lock_folder(home: &Path) -> PathBuf {
+    home.join("closing")
+}
+
+/// The lock file of a task's close claim.
+#[must_use]
+pub fn close_lock_path(home: &Path, id: TaskId) -> PathBuf {
+    close_lock_folder(home).join(format!("{id}.lock"))
+}
+
+/// The task a close-claim lock file belongs to; `None` for any other file name.
+#[must_use]
+pub fn close_lock_task(path: &Path) -> Option<i64> {
+    path.file_name()?.to_str()?.strip_suffix(".lock")?.parse().ok()
+}
+
 /// Takes the task's close claim: an exclusive lock on `<home>/closing/<id>.lock`, held until the returned file drops
 /// and released by the system if the finisher dies. `None` when another finisher holds it, so two finishers (the
 /// launcher's, a backup, the tick, `headwork close`) never end the same task at once.
 fn claim_close(env: &Env<'_>, id: TaskId, wait: Duration) -> Result<Option<std::fs::File>> {
-    let folder = env.home.root().join("closing");
+    let folder = close_lock_folder(env.home.root());
     std::fs::create_dir_all(&folder).with_context(|| format!("creating {}", folder.display()))?;
-    let path = folder.join(format!("{id}.lock"));
+    let path = close_lock_path(env.home.root(), id);
     let file = std::fs::OpenOptions::new()
         .create(true)
         .truncate(false)

@@ -14,7 +14,7 @@ use headwork::ops::Env;
 use headwork::ops::clean::{
     CleanOptions, CleanReport, GcOutcome, Outcome, WorktreeClean, clean, is_agent_worktree,
 };
-use headwork::ops::close::close;
+use headwork::ops::close::{close, close_lock_folder, close_lock_path};
 use headwork::ops::spawn::{SpawnRequest, spawn};
 use headwork_adapters::host::fake::FakeHost;
 use headwork_adapters::worktree::same_path;
@@ -422,26 +422,38 @@ fn gc_runs_only_where_no_main_only_task_runs() {
 fn clean_deletes_the_close_locks_of_closed_tasks_only() {
     let mut w = world();
     let closed = spawn_task(&mut w, "sand", false);
+    let held = spawn_task(&mut w, "silt", false);
     let live = spawn_task(&mut w, "salt", false);
     let env = env!(w);
-    let report = close(&mut w.store, &env, closed.id, None).unwrap();
-    assert_eq!(report.state, TaskState::Closed, "{report:?}");
-    let folder = w.home.root().join("closing");
+    for task in [&closed, &held] {
+        let report = close(&mut w.store, &env, task.id, None).unwrap();
+        assert_eq!(report.state, TaskState::Closed, "{report:?}");
+    }
+    let root = w.home.root().to_path_buf();
+    let folder = close_lock_folder(&root);
     std::fs::create_dir_all(&folder).unwrap();
-    let closed_lock = folder.join(format!("{}.lock", closed.id.0));
-    let live_lock = folder.join(format!("{}.lock", live.id.0));
+    let closed_lock = close_lock_path(&root, closed.id);
+    let held_lock = close_lock_path(&root, held.id);
+    let live_lock = close_lock_path(&root, live.id);
+    let orphan_lock = close_lock_path(&root, headwork_store::TaskId(9999));
     let stray = folder.join("notes.txt");
-    for path in [&closed_lock, &live_lock, &stray] {
+    let named_oddly = folder.join("x.lock");
+    for path in [&closed_lock, &held_lock, &live_lock, &orphan_lock, &stray, &named_oddly] {
         std::fs::write(path, "").unwrap();
     }
+    let holder = std::fs::OpenOptions::new().write(true).open(&held_lock).unwrap();
+    holder.try_lock().unwrap();
 
     let planned = run(&mut w, true, false);
-    assert_eq!(planned.locks_removed, 1, "{planned:?}");
+    assert_eq!(planned.locks.removed, 1, "{planned:?}");
     assert!(closed_lock.exists(), "a dry run changes nothing");
 
     let done = run(&mut w, false, false);
-    assert_eq!(done.locks_removed, 1, "{done:?}");
+    assert_eq!(done.locks.removed, 1, "{done:?}");
+    assert!(done.locks.errors.is_empty(), "{done:?}");
     assert!(!closed_lock.exists(), "the closed task's lock went");
-    assert!(live_lock.exists(), "a live task's lock stays");
-    assert!(stray.exists(), "a file that is no lock stays");
+    assert!(held_lock.exists(), "a lock a finisher holds stays");
+    for stays in [&live_lock, &orphan_lock, &stray, &named_oddly] {
+        assert!(stays.exists(), "{stays:?} stays");
+    }
 }

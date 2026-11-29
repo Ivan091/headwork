@@ -996,6 +996,14 @@ pub(crate) fn cleaned(report: &CleanReport) -> String {
             let _ = writeln!(text, "  {line}");
         }
     }
+    if report.locks.removed > 0 {
+        let verb = if report.dry_run { "would remove" } else { "removed" };
+        let _ = writeln!(text, "
+close locks: {verb} {}", report.locks.removed);
+    }
+    for error in &report.locks.errors {
+        let _ = writeln!(text, "close locks: {error}");
+    }
     text
 }
 
@@ -1128,6 +1136,21 @@ pub(crate) fn scheduled(report: &ScheduleReport) -> String {
     reason = "tests fail loudly on an unexpected error"
 )]
 mod tests {
+    #[test]
+    fn cleaned_names_the_close_lock_sweep() {
+        let report = super::CleanReport {
+            dry_run: true,
+            projects: Vec::new(),
+            locks: headwork::ops::clean::LockSweep {
+                removed: 2,
+                errors: vec!["removing x.lock: denied".to_owned()],
+            },
+        };
+        let text = super::cleaned(&report);
+        assert!(text.contains("close locks: would remove 2"), "{text}");
+        assert!(text.contains("close locks: removing x.lock: denied"), "{text}");
+    }
+
     use std::path::Path;
 
     use headwork_core::{
