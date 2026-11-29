@@ -13,11 +13,11 @@ use headwork_core::clean::{
     AgentWorktree, BranchFate, GcBlock, Lock, Plan, TaskWorktree, plan_agent, plan_task,
 };
 use headwork_core::lifecycle::WorktreeEnd;
-use headwork_core::{JobState, ProjectConfig, ProjectName, SessionState};
-use headwork_store::{Store, TaskId, WorktreeRow};
+use headwork_core::{JobState, ProjectConfig, ProjectName, SessionState, TaskState};
+use headwork_store::{Store, StoreError, TaskId, WorktreeRow};
 use serde::Serialize;
 
-use super::close::RemovalMode;
+use super::close::{RemovalMode, close_lock_folder, close_lock_task};
 use super::{Env, slashed};
 
 /// The folder, inside a main checkout, where Claude Code puts its agents' worktrees.
@@ -39,24 +39,27 @@ pub struct CleanReport {
     pub dry_run: bool,
     /// Each configured project.
     pub projects: Vec<ProjectClean>,
+    /// The sweep of close-claim lock files of closed tasks.
+    pub locks: LockSweep,
 }
 
 impl CleanReport {
     /// Whether a removal or `git gc` failed.
     #[must_use]
     pub fn failed(&self) -> bool {
-        self.projects.iter().any(|project| {
-            project.error.is_some()
-                || matches!(project.gc, Some(GcOutcome::Failed { .. }))
-                || project
-                    .worktrees
-                    .iter()
-                    .any(|worktree| matches!(worktree.outcome, Outcome::Failed { .. }))
-                || project
-                    .branches
-                    .iter()
-                    .any(|branch| matches!(branch.outcome, BranchOutcome::Failed { .. }))
-        })
+        !self.locks.errors.is_empty()
+            || self.projects.iter().any(|project| {
+                project.error.is_some()
+                    || matches!(project.gc, Some(GcOutcome::Failed { .. }))
+                    || project
+                        .worktrees
+                        .iter()
+                        .any(|worktree| matches!(worktree.outcome, Outcome::Failed { .. }))
+                    || project
+                        .branches
+                        .iter()
+                        .any(|branch| matches!(branch.outcome, BranchOutcome::Failed { .. }))
+            })
     }
 }
 
@@ -183,10 +186,83 @@ pub fn clean(store: &mut Store, env: &Env<'_>, options: CleanOptions) -> Result<
     for (name, project) in &env.config.projects {
         projects.push(clean_project(store, env, name, project, options)?);
     }
+    let locks = sweep_close_locks(store, env, options.dry_run);
     Ok(CleanReport {
         dry_run: options.dry_run,
         projects,
+        locks,
     })
+}
+
+/// Deletes `<home>/closing/<id>.lock` files of closed tasks that no finisher holds; a lock of any other task, one
+/// held now or a file not named after a task stays. Counts what went (or would go in a dry run) and keeps every
+/// failure it met as text.
+fn sweep_close_locks(store: &Store, env: &Env<'_>, dry_run: bool) -> LockSweep {
+    let folder = close_lock_folder(env.home.root());
+    let mut sweep = LockSweep::default();
+    let entries = match std::fs::read_dir(&folder) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return sweep,
+        Err(error) => {
+            sweep
+                .errors
+                .push(format!("reading {}: {error}", folder.display()));
+            return sweep;
+        }
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Some(id) = close_lock_task(&path) else {
+            continue;
+        };
+        match store.task(TaskId(id)) {
+            Ok(task) if task.state == TaskState::Closed => {}
+            Ok(_) | Err(StoreError::UnknownTask(_)) => continue,
+            Err(error) => {
+                sweep.errors.push(format!("task {id}: {error}"));
+                continue;
+            }
+        }
+        let file = match std::fs::OpenOptions::new().write(true).open(&path) {
+            Ok(file) => file,
+            Err(error) => {
+                sweep
+                    .errors
+                    .push(format!("opening {}: {error}", path.display()));
+                continue;
+            }
+        };
+        match file.try_lock() {
+            Ok(()) => {}
+            Err(std::fs::TryLockError::WouldBlock) => continue,
+            Err(std::fs::TryLockError::Error(error)) => {
+                sweep
+                    .errors
+                    .push(format!("locking {}: {error}", path.display()));
+                continue;
+            }
+        }
+        if !dry_run {
+            drop(file);
+            if let Err(error) = std::fs::remove_file(&path) {
+                sweep
+                    .errors
+                    .push(format!("removing {}: {error}", path.display()));
+                continue;
+            }
+        }
+        sweep.removed += 1;
+    }
+    sweep
+}
+
+/// What the sweep of close-claim locks did.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct LockSweep {
+    /// Lock files of closed tasks deleted, or in a dry run that would be.
+    pub removed: usize,
+    /// What went wrong, one line each; the sweep goes on past each.
+    pub errors: Vec<String>,
 }
 
 fn clean_project(

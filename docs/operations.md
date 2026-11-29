@@ -1,0 +1,217 @@
+# headwork operations
+
+How headwork runs on this machine, moved out of `CLAUDE.md` unchanged: scheduling the tick, panes and titles, folder
+trust, park and resume around a restart, and the step-0 migration with its undo and rename notes.
+
+## Scheduling the tick
+
+`headwork tick` is idempotent and takes `tick.lock`, so a scheduler may call it every few minutes. `headwork tick
+--install` creates (or replaces) the one Windows scheduled task "headwork tick": every 5 minutes, the current user,
+no admin, running the installed `~/.local/bin/headwork.exe tick`; `headwork tick --uninstall` removes it
+(`ops/schedule.rs`). On macOS the same commands write and load, or unload and delete, the user launch agent
+`~/Library/LaunchAgents/com.headwork.tick.plist` (`launchctl bootstrap`/`bootout gui/<uid>`, every 5 minutes, output in
+`<home>/tick.log`, `ops/launchd.rs`); cmux's socket must be in `automation` mode for it (`docs/cmux.md`, "Outside a cmux
+terminal"), and `headwork doctor` (check `tick-agent`) says whether it is loaded. Sessions run either only after the
+user's `Allow` tap naming that command; nothing installs it silently.
+
+A tick that fails in one stage records a `tick-error` finding and goes on with the next (`Run::stage`). `gh`, wmux and
+cmux calls end after 60 s. While a tick runs, `<home>/tick.started` holds its pid and start time; a run that finds the
+lock held for over 15 minutes exits 1 with `tick-hung` (a standing finding, and `doctor` check `tick-hung`) and never
+takes the lock from the live process.
+
+It only reports until `[hooks] enforce = true`.
+
+On Windows the task runs no console window (`ops/windowless.rs`): `tick --install` writes `headworkw.exe` beside the
+program, a copy of it whose PE header names the GUI subsystem, and the task runs `headworkw.exe tick`. A program named
+`headworkw` only forwards: it runs the `headwork` beside it with the same arguments under `CREATE_NO_WINDOW`, so the
+tick and every console program it starts (git, gh, bash, wmux) share one console that has no window, and appends their
+output to `<home>/tick.log`. It forwards to whatever `headwork` sits beside it, so hot reload and `update` need no new
+launcher. A task installed before this runs `headwork.exe tick` directly and flashes a window; `doctor` (check
+`tick-task`) says so, and `headwork tick --install` (after the user's `Allow` tap) replaces it.
+
+## Panes
+
+`[layout]` in `config.toml` decides where a worker opens in its project's workspace. The default, `mode = "panes"` with
+`panes = 4`, gives each worker its own pane, at most a grid of four equal quarters, two rows of two, and never a pane
+smaller than a quarter: the first worker holds the whole workspace, the second takes the bottom half, the third the top
+right quarter, the fourth the bottom right; a fifth and later stack as tabs on the pane with the fewest sessions (then
+the largest, then the later one). Rows, not columns, because wmux splits only the first pane top and bottom; any other
+pane it splits only side by side (`layout agents --anchor-pane`). A worker takes a free pane when there is one, and no
+empty pane is cut ahead of time. A worker that closes takes its pane away and the pane beside it takes the space; the
+next worker splits that half back into quarters. When both workers of a row close, the other row grows into two
+columns; then the next worker splits the left column, and the right one is never cut into narrow strips, so further
+workers stack until the workspace empties. The workspace closes with its last worker. A pane that still holds a session
+(a stacked worker, the orchestrator) stays. `mode = "tabs"` keeps every worker a tab. Workers already open are never
+moved (wmux cannot move a surface). The pure choice is `core/src/layout.rs`. `headwork board` prints each session's
+pane, or that it is a tab. Why it works this way is in `docs/decisions.md` (2026-11-14, split panes; 2026-11-16, panes
+close with their worker; 2026-11-19, a grid of quarters). Run the real check with
+`headwork gate run cpu -- cargo test -p headwork --test live -- --ignored`; it opens and closes `headwork-test` workspaces.
+
+With `panes = 2` (or 1) the one split is side by side instead: the second worker takes the right half, left and right
+with a vertical divider, later workers stack as tabs, and a closed worker's pane gives the whole workspace to the other.
+A larger limit stays rows first because only rows first reaches the grid (`docs/decisions.md`, 2026-11-19, two panes
+side by side).
+
+`mode = "workspaces"` gives every worker a workspace of its own, titled with the task name (`<project>-<slug>`) and
+holding one full-screen pane: no splits, no stacked tabs, and the workspace closes with its worker. Workers opened
+earlier in a project workspace stay where they are. A worker opens a short-lived helper session of its own (a separate
+program in wmux, not an `Agent` subagent) with the `helper_tab` MCP tool: always a new tab in its own workspace, labelled
+`headwork:helper`, which does not keep the workspace open when the worker closes. See `docs/decisions.md` (2026-11-19, one workspace per worker).
+
+## Pane titles
+
+Each worker's pane or tab is titled `<task name>`, from `[layout] title` (default `{name}`; `{role}` (`lead`, `part`, `reviewer` or `worker`), `{model}` and `{effort}` also work), set
+when the pane opens, re-asserted by every tick, and by `headwork retitle [<name>]` on demand. The effort is the stored
+one, else the level Claude's settings give the model (`ops/effort.rs`), else `medium`; spawn stores it. `?` shows only when
+it cannot be told. See `docs/decisions.md` (2026-11-14, pane titles).
+
+## Folder trust
+
+Claude Code keeps folder trust per repository in its state file (`~/.claude.json`, `projects["<path>"].hasTrustDialogAccepted`);
+a task worktree inherits its main repository's trust, a parent folder's does not reach a repository inside it. So before a
+task's session starts (spawn and resume) and in `headwork doctor` (check `trust`), headwork sets that one field for the
+`main` folder of the task's project, keyed the way Claude Code writes it (forward slashes, upper-case drive letter), and
+logs `trust-granted` (or `trust-error`, which never stops the spawn). Only configured `main` folders, never another key or
+setting. The write is atomic (a temp file renamed over it), the previous version goes to `~/.claude.json.headwork-backup`,
+and nothing prints the file's contents. The file is `$HEADWORK_CLAUDE_JSON`, else `$CLAUDE_CONFIG_DIR/.claude.json`, else
+`~/.claude.json`; tests point `HEADWORK_CLAUDE_JSON` (or `Home::with_claude_json`) at a temporary file. If a starting
+worker still shows the trust dialog, the tick raises a `trust` ask, a blocked state on the pane whose buttons answer the
+dialog (`1` yes, `2` no), a notification and a `trust-prompt` finding, and holds the spawn timeout until the dialog is gone.
+See `docs/decisions.md` (2026-11-18, folder trust).
+
+## Restart: park, then resume
+
+Before restarting the computer, tell the orchestrator "park" (its MCP tool starts it), or run `headwork park` by hand: it waits
+up to `--deadline` seconds (default 300) for each session's recap and each `checkpoint` job's next checkpoint, asks
+every worker to exit in one pass of the outside exit ladder (so the park takes one ladder however many workers run),
+then closes the panes, ends what stayed and prints "safe to restart". After the restart start wmux and run `headwork resume`; the panes come
+back as new Claude sessions with an empty context (resume never continues the old conversation; the recap carries what
+the session knew: its own, or a mechanical one from the store, and after a crash the handoff file is built at resume),
+with the same names and Remote Control, the permission mode each was last in (its transcript's last `permissionMode`,
+else the one its hooks reported), registered jobs restart, and
+`<home>/recaps/park-<id>.md` is the summary for the orchestrator. Nothing installs a logon task. To resume at logon the user
+would run:
+
+```bash
+schtasks /Create /SC ONLOGON /DELAY 0001:00 /TN "headwork resume" /TR "\"S:\Code\headwork\headwork\target\release\headwork.exe\" resume --logon --wait 180"
+```
+
+`--logon` leaves sessions a crash interrupted to `machine.resume_after_crash`; by hand they are resumed too.
+
+The orchestrator (started with `headwork orchestrator`, which records the pane it runs in) is parked and resumed too:
+park takes the recap it wrote in the turn that started the park, else asks it for one in its pane and waits (event
+`orchestrator-asked`, or `orchestrator-unasked` with the reason), and closes it as its very last step, after every worker:
+the own exit ladder in its pane (plainly, then after Escape, then Ctrl+C twice), up to `[watch] exit_grace_s` each, then
+its processes ended and its pane closed, so Claude Code archives its Remote Control session (`ParkedOrchestrator.end`, events `exit-asked`,
+`orchestrator-closed`). A park that runs inside the orchestrator (in its pane, or under its `claude`, as the `park` tool's
+run does) hands that step to a detached `headwork park --close-orchestrator <id> --after <pid>` that waits for the park to
+exit first; `park --keep-orchestrator` (tool argument `keep_orchestrator`) leaves it for the restart. Resume opens a new orchestrator session in an `orchestrator` workspace in the folder it ran in, with
+its recorded name and the recap in the summary (a mechanical one from the board and the log when it wrote none), at logon too and after a crash. An orchestrator that still runs is left
+alone. An orchestrator conversation the store knows that runs outside headwork (wmux reopens Claude panes after a reboot
+with a plain `claude --resume <id>`, so the store saw it end) is found by its session id in the host's surface states:
+park records it with a mechanical recap (it has no `recap` tool), and resume, after a park or a crash, closes that pane
+and opens a new session under headwork from the mechanical recap. A `headwork resume` started inside a pane it is about to close (such an
+orchestrator running it through Bash) goes on as a detached process. See `docs/decisions.md` (2026-11-14, the root
+parks and resumes; 2026-11-21, an orchestrator running outside headwork) and `docs/decisions/2026-11-27-park-closes-orchestrator.md`.
+
+## Migration on this machine (step 0)
+
+Milestone 7 installed headwork for real, with `hooks.enforce = false` (shadow mode). `headwork doctor` checks all of it
+(binary, PATH, config, store, wmux, gh, claude, plugin entry, hooks file, enforce switch, disk, deprecated config keys,
+orchestrator session, claude processes) and exits 1 on a problem; `headwork shadow-report` lists the would-deny events by rule id.
+
+What changed in the live setup:
+
+| What | Where |
+|---|---|
+| The binary, copied from `target/release/headwork.exe` | `~/.local/bin/headwork.exe` (on PATH) |
+| Config and store | `~/.headwork/config.toml`, `state.db` (`config.toml.import` is what `headwork import` wrote) |
+| The plugin, as a local marketplace pointing at `S:/Code/headwork/headwork` | `extraKnownMarketplaces.headwork` and `enabledPlugins."headwork@headwork"` in `~/.claude/settings.json` |
+
+The plugin does nothing in a session headwork did not start: its hooks run `${HEADWORK_EXE:-true}`, and only the
+launcher sets `HEADWORK_EXE`. Its MCP server connects with no tools in such a session. A hook that fails (missing
+binary: exit 127, broken config: exit 1) never blocks a call, and a hook takes about 30 ms.
+
+Every merge is released by Actions (`release.yml`) and installed by `headwork update` (`ops/update.rs`,
+`docs/autoupdate.md`), safely while sessions run the old build (docs/hot-reload.md). With `[update] enabled`, three
+things start it, each as a detached process logged `update-triggered`: the close of any task of `[update] project`
+(`finish` starts `headwork update --wait 30`, which waits for that merge's release), the tick when its poll is due
+(every `[update] poll_min` minutes, when the tick is scheduled; the decision is `poll_due` in `core/src/update.rs`),
+and by hand: `headwork update`, or the orchestrator's MCP tool `update`. `--to <tag>` installs a given release, newer
+or older (a rollback), and is the orchestrator's and the user's only. Workers no longer build or install after a merge.
+A failure worth telling (deterministic at once, transient from its third attempt) raises the standing finding
+`update-failed` until a later release installs, sends a host notification and leaves a line for the orchestrator's next
+prompt (`update.json` `notices`, taken by the `UserPromptSubmit` hook), which pushes it to the user; an install that
+changed plugin files or migrated the store leaves a line too. Each is told once.
+
+A hand build plus `install` stays for trying a build before it merges (a later release replaces it only once one is
+published after it was installed):
+
+```bash
+headwork gate run cpu -- cargo build --release -p headwork
+target/release/headwork.exe install    # renames the running copy aside, puts the build in ~/.local/bin, cleans old copies
+```
+
+Hooks, the CLI and finishers use the new build from their next call. Sessions launched by a hot-reload build switch
+their MCP server at the next tool call and hand their exit to the new build. Sessions launched before hot reload
+(`headwork doctor`, check `builds`, "pinned") keep their old MCP server until `/mcp` → headwork → Reconnect in that
+session, or park and resume. Plugin files (`hooks.json`, `.mcp.json`) need a new session. A pinned launcher cannot
+record its exit once a newer migration ran; `headwork close <name>` finishes such a session (docs/hot-reload.md).
+
+**Legacy orchestrate scripts retired (2026-11-16).** The scripts in `~/.claude/skills/orchestrate/scripts` that headwork
+replaced (the spawn, close, list and root scripts, with their `*.legacy.sh` twins and the `engine` switch) are gone, and so is
+the undo path back to them. Spawning, closing and listing go through `headwork spawn`, `close` and `board` only.
+`projects.conf` stays; `headwork import` still reads it. See `docs/decisions.md` (2026-11-16, legacy scripts retired).
+
+**Undo, step 0 (plugin and hooks):** delete the keys `extraKnownMarketplaces.headwork` and
+`enabledPlugins."headwork@headwork"` from `~/.claude/settings.json` (then `sync-config`). New sessions load no plugin.
+The binary, `~/.headwork` and the PATH copy can stay; remove them with `rm -r ~/.headwork ~/.local/bin/headwork.exe`.
+
+**The orchestrator as a store session:** `headwork orchestrator` starts `claude --agent <agent> --remote-control
+orchestrator -n orchestrator` here, records it as the store's orchestrator session and gives it its identity. `--name`
+changes the name; the agent is `orchestrator` (user or launch-folder `.claude/agents`), `root` only when just `~/.claude/agents/root.md` exists, and
+`--agent` overrides both.
+
+**Root and children became orchestrator and workers (2026-11-14).** The coordinating session was called the root and the
+sessions it spawns children; `docs/decisions.md` (2026-11-14, orchestrator and workers) lists every renamed name. What
+still takes the old names:
+
+| Old | New | The old one |
+|---|---|---|
+| `headwork root` | `headwork orchestrator` | a hidden alias |
+| session name `root` | `orchestrator` | an address: a worker's `SendMessage` to `root` or `orchestrator` goes to the live orchestrator's name (`PreToolUse` hook) |
+| `HEADWORK_ROLE=root`, `child` | `orchestrator`, `worker` | still parses: running sessions keep their environment |
+| roles, actors, rule ids (`root-git`, `child-edit-outside`, ...) in the store | `orchestrator-git`, `worker-edit-outside`, ... | migration 0009 rewrites them; the old spellings still parse |
+| `machine.max_children`, `project.<name>.max_children`, `hooks.root_writable` | `max_workers`, `orchestrator_writable` | still read; `headwork doctor` warns (check `config-keys`) |
+| rules files `root.md`, `child.md` in the rules folder | `orchestrator.md`, `worker.md` | read when the new file is missing |
+| rule scopes `root`, `child` (`rule_add`) | `orchestrator`, `worker` | accepted and stored as the new word |
+
+The rules a worker gets name the orchestrator's live address: the store's live orchestrator session (`rc_name`), else
+the `-n` name of an unmanaged `claude -n orchestrator` or `-n root` that wmux runs, else `orchestrator`. The address is
+part of the rules hash, so when it changes every running worker is told the new one at its next prompt.
+
+Moving the running root (a store session named `root`, launched by a hot-reload build) to the new name:
+
+1. Install this build (`target/release/headwork.exe install`). Migration 0009 runs at the first store open. Nothing
+   changes for the running sessions: the root stays `root`, the rules keep naming `root`, and `headwork doctor` shows
+   check `orchestrator` as ok.
+2. When the root is idle, end it and start it again under the new name from `S:/Code`: `headwork orchestrator`. Until the config task adds `~/.claude/agents/orchestrator.md`
+   it runs the `root` agent, and with that file the `orchestrator` agent, with no change here. Its earlier
+   conversation does not come along; give it a recap first or let it read `HANDOFF.md`.
+3. From then on the rules name `orchestrator`; every running worker gets them at its next prompt. A worker started
+   with this build (plugin `hooks.json` with `SendMessage` in the `PreToolUse` matcher) that still writes to `root`
+   is sent on to `orchestrator` by its hook. A worker started before this build has no such hook: a `SendMessage` to
+   `root` it sends before its next prompt fails, and it reaches `orchestrator` after that prompt. Restart the root when
+   few workers run, or tell those workers the new name.
+
+**The shadow week** runs from 2026-11-14 to 2026-11-21. Managed sessions (workers spawned through the wrappers, and
+the orchestrator once it starts with `headwork orchestrator`) log every would-deny in the store. On 2026-11-21 read
+`headwork shadow-report`; step 2 (`[hooks] enforce = true`, tick scheduled) waits for the user to review it. Do not
+turn enforcement on before that.
+
+`headwork shadow-report --since <when>` reads only events at or after `<when>` (an RFC 3339 time, a date `YYYY-MM-DD`
+as midnight UTC, or a span back from now such as `24h`, `7d`); text and `--json` both carry the window. `[hooks]
+enforce_rules = ["stop-unfinished", ...]` makes denies by the listed rules block even while `enforce = false` (every other
+rule stays shadow; unknown ids are a config error; the tick's closing and removing still wait for `enforce`);
+`doctor` and `shadow-report` show the list. It is empty by default. A worker that started background work (a background
+`Bash`, `Monitor`, `Agent` or `Workflow`) since its last prompt may stop: it waits for the notification.
