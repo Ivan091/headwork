@@ -5,7 +5,7 @@ ladders, leads, review flows, explorations, the delivery policy, the agent graph
 backlog, gates, jobs, park and resume hooks, and token usage.
 
 The MCP server (`headwork mcp`, `ops/mcp.rs`) offers the orchestrator tools (board, status, usage, inbox, spawn, drop, close, answer, queue, clean, reap, update, config_sync, migrate_list, migrate_mark,
-backlog_list, backlog_add, backlog_depend, backlog_undepend, backlog_done, backlog_start, backlog_cancel, backlog_block, backlog_unblock, backlog_reopen, backlog_edit, rules, rule_add, rule_retire, job_status, job_forget, park, resume; an explorer, a worker of kind `explore`, also gets `backlog_list` and `backlog_add`) and the worker tools (board, inbox, migrate_list, report, done (with `outcome` `done` or `partial`), recap, item_block, item_unblock, job_start,
+backlog_list, backlog_add, backlog_depend, backlog_undepend, backlog_done, backlog_start, backlog_analyze, backlog_later, backlog_cancel, backlog_block, backlog_unblock, backlog_reopen, backlog_edit, rules, rule_add, rule_retire, job_status, job_forget, park, resume; an explorer, a worker of kind `explore`, also gets `backlog_list` and `backlog_add`) and the worker tools (board, inbox, migrate_list, report, done (with `outcome` `done` or `partial`), recap, item_block, item_unblock, job_start,
 job_register, job_status, job_stop, job_forget, helper_tab, worktree_add, and for a lead part_spawn and part_drop; an epic explorer also gets plan_list, plan_add, plan_edit, plan_depend, plan_undepend, plan_cancel and plan_finish) by the session's identity. A lead's or part's board and inbox show only the lead and its parts; a lead's rules add `rules/lead.md`, and `{parent}` in `rules/worker.md` names a part's lead (L3, `docs/leads.md`). `headwork mcp` itself is a relay (`ops/relay.rs`) over
 `headwork mcp --serve`, replaced when a new build is installed; every build must keep accepting `mcp --serve`. Hot
 reload (`ops/install.rs`, `ops/reload.rs`, `headwork exited`) is described in `docs/hot-reload.md`.
@@ -148,9 +148,9 @@ the guard rule `explore-write` (shadow unless in `enforce_rules`) keeps it to th
 only it, use `EXPLORER_TOOLS` (`backlog_list`, `backlog_add`, `ops/mcp.rs`): headwork caps its adds at the number of picks (`adds_left`,
 `Store::backlog_pick_counts`) and refuses more as `backlog-unasked`; adding exactly the picked candidates is the explorer's rule. An add logs
 `backlog-added` with the task and gets a `Source:` suffix. An epic explorer (`docs/backlog.md`, section 12; `ops/epic.rs`) is the explorer
-`backlog start` or the orchestrator's `backlog_start` of an epic spawns, linked to it and recorded on its task (`tasks.epic_id`, migration
+`backlog analyze` (the orchestrator's `backlog_analyze`) of an epic spawns, or a runner's re-plan, linked to it and recorded on its task (`tasks.epic_id`, migration
 0033), with a generated brief whose `Writes:` line is the plan notes file under the first `[hooks] brief_writable` root; it plans the
-epic's children with `EPIC_TOOLS` (no `Backlog` ask; `plan_add` is exempt from the pick cap), and its task's end leaves the epic in progress.
+epic's children with `EPIC_TOOLS` (no `Backlog` ask; `plan_add` is exempt from the pick cap), and its task's end blocks an analyzed epic for the user's review (a re-plan's end leaves it in progress).
 The epic runner (`docs/backlog.md`, section 13; `ops/epic/runner.rs`, `ops::epic::run` after every `pump`'s queue, pure step
 `core::backlog::epic_step`, migration 0034 `epic_replans`; `docs/decisions/2026-11-28-epic-runner.md`) claims, spawns and links each
 ready child of an epic in progress up to `[epics] max_parallel`, adds and starts an `explore` re-plan child when a child is blocked
@@ -197,6 +197,7 @@ line under `[backlog] leave_pointer`). Each item has a stored status (`backlog`,
 section 10): moves go through the pure guard `core::backlog::transition` and `Store::move_backlog_item` (logs `backlog-moved`), adds through
 `transition(None, ...)`, and import is the one way in that skips the guard.
 Item dependencies and epics (`docs/backlog.md`, section 11, migration 0032) live in `backlog_deps` and the `kind` and `parent_id` columns: `core::backlog::check_dependency` and `check_parent` are the pure guards, and `write_move` settles the block of every dependant (`settle_dependency_block`) after any move of an item, so the CLI, the tools, a task's end and close all keep the gate.
+The idea flow (`docs/backlog.md`, section 15; `docs/decisions/2026-11-29-idea-flow-f1.md`): `backlog analyze` (tool `backlog_analyze`) spawns an `explore` analyzer per item, linked by a move of kind `analyze`, whose end blocks the item `decision` for review by a move of kind `analysis`; `backlog later` (`backlog_later`) parks it back in the backlog (kind `later`), `backlog unblock` starts it from its stored plan, and the guard refuses a bare start of an item never analyzed (`MoveVia` tells it from a spawn).
 `spawn --backlog <id>` links an item and moves it to `in_progress`, and a spawn without it gets an item of its own from the brief's goal line (`auto_item`); `backlog cancel` drops the item's live task first; a worker's `done` with `partial` blocks its item (`record_partial_outcome`); the digest lists `decision`, `task_lost`, `partial` and `dep_cancelled` blocks; `apply_in` runs the task-end table on every linked in-progress
 item (merged or closed: done; dropped or failed: blocked `task_lost`). The old names (`headwork todo`, `todo_*` tools, `spawn --todo`, `[todo] file`, the `todo-backups` folder) work for one release and are
 listed in `docs/backlog.md`, section 9.
