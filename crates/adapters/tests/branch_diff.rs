@@ -134,6 +134,7 @@ fn an_unknown_default_branch_is_an_error_not_an_empty_set() {
     );
     commit_file(&main, "migrations/0001_first.sql", "first");
     git(&main, &["push", "-q", "origin", "trunk", "trunk:epic"]);
+    git(&origin, &["symbolic-ref", "HEAD", "refs/heads/nowhere"]);
     let worktree = dir.path().join("main-part");
     git(
         &main,
