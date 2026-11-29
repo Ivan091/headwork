@@ -566,6 +566,8 @@ impl<'b> Run<'_, 'b> {
         Ok(())
     }
 
+    /// Types the rebase notice into the part's live pane and marks it sent only then; a part with no live pane keeps it pending
+    /// for a later tick.
     fn rebase_notice(
         &mut self,
         part: &IntegrationPart,
@@ -578,15 +580,15 @@ impl<'b> Run<'_, 'b> {
             .filter(super::park::session_alive)
             .and_then(|session| session.host_surface)
             .map(SurfaceId);
-        if let Some(surface) = surface {
-            let merged = dep.map_or_else(|| "its dependency".to_owned(), |dep| format!("#{dep}"));
-            let text = format!(
-                "headwork: {merged} merged into {base}; rebase onto origin/{base} (git fetch, git rebase) and update your pull \
-                 request with git push --force-with-lease."
-            );
-            self.env().host.send_text(&surface, &text)?;
-            self.env().host.send_key(&surface, Key::Enter)?;
-        }
+        let Some(surface) = surface else {
+            return Ok(());
+        };
+        let merged = dep.map_or_else(|| "its dependency".to_owned(), |dep| format!("#{dep}"));
+        let text = format!(
+            "headwork: {merged} merged into {base}; rebase onto origin/{base} (git fetch, git rebase) and update your pull              request with git push --force-with-lease."
+        );
+        self.env().host.send_text(&surface, &text)?;
+        self.env().host.send_key(&surface, Key::Enter)?;
         self.store.mark_rebase_notified(part.task, base)?;
         Ok(())
     }

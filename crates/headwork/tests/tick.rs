@@ -3754,6 +3754,55 @@ mod integration_epics {
     }
 
     #[test]
+    fn a_part_with_no_pane_keeps_its_rebase_notice_pending_until_one_is_there() {
+        let mut w = world();
+        let epic = epic(&mut w);
+        let dep = child(&mut w, epic, "dependency");
+        let (task, _) = part(&mut w, epic, "sand", dep);
+        let session = w.store.session_of(task.id).unwrap().unwrap().id;
+        let conn = rusqlite::Connection::open(w.home.store_path()).unwrap();
+        let surface: String = conn
+            .query_row(
+                "SELECT host_surface FROM sessions WHERE id = ?1",
+                [&session],
+                |row| row.get(0),
+            )
+            .unwrap();
+        conn.execute(
+            "UPDATE sessions SET host_surface = NULL WHERE id = ?1",
+            [&session],
+        )
+        .unwrap();
+        done(&mut w, dep);
+        run_tick(&mut w);
+        let base = w.store.task_base(task.id).unwrap().unwrap();
+        assert_eq!(base.base_branch, EPIC_BRANCH, "the base moved");
+        assert_eq!(base.notified_base, None, "nobody was told");
+        assert_eq!(typed(&w, "rebase onto"), 0);
+        run_tick(&mut w);
+        assert_eq!(typed(&w, "rebase onto"), 0, "still pending");
+        conn.execute(
+            "UPDATE sessions SET host_surface = ?2 WHERE id = ?1",
+            [&session, &surface],
+        )
+        .unwrap();
+        run_tick(&mut w);
+        assert_eq!(typed(&w, "rebase onto"), 1, "told when the pane is there");
+        assert_eq!(
+            w.store
+                .task_base(task.id)
+                .unwrap()
+                .unwrap()
+                .notified_base
+                .as_deref(),
+            Some(EPIC_BRANCH)
+        );
+        run_tick(&mut w);
+        assert_eq!(typed(&w, "rebase onto"), 1, "told once");
+        assert_eq!(count(&w, "epic-rebase-due"), 1, "logged once");
+    }
+
+    #[test]
     fn a_second_part_adding_a_store_migration_is_a_standing_finding_until_it_stops() {
         let mut w = world_extra(false, 10, "migrations = \"db/migrations\"\n");
         let epic = epic(&mut w);
