@@ -182,13 +182,12 @@ pub struct EpicTag {
 /// A run of In progress cards that share a task status.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Group {
-    /// `needs-you`, `working`, `in-review`, `merged`, `queued`, `paused` or [`NO_TASK`].
+    /// `needs-you`, `working`, `in-review`, `merged`, `queued`, `paused`, [`PLANNED`] or [`NO_TASK`].
     pub key: &'static str,
     /// Its cards.
     pub cards: Vec<Card>,
 }
 /// One column of the board, told by `stage_of`.
-/// One column: an item status, or Analysis.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Column {
     /// The column key: one of [`COLUMN_KEYS`].
@@ -223,7 +222,7 @@ pub struct Lane {
 pub struct Kanban {
     /// The store's date.
     pub today: String,
-    /// The five columns, in order: Analysis, Backlog, In progress, Blocked, and Done with Cancelled.
+    /// The six columns, in order ([`COLUMN_KEYS`]): Backlog, Analyzing, Review, In progress, Blocked, and Done with Cancelled.
     pub columns: Vec<Column>,
     /// The lanes that hold a card, by name.
     pub lanes: Vec<Lane>,
@@ -334,11 +333,7 @@ pub fn build(
         .map(|item| (item.id, item))
         .collect();
     let epic_of = |item: &BacklogItem| item.parent.filter(|parent| epics.contains_key(parent));
-    let started: BTreeSet<i64> = epics
-        .values()
-        .filter(|epic| epic.draft.status.kind() == ItemStatus::InProgress)
-        .map(|epic| epic.id)
-        .collect();
+    let started = started_epics(&epics, marks);
     let project_ok = |project: &str| {
         options
             .project
@@ -353,7 +348,7 @@ pub fn build(
     };
     let mut cards: Vec<Card> = items
         .iter()
-        .filter(|item| item.kind == ItemKind::Item && shown(item))
+        .filter(|item| is_card(item, marks) && shown(item))
         .map(|item| {
             card(
                 item,
@@ -415,6 +410,26 @@ pub fn build(
         waiting: waiting.to_vec(),
         unlinked,
     }
+}
+
+fn started_epics(epics: &BTreeMap<i64, &BacklogItem>, marks: &Marks) -> BTreeSet<i64> {
+    epics
+        .values()
+        .filter(|epic| {
+            epic.draft.status.kind() == ItemStatus::InProgress
+                && !marks.analyzing.contains(&epic.id)
+        })
+        .map(|epic| epic.id)
+        .collect()
+}
+
+fn is_card(item: &BacklogItem, marks: &Marks) -> bool {
+    item.kind == ItemKind::Item
+        || match item.draft.status.kind() {
+            ItemStatus::InProgress => marks.analyzing.contains(&item.id),
+            ItemStatus::Blocked => true,
+            ItemStatus::Backlog | ItemStatus::Done | ItemStatus::Cancelled => false,
+        }
 }
 
 fn epic_lane(epic: &BacklogItem, children: &[&BacklogItem], spend: &BTreeMap<i64, u64>) -> Lane {
@@ -1154,6 +1169,17 @@ mod tests {
         epic
     }
 
+    fn column_of_id(board: &Kanban, id: i64) -> Option<&'static str> {
+        board.columns.iter().find_map(|column| {
+            let found = column.cards.iter().any(|card| card.item.id == id)
+                || column
+                    .groups
+                    .iter()
+                    .any(|group| group.cards.iter().any(|card| card.item.id == id));
+            found.then_some(column.key)
+        })
+    }
+
     fn board_marked(items: &[BacklogItem], marks: &Marks) -> Kanban {
         build(
             items,
@@ -1291,30 +1317,41 @@ mod tests {
 
         use super::*;
 
+        fn status_of(code: u8) -> BacklogStatus {
+            match code {
+                0 => BacklogStatus::Backlog,
+                1 => BacklogStatus::InProgress,
+                2 => blocked(),
+                3 => block_of(BlockReason::Depends, ReturnTo::Backlog),
+                4 => block_of(BlockReason::TaskLost, ReturnTo::InProgress),
+                5 => BacklogStatus::Done,
+                _ => BacklogStatus::Cancelled,
+            }
+        }
+
         proptest! {
             #[test]
-            fn each_item_is_in_exactly_one_column(codes in proptest::collection::vec(0u8..5, 0..40)) {
-                let items: Vec<BacklogItem> = codes
-                    .iter()
-                    .enumerate()
-                    .map(|(index, code)| {
-                        let id = i64::try_from(index).unwrap() + 1;
-                        let status = match code {
-                            0 => BacklogStatus::Backlog,
-                            1 => BacklogStatus::InProgress,
-                            2 => blocked(),
-                            3 => BacklogStatus::Done,
-                            _ => BacklogStatus::Cancelled,
-                        };
-                        let mut item = item(id, "headwork", status, None);
-                        if id % 2 == 0 {
-                            item.draft.notes.clear();
-                        }
-                        item
-                    })
-                    .collect();
+            fn each_card_is_in_exactly_one_column(
+                codes in proptest::collection::vec((0u8..7, any::<bool>(), 0usize..4, any::<bool>()), 0..40),
+            ) {
+                let mut items: Vec<BacklogItem> = Vec::new();
+                let mut marks = Marks::default();
+                for (index, (code, is_epic, parent, marked)) in codes.iter().enumerate() {
+                    let id = i64::try_from(index).unwrap() + 1;
+                    let mut made = item(id, "headwork", status_of(*code), None);
+                    if *is_epic {
+                        made.kind = ItemKind::Epic;
+                    } else if let Some(epic) = items.iter().filter(|other| other.kind == ItemKind::Epic).nth(*parent) {
+                        made.parent = Some(epic.id);
+                    }
+                    if *marked {
+                        marks.analyzing.insert(id);
+                        marks.analysis_ready.insert(id);
+                    }
+                    items.push(made);
+                }
                 let options = Options { project: None, done: usize::MAX };
-                let board = build(&items, &[], &[], &BTreeMap::new(), &date("2026-11-28"), &Marks::default(), &options);
+                let board = build(&items, &[], &[], &BTreeMap::new(), &date("2026-11-28"), &marks, &options);
                 let mut seen: Vec<i64> = Vec::new();
                 for column in &board.columns {
                     seen.extend(column.cards.iter().map(|card| card.item.id));
@@ -1323,9 +1360,118 @@ mod tests {
                     }
                 }
                 seen.sort_unstable();
-                let want: Vec<i64> = items.iter().map(|item| item.id).collect();
+                let want: Vec<i64> = items
+                    .iter()
+                    .filter(|item| {
+                        item.kind == ItemKind::Item
+                            || match item.draft.status.kind() {
+                                ItemStatus::InProgress => marks.analyzing.contains(&item.id),
+                                ItemStatus::Blocked => true,
+                                ItemStatus::Backlog | ItemStatus::Done | ItemStatus::Cancelled => false,
+                            }
+                    })
+                    .map(|item| item.id)
+                    .collect();
                 prop_assert_eq!(seen, want);
             }
+        }
+    }
+
+    #[test]
+    fn an_epic_under_analysis_or_in_review_is_a_card_and_its_children_are_not_planned_yet() {
+        let analyzing = epic_with(9, BacklogStatus::InProgress);
+        let child = with_parent(item(1, "headwork", BacklogStatus::Backlog, None), 9);
+        let marks = Marks {
+            analyzing: BTreeSet::from([9]),
+            analysis_ready: BTreeSet::new(),
+        };
+        let board = board_marked(&[analyzing, child], &marks);
+        assert_eq!(
+            column_ids(&board, "analyzing"),
+            vec![9],
+            "the epic is a card"
+        );
+        assert_eq!(
+            column_ids(&board, "backlog"),
+            vec![1],
+            "its child is no Planned card yet"
+        );
+        let reviewed = epic_with(9, blocked());
+        let ready = Marks {
+            analyzing: BTreeSet::new(),
+            analysis_ready: BTreeSet::from([9]),
+        };
+        let board = board_marked(&[reviewed], &ready);
+        assert_eq!(
+            column_ids(&board, "review"),
+            vec![9],
+            "the reviewed epic is a card"
+        );
+        let started = epic_with(9, BacklogStatus::InProgress);
+        let board = board_marked(&[started], &Marks::default());
+        assert!(
+            column_ids(&board, "in_progress").is_empty(),
+            "a started epic is a lane only"
+        );
+    }
+
+    #[test]
+    fn every_stage_branch_has_its_column() {
+        let started = epic_with(9, BacklogStatus::InProgress);
+        let table = [
+            (
+                with_parent(item(1, "headwork", BacklogStatus::Cancelled, None), 9),
+                "done",
+            ),
+            (
+                with_parent(
+                    item(
+                        2,
+                        "headwork",
+                        block_of(BlockReason::Depends, ReturnTo::Backlog),
+                        None,
+                    ),
+                    9,
+                ),
+                "in_progress",
+            ),
+            (
+                item(
+                    3,
+                    "headwork",
+                    block_of(BlockReason::Partial, ReturnTo::InProgress),
+                    None,
+                ),
+                "blocked",
+            ),
+            (
+                item(
+                    4,
+                    "headwork",
+                    block_of(BlockReason::Depends, ReturnTo::Backlog),
+                    None,
+                ),
+                "blocked",
+            ),
+            (
+                item(
+                    5,
+                    "headwork",
+                    block_of(BlockReason::DepCancelled, ReturnTo::Backlog),
+                    None,
+                ),
+                "blocked",
+            ),
+            (item(6, "headwork", BacklogStatus::Backlog, None), "backlog"),
+        ];
+        for (card_item, key) in table {
+            let id = card_item.id;
+            let marks = Marks {
+                analyzing: BTreeSet::from([6]),
+                analysis_ready: BTreeSet::new(),
+            };
+            let board = board_marked(&[started.clone(), card_item], &marks);
+            assert_eq!(column_of_id(&board, id), Some(key), "item {id}");
         }
     }
 

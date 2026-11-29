@@ -33,6 +33,7 @@
   const caps = {};
   const panels = new Map();
   const notices = new Map();
+  const planOpen = new Set();
   let groupByEpic = false;
   let board = null;
   let timer = null;
@@ -173,6 +174,15 @@
     if (task.dead_dependency) {
       chips.append(chip("waits on " + task.dead_dependency, "overdue"));
     }
+  }
+
+  function editing() {
+    const active = document.activeElement;
+    return Boolean(active) && typeof active.className === "string" && active.className.split(" ").includes("kb-answer");
+  }
+
+  function keepFocusFree(input) {
+    input.addEventListener("blur", () => render());
   }
 
   function writable() {
@@ -324,12 +334,21 @@
           input.addEventListener("input", () => {
             state.answers[index] = input.value;
           });
+          keepFocusFree(input);
           box.append(input);
         }
       });
     }
     if (plan) {
       const details = make("details", "kb-plan");
+      details.open = planOpen.has(id);
+      details.addEventListener("toggle", () => {
+        if (details.open) {
+          planOpen.add(id);
+        } else {
+          planOpen.delete(id);
+        }
+      });
       details.append(make("summary", "", "the plan" + (plan.truncated ? " (cut)" : "")));
       details.append(make("pre", "", plan.text));
       box.append(details);
@@ -341,6 +360,7 @@
       note.addEventListener("input", () => {
         state.note = note.value;
       });
+      keepFocusFree(note);
       box.append(note);
       const row = make("div", "kb-acts");
       if (data.review === "analysis") {
@@ -717,7 +737,9 @@
       }
       board = body;
       lastLoad = Date.now();
-      render();
+      if (!editing()) {
+        render();
+      }
     } catch (error) {
       root.replaceChildren(make("p", "note", "cannot read the board: " + error.message));
     } finally {

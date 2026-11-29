@@ -158,20 +158,30 @@ const groups = (cards) => [
   { key: "planned", cards: cards.filter((card) => card.planned) },
 ];
 const analyzing = [stageCard(11, "in_progress", {}, { analyzer: true })];
-const progress = [stageCard(12, "in_progress", {}, {}), stageCard(13, "backlog", {}, { planned: true })];
-const review = [stageCard(14, "blocked", { blocked_reason: "decision", blocked_note: "analysis ready: epic" }, { analysis_ready: true })];
+const progress = [
+  stageCard(12, "in_progress", {}, {}),
+  stageCard(13, "backlog", {}, { planned: true }),
+  stageCard(17, "blocked", { blocked_reason: "depends" }, { planned: true }),
+];
+const review = [
+  stageCard(14, "blocked", { blocked_reason: "decision", blocked_note: "analysis ready: epic" }, { analysis_ready: true }),
+  stageCard(20, "blocked", { blocked_reason: "decision", blocked_note: "epic churn" }, {}),
+];
 const blocked = [
   stageCard(15, "blocked", { blocked_reason: "task_lost" }, {}),
   stageCard(16, "blocked", { blocked_reason: "event" }, {}),
+  stageCard(18, "blocked", { blocked_reason: "partial" }, {}),
 ];
+const done = [stageCard(19, "done", {}, {})];
 const staged = {
   today: "2026-11-28",
   columns: [
     { key: "backlog", count: 0, cards: [], groups: [], more: 0, cancelled: 0 },
     { key: "analyzing", count: 1, cards: [], groups: groups(analyzing), more: 0, cancelled: 0 },
-    { key: "review", count: 1, cards: review, groups: [], more: 0, cancelled: 0 },
-    { key: "in_progress", count: 2, cards: [], groups: groups(progress), more: 0, cancelled: 0 },
-    { key: "blocked", count: 2, cards: blocked, groups: [], more: 0, cancelled: 0 },
+    { key: "review", count: 2, cards: review, groups: [], more: 0, cancelled: 0 },
+    { key: "in_progress", count: 3, cards: [], groups: groups(progress), more: 0, cancelled: 0 },
+    { key: "blocked", count: 3, cards: blocked, groups: [], more: 0, cancelled: 0 },
+    { key: "done", count: 1, cards: done, groups: [], more: 0, cancelled: 0 },
   ],
   lanes: [{ key: "project:demo", title: "demo", epic: null }],
   epics: [],
@@ -207,27 +217,45 @@ const texts = (className) => find((node) => node.className === className).map((n
     return { status: 200, body: {} };
   };
   sandbox.fetch = async (url) => {
+    if (url.startsWith("/api/kanban")) {
+      return { ok: true, json: async () => staged };
+    }
     calls.push([url]);
-    return { ok: true, json: async () => analysisReply };
+    return { ok: true, json: async () => (url.includes("/20/") ? { ...analysisReply, review: "decision" } : analysisReply) };
   };
   probe.render();
   results.writableButtons = labels();
-  find((node) => node.className === "kb-act" && node.textContent === "Open the review")[0].click();
-  await new Promise((resolve) => setImmediate(resolve));
+  const settle = () => new Promise((resolve) => setImmediate(resolve));
+  const press = async (text, index) => {
+    find((node) => node.className === "kb-act" && node.textContent === text)[index || 0].click();
+    await settle();
+  };
+  const open = async (index) => press("Open the review", index);
+  await open(1);
   results.panelFacts = find((node) => node.className === "kb-fact").map((node) => node.children.map((part) => part.textContent).join(""));
   results.panelChildren = texts("kb-child");
   results.panelQuestions = texts("kb-question");
   results.panelButtons = labels();
+  sandbox.window.confirm = () => false;
+  await press("Start");
+  results.callsAfterDeclinedStart = calls.length;
+  sandbox.window.confirm = () => true;
+  await press("Start");
+  await open(1);
+  await press("Later");
+  await open(1);
   const answer = find((node) => node.className === "kb-answer")[0];
   answer.value = "the second";
   answer.handlers.input();
-  const press = (text) => find((node) => node.className === "kb-act" && node.textContent === text)[0].click();
-  press("Re-analyze");
-  await new Promise((resolve) => setImmediate(resolve));
-  press("Retry");
-  await new Promise((resolve) => setImmediate(resolve));
-  press("Unblock");
-  await new Promise((resolve) => setImmediate(resolve));
+  await press("Re-analyze");
+  await open(0);
+  results.decisionPanelButtons = labels();
+  await press("Unblock");
+  results.blockedButtons = labels();
+  await press("Retry");
+  await press("Retry", 1);
+  await press("Re-analyze");
+  await press("Unblock");
   results.calls = calls;
   process.stdout.write(JSON.stringify(results));
 })();

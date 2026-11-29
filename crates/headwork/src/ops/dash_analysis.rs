@@ -7,14 +7,14 @@
 use std::path::Path;
 
 use anyhow::Result;
-use headwork_core::backlog::{BacklogItem, ItemKind, ItemStatus};
+use headwork_core::backlog::{BacklogItem, BlockReason, ItemKind};
 use headwork_core::backlog::{PlanView, plan_view};
 use headwork_core::guard::grants::brief_writes;
-use headwork_store::{BacklogFilter, ItemPlan, Store};
+use headwork_store::{BacklogFilter, ItemPlan, Store, StoreError};
 use serde::Serialize;
 
 /// The most of a plan file the panel is sent, in bytes.
-const MAX_PLAN_BYTES: usize = 256 * 1024;
+const MAX_PLAN_BYTES: u64 = 256 * 1024;
 
 /// A child of the analyzed item with what its plan row holds, the brief left out.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -69,6 +69,8 @@ pub struct Analysis {
     pub analyzer: Option<AnalyzerCard>,
     /// The plan file, when the analyzer's brief names one that can be read.
     pub plan: Option<PlanFile>,
+    /// Why there is no plan file, when there is none: no analyzer, no `Writes:` line, or the read that failed.
+    pub plan_error: Option<String>,
 }
 
 /// The answer for item `id`, or `None` when there is no such item.
@@ -78,12 +80,19 @@ pub struct Analysis {
 /// Fails when the store does.
 pub fn analysis(db: &Path, id: i64) -> Result<Option<Analysis>> {
     let store = Store::open_read_only(db)?;
-    let Ok(item) = store.backlog_item(id) else {
-        return Ok(None);
+    let item = match store.backlog_item(id) {
+        Ok(item) => item,
+        Err(StoreError::UnknownBacklogItem(_)) => return Ok(None),
+        Err(error) => return Err(error.into()),
     };
     let review = if store.analysis_blocked(id)? {
         "analysis"
-    } else if item.draft.status.kind() == ItemStatus::Blocked {
+    } else if item
+        .draft
+        .status
+        .block()
+        .is_some_and(|block| block.reason == BlockReason::Decision)
+    {
         "decision"
     } else {
         "none"
@@ -120,10 +129,21 @@ pub fn analysis(db: &Path, id: i64) -> Result<Option<Analysis>> {
         None
     };
     let task = match store.analyzer_task(id)? {
-        Some(task) => Some(store.task(task)?),
+        Some(task) => match store.task(task) {
+            Ok(task) => Some(task),
+            Err(StoreError::UnknownTask(_)) => None,
+            Err(error) => return Err(error.into()),
+        },
         None => None,
     };
-    let plan = task.as_ref().and_then(plan_file);
+    let (plan, plan_error) = match task.as_ref().map(plan_file) {
+        Some(Ok(plan)) => (Some(plan), None),
+        Some(Err(why)) => (None, Some(why)),
+        None => (
+            None,
+            Some("no analyzer task is recorded for this item".to_owned()),
+        ),
+    };
     let analyzer = task.map(|task| AnalyzerCard {
         id: task.id.0,
         name: task.name.to_string(),
@@ -136,23 +156,28 @@ pub fn analysis(db: &Path, id: i64) -> Result<Option<Analysis>> {
         children,
         analyzer,
         plan,
+        plan_error,
     }))
 }
 
-fn plan_file(task: &headwork_store::Task) -> Option<PlanFile> {
-    let brief = std::fs::read_to_string(&task.brief_path).ok()?;
-    let file = brief_writes(&brief).last().map(|path| (*path).to_owned())?;
-    let mut text = std::fs::read_to_string(&file).ok()?;
-    let truncated = text.len() > MAX_PLAN_BYTES;
-    if truncated {
-        let mut end = MAX_PLAN_BYTES;
-        while !text.is_char_boundary(end) {
-            end -= 1;
-        }
-        text.truncate(end);
-    }
+fn plan_file(task: &headwork_store::Task) -> Result<PlanFile, String> {
+    use std::io::Read as _;
+    let brief = std::fs::read_to_string(&task.brief_path)
+        .map_err(|error| format!("reading the analyzer's brief {}: {error}", task.brief_path))?;
+    let file = brief_writes(&brief)
+        .last()
+        .map(|path| (*path).to_owned())
+        .ok_or_else(|| "the analyzer's brief names no plan file".to_owned())?;
+    let mut bytes = Vec::new();
+    std::fs::File::open(&file)
+        .and_then(|opened| opened.take(MAX_PLAN_BYTES + 1).read_to_end(&mut bytes))
+        .map_err(|error| format!("reading the plan file {file}: {error}"))?;
+    let cap = usize::try_from(MAX_PLAN_BYTES).unwrap_or(usize::MAX);
+    let truncated = bytes.len() > cap;
+    bytes.truncate(cap);
+    let text = String::from_utf8_lossy(&bytes).into_owned();
     let view = plan_view(&text);
-    Some(PlanFile {
+    Ok(PlanFile {
         file,
         text,
         truncated,

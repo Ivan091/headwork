@@ -1137,6 +1137,13 @@ fn the_analysis_answer_serves_the_plan_file_its_analyzer_was_told_to_write() {
     let body: serde_json::Value = serde_json::from_slice(&bare.body).unwrap();
     assert_eq!(body["review"], "analysis");
     assert!(body["plan"].is_null(), "no plan file yet");
+    assert!(
+        body["plan_error"]
+            .as_str()
+            .unwrap()
+            .contains("reading the plan file"),
+        "the reason a plan is missing: {body}"
+    );
     assert_eq!(body["brief"], "Goal: Plan me.");
     let task = w.store.analyzer_task(id).unwrap().unwrap();
     let brief = std::fs::read_to_string(w.store.task(task).unwrap().brief_path).unwrap();
@@ -1187,4 +1194,20 @@ none
     );
     assert!(body["plan"]["text"].as_str().unwrap().contains("## Risks"));
     assert_eq!(body["analyzer"]["id"], task.0);
+}
+
+#[test]
+fn the_analysis_route_rejects_ids_that_are_not_positive_numbers_or_carry_a_query() {
+    for url in [
+        "/api/items/0/analysis",
+        "/api/items/-3/analysis",
+        "/api/items/x/analysis",
+        "/api/items/4/analysis?y=1",
+    ] {
+        let route = dash::route("GET", url, Some("127.0.0.1:8740"), 8740);
+        assert!(
+            matches!(route, dash::Route::BadRequest(_)),
+            "{url}: {route:?}"
+        );
+    }
 }
