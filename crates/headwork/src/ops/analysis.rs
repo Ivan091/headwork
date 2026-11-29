@@ -90,7 +90,7 @@ impl<'a> Analyzer<'a> {
 /// # Errors
 ///
 /// Fails when the item is not under analysis, is an epic, the brief is empty or holds a `Writes:` line, a field is invalid,
-/// the item's project is not one its start can spawn in ([`planned_item_project`]), or the store fails.
+/// the item's project is not one its start can spawn in (`planned_item_project`), or the store fails.
 pub fn brief(
     store: &mut Store,
     env: &Env<'_>,
