@@ -222,7 +222,8 @@ impl OpenTarget {
         match self {
             Self::Writable(url) => format!("port {port} is already served; opened {url}"),
             Self::ReadOnly(url) => format!(
-                "port {port} is already served; opened {url}, read only: no token is saved for port {port}.                  For a writable page, stop that server and run `headwork dash --open` again."
+                "port {port} is already served; opened {url}, read only: no token is saved for port {port}. \
+                 For a writable page, stop that server and run `headwork dash --open` again."
             ),
         }
     }
@@ -730,12 +731,13 @@ pub fn run(store: &mut Store, env: &Env<'_>, action: &WriteAction) -> WriteAnswe
 /// The status of a failed op: the first cause in `error`'s chain that is classified decides.
 ///
 /// A [`StoreError`] is a refusal (409) or broken data or infrastructure (500), each variant named, so a new store variant
-/// needs a decision: that part fails safe. An I/O, JSON or config error, or an error of an adapter (terminal host, process, git host, notes,
-/// trust, worktree, gate, release, timed run), is 500. An error with no classified cause is a refusal (409): the ops
-/// raise their own refusals as plain messages (`bail!`), and every infrastructure failure they meet reaches them as one
-/// of the typed errors above, which they keep as the cause under their context. The default is 409 rather than 500
-/// because a plain message cannot be told apart from an unknown error type through `anyhow`: defaulting to 500 would
-/// report every guard refusal of the ops as a server fault. An error type of a crate not listed here is the gap.
+/// needs a decision: that part fails safe. An I/O, JSON, TOML or config error, or an error of an adapter (terminal host,
+/// process, git host, notes, trust, worktree, gate, release, timed run), is 500. An error with no classified cause is a
+/// refusal (409): the ops raise their own refusals as plain messages (`bail!`), and every infrastructure failure they
+/// meet reaches them as one of the typed errors above, which they keep as the cause under their context. The default is
+/// 409 rather than 500 because a plain message cannot be told apart from an unknown error type through `anyhow`:
+/// defaulting to 500 would report every guard refusal of the ops as a server fault. An error type of a crate not listed
+/// here is the gap.
 #[must_use]
 pub fn failure_status(error: &anyhow::Error) -> u16 {
     error.chain().find_map(cause_status).unwrap_or(409)
