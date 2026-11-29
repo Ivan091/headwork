@@ -3,9 +3,10 @@
 use std::collections::BTreeMap;
 
 use anyhow::Result;
+use headwork_core::backlog::{BacklogItem, ItemStatus};
 use headwork_core::digest::waiting_items;
 use headwork_core::gate::GateClass;
-use headwork_core::kanban::{CardReview, Kanban, Options, TaskCard, build};
+use headwork_core::kanban::{CardReview, Kanban, Marks, Options, TaskCard, build};
 use headwork_core::usage::UsageConfig;
 use headwork_store::{BacklogFilter, Store, TaskId, all_models};
 
@@ -44,7 +45,39 @@ pub fn kanban(
         .filter_map(|item| item.task.as_ref())
         .map(|task| (task.id, all_models(&usage.tree(TaskId(task.id))).total()))
         .collect();
-    Ok(build(&items, &tasks, &waiting_ids, &spend, &today, options))
+    let marks = marks(store, &open)?;
+    Ok(build(
+        &items,
+        &tasks,
+        &waiting_ids,
+        &spend,
+        &today,
+        &marks,
+        options,
+    ))
+}
+
+/// The items under analysis (in progress, linked to their analyzer) and the blocked ones whose newest block is an analysis.
+fn marks(store: &Store, open: &[BacklogItem]) -> Result<Marks> {
+    let mut marks = Marks::default();
+    for item in open {
+        match item.draft.status.kind() {
+            ItemStatus::InProgress => {
+                if let Some(task) = &item.task
+                    && store.is_analyzer(item.id, TaskId(task.id))?
+                {
+                    marks.analyzing.insert(item.id);
+                }
+            }
+            ItemStatus::Blocked => {
+                if store.analysis_blocked(item.id)? {
+                    marks.analysis_ready.insert(item.id);
+                }
+            }
+            ItemStatus::Backlog | ItemStatus::Done | ItemStatus::Cancelled => {}
+        }
+    }
+    Ok(marks)
 }
 
 fn card(line: StatusLine) -> TaskCard {

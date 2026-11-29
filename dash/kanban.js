@@ -3,8 +3,9 @@
 (function () {
   const RELOAD_MS = 1000;
   const COLUMNS = {
-    analysis: "Analysis",
     backlog: "Backlog",
+    analyzing: "Analyzing",
+    review: "Review",
     in_progress: "In progress",
     blocked: "Blocked",
     done: "Done / cancelled",
@@ -16,6 +17,7 @@
     merged: "Merged",
     queued: "Queued",
     paused: "Paused",
+    planned: "Planned",
     "no-task": "No task",
   };
   const byId = (id) => document.getElementById(id);
@@ -29,6 +31,9 @@
   const DEFAULT_CAP = 10;
   const CAP_STEP = 10;
   const caps = {};
+  const panels = new Map();
+  const notices = new Map();
+  const planOpen = new Set();
   let groupByEpic = false;
   let board = null;
   let timer = null;
@@ -171,6 +176,245 @@
     }
   }
 
+  function editing() {
+    const active = document.activeElement;
+    return Boolean(active) && typeof active.className === "string" && active.className.split(" ").includes("kb-answer");
+  }
+
+  function keepFocusFree(input) {
+    input.addEventListener("blur", () => render());
+  }
+
+  function writable() {
+    return typeof window.headworkCanWrite === "function" && window.headworkCanWrite();
+  }
+
+  function reviewable(card) {
+    return card.item.status === "blocked" && card.item.blocked_reason === "decision";
+  }
+
+  function itemPath(id, verb) {
+    return "/api/items/" + encodeURIComponent(String(id)) + "/" + verb;
+  }
+
+  function analysisUrl(id) {
+    return "/api/items/" + encodeURIComponent(String(id)) + "/analysis";
+  }
+
+  function say(id, text, failed) {
+    notices.set(id, { text: text, failed: failed });
+    render();
+  }
+
+  async function act(id, verb, body, done) {
+    notices.delete(id);
+    try {
+      const reply = await window.headworkWrite(itemPath(id, verb), body);
+      if (reply.status >= 200 && reply.status < 300) {
+        panels.delete(id);
+        say(id, done, false);
+        load();
+      } else {
+        const why = reply.body && reply.body.error ? reply.body.error : "refused (" + reply.status + ")";
+        say(id, why, true);
+      }
+    } catch (error) {
+      say(id, error.message, true);
+    }
+  }
+
+  function actButton(text, title, handler) {
+    const element = make("button", "kb-act", text);
+    element.type = "button";
+    element.title = title;
+    element.addEventListener("click", (event) => {
+      event.stopPropagation();
+      handler();
+    });
+    return element;
+  }
+
+  function actionsOf(card) {
+    const item = card.item;
+    const note = notices.get(item.id);
+    const row = make("div", "kb-acts");
+    if (writable() && item.status === "blocked" && !card.planned) {
+      const reason = item.blocked_reason;
+      if (reason === "task_lost" || reason === "partial") {
+        row.append(actButton("Retry", "respawn its task from the stored plan", () => act(item.id, "retry", {}, "retry started")));
+      }
+      if (reason === "task_lost" || reason === "partial") {
+        row.append(actButton("Re-analyze", "analyze it again", () => act(item.id, "reanalyze", {}, "analyzing again")));
+      }
+      if (reason === "event") {
+        row.append(actButton("Unblock", "put it back where it was", () => act(item.id, "unblock", {}, "unblocked")));
+      }
+    }
+    if (note) {
+      row.append(make("span", "kb-msg" + (note.failed ? " failed" : ""), note.text));
+    }
+    return row.children.length ? row : null;
+  }
+
+  function plural(count, word) {
+    return count + " " + word + (count === 1 ? "" : "s");
+  }
+
+  function startQuestion(card, data) {
+    const plan = data.plan;
+    const parts = ["Start #" + card.item.id + "?"];
+    if (data.children.length) {
+      parts.push(plural(data.children.length, "child") + " will run");
+    }
+    if (plan && plan.verdict) {
+      parts.push("verdict: " + plan.verdict);
+    }
+    if (plan && plan.estimate) {
+      parts.push("estimate: " + plan.estimate);
+    }
+    return parts.join("\n");
+  }
+
+  function panelOf(card) {
+    const id = card.item.id;
+    const box = make("div", "kb-panel");
+    box.addEventListener("click", (event) => event.stopPropagation());
+    const state = panels.get(id);
+    if (!state) {
+      box.append(actButton("Open the review", "summary, children, questions and the plan", () => openPanel(id)));
+      return box;
+    }
+    if (state.error) {
+      box.append(make("div", "kb-msg failed", state.error));
+      return box;
+    }
+    if (!state.data) {
+      box.append(make("div", "note", "reading the analysis…"));
+      return box;
+    }
+    const data = state.data;
+    const plan = data.plan;
+    const field = (name, text) => {
+      if (text) {
+        const row = make("div", "kb-fact");
+        row.append(make("b", "", name + " "), make("span", "", text));
+        box.append(row);
+      }
+    };
+    field("Verdict", plan ? plan.verdict : "");
+    field("Estimate", plan ? plan.estimate : "");
+    field("Summary", plan ? plan.summary : "");
+    if (!plan) {
+      box.append(make("div", "note", "no plan file to read"));
+    }
+    field("Brief", data.brief || "");
+    if (data.children.length) {
+      box.append(make("h5", "", "Children"));
+      data.children.forEach((child, index) => {
+        const bits = [index + 1 + ".", "#" + child.item.id, child.item.text];
+        const tags = [child.task_kind, child.model, child.review ? "review " + child.review : null].filter(Boolean);
+        if (tags.length) {
+          bits.push("· " + tags.join(" "));
+        }
+        if (child.item.deps && child.item.deps.length) {
+          bits.push("· after " + child.item.deps.map((dep) => "#" + dep).join(", "));
+        }
+        box.append(make("div", "kb-child", bits.join(" ")));
+      });
+    }
+    const questions = plan ? plan.questions : [];
+    if (questions.length) {
+      box.append(make("h5", "", "Questions"));
+      questions.forEach((question, index) => {
+        box.append(make("div", "kb-question", index + 1 + ". " + question));
+        if (writable()) {
+          const input = make("input", "kb-answer");
+          input.placeholder = "your answer";
+          input.value = state.answers[index] || "";
+          input.addEventListener("input", () => {
+            state.answers[index] = input.value;
+          });
+          keepFocusFree(input);
+          box.append(input);
+        }
+      });
+    }
+    if (plan) {
+      const details = make("details", "kb-plan");
+      details.open = planOpen.has(id);
+      details.addEventListener("toggle", () => {
+        if (details.open) {
+          planOpen.add(id);
+        } else {
+          planOpen.delete(id);
+        }
+      });
+      details.append(make("summary", "", "the plan" + (plan.truncated ? " (cut)" : "")));
+      details.append(make("pre", "", plan.text));
+      box.append(details);
+    }
+    if (writable()) {
+      const note = make("input", "kb-answer");
+      note.placeholder = "a note for the next analysis (optional)";
+      note.value = state.note || "";
+      note.addEventListener("input", () => {
+        state.note = note.value;
+      });
+      keepFocusFree(note);
+      box.append(note);
+      const row = make("div", "kb-acts");
+      if (data.review === "analysis") {
+        row.append(
+          actButton("Start", "start it as the analysis says", () => {
+            if (window.confirm(startQuestion(card, data))) {
+              act(id, "start", {}, "started");
+            }
+          }),
+        );
+      }
+      if (data.review === "decision") {
+        row.append(actButton("Unblock", "put it back where it was", () => act(id, "unblock", {}, "unblocked")));
+      }
+      row.append(
+        actButton("Re-analyze", "analyze again with the note and answers", () => {
+          const answers = state.answers
+            .map((answer, index) => ({ n: index + 1, answer: (answer || "").trim() }))
+            .filter((entry) => entry.answer !== "");
+          const body = {};
+          if ((state.note || "").trim() !== "") {
+            body.note = state.note.trim();
+          }
+          if (answers.length) {
+            body.answers = answers;
+          }
+          act(id, "reanalyze", body, "analyzing again");
+        }),
+      );
+      if (data.review === "analysis") {
+        row.append(actButton("Later", "back to the backlog, analyzed", () => act(id, "later", {}, "back in the backlog")));
+      }
+      box.append(row);
+    }
+    return box;
+  }
+
+  async function openPanel(id) {
+    const state = { data: null, error: null, answers: [], note: "" };
+    panels.set(id, state);
+    render();
+    try {
+      const response = await fetch(analysisUrl(id), { cache: "no-store" });
+      const body = await response.json();
+      if (!response.ok) {
+        throw new Error(body.error || response.statusText);
+      }
+      state.data = body;
+    } catch (error) {
+      state.error = "cannot read the analysis: " + error.message;
+    }
+    render();
+  }
+
   function renderCard(card, today) {
     const item = card.item;
     const tag = item.parent ? epicTag(item.parent) : undefined;
@@ -201,6 +445,14 @@
     if (card.drift) {
       chips.append(chip("no live task", "overdue"));
     }
+    if (card.analysis_ready) {
+      chips.append(chip("analysis ready", "status-review"));
+    } else if (item.status === "blocked" && item.blocked_reason === "decision") {
+      chips.append(chip("decision", "status-review"));
+    }
+    if (card.planned) {
+      chips.append(chip("planned", "status-planned"));
+    }
     if (item.status === "done") {
       chips.append(chip("✓ done" + (item.done_on ? " " + item.done_on : ""), "kind-done"));
     }
@@ -229,6 +481,13 @@
     }
     element.append(more);
     const key = String(item.id);
+    const acts = actionsOf(card);
+    if (acts !== null) {
+      element.append(acts);
+    }
+    if (reviewable(card)) {
+      element.append(panelOf(card));
+    }
     element.classList.toggle("open", expanded.has(key));
     const flip = () => {
       if (expanded.has(key)) {
@@ -302,7 +561,7 @@
   }
 
   function ordered(column) {
-    if (column.key === "in_progress") {
+    if (column.groups.length) {
       return [].concat(...column.groups.map((group) => group.cards));
     }
     if (column.key === "done") {
@@ -330,7 +589,7 @@
   function columnBody(column, lane, shown) {
     const body = make("div", "kb-col");
     const mine = (card) => card[laneField()] === lane && shown.has(card);
-    if (column.key === "in_progress") {
+    if (column.groups.length) {
       for (const group of column.groups) {
         const cards = group.cards.filter(mine);
         if (!cards.length) {
@@ -478,7 +737,9 @@
       }
       board = body;
       lastLoad = Date.now();
-      render();
+      if (!editing()) {
+        render();
+      }
     } catch (error) {
       root.replaceChildren(make("p", "note", "cannot read the board: " + error.message));
     } finally {

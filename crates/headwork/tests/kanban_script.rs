@@ -4,8 +4,6 @@
 
 use std::process::Command;
 
-use serde_json::json;
-
 #[test]
 fn the_board_script_caps_columns_and_picks_lanes_by_the_switch() {
     let dir = env!("CARGO_MANIFEST_DIR");
@@ -21,21 +19,7 @@ fn the_board_script_caps_columns_and_picks_lanes_by_the_switch() {
         String::from_utf8_lossy(&output.stderr)
     );
     let got: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-    let expected = json!({
-        "cardsAtFirst": 10,
-        "head": "Backlog 25 · 15 hidden",
-        "moreOffered": true,
-        "lanesProject": 1,
-        "cardsAfterMore": 20,
-        "headAfterMore": "Backlog 25 · 5 hidden",
-        "cardsAfterRerender": 20,
-        "cardsAfterAll": 25,
-        "moreGone": true,
-        "lessOffered": true,
-        "cardsAfterLess": 10,
-        "lanesEpic": 2,
-        "cardsEpic": 10,
-        "cardsOfLane": { "project": 4, "epic": 6 },
-    });
+    let expected: serde_json::Value =
+        serde_json::from_str(include_str!("kanban_script.expected.json")).unwrap();
     assert_eq!(got, expected, "the rendered board");
 }

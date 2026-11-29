@@ -1,5 +1,7 @@
 # 2026-11-28: the kanban Analysis column is derived, with no migration
 
+Superseded by `2026-11-29-board-columns.md`: the derived Analysis column and `needs_analysis` are gone.
+
 Backlog #228, phase K4. The first column, Analysis, holds the Backlog items no agent has analyzed yet. "Analyzed" is not
 stored: an item waits there while it is a plain Backlog item owned by an agent with no epic parent, no task and no note
 starting with `analyzed` (`core::kanban::needs_analysis`). Splitting it (the epic explorer turns it into an epic whose

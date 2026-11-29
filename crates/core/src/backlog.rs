@@ -19,8 +19,9 @@ mod resume;
 mod status;
 
 pub use analysis::{
-    AnalysisReport, FIXED_HEADINGS, MAX_QUESTIONS, ReportRefusal, Verdict, VerdictFacts,
-    VerdictRefusal, check_verdict, previous_digest, ready_note, render_plan, verdict_line,
+    AnalysisReport, FIXED_HEADINGS, MAX_QUESTIONS, PlanView, ReportRefusal, Verdict, VerdictFacts,
+    VerdictRefusal, check_verdict, plan_view, previous_digest, ready_note, render_plan,
+    verdict_line,
 };
 pub use deps::{
     DepNode, DepRefusal, ItemKind, KindRefusal, MakeEpicFacts, ParentFacts, WaitingDependencies,

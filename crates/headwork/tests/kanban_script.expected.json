@@ -1,0 +1,144 @@
+{
+        "cardsAtFirst": 10,
+        "head": "Backlog 25 · 15 hidden",
+        "moreOffered": true,
+        "lanesProject": 1,
+        "cardsAfterMore": 20,
+        "headAfterMore": "Backlog 25 · 5 hidden",
+        "cardsAfterRerender": 20,
+        "cardsAfterAll": 25,
+        "moreGone": true,
+        "lessOffered": true,
+        "cardsAfterLess": 10,
+        "lanesEpic": 2,
+        "cardsEpic": 10,
+        "cardsOfLane": {
+            "project": 4,
+            "epic": 6
+        },
+        "headings": [
+            "Backlog",
+            "Analyzing",
+            "Review",
+            "In progress",
+            "Blocked",
+            "Done / cancelled"
+        ],
+        "readOnlyButtons": [
+            "Open the review",
+            "Open the review"
+        ],
+        "groupTitles": [
+            "Working (1)",
+            "Working (1)",
+            "Planned (2)"
+        ],
+        "readyChip": [
+            "decision",
+            "analysis ready"
+        ],
+        "writableButtons": [
+            "Open the review",
+            "Open the review",
+            "Retry",
+            "Re-analyze",
+            "Unblock",
+            "Retry",
+            "Re-analyze"
+        ],
+        "panelFacts": [
+            "Verdict epic: 1 child",
+            "Estimate S",
+            "Summary Do it"
+        ],
+        "panelChildren": [
+            "1. #21 item 21 · code sonnet review 1"
+        ],
+        "panelQuestions": [
+            "1. Which?"
+        ],
+        "panelButtons": [
+            "Open the review",
+            "Start",
+            "Re-analyze",
+            "Later",
+            "Retry",
+            "Re-analyze",
+            "Unblock",
+            "Retry",
+            "Re-analyze"
+        ],
+        "callsAfterDeclinedStart": 1,
+        "decisionPanelButtons": [
+            "Unblock",
+            "Re-analyze",
+            "Open the review",
+            "Retry",
+            "Re-analyze",
+            "Unblock",
+            "Retry",
+            "Re-analyze"
+        ],
+        "blockedButtons": [
+            "Open the review",
+            "Open the review",
+            "Retry",
+            "Re-analyze",
+            "Unblock",
+            "Retry",
+            "Re-analyze"
+        ],
+        "calls": [
+            [
+                "/api/items/14/analysis"
+            ],
+            [
+                "/api/items/14/start",
+                {}
+            ],
+            [
+                "/api/items/14/analysis"
+            ],
+            [
+                "/api/items/14/later",
+                {}
+            ],
+            [
+                "/api/items/14/analysis"
+            ],
+            [
+                "/api/items/14/reanalyze",
+                {
+                    "answers": [
+                        {
+                            "n": 1,
+                            "answer": "the second"
+                        }
+                    ]
+                }
+            ],
+            [
+                "/api/items/20/analysis"
+            ],
+            [
+                "/api/items/20/unblock",
+                {}
+            ],
+            [
+                "/api/items/18/retry",
+                {}
+            ],
+            [
+                "/api/items/15/retry",
+                {}
+            ],
+            [
+                "/api/items/18/reanalyze",
+                {}
+            ],
+            [
+                "/api/items/16/unblock",
+                {}
+            ]
+        ]
+    }

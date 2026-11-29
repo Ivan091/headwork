@@ -1068,3 +1068,146 @@ fn nothing_listening_means_no_token_is_accepted_and_the_page_is_read_only() {
     );
     assert!(started.elapsed() < Duration::from_secs(5), "no hang");
 }
+
+fn board_of(w: &World) -> headwork_core::kanban::Kanban {
+    headwork::ops::kanban::kanban(
+        &w.home.open_store().unwrap(),
+        &headwork_core::usage::UsageConfig::default(),
+        &[],
+        &headwork_core::kanban::Options::default(),
+    )
+    .unwrap()
+}
+
+fn column_of(board: &headwork_core::kanban::Kanban, id: i64) -> Option<&'static str> {
+    board.columns.iter().find_map(|column| {
+        let on_card = column.cards.iter().any(|card| card.item.id == id);
+        let in_group = column
+            .groups
+            .iter()
+            .any(|group| group.cards.iter().any(|card| card.item.id == id));
+        (on_card || in_group).then_some(column.key)
+    })
+}
+
+#[test]
+fn the_board_shows_an_item_under_analysis_in_analyzing_and_the_finished_one_in_review() {
+    let mut w = analysis_world();
+    let id = add_item(&mut w, "Weigh me");
+    assert_eq!(column_of(&board_of(&w), id), Some("backlog"));
+    let answer = write(
+        &mut w,
+        &WriteAction::Analyze {
+            ids: vec![id],
+            note: None,
+        },
+    );
+    assert_eq!(answer.status, 200, "{}", answer.body);
+    assert_eq!(column_of(&board_of(&w), id), Some("analyzing"));
+    close_analyzer(&mut w, &analyzer_of(&answer));
+    let board = board_of(&w);
+    assert_eq!(column_of(&board, id), Some("review"));
+    let review = board.columns.iter().find(|c| c.key == "review").unwrap();
+    assert!(review.cards[0].analysis_ready, "told from other decisions");
+}
+
+#[test]
+fn the_analysis_answer_serves_the_plan_file_its_analyzer_was_told_to_write() {
+    let mut w = analysis_world();
+    let id = in_review(&mut w, "Plan me");
+    let db = w.home.store_path();
+    let missing = dash::answer(
+        &db,
+        &dash::route(
+            "GET",
+            "/api/items/9999/analysis",
+            Some("127.0.0.1:8740"),
+            8740,
+        ),
+    );
+    assert_eq!(missing.status, 404, "no such item");
+    let route = dash::route(
+        "GET",
+        &format!("/api/items/{id}/analysis"),
+        Some("127.0.0.1:8740"),
+        8740,
+    );
+    let bare = dash::answer(&db, &route);
+    assert_eq!(bare.status, 200, "{}", String::from_utf8_lossy(&bare.body));
+    let body: serde_json::Value = serde_json::from_slice(&bare.body).unwrap();
+    assert_eq!(body["review"], "analysis");
+    assert!(body["plan"].is_null(), "no plan file yet");
+    assert!(
+        body["plan_error"]
+            .as_str()
+            .unwrap()
+            .contains("reading the plan file"),
+        "the reason a plan is missing: {body}"
+    );
+    assert_eq!(body["brief"], "Goal: Plan me.");
+    let task = w.store.analyzer_task(id).unwrap().unwrap();
+    let brief = std::fs::read_to_string(w.store.task(task).unwrap().brief_path).unwrap();
+    let file = headwork_core::guard::grants::brief_writes(&brief)
+        .last()
+        .map(|path| (*path).to_owned())
+        .unwrap();
+    std::fs::create_dir_all(Path::new(&file).parent().unwrap()).unwrap();
+    std::fs::write(
+        &file,
+        concat!(
+            "# Plan me
+
+## Summary
+
+Do it.
+
+## Verdict
+
+single
+
+",
+            "## Estimate
+
+S, 1M tokens
+
+## Questions
+
+1. Which one?
+2. When?
+
+",
+            "## Risks
+
+none
+"
+        ),
+    )
+    .unwrap();
+    let full = dash::answer(&db, &route);
+    let body: serde_json::Value = serde_json::from_slice(&full.body).unwrap();
+    assert_eq!(body["plan"]["summary"], "Do it.");
+    assert_eq!(body["plan"]["verdict"], "single");
+    assert_eq!(body["plan"]["estimate"], "S, 1M tokens");
+    assert_eq!(
+        body["plan"]["questions"],
+        serde_json::json!(["Which one?", "When?"])
+    );
+    assert!(body["plan"]["text"].as_str().unwrap().contains("## Risks"));
+    assert_eq!(body["analyzer"]["id"], task.0);
+}
+
+#[test]
+fn the_analysis_route_rejects_ids_that_are_not_positive_numbers_or_carry_a_query() {
+    for url in [
+        "/api/items/0/analysis",
+        "/api/items/-3/analysis",
+        "/api/items/x/analysis",
+        "/api/items/4/analysis?y=1",
+    ] {
+        let route = dash::route("GET", url, Some("127.0.0.1:8740"), 8740);
+        assert!(
+            matches!(route, dash::Route::BadRequest(_)),
+            "{url}: {route:?}"
+        );
+    }
+}

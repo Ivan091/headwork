@@ -1668,6 +1668,25 @@ impl Store {
         is_analyzer(&self.conn, item, task)
     }
 
+    /// The newest task a move of kind `analyze` linked to `item`: its analyzer, running or over.
+    ///
+    /// # Errors
+    ///
+    /// Returns a read error.
+    pub fn analyzer_task(&self, item: i64) -> Result<Option<TaskId>, StoreError> {
+        let found: Option<i64> = self
+            .conn
+            .query_row(
+                "SELECT json_extract(data, '$.task') FROM events WHERE type = ?1 AND json_valid(data)
+                 AND json_extract(data, '$.item') = ?2 AND json_extract(data, '$.kind') = ?3
+                 AND json_extract(data, '$.task') IS NOT NULL ORDER BY id DESC LIMIT 1",
+                params![EVENT_BACKLOG_MOVED, item, kind_word(MoveKind::Analyze)],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(found.map(TaskId))
+    }
+
     /// Whether `item` was ever analyzed (a move of kind `analysis` is logged for it), belongs to an epic, or is the user's
     /// own.
     ///
