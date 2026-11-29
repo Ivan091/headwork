@@ -17,7 +17,7 @@ use headwork_store::{EVENT_REVIEW_UNSETTLED, FindingRow, ReviewRow, Store, Task}
 
 use super::flows::load_flow;
 use super::review::{part_slug, spawn_reviewer};
-use super::review_loop::{respawn_target, settle_unanswered};
+use super::review_loop::{resolve_disputes, respawn_target, settle_unanswered};
 use super::{Env, close, park, slashed};
 
 /// Why a reviewer part is gone.
@@ -213,18 +213,28 @@ fn unsettle(
         return Ok(None);
     }
     let fallback = env.config.reviews.unsettled_fallback;
-    let asked: Vec<FindingRow> = store
-        .review_findings(review.id)?
-        .into_iter()
+    let all = store.review_findings(review.id)?;
+    let asked: Vec<FindingRow> = all
+        .iter()
         .filter(|row| row.resolution == Some(Resolution::Asked))
+        .cloned()
         .collect();
     if asked.is_empty() {
+        let decided = all.iter().any(|row| {
+            matches!(
+                row.resolution,
+                Some(Resolution::UserKept | Resolution::UserDropped)
+            )
+        });
+        if enforce && decided {
+            resolve_disputes(store, env, &part, &[])?;
+        }
         return Ok(None);
     }
     let waited_min = waited_s / 60;
     let mut ask_error = None;
     if enforce {
-        settle_unanswered(store, env, &part, fallback)?;
+        settle_unanswered(store, &part, fallback)?;
         for finding in &asked {
             let fact = DecidedFact {
                 review: review.id,
@@ -242,6 +252,7 @@ fn unsettle(
                 &serde_json::to_value(&fact)?,
             )?;
         }
+        resolve_disputes(store, env, &part, &[])?;
         if let Some(ask) = ask {
             let answer = format!(
                 "headwork fallback after {waited_min} min: {}",

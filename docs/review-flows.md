@@ -461,9 +461,9 @@ finding (a `DecidedFact`: review, lead, finding, summary, fallback, minutes wait
 rule of the same name). For `keep` the tick also types a notice into the implementing lead's pane naming the findings,
 since only the reviewer part knew them. Without `[hooks] enforce` the tick only reports it as shadow. A late answer to the
 old dialog finds the review no longer `asking` and changes nothing; the reviewer lead's dialog stays open until the user
-closes it, because a dialog cannot be dismissed from outside. The settling, the events and the ask's answer are separate
-steps: the findings are settled first, so a failure after them is reported as a tick error `review-unsettled-ask` and
-nothing is retried.
+closes it, because a dialog cannot be dismissed from outside. The steps run in an order that loses nothing: the findings are settled, the `review-unsettled` events are written, then the
+review moves on and the ask is answered. If the move fails, the next tick finds an `asking` review with decided findings
+and no asked one, and moves it on; a failure to answer the ask is reported as the tick error `review-unsettled-ask`.
 
 The digest lists the decisions of the last 48 hours under `Decided for you` (not counted in the ten lines of `Needs you`),
 one line per finding with the review, the lead, the finding and how to reverse it: for `keep`, tell the lead to leave the

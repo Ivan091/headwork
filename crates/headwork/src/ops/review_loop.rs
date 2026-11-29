@@ -1062,14 +1062,14 @@ pub fn resolve_disputes(
 /// Settles every `Dispute` finding of the reviewer part's review that still waits for the user.
 ///
 /// `keep` settles as `user-kept`, `accept` as `user-dropped`, as the user's answers would. Returns the findings it
-/// settled.
+/// settled. The review moves on afterwards, with `resolve_disputes` and no decisions, so the caller can log the
+/// decisions in between.
 ///
 /// # Errors
 ///
 /// Fails when the store fails.
 pub fn settle_unanswered(
     store: &mut Store,
-    env: &Env<'_>,
     part: &Task,
     fallback: UnsettledFallback,
 ) -> Result<Vec<FindingRow>> {
@@ -1088,8 +1088,9 @@ pub fn settle_unanswered(
         UnsettledFallback::Keep => Resolution::UserKept,
         UnsettledFallback::Accept => Resolution::UserDropped,
     };
-    let decisions: Vec<(i64, Resolution)> = asked.iter().map(|row| (row.id, resolution)).collect();
-    resolve_disputes(store, env, part, &decisions)?;
+    for row in &asked {
+        store.resolve_finding(row.id, resolution, None, false)?;
+    }
     Ok(asked)
 }
 
