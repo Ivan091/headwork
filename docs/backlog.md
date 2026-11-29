@@ -1,7 +1,8 @@
 # The backlog in the store
 
 Status: built (the store, `headwork backlog`, the orchestrator's tools, import, export, the spawn link, the "Needs you"
-digest of section 8, and the stored statuses of section 10).
+digest of section 8, the stored statuses of section 10, and the idea flow's first phase F1 of section 15: analyze, review,
+later, start from the plan).
 
 The user's backlog of deferred work used to be one Markdown file, `S:/Code/todo.md`, edited by hand by the
 orchestrator. A session that read it had to re-parse prose; two sessions could overwrite each other; nothing tied an item
@@ -281,7 +282,7 @@ tick, hooks).
 | `backlog` | `in_progress` | user (`backlog start`), orchestrator (`backlog_start`, `spawn --backlog`), headwork; refused for an item whose project headwork does not run; a bare start (`via plain`) by the user or the orchestrator of an item never analyzed is refused (`NotAnalyzed`), a spawn (`via spawn`) and headwork pass (section 15) |
 | `backlog`, `blocked` (`decision`, `task_lost`, `partial`) | `in_progress` | user, orchestrator: `backlog analyze` (`via analyze`, move kind `analyze`, section 15) |
 | `in_progress` | `blocked` (`decision`) | headwork at the end of the item's analyzer, a worker on its own item (`via analysis`, move kind `analysis`, the link ended, section 15) |
-| `blocked` (`decision`) | `backlog` | user and orchestrator (`backlog later`, `backlog_later`), the link ended (move kind `later`, section 15) |
+| `blocked` (`decision`) by an analysis (the newest move into the block is of kind `analysis`) | `backlog` | user and orchestrator (`backlog later`, `backlog_later`), refused while a live task is linked; the link ended (move kind `later`, section 15); any other `decision` block (the runner's churn block, a worker's or a hand block) is refused |
 | `in_progress` (an epic) | `done` | its explorer (`plan_finish`), only while none of its children is open; the link to the explorer ends |
 | `in_progress` (no live task) | `in_progress` | user, orchestrator, headwork: a new task linked |
 | `in_progress` | `done` | headwork: the task-end table |
@@ -292,7 +293,7 @@ tick, hooks).
 | `in_progress` | `blocked` | worker on its own item (`item_block`) and the user and orchestrator (`decision`, `event`); headwork (`task_lost`, `partial`); headwork (`decision`) on an epic, the runner's churn cap (section 13) |
 | `backlog` | `blocked` | user and orchestrator (`decision`, `event`); explorer (`depends`, its epic's children); headwork (`depends`, `dep_cancelled`) |
 | `blocked` (`depends`) | `blocked` (`dep_cancelled`), and back | headwork only, keeping the status before the block (section 11) |
-| `blocked` | the status before | user (`backlog unblock`), orchestrator (`backlog_unblock`), worker on its own item (`item_unblock`), headwork |
+| `blocked` | the status before | user (`backlog unblock`), orchestrator (`backlog_unblock`), worker on its own item (`item_unblock`), headwork; from an analysis block it is the user's start after the review (section 15) |
 | `blocked` (`task_lost`, `partial`) | `in_progress` | user, orchestrator, headwork: a respawn |
 | `backlog`, `in_progress`, `blocked` with no live task | `cancelled` | user (`backlog cancel`), orchestrator (`backlog_cancel`, with a reason); explorer on its epic's `backlog` and `blocked` children (`plan_cancel`) |
 | `done`, `cancelled` | `backlog` | user and orchestrator (`backlog reopen`, `backlog_reopen`), clearing `done_on` and `done_note` and ending the link (a done item may still be linked to its merged task) |
@@ -441,36 +442,31 @@ Design: `S:/Code/notes/backlog-workflow-v2-proposal-2026-11-27.md`, section 2 (l
 `docs/decisions/2026-11-28-epic-explorer.md`. The plan fields are migration 0032's columns; migration 0033 adds
 `tasks.epic_id`, the explorer's role.
 
-### Spin-up
+### Spawn: the epic's analyzer
 
-Since the idea flow (section 15) an epic's explorer is its analyzer, spawned by `backlog analyze`, and `backlog start` of an
-analyzed epic spawns no explorer. The paragraph below describes the spin-up as P4 built it; `ops::epic::spin_up` is gone,
-the analyzer's slug is `idea-<id>-<words>` and its plan file sits under `ideas/`.
-
-`backlog start <id>` (the user, at the CLI) and the orchestrator's `backlog_start` on an item of kind `epic` spawned its
-explorer through `ops::backlog::spawn_linked` (`ops::epic::spin_up`), so the epic moves to `in_progress` linked to the new
-task by the same guard as any spawn for an item: project the epic's, kind `explore`, the kind's model (Opus) and close mode
-(silent), slug `epic-<id>-<first words of the text>` (`core::backlog::epic_slug`, at most four words and 24 characters, or
-`epic-<id>`), with `-2`, `-3`, ... appended when a task of the project ever had that name (a respawn after a lost explorer
-gets a name and brief file of its own). The spawn records the epic on the task (`SpawnRequest::epic`, `tasks.epic_id`). The brief is generated (`core::backlog::epic_brief`): a `Goal:` line `Plan epic #<id>: <text>`, the epic's text
-and notes, the project and a `Writes:` line naming the plan notes file `<first [hooks] brief_writable root>/epics/<id>-<first
-words>.md` (`plan_file_name`). With no `brief_writable` root the spin-up is refused before anything moves
-(`epic-no-plan-path`). The output (CLI) and the tool's JSON carry `spawned`: the epic, the task, its state (queued or
-spawning), the plan path, the queue, `epic_in_progress` and `unlinked` when the link was refused after the task started: the
-task then runs, and the output says plainly that the epic was not moved to in progress. A plain item keeps the status move
-only.
+P4 spun an epic up with `backlog start`, which spawned its explorer (`ops::epic::spin_up`, slug `epic-<id>-<words>`, plan
+file under `epics/`). Since the idea flow (section 15) that path is gone: an epic's explorer is its analyzer, spawned by
+`backlog analyze` like any item's (slug `idea-<id>-<words>`, plan file `<first [hooks] brief_writable root>/ideas/<id>-<words>.md`),
+and `backlog start` of an analyzed epic spawns no explorer: the epic moves to `in_progress` and the runner starts its
+children. The spawn records the epic on the task (`SpawnRequest::epic`, `tasks.epic_id`); with no `brief_writable` root it is
+refused before anything moves (`epic-no-plan-path`). An epic P4 spun up keeps its `epics/` file: the runner's re-plans and
+`explore` children write the file that exists (`ops::epic::epic_plan_file`: the legacy `epics/` file when it is there, else
+the `ideas/` one).
 
 ### Who is an epic explorer
 
-A task of kind `explore`, not a part, whose row records an epic (`tasks.epic_id`, migration 0033), written once by the
-spawn: `ops::epic::epic_of`. The role is not read from the item link, so it survives `plan_finish` and the release of the
+A task of kind `explore`, not a part, whose row records an item that is an epic (`tasks.epic_id`, migration 0033), written
+once by the spawn: `ops::epic::explored_epic`, which reads the recorded item (`epic_of`) and checks its kind in the store,
+so the analyzer of a plain item (which records its item too, section 15) is no epic explorer and gets neither the `plan_*`
+tools nor the epic rules section, until F2 makes its item an epic. The role is not read from the item link, so it survives `plan_finish` and the release of the
 epic at a merge, and a task merely linked to an epic's child gets no `plan_*` tools. The epic runner (section 13) spawns
 every `explore` child, re-plans among them, with `epic` set through the same spawn path. The tools that change the plan (`plan_add`, `plan_edit`, `plan_depend`,
 `plan_undepend`, `plan_cancel`, `plan_finish`) are refused while the epic is not `in_progress`; `plan_list` always works.
 The `SessionStart` hook reads the same field for the rules, so they never change after the session starts. Its rules get the section
 "You explore an epic" instead of "You explore: a report, then the Backlog ask" (`rules/explorer.md`). It keeps the
-exploration's `backlog_list` and `backlog_add`, but its rules give it no `Backlog` ask: the spin-up was the user's go for
-the whole epic (decision D4).
+exploration's `backlog_list` and `backlog_add`, but its rules give it no `Backlog` ask. Decision D4 (the spin-up as the
+user's go for the whole plan) is superseded for epics started from the list: the user's go is the start after the review of
+the analysis (section 15).
 
 ### Tools (`EPIC_TOOLS`)
 
@@ -502,8 +498,12 @@ of its epic by the explorer is `NotAllowed`, and an item outside the epic is `Ou
 
 ### Task end of an epic
 
-Only `plan_finish` or the user finishes an epic. `on_task_end` takes the item's kind: for an epic linked to the ending
-task, `merged` or `closed`, whatever the outcome, leave it `in_progress` and end the link (`TaskEndEffect::Release`, target
+Only `plan_finish` or the user finishes an epic. Which table applies depends on who the ending task is. The epic's
+**analyzer** (a move of kind `analyze` linked it, `Store::is_analyzer`) follows `on_analyzer_end` (section 15): `merged` or
+`closed`, the epic is blocked `decision` for the user's review, never released to the runner. Any other explorer linked to
+the epic (an epic P4 spun up; a **re-plan explorer** is linked to its own re-plan child, not to the epic, so its end
+finishes that child by the ordinary table) follows `on_task_end`, which takes the item's kind: for an epic linked to the
+ending task, `merged` or `closed`, whatever the outcome, leave it `in_progress` and end the link (`TaskEndEffect::Release`, target
 `Unlink`, logged `backlog-moved` with the same `from` and `to`; the guard allows it to headwork only for an epic, `is_epic`,
 that is the ending task's own item, `linked_to_actor`), so a later explorer or P5's runner can relink it; `dropped` or `failed` block it as `task_lost`, as
 any item, even when the task had merged pull requests. `Store::record_partial_outcome` skips epics: an explorer's `done`
@@ -711,7 +711,8 @@ store already logs. F2 (the analyzer's own `analysis_*` tools) and the dashboard
 
 An item is **analyzed** (`Store::item_analyzed`, the guard fact `MoveFacts::analyzed`) when a `backlog-moved` event of kind
 `analysis` was ever logged for it, when it has a parent (an epic's child: its epic's plan is its analysis), or when it is the
-user's own (`For you`: it is never analyzed, and the user starts it to say they work on it).
+user's own (`For you`: it is never analyzed, and the user starts it to say they work on it). Analyzed stays true for good:
+the event stays in the log, so a later, a text edit, a cancel and a reopen all keep it.
 
 ### Why a move is made: `MoveVia`
 
@@ -732,7 +733,7 @@ user's own (`For you`: it is never analyzed, and the user starts it to say they 
 | `backlog` (never analyzed) | `in_progress` with `via plain` | user, orchestrator: refused, `NotAnalyzed` ("it was never analyzed: run `backlog analyze` first, or spawn a task for it with `spawn --backlog`") | |
 | `backlog` | `in_progress` with `via spawn`, or by headwork | as section 10 | `start` |
 | `in_progress` | `blocked` (`decision`) with `via analysis` | headwork when the ending task is the one linked to it (`linked_to_actor`), a worker on its own item (F2) | `analysis` (ends the link) |
-| `blocked` (`decision`) | `backlog` | user, orchestrator; refused with `TaskWorks` while a live task is linked | `later` (ends the link) |
+| `blocked` (`decision`) by an analysis (`MoveFacts::analysis_block`: the newest move into the block is of kind `analysis`, `Store::analysis_blocked`) | `backlog` | user, orchestrator; refused with `TaskWorks` while a live task is linked; any other `decision` block (the runner's churn block, a worker's or a hand block) is `NotAllowed` | `later` (ends the link) |
 
 Any other actor or starting status with `via analyze` is `NotAllowed`, and so is a block with `via analysis` that is not
 `in_progress` to `decision` by the linked analyzer. headwork blocks a plain item `decision` only this way; an epic keeps the
@@ -747,7 +748,8 @@ blocked `task_lost` or `partial` still passes. The analysis block and a later en
 or the refusal. Refused before anything moves: an item of an epic (`#N belongs to epic #P's plan`), the user's own item
 (`For you`), an item of a project headwork does not run, and a setup with no `[hooks] brief_writable` folder
 (`epic-no-plan-path`); then the guard (`via analyze`, checked before the spawn and made after it). A `note` (a re-analysis,
-the user's words) is appended to the item as a note line and quoted in the brief.
+the user's words) is quoted in the brief and appended to the item as a note line once the analyzer is spawned, so a refused
+item keeps its notes.
 
 The analyzer is an `explore` task (the kind's model and silent close), slug `idea-<id>-<first words>`
 (`core::backlog::analysis_slug`, `-2`, `-3`, ... when taken), `tasks.epic_id` = the item (`Store::set_task_epic` takes any
@@ -782,16 +784,23 @@ for the user's start. A worker's `done` with `partial` still blocks the item `pa
   the result (`spawn_failed`); the item stays `in_progress` and `spawn --backlog` links a task to it. Any other block
   unblocks as before.
 - **Re-analyze** is `backlog analyze` of the item while it is blocked `decision`, `task_lost` or `partial`.
-- **Later** is `backlog later <id>` (`backlog_later`): `blocked` (`decision`) to `backlog`, the link ended.
+- **Later** is `backlog later <id>` (`backlog_later`): an analysis block to `backlog`, the link ended; refused for any other
+  block.
 - **Cancel** is `backlog cancel`, as before.
 
 `backlog start` (`backlog_start`) on an analyzed item in the backlog (after a later) does the same as a start from Review:
-an epic moves to `in_progress` with no explorer (its plan exists) and the pump runs; a plain item spawns from its plan. A
-plain item's spawn is the epic runner's: `planned_request` with the planned kind (`code` when unset), model and review
-level, slug `item-<id>-<first words>` (`core::backlog::item_slug`), the stored brief or, when it is empty,
-`core::backlog::item_brief` (its text, notes and the analysis file to read first), through `runner_brief` (no `Writes:`
-line, except the analysis file for an `explore` task). A start of an item never analyzed is refused (`NotAnalyzed`); a
-`For you` item only moves, as before.
+an epic moves to `in_progress` with no explorer (its plan exists) and the pump runs; a plain item spawns from its plan. An
+epic's child is refused (`#N belongs to epic #P: its runner starts it once the epic is started`). A plain item spawns
+from its stored plan, else the kind's defaults and a generic brief until F2 writes the plan: `planned_request` (the epic
+runner's request builder) with the planned kind (`code` when unset), model and review level, slug
+`item-<id>-<first words>` (`core::backlog::item_slug`), no epic recorded, the stored brief or, when it is empty,
+`core::backlog::item_brief` (its text, notes and the analysis file to read first), through `runner_brief`. The analysis
+file is named as read-only context and never put on a `Writes:` line (a planned `Writes:` line is dropped); an `explore`
+task, which needs a report path, writes `<analysis file stem>-report.md`. A start of an item never analyzed is refused
+(`NotAnalyzed`); a `For you` item only moves, as before.
+
+At a resume, an item whose lost task was its analyzer is never respawned: it stays blocked `task_lost` and the summary lists
+it as "its analyzer was lost; re-analyze it" (`NotRespawned::Reanalyze`).
 
 ### Item to epic
 
