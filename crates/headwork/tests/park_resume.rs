@@ -2861,6 +2861,42 @@ fn a_lost_item_with_a_brief_is_respawned_once_with_the_old_handoff() {
 }
 
 #[test]
+fn an_item_whose_lost_task_was_its_analyzer_stays_blocked_and_is_listed_to_re_analyze() {
+    use headwork_core::backlog::{BacklogActor, Target};
+    use headwork_store::BacklogMove;
+    let mut w = world("ask");
+    let item = backlog_item(&mut w, "Weigh the idea", Some("Goal: weigh the idea."));
+    let (analyzer, session, _) = w.working("idea");
+    w.store
+        .move_backlog_item(
+            item,
+            &BacklogMove {
+                link: Some(analyzer.id),
+                ..BacklogMove::new(Target::InProgress, BacklogActor::User, Actor::User, true)
+                    .with_via(headwork_core::backlog::MoveVia::Analyze)
+            },
+        )
+        .unwrap();
+    let env = env!(w);
+    park(&mut w.store, &env, quick(200)).unwrap();
+    std::fs::remove_dir_all(w.dir.path().join("demo-idea")).unwrap();
+    let report = resume_report(&mut w, &[&session]);
+    assert!(report.backlog.respawned.is_empty(), "{:?}", report.backlog);
+    assert_eq!(report.backlog.blocked.len(), 1, "{:?}", report.backlog);
+    assert_eq!(
+        report.backlog.blocked[0].why,
+        headwork_core::backlog::NotRespawned::Reanalyze
+    );
+    assert_eq!(
+        item_status(&w, item).block().map(|block| block.reason),
+        Some(headwork_core::backlog::BlockReason::TaskLost)
+    );
+    assert_eq!(w.store.backlog_respawns(item).unwrap(), 0);
+    let summary = std::fs::read_to_string(&report.summary).unwrap();
+    assert!(summary.contains("re-analyze it"), "{summary}");
+}
+
+#[test]
 fn a_plain_item_without_a_brief_stays_blocked_and_is_listed_as_needing_a_respawn() {
     let mut w = world("ask");
     let item = backlog_item(&mut w, "Paint the wall", None);
