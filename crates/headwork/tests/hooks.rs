@@ -6029,3 +6029,198 @@ fn a_part_may_not_merge_while_its_dependency_is_not_done() {
     w.pre("Bash", &json!({ "command": "gh pr merge 5 --squash" }));
     assert_eq!(w.denies().len(), 2, "allowed once the dependency is done");
 }
+
+fn epic_draft(text: &str) -> headwork_core::backlog::BacklogDraft {
+    use headwork_core::backlog::{BacklogDraft, BacklogOwner, BacklogStatus};
+    BacklogDraft {
+        project: "demo".to_owned(),
+        section: None,
+        text: text.to_owned(),
+        notes: Vec::new(),
+        status: BacklogStatus::Backlog,
+        owner: BacklogOwner::Agent,
+        added: None,
+        not_before: None,
+        due: None,
+        done_on: None,
+        done_note: None,
+    }
+}
+
+fn epic_item(w: &mut World, text: &str, shape: &headwork_store::ItemShape) -> i64 {
+    use headwork_core::backlog::BacklogActor;
+    w.store
+        .add_backlog_item_shaped(
+            &epic_draft(text),
+            Actor::User,
+            BacklogActor::User,
+            None,
+            shape,
+        )
+        .unwrap()
+        .id
+}
+
+fn epic_world() -> (World, i64) {
+    use headwork_core::backlog::{BacklogActor, ItemKind, MoveVia, Target};
+    use headwork_store::{BacklogMove, ItemShape};
+    let mut w = world("", false);
+    w.start();
+    let epic = epic_item(
+        &mut w,
+        "The epic",
+        &ItemShape {
+            kind: Some(ItemKind::Epic),
+            ..ItemShape::default()
+        },
+    );
+    let start = BacklogMove::new(Target::InProgress, BacklogActor::User, Actor::User, true)
+        .with_via(MoveVia::Spawn);
+    w.store.move_backlog_item(epic, &start).unwrap();
+    w.store
+        .record_epic_branch(epic, "demo", "epic-1-the-epic")
+        .unwrap();
+    (w, epic)
+}
+
+fn child_of(w: &mut World, epic: i64, text: &str, after: Vec<i64>) -> i64 {
+    epic_item(
+        w,
+        text,
+        &headwork_store::ItemShape {
+            parent: Some(epic),
+            after,
+            ..headwork_store::ItemShape::default()
+        },
+    )
+}
+
+fn link_to_task(w: &mut World, item: i64) {
+    use headwork_core::backlog::{BacklogActor, MoveVia, Target};
+    let spawn = headwork_store::BacklogMove {
+        link: Some(w.task.id),
+        ..headwork_store::BacklogMove::new(
+            Target::InProgress,
+            BacklogActor::Headwork,
+            Actor::Tick,
+            true,
+        )
+        .with_via(MoveVia::Spawn)
+    };
+    w.store.move_backlog_item(item, &spawn).unwrap();
+}
+
+fn finish_item(w: &mut World, item: i64) {
+    use headwork_core::backlog::{BacklogActor, Target};
+    let finish =
+        headwork_store::BacklogMove::new(Target::Done, BacklogActor::User, Actor::User, true);
+    w.store.move_backlog_item(item, &finish).unwrap();
+}
+
+fn merge_is_held(w: &mut World) -> bool {
+    let before = w.denies().len();
+    w.pre("Bash", &json!({ "command": "gh pr merge 5 --squash" }));
+    w.denies().len() > before
+}
+
+#[test]
+fn the_integration_child_is_held_while_another_child_or_an_important_finding_is_open() {
+    use headwork_core::review::{Flow, ready};
+    use headwork_core::{NodeState, Severity};
+    let (mut w, epic) = epic_world();
+    let first = child_of(&mut w, epic, "first", Vec::new());
+    let second = child_of(&mut w, epic, "second", Vec::new());
+    let integration = child_of(&mut w, epic, "integrate", vec![first]);
+    finish_item(&mut w, first);
+    link_to_task(&mut w, integration);
+    w.store.set_integration_item(epic, integration).unwrap();
+    assert!(merge_is_held(&mut w), "another child is open");
+    w.pre(
+        "Bash",
+        &json!({ "command": "gh pr create --base master --title t" }),
+    );
+    assert_eq!(w.denies().len(), 1, "the integration child targets master");
+    finish_item(&mut w, second);
+    assert!(!merge_is_held(&mut w), "nothing is open");
+    let flow = Flow::parse(include_str!("../../../flows/code.toml")).unwrap();
+    let review = w
+        .store
+        .request_review(w.task.id, "code", Level::Standard, "", Actor::Hook)
+        .unwrap();
+    let review = w
+        .store
+        .move_review(review.id, ReviewTrigger::Start, false, false, Actor::Worker)
+        .unwrap();
+    let review = w
+        .store
+        .set_review_target(review.id, None, "base", "head")
+        .unwrap();
+    let nodes = ready(
+        &flow,
+        Level::Standard,
+        &w.store.review_progress(&review).unwrap(),
+    );
+    w.store.take_review_nodes(&review, &nodes).unwrap();
+    let finding = headwork_store::NewFinding {
+        file: Some("src/lib.rs"),
+        line: Some(7),
+        severity: Severity::Important,
+        summary: "off by one",
+        scenario: "x",
+    };
+    let ids = w
+        .store
+        .finish_review_node(
+            &review,
+            &nodes[0],
+            NodeState::Done,
+            &[finding],
+            &[],
+            Actor::Worker,
+        )
+        .unwrap();
+    w.store
+        .resolve_finding(ids[0], headwork_core::Resolution::Open, None, false)
+        .unwrap();
+    assert!(merge_is_held(&mut w), "an important finding is open");
+}
+
+#[test]
+fn a_part_adding_a_migration_is_held_while_another_child_holds_the_epics_migration() {
+    let (mut w, epic) = epic_world();
+    let holder = child_of(&mut w, epic, "holder", Vec::new());
+    let own = child_of(&mut w, epic, "part", Vec::new());
+    link_to_task(&mut w, own);
+    w.store
+        .record_task_base(w.task.id, epic, "epic-1-the-epic", None)
+        .unwrap();
+    assert!(!merge_is_held(&mut w), "no migration yet");
+    w.store.set_adds_migration(w.task.id, true).unwrap();
+    assert!(!merge_is_held(&mut w), "a free slot holds nothing");
+    w.store.claim_epic_migration(epic, holder).unwrap();
+    assert!(merge_is_held(&mut w), "the slot belongs to another child");
+}
+
+#[test]
+fn a_command_that_is_not_gh_never_reads_the_epic_facts_and_a_failed_read_holds_the_merge() {
+    let (mut w, epic) = epic_world();
+    let own = child_of(&mut w, epic, "part", Vec::new());
+    link_to_task(&mut w, own);
+    w.store
+        .record_task_base(w.task.id, epic, "epic-1-the-epic", None)
+        .unwrap();
+    let connection = rusqlite::Connection::open(w.home.store_path()).unwrap();
+    connection
+        .execute_batch("ALTER TABLE epic_branches RENAME TO epic_branches_gone")
+        .unwrap();
+    w.pre("Bash", &json!({ "command": "ls -la" }));
+    assert!(w.denies().is_empty(), "not a gh command");
+    assert!(merge_is_held(&mut w), "the facts could not be read");
+    let held = w.events().into_iter().any(|event| {
+        event
+            .data
+            .to_string()
+            .contains("could not read the epic facts")
+    });
+    assert!(held, "the reason names the failed read");
+}

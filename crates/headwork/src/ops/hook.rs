@@ -704,11 +704,17 @@ fn task_facts(scope: &mut Scope, store: &Store, task: &Task, command: Option<&st
     scope.task_name = Some(task.name.to_string());
     scope.reviewer = task.kind == REVIEW_KIND;
     scope.explorer = task.kind == EXPLORE_KIND;
-    if command.is_some_and(|command| command.contains("gh"))
-        && let Ok(Some(EpicPr { base, hold })) = epic_merge_facts(store, task)
-    {
-        scope.pr_base = base;
-        scope.merge_hold = hold;
+    if command.is_some_and(|command| command.contains("gh")) {
+        match epic_merge_facts(store, task) {
+            Ok(Some(EpicPr { base, hold })) => {
+                scope.pr_base = base;
+                scope.merge_hold = hold;
+            }
+            Ok(None) => {}
+            Err(error) => {
+                scope.merge_hold = Some(format!("could not read the epic facts: {error}"));
+            }
+        }
     }
     Ok(())
 }
