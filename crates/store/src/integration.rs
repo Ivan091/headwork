@@ -190,6 +190,18 @@ pub(crate) fn code_done_branch(
         .optional()?)
 }
 
+/// Whether the code of `dep` is on the default branch once it is done: it is not a child of an epic that has an integration
+/// branch and is not done itself, whose parts reach the default branch with the epic's integration child only.
+fn on_default_branch(conn: &Connection, dep: &BacklogItem) -> Result<bool, StoreError> {
+    let Some(epic) = dep.parent else {
+        return Ok(true);
+    };
+    if read_epic_branch(conn, epic)?.is_none() {
+        return Ok(true);
+    }
+    Ok(load(conn, epic)?.draft.status == BacklogStatus::Done)
+}
+
 /// The dependencies of `item`, each with whether it is done and its code-done branch.
 pub(crate) fn child_deps(
     conn: &Connection,
@@ -204,6 +216,7 @@ pub(crate) fn child_deps(
                 item: id,
                 done,
                 in_epic: item.parent.is_some() && dep.parent == item.parent,
+                on_default: on_default_branch(conn, &dep)?,
                 code_done: if done {
                     None
                 } else {

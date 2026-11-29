@@ -33,6 +33,7 @@ const fn done(item: i64) -> ChildDep {
         item,
         done: true,
         in_epic: true,
+        on_default: true,
         code_done: None,
     }
 }
@@ -42,6 +43,7 @@ const fn open(item: i64) -> ChildDep {
         item,
         done: false,
         in_epic: true,
+        on_default: true,
         code_done: None,
     }
 }
@@ -51,6 +53,7 @@ fn code_done(item: i64) -> ChildDep {
         item,
         done: false,
         in_epic: true,
+        on_default: true,
         code_done: Some(format!("e1-{item}-branch")),
     }
 }
@@ -221,6 +224,89 @@ fn a_child_with_a_dependency_outside_its_epic_is_never_ready_early() {
     assert_eq!(early_ready(&candidate, &epic), None);
     let inside = child(5, depends(), vec![done(1), code_done(3)]);
     assert!(early_ready(&inside, &epic).is_some());
+}
+
+#[test]
+fn an_outside_dependency_has_reached_the_default_branch_only_when_done_and_on_it() {
+    let table = [
+        ("in the epic", true, true, true, false, false),
+        (
+            "outside, done, on the default branch",
+            false,
+            true,
+            true,
+            true,
+            false,
+        ),
+        (
+            "outside, done, in an unmerged epic",
+            false,
+            true,
+            false,
+            false,
+            true,
+        ),
+        ("outside, not done", false, false, true, false, false),
+        (
+            "outside, not done, in an unmerged epic",
+            false,
+            false,
+            false,
+            false,
+            false,
+        ),
+    ];
+    for (name, in_epic, is_done, on_default, reached, waits) in table {
+        let dep = ChildDep {
+            in_epic,
+            done: is_done,
+            on_default,
+            ..done(1)
+        };
+        assert_eq!(dep.reached_default(), reached, "{name}");
+        assert_eq!(dep.waits_for_default(), waits, "{name}");
+    }
+}
+
+#[test]
+fn a_ready_part_whose_outside_dependency_has_not_reached_the_default_branch_is_skipped() {
+    let waiting = ChildDep {
+        in_epic: false,
+        on_default: false,
+        ..done(9)
+    };
+    let landed = ChildDep {
+        in_epic: false,
+        ..done(8)
+    };
+    let epic = facts(vec![
+        child(2, BacklogStatus::Backlog, vec![waiting.clone(), done(1)]),
+        child(3, BacklogStatus::Backlog, vec![landed]),
+        child(4, BacklogStatus::Backlog, Vec::new()),
+    ]);
+    let EpicStep::Run {
+        starts, skipped, ..
+    } = epic_step(&epic, &LIMITS)
+    else {
+        panic!("expected a run");
+    };
+    assert_eq!(
+        skipped,
+        [(2, "waits for #9 to reach the default branch".to_owned())]
+    );
+    assert!(starts.iter().all(|start| start.child != 2), "{starts:?}");
+    assert!(starts.iter().any(|start| start.child == 3), "{starts:?}");
+    let plain = EpicFacts {
+        integration: false,
+        ..epic
+    };
+    let EpicStep::Run { skipped, .. } = epic_step(&plain, &LIMITS) else {
+        panic!("expected a run");
+    };
+    assert!(
+        skipped.is_empty(),
+        "an epic without integration starts from the default branch"
+    );
 }
 
 #[test]

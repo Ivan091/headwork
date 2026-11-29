@@ -450,9 +450,29 @@ pub struct ChildDep {
     pub done: bool,
     /// Whether it is a child of the same epic as the item that depends on it.
     pub in_epic: bool,
+    /// Whether its code is on the default branch, when it is a dependency outside the epic: it is not a child of another
+    /// epic that has an integration branch and is not done yet. Not read for a dependency in the epic.
+    pub on_default: bool,
     /// Its task's branch when its code is done but the item is not: in progress, its live task in review with an open
     /// pull request and no failed gate run as its newest (`docs/decisions/2026-11-29-epic-integration-branch.md`, point 4).
     pub code_done: Option<String>,
+}
+
+impl ChildDep {
+    /// Whether it is a done dependency outside the epic whose code is on the default branch: the epic branch must take the
+    /// default branch before a part that depends on it starts. The only place that decides "outside the epic" and "on the
+    /// default branch" for a dependency.
+    #[must_use]
+    pub const fn reached_default(&self) -> bool {
+        self.done && !self.in_epic && self.on_default
+    }
+
+    /// Whether it is a done dependency outside the epic whose code is not on the default branch yet: it is a child of
+    /// another epic's integration branch that has not merged. A part that depends on it waits.
+    #[must_use]
+    pub const fn waits_for_default(&self) -> bool {
+        self.done && !self.in_epic && !self.on_default
+    }
 }
 
 /// What the runner knows about one epic in progress.
@@ -742,6 +762,19 @@ fn trigger(facts: &EpicFacts) -> Option<ReplanTrigger> {
         .then_some(ReplanTrigger::PlanComplete)
 }
 
+/// Why a ready part of an integration epic waits: a dependency of it outside the epic is done but its code is not on the
+/// default branch yet ([`ChildDep::waits_for_default`]).
+fn waits_reason(child: &EpicChild, facts: &EpicFacts) -> Option<String> {
+    if !facts.integration || child.explore || facts.integration_item == Some(child.id) {
+        return None;
+    }
+    child
+        .deps
+        .iter()
+        .find(|dep| dep.waits_for_default())
+        .map(|dep| format!("waits for #{} to reach the default branch", dep.item))
+}
+
 /// The runner's decision for one epic in progress (`docs/backlog.md`, section 13).
 ///
 /// A live explorer, or an explore child in progress (claimed, its task perhaps not created yet), holds everything.
@@ -776,15 +809,20 @@ pub fn epic_step(facts: &EpicFacts, limits: &EpicLimits) -> EpicStep {
         }
         return EpicStep::Replan(trigger);
     }
-    let (ready, skipped): (Vec<&EpicChild>, Vec<&EpicChild>) = facts
-        .children
-        .iter()
-        .filter(|child| ready(child, &facts.today))
-        .partition(|child| child.skip.is_none());
-    let skipped = skipped
-        .iter()
-        .map(|child| (child.id, child.skip.clone().unwrap_or_default()))
-        .collect();
+    let (ready, skipped): (Vec<&EpicChild>, Vec<(i64, String)>) = {
+        let (mut starting, mut skipped) = (Vec::new(), Vec::new());
+        for child in facts
+            .children
+            .iter()
+            .filter(|child| ready(child, &facts.today))
+        {
+            match child.skip.clone().or_else(|| waits_reason(child, facts)) {
+                Some(reason) => skipped.push((child.id, reason)),
+                None => starting.push(child),
+            }
+        }
+        (starting, skipped)
+    };
     let room = limits.room.unwrap_or(usize::MAX);
     if let Some(explore) = ready.iter().find(|child| child.explore) {
         if !explore.replan_counted && limits.max_replans != 0 && facts.replans >= limits.max_replans
