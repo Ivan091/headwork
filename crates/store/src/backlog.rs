@@ -520,7 +520,7 @@ fn facts<'a>(
     item: &'a BacklogItem,
     request: &BacklogMove<'a>,
     waiting: &WaitingDependencies,
-    (open_children, analyzed): (usize, bool),
+    (open_children, analyzed, analysis_block): (usize, bool, bool),
 ) -> MoveFacts<'a> {
     let live_task = item
         .task
@@ -549,6 +549,7 @@ fn facts<'a>(
         reason: request.reason,
         via: request.via,
         analyzed,
+        analysis_block,
     }
 }
 
@@ -584,6 +585,23 @@ pub(crate) fn item_analyzed(conn: &Connection, item: &BacklogItem) -> Result<boo
     )?)
 }
 
+/// Whether `item` is blocked by its analysis: blocked, and the newest `backlog-moved` event into a block is of kind
+/// `analysis`.
+pub(crate) fn analysis_block(conn: &Connection, item: &BacklogItem) -> Result<bool, StoreError> {
+    if item.draft.status.block().is_none() {
+        return Ok(false);
+    }
+    let Some(event) = crate::epics::latest_block_event(conn, item.id)? else {
+        return Ok(false);
+    };
+    let kind: Option<String> = conn.query_row(
+        "SELECT json_extract(data, '$.kind') FROM events WHERE id = ?1",
+        params![event],
+        |row| row.get(0),
+    )?;
+    Ok(kind.as_deref() == Some(kind_word(MoveKind::Analysis).as_str()))
+}
+
 /// The word a `backlog-moved` event's `kind` holds for `kind`.
 fn kind_word(kind: MoveKind) -> String {
     serde_json::to_value(kind)
@@ -607,11 +625,17 @@ pub(crate) fn check(
         0
     };
     let analyzed = item_analyzed(conn, item)?;
+    let in_analysis_block = analysis_block(conn, item)?;
     transition(
         Some(&item.draft.status),
         &request.target,
         request.actor,
-        &facts(item, request, &waiting, (children, analyzed)),
+        &facts(
+            item,
+            request,
+            &waiting,
+            (children, analyzed, in_analysis_block),
+        ),
     )
     .map_err(|refusal| {
         let reason = if matches!(refusal, MoveRefusal::Dependencies { .. }) {
@@ -1637,21 +1661,7 @@ impl Store {
     ///
     /// Returns [`StoreError::UnknownBacklogItem`] when there is none, or a read error.
     pub fn analysis_blocked(&self, item: i64) -> Result<bool, StoreError> {
-        if load(&self.conn, item)?.draft.status.block().is_none() {
-            return Ok(false);
-        }
-        let kind: Option<String> = self
-            .conn
-            .query_row(
-                "SELECT json_extract(data, '$.kind') FROM events WHERE id = (
-                 SELECT max(id) FROM events WHERE type = ?1 AND json_extract(data, '$.item') = ?2
-                 AND json_extract(data, '$.to') = 'blocked')",
-                params![EVENT_BACKLOG_MOVED, item],
-                |row| row.get(0),
-            )
-            .optional()?
-            .flatten();
-        Ok(kind.as_deref() == Some(kind_word(MoveKind::Analysis).as_str()))
+        analysis_block(&self.conn, &load(&self.conn, item)?)
     }
 
     /// Makes item `id` an epic for its analyzer `actor_task` ([`check_make_epic`]: a plain item with no parent, in

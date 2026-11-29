@@ -483,6 +483,7 @@ const PLAIN: MoveFacts<'static> = MoveFacts {
     reason: None,
     via: MoveVia::Plain,
     analyzed: true,
+    analysis_block: false,
 };
 
 const EPIC: MoveFacts<'static> = MoveFacts {

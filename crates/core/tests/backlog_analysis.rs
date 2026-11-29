@@ -22,6 +22,7 @@ const FRESH: MoveFacts<'static> = MoveFacts {
     reason: None,
     via: MoveVia::Plain,
     analyzed: false,
+    analysis_block: false,
 };
 
 const ANALYZE: MoveFacts<'static> = MoveFacts {
@@ -36,6 +37,11 @@ const SPAWN: MoveFacts<'static> = MoveFacts {
 
 const ANALYZED: MoveFacts<'static> = MoveFacts {
     analyzed: true,
+    ..FRESH
+};
+
+const IN_REVIEW: MoveFacts<'static> = MoveFacts {
+    analysis_block: true,
     ..FRESH
 };
 
@@ -110,7 +116,7 @@ fn allowed_rows() -> Vec<Row> {
             in_review.clone(),
             Target::Backlog,
             actor,
-            FRESH,
+            IN_REVIEW,
             S::Backlog,
             MoveKind::Later,
         ));
@@ -118,7 +124,7 @@ fn allowed_rows() -> Vec<Row> {
             blocked(R::Decision, ReturnTo::Backlog),
             Target::Backlog,
             actor,
-            FRESH,
+            IN_REVIEW,
             S::Backlog,
             MoveKind::Later,
         ));
@@ -357,15 +363,32 @@ fn refused_rows() -> Vec<(BacklogStatus, Target, A, MoveFacts<'static>, MoveRefu
             A::User,
             MoveFacts {
                 live_task: Some("headwork-x"),
-                ..FRESH
+                ..IN_REVIEW
             },
             MoveRefusal::TaskWorks("headwork-x".to_owned()),
+        ),
+        (
+            in_review.clone(),
+            Target::Backlog,
+            A::User,
+            FRESH,
+            not(A::User, "blocked", "backlog"),
+        ),
+        (
+            in_review.clone(),
+            Target::Backlog,
+            A::Orchestrator,
+            MoveFacts {
+                is_epic: true,
+                ..FRESH
+            },
+            not(A::Orchestrator, "blocked", "backlog"),
         ),
         (
             in_review,
             Target::Backlog,
             A::Headwork,
-            FRESH,
+            IN_REVIEW,
             not(A::Headwork, "blocked", "backlog"),
         ),
         (
@@ -433,7 +456,7 @@ fn analyze_links_the_analyzer_while_analysis_and_later_end_the_link() {
         Some(&blocked(R::Decision, ReturnTo::InProgress)),
         &Target::Backlog,
         A::Orchestrator,
-        &FRESH,
+        &IN_REVIEW,
     );
     assert_eq!(
         later.map(|step| (step.link, step.dates)),

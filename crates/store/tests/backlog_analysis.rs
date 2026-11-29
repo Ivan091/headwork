@@ -389,6 +389,11 @@ fn a_decision_block_by_hand_is_no_analysis_block() {
     store.move_backlog_item(id, &block).unwrap();
     assert!(!store.analysis_blocked(id).unwrap());
     assert!(!store.item_analyzed(id).unwrap());
+    let later = BacklogMove::new(Target::Backlog, BacklogActor::User, Actor::User, true);
+    assert!(
+        refusal(store.move_backlog_item(id, &later)).contains("may not move"),
+        "a later parks only an analysis block"
+    );
 }
 
 #[test]
@@ -452,5 +457,26 @@ fn an_analyzer_s_item_is_recorded_on_its_task_for_a_plain_item_but_never_for_a_c
     assert!(
         matches!(&refused, Err(StoreError::BacklogRefused { reason, .. }) if reason.contains("not an epic")),
         "{refused:?}"
+    );
+}
+
+#[test]
+fn a_churn_block_is_no_analysis_block_and_refuses_a_later() {
+    let (mut store, _) = store();
+    let id = epic(&mut store, "Churning epic");
+    store
+        .move_backlog_item(id, &start(MoveVia::Spawn, None))
+        .unwrap();
+    store.block_epic_churn(id, 3, Actor::Tick).unwrap().unwrap();
+    assert!(!store.analysis_blocked(id).unwrap());
+    let later = BacklogMove::new(
+        Target::Backlog,
+        BacklogActor::Orchestrator,
+        Actor::Orchestrator,
+        true,
+    );
+    assert!(
+        refusal(store.move_backlog_item(id, &later)).contains("may not move"),
+        "a churn block is the runner's, not a review"
     );
 }

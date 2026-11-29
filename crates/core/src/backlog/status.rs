@@ -329,6 +329,9 @@ pub struct MoveFacts<'a> {
     /// Whether it was ever analyzed (a move of kind [`MoveKind::Analysis`] is logged for it) or is an epic's child, whose
     /// epic's plan is its analysis (`docs/backlog.md`, section 15).
     pub analyzed: bool,
+    /// Whether it is blocked by its analysis: the newest move into its block is of kind [`MoveKind::Analysis`]. Only such a
+    /// block is parked with a later.
+    pub analysis_block: bool,
 }
 
 /// Why a move is made (`docs/backlog.md`, section 15): the guard tells a bare start from a spawn and an analysis by it.
@@ -709,7 +712,8 @@ fn decide(
     }
 }
 
-/// Back to the backlog: a done or cancelled item reopened, or an item blocked for a decision parked for later.
+/// Back to the backlog: a done or cancelled item reopened, or an item blocked by its analysis parked for later. Any other
+/// block (a churn block, a decision block by a worker or by hand) is refused.
 fn to_backlog(
     from: &BacklogStatus,
     actor: BacklogActor,
@@ -727,10 +731,12 @@ fn to_backlog(
         BacklogStatus::Blocked(Block {
             reason: BlockReason::Decision,
             ..
-        }) if matches!(actor, A::User | A::Orchestrator) => facts.live_task.map_or_else(
-            || Ok(moved(kind, BacklogStatus::Backlog, MoveKind::Later)),
-            |task| Err(MoveRefusal::TaskWorks(task.to_owned())),
-        ),
+        }) if matches!(actor, A::User | A::Orchestrator) && facts.analysis_block => {
+            facts.live_task.map_or_else(
+                || Ok(moved(kind, BacklogStatus::Backlog, MoveKind::Later)),
+                |task| Err(MoveRefusal::TaskWorks(task.to_owned())),
+            )
+        }
         BacklogStatus::Backlog => Err(MoveRefusal::Already(ItemStatus::Backlog)),
         BacklogStatus::Done
         | BacklogStatus::Cancelled
