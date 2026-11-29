@@ -2272,10 +2272,19 @@ fn a_worker_or_an_explorer_never_uses_the_dashboards_write_api_or_reads_its_toke
             denied,
         ),
         (
-            "curl --data @f.json http://127.0.0.1:8740/api/items",
+            "curl -XPOST http://127.0.0.1:8740/api/items/analyze",
             denied,
         ),
-        ("curl -F a=b http://127.0.0.1:8740/api/items", denied),
+        ("curl -d@body.json http://127.0.0.1:8740/api/items", denied),
+        ("curl -T f http://127.0.0.1:8740/api/items/cancel", denied),
+        (
+            "curl --json x http://127.0.0.1:8740/api/items/4/reanalyze",
+            denied,
+        ),
+        ("curl -f http://127.0.0.1:8740/api/items", denied),
+        ("wget --post-data=x http://0.0.0.0:8740/api/items", denied),
+        ("curl -d x http://127.1:8740/api/items/4/later", denied),
+        ("curl -X POST http://127.0.0.1:8740/api/items?x=1", denied),
         (
             "curl -H 'X-Headwork-Token: abc' http://127.0.0.1:8740/api/items/4/later",
             denied,
@@ -2285,30 +2294,35 @@ fn a_worker_or_an_explorer_never_uses_the_dashboards_write_api_or_reads_its_toke
             denied,
         ),
         (
-            "powershell -c \"Invoke-WebRequest -Method Post http://127.0.0.1:8740/api/items/3/cancel\"",
+            "powershell -c \"Invoke-RestMethod -Method Put http://127.0.0.1:8740/api/items/3/reopen\"",
             denied,
         ),
         (
-            "python -c \"import urllib.request as u; u.urlopen(u.Request('http://[::1]:8740/api/items', b'x', method='POST'))\"",
+            "python -c \"import urllib.request as u; u.urlopen(u.Request('http://[::1]:8740/api/items', b'x'))\"",
+            denied,
+        ),
+        (
+            "python -c \"requests.get('http://x', headers={'X-Headwork-Token': t})\"",
             denied,
         ),
         (
             "bash -c \"curl -X POST http://127.0.0.1:1/api/items\"",
             denied,
         ),
+        (
+            "curl -d x http://127.0.0.1:8740/api/items && echo ok",
+            denied,
+        ),
         ("cat ~/.headwork/dash-token-8740", denied),
-        ("type C:\\Users\\User\\.headwork\\dash-token-8740", denied),
+        (r"type C:\\Users\\User\\.headwork\\dash-token-8740", denied),
         ("cat ~/.headwork/dash-token-*", denied),
+        ("cat < ~/.headwork/dash-token-8740", denied),
+        ("read -r T < ~/.headwork/dash-token-8740", denied),
+        ("T=$(< \"$HEADWORK_HOME/dash-token-8740\")", denied),
         ("T=$(cat \"$HEADWORK_HOME/dash-token-$PORT\")", denied),
+        (r"cat %HOME%\\dash-token-%PORT%", denied),
+        ("cat dash-token-{8740,8741}", denied),
         ("grep . dash-token-8740", denied),
-        ("curl http://127.0.0.1:8740/api/items/4", None),
-        ("curl http://127.0.0.1:8740/api/backlog", None),
-        ("curl -X POST http://example.com/api/items", None),
-        ("curl -d x http://127.0.0.1:8740/api/graph", None),
-        ("echo \"docs: the dash-token-<port> file\"", None),
-        ("grep -rn dash-token crates", None),
-        ("echo dash-token", None),
-        ("headwork dash --port 8740", None),
     ];
     let explorer = Scope {
         explorer: true,
@@ -2337,6 +2351,41 @@ fn a_worker_or_an_explorer_never_uses_the_dashboards_write_api_or_reads_its_toke
         "worker-dash-write".parse::<RuleId>().ok(),
         Some(RuleId::WorkerDashWrite)
     );
+}
+
+#[test]
+fn the_dashboards_reads_and_plain_mentions_of_its_names_stay_open_to_a_worker() {
+    let table: &[&str] = &[
+        "curl http://127.0.0.1:8740/api/items/4",
+        "curl -f -s http://localhost:8740/api/items/4/analysis",
+        "curl -o output.json http://127.0.0.1:8740/api/items/4/analysis",
+        "curl 'http://localhost:8740/api/items/4?fields=output'",
+        "curl http://127.0.0.1:8740/api/backlog",
+        "curl http://127.0.0.1:8740/api/items/4/start/x",
+        "curl http://127.0.0.1:8740/api/itemsx",
+        "curl -X POST http://example.com/api/items",
+        "curl -d x http://127.0.0.1:8740/api/graph",
+        "echo \"docs: the dash-token-<port> file\"",
+        "echo dash-token-file dash-token",
+        "grep -rn dash-token- crates",
+        "rg -n x-headwork-token crates",
+        "rg -n \"X-Headwork-Token\" crates/headwork",
+        "echo dash-token",
+        "headwork dash --port 8740",
+    ];
+    let explorer = Scope {
+        explorer: true,
+        ..worker("sand")
+    };
+    for scope in [worker("sand"), explorer] {
+        for command in table {
+            assert_eq!(
+                check_tool(&scope, &bash(command)),
+                Decision::Allow,
+                "{command}"
+            );
+        }
+    }
 }
 
 #[test]
