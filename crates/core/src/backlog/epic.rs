@@ -448,6 +448,8 @@ pub struct ChildDep {
     pub item: i64,
     /// Whether it is done.
     pub done: bool,
+    /// Whether it is a child of the same epic as the item that depends on it.
+    pub in_epic: bool,
     /// Its task's branch when its code is done but the item is not: in progress, its live task in review with an open
     /// pull request and no failed gate run as its newest (`docs/decisions/2026-11-29-epic-integration-branch.md`, point 4).
     pub code_done: Option<String>,
@@ -649,7 +651,8 @@ fn ready(child: &EpicChild, today: &BacklogDate) -> bool {
 ///
 /// The epic takes an integration branch; the child is neither `explore` nor the integration child, an agent's, past
 /// `not_before`, with no refusal, blocked `depends` from the backlog; and every dependency is done but exactly one, which
-/// is code-done.
+/// is code-done. A child with any dependency outside its epic never starts early: it starts from the epic branch once its
+/// in-epic dependencies are done.
 #[must_use]
 pub fn early_ready(child: &EpicChild, facts: &EpicFacts) -> Option<(i64, String)> {
     let blocked_on_deps = matches!(
@@ -669,7 +672,8 @@ pub fn early_ready(child: &EpicChild, facts: &EpicFacts) -> Option<(i64, String)
             .not_before
             .as_ref()
             .is_none_or(|from| from <= &facts.today)
-        && blocked_on_deps;
+        && blocked_on_deps
+        && child.deps.iter().all(|dep| dep.in_epic);
     if !eligible {
         return None;
     }

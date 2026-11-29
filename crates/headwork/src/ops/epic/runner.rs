@@ -407,7 +407,7 @@ fn start_child(
     out: &mut Vec<Pumped>,
     failed: &mut bool,
 ) -> Result<bool> {
-    if !sync_epic_branch(store, env, epic, id)? {
+    if !sync_epic_branch(store, env, epic, id, failed)? {
         return Ok(false);
     }
     let max_parallel = env.config.epics.max_parallel;
@@ -470,14 +470,20 @@ fn sync_conflict_note(default: &str) -> String {
 
 /// Before part `id` of integration epic `epic` starts: when a dependency of it outside the epic is done, merges
 /// `origin/<default branch>` into `origin/<epic branch>` unless it is an ancestor already, pushes it (never forced) and
-/// logs `epic-branch-synced`. Returns `false` and blocks the child `decision` when the merge conflicts: the merge is aborted,
-/// the epic branch is unchanged and nothing starts for the child. A part with no done dependency outside the epic, an
-/// explore child, the integration child and an epic without a branch sync nothing.
+/// logs `epic-branch-synced`. Returns `false` and blocks the child `decision` when the merge conflicts (a refused or failed block is
+/// logged, never returned): the merge is aborted, the epic branch is unchanged and nothing starts for the child.
+/// A part with no done dependency outside the epic, an explore child, the integration child and an epic without a branch sync nothing.
 ///
 /// # Errors
 ///
 /// Fails when the project is not one headwork runs, or git or the store fails.
-fn sync_epic_branch(store: &mut Store, env: &Env<'_>, epic: &BacklogItem, id: i64) -> Result<bool> {
+fn sync_epic_branch(
+    store: &mut Store,
+    env: &Env<'_>,
+    epic: &BacklogItem,
+    id: i64,
+    failed: &mut bool,
+) -> Result<bool> {
     let Some(row) = store.epic_branch(epic.id)? else {
         return Ok(true);
     };
@@ -531,8 +537,17 @@ fn sync_epic_branch(store: &mut Store, env: &Env<'_>, epic: &BacklogItem, id: i6
                 env.actor,
                 true,
             );
-            store.move_backlog_item(id, &block)?;
-            drop(export_after(store, env));
+            match store.move_backlog_item(id, &block) {
+                Ok(_) => drop(export_after(store, env)),
+                Err(error) => log_error(
+                    store,
+                    env,
+                    Some(epic.id),
+                    Some(id),
+                    &format!("blocking #{id} on the sync conflict failed: {error}"),
+                    failed,
+                ),
+            }
             Ok(false)
         }
     }

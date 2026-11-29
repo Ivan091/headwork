@@ -955,7 +955,8 @@ when every dependency is `done` except at most one, and that one is code-done:
 The child starts from that dependency's branch. With two or more dependencies not done it waits: a branch has one start point.
 `EpicChild::deps` carries each dependency with its code-done state and branch, and `core::backlog::epic_step` stays the one
 decision. The claim moves the child from `blocked` to `in_progress` only while these facts still hold. An `explore` child and the
-integration child never start early. The predecessor's review goes on alongside.
+integration child never start early, and neither does a child with a dependency outside its epic: it waits until its
+in-epic dependencies are done, then starts from the epic branch after the sync. The predecessor's review goes on alongside.
 
 ### Fixes and rebases
 

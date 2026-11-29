@@ -1614,3 +1614,87 @@ fn a_part_without_an_outside_dependency_triggers_no_sync() {
         before
     );
 }
+
+#[test]
+fn a_part_with_an_outside_dependency_never_starts_early_and_starts_with_the_sync_once_its_sibling_is_done()
+ {
+    let mut rig = integration_world();
+    let outside = rig.add("Outside work", &ItemShape::default());
+    let finish = BacklogMove::new(Target::Done, BacklogActor::User, Actor::User, true);
+    rig.store.move_backlog_item(outside, &finish).unwrap();
+    let epic = rig.epic("Outside epic");
+    let a = rig.child(epic, "A piece", &[]);
+    let b = rig.child(epic, "B piece", &[a, outside]);
+    rig.pump();
+    let task_a = rig.task_of(a).unwrap();
+    rig.push_branch(task_a.slug().as_str());
+    rig.in_review_with_pr(&task_a, 1);
+    let commit = master_commit(&rig, "from_master.txt", "master moved");
+    rig.pump();
+    let status = rig.status(b);
+    assert_eq!(
+        status.block().map(|block| block.reason),
+        Some(BlockReason::Depends),
+        "{status:?}"
+    );
+    assert!(rig.task_of(b).is_none(), "no early start");
+    assert!(
+        rig.moves_of(b)
+            .iter()
+            .all(|data| data["kind"] != serde_json::json!("early_start")),
+        "no early claim"
+    );
+    assert_eq!(rig.events("epic-branch-synced").len(), 0);
+    rig.merge_in_review(&task_a);
+    rig.pump();
+    assert_eq!(rig.status(b), BacklogStatus::InProgress);
+    assert_eq!(rig.events("epic-branch-synced").len(), 1);
+    let branch = epic_branch_of(&rig, epic);
+    let contains = Command::new("git")
+        .args([
+            "merge-base",
+            "--is-ancestor",
+            &commit,
+            &format!("refs/heads/{branch}"),
+        ])
+        .current_dir(rig.dir.path().join("origin.git"))
+        .status()
+        .unwrap();
+    assert!(contains.success(), "the epic branch holds master's commit");
+    let base = rig
+        .store
+        .task_base(rig.task_of(b).unwrap().id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(base.base_branch, branch);
+}
+
+#[test]
+fn a_sync_conflict_whose_block_is_refused_is_logged_and_lets_another_part_start() {
+    let mut rig = integration_world();
+    let (epic, part, branch) = outside_done_part(&mut rig, true);
+    let free = rig.child(epic, "Free piece", &[]);
+    let clone = rig.dir.path().join("scratch");
+    let origin = rig.dir.path().join("origin.git").display().to_string();
+    git(rig.dir.path(), &["clone", "-q", &origin, "scratch"]);
+    git(&clone, &["checkout", "-q", &branch]);
+    std::fs::write(clone.join("same.txt"), "epic side").unwrap();
+    git(&clone, &["add", "."]);
+    git(&clone, &["commit", "-q", "-m", "epic side"]);
+    git(&clone, &["push", "-q", "origin", &branch]);
+    master_commit(&rig, "same.txt", "master side");
+    let db = rusqlite::Connection::open(rig.home.store_path()).unwrap();
+    db.execute_batch(&format!(
+        "CREATE TRIGGER refuse_block BEFORE UPDATE ON backlog_items WHEN NEW.id = {part} AND NEW.status = 'blocked' \
+         BEGIN SELECT RAISE(ABORT, 'refused'); END;"
+    ))
+    .unwrap();
+    rig.pump();
+    assert_eq!(rig.status(part), BacklogStatus::Backlog);
+    assert_eq!(rig.status(free), BacklogStatus::InProgress);
+    let errors = rig.events("epic-runner-error");
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert_eq!(errors[0]["child"], part);
+    rig.pump();
+    assert_eq!(rig.events("epic-runner-error").len(), 1, "logged once");
+}

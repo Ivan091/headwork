@@ -34,7 +34,8 @@ before; `tasks.depends_on` stays the order of ad-hoc tasks.
    before every push). It starts from that dependency's branch. With two or more dependencies not yet done it waits:
    a branch has one start point. The claim moves the child from `blocked` (`depends`) to `in_progress` as headwork, a
    guard row of its own (`MoveVia::EarlyStart`), only while the facts still hold. `explore` children and the integration
-   child never start early. The predecessor's review runs alongside, as planned for it.
+   child never start early, and neither does a child with a dependency outside its epic (it waits for its in-epic
+   dependencies, then starts from the epic branch after the sync). The predecessor's review runs alongside, as planned for it.
 
 5. **Fixes and rebases.** Review fixes land on the predecessor's own branch, as today, and reach the epic branch when it
    merges. When the dependency an early part started on becomes `done`, the tick's `epics` stage moves the part's base

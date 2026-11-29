@@ -32,6 +32,7 @@ const fn done(item: i64) -> ChildDep {
     ChildDep {
         item,
         done: true,
+        in_epic: true,
         code_done: None,
     }
 }
@@ -40,6 +41,7 @@ const fn open(item: i64) -> ChildDep {
     ChildDep {
         item,
         done: false,
+        in_epic: true,
         code_done: None,
     }
 }
@@ -48,6 +50,7 @@ fn code_done(item: i64) -> ChildDep {
     ChildDep {
         item,
         done: false,
+        in_epic: true,
         code_done: Some(format!("e1-{item}-branch")),
     }
 }
@@ -205,6 +208,19 @@ fn a_child_is_ready_early_only_on_exactly_one_code_done_dependency() {
         };
         assert_eq!(early_ready(&candidate, &epic), None, "{name}");
     }
+}
+
+#[test]
+fn a_child_with_a_dependency_outside_its_epic_is_never_ready_early() {
+    let outside = ChildDep {
+        in_epic: false,
+        ..done(1)
+    };
+    let candidate = child(5, depends(), vec![outside, code_done(3)]);
+    let epic = facts(vec![candidate.clone()]);
+    assert_eq!(early_ready(&candidate, &epic), None);
+    let inside = child(5, depends(), vec![done(1), code_done(3)]);
+    assert!(early_ready(&inside, &epic).is_some());
 }
 
 #[test]

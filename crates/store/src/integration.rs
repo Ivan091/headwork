@@ -201,6 +201,7 @@ pub(crate) fn child_deps(
             Ok(ChildDep {
                 item: id,
                 done,
+                in_epic: item.parent.is_some() && dep.parent == item.parent,
                 code_done: if done {
                     None
                 } else {
