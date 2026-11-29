@@ -176,6 +176,9 @@ pub fn resume(store: &mut Store, env: &Env<'_>, opts: &ResumeOptions) -> Result<
         MachineMode::Parking => bail!("a park is still running; wait for it to finish"),
         MachineMode::Normal | MachineMode::Parked | MachineMode::Resuming => {}
     }
+    if opts.logon && nothing_parked(store, env)? {
+        return Ok(ResumeReport::nothing_parked());
+    }
     wait_for_host(env.host, opts.wait_for_host)?;
     let park = store.current_park()?;
     let was_parked = store.machine_mode()? == MachineMode::Parked;
@@ -268,6 +271,46 @@ pub fn resume(store: &mut Store, env: &Env<'_>, opts: &ResumeOptions) -> Result<
             .count(),
         backlog: settled.section,
     })
+}
+
+/// Whether a logon resume has nothing to do: no park left unresumed, no parked or interrupted task and no orchestrator
+/// session the store still counts as live. Running it again after a resume, or on a machine that never parked, stops here.
+fn nothing_parked(store: &Store, env: &Env<'_>) -> Result<bool> {
+    if store.machine_mode()? != MachineMode::Normal {
+        return Ok(false);
+    }
+    let unresumed = store
+        .current_park()?
+        .is_some_and(|park| park.resumed_at.is_none());
+    if unresumed || !to_resume(store)?.is_empty() {
+        return Ok(false);
+    }
+    Ok(matches!(
+        orchestrator_to_resume(store, env, None, false),
+        Ok(None | Some(OrchestratorPlan::StillRuns))
+    ))
+}
+
+impl ResumeReport {
+    /// The report of a logon resume that found nothing parked.
+    #[must_use]
+    pub fn nothing_parked() -> Self {
+        Self {
+            park: None,
+            tasks: Vec::new(),
+            jobs: Vec::new(),
+            orchestrator: None,
+            summary: String::new(),
+            queue_started: 0,
+            backlog: BacklogSection::default(),
+        }
+    }
+
+    /// Whether this is the report of a resume that found nothing parked.
+    #[must_use]
+    pub const fn is_nothing_parked(&self) -> bool {
+        self.summary.is_empty()
+    }
 }
 
 /// Adds the `## Backlog` section to the summary file the orchestrator reads.

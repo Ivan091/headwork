@@ -537,7 +537,22 @@ pub(crate) fn parked(report: &ParkReport) -> String {
     } else {
         "NOT safe to restart: see the problems and jobs left running above\n"
     });
+    text.push_str("to resume by itself at logon, run once (creating the task is yours):\n");
+    text.push_str(&logon_task_command());
+    text.push('\n');
     text
+}
+
+/// The command that registers `headwork resume --logon` as a scheduled task at logon of the current user.
+#[must_use]
+pub(crate) fn logon_task_command() -> String {
+    let exe = std::env::current_exe().map_or_else(
+        |_| "headwork.exe".to_owned(),
+        |path| path.display().to_string(),
+    );
+    let head =
+        "  schtasks /Create /SC ONLOGON /DELAY 0001:00 /RU \"%USERNAME%\" /TN \"headwork resume\"";
+    format!("{head} /TR \"\\\"{exe}\\\" resume --logon --wait 180\" /F")
 }
 
 /// What became of the orchestrator at the end of a park, as words.
@@ -556,6 +571,11 @@ pub(crate) fn orchestrator_end(end: &OrchestratorEnd) -> String {
 /// What a resume did.
 #[must_use]
 pub(crate) fn resumed(report: &ResumeReport) -> String {
+    if report.is_nothing_parked() {
+        return "nothing parked; nothing to resume
+"
+        .to_owned();
+    }
     let mut text = String::new();
     let park = report
         .park

@@ -1,0 +1,12 @@
+id = "2026-11-29-resume-logon-task"
+title = "Resume parked sessions at logon"
+since = "2026-11-29"
+os = ["windows"]
+machines = []
+requires = ["headwork"]
+why = "After a night park nothing resumed until the user did by hand (8 to 12 hours lost); a logon task does it."
+check = "schtasks /Query /TN \"headwork resume\""
+
+[[step]]
+kind = "user"
+say = "Create the logon task once (the command `headwork park` prints at its end): schtasks /Create /SC ONLOGON /DELAY 0001:00 /RU \"%USERNAME%\" /TN \"headwork resume\" /TR \"\\\"<path to headwork.exe>\\\" resume --logon --wait 180\" /F"
