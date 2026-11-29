@@ -6,7 +6,7 @@
 
 pub mod ask;
 mod backlog_cli;
-mod dash_write;
+pub mod dash_write;
 mod epic_merge;
 pub mod grants;
 mod heavy;
@@ -400,6 +400,11 @@ fn check_bash(scope: &Scope, role: Role, line: &str, background: bool) -> Decisi
     let substituted = ["$(", "`", "${", "<("]
         .iter()
         .any(|mark| line.contains(mark));
+    if role == Role::Worker
+        && let Some(decision) = dash_write::check_token_file(line)
+    {
+        return decision;
+    }
     for command in commands(line) {
         match command.program_name().as_str() {
             "cd" | "pushd" => {

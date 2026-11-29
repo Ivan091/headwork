@@ -41,11 +41,7 @@ use super::resume_backlog::{self, Retried};
 use super::spawn::{Outcome, Pumped};
 use crate::home::Home;
 
-/// The header that carries the token.
-pub const TOKEN_HEADER: &str = "X-Headwork-Token";
-
-/// The file in the home folder that holds the token of the server on a port: `dash-token-<port>`.
-pub const TOKEN_FILE_PREFIX: &str = "dash-token-";
+pub use headwork_core::guard::dash_write::{TOKEN_FILE_PREFIX, TOKEN_HEADER};
 
 /// The event each admitted write logs, actor user: `{action, items, status, error?, warning?, refused?}`, where `refused`
 /// lists the ids a write over several items did not change.

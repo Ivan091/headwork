@@ -1211,3 +1211,26 @@ fn the_analysis_route_rejects_ids_that_are_not_positive_numbers_or_carry_a_query
         );
     }
 }
+
+#[test]
+fn the_guards_write_routes_are_the_servers() {
+    use headwork_core::guard::dash_write::{is_write_path, write_route_samples};
+    for path in write_route_samples() {
+        assert!(WritePath::of(&path).is_some(), "{path}");
+        assert!(is_write_path(&path), "{path}");
+    }
+    for path in [
+        "/api/items/",
+        "/api/items/4",
+        "/api/items/4/analysis",
+        "/api/items/4/start/x",
+        "/api/items/x/start",
+        "/api/items/0/start",
+        "/api/items/analyze/x",
+        "/api/graph",
+        "/api/backlog",
+        "/api/itemsx",
+    ] {
+        assert_eq!(is_write_path(path), WritePath::of(path).is_some(), "{path}");
+    }
+}
