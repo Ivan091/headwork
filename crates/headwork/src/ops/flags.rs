@@ -172,7 +172,7 @@ mod tests {
         assert_eq!(flags.decision, None);
         assert_eq!(
             resolve("task", None, None, None, None).unwrap().close,
-            CloseMode::Confirm
+            CloseMode::AutoWhenClean
         );
     }
 

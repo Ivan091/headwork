@@ -208,3 +208,78 @@ fn the_daily_push_is_due_from_its_hour_until_one_is_logged_today() {
         .unwrap();
     assert!(!store.digest_push_due(0).unwrap(), "already pushed today");
 }
+
+#[test]
+fn closed_for_you_lists_auto_closes_with_their_urls_and_survives_bad_data() {
+    let (mut store, config) = store();
+    let one = task(&mut store, &config, "one");
+    let two = task(&mut store, &config, "two");
+    let three = task(&mut store, &config, "three");
+    let log = |task: &Task, data: &str| {
+        let value: serde_json::Value =
+            serde_json::from_str(data).unwrap_or(serde_json::Value::Null);
+        store
+            .append_event(
+                Actor::Tick,
+                Some(task.id),
+                None,
+                headwork_store::EVENT_AUTO_CLOSED,
+                &value,
+            )
+            .unwrap();
+    };
+    log(
+        &one,
+        r#"{"prs":["https://example.test/pull/1","https://example.test/pull/2"]}"#,
+    );
+    log(&two, "{}");
+    log(&three, "null");
+    let closed = store.digest_closed().unwrap();
+    assert_eq!(closed.len(), 3, "one row per close: {closed:?}");
+    assert_eq!(closed[0].urls.len(), 2, "the urls");
+    assert_eq!(
+        closed.iter().map(|c| c.task.as_str()).collect::<Vec<_>>(),
+        ["me-sim-one", "me-sim-two", "me-sim-three"],
+        "oldest first"
+    );
+    assert!(closed[1].urls.is_empty(), "a missing prs field");
+    assert!(closed[2].urls.is_empty(), "a null payload");
+}
+
+#[test]
+fn closed_for_you_leaves_out_a_close_older_than_a_day_and_keeps_an_orphan_event_out() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("state.db");
+    let config = {
+        let fixture =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/config.toml");
+        Config::parse(&std::fs::read_to_string(fixture).unwrap(), "config.toml").unwrap()
+    };
+    let mut store = Store::open(&path).unwrap();
+    store.sync_projects(&config).unwrap();
+    let fresh = task(&mut store, &config, "fresh");
+    let old = task(&mut store, &config, "old");
+    for (id, urls) in [(Some(fresh.id), "[]"), (Some(old.id), "[]"), (None, "[]")] {
+        store
+            .append_event(
+                Actor::Tick,
+                id,
+                None,
+                headwork_store::EVENT_AUTO_CLOSED,
+                &serde_json::json!({ "prs": serde_json::from_str::<serde_json::Value>(urls).unwrap() }),
+            )
+            .unwrap();
+    }
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.execute(
+        "UPDATE events SET at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-25 hours') WHERE task_id = ?1 AND type = 'auto-closed'",
+        [old.id.0],
+    )
+    .unwrap();
+    let closed = store.digest_closed().unwrap();
+    assert_eq!(
+        closed.iter().map(|c| c.task.as_str()).collect::<Vec<_>>(),
+        ["me-sim-fresh"],
+        "the day-old close and the task-less event are out"
+    );
+}

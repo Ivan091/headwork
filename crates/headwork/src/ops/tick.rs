@@ -200,6 +200,7 @@ pub fn tick(store: &mut Store, tick_env: &TickEnv<'_>) -> Result<TickReport> {
     run.stage("titles", |run| run.titles())?;
     run.stage("pull_requests", Run::pull_requests)?;
     run.stage("merged_grace", Run::merged_grace)?;
+    run.stage("merged_idle", Run::merged_idle)?;
     run.stage("closing", Run::closing)?;
     run.stage("parts", Run::parts)?;
     run.stage("reviews", Run::reviews)?;
@@ -1266,6 +1267,19 @@ impl<'b> Run<'_, 'b> {
         Ok(())
     }
 
+    fn close_facts(&self, task: &Task, cause: CloseCause) -> Result<CloseFacts> {
+        let id = task.id;
+        Ok(CloseFacts {
+            cause,
+            open_ask: self.store.has_waiting_ask(id)?,
+            running_job: super::jobs::has_running_job(self.store, id)?,
+            report_sent: self.store.report_sent(id)?,
+            live_parts: self.store.live_parts(id)?,
+            analysis_unfinished: super::analysis::unfinished(self.store, self.env(), id)?,
+            go: super::close::close_go(self.store, self.env().config, task, true)?,
+        })
+    }
+
     fn merged_grace(&mut self) -> Result<()> {
         for id in self.store.tasks_in(TaskState::Merged)? {
             let task = self.store.task(id)?;
@@ -1285,15 +1299,7 @@ impl<'b> Run<'_, 'b> {
             if task.keep || !watch::merged_grace_over(age, session, &self.limits) {
                 continue;
             }
-            let facts = CloseFacts {
-                cause: CloseCause::GraceElapsed,
-                open_ask: self.store.has_waiting_ask(id)?,
-                running_job: super::jobs::has_running_job(self.store, id)?,
-                report_sent: self.store.report_sent(id)?,
-                live_parts: self.store.live_parts(id)?,
-                analysis_unfinished: super::analysis::unfinished(self.store, self.env(), id)?,
-                go: super::close::close_go(self.store, self.env().config, &task)?,
-            };
+            let facts = self.close_facts(&task, CloseCause::GraceElapsed)?;
             let key = format!("merged-grace:{}", task.name);
             if !self.enforce {
                 let ready = headwork_core::apply(&task.snapshot(), &Trigger::Close(facts)).is_ok();
@@ -1317,6 +1323,7 @@ impl<'b> Run<'_, 'b> {
             {
                 continue;
             }
+            drop(super::close::note_auto_close(self.store, self.env(), &task));
             if let Some(session) = self.store.session_of(id)?
                 && !self.exit_claude(id, &session)?
                 && let Some(target) = session.claude().or_else(|| session.launcher())
@@ -1341,6 +1348,43 @@ impl<'b> Run<'_, 'b> {
             ))?;
         }
         self.sweep(FindingId::MergedGrace)
+    }
+
+    /// Raises the standing finding `merged-idle` for each task whose pull request merged more than `[watch]
+    /// merged_idle_min` minutes ago and that is still open, with the reasons the merged-grace close did not take it.
+    fn merged_idle(&mut self) -> Result<()> {
+        for id in self.store.tasks_in(TaskState::Merged)? {
+            let age = self.store.merged_age_s(id)?;
+            if age < self.limits.merged_idle {
+                continue;
+            }
+            let task = self.store.task(id)?;
+            let facts = self.close_facts(&task, CloseCause::GraceElapsed)?;
+            let reasons = if task.keep {
+                "keep".to_owned()
+            } else {
+                headwork_core::apply(&task.snapshot(), &Trigger::Close(facts))
+                    .err()
+                    .map_or_else(
+                        || "the close has not run yet".to_owned(),
+                        |refusal| refusal.to_string(),
+                    )
+            };
+            let text = format!(
+                "{} merged {} min ago and is still open ({reasons})",
+                task.name,
+                age / 60
+            );
+            self.standing(
+                &format!("merged-idle:{}", task.name),
+                FindingId::MergedIdle,
+                Some(id),
+                Status::Standing,
+                &serde_json::json!({ "age_s": age, "why": reasons }),
+                Some(&text),
+            )?;
+        }
+        self.sweep(FindingId::MergedIdle)
     }
 
     fn closing(&mut self) -> Result<()> {

@@ -98,6 +98,7 @@ const fn roomy_limits() -> Limits {
         spawn_timeout: 120,
         ask_remind: 7200,
         merged_grace: 600,
+        merged_idle: 3600,
         closing_grace: 60,
     }
 }
@@ -795,6 +796,215 @@ fn a_merged_grace_waits_for_a_leads_close_go() {
         "closing after the go"
     );
     assert_ne!(state(&w, &task), TaskState::Merged, "left merged");
+}
+
+#[test]
+fn an_auto_when_clean_lead_closes_after_the_grace_without_a_go_and_is_recorded() {
+    let mut w = world_extra(true, 10, "\n[leads]\nenabled = true\n");
+    let task = merged(&mut w, "sand");
+    w.store
+        .set_task_close(
+            task.id,
+            headwork_core::CloseMode::AutoWhenClean,
+            headwork_core::DecidedBy::Judged,
+            Actor::User,
+        )
+        .unwrap();
+    let session = w.store.session_of(task.id).unwrap().unwrap();
+    reported(&w, &task, &session.id);
+    w.limits.merged_grace = 0;
+    let report = run_tick(&mut w);
+    assert_eq!(
+        rules(&report)[0],
+        (FindingId::MergedGrace, Status::Applied),
+        "closing without a go"
+    );
+    assert_ne!(state(&w, &task), TaskState::Merged, "left merged");
+    assert_eq!(
+        w.store.digest_closed().unwrap().len(),
+        1,
+        "the digest lists it"
+    );
+}
+
+#[test]
+fn an_auto_when_clean_lead_with_an_open_ask_waits_and_surfaces_as_merged_idle() {
+    let mut w = world_extra(true, 10, "\n[leads]\nenabled = true\n");
+    let task = merged(&mut w, "sand");
+    w.store
+        .set_task_close(
+            task.id,
+            headwork_core::CloseMode::AutoWhenClean,
+            headwork_core::DecidedBy::Judged,
+            Actor::User,
+        )
+        .unwrap();
+    let session = w.store.session_of(task.id).unwrap().unwrap();
+    reported(&w, &task, &session.id);
+    open_ask(&mut w, &task, &session.id);
+    w.limits.merged_grace = 0;
+    w.limits.merged_idle = 0;
+    run_tick(&mut w);
+    assert_eq!(state(&w, &task), TaskState::Merged, "the ask holds it");
+    assert_eq!(
+        w.store.open_finding_keys(FindingId::MergedIdle).unwrap(),
+        ["merged-idle:demo-sand"],
+        "the leftover surfaces"
+    );
+}
+
+#[test]
+fn merged_idle_names_the_refusal_and_is_swept_when_the_task_closes() {
+    let mut w = world_extra(true, 10, "\n[leads]\nenabled = true\n");
+    let task = merged(&mut w, "sand");
+    let session = w.store.session_of(task.id).unwrap().unwrap();
+    w.limits.merged_grace = 0;
+    w.limits.merged_idle = 0;
+    run_tick(&mut w);
+    assert_eq!(state(&w, &task), TaskState::Merged, "no report sent yet");
+    assert_eq!(
+        w.store.open_finding_keys(FindingId::MergedIdle).unwrap(),
+        ["merged-idle:demo-sand"],
+        "raised"
+    );
+    assert!(
+        w.store.merged_age_s(task.id).unwrap() < 60,
+        "aged from the merge transition"
+    );
+    reported(&w, &task, &session.id);
+    w.store
+        .append_event(
+            Actor::Hook,
+            Some(task.id),
+            Some(&session.id),
+            "close-go",
+            &serde_json::json!({}),
+        )
+        .unwrap();
+    run_tick(&mut w);
+    assert_ne!(state(&w, &task), TaskState::Merged, "closed");
+    assert!(
+        w.store
+            .open_finding_keys(FindingId::MergedIdle)
+            .unwrap()
+            .is_empty(),
+        "swept once the task left merged"
+    );
+}
+
+fn age_merge(w: &World, hours: u32) {
+    let db = rusqlite::Connection::open(w.home.store_path()).unwrap();
+    let at = format!("strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-{hours} hours')");
+    let sql = format!(
+        "UPDATE events SET at = {at} WHERE type = 'transition' AND json_extract(data, '$.to') = 'merged'"
+    );
+    db.execute(&sql, []).unwrap();
+}
+
+#[test]
+fn merged_idle_fires_only_after_the_hour_from_the_merge_and_names_the_refusal() {
+    let mut w = world_extra(
+        true,
+        10,
+        "
+[leads]
+enabled = true
+",
+    );
+    let task = merged(&mut w, "sand");
+    w.limits.merged_grace = 0;
+    run_tick(&mut w);
+    assert!(
+        w.store
+            .open_finding_keys(FindingId::MergedIdle)
+            .unwrap()
+            .is_empty(),
+        "merged a moment ago"
+    );
+    age_merge(&w, 2);
+    assert!(
+        w.store.merged_age_s(task.id).unwrap() >= 7200,
+        "aged from the merge event"
+    );
+    run_tick(&mut w);
+    assert_eq!(
+        w.store.open_finding_keys(FindingId::MergedIdle).unwrap(),
+        ["merged-idle:demo-sand"],
+        "two hours after the merge"
+    );
+    let db = rusqlite::Connection::open(w.home.store_path()).unwrap();
+    let detail: String = db
+        .query_row(
+            "SELECT detail FROM findings WHERE rule = 'merged-idle' AND resolved_at IS NULL",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(
+        detail.contains("lead-close-unasked"),
+        "the refusal is named: {detail}"
+    );
+}
+
+#[test]
+fn a_running_job_makes_a_merged_task_unclean() {
+    let mut w = world_extra(
+        true,
+        10,
+        "
+[leads]
+enabled = true
+",
+    );
+    let task = merged(&mut w, "sand");
+    let session = w.store.session_of(task.id).unwrap().unwrap();
+    let env_config = w.config.clone();
+    let clean = |w: &World| {
+        let task = w.store.task(task.id).unwrap();
+        headwork::ops::close::is_clean(&w.store, &env_config, &task, true).unwrap()
+    };
+    assert!(clean(&w), "no job");
+    let mut child = sleeper();
+    let argv = vec!["train".to_owned()];
+    w.store
+        .register_job(
+            &NewJob {
+                task_id: Some(task.id),
+                session_id: Some(&session.id),
+                project: "demo",
+                label: "training",
+                park_policy: ParkPolicy::Finish,
+                argv: &argv,
+                cwd: ".",
+                pid: Some(child.id()),
+                identity: headwork_adapters::proc::identify(child.id()).as_ref(),
+                checkpoint_path: None,
+                gate: None,
+                restart: false,
+                log_path: "train.log",
+            },
+            Actor::Worker,
+        )
+        .unwrap();
+    assert!(!clean(&w), "a job runs");
+    child.kill().unwrap();
+    child.wait().unwrap();
+}
+
+#[test]
+fn a_merged_task_is_not_idle_before_its_hour() {
+    let mut w = world_with(true, 10);
+    let task = merged(&mut w, "sand");
+    let session = w.store.session_of(task.id).unwrap().unwrap();
+    reported(&w, &task, &session.id);
+    run_tick(&mut w);
+    assert!(
+        w.store
+            .open_finding_keys(FindingId::MergedIdle)
+            .unwrap()
+            .is_empty(),
+        "young"
+    );
 }
 
 #[test]

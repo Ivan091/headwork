@@ -14,8 +14,9 @@ use headwork::ops::Env;
 use headwork::ops::hook::{GitProbe, HookEnv, HookEvent, HookReply, run_hook};
 use headwork::ops::mcp::{Identity, Server};
 use headwork::ops::rules::{
-    ASK_BEFORE_CLOSE_HEADING, CLOSING_HEADING, EXPLORER_PART_HEADING, EXPLORER_RULES,
-    ORCHESTRATOR_RULES, PLAIN_LEAD_HEADING, RuleFiles, WORKER_RULES, platform_words,
+    ASK_BEFORE_CLOSE_HEADING, CLOSE_WHEN_CLEAN_HEADING, CLOSING_HEADING, EXPLORER_PART_HEADING,
+    EXPLORER_RULES, ORCHESTRATOR_RULES, PLAIN_LEAD_HEADING, RuleFiles, WORKER_RULES,
+    platform_words,
 };
 use headwork::ops::spawn::{SpawnRequest, spawn};
 use headwork::ops::update::{Notice, UpdateState};
@@ -2689,6 +2690,256 @@ fn a_lead_closes_only_after_the_users_go_unless_ask_before_close_is_off() {
 }
 
 #[test]
+fn a_clean_lead_closes_without_the_users_go_and_the_digest_says_so() {
+    let mut w = world(LEADS, false);
+    w.start();
+    w.post("SendMessage", &json!({}));
+    w.prs.set("sand", pr(PrState::Merged));
+    let (is_error, text) = w.tool(worker_identity(&w), "done", &json!({ "summary": "merged" }));
+    assert!(!is_error, "a clean lead closes without asking: {text}");
+    assert_eq!(w.state(), TaskState::Closing, "closing");
+    assert!(
+        !w.events().iter().any(|event| event.kind == "close-go"),
+        "no go was needed"
+    );
+    let closed: Vec<_> = w
+        .events()
+        .into_iter()
+        .filter(|event| event.kind == "auto-closed")
+        .collect();
+    assert_eq!(closed.len(), 1, "recorded once");
+    assert_eq!(closed[0].data["prs"][0], PR_URL, "with its pull request");
+    let digest = headwork::ops::digest::digest(&w.store, &w.config).unwrap();
+    assert!(
+        digest
+            .lines
+            .iter()
+            .any(|line| line.starts_with("closed for you demo-sand: ") && line.contains(PR_URL)),
+        "{digest:?}"
+    );
+}
+
+#[test]
+fn an_unclean_auto_lead_still_waits_for_the_users_go() {
+    let mut w = world(LEADS, false);
+    w.start();
+    w.post("SendMessage", &json!({}));
+    let identity = worker_identity(&w);
+    let (is_error, text) = w.tool(
+        identity.clone(),
+        "done",
+        &json!({ "summary": "no pull request" }),
+    );
+    assert!(
+        is_error && text.contains("lead-close-unasked"),
+        "not merged: {text}"
+    );
+    w.prs.set("sand", pr(PrState::Merged));
+    let ask = ask_input(&["Which engine?", "Another"], "Pick");
+    w.pre("AskUserQuestion", &ask);
+    let (is_error, text) = w.tool(identity, "done", &json!({ "summary": "merged" }));
+    assert!(is_error, "an open ask refuses the close: {text}");
+    assert!(
+        !w.events().iter().any(|event| event.kind == "auto-closed"),
+        "nothing was closed for the user"
+    );
+}
+
+fn clean_now(w: &World) -> bool {
+    let task = w.store.task(w.task.id).unwrap();
+    headwork::ops::close::is_clean(&w.store, &w.config, &task, true).unwrap()
+}
+
+#[test]
+fn a_merged_auto_lead_is_clean_until_something_is_left_open() {
+    let mut w = world(LEADS, false);
+    w.start();
+    assert!(clean_now(&w), "nothing open");
+    let part = w.part("review");
+    assert!(!clean_now(&w), "a live part");
+    drop(part);
+    let mut kept = world(LEADS, false);
+    kept.start();
+    kept.store
+        .append_event(
+            Actor::Hook,
+            Some(kept.task.id),
+            None,
+            "close-kept",
+            &json!({}),
+        )
+        .unwrap();
+    assert!(!clean_now(&kept), "the user kept it open");
+    kept.store
+        .append_event(
+            Actor::Hook,
+            Some(kept.task.id),
+            None,
+            "close-go",
+            &json!({}),
+        )
+        .unwrap();
+    assert!(clean_now(&kept), "a later go clears it");
+    let mut broken = world(LEADS, false);
+    broken.start();
+    broken
+        .store
+        .append_event(
+            Actor::Worker,
+            Some(broken.task.id),
+            None,
+            "review-planned",
+            &json!({ "error": "no flow" }),
+        )
+        .unwrap();
+    assert!(!clean_now(&broken), "its planned review never ran");
+}
+
+#[test]
+fn a_planned_review_that_has_not_run_keeps_the_task_unclean() {
+    let w = world_flagged(
+        REVIEWS,
+        "",
+        false,
+        "task",
+        CloseMode::AutoWhenClean,
+        Some(Level::Standard),
+    );
+    assert!(!clean_now(&w), "planned, no review row");
+}
+
+#[test]
+fn note_auto_close_records_only_a_lead_closing_by_its_mode() {
+    let count = |w: &World| {
+        w.events()
+            .iter()
+            .filter(|event| event.kind == "auto-closed")
+            .count()
+    };
+    let note = |w: &World| {
+        let task = w.store.task(w.task.id).unwrap();
+        let env = Env {
+            home: &w.home,
+            config: &w.config,
+            host: &w.host,
+            exe: Path::new(EXE),
+            actor: Actor::Worker,
+        };
+        headwork::ops::close::note_auto_close(&w.store, &env, &task).unwrap();
+    };
+    let auto = world(LEADS, false);
+    note(&auto);
+    assert_eq!(count(&auto), 1, "an auto lead");
+    let confirm = world_flagged(LEADS, "", false, "task", CloseMode::Confirm, None);
+    note(&confirm);
+    assert_eq!(count(&confirm), 0, "confirm");
+    let silent = world_flagged(LEADS, "", false, "task", CloseMode::Silent, None);
+    note(&silent);
+    assert_eq!(count(&silent), 0, "silent");
+    let given = world(LEADS, false);
+    given
+        .store
+        .append_event(
+            Actor::Hook,
+            Some(given.task.id),
+            None,
+            "close-go",
+            &json!({}),
+        )
+        .unwrap();
+    note(&given);
+    assert_eq!(count(&given), 0, "the user's go was given");
+    let plain = world("", false);
+    note(&plain);
+    assert_eq!(count(&plain), 0, "no lead");
+}
+
+#[test]
+fn an_open_ask_makes_the_go_awaiting_and_a_refused_close_logs_nothing() {
+    let mut w = world(LEADS, false);
+    w.start();
+    let task = w.store.task(w.task.id).unwrap();
+    let go = |w: &World| headwork::ops::close::close_go(&w.store, &w.config, &task, true).unwrap();
+    assert_eq!(go(&w), headwork_core::lifecycle::CloseGo::Clear, "clean");
+    let ask = ask_input(&["Which engine?", "Another"], "Pick");
+    w.pre("AskUserQuestion", &ask);
+    assert_eq!(
+        go(&w),
+        headwork_core::lifecycle::CloseGo::Awaiting,
+        "open ask"
+    );
+    w.post("SendMessage", &json!({}));
+    let (is_error, _) = w.tool(worker_identity(&w), "done", &json!({ "summary": "x" }));
+    assert!(is_error, "refused");
+    assert!(
+        !w.events().iter().any(|event| event.kind == "auto-closed"),
+        "a refused close logs nothing"
+    );
+}
+
+#[test]
+fn an_open_review_makes_the_task_unclean() {
+    let mut w = world_flagged(REVIEWS, "", false, "task", CloseMode::AutoWhenClean, None);
+    let _part = started_review(&mut w, 1);
+    assert!(!clean_now(&w), "a review is open");
+}
+
+#[test]
+fn a_part_less_open_review_and_a_newest_review_not_done_make_the_task_unclean() {
+    let mut w = world_flagged(REVIEWS, "", false, "task", CloseMode::AutoWhenClean, None);
+    w.start();
+    assert!(clean_now(&w), "nothing open");
+    let review = w
+        .store
+        .request_review(w.task.id, "code", Level::Light, "", Actor::User)
+        .unwrap();
+    assert!(!clean_now(&w), "a requested review is open");
+    let db = rusqlite::Connection::open(w.home.store_path()).unwrap();
+    db.execute(
+        "UPDATE reviews SET state = 'failed' WHERE id = ?1",
+        [review.id],
+    )
+    .unwrap();
+    assert!(!clean_now(&w), "the newest review failed");
+    db.execute(
+        "UPDATE reviews SET state = 'done' WHERE id = ?1",
+        [review.id],
+    )
+    .unwrap();
+    assert!(clean_now(&w), "the newest review is done");
+}
+
+#[test]
+fn note_auto_close_skips_a_dropped_task() {
+    let mut w = world(LEADS, false);
+    w.start();
+    w.store
+        .transition(w.task.id, &Trigger::Drop, Actor::User)
+        .unwrap();
+    let task = w.store.task(w.task.id).unwrap();
+    let env = Env {
+        home: &w.home,
+        config: &w.config,
+        host: &w.host,
+        exe: Path::new(EXE),
+        actor: Actor::Worker,
+    };
+    headwork::ops::close::note_auto_close(&w.store, &env, &task).unwrap();
+    assert!(
+        !w.events().iter().any(|event| event.kind == "auto-closed"),
+        "dropped"
+    );
+}
+
+#[test]
+fn a_kept_auto_lead_is_never_clean() {
+    let w = world(LEADS, true);
+    let task = w.store.task(w.task.id).unwrap();
+    let clean = headwork::ops::close::is_clean(&w.store, &w.config, &task, true).unwrap();
+    assert!(!clean, "a keep task asks");
+}
+
+#[test]
 fn a_silent_lead_closes_without_the_users_go() {
     let mut w = world_of(LEADS, "", false, SILENT_KIND);
     let rules = context(&w.start());
@@ -3192,15 +3443,24 @@ fn the_rules_follow_the_tasks_shape() {
         "{lead_rules}"
     );
     assert!(
-        lead_rules.contains(ASK_BEFORE_CLOSE_HEADING),
-        "a lead asks before it closes"
+        lead_rules.contains(CLOSE_WHEN_CLEAN_HEADING)
+            && !lead_rules.contains(ASK_BEFORE_CLOSE_HEADING),
+        "a lead closes when clean by default"
+    );
+    let mut confirm = world_flagged(LEADS, "", false, "task", CloseMode::Confirm, None);
+    let confirm_rules = context(&confirm.start());
+    assert!(
+        confirm_rules.contains(ASK_BEFORE_CLOSE_HEADING)
+            && !confirm_rules.contains(CLOSE_WHEN_CLEAN_HEADING),
+        "a confirm lead asks before it closes"
     );
     let mut off = world(&format!("{LEADS}ask_before_close = false\n"), false);
     let off_rules = context(&off.start());
     assert!(
         off_rules.contains("You are the lead of this task")
-            && !off_rules.contains(ASK_BEFORE_CLOSE_HEADING),
-        "with ask_before_close off the section is gone: {off_rules}"
+            && !off_rules.contains(ASK_BEFORE_CLOSE_HEADING)
+            && !off_rules.contains(CLOSE_WHEN_CLEAN_HEADING),
+        "with ask_before_close off both sections are gone: {off_rules}"
     );
     let (is_error, text) = part_spawn(&mut w, &json!({ "slug": "review", "brief": "Review it." }));
     assert!(!is_error, "{text}");
@@ -4277,7 +4537,7 @@ fn kind_silent_still_means_a_silent_close() {
     let w = world_of(LEADS, "", false, SILENT_KIND);
     assert_eq!(w.task.close, CloseMode::Silent);
     let plain = world(LEADS, false);
-    assert_eq!(plain.task.close, CloseMode::Confirm);
+    assert_eq!(plain.task.close, CloseMode::AutoWhenClean);
 }
 
 #[test]

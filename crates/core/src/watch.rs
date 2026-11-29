@@ -29,6 +29,8 @@ pub struct Limits {
     pub ask_remind: u64,
     /// Seconds a merged task lingers before it starts closing.
     pub merged_grace: u64,
+    /// Seconds a task may stay open after its pull request merged before `merged-idle` names it.
+    pub merged_idle: u64,
     /// Seconds a closing task may keep processes alive before the tick ends them.
     pub closing_grace: u64,
 }
@@ -77,6 +79,7 @@ impl Limits {
             spawn_timeout: u64::from(watch.spawn_timeout_s),
             ask_remind: minutes(watch.ask_remind_min),
             merged_grace: minutes(watch.merged_grace_min),
+            merged_idle: minutes(watch.merged_idle_min),
             closing_grace: u64::from(watch.closing_grace_s),
         }
     }
@@ -359,6 +362,7 @@ mod tests {
         spawn_timeout: 120,
         ask_remind: 600,
         merged_grace: 300,
+        merged_idle: 3600,
         closing_grace: 60,
     };
 
@@ -613,6 +617,7 @@ Is this a project you created or one you trust?
         assert_eq!(limits.spawn_timeout, 120, "spawn timeout");
         assert_eq!(limits.ask_remind, 120 * 60, "ask reminder");
         assert_eq!(limits.merged_grace, 10 * 60, "merged grace");
+        assert_eq!(limits.merged_idle, 60 * 60, "merged idle");
         assert_eq!(limits.sample_floor(), GIB / 4, "sample floor");
     }
 }

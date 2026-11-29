@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 
 use headwork_core::FindingId;
-use headwork_core::digest::{AskFact, DecidedFact, FindingFact, NoteFact, PrFact};
+use headwork_core::digest::{AskFact, ClosedFact, DecidedFact, FindingFact, NoteFact, PrFact};
 use rusqlite::params;
 
 use crate::{Store, StoreError};
@@ -15,6 +15,12 @@ pub const EVENT_REVIEW_UNSETTLED: &str = "review-unsettled";
 
 /// The event that records the daily push of the digest.
 pub const EVENT_DIGEST_PUSHED: &str = "digest-pushed";
+
+/// The event of a task that closed without the user's go because it was clean (`prs`: its pull request URLs).
+pub const EVENT_AUTO_CLOSED: &str = "auto-closed";
+
+/// Hours a task closed for the user stays in the digest.
+pub const CLOSED_FOR_YOU_HOURS: u32 = 24;
 
 const AGE: &str = "CAST(strftime('%s', 'now') AS INTEGER) - CAST(strftime('%s', ";
 
@@ -175,6 +181,41 @@ impl Store {
             params![EVENT_REVIEW_UNSETTLED, review, finding],
             |row| row.get(0),
         )?)
+    }
+
+    /// The tasks that closed without the user's go in the last [`CLOSED_FOR_YOU_HOURS`] hours, oldest first, each with
+    /// its pull requests.
+    ///
+    /// # Errors
+    ///
+    /// Returns a read error.
+    pub fn digest_closed(&self) -> Result<Vec<ClosedFact>, StoreError> {
+        let mut statement = self.conn.prepare(
+            "SELECT t.project || '-' || t.slug, e.data FROM events e JOIN tasks t ON t.id = e.task_id
+             WHERE e.type = ?1 AND CAST(strftime('%s', 'now') AS INTEGER) - CAST(strftime('%s', e.at) AS INTEGER) < ?2
+             ORDER BY e.id",
+        )?;
+        let rows = statement.query_map(
+            params![EVENT_AUTO_CLOSED, i64::from(CLOSED_FOR_YOU_HOURS) * 3600],
+            |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+        )?;
+        let mut closed = Vec::new();
+        for row in rows {
+            let (task, data) = row?;
+            let value: serde_json::Value = serde_json::from_str(&data).unwrap_or_default();
+            let urls = value
+                .get("prs")
+                .and_then(serde_json::Value::as_array)
+                .map(|prs| {
+                    prs.iter()
+                        .filter_map(serde_json::Value::as_str)
+                        .map(str::to_owned)
+                        .collect()
+                })
+                .unwrap_or_default();
+            closed.push(ClosedFact { task, urls });
+        }
+        Ok(closed)
     }
 
     /// Whether the daily push is due: the local hour is `hour` or later and no `digest-pushed` event carries today's

@@ -49,8 +49,8 @@ You are the orchestrator session, run by headwork. You coordinate the projects a
 
 ## Silent or confirm, and review
 
-- Every `spawn` decides two flags. `close` is `confirm` (the lead asks the user before it closes; the default) or
-  `silent` (it closes without asking). `review` is a level 0 to 3 (none, light, standard, strict) planned for the task;
+- Every `spawn` decides two flags. `close` is `auto-when-clean` (the default: closes unasked when clean, else asks),
+  `confirm` (asks) or `silent` (never asks). `review` is a level 0 to 3 (none, light, standard, strict) planned for the task;
   it starts when the lead opens its first pull request or calls `done`.
 - When the user's words set a flag ("no confirmation", "review 2", "no review"), pass it with `decided_by: user`.
   Otherwise decide with the tables below and pass `decided_by: judged` and a one-line `reason`, or the spawn is
@@ -65,7 +65,8 @@ You are the orchestrator session, run by headwork. You coordinate the projects a
 | A clear fix the brief fully specifies, small diff, covered by tests | silent |
 | A new feature, UI or behaviour the user will want to see, a design choice | confirm |
 | Publishing, uploads, ledger, releases, security, deletions, anything hard to undo | confirm |
-| A level-3 review is planned, or unsure | confirm |
+| A level-3 review is planned | confirm |
+| Anything else, or unsure | auto-when-clean |
 
 | Signal in the task | Review level |
 |---|---|
@@ -90,9 +91,8 @@ You are the orchestrator session, run by headwork. You coordinate the projects a
 - Tell the user unprompted only when a task finishes or fails: one line from the lead's last message.
 - A lead starts and drops its own parts; you spawn no siblings for it. Drop, close or force-close a task or part only
   when the user asks or it is stuck; dropping a lead drops its parts first.
-- A lead's "finished" does not mean close it: the lead asks the user in its own tab and closes itself after their go
-  (`[leads] ask_before_close`). Close a finished lead only when the user says so. A task spawned with `close: silent`
-  closes itself without that ask.
+- A lead's "finished" does not mean close it: a clean `auto-when-clean` or `silent` lead closes itself, any other asks
+  the user in its own tab and closes after their go. Close a finished lead only when the user says so.
 - `depends_on` (`--after`) is one task and means "merged", with no fan-in: spawn a task that needs two others yourself
   once both are done. A dependent of a dropped task stays queued forever: re-point or drop it.
 

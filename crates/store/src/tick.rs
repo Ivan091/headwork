@@ -215,6 +215,52 @@ impl Store {
         Ok(seconds(age))
     }
 
+    /// Seconds since the task moved to `merged`, from its transition event; the task's own age when none was logged.
+    ///
+    /// # Errors
+    ///
+    /// Returns a read error.
+    pub fn merged_age_s(&self, task: TaskId) -> Result<u64, StoreError> {
+        let sql = format!(
+            "SELECT {} FROM events WHERE task_id = ?1 AND type = 'transition'
+             AND json_extract(data, '$.to') = 'merged' ORDER BY id DESC LIMIT 1",
+            age_of("at")
+        );
+        let age: Option<i64> = self
+            .conn
+            .query_row(&sql, params![task.0], |row| row.get(0))
+            .optional()?;
+        age.map_or_else(|| self.task_age_s(task), |age| Ok(seconds(age)))
+    }
+
+    /// Whether the user answered the task's `Close` ask "keep it open" after the newest go (or without any go).
+    ///
+    /// # Errors
+    ///
+    /// Returns a read error.
+    pub fn close_kept(&self, task: TaskId) -> Result<bool, StoreError> {
+        Ok(self.conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM events WHERE task_id = ?1 AND type = 'close-kept'
+                 AND id > COALESCE((SELECT MAX(id) FROM events WHERE task_id = ?1 AND type = 'close-go'), 0))",
+            params![task.0],
+            |row| row.get(0),
+        )?)
+    }
+
+    /// Whether a planned review of the task was dropped because its flow would not load.
+    ///
+    /// # Errors
+    ///
+    /// Returns a read error.
+    pub fn review_plan_broken(&self, task: TaskId) -> Result<bool, StoreError> {
+        Ok(self.conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM events WHERE task_id = ?1 AND type = 'review-planned'
+                 AND json_extract(data, '$.error') IS NOT NULL)",
+            params![task.0],
+            |row| row.get(0),
+        )?)
+    }
+
     /// Seconds since the task's newest event of this type, or none when it has none.
     ///
     /// # Errors

@@ -143,6 +143,8 @@ pub enum FlagPrompt {
     Silent,
     /// `confirm`.
     Confirm,
+    /// `auto`.
+    Auto,
     /// `no review`.
     NoReview,
 }
@@ -154,6 +156,7 @@ impl FlagPrompt {
         match self {
             Self::Silent => "silent",
             Self::Confirm => "confirm",
+            Self::Auto => "auto",
             Self::NoReview => "no review",
         }
     }
@@ -164,6 +167,7 @@ impl FlagPrompt {
         match self {
             Self::Silent => Some(CloseMode::Silent),
             Self::Confirm => Some(CloseMode::Confirm),
+            Self::Auto => Some(CloseMode::AutoWhenClean),
             Self::NoReview => None,
         }
     }
@@ -180,6 +184,7 @@ pub fn parse_flag_prompt(prompt: &str) -> Option<FlagPrompt> {
     match word.as_str() {
         "silent" => Some(FlagPrompt::Silent),
         "confirm" => Some(FlagPrompt::Confirm),
+        "auto" => Some(FlagPrompt::Auto),
         "no review" => Some(FlagPrompt::NoReview),
         _ => None,
     }
@@ -197,7 +202,13 @@ mod tests {
         assert!("loud".parse::<CloseMode>().is_err());
         assert_eq!(CloseMode::default_for("silent"), CloseMode::Silent);
         assert_eq!(CloseMode::default_for("explore"), CloseMode::Silent);
-        assert_eq!(CloseMode::default_for("task"), CloseMode::Confirm);
+        assert_eq!(CloseMode::default_for("task"), CloseMode::AutoWhenClean);
+        assert_eq!(
+            "auto-when-clean".parse(),
+            Ok(CloseMode::AutoWhenClean),
+            "the default mode's word"
+        );
+        assert_eq!(CloseMode::AutoWhenClean.to_string(), "auto-when-clean");
         assert_eq!(CloseMode::Silent.to_string(), "silent");
         assert_eq!(
             serde_json::to_string(&CloseMode::Silent).unwrap(),
@@ -210,8 +221,12 @@ mod tests {
         let mut leads = crate::LeadsConfig::default();
         assert!(leads.asks_before_close(CloseMode::Confirm));
         assert!(!leads.asks_before_close(CloseMode::Silent));
+        assert!(!leads.asks_before_close(CloseMode::AutoWhenClean));
+        assert!(leads.closes_when_clean(CloseMode::AutoWhenClean));
+        assert!(!leads.closes_when_clean(CloseMode::Confirm));
         leads.ask_before_close = false;
         assert!(!leads.asks_before_close(CloseMode::Confirm));
+        assert!(!leads.closes_when_clean(CloseMode::AutoWhenClean));
     }
 
     #[test]

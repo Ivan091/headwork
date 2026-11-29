@@ -142,22 +142,25 @@ impl TaskState {
 text_enum!(
     /// Whether a task's lead asks the user before it closes.
     CloseMode, "close mode" {
-        /// The lead asks the user for a go before it closes (the default).
+        /// The lead asks the user for a go before it closes.
         Confirm => "confirm",
         /// The lead closes without asking the user.
         Silent => "silent",
+        /// The lead closes without asking while the task is clean (its pull request merged, its review passed, no ask, job
+        /// or part open), and asks otherwise (the default).
+        AutoWhenClean => "auto-when-clean",
     }
 );
 
 impl CloseMode {
     /// The mode a task of this kind gets when none is named: a kind `silent` closes silently, as it did before the flag,
-    /// and so does a kind `explore`, whose `Backlog` ask is its checkpoint.
+    /// and so does a kind `explore`, whose `Backlog` ask is its checkpoint; every other kind closes when clean.
     #[must_use]
     pub fn default_for(kind: &str) -> Self {
         if kind == crate::config::SILENT_KIND || kind == crate::config::EXPLORE_KIND {
             Self::Silent
         } else {
-            Self::Confirm
+            Self::AutoWhenClean
         }
     }
 }
@@ -620,6 +623,9 @@ text_enum!(
         /// A part of an integration epic reached `merged` while a dependency of its item was not done, key
         /// `epic-merged-early:<task>`.
         EpicMergedEarly => "epic-merged-early",
+        /// A task whose pull request merged is still open after `[watch] merged_idle_min` minutes, because the tick's
+        /// merged-grace close cannot take it (an ask, a job, a live part, a missing go, `keep`), key `merged-idle:<task>`.
+        MergedIdle => "merged-idle",
     }
 );
 

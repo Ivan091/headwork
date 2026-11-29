@@ -425,6 +425,8 @@ pub struct WatchConfig {
     pub ask_remind_min: u32,
     /// Minutes a merged task lingers before it starts closing.
     pub merged_grace_min: u32,
+    /// Minutes a task may stay open after its pull request merged before the standing finding `merged-idle` names it.
+    pub merged_idle_min: u32,
     /// Seconds a closing task may keep processes alive before the tick ends them.
     pub closing_grace_s: u32,
     /// Seconds `close` gives a session's `claude` to leave after it typed `/exit` into its pane, before it ends the
@@ -456,6 +458,7 @@ impl Default for WatchConfig {
             spawn_timeout_s: 120,
             ask_remind_min: 120,
             merged_grace_min: 10,
+            merged_idle_min: 60,
             closing_grace_s: 60,
             exit_grace_s: 15,
             leftover_days: 7,
@@ -917,11 +920,18 @@ impl Default for ReviewsConfig {
 pub const SILENT_KIND: &str = "silent";
 
 impl LeadsConfig {
-    /// Whether a lead whose task has this close mode asks the user before its task closes: `ask_before_close` is on and
-    /// the mode is [`CloseMode::Confirm`].
+    /// Whether a lead whose task has this close mode always asks the user before its task closes: `ask_before_close` is on
+    /// and the mode is [`CloseMode::Confirm`].
     #[must_use]
     pub fn asks_before_close(&self, close: CloseMode) -> bool {
         self.ask_before_close && close == CloseMode::Confirm
+    }
+
+    /// Whether a lead whose task has this close mode closes without asking while the task is clean: `ask_before_close`
+    /// is on and the mode is [`CloseMode::AutoWhenClean`].
+    #[must_use]
+    pub fn closes_when_clean(&self, close: CloseMode) -> bool {
+        self.ask_before_close && close == CloseMode::AutoWhenClean
     }
 
     /// A part's tab title: `part_title` with its placeholders filled in.
