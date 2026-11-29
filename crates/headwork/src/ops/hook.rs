@@ -712,7 +712,7 @@ fn task_facts(scope: &mut Scope, store: &Store, task: &Task, command: Option<&st
             }
             Ok(None) => {}
             Err(error) => {
-                scope.merge_hold = Some(format!("could not read the epic facts: {error}"));
+                scope.epic_unread = Some(error.to_string());
             }
         }
     }

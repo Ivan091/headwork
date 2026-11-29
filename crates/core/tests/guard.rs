@@ -64,6 +64,7 @@ fn worker(branch: &str) -> Scope {
         explorer: false,
         merge_hold: None,
         pr_base: None,
+        epic_unread: None,
     }
 }
 
@@ -2329,6 +2330,11 @@ fn a_held_part_may_not_merge_and_must_open_its_pull_request_against_the_epic_bra
     for (command, expected) in table {
         assert_eq!(rule_of(&part, command), expected, "{command}");
     }
+    let mut unread = worker("sand");
+    unread.epic_unread = Some("database is locked".to_owned());
+    assert_eq!(rule_of(&unread, "gh pr merge 5 --squash"), held);
+    assert_eq!(rule_of(&unread, "gh pr create --title t"), held);
+    assert_eq!(rule_of(&unread, "gh pr view 5"), None);
     let free = worker("sand");
     assert_eq!(rule_of(&free, "gh pr merge 5 --squash"), None);
     assert_eq!(rule_of(&free, "gh pr create --title t"), None);

@@ -10,6 +10,14 @@ pub(super) fn check_epic_pr(scope: &Scope, command: &SimpleCommand) -> Option<De
         return None;
     }
     let args: Vec<&str> = command.args().iter().map(String::as_str).collect();
+    if let ["pr", "merge" | "create", ..] = args.as_slice()
+        && let Some(error) = &scope.epic_unread
+    {
+        return Some(Decision::deny(
+            RuleId::EpicMergeHold,
+            format!("could not read the epic facts: {error}"),
+        ));
+    }
     match args.as_slice() {
         ["pr", "merge", ..] => scope.merge_hold.as_ref().map(|reason| {
             Decision::deny(

@@ -6227,6 +6227,15 @@ fn a_command_that_is_not_gh_never_reads_the_epic_facts_and_a_failed_read_holds_t
             .contains("could not read the epic facts")
     });
     assert!(held, "the reason names the failed read");
+    let before = w.denies().len();
+    w.pre(
+        "Bash",
+        &json!({ "command": "gh pr create --base master --title t" }),
+    );
+    assert!(
+        w.denies().len() > before,
+        "a failed read refuses gh pr create too"
+    );
 }
 
 fn review_base_of_an_epic_task(integration: bool) -> (String, String, String) {

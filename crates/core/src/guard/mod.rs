@@ -265,6 +265,8 @@ pub struct Scope {
     pub merge_hold: Option<String>,
     /// The branch a part of an integration epic opens its pull request against (`epic-merge-hold`).
     pub pr_base: Option<String>,
+    /// The error of reading the epic facts: `gh pr merge` and `gh pr create` are both refused while it is set.
+    pub epic_unread: Option<String>,
 }
 
 impl Scope {
