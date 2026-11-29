@@ -61,6 +61,15 @@ pub struct PrFact {
     pub urls: Vec<String>,
 }
 
+/// A task that closed without the user's go because it was clean.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClosedFact {
+    /// The task's name.
+    pub task: String,
+    /// Its pull requests.
+    pub urls: Vec<String>,
+}
+
 /// A tick finding that stands.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FindingFact {
@@ -106,6 +115,8 @@ pub struct Facts {
     pub findings: Vec<FindingFact>,
     /// The disputes settled for the user by the fallback.
     pub decided: Vec<DecidedFact>,
+    /// The tasks closed for the user, which the digest tells once and drops after a day.
+    pub closed: Vec<ClosedFact>,
     /// Hours a finding must stand before it is listed.
     pub finding_hours: u32,
 }
@@ -350,10 +361,14 @@ pub fn waiting_items(backlog_items: &[BacklogItem], today: &BacklogDate) -> Vec<
     ids
 }
 
-fn is_gate_finding(kind: &str) -> bool {
-    [FindingId::GateHeldLong, FindingId::GateStarved]
-        .iter()
-        .any(|rule| rule.as_str() == kind)
+fn shows_at_once(kind: &str) -> bool {
+    [
+        FindingId::GateHeldLong,
+        FindingId::GateStarved,
+        FindingId::MergedIdle,
+    ]
+    .iter()
+    .any(|rule| rule.as_str() == kind)
 }
 
 /// Builds the digest from `facts`.
@@ -391,7 +406,7 @@ pub fn build(facts: &Facts) -> Digest {
     let mut findings: Vec<&FindingFact> = facts
         .findings
         .iter()
-        .filter(|finding| finding.open_s >= threshold || is_gate_finding(&finding.kind))
+        .filter(|finding| finding.open_s >= threshold || shows_at_once(&finding.kind))
         .collect();
     findings.sort_by_key(|finding| std::cmp::Reverse(finding.open_s));
     lines.extend(findings.into_iter().map(|finding| {
@@ -408,6 +423,17 @@ pub fn build(facts: &Facts) -> Digest {
             "backlog #{}: {}",
             item.id,
             shorten(&item.draft.text, TEXT_LIMIT)
+        )
+    }));
+    lines.extend(facts.closed.iter().map(|closed| {
+        format!(
+            "closed for you {}: {}",
+            closed.task,
+            if closed.urls.is_empty() {
+                "no pull request".to_owned()
+            } else {
+                closed.urls.join(" ")
+            }
         )
     }));
     let mut digest = trim(lines);
@@ -514,6 +540,7 @@ mod tests {
             prs: Vec::new(),
             findings: Vec::new(),
             decided: Vec::new(),
+            closed: Vec::new(),
             finding_hours: 3,
         }
     }
@@ -686,6 +713,37 @@ mod tests {
                 "finding gate-held-long demo-fix (open 2m)"
             ],
             "only the gate ones"
+        );
+    }
+
+    #[test]
+    fn closed_tasks_and_a_merged_idle_finding_show_at_once() {
+        let mut facts = facts();
+        facts.findings = vec![FindingFact {
+            kind: "merged-idle".into(),
+            task: Some("demo-fix".into()),
+            open_s: 60,
+        }];
+        facts.closed = vec![
+            ClosedFact {
+                task: "demo-a".into(),
+                urls: vec!["https://example.test/pull/1".into()],
+            },
+            ClosedFact {
+                task: "demo-b".into(),
+                urls: Vec::new(),
+            },
+        ];
+        facts.backlog_items = vec![item(1, "Review the draft", BacklogOwner::User)];
+        assert_eq!(
+            build(&facts).lines,
+            [
+                "finding merged-idle demo-fix (open 1m)",
+                "backlog #1: Review the draft",
+                "closed for you demo-a: https://example.test/pull/1",
+                "closed for you demo-b: no pull request",
+            ],
+            "closed lines come last"
         );
     }
 

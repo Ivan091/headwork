@@ -190,8 +190,10 @@ when nothing waits. In order:
    findings; nothing is fetched, so a machine whose tick never ran lists none).
 4. `pr <task>: <urls>`: open pull requests waiting for the user (definition below).
 5. `finding <kind> <task> (open 5h)`: standing tick findings older than `[digest] finding_hours` (default 3), except
-   pending notes.
+   pending notes. Gate findings and `merged-idle` show at once.
 6. `backlog #<id>: <text>`: the other open items of owner `user`.
+7. `closed for you <task>: <urls>`: tasks that closed without the user's go because they were clean (close mode
+   `auto-when-clean`, `docs/leads.md`), for 24 h after the close; last, so they never push a waiting line out.
 
 Items linked to a live task (any state but closed, dropped or failed), done or cancelled items, and items with a future
 `not_before` are left out; an item whose linked task is over waits again. When more than nine items

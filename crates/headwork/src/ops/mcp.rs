@@ -194,8 +194,8 @@ const TOOLS: &[ToolDef] = &[
                     },
                     "close": {
                         "type": "string",
-                        "enum": ["confirm", "silent"],
-                        "description": "Whether the lead asks the user before closing. Follow the decision table in your rules."
+                        "enum": ["auto-when-clean", "confirm", "silent"],
+                        "description": "Asks before closing: if not clean (auto-when-clean, default), always (confirm), never (silent)."
                     },
                     "review": {
                         "type": "integer",
@@ -1059,8 +1059,8 @@ const TOOLS: &[ToolDef] = &[
                     },
                     "close": {
                         "type": "string",
-                        "enum": ["confirm", "silent"],
-                        "description": "Whether the lead asks the user before closing. Follow the decision table in your rules."
+                        "enum": ["auto-when-clean", "confirm", "silent"],
+                        "description": "Asks before closing: if not clean (auto-when-clean, default), always (confirm), never (silent)."
                     },
                     "review": {
                         "type": "integer",

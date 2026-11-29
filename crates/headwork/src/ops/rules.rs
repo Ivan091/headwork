@@ -62,6 +62,9 @@ pub const PLAIN_LEAD_HEADING: &str = "## When your brief makes you a lead";
 /// `[leads] ask_before_close` is off, for a `silent` task and for a keep task.
 pub const ASK_BEFORE_CLOSE_HEADING: &str = "## Ask before you close";
 
+/// The heading of the section of a lead's rules that closes without a question while its task is clean.
+pub const CLOSE_WHEN_CLEAN_HEADING: &str = "## Close when clean";
+
 /// The most `additionalContext` a hook may return before Claude moves it to a file.
 pub const CONTEXT_LIMIT: usize = 10_000;
 
@@ -253,6 +256,8 @@ impl RuleFiles {
                 let keep = card.is_some_and(|card| card.task.keep);
                 let shape = card.map_or(TaskShape::Plain, |card| card.task.shape);
                 let asks = card.is_none_or(|card| config.leads.asks_before_close(card.task.close));
+                let clean =
+                    card.is_some_and(|card| config.leads.closes_when_clean(card.task.close));
                 let mut worker = if keep {
                     without_closing(&self.worker)
                 } else {
@@ -263,11 +268,14 @@ impl RuleFiles {
                 }
                 parts.push(worker);
                 if shape.is_lead() {
-                    if keep || !asks {
-                        parts.push(without_section(&self.lead, ASK_BEFORE_CLOSE_HEADING));
-                    } else {
-                        parts.push(self.lead.clone());
+                    let mut lead = self.lead.clone();
+                    if keep || !clean {
+                        lead = without_section(&lead, CLOSE_WHEN_CLEAN_HEADING);
                     }
+                    if keep || !asks {
+                        lead = without_section(&lead, ASK_BEFORE_CLOSE_HEADING);
+                    }
+                    parts.push(lead);
                 }
                 if card.is_some_and(|card| card.task.kind == REVIEW_KIND) {
                     parts.push(self.reviewer.clone());

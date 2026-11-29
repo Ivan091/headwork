@@ -27,7 +27,7 @@
 
 ## Silent or confirm, and review
 
-- `part_spawn` takes `close` (`confirm` or `silent`), `review` (0 to 3) and `decided_by` (`user` for the user's words,
+- `part_spawn` takes `close` (`auto-when-clean`, `confirm` or `silent`), `review` (0 to 3) and `decided_by` (`user` for the user's words,
   else `judged` with `flag_reason`). Review 0: no code; 1: ordinary; 2: schema, hooks, MCP; 3: security, concurrency,
   ledger; unsure: lower. A planned review starts by itself at your first `report` with status `review` or at `done`.
 
@@ -44,3 +44,10 @@
   Send a `PushNotification` with the question just before you ask.
 - Call `done` only after the user picked "Close it"; until then `done` is refused (`lead-close-unasked`). When they keep
   it open, take the next work they type in your tab and ask again when it is finished.
+
+## Close when clean
+
+- When the task is finished (every pull request merged, every part closed), send the report to `{orchestrator}` and call
+  `done`: it closes without a question while the task is clean (merged, review passed, no ask, job or part open).
+- When `done` is refused with `lead-close-unasked`, the task is not clean: ask the user as `Close` (an `AskUserQuestion`
+  with "Close it (Recommended)" and "Keep it open"), then call `done` after "Close it".

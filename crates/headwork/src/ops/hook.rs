@@ -1313,6 +1313,15 @@ fn post_tool(store: &mut Store, call: &Call<'_>) -> Result<HookReply> {
                     &response,
                 )?;
             }
+            if task.shape.is_lead() && close_kept(asked, &response) {
+                store.append_event(
+                    Actor::Hook,
+                    Some(task.id),
+                    Some(&call.session.id),
+                    EVENT_CLOSE_KEPT,
+                    &json!({}),
+                )?;
+            }
             if task.shape.is_lead() && close_go(asked, &response) {
                 store.append_event(
                     Actor::Hook,
@@ -1373,6 +1382,9 @@ const BACKGROUND_TASK_ID: &str = "backgroundTaskId";
 /// The event a lead's answered `Close` ask records: the user's go to close the task (`[leads] ask_before_close`).
 pub const EVENT_CLOSE_GO: &str = "close-go";
 
+/// The event of a `Close` ask the user answered "keep it open".
+pub const EVENT_CLOSE_KEPT: &str = "close-kept";
+
 /// Whether an answered ask gives the go to close: a question headed `Close` whose chosen answer starts with `Close`.
 /// The questions of an ask headed `Dispute` with the user's answer to each.
 fn dispute_answers(asked: &Value, response: &Value) -> Vec<(String, String)> {
@@ -1391,6 +1403,19 @@ fn dispute_answers(asked: &Value, response: &Value) -> Vec<(String, String)> {
             Some((question, answer.to_owned()))
         })
         .collect()
+}
+
+fn close_kept(asked: &Value, response: &Value) -> bool {
+    let answers = response.get("answers");
+    questions(asked)
+        .into_iter()
+        .filter(|(_, header, _)| header.trim().eq_ignore_ascii_case(CLOSE_HEADER))
+        .any(|(question, _, _)| {
+            answers
+                .and_then(|answers| answers.get(question))
+                .and_then(Value::as_str)
+                .is_some_and(|answer| answer.trim_start().to_lowercase().starts_with("keep"))
+        })
 }
 
 fn close_go(asked: &Value, response: &Value) -> bool {

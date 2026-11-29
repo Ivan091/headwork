@@ -305,6 +305,7 @@ pub fn begin_own_close(
     for trigger in &steps {
         store.transition(id, trigger, env.actor)?;
     }
+    drop(note_auto_close(store, env, &before));
     super::recap::note(
         store,
         env,
@@ -315,20 +316,86 @@ pub fn begin_own_close(
     Ok(())
 }
 
-/// Whether the user's go to close is missing: the task is a lead, `[leads] ask_before_close` is on, its task is not
-/// `silent` and no ask headed `Close` was answered with a go.
+/// Whether the user's go to close is missing.
+///
+/// It is when the task is a lead, `[leads] ask_before_close` is on, no ask headed `Close` was answered with a go, and
+/// either its close mode is `confirm` or it is `auto-when-clean` and the task is not clean (see [`is_clean`]). `merged`
+/// says the task's pull request is merged.
 ///
 /// # Errors
 ///
 /// Fails when the store fails.
-pub fn close_go(store: &Store, config: &Config, task: &Task) -> Result<CloseGo> {
-    if !task.shape.is_lead()
-        || !config.leads.asks_before_close(task.close)
-        || store.close_go_given(task.id)?
-    {
+pub fn close_go(store: &Store, config: &Config, task: &Task, merged: bool) -> Result<CloseGo> {
+    if !task.shape.is_lead() || store.close_go_given(task.id)? {
         return Ok(CloseGo::Clear);
     }
-    Ok(CloseGo::Awaiting)
+    if config.leads.asks_before_close(task.close) {
+        return Ok(CloseGo::Awaiting);
+    }
+    if config.leads.closes_when_clean(task.close) && !is_clean(store, config, task, merged)? {
+        return Ok(CloseGo::Awaiting);
+    }
+    Ok(CloseGo::Clear)
+}
+
+/// Whether a task may close without the user's go.
+///
+/// Its pull request is merged (which the gate passed), its newest review is done (a planned review has run), and no ask,
+/// job, part or open review is left. A `keep` task is never clean.
+///
+/// # Errors
+///
+/// Fails when the store fails.
+pub fn is_clean(store: &Store, config: &Config, task: &Task, merged: bool) -> Result<bool> {
+    let id = task.id;
+    if task.keep
+        || !merged
+        || store.close_kept(id)?
+        || store.review_plan_broken(id)?
+        || store.has_waiting_ask(id)?
+        || super::jobs::has_running_job(store, id)?
+    {
+        return Ok(false);
+    }
+    if store.live_parts(id)? > 0 || store.open_review(id)?.is_some() {
+        return Ok(false);
+    }
+    let reviews = store.reviews_of(id)?;
+    let planned = config.reviews.enabled && task.review_plan.is_some();
+    Ok(reviews.last().map_or(!planned, |newest| {
+        newest.state == headwork_core::ReviewState::Done
+    }))
+}
+
+/// Records that a task closed without the user's go, so the digest tells the user for a day.
+///
+/// The pull requests are the event's data. Nothing is recorded for a task that is no lead, was dropped, closes by another
+/// mode, or had the user's go.
+///
+/// # Errors
+///
+/// Fails when the store fails.
+pub fn note_auto_close(store: &Store, env: &Env<'_>, task: &Task) -> Result<()> {
+    if !task.shape.is_lead()
+        || task.state == TaskState::Dropped
+        || !env.config.leads.closes_when_clean(task.close)
+        || store.close_go_given(task.id)?
+    {
+        return Ok(());
+    }
+    let prs: Vec<String> = store
+        .recorded_prs(task.id)?
+        .into_iter()
+        .map(|pr| pr.url)
+        .collect();
+    store.append_event(
+        env.actor,
+        Some(task.id),
+        None,
+        headwork_store::EVENT_AUTO_CLOSED,
+        &serde_json::json!({ "prs": prs }),
+    )?;
+    Ok(())
 }
 
 /// The transitions that take a worker's own task to `closing`, all checked against the lifecycle before any is
@@ -369,13 +436,14 @@ fn own_steps(
     } else {
         (PrEnd::None, None)
     };
+    let merged_pr = pr == PrEnd::Merged || task.state == TaskState::Merged;
     let facts = FinishFacts {
         open_ask: store.has_waiting_ask(id)?,
         running_job: super::jobs::has_running_job(store, id)?,
         report_sent: store.report_sent(id)?,
         live_parts: store.live_parts(id)?,
         analysis_unfinished: super::analysis::unfinished(store, env, id)?,
-        go: close_go(store, env.config, task)?,
+        go: close_go(store, env.config, task, merged_pr)?,
         pr,
     };
     let close = Trigger::Close(CloseFacts {

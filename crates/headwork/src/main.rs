@@ -1026,8 +1026,8 @@ struct SpawnArgs {
     /// The task kind; the slug for a main-checkout task, `task` otherwise. Kind `silent` still means `--close silent`.
     #[arg(long)]
     kind: Option<String>,
-    /// Whether the lead asks the user before it closes: `confirm` (the default) or `silent`. Follow the decision table in
-    /// your rules.
+    /// Whether the lead asks the user before it closes: `auto-when-clean` (the default: only when the task is not clean),
+    /// `confirm` (always) or `silent` (never). Follow the decision table in your rules.
     #[arg(long)]
     close: Option<CloseMode>,
     /// The review planned for the task, started at its first pull request or `done`: 0 none, 1 light, 2 standard, 3 strict.
