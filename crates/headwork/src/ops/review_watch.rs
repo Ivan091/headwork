@@ -13,7 +13,7 @@ use headwork_core::digest::DecidedFact;
 use headwork_core::lifecycle::Trigger;
 use headwork_core::review::ReviewTrigger;
 use headwork_core::{Resolution, ReviewState, TaskState, UnsettledFallback};
-use headwork_store::{EVENT_REVIEW_UNSETTLED, FindingRow, ReviewRow, Store, Task};
+use headwork_store::{AskId, EVENT_REVIEW_UNSETTLED, FindingRow, ReviewRow, Store, Task};
 
 use super::flows::load_flow;
 use super::review::{part_slug, spawn_reviewer};
@@ -227,6 +227,8 @@ fn unsettle(
             )
         });
         if enforce && decided {
+            let fallback = env.config.reviews.unsettled_fallback;
+            answer_open_ask(store, env, &part, ask, waited_s / 60, fallback);
             resolve_disputes(store, env, &part, &[])?;
         }
         return Ok(None);
@@ -234,8 +236,10 @@ fn unsettle(
     let waited_min = waited_s / 60;
     let mut ask_error = None;
     if enforce {
-        settle_unanswered(store, &part, fallback)?;
         for finding in &asked {
+            if store.unsettled_logged(review.id, finding.id)? {
+                continue;
+            }
             let fact = DecidedFact {
                 review: review.id,
                 lead: lead.name.to_string(),
@@ -252,22 +256,9 @@ fn unsettle(
                 &serde_json::to_value(&fact)?,
             )?;
         }
+        settle_unanswered(store, &part, fallback)?;
+        ask_error = answer_open_ask(store, env, &part, ask, waited_min, fallback);
         resolve_disputes(store, env, &part, &[])?;
-        if let Some(ask) = ask {
-            let answer = format!(
-                "headwork fallback after {waited_min} min: {}",
-                fallback.as_str()
-            );
-            ask_error = store
-                .answer_ask(ask, &answer, env.actor)
-                .and_then(|()| {
-                    store
-                        .transition(part.id, &Trigger::AskAnswered, env.actor)
-                        .map(drop)
-                })
-                .err()
-                .map(|error| error.to_string());
-        }
     }
     Ok(Some(Unsettled {
         review,
@@ -279,6 +270,32 @@ fn unsettle(
         applied: enforce,
         ask_error,
     }))
+}
+
+/// Marks the part's open ask answered with the fallback and takes the part out of `needs_user`; the reason it could not,
+/// when it could not.
+fn answer_open_ask(
+    store: &mut Store,
+    env: &Env<'_>,
+    part: &Task,
+    ask: Option<AskId>,
+    waited_min: u64,
+    fallback: UnsettledFallback,
+) -> Option<String> {
+    let ask = ask?;
+    let answer = format!(
+        "headwork fallback after {waited_min} min: {}",
+        fallback.as_str()
+    );
+    store
+        .answer_ask(ask, &answer, env.actor)
+        .and_then(|()| {
+            store
+                .transition(part.id, &Trigger::AskAnswered, env.actor)
+                .map(drop)
+        })
+        .err()
+        .map(|error| error.to_string())
 }
 
 fn inspect(

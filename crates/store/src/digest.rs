@@ -163,6 +163,20 @@ impl Store {
         Ok(decided)
     }
 
+    /// Whether a `review-unsettled` event already records the finding of the review.
+    ///
+    /// # Errors
+    ///
+    /// Returns a read error.
+    pub fn unsettled_logged(&self, review: i64, finding: i64) -> Result<bool, StoreError> {
+        Ok(self.conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM events WHERE type = ?1 AND json_extract(data, '$.review') = ?2
+                            AND json_extract(data, '$.finding') = ?3)",
+            params![EVENT_REVIEW_UNSETTLED, review, finding],
+            |row| row.get(0),
+        )?)
+    }
+
     /// Whether the daily push is due: the local hour is `hour` or later and no `digest-pushed` event carries today's
     /// local date.
     ///

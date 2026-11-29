@@ -4383,6 +4383,20 @@ mod review_part_failure {
     }
 
     #[test]
+    fn a_review_left_asking_with_decided_findings_is_moved_on_and_its_ask_answered() {
+        let mut w = world_extra(true, 10, REVIEWS);
+        let (lead, _) = asking_review(&mut w);
+        sql(&w, "UPDATE review_findings SET resolution = 'user-kept'");
+        run_tick(&mut w);
+        assert_eq!(
+            review_of(&w, &lead).state,
+            ReviewState::Delivered,
+            "moved on"
+        );
+        assert_eq!(ask_state(&w), "answered", "the ask is answered");
+    }
+
+    #[test]
     fn the_accept_fallback_drops_the_finding() {
         let extra = format!(
             "{REVIEWS}unsettled_fallback = \"accept\"
