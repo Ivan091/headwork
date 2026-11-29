@@ -1694,13 +1694,32 @@ fn dash_command(
     takeover: bool,
     out: &mut impl Write,
 ) -> Result<ExitCode> {
+    use headwork::ops::dash_write::{Token, Writes, page_url, saved_token};
     let home = Home::locate()?;
     home.open_store()?;
+    if open && headwork::ops::dash::is_serving(port) {
+        let Some(token) = saved_token(home.root()) else {
+            bail!(
+                "port {port} is already served, and no saved dash token was found to open a writable page"
+            );
+        };
+        let url = page_url(port, &token);
+        headwork::ops::dash::open_in_browser(&url);
+        writeln!(
+            out,
+            "headwork dash already serves port {port}; opened {url}"
+        )?;
+        return Ok(ExitCode::SUCCESS);
+    }
     let options = headwork::ops::dash::DashOptions {
         bind,
         port,
         db: home.store_path(),
         takeover,
+        writes: Writes {
+            token: Token::from_env_or_random(),
+            home: home.root().to_path_buf(),
+        },
     };
     if open {
         headwork::ops::dash::open_in_browser(&headwork::ops::dash::url(&options));

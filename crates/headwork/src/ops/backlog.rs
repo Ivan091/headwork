@@ -1209,6 +1209,37 @@ pub fn unblock(store: &mut Store, env: &Env<'_>, id: i64) -> Result<Change> {
     Ok(change)
 }
 
+/// Spawns a new task for a top-level plain item whose task was lost or ended partial: the respawn (`docs/backlog.md`,
+/// section 15), from its stored plan (else its text) through [`spawn_planned`], linked to it.
+///
+/// An epic is refused: its runner respawns lost children, and a lost analyzer is re-analyzed.
+///
+/// # Errors
+///
+/// Fails when the item is unknown, not blocked as `task_lost` or `partial`, belongs to an epic or is one, and as
+/// [`spawn_planned`].
+pub fn retry(store: &mut Store, env: &Env<'_>, id: i64) -> Result<Change> {
+    let item = store.backlog_item(id)?;
+    let lost = matches!(
+        &item.draft.status,
+        BacklogStatus::Blocked(block) if matches!(block.reason, BlockReason::TaskLost | BlockReason::Partial)
+    );
+    if !lost {
+        bail!("#{id} is not blocked by a lost or partial task: only such an item is retried");
+    }
+    if let Some(parent) = item.parent {
+        bail!("#{id} belongs to epic #{parent}: its runner respawns it");
+    }
+    if item.kind == ItemKind::Epic {
+        bail!("#{id} is an epic: re-analyze it, or unblock it so its runner goes on");
+    }
+    let started = spawn_planned(store, env, &item)?;
+    let item = store.backlog_item(id)?;
+    let mut change = changed(store, env, &[item]);
+    change.spawned = Some(started);
+    Ok(change)
+}
+
 /// Takes a done or cancelled item back to the backlog and exports.
 ///
 /// # Errors

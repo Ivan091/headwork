@@ -1,8 +1,10 @@
-//! `dash`: the agent graph as a web page (`docs/dashboard.md`, milestone D2), served on loopback only and read only.
+//! `dash`: the agent graph as a web page (`docs/dashboard.md`, milestone D2), served on loopback only.
 //!
 //! [`route`] turns a request into a [`Route`] (pure: the method, the path and query, and the `Host` header, which must
 //! name this loopback port so a page elsewhere cannot reach the server through DNS rebinding); [`answer`] reads the
-//! store through a read-only connection and makes the response. The page and its vendored scripts are built in.
+//! store through a read-only connection and makes the response. The page and its vendored scripts are built in. The
+//! only writes are the backlog's `POST` routes of [`super::dash_write`], each admitted by its origin and the per-run
+//! token.
 
 use std::fmt::Write as _;
 use std::io::Write;
@@ -17,6 +19,7 @@ use headwork_core::digest::waiting_items;
 use headwork_core::graph::{Edge, Node, Shape, task_node};
 use headwork_store::{BacklogFilter, SpendOf, Store, TaskId};
 
+use crate::ops::dash_write::{self, Token, WriteHeaders, WritePath, Writes};
 use crate::ops::install::Stamp;
 use serde::Serialize;
 
@@ -100,6 +103,11 @@ pub const ASSETS: &[Asset] = &[
         body: include_str!("../../../../dash/kanban.css"),
     },
     Asset {
+        path: "/token.js",
+        content_type: "text/javascript; charset=utf-8",
+        body: include_str!("../../../../dash/token.js"),
+    },
+    Asset {
         path: "/untangle.js",
         content_type: "text/javascript; charset=utf-8",
         body: include_str!("../../../../dash/untangle.js"),
@@ -132,9 +140,11 @@ pub enum Route {
     Kanban(KanbanQuery),
     /// Server-sent events: a `change` naming the newest event id whenever the log grows: `/api/stream`.
     Stream,
+    /// A backlog write: `POST` to a path of [`WritePath`], answered by [`Writes::answer`].
+    Write(WritePath),
     /// Anything else.
     NotFound,
-    /// A method other than `GET`.
+    /// A method other than `GET`, or a `POST` to a path that takes none.
     MethodNotAllowed,
     /// A `Host` header that does not name this server, or none.
     BadHost,
@@ -223,21 +233,18 @@ pub fn ensure(
     if !config.enabled || is_serving(config.port) {
         return false;
     }
+    let token = Token::random();
     let mut command = std::process::Command::new(exe);
     command
         .args(["dash", "--port", &config.port.to_string()])
         .env(crate::home::HOME_VAR, home.root())
+        .env(dash_write::TOKEN_VAR, token.hex())
         .current_dir(home.root());
     if headwork_adapters::proc::spawn_detached(&mut command).is_err() {
         return false;
     }
     if config.open {
-        open_in_browser(&url(&DashOptions {
-            bind: IpAddr::from([127, 0, 0, 1]),
-            port: config.port,
-            db: PathBuf::new(),
-            takeover: false,
-        }));
+        open_in_browser(&dash_write::page_url(config.port, &token));
     }
     true
 }
@@ -249,6 +256,9 @@ pub fn route(method: &str, url: &str, host: Option<&str>, port: u16) -> Route {
         host == format!("127.0.0.1:{port}") || host == format!("localhost:{port}")
     }) {
         return Route::BadHost;
+    }
+    if method == "POST" {
+        return WritePath::of(url).map_or(Route::MethodNotAllowed, Route::Write);
     }
     if method != "GET" {
         return Route::MethodNotAllowed;
@@ -541,7 +551,10 @@ pub fn answer(db: &Path, route: &Route) -> Answer {
             body: asset.body.as_bytes().to_vec(),
         },
         Route::NotFound => Answer::error(404, "not found"),
-        Route::MethodNotAllowed => Answer::error(405, "read only: GET only"),
+        Route::MethodNotAllowed => {
+            Answer::error(405, "GET only, except a POST to a backlog write route")
+        }
+        Route::Write(_) => Answer::error(405, "a write needs the server's write handler"),
         Route::BadHost => Answer::error(403, "the Host header must name this loopback server"),
         Route::BadRequest(why) => Answer::error(400, why),
         Route::Graph(query) => match Store::open_read_only(db)
@@ -679,7 +692,7 @@ fn build_stamp(installed: Option<&Path>) -> Option<Stamp> {
     installed.and_then(|path| Stamp::of(path).ok())
 }
 
-fn watch_build(installed: PathBuf, started: Option<Stamp>, port: u16) {
+fn watch_build(installed: PathBuf, started: Option<Stamp>, port: u16, token: Token) {
     std::thread::spawn(move || {
         loop {
             std::thread::sleep(BUILD_POLL);
@@ -687,7 +700,9 @@ fn watch_build(installed: PathBuf, started: Option<Stamp>, port: u16) {
                 continue;
             }
             let mut command = std::process::Command::new(&installed);
-            command.args(["dash", "--port", &port.to_string(), "--takeover"]);
+            command
+                .args(["dash", "--port", &port.to_string(), "--takeover"])
+                .env(dash_write::TOKEN_VAR, token.hex());
             if let Ok(home) = crate::home::Home::locate() {
                 command.env(crate::home::HOME_VAR, home.root());
             }
@@ -709,6 +724,8 @@ pub struct DashOptions {
     pub db: PathBuf,
     /// Whether this server replaces one an update outdated: it keeps trying to bind the port for a while.
     pub takeover: bool,
+    /// The per-run token and the home folder the writes open.
+    pub writes: Writes,
 }
 
 fn bind(address: SocketAddr, takeover: bool) -> Result<tiny_http::Server> {
@@ -724,10 +741,10 @@ fn bind(address: SocketAddr, takeover: bool) -> Result<tiny_http::Server> {
     }
 }
 
-/// The page's address.
+/// The page's address, the token in its fragment.
 #[must_use]
 pub fn url(options: &DashOptions) -> String {
-    format!("http://127.0.0.1:{}/", options.port)
+    dash_write::page_url(options.port, &options.writes.token)
 }
 
 /// Serves the page until the process ends, writing its address to `out` first.
@@ -753,17 +770,30 @@ pub fn serve(options: &DashOptions, out: &mut impl Write) -> Result<()> {
     let started = build_stamp(installed.as_deref());
     let build = started.map_or_else(|| "unknown".to_owned(), |stamp| stamp.to_string());
     if let Some(installed) = installed {
-        watch_build(installed, started, options.port);
+        watch_build(
+            installed,
+            started,
+            options.port,
+            options.writes.token.clone(),
+        );
     }
+    let saved = dash_write::save_token(&options.writes.home, &options.writes.token);
     let mut line = String::new();
     let _ = write!(
         line,
-        "headwork dash: {} (read only; Ctrl+C stops it)",
+        "headwork dash: {} (backlog writes need this address's token; Ctrl+C stops it)",
         url(options)
     );
+    if let Err(error) = saved {
+        let _ = write!(
+            line,
+            "\nthe token was not saved for `headwork dash --open`: {error:#}"
+        );
+    }
     writeln!(out, "{line}")?;
     out.flush()?;
     let streams = Arc::new(AtomicUsize::new(0));
+    let writes = Arc::new(options.writes.clone());
     let workers: Vec<_> = (0..WORKERS)
         .map(|_| {
             let server = Arc::clone(&server);
@@ -771,9 +801,10 @@ pub fn serve(options: &DashOptions, out: &mut impl Write) -> Result<()> {
             let port = options.port;
             let streams = Arc::clone(&streams);
             let build = build.clone();
+            let writes = Arc::clone(&writes);
             std::thread::spawn(move || {
                 for request in server.incoming_requests() {
-                    handle(request, &db, port, &streams, &build);
+                    handle(request, &db, port, &streams, &build, &writes);
                 }
             })
         })
@@ -904,18 +935,23 @@ fn open_stream(request: tiny_http::Request, db: &Path, streams: &Arc<AtomicUsize
     });
 }
 
+fn header(request: &tiny_http::Request, field: &'static str) -> Option<String> {
+    request
+        .headers()
+        .iter()
+        .find(|header| header.field.equiv(field))
+        .map(|header| header.value.as_str().to_owned())
+}
+
 fn handle(
-    request: tiny_http::Request,
+    mut request: tiny_http::Request,
     db: &Path,
     port: u16,
     streams: &Arc<AtomicUsize>,
     build: &str,
+    writes: &Writes,
 ) {
-    let host = request
-        .headers()
-        .iter()
-        .find(|header| header.field.equiv("Host"))
-        .map(|header| header.value.as_str().to_owned());
+    let host = header(&request, "Host");
     let found = route(
         request.method().as_str(),
         request.url(),
@@ -926,7 +962,22 @@ fn handle(
         open_stream(request, db, streams, build);
         return;
     }
-    let reply = answer(db, &found);
+    let reply = if let Route::Write(path) = found {
+        let origin = header(&request, "Origin");
+        let fetch_site = header(&request, "Sec-Fetch-Site");
+        let content_type = header(&request, "Content-Type");
+        let token = header(&request, dash_write::TOKEN_HEADER);
+        let headers = WriteHeaders {
+            origin: origin.as_deref(),
+            fetch_site: fetch_site.as_deref(),
+            content_type: content_type.as_deref(),
+            token: token.as_deref(),
+        };
+        let written = writes.answer(path, &headers, port, request.as_reader());
+        Answer::json(written.status, &written.body)
+    } else {
+        answer(db, &found)
+    };
     let mut response = tiny_http::Response::from_data(reply.body).with_status_code(reply.status);
     for header in security_headers(reply.content_type) {
         response.add_header(header);
@@ -1123,9 +1174,84 @@ mod tests {
             port: 0,
             db: PathBuf::from("x.db"),
             takeover: false,
+            writes: Writes {
+                token: Token::random(),
+                home: PathBuf::from("home"),
+            },
         };
         let error = serve(&options, &mut Vec::new()).unwrap_err().to_string();
         assert!(error.contains("loopback only"), "{error}");
+    }
+
+    #[test]
+    fn the_token_script_is_served_and_loaded_before_every_other_script() {
+        let page = ASSETS.iter().find(|asset| asset.path == "/").unwrap().body;
+        let token = page.find("<script src=\"/token.js\">").unwrap();
+        let first_other = page.find("<script src=\"/vendor/").unwrap();
+        assert!(
+            token < first_other,
+            "token.js runs first, before kanban.js reads the fragment"
+        );
+        let script = ASSETS
+            .iter()
+            .find(|asset| asset.path == "/token.js")
+            .unwrap();
+        assert!(script.content_type.starts_with("text/javascript"), "script");
+        for needed in [
+            "sessionStorage",
+            "history.replaceState",
+            "X-Headwork-Token",
+            "credentials: \"omit\"",
+        ] {
+            assert!(script.body.contains(needed), "{needed}");
+        }
+        assert!(
+            !script.body.contains("localStorage"),
+            "the token never outlives the tab"
+        );
+    }
+
+    #[test]
+    fn writes_route_only_by_post_to_their_paths_behind_the_host_check() {
+        let host = Some("127.0.0.1:8740");
+        assert_eq!(
+            route("POST", "/api/items", host, 8740),
+            Route::Write(WritePath::Add),
+            "add"
+        );
+        assert_eq!(
+            route("POST", "/api/items/4/later", host, 8740),
+            Route::Write(WritePath::Item {
+                id: 4,
+                verb: dash_write::ItemVerb::Later
+            }),
+            "later"
+        );
+        for (method, url, host) in [
+            ("GET", "/api/items/4/start", host),
+            ("PUT", "/api/items", host),
+            ("OPTIONS", "/api/items", host),
+            ("POST", "/api/items?x=1", host),
+            ("POST", "/api/node/x", host),
+        ] {
+            assert!(
+                matches!(
+                    route(method, url, host, 8740),
+                    Route::MethodNotAllowed | Route::NotFound
+                ),
+                "{method} {url}"
+            );
+        }
+        assert_eq!(
+            route("POST", "/api/items", Some("evil.example:8740"), 8740),
+            Route::BadHost,
+            "DNS rebinding"
+        );
+        assert_eq!(
+            route("POST", "/api/items", None, 8740),
+            Route::BadHost,
+            "no host"
+        );
     }
 
     #[test]
