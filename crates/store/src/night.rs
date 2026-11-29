@@ -19,6 +19,12 @@ const CANDIDATE: &str = "t.night_ok = 1 AND t.parent_id IS NULL AND t.owner = 'a
     AND (t.status = 'backlog' OR (t.status = 'blocked' AND t.blocked_reason = 'decision'))
     AND (t.not_before IS NULL OR t.not_before <= date('now', 'localtime'))";
 
+/// The event of a night pass, or a store write inside it, that failed (`error`); the pass goes on where it can.
+pub const EVENT_NIGHT_ERROR: &str = "night-error";
+
+/// The event of a night pass that went through without an error after a failing one.
+pub const EVENT_NIGHT_OK: &str = "night-ok";
+
 /// What a night claim found.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NightClaim {
@@ -47,6 +53,47 @@ pub struct NightState {
 }
 
 impl Store {
+    /// Whether the night runner already logged `error` since its last error-free pass, so it is not logged again.
+    ///
+    /// # Errors
+    ///
+    /// Returns a read error.
+    pub fn night_error_logged(&self, error: &str) -> Result<bool, StoreError> {
+        Ok(self.conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM events WHERE type = ?1 AND json_extract(data, '$.error') = ?3
+             AND id > coalesce((SELECT max(id) FROM events WHERE type = ?2), 0))",
+            params![EVENT_NIGHT_ERROR, EVENT_NIGHT_OK, error],
+            |row| row.get(0),
+        )?)
+    }
+
+    /// The error of the newest night status event when that is an [`EVENT_NIGHT_ERROR`] (not followed by an
+    /// [`EVENT_NIGHT_OK`]): the night runner is failing.
+    ///
+    /// # Errors
+    ///
+    /// Returns a read error, or the JSON error of a bad event.
+    pub fn night_failing(&self) -> Result<Option<String>, StoreError> {
+        let latest: Option<(String, String)> = self
+            .conn
+            .query_row(
+                "SELECT type, data FROM events WHERE type IN (?1, ?2) ORDER BY id DESC LIMIT 1",
+                params![EVENT_NIGHT_ERROR, EVENT_NIGHT_OK],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+        let Some((_, data)) = latest.filter(|(kind, _)| kind == EVENT_NIGHT_ERROR) else {
+            return Ok(None);
+        };
+        let data: serde_json::Value = serde_json::from_str(&data)?;
+        Ok(Some(
+            data.get("error")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or_default()
+                .to_owned(),
+        ))
+    }
+
     /// The night switch while its `until` is in the future; none once it lapsed or when it was never set.
     ///
     /// # Errors

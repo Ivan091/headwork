@@ -1123,4 +1123,6 @@ for the Retry.
 - `night-started` (`item`, `task`: the spawned task, null for an epic) per start;
 - `night-start-failed` (`item`, `error`) when a claimed item could not start and was blocked `task_lost`;
 - `night-switch` (`mode`, `until`) for `headwork night on|off`;
-- `night-error` (`error`) when the pass, or a store write inside it, fails.
+- `night-error` (`error`) when the pass, or a store write inside it, fails, the same error once until the next error-free pass;
+- `night-ok` after a pass with no error that follows a `night-error`; the tick stage `epics` keeps the standing finding
+  `night-error` (notice `the night runner fails: <error>`) while the newest of the two is a `night-error`.

@@ -484,6 +484,17 @@ impl<'b> Run<'_, 'b> {
             )?;
         }
         self.sweep(FindingId::EpicRunnerError)?;
+        if let Some(error) = self.store.night_failing()? {
+            self.standing(
+                "night-error",
+                FindingId::NightError,
+                None,
+                Status::Standing,
+                &serde_json::json!({ "error": error }),
+                Some(&format!("the night runner fails: {error}")),
+            )?;
+        }
+        self.sweep(FindingId::NightError)?;
         self.integration_parts()?;
         self.sweep(FindingId::EpicMigrationSecond)?;
         self.sweep(FindingId::EpicMergedEarly)

@@ -48,7 +48,7 @@ A start that fails after its claim blocks the item `task_lost` with the error as
 (`item`, `error`): it shows in the "Needs you" digest, the dashboard's Retry respawns it, and it is not tried again by
 itself. A claim no task took within 10 minutes (a crash, a killed tick) is blocked the same way, with the note `claimed
 but never linked`, at the start of a later pass. A store write that fails inside the pass is logged as `night-error`
-with the start's error.
+with the start's error, once until a pass goes through (`night-ok`), and the tick keeps the standing finding `night-error` while it fails.
 
 The flag lasts while the item runs: the store clears it with the move when the item is finished, cancelled, back in the
 backlog (reopen, later) or analyzed again, and keeps it through `in_progress` and blocks, so a running flagged item

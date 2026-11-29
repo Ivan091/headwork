@@ -4866,3 +4866,37 @@ unsettled_timeout_min = 10
         );
     }
 }
+
+#[test]
+fn a_failing_night_runner_stands_as_a_finding_until_a_pass_goes_through() {
+    let mut w = world();
+    let conn = rusqlite::Connection::open(w.home.root().join("state.db")).unwrap();
+    run_tick(&mut w);
+    assert!(
+        w.store
+            .open_finding_keys(FindingId::NightError)
+            .unwrap()
+            .is_empty(),
+        "nothing fails"
+    );
+    conn.execute_batch("ALTER TABLE night_switch RENAME TO night_switch_off")
+        .unwrap();
+    run_tick(&mut w);
+    run_tick(&mut w);
+    assert_eq!(count(&w, "night-error"), 1, "the same error is logged once");
+    assert_eq!(
+        w.store.open_finding_keys(FindingId::NightError).unwrap(),
+        ["night-error"]
+    );
+    conn.execute_batch("ALTER TABLE night_switch_off RENAME TO night_switch")
+        .unwrap();
+    run_tick(&mut w);
+    assert_eq!(count(&w, "night-ok"), 1, "a clean pass clears it");
+    assert!(
+        w.store
+            .open_finding_keys(FindingId::NightError)
+            .unwrap()
+            .is_empty(),
+        "swept once a pass goes through"
+    );
+}

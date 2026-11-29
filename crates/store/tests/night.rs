@@ -428,3 +428,22 @@ fn a_stale_claim_is_one_headwork_made_with_no_task_past_the_grace() {
     .unwrap();
     assert_eq!(store.stale_night_claims(600).unwrap(), [claimed]);
 }
+
+#[test]
+fn a_night_error_stands_until_a_night_ok_and_the_same_error_is_not_logged_twice() {
+    let store = Store::open_in_memory().unwrap();
+    let log = |kind: &str, data: serde_json::Value| {
+        store
+            .append_event(Actor::Tick, None, None, kind, &data)
+            .unwrap();
+    };
+    assert_eq!(store.night_failing().unwrap(), None);
+    assert!(!store.night_error_logged("disk full").unwrap());
+    log("night-error", serde_json::json!({ "error": "disk full" }));
+    assert!(store.night_error_logged("disk full").unwrap());
+    assert!(!store.night_error_logged("locked").unwrap());
+    assert_eq!(store.night_failing().unwrap().as_deref(), Some("disk full"));
+    log("night-ok", serde_json::json!({}));
+    assert_eq!(store.night_failing().unwrap(), None);
+    assert!(!store.night_error_logged("disk full").unwrap());
+}

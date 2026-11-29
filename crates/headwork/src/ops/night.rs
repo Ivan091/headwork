@@ -30,8 +30,7 @@ pub const EVENT_NIGHT_STARTED: &str = "night-started";
 /// The event of an item the night runner claimed and could not start, now blocked `task_lost` (`item`, `error`).
 pub const EVENT_NIGHT_START_FAILED: &str = "night-start-failed";
 
-/// The event of a pass, or a store write inside it, that failed (`error`); the pass goes on where it can.
-pub const EVENT_NIGHT_ERROR: &str = "night-error";
+pub use headwork_store::{EVENT_NIGHT_ERROR, EVENT_NIGHT_OK};
 
 /// The grace a claim gets before the next pass settles it: a spawn takes seconds, so a claim older than this was cut off
 /// (a crash, a killed tick, a failed link).
@@ -50,27 +49,43 @@ pub fn run(store: &mut Store, env: &Env<'_>) -> Vec<Pumped> {
         ..*env
     };
     let mut out = Vec::new();
-    if let Err(error) = pass(store, &env, &mut out) {
-        log_error(store, &env, &format!("{error:#}"));
+    let mut failed = false;
+    if let Err(error) = pass(store, &env, &mut out, &mut failed) {
+        log_error(store, &env, &format!("{error:#}"), &mut failed);
+    }
+    if !failed && store.night_failing().ok().flatten().is_some() {
+        drop(store.append_event(
+            env.actor,
+            None,
+            None,
+            EVENT_NIGHT_OK,
+            &serde_json::json!({}),
+        ));
     }
     out
 }
 
-fn log_error(store: &Store, env: &Env<'_>, error: &str) {
+/// Logs `night-error` unless the same error was logged since the last error-free pass; marks the pass `failed` either way.
+fn log_error(store: &Store, env: &Env<'_>, error: &str, failed: &mut bool) {
+    *failed = true;
+    let error = block_note_from_error(error);
+    if store.night_error_logged(&error).unwrap_or(false) {
+        return;
+    }
     drop(store.append_event(
         env.actor,
         None,
         None,
         EVENT_NIGHT_ERROR,
-        &serde_json::json!({ "error": block_note_from_error(error) }),
+        &serde_json::json!({ "error": error }),
     ));
 }
 
-fn pass(store: &mut Store, env: &Env<'_>, out: &mut Vec<Pumped>) -> Result<()> {
+fn pass(store: &mut Store, env: &Env<'_>, out: &mut Vec<Pumped>, failed: &mut bool) -> Result<()> {
     if store.machine_mode()? != MachineMode::Normal {
         return Ok(());
     }
-    reconcile(store, env)?;
+    reconcile(store, env, failed)?;
     let night = &env.config.night;
     let switch = store.night_switch()?.map(|state| state.mode);
     if !night_active(
@@ -115,13 +130,13 @@ fn pass(store: &mut Store, env: &Env<'_>, out: &mut Vec<Pumped>) -> Result<()> {
                     EVENT_NIGHT_STARTED,
                     &serde_json::json!({ "item": item.id, "task": name }),
                 ) {
-                    log_error(store, env, &format!("{error:#}"));
+                    log_error(store, env, &format!("{error:#}"), failed);
                 }
                 if let Some((_, pumped)) = task {
                     out.extend(pumped);
                 }
             }
-            Err(error) => fail(store, env, item.id, &format!("{error:#}")),
+            Err(error) => fail(store, env, item.id, &format!("{error:#}"), failed),
         }
     }
     Ok(())
@@ -167,13 +182,14 @@ fn begin(
 
 /// Blocks claimed item `id` `task_lost` with `error` as its note and logs `night-start-failed`; a write that fails is
 /// logged as `night-error` with the start's error, never in its place.
-fn fail(store: &mut Store, env: &Env<'_>, id: i64, error: &str) {
+fn fail(store: &mut Store, env: &Env<'_>, id: i64, error: &str, failed: &mut bool) {
     let note = block_note_from_error(error);
     if let Err(blocked) = lost(store, env, id, &note) {
         log_error(
             store,
             env,
             &format!("blocking #{id} failed: {blocked:#} (after its start failed: {note})"),
+            failed,
         );
     }
     if let Err(logged) = store.append_event(
@@ -187,6 +203,7 @@ fn fail(store: &mut Store, env: &Env<'_>, id: i64, error: &str) {
             store,
             env,
             &format!("{logged:#} (after the start of #{id} failed: {note})"),
+            failed,
         );
     }
     drop(export_after(store, env));
@@ -209,7 +226,7 @@ fn lost(store: &mut Store, env: &Env<'_>, id: i64, note: &str) -> Result<()> {
 /// Settles each flagged item the runner claimed over [`CLAIM_GRACE_S`] ago that no task holds: linked to the live task
 /// named for it (its item slug, or that slug with a number), else blocked `task_lost` as [`NEVER_LINKED`]. A move that
 /// fails is logged and the next item is settled.
-fn reconcile(store: &mut Store, env: &Env<'_>) -> Result<()> {
+fn reconcile(store: &mut Store, env: &Env<'_>, failed: &mut bool) -> Result<()> {
     let stale = store.stale_night_claims(CLAIM_GRACE_S)?;
     for id in &stale {
         if let Err(error) = relink_or_lose(store, env, *id) {
@@ -217,6 +234,7 @@ fn reconcile(store: &mut Store, env: &Env<'_>) -> Result<()> {
                 store,
                 env,
                 &format!("settling the claim of #{id} failed: {error:#}"),
+                failed,
             );
         }
     }

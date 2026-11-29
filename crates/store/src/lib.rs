@@ -58,7 +58,7 @@ pub use integration::{
 pub use leftovers::EVENT_RC_ARCHIVED;
 pub use migrate::{MIGRATIONS, migrate};
 pub use migrations::{EVENT_MIGRATION_APPLIED, EVENT_MIGRATION_SKIPPED, MigrationRow};
-pub use night::{NightClaim, NightState};
+pub use night::{EVENT_NIGHT_ERROR, EVENT_NIGHT_OK, NightClaim, NightState};
 pub use park::{JobRow, NewJob, NewRecap, ParkRow, RecapRow};
 pub use queries::{EVENT_FLAGS_SET, EventFilter, FABLE_ALLOW, NewAsk, NewSession, NewTask};
 pub use queue::AdoptTask;
