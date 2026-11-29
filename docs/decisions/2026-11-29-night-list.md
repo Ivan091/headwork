@@ -1,9 +1,8 @@
 # 2026-11-29: the night list
 
-On the night of 2026-11-28 the agents worked from 23:46 to 01:02 and then produced nothing for 9.3 hours: all approved work
-was one chain behind F1, and when F1's review stopped on an ask, nothing else was allowed to start
-(`S:/Code/notes/productivity-bottlenecks-2026-11-29.md`, item 1). The night list is a set of backlog items the user
-approved ahead of time, which headwork starts on its own through the night as room frees up.
+When every piece of work the user approved before bed is one chain, a single stuck review or ask stops the machine for
+the rest of the night. The night list is a set of independent backlog items the user approved ahead of time, which
+headwork starts on its own through the night as room frees up.
 
 ## The flag
 
