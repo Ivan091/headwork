@@ -996,6 +996,37 @@ pub fn answer_disputes(
     part: &Task,
     answers: &[(String, String)],
 ) -> Result<bool> {
+    let decisions: Vec<(i64, Resolution)> = answers
+        .iter()
+        .filter_map(|(question, answer)| {
+            let id = finding_number(question)?;
+            let answer = answer.trim().to_lowercase();
+            if answer.starts_with("keep") {
+                Some((id, Resolution::UserKept))
+            } else if answer.starts_with("drop") {
+                Some((id, Resolution::UserDropped))
+            } else {
+                None
+            }
+        })
+        .collect();
+    resolve_disputes(store, env, part, &decisions)
+}
+
+/// Settles the `Dispute` findings of the reviewer part's review the user decided, each as `user-kept` or `user-dropped`.
+///
+/// A finding that is not asked is skipped. When no dispute waits any more the review moves on. Returns whether the review
+/// was in `asking`.
+///
+/// # Errors
+///
+/// Fails when the store fails.
+pub fn resolve_disputes(
+    store: &mut Store,
+    env: &Env<'_>,
+    part: &Task,
+    decisions: &[(i64, Resolution)],
+) -> Result<bool> {
     let Ok(review) = open_of_part(store, part) else {
         return Ok(false);
     };
@@ -1008,19 +1039,10 @@ pub fn answer_disputes(
         .filter(|row| row.resolution == Some(Resolution::Asked))
         .map(|row| row.id)
         .collect();
-    for (question, answer) in answers {
-        let Some(id) = finding_number(question).filter(|id| asked.contains(id)) else {
-            continue;
-        };
-        let answer = answer.trim().to_lowercase();
-        let resolution = if answer.starts_with("keep") {
-            Resolution::UserKept
-        } else if answer.starts_with("drop") {
-            Resolution::UserDropped
-        } else {
-            continue;
-        };
-        store.resolve_finding(id, resolution, None, false)?;
+    for (id, resolution) in decisions {
+        if asked.contains(id) {
+            store.resolve_finding(*id, *resolution, None, false)?;
+        }
     }
     if store.finding_counts(&review)?.asked > 0 {
         return Ok(true);
@@ -1039,8 +1061,8 @@ pub fn answer_disputes(
 
 /// Settles every `Dispute` finding of the reviewer part's review that still waits for the user.
 ///
-/// It settles as the answer a user would have given: `keep` takes `Keep the finding`, `accept` takes `Drop it`. Returns
-/// the findings it settled.
+/// `keep` settles as `user-kept`, `accept` as `user-dropped`, as the user's answers would. Returns the findings it
+/// settled.
 ///
 /// # Errors
 ///
@@ -1062,15 +1084,12 @@ pub fn settle_unanswered(
         .into_iter()
         .filter(|row| row.resolution == Some(Resolution::Asked))
         .collect();
-    let answer = match fallback {
-        UnsettledFallback::Keep => KEEP_OPTION,
-        UnsettledFallback::Accept => DROP_OPTION,
+    let resolution = match fallback {
+        UnsettledFallback::Keep => Resolution::UserKept,
+        UnsettledFallback::Accept => Resolution::UserDropped,
     };
-    let answers: Vec<(String, String)> = asked
-        .iter()
-        .map(|row| (format!("Finding {}:", row.id), answer.to_owned()))
-        .collect();
-    answer_disputes(store, env, part, &answers)?;
+    let decisions: Vec<(i64, Resolution)> = asked.iter().map(|row| (row.id, resolution)).collect();
+    resolve_disputes(store, env, part, &decisions)?;
     Ok(asked)
 }
 

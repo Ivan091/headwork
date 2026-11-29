@@ -472,6 +472,20 @@ impl Store {
             .map(AskId))
     }
 
+    /// How many seconds ago the ask was asked.
+    ///
+    /// # Errors
+    ///
+    /// Returns a read error.
+    pub fn ask_age_s(&self, ask: AskId) -> Result<u64, StoreError> {
+        let seconds: i64 = self.conn.query_row(
+            "SELECT CAST(strftime('%s', 'now') AS INTEGER) - CAST(strftime('%s', created_at) AS INTEGER) FROM asks WHERE id = ?1",
+            params![ask.0],
+            |row| row.get(0),
+        )?;
+        Ok(u64::try_from(seconds).unwrap_or(0))
+    }
+
     /// Whether the user allowed Fable for a task: its Fable ask was answered with the allow choice.
     ///
     /// # Errors

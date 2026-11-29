@@ -871,7 +871,8 @@ pub struct ReviewsConfig {
 pub enum UnsettledFallback {
     /// The reviewer's finding stands and the implementing lead fixes it: the answer `Keep the finding`.
     Keep,
-    /// The dispute is accepted and the finding dropped: the answer `Drop it`.
+    /// The dispute is accepted and the finding dropped: the answer `Drop it`. `drop` is read as the same word.
+    #[serde(alias = "drop")]
     Accept,
 }
 

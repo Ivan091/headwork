@@ -21,7 +21,7 @@ use headwork_core::lifecycle::{CloseCause, CloseFacts, MergeSource, PrEnd};
 use headwork_core::watch::{self, DiskLevel, Limits, MergedSession, Runaway, Stuck};
 use headwork_core::{
     Actor, AskState, FindingId, MachineMode, ProjectName, SessionState, TaskShape, TaskState,
-    Trigger,
+    Trigger, UnsettledFallback,
 };
 use headwork_store::{IntegrationPart, SessionRow, Store, Task, TaskId};
 use serde::Serialize;
@@ -1546,16 +1546,43 @@ impl<'b> Run<'_, 'b> {
                     "fallback": unsettled.fallback.as_str(),
                     "waited_min": unsettled.waited_min,
                 });
-                if unsettled.applied {
-                    self.applied(FindingId::ReviewUnsettled, Some(unsettled.lead.id), detail)?;
-                } else {
-                    self.report.lines.push(Line {
-                        rule: FindingId::ReviewUnsettled,
-                        task: Some(unsettled.lead.name.to_string()),
-                        status: Status::Shadow,
-                        detail: detail.to_string(),
-                    });
-                }
+                self.report.lines.push(Line {
+                    rule: FindingId::ReviewUnsettled,
+                    task: Some(unsettled.lead.name.to_string()),
+                    status: if unsettled.applied {
+                        Status::Applied
+                    } else {
+                        Status::Shadow
+                    },
+                    detail: detail.to_string(),
+                });
+            }
+            if let Some(error) = &unsettled.ask_error {
+                self.error(
+                    &format!("review-unsettled-ask:{}", unsettled.review.id),
+                    Some(unsettled.lead.id),
+                    error,
+                )?;
+            }
+            if unsettled.applied && unsettled.fallback == UnsettledFallback::Keep {
+                let list: Vec<String> = unsettled
+                    .findings
+                    .iter()
+                    .map(|finding| format!("{} ({})", finding.id, finding.summary))
+                    .collect();
+                self.tell_lead(
+                    &unsettled.lead,
+                    &format!(
+                        concat!(
+                            "headwork: the user did not answer the dispute ask of review {} in {} min, so the ",
+                            "finding(s) {} stand: fix them and answer each with `review_resolve`. The reviewer ",
+                            "lead's dialog may still be open; its late answer changes nothing."
+                        ),
+                        unsettled.review.id,
+                        unsettled.waited_min,
+                        list.join(", ")
+                    ),
+                );
             }
         }
         Ok(())

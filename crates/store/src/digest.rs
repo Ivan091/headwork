@@ -9,6 +9,10 @@ use rusqlite::params;
 
 use crate::{Store, StoreError};
 
+/// The event that records a disputed finding the tick settled with `[reviews] unsettled_fallback`; its data is a
+/// [`DecidedFact`].
+pub const EVENT_REVIEW_UNSETTLED: &str = "review-unsettled";
+
 /// The event that records the daily push of the digest.
 pub const EVENT_DIGEST_PUSHED: &str = "digest-pushed";
 
@@ -137,48 +141,24 @@ impl Store {
         Ok(grouped.into_values().collect())
     }
 
-    /// The unanswered `Dispute` findings the tick settled (`review-unsettled`) within the last `hours`, oldest first.
+    /// The disputed findings the tick settled (`review-unsettled` events) within the last `hours`, oldest first. An event
+    /// this build cannot read is left out.
     ///
     /// # Errors
     ///
     /// Returns a read error.
     pub fn digest_decided(&self, hours: u32) -> Result<Vec<DecidedFact>, StoreError> {
         let mut statement = self.conn.prepare(
-            "SELECT e.data, t.project || '-' || t.slug FROM events e LEFT JOIN tasks t ON t.id = e.task_id
-             WHERE e.type = 'finding' AND json_extract(e.data, '$.rule') = ?1
-               AND julianday('now') - julianday(e.at) <= ?2 / 24.0
-             ORDER BY e.id",
+            "SELECT data FROM events WHERE type = ?1 AND julianday('now') - julianday(at) <= ?2 / 24.0 ORDER BY id",
         )?;
-        let rows = statement
-            .query_map(params![FindingId::ReviewUnsettled.as_str(), hours], |row| {
-                Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
-            })?;
+        let rows = statement.query_map(params![EVENT_REVIEW_UNSETTLED, hours], |row| {
+            row.get::<_, String>(0)
+        })?;
         let mut decided = Vec::new();
         for row in rows {
-            let (data, lead) = row?;
-            let value: serde_json::Value = serde_json::from_str(&data)?;
-            let detail = value.get("detail").unwrap_or(&serde_json::Value::Null);
-            let text = |key: &str| {
-                detail
-                    .get(key)
-                    .and_then(serde_json::Value::as_str)
-                    .unwrap_or_default()
-                    .to_owned()
-            };
-            let number = |key: &str| {
-                detail
-                    .get(key)
-                    .and_then(serde_json::Value::as_i64)
-                    .unwrap_or_default()
-            };
-            decided.push(DecidedFact {
-                review: number("review"),
-                lead: lead.unwrap_or_default(),
-                finding: number("finding"),
-                summary: text("summary"),
-                fallback: text("fallback"),
-                waited_min: u64::try_from(number("waited_min")).unwrap_or(0),
-            });
+            if let Ok(fact) = serde_json::from_str::<DecidedFact>(&row?) {
+                decided.push(fact);
+            }
         }
         Ok(decided)
     }

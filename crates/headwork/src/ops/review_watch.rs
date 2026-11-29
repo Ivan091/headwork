@@ -9,9 +9,11 @@ use std::path::Path;
 
 use anyhow::{Result, bail};
 use headwork_adapters::worktree::Worktrees;
+use headwork_core::digest::DecidedFact;
+use headwork_core::lifecycle::Trigger;
 use headwork_core::review::ReviewTrigger;
 use headwork_core::{Resolution, ReviewState, TaskState, UnsettledFallback};
-use headwork_store::{FindingRow, ReviewRow, Store, Task};
+use headwork_store::{EVENT_REVIEW_UNSETTLED, FindingRow, ReviewRow, Store, Task};
 
 use super::flows::load_flow;
 use super::review::{part_slug, spawn_reviewer};
@@ -139,6 +141,8 @@ pub struct Unsettled {
     pub waited_min: u64,
     /// Whether the fallback was applied: false while enforcement is off.
     pub applied: bool,
+    /// Why the ask could not be marked answered, when it could not; the findings are settled all the same.
+    pub ask_error: Option<String>,
 }
 
 /// What one look at the unanswered `Dispute` asks found and did.
@@ -196,49 +200,73 @@ fn unsettle(
     ) {
         return Ok(None);
     }
-    let idle = store.review_idle_s(review.id)?;
-    if idle < minutes * 60 {
+    let session = store.session_of(part.id)?;
+    let ask = match &session {
+        Some(session) => store.open_ask_of(&session.id)?,
+        None => None,
+    };
+    let waited_s = match ask {
+        Some(ask) => store.ask_age_s(ask)?,
+        None => store.review_idle_s(review.id)?,
+    };
+    if waited_s < minutes * 60 {
         return Ok(None);
     }
     let fallback = env.config.reviews.unsettled_fallback;
-    let asked = store
+    let asked: Vec<FindingRow> = store
         .review_findings(review.id)?
         .into_iter()
-        .any(|row| row.resolution == Some(Resolution::Asked));
-    if !asked {
+        .filter(|row| row.resolution == Some(Resolution::Asked))
+        .collect();
+    if asked.is_empty() {
         return Ok(None);
     }
-    let findings = if enforce {
-        let findings = settle_unanswered(store, env, &part, fallback)?;
-        if let Some(session) = store.session_of(part.id)?
-            && let Some(ask) = store.open_ask_of(&session.id)?
-        {
+    let waited_min = waited_s / 60;
+    let mut ask_error = None;
+    if enforce {
+        settle_unanswered(store, env, &part, fallback)?;
+        for finding in &asked {
+            let fact = DecidedFact {
+                review: review.id,
+                lead: lead.name.to_string(),
+                finding: finding.id,
+                summary: finding.summary.clone(),
+                fallback,
+                waited_min,
+            };
+            store.append_event(
+                env.actor,
+                Some(lead.id),
+                session.as_ref().map(|session| session.id.as_str()),
+                EVENT_REVIEW_UNSETTLED,
+                &serde_json::to_value(&fact)?,
+            )?;
+        }
+        if let Some(ask) = ask {
             let answer = format!(
-                "headwork fallback after {} min: {}",
-                idle / 60,
+                "headwork fallback after {waited_min} min: {}",
                 fallback.as_str()
             );
-            store.answer_ask(ask, &answer, env.actor)?;
+            ask_error = store
+                .answer_ask(ask, &answer, env.actor)
+                .and_then(|()| {
+                    store
+                        .transition(part.id, &Trigger::AskAnswered, env.actor)
+                        .map(drop)
+                })
+                .err()
+                .map(|error| error.to_string());
         }
-        findings
-    } else {
-        store
-            .review_findings(review.id)?
-            .into_iter()
-            .filter(|row| row.resolution == Some(Resolution::Asked))
-            .collect()
-    };
-    if findings.is_empty() {
-        return Ok(None);
     }
     Ok(Some(Unsettled {
         review,
         lead,
         part,
-        findings,
+        findings: asked,
         fallback,
-        waited_min: idle / 60,
+        waited_min,
         applied: enforce,
+        ask_error,
     }))
 }
 

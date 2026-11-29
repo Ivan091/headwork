@@ -5,10 +5,11 @@
 
 use std::fmt::Write as _;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::FindingId;
 use crate::backlog::{BacklogDate, BacklogItem, BacklogOwner, BlockReason, LinkedTask};
+use crate::config::UnsettledFallback;
 
 /// The header of a digest that holds lines.
 pub const HEADER: &str = "Needs you";
@@ -16,7 +17,10 @@ pub const HEADER: &str = "Needs you";
 /// The heading over the decisions the tick made for the user.
 pub const DECIDED_HEADER: &str = "Decided for you";
 
-/// The most lines a digest holds, header included.
+/// The most decisions the digest lists; the rest are counted.
+pub const MAX_DECIDED: usize = 4;
+
+/// The most lines a digest holds under `Needs you`, header included.
 pub const MAX_LINES: usize = 10;
 
 const TEXT_LIMIT: usize = 80;
@@ -69,7 +73,7 @@ pub struct FindingFact {
 }
 
 /// A disputed finding the tick settled because nobody answered its `Dispute` ask in time (`[reviews] unsettled_fallback`).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DecidedFact {
     /// The review.
     pub review: i64,
@@ -79,8 +83,8 @@ pub struct DecidedFact {
     pub finding: i64,
     /// The finding's summary.
     pub summary: String,
-    /// What was decided: `keep` or `accept`.
-    pub fallback: String,
+    /// What was decided.
+    pub fallback: UnsettledFallback,
     /// Minutes the ask waited.
     pub waited_min: u64,
 }
@@ -159,11 +163,26 @@ impl Digest {
         if full.len() <= room {
             return full;
         }
+        if !self.decided.is_empty() {
+            let count = self.decided.len();
+            let mut brief = Self {
+                lines: self.lines.clone(),
+                more: self.more,
+                decided: vec![format!("{count} decision(s) made for you: headwork digest")],
+            };
+            if brief.render().len() <= room {
+                return brief.render();
+            }
+            brief.decided.clear();
+            if brief.render().len() <= room {
+                return brief.render();
+            }
+        }
         for keep in (1..self.lines.len()).rev() {
             let shorter = Self {
                 lines: self.lines.iter().take(keep).cloned().collect(),
                 more: self.more + self.lines.len() - keep,
-                decided: self.decided.clone(),
+                decided: Vec::new(),
             };
             let text = shorter.render();
             if text.len() <= room {
@@ -392,15 +411,25 @@ pub fn build(facts: &Facts) -> Digest {
         )
     }));
     let mut digest = trim(lines);
-    digest.decided = facts.decided.iter().map(decided_line).collect();
+    digest.decided = facts
+        .decided
+        .iter()
+        .take(MAX_DECIDED)
+        .map(decided_line)
+        .collect();
+    let rest = facts.decided.len().saturating_sub(MAX_DECIDED);
+    if rest > 0 {
+        digest.decided.push(format!(
+            "... and {rest} more decided for you: headwork digest"
+        ));
+    }
     digest
 }
 
 fn decided_line(decided: &DecidedFact) -> String {
-    let (what, undo) = if decided.fallback == "accept" {
-        ("dropped", "tell the lead to fix it anyway")
-    } else {
-        ("kept", "tell the lead to leave it, or reopen the finding")
+    let (what, undo) = match decided.fallback {
+        UnsettledFallback::Accept => ("dropped", "tell the lead to fix it anyway"),
+        UnsettledFallback::Keep => ("kept", "tell the lead to leave it, or reopen the finding"),
     };
     format!(
         "review {} of {}: {what} finding {} ({}) after {}m with no answer; to reverse: {undo}",
@@ -497,7 +526,7 @@ mod tests {
             lead: "demo-lead".to_owned(),
             finding: 3,
             summary: "The cache never expires".to_owned(),
-            fallback: "keep".to_owned(),
+            fallback: UnsettledFallback::Keep,
             waited_min: 60,
         });
         let digest = build(&given);
@@ -515,11 +544,44 @@ mod tests {
             text.contains("to reverse: tell the lead to leave it, or reopen the finding"),
             "{text}"
         );
-        given.decided[0].fallback = "accept".to_owned();
+        given.decided[0].fallback = UnsettledFallback::Accept;
         let text = build(&given).render();
         assert!(
             text.contains("dropped finding 3") && text.contains("fix it anyway"),
             "{text}"
+        );
+    }
+
+    #[test]
+    fn many_decisions_are_capped_and_give_way_to_needs_you_lines_in_a_small_room() {
+        let mut given = facts();
+        given.asks.push(ask(1, Some("demo-a"), "Pick one", 60));
+        for finding in 1..=7 {
+            given.decided.push(DecidedFact {
+                review: 1,
+                lead: "demo-lead".to_owned(),
+                finding,
+                summary: "wrong layer".to_owned(),
+                fallback: UnsettledFallback::Keep,
+                waited_min: 60,
+            });
+        }
+        let digest = build(&given);
+        assert_eq!(digest.decided.len(), MAX_DECIDED + 1, "four and a count");
+        assert!(
+            digest.decided[MAX_DECIDED].contains("3 more"),
+            "{:?}",
+            digest.decided
+        );
+        let room = digest.lines.iter().map(String::len).sum::<usize>() + 80;
+        let text = digest.render_within(room);
+        assert!(
+            text.contains("ask 1 demo-a"),
+            "the Needs you line stays: {text}"
+        );
+        assert!(
+            text.contains("decision(s) made for you"),
+            "the decisions shrink to a count: {text}"
         );
     }
 

@@ -4250,18 +4250,40 @@ mod review_part_failure {
     }
 
     fn asking_review(w: &mut World) -> (Task, ReviewRow) {
-        let (lead, review, _) = running_review(w);
+        asking_review_with(w, 1)
+    }
+
+    fn asking_review_with(w: &mut World, findings: u32) -> (Task, ReviewRow) {
+        let (lead, review, part) = running_review(w);
+        for number in 1..=findings {
+            sql(
+                w,
+                &format!(
+                    concat!(
+                        "INSERT INTO review_findings (review_id, round, node, severity, summary, scenario, resolution) ",
+                        "VALUES ({}, 1, 'design', 'important', 'wrong layer {}', 'it breaks', 'asked')"
+                    ),
+                    review.id, number
+                ),
+            );
+        }
+        sql(w, "UPDATE reviews SET state = 'asking'");
+        let session = w.store.session_of(part.id).unwrap().unwrap();
         sql(
             w,
             &format!(
                 concat!(
-                    "INSERT INTO review_findings (review_id, round, node, severity, summary, scenario, resolution) ",
-                    "VALUES ({}, 1, 'design', 'important', 'wrong layer', 'it breaks', 'asked')"
+                    "INSERT INTO asks (task_id, session_id, kind, question, options, state, created_at) ",
+                    "VALUES ({}, '{}', 'question', 'Finding 1: keep it?', '[]', 'open', ",
+                    "strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-90 minutes'))"
                 ),
-                review.id
+                part.id.0, session.id
             ),
         );
-        sql(w, "UPDATE reviews SET state = 'asking'");
+        sql(
+            w,
+            "UPDATE tasks SET state = 'needs_user' WHERE kind = 'review'",
+        );
         (lead.clone(), review_of(w, &lead))
     }
 
@@ -4269,32 +4291,51 @@ mod review_part_failure {
         w.store.review_findings(review.id).unwrap()[0].resolution
     }
 
+    fn ask_state(w: &World) -> String {
+        let db = rusqlite::Connection::open(w.home.store_path()).unwrap();
+        db.query_row("SELECT state FROM asks", [], |row| row.get(0))
+            .unwrap()
+    }
+
     #[test]
     fn an_unanswered_dispute_keeps_the_finding_after_the_timeout_and_the_digest_says_so() {
         let mut w = world_extra(true, 10, REVIEWS);
         let (lead, review) = asking_review(&mut w);
-
-        age_review(&w, 30);
+        sql(
+            &w,
+            "UPDATE asks SET created_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-30 minutes')",
+        );
+        age_review(&w, 600);
         let report = run_tick(&mut w);
         assert_eq!(
             resolution_of_first(&w, &review),
             Some(Resolution::Asked),
-            "inside the timeout nothing moves: {:?}",
+            "the ask is young, however old the review: {:?}",
             report.lines
         );
 
-        age_review(&w, 90);
+        sql(
+            &w,
+            "UPDATE asks SET created_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-90 minutes')",
+        );
+        age_review(&w, 1);
         let report = run_tick(&mut w);
         assert_eq!(
             resolution_of_first(&w, &review),
             Some(Resolution::UserKept),
-            "the finding is kept: {:?}",
+            "the ask is old, however young the review: {:?}",
             report.lines
         );
         assert_eq!(
             review_of(&w, &lead).state,
             ReviewState::Delivered,
             "the lead has it to fix"
+        );
+        assert_eq!(ask_state(&w), "answered", "the ask is answered");
+        assert_eq!(
+            w.store.task(review.part_id.unwrap()).unwrap().state,
+            TaskState::Working,
+            "the reviewer part is no longer waiting on the user"
         );
         assert!(
             report
@@ -4305,24 +4346,40 @@ mod review_part_failure {
             "{:?}",
             report.lines
         );
-        assert_eq!(count(&w, "finding"), 1, "logged once");
+        assert_eq!(count(&w, "review-unsettled"), 1, "logged once");
         let text = headwork::ops::digest::digest(&w.store, &w.config)
             .unwrap()
             .render();
         assert!(
             text.contains(
                 "Decided for you
-- review 1 of demo-plan: kept finding 1 (wrong layer)"
+- review 1 of demo-plan: kept finding 1 (wrong layer 1)"
             ) && text.contains("to reverse"),
             "{text}"
         );
 
         run_tick(&mut w);
         assert_eq!(
-            count(&w, "finding"),
+            count(&w, "review-unsettled"),
             1,
             "a second tick decides nothing more"
         );
+    }
+
+    #[test]
+    fn every_asked_finding_gets_its_own_decision() {
+        let mut w = world_extra(true, 10, REVIEWS);
+        let (_, review) = asking_review_with(&mut w, 3);
+        run_tick(&mut w);
+        let resolutions: Vec<_> = w
+            .store
+            .review_findings(review.id)
+            .unwrap()
+            .iter()
+            .map(|row| row.resolution)
+            .collect();
+        assert_eq!(resolutions, vec![Some(Resolution::UserKept); 3]);
+        assert_eq!(count(&w, "review-unsettled"), 3, "one event per finding");
     }
 
     #[test]
@@ -4334,7 +4391,6 @@ unsettled_timeout_min = 10
         );
         let mut w = world_extra(true, 10, &extra);
         let (_, review) = asking_review(&mut w);
-        age_review(&w, 15);
         run_tick(&mut w);
         assert_eq!(
             resolution_of_first(&w, &review),
@@ -4350,15 +4406,14 @@ unsettled_timeout_min = 10
         );
         let mut w = world_extra(true, 10, &off);
         let (_, review) = asking_review(&mut w);
-        age_review(&w, 600);
         run_tick(&mut w);
         assert_eq!(resolution_of_first(&w, &review), Some(Resolution::Asked));
 
         let mut w = world_extra(false, 10, REVIEWS);
         let (_, review) = asking_review(&mut w);
-        age_review(&w, 600);
         let report = run_tick(&mut w);
         assert_eq!(resolution_of_first(&w, &review), Some(Resolution::Asked));
+        assert_eq!(ask_state(&w), "open", "shadow touches nothing");
         assert!(
             report.lines.iter().any(
                 |line| line.rule == FindingId::ReviewUnsettled && line.status == Status::Shadow
