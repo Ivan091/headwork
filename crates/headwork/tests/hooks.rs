@@ -5697,6 +5697,29 @@ no open questions remain
     )
     .unwrap();
     assert_eq!(w.pre("AskUserQuestion", &ask()).exit, 0, "no such heading");
+    std::fs::write(
+        notes.join("report.md"),
+        "# Report
+
+## Open questions
+
+Q1?
+",
+    )
+    .unwrap();
+    std::fs::write(
+        w.home.brief_path(&w.task.name),
+        "# Task
+
+Do the thing.
+",
+    )
+    .unwrap();
+    assert_eq!(
+        w.pre("AskUserQuestion", &ask()).exit,
+        0,
+        "no Writes path in the brief"
+    );
 }
 
 #[test]
