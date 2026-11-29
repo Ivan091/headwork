@@ -13,10 +13,12 @@
 - `review_deliver` numbers the findings that go on; send them to `{parent}` with `SendMessage`, then wait. It answers
   with `review_resolve` and tells you. The findings it lists under `listed` (below the severity floor or over a cap) go
   in the same message as a plain list for information only: they need no answer and are never resolved.
-- Re-check all the answers of one `review_resolve` call with one fresh subagent, never one per finding: give it every
-  finding, its answer and `git diff` of the new commit, and ask for one verdict each, judged on its own (a fix is
-  accepted or rejected, a dispute accepted or kept, each with a one-sentence evidence note). With a single answer, give
-  it just that one. Then record the verdicts of the whole batch in one call with `review_verdict` (`fix` accepted or rejected, `dispute` accepted or kept, each with a note); headwork
+- Re-check the answers of one `review_resolve` call with one fresh subagent, never one per finding: give it the
+  findings, their answers and `git diff` of the new commit, and ask for one verdict each, judged on its own (a fix is
+  accepted or rejected, a dispute accepted or kept, each with a one-sentence evidence note). With more than 8 answers,
+  group them by file and use one subagent per group. If a result misses a finding, re-run only for the missing ones;
+  never fill a verdict by hand. Record the verdicts of the whole call in one `review_verdict` (`fix` or `dispute`,
+  each with a note); headwork
   applies the level's dispute rule and says what comes next: tell `{parent}` what is left, run the next round, or ask
   the user about unsettled disputes in one `AskUserQuestion` headed `Dispute`, one question per finding starting
   `Finding <id>:`, with the options "Keep the finding" and "Drop it".
