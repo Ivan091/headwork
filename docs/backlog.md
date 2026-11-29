@@ -355,10 +355,10 @@ a cancel reason is never exported, so only its line count is checked.
   refused: the item is not open, or the orchestrator gave no reason), then cancel the item. A close that fails after
   the drop leaves the item blocked as `task_lost`; cancelling it again finishes the job.
 - **Digest** (section 8): blocked items with the reason `decision`, `task_lost`, `partial` or `dep_cancelled` show as
-  `blocked #<id> (<reason>): <text> - <note>` after the dated items, and are in the drawer's "Waiting on you"; `depends`
+  `blocked #<id> (<reason>): <text> - <note>` after the dated items, and are in the digest's "Needs you"; `depends`
   and `event` blocks wait on something else and do not.
-- **Drawer**: every row carries its status chip (a blocked one with its reason and note), and a status filter beside the
-  project and owner filters.
+- **Backlog tab**: the dashboard lists the ideas (status `backlog`) with project, owner and stage filters, an Add idea box
+  and Analyze, Start and Cancel per row and for a selection (`docs/dashboard.md`, section 7d); the old drawer is gone.
 
 ## 11. Dependencies and epics (P3)
 

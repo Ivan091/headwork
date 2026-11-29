@@ -14,7 +14,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use anyhow::{Context, Result, anyhow, bail};
-use headwork_core::backlog::{BacklogItem, BacklogOwner, ItemStatus};
+use headwork_core::backlog::{BacklogItem, BacklogOwner, BacklogStatus, ItemStatus};
 use headwork_core::digest::waiting_items;
 use headwork_core::graph::{Edge, Node, Shape, task_node};
 use headwork_store::{
@@ -94,6 +94,11 @@ pub const ASSETS: &[Asset] = &[
         path: "/vendor/cytoscape-fcose.js",
         content_type: "text/javascript; charset=utf-8",
         body: include_str!("../../../../dash/vendor/cytoscape-fcose.js"),
+    },
+    Asset {
+        path: "/backlog.js",
+        content_type: "text/javascript; charset=utf-8",
+        body: include_str!("../../../../dash/backlog.js"),
     },
     Asset {
         path: "/kanban.js",
@@ -557,6 +562,10 @@ pub struct BacklogAnswer {
     pub items: Vec<BacklogItem>,
     /// The open items waiting on the user, by the digest's rule.
     pub waiting: Vec<i64>,
+    /// The ids among the `backlog` items whose analysis was logged (the Backlog tab's `analyzed` badge and filter).
+    pub analyzed: Vec<i64>,
+    /// The ids among the `backlog` items a start accepts: analyzed, an epic's child or the user's own (the tab's Start).
+    pub startable: Vec<i64>,
     /// The store's date, for the page's "not before" and "overdue" marks.
     pub today: String,
 }
@@ -575,9 +584,24 @@ fn backlog_answer(db: &Path, query: &BacklogQuery) -> Result<BacklogAnswer> {
         statuses: query.statuses.clone(),
         ..BacklogFilter::default()
     })?;
+    let mut analyzed = Vec::new();
+    let mut startable = Vec::new();
+    for item in items
+        .iter()
+        .filter(|item| item.draft.status == BacklogStatus::Backlog)
+    {
+        if store.analysis_logged(item.id)? {
+            analyzed.push(item.id);
+        }
+        if store.item_analyzed(item.id)? {
+            startable.push(item.id);
+        }
+    }
     Ok(BacklogAnswer {
         items,
         waiting,
+        analyzed,
+        startable,
         today: today.to_string(),
     })
 }
@@ -1702,7 +1726,7 @@ mod tests {
         )
         .items
         .remove(0);
-        draft.status = headwork_core::backlog::BacklogStatus::Backlog;
+        draft.status = BacklogStatus::Backlog;
         let item = store.add_backlog_item(&draft, Actor::User).unwrap();
         store
             .move_backlog_item(
@@ -1911,6 +1935,10 @@ mod tests {
     }
 
     #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one store, built once, read after each change"
+    )]
     fn the_backlog_answer_holds_items_waiting_ids_and_today() {
         use headwork_core::backlog::BacklogStatus;
         let dir = tempfile::tempdir().unwrap();
@@ -1975,6 +2003,51 @@ mod tests {
         assert_eq!(body["items"].as_array().unwrap().len(), 2, "open only");
         assert_eq!(body["waiting"], serde_json::json!([mine.id]), "waiting");
         assert_eq!(body["today"].as_str().unwrap().len(), 10, "today");
+        assert_eq!(
+            body["analyzed"],
+            serde_json::json!([]),
+            "no analysis logged yet"
+        );
+        assert_eq!(
+            body["startable"],
+            serde_json::json!([mine.id]),
+            "the user's own item is startable"
+        );
+        let conn = rusqlite::Connection::open(&db).unwrap();
+        let built = body["items"][1]["id"].as_i64().unwrap();
+        conn.execute(
+            "INSERT INTO events (at, actor, type, data) VALUES ('2026-11-29T00:00:00Z', 'user', 'backlog-moved', ?1)",
+            [serde_json::json!({"item": built, "kind": "analysis"}).to_string()],
+        )
+        .unwrap();
+        let again = answer(&db, &Route::Backlog(BacklogQuery::default()));
+        let body: serde_json::Value = serde_json::from_slice(&again.body).unwrap();
+        assert_eq!(
+            body["analyzed"],
+            serde_json::json!([built]),
+            "an analysis event marks the agent item"
+        );
+        assert_eq!(
+            body["startable"],
+            serde_json::json!([mine.id, built]),
+            "and makes it startable"
+        );
+        conn.execute(
+            "UPDATE backlog_items SET parent_id = ?1 WHERE id = ?2",
+            [mine.id, built],
+        )
+        .unwrap();
+        let again = answer(&db, &Route::Backlog(BacklogQuery::default()));
+        let body: serde_json::Value = serde_json::from_slice(&again.body).unwrap();
+        assert_eq!(
+            body["items"][1]["parent"], mine.id,
+            "the child names its epic"
+        );
+        assert_eq!(
+            body["analyzed"],
+            serde_json::json!([built]),
+            "analysis stays logged"
+        );
         assert_eq!(body["items"][0]["text"], "decide <b>this</b>", "text");
         assert_eq!(body["items"][0]["status"], "backlog", "status");
         let every = answer(
@@ -2093,7 +2166,7 @@ mod tests {
                         section: None,
                         text: text.to_owned(),
                         notes: Vec::new(),
-                        status: headwork_core::backlog::BacklogStatus::Backlog,
+                        status: BacklogStatus::Backlog,
                         owner: BacklogOwner::User,
                         added: None,
                         not_before: None,
@@ -2233,7 +2306,7 @@ mod tests {
                     section: None,
                     text: "wanted".to_owned(),
                     notes: Vec::new(),
-                    status: headwork_core::backlog::BacklogStatus::Backlog,
+                    status: BacklogStatus::Backlog,
                     owner: BacklogOwner::User,
                     added: None,
                     not_before: None,

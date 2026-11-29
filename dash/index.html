@@ -11,7 +11,7 @@
 <body>
 <header>
   <strong class="brand">headwork</strong>
-  <span id="views"><button id="view-graph" type="button" class="on">graph</button><button id="view-board" type="button">board</button><button id="view-history" type="button">history</button></span>
+  <span id="views"><button id="view-graph" type="button" class="on">graph</button><button id="view-backlog" type="button">backlog</button><button id="view-board" type="button">board</button><button id="view-history" type="button">history</button></span>
   <select id="scope" title="which tasks">
     <option value="live">live</option>
     <option value="all">all tasks</option>
@@ -37,16 +37,15 @@
   <button id="legend-toggle" type="button" aria-expanded="false" aria-controls="legend" title="what the colours, shapes, edges and badges mean">legend</button>
   <button id="unfocus" type="button" hidden>show all</button>
   <button id="gates-toggle" type="button" aria-expanded="false" aria-controls="gates" title="the machine-wide cpu and gpu slots">slots</button>
-  <button id="backlog-toggle" type="button" aria-expanded="false" aria-controls="backlog" title="the backlog: open items and what waits on you">backlog</button>
   <span id="status" role="status"></span>
 </header>
 <main>
   <div id="graph"></div>
+  <div id="backlog-tab" aria-label="backlog"></div>
   <div id="board" aria-label="kanban board"></div>
   <div id="history" aria-label="history of finished items"></div>
   <aside id="gates" aria-label="gate slots" hidden></aside>
   <aside id="legend" hidden aria-label="legend"></aside>
-  <aside id="backlog" aria-label="backlog" hidden></aside>
   <aside id="panel" hidden>
     <div class="panel-head">
       <h2 id="panel-title"></h2>
@@ -78,6 +77,7 @@
 <script src="/vendor/cytoscape-fcose.js"></script>
 <script src="/untangle.js"></script>
 <script src="/app.js"></script>
+<script src="/backlog.js"></script>
 <script src="/kanban.js"></script>
 <script src="/history.js"></script>
 </body>

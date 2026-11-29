@@ -586,10 +586,15 @@ pub(crate) fn item_analyzed(conn: &Connection, item: &BacklogItem) -> Result<boo
     if item.parent.is_some() || item.draft.owner == BacklogOwner::User {
         return Ok(true);
     }
+    analysis_logged(conn, item.id)
+}
+
+/// Whether a `backlog-moved` event of kind `analysis` is logged for item `id`: it was analyzed, whoever owns it.
+pub(crate) fn analysis_logged(conn: &Connection, id: i64) -> Result<bool, StoreError> {
     Ok(conn.query_row(
         "SELECT EXISTS (SELECT 1 FROM events WHERE type = ?1 AND json_valid(data)
          AND json_extract(data, '$.item') = ?2 AND json_extract(data, '$.kind') = ?3)",
-        params![EVENT_BACKLOG_MOVED, item.id, kind_word(MoveKind::Analysis)],
+        params![EVENT_BACKLOG_MOVED, id, kind_word(MoveKind::Analysis)],
         |row| row.get(0),
     )?)
 }
@@ -1695,6 +1700,16 @@ impl Store {
     /// Returns [`StoreError::UnknownBacklogItem`] when there is none, or a read error.
     pub fn item_analyzed(&self, item: i64) -> Result<bool, StoreError> {
         item_analyzed(&self.conn, &load(&self.conn, item)?)
+    }
+
+    /// Whether an analysis of `item` was logged (a move of kind `analysis`), unlike [`Self::item_analyzed`], which also
+    /// holds for an epic's child and the user's own item.
+    ///
+    /// # Errors
+    ///
+    /// Returns a read error.
+    pub fn analysis_logged(&self, item: i64) -> Result<bool, StoreError> {
+        analysis_logged(&self.conn, item)
     }
 
     /// Whether `item` is blocked now by an analysis: blocked, and the newest `backlog-moved` event into a block is of kind

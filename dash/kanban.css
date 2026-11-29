@@ -6,7 +6,6 @@ body[data-view="board"] #fit,
 body[data-view="board"] #legend-toggle,
 body[data-view="board"] #unfocus,
 body[data-view="board"] #gates-toggle,
-body[data-view="board"] #backlog-toggle,
 body[data-view="board"] header label,
 body[data-view="board"] #focus,
 body[data-view="board"] #replay-task {

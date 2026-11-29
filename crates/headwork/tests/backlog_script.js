@@ -1,0 +1,222 @@
+"use strict";
+
+const fs = require("fs");
+const vm = require("vm");
+
+class Element {
+  constructor(tag) {
+    this.tag = tag;
+    this.tagName = tag.toUpperCase();
+    this.children = [];
+    this.handlers = {};
+    this.className = "";
+    this.textContent = "";
+    this.dataset = {};
+    this.value = "";
+    this.type = "";
+    this.checked = false;
+    this.options = [];
+    this.classList = { toggle() {}, add() {} };
+  }
+
+  append(...nodes) {
+    this.children.push(...nodes);
+  }
+
+  replaceChildren(...nodes) {
+    this.children = nodes;
+  }
+
+  addEventListener(name, handler) {
+    this.handlers[name] = handler;
+  }
+
+  querySelector() {
+    return new Element("input");
+  }
+
+  click() {
+    this.handlers.click({ stopPropagation() {}, preventDefault() {} });
+  }
+
+  walk(visit) {
+    visit(this);
+    this.children.forEach((child) => child.walk(visit));
+  }
+}
+
+const readonly = process.argv[3] === "readonly";
+const elements = {};
+const posted = [];
+const state = {
+  replies: {},
+  confirm: true,
+  served: { items: [], analyzed: [], startable: [], today: "2026-11-29" },
+};
+const sandbox = {
+  document: {
+    getElementById: (id) => (elements[id] = elements[id] || new Element("div")),
+    createElement: (tag) => new Element(tag),
+    body: { dataset: {} },
+    addEventListener() {},
+    activeElement: null,
+  },
+  window: {
+    headworkCanWrite: () => !readonly,
+    headworkWrite: async (path, body) => {
+      posted.push({ path, body });
+      return state.replies[path] || { status: 200, body: {} };
+    },
+    confirm: () => state.confirm,
+  },
+  fetch: async () => ({ ok: true, json: async () => state.served }),
+  setInterval: () => 0,
+  clearInterval() {},
+  console,
+};
+sandbox.window.window = sandbox.window;
+elements.project = new Element("select");
+elements.project.options = [{ value: "" }, { value: "demo" }, { value: "other" }];
+vm.runInNewContext(fs.readFileSync(process.argv[2], "utf8"), sandbox);
+const probe = sandbox.window.backlogProbe;
+const root = elements["backlog-tab"];
+
+const idea = (id, extra) => ({
+  id,
+  status: "backlog",
+  kind: "item",
+  project: "demo",
+  owner: "agent",
+  text: "idea " + id,
+  notes: [],
+  parent: null,
+  ...extra,
+});
+const find = (predicate) => {
+  const found = [];
+  root.walk((node) => {
+    if (predicate(node)) {
+      found.push(node);
+    }
+  });
+  return found;
+};
+const acts = (prefix) => find((node) => node.className === "bl-act" && node.textContent.startsWith(prefix));
+const rows = () => find((node) => node.className.startsWith("bl-row")).length;
+const messages = () => find((node) => node.className.startsWith("bl-msg")).map((node) => node.textContent);
+const textBox = () => find((node) => node.tag === "input" && node.placeholder === "Add an idea")[0];
+const settle = async () => {
+  for (let turn = 0; turn < 8; turn += 1) {
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+};
+const serve = (items, analyzed, startable) => {
+  state.served = { items, analyzed, startable, today: "2026-11-29" };
+  probe.setData(state.served);
+  posted.length = 0;
+  probe.selected.clear();
+  probe.render();
+};
+const checkRow = (index) => {
+  const box = find((node) => node.tag === "input" && node.type === "checkbox" && node.title.startsWith("select #"))[index];
+  box.checked = true;
+  box.handlers.change();
+};
+
+(async () => {
+  const results = {};
+  serve(
+    [idea(1), idea(2), idea(3, { owner: "user" }), idea(4, { status: "done" }), idea(5, { parent: 9 }), idea(6)],
+    [2],
+    [2, 3]
+  );
+  results.rows = rows();
+  results.analyzeButtons = acts("Analyze").length;
+  results.startButtons = acts("Start").length;
+  results.analyzedBadges = find((node) => node.className === "chip analyzed").length;
+
+  if (readonly) {
+    console.log(JSON.stringify(results));
+    return;
+  }
+
+  probe.filter.stage = "analyzed";
+  probe.render();
+  results.analyzedOnly = rows();
+  probe.filter.stage = "new";
+  probe.render();
+  results.notAnalyzed = rows();
+  probe.filter.stage = "";
+  probe.filter.text = "idea 3";
+  probe.render();
+  results.textMatch = rows();
+  probe.filter.text = "";
+  probe.filter.owner = "user";
+  probe.render();
+  results.ownerMatch = rows();
+  probe.filter.owner = "";
+  probe.render();
+
+  acts("Start")[0].click();
+  await settle();
+  results.startPosted = posted.slice();
+  results.startMessages = messages();
+
+  serve([idea(1), idea(2)], [], [2]);
+  acts("Cancel")[0].click();
+  await settle();
+  results.cancelPosted = posted.slice();
+  state.confirm = false;
+  posted.length = 0;
+  acts("Cancel")[0].click();
+  await settle();
+  results.cancelDeclined = posted.length;
+  state.confirm = true;
+
+  serve([idea(1), idea(2), idea(3, { owner: "user" })], [2], [2, 3]);
+  checkRow(0);
+  checkRow(2);
+  probe.render();
+  results.selectionButtons = acts("").map((node) => node.textContent).filter((text) => text.endsWith("selected"));
+  acts("Analyze selected")[0].click();
+  await settle();
+  results.analyzeSelectedPosted = posted.slice();
+
+  state.replies["/api/items/analyze"] = {
+    status: 409,
+    body: { results: [{ item: 1, refused: "owner is user" }] },
+  };
+  serve([idea(1)], [], []);
+  acts("Analyze")[0].click();
+  await settle();
+  results.refusedReason = find((node) => node.className.startsWith("bl-msg")).map((node) => node.textContent);
+  delete state.replies["/api/items/analyze"];
+
+  serve([idea(2), idea(3), idea(4)], [], [2, 3, 4]);
+  state.replies["/api/items/3/start"] = { status: 409, body: { error: "belongs to epic" } };
+  checkRow(0);
+  checkRow(1);
+  checkRow(2);
+  probe.render();
+  acts("Start selected")[0].click();
+  await settle();
+  results.startSelectedPosted = posted.map((one) => one.path);
+  results.startSelectedMessage = messages();
+  delete state.replies["/api/items/3/start"];
+
+  serve([], [], []);
+  results.emptyProjects = find((node) => node.tag === "select" && node.title === "project").map((node) => node.children.length);
+  textBox().value = "first idea";
+  textBox().handlers.input();
+  state.replies["/api/items"] = { status: 409, body: { error: "no such project" } };
+  find((node) => node.className === "bl-add")[0].handlers.submit({ preventDefault() {} });
+  await settle();
+  results.addFailed = { posted: posted.slice(), kept: textBox().value, messages: messages() };
+  state.replies["/api/items"] = { status: 200, body: {} };
+  posted.length = 0;
+  find((node) => node.className === "bl-add")[0].handlers.submit({ preventDefault() {} });
+  await settle();
+  results.addDone = { posted: posted.slice(), kept: textBox().value, messages: messages() };
+
+  console.log(JSON.stringify(results));
+})();
