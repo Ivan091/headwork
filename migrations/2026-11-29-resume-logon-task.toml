@@ -9,4 +9,6 @@ check = "schtasks /Query /TN \"headwork resume\""
 
 [[step]]
 kind = "user"
-say = "Create the logon task once (the command `headwork park` prints at its end): schtasks /Create /SC ONLOGON /DELAY 0001:00 /RU \"%USERNAME%\" /TN \"headwork resume\" /TR \"\\\"<path to headwork.exe>\\\" resume --logon --wait 180\" /F"
+say = """Create the logon task once (the command `headwork park` prints at its end):
+schtasks /Create /SC ONLOGON /DELAY 0001:00 /RU "%USERNAME%" /TN "headwork resume"
+/TR "\\"<path to headwork.exe>\\" resume --logon --wait 180" /F"""
