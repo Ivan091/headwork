@@ -719,6 +719,14 @@ An item is **analyzed** (`Store::item_analyzed`, the guard fact `MoveFacts::anal
 user's own (`For you`: it is never analyzed, and the user starts it to say they work on it). Analyzed stays true for good:
 the event stays in the log, so a later, a text edit, a cancel and a reopen all keep it.
 
+### Stages as the orchestrator reads them (idea flow F6)
+
+The board's stages map onto the rows above: Backlog (ideas and parked items), Analyzing, Review (blocked `decision`),
+In progress, Done. The orchestrator rule: it adds the user's ideas with `backlog_add`, and analyzes (`backlog_analyze`) or
+starts one only on the user's word. When an analyzer calls `analysis_finish` and the item is blocked `decision` (Review),
+the orchestrator sends the user one `PushNotification` naming the item; the skills `headwork:grooming` and
+`headwork:planning` hold the steps, the rule keeps one line, as the hook limit leaves it little room.
+
 ### Why a move is made: `MoveVia`
 
 `BacklogMove::via` (builder `with_via`, default `Plain`) reaches the guard as `MoveFacts::via`:
