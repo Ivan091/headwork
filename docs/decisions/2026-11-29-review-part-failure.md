@@ -11,8 +11,11 @@ user start: the user ordered this review, the replacement continues it with the 
 it skips the `review-unrequested` check; a second respawn would hide a persistent fault (a broken launcher, a missing
 model), so after one the user decides. A part that is `queued`, `spawning`, `parking` or `parked` never counts as
 silent, since queue waits and parks are legitimate and must not cost a review its reviewer. The stall window
-(`[reviews] stall_after_min`, 30; 0 off) measures from the review's last node or event, not from the part's own state
-time. A silent part is respawned only under `[hooks] enforce`, because replacing it closes a pane; a dead one is
+(`[reviews] stall_after_min`, 30; 0 off) measures from the review's last node or event, and an `interrupted` part must
+also have been interrupted that long, so a reboot without a park does not spend the only respawn before resume brings the
+original back. Only a `failed` part is dead: a dropped, closing or closed one is the close path's, which cancels its
+review, and a tick between a drop and its close must not respawn a part the user dropped. The replacement's scope is
+built by the round start's own `target_of`, so a narrowed later round reviews only the fix commits. A silent part is respawned only under `[hooks] enforce`, because replacing it closes a pane; a dead one is
 corrective bookkeeping, like a spawn timeout, and runs in shadow mode too.
 
 Migration 0036 rebuilds `reviews` because SQLite cannot change a CHECK. `PRAGMA defer_foreign_keys = ON` does not help

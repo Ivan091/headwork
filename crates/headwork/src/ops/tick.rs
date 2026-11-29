@@ -1452,8 +1452,11 @@ impl<'b> Run<'_, 'b> {
     /// `review-failed` until the lead gets a newer review or ends.
     fn reviews(&mut self) -> Result<()> {
         let env = self.env();
-        let actions = super::review_watch::watch(self.store, env, self.enforce)?;
-        for action in actions {
+        let watched = super::review_watch::watch(self.store, env, self.enforce)?;
+        for (id, error) in &watched.errors {
+            self.error(&format!("review-watch:{id}"), None, error)?;
+        }
+        for action in watched.actions {
             let detail = serde_json::json!({
                 "review": action.review.id,
                 "part": action.part.name.to_string(),
@@ -1475,8 +1478,13 @@ impl<'b> Run<'_, 'b> {
                     self.tell_orchestrator(text)?;
                 }
                 super::review_watch::Outcome::Stalled => {
+                    let rule = if action.review.respawns == 0 {
+                        FindingId::ReviewRespawned
+                    } else {
+                        FindingId::ReviewFailed
+                    };
                     self.report.lines.push(Line {
-                        rule: FindingId::ReviewRespawned,
+                        rule,
                         task: Some(action.lead.name.to_string()),
                         status: Status::Shadow,
                         detail: detail.to_string(),

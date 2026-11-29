@@ -211,9 +211,10 @@ CREATE TABLE reviews (
     base_sha TEXT,
     head_sha TEXT,
     round INTEGER NOT NULL DEFAULT 1,
-    state TEXT NOT NULL CHECK (state IN ('requested', 'running', 'delivered', 'rechecking', 'asking', 'done', 'cancelled')),
+    state TEXT NOT NULL CHECK (state IN ('requested', 'running', 'delivered', 'rechecking', 'asking', 'done', 'cancelled', 'failed')),
     requested_at TEXT NOT NULL,
-    finished_at TEXT
+    finished_at TEXT,
+    respawns INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE review_nodes (
     review_id INTEGER NOT NULL REFERENCES reviews(id),
@@ -411,23 +412,25 @@ its part went `spawning` to `failed` (`launch-failed`): nothing tied a dead part
 waited on it. The tick stage `reviews` (after `parts`; `ops/review_watch.rs`) now looks at every open review that has a
 part:
 
-- The part is dead when its task is `failed`, `dropped`, `closing` or `closed`. Closing or dropping a part through the
-  lead or the user cancels its review first, so in practice a dead part is a `failed` one.
-- The part is silent when the review is `running` or `rechecking`, the part is `interrupted` (or `working` or
-  `needs_user` with no live session), and the review made no progress (the latest node start or finish, review event or,
-  failing those, its request) for `[reviews] stall_after_min` minutes (30; 0 never times out). A part that is `queued`,
-  `spawning`, `parking` or `parked` is never silent: queue waits and parks are legitimate.
+- The part is dead when its task is `failed`. A part the user or the lead dropped, or that is closing or closed, is
+  not dead: the close path cancels its review, and a tick between the drop and the close must not respawn it.
+- The part is silent when the review is `running` or `rechecking`, the part is `interrupted` for at least
+  `stall_after_min` minutes (so a reboot without a park does not spend the only respawn before resume brings the original
+  back) or `working` or `needs_user` with no live session, and the review made no progress (the latest node start or
+  finish, review event or, failing those, its request) for `[reviews] stall_after_min` minutes (30; 0 never times out). A
+  part that is `queued`, `spawning`, `parking` or `parked` is never silent: queue waits and parks are legitimate.
 
 The first time a part is dead or silent, the review is respawned: the old part is dropped and closed (a silent one;
 the review is let go of it first, so its close does not cancel the review), a new reviewer part for the same review
-starts on the next free slug (`<lead>-review-2`) in a fresh detached worktree at the pinned head, with the same brief
-(`fixes_only` in a later round), and `reviews.part_id` and `reviews.respawns` are updated (event `review-respawned`,
+starts on the next free slug (`<lead>-review-2`) in a fresh detached worktree at the pinned head, with the brief the
+round start builds (`target_of`: only the fix commits in a narrowed later round), and `reviews.part_id` and `reviews.respawns` are updated (event `review-respawned`,
 finding rule `review-respawned`). The review keeps its state, round, nodes and findings. It continues the review the user
 ordered, so it does not go through `review-unrequested`. Nodes the dead reviewer lead had running are forgotten, so the
 new one takes them again with `review_next`; finished nodes and findings stay.
 
 The second time, or when the replacement cannot start, the review moves to `failed` (trigger `fail`, event
-`review-fail`, `finished_at` set). One message goes to the implementing lead (typed into its live pane, else left in the
+`review-fail`, `finished_at` set); a dead part that still holds a session (an interrupted one) is then dropped and closed, so a resume
+never relaunches it on a finished review. One message goes to the implementing lead (typed into its live pane, else left in the
 event log) and to the orchestrator (a tick notice): "headwork: review N of LEAD failed: its reviewer part PART failed at
 launch after headwork had already replaced it once. The review is over; your `done` no longer waits on it. Ask the user whether to request a new review
 (`review <level>` in your tab) or go on without one." A standing finding `review-failed:<review id>` tells the user,

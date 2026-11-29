@@ -1,6 +1,6 @@
 //! A review whose reviewer part died or went silent (`docs/review-flows.md`, "When the reviewer part dies").
 //!
-//! The tick finds an open review whose part failed, was ended, or sits interrupted without node progress for
+//! The tick finds an open review whose part failed, or sits interrupted without node progress for
 //! `[reviews] stall_after_min`. The first time, the reviewer part is replaced by a new one for the same review: the
 //! review keeps its state, round, nodes and findings, and the replacement is not a new start by the user. The second
 //! time, or when the replacement cannot start, the review fails.
@@ -9,12 +9,13 @@ use std::path::Path;
 
 use anyhow::{Result, bail};
 use headwork_adapters::worktree::Worktrees;
-use headwork_core::review::{ReviewTarget, ReviewTrigger};
+use headwork_core::review::ReviewTrigger;
 use headwork_core::{ReviewState, TaskState};
 use headwork_store::{ReviewRow, Store, Task};
 
 use super::flows::load_flow;
 use super::review::{part_slug, spawn_reviewer};
+use super::review_loop::respawn_target;
 use super::{Env, close, park, slashed};
 
 /// Why a reviewer part is gone.
@@ -22,8 +23,6 @@ use super::{Env, close, park, slashed};
 pub enum Cause {
     /// The part's session never launched: the task is `failed`.
     LaunchFailed,
-    /// The part was dropped or closed while its review stayed open.
-    Ended,
     /// The part is interrupted or has no live session, and the review made no progress for the stall window.
     WentSilent,
 }
@@ -34,7 +33,6 @@ impl Cause {
     pub const fn phrase(self) -> &'static str {
         match self {
             Self::LaunchFailed => "failed at launch",
-            Self::Ended => "was ended",
             Self::WentSilent => "went silent",
         }
     }
@@ -84,7 +82,8 @@ pub fn failed_notice(action: &Action) -> String {
         }
     };
     format!(
-        "headwork: review {} of {} failed: its reviewer part {} {} {why}. The review is over; your `done` no longer          waits on it. Ask the user whether to request a new review (`review <level>` in your tab) or go on without one.",
+        "headwork: review {} of {} failed: its reviewer part {} {} {why}. The review is over; your `done` no longer \
+         waits on it. Ask the user whether to request a new review (`review <level>` in your tab) or go on without one.",
         action.review.id,
         action.lead.name,
         action.part.name,
@@ -92,45 +91,69 @@ pub fn failed_notice(action: &Action) -> String {
     )
 }
 
+/// What one look at the open reviews found and did.
+#[derive(Debug, Default)]
+pub struct Watched {
+    /// The reviews whose reviewer part is gone, with what was done.
+    pub actions: Vec<Action>,
+    /// A review the watch could not handle, with why; the others were handled all the same.
+    pub errors: Vec<(i64, String)>,
+}
+
 /// Looks at every open review with a reviewer part and replaces or fails the ones whose part is gone.
 ///
-/// A dead part (`failed`, `dropped`, `closing`, `closed`) is handled whatever `enforce` says, as a spawn timeout is. A
-/// stalled one is handled only when `enforce` is on; otherwise it is reported as [`Outcome::Stalled`].
+/// Only a `failed` part is dead: a dropped, closing or closed one belongs to the close path, which cancels its review. A
+/// dead part is handled whatever `enforce` says, as a spawn timeout is. A silent one is handled only when `enforce` is
+/// on; otherwise it is reported as [`Outcome::Stalled`]. One review's failure does not stop the others.
 ///
 /// # Errors
 ///
-/// Fails when the store fails.
-pub fn watch(store: &mut Store, env: &Env<'_>, enforce: bool) -> Result<Vec<Action>> {
-    let mut actions = Vec::new();
+/// Fails when the list of reviews cannot be read.
+pub fn watch(store: &mut Store, env: &Env<'_>, enforce: bool) -> Result<Watched> {
+    let mut watched = Watched::default();
     for review in store.reviews_with_part()? {
-        let Some(part_id) = review.part_id else {
-            continue;
-        };
-        let part = store.task(part_id)?;
-        let lead = store.task(review.task_id)?;
-        if matches!(
-            lead.state,
-            TaskState::Closing | TaskState::Closed | TaskState::Dropped
-        ) {
-            continue;
+        let id = review.id;
+        match inspect(store, env, review, enforce) {
+            Ok(Some(action)) => watched.actions.push(action),
+            Ok(None) => {}
+            Err(error) => watched.errors.push((id, format!("{error:#}"))),
         }
-        let Some(cause) = cause_of(store, env, &review, &part)? else {
-            continue;
-        };
-        let outcome = if cause == Cause::WentSilent && !enforce {
-            Outcome::Stalled
-        } else {
-            settle(store, env, &review, &lead, &part)?
-        };
-        actions.push(Action {
-            review,
-            lead,
-            part,
-            cause,
-            outcome,
-        });
     }
-    Ok(actions)
+    Ok(watched)
+}
+
+fn inspect(
+    store: &mut Store,
+    env: &Env<'_>,
+    review: ReviewRow,
+    enforce: bool,
+) -> Result<Option<Action>> {
+    let Some(part_id) = review.part_id else {
+        return Ok(None);
+    };
+    let part = store.task(part_id)?;
+    let lead = store.task(review.task_id)?;
+    if matches!(
+        lead.state,
+        TaskState::Closing | TaskState::Closed | TaskState::Dropped
+    ) {
+        return Ok(None);
+    }
+    let Some(cause) = cause_of(store, env, &review, &part)? else {
+        return Ok(None);
+    };
+    let outcome = if cause == Cause::WentSilent && !enforce {
+        Outcome::Stalled
+    } else {
+        settle(store, env, &review, &lead, &part)?
+    };
+    Ok(Some(Action {
+        review,
+        lead,
+        part,
+        cause,
+        outcome,
+    }))
 }
 
 fn cause_of(
@@ -139,12 +162,10 @@ fn cause_of(
     review: &ReviewRow,
     part: &Task,
 ) -> Result<Option<Cause>> {
+    let minutes = u64::from(env.config.reviews.stall_after_min);
     let silent = match part.state {
         TaskState::Failed => return Ok(Some(Cause::LaunchFailed)),
-        TaskState::Dropped | TaskState::Closing | TaskState::Closed => {
-            return Ok(Some(Cause::Ended));
-        }
-        TaskState::Interrupted => true,
+        TaskState::Interrupted => store.task_age_s(part.id)? >= minutes * 60,
         TaskState::Working | TaskState::NeedsUser => !store
             .session_of(part.id)?
             .as_ref()
@@ -154,16 +175,18 @@ fn cause_of(
         | TaskState::Parking
         | TaskState::Parked
         | TaskState::InReview
-        | TaskState::Merged => false,
+        | TaskState::Merged
+        | TaskState::Dropped
+        | TaskState::Closing
+        | TaskState::Closed => false,
     };
-    let minutes = env.config.reviews.stall_after_min;
     if !silent
         || minutes == 0
         || !matches!(review.state, ReviewState::Running | ReviewState::Rechecking)
     {
         return Ok(None);
     }
-    if store.review_idle_s(review.id)? >= u64::from(minutes) * 60 {
+    if store.review_idle_s(review.id)? >= minutes * 60 {
         Ok(Some(Cause::WentSilent))
     } else {
         Ok(None)
@@ -185,7 +208,23 @@ fn settle(
         }
     }
     store.move_review(review.id, ReviewTrigger::Fail, false, false, env.actor)?;
+    end_part(store, env, lead, part);
     Ok(Outcome::Failed { error })
+}
+
+/// Drops and closes a reviewer part that still holds a session, best effort: a part already ended or failed needs
+/// nothing, and a close that does not finish is left to the tick's closing stage.
+fn end_part(store: &mut Store, env: &Env<'_>, lead: &Task, part: &Task) {
+    let Ok(now) = store.task(part.id) else {
+        return;
+    };
+    if matches!(
+        now.state,
+        TaskState::Working | TaskState::NeedsUser | TaskState::Interrupted | TaskState::InReview
+    ) && store.drop_task(part.id, env.actor).is_ok()
+    {
+        close::close_dropped_part(store, env, lead.id, part.id).ok();
+    }
 }
 
 fn respawn(
@@ -197,24 +236,13 @@ fn respawn(
 ) -> Result<String> {
     let allowed = env.config.allowed_models(env.project(lead)?);
     let loaded = load_flow(env.home.root(), &review.flow, &allowed).map_err(anyhow::Error::msg)?;
-    let (Some(base), Some(head)) = (review.base_sha.clone(), review.head_sha.clone()) else {
+    let (Some(_), Some(head)) = (&review.base_sha, review.head_sha.clone()) else {
         bail!("review {} has no pinned commits", review.id);
     };
-    let (base, fixes_only) = match &review.round_base_sha {
-        Some(round_base) if review.round > 1 => (round_base.clone(), true),
-        Some(_) | None => (base, false),
-    };
-    let lead_dir = env.task_dir(lead)?;
     let worktrees = env.worktrees(lead)?;
     let old_dir = env.task_dir(old)?;
     store.release_review_part(review.id)?;
-    if matches!(
-        old.state,
-        TaskState::Working | TaskState::NeedsUser | TaskState::Interrupted | TaskState::InReview
-    ) && store.drop_task(old.id, env.actor).is_ok()
-    {
-        close::close_dropped_part(store, env, lead.id, old.id).ok();
-    }
+    end_part(store, env, lead, old);
     remove_checkout(&worktrees, &old_dir);
     let slug = part_slug(store, lead)?;
     let path = env.worktree_dir(lead, slug.as_str())?;
@@ -223,27 +251,21 @@ fn respawn(
         bail!("{path_text} exists already; remove it before the review can use it");
     }
     worktrees.add_detached(&path_text, &head)?;
-    let changed = worktrees
-        .changed_files(&lead_dir, &base, &head)
-        .unwrap_or_default();
-    let target = ReviewTarget {
-        kind: loaded.flow.target(),
-        base,
-        head,
-        worktree: path_text.clone(),
-        changed,
-        fixes_only,
-    };
-    match spawn_reviewer(store, env, lead, review, &loaded, &target, slug) {
-        Ok((part, _queue)) => {
-            store.record_review_respawn(review.id, part.id, env.actor)?;
-            Ok(part.name.to_string())
-        }
+    let spawned = respawn_target(store, env, lead, &path, review, &loaded)
+        .and_then(|target| spawn_reviewer(store, env, lead, review, &loaded, &target, slug));
+    let part = match spawned {
+        Ok((part, _queue)) => part,
         Err(error) => {
             worktrees.remove_detached(&path_text).ok();
-            Err(error)
+            return Err(error);
         }
+    };
+    if let Err(error) = store.record_review_respawn(review.id, part.id, env.actor) {
+        end_part(store, env, lead, &part);
+        worktrees.remove_detached(&path_text).ok();
+        return Err(error.into());
     }
+    Ok(part.name.to_string())
 }
 
 fn remove_checkout(worktrees: &Worktrees, dir: &Path) {
