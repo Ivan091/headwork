@@ -5717,7 +5717,7 @@ fn explorer_rules_reach_an_exploration_and_no_one_else() {
     let mut explorer = world_of("brief_writable = [\"@DIR@/notes\"]", "", false, "explore");
     let text = context(&explorer.start());
     assert!(
-        text.contains("## You explore: a report, your open questions, then the Backlog ask")
+        text.contains("## You explore: a report, then the Backlog ask")
             && !text.contains("You are a part of an exploration"),
         "{text}"
     );

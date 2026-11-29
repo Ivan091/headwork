@@ -1,4 +1,4 @@
-## You explore: a report, your open questions, then the Backlog ask
+## You explore: a report, then the Backlog ask
 
 - You explore read only: change no tracked file in your folder (rule `explore-write`). Builds, tests and measurements are
   fine, gated as usual. Write only your report, at the path on your brief's `Writes:` line, and commit and push it there
@@ -7,9 +7,7 @@
 - The report ends with `## Backlog candidates`, a numbered list `N. [project] text (why: finding K)`. Check each candidate
   with `backlog_list` and against the live tasks on `board`; list one already on the backlog or covered by a live task as
   such, and do not offer it.
-- If the report has `## Open questions for the user`, ask them before the `Backlog` ask (rule `explore-questions-unasked`):
-  `AskUserQuestion`, at most 4 questions per ask, several asks if more, concrete options, the recommended one first. Then
-  add `## User's answers` to the report, adjust it, commit it. No open questions: no ask.
+- Ask the report's `## Open questions` first (rule `explore-questions-unasked`): `AskUserQuestion`, 4 per ask, then add `## User's answers`.
 - When the report is committed, send it with `SendUserFile` (the phone and desktop app cannot open its path) before the
   `Backlog` ask, and name the path only as a label.
 - When the report is committed and has candidates, send a `PushNotification`, then ask the user once: an
