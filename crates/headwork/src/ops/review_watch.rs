@@ -13,7 +13,9 @@ use headwork_core::digest::DecidedFact;
 use headwork_core::lifecycle::Trigger;
 use headwork_core::review::ReviewTrigger;
 use headwork_core::{Resolution, ReviewState, TaskState, UnsettledFallback};
-use headwork_store::{AskId, EVENT_REVIEW_UNSETTLED, FindingRow, ReviewRow, Store, Task};
+use headwork_store::{
+    AskId, EVENT_REVIEW_UNSETTLED, FindingRow, ReviewRow, Store, StoreError, Task,
+};
 
 use super::flows::load_flow;
 use super::review::{part_slug, spawn_reviewer};
@@ -228,8 +230,14 @@ fn unsettle(
         });
         if enforce && decided {
             let fallback = env.config.reviews.unsettled_fallback;
-            answer_open_ask(store, env, &part, ask, waited_s / 60, fallback);
+            let failed = answer_open_ask(store, env, &part, ask, waited_s / 60, fallback);
             resolve_disputes(store, env, &part, &[])?;
+            if let Some(error) = failed {
+                bail!(
+                    "the ask of review {} could not be marked answered: {error}",
+                    review.id
+                );
+            }
         }
         return Ok(None);
     }
@@ -272,8 +280,8 @@ fn unsettle(
     }))
 }
 
-/// Marks the part's open ask answered with the fallback and takes the part out of `needs_user`; the reason it could not,
-/// when it could not.
+/// Takes the part out of `needs_user` and marks its open ask answered with the fallback, in that order, so a failure
+/// between the two leaves the ask open for the next tick to finish; the reason it could not, when it could not.
 fn answer_open_ask(
     store: &mut Store,
     env: &Env<'_>,
@@ -287,13 +295,12 @@ fn answer_open_ask(
         "headwork fallback after {waited_min} min: {}",
         fallback.as_str()
     );
-    store
-        .answer_ask(ask, &answer, env.actor)
-        .and_then(|()| {
-            store
-                .transition(part.id, &Trigger::AskAnswered, env.actor)
-                .map(drop)
-        })
+    let moved = match store.transition(part.id, &Trigger::AskAnswered, env.actor) {
+        Ok(_) | Err(StoreError::Refused { .. }) => Ok(()),
+        Err(error) => Err(error),
+    };
+    moved
+        .and_then(|()| store.answer_ask(ask, &answer, env.actor))
         .err()
         .map(|error| error.to_string())
 }
