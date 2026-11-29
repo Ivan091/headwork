@@ -451,6 +451,44 @@ mod tests {
     }
 
     #[test]
+    fn only_a_heading_names_open_questions() {
+        let table: &[(&str, bool)] = &[
+            (
+                "# R
+
+## Open questions for the user
+",
+                true,
+            ),
+            (
+                "# R
+
+### open question
+",
+                true,
+            ),
+            (
+                "# R
+
+no open questions remain
+",
+                false,
+            ),
+            (
+                "# R
+
+## Backlog candidates
+",
+                false,
+            ),
+            ("", false),
+        ];
+        for (report, want) in table {
+            assert_eq!(has_open_questions(report), *want, "{report}");
+        }
+    }
+
+    #[test]
     fn a_source_is_appended_once() {
         assert_eq!(
             with_source("Guard x.", Some("S:/Code/notes/r.md"), "headwork-audit"),
