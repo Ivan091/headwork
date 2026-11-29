@@ -2,31 +2,27 @@
 //! merge it while its dependencies are not done (`docs/decisions/2026-11-29-epic-integration-branch.md`, points 3 and 6).
 
 use super::shell::SimpleCommand;
-use super::{Decision, RuleId, Scope};
+use super::{Decision, EpicPr, RuleId, Scope};
 
-/// The refusal of a `gh pr merge` held back by `merge_hold`, or of a `gh pr create` that does not target `pr_base`.
+/// The refusal of a `gh pr merge` held back by the part's hold, or of a `gh pr create` that does not target its base.
 pub(super) fn check_epic_pr(scope: &Scope, command: &SimpleCommand) -> Option<Decision> {
     if command.program_name() != "gh" {
         return None;
     }
     let args: Vec<&str> = command.args().iter().map(String::as_str).collect();
-    if let ["pr", "merge" | "create", ..] = args.as_slice()
-        && let Some(error) = &scope.epic_unread
-    {
-        return Some(Decision::deny(
+    match (&scope.epic_pr, args.as_slice()) {
+        (EpicPr::Unread(error), ["pr", "merge" | "create", ..]) => Some(Decision::deny(
             RuleId::EpicMergeHold,
             format!("could not read the epic facts: {error}"),
-        ));
-    }
-    match args.as_slice() {
-        ["pr", "merge", ..] => scope.merge_hold.as_ref().map(|reason| {
+        )),
+        (EpicPr::Part { hold, .. }, ["pr", "merge", ..]) => hold.as_ref().map(|reason| {
             Decision::deny(
                 RuleId::EpicMergeHold,
                 format!("`gh pr merge` is held: {reason}"),
             )
         }),
-        ["pr", "create", rest @ ..] => {
-            let base = scope.pr_base.as_deref()?;
+        (EpicPr::Part { base, .. }, ["pr", "create", rest @ ..]) => {
+            let base = base.as_deref()?;
             (!names_base(rest, base)).then(|| {
                 Decision::deny(
                     RuleId::EpicMergeHold,

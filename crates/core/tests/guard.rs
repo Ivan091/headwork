@@ -3,7 +3,8 @@
 use headwork_core::guard::ask::{AskFacts, Precondition, Question, check_ask};
 use headwork_core::guard::stop::{MAX_BLOCKS, StopFacts, check_stop};
 use headwork_core::guard::{
-    DEFAULT_BRANCHES, Decision, GuardPath, Places, Scope, ToolCall, check_tool, repo_from_url,
+    DEFAULT_BRANCHES, Decision, EpicPr, GuardPath, Places, Scope, ToolCall, check_tool,
+    repo_from_url,
 };
 use headwork_core::{Role, RuleId, TaskState};
 
@@ -62,9 +63,7 @@ fn worker(branch: &str) -> Scope {
         orchestrator_repo_excludes: Vec::new(),
         reviewer: false,
         explorer: false,
-        merge_hold: None,
-        pr_base: None,
-        epic_unread: None,
+        epic_pr: EpicPr::NotEpic,
     }
 }
 
@@ -2314,8 +2313,10 @@ fn a_held_part_may_not_merge_and_must_open_its_pull_request_against_the_epic_bra
         Decision::Deny(verdict) => Some(verdict.rule),
     };
     let mut part = worker("sand");
-    part.merge_hold = Some("#3 waits on its dependency #2, not done yet".to_owned());
-    part.pr_base = Some("epic-7-x".to_owned());
+    part.epic_pr = EpicPr::Part {
+        base: Some("epic-7-x".to_owned()),
+        hold: Some("#3 waits on its dependency #2, not done yet".to_owned()),
+    };
     let held = Some(RuleId::EpicMergeHold);
     let table = [
         ("gh pr merge 5 --squash", held),
@@ -2331,7 +2332,7 @@ fn a_held_part_may_not_merge_and_must_open_its_pull_request_against_the_epic_bra
         assert_eq!(rule_of(&part, command), expected, "{command}");
     }
     let mut unread = worker("sand");
-    unread.epic_unread = Some("database is locked".to_owned());
+    unread.epic_pr = EpicPr::Unread("database is locked".to_owned());
     assert_eq!(rule_of(&unread, "gh pr merge 5 --squash"), held);
     assert_eq!(rule_of(&unread, "gh pr create --title t"), held);
     assert_eq!(rule_of(&unread, "gh pr view 5"), None);

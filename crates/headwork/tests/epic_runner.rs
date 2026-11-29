@@ -1193,7 +1193,7 @@ fn an_integration_epic_creates_its_branch_once_and_starts_parts_on_it() {
 }
 
 #[test]
-fn an_epic_with_a_part_done_before_its_branch_keeps_the_old_behaviour() {
+fn an_epic_with_a_part_done_by_hand_before_its_branch_still_gets_one() {
     let mut rig = integration_world();
     let epic = rig.epic("Old epic");
     let first = rig.child(epic, "First piece", &[]);
@@ -1202,10 +1202,10 @@ fn an_epic_with_a_part_done_before_its_branch_keeps_the_old_behaviour() {
     rig.store.move_backlog_item(first, &done).unwrap();
     let pumped = rig.pump();
     assert_eq!(started(&pumped).len(), 1, "{pumped:?}");
-    assert!(rig.store.epic_branch(epic).unwrap().is_none());
-    assert!(!rig.origin_has(&headwork_core::backlog::epic_branch_name(epic, "Old epic")));
+    assert!(rig.store.epic_branch(epic).unwrap().is_some());
+    assert!(rig.origin_has(&headwork_core::backlog::epic_branch_name(epic, "Old epic")));
     let task = rig.task_of(second).unwrap();
-    assert!(rig.store.task_base(task.id).unwrap().is_none());
+    assert!(rig.store.task_base(task.id).unwrap().is_some());
 }
 
 #[test]

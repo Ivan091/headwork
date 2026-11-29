@@ -8,11 +8,11 @@
 use anyhow::{Context, Result, anyhow, bail};
 use headwork_adapters::branches::SyncedBranch;
 use headwork_core::backlog::{
-    BacklogActor, BacklogDraft, BacklogItem, BacklogOwner, BacklogStatus, BlockReason, ChildBrief,
-    EpicLimits, EpicStep, INTEGRATION_REVIEW_REASON, ItemKind, ItemStatus, MoveVia, ReplanBrief,
-    ReplanTrigger, Target, becomes_integration, block_note_from_error, branch_section, child_brief,
-    child_refusal, child_slug, epic_branch_name, epic_step, replan_brief, replan_stuck_note,
-    runner_brief,
+    BacklogActor, BacklogDraft, BacklogItem, BacklogOwner, BacklogStatus, BlockReason,
+    BranchProgress, ChildBrief, EpicLimits, EpicStep, INTEGRATION_REVIEW_REASON, IntegrationFacts,
+    ItemKind, ItemStatus, MoveVia, ReplanBrief, ReplanTrigger, Target, becomes_integration,
+    block_note_from_error, branch_section, child_brief, child_refusal, child_slug,
+    epic_branch_name, epic_step, replan_brief, replan_stuck_note, runner_brief,
 };
 use headwork_core::flags::review_from_number;
 use headwork_core::{
@@ -176,12 +176,14 @@ fn run_epic(
         .ok()
         .and_then(|name| config.project(&name))
         .is_some_and(takes_integration);
-    let integration = becomes_integration(
-        config.epics.integration,
+    let integration = becomes_integration(&IntegrationFacts {
+        config_on: config.epics.integration,
         takes,
-        store.epic_branch(epic.id)?.is_some(),
-        store.epic_started_part(epic.id)?,
-    );
+        progress: BranchProgress::of(
+            store.epic_branch(epic.id)?.is_some(),
+            store.epic_started_part(epic.id)?,
+        ),
+    });
     for _ in 0..2 {
         let facts = store.epic_facts(epic.id, integration, |project, kind| {
             child_skip(config, &epic.draft.project, project, kind)
@@ -536,7 +538,8 @@ fn sync_epic_branch(
                 BacklogActor::Headwork,
                 env.actor,
                 true,
-            );
+            )
+            .with_via(MoveVia::EpicSync);
             match store.move_backlog_item(id, &block) {
                 Ok(_) => drop(export_after(store, env)),
                 Err(error) => log_error(

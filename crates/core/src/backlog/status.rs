@@ -352,6 +352,9 @@ pub enum MoveVia {
     /// is done and in review (`docs/decisions/2026-11-29-epic-integration-branch.md`, point 4). The claim and the link of
     /// the spawned task that follows both go through it.
     EarlyStart,
+    /// The epic runner blocks a child in the backlog for a decision because its epic branch could not take the default
+    /// branch (a merge conflict, `docs/decisions/2026-11-29-epic-integration-branch.md`, point 11).
+    EpicSync,
 }
 
 /// What kind of move the guard allowed.
@@ -685,6 +688,9 @@ fn decide(
         Target::Blocked { reason, note } if facts.via == MoveVia::Analysis => {
             analysis(from, *reason, note.as_ref(), actor, facts)
         }
+        Target::Blocked { reason, note } if facts.via == MoveVia::EpicSync => {
+            epic_sync_block(from, *reason, note.as_ref(), actor)
+        }
         Target::Blocked { reason, note } => {
             block(from, *reason, note.as_ref(), actor, facts.is_epic)
         }
@@ -886,6 +892,35 @@ fn analysis(
     ))
 }
 
+/// An item in the backlog is blocked for a decision because its epic branch could not take the default branch
+/// ([`MoveVia::EpicSync`]), headwork's only.
+fn epic_sync_block(
+    from: &BacklogStatus,
+    reason: BlockReason,
+    note: Option<&String>,
+    actor: BacklogActor,
+) -> Result<ItemMove, MoveRefusal> {
+    if actor != BacklogActor::Headwork
+        || *from != BacklogStatus::Backlog
+        || reason != BlockReason::Decision
+    {
+        return Err(not_allowed(
+            actor,
+            Some(from.kind()),
+            &Target::Blocked { reason, note: None },
+        ));
+    }
+    Ok(moved(
+        Some(ItemStatus::Backlog),
+        BacklogStatus::Blocked(Block {
+            reason,
+            note: note.cloned(),
+            before: ReturnTo::Backlog,
+        }),
+        MoveKind::Block,
+    ))
+}
+
 fn block(
     from: &BacklogStatus,
     reason: BlockReason,
@@ -1017,8 +1052,9 @@ fn start(
 
 /// Who may block an item for which reason, by the status it is blocked from. headwork blocks an in-progress item for a
 /// lost or partial task, and an in-progress epic, and only an epic, for `decision` (the epic runner's churn cap,
-/// `docs/backlog.md`, section 13); it blocks an item in the backlog for `depends`, `dep_cancelled` and, when the epic branch
-/// could not take the default branch, `decision`.
+/// `docs/backlog.md`, section 13); it blocks an item in the backlog for `depends` and `dep_cancelled` only. The one other
+/// block it makes, a backlog item for `decision` when its epic branch could not take the default branch, goes through
+/// [`MoveVia::EpicSync`], not through here.
 fn block_allowed(
     before: ReturnTo,
     reason: BlockReason,
@@ -1036,7 +1072,7 @@ fn block_allowed(
             matches!(reason, R::TaskLost | R::Partial) || (is_epic && reason == R::Decision)
         }
         (ReturnTo::Backlog, A::Headwork) => {
-            matches!(reason, R::Depends | R::DepCancelled) || (!is_epic && reason == R::Decision)
+            matches!(reason, R::Depends | R::DepCancelled)
         }
         (ReturnTo::Backlog, A::Explorer) => matches!(reason, R::Depends),
         (ReturnTo::InProgress, A::Explorer) | (ReturnTo::Backlog, A::Worker) => {

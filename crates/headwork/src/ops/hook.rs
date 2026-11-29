@@ -19,7 +19,7 @@ use headwork_core::guard::ask::{AskFacts, Precondition, Question, check_ask};
 use headwork_core::guard::grants::brief_grants;
 use headwork_core::guard::stop::{StopFacts, check_stop};
 use headwork_core::guard::{
-    ALLOW_HEADER, CLOSE_HEADER, DEFAULT_BRANCHES, Decision, GuardPath, Places, Scope,
+    ALLOW_HEADER, CLOSE_HEADER, DEFAULT_BRANCHES, Decision, EpicPr, GuardPath, Places, Scope,
     SimpleCommand, ToolCall, check_tool, commands, repo_from_url,
 };
 use headwork_core::lifecycle::{SessionFacts, Trigger};
@@ -705,46 +705,32 @@ fn task_facts(scope: &mut Scope, store: &Store, task: &Task, command: Option<&st
     scope.reviewer = task.kind == REVIEW_KIND;
     scope.explorer = task.kind == EXPLORE_KIND;
     if command.is_some_and(|command| command.contains("gh")) {
-        match epic_merge_facts(store, task) {
-            Ok(Some(EpicPr { base, hold })) => {
-                scope.pr_base = base;
-                scope.merge_hold = hold;
-            }
-            Ok(None) => {}
-            Err(error) => {
-                scope.epic_unread = Some(error.to_string());
-            }
-        }
+        scope.epic_pr =
+            epic_merge_facts(store, task).unwrap_or_else(|error| EpicPr::Unread(error.to_string()));
     }
     Ok(())
 }
 
-/// The pull request base and the merge hold of a task of an integration epic.
-struct EpicPr {
-    base: Option<String>,
-    hold: Option<String>,
-}
-
-/// The pull request base and the merge hold of a task of an integration epic (rule `epic-merge-hold`), or `None` for a task
-/// that is neither a part nor the epic's integration child.
-fn epic_merge_facts(store: &Store, task: &Task) -> Result<Option<EpicPr>, StoreError> {
+/// The pull request base and the merge hold of a task of an integration epic (rule `epic-merge-hold`), or [`EpicPr::NotEpic`] for a
+/// task that is neither a part nor the epic's integration child.
+fn epic_merge_facts(store: &Store, task: &Task) -> Result<EpicPr, StoreError> {
     let Some(item) = store
         .backlog_items_of_task(task.id)?
         .into_iter()
         .find(|item| item.kind == headwork_core::backlog::ItemKind::Item)
     else {
-        return Ok(None);
+        return Ok(EpicPr::NotEpic);
     };
     let base = store.task_base(task.id)?;
     let Some(epic) = base.as_ref().map(|base| base.epic).or(item.parent) else {
-        return Ok(None);
+        return Ok(EpicPr::NotEpic);
     };
     let Some(branch) = store.epic_branch(epic)? else {
-        return Ok(None);
+        return Ok(EpicPr::NotEpic);
     };
     let integration = branch.integration_item == Some(item.id);
     if base.is_none() && !integration {
-        return Ok(None);
+        return Ok(EpicPr::NotEpic);
     }
     let mut deps_not_done = Vec::new();
     for dep in &item.deps {
@@ -763,10 +749,10 @@ fn epic_merge_facts(store: &Store, task: &Task) -> Result<Option<EpicPr>, StoreE
         open_important_findings: store.epic_tasks_open_important_findings(epic)?,
     };
     let pr_base = (!integration && base.is_some()).then_some(branch.branch);
-    Ok(Some(EpicPr {
+    Ok(EpicPr::Part {
         base: pr_base,
         hold: headwork_core::backlog::merge_hold(&facts),
-    }))
+    })
 }
 
 /// The paths outside its folder a task may write: its project's `extra_writable` for its kind, and the files its brief

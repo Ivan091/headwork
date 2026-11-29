@@ -8,11 +8,11 @@
 )]
 
 use headwork_core::backlog::{
-    BacklogActor as A, BacklogDate, BacklogStatus, Block, BlockReason as R, ChildDep, EpicChild,
-    EpicFacts, EpicLimits, EpicStep, GateRun, LinkEffect, MergeFacts, MoveFacts, MoveKind,
-    MoveRefusal, MoveVia, ReplanTrigger, ReturnTo, Start, Target, becomes_integration,
-    branch_section, early_ready, epic_branch_name, epic_step, gate_passed, holds_writes_line,
-    integration_brief, integration_text, merge_hold, transition,
+    BacklogActor as A, BacklogDate, BacklogStatus, Block, BlockReason as R, BranchProgress,
+    ChildDep, EpicChild, EpicFacts, EpicLimits, EpicStep, GateRun, IntegrationFacts, LinkEffect,
+    MergeFacts, MoveFacts, MoveKind, MoveRefusal, MoveVia, ReplanTrigger, ReturnTo, Start, Target,
+    becomes_integration, branch_section, early_ready, epic_branch_name, epic_step, gate_passed,
+    holds_writes_line, integration_brief, integration_text, merge_hold, transition,
 };
 use proptest::prelude::*;
 
@@ -540,6 +540,61 @@ fn headwork_starts_a_depends_blocked_child_early_and_links_its_task() {
 }
 
 #[test]
+fn headwork_blocks_a_backlog_child_for_a_decision_only_through_the_epic_sync_move() {
+    let block = Target::Blocked {
+        reason: R::Decision,
+        note: Some("epic branch could not take master: merge conflict".to_owned()),
+    };
+    let sync = MoveFacts {
+        via: MoveVia::EpicSync,
+        ..EARLY
+    };
+    let plain = MoveFacts {
+        via: MoveVia::Plain,
+        ..EARLY
+    };
+    let step = transition(Some(&BacklogStatus::Backlog), &block, A::Headwork, &sync).unwrap();
+    assert_eq!(step.kind, MoveKind::Block);
+    assert_eq!(
+        step.to,
+        BacklogStatus::Blocked(Block {
+            reason: R::Decision,
+            note: Some("epic branch could not take master: merge conflict".to_owned()),
+            before: ReturnTo::Backlog,
+        })
+    );
+    assert_eq!(
+        serde_json::to_value(MoveVia::EpicSync).ok(),
+        Some(serde_json::json!("epic_sync"))
+    );
+    for (from, actor, facts, why) in [
+        (BacklogStatus::Backlog, A::Headwork, &plain, "a plain move"),
+        (BacklogStatus::Backlog, A::User, &sync, "the user"),
+        (BacklogStatus::Backlog, A::Worker, &sync, "a worker"),
+        (
+            BacklogStatus::InProgress,
+            A::Headwork,
+            &sync,
+            "from in progress",
+        ),
+        (depends(), A::Headwork, &sync, "from blocked"),
+    ] {
+        assert!(
+            transition(Some(&from), &block, actor, facts).is_err(),
+            "{why}"
+        );
+    }
+    let other = Target::Blocked {
+        reason: R::TaskLost,
+        note: None,
+    };
+    assert!(
+        transition(Some(&BacklogStatus::Backlog), &other, A::Headwork, &sync).is_err(),
+        "only a decision"
+    );
+}
+
+#[test]
 fn the_link_after_an_early_claim_relinks_whatever_the_dependencies_and_only_for_headwork() {
     let waiting = MoveFacts {
         open_dependencies: 2,
@@ -804,19 +859,28 @@ fn only_the_newest_check_script_run_decides_whether_the_gate_passed() {
 #[test]
 fn an_epic_that_started_parts_before_its_branch_stays_off_integration() {
     let table = [
-        (true, true, false, false, true),
-        (true, true, false, true, false),
-        (true, true, true, true, true),
-        (true, true, true, false, true),
-        (false, true, false, false, false),
-        (false, true, true, true, false),
-        (true, false, false, false, false),
+        (true, true, BranchProgress::NotStarted, true),
+        (true, true, BranchProgress::StartedWithoutBranch, false),
+        (true, true, BranchProgress::HasBranch, true),
+        (false, true, BranchProgress::NotStarted, false),
+        (false, true, BranchProgress::HasBranch, false),
+        (true, false, BranchProgress::NotStarted, false),
     ];
-    for (config_on, takes, has_branch, started_parts, expected) in table {
+    for (config_on, takes, progress, expected) in table {
         assert_eq!(
-            becomes_integration(config_on, takes, has_branch, started_parts),
+            becomes_integration(&IntegrationFacts {
+                config_on,
+                takes,
+                progress
+            }),
             expected,
-            "config {config_on}, takes {takes}, branch {has_branch}, started {started_parts}"
+            "config {config_on}, takes {takes}, {progress:?}"
         );
     }
+    assert_eq!(BranchProgress::of(true, true), BranchProgress::HasBranch);
+    assert_eq!(
+        BranchProgress::of(false, true),
+        BranchProgress::StartedWithoutBranch
+    );
+    assert_eq!(BranchProgress::of(false, false), BranchProgress::NotStarted);
 }

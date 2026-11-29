@@ -21,22 +21,52 @@ pub fn epic_branch_name(id: i64, text: &str) -> String {
     }
 }
 
+/// How far an epic got with its integration branch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BranchProgress {
+    /// The epic has its branch.
+    HasBranch,
+    /// No branch, but a part started without one: it keeps running as before.
+    StartedWithoutBranch,
+    /// No branch and no part started.
+    NotStarted,
+}
+
+impl BranchProgress {
+    /// The progress of an epic with or without `has_branch`, whose parts did or did not start (`started_parts`).
+    #[must_use]
+    pub const fn of(has_branch: bool, started_parts: bool) -> Self {
+        match (has_branch, started_parts) {
+            (true, _) => Self::HasBranch,
+            (false, true) => Self::StartedWithoutBranch,
+            (false, false) => Self::NotStarted,
+        }
+    }
+}
+
+/// What decides whether an epic runs as an integration epic.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct IntegrationFacts {
+    /// `[epics] integration` is on.
+    pub config_on: bool,
+    /// The epic's project takes an integration branch ([`crate::config::takes_integration`]).
+    pub takes: bool,
+    /// How far the epic got with its branch.
+    pub progress: BranchProgress,
+}
+
 /// Whether an epic runs as an integration epic.
 ///
 /// The config turns it on, its project takes it, and either it has its branch already or no non-explore child started
 /// before it had one (`docs/decisions/2026-11-29-epic-integration-branch.md`, point 1).
 #[must_use]
-#[expect(
-    clippy::fn_params_excessive_bools,
-    reason = "four independent facts the runner reads, one per condition"
-)]
-pub const fn becomes_integration(
-    config_on: bool,
-    takes: bool,
-    has_branch: bool,
-    started_parts: bool,
-) -> bool {
-    config_on && takes && (has_branch || !started_parts)
+pub const fn becomes_integration(facts: &IntegrationFacts) -> bool {
+    facts.config_on
+        && facts.takes
+        && matches!(
+            facts.progress,
+            BranchProgress::HasBranch | BranchProgress::NotStarted
+        )
 }
 
 /// The text of epic `epic`'s integration child: `Integrate epic #<epic> into <default branch>`.
