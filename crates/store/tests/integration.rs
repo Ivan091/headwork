@@ -706,3 +706,79 @@ fn the_epic_migration_slot_is_freed_when_its_holder_is_cancelled_lost_or_stops_a
         [(cancel_ep, cancelled)]
     );
 }
+
+fn integration_child(db: &mut Store) -> (i64, i64) {
+    let ep = epic(db);
+    db.record_epic_branch(ep, "demo", &format!("epic-x-{ep}"))
+        .unwrap();
+    let integration = child(db, ep, "Integrate", "code", &[]);
+    db.set_integration_item(ep, integration).unwrap();
+    (ep, integration)
+}
+
+#[test]
+fn a_new_child_holds_a_waiting_integration_child_and_leaves_a_lost_one_alone() {
+    let (mut db, _) = store();
+    let (ep, integration) = integration_child(&mut db);
+    let first = child(&mut db, ep, "First", "code", &[]);
+    assert_eq!(
+        db.backlog_item(integration).unwrap().deps,
+        vec![first],
+        "the backlog case still adds the edge"
+    );
+
+    let (ep, integration) = integration_child(&mut db);
+    assert!(matches!(
+        db.claim_epic_child(integration, 0, Actor::Tick).unwrap(),
+        EpicClaim::Claimed(_)
+    ));
+    let lost = BacklogMove::new(
+        Target::Blocked {
+            reason: headwork_core::backlog::BlockReason::TaskLost,
+            note: Some("task failed".to_owned()),
+        },
+        BacklogActor::Headwork,
+        Actor::Tick,
+        true,
+    );
+    db.move_backlog_item(integration, &lost).unwrap();
+    let late = child(&mut db, ep, "Late", "code", &[]);
+    assert_eq!(
+        db.backlog_item(integration).unwrap().deps,
+        Vec::<i64>::new(),
+        "a lost integration child takes no edge it would refuse"
+    );
+    let shape = ItemShape {
+        parent: Some(ep),
+        plan: ItemPlan {
+            task_kind: Some(EXPLORE_KIND.to_owned()),
+            brief: Some("Goal: re-plan".to_owned()),
+            ..ItemPlan::default()
+        },
+        ..ItemShape::default()
+    };
+    let added = db
+        .add_epic_replan(
+            &headwork_store::NewReplan {
+                epic: ep,
+                draft: &draft("Re-plan"),
+                shape: &shape,
+                reason: "lost",
+                causes: &[headwork_store::ReplanRow {
+                    item: late,
+                    event: None,
+                }],
+            },
+            |_, _| None,
+            Actor::Tick,
+        )
+        .unwrap();
+    assert!(
+        added.is_some(),
+        "the re-plan child is added, not rolled back"
+    );
+    assert_eq!(
+        db.backlog_item(integration).unwrap().deps,
+        Vec::<i64>::new()
+    );
+}

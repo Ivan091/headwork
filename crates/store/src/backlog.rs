@@ -366,7 +366,7 @@ fn dependants(conn: &Connection, id: i64) -> Result<Vec<i64>, StoreError> {
         .collect::<Result<_, _>>()?)
 }
 
-fn edges(conn: &Connection) -> Result<Vec<(i64, i64)>, StoreError> {
+pub(crate) fn edges(conn: &Connection) -> Result<Vec<(i64, i64)>, StoreError> {
     Ok(conn
         .prepare("SELECT item_id, depends_on_id FROM backlog_deps")?
         .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
@@ -995,6 +995,9 @@ pub(crate) fn add_shaped(
     let id = insert(tx, draft, kind, shape.parent, &shape.plan)?;
     for dep in &shape.after {
         add_dependency(tx, id, *dep, by, task)?;
+    }
+    if let Some(epic) = shape.parent {
+        crate::integration::hold_integration_child_for(tx, epic, id, by)?;
     }
     let item = load(tx, id)?;
     event(tx, by, task, EVENT_BACKLOG_ADDED, &item)?;

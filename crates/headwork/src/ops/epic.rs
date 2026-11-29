@@ -549,23 +549,9 @@ pub fn add(
         BacklogActor::Explorer,
         Some(explorer.task.id),
     )?;
-    let waiting = match store.open_integration_child(explorer.epic)? {
-        Some(integration)
-            if matches!(
-                integration.draft.status.kind(),
-                ItemStatus::Backlog | ItemStatus::Blocked
-            ) =>
-        {
-            store.add_backlog_dependencies(
-                integration.id,
-                &[item.id],
-                env.actor,
-                Some(explorer.task.id),
-            )?;
-            true
-        }
-        Some(_) | None => false,
-    };
+    let waiting = store
+        .open_integration_child(explorer.epic)?
+        .is_some_and(|integration| integration.deps.contains(&item.id));
     let mut change = changed(store, env, &[item]);
     if waiting {
         change.integration = Some(

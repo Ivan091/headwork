@@ -3,15 +3,15 @@
 //! dependency's code is done, the early claim of a child and the review findings that hold the final merge.
 
 use headwork_core::backlog::{
-    BacklogActor, BacklogDraft, BacklogItem, BacklogStatus, Block, BlockReason, ChildDep, GateRun,
-    ItemKind, ItemStatus, MoveVia, ReturnTo, Target, gate_passed,
+    BacklogActor, BacklogDraft, BacklogItem, BacklogStatus, Block, BlockReason, ChildDep, DepNode,
+    GateRun, ItemKind, ItemStatus, MoveVia, ReturnTo, Target, check_dependency, gate_passed,
 };
 use headwork_core::{Actor, EXPLORE_KIND, TaskState};
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehavior, params};
 
 use crate::backlog::{
-    BacklogMove, EVENT_BACKLOG_MOVED, ItemPlan, ItemShape, add_dependency, add_shaped, check, load,
-    open_children_except, write_move,
+    BacklogMove, EVENT_BACKLOG_MOVED, ItemPlan, ItemShape, add_dependency, add_shaped, check,
+    edges, load, open_children_except, write_move,
 };
 use crate::epics::EpicClaim;
 use crate::queries::insert_event;
@@ -767,9 +767,10 @@ impl Store {
     }
 }
 
-/// Makes `child`, just added to epic `epic`, a dependency of the epic's integration child while that child waits in the
-/// backlog or blocked, so it is blocked for `depends` again; an integration child in progress is left alone, its merge held
-/// by the open-children case of the merge hold.
+/// Makes `child`, just added to epic `epic`, a dependency of the epic's integration child when the dependency guard accepts
+/// it: the integration child waits in the backlog, or is blocked and returns to the backlog, so it is blocked for `depends`
+/// again. Otherwise (in progress, blocked from in progress such as a lost task, a cycle) nothing is added: the open-children
+/// case of the merge hold holds its merge. It never fails for a refusal of the guard.
 pub(crate) fn hold_integration_child_for(
     tx: &Transaction<'_>,
     epic: i64,
@@ -779,10 +780,25 @@ pub(crate) fn hold_integration_child_for(
     let Some(integration) = read_epic_branch(tx, epic)?.and_then(|row| row.integration_item) else {
         return Ok(());
     };
-    if matches!(
-        load(tx, integration)?.draft.status.kind(),
-        ItemStatus::Backlog | ItemStatus::Blocked
-    ) {
+    if integration == child {
+        return Ok(());
+    }
+    let (from, to) = (load(tx, integration)?, load(tx, child)?);
+    let accepted = check_dependency(
+        &edges(tx)?,
+        DepNode {
+            id: integration,
+            status: from.draft.status.kind(),
+            returns_to: from.draft.status.block().map(|block| block.before),
+        },
+        DepNode {
+            id: child,
+            status: to.draft.status.kind(),
+            returns_to: to.draft.status.block().map(|block| block.before),
+        },
+    )
+    .is_ok();
+    if accepted {
         add_dependency(tx, integration, child, by, None)?;
     }
     Ok(())
