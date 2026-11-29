@@ -949,7 +949,7 @@ when every dependency is `done` except at most one, and that one is code-done:
 |---|---|
 | its task | `in_review` |
 | its pull request | open |
-| the task's newest `headwork gate run` | not failed (a task that ran none counts as passed: the worker rules require the quick gate before every push) |
+| its `check.sh` gate runs | the newest exited 0 (`core::backlog::gate_passed`; a task that ran none counts as passed: the worker rules require the quick gate before every push; a run of another command, such as one crate's tests, neither fails nor clears it) |
 
 The child starts from that dependency's branch. With two or more dependencies not done it waits: a branch has one start point.
 `EpicChild::deps` carries each dependency with its code-done state and branch, and `core::backlog::epic_step` stays the one
@@ -961,7 +961,13 @@ integration child never start early. The predecessor's review goes on alongside.
 Review fixes land on the predecessor's own branch and reach the epic branch when it merges. When the dependency an early part
 started on becomes `done`, the tick's `epics` stage moves the part's base to the epic branch (`Store::move_base_to_epic`), logs
 `epic-rebase-due` and types a notice into the part's pane: rebase onto `origin/<epic branch>` (the predecessor's commits, with its
-fixes, are in it then) and push with `--force-with-lease`. The notice is sent once per base change (`task_bases.notified_base`).
+fixes, are in it then) and push with `--force-with-lease`. The notice is sent once per base change (`task_bases.notified_base`), and marked sent only after it was typed into
+a live pane: a part with no live session keeps it pending and gets it at the first tick where its pane is there.
+
+The epic branch stays off the default branch until the integration child. A part whose dependency outside the epic (an item that is
+not a child of it) is `done` has that code in the default branch only, so its `## Branch` section tells it to run `git fetch` and
+`git merge origin/<default branch>` into its branch before it starts, naming the dependencies; its pull request then brings them
+into the epic branch.
 
 ### Failure, cancel, blocker: the merge hold
 
@@ -970,7 +976,8 @@ A part that started early is never stopped. It may investigate, build and open i
 checked in this order):
 
 1. a dependency of its item is not `done` (failed, lost, cancelled, blocked, or still in review);
-2. it adds a store migration and the epic's migration belongs to another child;
+2. it adds a store migration and the epic's migration belongs to another child (never for the integration child, which renumbers
+   the epic's one);
 3. it is the integration child and an important review finding of any task of the epic is unresolved (`open`, `fix-rejected` or
    `asked`), or another child of the epic is open.
 
@@ -987,7 +994,10 @@ it when the machine config does not; headwork's is `crates/store/migrations`). T
 branch adds a file there against its base (`task_bases.adds_migration`). The first part seen adding one holds the epic's migration
 (`epic_branches.migration_item`, `Store::claim_epic_migration`). A second part that adds one gets the finding
 `epic-migration-second` and the merge hold above. The integration child renumbers the migration after the newest on master when
-master moved on.
+master moved on, so it is never checked for migrations itself, and its review diffs against the default branch, not the epic branch.
+The slot is released (`Store::release_epic_migrations`, run by the tick before the claims) when the holder is cancelled, blocked
+`task_lost`, or its live task no longer adds a migration; a holder that is `done` keeps it, since its migration is in the epic
+branch and later parts diff against it.
 
 ### The final merge
 
@@ -998,7 +1008,10 @@ branches from the epic branch, renumbers a colliding migration, runs the full ga
 waits for the full CI and merges. Its review level is `[epics] integration_review` (default 1; 1 or 2, never skipped), decided by
 `judged` with the reason `the epic's integration review` (`INTEGRATION_REVIEW_REASON`). When its item is `done`, `EpicStep::Finish`
 finishes the epic (`done`, note `merged into master`) instead of firing a "plan complete?" re-plan. One release ships, at that
-merge.
+merge. A second `plan_finish` while the integration child is open (a re-plan explorer's) finishes only the explorer's own child and
+answers that the epic already merges through the integration child. A child added meanwhile (`plan_add`, a re-plan child) that
+finds the integration child in the backlog or blocked also becomes a dependency of it, so it waits again; when the integration
+child is already in progress the child is added and the open-children case of the merge hold keeps its merge back.
 
 ### Park and resume
 

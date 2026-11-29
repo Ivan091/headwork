@@ -79,3 +79,14 @@ before; `tasks.depends_on` stays the order of ad-hoc tasks.
     merge hold keep it out of the epic branch until the predecessor is done. One large release: a bad final merge breaks
     the running orchestrator; the integration review and the full CI are the guard, and `headwork update --to <tag>`
     rolls back.
+
+11. **Amendments after review 97.** The merge hold fails closed: a store error while the epic facts are read holds
+    `gh pr merge`. The integration child is never checked for migrations, is never held for the migration case, and its
+    review diffs against the default branch. A second `plan_finish` while the integration child is open finishes only the
+    explorer's own child, and a child added while the integration child waits in the backlog or blocked becomes its
+    dependency. The migration slot is released when the holder is cancelled, lost or stops adding a migration (a done
+    holder keeps it). The rebase notice is marked sent only once typed into a live pane. A dependency's code counts as
+    done by its newest `check.sh` gate run only (`core::backlog::gate_passed`). A part with a done dependency outside the
+    epic merges the default branch into its branch first, since the epic branch stays off it until the integration child.
+    The tick fetches `origin` once per project through the hardened git path and reads each part's migrations and base
+    from what was fetched, each step on its own with its own `tick-error` key.
