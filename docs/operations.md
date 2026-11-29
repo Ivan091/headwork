@@ -114,6 +114,14 @@ and opens a new session under headwork from the mechanical recap. A `headwork re
 orchestrator running it through Bash) goes on as a detached process. See `docs/decisions.md` (2026-11-14, the root
 parks and resumes; 2026-11-21, an orchestrator running outside headwork) and `docs/decisions/2026-11-27-park-closes-orchestrator.md`.
 
+## An integration epic on this machine
+
+An epic of a project that takes it (`docs/backlog.md`, section 16) leaves branches on origin named `epic-<id>-<words>`, one per
+epic, that nobody commits on. Its parts open pull requests into that branch, so master and the release workflow do not move
+while the parts merge. The epic's last child opens one pull request into master; its merge runs the full CI and ships one
+release. If that release misbehaves, roll back with `headwork update --to <tag>` (the tag of the release before it). After the
+epic is done its branch can be deleted on origin. A park keeps the branches and the store rows (`epic_branches`, `task_bases`).
+
 ## Migration on this machine (step 0)
 
 Milestone 7 installed headwork for real, with `hooks.enforce = false` (shadow mode). `headwork doctor` checks all of it
