@@ -57,7 +57,7 @@ fn ids(items: &[i64]) -> String {
 /// Why `gh pr merge` is refused for a task of an integration epic, if it is: the rule `epic-merge-hold`.
 ///
 /// Checked in order (`docs/decisions/2026-11-29-epic-integration-branch.md`, point 6): a dependency not done, a second
-/// store migration, then for the integration child an unresolved important finding or another open child.
+/// store migration (never for the integration child, which renumbers the epic's one), then for the integration child an unresolved important finding or another open child.
 #[must_use]
 pub fn merge_hold(facts: &MergeFacts) -> Option<String> {
     if !facts.deps_not_done.is_empty() {
@@ -73,6 +73,7 @@ pub fn merge_hold(facts: &MergeFacts) -> Option<String> {
         ));
     }
     if facts.adds_migration
+        && !facts.integration
         && let Some(holder) = facts
             .migration_holder
             .filter(|holder| *holder != facts.item)

@@ -6062,9 +6062,13 @@ fn epic_item(w: &mut World, text: &str, shape: &headwork_store::ItemShape) -> i6
 }
 
 fn epic_world() -> (World, i64) {
+    epic_world_with("")
+}
+
+fn epic_world_with(hooks: &str) -> (World, i64) {
     use headwork_core::backlog::{BacklogActor, ItemKind, MoveVia, Target};
     use headwork_store::{BacklogMove, ItemShape};
-    let mut w = world("", false);
+    let mut w = world(hooks, false);
     w.start();
     let epic = epic_item(
         &mut w,
@@ -6223,4 +6227,76 @@ fn a_command_that_is_not_gh_never_reads_the_epic_facts_and_a_failed_read_holds_t
             .contains("could not read the epic facts")
     });
     assert!(held, "the reason names the failed read");
+}
+
+fn review_base_of_an_epic_task(integration: bool) -> (String, String, String) {
+    let (mut w, epic) = epic_world_with(
+        "push_window_secs = 0
+stop_presence_secs = 0
+[leads]
+enabled = true
+max_parts = 1
+
+[reviews]
+enabled = true
+         lead_model = \"haiku\"
+",
+    );
+    let item = child_of(&mut w, epic, "the task", Vec::new());
+    link_to_task(&mut w, item);
+    if integration {
+        w.store.set_integration_item(epic, item).unwrap();
+    } else {
+        w.store
+            .record_task_base(w.task.id, epic, "epic-1-the-epic", None)
+            .unwrap();
+    }
+    let main = w.dir.path().join("demo");
+    let rev = |dir: &Path, name: &str| {
+        String::from_utf8(
+            Command::new("git")
+                .args(["rev-parse", name])
+                .current_dir(dir)
+                .output()
+                .unwrap()
+                .stdout,
+        )
+        .unwrap()
+        .trim()
+        .to_owned()
+    };
+    let tree = w.worktree();
+    std::fs::write(tree.join("epic.txt"), "epic").unwrap();
+    git(&tree, &["add", "epic.txt"]);
+    git(&tree, &["commit", "-q", "-m", "epic work"]);
+    let epic_tip = rev(&tree, "HEAD");
+    git(
+        &main,
+        &[
+            "update-ref",
+            "refs/remotes/origin/epic-1-the-epic",
+            &epic_tip,
+        ],
+    );
+    let master = rev(&main, "master");
+    std::fs::write(tree.join("change.txt"), "new").unwrap();
+    git(&tree, &["add", "change.txt"]);
+    git(&tree, &["commit", "-q", "-m", "change"]);
+    w.hook(
+        HookEvent::UserPromptSubmit,
+        &json!({ "prompt": "review 2" }),
+    );
+    let (is_error, text) = w.tool(worker_identity(&w), "review_start", &json!({}));
+    assert!(!is_error, "{text}");
+    let review = w.store.open_review(w.task.id).unwrap().unwrap();
+    (review.base_sha.unwrap(), master, epic_tip)
+}
+
+#[test]
+fn the_integration_child_s_review_diffs_against_the_default_branch_and_a_part_s_against_the_epic_branch()
+ {
+    let (base, master, _) = review_base_of_an_epic_task(true);
+    assert_eq!(base, master, "the whole epic is under review");
+    let (base, _, epic_tip) = review_base_of_an_epic_task(false);
+    assert_eq!(base, epic_tip, "a part is reviewed against its base");
 }

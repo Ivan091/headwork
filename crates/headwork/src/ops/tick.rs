@@ -591,6 +591,9 @@ impl<'b> Run<'_, 'b> {
     }
 
     fn part_migration(&mut self, part: &IntegrationPart) -> Result<()> {
+        if self.store.is_integration_task(part.task)? {
+            return Ok(());
+        }
         let task = self.store.task(part.task)?;
         let Some(folder) = self
             .env()

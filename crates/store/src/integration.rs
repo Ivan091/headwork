@@ -282,6 +282,20 @@ impl Store {
         Ok(holder)
     }
 
+    /// Whether task `task` is the one linked to an epic's integration child.
+    ///
+    /// # Errors
+    ///
+    /// Returns a read error.
+    pub fn is_integration_task(&self, task: TaskId) -> Result<bool, StoreError> {
+        Ok(self.conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM epic_branches e JOIN backlog_items b ON b.id = e.integration_item
+                            WHERE b.task_id = ?1)",
+            params![task.0],
+            |row| row.get(0),
+        )?)
+    }
+
     /// Task `task`'s base, when it is a part of an integration epic.
     ///
     /// # Errors

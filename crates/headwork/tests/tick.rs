@@ -3890,6 +3890,33 @@ mod integration_epics {
     }
 
     #[test]
+    fn the_integration_child_is_never_checked_for_migrations() {
+        let mut w = world_extra(
+            false,
+            10,
+            "migrations = \"db/migrations\"
+",
+        );
+        let epic = epic(&mut w);
+        let dep = child(&mut w, epic, "dependency");
+        let (first, _) = part(&mut w, epic, "first", dep);
+        let (last, last_item) = part(&mut w, epic, "last", dep);
+        w.store.set_integration_item(epic, last_item).unwrap();
+        let path = |task: &Task| PathBuf::from(w.store.worktree_of(task.id).unwrap().unwrap().path);
+        w.branches.add(&path(&first), &["db/migrations/0001_a.sql"]);
+        w.branches.add(&path(&last), &["db/migrations/0002_b.sql"]);
+        run_tick(&mut w);
+        assert!(
+            w.store
+                .open_finding_keys(FindingId::EpicMigrationSecond)
+                .unwrap()
+                .is_empty()
+        );
+        assert!(!w.store.task_base(last.id).unwrap().unwrap().adds_migration);
+        assert!(w.store.task_base(first.id).unwrap().unwrap().adds_migration);
+    }
+
+    #[test]
     fn a_part_merged_before_its_dependency_is_done_is_a_standing_finding() {
         let mut w = world();
         let epic = epic(&mut w);

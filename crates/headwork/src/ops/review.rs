@@ -148,9 +148,13 @@ pub fn start_in(store: &mut Store, env: &Env<'_>, lead: &Task, mode: StartMode) 
 
 fn base_of(store: &Store, env: &Env<'_>, lead: &Task, dir: &Path, head: &str) -> Result<String> {
     let worktrees = env.worktrees(lead)?;
-    let part_base = store
-        .task_base(lead.id)?
-        .map(|base| format!("origin/{}", base.base_branch));
+    let part_base = if store.is_integration_task(lead.id)? {
+        None
+    } else {
+        store
+            .task_base(lead.id)?
+            .map(|base| format!("origin/{}", base.base_branch))
+    };
     for candidate in part_base
         .iter()
         .map(String::as_str)

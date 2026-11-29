@@ -407,6 +407,18 @@ fn the_merge_hold_names_its_reason_in_order() {
             Some("2 other open child"),
         ),
         (
+            "the integration child renumbers the epic's migration and is never held for it",
+            MergeFacts {
+                integration: true,
+                adds_migration: true,
+                migration_holder: Some(2),
+                open_important_findings: 0,
+                open_children: 0,
+                ..free.clone()
+            },
+            None,
+        ),
+        (
             "the integration child, free",
             MergeFacts {
                 integration: true,
