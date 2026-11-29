@@ -3,8 +3,8 @@
 //! [`route`] turns a request into a [`Route`] (pure: the method, the path and query, and the `Host` header, which must
 //! name this loopback port so a page elsewhere cannot reach the server through DNS rebinding); [`answer`] reads the
 //! store through a read-only connection and makes the response. The page and its vendored scripts are built in. The
-//! only writes are the backlog's `POST` routes of [`super::dash_write`], each admitted by its origin and the per-run
-//! token.
+//! only writes are the backlog's `POST` routes of [`super::dash_write`], each admitted by its origin, fetch site, JSON
+//! type and the per-run token.
 
 use std::fmt::Write as _;
 use std::io::Write;
@@ -234,19 +234,35 @@ pub fn ensure(
         return false;
     }
     let token = Token::random();
+    let saved = dash_write::save_token(home.root(), config.port, &token).is_ok();
     let mut command = std::process::Command::new(exe);
     command
-        .args(["dash", "--port", &config.port.to_string()])
+        .args(server_args(config.port, saved, false))
         .env(crate::home::HOME_VAR, home.root())
-        .env(dash_write::TOKEN_VAR, token.hex())
         .current_dir(home.root());
     if headwork_adapters::proc::spawn_detached(&mut command).is_err() {
         return false;
     }
     if config.open {
-        open_in_browser(&dash_write::page_url(config.port, &token));
+        open_in_browser(&dash_write::open_url(home.root(), config.port));
     }
     true
+}
+
+/// The arguments of a `headwork dash` started by headwork itself on `port`.
+///
+/// `--keep-token` when a token was saved for it (the caller that opens its page, or the server an update replaces),
+/// `--takeover` for that replacement.
+#[must_use]
+pub fn server_args(port: u16, keep_token: bool, takeover: bool) -> Vec<String> {
+    let mut args = vec!["dash".to_owned(), "--port".to_owned(), port.to_string()];
+    if keep_token {
+        args.push("--keep-token".to_owned());
+    }
+    if takeover {
+        args.push("--takeover".to_owned());
+    }
+    args
 }
 
 /// The route for a request: its method, its URL (path and query), its `Host` header and the port served.
@@ -692,29 +708,34 @@ fn build_stamp(installed: Option<&Path>) -> Option<Stamp> {
     installed.and_then(|path| Stamp::of(path).ok())
 }
 
-fn watch_build(installed: PathBuf, started: Option<Stamp>, port: u16, token: Token) {
+fn watch_build(
+    installed: PathBuf,
+    started: Option<Stamp>,
+    port: u16,
+    writes: Arc<Writes>,
+    token_saved: bool,
+) {
     std::thread::spawn(move || {
         loop {
             std::thread::sleep(BUILD_POLL);
             if !build_changed(started, build_stamp(Some(&installed))) {
                 continue;
             }
+            let held = writes.hold();
             let mut command = std::process::Command::new(&installed);
             command
-                .args(["dash", "--port", &port.to_string(), "--takeover"])
-                .env(dash_write::TOKEN_VAR, token.hex());
-            if let Ok(home) = crate::home::Home::locate() {
-                command.env(crate::home::HOME_VAR, home.root());
-            }
+                .args(server_args(port, token_saved, true))
+                .env(crate::home::HOME_VAR, writes.home());
             if headwork_adapters::proc::spawn_detached(&mut command).is_ok() {
                 std::process::exit(0);
             }
+            drop(held);
         }
     });
 }
 
 /// Where and how `dash` listens.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub struct DashOptions {
     /// The address to bind: loopback only.
     pub bind: IpAddr,
@@ -744,7 +765,7 @@ fn bind(address: SocketAddr, takeover: bool) -> Result<tiny_http::Server> {
 /// The page's address, the token in its fragment.
 #[must_use]
 pub fn url(options: &DashOptions) -> String {
-    dash_write::page_url(options.port, &options.writes.token)
+    dash_write::page_url(options.port, options.writes.token())
 }
 
 /// Serves the page until the process ends, writing its address to `out` first.
@@ -769,15 +790,17 @@ pub fn serve(options: &DashOptions, out: &mut impl Write) -> Result<()> {
     let installed = running.as_deref().and_then(installed_beside);
     let started = build_stamp(installed.as_deref());
     let build = started.map_or_else(|| "unknown".to_owned(), |stamp| stamp.to_string());
+    let saved = dash_write::save_token(options.writes.home(), options.port, options.writes.token());
+    let writes = Arc::new(options.writes.clone());
     if let Some(installed) = installed {
         watch_build(
             installed,
             started,
             options.port,
-            options.writes.token.clone(),
+            Arc::clone(&writes),
+            saved.is_ok(),
         );
     }
-    let saved = dash_write::save_token(&options.writes.home, &options.writes.token);
     let mut line = String::new();
     let _ = write!(
         line,
@@ -793,7 +816,6 @@ pub fn serve(options: &DashOptions, out: &mut impl Write) -> Result<()> {
     writeln!(out, "{line}")?;
     out.flush()?;
     let streams = Arc::new(AtomicUsize::new(0));
-    let writes = Arc::new(options.writes.clone());
     let workers: Vec<_> = (0..WORKERS)
         .map(|_| {
             let server = Arc::clone(&server);
@@ -991,6 +1013,19 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_server_args_carry_the_port_and_only_the_flags_asked_for() {
+        let kept = server_args(8740, true, false);
+        assert_eq!(kept, ["dash", "--port", "8740", "--keep-token"]);
+        let replaced = server_args(8740, false, true);
+        assert_eq!(replaced, ["dash", "--port", "8740", "--takeover"]);
+        assert!(!kept.iter().any(|arg| arg == "--takeover"), "{kept:?}");
+        assert!(
+            !replaced.iter().any(|arg| arg == "--keep-token"),
+            "{replaced:?}"
+        );
+    }
+
+    #[test]
     fn a_bound_port_is_serving_and_a_free_one_is_not() {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
@@ -1174,10 +1209,7 @@ mod tests {
             port: 0,
             db: PathBuf::from("x.db"),
             takeover: false,
-            writes: Writes {
-                token: Token::random(),
-                home: PathBuf::from("home"),
-            },
+            writes: Writes::new(Token::random(), PathBuf::from("home")),
         };
         let error = serve(&options, &mut Vec::new()).unwrap_err().to_string();
         assert!(error.contains("loopback only"), "{error}");

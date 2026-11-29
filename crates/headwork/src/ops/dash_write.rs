@@ -9,34 +9,31 @@
 //! fails. The token reaches the page only in the URL fragment `headwork dash` prints or opens, which no request carries,
 //! and no `GET` answer holds it.
 //!
-//! Each write opens the store writable for that call and runs the same `ops::backlog` function as the CLI, actor user, then
-//! logs a [`EVENT_DASH_WRITE`] event naming the action, the items and the outcome. No route reaches a task operation
-//! other than through those ops (a start's spawn, a cancel's drop of the item's own task).
+//! Each admitted write takes the server's write lock, so writes run one at a time and an update's restart waits for the one
+//! in flight; it opens the store writable for that call and runs the same `ops::backlog` function as the CLI, actor user,
+//! then logs a [`EVENT_DASH_WRITE`] event naming the action, the items and the outcome. A request refused before admission
+//! writes nothing, not even an event. No route reaches a task operation other than through those ops (a start's spawn, a
+//! cancel's drop of the item's own task).
 
-use std::io::Read;
+use std::io::{Read, Write as _};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use anyhow::{Context, Result};
 use headwork_core::Actor;
-use headwork_store::{ItemShape, Store};
+use headwork_store::{ItemShape, Store, StoreError};
 use serde::{Deserialize, Serialize};
 
 use super::Env;
 use super::backlog::{self, AddRequest, AnalyzeResult, Change};
+use super::resume_backlog::{self, Retried};
 use crate::home::Home;
 
 /// The header that carries the token.
 pub const TOKEN_HEADER: &str = "X-Headwork-Token";
 
-/// The environment variable a starting `headwork dash` takes its token from, as 64 hex digits.
-///
-/// The caller that opens the page sets it, and so does the server an update replaces; a fresh token is made when it is
-/// unset or does not parse.
-pub const TOKEN_VAR: &str = "HEADWORK_DASH_TOKEN";
-
-/// The file in the home folder that holds the running server's token, so `headwork dash --open` can open a writable page
-/// of a server already running.
-pub const TOKEN_FILE: &str = "dash-token";
+/// The file in the home folder that holds the token of the server on a port: `dash-token-<port>`.
+pub const TOKEN_FILE_PREFIX: &str = "dash-token-";
 
 /// The event each write logs: `{action, items, status, error?}`, actor user.
 pub const EVENT_DASH_WRITE: &str = "dash-write";
@@ -94,15 +91,6 @@ impl Token {
         Some(Self(bytes))
     }
 
-    /// The token from [`TOKEN_VAR`], else a fresh one.
-    #[must_use]
-    pub fn from_env_or_random() -> Self {
-        std::env::var(TOKEN_VAR)
-            .ok()
-            .and_then(|text| Self::parse(text.trim()))
-            .unwrap_or_else(Self::random)
-    }
-
     /// The token as 64 lowercase hex digits.
     #[must_use]
     pub fn hex(&self) -> String {
@@ -147,23 +135,71 @@ pub fn page_url(port: u16, token: &Token) -> String {
     format!("http://127.0.0.1:{port}/#t={}", token.hex())
 }
 
-/// Writes the token to [`TOKEN_FILE`] in `home`.
+/// The file that holds the token of the server on `port`.
+#[must_use]
+pub fn token_file(home: &Path, port: u16) -> PathBuf {
+    home.join(format!("{TOKEN_FILE_PREFIX}{port}"))
+}
+
+/// Saves the token of the server on `port` ([`token_file`]), whole or not at all.
+///
+/// It is written beside the file and renamed over it. On Unix the file is created readable by the user alone (0600); on
+/// Windows it inherits the home folder's access list, which in the user's profile admits the user, the system and
+/// administrators.
 ///
 /// # Errors
 ///
-/// Fails when the file cannot be written.
-pub fn save_token(home: &Path, token: &Token) -> Result<()> {
+/// Fails when the folder or the file cannot be written.
+pub fn save_token(home: &Path, port: u16, token: &Token) -> Result<()> {
     std::fs::create_dir_all(home).with_context(|| format!("creating {}", home.display()))?;
-    let file = home.join(TOKEN_FILE);
-    std::fs::write(&file, token.hex()).with_context(|| format!("writing {}", file.display()))
+    let file = token_file(home, port);
+    let temp = home.join(format!(
+        "{TOKEN_FILE_PREFIX}{port}.{}.tmp",
+        std::process::id()
+    ));
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        options.mode(0o600);
+    }
+    let written = options
+        .open(&temp)
+        .and_then(|mut out| out.write_all(token.hex().as_bytes()))
+        .and_then(|()| std::fs::rename(&temp, &file));
+    if let Err(error) = written {
+        std::fs::remove_file(&temp).ok();
+        return Err(error).with_context(|| format!("writing {}", file.display()));
+    }
+    Ok(())
 }
 
-/// The token in [`TOKEN_FILE`] in `home`, when it holds one.
+/// The token saved for the server on `port`, when the file holds one.
 #[must_use]
-pub fn saved_token(home: &Path) -> Option<Token> {
-    std::fs::read_to_string(home.join(TOKEN_FILE))
+pub fn saved_token(home: &Path, port: u16) -> Option<Token> {
+    std::fs::read_to_string(token_file(home, port))
         .ok()
         .and_then(|text| Token::parse(text.trim()))
+}
+
+/// The token a starting server uses: the saved one with `keep`, else a fresh one.
+///
+/// headwork passes `keep` when it saved a token for the server it starts, or when the server replaces one an update
+/// outdated; a fresh token is made when none is saved.
+#[must_use]
+pub fn starting_token(saved: Option<Token>, keep: bool) -> Token {
+    saved.filter(|_| keep).unwrap_or_else(Token::random)
+}
+
+/// The address `headwork dash --open` opens for a server already running on `port`: its page with the token saved for
+/// that port, else the read-only page.
+#[must_use]
+pub fn open_url(home: &Path, port: u16) -> String {
+    saved_token(home, port).map_or_else(
+        || format!("http://127.0.0.1:{port}/"),
+        |token| page_url(port, &token),
+    )
 }
 
 /// A write a path names.
@@ -175,7 +211,12 @@ pub enum WritePath {
     Analyze,
     /// `POST /api/items/cancel`: cancel items.
     Cancel,
-    /// `POST /api/items/<id>/<verb>`.
+    /// `POST /api/items/<id>/reanalyze`: analyze an item again with the user's note and answers.
+    Reanalyze {
+        /// The item.
+        id: i64,
+    },
+    /// `POST /api/items/<id>/<verb>`, a verb without a body.
     Item {
         /// The item.
         id: i64,
@@ -184,14 +225,12 @@ pub enum WritePath {
     },
 }
 
-/// What a write does with one item.
+/// What a body-less write does with one item.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ItemVerb {
     /// The user's start: the unblock of an analysis under review, else `backlog start` (an idea never analyzed is
     /// refused by the guard).
     Start,
-    /// Analyze it again with the user's note and answers.
-    Reanalyze,
     /// Park an analysis under review back in the backlog.
     Later,
     /// Respawn the task of an item whose task was lost or ended partial.
@@ -206,7 +245,6 @@ impl ItemVerb {
     const fn word(self) -> &'static str {
         match self {
             Self::Start => "start",
-            Self::Reanalyze => "reanalyze",
             Self::Later => "later",
             Self::Retry => "retry",
             Self::Unblock => "unblock",
@@ -217,7 +255,6 @@ impl ItemVerb {
     fn of(word: &str) -> Option<Self> {
         [
             Self::Start,
-            Self::Reanalyze,
             Self::Later,
             Self::Retry,
             Self::Unblock,
@@ -243,19 +280,13 @@ impl WritePath {
             return None;
         }
         let id: i64 = id.parse().ok().filter(|id| *id > 0)?;
+        if verb == "reanalyze" {
+            return Some(Self::Reanalyze { id });
+        }
         Some(Self::Item {
             id,
             verb: ItemVerb::of(verb)?,
         })
-    }
-
-    const fn action(self) -> &'static str {
-        match self {
-            Self::Add => "add",
-            Self::Analyze => "analyze",
-            Self::Cancel => "cancel",
-            Self::Item { verb, .. } => verb.word(),
-        }
     }
 }
 
@@ -332,7 +363,7 @@ pub fn admit(headers: &WriteHeaders<'_>, port: u16, token: &Token) -> Result<(),
     if !headers.token.is_some_and(|sent| token.matches(sent)) {
         return Err(Refused::new(
             403,
-            "a write needs the page's token (X-Headwork-Token); open the address `headwork dash` printed",
+            "a write needs the page's token (X-Headwork-Token): open the page with `headwork dash --open`",
         ));
     }
     Ok(())
@@ -443,7 +474,7 @@ pub enum WriteAction {
     Item {
         /// The item.
         id: i64,
-        /// Start, later, retry, unblock or reopen.
+        /// What to do with it.
         verb: ItemVerb,
     },
 }
@@ -494,10 +525,7 @@ impl WriteAction {
                     reason: words(cancel.reason)?,
                 })
             }
-            WritePath::Item {
-                id,
-                verb: ItemVerb::Reanalyze,
-            } => {
+            WritePath::Reanalyze { id } => {
                 let again: ReanalyzeBody = serde_json::from_slice(body).map_err(bad)?;
                 if again.answers.len() > ANSWERS_MAX {
                     return Err(Refused::new(400, format!("at most {ANSWERS_MAX} answers")));
@@ -519,6 +547,18 @@ impl WriteAction {
                 let _empty: EmptyBody = serde_json::from_slice(body).map_err(bad)?;
                 Ok(Self::Item { id, verb })
             }
+        }
+    }
+
+    /// The action's name in the [`EVENT_DASH_WRITE`] event.
+    #[must_use]
+    pub const fn name(&self) -> &'static str {
+        match self {
+            Self::Add { .. } => "add",
+            Self::Analyze { .. } => "analyze",
+            Self::Cancel { .. } => "cancel",
+            Self::Reanalyze { .. } => "reanalyze",
+            Self::Item { verb, .. } => verb.word(),
         }
     }
 
@@ -586,7 +626,8 @@ pub struct ItemOutcome {
     pub refused: Option<String>,
 }
 
-/// What a write answers: its HTTP status (200 done, 409 refused by the guard or an op) and its JSON body.
+/// What a write answers: its HTTP status (200 done; 409 refused by the guard or an op; 500 when the store, the disk or a
+/// spawn failed, or a task was spawned and not linked) and its JSON body.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WriteAnswer {
     /// The HTTP status.
@@ -597,26 +638,57 @@ pub struct WriteAnswer {
 
 /// Runs `action` through the backlog ops with `env` (actor user), then logs [`EVENT_DASH_WRITE`].
 ///
-/// A write over several items answers 200 when at least one was done; each item's own refusal is in its outcome.
+/// A write over several items answers 200 when at least one was done; each item's own refusal is in its outcome and the
+/// event lists the refused ids.
 #[must_use]
-pub fn run(store: &mut Store, env: &Env<'_>, action: &WriteAction, path: WritePath) -> WriteAnswer {
-    let outcome = act(store, env, action);
-    let (status, mut body) = match outcome {
+pub fn run(store: &mut Store, env: &Env<'_>, action: &WriteAction) -> WriteAnswer {
+    let (status, mut body) = match act(store, env, action) {
         Ok(answer) => (answer.status, answer.body),
-        Err(error) => (409, serde_json::json!({ "error": format!("{error:#}") })),
+        Err(error) => (
+            failure_status(&error),
+            serde_json::json!({ "error": format!("{error:#}") }),
+        ),
     };
     let mut event = serde_json::json!({
-        "action": path.action(),
+        "action": action.name(),
         "items": action.items(),
         "status": status,
     });
     if let Some(error) = body.get("error") {
         event["error"] = error.clone();
     }
+    let refused: Vec<serde_json::Value> = body
+        .get("results")
+        .and_then(serde_json::Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|result| result.get("refused").is_some())
+        .filter_map(|result| result.get("item").cloned())
+        .collect();
+    if !refused.is_empty() {
+        event["refused"] = serde_json::Value::Array(refused);
+    }
     if let Err(error) = store.append_event(Actor::User, None, None, EVENT_DASH_WRITE, &event) {
         body["audit_failed"] = serde_json::Value::String(error.to_string());
     }
     WriteAnswer { status, body }
+}
+
+/// The status of a failed op: 500 when the store or the disk failed under it, 409 for a refusal.
+#[must_use]
+pub fn failure_status(error: &anyhow::Error) -> u16 {
+    let broken = error.chain().any(|cause| {
+        cause.downcast_ref::<std::io::Error>().is_some()
+            || matches!(
+                cause.downcast_ref::<StoreError>(),
+                Some(
+                    StoreError::Sqlite(_)
+                        | StoreError::SchemaTooNew { .. }
+                        | StoreError::SchemaBehind { .. }
+                )
+            )
+    });
+    if broken { 500 } else { 409 }
 }
 
 fn act(store: &mut Store, env: &Env<'_>, action: &WriteAction) -> Result<WriteAnswer> {
@@ -671,31 +743,69 @@ fn act(store: &mut Store, env: &Env<'_>, action: &WriteAction) -> Result<WriteAn
                 body: serde_json::json!({ "results": outcomes }),
             })
         }
+        WriteAction::Item {
+            id,
+            verb: ItemVerb::Retry,
+        } => Ok(retried(&resume_backlog::retry(store, env, *id)?)),
         WriteAction::Item { id, verb } => {
             let id = *id;
             let change = match verb {
-                ItemVerb::Start if store.analysis_blocked(id)? => backlog::unblock(store, env, id)?,
-                ItemVerb::Start => backlog::start(store, env, id)?,
+                ItemVerb::Start => backlog::start_or_go(store, env, id)?,
                 ItemVerb::Later => backlog::later(store, env, id)?,
-                ItemVerb::Retry => backlog::retry(store, env, id)?,
                 ItemVerb::Unblock => backlog::unblock(store, env, id)?,
                 ItemVerb::Reopen => backlog::reopen(store, env, id)?,
-                ItemVerb::Reanalyze => {
-                    let results = backlog::analyze(store, env, &[id], None)?;
-                    return Ok(analyzed(&results));
-                }
+                ItemVerb::Retry => return Ok(retried(&resume_backlog::retry(store, env, id)?)),
             };
-            done(&change)
+            Ok(changed(&change))
         }
     }
 }
 
+/// A change that moved its item but whose spawn failed, or whose task runs unlinked, answers 500 with the change and why.
+fn changed(change: &Change) -> WriteAnswer {
+    let unlinked = change
+        .spawned
+        .as_ref()
+        .and_then(|started| started.unlinked.clone());
+    let mut answer = WriteAnswer {
+        status: 200,
+        body: serde_json::to_value(change).unwrap_or_default(),
+    };
+    if let Some(why) = change.spawn_failed.clone().or(unlinked) {
+        answer.status = 500;
+        answer.body["error"] = serde_json::Value::String(why);
+    }
+    answer
+}
+
+fn retried(retried: &Retried) -> WriteAnswer {
+    let mut answer = WriteAnswer {
+        status: 200,
+        body: serde_json::to_value(retried).unwrap_or_default(),
+    };
+    if !retried.notes.is_empty() {
+        answer.status = 500;
+        answer.body["error"] = serde_json::Value::String(retried.notes.join("; "));
+    }
+    answer
+}
+
 fn analyzed(results: &[AnalyzeResult]) -> WriteAnswer {
     let any = results.iter().any(|result| result.spawned.is_some());
-    WriteAnswer {
-        status: if any { 200 } else { 409 },
-        body: serde_json::json!({ "results": results }),
-    }
+    let unlinked: Vec<String> = results
+        .iter()
+        .filter_map(|result| result.spawned.as_ref()?.unlinked.clone())
+        .collect();
+    let mut body = serde_json::json!({ "results": results });
+    let status = if !unlinked.is_empty() {
+        body["error"] = serde_json::Value::String(unlinked.join("; "));
+        500
+    } else if any {
+        200
+    } else {
+        409
+    };
+    WriteAnswer { status, body }
 }
 
 fn done(value: &impl Serialize) -> Result<WriteAnswer> {
@@ -705,18 +815,47 @@ fn done(value: &impl Serialize) -> Result<WriteAnswer> {
     })
 }
 
-/// What the server needs to run writes: the token and the home folder whose store and config each write opens.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// What the server needs to run writes: the token, the home folder whose store and config each write opens, and the lock
+/// that runs one write at a time.
+#[derive(Debug, Clone)]
 pub struct Writes {
-    /// The per-run token.
-    pub token: Token,
-    /// The home folder.
-    pub home: PathBuf,
+    token: Token,
+    home: PathBuf,
+    lock: Arc<Mutex<()>>,
 }
 
 impl Writes {
-    /// Answers a `POST` to `path`: admits it by `headers`, reads and parses the body, opens the home's config and store
-    /// writable, and runs it as the user.
+    /// The writes of a server with `token` over the home folder `home`.
+    #[must_use]
+    pub fn new(token: Token, home: PathBuf) -> Self {
+        Self {
+            token,
+            home,
+            lock: Arc::new(Mutex::new(())),
+        }
+    }
+
+    /// The per-run token.
+    #[must_use]
+    pub const fn token(&self) -> &Token {
+        &self.token
+    }
+
+    /// The home folder.
+    #[must_use]
+    pub fn home(&self) -> &Path {
+        &self.home
+    }
+
+    /// Waits for the write in flight, if any, and keeps every other write out while the guard lives.
+    ///
+    /// An update's restart holds it until the process ends.
+    pub fn hold(&self) -> MutexGuard<'_, ()> {
+        self.lock.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Answers a `POST` to `path`: admits it by `headers`, reads and parses the body, then, holding the write lock, opens
+    /// the home's config and store writable and runs it as the user.
     #[must_use]
     pub fn answer(
         &self,
@@ -744,6 +883,7 @@ impl Writes {
         admit(headers, port, &self.token)?;
         let body = read_body(body)?;
         let action = WriteAction::parse(path, &body)?;
+        let _one_at_a_time = self.hold();
         let failed = |error: anyhow::Error| Refused::new(500, format!("{error:#}"));
         let home = Home::at(Some(self.home.clone())).map_err(failed)?;
         let config = home.load_config().map_err(failed)?;
@@ -759,7 +899,7 @@ impl Writes {
             exe: &exe,
             actor: Actor::User,
         };
-        Ok(run(&mut store, &env, &action, path))
+        Ok(run(&mut store, &env, &action))
     }
 }
 
@@ -821,10 +961,7 @@ mod tests {
             ),
             (
                 "/api/items/12/reanalyze",
-                Some(WritePath::Item {
-                    id: 12,
-                    verb: ItemVerb::Reanalyze,
-                }),
+                Some(WritePath::Reanalyze { id: 12 }),
             ),
             (
                 "/api/items/3/reopen",
@@ -1008,10 +1145,7 @@ mod tests {
             },
             "analyze"
         );
-        let again = WritePath::Item {
-            id: 5,
-            verb: ItemVerb::Reanalyze,
-        };
+        let again = WritePath::Reanalyze { id: 5 };
         assert_eq!(
             WriteAction::parse(
                 again,
@@ -1068,11 +1202,100 @@ mod tests {
     }
 
     #[test]
-    fn a_saved_token_is_read_back_and_a_missing_one_is_none() {
+    fn a_saved_token_is_kept_per_port_and_read_back() {
         let dir = tempfile::tempdir().unwrap();
-        assert_eq!(saved_token(dir.path()), None, "none yet");
+        assert_eq!(saved_token(dir.path(), 8740), None, "none yet");
+        assert_eq!(
+            open_url(dir.path(), 8740),
+            "http://127.0.0.1:8740/",
+            "the read-only page without one"
+        );
         let token = Token::random();
-        save_token(dir.path(), &token).unwrap();
-        assert_eq!(saved_token(dir.path()), Some(token), "read back");
+        let other = Token::random();
+        save_token(dir.path(), 8740, &token).unwrap();
+        save_token(dir.path(), 8741, &other).unwrap();
+        assert_eq!(
+            saved_token(dir.path(), 8740),
+            Some(token.clone()),
+            "read back"
+        );
+        assert_eq!(
+            saved_token(dir.path(), 8741),
+            Some(other.clone()),
+            "its own port"
+        );
+        assert_eq!(
+            open_url(dir.path(), 8740),
+            page_url(8740, &token),
+            "the port's own token"
+        );
+        assert_eq!(
+            open_url(dir.path(), 8741),
+            page_url(8741, &other),
+            "never another port's"
+        );
+        let again = Token::random();
+        save_token(dir.path(), 8740, &again).unwrap();
+        assert_eq!(saved_token(dir.path(), 8740), Some(again), "replaced whole");
+        let left: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|name| Path::new(name).extension().is_some_and(|ext| ext == "tmp"))
+            .collect();
+        assert!(left.is_empty(), "no temporary file left: {left:?}");
+        std::fs::write(token_file(dir.path(), 8742), "not a token").unwrap();
+        assert_eq!(
+            saved_token(dir.path(), 8742),
+            None,
+            "a broken file is no token"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_token_file_is_readable_by_the_user_alone() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = tempfile::tempdir().unwrap();
+        save_token(dir.path(), 8740, &Token::random()).unwrap();
+        let mode = std::fs::metadata(token_file(dir.path(), 8740))
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o077, 0, "{mode:o}");
+    }
+
+    #[test]
+    fn a_server_keeps_the_saved_token_only_when_told_to() {
+        let saved = Token::random();
+        assert_eq!(starting_token(Some(saved.clone()), true), saved, "kept");
+        assert_ne!(
+            starting_token(Some(saved.clone()), false),
+            saved,
+            "a plain start makes its own"
+        );
+        assert_ne!(
+            starting_token(None, true),
+            saved,
+            "nothing saved: a fresh one"
+        );
+    }
+
+    #[test]
+    fn an_infrastructure_failure_is_500_and_a_refusal_409() {
+        let refusal = anyhow::anyhow!("#3 is already backlog");
+        assert_eq!(failure_status(&refusal), 409, "refusal");
+        let disk = anyhow::Error::from(std::io::Error::other("disk full")).context("exporting");
+        assert_eq!(failure_status(&disk), 500, "io");
+        let schema = anyhow::Error::from(StoreError::SchemaTooNew {
+            found: 99,
+            known: 1,
+        });
+        assert_eq!(failure_status(&schema), 500, "schema");
+        let unknown = anyhow::Error::from(StoreError::UnknownTask(4));
+        assert_eq!(
+            failure_status(&unknown),
+            409,
+            "an unknown id is the caller's"
+        );
     }
 }

@@ -17,13 +17,16 @@ use headwork::ops::Env;
 use headwork::ops::backlog::{self, AddRequest};
 use headwork::ops::dash::{self, DashOptions};
 use headwork::ops::dash_write::{
-    self, EVENT_DASH_WRITE, ItemVerb, Token, WriteAction, WriteAnswer, WritePath, Writes,
+    self, EVENT_DASH_WRITE, ItemVerb, Token, WriteAction, WriteAnswer, WriteHeaders, WritePath,
+    Writes,
 };
 use headwork_adapters::host::fake::FakeHost;
-use headwork_core::backlog::{BacklogStatus, BlockReason, ItemStatus};
+use headwork_core::backlog::{
+    BacklogActor, BacklogStatus, BlockReason, ItemKind, ItemStatus, MoveVia, Target,
+};
 use headwork_core::lifecycle::{CleanupFacts, WorktreeEnd};
 use headwork_core::{Actor, Config, Trigger};
-use headwork_store::{BacklogFilter, EventFilter, ItemShape, Store};
+use headwork_store::{BacklogFilter, BacklogMove, EventFilter, ItemPlan, ItemShape, Store};
 
 struct World {
     _dir: tempfile::TempDir,
@@ -99,6 +102,10 @@ macro_rules! env {
 }
 
 fn add_item(w: &mut World, text: &str) -> i64 {
+    add_shaped(w, text, ItemShape::default())
+}
+
+fn add_shaped(w: &mut World, text: &str, shape: ItemShape) -> i64 {
     let env = env!(w);
     backlog::add(
         &mut w.store,
@@ -111,7 +118,7 @@ fn add_item(w: &mut World, text: &str) -> i64 {
             not_before: None,
             due: None,
             notes: Vec::new(),
-            shape: ItemShape::default(),
+            shape,
         },
     )
     .unwrap();
@@ -123,17 +130,13 @@ fn add_item(w: &mut World, text: &str) -> i64 {
         .id
 }
 
-const fn item_path(id: i64, verb: ItemVerb) -> WritePath {
-    WritePath::Item { id, verb }
-}
-
-fn write(w: &mut World, path: WritePath, action: &WriteAction) -> WriteAnswer {
+fn write(w: &mut World, action: &WriteAction) -> WriteAnswer {
     let env = env!(w);
-    dash_write::run(&mut w.store, &env, action, path)
+    dash_write::run(&mut w.store, &env, action)
 }
 
 fn item_write(w: &mut World, id: i64, verb: ItemVerb) -> WriteAnswer {
-    write(w, item_path(id, verb), &WriteAction::Item { id, verb })
+    write(w, &WriteAction::Item { id, verb })
 }
 
 fn status(w: &World, id: i64) -> BacklogStatus {
@@ -166,10 +169,19 @@ fn close_analyzer(w: &mut World, name: &str) {
 }
 
 fn in_review(w: &mut World, text: &str) -> i64 {
-    let id = add_item(w, text);
+    let id = add_shaped(
+        w,
+        text,
+        ItemShape {
+            plan: ItemPlan {
+                brief: Some(format!("Goal: {text}.")),
+                ..ItemPlan::default()
+            },
+            ..ItemShape::default()
+        },
+    );
     let answer = write(
         w,
-        WritePath::Analyze,
         &WriteAction::Analyze {
             ids: vec![id],
             note: None,
@@ -211,7 +223,7 @@ fn add_creates_the_item_and_logs_the_write() {
         notes: Vec::new(),
         section: None,
     };
-    let answer = write(&mut w, WritePath::Add, &action);
+    let answer = write(&mut w, &action);
     assert_eq!(answer.status, 200, "{}", answer.body);
     let items = w.store.backlog_items(&BacklogFilter::default()).unwrap();
     assert!(
@@ -229,7 +241,6 @@ fn analyze_spawns_an_analyzer_and_refuses_a_for_you_item() {
     let idea = add_item(&mut w, "Weigh me");
     let answer = write(
         &mut w,
-        WritePath::Analyze,
         &WriteAction::Analyze {
             ids: vec![idea],
             note: None,
@@ -242,7 +253,6 @@ fn analyze_spawns_an_analyzer_and_refuses_a_for_you_item() {
     let mine = add_item(&mut w, "For you: mine");
     let refused = write(
         &mut w,
-        WritePath::Analyze,
         &WriteAction::Analyze {
             ids: vec![mine],
             note: None,
@@ -325,7 +335,7 @@ fn reanalyze_with_a_note_spawns_again_and_keeps_the_note() {
         id,
         note: Some("narrow it to the CLI".to_owned()),
     };
-    let answer = write(&mut w, item_path(id, ItemVerb::Reanalyze), &action);
+    let answer = write(&mut w, &action);
     assert_eq!(answer.status, 200, "{}", answer.body);
     assert_eq!(status(&w, id), BacklogStatus::InProgress);
     let notes = format!("{:?}", w.store.backlog_item(id).unwrap().draft.notes);
@@ -344,7 +354,7 @@ fn cancel_reports_each_item_and_answers_409_when_none_was_cancelled() {
         ids: vec![first, second],
         reason: Some("not needed".to_owned()),
     };
-    let answer = write(&mut w, WritePath::Cancel, &both);
+    let answer = write(&mut w, &both);
     assert_eq!(answer.status, 200, "{}", answer.body);
     let results = answer.body["results"].as_array().unwrap();
     assert_eq!(results.len(), 2, "{}", answer.body);
@@ -364,7 +374,7 @@ fn cancel_reports_each_item_and_answers_409_when_none_was_cancelled() {
         ids: vec![second],
         reason: None,
     };
-    let refused = write(&mut w, WritePath::Cancel, &only);
+    let refused = write(&mut w, &only);
     assert_eq!(refused.status, 409, "{}", refused.body);
     assert!(
         refused.body["results"][0]["refused"].is_string(),
@@ -373,39 +383,148 @@ fn cancel_reports_each_item_and_answers_409_when_none_was_cancelled() {
     );
 }
 
+fn block(w: &mut World, id: i64, reason: BlockReason) {
+    let lost = BacklogMove::new(
+        Target::Blocked {
+            reason,
+            note: Some("gone".to_owned()),
+        },
+        BacklogActor::Headwork,
+        Actor::Tick,
+        true,
+    );
+    w.store.move_backlog_item(id, &lost).unwrap();
+}
+
+fn lose_task(w: &mut World, id: i64, _name: &str) {
+    block(w, id, BlockReason::TaskLost);
+}
+
+fn start_then_block(w: &mut World, id: i64) {
+    let start = BacklogMove::new(Target::InProgress, BacklogActor::User, Actor::User, true)
+        .with_via(MoveVia::Spawn);
+    w.store.move_backlog_item(id, &start).unwrap();
+    block(w, id, BlockReason::TaskLost);
+}
+
+fn started_then_dropped(w: &mut World, text: &str) -> (i64, String) {
+    let id = in_review(w, text);
+    let started = item_write(w, id, ItemVerb::Start);
+    assert_eq!(started.status, 200, "{}", started.body);
+    let name = started.body["spawned"]["task"].as_str().unwrap().to_owned();
+    lose_task(w, id, &name);
+    assert_eq!(
+        status(w, id).block().map(|block| block.reason),
+        Some(BlockReason::TaskLost),
+        "#{id} is lost"
+    );
+    (id, name)
+}
+
 #[test]
-fn retry_respawns_a_lost_item_and_refuses_one_in_the_backlog() {
+fn retry_respawns_an_analyzed_lost_item_counts_it_and_writes_its_brief() {
     let mut w = analysis_world();
-    let id = add_item(&mut w, "Lose me");
-    let answer = write(
+    let (id, name) = started_then_dropped(&mut w, "Lose me");
+    assert_eq!(w.store.backlog_respawns(id).unwrap(), 0);
+    let retried = item_write(&mut w, id, ItemVerb::Retry);
+    assert_eq!(retried.status, 200, "{}", retried.body);
+    let spawned = retried.body["respawned"]["task"].as_str().unwrap();
+    assert_ne!(spawned, name, "a new task");
+    let task = w.store.find_task(spawned).unwrap().unwrap();
+    assert!(Path::new(&task.brief_path).exists(), "{}", task.brief_path);
+    assert_eq!(w.store.backlog_respawns(id).unwrap(), 1);
+    assert_eq!(status(&w, id), BacklogStatus::InProgress);
+    last_event(&w, "retry", &[id]);
+}
+
+#[test]
+fn retry_accepts_a_partial_block() {
+    let mut w = analysis_world();
+    let (id, _) = started_then_dropped(&mut w, "Half done");
+    let start = BacklogMove::new(Target::InProgress, BacklogActor::User, Actor::User, true)
+        .with_via(MoveVia::Spawn);
+    w.store.move_backlog_item(id, &start).unwrap();
+    block(&mut w, id, BlockReason::Partial);
+    let retried = item_write(&mut w, id, ItemVerb::Retry);
+    assert_eq!(retried.status, 200, "{}", retried.body);
+    assert_eq!(w.store.backlog_respawns(id).unwrap(), 1);
+}
+
+#[test]
+fn retry_refuses_an_item_whose_lost_task_was_its_analyzer_after_an_earlier_analysis() {
+    let mut w = analysis_world();
+    let reviewed = in_review(&mut w, "Reviewed once");
+    let again = write(
         &mut w,
-        WritePath::Analyze,
-        &WriteAction::Analyze {
-            ids: vec![id],
+        &WriteAction::Reanalyze {
+            id: reviewed,
             note: None,
         },
     );
-    let name = analyzer_of(&answer);
-    let task = w.store.find_task(&name).unwrap().unwrap();
-    w.store.drop_task(task.id, Actor::Orchestrator).unwrap();
-    assert_eq!(
-        status(&w, id).block().map(|block| block.reason),
-        Some(BlockReason::TaskLost)
-    );
-    let retried = item_write(&mut w, id, ItemVerb::Retry);
-    assert_eq!(retried.status, 200, "{}", retried.body);
-    let spawned = retried.body["spawned"]["task"].as_str().unwrap();
-    assert!(
-        w.store.find_task(spawned).unwrap().is_some(),
-        "{}",
-        retried.body
-    );
-    assert_ne!(spawned, name, "a new task");
-    last_event(&w, "retry", &[id]);
-    let idle = add_item(&mut w, "Just waiting");
-    let refused = item_write(&mut w, idle, ItemVerb::Retry);
+    assert_eq!(again.status, 200, "{}", again.body);
+    lose_task(&mut w, reviewed, &analyzer_of(&again));
+    let refused = item_write(&mut w, reviewed, ItemVerb::Retry);
     assert_eq!(refused.status, 409, "{}", refused.body);
-    assert_eq!(status(&w, idle), BacklogStatus::Backlog);
+    assert!(
+        refused.body["error"]
+            .to_string()
+            .contains("lost its analyzer"),
+        "{}",
+        refused.body
+    );
+    assert_eq!(w.store.backlog_respawns(reviewed).unwrap(), 0);
+}
+
+#[test]
+fn retry_refuses_what_it_must_not_respawn() {
+    let mut w = analysis_world();
+
+    let never = add_item(&mut w, "Never analyzed");
+    let answer = write(
+        &mut w,
+        &WriteAction::Analyze {
+            ids: vec![never],
+            note: None,
+        },
+    );
+    lose_task(&mut w, never, &analyzer_of(&answer));
+
+    let epic = add_shaped(
+        &mut w,
+        "An epic",
+        ItemShape {
+            kind: Some(ItemKind::Epic),
+            ..ItemShape::default()
+        },
+    );
+    let child = add_shaped(
+        &mut w,
+        "Its child",
+        ItemShape {
+            parent: Some(epic),
+            ..ItemShape::default()
+        },
+    );
+    start_then_block(&mut w, child);
+    start_then_block(&mut w, epic);
+
+    let idle = add_item(&mut w, "Just waiting");
+
+    let cases = [
+        (never, "never analyzed"),
+        (child, "belongs to epic"),
+        (epic, "is an epic"),
+        (idle, "is not blocked"),
+    ];
+    for (id, reason) in cases {
+        let before = status(&w, id);
+        let refused = item_write(&mut w, id, ItemVerb::Retry);
+        assert_eq!(refused.status, 409, "#{id}: {}", refused.body);
+        let message = refused.body["error"].to_string();
+        assert!(message.contains(reason), "#{id}: {message}");
+        assert_eq!(status(&w, id), before, "#{id} stays as it was");
+        assert_eq!(w.store.backlog_respawns(id).unwrap(), 0, "#{id}");
+    }
 }
 
 #[test]
@@ -530,10 +649,7 @@ fn serve_world() -> (World, u16, Token, PathBuf) {
         port,
         db: db.clone(),
         takeover: false,
-        writes: Writes {
-            token: token.clone(),
-            home: w.home.root().to_path_buf(),
-        },
+        writes: Writes::new(token.clone(), w.home.root().to_path_buf()),
     };
     std::thread::spawn(move || {
         drop(dash::serve(&options, &mut std::io::sink()));
@@ -564,9 +680,9 @@ fn the_live_server_admits_only_a_page_write_and_never_answers_cors() {
         "{}",
         page.head
     );
-    assert_eq!(dash_write::saved_token(w.home.root()), Some(token));
+    assert_eq!(dash_write::saved_token(w.home.root(), port), Some(token));
     assert_eq!(
-        std::fs::read_to_string(w.home.root().join("dash-token"))
+        std::fs::read_to_string(dash_write::token_file(w.home.root(), port))
             .unwrap()
             .trim(),
         hex
@@ -740,4 +856,53 @@ fn refused_writes(port: u16, hex: &str, db: &Path) {
         .filter(|event| event.kind == EVENT_DASH_WRITE)
         .count();
     assert_eq!(written, 1, "only the admitted write was logged");
+}
+
+const fn page_headers(hex: &str) -> WriteHeaders<'_> {
+    WriteHeaders {
+        origin: None,
+        fetch_site: Some("same-origin"),
+        content_type: Some("application/json"),
+        token: Some(hex),
+    }
+}
+
+fn post_item(writes: &Writes, hex: &str, text: &str) -> WriteAnswer {
+    let body = format!(r#"{{"project":"demo","text":"{text}"}}"#);
+    writes.answer(WritePath::Add, &page_headers(hex), 8740, body.as_bytes())
+}
+
+#[test]
+fn two_concurrent_writes_both_land_and_a_held_lock_blocks_a_write() {
+    let w = analysis_world();
+    let token = Token::random();
+    let hex = token.hex();
+    let db = w.home.store_path();
+    let writes = Writes::new(token, w.home.root().to_path_buf());
+
+    let threads: Vec<_> = ["one", "two"]
+        .into_iter()
+        .map(|text| {
+            let writes = writes.clone();
+            let hex = hex.clone();
+            std::thread::spawn(move || post_item(&writes, &hex, text))
+        })
+        .collect();
+    for thread in threads {
+        let answer = thread.join().unwrap();
+        assert_eq!(answer.status, 200, "{}", answer.body);
+    }
+    assert_eq!(count(&db), 2);
+
+    let guard = writes.hold();
+    let blocked = {
+        let writes = writes.clone();
+        std::thread::spawn(move || post_item(&writes, &hex, "three"))
+    };
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(count(&db), 2, "the held lock keeps the write out");
+    drop(guard);
+    let answer = blocked.join().unwrap();
+    assert_eq!(answer.status, 200, "{}", answer.body);
+    assert_eq!(count(&db), 3);
 }

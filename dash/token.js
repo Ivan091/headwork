@@ -3,6 +3,14 @@
   const KEY = "headwork-token";
   const TOKEN = /^[0-9a-f]{64}$/;
 
+  function store() {
+    try {
+      return window.sessionStorage;
+    } catch (error) {
+      return null;
+    }
+  }
+
   /**
    * Moves the token from the fragment `#t=<token>` that `headwork dash` opens into this tab's sessionStorage and takes it
    * out of the address bar, so it is never sent, bookmarked or shown again (docs/dashboard.md, section 8a).
@@ -17,8 +25,9 @@
     for (const part of parts) {
       if (part.startsWith("t=")) {
         const token = part.slice(2).toLowerCase();
-        if (TOKEN.test(token)) {
-          sessionStorage.setItem(KEY, token);
+        const tab = store();
+        if (TOKEN.test(token) && tab !== null) {
+          tab.setItem(KEY, token);
         }
       } else {
         kept.push(part);
@@ -31,7 +40,8 @@
   }
 
   function token() {
-    const saved = sessionStorage.getItem(KEY);
+    const tab = store();
+    const saved = tab === null ? null : tab.getItem(KEY);
     return saved !== null && TOKEN.test(saved) ? saved : null;
   }
 

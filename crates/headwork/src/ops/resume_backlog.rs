@@ -9,7 +9,7 @@
 use std::fmt::Write as _;
 use std::path::Path;
 
-use anyhow::{Context, Result, anyhow};
+use anyhow::{Context, Result, anyhow, bail};
 use headwork_core::backlog::{
     BackInProgress, BacklogActor, BacklogItem, BacklogSection, BlockReason, ItemKind, ItemStatus,
     LinkedState, NotRespawned, Respawned, ResumeAction, ResumeFacts, ResumeStanding, StillBlocked,
@@ -17,6 +17,7 @@ use headwork_core::backlog::{
 };
 use headwork_core::{PermissionMode, TaskRequest};
 use headwork_store::{BacklogFilter, BacklogMove, Store, Task, TaskId};
+use serde::Serialize;
 
 use super::Env;
 use super::backlog::{export_after, spawn_linked};
@@ -254,6 +255,58 @@ fn settle_lost(
         ResumeAction::Leave | ResumeAction::Back | ResumeAction::Block => {}
     }
     Ok(())
+}
+
+/// What the user's retry of a lost item did.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Retried {
+    /// The item, the task it lost and the new task.
+    pub respawned: Respawned,
+    /// The queued tasks the spawn started.
+    pub queue: Vec<Pumped>,
+    /// What went wrong after the spawn: the task runs unlinked, or the respawn was not counted.
+    pub notes: Vec<String>,
+}
+
+/// The user's retry of a top-level plain item whose task was lost or ended partial (`docs/backlog.md`, section 15).
+///
+/// It is the same respawn a resume makes, with its brief, its "Before the restart" handoff, its undo of a half-spawned task and its
+/// respawn count. The respawn cap of a resume does not apply: the retry is the user's own act, and it is counted.
+///
+/// # Errors
+///
+/// Refused when the item is not blocked as `task_lost` or `partial`, belongs to an epic or is one, was never analyzed, or
+/// lost its analyzer (a re-analysis, never a start of unreviewed work); fails as the respawn does.
+pub fn retry(store: &mut Store, env: &Env<'_>, id: i64) -> Result<Retried> {
+    let item = store.backlog_item(id)?;
+    let lost = matches!(
+        item.draft.status.block(),
+        Some(block) if matches!(block.reason, BlockReason::TaskLost | BlockReason::Partial)
+    );
+    if !lost {
+        bail!("#{id} is not blocked by a lost or partial task: only such an item is retried");
+    }
+    if let Some(parent) = item.parent {
+        bail!("#{id} belongs to epic #{parent}: its runner respawns it");
+    }
+    if item.kind == ItemKind::Epic {
+        bail!("#{id} is an epic: re-analyze it, or unblock it so its runner goes on");
+    }
+    if !store.item_analyzed(id)? {
+        bail!("#{id} was never analyzed: re-analyze it");
+    }
+    let old_task = store.blocked_task(id)?;
+    if let Some(task) = old_task
+        && store.is_analyzer(id, task)?
+    {
+        bail!("#{id} lost its analyzer: re-analyze it; a retry would start work no one reviewed");
+    }
+    let done = respawn(store, env, &item, old_task)?;
+    Ok(Retried {
+        respawned: done.respawned,
+        queue: done.pumped,
+        notes: done.notes,
+    })
 }
 
 struct Done {

@@ -350,7 +350,8 @@ enum Command {
         #[command(subcommand)]
         action: ConfigAction,
     },
-    /// Serve the agent graph as a web page on loopback, read only, until stopped (docs/dashboard.md).
+    /// Serve the agent graph as a web page on loopback until stopped; backlog writes need the page's per-run token
+    /// (docs/dashboard.md, section 8a).
     Dash {
         /// The port to listen on.
         #[arg(long, default_value_t = headwork::ops::dash::DEFAULT_PORT)]
@@ -358,12 +359,16 @@ enum Command {
         /// The address to bind; loopback only.
         #[arg(long, default_value = "127.0.0.1")]
         bind: std::net::IpAddr,
-        /// Open the page in the default browser.
+        /// Open the page in the default browser, with its token; when a server already runs on the port, open its page with
+        /// the token it saved instead of starting another.
         #[arg(long)]
         open: bool,
         /// Keep trying to take the port from the server this one replaces after an update.
         #[arg(long, hide = true)]
         takeover: bool,
+        /// Use the token saved for this port (set by headwork when it starts the server or replaces it after an update).
+        #[arg(long, hide = true)]
+        keep_token: bool,
     },
     /// Machine-wide CPU and GPU gates: run a heavy command holding a slot, or list the slots
     /// (`docs/decisions/2026-11-26-gates-in-headwork.md`).
@@ -1188,7 +1193,8 @@ fn run(cli: Cli, out: &mut impl Write) -> Result<ExitCode> {
             bind,
             open,
             takeover,
-        } => return dash_command(port, bind, open, takeover, out),
+            keep_token,
+        } => return dash_command(port, bind, open, takeover, keep_token, out),
         Command::Flow {
             action: FlowAction::Check { name, json },
         } => return flow_check_command(name.as_deref(), json, out),
@@ -1692,23 +1698,16 @@ fn dash_command(
     bind: std::net::IpAddr,
     open: bool,
     takeover: bool,
+    keep_token: bool,
     out: &mut impl Write,
 ) -> Result<ExitCode> {
-    use headwork::ops::dash_write::{Token, Writes, page_url, saved_token};
+    use headwork::ops::dash_write::{Writes, open_url, saved_token, starting_token};
     let home = Home::locate()?;
     home.open_store()?;
     if open && headwork::ops::dash::is_serving(port) {
-        let Some(token) = saved_token(home.root()) else {
-            bail!(
-                "port {port} is already served, and no saved dash token was found to open a writable page"
-            );
-        };
-        let url = page_url(port, &token);
+        let url = open_url(home.root(), port);
         headwork::ops::dash::open_in_browser(&url);
-        writeln!(
-            out,
-            "headwork dash already serves port {port}; opened {url}"
-        )?;
+        writeln!(out, "port {port} is already served; opened {url}")?;
         return Ok(ExitCode::SUCCESS);
     }
     let options = headwork::ops::dash::DashOptions {
@@ -1716,10 +1715,10 @@ fn dash_command(
         port,
         db: home.store_path(),
         takeover,
-        writes: Writes {
-            token: Token::from_env_or_random(),
-            home: home.root().to_path_buf(),
-        },
+        writes: Writes::new(
+            starting_token(saved_token(home.root(), port), keep_token),
+            home.root().to_path_buf(),
+        ),
     };
     if open {
         headwork::ops::dash::open_in_browser(&headwork::ops::dash::url(&options));

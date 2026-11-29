@@ -927,6 +927,20 @@ pub fn start(store: &mut Store, env: &Env<'_>, id: i64) -> Result<Change> {
     Ok(change)
 }
 
+/// The user's go for an item, as the dashboard's Start button means it: the [`unblock`] of an analysis under review, else
+/// a [`start`] (whose guard refuses an idea never analyzed).
+///
+/// # Errors
+///
+/// As [`unblock`] or [`start`].
+pub fn start_or_go(store: &mut Store, env: &Env<'_>, id: i64) -> Result<Change> {
+    if store.analysis_blocked(id)? {
+        unblock(store, env, id)
+    } else {
+        start(store, env, id)
+    }
+}
+
 /// Spawns the task of analyzed top-level item `item` from its stored plan, with the epic runner's request builder.
 ///
 /// It takes the planned kind (`code` when unset), model and review level (`planned_request`), the stored brief (else one
@@ -1206,37 +1220,6 @@ pub fn unblock(store: &mut Store, env: &Env<'_>, id: i64) -> Result<Change> {
         }
         Err(error) => change.spawn_failed = Some(format!("{error:#}")),
     }
-    Ok(change)
-}
-
-/// Spawns a new task for a top-level plain item whose task was lost or ended partial: the respawn (`docs/backlog.md`,
-/// section 15), from its stored plan (else its text) through [`spawn_planned`], linked to it.
-///
-/// An epic is refused: its runner respawns lost children, and a lost analyzer is re-analyzed.
-///
-/// # Errors
-///
-/// Fails when the item is unknown, not blocked as `task_lost` or `partial`, belongs to an epic or is one, and as
-/// [`spawn_planned`].
-pub fn retry(store: &mut Store, env: &Env<'_>, id: i64) -> Result<Change> {
-    let item = store.backlog_item(id)?;
-    let lost = matches!(
-        &item.draft.status,
-        BacklogStatus::Blocked(block) if matches!(block.reason, BlockReason::TaskLost | BlockReason::Partial)
-    );
-    if !lost {
-        bail!("#{id} is not blocked by a lost or partial task: only such an item is retried");
-    }
-    if let Some(parent) = item.parent {
-        bail!("#{id} belongs to epic #{parent}: its runner respawns it");
-    }
-    if item.kind == ItemKind::Epic {
-        bail!("#{id} is an epic: re-analyze it, or unblock it so its runner goes on");
-    }
-    let started = spawn_planned(store, env, &item)?;
-    let item = store.backlog_item(id)?;
-    let mut change = changed(store, env, &[item]);
-    change.spawned = Some(started);
     Ok(change)
 }
 

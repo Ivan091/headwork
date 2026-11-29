@@ -1538,6 +1538,23 @@ impl Store {
         )?)
     }
 
+    /// The task item `item`'s newest move into a block names: for an item blocked `task_lost` or `partial`, the task it lost,
+    /// whose link the block cleared.
+    ///
+    /// # Errors
+    ///
+    /// Returns a read error.
+    pub fn blocked_task(&self, item: i64) -> Result<Option<TaskId>, StoreError> {
+        let task: Option<i64> = self.conn.query_row(
+            "SELECT json_extract(e.data, '$.task') FROM events e WHERE e.id =
+                (SELECT max(m.id) FROM events m WHERE m.type = ?1 AND json_extract(m.data, '$.item') = ?2
+                 AND json_extract(m.data, '$.to') = 'blocked')",
+            params![EVENT_BACKLOG_MOVED, item],
+            |row| row.get(0),
+        ).optional()?.flatten();
+        Ok(task.map(TaskId))
+    }
+
     /// The items blocked `task_lost` now whose newest move into a block was logged after event `mark`, with the task each
     /// lost, in id order.
     ///
