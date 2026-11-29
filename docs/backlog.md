@@ -1,8 +1,8 @@
 # The backlog in the store
 
 Status: built (the store, `headwork backlog`, the orchestrator's tools, import, export, the spawn link, the "Needs you"
-digest of section 8, the stored statuses of section 10, and the idea flow's first phase F1 of section 15: analyze, review,
-later, start from the plan).
+digest of section 8, the stored statuses of section 10, and the idea flow's phases F1 and F2 of section 15: analyze,
+the analyzer's `analysis_*` tools and the `analysis-unfinished` guard, review, later, start from the plan).
 
 The user's backlog of deferred work used to be one Markdown file, `S:/Code/todo.md`, edited by hand by the
 orchestrator. A session that read it had to re-parse prose; two sessions could overwrite each other; nothing tied an item
@@ -272,8 +272,8 @@ skips the guard (section 3). A move is written by one store call, `Store::move_b
 
 Actors: the user (the CLI with no `HEADWORK_ROLE`), the orchestrator (its tools, or the CLI under `HEADWORK_ROLE=orchestrator`),
 an explorer (an epic explorer's `plan_*` tools, section 12: its epic's children, and its epic itself only for `plan_finish`;
-an exploration adding its picks with `backlog_add` adds plain items), a worker (its own linked item only) and headwork (close,
-tick, hooks).
+an exploration adding its picks with `backlog_add` adds plain items), a worker (its own linked item only; an item's
+analyzer also blocks its item for review with `analysis_finish`, section 15) and headwork (close, tick, hooks).
 
 | From | To | Who |
 |---|---|---|
@@ -458,7 +458,8 @@ the `ideas/` one).
 A task of kind `explore`, not a part, whose row records an item that is an epic (`tasks.epic_id`, migration 0033), written
 once by the spawn: `ops::epic::explored_epic`, which reads the recorded item (`epic_of`) and checks its kind in the store,
 so the analyzer of a plain item (which records its item too, section 15) is no epic explorer and gets neither the `plan_*`
-tools nor the epic rules section, until F2 makes its item an epic. The role is not read from the item link, so it survives `plan_finish` and the release of the
+tools nor the epic rules section; once its `analysis_split` makes the item an epic, the `plan_*` tools reach it, but its
+rules stay the analyzer's section (section 15). The role is not read from the item link, so it survives `plan_finish` and the release of the
 epic at a merge, and a task merely linked to an epic's child gets no `plan_*` tools. The epic runner (section 13) spawns
 every `explore` child, re-plans among them, with `epic` set through the same spawn path. The tools that change the plan (`plan_add`, `plan_edit`, `plan_depend`,
 `plan_undepend`, `plan_cancel`, `plan_finish`) are refused while the epic is not `in_progress`; `plan_list` always works.
@@ -778,7 +779,9 @@ analyzer's tool").
 
 | Tool | What it does |
 |---|---|
-| `analysis_brief` `{brief, kind?, model?, review?}` | stores a plain item's plan for a single-task verdict through the same edit as `plan_edit` (`edit_for`, the analyzer's task on the event), under `plan_add`'s checks (`PlanFields::checked`: no `Writes:` line; `plannable` in the item's project); kind `code` when absent. Refused for an epic ("plan its children with `plan_add`") |
+| `analysis_brief` `{brief, kind?, model?, review?}` | stores a plain item's plan for a single-task verdict through the same edit as `plan_edit` (`edit_for`, the analyzer's task on the event), under `plan_add`'s field checks (`PlanFields::checked_as`: no `Writes:` line, the kind a slug), but not the epic runner's
+kind policy: any kind the item's start spawns passes (`ops::backlog::planned_item_project`, shared with `spawn_planned`; a
+main-only kind runs in the main checkout, `[epics] kinds` does not apply); kind `code` when absent. Refused for an epic ("plan its children with `plan_add`") |
 | `analysis_split` `{}` | `Store::make_epic`: the item becomes an epic once and never back; a stored brief stays. The `plan_*` tools reach the analyzer from then on |
 | `analysis_finish` `{summary, verdict, estimate, questions?}` | checks the report (`core::backlog::AnalysisReport`: summary and estimate not empty, at most 5 questions, none empty, no `## ` line) and the verdict (`check_verdict`), writes the plan file, then blocks the item `decision` with the note `analysis ready: <verdict line>` by a `Worker` move `via analysis`, and exports. Returns the item, the verdict line, the plan file, the new status and `next` ("commit and push the plan file, send it with SendUserFile, then call `done`") |
 
@@ -788,7 +791,8 @@ epic: verdict `epic` or `reject`"), `epic` needs an epic ("call `analysis_split`
 cancelled ("add children with `plan_add`"), `reject` always fits. The verdict line is `single`, `epic: N children` or
 `reject`.
 
-The plan file is the first path on the `Writes:` line of the analyzer's own brief (`tasks.brief_path`), else
+The plan file is the last path on a `Writes:` line of the analyzer's own brief (`tasks.brief_path`), the line headwork
+appended (an item note quoted above it may start with `writes:`), else
 `ops::epic::analysis_path`. `core::backlog::render_plan` keeps any text before the first `## ` line (a `# title`), then writes
 `## Summary`, `## Verdict`, `## Estimate` and `## Questions` (a numbered list, or `none`) in that order, then every other
 `## ` section of the file in its order; older copies of the four (headings matched without regard to case) are dropped, and
@@ -799,10 +803,15 @@ harmless.
 reviews it"), and so is `item_block` on that item (the block for review is `analysis_finish`'s).
 
 The lifecycle guard `analysis-unfinished` (`Refusal::AnalysisUnfinished`, the fact `analysis_unfinished` of `FinishFacts`
-and `CloseFacts`, from `Store::analysis_unfinished`: the task is the analyzer of an item linked to it that is `in_progress`)
-refuses the analyzer's own `done` and `headwork close <name>` (`ops::close::own_steps`) and the tick's merged-grace close
-until `analysis_finish` blocked the item. There is no `partial` escape. A force close by the user or the orchestrator stays
-unguarded, and the analyzer's end then puts the item in Review as below.
+and `CloseFacts`, from `ops::analysis::unfinished`: the task is the analyzer of an item linked to it that is `in_progress`,
+`Store::analysis_unfinished`, and the plugin is loaded, `launch::plugin_loaded`) refuses the analyzer's own `done` and
+`headwork close <name>` (`ops::close::own_steps`) and the tick's merged-grace close until `analysis_finish` blocked the
+item. There is no `partial` escape. The merged-grace case never holds in practice, since a merge already blocks the item
+(below). A force close or a drop by the user or the orchestrator stays unguarded, and the analyzer's end then puts the item
+in Review, or blocks it `task_lost` for a re-analysis, as below. Without the plugin a session has no MCP tools, so no
+`analysis_finish`: the guard does not hold there, the analyzer closes with `headwork close` and its end puts the item in
+Review. Its rules, baked into the brief at the spawn, are already the analyzer's section: the spawn request carries
+`Explored::Analysis` (`ops::spawn::SpawnRequest::epic`), because the analyze move links the task only after the spawn.
 
 ### Re-analysis
 
@@ -820,7 +829,9 @@ the fallback for an analyzer that ends without it (a forced close, or a merge be
 `closed`, whatever the outcome, block it `decision` with the note `analysis ready: task <name> ended`
 (`TaskEndEffect::Analyzed`, moved `via analysis`); `dropped` or `failed`, block it `task_lost` as any item. This holds for
 plain items and epics alike: an analyzed epic is never released to the epic runner by its analyzer's end, it waits in Review
-for the user's start. A worker's `done` with `partial` still blocks the item `partial` (a re-analysis takes it back).
+for the user's start. An analyzer's `done`, `partial` or not, is refused while its item is under analysis
+(`analysis-unfinished`), so it never blocks its item `partial`; only an end without `analysis_finish` (a forced close, a
+drop, a session without the plugin) reaches this table.
 
 ### Review: start, re-analyze, later, cancel
 
