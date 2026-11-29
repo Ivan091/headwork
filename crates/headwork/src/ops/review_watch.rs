@@ -135,6 +135,9 @@ pub struct Settled {
     pub part: Task,
     /// The findings that were asked, as they stood before they became `reviewer-kept`.
     pub findings: Vec<FindingRow>,
+    /// Every finding of the review kept for the lead once it moved on, by the user or the reviewer, so a tick that
+    /// retries after a failed move still tells the lead what to fix.
+    pub kept: Vec<FindingRow>,
 }
 
 /// What one look at the reviews left in `asking` found and did.
@@ -212,11 +215,22 @@ fn settle_asked(store: &mut Store, env: &Env<'_>, review: ReviewRow) -> Result<O
     };
     answer_open_ask(store, env, &part, ask)?;
     move_past_asking(store, env, &part, &review)?;
+    let kept = store
+        .review_findings(review.id)?
+        .into_iter()
+        .filter(|row| {
+            matches!(
+                row.resolution,
+                Some(Resolution::UserKept | Resolution::ReviewerKept)
+            )
+        })
+        .collect();
     Ok(Some(Settled {
         review,
         lead,
         part,
         findings: asked,
+        kept,
     }))
 }
 

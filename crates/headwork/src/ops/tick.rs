@@ -1613,9 +1613,9 @@ impl<'b> Run<'_, 'b> {
                     detail: detail.to_string(),
                 });
             }
-            if !settled.findings.is_empty() {
+            if !settled.kept.is_empty() {
                 let list: Vec<String> = settled
-                    .findings
+                    .kept
                     .iter()
                     .map(|finding| format!("{} ({})", finding.id, finding.summary))
                     .collect();
