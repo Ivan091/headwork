@@ -858,6 +858,32 @@ pub struct ReviewsConfig {
     /// A running or rechecking review whose reviewer part is interrupted or has no live session, and which made no node
     /// progress for this many minutes, gets its reviewer respawned once, then fails. 0 never times out.
     pub stall_after_min: u32,
+    /// A `Dispute` ask of a review that nobody answered for this many minutes is settled by `unsettled_fallback`. 0 never
+    /// times out.
+    pub unsettled_timeout_min: u32,
+    /// What settles an unanswered `Dispute` ask once `unsettled_timeout_min` ran out.
+    pub unsettled_fallback: UnsettledFallback,
+}
+
+/// What happens to a disputed finding whose `Dispute` ask nobody answered in time (`[reviews] unsettled_fallback`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum UnsettledFallback {
+    /// The reviewer's finding stands and the implementing lead fixes it: the answer `Keep the finding`.
+    Keep,
+    /// The dispute is accepted and the finding dropped: the answer `Drop it`.
+    Accept,
+}
+
+impl UnsettledFallback {
+    /// The word of the setting.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Keep => "keep",
+            Self::Accept => "accept",
+        }
+    }
 }
 
 impl ReviewsConfig {
@@ -879,6 +905,8 @@ impl Default for ReviewsConfig {
             max_round_findings: 20,
             max_task_findings: 40,
             stall_after_min: 30,
+            unsettled_timeout_min: 60,
+            unsettled_fallback: UnsettledFallback::Keep,
         }
     }
 }

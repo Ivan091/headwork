@@ -12,6 +12,9 @@ use headwork_store::{BacklogFilter, EVENT_DIGEST_PUSHED, Store};
 
 use super::rules::CONTEXT_LIMIT;
 
+/// How long a decision the tick made for the user stays in the digest.
+const DECIDED_HOURS: u32 = 48;
+
 /// The digest as the store and the config give it now.
 ///
 /// # Errors
@@ -29,6 +32,7 @@ pub fn digest(store: &Store, config: &Config) -> Result<Digest> {
         notes: store.digest_notes()?,
         prs: store.digest_prs()?,
         findings: store.digest_findings()?,
+        decided: store.digest_decided(DECIDED_HOURS)?,
         finding_hours: config.digest.finding_hours,
     }))
 }

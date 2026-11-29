@@ -10,12 +10,12 @@ use std::path::Path;
 use anyhow::{Result, bail};
 use headwork_adapters::worktree::Worktrees;
 use headwork_core::review::ReviewTrigger;
-use headwork_core::{ReviewState, TaskState};
-use headwork_store::{ReviewRow, Store, Task};
+use headwork_core::{Resolution, ReviewState, TaskState, UnsettledFallback};
+use headwork_store::{FindingRow, ReviewRow, Store, Task};
 
 use super::flows::load_flow;
 use super::review::{part_slug, spawn_reviewer};
-use super::review_loop::respawn_target;
+use super::review_loop::{respawn_target, settle_unanswered};
 use super::{Env, close, park, slashed};
 
 /// Why a reviewer part is gone.
@@ -120,6 +120,126 @@ pub fn watch(store: &mut Store, env: &Env<'_>, enforce: bool) -> Result<Watched>
         }
     }
     Ok(watched)
+}
+
+/// A review whose `Dispute` ask nobody answered within `[reviews] unsettled_timeout_min`.
+#[derive(Debug, Clone)]
+pub struct Unsettled {
+    /// The review.
+    pub review: ReviewRow,
+    /// The implementing lead.
+    pub lead: Task,
+    /// The reviewer part that asked.
+    pub part: Task,
+    /// The findings the ask held, as they stood before the fallback.
+    pub findings: Vec<FindingRow>,
+    /// What the fallback is.
+    pub fallback: UnsettledFallback,
+    /// Whole minutes the ask waited.
+    pub waited_min: u64,
+    /// Whether the fallback was applied: false while enforcement is off.
+    pub applied: bool,
+}
+
+/// What one look at the unanswered `Dispute` asks found and did.
+#[derive(Debug, Default)]
+pub struct UnsettledWatch {
+    /// The reviews whose ask timed out.
+    pub settled: Vec<Unsettled>,
+    /// A review the watch could not handle, with why; the others were handled all the same.
+    pub errors: Vec<(i64, String)>,
+}
+
+/// Settles every open review's unanswered `Dispute` ask older than `[reviews] unsettled_timeout_min`.
+///
+/// The fallback `[reviews] unsettled_fallback` goes through the path the user's answer takes, and the ask itself is
+/// answered. Without `enforce` it only reports what it would do. One review's failure does not stop the others.
+///
+/// # Errors
+///
+/// Fails when the list of reviews cannot be read.
+pub fn settle_unsettled(store: &mut Store, env: &Env<'_>, enforce: bool) -> Result<UnsettledWatch> {
+    let minutes = u64::from(env.config.reviews.unsettled_timeout_min);
+    let mut watch = UnsettledWatch::default();
+    if minutes == 0 {
+        return Ok(watch);
+    }
+    for review in store.reviews_with_part()? {
+        if review.state != ReviewState::Asking {
+            continue;
+        }
+        let id = review.id;
+        match unsettle(store, env, review, minutes, enforce) {
+            Ok(Some(done)) => watch.settled.push(done),
+            Ok(None) => {}
+            Err(error) => watch.errors.push((id, format!("{error:#}"))),
+        }
+    }
+    Ok(watch)
+}
+
+fn unsettle(
+    store: &mut Store,
+    env: &Env<'_>,
+    review: ReviewRow,
+    minutes: u64,
+    enforce: bool,
+) -> Result<Option<Unsettled>> {
+    let Some(part_id) = review.part_id else {
+        return Ok(None);
+    };
+    let part = store.task(part_id)?;
+    let lead = store.task(review.task_id)?;
+    if matches!(
+        lead.state,
+        TaskState::Closing | TaskState::Closed | TaskState::Dropped
+    ) {
+        return Ok(None);
+    }
+    let idle = store.review_idle_s(review.id)?;
+    if idle < minutes * 60 {
+        return Ok(None);
+    }
+    let fallback = env.config.reviews.unsettled_fallback;
+    let asked = store
+        .review_findings(review.id)?
+        .into_iter()
+        .any(|row| row.resolution == Some(Resolution::Asked));
+    if !asked {
+        return Ok(None);
+    }
+    let findings = if enforce {
+        let findings = settle_unanswered(store, env, &part, fallback)?;
+        if let Some(session) = store.session_of(part.id)?
+            && let Some(ask) = store.open_ask_of(&session.id)?
+        {
+            let answer = format!(
+                "headwork fallback after {} min: {}",
+                idle / 60,
+                fallback.as_str()
+            );
+            store.answer_ask(ask, &answer, env.actor)?;
+        }
+        findings
+    } else {
+        store
+            .review_findings(review.id)?
+            .into_iter()
+            .filter(|row| row.resolution == Some(Resolution::Asked))
+            .collect()
+    };
+    if findings.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(Unsettled {
+        review,
+        lead,
+        part,
+        findings,
+        fallback,
+        waited_min: idle / 60,
+        applied: enforce,
+    }))
 }
 
 fn inspect(

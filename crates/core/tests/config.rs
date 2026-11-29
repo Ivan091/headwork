@@ -10,7 +10,9 @@ use headwork_core::config::{
 };
 use headwork_core::gate::GateClass;
 use headwork_core::lifecycle::MergePolicy;
-use headwork_core::{Config, LayoutMode, Model, ProjectName, ProjectOverlay, Severity};
+use headwork_core::{
+    Config, LayoutMode, Model, ProjectName, ProjectOverlay, Severity, UnsettledFallback,
+};
 
 fn fixture(name: &str) -> String {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -1196,4 +1198,35 @@ fn the_review_stall_window_defaults_to_thirty_minutes_and_zero_never_times_out()
         let error = Config::parse(&text, "bad").unwrap_err();
         assert!(matches!(error, ConfigError::Parse { .. }), "{bad}: {error}");
     }
+}
+
+#[test]
+fn the_unsettled_dispute_fallback_defaults_to_keep_after_an_hour_and_parses_accept() {
+    let base = "[machine]
+host = \"wmux\"
+";
+    let config = Config::parse(base, "base").unwrap();
+    assert_eq!(config.reviews.unsettled_timeout_min, 60, "default");
+    assert_eq!(
+        config.reviews.unsettled_fallback,
+        UnsettledFallback::Keep,
+        "default"
+    );
+    let set = format!(
+        "{base}
+[reviews]
+unsettled_timeout_min = 0
+unsettled_fallback = \"accept\"
+"
+    );
+    let config = Config::parse(&set, "set").unwrap();
+    assert_eq!(config.reviews.unsettled_timeout_min, 0);
+    assert_eq!(config.reviews.unsettled_fallback, UnsettledFallback::Accept);
+    let bad = format!(
+        "{base}
+[reviews]
+unsettled_fallback = \"drop\"
+"
+    );
+    assert!(Config::parse(&bad, "bad").is_err(), "only keep and accept");
 }

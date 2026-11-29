@@ -583,6 +583,8 @@ text_enum!(
         /// A review ended `failed` because its reviewer part died twice; it stands while the lead is open and no newer review
         /// exists.
         ReviewFailed => "review-failed",
+        /// A `Dispute` ask nobody answered within `[reviews] unsettled_timeout_min` was settled by `unsettled_fallback`.
+        ReviewUnsettled => "review-unsettled",
         /// A part is still open while its lead is closed, closing, dropped or failed.
         OrphanPart => "orphan-part",
         /// A part's tab runs outside its lead's workspace (the user moved it).

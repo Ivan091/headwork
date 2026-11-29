@@ -1492,6 +1492,7 @@ impl<'b> Run<'_, 'b> {
                 }
             }
         }
+        self.unsettled_disputes(env)?;
         for review in self.store.failed_reviews()? {
             let lead = self.store.task(review.task_id)?;
             if matches!(
@@ -1519,6 +1520,45 @@ impl<'b> Run<'_, 'b> {
             )?;
         }
         self.sweep(FindingId::ReviewFailed)
+    }
+
+    /// Settles a review's `Dispute` ask nobody answered within `[reviews] unsettled_timeout_min` with `[reviews]
+    /// unsettled_fallback`, one finding at a time, so the digest can list each decision.
+    fn unsettled_disputes(&mut self, env: &Env<'_>) -> Result<()> {
+        let watched = super::review_watch::settle_unsettled(self.store, env, self.enforce)?;
+        for (id, error) in &watched.errors {
+            self.error(&format!("review-unsettled:{id}"), None, error)?;
+        }
+        for unsettled in watched.settled {
+            if let Some(surface) = self
+                .store
+                .session_of(unsettled.part.id)?
+                .and_then(|session| session.host_surface)
+                .filter(|_| unsettled.applied && self.report.host_up)
+            {
+                drop(env.host.clear_blocked(&SurfaceId(surface)));
+            }
+            for finding in &unsettled.findings {
+                let detail = serde_json::json!({
+                    "review": unsettled.review.id,
+                    "finding": finding.id,
+                    "summary": finding.summary,
+                    "fallback": unsettled.fallback.as_str(),
+                    "waited_min": unsettled.waited_min,
+                });
+                if unsettled.applied {
+                    self.applied(FindingId::ReviewUnsettled, Some(unsettled.lead.id), detail)?;
+                } else {
+                    self.report.lines.push(Line {
+                        rule: FindingId::ReviewUnsettled,
+                        task: Some(unsettled.lead.name.to_string()),
+                        status: Status::Shadow,
+                        detail: detail.to_string(),
+                    });
+                }
+            }
+        }
+        Ok(())
     }
 
     fn tell_lead(&self, lead: &Task, text: &str) {

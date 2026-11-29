@@ -14,7 +14,9 @@ use headwork_core::review::{
     ReviewTarget, ReviewTrigger, ReviewerView, Seen, compose, meets_floor, members, ready,
     repeat_of, round_complete, round_due, round_scope, select, settle_dispute,
 };
-use headwork_core::{Actor, FindingVerdict, NodeState, Resolution, ReviewState, Severity};
+use headwork_core::{
+    Actor, FindingVerdict, NodeState, Resolution, ReviewState, Severity, UnsettledFallback,
+};
 use headwork_store::{FindingRow, NewFinding, ReviewRow, Store, Task};
 use serde::{Deserialize, Serialize};
 
@@ -1033,6 +1035,43 @@ pub fn answer_disputes(
         Actor::Hook,
     )?;
     Ok(true)
+}
+
+/// Settles every `Dispute` finding of the reviewer part's review that still waits for the user.
+///
+/// It settles as the answer a user would have given: `keep` takes `Keep the finding`, `accept` takes `Drop it`. Returns
+/// the findings it settled.
+///
+/// # Errors
+///
+/// Fails when the store fails.
+pub fn settle_unanswered(
+    store: &mut Store,
+    env: &Env<'_>,
+    part: &Task,
+    fallback: UnsettledFallback,
+) -> Result<Vec<FindingRow>> {
+    let Ok(review) = open_of_part(store, part) else {
+        return Ok(Vec::new());
+    };
+    if review.state != ReviewState::Asking {
+        return Ok(Vec::new());
+    }
+    let asked: Vec<FindingRow> = store
+        .review_findings(review.id)?
+        .into_iter()
+        .filter(|row| row.resolution == Some(Resolution::Asked))
+        .collect();
+    let answer = match fallback {
+        UnsettledFallback::Keep => KEEP_OPTION,
+        UnsettledFallback::Accept => DROP_OPTION,
+    };
+    let answers: Vec<(String, String)> = asked
+        .iter()
+        .map(|row| (format!("Finding {}:", row.id), answer.to_owned()))
+        .collect();
+    answer_disputes(store, env, part, &answers)?;
+    Ok(asked)
 }
 
 fn finding_number(question: &str) -> Option<i64> {

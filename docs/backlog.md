@@ -194,7 +194,9 @@ when nothing waits. In order:
 
 Items linked to a live task (any state but closed, dropped or failed), done or cancelled items, and items with a future
 `not_before` are left out; an item whose linked task is over waits again. When more than nine items
-wait, eight show and the last line is `... and N more: headwork digest`.
+wait, eight show and the last line is `... and N more: headwork digest`. Below them a `Decided for you` heading lists the
+disputes the tick settled by `[reviews] unsettled_fallback` in the last 48 hours, with how to reverse each
+(`docs/review-flows.md`, section 16).
 
 A pull request waits for the user when it is open in the `prs` rows, its task is `in_review`, and the task's newest
 session has ended or is marked as waiting on the user (`sessions.waiting_since`), or there is no session. The user is

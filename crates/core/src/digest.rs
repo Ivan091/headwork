@@ -13,6 +13,9 @@ use crate::backlog::{BacklogDate, BacklogItem, BacklogOwner, BlockReason, Linked
 /// The header of a digest that holds lines.
 pub const HEADER: &str = "Needs you";
 
+/// The heading over the decisions the tick made for the user.
+pub const DECIDED_HEADER: &str = "Decided for you";
+
 /// The most lines a digest holds, header included.
 pub const MAX_LINES: usize = 10;
 
@@ -65,6 +68,23 @@ pub struct FindingFact {
     pub open_s: u64,
 }
 
+/// A disputed finding the tick settled because nobody answered its `Dispute` ask in time (`[reviews] unsettled_fallback`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DecidedFact {
+    /// The review.
+    pub review: i64,
+    /// The implementing lead's task name.
+    pub lead: String,
+    /// The finding's number.
+    pub finding: i64,
+    /// The finding's summary.
+    pub summary: String,
+    /// What was decided: `keep` or `accept`.
+    pub fallback: String,
+    /// Minutes the ask waited.
+    pub waited_min: u64,
+}
+
 /// Everything a digest is built from.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Facts {
@@ -80,6 +100,8 @@ pub struct Facts {
     pub prs: Vec<PrFact>,
     /// The standing findings.
     pub findings: Vec<FindingFact>,
+    /// The disputes settled for the user by the fallback.
+    pub decided: Vec<DecidedFact>,
     /// Hours a finding must stand before it is listed.
     pub finding_hours: u32,
 }
@@ -91,13 +113,15 @@ pub struct Digest {
     pub lines: Vec<String>,
     /// How many items did not fit.
     pub more: usize,
+    /// The decisions made for the user, listed under their own heading.
+    pub decided: Vec<String>,
 }
 
 impl Digest {
     /// Whether nothing waits on the user.
     #[must_use]
     pub const fn is_empty(&self) -> bool {
-        self.lines.is_empty()
+        self.lines.is_empty() && self.decided.is_empty()
     }
 
     /// The digest as text: the header and a bullet per line; empty when there is nothing.
@@ -106,14 +130,21 @@ impl Digest {
         if self.is_empty() {
             return String::new();
         }
-        let mut text = format!("{HEADER}\n");
-        for line in &self.lines {
-            text.push_str("- ");
-            text.push_str(line);
-            text.push('\n');
+        let mut text = String::new();
+        if !self.lines.is_empty() {
+            let _ = writeln!(text, "{HEADER}");
+            for line in &self.lines {
+                let _ = writeln!(text, "- {line}");
+            }
+            if self.more > 0 {
+                let _ = writeln!(text, "... and {} more: headwork digest", self.more);
+            }
         }
-        if self.more > 0 {
-            let _ = writeln!(text, "... and {} more: headwork digest", self.more);
+        if !self.decided.is_empty() {
+            let _ = writeln!(text, "{DECIDED_HEADER}");
+            for line in &self.decided {
+                let _ = writeln!(text, "- {line}");
+            }
         }
         text
     }
@@ -132,6 +163,7 @@ impl Digest {
             let shorter = Self {
                 lines: self.lines.iter().take(keep).cloned().collect(),
                 more: self.more + self.lines.len() - keep,
+                decided: self.decided.clone(),
             };
             let text = shorter.render();
             if text.len() <= room {
@@ -140,7 +172,7 @@ impl Digest {
         }
         let count = format!(
             "{HEADER}: {} waiting, run `headwork digest`\n",
-            self.lines.len() + self.more
+            self.lines.len() + self.more + self.decided.len()
         );
         if count.len() <= room {
             count
@@ -359,18 +391,44 @@ pub fn build(facts: &Facts) -> Digest {
             shorten(&item.draft.text, TEXT_LIMIT)
         )
     }));
-    trim(lines)
+    let mut digest = trim(lines);
+    digest.decided = facts.decided.iter().map(decided_line).collect();
+    digest
+}
+
+fn decided_line(decided: &DecidedFact) -> String {
+    let (what, undo) = if decided.fallback == "accept" {
+        ("dropped", "tell the lead to fix it anyway")
+    } else {
+        ("kept", "tell the lead to leave it, or reopen the finding")
+    };
+    format!(
+        "review {} of {}: {what} finding {} ({}) after {}m with no answer; to reverse: {undo}",
+        decided.review,
+        decided.lead,
+        decided.finding,
+        shorten(&decided.summary, TEXT_LIMIT),
+        decided.waited_min
+    )
 }
 
 fn trim(mut lines: Vec<String>) -> Digest {
     let room = MAX_LINES - 1;
     if lines.len() <= room {
-        return Digest { lines, more: 0 };
+        return Digest {
+            lines,
+            more: 0,
+            decided: Vec::new(),
+        };
     }
     let shown = room - 1;
     let more = lines.len() - shown;
     lines.truncate(shown);
-    Digest { lines, more }
+    Digest {
+        lines,
+        more,
+        decided: Vec::new(),
+    }
 }
 
 #[cfg(test)]
@@ -426,8 +484,43 @@ mod tests {
             notes: Vec::new(),
             prs: Vec::new(),
             findings: Vec::new(),
+            decided: Vec::new(),
             finding_hours: 3,
         }
+    }
+
+    #[test]
+    fn a_decision_made_for_the_user_is_listed_under_its_own_heading_with_how_to_reverse_it() {
+        let mut given = facts();
+        given.decided.push(DecidedFact {
+            review: 7,
+            lead: "demo-lead".to_owned(),
+            finding: 3,
+            summary: "The cache never expires".to_owned(),
+            fallback: "keep".to_owned(),
+            waited_min: 60,
+        });
+        let digest = build(&given);
+        assert!(!digest.is_empty(), "a decision is something to read");
+        let text = digest.render();
+        assert!(
+            text.starts_with(
+                "Decided for you
+- review 7 of demo-lead: kept finding 3"
+            ),
+            "{text}"
+        );
+        assert!(text.contains("after 60m with no answer"), "{text}");
+        assert!(
+            text.contains("to reverse: tell the lead to leave it, or reopen the finding"),
+            "{text}"
+        );
+        given.decided[0].fallback = "accept".to_owned();
+        let text = build(&given).render();
+        assert!(
+            text.contains("dropped finding 3") && text.contains("fix it anyway"),
+            "{text}"
+        );
     }
 
     #[test]

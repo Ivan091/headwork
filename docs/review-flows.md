@@ -308,9 +308,11 @@ floor = "doubt"                         # lightest severity delivered (important
 max_round_findings = 20                 # at most this many delivered per round; 0 is no cap
 max_task_findings = 40                  # at most this many delivered over every review of one task; 0 is no cap
 stall_after_min = 30                    # a silent reviewer part is replaced after this many minutes without progress; 0 never
+unsettled_timeout_min = 60              # a Dispute ask nobody answers for this many minutes is settled by the fallback; 0 never
+unsettled_fallback = "keep"             # "keep": the finding stands and the lead fixes it; "accept": the dispute stands, the finding is dropped
 ```
 
-Section 13 explains the three caps, section 15 the last key.
+Section 13 explains the three caps, section 15 the stall key, section 16 the last two.
 
 ## 11. Board, status, log
 
@@ -445,6 +447,22 @@ while the lead is still open and has no newer review; it clears when either chan
 Dead parts are handled whatever `[hooks] enforce` says, as a spawn timeout is; a silent part is respawned only when
 enforcement is on (in shadow mode the tick reports a `shadow` line). `docs/decisions/2026-11-29-review-part-failure.md`
 gives the reasons.
+
+## 16. A Dispute ask nobody answers (2026-11-29)
+
+Ask 555 (a level-2 `Dispute`) waited 9.3 hours overnight and held its review, its lead and the chain behind it. The tick
+stage `reviews` now looks at every review in `asking` (`ops/review_watch.rs`, `settle_unsettled`). When its last move
+(the verdict that raised the ask) is older than `[reviews] unsettled_timeout_min` (60; 0 never), each finding still
+`asked` is settled with `[reviews] unsettled_fallback` through the path the user's answer takes (`answer_disputes`):
+`keep` is `Keep the finding` (`user-kept`, the lead fixes it and cannot dispute it again), `accept` is `Drop it`
+(`user-dropped`). The ask row is answered with a line naming the fallback, the pane's blocked state is cleared, and one
+tick finding `review-unsettled` is logged per finding (event `finding`, detail: review, finding, summary, fallback,
+minutes waited). Without `[hooks] enforce` the tick only reports it as shadow. A late answer to the old dialog finds the
+review no longer `asking` and changes nothing; the reviewer lead's dialog stays open until the user closes it.
+
+The digest lists these decisions for 48 hours under `Decided for you`, one line per finding with the review, the lead,
+the finding and how to reverse it: for `keep`, tell the lead to leave the finding or reopen it; for `accept`, tell the lead
+to fix it anyway.
 
 ## Deferred
 
