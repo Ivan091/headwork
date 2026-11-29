@@ -3988,25 +3988,18 @@ mod integration_epics {
     }
 
     #[test]
-    fn the_migration_slot_passes_on_when_its_holder_drops_the_migration() {
-        let (mut w, epic, first, second) = two_parts_adding_migrations();
+    fn a_respawned_holder_keeps_the_migration_slot_while_its_branch_adds_none() {
+        let (mut w, epic, first, _) = two_parts_adding_migrations();
         let dir = PathBuf::from(w.store.worktree_of(first.0.id).unwrap().unwrap().path);
         w.branches.add(&dir, &[]);
         run_tick(&mut w);
-        assert_eq!(holder_of(&w, epic), Some(second.1));
-        assert!(
+        assert_eq!(holder_of(&w, epic), Some(first.1));
+        assert_eq!(
             w.store
                 .open_finding_keys(FindingId::EpicMigrationSecond)
-                .unwrap()
-                .is_empty(),
-            "no second finding"
-        );
-        assert!(
-            w.store
-                .task_base(second.0.id)
-                .unwrap()
-                .unwrap()
-                .adds_migration
+                .unwrap(),
+            ["epic-migration-second:demo-second"],
+            "the second part stays flagged"
         );
     }
 
@@ -4028,19 +4021,50 @@ mod integration_epics {
     }
 
     #[test]
-    fn a_merged_holder_keeps_the_migration_slot() {
+    fn a_holder_merged_with_a_merge_commit_keeps_the_slot_until_it_is_done() {
+        let (mut w, epic, first, _) = two_parts_adding_migrations();
+        let dir = PathBuf::from(w.store.worktree_of(first.0.id).unwrap().unwrap().path);
+        w.branches.add(&dir, &[]);
+        w.branches
+            .add_branch(EPIC_BRANCH, &["db/migrations/0001_a.sql"]);
+        run_tick(&mut w);
+        assert_eq!(
+            holder_of(&w, epic),
+            Some(first.1),
+            "its three-dot diff is empty, it is not done"
+        );
+        w.git.set("first", pr(PrState::Merged));
+        run_tick(&mut w);
+        assert_eq!(
+            w.store.backlog_item(first.1).unwrap().draft.status,
+            BacklogStatus::Done
+        );
+        assert_eq!(
+            holder_of(&w, epic),
+            Some(first.1),
+            "done, its migration is on the epic branch"
+        );
+    }
+
+    #[test]
+    fn a_done_holder_with_no_migration_on_the_epic_branch_releases_the_slot() {
         let (mut w, epic, first, _) = two_parts_adding_migrations();
         w.git.set("first", pr(PrState::Merged));
         let done = BacklogMove::new(Target::Done, BacklogActor::Headwork, Actor::Tick, true);
         w.store.move_backlog_item(first.1, &done).unwrap();
         run_tick(&mut w);
+        assert_ne!(holder_of(&w, epic), Some(first.1));
+    }
+
+    #[test]
+    fn a_failed_epic_branch_read_keeps_the_slot_of_a_done_holder() {
+        let (mut w, epic, first, _) = two_parts_adding_migrations();
+        w.git.set("first", pr(PrState::Merged));
+        let done = BacklogMove::new(Target::Done, BacklogActor::Headwork, Actor::Tick, true);
+        w.store.move_backlog_item(first.1, &done).unwrap();
+        w.branches.fail_branch(EPIC_BRANCH, "git diff failed");
+        run_tick(&mut w);
         assert_eq!(holder_of(&w, epic), Some(first.1));
-        assert_eq!(
-            w.store
-                .open_finding_keys(FindingId::EpicMigrationSecond)
-                .unwrap(),
-            ["epic-migration-second:demo-second"]
-        );
     }
 
     #[test]

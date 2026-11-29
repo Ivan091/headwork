@@ -20,7 +20,8 @@ use headwork_core::gate::{GateClass, Owner, lasted_minutes};
 use headwork_core::lifecycle::{CloseCause, CloseFacts, MergeSource, PrEnd};
 use headwork_core::watch::{self, DiskLevel, Limits, MergedSession, Runaway, Stuck};
 use headwork_core::{
-    Actor, AskState, FindingId, MachineMode, SessionState, TaskShape, TaskState, Trigger,
+    Actor, AskState, FindingId, MachineMode, ProjectName, SessionState, TaskShape, TaskState,
+    Trigger,
 };
 use headwork_store::{IntegrationPart, SessionRow, Store, Task, TaskId};
 use serde::Serialize;
@@ -491,7 +492,7 @@ impl<'b> Run<'_, 'b> {
     /// pane once, records whether its branch adds a store migration and who holds the epic's one (`epic-migration-second`),
     /// and keeps `epic-merged-early` for a part merged while a dependency was not done.
     fn integration_parts(&mut self) -> Result<()> {
-        self.store.release_epic_migrations()?;
+        self.release_migrations()?;
         let parts = self.store.live_parts_of_integration_epics()?;
         self.fetch_part_projects(&parts)?;
         for part in parts {
@@ -510,6 +511,44 @@ impl<'b> Run<'_, 'b> {
                 }
             }
         }
+        Ok(())
+    }
+
+    /// Frees the migration slot of each epic whose holder is cancelled, lost, or done with no migration left on the epic
+    /// branch itself against the default branch. The branch is read once per epic with a done holder; a read that fails
+    /// is recorded and keeps the slot.
+    fn release_migrations(&mut self) -> Result<()> {
+        let mut clear = BTreeSet::new();
+        for (epic, branch, project) in self.store.done_migration_holders()? {
+            let Some((main, folder)) = ProjectName::new(project.as_str())
+                .ok()
+                .and_then(|name| self.env().config.project(&name))
+                .and_then(|config| {
+                    config
+                        .migrations
+                        .clone()
+                        .map(|folder| (config.main.clone(), folder))
+                })
+            else {
+                continue;
+            };
+            match self
+                .t
+                .branches
+                .branch_added_files(Path::new(&main), &branch, &folder)
+            {
+                Ok(added) if added.is_empty() => {
+                    clear.insert(epic);
+                }
+                Ok(_) => {}
+                Err(error) => self.error(
+                    &format!("integration-slot:{epic}"),
+                    None,
+                    &format!("{error:#}"),
+                )?,
+            }
+        }
+        self.store.release_epic_migrations(&clear)?;
         Ok(())
     }
 
@@ -619,7 +658,7 @@ impl<'b> Run<'_, 'b> {
         if adds != part.adds_migration {
             self.store.set_adds_migration(part.task, adds)?;
             if !adds {
-                self.store.release_epic_migrations()?;
+                self.release_migrations()?;
             }
         }
         let Some(item) = self
@@ -630,7 +669,7 @@ impl<'b> Run<'_, 'b> {
         else {
             return Ok(());
         };
-        if !adds {
+        if !adds || task.state == TaskState::Merged {
             return Ok(());
         }
         let holder = self.store.claim_epic_migration(part.epic, item)?;

@@ -82,14 +82,14 @@ fn the_files_a_branch_adds_are_read_against_the_fetched_base() {
         "a file the branch took from the default branch is not its own"
     );
     assert!(
-        diff.branch_added_files(&main, "part", "master", "migrations")
+        diff.branch_added_files(&main, "part", "migrations")
             .is_err(),
         "a branch that is not on origin is an error"
     );
     git(&worktree, &["push", "-q", "origin", "part"]);
     diff.fetch(&main).unwrap();
     assert_eq!(
-        diff.branch_added_files(&main, "part", "epic", "migrations")
+        diff.branch_added_files(&main, "part", "migrations")
             .unwrap(),
         ["migrations/0002_part.sql"],
         "a branch on origin is read without a worktree"

@@ -6,6 +6,7 @@
     reason = "tests fail loudly on an unexpected error"
 )]
 
+use std::collections::BTreeSet;
 use std::path::Path;
 
 use headwork_core::backlog::{
@@ -659,7 +660,7 @@ fn the_integration_child_depends_on_every_open_child_but_the_explorer_s_own() {
 }
 
 #[test]
-fn the_epic_migration_slot_is_freed_when_its_holder_is_cancelled_lost_or_stops_adding_it() {
+fn the_epic_migration_slot_is_freed_only_by_a_cancelled_lost_or_clear_done_holder() {
     let (mut db, config) = store();
     let holder = |db: &mut Store, name: &str| {
         let ep = epic(db);
@@ -674,35 +675,49 @@ fn the_epic_migration_slot_is_freed_when_its_holder_is_cancelled_lost_or_stops_a
         assert_eq!(db.claim_epic_migration(ep, item).unwrap(), item);
         (ep, item, t)
     };
+    let none = BTreeSet::new();
     let (kept_ep, _, _) = holder(&mut db, "t-keeps");
-    let (stopped_ep, stopped, stopped_task) = holder(&mut db, "t-stops");
+    let (respawn_ep, respawn_item, respawn_task) = holder(&mut db, "t-respawn");
     let (done_ep, done_item, _) = holder(&mut db, "t-done");
+    let (clear_ep, clear_item, _) = holder(&mut db, "t-clear");
     let (lost_ep, lost, lost_task) = holder(&mut db, "t-lost");
     assert!(
-        db.release_epic_migrations().unwrap().is_empty(),
-        "all still add one"
+        db.release_epic_migrations(&none).unwrap().is_empty(),
+        "all still hold one"
     );
-    db.set_adds_migration(stopped_task.id, false).unwrap();
+    db.set_adds_migration(respawn_task.id, false).unwrap();
     db.drop_task(lost_task.id, Actor::Orchestrator).unwrap();
     let finish = BacklogMove::new(Target::Done, BacklogActor::Headwork, Actor::Tick, true);
     db.move_backlog_item(done_item, &finish).unwrap();
-    let freed = db.release_epic_migrations().unwrap();
-    assert_eq!(freed, [(stopped_ep, stopped), (lost_ep, lost)]);
+    db.move_backlog_item(clear_item, &finish).unwrap();
+    let freed = db
+        .release_epic_migrations(&BTreeSet::from([clear_ep, respawn_ep, kept_ep]))
+        .unwrap();
+    assert_eq!(freed, [(clear_ep, clear_item), (lost_ep, lost)]);
     let slot = |db: &Store, ep| db.epic_branch(ep).unwrap().unwrap().migration_item;
-    assert_eq!(slot(&db, stopped_ep), None, "stopped adding it");
+    assert_eq!(slot(&db, clear_ep), None, "done, none left on the branch");
     assert_eq!(slot(&db, lost_ep), None, "its task was lost");
+    assert_eq!(
+        slot(&db, respawn_ep),
+        Some(respawn_item),
+        "a respawned holder keeps it although its branch adds none for now"
+    );
     assert_eq!(
         slot(&db, done_ep),
         Some(done_item),
-        "a done holder keeps it"
+        "a done holder keeps it while its migration is on the epic branch"
     );
     assert!(slot(&db, kept_ep).is_some(), "an active holder keeps it");
+    assert_eq!(
+        db.done_migration_holders().unwrap(),
+        [(done_ep, "epic-t-done".to_owned(), "demo".to_owned())]
+    );
     let (cancel_ep, cancelled, task) = holder(&mut db, "t-cancelled");
     db.drop_task(task.id, Actor::Orchestrator).unwrap();
     let cancel = BacklogMove::new(Target::Cancelled, BacklogActor::User, Actor::User, true);
     db.move_backlog_item(cancelled, &cancel).unwrap();
     assert_eq!(
-        db.release_epic_migrations().unwrap(),
+        db.release_epic_migrations(&none).unwrap(),
         [(cancel_ep, cancelled)]
     );
 }

@@ -28,8 +28,8 @@ pub trait BranchDiff: fmt::Debug {
     /// Returns the failure to run git, or git's own error.
     fn added_files(&self, worktree: &Path, base: &str, folder: &str) -> io::Result<Vec<String>>;
 
-    /// The files under `folder` that `origin/<branch>` adds against `origin/<base>` as last fetched, read in the main
-    /// checkout `main`, filtered as [`BranchDiff::added_files`] is. It only reads.
+    /// The files under `folder` that `origin/<branch>` adds against `origin/<default branch>` as last fetched, read in the
+    /// main checkout `main`, filtered as [`BranchDiff::added_files`] is. It only reads.
     ///
     /// # Errors
     ///
@@ -38,7 +38,6 @@ pub trait BranchDiff: fmt::Debug {
         &self,
         main: &Path,
         branch: &str,
-        base: &str,
         folder: &str,
     ) -> io::Result<Vec<String>>;
 }
@@ -79,10 +78,12 @@ impl BranchDiff for SystemBranchDiff {
         &self,
         main: &Path,
         branch: &str,
-        base: &str,
         folder: &str,
     ) -> io::Result<Vec<String>> {
-        added_between(main, &format!("origin/{base}...origin/{branch}"), folder)
+        let default = Worktrees::new(default_shell(), main)
+            .default_branch()
+            .map_err(|error| io::Error::other(error.to_string()))?;
+        added_between(main, &format!("origin/{default}...origin/{branch}"), folder)
     }
 }
 
@@ -208,7 +209,6 @@ impl BranchDiff for FakeBranchDiff {
         &self,
         _main: &Path,
         branch: &str,
-        _base: &str,
         folder: &str,
     ) -> io::Result<Vec<String>> {
         match self.branches.borrow().get(branch) {

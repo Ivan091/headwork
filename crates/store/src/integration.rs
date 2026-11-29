@@ -2,6 +2,8 @@
 //! with its integration child and its one store migration (`epic_branches`), each part's base (`task_bases`), whether a
 //! dependency's code is done, the early claim of a child and the review findings that hold the final merge.
 
+use std::collections::BTreeSet;
+
 use headwork_core::backlog::{
     BacklogActor, BacklogDraft, BacklogItem, BacklogStatus, Block, BlockReason, ChildDep, DepNode,
     GateRun, ItemKind, ItemStatus, MoveVia, ReturnTo, Target, check_dependency, gate_passed,
@@ -322,15 +324,37 @@ impl Store {
         )?)
     }
 
+    /// The epics whose migration slot a done item holds, with the epic branch to read: the `(epic, branch, project)` rows
+    /// [`Store::release_epic_migrations`] needs a verdict on.
+    ///
+    /// # Errors
+    ///
+    /// Returns a read error.
+    pub fn done_migration_holders(&self) -> Result<Vec<(i64, String, String)>, StoreError> {
+        Ok(self
+            .conn
+            .prepare(
+                "SELECT e.epic_id, e.branch, e.project FROM epic_branches e
+                 JOIN backlog_items b ON b.id = e.migration_item
+                 WHERE b.status = 'done' ORDER BY e.epic_id",
+            )?
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
+            .collect::<Result<_, _>>()?)
+    }
+
     /// Frees the epic migration slot of every epic whose holder no longer needs it, and returns the `(epic, holder)` pairs
-    /// freed: the holder item is cancelled, blocked because its task was lost, or its newest live task no longer adds a
-    /// migration. A holder that is done keeps the slot: its migration is in the epic branch, so later parts diff against it
-    /// and add none.
+    /// freed: the holder item is cancelled, or blocked `task_lost` or `partial` with no live task, or it is done and its
+    /// epic is in `branch_clear` (the epic branch itself adds no migration against the default branch, so none is in
+    /// flight). A holder that is not done keeps the slot while it runs, even when its branch adds nothing at the moment, and
+    /// a done holder keeps it until its migration is gone from the epic branch's diff.
     ///
     /// # Errors
     ///
     /// Returns a read or write error.
-    pub fn release_epic_migrations(&mut self) -> Result<Vec<(i64, i64)>, StoreError> {
+    pub fn release_epic_migrations(
+        &mut self,
+        branch_clear: &BTreeSet<i64>,
+    ) -> Result<Vec<(i64, i64)>, StoreError> {
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -343,21 +367,13 @@ impl Store {
         let mut freed = Vec::new();
         for (epic, holder) in held {
             let item = load(&tx, holder)?;
-            let lost = item
-                .draft
-                .status
-                .block()
-                .is_some_and(|block| block.reason == BlockReason::TaskLost);
+            let lost = item.draft.status.block().is_some_and(|block| {
+                matches!(block.reason, BlockReason::TaskLost | BlockReason::Partial)
+            }) && !item.task.as_ref().is_some_and(|task| task.is_live());
             let release = match item.draft.status.kind() {
                 ItemStatus::Cancelled => true,
-                ItemStatus::Done => false,
-                ItemStatus::Backlog | ItemStatus::InProgress | ItemStatus::Blocked => {
-                    lost || match item.task.as_ref().filter(|task| task.is_live()) {
-                        Some(task) => read_task_base(&tx, TaskId(task.id))?
-                            .is_some_and(|base| !base.adds_migration),
-                        None => false,
-                    }
-                }
+                ItemStatus::Done => branch_clear.contains(&epic),
+                ItemStatus::Backlog | ItemStatus::InProgress | ItemStatus::Blocked => lost,
             };
             if release {
                 tx.execute(
