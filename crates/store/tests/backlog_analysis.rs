@@ -480,3 +480,40 @@ fn a_churn_block_is_no_analysis_block_and_refuses_a_later() {
         "a churn block is the runner's, not a review"
     );
 }
+
+#[test]
+fn analyzed_stays_true_for_good_through_text_edits_a_cancel_and_a_reopen() {
+    let (mut store, config) = store();
+    let id = plain(&mut store, "Lasting idea");
+    let analyzer = analyze(&mut store, &config, id, "idea-10");
+    close(&mut store, &analyzer, &[Trigger::ForceClose]);
+    let later = BacklogMove::new(Target::Backlog, BacklogActor::User, Actor::User, true);
+    store.move_backlog_item(id, &later).unwrap();
+    store
+        .edit_backlog_item(
+            id,
+            &headwork_store::BacklogEdit {
+                text: Some("A new wording".to_owned()),
+                ..headwork_store::BacklogEdit::default()
+            },
+            Actor::User,
+        )
+        .unwrap();
+    let cancel = BacklogMove::new(Target::Cancelled, BacklogActor::User, Actor::User, true);
+    store.move_backlog_item(id, &cancel).unwrap();
+    store.move_backlog_item(id, &later).unwrap();
+    assert_eq!(
+        store.backlog_item(id).unwrap().draft.status,
+        BacklogStatus::Backlog
+    );
+    assert!(
+        store.item_analyzed(id).unwrap(),
+        "the analysis is never forgotten"
+    );
+    assert!(
+        store
+            .move_backlog_item(id, &start(MoveVia::Plain, None))
+            .is_ok(),
+        "a bare start passes after a reopen"
+    );
+}
