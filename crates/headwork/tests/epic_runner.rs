@@ -389,7 +389,7 @@ fn the_runner_starts_children_in_order_re_plans_a_lost_one_and_blocks_on_churn()
     assert_eq!(explorer.epic, Some(epic), "spawned as an epic explorer");
     let brief = std::fs::read_to_string(&explorer.brief_path).unwrap();
     assert!(
-        brief.contains("Writes: ") && brief.contains("/epics/"),
+        brief.contains("Writes: ") && brief.contains("/ideas/"),
         "{brief}"
     );
     assert!(brief.contains("task_lost"), "{brief}");
@@ -847,8 +847,49 @@ fn a_planned_writes_line_never_reaches_the_task_and_an_explorer_gets_only_the_pl
         .collect();
     assert_eq!(writes.len(), 1, "{brief}");
     assert!(
-        writes[0].contains("/epics/") && !writes[0].contains("elsewhere"),
+        writes[0].contains(&format!("/ideas/{epic}-granting-epic.md"))
+            && !writes[0].contains("elsewhere"),
         "{brief}"
+    );
+}
+
+#[test]
+fn an_explore_child_of_a_legacy_epic_writes_the_epics_plan_file_that_exists() {
+    let mut rig = world_with(
+        "max_parallel = 2
+",
+        "",
+    );
+    let epic = rig.epic("Old epic");
+    let notes = rig._dir.path().join("notes").join("epics");
+    std::fs::create_dir_all(&notes).unwrap();
+    std::fs::write(
+        notes.join(format!("{epic}-old-epic.md")),
+        "# plan
+",
+    )
+    .unwrap();
+    let look = rig.add(
+        "Look again",
+        &ItemShape {
+            parent: Some(epic),
+            plan: ItemPlan {
+                brief: Some(
+                    "Goal: look
+"
+                    .to_owned(),
+                ),
+                task_kind: Some(EXPLORE_KIND.to_owned()),
+                ..ItemPlan::default()
+            },
+            ..ItemShape::default()
+        },
+    );
+    rig.pump();
+    let brief = std::fs::read_to_string(rig.task_of(look).unwrap().brief_path).unwrap();
+    assert!(
+        brief.contains(&format!("/epics/{epic}-old-epic.md")) && !brief.contains("/ideas/"),
+        "the P4 epic keeps its plan file: {brief}"
     );
 }
 

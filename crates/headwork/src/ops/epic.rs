@@ -96,6 +96,20 @@ pub fn plan_path(env: &Env<'_>, epic: &BacklogItem) -> Result<String> {
     writable_file(env, PLAN_DIR, epic)
 }
 
+/// The plan file of an epic as its explorers write it: its analysis file under `ideas/` ([`analysis_path`]), or the
+/// legacy `epics/` file ([`plan_path`]) when that one exists, for an epic P4's spin-up planned.
+///
+/// # Errors
+///
+/// Refuses with [`NO_PLAN_PATH`] when `[hooks] brief_writable` is empty.
+pub fn epic_plan_file(env: &Env<'_>, epic: &BacklogItem) -> Result<String> {
+    let legacy = plan_path(env, epic)?;
+    if std::path::Path::new(&legacy).is_file() {
+        return Ok(legacy);
+    }
+    analysis_path(env, epic)
+}
+
 /// The analysis file of an item: `<first [hooks] brief_writable root>/ideas/<id>-<slug>.md`.
 ///
 /// # Errors
