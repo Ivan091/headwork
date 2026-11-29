@@ -120,6 +120,10 @@ pub enum CloseGo {
 
 /// Facts for `merged` → `closing`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent facts the guard reads, each from its own store query"
+)]
 pub struct CloseFacts {
     /// What started the close.
     pub cause: CloseCause,
@@ -131,6 +135,8 @@ pub struct CloseFacts {
     pub report_sent: bool,
     /// Parts of the task, a lead, that are not closed yet.
     pub live_parts: u32,
+    /// The task analyzes a backlog item that is still under analysis: `analysis_finish` was not called yet.
+    pub analysis_unfinished: bool,
     /// Whether the user's go to close is still missing (`[leads] ask_before_close`).
     pub go: CloseGo,
 }
@@ -150,6 +156,10 @@ pub enum PrEnd {
 
 /// Facts for `working` → `closing` when the worker finishes without a merged pull request.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent facts the guard reads, each from its own store query"
+)]
 pub struct FinishFacts {
     /// An ask of the task still waits on the user.
     pub open_ask: bool,
@@ -159,6 +169,8 @@ pub struct FinishFacts {
     pub report_sent: bool,
     /// Parts of the task, a lead, that are not closed yet.
     pub live_parts: u32,
+    /// The task analyzes a backlog item that is still under analysis: `analysis_finish` was not called yet.
+    pub analysis_unfinished: bool,
     /// Whether the user's go to close is still missing (`[leads] ask_before_close`).
     pub go: CloseGo,
     /// The task's pull request.
@@ -352,6 +364,12 @@ pub enum Refusal {
          `Close`; the task closes after they pick it"
     )]
     LeadCloseUnasked,
+    /// An analyzer may not finish while its item is still under analysis (`analysis-unfinished`).
+    #[error(
+        "analysis-unfinished: this task analyzes a backlog item that is still under analysis: call `analysis_finish` \
+         (with the questions you could not settle, or verdict `reject`) before `done`"
+    )]
+    AnalysisUnfinished,
     /// Another task of the same main-only kind runs in the project.
     #[error("another task of this main-only kind already runs in the project's main checkout")]
     MainOnlyKindBusy,
@@ -644,6 +662,9 @@ const fn check_close(keep: bool, facts: CloseFacts) -> Result<(), Refusal> {
             live: facts.live_parts,
         });
     }
+    if facts.analysis_unfinished {
+        return Err(Refusal::AnalysisUnfinished);
+    }
     if matches!(facts.go, CloseGo::Awaiting) {
         return Err(Refusal::LeadCloseUnasked);
     }
@@ -667,6 +688,9 @@ const fn check_finish(keep: bool, facts: FinishFacts) -> Result<(), Refusal> {
         return Err(Refusal::LeadPartsLive {
             live: facts.live_parts,
         });
+    }
+    if facts.analysis_unfinished {
+        return Err(Refusal::AnalysisUnfinished);
     }
     if matches!(facts.go, CloseGo::Awaiting) {
         return Err(Refusal::LeadCloseUnasked);

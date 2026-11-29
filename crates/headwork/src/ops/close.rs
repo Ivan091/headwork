@@ -374,6 +374,7 @@ fn own_steps(
         running_job: super::jobs::has_running_job(store, id)?,
         report_sent: store.report_sent(id)?,
         live_parts: store.live_parts(id)?,
+        analysis_unfinished: store.analysis_unfinished(id)?,
         go: close_go(store, env.config, task)?,
         pr,
     };
@@ -383,6 +384,7 @@ fn own_steps(
         running_job: facts.running_job,
         report_sent: facts.report_sent,
         live_parts: facts.live_parts,
+        analysis_unfinished: facts.analysis_unfinished,
         go: facts.go,
     });
     let project = env.project(task)?;

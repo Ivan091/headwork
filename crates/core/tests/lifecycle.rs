@@ -39,6 +39,7 @@ const READY: CloseFacts = CloseFacts {
     running_job: false,
     report_sent: true,
     live_parts: 0,
+    analysis_unfinished: false,
     go: CloseGo::Clear,
 };
 
@@ -47,6 +48,7 @@ const FINISHED: FinishFacts = FinishFacts {
     running_job: false,
     report_sent: true,
     live_parts: 0,
+    analysis_unfinished: false,
     go: CloseGo::Clear,
     pr: PrEnd::None,
 };
@@ -455,6 +457,13 @@ fn close_guards() {
         ),
         (
             CloseFacts {
+                analysis_unfinished: true,
+                ..READY
+            },
+            Refusal::AnalysisUnfinished,
+        ),
+        (
+            CloseFacts {
                 go: CloseGo::Awaiting,
                 ..READY
             },
@@ -518,6 +527,13 @@ fn finish_guards() {
                 ..FINISHED
             },
             Refusal::LeadPartsLive { live: 1 },
+        ),
+        (
+            FinishFacts {
+                analysis_unfinished: true,
+                ..FINISHED
+            },
+            Refusal::AnalysisUnfinished,
         ),
         (
             FinishFacts {
@@ -847,16 +863,26 @@ fn trigger() -> impl Strategy<Value = Trigger> {
             any::<bool>(),
             any::<bool>(),
             0..3_u32,
+            any::<bool>(),
             close_go()
         )
             .prop_map(
-                |(cause, open_ask, running_job, report_sent, live_parts, go)| {
+                |(
+                    cause,
+                    open_ask,
+                    running_job,
+                    report_sent,
+                    live_parts,
+                    analysis_unfinished,
+                    go,
+                )| {
                     Trigger::Close(CloseFacts {
                         cause,
                         open_ask,
                         running_job,
                         report_sent,
                         live_parts,
+                        analysis_unfinished,
                         go,
                     })
                 }
@@ -866,19 +892,23 @@ fn trigger() -> impl Strategy<Value = Trigger> {
             any::<bool>(),
             any::<bool>(),
             0..3_u32,
+            any::<bool>(),
             close_go(),
             pr_end()
         )
-            .prop_map(|(open_ask, running_job, report_sent, live_parts, go, pr)| {
-                Trigger::Finish(FinishFacts {
-                    open_ask,
-                    running_job,
-                    report_sent,
-                    live_parts,
-                    go,
-                    pr,
-                })
-            }),
+            .prop_map(
+                |(open_ask, running_job, report_sent, live_parts, analysis_unfinished, go, pr)| {
+                    Trigger::Finish(FinishFacts {
+                        open_ask,
+                        running_job,
+                        report_sent,
+                        live_parts,
+                        analysis_unfinished,
+                        go,
+                        pr,
+                    })
+                }
+            ),
         Just(Trigger::Drop),
         Just(Trigger::BeginClosing),
         (any::<bool>(), any::<bool>(), worktree_end()).prop_map(
@@ -928,6 +958,7 @@ fn guard_held(task: TaskSnapshot, trigger: &Trigger) -> bool {
                 && !f.open_ask
                 && !f.running_job
                 && f.live_parts == 0
+                && !f.analysis_unfinished
                 && f.go == CloseGo::Clear
                 && f.report_sent
         }
@@ -936,6 +967,7 @@ fn guard_held(task: TaskSnapshot, trigger: &Trigger) -> bool {
                 && !f.open_ask
                 && !f.running_job
                 && f.live_parts == 0
+                && !f.analysis_unfinished
                 && f.go == CloseGo::Clear
                 && f.report_sent
                 && matches!(f.pr, PrEnd::None | PrEnd::Closed)
@@ -999,4 +1031,12 @@ proptest! {
             }
         }
     }
+}
+
+#[test]
+fn the_analysis_unfinished_refusal_names_its_rule_and_the_way_out() {
+    let text = Refusal::AnalysisUnfinished.to_string();
+    assert!(text.starts_with("analysis-unfinished:"), "{text}");
+    assert!(text.contains("`analysis_finish`"), "{text}");
+    assert!(text.contains("before `done`"), "{text}");
 }
