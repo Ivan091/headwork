@@ -45,6 +45,8 @@ review) hands it to the epic runner, which starts its children in dependency ord
 
 - Never run `backlog_analyze` or `backlog_start` on your own: ideas are analyzed first and both are the user's word. A
   wave holds only items the user already started or approved as plan steps.
+- Analysis ready: when `analysis_finish` blocks an item `decision` (Review; the digest and `board` show it), send the user
+  one `PushNotification` naming the item and nothing more: they start, re-analyze or postpone it.
 - Spawn the wave's steps in plan order; a step held by `depends_on` queues and starts by itself.
 - Watch through the orchestrator rules (`status`, findings, the digest); a stuck or failed task gets the rules' retry
   or goes back to grooming. After a resume, read `## Backlog`: headwork respawns a `task_lost` item once where it can;
