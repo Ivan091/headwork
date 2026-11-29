@@ -721,15 +721,15 @@ fn watch_build(
             if !build_changed(started, build_stamp(Some(&installed))) {
                 continue;
             }
-            let held = writes.hold();
             let mut command = std::process::Command::new(&installed);
             command
                 .args(server_args(port, token_saved, true))
                 .env(crate::home::HOME_VAR, writes.home());
-            if headwork_adapters::proc::spawn_detached(&mut command).is_ok() {
-                std::process::exit(0);
-            }
-            drop(held);
+            dash_write::restart_when_idle(
+                &writes,
+                || headwork_adapters::proc::spawn_detached(&mut command).is_ok(),
+                || std::process::exit(0),
+            );
         }
     });
 }
@@ -995,8 +995,16 @@ fn handle(
             content_type: content_type.as_deref(),
             token: token.as_deref(),
         };
-        let written = writes.answer(path, &headers, port, request.as_reader());
-        Answer::json(written.status, &written.body)
+        let (written, held) = writes.answer_held(path, &headers, port, request.as_reader());
+        let reply = Answer::json(written.status, &written.body);
+        let mut response =
+            tiny_http::Response::from_data(reply.body).with_status_code(reply.status);
+        for header in security_headers(reply.content_type) {
+            response.add_header(header);
+        }
+        drop(request.respond(response));
+        drop(held);
+        return;
     } else {
         answer(db, &found)
     };

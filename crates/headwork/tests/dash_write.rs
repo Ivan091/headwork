@@ -906,3 +906,51 @@ fn two_concurrent_writes_both_land_and_a_held_lock_blocks_a_write() {
     assert_eq!(answer.status, 200, "{}", answer.body);
     assert_eq!(count(&db), 3);
 }
+
+#[test]
+fn start_whose_spawn_fails_after_the_unblock_answers_500_and_logs_the_error() {
+    let mut w = analysis_world();
+    let text = "Break the plan";
+    let id = add_shaped(
+        &mut w,
+        text,
+        ItemShape {
+            plan: ItemPlan {
+                brief: Some(format!("Goal: {text}.")),
+                model: Some("not-a-model".to_owned()),
+                ..ItemPlan::default()
+            },
+            ..ItemShape::default()
+        },
+    );
+    let analyzed = write(
+        &mut w,
+        &WriteAction::Analyze {
+            ids: vec![id],
+            note: None,
+        },
+    );
+    assert_eq!(analyzed.status, 200, "{}", analyzed.body);
+    let name = analyzer_of(&analyzed);
+    close_analyzer(&mut w, &name);
+    assert!(w.store.analysis_blocked(id).unwrap());
+
+    let answer = item_write(&mut w, id, ItemVerb::Start);
+    assert_eq!(answer.status, 500, "{}", answer.body);
+    let error = answer.body["error"].as_str().unwrap().to_owned();
+    assert_ne!(error, "", "the error says why");
+    assert_eq!(
+        answer.body["spawn_failed"],
+        error.as_str(),
+        "{}",
+        answer.body
+    );
+    assert!(!w.store.analysis_blocked(id).unwrap(), "the unblock stayed");
+    assert_eq!(status(&w, id), BacklogStatus::InProgress);
+
+    let events = dash_events(&w);
+    let last = events.last().unwrap();
+    assert_eq!(last["action"], "start", "{last}");
+    assert_eq!(last["status"], 500, "{last}");
+    assert_eq!(last["error"], error.as_str(), "{last}");
+}

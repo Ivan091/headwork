@@ -20,7 +20,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use anyhow::{Context, Result};
-use headwork_core::Actor;
+use headwork_adapters::host::HostError;
+use headwork_core::{Actor, ConfigError};
 use headwork_store::{ItemShape, Store, StoreError};
 use serde::{Deserialize, Serialize};
 
@@ -654,8 +655,10 @@ pub fn run(store: &mut Store, env: &Env<'_>, action: &WriteAction) -> WriteAnswe
         "items": action.items(),
         "status": status,
     });
-    if let Some(error) = body.get("error") {
-        event["error"] = error.clone();
+    for key in ["error", "warning"] {
+        if let Some(text) = body.get(key) {
+            event[key] = text.clone();
+        }
     }
     let refused: Vec<serde_json::Value> = body
         .get("results")
@@ -674,11 +677,14 @@ pub fn run(store: &mut Store, env: &Env<'_>, action: &WriteAction) -> WriteAnswe
     WriteAnswer { status, body }
 }
 
-/// The status of a failed op: 500 when the store or the disk failed under it, 409 for a refusal.
+/// The status of a failed op: 500 when the store, the disk, the config or the terminal host failed under it, 409 for a
+/// refusal.
 #[must_use]
 pub fn failure_status(error: &anyhow::Error) -> u16 {
     let broken = error.chain().any(|cause| {
         cause.downcast_ref::<std::io::Error>().is_some()
+            || cause.downcast_ref::<HostError>().is_some()
+            || cause.downcast_ref::<ConfigError>().is_some()
             || matches!(
                 cause.downcast_ref::<StoreError>(),
                 Some(
@@ -796,7 +802,18 @@ fn analyzed(results: &[AnalyzeResult]) -> WriteAnswer {
         .iter()
         .filter_map(|result| result.spawned.as_ref()?.unlinked.clone())
         .collect();
+    let notes: Vec<String> = results
+        .iter()
+        .filter_map(|result| {
+            let started = result.spawned.as_ref()?;
+            let why = started.note_failed.as_ref()?;
+            Some(format!("#{}: the note was not added: {why}", result.item))
+        })
+        .collect();
     let mut body = serde_json::json!({ "results": results });
+    if !notes.is_empty() {
+        body["warning"] = serde_json::Value::String(notes.join("; "));
+    }
     let status = if !unlinked.is_empty() {
         body["error"] = serde_json::Value::String(unlinked.join("; "));
         500
@@ -864,26 +881,37 @@ impl Writes {
         port: u16,
         body: impl Read,
     ) -> WriteAnswer {
-        match self.try_answer(path, headers, port, body) {
-            Ok(answer) => answer,
-            Err(refused) => WriteAnswer {
-                status: refused.status,
-                body: serde_json::json!({ "error": refused.message }),
-            },
-        }
+        self.answer_held(path, headers, port, body).0
     }
 
-    fn try_answer(
+    /// [`Writes::answer`], returning with the answer the write lock it ran under, when it was admitted: the server sends
+    /// the response before it drops the guard, so an update's restart, which takes the same lock, never cuts a finished
+    /// write's response.
+    #[must_use]
+    pub fn answer_held(
         &self,
         path: WritePath,
         headers: &WriteHeaders<'_>,
         port: u16,
         body: impl Read,
-    ) -> Result<WriteAnswer, Refused> {
-        admit(headers, port, &self.token)?;
-        let body = read_body(body)?;
-        let action = WriteAction::parse(path, &body)?;
-        let _one_at_a_time = self.hold();
+    ) -> (WriteAnswer, Option<MutexGuard<'_, ()>>) {
+        let refusal = |refused: Refused| WriteAnswer {
+            status: refused.status,
+            body: serde_json::json!({ "error": refused.message }),
+        };
+        let action = match admit(headers, port, &self.token)
+            .and_then(|()| read_body(body))
+            .and_then(|body| WriteAction::parse(path, &body))
+        {
+            Ok(action) => action,
+            Err(refused) => return (refusal(refused), None),
+        };
+        let held = self.hold();
+        let answer = self.run_admitted(&action).unwrap_or_else(refusal);
+        (answer, Some(held))
+    }
+
+    fn run_admitted(&self, action: &WriteAction) -> Result<WriteAnswer, Refused> {
         let failed = |error: anyhow::Error| Refused::new(500, format!("{error:#}"));
         let home = Home::at(Some(self.home.clone())).map_err(failed)?;
         let config = home.load_config().map_err(failed)?;
@@ -899,8 +927,27 @@ impl Writes {
             exe: &exe,
             actor: Actor::User,
         };
-        Ok(run(&mut store, &env, &action))
+        Ok(run(&mut store, &env, action))
     }
+}
+
+/// Restarts the server for a new build once no write runs.
+///
+/// It takes the write lock (waiting for the write in flight, whose response was sent under it), then `restart` spawns
+/// the replacement and, when it started, `exit` ends this process while the lock is still held, so no later write begins.
+/// Returns whether the replacement started.
+pub fn restart_when_idle(
+    writes: &Writes,
+    restart: impl FnOnce() -> bool,
+    exit: impl FnOnce(),
+) -> bool {
+    let held = writes.hold();
+    let started = restart();
+    if started {
+        exit();
+    }
+    drop(held);
+    started
 }
 
 #[cfg(test)]
@@ -1297,5 +1344,192 @@ mod tests {
             409,
             "an unknown id is the caller's"
         );
+    }
+
+    #[test]
+    fn a_sqlite_host_or_config_failure_under_context_is_500() {
+        let sqlite = anyhow::Error::from(StoreError::Sqlite(rusqlite::Error::QueryReturnedNoRows))
+            .context("opening the store");
+        assert_eq!(failure_status(&sqlite), 500, "sqlite");
+        let host = anyhow::Error::from(HostError::Failed {
+            command: "list".to_owned(),
+            message: "no wmux".to_owned(),
+        })
+        .context("spawning");
+        assert_eq!(failure_status(&host), 500, "host");
+        let config = anyhow::Error::from(ConfigError::TodoConflict {
+            origin: "config.toml".to_owned(),
+            key: "file".to_owned(),
+        })
+        .context("loading");
+        assert_eq!(failure_status(&config), 500, "config");
+    }
+
+    fn plain_change() -> Change {
+        Change {
+            items: vec!["#1 started".to_owned()],
+            export: backlog::Export::Unconfigured,
+            spawned: None,
+            spawn_failed: None,
+            queue: Vec::new(),
+        }
+    }
+
+    fn started(item: i64) -> backlog::Started {
+        backlog::Started {
+            item,
+            task: "demo-task".to_owned(),
+            state: headwork_core::TaskState::Queued,
+            plan: None,
+            queue: Vec::new(),
+            unlinked: None,
+            note_failed: None,
+        }
+    }
+
+    #[test]
+    fn a_change_answers_500_when_its_spawn_failed_or_its_task_is_unlinked() {
+        let plain = changed(&plain_change());
+        assert_eq!(plain.status, 200, "{}", plain.body);
+        assert!(plain.body.get("error").is_none(), "{}", plain.body);
+
+        let failed = changed(&Change {
+            spawn_failed: Some("worktree busy".to_owned()),
+            ..plain_change()
+        });
+        assert_eq!(failed.status, 500, "{}", failed.body);
+        assert_eq!(failed.body["error"], "worktree busy");
+
+        let unlinked = changed(&Change {
+            spawned: Some(backlog::Started {
+                unlinked: Some("item moved".to_owned()),
+                ..started(1)
+            }),
+            ..plain_change()
+        });
+        assert_eq!(unlinked.status, 500, "{}", unlinked.body);
+        assert_eq!(unlinked.body["error"], "item moved");
+    }
+
+    #[test]
+    fn analyzed_warns_on_a_lost_note_fails_on_an_unlinked_task_and_refuses_when_none_started() {
+        let noted = analyzed(&[AnalyzeResult {
+            item: 7,
+            spawned: Some(backlog::Started {
+                note_failed: Some("locked".to_owned()),
+                ..started(7)
+            }),
+            refused: None,
+        }]);
+        assert_eq!(noted.status, 200, "{}", noted.body);
+        let warning = noted.body["warning"].as_str().unwrap();
+        assert!(
+            warning.contains("#7") && warning.contains("locked"),
+            "{warning}"
+        );
+
+        let unlinked = analyzed(&[AnalyzeResult {
+            item: 8,
+            spawned: Some(backlog::Started {
+                unlinked: Some("not linked".to_owned()),
+                ..started(8)
+            }),
+            refused: None,
+        }]);
+        assert_eq!(unlinked.status, 500, "{}", unlinked.body);
+        assert_eq!(unlinked.body["error"], "not linked");
+
+        let refused = analyzed(&[AnalyzeResult {
+            item: 9,
+            spawned: None,
+            refused: Some("for you".to_owned()),
+        }]);
+        assert_eq!(refused.status, 409, "{}", refused.body);
+        assert!(refused.body.get("error").is_none(), "{}", refused.body);
+    }
+
+    fn after_a_pause(
+        writes: &Writes,
+        flag: &Arc<std::sync::atomic::AtomicBool>,
+    ) -> std::thread::JoinHandle<bool> {
+        let writes = writes.clone();
+        let flag = Arc::clone(flag);
+        std::thread::spawn(move || {
+            restart_when_idle(
+                &writes,
+                || true,
+                || flag.store(true, std::sync::atomic::Ordering::SeqCst),
+            )
+        })
+    }
+
+    #[test]
+    fn restart_when_idle_waits_for_the_write_lock_and_exits_only_when_started() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let writes = Writes::new(Token::random(), PathBuf::from("unused"));
+        let flag = Arc::new(AtomicBool::new(false));
+        let guard = writes.hold();
+        let thread = after_a_pause(&writes, &flag);
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        assert!(
+            !flag.load(Ordering::SeqCst),
+            "the restart waits for the lock"
+        );
+        drop(guard);
+        assert!(thread.join().unwrap(), "the replacement started");
+        assert!(
+            flag.load(Ordering::SeqCst),
+            "exit ran once the lock was free"
+        );
+
+        let exited = AtomicBool::new(false);
+        let started = restart_when_idle(&writes, || false, || exited.store(true, Ordering::SeqCst));
+        assert!(!started);
+        assert!(
+            !exited.load(Ordering::SeqCst),
+            "no exit when the replacement did not start"
+        );
+    }
+
+    #[test]
+    fn answer_held_returns_the_lock_only_for_an_admitted_write() {
+        let dir = tempfile::tempdir().unwrap();
+        let writes = Writes::new(Token::random(), dir.path().to_path_buf());
+        let hex = writes.token().hex();
+        let no_token = WriteHeaders {
+            token: None,
+            ..good(&hex)
+        };
+        let (answer, held) = writes.answer_held(WritePath::Add, &no_token, PORT, &b"{}"[..]);
+        assert_eq!(answer.status, 403, "{}", answer.body);
+        assert!(held.is_none(), "a refused write holds no lock");
+        drop(writes.hold());
+
+        let body = br#"{"project":"demo","text":"x"}"#;
+        let (answer, held) = writes.answer_held(WritePath::Add, &good(&hex), PORT, &body[..]);
+        assert_eq!(
+            answer.status, 500,
+            "no config in an empty home: {}",
+            answer.body
+        );
+        let held = held.unwrap();
+
+        let flag = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let other = {
+            let writes = writes.clone();
+            let flag = Arc::clone(&flag);
+            std::thread::spawn(move || {
+                drop(writes.hold());
+                flag.store(true, std::sync::atomic::Ordering::SeqCst);
+            })
+        };
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        assert!(
+            !flag.load(std::sync::atomic::Ordering::SeqCst),
+            "hold blocks while the guard lives"
+        );
+        drop(held);
+        other.join().unwrap();
+        assert!(flag.load(std::sync::atomic::Ordering::SeqCst));
     }
 }

@@ -9,7 +9,8 @@ proposal left open:
   `MoveVia`. Each write logs its own `dash-write` event (`{action, items, status, error?}`, actor user) after the ops' own
   events, which keeps the store and guard untouched (no migration) and records the ops' refusals too. A request refused
   before admission (origin, type, token, size, body) is not logged: an unauthenticated page must not be able to write to
-  the store at all.
+  the store at all. An admitted write that cannot open the home, config, store or host answers 500 without an event: the
+  store it would log to may be the thing that failed.
 - **Token source.** 32 bytes from two version-4 UUIDs (`uuid` already uses the system's random source), 244 random bits,
   rather than a new dependency. Compared in constant time once it parses as 64 hex digits.
 - **Token hand-over through a file per port, not the environment.** `ops::dash::ensure` saves the token in
@@ -21,9 +22,11 @@ proposal left open:
   list. The user's own processes can read it, and could open the store anyway; the threats are a web page and another
   account, which can read neither.
 - **One write at a time.** A process-wide lock in `Writes` serializes writes, because `spawn_linked` checks, spawns and
-  then links without a store-level claim; two writes on one item could otherwise start two tasks. The restart after an
-  update takes the same lock before it exits, so it never cuts a write between its spawn and its link.
-- **Status codes.** 409 for a refusal; 500 when an `io` or SQLite error is in the chain, and when a write moved its item
+  then links without a store-level claim; two writes on one item could otherwise start two tasks. The server sends the
+  response before it drops the lock, and the restart after an update takes the same lock before it exits, so it never cuts
+  a write between its spawn and its link, nor a finished write's response. Writes waiting on the lock hold a worker
+  thread each, so a slow spawn can delay reads too; acceptable for one user's clicks.
+- **Status codes.** 409 for a refusal; 500 when an `io`, SQLite, schema, config or terminal-host error is in the chain, and when a write moved its item
   but the spawn failed or the task runs unlinked (`spawn_failed`, `unlinked`, a retry's notes).
 - **Known limit.** A worker session can read the token file and `POST` as the user; the guard's `worker-backlog-cli` covers
   the CLI only. A guard rule for loopback writes belongs with the guard rules (F2's area).
