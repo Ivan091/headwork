@@ -814,14 +814,14 @@ const TOOLS: &[ToolDef] = &[
         },
     },
     ToolDef {
-        name: "backlog_retry",
-        description: "Respawn a blocked top-level plain backlog item whose task was lost or ended partial, as the dashboard's retry does.",
+        name: "backlog_reopen",
+        description: "Take a done or cancelled backlog item back to the backlog, and export `backlog.md`.",
         roles: ORCHESTRATOR,
         schema: || object(json!({ "id": { "type": "integer" } }), &["id"]),
     },
     ToolDef {
-        name: "backlog_reopen",
-        description: "Take a done or cancelled backlog item back to the backlog, and export `backlog.md`.",
+        name: "backlog_retry",
+        description: "Respawn a blocked top-level plain backlog item whose task was lost or ended partial, as the dashboard's retry does.",
         roles: ORCHESTRATOR,
         schema: || object(json!({ "id": { "type": "integer" } }), &["id"]),
     },
