@@ -1,7 +1,7 @@
 # Review flows: reviews on the user's word, run by a reviewer lead with many small reviewers
 
 Status: plan of 2026-11-22. R1 (core, store, `flow check`, the `code` flow), R2 (the trigger, `review_start`, the
-reviewer lead's part and rules, `reviewer-write`, `review-unstarted`) and R3 (the loop tools, rounds, the dispute ask,
+reviewer lead's part and rules, `reviewer-write`, `review-unstarted`) and R3 (the loop tools, rounds, the dispute rule,
 `review-open`, `review-unfinished`) are built, and so is R4's surface (2026-11-26: reviews on `board` and `status`, the
 `plan` flow, `doctor` check `flows`); R4's planned live trial at each level is not run yet. It builds on leads (`docs/leads.md`): a review is a part of the task, and
 that part is the reviewer lead.
@@ -90,7 +90,7 @@ Every flow defines its levels; the built-in `code` flow:
 | Verify stage | none | one adversarial verifier per reviewer node, checking all its findings; only `confirmed` and `plausible` go on | one per reviewer node and file (section 14) |
 | Rounds | one; the fixes are re-checked | one; the fixes are re-checked | two: a second round on the fix commits only, after an important fix (sections 13 and 14) |
 | A dispute | accepted when it gives a reason | accepted only with evidence (a test, a code reference, a doc line) | same as 2, and the reviewer lead argues back once first |
-| A dispute not settled | accepted | goes to the user in one ask | goes to the user in one ask |
+| A dispute not settled | accepted | the reviewer's keep stands; the lead fixes it (`reviewer-kept`) | same as 2 |
 
 The pushback text of each level is part of every node's prompt at that level, so a specialist at level 3 presses harder
 than the same specialist at level 1, not only more specialists run.
@@ -108,13 +108,13 @@ target = "diff"                     # diff: base..head of the task's branch; fil
 [levels.1]
 pushback = "Report only defects you can show with a concrete failing scenario. Accept any reasoned dispute."
 dispute = "reason"                  # reason | evidence
-unsettled = "accept"                # accept | ask
+unsettled = "accept"                # accept | keep (ask, the old word, reads as keep)
 rounds = 1
 
 [levels.2]
 pushback = "Report defects and risks; mark nits. Accept a dispute only with evidence."
 dispute = "evidence"
-unsettled = "ask"
+unsettled = "keep"
 rounds = 1
 
 [levels.3]
@@ -238,7 +238,7 @@ CREATE TABLE review_findings (
     summary TEXT NOT NULL,
     scenario TEXT NOT NULL,
     verdict TEXT,
-    resolution TEXT CHECK (resolution IN ('open', 'fixed', 'fix-accepted', 'disputed', 'dispute-accepted', 'fix-rejected', 'asked', 'user-kept', 'user-dropped')),
+    resolution TEXT CHECK (resolution IN ('open', 'fixed', 'fix-accepted', 'disputed', 'dispute-accepted', 'fix-rejected', 'asked', 'user-kept', 'user-dropped', 'reviewer-kept', 'cited-accepted')),
     note TEXT,
     argued INTEGER NOT NULL DEFAULT 0
 );
@@ -251,7 +251,7 @@ its shape.
 
 `core/src/review/` holds the pure parts: the command parser, the flow model and its validation, which nodes are ready
 given the level and the finished ones, the review's state machine (`requested` → `running` → `delivered` →
-`rechecking` → `running` (round 2) or `asking` or `done`; `cancelled` from any open state when the lead closes or the user
+`rechecking` → `running` (round 2) or `delivered` or `done` (`asking` only for a review an older build left there); `cancelled` from any open state when the lead closes or the user
 drops the part; `failed` from any open state when the reviewer part died and its one respawn failed too, trigger `fail`, section 15), and the dispute decision by level. Table tests per transition and guard, `proptest` over random node
 completions (a plain node never runs before its inputs, an `each` instance never before the input its group comes
 from; a review never delivers with a ready node).
@@ -265,7 +265,7 @@ from; a review never delivers with a ready node).
 | `review_node_done {node, item?, findings[] or verdict or verdicts[]}` | reviewer lead | stores a plain node's findings, or a verify instance's `verdict` (one finding) or `verdicts` (`[{id, verdict}]`, every finding of its `checks` once, none outside, never both); a malformed one is refused with the shape, and so is a plain node a narrowed round leaves out or an `each` item (also a failed one) that names no group |
 | `review_deliver {summary}` | reviewer lead | refused while a node is ready or running (`review-nodes-open`); returns the findings numbered (confirmed and plausible only after a verify stage, within the floor and the caps of section 13), the `listed` ones (below the floor or over a cap, with the reason) to pass on for information only, and the implementing lead's address, for the reviewer lead to send with `SendMessage` |
 | `review_resolve {items: [{id, fixed or disputed, note}]}` | implementing lead | one entry per open finding; refused while one is missing or the fixes are uncommitted; pins the new `head_sha` and returns the reviewer lead's address, for a `SendMessage` that wakes it |
-| `review_verdict {items: [{id, fix accepted or rejected, dispute accepted or kept}]}` | reviewer lead | the re-check, one verdict per finding from one batched subagent; a kept dispute at `unsettled = "ask"` makes the review `asking` |
+| `review_verdict {items: [{id, fix accepted or rejected, dispute accepts, keeps or cited, citation?}]}` | reviewer lead | the re-check, one verdict per finding from one batched subagent; a kept dispute at `unsettled = "keep"` becomes `reviewer-kept`, a `cited` one (with its `file:line` citation) `cited-accepted`; neither asks the user (section 16) |
 | `review_finish {}` | reviewer lead | refused while a finding is open, a round is due, or an ask waits; closes the review, then the part closes itself |
 
 Rules:
@@ -273,8 +273,8 @@ Rules:
 - `rules/reviewer.md` (new), added to a part of kind `review`: you are the reviewer lead; never edit, commit or push;
   run every node `review_next` gives you as its own fresh `general-purpose` `Agent` subagent with exactly the prompt
   given, in parallel; hand each result back with `review_node_done`; never drop or soften a node's finding yourself
-  (the verify stage does that); deliver, re-check, ask the user about unsettled disputes in one `AskUserQuestion`
-  headed `Dispute` (one question per finding, options "Keep the finding" and "Drop it"), finish, then close.
+  (the verify stage does that); deliver, re-check (a dispute citing the brief or a user decision as `file:line` is confirmed against
+  that line and given as `cited`; one you keep stays a finding the lead fixes), finish, then close.
 - `rules/lead.md` gets a section "Reviews": when the user asks for one, call `review_start`; wait for the findings (the
   stop rule lets a lead wait on a part); fix or dispute every finding, commit, then `review_resolve`; tell the user the
   outcome in one line when the review finishes; never argue with the reviewer outside `review_resolve`.
@@ -308,8 +308,8 @@ floor = "doubt"                         # lightest severity delivered (important
 max_round_findings = 20                 # at most this many delivered per round; 0 is no cap
 max_task_findings = 40                  # at most this many delivered over every review of one task; 0 is no cap
 stall_after_min = 30                    # a silent reviewer part is replaced after this many minutes without progress; 0 never
-unsettled_timeout_min = 60              # a Dispute ask nobody answers for this many minutes is settled by the fallback; 0 never
-unsettled_fallback = "keep"             # "keep": the finding stands and the lead fixes it; "accept": the dispute stands, the finding is dropped
+unsettled_timeout_min = 60              # ignored since disputes stopped asking the user (#290)
+unsettled_fallback = "keep"             # ignored since disputes stopped asking the user (#290)
 ```
 
 Section 13 explains the three caps, section 15 the stall key, section 16 the last two.
@@ -322,7 +322,7 @@ reviewer lead and its subagents spent; not repeated on its parts), `status` ends
 2)`, or `review requested (level 2)` while the review has not started (`in review (level 2, 2.4M review tokens)` once
 the review spent tokens, `reviews 2.4M tokens` after it), and the event log carries `review-requested`, `review-start`,
 `review-node`, `review-deliver`, `review-resolve`, `review-verdict`, `review-answer`, `review-finish`, `review-cancel`,
-`review-fail`, `review-respawned`, `review-unsettled` (a disputed finding settled by the fallback) and `review-refused` (a refused trigger).
+`review-fail`, `review-respawned`, `review-unsettled` (a disputed finding kept or accepted on a citation without the user) and `review-refused` (a refused trigger).
 
 `status --json` gives each task's entry a `review` field: `null` when no review is open, else
 `{"level": 2, "flow": "code", "round": 1, "state": "running", "focus": "", "findings_awaiting_lead": 0}`
@@ -335,7 +335,7 @@ field: the fresh tokens of every review of the task, 0 when none spent any.
 |---|---|---|
 | R1 | Core and store: `core/src/review/` (parser, flow model and validation, ready-node scheduling, state machine, dispute rule), migration 0019, store queries, `flow check`, the built-in `code` flow and its prompts; table and proptest cases | 1.5 |
 | R2 | Start: the hook's trigger, `review_start`, the review worktree, the part of kind `review`, `rules/reviewer.md`, the `reviewer-write` and `review-unstarted` rules, `[reviews]` config | 1 |
-| R3 | The loop: `review_next`, `review_node_done`, `review_deliver`, `review_resolve`, `review_verdict`, `review_finish`, rounds, the dispute ask, `review-open` and `review-unfinished`, the lead's "Reviews" section | 1.5 |
+| R3 | The loop: `review_next`, `review_node_done`, `review_deliver`, `review_resolve`, `review_verdict`, `review_finish`, rounds, the dispute rule, `review-open` and `review-unfinished`, the lead's "Reviews" section | 1.5 |
 | R4 | Surface and trial: board, status, log, the `plan` flow, `doctor` check `flows`, one real review at each level on a headwork task; results in `docs/trials/` (surface built 2026-11-26; the trial remains) | 1 |
 | | Total | about 5 |
 
@@ -448,31 +448,42 @@ Dead parts are handled whatever `[hooks] enforce` says, as a spawn timeout is; a
 enforcement is on (in shadow mode the tick reports a `shadow` line). `docs/decisions/2026-11-29-review-part-failure.md`
 gives the reasons.
 
-## 16. A Dispute ask nobody answers (2026-11-29)
+## 16. Disputes never ask the user (2026-11-29, #290, #291)
 
-Ask 555 (a level-2 `Dispute`) waited 9.3 hours overnight and held its review, its lead and the chain behind it. The tick
-stage `reviews` now looks at every review in `asking` (`ops/review_watch.rs`, `settle_unsettled`). When its open ask is
-older than `[reviews] unsettled_timeout_min` (60; 0 never; the review's last move counts when no ask is open), each
-finding still `asked` is settled with `[reviews] unsettled_fallback` through the code the user's answer takes
-(`resolve_disputes`, which `answer_disputes` also calls): `keep` is `user-kept` (the lead fixes it and cannot dispute it
-again), `accept` (also written `drop`) is `user-dropped`. Then the ask row is answered with a line naming the fallback, the
-part's `ask-answered` transition runs, the pane's blocked state is cleared, and one event `review-unsettled` is logged per
-finding (a `DecidedFact`: review, lead, finding, summary, fallback, minutes waited; the tick report line is the finding
-rule of the same name). For `keep` the tick also types a notice into the implementing lead's pane naming the findings,
-since only the reviewer part knew them. Without `[hooks] enforce` the tick only reports it as shadow. A late answer to the
-old dialog finds the review no longer `asking` and changes nothing; the reviewer lead's dialog stays open until the user
-closes it, because a dialog cannot be dismissed from outside. The steps run in an order that loses nothing, and each can be repeated: the `review-unsettled` events are written first (one
-per finding, skipped when it exists), then the findings are settled, the ask is answered and the part leaves
-`needs_user`, and the review moves on. If a step fails, the next tick finds either the findings still asked (and
-repeats the steps) or an `asking` review with decided findings and none asked (and answers the ask and moves it on); a
-failure to answer the ask is reported as the tick error `review-unsettled-ask`.
+A dispute the reviewer lead does not accept used to go to the user in one `AskUserQuestion` headed `Dispute`. Ask 555
+waited 9.3 hours overnight, and the user agreed with the reviewer in 10 of 11 answers, so disputes no longer ask
+(`docs/decisions/2026-11-29-disputes-never-ask.md`). `settle_dispute` has four outcomes, none of them an ask:
 
-The digest lists the decisions of the last 48 hours under `Decided for you` (not counted in the ten lines of `Needs you`),
-one line per finding with the review, the lead, the finding and how to reverse it: for `keep`, tell the lead to leave the
-finding or reopen it; for `accept`, tell the lead to fix it anyway. At most four are listed, then a count; in the
-session-start digest they shrink to one count line before any `Needs you` line is cut. Decisions alone make the digest
-non-empty, so they also trigger the daily push. Until this section, sections 2 and 8 read as if a `Dispute` ask waits
-forever: it waits at most `unsettled_timeout_min`.
+- `accept`: a `reason` level accepts every dispute (`dispute-accepted`); an `evidence` level accepts what the re-check
+  accepts.
+- `argue-back`: level 3 argues back once before it lets a kept dispute go further.
+- `keep` (`unsettled = "keep"`, levels 2 and 3): the reviewer's keep stands. The finding becomes `reviewer-kept` and waits on
+  the implementing lead like an open one; the lead fixes it and may not dispute it again.
+- `cited-accept`: the lead's note cites the brief or a recorded user decision as `file:line`, the re-check opened that line
+  and confirmed it says what the lead claims, and the reviewer gives `dispute: "cited"` with `citation: "<file:line>"`
+  in `review_verdict`. The finding becomes `cited-accepted` (settled) and the citation is stored in its note. A citation
+  that does not check out is an ordinary dispute. `cited` without a citation, or a citation without `cited`, is refused.
+
+Each `keep` and `cited-accept` writes one `review-unsettled` event before the findings are resolved (a `DecidedFact`:
+review, lead, finding, summary, `fallback` keep or accept, `by` reviewer or cited, `citation`; `waited_min` is 0, and an
+event of an older build without `by` reads as `timeout`). The digest lists them under `Decided for you` for 48 hours:
+the reviewer keeps of one review on one line (`Review 12 of x: findings 30, 31 kept by the reviewer; to drop one, tell x
+to leave it`), each cited accept on its own (`... accepted on x's citation <file:line>; to have it fixed anyway, tell x
+to fix it`); the older timeout lines read as before. At most four lines are listed, then a count; in the session-start
+digest they shrink to one count line before any `Needs you` line is cut. Decisions alone make the digest non-empty.
+
+`[reviews] unsettled_timeout_min` and `unsettled_fallback` are still parsed, so old configs load, and ignored.
+The TOML value `unsettled = "ask"` still parses, as `keep` (deprecated for one release).
+
+A review an older build left in `asking`: on every tick, whatever `[hooks] enforce` says and with no timeout, the tick stage
+`reviews` (`ops/review_watch.rs`, `settle_asking`) settles each such review. Every `asked` finding gets its
+`review-unsettled` event (by reviewer, fallback keep; skipped when it exists) and becomes `reviewer-kept`; the part leaves
+`needs_user`, its open ask is answered (`headwork: settled as kept, disputes no longer ask the user`), the review moves
+with `answer` (to `delivered`, since kept findings wait on the lead) and the tick types the findings to fix into the lead's
+pane. A review in `asking` with no `asked` finding left (the lost answer of #288) only has its ask answered and moves
+on. When the review cannot move, the tick error `review-asking:<id>` is recorded and the next tick tries again. The
+states `asking` and the trigger `answer` remain only for this; nothing new enters `asking`. The resolutions `asked`,
+`user-kept` and `user-dropped` stay readable for old rows.
 
 ## Deferred
 
