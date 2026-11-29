@@ -12,11 +12,16 @@ use serde::{Deserialize, Serialize};
 use crate::vocabulary::text_enum;
 use crate::{TaskState, UnknownWord};
 
+mod analysis;
 mod deps;
 mod epic;
 mod resume;
 mod status;
 
+pub use analysis::{
+    AnalysisReport, FIXED_HEADINGS, MAX_QUESTIONS, ReportRefusal, Verdict, VerdictFacts,
+    VerdictRefusal, check_verdict, previous_digest, ready_note, render_plan, verdict_line,
+};
 pub use deps::{
     DepNode, DepRefusal, ItemKind, KindRefusal, MakeEpicFacts, ParentFacts, WaitingDependencies,
     check_dependency, check_make_epic, check_parent, dependency_block, would_cycle,

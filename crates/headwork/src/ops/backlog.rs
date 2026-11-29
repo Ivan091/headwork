@@ -1037,7 +1037,8 @@ pub fn analyze_text(results: &[AnalyzeResult]) -> String {
 /// An item of an epic, the user's own item, an item of a project headwork does not run, and a setup with no `[hooks]
 /// brief_writable` folder are refused before anything moves; then the status guard (from the backlog, or blocked for a
 /// decision, a lost or a partial task: a re-analysis). `note`, the user's words, is quoted in the brief and added to the
-/// item as a note line once the analyzer is spawned, so a refused item keeps its notes.
+/// item as a note line once the analyzer is spawned, so a refused item keeps its notes. When the plan file exists, its fixed
+/// sections ([`backlog::previous_digest`]) go into the brief as the previous analysis.
 ///
 /// # Errors
 ///
@@ -1093,6 +1094,9 @@ fn analyze_one(store: &mut Store, env: &Env<'_>, id: i64, note: Option<&str>) ->
     )
     .with_via(MoveVia::Analyze);
     store.check_backlog_move(id, &check)?;
+    let previous = std::fs::read_to_string(&plan)
+        .ok()
+        .and_then(|text| backlog::previous_digest(&text));
     let brief = analysis_brief(&AnalysisBrief {
         id,
         text: &item.draft.text,
@@ -1101,6 +1105,7 @@ fn analyze_one(store: &mut Store, env: &Env<'_>, id: i64, note: Option<&str>) ->
         epic: item.kind == ItemKind::Epic,
         note,
         plan_path: &plan,
+        previous: previous.as_deref(),
     });
     let in_main = env
         .config
