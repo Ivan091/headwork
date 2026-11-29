@@ -135,7 +135,7 @@ pub fn start_in(store: &mut Store, env: &Env<'_>, lead: &Task, mode: StartMode) 
             return Err(error);
         }
     };
-    store.set_review_target(review.id, Some(part.id), &base, &head)?;
+    store.set_review_target(review.id, Some(part.id), &base, &head, env.actor)?;
     let review = store.move_review(review.id, ReviewTrigger::Start, false, false, env.actor)?;
     Ok(Started {
         review,

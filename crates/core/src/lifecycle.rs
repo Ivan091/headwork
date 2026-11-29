@@ -4,7 +4,7 @@
 //! the guard needs, and returns the [`Step`] to record or the [`Refusal`] that explains why not. It has no I/O; the
 //! store gathers the facts and writes the result.
 
-use crate::lead::PartSlots;
+use crate::lead::{PartSlots, TaskShape};
 use crate::vocabulary::{MachineMode, TaskState};
 
 /// The parts of a task the lifecycle reads.
@@ -51,6 +51,19 @@ pub enum SlotClaim {
     /// `max_parts`, because its lead holds a slot while it waits on it, so making it queue can deadlock, and it runs
     /// no builds.
     Review,
+}
+
+impl SlotClaim {
+    /// The claim of a task of `kind` with `shape`: [`SlotClaim::Review`] only for a part of kind
+    /// [`REVIEW_KIND`](crate::config::REVIEW_KIND), which only the review start creates; every other task waits for a slot.
+    #[must_use]
+    pub fn for_task<P: Copy>(kind: &str, shape: TaskShape<P>) -> Self {
+        if kind == crate::config::REVIEW_KIND && matches!(shape, TaskShape::Part { .. }) {
+            Self::Review
+        } else {
+            Self::Worker
+        }
+    }
 }
 
 /// Facts for `queued` → `spawning`.

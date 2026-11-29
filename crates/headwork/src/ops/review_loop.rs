@@ -787,7 +787,7 @@ pub fn resolve(store: &mut Store, env: &Env<'_>, lead: &Task, items: &[Resolve])
     if let Some(part) = review.part_id.map(|id| store.task(id)).transpose()? {
         worktrees.move_detached(&slashed(&env.task_dir(&part)?), &head)?;
     }
-    store.set_review_target(review.id, None, &base, &head)?;
+    store.set_review_target(review.id, None, &base, &head, env.actor)?;
     for item in items {
         let resolution = match item.action {
             LeadAction::Fixed => Resolution::Fixed,

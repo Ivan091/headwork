@@ -128,7 +128,7 @@ fn a_level_two_review_runs_its_nodes_verifies_and_finishes() {
         .move_review(review.id, ReviewTrigger::Start, false, false, Actor::Worker)
         .unwrap();
     let review = store
-        .set_review_target(review.id, None, "base", "head")
+        .set_review_target(review.id, None, "base", "head", Actor::Tick)
         .unwrap();
     assert_eq!(
         review.head_sha.as_deref(),
@@ -353,7 +353,7 @@ fn a_due_round_starts_round_two_with_fresh_nodes() {
         .request_review(task, "code", Level::Strict, "", Actor::Hook)
         .unwrap();
     let pinned = store
-        .set_review_target(review.id, Some(task), "base", "head1")
+        .set_review_target(review.id, Some(task), "base", "head1", Actor::Tick)
         .unwrap();
     assert_eq!(
         (
@@ -402,7 +402,7 @@ fn a_due_round_starts_round_two_with_fresh_nodes() {
         .resolve_finding(ids[0], Resolution::Fixed, None, false)
         .unwrap();
     let resolved = store
-        .set_review_target(review.id, None, "base", "head2")
+        .set_review_target(review.id, None, "base", "head2", Actor::Tick)
         .unwrap();
     assert_eq!(
         (
@@ -479,7 +479,7 @@ fn late_commits_are_flagged_and_reset_when_the_next_round_starts() {
         .move_review(review.id, ReviewTrigger::Start, false, false, Actor::Worker)
         .unwrap();
     store
-        .set_review_target(review.id, None, "base", "head")
+        .set_review_target(review.id, None, "base", "head", Actor::Tick)
         .unwrap();
     store
         .move_review(

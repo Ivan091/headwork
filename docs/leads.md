@@ -161,7 +161,7 @@ rest through Bash):
 
 | Tool | For | Limits |
 |---|---|---|
-| `part_spawn {slug, brief, model?, after?}` | a lead | its own project; machine and project slots only (`max_parts` caps live parts when set); the model within `[models] allowed` (Fable still needs the user); `after` names another part of the same lead |
+| `part_spawn {slug, brief, model?, after?}` | a lead | its own project; machine and project slots only (`max_parts` caps live parts when set); an ordinary part that does not fit waits behind its lead, a review part starts past all of these; the model within `[models] allowed` (Fable still needs the user); `after` names another part of the same lead |
 | `part_drop {name}` | a lead | its own parts |
 | `board`, `inbox` | a lead | itself and its parts |
 

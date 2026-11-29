@@ -289,8 +289,9 @@ Rules:
   the project's `worktree_new` (no branch, no build setup needed for reading), and moves it to the new `head_sha` at
   each round (`git checkout --detach`, by headwork, not the reviewer). It is removed when the part closes; `clean`
   learns the shape.
-- The part opens as a tab of the task's workspace titled by `[leads] part_title` (`review`). It counts against
-  `max_parts` and the machine's slots like any part; when they are full it waits in the queue right behind its lead.
+- The part opens as a tab of the task's workspace titled by `[leads] part_title` (`review`). It starts past
+  `max_workers`, `idle_overflow`, the project cap and `max_parts`, so it never waits in the queue, but it still counts as a slot holder
+  for every other task (`docs/decisions/2026-11-29-review-parts-skip-queue.md`).
 - The reviewer lead runs on `[reviews] lead_model` (default Sonnet: it coordinates, the nodes carry the judgement).
 
 ## 10. Config

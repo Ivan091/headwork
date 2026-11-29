@@ -1142,3 +1142,24 @@ fn a_review_claim_still_obeys_the_other_guards() {
         "main-only kind"
     );
 }
+
+#[test]
+fn only_a_part_of_kind_review_claims_a_review_slot() {
+    use headwork_core::{REVIEW_KIND, TaskShape};
+    let part = TaskShape::Part { parent: 1_u32 };
+    for (kind, shape, expected) in [
+        (REVIEW_KIND, part, SlotClaim::Review),
+        (REVIEW_KIND, TaskShape::Plain, SlotClaim::Worker),
+        (REVIEW_KIND, TaskShape::Lead, SlotClaim::Worker),
+        ("task", part, SlotClaim::Worker),
+        ("explore", part, SlotClaim::Worker),
+        ("", part, SlotClaim::Worker),
+        ("Review", part, SlotClaim::Worker),
+    ] {
+        assert_eq!(
+            SlotClaim::for_task(kind, shape),
+            expected,
+            "{kind} {shape:?}"
+        );
+    }
+}

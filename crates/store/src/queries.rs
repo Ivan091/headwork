@@ -659,13 +659,23 @@ impl Store {
         actor: Actor,
     ) -> Result<Step, StoreError> {
         let facts = self.start_facts(config, id)?;
-        let step = self.transition(id, &Trigger::Start(facts), actor)?;
-        if matches!(facts.slot, SlotClaim::Review)
-            && let Some(review) = self.open_review_of_part(id)?
-        {
-            crate::reviews::note_review_queued_in(&self.conn, review.id)?;
+        let trigger = Trigger::Start(facts);
+        let tx = self.conn.transaction()?;
+        match apply_in(&tx, id, &trigger, actor)? {
+            Ok(step) => {
+                if matches!(facts.slot, SlotClaim::Review)
+                    && let Some(review) = crate::reviews::open_review_of_part_in(&tx, id)?
+                {
+                    crate::reviews::note_review_queued_in(&tx, review.id, actor)?;
+                }
+                tx.commit()?;
+                Ok(step)
+            }
+            Err((task, refusal)) => {
+                drop(tx);
+                Err(log_refusal(&self.conn, &task, &trigger, actor, refusal)?)
+            }
         }
-        Ok(step)
     }
 
     fn start_facts(&self, config: &Config, id: TaskId) -> Result<StartFacts, StoreError> {
@@ -675,13 +685,7 @@ impl Store {
         let working = live.iter().filter(|other| other.works());
         let project = task.project().as_str();
         let project_config = config.project(task.project());
-        let slot = if task.kind == headwork_core::config::REVIEW_KIND
-            && matches!(task.shape, TaskShape::Part { .. })
-        {
-            SlotClaim::Review
-        } else {
-            SlotClaim::Worker
-        };
+        let slot = SlotClaim::for_task(&task.kind, task.shape);
         Ok(StartFacts {
             slot,
             live_workers: count(working.clone().count())?,
