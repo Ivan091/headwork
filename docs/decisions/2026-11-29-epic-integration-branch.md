@@ -103,4 +103,5 @@ before; `tasks.depends_on` stays the order of ad-hoc tasks.
     has not reached the default branch (`ChildDep::on_default`): its dependants wait, and `ChildDep::reached_default` is the one
     predicate for the sync. A part counts as started only with a linked task (now or ever). The migration slot is released for a
     cancelled or lost holder, or a done one whose epic branch adds no migration against the default branch, never on a holder's
-    own `adds_migration` flag, and an unreadable default branch is an error of the migration check, not an empty set.
+    own `adds_migration` flag, and an unreadable default branch is an error of the migration check, not an empty set. A done child of a cancelled integration epic never reaches the default branch: its dependants are blocked
+    `dep_cancelled` (the store reads it as cancelled, and a move of an epic settles its children's dependants).

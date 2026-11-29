@@ -978,7 +978,7 @@ branch as it was, and blocks each such child `decision` through `MoveVia::EpicSy
 other failure (fetch, push, git) never propagates: it is logged as `epic-runner-error` with the epic and no child, once, and only
 the starts that needed the sync wait for the next pass; the others start. A dependency outside the epic that is a child of another
 epic with an integration branch has not reached the default branch even when it is `done` (`ChildDep::on_default`): a part that
-depends on it is skipped with the reason `waits for #N to reach the default branch` (logged once) until that epic is done.
+depends on it is skipped with the reason `waits for #N to reach the default branch` (logged once) until that epic is done. A done child of an integration epic that is cancelled never reaches it: the store counts it as cancelled in the dependency-block facts, and a move of an epic settles the dependants of its children, so a dependant is blocked `dep_cancelled` (a re-plan trigger).
 
 ### Failure, cancel, blocker: the merge hold
 

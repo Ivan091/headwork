@@ -202,6 +202,21 @@ fn on_default_branch(conn: &Connection, dep: &BacklogItem) -> Result<bool, Store
     Ok(load(conn, epic)?.draft.status == BacklogStatus::Done)
 }
 
+/// Whether the code of the done item `dep` can never reach the default branch: it is a child of an epic that has an
+/// integration branch and was cancelled, so the integration child never merges it. A dependant treats it as cancelled.
+pub(crate) fn lost_with_its_epic(conn: &Connection, dep: &BacklogItem) -> Result<bool, StoreError> {
+    if dep.draft.status != BacklogStatus::Done {
+        return Ok(false);
+    }
+    let Some(epic) = dep.parent else {
+        return Ok(false);
+    };
+    if read_epic_branch(conn, epic)?.is_none() {
+        return Ok(false);
+    }
+    Ok(load(conn, epic)?.draft.status == BacklogStatus::Cancelled)
+}
+
 /// The dependencies of `item`, each with whether it is done and its code-done branch.
 pub(crate) fn child_deps(
     conn: &Connection,

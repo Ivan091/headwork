@@ -18,6 +18,7 @@ use headwork_core::{Actor, TaskState};
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
 use serde::Serialize;
 
+use crate::integration::lost_with_its_epic;
 use crate::queries::{EVENT_TRANSITION, insert_event};
 use crate::{NOW, Store, StoreError, Task, TaskId};
 
@@ -366,6 +367,13 @@ fn dependants(conn: &Connection, id: i64) -> Result<Vec<i64>, StoreError> {
         .collect::<Result<_, _>>()?)
 }
 
+fn children(conn: &Connection, epic: i64) -> Result<Vec<i64>, StoreError> {
+    Ok(conn
+        .prepare("SELECT id FROM backlog_items WHERE parent_id = ?1 ORDER BY id")?
+        .query_map(params![epic], |row| row.get(0))?
+        .collect::<Result<_, _>>()?)
+}
+
 pub(crate) fn edges(conn: &Connection) -> Result<Vec<(i64, i64)>, StoreError> {
     Ok(conn
         .prepare("SELECT item_id, depends_on_id FROM backlog_deps")?
@@ -384,7 +392,13 @@ fn dependency_statuses(conn: &Connection, id: i64) -> Result<Vec<(i64, ItemStatu
         })?
         .collect::<Result<Vec<_>, _>>()?;
     rows.into_iter()
-        .map(|(dep, status)| Ok((dep, status.parse::<ItemStatus>()?)))
+        .map(|(dep, status)| {
+            let parsed = status.parse::<ItemStatus>()?;
+            if parsed == ItemStatus::Done && lost_with_its_epic(conn, &load(conn, dep)?)? {
+                return Ok((dep, ItemStatus::Cancelled));
+            }
+            Ok((dep, parsed))
+        })
         .collect()
 }
 
@@ -737,6 +751,11 @@ pub(crate) fn write_move_logged(
     let event = tx.last_insert_rowid();
     for dependant in dependants(tx, id)? {
         settle_dependency_block(tx, dependant, request.by)?;
+    }
+    for child in children(tx, id)? {
+        for dependant in dependants(tx, child)? {
+            settle_dependency_block(tx, dependant, request.by)?;
+        }
     }
     settle_dependency_block(tx, id, request.by)?;
     Ok((load(tx, id)?, event))

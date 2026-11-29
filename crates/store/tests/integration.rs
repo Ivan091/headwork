@@ -848,3 +848,26 @@ fn an_epic_whose_only_started_child_lost_its_task_or_was_cancelled_still_counts_
         "a child marked done by hand ran no task"
     );
 }
+
+#[test]
+fn a_done_child_of_a_cancelled_integration_epic_blocks_its_dependants_dep_cancelled() {
+    let (mut db, _) = store();
+    let e1 = epic(&mut db);
+    let e2 = epic(&mut db);
+    db.record_epic_branch(e2, "demo", "epic-e2").unwrap();
+    let b = child(&mut db, e2, "B", "code", &[]);
+    let finish = BacklogMove::new(Target::Done, BacklogActor::User, Actor::User, true);
+    db.move_backlog_item(b, &finish).unwrap();
+    let a = child(&mut db, e1, "A", "code", &[b]);
+    assert_eq!(
+        db.backlog_item(a).unwrap().draft.status,
+        BacklogStatus::Backlog,
+        "B is done and its epic runs"
+    );
+    let cancel = BacklogMove::new(Target::Cancelled, BacklogActor::User, Actor::User, true);
+    db.move_backlog_item(e2, &cancel).unwrap();
+    let blocked = db.backlog_item(a).unwrap().draft.status;
+    let block = blocked.block().unwrap();
+    assert_eq!(block.reason, headwork_core::backlog::BlockReason::DepCancelled);
+    assert_eq!(block.note.as_deref(), Some(format!("#{b} cancelled").as_str()));
+}
