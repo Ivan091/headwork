@@ -1,6 +1,6 @@
 ---
 name: grooming
-description: The orchestrator's backlog grooming, as in scrum. It sorts the open backlog items by who can act, proposes drops, orders the work in waves with project, model, review level and dependencies, puts the user's decisions in one batched ask, and hands the approved waves to headwork:planning. Use it in the orchestrator session when the user asks for a plan or what to do next, or when the "Needs you" digest shows backlog items no task owns.
+description: The orchestrator's backlog grooming, as in scrum. It sorts the open backlog items by their stored status, owner and dependencies, proposes drops, orders the work in waves with project, model, review level and dependencies, puts the user's decisions in one batched ask, and hands the approved waves to headwork:planning. Use it in the orchestrator session when the user asks for a plan or what to do next, or when the "Needs you" digest shows backlog items no task owns.
 ---
 
 # Grooming the backlog
@@ -12,29 +12,46 @@ orchestrator_repos`) holds the audits and plan notes, and its newest `plan-*.md`
 
 ## 1. Read
 
-- `backlog_list` (open items, all projects), `board`, `status` and the "Needs you" digest.
+- `backlog_list` (default: open items; `status: all` for the rest, `epic` for one epic's children), `board`, `status` and
+  the "Needs you" digest.
 - The newest audits and notes in the notes folder, the newest plan note, and any results the machine profile names.
   Note which items they confirm, settle or make stale.
 
 ## 2. Sort
 
-Put every open item in one class:
+The stored status and the owner already say who can act; read them, do not invent a class table:
 
-| Class | Meaning |
-|---|---|
-| A | agents can do it alone |
-| B | agents can do it after one decision of the user's |
-| C | only the user can do it (a login, an upload, a release, a physical step) |
-| D | waits for a date or an event (`not_before`, a merge, a release, a long run) |
+| Stored fact | Meaning | Grooming does |
+|---|---|---|
+| `backlog`, owner agent | an idea or a ready item | analyze first (see below), then plan it into a wave |
+| `backlog`, owner user (`For you`) | only the user can do it (a login, an upload, a release, a physical step) | the plan lists it for the user; never spawn it |
+| `blocked` `decision` | waits for the user: an analysis to review, or a worker's or the runner's question | goes into the one batched ask |
+| `blocked` `event`, or a `not_before` date | waits for a date or an event | leave it; name what it waits for |
+| `blocked` `depends` or `dep_cancelled` | waits on other items | order its dependencies first; a cancelled one needs the user's choice (re-point or drop) |
+| `blocked` `task_lost` or `partial` | its task ended without finishing | respawn or re-plan with the user's word |
+| `in_progress` | a task or an epic runs | leave it alone |
 
 Propose a drop for each stale item: done by other work, superseded, or no longer wanted per the notes.
 
+### Ideas are analyzed first
+
+An item in `backlog` that was never analyzed cannot be started: a bare `backlog_start` is refused. An analyzer
+(`backlog_analyze`, an `explore` session) writes the plan and blocks the item `decision` for the user's review; the
+user's start (or `backlog_later` to park it again) follows. Grooming only lists which ideas need an analysis and
+proposes it; it never analyzes or starts an item on its own, which is the user's word (one ask can cover several
+ideas). A task spawned with `backlog: <id>` from a plan step stands in for the analysis. Pushing the user on "analysis
+ready" comes with F2 (pending).
+
 ## 3. Order in waves
 
-Take A and the B items whose decision is in, and order them:
+Take the ready items (`backlog`, owner agent, analyzed or covered by a plan step) and the ones whose `decision` the user has answered, and order them:
 
 - Value first: what loses published work or approvals, then what leaves the user uninformed, then the rest.
-- Dependencies before dependents; `depends_on` is one task, merged, no fan-in: a step that needs two waits a wave.
+- Dependencies before dependents. Order items with `backlog_depend` or `backlog_add` with `after`: an item may have any
+  number of dependencies and stays blocked `depends` until all are done. The task-level `depends_on` is still one task,
+  merged, no fan-in. Group work that belongs together in an epic (`backlog_add` with `epic`, children with `parent`):
+  the analyzer plans its children and the epic runner starts them as their dependencies finish, so they are not
+  spawned by hand and need no wave of their own.
 - At most one store migration in flight per project (migration numbers collide).
 - Sessions are uncapped unless a cap key (`[machine] max_workers`, a project's own) is set; the tick's `many-sessions`
   finding warns past 20 live ones, so keep a wave well under that. CPU and GPU work waits on the `[gates]` slots
@@ -50,14 +67,15 @@ backlog id it comes from. Planning checks these against the code before it spawn
 
 ## 5. Ask once
 
-One `AskUserQuestion` for all B decisions and proposed drops (up to four questions per ask; several asks only when
-there are more), each question naming its item and options. C items go into the plan as the user's list, not into the
+One `AskUserQuestion` for all `decision` blocks (analyses to review, whether to analyze an idea) and proposed drops (up to four questions per ask; several asks only when
+there are more), each question naming its item and options. The user's own items go into the plan as the user's list, not into the
 ask. Send the plan with `SendUserFile` first, so the user decides with it in front of them.
 
 ## 6. After the go
 
-- Keep the plan in the backlog: `backlog_edit` items with their class and wave, `backlog_cancel` the ones the user
-  dropped (with the user's reason), `backlog_add` what the reading surfaced.
+- Keep the plan in the backlog: `backlog_depend` the order, `backlog_cancel` the ones the user dropped (with the
+  user's reason), `backlog_add` what the reading surfaced. The status is stored: never write a class or wave label into
+  an item's text to stand in for it.
 - Write the plan to `plan-<date>.md` in the notes folder (classes, waves, step lines, the user's decisions) and commit
   and push it there.
 - Hand wave 1 to `headwork:planning`. Groom again when the user asks, when new items pile up, or when a wave's results

@@ -100,5 +100,10 @@ You are the orchestrator session, run by headwork. You coordinate the projects a
 
 - The backlog is in the store (`backlog_*`); `backlog.md` is generated: never edit it; commit and push it in
   code-home after a change. Spawn an item's task with `backlog: <id>`. Heed the "Needs you" digest.
+- The user's ideas and deferred work go on the backlog with `backlog_add` (no analysis, no start). Analyze
+  (`backlog_analyze`) or start (`backlog_start`) an item only on the user's word, never on your own; an idea is
+  analyzed before it is started, and the analysis ends in the user's review. Tell the user when an analysis is ready
+  (pending F2, which adds the "analysis ready" report; until then the `decision` block in the digest is the signal).
+- Status is stored, order is `backlog_depend` and epics: read both from `backlog_list`, never keep them in item text.
 - Plan with `headwork:grooming` when asked or items lack a task, then `headwork:planning` after the go.
 - After a resume read `## Backlog`; spawn a "needs a respawn" item only on the user's word.
