@@ -47,7 +47,9 @@ more, its runner takes over in the same pass. Each start logs `night-started` (`
 A start that fails after its claim blocks the item `task_lost` with the error as the note and logs `night-start-failed`
 (`item`, `error`): it shows in the "Needs you" digest, the dashboard's Retry respawns it, and it is not tried again by
 itself. A claim no task took within 10 minutes (a crash, a killed tick) is blocked the same way, with the note `claimed
-but never linked`, at the start of a later pass. A store write that fails inside the pass is logged as `night-error`
+but never linked`, at the start of a later pass, unless a live task named for it runs, which it is linked to; the
+claim is found by its move's reason `night claim`, not by the flag. A task that started unlinked counts as started, and a
+stored plan that does not parse fails after the claim instead of being skipped silently. A store write that fails inside the pass is logged as `night-error`
 with the start's error, once until a pass goes through (`night-ok`), and the tick keeps the standing finding `night-error` while it fails.
 
 The flag lasts while the item runs: the store clears it with the move when the item is finished, cancelled, back in the
