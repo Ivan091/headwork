@@ -516,6 +516,44 @@ Writes: S:/elsewhere/x.md
 }
 
 #[test]
+fn a_spawn_that_fails_after_the_start_from_review_is_reported_and_the_item_stays_in_progress() {
+    let mut w = world();
+    w.ok(
+        "backlog_add",
+        &json!({ "project": "demo", "text": "Bad plan" }),
+    );
+    let id = w.last_item();
+    let started = w.ok("backlog_analyze", &json!({ "ids": [id] }));
+    let analyzer = started[0]["spawned"]["task"].as_str().unwrap().to_owned();
+    w.store
+        .edit_backlog_item(
+            id,
+            &headwork_store::BacklogEdit {
+                plan: headwork_store::ItemPlan {
+                    model: Some("no-such-model".to_owned()),
+                    ..headwork_store::ItemPlan::default()
+                },
+                ..headwork_store::BacklogEdit::default()
+            },
+            Actor::Worker,
+        )
+        .unwrap();
+    close_task(&mut w, &analyzer);
+    let change = w.ok("backlog_unblock", &json!({ "id": id }));
+    assert!(
+        change["spawn_failed"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("planned model"),
+        "{change}"
+    );
+    assert!(change.get("spawned").is_none(), "{change}");
+    let item = w.store.backlog_item(id).unwrap();
+    assert_eq!(item.draft.status, BacklogStatus::InProgress);
+    assert!(item.task.is_none(), "{:?}", item.task);
+}
+
+#[test]
 fn the_start_after_review_spawns_a_plain_item_s_task_from_its_plan() {
     let mut w = world();
     w.ok(
