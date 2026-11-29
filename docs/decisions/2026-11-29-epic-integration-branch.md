@@ -88,6 +88,8 @@ before; `tasks.depends_on` stays the order of ad-hoc tasks.
     dependency. The migration slot is released when the holder is cancelled, lost or stops adding a migration (a done
     holder keeps it). The rebase notice is marked sent only once typed into a live pane. A dependency's code counts as
     done by its newest `check.sh` gate run only (`core::backlog::gate_passed`). A part with a done dependency outside the
-    epic merges the default branch into its branch first, since the epic branch stays off it until the integration child.
+    epic starts only after the runner merged `origin/<default>` into the epic branch itself (a temporary detached worktree,
+    pushed never forced, `epic-branch-synced`); a merge conflict blocks the part `decision` and leaves the epic branch as it
+    was. The tick's migration check ignores a file the part's branch took from the default branch.
     The tick fetches `origin` once per project through the hardened git path and reads each part's migrations and base
     from what was fetched, each step on its own with its own `tick-error` key.

@@ -1017,7 +1017,8 @@ fn start(
 
 /// Who may block an item for which reason, by the status it is blocked from. headwork blocks an in-progress item for a
 /// lost or partial task, and an in-progress epic, and only an epic, for `decision` (the epic runner's churn cap,
-/// `docs/backlog.md`, section 13).
+/// `docs/backlog.md`, section 13); it blocks an item in the backlog for `depends`, `dep_cancelled` and, when the epic branch
+/// could not take the default branch, `decision`.
 fn block_allowed(
     before: ReturnTo,
     reason: BlockReason,
@@ -1034,7 +1035,9 @@ fn block_allowed(
         (ReturnTo::InProgress, A::Headwork) => {
             matches!(reason, R::TaskLost | R::Partial) || (is_epic && reason == R::Decision)
         }
-        (ReturnTo::Backlog, A::Headwork) => matches!(reason, R::Depends | R::DepCancelled),
+        (ReturnTo::Backlog, A::Headwork) => {
+            matches!(reason, R::Depends | R::DepCancelled) || (!is_epic && reason == R::Decision)
+        }
         (ReturnTo::Backlog, A::Explorer) => matches!(reason, R::Depends),
         (ReturnTo::InProgress, A::Explorer) | (ReturnTo::Backlog, A::Worker) => {
             return Err(MoveRefusal::NotAllowed {

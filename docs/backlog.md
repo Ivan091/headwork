@@ -965,10 +965,12 @@ started on becomes `done`, the tick's `epics` stage moves the part's base to the
 fixes, are in it then) and push with `--force-with-lease`. The notice is sent once per base change (`task_bases.notified_base`), and marked sent only after it was typed into
 a live pane: a part with no live session keeps it pending and gets it at the first tick where its pane is there.
 
-The epic branch stays off the default branch until the integration child. A part whose dependency outside the epic (an item that is
-not a child of it) is `done` has that code in the default branch only, so its `## Branch` section tells it to run `git fetch` and
-`git merge origin/<default branch>` into its branch before it starts, naming the dependencies; its pull request then brings them
-into the epic branch.
+The epic branch stays off the default branch until the integration child. Before a part whose dependency outside the epic (an item
+that is not a child of it) is `done` starts, the runner merges `origin/<default branch>` into `origin/<epic branch>` itself when it
+is not an ancestor yet (`Worktrees::sync_branch_with_default`): in a temporary detached worktree, with the hardened git path, pushed
+never forced, and logs `epic-branch-synced` (epic, child, branch, default, head). A merge conflict is aborted, leaves the epic branch
+as it was, starts nothing for the child and blocks it `decision` (back to the backlog on unblock) with the note `epic branch could
+not take <default>: merge conflict`; any other failure is an `epic-runner-error`. A part with no such dependency syncs nothing.
 
 ### Failure, cancel, blocker: the merge hold
 
@@ -995,7 +997,7 @@ it when the machine config does not; headwork's is `crates/store/migrations`). T
 branch adds a file there against its base (`task_bases.adds_migration`). The first part seen adding one holds the epic's migration
 (`epic_branches.migration_item`, `Store::claim_epic_migration`). A second part that adds one gets the finding
 `epic-migration-second` and the merge hold above. The integration child renumbers the migration after the newest on master when
-master moved on, so it is never checked for migrations itself, and its review diffs against the default branch, not the epic branch.
+master moved on, so it is never checked for migrations itself, a file a part's branch took from the default branch (one the default branch has already) is not the part's own, and its review diffs against the default branch, not the epic branch.
 The slot is released (`Store::release_epic_migrations`, run by the tick before the claims) when the holder is cancelled, blocked
 `task_lost`, or its live task no longer adds a migration; a holder that is `done` keeps it, since its migration is in the epic
 branch and later parts diff against it.

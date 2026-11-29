@@ -1499,22 +1499,118 @@ fn a_re_planned_child_holds_the_integration_child_again_and_a_second_plan_finish
     );
 }
 
-#[test]
-fn a_part_whose_dependency_outside_the_epic_is_done_is_told_to_merge_the_default_branch() {
-    let mut rig = integration_world();
+fn origin_git(rig: &World, args: &[&str]) -> String {
+    let output = Command::new("git")
+        .args(args)
+        .current_dir(rig.dir.path().join("origin.git"))
+        .output()
+        .unwrap();
+    String::from_utf8_lossy(&output.stdout).trim().to_owned()
+}
+
+fn master_commit(rig: &World, file: &str, text: &str) -> String {
+    let main = rig.dir.path().join("demo");
+    std::fs::write(main.join(file), text).unwrap();
+    git(&main, &["add", "."]);
+    git(&main, &["commit", "-q", "-m", text]);
+    git(&main, &["push", "-q", "origin", "master"]);
+    origin_git(rig, &["rev-parse", "refs/heads/master"])
+}
+
+fn outside_done_part(rig: &mut World, with_dependency: bool) -> (i64, i64, String) {
     let outside = rig.add("Outside work", &ItemShape::default());
     let finish = BacklogMove::new(Target::Done, BacklogActor::User, Actor::User, true);
     rig.store.move_backlog_item(outside, &finish).unwrap();
     let epic = rig.epic("Sand epic");
-    let inside = rig.child(epic, "Inside piece", &[]);
-    let part = rig.child(epic, "Dependent piece", &[outside]);
-    rig.pump();
-    let brief = World::brief_of(&rig.task_of(part).unwrap());
-    assert!(
-        brief.contains("git fetch` and `git merge origin/master`")
-            && brief.contains(&format!("#{outside} outside the epic is done")),
-        "{brief}"
+    let branch = headwork_core::backlog::epic_branch_name(epic, "Sand epic");
+    rig.push_branch(&branch);
+    let after = [outside];
+    let part = rig.child(
+        epic,
+        "Dependent piece",
+        if with_dependency { &after } else { &[] },
     );
-    let plain = World::brief_of(&rig.task_of(inside).unwrap());
-    assert!(!plain.contains("git merge"), "{plain}");
+    (epic, part, branch)
+}
+
+#[test]
+fn a_part_with_a_done_dependency_outside_the_epic_starts_after_the_epic_branch_took_the_default_branch()
+ {
+    let mut rig = integration_world();
+    let (epic, part, branch) = outside_done_part(&mut rig, true);
+    let commit = master_commit(&rig, "from_master.txt", "master moved");
+    rig.pump();
+    assert_eq!(rig.status(part), BacklogStatus::InProgress);
+    let contains = Command::new("git")
+        .args([
+            "merge-base",
+            "--is-ancestor",
+            &commit,
+            &format!("refs/heads/{branch}"),
+        ])
+        .current_dir(rig.dir.path().join("origin.git"))
+        .status()
+        .unwrap();
+    assert!(contains.success(), "the epic branch holds master's commit");
+    let synced = rig.events("epic-branch-synced");
+    assert_eq!(synced.len(), 1, "{synced:?}");
+    assert_eq!(synced[0]["epic"], epic);
+    assert_eq!(synced[0]["branch"], branch);
+    assert_eq!(
+        synced[0]["head"],
+        origin_git(&rig, &["rev-parse", &format!("refs/heads/{branch}")])
+    );
+    rig.pump();
+    assert_eq!(rig.events("epic-branch-synced").len(), 1, "no second sync");
+}
+
+#[test]
+fn a_conflicting_default_branch_blocks_the_part_and_leaves_the_epic_branch_alone() {
+    let mut rig = integration_world();
+    let (_, part, branch) = outside_done_part(&mut rig, true);
+    let clone = rig.dir.path().join("scratch");
+    let origin = rig.dir.path().join("origin.git").display().to_string();
+    git(rig.dir.path(), &["clone", "-q", &origin, "scratch"]);
+    git(&clone, &["checkout", "-q", &branch]);
+    std::fs::write(clone.join("same.txt"), "epic side").unwrap();
+    git(&clone, &["add", "."]);
+    git(&clone, &["commit", "-q", "-m", "epic side"]);
+    git(&clone, &["push", "-q", "origin", &branch]);
+    master_commit(&rig, "same.txt", "master side");
+    let before = origin_git(&rig, &["rev-parse", &format!("refs/heads/{branch}")]);
+    rig.pump();
+    let status = rig.status(part);
+    assert_eq!(
+        status.block().map(|block| block.reason),
+        Some(BlockReason::Decision),
+        "{status:?}"
+    );
+    assert_eq!(
+        status
+            .block()
+            .and_then(|block| block.note.clone())
+            .as_deref(),
+        Some("epic branch could not take master: merge conflict")
+    );
+    assert!(rig.task_of(part).is_none(), "nothing started");
+    assert_eq!(
+        origin_git(&rig, &["rev-parse", &format!("refs/heads/{branch}")]),
+        before
+    );
+    assert_eq!(rig.events("epic-branch-synced").len(), 0);
+}
+
+#[test]
+fn a_part_without_an_outside_dependency_triggers_no_sync() {
+    let mut rig = integration_world();
+    let (_, part, branch) = outside_done_part(&mut rig, false);
+    let before = origin_git(&rig, &["rev-parse", &format!("refs/heads/{branch}")]);
+    master_commit(&rig, "from_master.txt", "master moved");
+    rig.pump();
+    assert_eq!(rig.status(part), BacklogStatus::InProgress);
+    assert_eq!(rig.events("epic-branch-synced").len(), 0);
+    assert_eq!(
+        origin_git(&rig, &["rev-parse", &format!("refs/heads/{branch}")]),
+        before
+    );
 }

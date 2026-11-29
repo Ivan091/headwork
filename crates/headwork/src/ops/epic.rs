@@ -31,7 +31,7 @@ use super::{Env, slashed};
 
 mod runner;
 
-pub use runner::{EVENT_CHILD_SKIPPED, EVENT_HELD, EVENT_RUNNER_ERROR, run};
+pub use runner::{EVENT_BRANCH_SYNCED, EVENT_CHILD_SKIPPED, EVENT_HELD, EVENT_RUNNER_ERROR, run};
 pub(crate) use runner::{PartStart, PlannedDefaults, Respawn, planned_request, respawn_request};
 
 /// The folder under the first `[hooks] brief_writable` root that holds the epics' plan notes.

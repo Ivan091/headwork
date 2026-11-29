@@ -551,7 +551,23 @@ fn headwork_blocks_an_in_progress_epic_and_only_an_epic_for_a_decision() {
             actor: A::Headwork,
             reason: R::Decision
         }),
-        "only from in progress"
+        "an epic only from in progress"
+    );
+    let from_backlog = transition(
+        Some(&BacklogStatus::Backlog),
+        &decision(),
+        A::Headwork,
+        &PLAIN,
+    )
+    .unwrap_or_else(|refusal| unreachable!("{refusal}"));
+    assert_eq!(
+        from_backlog.to,
+        BacklogStatus::Blocked(Block {
+            reason: R::Decision,
+            note: Some("epic-churn: 5 re-plans".to_owned()),
+            before: ReturnTo::Backlog,
+        }),
+        "a plain item in the backlog the epic branch could not serve returns to the backlog"
     );
     for reason in [R::Event, R::Depends] {
         let target = Target::Blocked { reason, note: None };

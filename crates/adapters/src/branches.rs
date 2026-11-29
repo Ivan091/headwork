@@ -3,7 +3,9 @@
 //!
 //! These are methods of [`Worktrees`], which runs git in the project's main checkout.
 
+use std::path::Path;
 use std::process::Command;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::worktree::{WorktreeError, Worktrees};
 
@@ -14,6 +16,17 @@ pub enum EnsuredBranch {
     Existing,
     /// It was created from the default branch and pushed.
     Created,
+}
+
+/// What [`Worktrees::sync_branch_with_default`] found or made.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SyncedBranch {
+    /// `origin/<default>` was an ancestor of `origin/<branch>` already: nothing changed.
+    Current,
+    /// `origin/<default>` was merged into the branch and pushed; the new head.
+    Merged(String),
+    /// The merge conflicted: it was aborted and `origin/<branch>` is unchanged.
+    Conflict,
 }
 
 impl Worktrees {
@@ -92,4 +105,94 @@ impl Worktrees {
         )
         .map(drop)
     }
+
+    /// Brings `origin/<default>` into `origin/<branch>` when it is not an ancestor of it: after a fetch, the merge is made in
+    /// a temporary detached worktree under `scratch`, pushed to `<branch>` (never forced) and the worktree removed. A merge
+    /// that conflicts is aborted and leaves `origin` as it was.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`WorktreeError`] when the fetch, a git step other than a conflicting merge, or the push fails.
+    pub fn sync_branch_with_default(
+        &self,
+        branch: &str,
+        default: &str,
+        scratch: &Path,
+    ) -> Result<SyncedBranch, WorktreeError> {
+        self.fetch_origin()?;
+        let (remote, upstream) = (format!("origin/{branch}"), format!("origin/{default}"));
+        if self.succeeds(&["merge-base", "--is-ancestor", &upstream, &remote])? {
+            return Ok(SyncedBranch::Current);
+        }
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |elapsed| elapsed.as_nanos());
+        let path = scratch.join(format!("headwork-epic-sync-{}-{nanos}", std::process::id()));
+        let shown = path.to_string_lossy().into_owned();
+        self.add_detached(&shown, &remote)?;
+        let merged = self.merge_and_push(&path, &upstream, branch);
+        drop(self.remove_detached(&shown));
+        drop(self.prune());
+        merged
+    }
+
+    fn merge_and_push(
+        &self,
+        path: &Path,
+        upstream: &str,
+        branch: &str,
+    ) -> Result<SyncedBranch, WorktreeError> {
+        let merge = self.output(
+            Command::new("git")
+                .arg("-C")
+                .arg(path)
+                .args(["merge", "--no-edit", upstream])
+                .envs(IDENTITY),
+            &format!("git merge --no-edit {upstream}"),
+        );
+        if let Err(error) = merge {
+            let unmerged = self.output(
+                Command::new("git").arg("-C").arg(path).args([
+                    "diff",
+                    "--name-only",
+                    "--diff-filter=U",
+                ]),
+                "git diff --diff-filter=U",
+            )?;
+            if unmerged.trim().is_empty() {
+                return Err(error);
+            }
+            drop(
+                self.output(
+                    Command::new("git")
+                        .arg("-C")
+                        .arg(path)
+                        .args(["merge", "--abort"]),
+                    "git merge --abort",
+                ),
+            );
+            return Ok(SyncedBranch::Conflict);
+        }
+        let refspec = format!("HEAD:refs/heads/{branch}");
+        self.output(
+            Command::new("git")
+                .arg("-C")
+                .arg(path)
+                .args(["push", "--quiet", "origin", &refspec])
+                .env("GIT_TERMINAL_PROMPT", "0")
+                .env("GIT_SSH_COMMAND", crate::ssh::batch_command_in(self.main())),
+            &format!("git push origin {refspec}"),
+        )?;
+        let head = self.resolve(path, "HEAD")?;
+        self.fetch_origin()?;
+        Ok(SyncedBranch::Merged(head))
+    }
 }
+
+/// The identity of the merge commit headwork makes on an epic branch.
+const IDENTITY: [(&str, &str); 4] = [
+    ("GIT_AUTHOR_NAME", "headwork"),
+    ("GIT_AUTHOR_EMAIL", "headwork@users.noreply.github.com"),
+    ("GIT_COMMITTER_NAME", "headwork"),
+    ("GIT_COMMITTER_EMAIL", "headwork@users.noreply.github.com"),
+];

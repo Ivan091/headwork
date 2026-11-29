@@ -43,7 +43,7 @@ fn the_files_a_branch_adds_are_read_against_the_fetched_base() {
         &["remote", "add", "origin", origin.to_str().unwrap()],
     );
     commit_file(&main, "migrations/0001_first.sql", "first");
-    git(&main, &["push", "-q", "origin", "master"]);
+    git(&main, &["push", "-q", "origin", "master", "master:epic"]);
     let worktree = dir.path().join("main-part");
     git(
         &main,
@@ -74,6 +74,12 @@ fn the_files_a_branch_adds_are_read_against_the_fetched_base() {
         diff.added_files(&worktree, "master", "migrations").unwrap(),
         ["migrations/0002_part.sql"],
         "what the base gained is not the branch's"
+    );
+    git(&worktree, &["merge", "-q", "--no-edit", "origin/master"]);
+    assert_eq!(
+        diff.added_files(&worktree, "epic", "migrations").unwrap(),
+        ["migrations/0002_part.sql"],
+        "a file the branch took from the default branch is not its own"
     );
     assert!(
         diff.added_files(&worktree, "missing", "migrations")

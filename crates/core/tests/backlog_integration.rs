@@ -468,7 +468,7 @@ fn the_integration_brief_merges_the_epic_branch_into_the_default_branch() {
 
 #[test]
 fn a_part_brief_branch_section_names_its_base_target_and_early_start() {
-    let plain = branch_section("epic-7-sand", "epic-7-sand", None, "master", &[]);
+    let plain = branch_section("epic-7-sand", "epic-7-sand", None);
     assert!(plain.starts_with("## Branch\n"), "{plain}");
     assert!(
         plain.contains("starts from `origin/epic-7-sand`"),
@@ -481,13 +481,7 @@ fn a_part_brief_branch_section_names_its_base_target_and_early_start() {
         !plain.contains("git merge"),
         "no outside dependency: {plain}"
     );
-    let early = branch_section(
-        "e7-3-grains",
-        "epic-7-sand",
-        Some((3, "e7-3-grains")),
-        "master",
-        &[],
-    );
+    let early = branch_section("e7-3-grains", "epic-7-sand", Some((3, "e7-3-grains")));
     for part in [
         "starts from `origin/e7-3-grains`",
         "gh pr create --base epic-7-sand",
@@ -498,23 +492,6 @@ fn a_part_brief_branch_section_names_its_base_target_and_early_start() {
     ] {
         assert!(early.contains(part), "{part}: {early}");
     }
-}
-
-#[test]
-fn a_part_with_done_dependencies_outside_the_epic_merges_the_default_branch_first() {
-    let one = branch_section("epic-7-sand", "epic-7-sand", None, "master", &[12]);
-    for part in [
-        "run `git fetch` and `git merge origin/master`",
-        "#12 outside the epic is done",
-        "brings that code into `epic-7-sand`",
-    ] {
-        assert!(one.contains(part), "{part}: {one}");
-    }
-    let two = branch_section("epic-7-sand", "epic-7-sand", None, "main", &[12, 13]);
-    assert!(
-        two.contains("#12, #13 outside the epic are done") && two.contains("origin/main"),
-        "{two}"
-    );
 }
 
 const EARLY: MoveFacts<'static> = MoveFacts {

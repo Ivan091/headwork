@@ -1,7 +1,7 @@
 //! The files a branch adds against its base, for the tick's one-store-migration-per-epic check.
 
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -70,8 +70,28 @@ impl BranchDiff for SystemBranchDiff {
                 folder,
             ],
         )?;
-        Ok(out.lines().map(str::to_owned).collect())
+        let on_default = default_branch_files(worktree, folder);
+        Ok(out
+            .lines()
+            .filter(|file| !on_default.contains(*file))
+            .map(str::to_owned)
+            .collect())
     }
+}
+
+/// The files under `folder` that `origin/<default branch>` has, as last fetched: a file a branch took from the default
+/// branch (a merge of it) is not one the branch adds. Empty when the default branch cannot be found or read.
+fn default_branch_files(worktree: &Path, folder: &str) -> BTreeSet<String> {
+    let Ok(default) = Worktrees::new(default_shell(), worktree).default_branch() else {
+        return BTreeSet::new();
+    };
+    let revision = format!("origin/{default}");
+    git(
+        worktree,
+        &["ls-tree", "-r", "--name-only", &revision, "--", folder],
+    )
+    .map(|out| out.lines().map(str::to_owned).collect())
+    .unwrap_or_default()
 }
 
 /// Added files in memory: a worktree maps to what it adds, or to an error.
