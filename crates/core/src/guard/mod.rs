@@ -6,6 +6,7 @@
 
 pub mod ask;
 mod backlog_cli;
+mod dash_write;
 mod epic_merge;
 pub mod grants;
 mod heavy;
@@ -517,6 +518,9 @@ fn check_worker_command(
         return decision;
     }
     if let Some(decision) = backlog_cli::backlog_command(command) {
+        return decision;
+    }
+    if let Some(decision) = dash_write::check_dash_write(command) {
         return decision;
     }
     if scope.reviewer
