@@ -585,7 +585,8 @@ impl<'b> Run<'_, 'b> {
         };
         let merged = dep.map_or_else(|| "its dependency".to_owned(), |dep| format!("#{dep}"));
         let text = format!(
-            "headwork: {merged} merged into {base}; rebase onto origin/{base} (git fetch, git rebase) and update your pull              request with git push --force-with-lease."
+            "headwork: {merged} merged into {base}; rebase onto origin/{base} (git fetch, git rebase) and update your pull \
+             request with git push --force-with-lease."
         );
         self.env().host.send_text(&surface, &text)?;
         self.env().host.send_key(&surface, Key::Enter)?;
