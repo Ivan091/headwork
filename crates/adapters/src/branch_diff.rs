@@ -27,6 +27,20 @@ pub trait BranchDiff: fmt::Debug {
     ///
     /// Returns the failure to run git, or git's own error.
     fn added_files(&self, worktree: &Path, base: &str, folder: &str) -> io::Result<Vec<String>>;
+
+    /// The files under `folder` that `origin/<branch>` adds against `origin/<base>` as last fetched, read in the main
+    /// checkout `main`, filtered as [`BranchDiff::added_files`] is. It only reads.
+    ///
+    /// # Errors
+    ///
+    /// Returns the failure to run git, or git's own error.
+    fn branch_added_files(
+        &self,
+        main: &Path,
+        branch: &str,
+        base: &str,
+        folder: &str,
+    ) -> io::Result<Vec<String>>;
 }
 
 /// Git on the machine.
@@ -58,40 +72,57 @@ impl BranchDiff for SystemBranchDiff {
     }
 
     fn added_files(&self, worktree: &Path, base: &str, folder: &str) -> io::Result<Vec<String>> {
-        let range = format!("origin/{base}...HEAD");
-        let out = git(
-            worktree,
-            &[
-                "diff",
-                "--name-only",
-                "--diff-filter=A",
-                &range,
-                "--",
-                folder,
-            ],
-        )?;
-        let on_default = default_branch_files(worktree, folder);
-        Ok(out
-            .lines()
-            .filter(|file| !on_default.contains(*file))
-            .map(str::to_owned)
-            .collect())
+        added_between(worktree, &format!("origin/{base}...HEAD"), folder)
+    }
+
+    fn branch_added_files(
+        &self,
+        main: &Path,
+        branch: &str,
+        base: &str,
+        folder: &str,
+    ) -> io::Result<Vec<String>> {
+        added_between(main, &format!("origin/{base}...origin/{branch}"), folder)
     }
 }
 
+fn added_between(dir: &Path, range: &str, folder: &str) -> io::Result<Vec<String>> {
+    let out = git(
+        dir,
+        &[
+            "diff",
+            "--name-only",
+            "--diff-filter=A",
+            range,
+            "--",
+            folder,
+        ],
+    )?;
+    let on_default = default_branch_files(dir, folder)?;
+    Ok(out
+        .lines()
+        .filter(|file| !on_default.contains(*file))
+        .map(str::to_owned)
+        .collect())
+}
+
 /// The files under `folder` that `origin/<default branch>` has, as last fetched: a file a branch took from the default
-/// branch (a merge of it) is not one the branch adds. Empty when the default branch cannot be found or read.
-fn default_branch_files(worktree: &Path, folder: &str) -> BTreeSet<String> {
-    let Ok(default) = Worktrees::new(default_shell(), worktree).default_branch() else {
-        return BTreeSet::new();
-    };
+/// branch (a merge of it) is not one the branch adds.
+///
+/// # Errors
+///
+/// Fails when the default branch cannot be found or its files cannot be read, so the caller never counts a file the
+/// default branch has as added.
+fn default_branch_files(worktree: &Path, folder: &str) -> io::Result<BTreeSet<String>> {
+    let default = Worktrees::new(default_shell(), worktree)
+        .default_branch()
+        .map_err(|error| io::Error::other(error.to_string()))?;
     let revision = format!("origin/{default}");
     git(
         worktree,
         &["ls-tree", "-r", "--name-only", &revision, "--", folder],
     )
     .map(|out| out.lines().map(str::to_owned).collect())
-    .unwrap_or_default()
 }
 
 /// Added files in memory: a worktree maps to what it adds, or to an error.
@@ -100,6 +131,7 @@ pub struct FakeBranchDiff {
     added: RefCell<BTreeMap<PathBuf, Result<Vec<String>, String>>>,
     fetched: RefCell<Vec<PathBuf>>,
     fetch_failure: RefCell<Option<String>>,
+    branches: RefCell<BTreeMap<String, Result<Vec<String>, String>>>,
 }
 
 impl FakeBranchDiff {
@@ -115,6 +147,21 @@ impl FakeBranchDiff {
             worktree.to_path_buf(),
             Ok(files.iter().map(|file| (*file).to_owned()).collect()),
         );
+    }
+
+    /// Sets the files `origin/<branch>` adds against its base.
+    pub fn add_branch(&self, branch: &str, files: &[&str]) {
+        self.branches.borrow_mut().insert(
+            branch.to_owned(),
+            Ok(files.iter().map(|file| (*file).to_owned()).collect()),
+        );
+    }
+
+    /// Makes the read of `origin/<branch>` fail with `message`.
+    pub fn fail_branch(&self, branch: &str, message: &str) {
+        self.branches
+            .borrow_mut()
+            .insert(branch.to_owned(), Err(message.to_owned()));
     }
 
     /// Makes every fetch fail with `message`.
@@ -147,6 +194,24 @@ impl BranchDiff for FakeBranchDiff {
 
     fn added_files(&self, worktree: &Path, _base: &str, folder: &str) -> io::Result<Vec<String>> {
         match self.added.borrow().get(worktree) {
+            Some(Ok(files)) => Ok(files
+                .iter()
+                .filter(|file| file.starts_with(folder))
+                .cloned()
+                .collect()),
+            Some(Err(message)) => Err(io::Error::other(message.clone())),
+            None => Ok(Vec::new()),
+        }
+    }
+
+    fn branch_added_files(
+        &self,
+        _main: &Path,
+        branch: &str,
+        _base: &str,
+        folder: &str,
+    ) -> io::Result<Vec<String>> {
+        match self.branches.borrow().get(branch) {
             Some(Ok(files)) => Ok(files
                 .iter()
                 .filter(|file| file.starts_with(folder))
