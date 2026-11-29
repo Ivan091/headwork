@@ -223,8 +223,22 @@ impl Section<'_> {
     }
 
     fn body(&self) -> String {
-        self.body.join("\n").trim().to_owned()
+        trimmed_block(&self.body)
     }
+}
+
+/// `lines` joined without the blank lines around them, so the first line keeps its indent.
+fn trimmed_block(lines: &[&str]) -> String {
+    let start = lines
+        .iter()
+        .position(|line| !line.trim().is_empty())
+        .unwrap_or(lines.len());
+    lines
+        .get(start..)
+        .unwrap_or_default()
+        .join("\n")
+        .trim_end()
+        .to_owned()
 }
 
 /// The text before the first `## ` line, and the `## ` sections after it.
@@ -243,7 +257,7 @@ fn sections(text: &str) -> (String, Vec<Section<'_>>) {
             preamble.push(line);
         }
     }
-    (preamble.join("\n").trim().to_owned(), found)
+    (trimmed_block(&preamble), found)
 }
 
 fn push_section(out: &mut String, heading: &str, body: &str) {
@@ -259,9 +273,10 @@ fn push_section(out: &mut String, heading: &str, body: &str) {
 
 /// The plan file after `analysis_finish`: the analyzer's text with the four fixed sections written first.
 ///
-/// The text before the first `## ` line of `existing` (a `# title`) stays on top, then come the four fixed sections in order (`## Summary`, `## Verdict`, `## Estimate`, `## Questions` as a numbered list or `none`), then every
-/// other `## ` section of `existing` in its order. Old copies of the fixed sections are dropped; their headings match
-/// without regard to case. Rendering its own output again gives the same text.
+/// The text before the first `## ` line of `existing` (a `# title`) stays on top, then come the four fixed sections in
+/// order (`## Summary`, `## Verdict`, `## Estimate`, `## Questions` as a numbered list or `none`), then every other `## `
+/// section of `existing` in its order. Old copies of the fixed sections are dropped; their headings match without regard
+/// to case. Rendering its own output again gives the same text.
 #[must_use]
 pub fn render_plan(existing: &str, report: &AnalysisReport, verdict_line: &str) -> String {
     let (preamble, found) = sections(existing);

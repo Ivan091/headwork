@@ -367,7 +367,8 @@ pub enum Refusal {
     /// An analyzer may not finish while its item is still under analysis (`analysis-unfinished`).
     #[error(
         "analysis-unfinished: this task analyzes a backlog item that is still under analysis: call `analysis_finish` \
-         (with the questions you could not settle, or verdict `reject`) before `done`"
+         (with the questions you could not settle, or verdict `reject`) before `done`; if the analyzer cannot go on, the \
+         orchestrator or the user drops or force-closes it and the item blocks for review or re-analysis"
     )]
     AnalysisUnfinished,
     /// Another task of the same main-only kind runs in the project.

@@ -218,3 +218,14 @@ proptest! {
         prop_assert!(once.contains("## Summary\n\nsum\n"), "{}", once);
     }
 }
+
+#[test]
+fn render_keeps_the_indent_of_a_free_section_s_first_line() {
+    let existing = "## Sketch\n\n    fn main() {}\n    more\n\n";
+    let text = render_plan(existing, &report(&[]), "single");
+    assert!(
+        text.ends_with("## Sketch\n\n    fn main() {}\n    more\n"),
+        "{text}"
+    );
+    assert_eq!(render_plan(&text, &report(&[]), "single"), text);
+}
