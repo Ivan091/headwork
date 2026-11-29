@@ -957,63 +957,92 @@ fn open_stream(request: tiny_http::Request, db: &Path, streams: &Arc<AtomicUsize
     });
 }
 
-fn header(request: &tiny_http::Request, field: &'static str) -> Option<String> {
-    request
-        .headers()
-        .iter()
-        .find(|header| header.field.equiv(field))
-        .map(|header| header.value.as_str().to_owned())
+/// One request as the server handles it: what it asks for, its body, and the one response it gets.
+trait Exchange {
+    /// The method.
+    fn method(&self) -> String;
+    /// The URL: path and query.
+    fn url(&self) -> String;
+    /// A header's value.
+    fn header(&self, field: &'static str) -> Option<String>;
+    /// The body.
+    fn body(&mut self) -> &mut dyn std::io::Read;
+    /// Sends the answer, with the security headers.
+    fn respond(self, reply: Answer);
+}
+
+impl Exchange for tiny_http::Request {
+    fn method(&self) -> String {
+        self.method().as_str().to_owned()
+    }
+
+    fn url(&self) -> String {
+        self.url().to_owned()
+    }
+
+    fn header(&self, field: &'static str) -> Option<String> {
+        self.headers()
+            .iter()
+            .find(|header| header.field.equiv(field))
+            .map(|header| header.value.as_str().to_owned())
+    }
+
+    fn body(&mut self) -> &mut dyn std::io::Read {
+        self.as_reader()
+    }
+
+    fn respond(self, reply: Answer) {
+        let mut response =
+            tiny_http::Response::from_data(reply.body).with_status_code(reply.status);
+        for header in security_headers(reply.content_type) {
+            response.add_header(header);
+        }
+        drop(Self::respond(self, response));
+    }
 }
 
 fn handle(
-    mut request: tiny_http::Request,
+    request: tiny_http::Request,
     db: &Path,
     port: u16,
     streams: &Arc<AtomicUsize>,
     build: &str,
     writes: &Writes,
 ) {
-    let host = header(&request, "Host");
     let found = route(
-        request.method().as_str(),
-        request.url(),
-        host.as_deref(),
+        &Exchange::method(&request),
+        &Exchange::url(&request),
+        Exchange::header(&request, "Host").as_deref(),
         port,
     );
     if found == Route::Stream {
         open_stream(request, db, streams, build);
         return;
     }
-    let reply = if let Route::Write(path) = found {
-        let origin = header(&request, "Origin");
-        let fetch_site = header(&request, "Sec-Fetch-Site");
-        let content_type = header(&request, "Content-Type");
-        let token = header(&request, dash_write::TOKEN_HEADER);
-        let headers = WriteHeaders {
-            origin: origin.as_deref(),
-            fetch_site: fetch_site.as_deref(),
-            content_type: content_type.as_deref(),
-            token: token.as_deref(),
-        };
-        let written = writes.answer_held(path, &headers, port, request.as_reader());
-        dash_write::respond_then_release(written, |written| {
-            let reply = Answer::json(written.status, &written.body);
-            let mut response =
-                tiny_http::Response::from_data(reply.body).with_status_code(reply.status);
-            for header in security_headers(reply.content_type) {
-                response.add_header(header);
-            }
-            drop(request.respond(response));
-        });
+    dispatch(request, &found, db, port, writes);
+}
+
+/// Answers a routed request other than the live stream: a write through [`Writes::answer_held`], whose response is sent
+/// before its write lock is released ([`dash_write::respond_then_release`]), anything else through [`answer`].
+fn dispatch(mut request: impl Exchange, found: &Route, db: &Path, port: u16, writes: &Writes) {
+    let Route::Write(path) = *found else {
+        request.respond(answer(db, found));
         return;
-    } else {
-        answer(db, &found)
     };
-    let mut response = tiny_http::Response::from_data(reply.body).with_status_code(reply.status);
-    for header in security_headers(reply.content_type) {
-        response.add_header(header);
-    }
-    drop(request.respond(response));
+    let origin = request.header("Origin");
+    let fetch_site = request.header("Sec-Fetch-Site");
+    let content_type = request.header("Content-Type");
+    let token = request.header(dash_write::TOKEN_HEADER);
+    let headers = WriteHeaders {
+        origin: origin.as_deref(),
+        fetch_site: fetch_site.as_deref(),
+        content_type: content_type.as_deref(),
+        token: token.as_deref(),
+    };
+    let written = writes.answer_held(path, &headers, port, request.body());
+    dash_write::respond_then_release(written, |written| {
+        request.respond(Answer::json(written.status, &written.body));
+    });
 }
 
 #[cfg(test)]
@@ -1222,6 +1251,78 @@ mod tests {
         };
         let error = serve(&options, &mut Vec::new()).unwrap_err().to_string();
         assert!(error.contains("loopback only"), "{error}");
+    }
+
+    struct Probe<'a> {
+        headers: Vec<(&'static str, String)>,
+        body: std::io::Cursor<Vec<u8>>,
+        writes: &'a Writes,
+        seen: &'a std::cell::Cell<Option<(u16, bool)>>,
+    }
+
+    impl Exchange for Probe<'_> {
+        fn method(&self) -> String {
+            "POST".to_owned()
+        }
+
+        fn url(&self) -> String {
+            "/api/items".to_owned()
+        }
+
+        fn header(&self, field: &'static str) -> Option<String> {
+            self.headers
+                .iter()
+                .find(|(name, _)| name.eq_ignore_ascii_case(field))
+                .map(|(_, value)| value.clone())
+        }
+
+        fn body(&mut self) -> &mut dyn std::io::Read {
+            &mut self.body
+        }
+
+        fn respond(self, reply: Answer) {
+            self.seen.set(Some((reply.status, self.writes.busy())));
+        }
+    }
+
+    #[test]
+    fn a_dispatched_write_is_answered_while_its_lock_is_held_and_a_refusal_without_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let writes = Writes::new(Token::random(), dir.path().to_path_buf());
+        let seen = std::cell::Cell::new(None);
+        let probe = |token: Option<String>| Probe {
+            headers: [
+                Some(("Origin", "http://127.0.0.1:8740".to_owned())),
+                Some(("Content-Type", "application/json".to_owned())),
+                token.map(|token| (dash_write::TOKEN_HEADER, token)),
+            ]
+            .into_iter()
+            .flatten()
+            .collect(),
+            body: std::io::Cursor::new(br#"{"project":"demo","text":"x"}"#.to_vec()),
+            writes: &writes,
+            seen: &seen,
+        };
+        let found = route("POST", "/api/items", Some("127.0.0.1:8740"), 8740);
+        dispatch(
+            probe(Some(writes.token().hex())),
+            &found,
+            Path::new("x.db"),
+            8740,
+            &writes,
+        );
+        assert_eq!(
+            seen.take(),
+            Some((500, true)),
+            "admitted (an empty home has no config): answered while the write lock is held"
+        );
+        assert!(!writes.busy(), "released after the response");
+        dispatch(probe(None), &found, Path::new("x.db"), 8740, &writes);
+        assert_eq!(
+            seen.take(),
+            Some((403, false)),
+            "a refusal never takes the lock"
+        );
     }
 
     #[test]
