@@ -42,6 +42,13 @@ runs the update is safe, as for any install. The built-in rules are compiled int
 `ops/rules.rs`; this machine has no `~/.headwork/rules`), so they arrive with the release. The pull request gate is
 `gate.yml` on GitHub; locally a worker runs `scripts/check.sh --quick` and the tests of what it changed.
 
+`gate.yml` also runs on a `schedule` (daily, 06:00 UTC, on `master`), so a test that ages out against the real clock
+fails on `master` first instead of on every branch. `check.sh` guards the same hole locally: `scripts/dated-tests.sh`
+fails when a `crates/*/tests/*.rs` file holds more literal `YYYY-MM-DD` dates than `scripts/dated-tests.txt` allows
+(a baseline of the existing fixed-clock ones; derive a new date from now, or run `scripts/dated-tests.sh --write` when
+the literal is intended). `--quick` runs `cargo doc --workspace --no-deps` with `RUSTDOCFLAGS="-D warnings"` too, so a
+public doc linking a private item fails before the push; that added about 8 seconds on a cold doc build.
+
 ## Producing releases: GitHub Actions
 
 `.github/workflows/release.yml`, on `push` to `master` and on `workflow_dispatch`:
