@@ -314,9 +314,7 @@ fn cause_of(
             TaskState::Working | TaskState::NeedsUser | TaskState::Interrupted
         )
         && let Some(session) = &session
-        && store
-            .session_event(&session.id, mcp_probe::EVENT)?
-            .is_some_and(|data| data.get("ok").and_then(Value::as_bool) == Some(false))
+        && probe_failed_unanswered(store, &session.id)?
     {
         return Ok(Some(Cause::NoMcp));
     }
@@ -342,15 +340,34 @@ fn cause_of(
     let connect = u64::from(env.config.reviews.connect_within_min);
     if connect != 0
         && review.state == ReviewState::Running
-        && matches!(part.state, TaskState::Working | TaskState::NeedsUser)
+        && part.state == TaskState::Working
         && alive
         && let Some(session) = &session
-        && !store.task_has_event(part.id, EVENT_CONNECTED)?
         && store.session_age_s(&session.id)? >= connect * 60
+        && !connected(store, review, &session.id)?
     {
         return Ok(Some(Cause::NeverConnected));
     }
     Ok(None)
+}
+
+fn probe_failed_unanswered(store: &Store, session: &str) -> Result<bool> {
+    let failed = store
+        .session_event(session, mcp_probe::EVENT)?
+        .is_some_and(|data| data.get("ok").and_then(Value::as_bool) == Some(false));
+    if !failed {
+        return Ok(false);
+    }
+    let probe = store.session_event_id(session, mcp_probe::EVENT)?;
+    let connected = store.session_event_id(session, EVENT_CONNECTED)?;
+    Ok(connected.is_none_or(|connected| Some(connected) < probe))
+}
+
+/// Whether this session reached the headwork tools: it logged `reviewer-connected`, or, for a session that started before
+/// that event existed, a node of the review started or finished since it started.
+fn connected(store: &Store, review: &ReviewRow, session: &str) -> Result<bool> {
+    Ok(store.session_event_id(session, EVENT_CONNECTED)?.is_some()
+        || store.review_node_since_session(review.id, session)?)
 }
 
 fn settle(

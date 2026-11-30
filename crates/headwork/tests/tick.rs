@@ -4891,6 +4891,83 @@ unsettled_timeout_min = 0
     }
 
     #[test]
+    fn a_part_that_answered_the_probe_late_is_not_replaced_for_it() {
+        let mut w = world_extra(true, 10, REVIEWS);
+        let (lead, _, part) = running_review(&mut w);
+        started_part(&mut w, &part);
+        probe_event(&w, &part, false);
+        connect_event(&w, &part);
+        run_tick(&mut w);
+        assert_eq!(
+            review_of(&w, &lead).respawns,
+            0,
+            "connected after the failed probe"
+        );
+    }
+
+    #[test]
+    fn a_part_waiting_on_the_user_never_counts_as_unconnected() {
+        let mut w = world_extra(true, 10, REVIEWS);
+        let (lead, _, part) = running_review(&mut w);
+        started_part(&mut w, &part);
+        age_session(&w, &part, 120);
+        sql(
+            &w,
+            &format!(
+                "UPDATE tasks SET state = 'needs_user' WHERE id = {}",
+                part.id.0
+            ),
+        );
+        run_tick(&mut w);
+        assert_eq!(review_of(&w, &lead).respawns, 0, "needs_user");
+    }
+
+    #[test]
+    fn a_connection_of_an_earlier_session_does_not_count() {
+        let mut w = world_extra(true, 10, REVIEWS);
+        let (lead, _, part) = running_review(&mut w);
+        started_part(&mut w, &part);
+        w.store
+            .append_event(
+                Actor::Worker,
+                Some(part.id),
+                Some("an-older-session"),
+                "reviewer-connected",
+                &serde_json::json!({ "review": 1, "session": "an-older-session" }),
+            )
+            .unwrap();
+        age_session(&w, &part, 11);
+        run_tick(&mut w);
+        assert_eq!(
+            review_of(&w, &lead).respawns,
+            1,
+            "this session never connected"
+        );
+    }
+
+    #[test]
+    fn node_activity_since_the_session_started_proves_a_session_without_the_event() {
+        let mut w = world_extra(true, 10, REVIEWS);
+        let (lead, review, part) = running_review(&mut w);
+        started_part(&mut w, &part);
+        age_session(&w, &part, 11);
+        sql(
+            &w,
+            &format!(
+                "INSERT INTO review_nodes (review_id, round, node, item, state, started_at) \
+                 VALUES ({}, 1, 'design', 0, 'running', strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-5 minutes'))",
+                review.id
+            ),
+        );
+        run_tick(&mut w);
+        assert_eq!(
+            review_of(&w, &lead).respawns,
+            0,
+            "a node ran in this session"
+        );
+    }
+
+    #[test]
     fn a_zero_connect_window_never_times_out() {
         let mut w = world_extra(true, 10, &format!("{REVIEWS}connect_within_min = 0\n"));
         let (lead, _, part) = running_review(&mut w);
