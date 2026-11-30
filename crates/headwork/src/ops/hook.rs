@@ -835,13 +835,32 @@ fn epic_merge_facts(
         open_important_findings: store.epic_tasks_open_important_findings(epic)?,
         checks: merging.map_or(MergeChecks::NotRead, |(git, dir, pr)| {
             git.pr_checks(dir, pr)
-                .map_or_else(MergeChecks::Unknown, MergeChecks::Read)
+                .map_or_else(MergeChecks::Unknown, |checks| MergeChecks::Read {
+                    checks,
+                    expects_ci: has_ci_workflows(Path::new(dir)),
+                })
         }),
     };
     let pr_base = (!integration && base.is_some()).then_some(branch.branch);
     Ok(EpicPr::Part {
         base: pr_base,
         hold: headwork_core::backlog::merge_hold(&facts),
+    })
+}
+
+/// Whether the checkout `dir` is in has CI workflows: a `*.yml` or `*.yaml` file in `.github/workflows` of the nearest folder up
+/// that holds a `.git`.
+fn has_ci_workflows(dir: &Path) -> bool {
+    let Some(root) = dir.ancestors().find(|folder| folder.join(".git").exists()) else {
+        return false;
+    };
+    std::fs::read_dir(root.join(".github").join("workflows")).is_ok_and(|entries| {
+        entries.filter_map(std::result::Result::ok).any(|entry| {
+            matches!(
+                entry.path().extension().and_then(|ext| ext.to_str()),
+                Some("yml" | "yaml")
+            )
+        })
     })
 }
 

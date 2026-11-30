@@ -63,6 +63,11 @@ pub use headwork_core::wait::CheckFact as CheckInfo;
 
 /// A git host that knows pull requests.
 pub trait GitHost: fmt::Debug {
+    /// Whether the host can be asked about a repository whose `origin` is `origin_url`.
+    fn serves_origin(&self, origin_url: &str) -> bool {
+        headwork_core::backlog::is_github_origin(origin_url)
+    }
+
     /// The newest pull request whose head is `branch`, looked up from the repository checked out in `dir`.
     ///
     /// # Errors
@@ -362,6 +367,10 @@ impl FakeGit {
 }
 
 impl GitHost for FakeGit {
+    fn serves_origin(&self, _origin_url: &str) -> bool {
+        true
+    }
+
     fn pr_for_branch(&self, _dir: &Path, branch: &str) -> Result<Option<PrInfo>, GitHostError> {
         Ok(self.prs.borrow().get(branch).cloned())
     }

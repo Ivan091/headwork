@@ -11,6 +11,7 @@
 //! The epic runner ([`run`], `docs/backlog.md`, section 13) starts the children once the plan is written.
 
 use anyhow::{Context, Result, anyhow, bail};
+use headwork_adapters::git::GitHost;
 use headwork_core::backlog::{
     BacklogActor, BacklogDraft, BacklogItem, BacklogOwner, BacklogStatus, ItemKind, ItemStatus,
     LinkedTask, MoveVia, Target, child_refusal, holds_writes_line, integration_brief,
@@ -138,6 +139,7 @@ pub fn analysis_path(env: &Env<'_>, item: &BacklogItem) -> Result<String> {
 pub(crate) fn spawn_with_brief(
     store: &mut Store,
     env: &Env<'_>,
+    git: &dyn GitHost,
     request: TaskRequest,
     brief: &str,
     (item, epic, via): (i64, Option<i64>, MoveVia),
@@ -165,7 +167,7 @@ pub(crate) fn spawn_with_brief(
         allow_ask: &[],
         epic: explored,
     };
-    let spawned = spawn_linked(store, env, &spawn, Some(item), via);
+    let spawned = spawn_linked(store, env, git, &spawn, Some(item), via);
     std::fs::remove_file(&file).ok();
     spawned
 }

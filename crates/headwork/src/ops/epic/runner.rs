@@ -9,15 +9,15 @@ use std::path::Path;
 
 use anyhow::{Context, Result, anyhow, bail};
 use headwork_adapters::branches::SyncedBranch;
-use headwork_adapters::git::{Gh, GitHost, PrState};
+use headwork_adapters::git::{GitHost, PrState};
 use headwork_core::backlog::{
     BacklogActor, BacklogDraft, BacklogItem, BacklogOwner, BacklogStatus, BlockReason,
     BranchProgress, ChildBrief, ChildDep, EpicFacts, EpicLimits, EpicStep,
     INTEGRATION_REVIEW_REASON, IntegrationFacts, IntegrationStartFacts, ItemKind, ItemStatus,
     MoveVia, PrLookup, ReplanBrief, ReplanTrigger, Start, Target, becomes_integration,
     block_note_from_error, branch_section, child_brief, child_refusal, child_slug,
-    epic_branch_name, epic_step, integration_start_hold, is_github_origin, replan_brief,
-    replan_stuck_note, runner_brief, waits_reason,
+    epic_branch_name, epic_step, integration_start_hold, replan_brief, replan_stuck_note,
+    runner_brief, waits_reason,
 };
 use headwork_core::flags::review_from_number;
 use headwork_core::{
@@ -56,9 +56,9 @@ const PLANNED_REVIEW: &str = "planned by the epic explorer";
 
 /// Runs one pass over every epic in progress and returns the starts as queue lines. Does nothing unless the machine is
 /// in `normal` mode; an error is logged as [`EVENT_RUNNER_ERROR`], never returned.
-pub fn run(store: &mut Store, env: &Env<'_>) -> Vec<Pumped> {
+pub fn run(store: &mut Store, env: &Env<'_>, git: &dyn GitHost) -> Vec<Pumped> {
     let mut out = Vec::new();
-    match pass(store, env, &mut out) {
+    match pass(store, env, git, &mut out) {
         Err(error) => log_error(store, env, None, None, &format!("{error:#}"), &mut false),
         Ok(()) => {
             if store.runner_failing(None).ok().flatten().is_some() {
@@ -119,7 +119,7 @@ struct Pass {
     live: usize,
 }
 
-fn pass(store: &mut Store, env: &Env<'_>, out: &mut Vec<Pumped>) -> Result<()> {
+fn pass(store: &mut Store, env: &Env<'_>, git: &dyn GitHost, out: &mut Vec<Pumped>) -> Result<()> {
     if store.machine_mode()? != MachineMode::Normal {
         return Ok(());
     }
@@ -145,7 +145,7 @@ fn pass(store: &mut Store, env: &Env<'_>, out: &mut Vec<Pumped>) -> Result<()> {
     epics.sort_by_key(|item| item.id);
     for epic in &epics {
         let mut failed = false;
-        if let Err(error) = run_epic(store, env, epic, &mut state, out, &mut failed) {
+        if let Err(error) = run_epic(store, env, git, epic, &mut state, out, &mut failed) {
             log_error(
                 store,
                 env,
@@ -171,6 +171,7 @@ fn pass(store: &mut Store, env: &Env<'_>, out: &mut Vec<Pumped>) -> Result<()> {
 fn run_epic(
     store: &mut Store,
     env: &Env<'_>,
+    git: &dyn GitHost,
     epic: &BacklogItem,
     state: &mut Pass,
     out: &mut Vec<Pumped>,
@@ -246,7 +247,7 @@ fn run_epic(
                 begin(
                     store,
                     env,
-                    (epic, integration_starts),
+                    (epic, integration_starts, git),
                     starts,
                     state,
                     out,
@@ -264,7 +265,7 @@ fn run_epic(
 fn begin(
     store: &mut Store,
     env: &Env<'_>,
-    (epic, integration): (&BacklogItem, Option<&EpicFacts>),
+    (epic, integration, git): (&BacklogItem, Option<&EpicFacts>, &dyn GitHost),
     starts: Vec<Start>,
     state: &mut Pass,
     out: &mut Vec<Pumped>,
@@ -290,7 +291,15 @@ fn begin(
         .into_iter()
         .filter(|start| !dropped.contains(&start.child))
     {
-        let held = start_child(store, env, epic, (start.child, start.early_on), out, failed)?;
+        let held = start_child(
+            store,
+            env,
+            git,
+            epic,
+            (start.child, start.early_on),
+            out,
+            failed,
+        )?;
         if held && let Some(left) = state.room.as_mut() {
             *left = left.saturating_sub(1);
         }
@@ -374,6 +383,7 @@ fn with_integration_child(
 pub(crate) fn integration_hold(
     store: &Store,
     env: &Env<'_>,
+    git: &dyn GitHost,
     epic: &BacklogItem,
     item: i64,
 ) -> Result<Option<String>> {
@@ -391,7 +401,7 @@ pub(crate) fn integration_hold(
         Some(project) if live_tasks.is_empty() => {
             let origin = env.project_worktrees(project).origin_url().ok();
             epic_branch_pr(
-                &Gh::default(),
+                git,
                 &env.home.expand(&project.main),
                 origin.as_deref(),
                 &row.branch,
@@ -407,7 +417,7 @@ pub(crate) fn integration_hold(
 }
 
 /// What `host` says of the pull request from `branch`, looked up in the checkout `main`, whose `origin` is `origin_url`:
-/// [`PrLookup::Skipped`] when the project has no `origin` or it is not on GitHub ([`is_github_origin`]), so there is no
+/// [`PrLookup::Skipped`] when the project has no `origin` or it is not on GitHub ([`GitHost::serves_origin`]), so there is no
 /// host to ask; else [`PrLookup::Open`] for an open pull request, [`PrLookup::NoPr`] for none or a closed or merged one,
 /// and [`PrLookup::Failed`] when the host cannot answer.
 pub(crate) fn epic_branch_pr(
@@ -416,7 +426,7 @@ pub(crate) fn epic_branch_pr(
     origin_url: Option<&str>,
     branch: &str,
 ) -> PrLookup {
-    if !origin_url.is_some_and(is_github_origin) {
+    if !origin_url.is_some_and(|url| host.serves_origin(url)) {
         return PrLookup::Skipped;
     }
     match host.pr_for_branch(main, branch) {
@@ -524,12 +534,13 @@ struct SpawnFailure {
 fn start_child(
     store: &mut Store,
     env: &Env<'_>,
+    git: &dyn GitHost,
     epic: &BacklogItem,
     (id, early_on): (i64, Option<(i64, String)>),
     out: &mut Vec<Pumped>,
     failed: &mut bool,
 ) -> Result<bool> {
-    if let Some(why) = integration_hold(store, env, epic, id)? {
+    if let Some(why) = integration_hold(store, env, git, epic, id)? {
         skip_once(store, env, epic.id, id, &why)?;
         return Ok(false);
     }
@@ -1458,8 +1469,8 @@ mod tests {
             Some("C:/work/origin.git"),
             Some("git@gitlab.com:o/r.git"),
         ] {
-            assert_eq!(lookup(&host, origin), PrLookup::Skipped, "{origin:?}");
             assert_eq!(lookup(&Down, origin), PrLookup::Skipped, "{origin:?}");
         }
+        assert_eq!(lookup(&host, None), PrLookup::Skipped);
     }
 }

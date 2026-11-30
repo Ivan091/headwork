@@ -524,6 +524,7 @@ fn a_task_spawned_for_an_item_finishes_it_when_the_task_closes_and_the_file_foll
         let task = backlog::spawn_linked(
             &mut w.store,
             &env,
+            &headwork_adapters::git::FakeGit::new(),
             &request(&w.brief, "sand"),
             Some(id),
             MoveVia::Spawn,
@@ -542,6 +543,7 @@ fn a_task_spawned_for_an_item_finishes_it_when_the_task_closes_and_the_file_foll
         let second = backlog::spawn_linked(
             &mut w.store,
             &env,
+            &headwork_adapters::git::FakeGit::new(),
             &request(&w.brief, "other"),
             Some(id),
             MoveVia::Spawn,
@@ -627,11 +629,18 @@ fn a_spawn_for_an_item_never_analyzed_links_it_while_a_bare_start_is_refused() {
     let mut w = world();
     let env = env!(w);
     let id = add_item(&mut w.store, &env, "Orchestrator's own task");
-    let refused = backlog::start(&mut w.store, &env, id).unwrap_err();
+    let refused = backlog::start(
+        &mut w.store,
+        &env,
+        &headwork_adapters::git::FakeGit::new(),
+        id,
+    )
+    .unwrap_err();
     assert!(refused.to_string().contains("never analyzed"), "{refused}");
     let task = backlog::spawn_linked(
         &mut w.store,
         &env,
+        &headwork_adapters::git::FakeGit::new(),
         &request(&w.brief, "own"),
         Some(id),
         MoveVia::Spawn,
@@ -666,6 +675,7 @@ fn a_task_for_an_item_that_is_done_cancelled_or_unknown_is_refused_before_it_exi
         let refused = backlog::spawn_linked(
             &mut w.store,
             &env,
+            &headwork_adapters::git::FakeGit::new(),
             &request(&w.brief, slug),
             Some(id),
             MoveVia::Spawn,
@@ -690,6 +700,7 @@ fn a_failing_export_after_a_close_is_logged_and_the_close_still_succeeds() {
     let spawned = backlog::spawn_linked(
         &mut w.store,
         &env,
+        &headwork_adapters::git::FakeGit::new(),
         &request(&w.brief, "sand"),
         None,
         MoveVia::Spawn,
@@ -1187,7 +1198,14 @@ fn the_cli_analyze_reports_each_item_in_text_and_json_and_later_parks_an_item_in
     let elsewhere = add_in(&mut w, "nowhere", "Elsewhere", None, false);
     let idea = add_in(&mut w, "demo", "Weigh me", None, false);
     let env = env!(w);
-    let spawned = backlog::analyze(&mut w.store, &env, &[idea], None).unwrap();
+    let spawned = backlog::analyze(
+        &mut w.store,
+        &env,
+        &headwork_adapters::git::FakeGit::new(),
+        &[idea],
+        None,
+    )
+    .unwrap();
     let analyzer = spawned[0].spawned.as_ref().unwrap().task.clone();
     let task = w.store.find_task(&analyzer).unwrap().unwrap();
     w.store

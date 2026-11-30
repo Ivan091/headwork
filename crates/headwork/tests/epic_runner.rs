@@ -15,7 +15,7 @@ use headwork::ops::Env;
 use headwork::ops::mcp::{Identity, Server};
 use headwork::ops::spawn::SpawnRequest;
 use headwork::ops::spawn::{Outcome, Pumped, pump};
-use headwork_adapters::git::FakeGit;
+use headwork_adapters::git::{FakeGit, PrInfo, PrState};
 use headwork_adapters::host::fake::FakeHost;
 use headwork_core::backlog::{
     BacklogActor, BacklogDraft, BacklogOwner, BacklogStatus, BlockReason, ItemKind, MoveVia, Target,
@@ -32,6 +32,7 @@ struct World {
     config: Config,
     store: Store,
     host: FakeHost,
+    git_host: FakeGit,
 }
 
 fn git(dir: &Path, args: &[&str]) {
@@ -94,6 +95,7 @@ fn world_with(epics: &str, extra: &str) -> World {
         config,
         store,
         host: FakeHost::new(),
+        git_host: FakeGit::new(),
     }
 }
 
@@ -122,7 +124,7 @@ impl World {
             exe: Path::new(EXE),
             actor: Actor::Tick,
         };
-        pump(&mut self.store, &env).unwrap()
+        pump(&mut self.store, &env, &self.git_host).unwrap()
     }
 
     fn add(&mut self, text: &str, shape: &ItemShape) -> i64 {
@@ -1135,7 +1137,7 @@ impl World {
             exe: Path::new(EXE),
             actor: Actor::Tick,
         };
-        headwork::ops::resume_backlog::settle(&mut self.store, &env, 0, &[])
+        headwork::ops::resume_backlog::settle(&mut self.store, &env, &self.git_host, 0, &[])
     }
 
     fn fail(&mut self, id: i64) {
@@ -1888,6 +1890,7 @@ Done when tests pass.
         headwork::ops::backlog::spawn_linked(
             &mut self.store,
             &env,
+            &self.git_host,
             &request,
             Some(item),
             MoveVia::Spawn,
@@ -2399,6 +2402,66 @@ fn a_hand_start_of_the_integration_child_is_refused_while_another_task_works_on_
     );
     assert_eq!(rig.status(integration), BacklogStatus::Backlog);
     rig.store.drop_task(rogue.id, Actor::Orchestrator).unwrap();
+    let spawned = rig
+        .hand_spawn(integration, "integrate-by-hand", None)
+        .unwrap();
+    assert!(spawned.unlinked.is_none(), "{:?}", spawned.unlinked);
+    assert_eq!(rig.status(integration), BacklogStatus::InProgress);
+}
+
+fn epic_pr(state: PrState) -> PrInfo {
+    PrInfo {
+        repo: "acme/demo".to_owned(),
+        number: 41,
+        url: "https://github.com/acme/demo/pull/41".to_owned(),
+        state,
+        created_at: None,
+    }
+}
+
+#[test]
+fn the_runner_skips_the_integration_child_while_the_host_reports_an_open_pull_request_from_the_epic_branch()
+ {
+    let mut rig = integration_world();
+    let (epic, integration, rogue) = integration_startable(&mut rig);
+    rig.store.drop_task(rogue.id, Actor::Orchestrator).unwrap();
+    let branch = rig.store.epic_branch(epic).unwrap().unwrap().branch;
+    rig.git_host.set(&branch, epic_pr(PrState::Open));
+    let pumped = rig.pump();
+    assert!(started(&pumped).is_empty(), "{pumped:?}");
+    assert_eq!(rig.status(integration), BacklogStatus::Backlog);
+    let skips = rig
+        .events(headwork::ops::epic::EVENT_CHILD_SKIPPED)
+        .into_iter()
+        .filter(|data| data["item"] == serde_json::json!(integration))
+        .collect::<Vec<_>>();
+    assert_eq!(skips.len(), 1, "{skips:?}");
+    let reason = skips[0]["reason"].as_str().unwrap();
+    assert!(reason.contains("pull/41"), "{reason}");
+    rig.git_host.set(&branch, epic_pr(PrState::Closed));
+    let pumped = rig.pump();
+    assert_eq!(started(&pumped).len(), 1, "{pumped:?}");
+    assert!(rig.task_of(integration).is_some());
+}
+
+#[test]
+fn a_hand_start_of_the_integration_child_is_refused_while_the_host_reports_an_open_pull_request_from_the_epic_branch()
+ {
+    let mut rig = integration_world();
+    let (epic, integration, rogue) = integration_startable(&mut rig);
+    rig.store.drop_task(rogue.id, Actor::Orchestrator).unwrap();
+    let branch = rig.store.epic_branch(epic).unwrap().unwrap().branch;
+    rig.git_host.set(&branch, epic_pr(PrState::Open));
+    let refused = rig
+        .hand_spawn(integration, "integrate-by-hand", None)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        refused.contains("integration child") && refused.contains("pull/41"),
+        "{refused}"
+    );
+    assert_eq!(rig.status(integration), BacklogStatus::Backlog);
+    rig.git_host.set(&branch, epic_pr(PrState::Closed));
     let spawned = rig
         .hand_spawn(integration, "integrate-by-hand", None)
         .unwrap();

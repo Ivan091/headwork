@@ -104,8 +104,14 @@ pub enum MergeChecks {
     NotRead,
     /// The lookup failed; the text says why.
     Unknown(String),
-    /// The checks the pull request reports; none means the project has no CI.
-    Read(Vec<CheckFact>),
+    /// The checks the pull request reports. None reported is no CI for a project without workflows, and a check that has
+    /// not registered yet for one with workflows (`expects_ci`).
+    Read {
+        /// The checks the pull request reports.
+        checks: Vec<CheckFact>,
+        /// Whether the task's checkout has CI workflows, so a pull request should report checks.
+        expects_ci: bool,
+    },
 }
 
 fn check_names(checks: &[CheckFact], bucket: CheckBucket) -> Vec<&str> {
@@ -122,7 +128,12 @@ fn checks_hold(item: i64, checks: &MergeChecks) -> Option<String> {
         MergeChecks::Unknown(error) => Some(format!(
             "#{item} could not read the pull request's checks: {error}"
         )),
-        MergeChecks::Read(checks) => {
+        MergeChecks::Read { checks, expects_ci } => {
+            if checks.is_empty() && *expects_ci {
+                return Some(format!(
+                    "no check has reported on #{item}'s pull request yet: wait for CI (`gh pr checks --watch`) before merging"
+                ));
+            }
             let failed = check_names(checks, CheckBucket::Fail);
             if !failed.is_empty() {
                 return Some(format!(
@@ -187,7 +198,8 @@ fn ids(items: &[i64]) -> String {
 /// Checked in order (`docs/decisions/2026-11-29-epic-integration-branch.md`, point 6): a dependency not done, a second
 /// store migration (never for the integration child, which renumbers the epic's one), then for the integration child an
 /// unresolved important finding or another open child. Last, for parts and the integration child alike, the pull
-/// request's checks: a failing or running one holds, an unreadable list holds, none at all does not.
+/// request's checks: a failing or running one holds, an unreadable list holds, none at all holds only when the checkout has CI
+/// workflows (CI has not registered its runs yet).
 #[must_use]
 pub fn merge_hold(facts: &MergeFacts) -> Option<String> {
     if !facts.deps_not_done.is_empty() {

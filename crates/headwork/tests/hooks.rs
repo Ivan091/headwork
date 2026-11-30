@@ -3179,7 +3179,7 @@ fn dropping_a_lead_drops_and_closes_its_parts_first() {
         exe: Path::new(EXE),
         actor: Actor::Orchestrator,
     };
-    let pumped = headwork::ops::spawn::pump(&mut w.store, &env).unwrap();
+    let pumped = headwork::ops::spawn::pump(&mut w.store, &env, &FakeGit::new()).unwrap();
     assert_eq!(pumped.len(), 2, "{pumped:?}");
     assert!(
         matches!(
@@ -4016,7 +4016,7 @@ fn a_freed_slot_runs_the_queue_when_a_task_waits() {
         exe: Path::new(EXE),
         actor: Actor::User,
     };
-    let started = headwork::ops::spawn::pump(&mut w.store, &env).unwrap();
+    let started = headwork::ops::spawn::pump(&mut w.store, &env, &FakeGit::new()).unwrap();
     assert_eq!(started.len(), 1, "one queued task tried");
     assert_eq!(
         w.store.task(next.id).unwrap().state,
@@ -6773,6 +6773,53 @@ fn a_parts_merge_waits_for_its_pull_requests_checks() {
         &json!({ "command": "gh pr create --base epic-1-the-epic --title t" }),
     );
     assert_eq!(w.denies().len(), before, "only a merge reads the checks");
+}
+
+#[test]
+fn a_part_with_ci_workflows_waits_while_no_check_has_reported() {
+    use headwork_core::wait::{CheckBucket, CheckFact};
+    let (mut w, epic) = epic_world();
+    let own = child_of(&mut w, epic, "part", Vec::new());
+    link_to_task(&mut w, own);
+    w.store
+        .record_task_base(w.task.id, epic, "epic-1-the-epic", None)
+        .unwrap();
+    assert!(!merge_is_held(&mut w), "no workflows, no CI");
+    let workflows = w.worktree().join(".github").join("workflows");
+    std::fs::create_dir_all(&workflows).unwrap();
+    std::fs::write(workflows.join("notes.txt"), "not a workflow").unwrap();
+    assert!(
+        !merge_is_held(&mut w),
+        "only a yml or yaml file is a workflow"
+    );
+    std::fs::write(
+        workflows.join("gate.yml"),
+        "name: gate
+",
+    )
+    .unwrap();
+    assert!(merge_is_held(&mut w), "CI exists and has not reported");
+    let held = w
+        .events()
+        .into_iter()
+        .any(|event| event.data.to_string().contains("no check has reported"));
+    assert!(held, "the reason says CI has not reported");
+    w.git.checks = Ok(vec![CheckFact {
+        name: "gate".to_owned(),
+        bucket: CheckBucket::Pass,
+    }]);
+    assert!(!merge_is_held(&mut w), "a check reported and passed");
+    w.git.checks = Ok(Vec::new());
+    std::fs::remove_file(workflows.join("gate.yml")).unwrap();
+    std::fs::write(
+        workflows.join("gate.yaml"),
+        "name: gate
+",
+    )
+    .unwrap();
+    assert!(merge_is_held(&mut w), "a yaml workflow counts too");
+    std::fs::remove_file(workflows.join("gate.yaml")).unwrap();
+    assert!(!merge_is_held(&mut w), "the workflows are gone");
 }
 
 #[test]

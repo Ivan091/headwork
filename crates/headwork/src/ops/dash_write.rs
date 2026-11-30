@@ -23,7 +23,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 use headwork_adapters::gate::GateError;
-use headwork_adapters::git::GitHostError;
+use headwork_adapters::git::{Gh, GitHost, GitHostError};
 use headwork_adapters::host::HostError;
 use headwork_adapters::notes::NotesError;
 use headwork_adapters::proc::ProcError;
@@ -730,8 +730,13 @@ pub struct WriteAnswer {
 /// A write over several items answers 200 when at least one was done; each item's own refusal is in its outcome and the
 /// event lists the refused ids.
 #[must_use]
-pub fn run(store: &mut Store, env: &Env<'_>, action: &WriteAction) -> WriteAnswer {
-    let (status, mut body) = match act(store, env, action) {
+pub fn run(
+    store: &mut Store,
+    env: &Env<'_>,
+    git: &dyn GitHost,
+    action: &WriteAction,
+) -> WriteAnswer {
+    let (status, mut body) = match act(store, env, git, action) {
         Ok(answer) => (answer.status, answer.body),
         Err(error) => (
             failure_status(&error),
@@ -831,7 +836,12 @@ const fn store_status(error: &StoreError) -> u16 {
     }
 }
 
-fn act(store: &mut Store, env: &Env<'_>, action: &WriteAction) -> Result<WriteAnswer> {
+fn act(
+    store: &mut Store,
+    env: &Env<'_>,
+    git: &dyn GitHost,
+    action: &WriteAction,
+) -> Result<WriteAnswer> {
     match action {
         WriteAction::Add {
             project,
@@ -852,10 +862,10 @@ fn act(store: &mut Store, env: &Env<'_>, action: &WriteAction) -> Result<WriteAn
             done(&backlog::add(store, env, &request)?)
         }
         WriteAction::Analyze { ids, note } => {
-            analyzed(&backlog::analyze(store, env, ids, note.as_deref())?)
+            analyzed(&backlog::analyze(store, env, git, ids, note.as_deref())?)
         }
         WriteAction::Reanalyze { id, note } => {
-            analyzed(&backlog::analyze(store, env, &[*id], note.as_deref())?)
+            analyzed(&backlog::analyze(store, env, git, &[*id], note.as_deref())?)
         }
         WriteAction::Cancel { ids, reason } => {
             let outcomes: Vec<ItemOutcome> = ids
@@ -882,11 +892,11 @@ fn act(store: &mut Store, env: &Env<'_>, action: &WriteAction) -> Result<WriteAn
         WriteAction::Item { id, verb } => {
             let id = *id;
             let change = match verb {
-                ItemVerb::Start => backlog::start_or_approve(store, env, id)?,
+                ItemVerb::Start => backlog::start_or_approve(store, env, git, id)?,
                 ItemVerb::Later => backlog::later(store, env, id)?,
-                ItemVerb::Unblock => backlog::unblock(store, env, id)?,
+                ItemVerb::Unblock => backlog::unblock(store, env, git, id)?,
                 ItemVerb::Reopen => backlog::reopen(store, env, id)?,
-                ItemVerb::Retry => return retried(&resume_backlog::retry(store, env, id)?),
+                ItemVerb::Retry => return retried(&resume_backlog::retry(store, env, git, id)?),
             };
             changed(&change)
         }
@@ -1162,7 +1172,8 @@ impl Writes {
             exe: &exe,
             actor: Actor::User,
         };
-        Ok(run(&mut store, &env, action))
+        let git = Gh::default();
+        Ok(run(&mut store, &env, &git, action))
     }
 }
 

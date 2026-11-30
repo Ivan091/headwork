@@ -9,6 +9,7 @@
 //! exists (`headwork_core::user_go`). A brief of kind `explore` without a `Writes:` path under `[hooks] brief_writable` is
 //! refused as `explore-no-report`, unless the task is a part of an exploration.
 
+use headwork_adapters::git::GitHost;
 use std::path::Path;
 
 use anyhow::{Context, Result, ensure};
@@ -276,10 +277,10 @@ fn keeps_brief(path: &Path, brief: &str) -> Result<()> {
 /// # Errors
 ///
 /// Fails only when the store fails.
-pub fn pump(store: &mut Store, env: &Env<'_>) -> Result<Vec<Pumped>> {
+pub fn pump(store: &mut Store, env: &Env<'_>, git: &dyn GitHost) -> Result<Vec<Pumped>> {
     let mut out = pump_queue(store, env)?;
-    out.extend(super::night::run(store, env));
-    out.extend(super::epic::run(store, env));
+    out.extend(super::night::run(store, env, git));
+    out.extend(super::epic::run(store, env, git));
     Ok(out)
 }
 

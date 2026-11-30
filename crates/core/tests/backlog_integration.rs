@@ -536,10 +536,13 @@ fn the_merge_hold_names_its_reason_in_order() {
         (
             "a failing check",
             MergeFacts {
-                checks: MergeChecks::Read(vec![
-                    check("gate (windows)", CheckBucket::Fail),
-                    check("gate (macos)", CheckBucket::Pass),
-                ]),
+                checks: MergeChecks::Read {
+                    checks: vec![
+                        check("gate (windows)", CheckBucket::Fail),
+                        check("gate (macos)", CheckBucket::Pass),
+                    ],
+                    expects_ci: true,
+                },
                 ..free.clone()
             },
             Some("failing checks (gate (windows)): fix them and push"),
@@ -547,10 +550,13 @@ fn the_merge_hold_names_its_reason_in_order() {
         (
             "a failing check beats a pending one",
             MergeFacts {
-                checks: MergeChecks::Read(vec![
-                    check("a", CheckBucket::Pending),
-                    check("b", CheckBucket::Fail),
-                ]),
+                checks: MergeChecks::Read {
+                    checks: vec![
+                        check("a", CheckBucket::Pending),
+                        check("b", CheckBucket::Fail),
+                    ],
+                    expects_ci: true,
+                },
                 ..free.clone()
             },
             Some("failing checks (b)"),
@@ -558,7 +564,10 @@ fn the_merge_hold_names_its_reason_in_order() {
         (
             "a pending check",
             MergeFacts {
-                checks: MergeChecks::Read(vec![check("gate", CheckBucket::Pending)]),
+                checks: MergeChecks::Read {
+                    checks: vec![check("gate", CheckBucket::Pending)],
+                    expects_ci: true,
+                },
                 ..free.clone()
             },
             Some("still running (gate): wait for them (`gh pr checks --watch`)"),
@@ -574,10 +583,13 @@ fn the_merge_hold_names_its_reason_in_order() {
         (
             "passed and skipped checks",
             MergeFacts {
-                checks: MergeChecks::Read(vec![
-                    check("a", CheckBucket::Pass),
-                    check("b", CheckBucket::Skipped),
-                ]),
+                checks: MergeChecks::Read {
+                    checks: vec![
+                        check("a", CheckBucket::Pass),
+                        check("b", CheckBucket::Skipped),
+                    ],
+                    expects_ci: true,
+                },
                 ..free.clone()
             },
             None,
@@ -585,10 +597,40 @@ fn the_merge_hold_names_its_reason_in_order() {
         (
             "no checks at all",
             MergeFacts {
-                checks: MergeChecks::Read(Vec::new()),
+                checks: MergeChecks::Read {
+                    checks: Vec::new(),
+                    expects_ci: false,
+                },
                 ..free.clone()
             },
             None,
+        ),
+        (
+            "no checks yet where the checkout has CI workflows",
+            MergeFacts {
+                checks: MergeChecks::Read {
+                    checks: Vec::new(),
+                    expects_ci: true,
+                },
+                ..free.clone()
+            },
+            Some(
+                "no check has reported on #5's pull request yet: wait for CI (`gh pr checks --watch`)",
+            ),
+        ),
+        (
+            "the integration child with no checks yet where the checkout has CI workflows",
+            MergeFacts {
+                integration: true,
+                open_important_findings: 0,
+                open_children: 0,
+                checks: MergeChecks::Read {
+                    checks: Vec::new(),
+                    expects_ci: true,
+                },
+                ..free.clone()
+            },
+            Some("no check has reported on #5"),
         ),
         (
             "the integration child with a failing check",
@@ -596,7 +638,10 @@ fn the_merge_hold_names_its_reason_in_order() {
                 integration: true,
                 open_important_findings: 0,
                 open_children: 0,
-                checks: MergeChecks::Read(vec![check("gate", CheckBucket::Fail)]),
+                checks: MergeChecks::Read {
+                    checks: vec![check("gate", CheckBucket::Fail)],
+                    expects_ci: true,
+                },
                 ..free.clone()
             },
             Some("failing checks (gate)"),

@@ -3142,7 +3142,7 @@ fn working_part(w: &mut World, lead: &Task, part: &str) -> (Task, String) {
         exe: Path::new("S:/bin/headwork.exe"),
         actor: Actor::User,
     };
-    headwork::ops::spawn::pump(&mut w.store, &env).unwrap();
+    headwork::ops::spawn::pump(&mut w.store, &env, &FakeGit::new()).unwrap();
     let child = sleeper();
     let pid = child.id();
     w.children.push(child);
@@ -4383,7 +4383,7 @@ fn a_failing_pass_raises_the_pass_finding_until_a_clean_pass() {
         exe: Path::new("S:/bin/headwork.exe"),
         actor: Actor::Tick,
     };
-    headwork::ops::spawn::pump(&mut w.store, &env).unwrap();
+    headwork::ops::spawn::pump(&mut w.store, &env, &FakeGit::new()).unwrap();
     let ok = w
         .store
         .events(EventFilter {

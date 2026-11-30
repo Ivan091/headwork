@@ -326,7 +326,7 @@ fn tasks_beyond_the_cap_wait_in_the_queue_and_start_when_a_slot_frees() {
         exe: Path::new(EXE),
         actor: Actor::User,
     };
-    let pumped = pump(&mut w.store, &env).unwrap();
+    let pumped = pump(&mut w.store, &env, &headwork_adapters::git::FakeGit::new()).unwrap();
     assert!(
         matches!(
             pumped.first().map(|p| &p.outcome),
@@ -1178,7 +1178,12 @@ impl World {
             exe: Path::new(EXE),
             actor: Actor::User,
         };
-        pump(&mut self.store, &env).unwrap();
+        pump(
+            &mut self.store,
+            &env,
+            &headwork_adapters::git::FakeGit::new(),
+        )
+        .unwrap();
         self.store.task(task.id).unwrap()
     }
 }

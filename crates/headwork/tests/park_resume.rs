@@ -211,7 +211,12 @@ impl World {
             .create_task(&self.config, &new, Actor::Worker)
             .unwrap();
         let env = env!(self);
-        pump(&mut self.store, &env).unwrap();
+        pump(
+            &mut self.store,
+            &env,
+            &headwork_adapters::git::FakeGit::new(),
+        )
+        .unwrap();
         self.launched(task.id)
     }
 
@@ -525,7 +530,13 @@ fn spawn_park_resume_round_trip() {
     };
     std::fs::write(w.home.claude_json(), "{}").unwrap();
     let env = env!(w);
-    let resumed = resume(&mut w.store, &env, &opts).unwrap();
+    let resumed = resume(
+        &mut w.store,
+        &env,
+        &headwork_adapters::git::FakeGit::new(),
+        &opts,
+    )
+    .unwrap();
     assert_eq!(
         w.store.machine_mode().unwrap(),
         MachineMode::Normal,
@@ -710,7 +721,13 @@ fn a_crash_resumes_by_hand_but_waits_for_the_root_at_logon() {
         wait_for_host: Duration::ZERO,
         claude_dir: claude_dir.clone(),
     };
-    let report = resume(&mut w.store, &env, &logon).unwrap();
+    let report = resume(
+        &mut w.store,
+        &env,
+        &headwork_adapters::git::FakeGit::new(),
+        &logon,
+    )
+    .unwrap();
     assert!(
         matches!(report.tasks[0].outcome, TaskOutcome::Skipped { .. }),
         "{report:?}"
@@ -726,7 +743,13 @@ fn a_crash_resumes_by_hand_but_waits_for_the_root_at_logon() {
         claude_dir,
     };
     let env = env!(w);
-    let report = resume(&mut w.store, &env, &by_hand).unwrap();
+    let report = resume(
+        &mut w.store,
+        &env,
+        &headwork_adapters::git::FakeGit::new(),
+        &by_hand,
+    )
+    .unwrap();
     assert!(
         matches!(report.tasks[0].outcome, TaskOutcome::Fresh { .. }),
         "{report:?}"
@@ -790,7 +813,13 @@ fn resume_refuses_while_a_park_runs() {
         claude_dir: w.dir.path().join("claude"),
     };
     assert!(
-        resume(&mut w.store, &env, &opts).is_err(),
+        resume(
+            &mut w.store,
+            &env,
+            &headwork_adapters::git::FakeGit::new(),
+            &opts
+        )
+        .is_err(),
         "a park is running"
     );
 }
@@ -933,7 +962,13 @@ fn park_asks_the_root_for_a_recap_closes_it_last_and_resume_brings_exactly_one_b
         wait_for_host: Duration::ZERO,
         claude_dir,
     };
-    let report = resume(&mut w.store, &env, &opts).unwrap();
+    let report = resume(
+        &mut w.store,
+        &env,
+        &headwork_adapters::git::FakeGit::new(),
+        &opts,
+    )
+    .unwrap();
     assert!(
         matches!(report.orchestrator, Some(TaskOutcome::Fresh { .. })),
         "{report:?}"
@@ -1000,7 +1035,13 @@ fn an_orchestrator_whose_transcript_is_gone_starts_fresh_and_a_running_one_is_le
         wait_for_host: Duration::ZERO,
         claude_dir: claude_dir_with(&w, &[]),
     };
-    let report = resume(&mut w.store, &env, &opts).unwrap();
+    let report = resume(
+        &mut w.store,
+        &env,
+        &headwork_adapters::git::FakeGit::new(),
+        &opts,
+    )
+    .unwrap();
     assert!(
         matches!(&report.orchestrator, Some(TaskOutcome::Skipped { reason }) if reason.contains("still runs")),
         "the orchestrator never stopped: {report:?}"
@@ -1012,7 +1053,13 @@ fn an_orchestrator_whose_transcript_is_gone_starts_fresh_and_a_running_one_is_le
         logon: true,
         ..opts
     };
-    let report = resume(&mut w.store, &env, &logon).unwrap();
+    let report = resume(
+        &mut w.store,
+        &env,
+        &headwork_adapters::git::FakeGit::new(),
+        &logon,
+    )
+    .unwrap();
     assert!(
         matches!(report.orchestrator, Some(TaskOutcome::Fresh { .. })),
         "a crashed orchestrator comes back at logon even with resume_after_crash = never: {report:?}"
@@ -1209,7 +1256,13 @@ fn park_records_an_orchestrator_running_outside_headwork_and_resume_brings_it_ba
         would_close(&w.store, &env, &surface).unwrap(),
         "a resume started in its surface must detach"
     );
-    let report = resume(&mut w.store, &env, &opts).unwrap();
+    let report = resume(
+        &mut w.store,
+        &env,
+        &headwork_adapters::git::FakeGit::new(),
+        &opts,
+    )
+    .unwrap();
     assert!(
         matches!(report.orchestrator, Some(TaskOutcome::Fresh { .. })),
         "{report:?}"
@@ -1259,7 +1312,13 @@ fn a_resume_without_a_park_brings_an_orchestrator_the_host_restored_back_under_h
         wait_for_host: Duration::ZERO,
         claude_dir,
     };
-    let report = resume(&mut w.store, &env, &opts).unwrap();
+    let report = resume(
+        &mut w.store,
+        &env,
+        &headwork_adapters::git::FakeGit::new(),
+        &opts,
+    )
+    .unwrap();
     assert!(
         matches!(report.orchestrator, Some(TaskOutcome::Fresh { .. })),
         "{report:?}"
@@ -1312,6 +1371,7 @@ fn resume_brings_each_lead_back_before_its_parts_and_the_parts_become_tabs_again
     let report = resume(
         &mut w.store,
         &env,
+        &headwork_adapters::git::FakeGit::new(),
         &ResumeOptions {
             logon: false,
             wait_for_host: Duration::ZERO,
@@ -1363,6 +1423,7 @@ fn a_part_whose_lead_does_not_come_back_waits_for_it() {
     let report = resume(
         &mut w.store,
         &env,
+        &headwork_adapters::git::FakeGit::new(),
         &ResumeOptions {
             logon: false,
             wait_for_host: Duration::ZERO,
@@ -1492,7 +1553,13 @@ fn a_resumed_worker_starts_in_the_mode_its_transcript_last_records() {
         wait_for_host: Duration::ZERO,
         claude_dir,
     };
-    let report = resume(&mut w.store, &env, &opts).unwrap();
+    let report = resume(
+        &mut w.store,
+        &env,
+        &headwork_adapters::git::FakeGit::new(),
+        &opts,
+    )
+    .unwrap();
     assert!(
         matches!(report.tasks[0].outcome, TaskOutcome::Fresh { .. }),
         "{report:?}"
@@ -1522,7 +1589,13 @@ fn a_worker_whose_transcript_is_gone_comes_back_in_the_mode_its_hooks_reported()
         wait_for_host: Duration::ZERO,
         claude_dir: claude_dir_with(&w, &[]),
     };
-    let report = resume(&mut w.store, &env, &opts).unwrap();
+    let report = resume(
+        &mut w.store,
+        &env,
+        &headwork_adapters::git::FakeGit::new(),
+        &opts,
+    )
+    .unwrap();
     assert!(
         matches!(report.tasks[0].outcome, TaskOutcome::Fresh { .. }),
         "{report:?}"
@@ -1559,7 +1632,13 @@ fn an_orchestrator_comes_back_in_the_mode_its_transcript_last_records() {
         wait_for_host: Duration::ZERO,
         claude_dir,
     };
-    resume(&mut w.store, &env, &opts).unwrap();
+    resume(
+        &mut w.store,
+        &env,
+        &headwork_adapters::git::FakeGit::new(),
+        &opts,
+    )
+    .unwrap();
     let line = panes_of(&w)
         .into_iter()
         .find(|c| c.contains(" orchestrator "))
@@ -1581,7 +1660,13 @@ fn an_orchestrator_whose_transcript_is_gone_comes_back_in_the_mode_its_hooks_rep
         wait_for_host: Duration::ZERO,
         claude_dir: claude_dir_with(&w, &[]),
     };
-    let report = resume(&mut w.store, &env, &opts).unwrap();
+    let report = resume(
+        &mut w.store,
+        &env,
+        &headwork_adapters::git::FakeGit::new(),
+        &opts,
+    )
+    .unwrap();
     assert!(
         matches!(report.orchestrator, Some(TaskOutcome::Fresh { .. })),
         "{report:?}"
@@ -1685,7 +1770,13 @@ fn resume_by_hand(w: &mut World, sessions: &[&str]) {
         claude_dir: claude_dir_with(w, sessions),
     };
     let env = env!(w);
-    resume(&mut w.store, &env, &opts).unwrap();
+    resume(
+        &mut w.store,
+        &env,
+        &headwork_adapters::git::FakeGit::new(),
+        &opts,
+    )
+    .unwrap();
 }
 
 #[test]
@@ -1967,7 +2058,13 @@ fn an_orchestrator_resume_ends_the_old_session_and_the_new_one_starts_in_its_mod
         wait_for_host: Duration::ZERO,
         claude_dir: claude_dir_with(&w, &[&old]),
     };
-    resume(&mut w.store, &env, &opts).unwrap();
+    resume(
+        &mut w.store,
+        &env,
+        &headwork_adapters::git::FakeGit::new(),
+        &opts,
+    )
+    .unwrap();
     assert_eq!(
         w.store.session(&old).unwrap().unwrap().0.state,
         SessionState::Ended
@@ -2417,7 +2514,13 @@ fn resume_restored(w: &mut World, orchestrator: &str) {
         wait_for_host: Duration::ZERO,
         claude_dir,
     };
-    resume(&mut w.store, &env, &opts).unwrap();
+    resume(
+        &mut w.store,
+        &env,
+        &headwork_adapters::git::FakeGit::new(),
+        &opts,
+    )
+    .unwrap();
 }
 
 #[test]
@@ -2837,7 +2940,13 @@ fn resume_report(w: &mut World, sessions: &[&str]) -> headwork::ops::resume::Res
         claude_dir: claude_dir_with(w, sessions),
     };
     let env = env!(w);
-    resume(&mut w.store, &env, &opts).unwrap()
+    resume(
+        &mut w.store,
+        &env,
+        &headwork_adapters::git::FakeGit::new(),
+        &opts,
+    )
+    .unwrap()
 }
 
 fn backlog_item(w: &mut World, text: &str, brief: Option<&str>) -> i64 {
@@ -3602,14 +3711,26 @@ fn a_logon_resume_with_nothing_parked_does_nothing_and_a_second_one_too() {
         wait_for_host: Duration::ZERO,
         claude_dir: claude_dir_with(&w, &[]),
     };
-    let report = resume(&mut w.store, &env, &opts).unwrap();
+    let report = resume(
+        &mut w.store,
+        &env,
+        &headwork_adapters::git::FakeGit::new(),
+        &opts,
+    )
+    .unwrap();
     assert!(report.is_nothing_parked(), "{report:?}");
     assert_eq!(w.store.machine_mode().unwrap(), MachineMode::Normal);
     assert!(
         w.store.current_park().unwrap().is_none(),
         "no park row is made"
     );
-    let again = resume(&mut w.store, &env, &opts).unwrap();
+    let again = resume(
+        &mut w.store,
+        &env,
+        &headwork_adapters::git::FakeGit::new(),
+        &opts,
+    )
+    .unwrap();
     assert!(again.is_nothing_parked(), "safe to run twice: {again:?}");
 }
 
@@ -3623,13 +3744,25 @@ fn a_park_with_no_tasks_is_resumed_once_at_logon_and_the_second_logon_does_nothi
         wait_for_host: Duration::ZERO,
         claude_dir: claude_dir_with(&w, &[]),
     };
-    let first = resume(&mut w.store, &env, &opts).unwrap();
+    let first = resume(
+        &mut w.store,
+        &env,
+        &headwork_adapters::git::FakeGit::new(),
+        &opts,
+    )
+    .unwrap();
     assert!(
         !first.is_nothing_parked(),
         "an unresumed park is resumed: {first:?}"
     );
     assert!(first.park.is_some(), "{first:?}");
-    let second = resume(&mut w.store, &env, &opts).unwrap();
+    let second = resume(
+        &mut w.store,
+        &env,
+        &headwork_adapters::git::FakeGit::new(),
+        &opts,
+    )
+    .unwrap();
     assert!(second.is_nothing_parked(), "no resume twice: {second:?}");
 }
 
@@ -3655,7 +3788,13 @@ fn a_logon_resume_brings_a_parked_task_back_once() {
         wait_for_host: Duration::ZERO,
         claude_dir: claude_dir_with(&w, &[&sand_session]),
     };
-    let first = resume(&mut w.store, &env, &opts).unwrap();
+    let first = resume(
+        &mut w.store,
+        &env,
+        &headwork_adapters::git::FakeGit::new(),
+        &opts,
+    )
+    .unwrap();
     assert!(
         first
             .tasks
@@ -3663,7 +3802,13 @@ fn a_logon_resume_brings_a_parked_task_back_once() {
             .any(|t| matches!(t.outcome, TaskOutcome::Fresh { .. })),
         "the parked task comes back: {first:?}"
     );
-    let second = resume(&mut w.store, &env, &opts).unwrap();
+    let second = resume(
+        &mut w.store,
+        &env,
+        &headwork_adapters::git::FakeGit::new(),
+        &opts,
+    )
+    .unwrap();
     assert!(second.is_nothing_parked(), "safe to run twice: {second:?}");
 }
 
@@ -3690,7 +3835,13 @@ fn a_logon_resume_acts_on_an_unresumed_park_even_when_the_machine_mode_is_normal
             .is_some_and(|park| park.resumed_at.is_none())
     );
     let opts = logon_options(&w, &[]);
-    let report = resume(&mut w.store, &env, &opts).unwrap();
+    let report = resume(
+        &mut w.store,
+        &env,
+        &headwork_adapters::git::FakeGit::new(),
+        &opts,
+    )
+    .unwrap();
     assert!(!report.is_nothing_parked(), "{report:?}");
 }
 
@@ -3711,7 +3862,13 @@ fn a_logon_resume_acts_on_an_interrupted_task_with_no_park_and_a_normal_machine(
     assert!(w.store.current_park().unwrap().is_none());
     let env = env!(w);
     let opts = logon_options(&w, &[&session]);
-    let report = resume(&mut w.store, &env, &opts).unwrap();
+    let report = resume(
+        &mut w.store,
+        &env,
+        &headwork_adapters::git::FakeGit::new(),
+        &opts,
+    )
+    .unwrap();
     assert!(!report.is_nothing_parked(), "{report:?}");
     assert_eq!(report.tasks.len(), 1, "{report:?}");
 }
@@ -3724,7 +3881,13 @@ fn a_logon_resume_acts_on_a_crashed_orchestrator_with_no_park_and_a_normal_machi
     assert!(w.store.current_park().unwrap().is_none());
     let env = env!(w);
     let opts = logon_options(&w, &[&orchestrator]);
-    let report = resume(&mut w.store, &env, &opts).unwrap();
+    let report = resume(
+        &mut w.store,
+        &env,
+        &headwork_adapters::git::FakeGit::new(),
+        &opts,
+    )
+    .unwrap();
     assert!(!report.is_nothing_parked(), "{report:?}");
     assert!(report.orchestrator.is_some(), "{report:?}");
 }
@@ -3738,7 +3901,13 @@ fn a_logon_resume_acts_when_the_machine_is_parked_even_with_no_park_row_and_no_t
     assert!(w.store.current_park().unwrap().is_none());
     let env = env!(w);
     let opts = logon_options(&w, &[]);
-    let report = resume(&mut w.store, &env, &opts).unwrap();
+    let report = resume(
+        &mut w.store,
+        &env,
+        &headwork_adapters::git::FakeGit::new(),
+        &opts,
+    )
+    .unwrap();
     assert!(!report.is_nothing_parked(), "{report:?}");
     assert_eq!(w.store.machine_mode().unwrap(), MachineMode::Normal);
 }

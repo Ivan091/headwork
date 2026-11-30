@@ -1662,7 +1662,9 @@ fn resume_command(
             return Ok(ExitCode::SUCCESS);
         }
     }
-    let report = standalone(home, Actor::User, |store, env| resume(store, env, &opts))?;
+    let report = standalone(home, Actor::User, |store, env| {
+        resume(store, env, &Gh::default(), &opts)
+    })?;
     if json {
         json_out(out, &report)?;
     } else {
@@ -2012,6 +2014,7 @@ fn spawn_command(
         headwork::ops::backlog::spawn_linked(
             store,
             env,
+            &Gh::default(),
             &request,
             args.backlog,
             headwork_core::backlog::MoveVia::Spawn,
@@ -2092,7 +2095,7 @@ fn backlog_command(
         BacklogAction::Retry { id, json } => {
             let actor = Identity::from_env().actor();
             let retried = ctx.with_actor(actor, |env| {
-                headwork::ops::resume_backlog::retry(store, env, id)
+                headwork::ops::resume_backlog::retry(store, env, &Gh::default(), id)
             })?;
             if json {
                 json_out(out, &retried)?;
@@ -2103,7 +2106,7 @@ fn backlog_command(
         BacklogAction::Analyze { ids, note, json } => {
             let actor = Identity::from_env().actor();
             let results = ctx.with_actor(actor, |env| {
-                list::analyze(store, env, &ids, note.as_deref())
+                list::analyze(store, env, &Gh::default(), &ids, note.as_deref())
             })?;
             if json {
                 json_out(out, &results)?;
@@ -2205,7 +2208,10 @@ fn backlog_change_command(
             };
             (done, json)
         }
-        BacklogAction::Start { id, json } => (act(&mut |env| list::start(store, env, id))?, json),
+        BacklogAction::Start { id, json } => (
+            act(&mut |env| list::start(store, env, &Gh::default(), id))?,
+            json,
+        ),
         BacklogAction::Cancel { id, reason, json } => (
             act(&mut |env| list::cancel(store, env, id, reason.as_deref()))?,
             json,
@@ -2219,9 +2225,10 @@ fn backlog_change_command(
             act(&mut |env| list::block(store, env, None, id, reason, Some(&note)))?,
             json,
         ),
-        BacklogAction::Unblock { id, json } => {
-            (act(&mut |env| list::unblock(store, env, id))?, json)
-        }
+        BacklogAction::Unblock { id, json } => (
+            act(&mut |env| list::unblock(store, env, &Gh::default(), id))?,
+            json,
+        ),
         BacklogAction::Reopen { id, json } => (act(&mut |env| list::reopen(store, env, id))?, json),
         BacklogAction::Later { id, json } => (act(&mut |env| list::later(store, env, id))?, json),
         BacklogAction::Integrate { epic, json } => (
@@ -2347,7 +2354,7 @@ fn queue_command(
     let pumped = ctx.with_env(|env| {
         reap(store, env)?;
         refresh_dependencies(store, env, &Gh::default())?;
-        pump(store, env)
+        pump(store, env, &Gh::default())
     })?;
     if json {
         json_out(out, &pumped)?;
@@ -2402,7 +2409,7 @@ fn close_command(
             close(store, env, task.id, identity.session.as_deref())?
         };
         if !report.left_to_launcher() {
-            pump(store, env)?;
+            pump(store, env, &Gh::default())?;
         }
         Ok(report)
     })?;
@@ -2445,7 +2452,7 @@ fn answer_command(
     let actor = Identity::from_env().actor();
     let report = ctx.with_actor(actor, |env| {
         let report = answer(store, env, ask, choice)?;
-        pump(store, env)?;
+        pump(store, env, &Gh::default())?;
         Ok(report)
     })?;
     if json {
@@ -2487,7 +2494,8 @@ fn finish_command(home: &Home, task: TaskId, wait_pid: u32) -> Result<ExitCode> 
         config: &config,
         exe: &exe,
     };
-    let report = ctx.with_env(|env| finish_after(&mut store, env, task, wait_pid))?;
+    let report =
+        ctx.with_env(|env| finish_after(&mut store, env, &Gh::default(), task, wait_pid))?;
     Ok(if report.pending.is_none() {
         ExitCode::SUCCESS
     } else {

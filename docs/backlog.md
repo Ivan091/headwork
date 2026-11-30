@@ -1024,7 +1024,8 @@ checked in this order):
    `asked`), or another child of the epic is open;
 4. the pull request's checks are not green, for a part and the integration child alike: a failing check or a running one holds,
    naming the checks (wait with `gh pr checks --watch`); a check list that cannot be read holds; a pull request that reports
-   no check at all (a project without CI) does not. The hook reads the checks only at a `gh pr merge`
+   no check at all holds only while the task's checkout has CI workflows (`.github/workflows/*.yml`: CI has not registered
+   its runs yet), and does not hold for a project without CI. The hook reads the checks only at a `gh pr merge`
    (`docs/decisions/2026-11-30-epic-stage-checks.md`). GitHub's `gate required` ruleset covers `master` only, so extending it
    to `epic-*` branches is a repository setting for the user.
 
