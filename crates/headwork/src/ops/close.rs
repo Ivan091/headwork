@@ -306,6 +306,14 @@ pub fn begin_own_close(
         store.transition(id, trigger, env.actor)?;
     }
     drop(note_auto_close(store, env, &before));
+    if steps
+        .iter()
+        .any(|trigger| matches!(trigger, Trigger::Merged { .. }))
+    {
+        drop(super::pr_items::close_named_of_task(
+            store, env, git, &before,
+        ));
+    }
     super::recap::note(
         store,
         env,

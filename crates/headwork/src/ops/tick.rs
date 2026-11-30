@@ -1224,6 +1224,12 @@ impl<'b> Run<'_, 'b> {
     }
 
     fn pull_requests(&mut self) -> Result<()> {
+        for id in self.store.tasks_in(TaskState::Closing)? {
+            let task = self.store.task(id)?;
+            if !task.in_main {
+                self.name_items(&task)?;
+            }
+        }
         for state in [TaskState::Working, TaskState::InReview, TaskState::Merged] {
             for id in self.store.tasks_in(state)? {
                 let task = self.store.task(id)?;
@@ -1296,9 +1302,16 @@ impl<'b> Run<'_, 'b> {
         if let Some(rule) = moved {
             self.applied(rule, Some(task.id), detail)?;
         }
-        if end == PrEnd::Merged
-            && let Err(error) = super::pr_items::close_named(self.store, env, git, task, &pr.url)
-        {
+        if end == PrEnd::Merged {
+            self.name_items(task)?;
+        }
+        Ok(())
+    }
+
+    fn name_items(&mut self, task: &Task) -> Result<()> {
+        let env = self.env();
+        let git = self.t.git;
+        if let Err(error) = super::pr_items::close_named_of_task(self.store, env, git, task) {
             self.error(
                 &format!("pr-items:{}", task.name),
                 Some(task.id),

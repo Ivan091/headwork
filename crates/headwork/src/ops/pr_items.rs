@@ -3,7 +3,8 @@
 
 use anyhow::Result;
 use headwork_adapters::git::GitHost;
-use headwork_core::backlog::{BacklogActor, ItemKind, MoveVia, Target, named_items};
+use headwork_core::backlog::{BacklogActor, MoveVia, Target, named_items};
+use headwork_core::lifecycle::PrEnd;
 use headwork_store::{BacklogMove, Store, StoreError, Task};
 
 use super::Env;
@@ -49,21 +50,17 @@ pub fn close_named(
             Err(StoreError::UnknownBacklogItem(_)) => continue,
             Err(error) => return Err(error.into()),
         };
-        let skipped = item.kind == ItemKind::Epic
-            || item.draft.project != project
-            || !item.draft.status.is_open()
-            || item
-                .task
-                .as_ref()
-                .is_some_and(headwork_core::backlog::LinkedTask::is_live);
+        let skipped = item.draft.project != project;
         if skipped {
             continue;
         }
         let request = BacklogMove::new(Target::Done, BacklogActor::Headwork, env.actor, true)
             .with_reason(Some(&note))
             .with_via(MoveVia::NamedByPr);
-        if store.move_backlog_item(id, &request).is_ok() {
-            items.push(id);
+        match store.move_backlog_item(id, &request) {
+            Ok(_) => items.push(id),
+            Err(StoreError::BacklogRefused { .. } | StoreError::UnknownBacklogItem(_)) => {}
+            Err(error) => return Err(error.into()),
         }
     }
     store.append_event(
@@ -74,4 +71,23 @@ pub fn close_named(
         &serde_json::json!({ "url": url, "closed": items }),
     )?;
     Ok(Closed { items })
+}
+
+/// [`close_named`] for the newest merged pull request of `task`, found as the tick and the close find it; nothing
+/// happens while the task has no merged pull request.
+///
+/// # Errors
+///
+/// As [`close_named`], and when the pull requests cannot be looked up.
+pub fn close_named_of_task(
+    store: &mut Store,
+    env: &Env<'_>,
+    git: &dyn GitHost,
+    task: &Task,
+) -> Result<Closed> {
+    let found = super::prs::lookup(store, env, git, task)?;
+    match found.deciding() {
+        Some(pr) if found.end() == PrEnd::Merged => close_named(store, env, git, task, &pr.url),
+        _ => Ok(Closed { items: Vec::new() }),
+    }
 }

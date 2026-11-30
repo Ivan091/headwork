@@ -417,6 +417,7 @@ pub fn repo_of_url(url: &str) -> String {
 pub struct FakeGit {
     prs: RefCell<HashMap<String, PrInfo>>,
     texts: RefCell<HashMap<String, String>>,
+    texts_down: std::cell::Cell<bool>,
     checks: RefCell<HashMap<i64, Vec<CheckInfo>>>,
 }
 
@@ -437,6 +438,11 @@ impl FakeGit {
         self.texts
             .borrow_mut()
             .insert(url.to_owned(), text.to_owned());
+    }
+
+    /// Makes every read of a pull request's text fail (`down`) or work again.
+    pub fn set_texts_down(&self, down: bool) {
+        self.texts_down.set(down);
     }
 
     /// Sets the pull request of a branch.
@@ -489,6 +495,12 @@ impl GitHost for FakeGit {
     }
 
     fn pr_text_by_url(&self, url: &str) -> Result<String, GitHostError> {
+        if self.texts_down.get() {
+            return Err(GitHostError::Failed {
+                command: "pr view".to_owned(),
+                message: "text unavailable".to_owned(),
+            });
+        }
         Ok(self.texts.borrow().get(url).cloned().unwrap_or_default())
     }
 }
