@@ -13,21 +13,29 @@ rules="${HEADWORK_RULES_DIR:-$home/rules}"
 
 stamp="$(date +%Y%m%d-%H%M%S)"
 backup="$home/rules.bak-$stamp"
-cleaned_of_cr() { tr -d '\r' <"$1"; }
+without_cr() { tr -d '\r'; }
 
 backed_up=0
 for name in orchestrator lead worker reviewer explorer; do
     file="$rules/$name.md"
     [ -f "$file" ] || continue
-    current="$(cleaned_of_cr "$file")"
+    current="$(without_cr <"$file")"
     matched=0
-    if [ -f "$repo/rules/$name.md" ] && [ "$(tr -d '' <"$repo/rules/$name.md")" = "$current" ]; then
+    if [ -f "$repo/rules/$name.md" ] && [ "$(without_cr <"$repo/rules/$name.md")" = "$current" ]; then
         matched=1
     fi
-    for rev in $(git log --format=%H -- "rules/$name.md"); do
-        if [ "$(git show "$rev:rules/$name.md" | tr -d '\r')" = "$current" ]; then
+    revs="$(git -C "$repo" log --format=%H -- "rules/$name.md")" || {
+        echo "refresh-rules: git log of rules/$name.md failed in $repo" >&2
+        exit 1
+    }
+    if [ -z "$revs" ] && [ ! -f "$repo/rules/$name.md" ]; then
+        echo "refresh-rules: no history of rules/$name.md in $repo" >&2
+        exit 1
+    fi
+    for rev in $revs; do
+        [ "$matched" = 0 ] || break
+        if [ "$(git -C "$repo" show "$rev:rules/$name.md" | without_cr)" = "$current" ]; then
             matched=1
-            break
         fi
     done
     if [ "$matched" = 1 ]; then
