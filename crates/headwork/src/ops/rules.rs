@@ -12,6 +12,7 @@
 //! "When your brief makes you a lead" section, which is the convention for plain workers. `{parent}` is where the
 //! worker reports: its lead's address for a part, the orchestrator's for a lead or a plain worker.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
@@ -65,6 +66,12 @@ pub const ASK_BEFORE_CLOSE_HEADING: &str = "## Ask before you close";
 /// The heading of the section of a lead's rules that closes without a question while its task is clean.
 pub const CLOSE_WHEN_CLEAN_HEADING: &str = "## Close when clean";
 
+/// The file in the rules folder that records the hash of each role file headwork wrote, one `<name> <hash>` line each.
+///
+/// A role file whose content still has its recorded hash is a copy headwork owns: it is replaced when the built-in changes.
+/// A role file with another hash was edited by hand and stays an override.
+pub const MANAGED_FILE: &str = ".managed";
+
 /// The most `additionalContext` a hook may return before Claude moves it to a file.
 pub const CONTEXT_LIMIT: usize = 10_000;
 
@@ -81,6 +88,7 @@ pub struct RuleFiles {
     address: String,
     projects: Vec<(String, String)>,
     added: Vec<AddedRule>,
+    managed: BTreeMap<String, String>,
     hash: String,
 }
 
@@ -112,26 +120,23 @@ impl RuleFiles {
             .rules_dir
             .as_deref()
             .map_or_else(|| home.root().join("rules"), |dir| home.expand(dir));
-        let read = |name: &str| -> Result<Option<String>> {
-            let path = dir.join(name);
-            match std::fs::read_to_string(&path) {
-                Ok(text) => Ok(Some(text)),
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
-                Err(error) => Err(error).with_context(|| format!("reading {}", path.display())),
-            }
+        let read = |name: &str| read_file(&dir, name);
+        let managed = read_managed(&dir)?;
+        let own = |name: &str| -> Result<Option<String>> {
+            Ok(read(name)?.filter(|text| !is_managed(&managed, name, text)))
         };
         let global = read("global.md")?;
-        let orchestrator = match read("orchestrator.md")? {
+        let orchestrator = match own("orchestrator.md")? {
             Some(text) => text,
             None => read("root.md")?.unwrap_or_else(|| ORCHESTRATOR_RULES.to_owned()),
         };
-        let worker = match read("worker.md")? {
+        let worker = match own("worker.md")? {
             Some(text) => text,
             None => read("child.md")?.unwrap_or_else(|| WORKER_RULES.to_owned()),
         };
-        let lead = read("lead.md")?.unwrap_or_else(|| LEAD_RULES.to_owned());
-        let reviewer = read("reviewer.md")?.unwrap_or_else(|| REVIEWER_RULES.to_owned());
-        let explorer = read("explorer.md")?.unwrap_or_else(|| EXPLORER_RULES.to_owned());
+        let lead = own("lead.md")?.unwrap_or_else(|| LEAD_RULES.to_owned());
+        let reviewer = own("reviewer.md")?.unwrap_or_else(|| REVIEWER_RULES.to_owned());
+        let explorer = own("explorer.md")?.unwrap_or_else(|| EXPLORER_RULES.to_owned());
         let mut projects = Vec::new();
         for name in config.projects.keys() {
             if let Some(text) = read(&format!("{name}.md"))? {
@@ -159,6 +164,7 @@ impl RuleFiles {
             address: address.to_owned(),
             projects,
             added: added.to_vec(),
+            managed,
             hash: format!("{:016x}", fnv1a(all.as_bytes())),
         })
     }
@@ -169,22 +175,41 @@ impl RuleFiles {
         &self.dir
     }
 
-    /// What the rules folder lacks or has stale: the built-in role files that are missing and `added.md` when it differs from
-    /// the rules added with `rule_add`. Empty when the folder is as [`RuleFiles::render`]'s pointer says.
+    /// What the rules folder lacks or has stale: the built-in role files that are missing or are older copies headwork
+    /// wrote itself, and `added.md` when it differs from the rules added with `rule_add`. A role file edited by hand is
+    /// an override and is not listed (see [`RuleFiles::overrides`]). Empty when the folder is as [`RuleFiles::render`]'s
+    /// pointer says.
     #[must_use]
     pub fn folder_problems(&self) -> Vec<String> {
         self.folder_wanted()
             .into_iter()
-            .filter(|(name, text, replace)| {
+            .filter(|(name, text, role)| {
                 let current = std::fs::read_to_string(self.dir.join(name)).ok();
-                current.is_none_or(|found| *replace && found != *text)
+                current.is_none_or(|found| {
+                    found != *text && (!*role || is_managed(&self.managed, name, &found))
+                })
             })
             .map(|(name, _, _)| name.to_owned())
             .collect()
     }
 
-    /// Writes what [`RuleFiles::folder_problems`] lists: missing role files (never overwriting an override) and a current
-    /// `added.md`. Returns the names written.
+    /// The role files in the rules folder that were edited by hand and differ from the built-in, so they shadow it.
+    #[must_use]
+    pub fn overrides(&self) -> Vec<String> {
+        self.folder_wanted()
+            .into_iter()
+            .filter(|(_, _, role)| *role)
+            .filter(|(name, text, _)| {
+                std::fs::read_to_string(self.dir.join(name))
+                    .is_ok_and(|found| found != *text && !is_managed(&self.managed, name, &found))
+            })
+            .map(|(name, _, _)| name.to_owned())
+            .collect()
+    }
+
+    /// Writes what [`RuleFiles::folder_problems`] lists: missing role files, role files that are still the copy headwork
+    /// wrote (never overwriting an override) and a current `added.md`; the hash of each role file written is recorded
+    /// in [`MANAGED_FILE`]. Returns the names written.
     ///
     /// # Errors
     ///
@@ -196,23 +221,41 @@ impl RuleFiles {
         }
         std::fs::create_dir_all(&self.dir)
             .with_context(|| format!("creating {}", self.dir.display()))?;
-        for (name, text, _) in self.folder_wanted() {
+        let mut managed = self.managed.clone();
+        for (name, text, role) in self.folder_wanted() {
             if problems.iter().any(|problem| problem == name) {
                 let path = self.dir.join(name);
-                std::fs::write(&path, text)
+                std::fs::write(&path, &text)
                     .with_context(|| format!("writing {}", path.display()))?;
+                if role {
+                    managed.insert(name.to_owned(), hash_of(&text));
+                }
             }
         }
+        let lines = managed
+            .iter()
+            .fold(String::new(), |mut lines, (name, hash)| {
+                lines.extend([
+                    name.as_str(),
+                    " ",
+                    hash.as_str(),
+                    "
+",
+                ]);
+                lines
+            });
+        let path = self.dir.join(MANAGED_FILE);
+        std::fs::write(&path, lines).with_context(|| format!("writing {}", path.display()))?;
         Ok(problems)
     }
 
     fn folder_wanted(&self) -> Vec<(&'static str, String, bool)> {
         let mut wanted = vec![
-            ("orchestrator.md", self.orchestrator.clone(), false),
-            ("worker.md", self.worker.clone(), false),
-            ("lead.md", self.lead.clone(), false),
-            ("reviewer.md", self.reviewer.clone(), false),
-            ("explorer.md", self.explorer.clone(), false),
+            ("orchestrator.md", ORCHESTRATOR_RULES.to_owned(), true),
+            ("worker.md", WORKER_RULES.to_owned(), true),
+            ("lead.md", LEAD_RULES.to_owned(), true),
+            ("reviewer.md", REVIEWER_RULES.to_owned(), true),
+            ("explorer.md", EXPLORER_RULES.to_owned(), true),
         ];
         let added: Vec<String> = self
             .added
@@ -221,8 +264,17 @@ impl RuleFiles {
             .collect();
         wanted.push((
             "added.md",
-            format!("## Rules added with rule_add\n\n{}\n", added.join("\n")),
-            true,
+            format!(
+                "## Rules added with rule_add
+
+{}
+",
+                added.join(
+                    "
+"
+                )
+            ),
+            false,
         ));
         if self.added.is_empty() {
             wanted.pop();
@@ -514,6 +566,32 @@ pub fn fnv1a(bytes: &[u8]) -> u64 {
     bytes.iter().fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
         (hash ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3)
     })
+}
+
+fn read_file(dir: &Path, name: &str) -> Result<Option<String>> {
+    let path = dir.join(name);
+    match std::fs::read_to_string(&path) {
+        Ok(text) => Ok(Some(text)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error).with_context(|| format!("reading {}", path.display())),
+    }
+}
+
+fn read_managed(dir: &Path) -> Result<BTreeMap<String, String>> {
+    Ok(read_file(dir, MANAGED_FILE)?
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|line| line.split_once(' '))
+        .map(|(name, hash)| (name.to_owned(), hash.trim().to_owned()))
+        .collect())
+}
+
+fn hash_of(text: &str) -> String {
+    format!("{:016x}", fnv1a(text.as_bytes()))
+}
+
+fn is_managed(managed: &BTreeMap<String, String>, name: &str, text: &str) -> bool {
+    managed.get(name).is_some_and(|hash| *hash == hash_of(text))
 }
 
 /// A placeholder as the rules files spell it: `{name}`.

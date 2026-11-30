@@ -2602,7 +2602,7 @@ fn with_leads_enabled_a_spawned_task_is_a_lead_and_without_it_plain() {
 
 #[test]
 fn a_lead_may_not_finish_while_a_part_is_not_closed() {
-    let mut w = world(LEADS, false);
+    let mut w = world_flagged(LEADS, "", false, "task", CloseMode::Confirm, None);
     w.start();
     w.post("SendMessage", &json!({}));
     let part = w.part("review");
@@ -2656,7 +2656,7 @@ fn give_close_go(w: &mut World, answer: &str) {
 
 #[test]
 fn a_lead_closes_only_after_the_users_go_unless_ask_before_close_is_off() {
-    let mut w = world(LEADS, false);
+    let mut w = world_flagged(LEADS, "", false, "task", CloseMode::Confirm, None);
     w.start();
     w.post("SendMessage", &json!({}));
     let identity = worker_identity(&w);
@@ -2730,11 +2730,12 @@ fn an_unclean_auto_lead_still_waits_for_the_users_go() {
     let mut w = world(LEADS, false);
     w.start();
     w.post("SendMessage", &json!({}));
+    w.prs.set("sand", pr(PrState::Open));
     let identity = worker_identity(&w);
     let (is_error, text) = w.tool(
         identity.clone(),
         "done",
-        &json!({ "summary": "no pull request" }),
+        &json!({ "summary": "unmerged pull request" }),
     );
     assert!(
         is_error && text.contains("lead-close-unasked"),
@@ -2799,6 +2800,123 @@ fn a_merged_auto_lead_is_clean_until_something_is_left_open() {
         )
         .unwrap();
     assert!(!clean_now(&broken), "its planned review never ran");
+}
+
+fn clean_unmerged(w: &World) -> bool {
+    let task = w.store.task(w.task.id).unwrap();
+    headwork::ops::close::is_clean(&w.store, &w.config, &task, false).unwrap()
+}
+
+fn record_pr(w: &mut World) {
+    let pr = headwork_store::NewPr {
+        repo: "o/r".to_owned(),
+        number: 1,
+        url: "https://github.com/o/r/pull/1".to_owned(),
+    };
+    w.store
+        .record_report(w.task.id, "s", "review", "pr", &[], Some(&pr))
+        .unwrap();
+}
+
+#[test]
+fn a_task_without_a_pull_request_is_clean_once_its_report_reached_its_parent() {
+    let mut w = world(LEADS, false);
+    w.start();
+    assert!(!clean_unmerged(&w), "no report yet");
+    w.post("SendMessage", &json!({}));
+    assert!(clean_unmerged(&w), "report sent, no pull request");
+}
+
+#[test]
+fn a_task_without_a_pull_request_stays_unclean_while_something_is_left() {
+    let mut keep = world(LEADS, true);
+    keep.post("SendMessage", &json!({}));
+    assert!(!clean_unmerged(&keep), "keep");
+    let mut kept = world(LEADS, false);
+    kept.post("SendMessage", &json!({}));
+    kept.store
+        .append_event(
+            Actor::Hook,
+            Some(kept.task.id),
+            None,
+            "close-kept",
+            &json!({}),
+        )
+        .unwrap();
+    assert!(!clean_unmerged(&kept), "close-kept");
+    let mut asking = world(LEADS, false);
+    asking.start();
+    asking.post("SendMessage", &json!({}));
+    asking.pre(
+        "AskUserQuestion",
+        &ask_input(&["Which engine?", "Another"], "Pick"),
+    );
+    assert!(!clean_unmerged(&asking), "a waiting ask");
+    let mut parted = world(LEADS, false);
+    parted.start();
+    parted.post("SendMessage", &json!({}));
+    let _part = parted.part("review");
+    assert!(!clean_unmerged(&parted), "a live part");
+    let mut unmerged = world(LEADS, false);
+    unmerged.start();
+    unmerged.post("SendMessage", &json!({}));
+    record_pr(&mut unmerged);
+    assert!(!clean_unmerged(&unmerged), "an unmerged pull request");
+    assert!(clean_now(&unmerged), "the same pull request merged");
+}
+
+#[test]
+fn a_task_with_a_running_job_is_unclean_whatever_else_holds() {
+    let mut w = world(LEADS, false);
+    w.start();
+    w.post("SendMessage", &json!({}));
+    assert!(clean_unmerged(&w), "nothing runs");
+    let argv = ["render".to_owned()];
+    w.store
+        .register_job(
+            &headwork_store::NewJob {
+                task_id: Some(w.task.id),
+                session_id: None,
+                project: "demo",
+                label: "render",
+                park_policy: headwork_core::config::ParkPolicy::Rerun,
+                argv: &argv,
+                cwd: "S:/w",
+                pid: None,
+                identity: None,
+                checkpoint_path: None,
+                gate: None,
+                restart: true,
+                log_path: "S:/w/render.log",
+            },
+            Actor::Worker,
+        )
+        .unwrap();
+    assert!(!clean_unmerged(&w), "a running job");
+    assert!(!clean_now(&w), "a running job, merged");
+}
+
+#[test]
+fn a_merged_task_whose_newest_review_was_cancelled_is_clean_but_a_failed_one_is_not() {
+    let mut w = world_flagged(REVIEWS, "", false, "task", CloseMode::AutoWhenClean, None);
+    w.start();
+    let review = w
+        .store
+        .request_review(w.task.id, "code", Level::Light, "", Actor::User)
+        .unwrap();
+    let db = rusqlite::Connection::open(w.home.store_path()).unwrap();
+    db.execute(
+        "UPDATE reviews SET state = 'cancelled' WHERE id = ?1",
+        [review.id],
+    )
+    .unwrap();
+    assert!(clean_now(&w), "cancelled review of a merged task");
+    db.execute(
+        "UPDATE reviews SET state = 'failed' WHERE id = ?1",
+        [review.id],
+    )
+    .unwrap();
+    assert!(!clean_now(&w), "failed review");
 }
 
 #[test]
@@ -2966,7 +3084,7 @@ fn a_silent_lead_closes_without_the_users_go() {
 
 #[test]
 fn a_leads_own_headwork_close_waits_for_the_users_go() {
-    let mut w = world(LEADS, false);
+    let mut w = world_flagged(LEADS, "", false, "task", CloseMode::Confirm, None);
     w.start();
     w.post("SendMessage", &json!({}));
     let env = Env {
