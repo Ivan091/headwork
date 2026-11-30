@@ -434,6 +434,11 @@ pub struct WatchConfig {
     /// Minutes an `in_review` session may sit idle at its prompt (no hook event, no tool in flight, unchanged screen,
     /// nothing running) before it gives up its worker slot; 0 never frees it.
     pub idle_free_review_min: u32,
+    /// Minutes a `working` session may sit quiet with nothing pending (no ask, job, part, background work, shell or open
+    /// pull request) before the tick frees its worker slot and tells the orchestrator to park the task as a backlog
+    /// item; 0 turns it off. A session is judged quiet only after `stuck_after_min`, so the effective wait is the larger of
+    /// the two.
+    pub idle_park_working_min: u32,
     /// More live sessions than this raise the standing finding `many-sessions`; 0 turns it off. It refuses nothing.
     pub many_sessions: u32,
     /// Seconds a spawning task may take to report `SessionStart` before it counts as failed.
@@ -471,6 +476,7 @@ impl Default for WatchConfig {
             stuck_after_min: 30,
             idle_free_merged_min: 30,
             idle_free_review_min: 60,
+            idle_park_working_min: 120,
             many_sessions: 20,
             spawn_timeout_s: 120,
             ask_remind_min: 120,

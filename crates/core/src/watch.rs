@@ -23,6 +23,9 @@ pub struct Limits {
     pub idle_free_merged: Option<u64>,
     /// Seconds an `in_review` session may sit idle before it gives up its slot; `None` never frees it.
     pub idle_free_review: Option<u64>,
+    /// Seconds a `working` session may sit quiet with nothing pending before the task is to be parked as a backlog item
+    /// and its slot is freed; `None` never parks it.
+    pub idle_park_working: Option<u64>,
     /// Seconds a spawning task may take to report `SessionStart`.
     pub spawn_timeout: u64,
     /// Seconds an ask may wait before each reminder.
@@ -76,6 +79,7 @@ impl Limits {
             stuck_after: minutes(watch.stuck_after_min),
             idle_free_merged: optional(watch.idle_free_merged_min),
             idle_free_review: optional(watch.idle_free_review_min),
+            idle_park_working: optional(watch.idle_park_working_min),
             spawn_timeout: u64::from(watch.spawn_timeout_s),
             ask_remind: minutes(watch.ask_remind_min),
             merged_grace: minutes(watch.merged_grace_min),
@@ -184,6 +188,27 @@ pub const fn stuck_after(
     match screen_unchanged {
         Some(true) => Stuck::Yes,
         Some(false) | None => Stuck::Sample,
+    }
+}
+
+/// Seconds a `working` session may sit quiet with nothing pending before it is parked as a backlog item; `None` when
+/// the state never parks (or the limit is off).
+#[must_use]
+pub const fn idle_park_after(state: TaskState, limits: &Limits) -> Option<u64> {
+    match state {
+        TaskState::Working => limits.idle_park_working,
+        TaskState::Queued
+        | TaskState::Spawning
+        | TaskState::NeedsUser
+        | TaskState::InReview
+        | TaskState::Merged
+        | TaskState::Closing
+        | TaskState::Parking
+        | TaskState::Closed
+        | TaskState::Dropped
+        | TaskState::Failed
+        | TaskState::Interrupted
+        | TaskState::Parked => None,
     }
 }
 
@@ -393,6 +418,7 @@ mod tests {
         stuck_after: 60,
         idle_free_merged: Some(120),
         idle_free_review: None,
+        idle_park_working: None,
         spawn_timeout: 120,
         ask_remind: 600,
         merged_grace: 300,
@@ -462,6 +488,21 @@ Is this a project you created or one you trust?
                 "{idle:?} {tool} {same:?} {after}"
             );
         }
+    }
+
+    #[test]
+    fn only_working_parks_and_a_zero_limit_is_off() {
+        let limits = Limits::from_config(&WatchConfig::default());
+        assert_eq!(limits.idle_park_working, Some(7200), "default 120 min");
+        for state in TaskState::ALL {
+            let expected = (*state == TaskState::Working).then_some(7200);
+            assert_eq!(idle_park_after(*state, &limits), expected, "{state}");
+        }
+        let off = WatchConfig {
+            idle_park_working_min: 0,
+            ..WatchConfig::default()
+        };
+        assert_eq!(Limits::from_config(&off).idle_park_working, None, "off");
     }
 
     #[test]

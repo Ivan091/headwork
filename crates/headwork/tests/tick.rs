@@ -95,6 +95,7 @@ const fn roomy_limits() -> Limits {
         stuck_after: 3600,
         idle_free_merged: Some(3600),
         idle_free_review: Some(3600),
+        idle_park_working: None,
         spawn_timeout: 120,
         ask_remind: 7200,
         merged_grace: 600,
@@ -1600,6 +1601,7 @@ fn session_event(w: &World, task: &Task, session: &str, kind: &str) {
 fn a_changed_screen_and_a_rules_injected_event_do_not_clear_a_stuck_finding() {
     let mut w = world();
     w.limits.stuck_after = 0;
+    w.limits.idle_park_working = Some(7200);
     let (task, session) = working(&mut w, "sand");
     let surface = stuck_surface(&w, &session);
     run_tick(&mut w);
@@ -2319,6 +2321,146 @@ fn a_task_whose_dependency_has_not_merged_names_the_pull_request_it_waits_on() {
         ),
         "{:?}",
         w.host.calls()
+    );
+}
+
+fn park_world(park: Option<u64>) -> World {
+    let mut w = world_with(false, 1);
+    w.limits.stuck_after = 0;
+    w.limits.idle_park_working = park;
+    w
+}
+
+fn stuck_standing(report: &TickReport) -> bool {
+    rules(report).contains(&(FindingId::Stuck, Status::Standing))
+}
+
+fn idle_slot_standing(report: &TickReport) -> bool {
+    rules(report).contains(&(FindingId::IdleSlot, Status::Standing))
+}
+
+#[test]
+fn a_quiet_working_task_with_nothing_pending_is_parked_as_backlog_and_frees_its_slot() {
+    let mut w = park_world(Some(0));
+    let (task, session) = working(&mut w, "sand");
+    let queued = spawn_task(&mut w, "snow");
+    assert_eq!(state(&w, &queued), TaskState::Queued, "the project is full");
+    run_tick(&mut w);
+    let report = run_tick(&mut w);
+    assert!(idle_slot_standing(&report), "{:?}", report.lines);
+    assert!(!stuck_standing(&report), "idle-slot takes over");
+    assert!(idle_marked(&w, &session), "its slot is freed");
+    assert_eq!(state(&w, &task), TaskState::Working, "nothing was closed");
+    assert_ne!(
+        state(&w, &queued),
+        TaskState::Queued,
+        "the queued task took the slot"
+    );
+    assert!(
+        notified(
+            &w,
+            "demo-sand has sat idle at its prompt for 0 min with nothing pending: park it as backlog"
+        ),
+        "{:?}",
+        w.host.calls()
+    );
+    let line = report
+        .lines
+        .iter()
+        .find(|line| line.rule == FindingId::IdleSlot)
+        .unwrap();
+    let detail: serde_json::Value = serde_json::from_str(&line.detail).unwrap();
+    assert_eq!(detail["state"], "working", "{detail}");
+}
+
+#[test]
+fn a_working_task_quiet_past_the_stuck_limit_but_not_the_park_limit_is_only_stuck() {
+    let mut w = park_world(Some(3600));
+    let (_, session) = working(&mut w, "sand");
+    run_tick(&mut w);
+    let report = run_tick(&mut w);
+    assert!(stuck_standing(&report), "{:?}", report.lines);
+    assert!(!idle_slot_standing(&report), "{:?}", report.lines);
+    assert!(!idle_marked(&w, &session), "not marked yet");
+}
+
+#[test]
+fn a_working_task_is_not_parked_while_a_limit_is_off_or_a_pull_request_is_open() {
+    let mut w = park_world(None);
+    let (task, session) = working(&mut w, "sand");
+    for _ in 0..3 {
+        let report = run_tick(&mut w);
+        assert!(!idle_slot_standing(&report), "limit off");
+    }
+    assert!(!idle_marked(&w, &session), "limit off");
+    w.limits.idle_park_working = Some(0);
+    w.store
+        .record_pr(
+            task.id,
+            &PrSeen {
+                repo: "acme/demo",
+                number: 7,
+                url: "https://github.com/acme/demo/pull/7",
+                state: "open",
+            },
+            Actor::Worker,
+        )
+        .unwrap();
+    let mut last = run_tick(&mut w);
+    for _ in 0..2 {
+        last = run_tick(&mut w);
+    }
+    assert!(
+        !idle_marked(&w, &session),
+        "an open pull request is pending"
+    );
+    assert!(!idle_slot_standing(&last), "{:?}", last.lines);
+    assert_eq!(
+        stuck_word(&last, "demo-sand"),
+        "pr-open",
+        "{:?}",
+        last.lines
+    );
+}
+
+#[test]
+fn a_working_task_with_a_running_shell_is_not_parked() {
+    let mut w = park_world(Some(0));
+    let (_, session) = working(&mut w, "sand");
+    let launcher = sleeper();
+    let pid = launcher.id();
+    w.children.push(launcher);
+    w.store
+        .session_launched(&session, pid, headwork::ops::waiting::FAKE_CLAUDE, "job")
+        .unwrap();
+    w.slots.set_shell(true);
+    let mut last = run_tick(&mut w);
+    for _ in 0..2 {
+        last = run_tick(&mut w);
+    }
+    assert!(!idle_marked(&w, &session), "a shell runs");
+    assert!(!idle_slot_standing(&last), "{:?}", last.lines);
+    assert!(stuck_standing(&last), "{:?}", last.lines);
+}
+
+#[test]
+fn a_parked_working_session_takes_its_slot_back_on_its_next_hook_event() {
+    let mut w = park_world(Some(60));
+    let (_, session) = working(&mut w, "sand");
+    let db = rusqlite::Connection::open(w.home.store_path()).unwrap();
+    db.execute(
+        "UPDATE sessions SET last_event_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-2 hours') WHERE id = ?1",
+        [&session],
+    )
+    .unwrap();
+    run_tick(&mut w);
+    run_tick(&mut w);
+    assert!(idle_marked(&w, &session), "parked");
+    w.store.touch_session(&session).unwrap();
+    run_tick(&mut w);
+    assert!(
+        !idle_marked(&w, &session),
+        "a hook event reset its idle age"
     );
 }
 
