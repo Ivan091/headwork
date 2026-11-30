@@ -239,6 +239,37 @@ pub fn trust_prompt(screen: &str) -> bool {
         .any(|line| screen.contains(line) && (*line != "yes, proceed" || screen.contains("trust")))
 }
 
+/// Lines that show Claude Code mid-turn or in a dialog that waits on the user, lower case.
+const BUSY_SCREEN_LINES: [&str; 5] = [
+    "esc to interrupt",
+    "enter to select",
+    "esc to cancel",
+    "do you want to",
+    "enter to confirm",
+];
+
+/// Whether a screen shows Claude Code at its idle prompt.
+///
+/// That is an empty input line (`>` or `❯`, inside a box border or not) with no turn running and no dialog open, so a
+/// line typed into the pane starts a new turn and lands in no draft.
+#[must_use]
+pub fn idle_prompt(screen: &str) -> bool {
+    let lower = screen.to_lowercase();
+    if trust_prompt(screen) || BUSY_SCREEN_LINES.iter().any(|line| lower.contains(line)) {
+        return false;
+    }
+    screen.lines().any(|line| {
+        let line = line
+            .trim()
+            .trim_start_matches('│')
+            .trim_end_matches('│')
+            .trim();
+        line.strip_prefix('>')
+            .or_else(|| line.strip_prefix('❯'))
+            .is_some_and(|rest| rest.trim().is_empty())
+    })
+}
+
 /// How a merged task's session has behaved since the merge.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MergedSession {

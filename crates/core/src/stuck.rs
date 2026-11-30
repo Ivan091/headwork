@@ -35,6 +35,10 @@ pub struct StuckFacts {
     pub merged_pr: Option<i64>,
     /// The name of the task whose pull request this task still waits to be merged.
     pub waits_on: Option<String>,
+    /// A job of the task that ended while the session sat quiet: its id and whether it failed.
+    pub ended_job: Option<(i64, bool)>,
+    /// The name of the task this task depended on, when its pull request merged while the session sat quiet.
+    pub merged_dependency: Option<String>,
 }
 
 /// Why a session sits quiet.
@@ -67,8 +71,17 @@ pub enum StuckCause {
     ReviewFailed(i64),
     /// A pull request merged.
     PrMerged(i64),
+    /// A job of the task ended while the session sat quiet.
+    JobEnded {
+        /// The job.
+        job: i64,
+        /// Whether it failed.
+        failed: bool,
+    },
     /// The task waits on another task's pull request.
     DependencyPr(String),
+    /// The pull request of the task this task depended on merged while the session sat quiet.
+    DependencyMerged(String),
     /// Nothing pending explains it.
     NothingPending,
 }
@@ -87,6 +100,9 @@ pub struct StuckVerdict {
     /// The word of the actionable cause the user was last told of, kept so a cause that flips back is not told again.
     #[serde(default)]
     pub told: Option<String>,
+    /// The words of the causes the tick already nudged the session about (or logged `would-nudge` for) in this episode.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub nudged: Vec<String>,
 }
 
 impl StuckVerdict {
@@ -98,8 +114,8 @@ impl StuckVerdict {
 }
 
 impl StuckCause {
-    /// Picks the cause in order: an open ask, a job or background wait, the review, a live part, the pull request, a
-    /// dependency.
+    /// Picks the cause in order: an open ask, a job or background wait, the review, a live part, the pull request, a job
+    /// that ended, a dependency that merged, a dependency still waited on.
     #[must_use]
     pub fn of(facts: &StuckFacts) -> Self {
         if let Some((ask, waiting_s)) = facts.open_ask {
@@ -122,6 +138,12 @@ impl StuckCause {
         }
         if let Some(number) = facts.merged_pr {
             return Self::PrMerged(number);
+        }
+        if let Some((job, failed)) = facts.ended_job {
+            return Self::JobEnded { job, failed };
+        }
+        if let Some(name) = &facts.merged_dependency {
+            return Self::DependencyMerged(name.clone());
         }
         if let Some(name) = &facts.waits_on {
             return Self::DependencyPr(name.clone());
@@ -178,7 +200,9 @@ impl StuckCause {
             Self::ReviewFinished(_) => "review-finished",
             Self::ReviewFailed(_) => "review-failed",
             Self::PrMerged(_) => "pr-merged",
+            Self::JobEnded { .. } => "job-ended",
             Self::DependencyPr(_) => "dependency-pr",
+            Self::DependencyMerged(_) => "dependency-merged",
             Self::NothingPending => "nothing-pending",
         }
     }
@@ -231,6 +255,17 @@ impl StuckCause {
                 format!("PR #{number} merged"),
                 "report and close".to_owned(),
             ),
+            Self::JobEnded { job, failed } => (
+                format!(
+                    "job {job} ended ({})",
+                    if *failed { "failed" } else { "done" }
+                ),
+                "read its log and carry on".to_owned(),
+            ),
+            Self::DependencyMerged(name) => (
+                format!("{name} merged"),
+                "rebase onto the default branch and push with --force-with-lease".to_owned(),
+            ),
             Self::DependencyPr(name) => (
                 format!("waits on the pull request of {name}"),
                 format!("wait for {name} to merge, then rebase"),
@@ -246,7 +281,43 @@ impl StuckCause {
             next_action,
             informational: self.informational(),
             told: None,
+            nudged: Vec::new(),
         }
+    }
+
+    /// The line the tick types into a quiet lead's pane when the cause is one the lead can act on now; none for a cause
+    /// that only waits, that the lead cannot resolve, or whose reason is unknown.
+    #[must_use]
+    pub fn nudge(&self) -> Option<String> {
+        let line = match self {
+            Self::ReviewFinished(id) => {
+                format!("review {id} finished: read its result, then report and call done")
+            }
+            Self::ReviewFailed(id) => format!(
+                "review {id} failed and was cancelled: request a new review with review_start, or report without one"
+            ),
+            Self::ReviewFindingsWait(id) => format!(
+                "your reviewer waits on your answers to review {id}: fix or dispute the findings, then call review_resolve"
+            ),
+            Self::PrMerged(number) => format!("PR #{number} merged: report and call done"),
+            Self::JobEnded { job, failed } => format!(
+                "job {job} ended ({}): read its log with job_status and carry on",
+                if *failed { "failed" } else { "done" }
+            ),
+            Self::DependencyMerged(name) => format!(
+                "{name} merged: rebase onto the default branch (git fetch, git rebase) and push with --force-with-lease"
+            ),
+            Self::OpenAsk { .. }
+            | Self::OwnJob
+            | Self::BackgroundWait
+            | Self::LivePart
+            | Self::ReviewerWaitsOnLead(_)
+            | Self::ReviewRunning(_)
+            | Self::ReviewNeverStarted(_)
+            | Self::DependencyPr(_)
+            | Self::NothingPending => return None,
+        };
+        Some(format!("headwork: {line}."))
     }
 }
 
