@@ -513,6 +513,27 @@ on. When the review cannot move, the tick error `review-asking:<id>` is recorded
 states `asking` and the trigger `answer` remain only for this; nothing new enters `asking`. The resolutions `asked`,
 `user-kept` and `user-dropped` stay readable for old rows.
 
+## 17. What holds a lead after its review (2026-11-30, #301)
+
+Two review states held merged leads open (`notes/stuck-agents-analysis-2026-11-30.md`, P6): a reviewer part that
+finished its review but never called `done`, so the lead's `done` refused `lead-parts-live`, and a review left
+`requested` that never started, so it refused `review-open`. The tick stage `reviews` (`ops/review_leftovers.rs`)
+resolves both on every tick, whatever `[hooks] enforce` says, as it handles a dead part:
+
+- A `done` review whose reviewer part is not over 10 minutes after `finished_at`: the part is dropped and closed
+  (`close_dropped_part`), the applied finding `review-part-closed` is logged on the lead and the lead's pane is told.
+  Which part states qualify is `closes_finished_part` in `headwork_core::review`: every state but queued, spawning,
+  parking, parked, closing and closed, so a `failed` or `dropped` part is closed too.
+- A `requested` review with no part, requested 30 minutes ago or more, follows `unstarted_step`: cancelled when the
+  lead is `merged`, or a recorded pull request of it merged and none is open; started with the automatic start
+  (committed `HEAD`, as at `report review`) when the lead is `in_review`; left alone in every other state, since a
+  `working` lead may still be fixing CI or feedback, and a lead that is over cancels the review as it closes. Each
+  logs the applied finding `review-never-started` (detail `started` or `cancelled`) and tells the lead. A start that
+  fails records the tick error and is tried again on the next tick; once the review was requested 60 minutes ago, a
+  failing start cancels it.
+
+A review the stage cannot handle records the tick error `review-leftovers:<id>` and is tried again on the next tick.
+
 ## Deferred
 
 `command` and `gate` nodes; reviews that a project requires before merge; reviews of another project's task; the Claude Code Workflow tool as the engine, set aside
