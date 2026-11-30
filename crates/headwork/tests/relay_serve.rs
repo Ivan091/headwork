@@ -3,7 +3,6 @@
 
 #![expect(
     clippy::unwrap_used,
-    clippy::expect_used,
     reason = "tests fail loudly on an unexpected error"
 )]
 
@@ -70,7 +69,7 @@ fn relay_orders_reply_then_notice_and_hides_the_probe() {
         .map(|line| {
             line.get("id").map_or_else(
                 || line["method"].as_str().unwrap().to_owned(),
-                |id| id.to_string(),
+                ToString::to_string,
             )
         })
         .collect();
