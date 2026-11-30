@@ -10,9 +10,9 @@
 use headwork_core::backlog::{
     BacklogActor as A, BacklogDate, BacklogStatus, Block, BlockReason as R, BranchProgress,
     ChildDep, EpicChild, EpicFacts, EpicLimits, EpicStep, GateRun, IntegrationFacts,
-    IntegrationStartFacts, LinkEffect, MergeChecks, MergeFacts, MoveFacts, MoveKind, MoveRefusal, MoveVia,
-    ReplanTrigger, ReturnTo, Start, Target, becomes_integration, branch_section, early_ready,
-    epic_branch_name, epic_step, gate_passed, holds_writes_line, integration_brief,
+    IntegrationStartFacts, LinkEffect, MergeChecks, MergeFacts, MoveFacts, MoveKind, MoveRefusal,
+    MoveVia, ReplanTrigger, ReturnTo, Start, Target, becomes_integration, branch_section,
+    early_ready, epic_branch_name, epic_step, gate_passed, holds_writes_line, integration_brief,
     integration_start_hold, integration_text, merge_hold, transition,
 };
 use headwork_core::wait::{CheckBucket, CheckFact};

@@ -1282,7 +1282,8 @@ fn integrating_now_takes_the_place_of_a_cancelled_integration_child_and_needs_no
     let (ep, _) = shippable(&mut db);
     let old = child(&mut db, ep, "Old integration", "code", &[]);
     db.set_integration_item(ep, old).unwrap();
-    assert!(refusal(integrate(&mut db, ep)).contains("integration child"));
+    db.move_backlog_item(old, &claimed_start()).unwrap();
+    assert!(refusal(integrate(&mut db, ep)).contains("it started or is done"));
     let cancel = BacklogMove::new(Target::Cancelled, BacklogActor::User, Actor::User, true);
     db.move_backlog_item(old, &cancel).unwrap();
     let shipped = integrate(&mut db, ep).unwrap();
@@ -1448,15 +1449,6 @@ fn an_item_in_progress_on_a_default_branch_task_cannot_join_an_epic_with_a_branc
         join(&mut db, waiting, branched).is_ok(),
         "an item not started joins"
     );
-}
-
-fn integrate_plan() -> ItemPlan {
-    ItemPlan {
-        brief: Some("Goal: integrate".to_owned()),
-        task_kind: Some("code".to_owned()),
-        review: Some(1),
-        ..ItemPlan::default()
-    }
 }
 
 #[test]
