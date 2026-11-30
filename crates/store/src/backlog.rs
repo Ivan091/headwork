@@ -205,6 +205,8 @@ pub struct BacklogEdit {
     pub plan: ItemPlan,
     /// The new night flag.
     pub night_ok: Option<bool>,
+    /// The new epic; `Some(None)` takes the item out of its epic.
+    pub parent: Option<Option<i64>>,
 }
 
 /// What an import did, or would do.
@@ -1047,6 +1049,81 @@ pub(crate) fn add_shaped(
     Ok(item)
 }
 
+/// Moves `current` into epic `parent` (or out of its epic) after the guards, and moves the `epic_id` of its task along when that
+/// names the epic it leaves (an explorer's; a part's task has none).
+fn reparent(
+    tx: &Transaction<'_>,
+    current: &BacklogItem,
+    parent: Option<i64>,
+    by: Actor,
+) -> Result<(), StoreError> {
+    let id = current.id;
+    if current.parent == parent {
+        return Ok(());
+    }
+    if let Some(linked) = &current.task {
+        let based: i64 = tx.query_row(
+            "SELECT count(*) FROM task_bases WHERE task_id = ?1",
+            params![linked.id],
+            |row| row.get(0),
+        )?;
+        if based > 0 {
+            return Err(refused(
+                id,
+                format!(
+                    "its task {} already runs on a base recorded for an epic: it cannot move to another epic",
+                    linked.name
+                ),
+            ));
+        }
+    }
+    if let Some(old_epic) = current.parent
+        && let Some(row) = crate::integration::read_epic_branch(tx, old_epic)?
+    {
+        if row.integration_item == Some(id) || row.migration_item == Some(id) {
+            return Err(refused(
+                id,
+                format!(
+                    "it is the integration or migration child of epic #{old_epic}: it stays in it"
+                ),
+            ));
+        }
+        if let Some(integration) = row.integration_item
+            && load(tx, integration)?.deps.contains(&id)
+        {
+            remove_dependency(tx, integration, id, by, None)?;
+        }
+    }
+    if let Some(epic) = parent {
+        if epic == id {
+            return Err(refused(id, "an item cannot be its own epic".to_owned()));
+        }
+        let facts = load(tx, epic).map(|row| ParentFacts {
+            id: row.id,
+            kind: row.kind,
+            parent: row.parent,
+        })?;
+        check_parent(current.kind, Some(facts))
+            .map_err(|refusal| refused(id, refusal.to_string()))?;
+    }
+    tx.execute(
+        &format!("UPDATE backlog_items SET parent_id = ?2, updated_at = {NOW} WHERE id = ?1"),
+        params![id, parent],
+    )?;
+    if let (Some(linked), Some(old_epic)) = (&current.task, current.parent) {
+        tx.execute(
+            &format!(
+                "UPDATE tasks SET epic_id = ?3, updated_at = {NOW} WHERE id = ?1 AND epic_id = ?2"
+            ),
+            params![linked.id, old_epic, parent],
+        )?;
+    }
+    if let Some(epic) = parent {
+        crate::integration::hold_integration_child_for(tx, epic, id, by)?;
+    }
+    Ok(())
+}
+
 impl Store {
     /// Today's date on this machine's clock, the day an item is added or done.
     ///
@@ -1429,7 +1506,11 @@ impl Store {
         task: Option<TaskId>,
     ) -> Result<BacklogItem, StoreError> {
         let tx = self.conn.transaction()?;
-        let mut item = load(&tx, id)?.draft;
+        let current = load(&tx, id)?;
+        if let Some(parent) = edit.parent {
+            reparent(&tx, &current, parent, actor)?;
+        }
+        let mut item = current.draft;
         if let Some(text) = &edit.text {
             text.clone_into(&mut item.text);
         }

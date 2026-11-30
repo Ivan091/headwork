@@ -851,6 +851,12 @@ enum BacklogAction {
         /// Put the item on the night list (`on`) or take it off (`off`).
         #[arg(long, value_name = "on|off", value_parser = ["on", "off"])]
         night: Option<String>,
+        /// Make the item a child of epic <ID>.
+        #[arg(long, value_name = "ID", conflicts_with = "no_parent")]
+        parent: Option<i64>,
+        /// Take the item out of its epic.
+        #[arg(long)]
+        no_parent: bool,
         /// Print JSON instead of text.
         #[arg(long)]
         json: bool,
@@ -2218,6 +2224,8 @@ fn backlog_change_command(
             due,
             append,
             night,
+            parent,
+            no_parent,
             json,
         } => {
             let edit = headwork_store::BacklogEdit {
@@ -2231,6 +2239,11 @@ fn backlog_change_command(
                 added: None,
                 plan: headwork_store::ItemPlan::default(),
                 night_ok: night.map(|word| word == "on"),
+                parent: if no_parent {
+                    Some(None)
+                } else {
+                    parent.map(Some)
+                },
             };
             (act(&mut |env| list::edit(store, env, id, &edit))?, json)
         }

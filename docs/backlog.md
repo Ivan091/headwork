@@ -129,7 +129,7 @@ headwork backlog cancel <id> [--reason R]
 headwork backlog done <id> [--note N]
 headwork backlog reopen <id>
 headwork backlog retry <id>          # the dashboard's Retry: respawn an item blocked task_lost or partial (section 15)
-headwork backlog edit <id> [--text T] [--project P] [--section S|none] [--owner O] [--not-before D|none] [--due D|none] [--append T] [--night on|off]
+headwork backlog edit <id> [--text T] [--project P] [--section S|none] [--owner O] [--not-before D|none] [--due D|none] [--append T] [--night on|off] [--parent EPIC | --no-parent]
 headwork backlog import [--file P] [--dry-run] [--json]
 headwork backlog export [--file P] [--json]
 ```
@@ -1069,6 +1069,20 @@ afresh by the rules above. Section 14 is otherwise unchanged.
 | `task_bases` | per task: `epic_id`, `base_branch`, `dep_item` (the dependency it started on), `adds_migration`, `notified_base`, `created_at` |
 
 Store functions are in `crates/store/src/integration.rs`, the pure rules in `crates/core/src/backlog/integration.rs`.
+
+### Linking stages by hand
+
+An item joins an epic after it was added with `backlog edit <id> --parent <epic>` (MCP `backlog_edit` with `parent`; `0` or
+`--no-parent` leaves the epic). The guard is `backlog add --parent`'s ([`check_parent`]): the parent is an epic that has no
+parent, an epic takes none. An item that already has a task with a `task_bases` row is not re-parented. An item that joins
+an epic with an integration child holds it as a new open child.
+
+`spawn --backlog <id>` of a child of an integration epic (not `explore`) takes the runner's path: it creates the epic branch
+when none exists, records the task's base, and appends the `## Branch` section to the brief. A child blocked `depends` starts
+only when the runner would start it early (one code-done dependency, the rest done); any other open dependency refuses the
+start as before. `spawn --after <task>` between two children of one integration epic is refused: item dependencies order
+them (`backlog depend`). The epic branch is not synced with the default branch by a hand start. Decision:
+`docs/decisions/2026-11-30-epic-linking.md`.
 
 ### Risks accepted
 

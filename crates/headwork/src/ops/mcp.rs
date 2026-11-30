@@ -842,6 +842,7 @@ const TOOLS: &[ToolDef] = &[
                     "due": { "type": "string", "description": "YYYY-MM-DD, or `none` to clear it." },
                     "append": { "type": "string", "description": "A note line to add." },
                     "night_ok": { "type": "boolean", "description": "Put the item on the night list (true) or take it off (false)." },
+                    "parent": { "type": "integer", "description": "Make the item a child of this epic; 0 takes it out of its epic." },
                 }),
                 &["id"],
             )
@@ -2269,6 +2270,10 @@ impl<'a> Server<'a> {
             added: None,
             plan: headwork_store::ItemPlan::default(),
             night_ok: args.get("night_ok").and_then(Value::as_bool),
+            parent: args
+                .get("parent")
+                .and_then(Value::as_i64)
+                .map(|epic| (epic != 0).then_some(epic)),
         };
         to_text(&super::backlog::edit(
             self.store,
