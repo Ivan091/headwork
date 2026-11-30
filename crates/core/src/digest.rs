@@ -680,7 +680,10 @@ mod tests {
         assert_eq!(digest.decided.len(), 2, "{:?}", digest.decided);
         assert_eq!(
             digest.decided[0],
-            "Review 12 of demo-lead: findings 30, 31 kept by the reviewer; demo-lead fixes them (undo: backlog #293, `headwork review reopen`)"
+            concat!(
+                "Review 12 of demo-lead: findings 30, 31 kept by the reviewer; demo-lead fixes them ",
+                "(undo: backlog #293, `headwork review reopen`)"
+            )
         );
         assert_eq!(
             digest.decided[1],

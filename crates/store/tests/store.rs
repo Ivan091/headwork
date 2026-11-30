@@ -2852,7 +2852,11 @@ fn the_migration_files_are_numbered_by_their_place_in_the_list() {
     let mut files: Vec<String> = std::fs::read_dir(&dir)
         .unwrap()
         .map(|entry| entry.unwrap().file_name().into_string().unwrap())
-        .filter(|name| name.ends_with(".sql"))
+        .filter(|name| {
+            Path::new(name)
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("sql"))
+        })
         .collect();
     files.sort();
     assert_eq!(files.len(), MIGRATIONS.len(), "every file is listed once");

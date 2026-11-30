@@ -1618,16 +1618,16 @@ impl<'b> Run<'_, 'b> {
                     .kept
                     .iter()
                     .map(|finding| {
-                        match finding
+                        finding
                             .note
                             .as_deref()
                             .filter(|note| !note.trim().is_empty())
-                        {
-                            Some(note) => {
-                                format!("{} ({}; note: {note})", finding.id, finding.summary)
-                            }
-                            None => format!("{} ({})", finding.id, finding.summary),
-                        }
+                            .map_or_else(
+                                || format!("{} ({})", finding.id, finding.summary),
+                                |note| {
+                                    format!("{} ({}; note: {note})", finding.id, finding.summary)
+                                },
+                            )
                     })
                     .collect();
                 self.tell_lead(
