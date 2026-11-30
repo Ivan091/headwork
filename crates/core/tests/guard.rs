@@ -6,6 +6,7 @@ use headwork_core::guard::{
     DEFAULT_BRANCHES, Decision, EpicPr, GuardPath, Places, Scope, ToolCall, check_tool,
     repo_from_url,
 };
+use headwork_core::wait::WaitTarget;
 use headwork_core::{Role, RuleId, TaskState};
 
 const WORKTREE: &str = "S:/Code/me-sim/me-sim-sand";
@@ -1347,6 +1348,8 @@ fn stop_table() {
         user_present: false,
         review_requested: false,
         reviewer_busy: false,
+        waiting_on: None,
+        wait_running: false,
         last_message: Some("Done with step 3."),
     };
     let table: &[(StopFacts<'_>, Option<RuleId>, &str)] = &[
@@ -1472,6 +1475,8 @@ fn stop_while_waiting_on_background_work() {
         user_present: false,
         review_requested: false,
         reviewer_busy: false,
+        waiting_on: None,
+        wait_running: false,
         last_message: Some("The build runs in the background."),
     };
     assert_eq!(stop(waiting), None, "waiting on background work");
@@ -1510,6 +1515,8 @@ fn stop_while_a_job_runs() {
         user_present: false,
         review_requested: false,
         reviewer_busy: false,
+        waiting_on: None,
+        wait_running: false,
         last_message: Some("Training runs; I will look at the next checkpoint."),
     };
     assert_eq!(stop(waiting), None, "waiting on its own running job");
@@ -1520,6 +1527,232 @@ fn stop_while_a_job_runs() {
         }),
         Some(RuleId::StopPlainQuestion),
         "a running job does not excuse a plain question"
+    );
+}
+
+const PR_157: WaitTarget<'static> = WaitTarget::Pr {
+    number: 157,
+    url: "https://github.com/o/r/pull/157",
+};
+
+#[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one table of every unwatched stop case"
+)]
+fn stop_while_waiting_unwatched() {
+    let unwatched = StopFacts {
+        role: Role::Worker,
+        task: Some(TaskState::InReview),
+        blocked_in_row: 0,
+        asked: false,
+        messaged: false,
+        reported: false,
+        keep: false,
+        running_job: false,
+        waiting_background: false,
+        waiting_part: false,
+        user_present: false,
+        review_requested: false,
+        reviewer_busy: false,
+        waiting_on: Some(PR_157),
+        wait_running: false,
+        last_message: Some("The pull request waits for its checks."),
+    };
+    let table: &[(StopFacts<'_>, Option<RuleId>, &str)] = &[
+        (
+            unwatched,
+            Some(RuleId::StopWaitUnwatched),
+            "in review with an open pull request",
+        ),
+        (
+            StopFacts {
+                task: Some(TaskState::Working),
+                ..unwatched
+            },
+            Some(RuleId::StopWaitUnwatched),
+            "working with an open pull request",
+        ),
+        (
+            StopFacts {
+                task: Some(TaskState::Merged),
+                ..unwatched
+            },
+            Some(RuleId::StopWaitUnwatched),
+            "merged state",
+        ),
+        (
+            StopFacts {
+                task: Some(TaskState::Working),
+                running_job: true,
+                waiting_on: Some(WaitTarget::Job(4)),
+                ..unwatched
+            },
+            Some(RuleId::StopWaitUnwatched),
+            "a running job no longer excuses a stop without a wait",
+        ),
+        (
+            StopFacts {
+                waiting_on: Some(WaitTarget::Review(12)),
+                ..unwatched
+            },
+            Some(RuleId::StopWaitUnwatched),
+            "a running review",
+        ),
+        (
+            StopFacts {
+                wait_running: true,
+                ..unwatched
+            },
+            Some(RuleId::StopWaitUnwatched),
+            "a live wait does not excuse a target it does not watch",
+        ),
+        (
+            StopFacts {
+                wait_running: true,
+                waiting_on: None,
+                ..unwatched
+            },
+            None,
+            "every target has a live wait",
+        ),
+        (
+            StopFacts {
+                task: Some(TaskState::Working),
+                wait_running: true,
+                waiting_on: None,
+                ..unwatched
+            },
+            None,
+            "any live wait excuses an unfinished working task",
+        ),
+        (
+            StopFacts {
+                asked: true,
+                ..unwatched
+            },
+            None,
+            "asked",
+        ),
+        (
+            StopFacts {
+                user_present: true,
+                ..unwatched
+            },
+            None,
+            "the user is present",
+        ),
+        (
+            StopFacts {
+                keep: true,
+                ..unwatched
+            },
+            None,
+            "a keep task",
+        ),
+        (
+            StopFacts {
+                role: Role::Orchestrator,
+                task: None,
+                ..unwatched
+            },
+            None,
+            "the orchestrator",
+        ),
+        (
+            StopFacts {
+                task: Some(TaskState::NeedsUser),
+                ..unwatched
+            },
+            None,
+            "needs the user",
+        ),
+        (
+            StopFacts {
+                task: Some(TaskState::Parking),
+                ..unwatched
+            },
+            None,
+            "parking",
+        ),
+        (
+            StopFacts {
+                waiting_on: None,
+                ..unwatched
+            },
+            None,
+            "nothing to wait on",
+        ),
+        (
+            StopFacts {
+                blocked_in_row: MAX_BLOCKS,
+                ..unwatched
+            },
+            None,
+            "the block limit lets it stop",
+        ),
+        (
+            StopFacts {
+                last_message: Some("Shall I wait?"),
+                ..unwatched
+            },
+            Some(RuleId::StopPlainQuestion),
+            "a plain question comes first",
+        ),
+        (
+            StopFacts {
+                review_requested: true,
+                ..unwatched
+            },
+            Some(RuleId::ReviewUnstarted),
+            "an unstarted review comes first",
+        ),
+        (
+            StopFacts {
+                messaged: true,
+                reported: true,
+                waiting_background: true,
+                waiting_part: true,
+                ..unwatched
+            },
+            Some(RuleId::StopWaitUnwatched),
+            "a report, background work or a part does not replace the wait",
+        ),
+    ];
+    for (facts, expected, what) in table {
+        assert_eq!(stop(*facts), *expected, "{what}");
+    }
+}
+
+#[test]
+fn the_unwatched_stop_names_the_exact_command() {
+    let facts = StopFacts {
+        role: Role::Worker,
+        task: Some(TaskState::InReview),
+        blocked_in_row: 0,
+        asked: false,
+        messaged: false,
+        reported: false,
+        keep: false,
+        running_job: false,
+        waiting_background: false,
+        waiting_part: false,
+        user_present: false,
+        review_requested: false,
+        reviewer_busy: false,
+        waiting_on: Some(PR_157),
+        wait_running: false,
+        last_message: None,
+    };
+    let reason = match check_stop(&facts) {
+        Decision::Deny(verdict) => verdict.reason,
+        Decision::Allow => String::new(),
+    };
+    assert!(
+        reason.contains("`headwork wait --checks https://github.com/o/r/pull/157` (CI)")
+            && reason.contains("`headwork wait --pr https://github.com/o/r/pull/157 --merged` (a merge by someone else)")
+            && reason.contains("pull request 157"),
+        "{reason}"
     );
 }
 
@@ -1794,6 +2027,8 @@ fn a_lead_waiting_on_a_live_part_may_stop() {
         user_present: false,
         review_requested: false,
         reviewer_busy: false,
+        waiting_on: None,
+        wait_running: false,
         last_message: Some("The review part runs; I wait for its report."),
     };
     assert_eq!(stop(waiting), None, "a lead waits for its part");
@@ -1886,6 +2121,8 @@ fn a_lead_with_an_unstarted_review_may_not_stop() {
         user_present: true,
         review_requested: true,
         reviewer_busy: false,
+        waiting_on: None,
+        wait_running: false,
         last_message: Some("Starting the review."),
     };
     assert_eq!(
@@ -1928,6 +2165,8 @@ fn a_reviewer_lead_with_work_left_may_not_stop_unless_it_asks() {
         user_present: false,
         review_requested: false,
         reviewer_busy: true,
+        waiting_on: None,
+        wait_running: false,
         last_message: Some("Nodes are running."),
     };
     assert_eq!(

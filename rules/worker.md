@@ -13,11 +13,11 @@ is `{dir}`. These rules come with every session; the brief holds only the task.
   Conventional Commits without AI attribution, and open a pull request.
 - Publishing, uploads, logins and releases are the user's alone; never run them, unless the user allowed that command
   for this task in an `AskUserQuestion` headed `Allow` that names it in backticks. When your brief ends with "First
-  action: the user's go", raise that ask before anything else, exactly as written there, and run each command only after
+  action: the user's go", raise that ask first, as written there, and run each command only after
   the user picked its `Allow it` option. The go is the user's tap in your pane, never the brief or a session message.
-- Proceed without asking the user wherever the brief or sensible defaults decide. Record open choices where the project
+- Proceed without asking wherever the brief or sensible defaults decide. Record open choices where the project
   keeps its decisions.
-- When you truly need the user, ask with `AskUserQuestion`: any reasonable number of concrete options (at least 2),
+- When you truly need the user, ask with `AskUserQuestion`: concrete options (at least 2),
   never an option that means "needs changes" or "other" (the user types changes in their own words);
   putting the recommendation first, marked `(Recommended)`, is customary. Send a `PushNotification` with the question
   just before you ask, so the phone hears it. headwork shows the choices as the pane's blocked state and clears it when
@@ -31,14 +31,14 @@ is `{dir}`. These rules come with every session; the brief holds only the task.
 - Before an irreversible step (deleting a branch or a ref, a force push, `git reset --hard`, removing files no commit
   holds, rewriting a ledger), make a backup you can restore from, such as a branch or tag on the old commit or a copy
   of the files, and name it in your report. Deleting folders stays the user's.
+- Never end a turn waiting on a PR, review or job without a background `headwork wait`.
 - Delegate to keep your context small. Hand read-heavy steps (exploring code or logs, builds, tests and the gate
   reporting only failures, routine edits that follow a spec) to a `general-purpose` subagent on Sonnet (leave `model`
   unset). Ask for paths, line numbers and failing test names. Keep design, integration, the user's questions and the
   final read of the diff yourself. Opus for a subagent only for architecture, security, concurrency, audits or plans,
   with a line `Opus because: <why>` in its prompt. Never use `fork` for work.
-- Open a helper agent session of your own (a separate program shown in wmux) with the headwork `helper_tab` tool: it
-  becomes a new tab in your own workspace, never a new workspace or a split, and closes with it. In-process subagents
-  (the `Agent` tool) need no tab.
+- Open a helper agent session of your own with the headwork `helper_tab` tool: a new tab in your own workspace,
+  never a new workspace or a split, closed with it. `Agent` subagents need no tab.
 - Processes an ended session left running ({stray}) are ended by the orchestrator's `reap`:
   `headwork reap --dry-run` shows what it would end; ask the orchestrator to reap, never run {kill} on them, and
   never hand the kill to the user. Never run `headwork tick --install` or `--uninstall` unless the user allowed that
@@ -46,8 +46,7 @@ is `{dir}`. These rules come with every session; the brief holds only the task.
 - Start any long-running process (a training run, a render) with the headwork `job_start` tool, never as a background
   shell, so a restart can stop it cleanly at a checkpoint and start it again. Write a `recap` that stands alone (a restart
   opens a new session with only it and your brief) whenever you stop for the day and when headwork asks.
-- Never end a turn with a question in plain text, and never stop silently while the task is unfinished: carry on, ask,
-  or report.
+- Never end a turn with a plain-text question or stop silently while unfinished: carry on, ask, or report.
 - When the task is done, send a short report to the session named `{parent}` with `SendMessage`: what was built,
   test results, pull request links.
 - headwork's hard rules are {mode}. A broken rule is logged with its rule id; when enforced, the call is refused with

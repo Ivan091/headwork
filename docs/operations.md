@@ -119,6 +119,55 @@ and opens a new session under headwork from the mechanical recap. A `headwork re
 orchestrator running it through Bash) goes on as a detached process. See `docs/decisions.md` (2026-11-14, the root
 parks and resumes; 2026-11-21, an orchestrator running outside headwork) and `docs/decisions/2026-11-27-park-closes-orchestrator.md`.
 
+## Waiting in the background
+
+A lead that ends its turn while it waits for CI, a merge, a review or a job is not woken by anything. `headwork wait`
+is the thing that wakes it: run it with Claude's `run_in_background`, and its exit starts the session's next turn.
+
+```bash
+headwork wait --pr <url> --merged      # the pull request merged (a number, 157, names one in the repository of the current folder)
+headwork wait --checks <url>           # every check of it completed (stdout: "checks passed" or "checks failed: <names>")
+headwork wait --review 12              # the review is no longer requested, running or rechecking
+headwork wait --job 4                  # the job is over, or its process no longer runs as itself
+headwork wait --task <name> --merged   # every recorded pull request of the task is merged
+```
+
+Exactly one target; `--merged` goes with `--pr` and `--task` only. `--timeout` takes `90s`, `30m`, `6h` (default) or `1d`.
+Exit 0: it happened, one line on stdout says what. Exit 1: the timeout ran out. Exit 2: it cannot tell, and stderr says
+why (a pull request closed unmerged, an unknown id or task, a task that ended without its pull requests merged, a
+recorded pull request state that does not read, or looks that failed for 15 minutes). A failed look (a `gh` error or a
+store read error) is retried; only failures that last 15 minutes without one success between, or the timeout while
+they last, end the wait with exit 2, naming the target and the last error (`core::wait::FailureRun`). It looks at once, then after 10 s, growing by half up to 120 s for `gh` targets and 60 s for
+store targets (`core/src/wait.rs`, `ops/wait.rs`). Its facts come from `gh` (`GitHost::pr_by_number`, `pr_by_url`,
+`pr_checks`, `pr_checks_by_url`) and the store.
+
+`--pr` and `--checks` take a number or a full pull request URL. A number is read in the repository of the current
+folder, so a worker whose folder is another repository (or who waits for a pull request of another task) uses the URL,
+which names the repository; the `Stop` guard always names the URL form. When the wait sees the pull request merged or
+closed it also writes that state to the task's recorded pull request, so a merge the tick has not yet seen stops the guard
+asking.
+
+Run from a session (`HEADWORK_TASK` set), it logs `wait-started` (pid, process identity, the target as kind, number or
+URL, and the arguments as typed) and, on every way out (merged, timeout, cannot tell, an error), `wait-ended` (pid,
+code) in the event log. `Store::live_wait_records` lists the starts without an end with their targets, and the `Stop`
+hook keeps those whose pid still names the recorded process (`recorded_liveness`), so a killed wait does not count. A
+registration that fails is not fatal: with `HEADWORK_SESSION` set but `HEADWORK_TASK` missing, unparsable or not a task
+in the store, or a session id the store does not know (the session is then left out of the event), the command prints
+`headwork wait: not registered (<why>): the Stop guard will not see this wait` on stderr and runs on; a failed
+`wait-started` or `wait-ended` write warns the same way and the exit code stands.
+
+The rule `stop-wait-unwatched` denies a worker's stop while its task is working, in review or merged and it has a target
+nothing watches: an open recorded pull request, a running or rechecking review it leads, a running job, in that order,
+with no ask this turn and no user at the pane. A target is watched by a live `headwork wait` that names it: `--pr` or
+`--checks` on that pull request by its URL (a bare number may resolve in another repository), `--review N` for the review, `--job N` for the job
+(`core::wait::first_unwatched`, `WaitedOn::matches`); a wait on something else, and `--task`, watch no target. The
+reason names the first unwatched target and the commands for it: for a pull request `headwork wait --checks <url>` while
+CI runs, or `headwork wait --pr <url> --merged` for a merge by someone else. Any live wait still excuses
+`stop-unfinished`. Other background work does not excuse it; a lead's live part wakes it by message, so a part is no
+target. A pull request recorded merged or closed is no target. It starts in
+shadow like every new rule: `[hooks] enforce_rules = ["stop-wait-unwatched", ...]` makes it block
+(`docs/decisions/2026-11-30-headwork-wait.md`).
+
 ## An integration epic on this machine
 
 An epic of a project that takes it (`docs/backlog.md`, section 16) leaves branches on origin named `epic-<id>-<words>`, one per

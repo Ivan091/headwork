@@ -10,6 +10,7 @@ use std::path::Path;
 use headwork_core::config::ParkPolicy;
 use headwork_core::lifecycle::{CleanupFacts, MergePolicy, MergeSource, SessionFacts, WorktreeEnd};
 use headwork_core::process::ProcessIdentity;
+use headwork_core::wait::{PrRef, WaitedOn};
 use headwork_core::{
     Actor, AdmissionRefusal, AskKind, AskState, Config, Effort, JobState, MachineMode, Model,
     PermissionMode, PlaceKind, ProjectName, RecapKind, Refusal, Role, SessionState, Slug,
@@ -3040,5 +3041,93 @@ fn the_morning_list_holds_only_open_batched_asks_of_live_tasks_with_open_prs_and
         morning[0].preview.as_deref(),
         Some("/tmp/early.png"),
         "the file sent before the ask, not the one after"
+    );
+}
+
+#[test]
+fn a_started_wait_is_live_until_it_ends() {
+    let (mut store, config) = store();
+    let one = create(&mut store, &config, "me-sim", "alpha").id;
+    let other = create(&mut store, &config, "me-sim", "beta").id;
+    let identity = ProcessIdentity {
+        image: "headwork.exe".to_owned(),
+        started: 1000,
+    };
+    let pids = |store: &Store, task| -> Vec<u32> {
+        store
+            .live_wait_records(task)
+            .unwrap()
+            .iter()
+            .map(|record| record.pid.pid)
+            .collect()
+    };
+    let pr_by_number = WaitedOn::Pr(PrRef::Number(7));
+    store
+        .wait_started(
+            one,
+            None,
+            41,
+            Some(&identity),
+            &pr_by_number,
+            "--pr 7 --merged",
+        )
+        .unwrap();
+    store
+        .wait_started(one, None, 42, None, &WaitedOn::Job(3), "--job 3")
+        .unwrap();
+    store
+        .wait_started(
+            other,
+            None,
+            43,
+            Some(&identity),
+            &WaitedOn::Review(1),
+            "--review 1",
+        )
+        .unwrap();
+    assert_eq!(pids(&store, one), [41, 42], "both started");
+    let live = store.live_wait_records(one).unwrap();
+    assert_eq!(live[0].pid.identity, Some(identity), "identity kept");
+    assert_eq!(live[1].pid.identity, None, "none when it could not be read");
+    assert_eq!(live[0].waits_on, Some(pr_by_number), "the target is kept");
+    assert_eq!(live[1].waits_on, Some(WaitedOn::Job(3)));
+    store.wait_ended(one, None, 41, 0).unwrap();
+    assert_eq!(pids(&store, one), [42], "the ended one is gone");
+    assert_eq!(pids(&store, other), [43], "per task");
+    store
+        .wait_started(
+            one,
+            None,
+            41,
+            None,
+            &WaitedOn::Pr(PrRef::Url("https://github.com/o/r/pull/8".to_owned())),
+            "--pr https://github.com/o/r/pull/8 --merged",
+        )
+        .unwrap();
+    let url_wait = store.live_wait_records(one).unwrap().pop().unwrap();
+    assert_eq!(
+        url_wait.waits_on,
+        Some(WaitedOn::Pr(PrRef::Url(
+            "https://github.com/o/r/pull/8".to_owned()
+        ))),
+        "a URL target round-trips"
+    );
+    store
+        .wait_started(one, None, 44, None, &WaitedOn::Task, "--task t --merged")
+        .unwrap();
+    assert_eq!(
+        store
+            .live_wait_records(one)
+            .unwrap()
+            .pop()
+            .unwrap()
+            .waits_on,
+        Some(WaitedOn::Task)
+    );
+    store.wait_ended(one, None, 44, 0).unwrap();
+    assert_eq!(
+        pids(&store, one),
+        [42, 41],
+        "a later wait with a reused pid counts"
     );
 }

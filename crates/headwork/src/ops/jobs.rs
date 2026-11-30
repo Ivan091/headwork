@@ -283,10 +283,20 @@ pub fn liveness(job: &JobRow) -> Option<Liveness> {
 ///
 /// Fails when the store fails.
 pub fn has_running_job(store: &Store, task: TaskId) -> Result<bool> {
+    Ok(running_job_id(store, task)?.is_some())
+}
+
+/// The id of the oldest `running` job of a task whose process is still alive (or has no process id to check).
+///
+/// # Errors
+///
+/// Fails when the store fails.
+pub fn running_job_id(store: &Store, task: TaskId) -> Result<Option<i64>> {
     Ok(store
         .jobs_in(JobState::Running, Some(task))?
         .iter()
-        .any(|job| liveness(job).is_none_or(|now| now.is_alive())))
+        .find(|job| liveness(job).is_none_or(|now| now.is_alive()))
+        .map(|job| job.id))
 }
 
 /// Marks every running job whose process is gone, or whose pid another program now holds, as done.

@@ -277,3 +277,14 @@ last stage read new lines; `board` and `status` show each task's tokens, a close
 orchestrator has a `usage` tool. `[usage.prices."<model or prefix>"]` (dollars per million tokens) turns them into an
 estimate at API list prices, never a bill. The tick sums rows older than `[usage] keep_days` (90) per day into
 `usage_daily`, and a helper `claude` gets a `--session-id` recorded in a `helper-session` event.
+
+### `headwork wait`
+
+`headwork wait` (`ops/wait.rs`, pure decisions in `core/src/wait.rs`) logs `wait-started` (pid, process identity, the
+target as `kind`, `number` and `url` beside the readable arguments) and `wait-ended` (pid, code) events for the task in
+`HEADWORK_TASK`; `Store::live_wait_records` lists the starts with no end, each with the target it recorded
+(`WaitedOn`). The `Stop` hook lists every target of the task (each open recorded pull request, the open review it leads
+that is running or rechecking, its running job) and `core::wait::first_unwatched` picks the first with no live wait
+matching it: that is `StopFacts.waiting_on`; `wait_running` is true for any live wait and only excuses `stop-unfinished`.
+A wait that sees its pull request merged or closed writes that state to the task's recorded pull request
+(`Store::record_pr`), so the rule stops asking. `docs/operations.md`, "Waiting in the background".

@@ -60,6 +60,7 @@ pub mod title;
 pub mod trust;
 pub mod update;
 pub mod usage;
+pub mod wait;
 pub mod waiting;
 pub mod windowless;
 

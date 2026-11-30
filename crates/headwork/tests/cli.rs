@@ -806,3 +806,418 @@ fn mcp_missing_needs_a_known_session_and_records_a_failed_probe_on_its_task() {
         serde_json::json!("reported missing by the session")
     );
 }
+
+mod wait {
+    use std::path::Path;
+    use std::process::{Command, Output};
+
+    use headwork::home::Home;
+    use headwork_core::config::ParkPolicy;
+    use headwork_core::review::Level;
+    use headwork_core::{Actor, CloseMode, Config, PermissionMode, ProjectName, Slug, TaskRequest};
+    use headwork_store::{EventFilter, NewJob, NewTask, PrSeen, Store, Task};
+
+    use super::{fixture, home_with_fixture, stderr, stdout};
+
+    fn wait(home: &Path, args: &[&str], env: &[(&str, &str)]) -> Output {
+        Command::new(env!("CARGO_BIN_EXE_headwork"))
+            .arg("wait")
+            .args(args)
+            .args(["--poll-ms", "20"])
+            .env("HEADWORK_HOME", home)
+            .env("HEADWORK_CLAUDE_JSON", home.join(".claude.json"))
+            .env("HEADWORK_CLAUDE_DIR", home.join(".claude"))
+            .env_remove("HEADWORK_TASK")
+            .env_remove("HEADWORK_SESSION")
+            .envs(env.iter().copied())
+            .output()
+            .unwrap()
+    }
+
+    fn code(output: &Output) -> i32 {
+        output.status.code().unwrap()
+    }
+
+    fn open(home: &Path) -> (Store, Config) {
+        let config = Config::parse(&fixture("config.toml"), "config.toml").unwrap();
+        let mut store = Home::at(Some(home.to_path_buf()))
+            .unwrap()
+            .open_store()
+            .unwrap();
+        store.sync_projects(&config).unwrap();
+        (store, config)
+    }
+
+    fn task(store: &mut Store, config: &Config, slug: &str) -> Task {
+        let request = NewTask {
+            request: TaskRequest {
+                project: ProjectName::new("me-sim").unwrap(),
+                slug: Slug::new(slug).unwrap(),
+                kind: "scene".to_owned(),
+                model: None,
+                effort: None,
+                in_main: false,
+                keep: false,
+                close: CloseMode::Confirm,
+                review: None,
+                decision: None,
+            },
+            brief_path: format!("briefs/{slug}.md"),
+            depends_on: None,
+            permission_mode: PermissionMode::Auto,
+            shape: headwork_core::TaskShape::Plain,
+        };
+        store
+            .create_task(config, &request, Actor::Orchestrator)
+            .unwrap()
+    }
+
+    fn set(home: &Path, sql: &str) {
+        let conn = rusqlite::Connection::open(home.join("state.db")).unwrap();
+        conn.execute(sql, []).unwrap();
+    }
+
+    fn job(store: &mut Store, task: &Task) -> i64 {
+        let argv = vec!["bash".to_owned()];
+        store
+            .register_job(
+                &NewJob {
+                    task_id: Some(task.id),
+                    session_id: None,
+                    project: "me-sim",
+                    label: "training",
+                    park_policy: ParkPolicy::Rerun,
+                    argv: &argv,
+                    cwd: "S:/Code/me-sim",
+                    pid: None,
+                    identity: None,
+                    checkpoint_path: None,
+                    gate: None,
+                    restart: false,
+                    log_path: "jobs/training.log",
+                },
+                Actor::Worker,
+            )
+            .unwrap()
+    }
+
+    fn pr(store: &mut Store, task: &Task, number: i64, state: &str) {
+        store
+            .record_pr(
+                task.id,
+                &PrSeen {
+                    repo: "Ivan091/me-sim",
+                    number,
+                    url: &format!("https://github.com/Ivan091/me-sim/pull/{number}"),
+                    state,
+                },
+                Actor::Tick,
+            )
+            .unwrap();
+    }
+
+    #[test]
+    fn a_review_that_is_no_longer_worked_ends_the_wait() {
+        let home = home_with_fixture();
+        let (mut store, config) = open(home.path());
+        let lead = task(&mut store, &config, "lead");
+        let review = store
+            .request_review(lead.id, "code", Level::Light, "", Actor::User)
+            .unwrap();
+        let id = review.id.to_string();
+        let pending = wait(home.path(), &["--review", &id, "--timeout", "1s"], &[]);
+        assert_eq!(code(&pending), 1, "{}", stderr(&pending));
+        assert!(
+            stderr(&pending).contains("timed out"),
+            "{}",
+            stderr(&pending)
+        );
+        set(home.path(), "UPDATE reviews SET state = 'done'");
+        let done = wait(home.path(), &["--review", &id], &[]);
+        assert_eq!(code(&done), 0, "{}", stderr(&done));
+        assert_eq!(stdout(&done).trim(), format!("review {id} is done"));
+        let unknown = wait(home.path(), &["--review", "999"], &[]);
+        assert_eq!(code(&unknown), 2, "{}", stderr(&unknown));
+        assert!(
+            stderr(&unknown).contains("no review 999"),
+            "{}",
+            stderr(&unknown)
+        );
+    }
+
+    #[test]
+    fn a_job_that_is_over_ends_the_wait() {
+        let home = home_with_fixture();
+        let (mut store, config) = open(home.path());
+        let owner = task(&mut store, &config, "owner");
+        let id = job(&mut store, &owner).to_string();
+        let running = wait(home.path(), &["--job", &id, "--timeout", "1s"], &[]);
+        assert_eq!(code(&running), 1, "{}", stderr(&running));
+        set(home.path(), "UPDATE jobs SET state = 'done'");
+        let over = wait(home.path(), &["--job", &id], &[]);
+        assert_eq!(code(&over), 0, "{}", stderr(&over));
+        assert_eq!(stdout(&over).trim(), format!("job {id} is done"));
+        assert_eq!(code(&wait(home.path(), &["--job", "99"], &[])), 2);
+    }
+
+    #[test]
+    fn a_task_whose_pull_requests_merged_ends_the_wait() {
+        let home = home_with_fixture();
+        let (mut store, config) = open(home.path());
+        let merged = task(&mut store, &config, "merged");
+        pr(&mut store, &merged, 1, "merged");
+        pr(&mut store, &merged, 2, "merged");
+        let name = merged.name.to_string();
+        let output = wait(home.path(), &["--task", &name, "--merged"], &[]);
+        assert_eq!(code(&output), 0, "{}", stderr(&output));
+        assert!(
+            stdout(&output).contains("every pull request merged"),
+            "{}",
+            stdout(&output)
+        );
+        let closed = task(&mut store, &config, "closed");
+        pr(&mut store, &closed, 3, "closed");
+        let name = closed.name.to_string();
+        let output = wait(home.path(), &["--task", &name, "--merged"], &[]);
+        assert_eq!(code(&output), 2, "{}", stderr(&output));
+        let open = task(&mut store, &config, "open");
+        pr(&mut store, &open, 4, "open");
+        let name = open.name.to_string();
+        let output = wait(
+            home.path(),
+            &["--task", &name, "--merged", "--timeout", "1s"],
+            &[],
+        );
+        assert_eq!(code(&output), 1, "{}", stderr(&output));
+        let output = wait(home.path(), &["--task", "me-sim-nothing", "--merged"], &[]);
+        assert_eq!(code(&output), 2, "{}", stderr(&output));
+    }
+
+    #[test]
+    fn the_target_must_be_exactly_one_and_merged_goes_with_pr_and_task() {
+        let home = home_with_fixture();
+        for args in [
+            &["--pr", "5"][..],
+            &["--task", "me-sim-x"],
+            &["--review", "1", "--merged"],
+            &["--review", "1", "--job", "2"],
+            &[],
+        ] {
+            let output = wait(home.path(), args, &[]);
+            assert_eq!(code(&output), 2, "{args:?}: {}", stderr(&output));
+        }
+        let bad = wait(home.path(), &["--review", "1", "--timeout", "soon"], &[]);
+        assert_eq!(code(&bad), 2, "{}", stderr(&bad));
+    }
+
+    #[test]
+    fn a_registered_wait_logs_its_start_and_its_end() {
+        let home = home_with_fixture();
+        let (mut store, config) = open(home.path());
+        let lead = task(&mut store, &config, "lead");
+        let review = store
+            .request_review(lead.id, "code", Level::Light, "", Actor::User)
+            .unwrap();
+        set(home.path(), "UPDATE reviews SET state = 'delivered'");
+        let task_id = lead.id.0.to_string();
+        let id = review.id.to_string();
+        let output = wait(
+            home.path(),
+            &["--review", &id],
+            &[("HEADWORK_TASK", &task_id)],
+        );
+        assert_eq!(code(&output), 0, "{}", stderr(&output));
+        let filter = || EventFilter {
+            task: Some(lead.id),
+            limit: 100,
+        };
+        let events = store.events(filter()).unwrap();
+        let started = events
+            .iter()
+            .find(|event| event.kind == "wait-started")
+            .unwrap();
+        assert_eq!(started.data["target"], format!("--review {id}"));
+        assert!(started.data["pid"].as_u64().is_some(), "{:?}", started.data);
+        let ended = events
+            .iter()
+            .find(|event| event.kind == "wait-ended")
+            .unwrap();
+        assert_eq!(ended.data["code"], 0);
+        assert_eq!(ended.data["pid"], started.data["pid"]);
+        assert!(
+            store.live_wait_records(lead.id).unwrap().is_empty(),
+            "ended"
+        );
+        let bare = wait(home.path(), &["--review", &id], &[]);
+        assert_eq!(code(&bare), 0);
+        let after = store.events(filter()).unwrap();
+        assert_eq!(
+            after
+                .iter()
+                .filter(|event| event.kind == "wait-started")
+                .count(),
+            1,
+            "without HEADWORK_TASK nothing is registered"
+        );
+    }
+
+    fn wait_ended_codes(store: &Store, task: &Task) -> Vec<u64> {
+        store
+            .events(EventFilter {
+                task: Some(task.id),
+                limit: 100,
+            })
+            .unwrap()
+            .iter()
+            .filter(|event| event.kind == "wait-ended")
+            .filter_map(|event| event.data["code"].as_u64())
+            .collect()
+    }
+
+    #[test]
+    fn a_registered_wait_logs_its_end_on_a_timeout_and_when_it_cannot_tell() {
+        let home = home_with_fixture();
+        let (mut store, config) = open(home.path());
+        let lead = task(&mut store, &config, "lead");
+        let review = store
+            .request_review(lead.id, "code", Level::Light, "", Actor::User)
+            .unwrap();
+        let task_id = lead.id.0.to_string();
+        let env = [("HEADWORK_TASK", task_id.as_str())];
+        let id = review.id.to_string();
+        let timed_out = wait(home.path(), &["--review", &id, "--timeout", "1s"], &env);
+        assert_eq!(code(&timed_out), 1, "{}", stderr(&timed_out));
+        assert_eq!(wait_ended_codes(&store, &lead), [1]);
+        let unknown = wait(home.path(), &["--review", "999"], &env);
+        assert_eq!(code(&unknown), 2, "{}", stderr(&unknown));
+        assert_eq!(wait_ended_codes(&store, &lead), [1, 2]);
+        assert_eq!(store.live_wait_records(lead.id).unwrap().len(), 0);
+    }
+
+    #[test]
+    fn a_wait_that_cannot_be_registered_warns_and_runs_on() {
+        let home = home_with_fixture();
+        let (mut store, config) = open(home.path());
+        let lead = task(&mut store, &config, "lead");
+        let review = store
+            .request_review(lead.id, "code", Level::Light, "", Actor::User)
+            .unwrap();
+        set(home.path(), "UPDATE reviews SET state = 'done'");
+        let id = review.id.to_string();
+        let cases: [(&[(&str, &str)], &str); 4] = [
+            (&[("HEADWORK_SESSION", "s1")], "HEADWORK_TASK is not set"),
+            (
+                &[("HEADWORK_SESSION", "s1"), ("HEADWORK_TASK", "soon")],
+                "is not a task id",
+            ),
+            (
+                &[("HEADWORK_SESSION", "s1"), ("HEADWORK_TASK", "999")],
+                "is not a task in the store",
+            ),
+            (
+                &[("HEADWORK_SESSION", "s1"), ("HEADWORK_TASK", "1")],
+                "HEADWORK_SESSION `s1` is not a session in the store",
+            ),
+        ];
+        for (env, warning) in cases {
+            let output = wait(home.path(), &["--review", &id], env);
+            assert_eq!(code(&output), 0, "{}", stderr(&output));
+            let text = stderr(&output);
+            assert!(text.contains("headwork wait: not registered ("), "{text}");
+            assert!(text.contains(warning), "{text}");
+            assert!(
+                text.contains("the Stop guard will not see this wait"),
+                "{text}"
+            );
+        }
+        let quiet = wait(home.path(), &["--review", &id], &[]);
+        assert_eq!(stderr(&quiet), "", "no session, no warning");
+    }
+
+    #[test]
+    fn a_pull_request_by_url_is_read_and_a_merged_one_is_recorded_as_merged() {
+        use headwork::ops::wait::{Options, Registration, Target, run};
+        use headwork_adapters::git::{FakeGit, PrInfo, PrState};
+        use headwork_core::wait::PrRef;
+        let home = home_with_fixture();
+        let (mut store, config) = open(home.path());
+        let worker = task(&mut store, &config, "worker");
+        pr(&mut store, &worker, 7, "open");
+        let url = "https://github.com/Ivan091/me-sim/pull/7";
+        let git = FakeGit::new();
+        git.set(
+            "branch",
+            PrInfo {
+                repo: "Ivan091/me-sim".to_owned(),
+                number: 7,
+                url: url.to_owned(),
+                state: PrState::Open,
+                created_at: None,
+            },
+        );
+        let options = |target| Options {
+            poll: Some(std::time::Duration::from_millis(5)),
+            ..Options::new(target, std::time::Duration::from_millis(100))
+        };
+        let registration = Registration {
+            task: worker.id,
+            session: None,
+        };
+        let state = |store: &Store| store.recorded_prs(worker.id).unwrap()[0].state.clone();
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let target = Target::PrMerged(PrRef::Url(url.to_owned()));
+        let waited = run(
+            &mut store,
+            &git,
+            home.path(),
+            &options(target.clone()),
+            Some(&registration),
+            &mut out,
+            &mut err,
+        )
+        .unwrap();
+        assert_eq!(waited, 1, "still open");
+        assert_eq!(state(&store), "open");
+        git.set(
+            "branch",
+            PrInfo {
+                repo: "Ivan091/me-sim".to_owned(),
+                number: 7,
+                url: url.to_owned(),
+                state: PrState::Merged,
+                created_at: None,
+            },
+        );
+        let waited = run(
+            &mut store,
+            &git,
+            home.path(),
+            &options(target),
+            Some(&registration),
+            &mut out,
+            &mut err,
+        )
+        .unwrap();
+        assert_eq!(waited, 0, "{}", String::from_utf8_lossy(&err));
+        assert_eq!(state(&store), "merged", "the guard stops asking for a wait");
+        assert_eq!(wait_ended_codes(&store, &worker), [1, 0]);
+    }
+
+    #[test]
+    fn a_pull_request_reads_as_a_number_or_a_url_on_the_command_line() {
+        let home = home_with_fixture();
+        for args in [
+            &["--pr", "soon", "--merged"][..],
+            &["--checks", "0"],
+            &["--pr", "github.com/o/r/pull/1", "--merged"],
+        ] {
+            let output = wait(home.path(), args, &[]);
+            assert_eq!(code(&output), 2, "{args:?}: {}", stderr(&output));
+            assert!(
+                stderr(&output).contains("pull request"),
+                "{args:?}: {}",
+                stderr(&output)
+            );
+        }
+    }
+}
