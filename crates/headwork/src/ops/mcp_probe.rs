@@ -6,14 +6,15 @@
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Command, Stdio};
 use std::sync::mpsc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use headwork_core::Actor;
 use headwork_store::{HookSession, Store, StoreError};
 use serde_json::{Value, json};
 
-/// How long the probe waits for the `tools/list` answer: well inside the 15 s the plugin gives the SessionStart hook.
-pub const TIMEOUT: Duration = Duration::from_secs(5);
+/// The whole probe's time, its retry and the ending of its children included: well inside the 15 s the plugin gives the
+/// SessionStart hook, which also delivers the rules.
+pub const BUDGET: Duration = Duration::from_secs(8);
 
 /// The event a probe, or a session's own report that its tools are missing, logs, with `ok`, `tools` and `error`.
 pub const EVENT: &str = "mcp-probe";
@@ -39,22 +40,42 @@ pub fn plugin_command(program: Option<&str>) -> Command {
 /// How long a finished probe gives the server to exit on its own, once its input is closed, before it is killed.
 const EXIT_GRACE: Duration = Duration::from_secs(1);
 
-/// Runs the probe once more when the first try fails, whatever the reason; returns the first success, else the last error.
+/// Runs the probe within `budget`, retrying only a fast failure.
+///
+/// The first try gets the budget less `reserve` (the time a try needs to end its child); a second try runs only when the
+/// first failed within half the budget, with what is left. A try that timed out is not repeated, so the whole probe stays
+/// inside `budget`. Returns the first success, else the last error.
 ///
 /// # Errors
 ///
 /// Returns the error of the last try.
-pub fn probe_with(mut once: impl FnMut() -> Result<usize, String>) -> Result<usize, String> {
-    once().or_else(|_| once())
+pub fn probe_with(
+    budget: Duration,
+    reserve: Duration,
+    mut once: impl FnMut(Duration) -> Result<usize, String>,
+) -> Result<usize, String> {
+    let start = Instant::now();
+    let first = once(budget.saturating_sub(reserve));
+    if first.is_ok() || start.elapsed() * 2 >= budget {
+        return first;
+    }
+    let left = budget
+        .saturating_sub(start.elapsed())
+        .saturating_sub(reserve);
+    if left.is_zero() {
+        return first;
+    }
+    once(left)
 }
 
-/// Starts the command, performs the MCP handshake and lists the tools, trying twice; the child is ended afterwards.
+/// Starts the command, performs the MCP handshake and lists the tools, within `budget` all told and with one retry after
+/// a fast failure; the child is ended afterwards.
 ///
 /// # Errors
 ///
 /// Returns a short reason: the command did not start, it did not answer in time, it listed no tools or it answered badly.
-pub fn probe(command: &mut Command, timeout: Duration) -> Result<usize, String> {
-    probe_with(|| probe_once(command, timeout))
+pub fn probe(command: &mut Command, budget: Duration) -> Result<usize, String> {
+    probe_with(budget, EXIT_GRACE, |timeout| probe_once(command, timeout))
 }
 
 fn probe_once(command: &mut Command, timeout: Duration) -> Result<usize, String> {
@@ -72,8 +93,8 @@ fn probe_once(command: &mut Command, timeout: Duration) -> Result<usize, String>
 /// Closes the child's input so the relay closes its inner server's, waits a moment for it to exit, then kills it.
 fn end(child: &mut std::process::Child) {
     drop(child.stdin.take());
-    let deadline = std::time::Instant::now() + EXIT_GRACE;
-    while std::time::Instant::now() < deadline {
+    let deadline = Instant::now() + EXIT_GRACE;
+    while Instant::now() < deadline {
         if matches!(child.try_wait(), Ok(Some(_))) {
             return;
         }

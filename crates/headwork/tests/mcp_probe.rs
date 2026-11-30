@@ -57,12 +57,14 @@ fn the_built_binary_lists_its_tools() {
 }
 
 #[test]
-fn a_failed_first_try_is_retried_once() {
+fn a_fast_failure_is_retried_once_within_the_budget() {
+    let budget = Duration::from_secs(10);
+    let none = Duration::ZERO;
     let mut calls = 0;
-    let found = probe_with(|| {
+    let found = probe_with(budget, none, |_| {
         calls += 1;
         if calls == 1 {
-            Err("slow".to_owned())
+            Err("refused".to_owned())
         } else {
             Ok(3)
         }
@@ -70,7 +72,7 @@ fn a_failed_first_try_is_retried_once() {
     assert_eq!(found, Ok(3), "second try wins");
     assert_eq!(calls, 2, "two tries");
     let mut calls = 0;
-    let found = probe_with(|| {
+    let found = probe_with(budget, none, |_| {
         calls += 1;
         Err(format!("failure {calls}"))
     });
@@ -78,11 +80,30 @@ fn a_failed_first_try_is_retried_once() {
     assert_eq!(calls, 2, "only two tries");
     let mut calls = 0;
     assert_eq!(
-        probe_with(|| {
+        probe_with(budget, none, |_| {
             calls += 1;
             Ok(1)
         }),
-        Ok(1)
+        Ok(1),
+        "the first success"
     );
     assert_eq!(calls, 1, "no retry after success");
+}
+
+#[test]
+fn a_slow_failure_is_not_retried_and_the_first_try_leaves_the_reserve() {
+    let budget = Duration::from_millis(200);
+    let reserve = Duration::from_millis(50);
+    let mut timeouts = Vec::new();
+    let found = probe_with(budget, reserve, |timeout| {
+        timeouts.push(timeout);
+        std::thread::sleep(Duration::from_millis(120));
+        Err("no answer".to_owned())
+    });
+    assert_eq!(found, Err("no answer".to_owned()), "the first error");
+    assert_eq!(
+        timeouts,
+        [Duration::from_millis(150)],
+        "one try, budget less reserve"
+    );
 }

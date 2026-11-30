@@ -387,7 +387,7 @@ fn mcp_section(store: &Store, call: &Call<'_>) -> String {
         return String::new();
     }
     let mut command = super::mcp_probe::plugin_command(hooks.mcp_probe_command.as_deref());
-    let outcome = super::mcp_probe::probe(&mut command, super::mcp_probe::TIMEOUT);
+    let outcome = super::mcp_probe::probe(&mut command, super::mcp_probe::BUDGET);
     if let Err(error) = super::mcp_probe::record(store, Actor::Hook, call.session, &outcome) {
         drop(note(
             store,

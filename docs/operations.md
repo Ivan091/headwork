@@ -235,9 +235,11 @@ since it is policy, not a deny, `docs/review-flows.md` section 16);
 A worker, lead, part or reviewer session whose plugin cannot start `headwork mcp` runs without the headwork tools and idles
 (reviews 103 and 104). The `SessionStart` hook of a task's session (never the orchestrator's) therefore starts the command
 the plugin's `.mcp.json` runs, `$HEADWORK_EXE` else `headwork`, with `mcp`, on the hook's own environment, sends
-`initialize`, `notifications/initialized` and `tools/list`, waits up to 5 seconds for the answer and ends the child
+`initialize`, `notifications/initialized` and `tools/list`, waits for the answer and ends the child
 (`ops/mcp_probe.rs`): its stdin is closed first so the relay closes its inner server, it gets about a second to exit, then it
-is killed. A failed try (start failure, timeout, no tools) is tried once more, so only two failures record `ok` false.
+is killed. The whole probe has 8 seconds (`BUDGET`), its retry and the ending of its children included, well inside the
+15 seconds the plugin gives the hook: the first try gets the budget less a second, and only a try that failed fast (within
+half the budget: a start failure, an early exit, no tools) is tried once more with what is left. A timeout is not retried.
 Reachable means at least one tool came back. Only a `SessionStart` whose `source` is `startup`, `resume` or absent is
 probed: `compact` and `clear` keep the process and its MCP connection. A store failure while recording is noted (`note`
 event) and never fails the hook.
