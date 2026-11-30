@@ -432,3 +432,94 @@ fn only_the_explorer_linked_to_its_own_open_child_may_finish_the_epic() {
         BacklogStatus::Done
     );
 }
+
+fn edit_with(store: &mut Store, id: i64, edit: &BacklogEdit) -> Result<BacklogItem, StoreError> {
+    store.edit_backlog_item(id, edit, Actor::User)
+}
+
+fn join(store: &mut Store, id: i64, epic: i64) -> Result<BacklogItem, StoreError> {
+    let edit = BacklogEdit {
+        parent: Some(Some(epic)),
+        ..BacklogEdit::default()
+    };
+    edit_with(store, id, &edit)
+}
+
+fn leave(store: &mut Store, id: i64) -> Result<BacklogItem, StoreError> {
+    let edit = BacklogEdit {
+        parent: Some(None),
+        ..BacklogEdit::default()
+    };
+    edit_with(store, id, &edit)
+}
+
+#[test]
+fn an_edit_moves_an_item_into_an_epic_and_out_again() {
+    let (mut store, _) = store();
+    let epic = epic(&mut store, "Epic");
+    let item = shaped(&mut store, "Loose", &ItemShape::default()).id;
+    assert_eq!(join(&mut store, item, epic).unwrap().parent, Some(epic));
+    assert_eq!(store.backlog_item(item).unwrap().parent, Some(epic));
+    assert_eq!(leave(&mut store, item).unwrap().parent, None);
+    assert_eq!(
+        edit_with(&mut store, item, &BacklogEdit::default())
+            .unwrap()
+            .parent,
+        None
+    );
+}
+
+#[test]
+fn an_edit_refuses_a_parent_the_add_guard_refuses() {
+    let (mut store, _) = store();
+    let epic_one = epic(&mut store, "Epic one");
+    let epic_two = epic(&mut store, "Epic two");
+    let plain = shaped(&mut store, "Plain", &ItemShape::default()).id;
+    let item = shaped(&mut store, "Item", &ItemShape::default()).id;
+    let nested = child(&mut store, epic_one, "Nested");
+    let cases = [
+        ("an epic takes no parent", epic_two, epic_one),
+        ("the parent is not an epic", item, plain),
+        ("the parent has a parent", item, nested),
+        ("an item is not its own epic", item, item),
+    ];
+    for (name, id, parent) in cases {
+        let refusal = join(&mut store, id, parent);
+        assert!(refusal.is_err(), "{name}");
+        assert_eq!(store.backlog_item(id).unwrap().parent, None, "{name}");
+    }
+    assert!(join(&mut store, item, 9999).is_err(), "unknown epic");
+}
+
+#[test]
+fn an_edit_refuses_a_re_parent_once_the_task_has_a_base() {
+    let (mut store, config) = store();
+    let (one, two) = (epic(&mut store, "Epic one"), epic(&mut store, "Epic two"));
+    let part = child(&mut store, one, "Part");
+    let part_task = task(&mut store, &config, "part-task");
+    link(&mut store, part, part_task.id);
+    store
+        .record_task_base(part_task.id, one, "epic-branch", None)
+        .unwrap();
+    let refusal = join(&mut store, part, two).unwrap_err();
+    assert!(refusal.to_string().contains("base"), "{refusal}");
+    assert!(leave(&mut store, part).is_err());
+    assert_eq!(store.backlog_item(part).unwrap().parent, Some(one));
+}
+
+#[test]
+fn an_edit_moves_the_epic_of_an_explorers_task_with_the_item() {
+    let (mut store, config) = store();
+    let (one, two) = (epic(&mut store, "Epic one"), epic(&mut store, "Epic two"));
+    let item = child(&mut store, one, "Item");
+    let linked = task(&mut store, &config, "linked");
+    link(&mut store, item, linked.id);
+    store.set_task_epic(linked.id, one, Actor::Tick).unwrap();
+    join(&mut store, item, two).unwrap();
+    assert_eq!(store.task(linked.id).unwrap().epic, Some(two));
+    let plain = child(&mut store, one, "Plain part");
+    let plain_task = task(&mut store, &config, "plain-task");
+    link(&mut store, plain, plain_task.id);
+    join(&mut store, plain, two).unwrap();
+    assert_eq!(store.task(plain_task.id).unwrap().epic, None);
+}

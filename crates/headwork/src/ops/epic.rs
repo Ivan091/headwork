@@ -33,6 +33,7 @@ mod runner;
 
 pub use runner::{EVENT_BRANCH_SYNCED, EVENT_CHILD_SKIPPED, EVENT_HELD, EVENT_RUNNER_ERROR, run};
 pub(crate) use runner::{PartStart, PlannedDefaults, Respawn, planned_request, respawn_request};
+pub(crate) use runner::{hand_plan, hand_start, set_integration_review, shared_integration_epic};
 
 /// The folder under the first `[hooks] brief_writable` root that holds the epics' plan notes.
 pub const PLAN_DIR: &str = "epics";
