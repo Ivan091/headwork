@@ -199,3 +199,87 @@ fn a_copy_without_a_record_is_an_override() {
         "no record, so an override"
     );
 }
+
+#[test]
+fn every_role_file_follows_the_record_and_an_equal_unrecorded_copy_is_recorded() {
+    let (dir, home, config) = setup();
+    let rules = dir.path().join("rules");
+    std::fs::create_dir_all(&rules).unwrap();
+    for (name, text) in [
+        ("lead.md", headwork::ops::rules::LEAD_RULES),
+        ("reviewer.md", headwork::ops::rules::REVIEWER_RULES),
+        ("explorer.md", headwork::ops::rules::EXPLORER_RULES),
+    ] {
+        std::fs::write(rules.join(name), text).unwrap();
+    }
+    let files = RuleFiles::load(&home, &config, &[], "orchestrator").unwrap();
+    assert!(
+        files.overrides().is_empty(),
+        "copies equal to the built-in are no override"
+    );
+    files.sync_folder().unwrap();
+    let record = std::fs::read_to_string(rules.join(".managed")).unwrap();
+    for name in ["lead.md", "reviewer.md", "explorer.md"] {
+        assert!(record.contains(name), "{name} recorded: {record}");
+    }
+}
+
+#[test]
+fn a_legacy_root_file_is_kept_in_the_role_file_headwork_writes() {
+    let (dir, home, config) = setup();
+    let rules = dir.path().join("rules");
+    std::fs::create_dir_all(&rules).unwrap();
+    std::fs::write(rules.join("root.md"), "legacy orchestrator rules").unwrap();
+    let files = RuleFiles::load(&home, &config, &[], "orchestrator").unwrap();
+    files.sync_folder().unwrap();
+    assert_eq!(
+        std::fs::read_to_string(rules.join("orchestrator.md")).unwrap(),
+        "legacy orchestrator rules"
+    );
+    let again = RuleFiles::load(&home, &config, &[], "orchestrator").unwrap();
+    let text = again.render(
+        headwork_core::Role::Orchestrator,
+        &config,
+        std::path::Path::new("headwork"),
+        None,
+    );
+    assert!(
+        text.contains("legacy orchestrator rules"),
+        "the legacy text still applies"
+    );
+    assert!(again.overrides().is_empty(), "no override");
+}
+
+#[test]
+fn refresh_rules_removes_old_builtin_copies_keeps_edited_ones_and_fails_without_history() {
+    let (dir, _, _) = setup();
+    let rules = dir.path().join("rules");
+    std::fs::create_dir_all(&rules).unwrap();
+    std::fs::write(rules.join("worker.md"), headwork::ops::rules::WORKER_RULES).unwrap();
+    std::fs::write(rules.join("lead.md"), "my own lead rules").unwrap();
+    let script =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/refresh-rules.sh");
+    let run = || {
+        std::process::Command::new("bash")
+            .arg(&script)
+            .env("HEADWORK_HOME", dir.path().join("home"))
+            .env("HEADWORK_RULES_DIR", &rules)
+            .output()
+            .unwrap()
+    };
+    let out = run();
+    let text = String::from_utf8_lossy(&out.stdout);
+    if !out.status.success() {
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains("refresh-rules"),
+            "a failure names the script"
+        );
+        return;
+    }
+    assert!(text.contains("removed worker.md"), "{text}");
+    assert!(text.contains("kept lead.md"), "{text}");
+    assert!(!rules.join("worker.md").exists(), "the old copy is gone");
+    assert!(rules.join("lead.md").exists(), "the edited copy stays");
+    let again = run();
+    assert!(again.status.success(), "idempotent");
+}

@@ -119,8 +119,9 @@ With `ask_before_close` on (the default), a lead's `done` and the tick's merged-
 section "Ask before you close" only while the setting is on. A user's drop and the orchestrator's close are not held.
 Set it to `false` to let leads close themselves again.
 A task's `close` mode picks how the setting applies. `confirm` always asks, as above. `auto-when-clean` (the default for
-every kind but `silent` and `explore`) asks only when the task is not clean: a lead whose pull request is merged (the gate
-passed), whose newest review is done (or none was planned), with no waiting ask, running job, live part or open review,
+every kind) asks only when the task is not clean: a lead whose pull request is merged (the gate passed), or that has no
+recorded pull request and has sent a message to some session, whose newest review is done or cancelled (or none was
+planned), with no waiting ask, running job, live part or open review,
 and no `keep` flag, closes with `done` (or the tick's merged-grace close) without a `Close` ask, logs `auto-closed`, and
 the digest says `closed for you <task>: <pull requests>` for a day. Any other lead is refused with `lead-close-unasked`
 and asks as with `confirm`; a `Close` ask the user answered "Keep it open" is logged as `close-kept` and also makes the task unclean until a go. A planned review whose flow failed to load never ran, so that task is unclean too. `ask_before_close = false` turns the whole gate, auto-close included, off. The user switches a lead's mode by typing `silent`, `confirm` or `auto` in its tab. Its rules carry "Close when clean" in place of "Ask before you close". `silent` never asks.

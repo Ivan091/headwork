@@ -532,7 +532,7 @@ fn rules_folder_check(d: &Doctor<'_>, config: &Config, store: Option<&Store>) ->
     };
     let problems = files.folder_problems();
     let overrides = files.overrides();
-    if problems.is_empty() && !overrides.is_empty() {
+    if !overrides.is_empty() {
         return Check::warn(
             "rules-folder",
             format!(

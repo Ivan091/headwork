@@ -1,8 +1,14 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+repo="$(cd "$(dirname "$0")/.." && pwd)"
+git -C "$repo" rev-parse --git-dir >/dev/null || {
+    echo "refresh-rules: $repo is not a git checkout with the rules history" >&2
+    exit 1
+}
+
 home="${HEADWORK_HOME:-$HOME/.headwork}"
-rules="$home/rules"
+rules="${HEADWORK_RULES_DIR:-$home/rules}"
 [ -d "$rules" ] || exit 0
 
 stamp="$(date +%Y%m%d-%H%M%S)"
@@ -33,5 +39,4 @@ for name in orchestrator lead worker reviewer explorer; do
         echo "kept $name.md: hand-edited, it stays an override (see doctor rules-folder)"
     fi
 done
-rm -f "$rules/.managed"
 [ "$backed_up" = 0 ] || echo "backup: $backup"

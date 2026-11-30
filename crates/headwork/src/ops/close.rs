@@ -342,7 +342,7 @@ pub fn close_go(store: &Store, config: &Config, task: &Task, merged: bool) -> Re
 ///
 /// Its pull request is merged (which the gate passed), its newest review is done or was cancelled (a planned review has
 /// run), and no ask, job, part or open review is left. A task with no recorded pull request is clean when its report
-/// reached its parent and the same holds. A `keep` task is never clean.
+/// went to some session and the same holds. A `keep` task is never clean.
 ///
 /// # Errors
 ///
