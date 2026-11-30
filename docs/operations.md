@@ -235,8 +235,12 @@ since it is policy, not a deny, `docs/review-flows.md` section 16);
 A worker, lead, part or reviewer session whose plugin cannot start `headwork mcp` runs without the headwork tools and idles
 (reviews 103 and 104). The `SessionStart` hook of a task's session (never the orchestrator's) therefore starts the command
 the plugin's `.mcp.json` runs, `$HEADWORK_EXE` else `headwork`, with `mcp`, on the hook's own environment, sends
-`initialize`, `notifications/initialized` and `tools/list`, waits up to 5 seconds for the answer and kills the child
-(`ops/mcp_probe.rs`). Reachable means at least one tool came back.
+`initialize`, `notifications/initialized` and `tools/list`, waits up to 5 seconds for the answer and ends the child
+(`ops/mcp_probe.rs`): its stdin is closed first so the relay closes its inner server, it gets about a second to exit, then it
+is killed. A failed try (start failure, timeout, no tools) is tried once more, so only two failures record `ok` false.
+Reachable means at least one tool came back. Only a `SessionStart` whose `source` is `startup`, `resume` or absent is
+probed: `compact` and `clear` keep the process and its MCP connection. A store failure while recording is noted (`note`
+event) and never fails the hook.
 
 - The result is an `mcp-probe` event on the task and session, `{ "ok": bool, "tools": n, "error": "..." }`, and one section
   of the injected context: "headwork MCP server: reachable (N tools)." or, when not, the error, a warning that the headwork
@@ -246,6 +250,7 @@ the plugin's `.mcp.json` runs, `$HEADWORK_EXE` else `headwork`, with `mcp`, on t
   The test harnesses of the hook and epic tests set `mcp_probe = false` so no test starts a real `headwork`.
 - The hidden CLI fallback `headwork mcp-missing` is for a session whose headwork tools are missing at any time: it reads
   `HEADWORK_SESSION`, as the hooks and the MCP server do, and logs the same `mcp-probe` event with `ok` false and the error
-  "reported missing by the session". The injected text and the reviewer part's brief name it.
+  "reported missing by the session". The injected text and the reviewer part's brief name it, both with the program's
+  full path (`ops/mcp_probe.rs` `missing_instruction`).
 - For a reviewer part a failed `mcp-probe` makes the tick respawn the part once and fail the review the second time
   (`docs/review-flows.md`, section 15.1).
