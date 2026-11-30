@@ -7,6 +7,9 @@ use crate::names::is_orchestrator_address;
 use crate::vocabulary::{ReviewState, TaskState};
 use crate::watch::idle_prompt;
 
+/// Seconds after which a stall that needs an action is told to the orchestrator again.
+pub const ESCALATED_RETELL_S: u64 = 3600;
+
 /// A review as the quiet session sees it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ReviewView {
@@ -99,6 +102,9 @@ pub struct StuckVerdict {
     pub next_action: String,
     /// Whether the finding only waits and tells nobody until it has stood a long time.
     pub informational: bool,
+    /// Whether the stall needs an action: its notice is a message that wakes the orchestrator.
+    #[serde(default)]
+    pub needs_action: bool,
     /// The word of the actionable cause the user was last told of, kept so a cause that flips back is not told again.
     #[serde(default)]
     pub told: Option<String>,
@@ -208,6 +214,22 @@ impl StuckCause {
         )
     }
 
+    /// Whether the stall needs an action the orchestrator can take: a dead or never started review, a review whose
+    /// result or findings the lead has not picked up, a merged pull request, or a turn ended with nothing pending.
+    /// Such a notice wakes the orchestrator and is told again after [`ESCALATED_RETELL_S`].
+    #[must_use]
+    pub const fn needs_action(&self) -> bool {
+        matches!(
+            self,
+            Self::ReviewNeverStarted(_)
+                | Self::ReviewFindingsWait(_)
+                | Self::ReviewFinished(_)
+                | Self::ReviewFailed(_)
+                | Self::PrMerged(_)
+                | Self::NothingPending
+        )
+    }
+
     /// A short word for the cause.
     #[must_use]
     pub const fn word(&self) -> &'static str {
@@ -303,6 +325,7 @@ impl StuckCause {
             cause,
             next_action,
             informational: self.informational(),
+            needs_action: self.needs_action(),
             told: None,
             nudged: Vec::new(),
         }
@@ -787,5 +810,36 @@ mod tests {
             .verdict()
             .nudge_due(&own_job, TaskState::Working, "demo-sand", "> ");
         assert_eq!(got, None, "no line");
+    }
+
+    #[test]
+    fn only_stalls_with_an_action_for_the_orchestrator_need_action() {
+        let acting = [
+            StuckCause::ReviewNeverStarted(1),
+            StuckCause::ReviewFindingsWait(1),
+            StuckCause::ReviewFinished(1),
+            StuckCause::ReviewFailed(1),
+            StuckCause::PrMerged(1),
+            StuckCause::NothingPending,
+        ];
+        for cause in acting {
+            assert!(cause.needs_action(), "{cause:?}");
+            assert!(cause.verdict().needs_action, "{cause:?}");
+        }
+        let silent = [
+            StuckCause::OpenAsk {
+                ask: 1,
+                waiting_s: 5,
+            },
+            StuckCause::OwnJob,
+            StuckCause::BackgroundWait,
+            StuckCause::LivePart,
+            StuckCause::ReviewerWaitsOnLead(1),
+            StuckCause::ReviewRunning(1),
+            StuckCause::DependencyPr("x".to_owned()),
+        ];
+        for cause in silent {
+            assert!(!cause.needs_action(), "{cause:?}");
+        }
     }
 }

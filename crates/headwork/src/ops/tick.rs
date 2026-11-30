@@ -19,7 +19,7 @@ use headwork_core::exit::ExitMode;
 use headwork_core::gate::{GateClass, Owner, lasted_minutes};
 use headwork_core::lifecycle::{CloseCause, CloseFacts, MergeSource, PrEnd};
 use headwork_core::slots::WaitFacts;
-use headwork_core::stuck::{ReviewView, StuckCause, StuckFacts, StuckVerdict};
+use headwork_core::stuck::{ESCALATED_RETELL_S, ReviewView, StuckCause, StuckFacts, StuckVerdict};
 use headwork_core::watch::{self, DiskLevel, Limits, MergedSession, Runaway, Stuck};
 use headwork_core::{
     Actor, AskState, FindingId, MachineMode, ProjectName, PullState, SessionState, TaskShape,
@@ -2356,7 +2356,11 @@ impl<'b> Run<'_, 'b> {
                 && quiet.is_some_and(|quiet| quiet >= CAUSE_CHANGE_QUIET_S)
             {
                 verdict.told = Some(verdict.word.clone());
-                self.notify(&notice);
+                if verdict.needs_action {
+                    self.wake_orchestrator(id, &notice, true)?;
+                } else {
+                    self.notify(&notice);
+                }
                 self.store
                     .note_finding_told(&key, FindingId::Stuck, Some(id), actor)?;
             }
@@ -2369,12 +2373,26 @@ impl<'b> Run<'_, 'b> {
             Some(id),
             Status::Standing,
             &detail,
-            (!verdict.informational).then_some(notice.as_str()),
+            (!verdict.informational && !verdict.needs_action).then_some(notice.as_str()),
         )?;
         if is_new {
+            if verdict.needs_action {
+                self.wake_orchestrator(id, &notice, true)?;
+            }
             return Ok(());
         }
         self.store.refresh_finding_detail(&key, &detail)?;
+        if verdict.needs_action
+            && self.report.host_up
+            && self
+                .store
+                .finding_quiet_s(&key)?
+                .is_some_and(|quiet| quiet >= ESCALATED_RETELL_S)
+        {
+            self.wake_orchestrator(id, &format!("Still open: {notice}"), false)?;
+            self.store
+                .note_finding_told(&key, FindingId::Stuck, Some(id), actor)?;
+        }
         if verdict.informational
             && self.report.host_up
             && self.retell_due(&key, FindingId::Stuck)?
@@ -2399,6 +2417,49 @@ impl<'b> Run<'_, 'b> {
             self.seen.entry(FindingId::Stuck).or_default().push(key);
         }
         Ok(())
+    }
+
+    /// Delivers a stall notice that needs an action as a message typed into the orchestrator's pane, so an idle
+    /// orchestrator wakes; without a live pane it is left as a notice for its next prompt. At night, a stall that blocks a
+    /// dependency chain asks for one phone push, told once when the stall is first raised or changes cause (`first`).
+    fn wake_orchestrator(&mut self, id: TaskId, text: &str, first: bool) -> Result<()> {
+        self.notify(text);
+        let push = first && self.stall_pushes(id);
+        let text = if push {
+            format!("Push to the user's phone: {text}")
+        } else {
+            text.to_owned()
+        };
+        if !self.type_into_orchestrator(&format!("headwork: {text}")) {
+            self.tell_orchestrator(text)?;
+        }
+        Ok(())
+    }
+
+    fn type_into_orchestrator(&self, text: &str) -> bool {
+        if !self.report.host_up {
+            return false;
+        }
+        let Some(surface) = self
+            .store
+            .live_orchestrator_session()
+            .ok()
+            .flatten()
+            .and_then(|session| super::park::orchestrator_surface(self.env(), &session))
+        else {
+            return false;
+        };
+        let host = self.env().host;
+        host.send_text(&surface, text).is_ok() && host.send_key(&surface, Key::Enter).is_ok()
+    }
+
+    fn stall_pushes(&self, id: TaskId) -> bool {
+        let config = self.env().config;
+        let project = self.store.task(id).ok().map(|task| task.project().clone());
+        config.effective_push(project.as_ref()) != headwork_core::config::PushMode::None
+            && super::night::status(self.store, config)
+                .is_ok_and(|night| night.phase() == headwork_core::night::NightPhase::Active)
+            && self.store.blocks_dependents(id).unwrap_or(false)
     }
 
     fn free_idle_slot(

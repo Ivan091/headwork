@@ -1072,10 +1072,7 @@ pub const REPEAT_DENY_SECS: u32 = 120;
 fn ask_decision(store: &Store, call: &Call<'_>, tool_input: &Value) -> Result<Decision> {
     let config = call.env.config;
     let project = call.task.and_then(|task| config.project(task.project()));
-    let push = project
-        .and_then(|project| project.push)
-        .unwrap_or(config.machine.push);
-    let push = match push {
+    let push = match config.effective_push(call.task.map(Task::project)) {
         PushMode::None => Precondition::NotRequired,
         PushMode::Claude
             if store.user_prompted_within(&call.session.id, config.hooks.push_window_secs)? =>
