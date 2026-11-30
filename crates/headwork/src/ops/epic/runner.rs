@@ -1155,9 +1155,10 @@ fn is_integration(store: &Store, env: &Env<'_>, epic: &BacklogItem) -> Result<bo
 }
 
 /// The plan of starting `item` by hand as a part of its epic, or `None` when it is not one: no epic, an epic that is not in
-/// progress or takes no integration branch, an `explore` kind, a task in the main checkout, or a task of another project than the epic's. A child blocked on its dependencies plans an early start only when the runner
-/// would start it early (one code-done dependency, the rest done); with any other open dependency it plans nothing and the
-/// ordinary guard refuses the start. Nothing is written.
+/// progress or takes no integration branch, an `explore` kind, a task in the main checkout, or a task of another project
+/// than the epic's. A child blocked on its dependencies plans an early start only when the runner would start it early
+/// (one code-done dependency, the rest done); with any other open dependency it plans nothing and the ordinary guard
+/// refuses the start. Nothing is written.
 ///
 /// # Errors
 ///
