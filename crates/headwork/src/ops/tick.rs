@@ -2048,6 +2048,8 @@ impl<'b> Run<'_, 'b> {
             TaskState::Closing,
         ] {
             let idle_free = watch::idle_free_after(state, &self.limits);
+            let parks_idle = state == TaskState::Working && self.limits.idle_park_working.is_some();
+            let frees_slot = idle_free.is_some() || parks_idle;
             let after = idle_free.unwrap_or(self.limits.stuck_after);
             for id in self.store.tasks_in(state)? {
                 let Some(session) = self.store.session_of(id)? else {
@@ -2056,9 +2058,8 @@ impl<'b> Run<'_, 'b> {
                 if session.state != SessionState::Live {
                     continue;
                 }
-                if idle_free.is_none() {
-                    let actor = self.actor();
-                    self.store.set_session_idle(&session.id, false, actor)?;
+                if !frees_slot {
+                    self.unmark_idle(&session.id)?;
                 }
                 let clock = self.store.session_clock(&session.id)?;
                 let quiet = watch::stuck_after(clock.idle_age_s, clock.tool_in_flight, None, after);
@@ -2068,9 +2069,8 @@ impl<'b> Run<'_, 'b> {
                     .filter(|_| quiet != Stuck::No)
                 else {
                     self.store.clear_screen_sample(&session.id)?;
-                    if idle_free.is_some() {
-                        let actor = self.actor();
-                        self.store.set_session_idle(&session.id, false, actor)?;
+                    if frees_slot {
+                        self.unmark_idle(&session.id)?;
                     }
                     self.hold_stuck(state, id, &session, &clock, idle_free.is_some())?;
                     continue;
@@ -2079,8 +2079,7 @@ impl<'b> Run<'_, 'b> {
                 let screen = match self.env().host.read_screen(&surface, 60) {
                     Ok(screen) => screen,
                     Err(error) => {
-                        let actor = self.actor();
-                        self.store.set_session_idle(&session.id, false, actor)?;
+                        self.unmark_idle(&session.id)?;
                         self.error(
                             &format!("stuck-screen:{}", session.id),
                             Some(id),
@@ -2098,9 +2097,8 @@ impl<'b> Run<'_, 'b> {
                 let verdict =
                     watch::stuck_after(clock.idle_age_s, clock.tool_in_flight, unchanged, after);
                 if verdict != Stuck::Yes {
-                    if unchanged == Some(false) && idle_free.is_some() {
-                        let actor = self.actor();
-                        self.store.set_session_idle(&session.id, false, actor)?;
+                    if unchanged == Some(false) && frees_slot {
+                        self.unmark_idle(&session.id)?;
                     }
                     self.hold_stuck(state, id, &session, &clock, idle_free.is_some())?;
                     continue;
@@ -2113,21 +2111,33 @@ impl<'b> Run<'_, 'b> {
                     &procs,
                 )?;
                 if idle_free.is_none() {
-                    self.report_stuck(state, id, &session, busy, Some((&surface, &screen)))?;
+                    self.stuck_working(
+                        state,
+                        id,
+                        &session,
+                        busy,
+                        (&surface, &screen),
+                        clock.idle_age_s,
+                    )?;
                     continue;
                 }
                 if busy.runs_nothing() && !self.nudge_pending(state, id, &session, busy, &screen)? {
                     self.keep_nudge_memory(&session.id)?;
                     self.free_idle_slot(state, id, &session.id, clock.idle_age_s.unwrap_or(after))?;
                 } else {
-                    let actor = self.actor();
-                    self.store.set_session_idle(&session.id, false, actor)?;
+                    self.unmark_idle(&session.id)?;
                     self.report_stuck(state, id, &session, busy, Some((&surface, &screen)))?;
                 }
             }
         }
         self.sweep(FindingId::IdleSlot)?;
         self.sweep(FindingId::Stuck)
+    }
+
+    fn unmark_idle(&mut self, session: &str) -> Result<()> {
+        let actor = self.actor();
+        self.store.set_session_idle(session, false, actor)?;
+        Ok(())
     }
 
     /// Keeps an open `stuck` finding of this session standing on a look that does not show it stuck (the idle clock
@@ -2182,6 +2192,60 @@ impl<'b> Run<'_, 'b> {
             )?;
         }
         self.sweep(FindingId::ManySessions)
+    }
+
+    /// A session in a state that never frees its slot by idling: reported `stuck`, except a `working` one quiet for the
+    /// park limit with nothing pending, which frees its slot and is told to be parked as a backlog item.
+    fn stuck_working(
+        &mut self,
+        state: TaskState,
+        id: TaskId,
+        session: &SessionRow,
+        busy: WaitFacts,
+        (surface, screen): (&SurfaceId, &str),
+        idle_age_s: Option<u64>,
+    ) -> Result<()> {
+        let park_after = (state == TaskState::Working)
+            .then_some(self.limits.idle_park_working)
+            .flatten();
+        let parks = park_after
+            .zip(idle_age_s)
+            .is_some_and(|(limit, age)| age >= limit)
+            && busy.runs_nothing()
+            && self.parkable(state, id, session, busy, screen)?;
+        if parks {
+            self.keep_nudge_memory(&session.id)?;
+            return self.free_idle_slot(state, id, &session.id, idle_age_s.unwrap_or_default());
+        }
+        if park_after.is_some() {
+            let actor = self.actor();
+            self.store.set_session_idle(&session.id, false, actor)?;
+        }
+        self.report_stuck(state, id, session, busy, Some((surface, screen)))
+    }
+
+    /// Whether a `working` session that runs nothing has nothing pending either: its cause is "nothing pending", no nudge
+    /// is due, and no pull request of the task is open. Such a task waits on something outside, so it is to be parked as
+    /// a backlog item.
+    fn parkable(
+        &self,
+        state: TaskState,
+        id: TaskId,
+        session: &SessionRow,
+        busy: WaitFacts,
+        screen: &str,
+    ) -> Result<bool> {
+        let (cause, verdict) = self.stuck_verdict(id, session, busy)?;
+        let open_pr = self
+            .store
+            .recorded_prs(id)?
+            .iter()
+            .any(|pr| pr.state == PullState::Open.as_str());
+        Ok(cause == StuckCause::NothingPending
+            && !open_pr
+            && verdict
+                .nudge_due(&cause, state, &self.name(id)?, screen)
+                .is_none())
     }
 
     fn stuck_facts(&self, id: TaskId, session: &SessionRow, busy: WaitFacts) -> Result<StuckFacts> {
@@ -2472,16 +2536,25 @@ impl<'b> Run<'_, 'b> {
         let name = self.name(id)?;
         let actor = self.actor();
         self.store.set_session_idle(session, true, actor)?;
+        let notice = if state == TaskState::Working {
+            format!(
+                "{name} has sat idle at its prompt for {} min with nothing pending: park it as backlog \
+                 (file or update an item `blocked --reason event`, then close it); its slot is freed",
+                idle_s / 60
+            )
+        } else {
+            format!(
+                "{name} has sat idle at its prompt for {} min in {state}: its worker slot is freed; it stays open until it is closed",
+                idle_s / 60
+            )
+        };
         self.standing(
             &format!("idle-slot:{session}"),
             FindingId::IdleSlot,
             Some(id),
             Status::Standing,
             &serde_json::json!({ "idle_s": idle_s, "state": state.as_str() }),
-            Some(&format!(
-                "{name} has sat idle at its prompt for {} min in {state}: its worker slot is freed; it stays open until it is closed",
-                idle_s / 60
-            )),
+            Some(&notice),
         )
         .map(drop)
     }

@@ -23,6 +23,9 @@ pub struct Limits {
     pub idle_free_merged: Option<u64>,
     /// Seconds an `in_review` session may sit idle before it gives up its slot; `None` never frees it.
     pub idle_free_review: Option<u64>,
+    /// Seconds a `working` session may sit quiet with nothing pending before the task is to be parked as a backlog item
+    /// and its slot is freed; `None` never parks it.
+    pub idle_park_working: Option<u64>,
     /// Seconds a spawning task may take to report `SessionStart`.
     pub spawn_timeout: u64,
     /// Seconds an ask may wait before each reminder.
@@ -76,6 +79,7 @@ impl Limits {
             stuck_after: minutes(watch.stuck_after_min),
             idle_free_merged: optional(watch.idle_free_merged_min),
             idle_free_review: optional(watch.idle_free_review_min),
+            idle_park_working: optional(watch.idle_park_working_min),
             spawn_timeout: u64::from(watch.spawn_timeout_s),
             ask_remind: minutes(watch.ask_remind_min),
             merged_grace: minutes(watch.merged_grace_min),
@@ -393,6 +397,7 @@ mod tests {
         stuck_after: 60,
         idle_free_merged: Some(120),
         idle_free_review: None,
+        idle_park_working: None,
         spawn_timeout: 120,
         ask_remind: 600,
         merged_grace: 300,

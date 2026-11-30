@@ -95,6 +95,7 @@ const fn roomy_limits() -> Limits {
         stuck_after: 3600,
         idle_free_merged: Some(3600),
         idle_free_review: Some(3600),
+        idle_park_working: None,
         spawn_timeout: 120,
         ask_remind: 7200,
         merged_grace: 600,
@@ -2319,6 +2320,64 @@ fn a_task_whose_dependency_has_not_merged_names_the_pull_request_it_waits_on() {
         ),
         "{:?}",
         w.host.calls()
+    );
+}
+
+#[test]
+fn a_quiet_working_task_with_nothing_pending_is_parked_as_backlog() {
+    let mut w = world();
+    w.limits.stuck_after = 0;
+    w.limits.idle_park_working = Some(0);
+    let (_, session) = working(&mut w, "sand");
+    run_tick(&mut w);
+    let report = run_tick(&mut w);
+    assert!(
+        rules(&report).contains(&(FindingId::IdleSlot, Status::Standing)),
+        "{:?}",
+        report.lines
+    );
+    assert!(idle_marked(&w, &session), "its slot is freed");
+    assert!(
+        notified(&w, "demo-sand has sat idle at its prompt"),
+        "{:?}",
+        w.host.calls()
+    );
+    assert!(notified(&w, "park it as backlog"), "{:?}", w.host.calls());
+}
+
+#[test]
+fn a_working_task_with_an_open_pull_request_or_a_limit_off_is_not_parked() {
+    let mut w = world();
+    w.limits.stuck_after = 0;
+    w.limits.idle_park_working = None;
+    let (task, session) = working(&mut w, "sand");
+    for _ in 0..3 {
+        let report = run_tick(&mut w);
+        assert!(
+            !rules(&report).contains(&(FindingId::IdleSlot, Status::Standing)),
+            "limit off"
+        );
+    }
+    assert!(!idle_marked(&w, &session), "limit off");
+    w.limits.idle_park_working = Some(0);
+    w.store
+        .record_pr(
+            task.id,
+            &PrSeen {
+                repo: "acme/demo",
+                number: 7,
+                url: "https://github.com/acme/demo/pull/7",
+                state: "open",
+            },
+            Actor::Worker,
+        )
+        .unwrap();
+    for _ in 0..3 {
+        run_tick(&mut w);
+    }
+    assert!(
+        !idle_marked(&w, &session),
+        "an open pull request is pending"
     );
 }
 
