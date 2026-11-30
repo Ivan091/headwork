@@ -21,6 +21,9 @@ for name in orchestrator lead worker reviewer explorer; do
     [ -f "$file" ] || continue
     current="$(cleaned_of_cr "$file")"
     matched=0
+    if [ -f "$repo/rules/$name.md" ] && [ "$(tr -d '' <"$repo/rules/$name.md")" = "$current" ]; then
+        matched=1
+    fi
     for rev in $(git log --format=%H -- "rules/$name.md"); do
         if [ "$(git show "$rev:rules/$name.md" | tr -d '\r')" = "$current" ]; then
             matched=1
