@@ -12,8 +12,9 @@ use headwork_core::{Actor, EXPLORE_KIND, TaskState};
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehavior, params};
 
 use crate::backlog::{
-    BacklogMove, EVENT_BACKLOG_MOVED, ItemPlan, ItemShape, add_dependency, add_shaped, check,
-    edges, load, open_children, open_children_except, reparent, write_move,
+    BacklogMove, EVENT_BACKLOG_MOVED, EVENT_BACKLOG_REPARENTED, ItemPlan, ItemShape,
+    add_dependency, add_shaped, check, edges, load, open_children, open_children_except, reparent,
+    write_move,
 };
 use crate::epics::EpicClaim;
 use crate::queries::insert_event;
@@ -258,9 +259,10 @@ fn require_branch(conn: &Connection, epic: i64) -> Result<EpicBranch, StoreError
 }
 
 impl Store {
-    /// Whether a child of epic `epic` that is not `explore` was ever started: a task is linked to it now, or was
-    /// ever linked to it (a [`EVENT_BACKLOG_MOVED`] event of the child that names a task), so a child that was cancelled or
-    /// lost its task since still counts; a user-owned child marked done with no task does not.
+    /// Whether a child of epic `epic` that is not `explore` was ever started in it: a task is linked to it now, or was
+    /// linked to it since it joined the epic (a [`EVENT_BACKLOG_MOVED`] event of the child that names a task, newer than
+    /// its last [`EVENT_BACKLOG_REPARENTED`]), so a child that was cancelled or lost its task since still counts; a
+    /// user-owned child marked done with no task does not, nor a child whose task ran while it was in another epic.
     ///
     /// # Errors
     ///
@@ -272,8 +274,10 @@ impl Store {
                AND (child.task_id IS NOT NULL
                     OR EXISTS (SELECT 1 FROM events WHERE type = ?3
                                AND json_extract(data, '$.item') = child.id
-                               AND json_extract(data, '$.task') IS NOT NULL)))",
-            params![epic, EXPLORE_KIND, EVENT_BACKLOG_MOVED],
+                               AND json_extract(data, '$.task') IS NOT NULL
+                               AND id > COALESCE((SELECT max(id) FROM events WHERE type = ?4
+                                                  AND json_extract(data, '$.item') = child.id), 0))))",
+            params![epic, EXPLORE_KIND, EVENT_BACKLOG_MOVED, EVENT_BACKLOG_REPARENTED],
             |row| row.get(0),
         )?)
     }
@@ -714,9 +718,7 @@ impl Store {
                 "an explore child of epic #{epic} is in progress: it holds the epic"
             )));
         }
-        if max_parallel != 0
-            && others_running >= usize::try_from(max_parallel).unwrap_or(usize::MAX)
-        {
+        if crate::epics::cap_reached(others_running, max_parallel) {
             return Ok(EpicClaim::Skipped(format!(
                 "epic #{epic} has {others_running} children in progress, max_parallel {max_parallel}"
             )));
@@ -800,42 +802,20 @@ impl Store {
         Ok(child)
     }
 
-    /// The first child of epic `epic` other than `except` that is in progress and not an `explore` child: the live stage
-    /// of an epic that runs one stage at a time.
-    ///
-    /// # Errors
-    ///
-    /// Returns a read error.
-    pub fn live_stage_of_epic(
-        &self,
-        epic: i64,
-        except: i64,
-    ) -> Result<Option<BacklogItem>, StoreError> {
-        for id in open_children(&self.conn, epic)? {
-            if id == except {
-                continue;
-            }
-            let item = load(&self.conn, id)?;
-            if item.draft.status == BacklogStatus::InProgress
-                && !crate::epics::is_explore_item(&self.conn, id)?
-            {
-                return Ok(Some(item));
-            }
-        }
-        Ok(None)
-    }
-
     /// Ships epic `epic` now (`docs/backlog.md`, section 16): in one immediate transaction the open children move to a
-    /// new follow-up epic described by `follow_up` (in progress, same project; parent re-linked, dependencies kept), and
-    /// the integration child described by `integration` is added and recorded, so it depends on no open child and merges
-    /// the children done so far.
+    /// new follow-up epic described by `follow_up` (in progress, same project; parent re-linked, dependencies kept), every
+    /// item that depends on the epic depends on the follow-up epic too (so it waits for the rest, not only the first part),
+    /// and the integration child described by `integration` is added and recorded, so it depends on no open child and
+    /// merges the children done so far. The follow-up epic is `None` when no child is open.
     ///
     /// # Errors
     ///
     /// Returns [`StoreError::NoEpicBranch`] when the epic has no branch, [`StoreError::BacklogAddRefused`] when the epic is
-    /// not in progress, an explorer of it is live, it has its integration child already, no child is done yet, or a
-    /// child is in progress (it runs on the epic branch and cannot move: wait for it or cancel it), or the refusal of
-    /// moving a child; nothing changes then.
+    /// not in progress, an explorer of it is live, it has its integration child already (a cancelled one does not count),
+    /// no child that is not `explore` is done yet, a child is in progress (it runs on the epic branch and cannot move:
+    /// wait for it or cancel it), an open child still has its task linked (it started on the epic branch: finish or cancel
+    /// it), or an open child holds the epic's store migration, or the refusal of moving a child; nothing
+    /// changes then.
     pub fn integrate_epic_now(
         &mut self,
         epic: i64,
@@ -865,21 +845,13 @@ impl Store {
             return refuse(format!("an explorer of epic #{epic} is live: wait for it"));
         }
         let children = open_children(&tx, epic)?;
-        let mut running = Vec::new();
-        for id in &children {
-            if load(&tx, *id)?.draft.status == BacklogStatus::InProgress {
-                running.push(format!("#{id}"));
-            }
-        }
-        if !running.is_empty() {
-            return refuse(format!(
-                "epic #{epic} has stages in progress ({}): they run on its branch and cannot move; wait for them to merge",
-                running.join(", ")
-            ));
+        if let Some(why) = unmovable(&tx, epic, &children, branch.migration_item)? {
+            return refuse(why);
         }
         let done: i64 = tx.query_row(
-            "SELECT count(*) FROM backlog_items WHERE parent_id = ?1 AND status = 'done'",
-            params![epic],
+            "SELECT count(*) FROM backlog_items WHERE parent_id = ?1 AND status = 'done'
+             AND COALESCE(task_kind, '') != ?2",
+            params![epic, EXPLORE_KIND],
             |row| row.get(0),
         )?;
         if done == 0 {
@@ -902,6 +874,9 @@ impl Store {
             let current = load(&tx, created.id)?;
             let step = check(&tx, &current, &request)?;
             write_move(&tx, &current, &step, &request)?;
+            for dependant in dependants_of(&tx, epic)? {
+                depend_if_accepted(&tx, dependant, created.id, by)?;
+            }
             Some(load(&tx, created.id)?)
         };
         let shape = ItemShape {
@@ -964,6 +939,47 @@ impl Store {
     }
 }
 
+/// Why the open `children` of epic `epic` cannot move to a follow-up epic, or `None` when they all can: a child in progress
+/// (it runs on the epic branch), a blocked child whose task is still linked (it started on the epic branch), or the
+/// holder of the epic's store `migration`.
+fn unmovable(
+    tx: &Transaction<'_>,
+    epic: i64,
+    children: &[i64],
+    migration: Option<i64>,
+) -> Result<Option<String>, StoreError> {
+    let mut running = Vec::new();
+    let mut started = Vec::new();
+    for id in children {
+        let child = load(tx, *id)?;
+        if child.draft.status == BacklogStatus::InProgress {
+            running.push(format!("#{id}"));
+        } else if let Some(task) = &child.task {
+            started.push(format!("#{id} ({})", task.name));
+        }
+    }
+    if !running.is_empty() {
+        return Ok(Some(format!(
+            "epic #{epic} has stages in progress ({}): they run on its branch and cannot move; wait for them to merge",
+            running.join(", ")
+        )));
+    }
+    if !started.is_empty() {
+        return Ok(Some(format!(
+            "epic #{epic} has blocked stages that started on its branch ({}): they cannot move to a follow-up epic; \
+             finish or cancel them first",
+            started.join(", ")
+        )));
+    }
+    if let Some(holder) = migration.filter(|holder| children.contains(holder)) {
+        return Ok(Some(format!(
+            "#{holder} holds the store migration of epic #{epic}: it ships with this epic and cannot move to a \
+             follow-up epic; finish or cancel it first"
+        )));
+    }
+    Ok(None)
+}
+
 /// Makes `child`, just added to epic `epic`, a dependency of the epic's integration child when the dependency guard accepts
 /// it: the integration child waits in the backlog, or is blocked and returns to the backlog, so it is blocked for `depends`
 /// again. Otherwise (in progress, blocked from in progress such as a lost task, a cycle) nothing is added: the open-children
@@ -980,25 +996,43 @@ pub(crate) fn hold_integration_child_for(
     if integration == child {
         return Ok(());
     }
-    let (from, to) = (load(tx, integration)?, load(tx, child)?);
+    depend_if_accepted(tx, integration, child, by).map(drop)
+}
+
+/// Makes `item` depend on `dep` when the dependency guard accepts it, and says whether it does; a refusal of the guard
+/// (an item in progress or done, a cycle) adds nothing and never fails.
+fn depend_if_accepted(
+    tx: &Transaction<'_>,
+    item: i64,
+    dep: i64,
+    by: Actor,
+) -> Result<bool, StoreError> {
+    let (from, to) = (load(tx, item)?, load(tx, dep)?);
     let accepted = check_dependency(
         &edges(tx)?,
         DepNode {
-            id: integration,
+            id: item,
             status: from.draft.status.kind(),
             returns_to: from.draft.status.block().map(|block| block.before),
         },
         DepNode {
-            id: child,
+            id: dep,
             status: to.draft.status.kind(),
             returns_to: to.draft.status.block().map(|block| block.before),
         },
     )
     .is_ok();
     if accepted {
-        add_dependency(tx, integration, child, by, None)?;
+        add_dependency(tx, item, dep, by, None)?;
     }
-    Ok(())
+    Ok(accepted)
+}
+
+fn dependants_of(conn: &Connection, id: i64) -> Result<Vec<i64>, StoreError> {
+    Ok(conn
+        .prepare("SELECT item_id FROM backlog_deps WHERE depends_on_id = ?1 ORDER BY item_id")?
+        .query_map(params![id], |row| row.get(0))?
+        .collect::<Result<_, _>>()?)
 }
 
 fn open_children_of_task(

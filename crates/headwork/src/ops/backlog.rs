@@ -1429,9 +1429,10 @@ pub fn spawn_linked(
         Some(row) if request.base.is_none() => hand_plan(store, env, row, &request.request)?,
         _ => None,
     };
-    if let (Some(row), true) = (&item_row, request.base.is_none()) {
-        one_stage_at_a_time(store, env, row, &request.request.kind)?;
-    }
+    let cap = match (&item_row, request.base.is_none()) {
+        (Some(row), true) => stage_cap(store, env, row, &request.request.kind)?,
+        _ => None,
+    };
     let early = plan.as_ref().is_some_and(|plan| plan.early.is_some());
     let link = |task: Option<TaskId>| {
         let (mover, via) = if early {
@@ -1439,9 +1440,13 @@ pub fn spawn_linked(
         } else {
             (backlog_actor(env.actor), via)
         };
-        BacklogMove {
+        let start = BacklogMove {
             link: task,
             ..BacklogMove::new(Target::InProgress, mover, env.actor, true).with_via(via)
+        };
+        match cap {
+            Some(cap) => start.with_epic_cap(cap),
+            None => start,
         }
     };
     if let (Some(id), Some(row)) = (item, &item_row) {
@@ -1519,36 +1524,24 @@ pub fn spawn_linked(
     })
 }
 
-/// Refuses starting a child of an epic whose project runs one stage at a time (`epic_max_parallel = 1`) while another
-/// stage of the same epic is live, naming that stage.
-fn one_stage_at_a_time(store: &Store, env: &Env<'_>, item: &BacklogItem, kind: &str) -> Result<()> {
+/// The stage cap a start by hand of `item` as a task of `kind` is checked against: its epic project's `max_parallel_for`,
+/// or `None` for an item outside an epic or an `explore` task. The store applies it in the move itself
+/// ([`BacklogMove::with_epic_cap`]), so a tick's claim cannot slip a stage in between, and names the live stages.
+fn stage_cap(store: &Store, env: &Env<'_>, item: &BacklogItem, kind: &str) -> Result<Option<u32>> {
     let Some(epic_id) = item.parent else {
-        return Ok(());
+        return Ok(None);
     };
-    if kind == EXPLORE_KIND || item.draft.status == BacklogStatus::InProgress {
-        return Ok(());
+    if kind == EXPLORE_KIND {
+        return Ok(None);
     }
     let epic = store.backlog_item(epic_id)?;
     if epic.kind != ItemKind::Epic {
-        return Ok(());
+        return Ok(None);
     }
     let project = ProjectName::new(epic.draft.project.as_str())
         .ok()
         .and_then(|name| env.config.project(&name));
-    if env.config.epics.max_parallel_for(project) != 1 {
-        return Ok(());
-    }
-    if let Some(live) = store.live_stage_of_epic(epic_id, item.id)? {
-        return Err(Refusal::guard(format!(
-            "epic #{epic_id} runs one stage at a time in this project: stage #{id} ({text}) is live; \
-             start #{item_id} once it is done",
-            id = live.id,
-            text = live.draft.text,
-            item_id = item.id,
-        ))
-        .into());
-    }
-    Ok(())
+    Ok(Some(env.config.epics.max_parallel_for(project)))
 }
 
 /// The brief of a part started by hand with the `## Branch` section appended, in a file of its own in `<home>/incoming`:

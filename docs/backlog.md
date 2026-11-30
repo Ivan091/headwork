@@ -130,6 +130,7 @@ headwork backlog done <id> [--note N]
 headwork backlog reopen <id>
 headwork backlog retry <id>          # the dashboard's Retry: respawn an item blocked task_lost or partial (section 15)
 headwork backlog edit <id> [--text T] [--project P] [--section S|none] [--owner O] [--not-before D|none] [--due D|none] [--append T] [--night on|off] [--parent EPIC | --no-parent]
+headwork backlog integrate <epic>   # ship the finished stages of an integration epic, the rest to a follow-up epic (section 16)
 headwork backlog import [--file P] [--dry-run] [--json]
 headwork backlog export [--file P] [--json]
 ```
@@ -578,7 +579,7 @@ gathers the facts and the pure `core::backlog::epic_step` decides:
 | a re-plan trigger | a re-plan child is added and started in the same pass |
 | a ready `explore` child not yet counted toward the churn cap, with `[epics] max_replans` re-plans counted | churn: the epic is blocked `decision`, so a chain of planned explorers is capped too |
 | a ready `explore` child | it starts alone |
-| otherwise | ready children start in export order while fewer than `[epics] max_parallel` non-`explore` children are `in_progress` |
+| otherwise | ready children start in export order while fewer than the project's cap (`epic_max_parallel`, else `[epics] max_parallel`) non-`explore` children are `in_progress` |
 
 In an integration epic (section 16) a child blocked `depends` may also start early, on its one code-done dependency's branch.
 
@@ -1089,7 +1090,8 @@ them (`backlog depend`). The epic branch is not synced with the default branch b
 `[projects.<p>] epic_max_parallel` and `epic_integration` (also readable from the project's `.headwork.toml`, where the machine
 config wins) override `[epics] max_parallel` and `integration` for that project's epics. `epic_max_parallel = 1` is model B: one
 live stage per epic, no early start, and, unless `epic_integration` says otherwise, no integration branch, so stages merge
-straight to the default branch. The runner and the hand path read the same values (`EpicsConfig::max_parallel_for`,
+straight to the default branch. Only the project's own key means model B: a machine-wide `[epics] max_parallel = 1` caps
+stages but keeps the integration branch. The runner and the hand path read the same values (`EpicsConfig::max_parallel_for`,
 `integration_for`); `spawn --backlog` of a second stage of an epic that runs one at a time is refused, naming the live stage.
 
 `headwork backlog integrate <epic>` (MCP `backlog_integrate`) ships an integration epic in parts: in one transaction the epic's

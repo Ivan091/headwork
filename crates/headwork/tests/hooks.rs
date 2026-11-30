@@ -1613,6 +1613,7 @@ fn mcp_tools_follow_the_role() {
             "backlog_start",
             "backlog_analyze",
             "backlog_later",
+            "backlog_integrate",
             "backlog_cancel",
             "backlog_block",
             "backlog_unblock",

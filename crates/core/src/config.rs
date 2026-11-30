@@ -1163,13 +1163,14 @@ impl EpicsConfig {
     }
 
     /// Whether epics of `project` run on an integration branch by configuration: the project's `epic_integration`, else
-    /// `integration` unless the project runs one stage at a time (`epic_max_parallel = 1`, stages straight to the default
-    /// branch).
+    /// `integration` unless the project itself runs one stage at a time (its own `epic_max_parallel = 1`, stages straight
+    /// to the default branch). A machine-wide `[epics] max_parallel = 1` caps stages but keeps the integration branch.
     #[must_use]
     pub fn integration_for(&self, project: Option<&ProjectConfig>) -> bool {
+        let project_cap = project.and_then(|project| project.epic_max_parallel);
         project
             .and_then(|project| project.epic_integration)
-            .unwrap_or_else(|| self.integration && self.max_parallel_for(project) != 1)
+            .unwrap_or_else(|| self.integration && project_cap != Some(1))
     }
 }
 
