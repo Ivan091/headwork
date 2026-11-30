@@ -2424,36 +2424,41 @@ impl<'b> Run<'_, 'b> {
     /// dependency chain asks for one phone push, told once when the stall is first raised or changes cause (`first`).
     fn wake_orchestrator(&mut self, id: TaskId, text: &str, first: bool) -> Result<()> {
         self.notify(text);
-        let push = first && self.stall_pushes(id)?;
+        let push = first && self.stall_pushes(id);
         let text = if push {
             format!("Push to the user's phone: {text}")
         } else {
             text.to_owned()
         };
-        if self.report.host_up
-            && let Some(surface) = self
-                .store
-                .live_orchestrator_session()?
-                .and_then(|session| super::park::orchestrator_surface(self.env(), &session))
-        {
-            let host = self.env().host;
-            if host
-                .send_text(&surface, &format!("headwork: {text}"))
-                .is_ok()
-            {
-                drop(host.send_key(&surface, Key::Enter));
-                return Ok(());
-            }
+        if !self.type_into_orchestrator(&format!("headwork: {text}")) {
+            self.tell_orchestrator(text)?;
         }
-        self.tell_orchestrator(text).map(drop)
+        Ok(())
     }
 
-    fn stall_pushes(&self, id: TaskId) -> Result<bool> {
-        let night = super::night::status(self.store, self.env().config).ok();
-        Ok(
-            night.is_some_and(|night| night.phase() == headwork_core::night::NightPhase::Active)
-                && self.store.blocks_dependents(id)?,
-        )
+    fn type_into_orchestrator(&self, text: &str) -> bool {
+        if !self.report.host_up {
+            return false;
+        }
+        let Some(surface) = self
+            .store
+            .live_orchestrator_session()
+            .ok()
+            .flatten()
+            .and_then(|session| super::park::orchestrator_surface(self.env(), &session))
+        else {
+            return false;
+        };
+        let host = self.env().host;
+        host.send_text(&surface, text).is_ok() && host.send_key(&surface, Key::Enter).is_ok()
+    }
+
+    fn stall_pushes(&self, id: TaskId) -> bool {
+        let config = self.env().config;
+        config.machine.push != headwork_core::config::PushMode::None
+            && super::night::status(self.store, config)
+                .is_ok_and(|night| night.phase() == headwork_core::night::NightPhase::Active)
+            && self.store.blocks_dependents(id).unwrap_or(false)
     }
 
     fn free_idle_slot(

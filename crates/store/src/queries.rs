@@ -788,6 +788,9 @@ impl Store {
     ///
     /// Returns a read error.
     pub fn blocks_dependents(&self, id: TaskId) -> Result<bool, StoreError> {
+        if self.dependency(Some(id))? != Dependency::Waiting {
+            return Ok(false);
+        }
         Ok(self.conn.query_row(
             "SELECT EXISTS (SELECT 1 FROM tasks WHERE depends_on = ?1
                  AND state NOT IN ('closing', 'closed', 'merged', 'dropped', 'failed'))",

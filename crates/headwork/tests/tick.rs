@@ -6713,6 +6713,13 @@ fn a_stall_that_needs_an_action_is_typed_into_the_orchestrator_pane() {
         "names the cause"
     );
     assert!(
+        w.host
+            .calls()
+            .iter()
+            .any(|c| c.starts_with(&format!("send-key {orchestrator} "))),
+        "Enter was sent"
+    );
+    assert!(
         UpdateState::load(&w.home).notices.is_empty(),
         "no second copy as a notice"
     );
@@ -6741,6 +6748,52 @@ fn a_stall_that_needs_an_action_is_told_again_after_one_hour() {
     run_tick(&mut w);
     assert_eq!(
         wake_typed(&w, &orchestrator, "Still open"),
+        1,
+        "{:?}",
+        w.host.calls()
+    );
+    run_tick(&mut w);
+    assert_eq!(
+        wake_typed(&w, &orchestrator, "Still open"),
+        1,
+        "told once for the hour"
+    );
+    db(&w)
+        .execute(
+            "UPDATE events SET at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-70 minutes') WHERE type = 'finding-told'",
+            [],
+        )
+        .unwrap();
+    run_tick(&mut w);
+    assert_eq!(
+        wake_typed(&w, &orchestrator, "Still open"),
+        2,
+        "an hour later"
+    );
+}
+
+#[test]
+fn a_cause_that_turns_into_one_needing_an_action_wakes_the_orchestrator() {
+    let mut w = world();
+    let orchestrator = wake_pane(&mut w);
+    w.limits.stuck_after = 0;
+    let (task, session) = working(&mut w, "sand");
+    open_ask(&mut w, &task, &session);
+    run_tick(&mut w);
+    run_tick(&mut w);
+    assert_eq!(
+        wake_typed(&w, &orchestrator, "looks stuck"),
+        0,
+        "waiting on the user"
+    );
+    let ask = w.store.open_ask_for_task(task.id).unwrap().unwrap();
+    w.store
+        .answer_ask(headwork_store::AskId(ask.0), "A", Actor::User)
+        .unwrap();
+    age_findings(&w, 1);
+    run_tick(&mut w);
+    assert_eq!(
+        wake_typed(&w, &orchestrator, "nothing pending"),
         1,
         "{:?}",
         w.host.calls()

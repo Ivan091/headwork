@@ -11,7 +11,10 @@ an idle one handled stalls 3.8 to 4.8 h late, and a stall that held a chain over
 - Delivery: the notice is typed into the live orchestrator's pane (`headwork: <task> looks stuck: ...`), which wakes it like a
   cross-session message, and also goes to the host notification. With no live orchestrator pane it is left as a tick notice for its
   next prompt. A changed cause is told once the finding stood 30 min, as before.
-- Retell: `ESCALATED_RETELL_S` (1 h) for these causes, whatever `[watch] retell_after_h` says ("Still open: ...").
+- Retell: `ESCALATED_RETELL_S` (1 h) for these causes, whatever `[watch] retell_after_h` says ("Still open: ..."). The fixed
+  interval is deliberate: the analysis asks for 1 h instead of 6, and a stall that needs an action is not one to silence by config.
+- The text and Enter are typed without an idle check, as a cross-session message lands: the same trade as `tell_lead`. A failed
+  send or Enter falls back to the tick notice. The push needs `[machine] push` not `none`.
 - Night: while `[night]` is active, a first notice (or a cause change) for a task that a not-yet-ended task waits on
   (`Store::blocks_dependents`, `depends_on`) is prefixed "Push to the user's phone:", the existing convention the orchestrator turns
   into a `PushNotification`. Retells carry no push, so one push per episode.
