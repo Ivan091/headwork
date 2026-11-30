@@ -436,7 +436,8 @@ pub struct WatchConfig {
     pub idle_free_review_min: u32,
     /// Minutes a `working` session may sit quiet with nothing pending (no ask, job, part, background work, shell or open
     /// pull request) before the tick frees its worker slot and tells the orchestrator to park the task as a backlog
-    /// item; 0 turns it off.
+    /// item; 0 turns it off. A session is judged quiet only after `stuck_after_min`, so the effective wait is the larger of
+    /// the two.
     pub idle_park_working_min: u32,
     /// More live sessions than this raise the standing finding `many-sessions`; 0 turns it off. It refuses nothing.
     pub many_sessions: u32,

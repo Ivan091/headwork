@@ -44,6 +44,8 @@ pub struct StuckFacts {
     pub ended_job: Option<(i64, bool)>,
     /// The name of the task this task depended on, when its pull request merged while the session sat quiet.
     pub merged_dependency: Option<String>,
+    /// The number of a recorded pull request of the task that is open.
+    pub open_pr: Option<i64>,
 }
 
 /// Why a session sits quiet.
@@ -87,6 +89,8 @@ pub enum StuckCause {
     DependencyPr(String),
     /// The pull request of the task this task depended on merged while the session sat quiet.
     DependencyMerged(String),
+    /// A pull request of the task is open: its checks and review run.
+    PrOpen(i64),
     /// Nothing pending explains it.
     NothingPending,
 }
@@ -177,6 +181,9 @@ impl StuckCause {
         if let Some(name) = &facts.waits_on {
             return Self::DependencyPr(name.clone());
         }
+        if let Some(number) = facts.open_pr {
+            return Self::PrOpen(number);
+        }
         Self::NothingPending
     }
 
@@ -211,6 +218,7 @@ impl StuckCause {
                 | Self::LivePart
                 | Self::ReviewerWaitsOnLead(_)
                 | Self::ReviewRunning(_)
+                | Self::PrOpen(_)
         )
     }
 
@@ -248,6 +256,7 @@ impl StuckCause {
             Self::JobEnded { .. } => "job-ended",
             Self::DependencyPr(_) => "dependency-pr",
             Self::DependencyMerged(_) => "dependency-merged",
+            Self::PrOpen(_) => "pr-open",
             Self::NothingPending => "nothing-pending",
         }
     }
@@ -315,6 +324,10 @@ impl StuckCause {
                 format!("waits on the pull request of {name}"),
                 format!("wait for {name} to merge, then rebase"),
             ),
+            Self::PrOpen(number) => (
+                format!("PR #{number} is open"),
+                "none: its checks and review run".to_owned(),
+            ),
             Self::NothingPending => (
                 "ended its turn with nothing pending".to_owned(),
                 "nudge it".to_owned(),
@@ -361,6 +374,7 @@ impl StuckCause {
             | Self::ReviewRunning(_)
             | Self::ReviewNeverStarted(_)
             | Self::DependencyPr(_)
+            | Self::PrOpen(_)
             | Self::NothingPending => return None,
         };
         Some(format!("headwork: {line}."))
@@ -649,6 +663,7 @@ mod tests {
             StuckCause::ReviewRunning(4),
             StuckCause::ReviewNeverStarted(4),
             StuckCause::DependencyPr("demo-first".to_owned()),
+            StuckCause::PrOpen(3),
             StuckCause::NothingPending,
         ];
         for cause in causes {
@@ -813,6 +828,26 @@ mod tests {
     }
 
     #[test]
+    fn an_open_pull_request_is_informational_and_comes_last_before_nothing_pending() {
+        let got = cause(&StuckFacts {
+            open_pr: Some(7),
+            ..StuckFacts::default()
+        });
+        assert_eq!(got, StuckCause::PrOpen(7), "open pr");
+        assert!(got.informational(), "informational");
+        let got = cause(&StuckFacts {
+            open_pr: Some(7),
+            waits_on: Some("demo-first".to_owned()),
+            ..StuckFacts::default()
+        });
+        assert_eq!(
+            got,
+            StuckCause::DependencyPr("demo-first".to_owned()),
+            "dependency first"
+        );
+    }
+
+    #[test]
     fn only_stalls_with_an_action_for_the_orchestrator_need_action() {
         let acting = [
             StuckCause::ReviewNeverStarted(1),
@@ -837,6 +872,7 @@ mod tests {
             StuckCause::ReviewerWaitsOnLead(1),
             StuckCause::ReviewRunning(1),
             StuckCause::DependencyPr("x".to_owned()),
+            StuckCause::PrOpen(1),
         ];
         for cause in silent {
             assert!(!cause.needs_action(), "{cause:?}");

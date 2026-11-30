@@ -191,6 +191,27 @@ pub const fn stuck_after(
     }
 }
 
+/// Seconds a `working` session may sit quiet with nothing pending before it is parked as a backlog item; `None` when
+/// the state never parks (or the limit is off).
+#[must_use]
+pub const fn idle_park_after(state: TaskState, limits: &Limits) -> Option<u64> {
+    match state {
+        TaskState::Working => limits.idle_park_working,
+        TaskState::Queued
+        | TaskState::Spawning
+        | TaskState::NeedsUser
+        | TaskState::InReview
+        | TaskState::Merged
+        | TaskState::Closing
+        | TaskState::Parking
+        | TaskState::Closed
+        | TaskState::Dropped
+        | TaskState::Failed
+        | TaskState::Interrupted
+        | TaskState::Parked => None,
+    }
+}
+
 /// Seconds a session in `state` may sit idle at its prompt before it gives up its worker slot; `None` when the state
 /// never frees one (or the limit is off).
 #[must_use]
@@ -467,6 +488,21 @@ Is this a project you created or one you trust?
                 "{idle:?} {tool} {same:?} {after}"
             );
         }
+    }
+
+    #[test]
+    fn only_working_parks_and_a_zero_limit_is_off() {
+        let limits = Limits::from_config(&WatchConfig::default());
+        assert_eq!(limits.idle_park_working, Some(7200), "default 120 min");
+        for state in TaskState::ALL {
+            let expected = (*state == TaskState::Working).then_some(7200);
+            assert_eq!(idle_park_after(*state, &limits), expected, "{state}");
+        }
+        let off = WatchConfig {
+            idle_park_working_min: 0,
+            ..WatchConfig::default()
+        };
+        assert_eq!(Limits::from_config(&off).idle_park_working, None, "off");
     }
 
     #[test]

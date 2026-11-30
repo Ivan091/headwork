@@ -32,7 +32,7 @@ is `{dir}`. These rules come with every session; the brief holds only the task.
   holds, rewriting a ledger), make a backup you can restore from, such as a branch or tag on the old commit or a copy
   of the files, and name it in your report. Deleting folders stays the user's.
 - Never end a turn waiting on a PR, review or job without a background `headwork wait`.
-- Rest waits on an outside event (an account, a clip, a platform review)? File or update a backlog item `blocked --reason event` and close; never idle.
+- Waiting on an outside event (account, clip)? File a backlog item `blocked --reason event`, then close.
 - Delegate to keep your context small. Hand read-heavy steps (exploring code or logs, builds, tests and the gate
   reporting only failures, routine edits that follow a spec) to a `general-purpose` subagent on Sonnet (leave `model`
   unset). Ask for paths, line numbers and failing test names. Keep design, integration, the user's questions and the

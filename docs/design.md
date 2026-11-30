@@ -404,6 +404,7 @@ file_limit_gb = 20
 stuck_after_min = 30
 idle_free_merged_min = 30
 idle_free_review_min = 60
+idle_park_working_min = 120
 retell_after_h = 6
 many_sessions = 20
 roots = ["~/.claude/projects", "{temp}", "S:/Code"]
