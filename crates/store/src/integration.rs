@@ -13,7 +13,7 @@ use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehav
 
 use crate::backlog::{
     BacklogMove, EVENT_BACKLOG_MOVED, ItemPlan, ItemShape, add_dependency, add_shaped, check,
-    edges, load, open_children_except, write_move,
+    edges, load, open_children, open_children_except, reparent, write_move,
 };
 use crate::epics::EpicClaim;
 use crate::queries::insert_event;
@@ -25,6 +25,17 @@ pub const EVENT_EPIC_REBASE_DUE: &str = "epic-rebase-due";
 
 /// The event `headwork gate run` logs when it gives its slot back, with the command's `exit`, under the task that ran it.
 pub const EVENT_GATE_RELEASED: &str = "gate-released";
+
+/// What [`Store::integrate_epic_now`] did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IntegratedNow {
+    /// The integration child, added to the epic.
+    pub integration: BacklogItem,
+    /// The follow-up epic the open children moved to; `None` when none was open.
+    pub follow_up: Option<BacklogItem>,
+    /// The children that moved, in order.
+    pub moved: Vec<i64>,
+}
 
 /// An epic's integration branch (`epic_branches`).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -787,6 +798,129 @@ impl Store {
         )?;
         tx.commit()?;
         Ok(child)
+    }
+
+    /// The first child of epic `epic` other than `except` that is in progress and not an `explore` child: the live stage
+    /// of an epic that runs one stage at a time.
+    ///
+    /// # Errors
+    ///
+    /// Returns a read error.
+    pub fn live_stage_of_epic(
+        &self,
+        epic: i64,
+        except: i64,
+    ) -> Result<Option<BacklogItem>, StoreError> {
+        for id in open_children(&self.conn, epic)? {
+            if id == except {
+                continue;
+            }
+            let item = load(&self.conn, id)?;
+            if item.draft.status == BacklogStatus::InProgress
+                && !crate::epics::is_explore_item(&self.conn, id)?
+            {
+                return Ok(Some(item));
+            }
+        }
+        Ok(None)
+    }
+
+    /// Ships epic `epic` now (`docs/backlog.md`, section 16): in one immediate transaction the open children move to a
+    /// new follow-up epic described by `follow_up` (in progress, same project; parent re-linked, dependencies kept), and
+    /// the integration child described by `integration` is added and recorded, so it depends on no open child and merges
+    /// the children done so far.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError::NoEpicBranch`] when the epic has no branch, [`StoreError::BacklogAddRefused`] when the epic is
+    /// not in progress, an explorer of it is live, it has its integration child already, no child is done yet, or a
+    /// child is in progress (it runs on the epic branch and cannot move: wait for it or cancel it), or the refusal of
+    /// moving a child; nothing changes then.
+    pub fn integrate_epic_now(
+        &mut self,
+        epic: i64,
+        (integration, plan): (&BacklogDraft, ItemPlan),
+        follow_up: &BacklogDraft,
+        by: Actor,
+    ) -> Result<IntegratedNow, StoreError> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let parent = load(&tx, epic)?;
+        let refuse = |why: String| Err(StoreError::BacklogAddRefused(why));
+        if parent.kind != ItemKind::Epic || parent.draft.status != BacklogStatus::InProgress {
+            return refuse(format!("#{epic} is not an epic in progress"));
+        }
+        let branch = require_branch(&tx, epic)?;
+        if let Some(existing) = branch.integration_item {
+            let status = load(&tx, existing)?.draft.status;
+            if status != BacklogStatus::Cancelled {
+                return refuse(format!(
+                    "epic #{epic} has its integration child #{existing} already ({})",
+                    status.kind()
+                ));
+            }
+        }
+        if crate::epics::explorer_live(&tx, &parent)? {
+            return refuse(format!("an explorer of epic #{epic} is live: wait for it"));
+        }
+        let children = open_children(&tx, epic)?;
+        let mut running = Vec::new();
+        for id in &children {
+            if load(&tx, *id)?.draft.status == BacklogStatus::InProgress {
+                running.push(format!("#{id}"));
+            }
+        }
+        if !running.is_empty() {
+            return refuse(format!(
+                "epic #{epic} has stages in progress ({}): they run on its branch and cannot move; wait for them to merge",
+                running.join(", ")
+            ));
+        }
+        let done: i64 = tx.query_row(
+            "SELECT count(*) FROM backlog_items WHERE parent_id = ?1 AND status = 'done'",
+            params![epic],
+            |row| row.get(0),
+        )?;
+        if done == 0 {
+            return refuse(format!("epic #{epic} has no finished stage to ship yet"));
+        }
+        let follow = if children.is_empty() {
+            None
+        } else {
+            let shape = ItemShape {
+                kind: Some(ItemKind::Epic),
+                parent: None,
+                after: Vec::new(),
+                plan: ItemPlan::default(),
+            };
+            let created = add_shaped(&tx, follow_up, by, BacklogActor::Headwork, None, &shape)?;
+            for id in &children {
+                reparent(&tx, &load(&tx, *id)?, Some(created.id), by)?;
+            }
+            let request = BacklogMove::new(Target::InProgress, BacklogActor::Headwork, by, true);
+            let current = load(&tx, created.id)?;
+            let step = check(&tx, &current, &request)?;
+            write_move(&tx, &current, &step, &request)?;
+            Some(load(&tx, created.id)?)
+        };
+        let shape = ItemShape {
+            kind: None,
+            parent: Some(epic),
+            after: Vec::new(),
+            plan,
+        };
+        let child = add_shaped(&tx, integration, by, BacklogActor::Headwork, None, &shape)?;
+        tx.execute(
+            "UPDATE epic_branches SET integration_item = ?2 WHERE epic_id = ?1",
+            params![epic, child.id],
+        )?;
+        tx.commit()?;
+        Ok(IntegratedNow {
+            integration: child,
+            follow_up: follow,
+            moved: children,
+        })
     }
 
     /// The integration child of epic `epic` while it is open (in the backlog, blocked or in progress), else `None`.

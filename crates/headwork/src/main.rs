@@ -763,6 +763,15 @@ enum BacklogAction {
         #[arg(long)]
         json: bool,
     },
+    /// Ship an integration epic now: its integration child starts on the children done so far, and its open children move
+    /// to a new follow-up epic.
+    Integrate {
+        /// The epic's id.
+        epic: i64,
+        /// Print JSON instead of text.
+        #[arg(long)]
+        json: bool,
+    },
     /// Cancel an item that is not wanted any more; kept in the store and not exported. Refused while a live task works
     /// on it: drop the task first.
     Cancel {
@@ -1991,6 +2000,7 @@ fn backlog_command(
         | BacklogAction::Done { .. }
         | BacklogAction::Start { .. }
         | BacklogAction::Later { .. }
+        | BacklogAction::Integrate { .. }
         | BacklogAction::Cancel { .. }
         | BacklogAction::Block { .. }
         | BacklogAction::Unblock { .. }
@@ -2099,6 +2109,10 @@ fn backlog_change_command(
         }
         BacklogAction::Reopen { id, json } => (act(&mut |env| list::reopen(store, env, id))?, json),
         BacklogAction::Later { id, json } => (act(&mut |env| list::later(store, env, id))?, json),
+        BacklogAction::Integrate { epic, json } => (
+            act(&mut |env| headwork::ops::epic::integrate_now(store, env, epic))?,
+            json,
+        ),
         BacklogAction::Edit {
             id,
             text,
@@ -2171,6 +2185,7 @@ fn backlog_order_command(
         | BacklogAction::Start { .. }
         | BacklogAction::Analyze { .. }
         | BacklogAction::Later { .. }
+        | BacklogAction::Integrate { .. }
         | BacklogAction::Cancel { .. }
         | BacklogAction::Block { .. }
         | BacklogAction::Unblock { .. }

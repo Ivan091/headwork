@@ -564,6 +564,17 @@ const TOOLS: &[ToolDef] = &[
         schema: || object(json!({ "id": { "type": "integer" } }), &["id"]),
     },
     ToolDef {
+        name: "backlog_integrate",
+        description: concat!(
+            "Ship an integration epic now: add its integration child on the stages done so far and move the epic's open ",
+            "children (backlog or blocked) to a new follow-up epic, dependencies kept, so a feature ships in parts. Refused ",
+            "while a stage is in progress, an explorer is live, the epic has its integration child already or no stage is ",
+            "done. Exports `backlog.md`.",
+        ),
+        roles: ORCHESTRATOR,
+        schema: || object(json!({ "epic": { "type": "integer" } }), &["epic"]),
+    },
+    ToolDef {
         name: "backlog_cancel",
         description: concat!(
             "Cancel a backlog item the user no longer wants, relaying the user's reason, and export `backlog.md`. Refused for a ",
@@ -2098,6 +2109,13 @@ impl<'a> Server<'a> {
                 self.store,
                 &self.env,
                 backlog_id(args)?,
+            )?),
+            "backlog_integrate" => to_text(&super::epic::integrate_now(
+                self.store,
+                &self.env,
+                args.get("epic")
+                    .and_then(Value::as_i64)
+                    .context("`epic` is an epic's id")?,
             )?),
             "backlog_later" => to_text(&super::backlog::later(
                 self.store,

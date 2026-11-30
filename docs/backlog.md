@@ -1084,6 +1084,20 @@ start as before. `spawn --after <task>` between two children of one integration 
 them (`backlog depend`). The epic branch is not synced with the default branch by a hand start. Decision:
 `docs/decisions/2026-11-30-epic-linking.md`.
 
+### Per-project epic mode and "integrate now"
+
+`[projects.<p>] epic_max_parallel` and `epic_integration` (also readable from the project's `.headwork.toml`, where the machine
+config wins) override `[epics] max_parallel` and `integration` for that project's epics. `epic_max_parallel = 1` is model B: one
+live stage per epic, no early start, and, unless `epic_integration` says otherwise, no integration branch, so stages merge
+straight to the default branch. The runner and the hand path read the same values (`EpicsConfig::max_parallel_for`,
+`integration_for`); `spawn --backlog` of a second stage of an epic that runs one at a time is refused, naming the live stage.
+
+`headwork backlog integrate <epic>` (MCP `backlog_integrate`) ships an integration epic in parts: in one transaction the epic's
+open children (backlog or blocked, so a stage the user holds moves too) go to a new follow-up epic in progress (parent
+re-linked, dependencies kept), and the integration child is added with no open child to wait on, so it merges the stages done so
+far. Refused when the epic has no branch, no stage is done, a stage is in progress (it runs on the epic branch), an explorer is
+live, or the integration child exists. Decision: `docs/decisions/2026-11-30-per-project-epic-mode.md`.
+
 ### Risks accepted
 
 Rework: a finding on a predecessor can invalidate a dependent's work; the rebase notice and the merge hold keep it out of the epic
