@@ -369,7 +369,43 @@ fn session_start(store: &mut Store, call: &Call<'_>) -> Result<HookReply> {
     } else {
         text
     };
+    let text = format!("{text}{}", mcp_section(store, call)?);
     Ok(HookReply::context(HookEvent::SessionStart, &text))
+}
+
+/// The MCP probe's section of a task session's start context: empty for the orchestrator, for a session without a task and
+/// while `[hooks] mcp_probe` is off.
+fn mcp_section(store: &Store, call: &Call<'_>) -> Result<String> {
+    let hooks = &call.env.config.hooks;
+    let Some(task) = call.task.filter(|_| hooks.mcp_probe) else {
+        return Ok(String::new());
+    };
+    if call.session.role == Role::Orchestrator {
+        return Ok(String::new());
+    }
+    let command = super::mcp_probe::plugin_command(hooks.mcp_probe_command.as_deref());
+    let outcome = super::mcp_probe::probe(command, super::mcp_probe::TIMEOUT);
+    super::mcp_probe::record(store, Actor::Hook, call.session, &outcome)?;
+    Ok(match outcome {
+        Ok(tools) => format!("\n{}\n", super::mcp_probe::reachable_line(tools)),
+        Err(error) => {
+            let lead = task
+                .shape
+                .parent()
+                .map(|lead| store.task(lead).map(|lead| lead.name.to_string()))
+                .transpose()?;
+            let exe = slashed(call.env.exe);
+            format!(
+                "\n{}\n",
+                super::mcp_probe::unreachable_section(
+                    &task.name.to_string(),
+                    lead.as_deref(),
+                    &error,
+                    &exe
+                )
+            )
+        }
+    })
 }
 
 fn prompt(store: &mut Store, call: &Call<'_>) -> Result<HookReply> {

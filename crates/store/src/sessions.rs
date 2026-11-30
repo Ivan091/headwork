@@ -370,6 +370,37 @@ impl Store {
         Ok(data.map(|data| serde_json::from_str(&data)).transpose()?)
     }
 
+    /// Whether the task has logged an event of this type.
+    ///
+    /// # Errors
+    ///
+    /// Returns a read error.
+    pub fn task_has_event(&self, task: TaskId, kind: &str) -> Result<bool, StoreError> {
+        Ok(self.conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM events WHERE task_id = ?1 AND type = ?2)",
+            params![task.0, kind],
+            |row| row.get(0),
+        )?)
+    }
+
+    /// Seconds since the session started; 0 for an unknown session.
+    ///
+    /// # Errors
+    ///
+    /// Returns a read error.
+    pub fn session_age_s(&self, session: &str) -> Result<u64, StoreError> {
+        let age: Option<i64> = self
+            .conn
+            .query_row(
+                "SELECT CAST(strftime('%s', 'now') AS INTEGER) - CAST(strftime('%s', started_at) AS INTEGER)
+                 FROM sessions WHERE id = ?1",
+                params![session],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(age.and_then(|age| u64::try_from(age).ok()).unwrap_or(0))
+    }
+
     /// The orchestrator's newest session that has not ended.
     ///
     /// # Errors

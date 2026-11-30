@@ -566,6 +566,11 @@ pub struct HooksConfig {
     pub stop_presence_secs: u32,
     /// A sent file counts for a review ask within this many seconds.
     pub file_window_secs: u32,
+    /// The `SessionStart` hook of a task's session starts the plugin's MCP server once, asks it for its tools and tells the
+    /// session when it cannot be reached (`docs/operations.md`). Off skips the probe.
+    pub mcp_probe: bool,
+    /// The program the probe runs instead of `$HEADWORK_EXE`, else `headwork`.
+    pub mcp_probe_command: Option<String>,
 }
 
 impl HooksConfig {
@@ -592,6 +597,8 @@ impl Default for HooksConfig {
             push_window_secs: 120,
             stop_presence_secs: 300,
             file_window_secs: 300,
+            mcp_probe: true,
+            mcp_probe_command: None,
         }
     }
 }
@@ -872,6 +879,9 @@ pub struct ReviewsConfig {
     /// A running or rechecking review whose reviewer part is interrupted or has no live session, and which made no node
     /// progress for this many minutes, gets its reviewer respawned once, then fails. 0 never times out.
     pub stall_after_min: u32,
+    /// A running review whose reviewer part has a live session for this many minutes and never called `review_next` gets
+    /// its reviewer respawned once, then fails (`docs/review-flows.md`, section 15). 0 never times out.
+    pub connect_within_min: u32,
     /// Ignored since disputes stopped asking the user (#290); still parsed so old configs load.
     pub unsettled_timeout_min: u32,
     /// Ignored since disputes stopped asking the user (#290); still parsed so old configs load.
@@ -920,6 +930,7 @@ impl Default for ReviewsConfig {
             max_round_findings: 20,
             max_task_findings: 40,
             stall_after_min: 30,
+            connect_within_min: 10,
             unsettled_timeout_min: 60,
             unsettled_fallback: UnsettledFallback::Keep,
         }

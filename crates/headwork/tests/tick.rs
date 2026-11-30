@@ -4766,6 +4766,140 @@ unsettled_timeout_min = 0
         assert_eq!(review_of(&w, &lead).respawns, 1, "no third try");
     }
 
+    fn probe_event(w: &World, part: &Task, ok: bool) {
+        let session = w.store.session_of(part.id).unwrap().unwrap();
+        w.store
+            .append_event(
+                Actor::Hook,
+                Some(part.id),
+                Some(&session.id),
+                "mcp-probe",
+                &serde_json::json!({ "ok": ok, "tools": 0, "error": "could not start the server" }),
+            )
+            .unwrap();
+    }
+
+    fn connect_event(w: &World, part: &Task) {
+        let session = w.store.session_of(part.id).unwrap().unwrap();
+        w.store
+            .append_event(
+                Actor::Worker,
+                Some(part.id),
+                Some(&session.id),
+                "reviewer-connected",
+                &serde_json::json!({ "review": 1, "session": session.id }),
+            )
+            .unwrap();
+    }
+
+    fn age_session(w: &World, part: &Task, minutes: u32) {
+        sql(
+            w,
+            &format!(
+                "UPDATE sessions SET started_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-{minutes} minutes') WHERE task_id = {}",
+                part.id.0
+            ),
+        );
+    }
+
+    #[test]
+    fn a_part_that_could_not_reach_the_mcp_server_is_respawned_once_then_the_review_fails_whatever_enforce_says()
+     {
+        let mut w = world_extra(false, 10, REVIEWS);
+        let (lead, _, part) = running_review(&mut w);
+        started_part(&mut w, &part);
+        run_tick(&mut w);
+        assert_eq!(review_of(&w, &lead).respawns, 0, "no probe, no finding");
+        probe_event(&w, &part, false);
+        run_tick(&mut w);
+        let again = review_of(&w, &lead);
+        assert_eq!(again.respawns, 1, "respawned");
+        assert_ne!(again.part_id, Some(part.id), "a new part");
+
+        let second = w.store.task(again.part_id.unwrap()).unwrap();
+        started_part(&mut w, &second);
+        probe_event(&w, &second, false);
+        run_tick(&mut w);
+        assert_eq!(
+            review_of(&w, &lead).state,
+            ReviewState::Failed,
+            "second time fails"
+        );
+        assert_eq!(
+            notices_with(&w, "could not reach the headwork MCP server"),
+            1,
+            "one notice names the cause"
+        );
+        run_tick(&mut w);
+        assert_eq!(
+            notices_with(&w, "could not reach the headwork MCP server"),
+            1,
+            "told once"
+        );
+    }
+
+    #[test]
+    fn a_part_whose_probe_succeeded_is_left_alone() {
+        let mut w = world_extra(true, 10, REVIEWS);
+        let (lead, _, part) = running_review(&mut w);
+        started_part(&mut w, &part);
+        probe_event(&w, &part, true);
+        run_tick(&mut w);
+        assert_eq!(review_of(&w, &lead).respawns, 0, "reachable");
+    }
+
+    #[test]
+    fn a_part_that_never_called_review_next_is_respawned_under_enforce_and_stalled_without() {
+        let mut w = world_extra(false, 10, REVIEWS);
+        let (lead, _, part) = running_review(&mut w);
+        started_part(&mut w, &part);
+        run_tick(&mut w);
+        assert_eq!(review_of(&w, &lead).respawns, 0, "started a moment ago");
+        age_session(&w, &part, 11);
+        let report = run_tick(&mut w);
+        assert_eq!(review_of(&w, &lead).respawns, 0, "shadow mode only reports");
+        assert!(
+            report
+                .lines
+                .iter()
+                .any(|line| line.rule == FindingId::ReviewRespawned
+                    && line.status == Status::Shadow
+                    && line.detail.contains("never called `review_next`")),
+            "{:?}",
+            report.lines
+        );
+
+        let mut w = world_extra(true, 10, REVIEWS);
+        let (lead, _, part) = running_review(&mut w);
+        started_part(&mut w, &part);
+        age_session(&w, &part, 11);
+        run_tick(&mut w);
+        let again = review_of(&w, &lead);
+        assert_eq!(again.respawns, 1, "respawned under enforce");
+        assert_ne!(again.part_id, Some(part.id), "a new part");
+    }
+
+    #[test]
+    fn a_part_that_connected_is_left_alone() {
+        let mut w = world_extra(true, 10, REVIEWS);
+        let (lead, _, part) = running_review(&mut w);
+        started_part(&mut w, &part);
+        connect_event(&w, &part);
+        age_session(&w, &part, 120);
+        run_tick(&mut w);
+        assert_eq!(review_of(&w, &lead).respawns, 0, "it called review_next");
+    }
+
+    #[test]
+    fn a_zero_connect_window_never_times_out() {
+        let mut w = world_extra(true, 10, &format!("{REVIEWS}connect_within_min = 0\n"));
+        let (lead, _, part) = running_review(&mut w);
+        started_part(&mut w, &part);
+        age_session(&w, &part, 600);
+        run_tick(&mut w);
+        assert_eq!(review_of(&w, &lead).respawns, 0, "off");
+    }
+
     #[test]
     fn a_review_failed_finding_clears_when_the_lead_is_gone() {
         let mut w = world_extra(false, 10, REVIEWS);

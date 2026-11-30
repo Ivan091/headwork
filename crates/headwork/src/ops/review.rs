@@ -301,7 +301,11 @@ pub fn brief(
             None => {}
         }
     }
-    let _ = writeln!(text, "\n\nStart with `review_next`.");
+    let _ = writeln!(
+        text,
+        "\n\nStart with `review_next`. When the headwork tools are missing from your session, run `headwork mcp-missing` in \
+         bash, tell your lead and `orchestrator` in one line, and stop."
+    );
     Ok(text)
 }
 

@@ -1,0 +1,154 @@
+//! The SessionStart probe of the headwork MCP server (`docs/operations.md`, "The MCP probe").
+//!
+//! A session whose plugin cannot start `headwork mcp` runs without the headwork tools and idles. The probe starts the same
+//! command the plugin's `.mcp.json` runs, asks it for its tools over stdio and reports whether any came back.
+
+use std::io::{BufRead, BufReader, Write};
+use std::process::{Command, Stdio};
+use std::sync::mpsc;
+use std::time::Duration;
+
+use headwork_core::Actor;
+use headwork_store::{HookSession, Store, StoreError};
+use serde_json::{Value, json};
+
+/// How long the probe waits for the `tools/list` answer: well inside the 15 s the plugin gives the SessionStart hook.
+pub const TIMEOUT: Duration = Duration::from_secs(5);
+
+/// The event a probe, or a session's own report that its tools are missing, logs, with `ok`, `tools` and `error`.
+pub const EVENT: &str = "mcp-probe";
+
+/// The error a session's own report records.
+pub const REPORTED_MISSING: &str = "reported missing by the session";
+
+/// The command the plugin's `.mcp.json` runs: `$HEADWORK_EXE` when set, else `headwork`, with `mcp`.
+#[must_use]
+pub fn plugin_command(program: Option<&str>) -> Command {
+    let from_env = std::env::var(headwork_adapters::runtime::ENV_EXE)
+        .ok()
+        .filter(|exe| !exe.is_empty());
+    let program = program
+        .map(str::to_owned)
+        .or(from_env)
+        .unwrap_or_else(|| "headwork".to_owned());
+    let mut command = Command::new(program);
+    command.arg("mcp");
+    command
+}
+
+/// Starts the command, performs the MCP handshake and lists the tools; the child is killed afterwards.
+///
+/// # Errors
+///
+/// Returns a short reason: the command did not start, it did not answer in time, it listed no tools or it answered badly.
+pub fn probe(mut command: Command, timeout: Duration) -> Result<usize, String> {
+    let mut child = command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|error| format!("could not start the server: {error}"))?;
+    let outcome = converse(&mut child, timeout);
+    drop(child.kill());
+    drop(child.wait());
+    outcome
+}
+
+fn converse(child: &mut std::process::Child, timeout: Duration) -> Result<usize, String> {
+    let mut stdin = child.stdin.take().ok_or("no stdin to the server")?;
+    let stdout = child.stdout.take().ok_or("no stdout from the server")?;
+    let requests = [
+        json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {
+                "protocolVersion": super::mcp::PROTOCOL_VERSION,
+                "capabilities": {},
+                "clientInfo": { "name": "headwork-probe", "version": "0" }
+            }
+        }),
+        json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }),
+        json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" }),
+    ];
+    let (sender, receiver) = mpsc::channel();
+    std::thread::spawn(move || {
+        for line in BufReader::new(stdout).lines() {
+            let Ok(line) = line else {
+                break;
+            };
+            let Ok(message) = serde_json::from_str::<Value>(&line) else {
+                continue;
+            };
+            if message.get("id").and_then(Value::as_i64) == Some(2) {
+                drop(sender.send(message));
+                break;
+            }
+        }
+    });
+    for request in &requests {
+        writeln!(stdin, "{request}")
+            .map_err(|error| format!("could not write to the server: {error}"))?;
+    }
+    stdin
+        .flush()
+        .map_err(|error| format!("could not write to the server: {error}"))?;
+    let reply = receiver
+        .recv_timeout(timeout)
+        .map_err(|error| match error {
+            mpsc::RecvTimeoutError::Timeout => format!("no answer within {} s", timeout.as_secs()),
+            mpsc::RecvTimeoutError::Disconnected => {
+                "the server exited without listing its tools".to_owned()
+            }
+        })?;
+    if let Some(error) = reply.get("error") {
+        return Err(format!("tools/list failed: {error}"));
+    }
+    let tools = reply
+        .pointer("/result/tools")
+        .and_then(Value::as_array)
+        .ok_or("tools/list answered without a tool list")?;
+    if tools.is_empty() {
+        return Err("the server lists no tools".to_owned());
+    }
+    Ok(tools.len())
+}
+
+/// Records one probe, or a session's report, on its task and session.
+///
+/// # Errors
+///
+/// Fails when the event cannot be written.
+pub fn record(
+    store: &Store,
+    actor: Actor,
+    session: &HookSession,
+    outcome: &Result<usize, String>,
+) -> Result<(), StoreError> {
+    let data = match outcome {
+        Ok(tools) => json!({ "ok": true, "tools": tools, "error": Value::Null }),
+        Err(error) => json!({ "ok": false, "tools": 0, "error": error }),
+    };
+    store.append_event(actor, session.task_id, Some(&session.id), EVENT, &data)
+}
+
+/// The line the session's context carries for a reachable server.
+#[must_use]
+pub fn reachable_line(tools: usize) -> String {
+    format!("headwork MCP server: reachable ({tools} tools).")
+}
+
+/// The section a session whose server is not reachable gets: what is wrong, whom to tell, and the CLI fallback.
+#[must_use]
+pub fn unreachable_section(task: &str, lead: Option<&str>, error: &str, exe: &str) -> String {
+    let whom = lead.map_or_else(
+        || "`orchestrator`".to_owned(),
+        |lead| format!("your lead `{lead}` and to `orchestrator`"),
+    );
+    format!(
+        "headwork MCP server: NOT reachable ({error}). The headwork tools (`report`, `done`, `review_next` and the rest) \
+         will be missing from this session. Do this at once: `SendMessage` to {whom} the one line \"{task}: the headwork \
+         MCP server is unreachable at start ({error})\", then stop: end your turn without working. If the tools are \
+         missing later, run `{exe} mcp-missing` in bash to tell headwork, and send the same line."
+    )
+}

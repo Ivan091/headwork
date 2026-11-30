@@ -107,6 +107,11 @@ fn world_flagged(
     let dir = tempfile::tempdir().unwrap();
     let dir_text = dir.path().display().to_string().replace('\\', "/");
     let hooks = hooks.replace("@DIR@", &dir_text);
+    let hooks = if hooks.contains("mcp_probe") {
+        hooks
+    } else {
+        format!("mcp_probe = false\n{hooks}")
+    };
     let project = project.replace("@DIR@", &dir_text);
     let main = dir.path().join("demo");
     std::fs::create_dir(&main).unwrap();
@@ -6818,4 +6823,80 @@ fn the_send_user_file_event_caps_the_paths_it_keeps() {
     let paths = sent.data["paths"].as_array().unwrap();
     assert_eq!(paths.len(), 8, "a few paths");
     assert_eq!(paths[0].as_str().unwrap().len(), 512, "capped");
+}
+
+fn part_session(w: &mut World, id: &str) -> Task {
+    let part = w.part("probe");
+    w.store
+        .record_session(
+            &NewSession {
+                id: id.to_owned(),
+                task_id: Some(part.id),
+                role: Role::Worker,
+                rc_name: "probe".to_owned(),
+                host: "wmux".to_owned(),
+                host_workspace: None,
+                host_surface: None,
+            },
+            Actor::User,
+        )
+        .unwrap();
+    id.clone_into(&mut w.session);
+    part
+}
+
+fn probe_events(w: &World, task: &Task) -> Vec<EventRecord> {
+    w.store
+        .events(EventFilter {
+            task: Some(task.id),
+            limit: 200,
+        })
+        .unwrap()
+        .into_iter()
+        .filter(|event| event.kind == "mcp-probe")
+        .collect()
+}
+
+#[test]
+fn with_the_probe_off_session_start_adds_no_mcp_section_and_logs_nothing() {
+    let mut w = world(LEADS, false);
+    let part = part_session(&mut w, "part-off");
+    let text = context(&w.start());
+    assert!(!text.contains("headwork MCP server"), "{text}");
+    assert!(probe_events(&w, &part).is_empty(), "no event");
+}
+
+#[test]
+fn a_part_whose_mcp_server_cannot_start_is_told_to_tell_its_lead_and_stop() {
+    let hooks = format!(
+        "mcp_probe = true\nmcp_probe_command = \"S:/does/not/exist/headwork.exe\"\n{LEADS}"
+    );
+    let mut w = world(&hooks, false);
+    let part = part_session(&mut w, "part-down");
+    let text = context(&w.start());
+    assert!(
+        text.contains("headwork MCP server: NOT reachable"),
+        "{text}"
+    );
+    assert!(text.contains("your lead `demo-sand`"), "{text}");
+    assert!(
+        text.contains("demo-sand-probe: the headwork MCP server is unreachable at start"),
+        "{text}"
+    );
+    assert!(text.contains("mcp-missing"), "the CLI fallback: {text}");
+    let events = probe_events(&w, &part);
+    assert_eq!(events.len(), 1, "one event");
+    assert_eq!(events[0].data["ok"], json!(false), "{:?}", events[0].data);
+    assert!(
+        events[0].data["error"]
+            .as_str()
+            .is_some_and(|error| !error.is_empty()),
+        "{:?}",
+        events[0].data
+    );
+    assert_eq!(
+        events[0].session_id.as_deref(),
+        Some("part-down"),
+        "on the session"
+    );
 }
