@@ -311,6 +311,7 @@ analyzer also blocks its item for review with `analysis_finish`, section 15) and
 | `in_progress` (an epic) | `done` | its explorer (`plan_finish`), only while none of its children is open; the link to the explorer ends |
 | `in_progress` (no live task) | `in_progress` | user, orchestrator, headwork: a new task linked |
 | `in_progress` | `done` | headwork: the task-end table |
+| `backlog`, `in_progress`, `blocked` (not an epic, no live task) | `done` | headwork (`via named_by_pr`): a pull request of the item's project merged and names it as `backlog #N` in its title, body or a commit message (the tick reads each merged pull request once, event `pr-names-read`, and notes `named by merged pull request <url>`); `backlog reopen` undoes it |
 | `done` (linked to a live task) | `in_progress` | headwork: the task, merged, opened another pull request; refused when the move names another task or the item's project has no task path |
 | `done`, `blocked` (linked to a task that is over) | the same | headwork: the link ends (`Unlink`) |
 | `in_progress` (an epic linked to the ending task) | the same | headwork: its explorer merged or closed, the link ends (`Unlink`, section 12) |

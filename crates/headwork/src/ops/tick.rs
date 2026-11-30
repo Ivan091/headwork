@@ -1296,6 +1296,15 @@ impl<'b> Run<'_, 'b> {
         if let Some(rule) = moved {
             self.applied(rule, Some(task.id), detail)?;
         }
+        if end == PrEnd::Merged
+            && let Err(error) = super::pr_items::close_named(self.store, env, git, task, &pr.url)
+        {
+            self.error(
+                &format!("pr-items:{}", task.name),
+                Some(task.id),
+                &format!("{error:#}"),
+            )?;
+        }
         Ok(())
     }
 

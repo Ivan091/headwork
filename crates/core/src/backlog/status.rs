@@ -355,6 +355,9 @@ pub enum MoveVia {
     /// The epic runner blocks a child in the backlog for a decision because its epic branch could not take the default
     /// branch (a merge conflict, `docs/decisions/2026-11-29-epic-integration-branch.md`, point 11).
     EpicSync,
+    /// A merged pull request names the item as `backlog #N` and no task works on it: headwork finishes it
+    /// (`docs/backlog.md`, section 10).
+    NamedByPr,
 }
 
 /// What kind of move the guard allowed.
@@ -720,6 +723,8 @@ fn decide(
             | BacklogStatus::Done
             | BacklogStatus::Cancelled => Err(refuse()),
         },
+        Target::Done if facts.via == MoveVia::NamedByPr => named_finish(from, actor, facts)
+            .map(|()| moved(kind, BacklogStatus::Done, MoveKind::Finish)),
         Target::Done => {
             finish(from, actor, facts).map(|kind_of| moved(kind, BacklogStatus::Done, kind_of))
         }
@@ -1087,6 +1092,29 @@ fn block_allowed(
         Ok(())
     } else {
         Err(MoveRefusal::Reason { actor, reason })
+    }
+}
+
+/// Headwork finishes an open item a merged pull request names, only while no live task is linked to it; an epic is
+/// finished by its explorer, never by a name in a pull request.
+fn named_finish(
+    from: &BacklogStatus,
+    actor: BacklogActor,
+    facts: &MoveFacts<'_>,
+) -> Result<(), MoveRefusal> {
+    match from {
+        BacklogStatus::Done => Err(MoveRefusal::Already(ItemStatus::Done)),
+        BacklogStatus::Backlog | BacklogStatus::InProgress | BacklogStatus::Blocked(_)
+            if actor == BacklogActor::Headwork && !facts.is_epic =>
+        {
+            facts
+                .live_task
+                .map_or(Ok(()), |task| Err(MoveRefusal::TaskWorks(task.to_owned())))
+        }
+        BacklogStatus::Backlog
+        | BacklogStatus::InProgress
+        | BacklogStatus::Blocked(_)
+        | BacklogStatus::Cancelled => Err(not_allowed(actor, Some(from.kind()), &Target::Done)),
     }
 }
 

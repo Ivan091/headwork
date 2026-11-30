@@ -16,6 +16,7 @@ mod analysis;
 mod deps;
 mod epic;
 mod integration;
+mod named;
 mod resume;
 mod status;
 
@@ -42,6 +43,7 @@ pub use integration::{
     becomes_integration, branch_section, epic_branch_name, gate_passed, integration_brief,
     integration_text, merge_hold,
 };
+pub use named::named_items;
 pub use resume::{
     BackInProgress, BacklogSection, LinkedState, MAX_RESPAWNS, NotRespawned, Respawned,
     ResumeAction, ResumeFacts, ResumeStanding, RetryFacts, RetryRefusal, StillBlocked,
