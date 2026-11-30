@@ -545,4 +545,167 @@ mod tests {
         assert_eq!(back.line(), "PR #5 merged; next: report and close", "line");
         assert_eq!(back.word, "pr-merged", "word");
     }
+
+    #[test]
+    fn each_resolvable_cause_has_its_exact_nudge_line() {
+        let cases = [
+            (
+                StuckCause::ReviewFinished(4),
+                "headwork: review 4 finished: read its result, then report and call done.",
+            ),
+            (
+                StuckCause::ReviewFailed(4),
+                "headwork: review 4 failed and was cancelled: request a new review with review_start, or report without one.",
+            ),
+            (
+                StuckCause::ReviewFindingsWait(4),
+                "headwork: your reviewer waits on your answers to review 4: fix or dispute the findings, then call review_resolve.",
+            ),
+            (
+                StuckCause::PrMerged(9),
+                "headwork: PR #9 merged: report and call done.",
+            ),
+            (
+                StuckCause::JobEnded {
+                    job: 3,
+                    failed: false,
+                },
+                "headwork: job 3 ended (done): read its log with job_status and carry on.",
+            ),
+            (
+                StuckCause::JobEnded {
+                    job: 3,
+                    failed: true,
+                },
+                "headwork: job 3 ended (failed): read its log with job_status and carry on.",
+            ),
+            (
+                StuckCause::DependencyMerged("demo-first".to_owned()),
+                "headwork: demo-first merged: rebase onto the default branch (git fetch, git rebase) and push with --force-with-lease.",
+            ),
+        ];
+        for (cause, line) in cases {
+            assert_eq!(cause.nudge().as_deref(), Some(line), "{cause:?}");
+        }
+    }
+
+    #[test]
+    fn a_cause_that_waits_or_is_unknown_has_no_nudge() {
+        let causes = [
+            StuckCause::OpenAsk {
+                ask: 1,
+                waiting_s: 60,
+            },
+            StuckCause::OwnJob,
+            StuckCause::BackgroundWait,
+            StuckCause::LivePart,
+            StuckCause::ReviewerWaitsOnLead(4),
+            StuckCause::ReviewRunning(4),
+            StuckCause::ReviewNeverStarted(4),
+            StuckCause::DependencyPr("demo-first".to_owned()),
+            StuckCause::NothingPending,
+        ];
+        for cause in causes {
+            assert_eq!(cause.nudge(), None, "{cause:?}");
+        }
+    }
+
+    #[test]
+    fn an_ended_job_and_a_merged_dependency_are_picked_in_order() {
+        let ended = Some((5, true));
+        let dependency = Some("demo-first".to_owned());
+        let waits = Some("demo-first".to_owned());
+        assert_eq!(
+            cause(&StuckFacts {
+                ended_job: ended,
+                ..StuckFacts::default()
+            }),
+            StuckCause::JobEnded {
+                job: 5,
+                failed: true
+            },
+            "an ended job"
+        );
+        assert_eq!(
+            cause(&StuckFacts {
+                merged_dependency: dependency.clone(),
+                ..StuckFacts::default()
+            }),
+            StuckCause::DependencyMerged("demo-first".to_owned()),
+            "a merged dependency"
+        );
+        assert_eq!(
+            cause(&StuckFacts {
+                merged_pr: Some(9),
+                ended_job: ended,
+                merged_dependency: dependency.clone(),
+                waits_on: waits.clone(),
+                ..StuckFacts::default()
+            }),
+            StuckCause::PrMerged(9),
+            "a merged pull request beats an ended job"
+        );
+        assert_eq!(
+            cause(&StuckFacts {
+                ended_job: ended,
+                merged_dependency: dependency.clone(),
+                waits_on: waits.clone(),
+                ..StuckFacts::default()
+            }),
+            StuckCause::JobEnded {
+                job: 5,
+                failed: true
+            },
+            "an ended job beats a merged dependency"
+        );
+        assert_eq!(
+            cause(&StuckFacts {
+                merged_dependency: dependency,
+                waits_on: waits,
+                ..StuckFacts::default()
+            }),
+            StuckCause::DependencyMerged("demo-first".to_owned()),
+            "a merged dependency beats a wait"
+        );
+    }
+
+    #[test]
+    fn a_review_or_a_live_part_beats_an_ended_job_and_a_merged_dependency() {
+        let pending = StuckFacts {
+            ended_job: Some((5, false)),
+            merged_dependency: Some("demo-first".to_owned()),
+            ..StuckFacts::default()
+        };
+        assert_eq!(
+            cause(&StuckFacts {
+                live_part: true,
+                ..pending.clone()
+            }),
+            StuckCause::LivePart,
+            "a live part"
+        );
+        assert_eq!(
+            cause(&StuckFacts {
+                review: Some(lead(ReviewState::Running, true)),
+                ..pending
+            }),
+            StuckCause::ReviewRunning(4),
+            "a review under way"
+        );
+    }
+
+    #[test]
+    fn a_verdict_with_nudged_causes_round_trips_and_an_old_one_parses() {
+        let mut verdict = StuckCause::PrMerged(5).verdict();
+        verdict.nudged = vec!["pr-merged".to_owned()];
+        let text = serde_json::to_string(&verdict).unwrap();
+        let back: StuckVerdict = serde_json::from_str(&text).unwrap();
+        assert_eq!(back, verdict, "round trip");
+        assert_eq!(back.nudged, ["pr-merged"], "nudged words");
+        let old = r#"{"word":"pr-merged","cause":"PR #5 merged","next_action":"report and close","informational":false}"#;
+        let parsed: StuckVerdict = serde_json::from_str(old).unwrap();
+        assert!(parsed.nudged.is_empty(), "an old verdict has none");
+        let plain = serde_json::to_string(&StuckCause::PrMerged(5).verdict()).unwrap();
+        assert!(!plain.contains("nudged"), "{plain}");
+    }
 }

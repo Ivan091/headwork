@@ -651,4 +651,48 @@ Is this a project you created or one you trust?
         assert_eq!(limits.merged_idle, 60 * 60, "merged idle");
         assert_eq!(limits.sample_floor(), GIB / 4, "sample floor");
     }
+
+    #[test]
+    fn an_empty_prompt_with_no_turn_or_dialog_is_idle() {
+        let screens = [
+            "────
+> 
+────
+  ? for shortcuts",
+            "│ >                │",
+            "❯ ",
+            "╭────╮
+│ ❯                │
+╰────╯",
+        ];
+        for screen in screens {
+            assert!(idle_prompt(screen), "{screen:?}");
+        }
+    }
+
+    #[test]
+    fn a_busy_screen_a_dialog_a_draft_or_no_prompt_is_not_idle() {
+        let screens = [
+            "✻ Thinking… (esc to interrupt)
+────
+> 
+────",
+            "Which one?
+❯ 1. Yes
+  2. No
+Enter to select · Esc to cancel",
+            "Do you want to proceed?
+❯ 
+",
+            "────
+> half typed
+────",
+            "just some output
+and more output",
+            "",
+        ];
+        for screen in screens {
+            assert!(!idle_prompt(screen), "{screen:?}");
+        }
+    }
 }
