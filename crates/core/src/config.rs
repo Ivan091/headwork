@@ -1462,6 +1462,15 @@ impl Config {
         self.projects.get(name)
     }
 
+    /// The push mode a project's sessions run under: the project's own `push`, else `[machine] push`.
+    #[must_use]
+    pub fn effective_push(&self, project: Option<&ProjectName>) -> PushMode {
+        project
+            .and_then(|name| self.project(name))
+            .and_then(|project| project.push)
+            .unwrap_or(self.machine.push)
+    }
+
     /// Every project's user-only commands, sorted and without repeats. A session of any project is held to all of
     /// them: a me-sim worker can run me-studio's publisher as easily as its own scripts.
     #[must_use]

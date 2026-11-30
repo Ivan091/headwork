@@ -6866,3 +6866,31 @@ fn at_night_only_a_stall_that_blocks_a_chain_asks_for_a_push() {
         );
     }
 }
+
+#[test]
+fn a_project_with_push_none_gets_no_push_line_for_a_stall() {
+    let mut w = world_extra(
+        false,
+        10,
+        "push = \"none\"
+",
+    );
+    let orchestrator = wake_pane(&mut w);
+    w.store
+        .set_night_switch(headwork_core::night::NightSwitch::On, 7)
+        .unwrap();
+    w.limits.stuck_after = 0;
+    let (task, _) = working(&mut w, "sand");
+    let next = spawn_task(&mut w, "next");
+    db(&w)
+        .execute(
+            "UPDATE tasks SET depends_on = ?1 WHERE id = ?2",
+            [task.id.0, next.id.0],
+        )
+        .unwrap();
+    run_tick(&mut w);
+    run_tick(&mut w);
+    run_tick(&mut w);
+    assert_eq!(wake_typed(&w, &orchestrator, "looks stuck"), 1);
+    assert_eq!(wake_typed(&w, &orchestrator, "Push to the user's phone"), 0);
+}

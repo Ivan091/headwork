@@ -2455,7 +2455,8 @@ impl<'b> Run<'_, 'b> {
 
     fn stall_pushes(&self, id: TaskId) -> bool {
         let config = self.env().config;
-        config.machine.push != headwork_core::config::PushMode::None
+        let project = self.store.task(id).ok().map(|task| task.project().clone());
+        config.effective_push(project.as_ref()) != headwork_core::config::PushMode::None
             && super::night::status(self.store, config)
                 .is_ok_and(|night| night.phase() == headwork_core::night::NightPhase::Active)
             && self.store.blocks_dependents(id).unwrap_or(false)
