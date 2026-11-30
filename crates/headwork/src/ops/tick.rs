@@ -2117,7 +2117,39 @@ impl<'b> Run<'_, 'b> {
             }
         }
         self.sweep(FindingId::IdleSlot)?;
+        self.hold_unmoved_stuck()?;
         self.sweep(FindingId::Stuck)
+    }
+
+    /// Keeps an open `stuck` finding open while its session has run no prompt and no tool since the finding was
+    /// raised, so a `rules-injected` event or one changed screen cannot clear it and make the next look raise it
+    /// again. A finding of another cause for the same session replaces it.
+    fn hold_unmoved_stuck(&mut self) -> Result<()> {
+        let seen = self
+            .seen
+            .get(&FindingId::Stuck)
+            .cloned()
+            .unwrap_or_default();
+        for key in self.store.open_finding_keys(FindingId::Stuck)? {
+            if seen.contains(&key) {
+                continue;
+            }
+            let Some(session) = key.split(':').nth(1) else {
+                continue;
+            };
+            let prefix = format!("stuck:{session}:");
+            if seen.iter().any(|other| other.starts_with(&prefix)) {
+                continue;
+            }
+            let live = self
+                .store
+                .session(session)?
+                .is_some_and(|(row, _)| row.state == SessionState::Live);
+            if live && !self.store.session_moved_since_finding(&key, session)? {
+                self.seen.entry(FindingId::Stuck).or_default().push(key);
+            }
+        }
+        Ok(())
     }
 
     fn many_sessions(&mut self) -> Result<()> {

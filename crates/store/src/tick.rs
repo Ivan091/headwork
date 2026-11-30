@@ -768,6 +768,26 @@ impl Store {
         Ok(resolved)
     }
 
+    /// Whether the session ran a prompt or a tool after the open finding with this key was first raised. Only those
+    /// two events count as moving: `rules-injected` and a changed screen do not. False when no such finding is open.
+    ///
+    /// # Errors
+    ///
+    /// Returns a read error.
+    pub fn session_moved_since_finding(
+        &self,
+        key: &str,
+        session: &str,
+    ) -> Result<bool, StoreError> {
+        Ok(self.conn.query_row(
+            "SELECT EXISTS (
+                 SELECT 1 FROM findings f JOIN events e ON e.session_id = ?2 AND e.at >= f.first_at
+                 WHERE f.key = ?1 AND f.resolved_at IS NULL AND e.type IN ('prompt', 'tool-used'))",
+            params![key, session],
+            |row| row.get(0),
+        )?)
+    }
+
     /// The hash of the screen the tick last looked at for a session.
     ///
     /// # Errors

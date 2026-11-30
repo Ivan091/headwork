@@ -1579,6 +1579,69 @@ fn a_session_with_an_unchanging_screen_is_stuck_on_the_second_look() {
     );
 }
 
+fn stuck_surface(w: &World, session: &str) -> SurfaceId {
+    let (row, _) = w.store.session(session).unwrap().unwrap();
+    SurfaceId(row.host_surface.unwrap())
+}
+
+fn session_event(w: &World, task: &Task, session: &str, kind: &str) {
+    w.store
+        .append_event(
+            Actor::Hook,
+            Some(task.id),
+            Some(session),
+            kind,
+            &serde_json::json!({}),
+        )
+        .unwrap();
+}
+
+#[test]
+fn a_changed_screen_and_a_rules_injected_event_do_not_clear_a_stuck_finding() {
+    let mut w = world();
+    w.limits.stuck_after = 0;
+    let (task, session) = working(&mut w, "sand");
+    let surface = stuck_surface(&w, &session);
+    run_tick(&mut w);
+    run_tick(&mut w);
+    assert_eq!(count(&w, "finding"), 1, "raised once");
+    w.host.set_screen(&surface, "a timer line changed");
+    run_tick(&mut w);
+    session_event(&w, &task, &session, "rules-injected");
+    run_tick(&mut w);
+    run_tick(&mut w);
+    assert_eq!(count(&w, "finding"), 1, "one episode, not a flap");
+    assert_eq!(count(&w, "finding-cleared"), 0, "never cleared");
+    assert_eq!(
+        w.store.open_finding_keys(FindingId::Stuck).unwrap().len(),
+        1,
+        "still open"
+    );
+}
+
+#[test]
+fn a_prompt_or_a_tool_after_a_stuck_finding_clears_it() {
+    for kind in ["prompt", "tool-used"] {
+        let mut w = world();
+        w.limits.stuck_after = 0;
+        let (task, session) = working(&mut w, "sand");
+        let surface = stuck_surface(&w, &session);
+        run_tick(&mut w);
+        run_tick(&mut w);
+        w.host.set_screen(&surface, "it moved");
+        session_event(&w, &task, &session, kind);
+        run_tick(&mut w);
+        assert_eq!(count(&w, "finding-cleared"), 1, "{kind} clears it");
+        run_tick(&mut w);
+        run_tick(&mut w);
+        assert_eq!(
+            count(&w, "finding"),
+            2,
+            "{kind}: a later stall is a new episode"
+        );
+    }
+}
+
 fn idle_marked(w: &World, session: &str) -> bool {
     w.store.session_idle_marked(session).unwrap()
 }
