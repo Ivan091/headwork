@@ -6,7 +6,9 @@ use anyhow::Result;
 use headwork_core::backlog::{BacklogItem, ItemStatus};
 use headwork_core::digest::waiting_items;
 use headwork_core::gate::GateClass;
-use headwork_core::kanban::{CardReview, Finished, Kanban, Marks, Options, TaskCard, build};
+use headwork_core::kanban::{
+    CardReview, Finished, Kanban, Marks, MorningReview, Options, TaskCard, build,
+};
 use headwork_core::usage::UsageConfig;
 use headwork_store::{BacklogFilter, HistoryFilter, Store, TaskId, all_models};
 
@@ -38,9 +40,23 @@ pub fn kanban(
         .collect();
     let waiting_ids = waiting_items(&open, &today);
     let board = store.board(false)?;
+    let morning = store.digest_morning()?;
     let tasks: Vec<TaskCard> = lines_waiting(store, &board, prices, waiting)?
         .into_iter()
         .map(card)
+        .map(|task| {
+            let held = morning
+                .iter()
+                .find(|fact| fact.task.as_deref() == Some(task.name.as_str()));
+            TaskCard {
+                morning: held.map(|fact| MorningReview {
+                    ask: fact.id,
+                    preview: fact.preview.clone(),
+                    waiting_s: fact.waiting_s,
+                }),
+                ..task
+            }
+        })
         .collect();
     let usage = store.usage_task_tokens()?;
     let spend: BTreeMap<i64, u64> = items
@@ -127,6 +143,7 @@ fn card(line: StatusLine) -> TaskCard {
         findings: u32::try_from(line.findings.len()).unwrap_or(u32::MAX),
         waiting_for: line.waiting_for.map(|class| class.to_string()),
         silent: line.close == headwork_core::CloseMode::Silent,
+        morning: None,
         dead_dependency: line.dead_dependency,
         updated_at: line.updated_at,
     }

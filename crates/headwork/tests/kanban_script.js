@@ -199,6 +199,34 @@ const heading = () => find((node) => node.className.startsWith("kb-head ")).map(
 const labels = () => find((node) => node.className === "kb-act").map((node) => node.textContent);
 const texts = (className) => find((node) => node.className === className).map((node) => node.textContent);
 
+const morningTask = {
+  id: 7, name: "demo-x", project: "demo", status: "in-review", model: "sonnet", effort: "medium", prs: ["https://github.com/o/r/pull/9"],
+  asking_parts: [], parts: 0, tokens: 0, findings: 0,
+  morning: { ask: 3, preview: "S:/out/preview.md", waiting_s: 7200 },
+};
+const morningBoard = {
+  today: "2026-11-28",
+  columns: [
+    { key: "backlog", count: 0, cards: [], groups: [] },
+    { key: "in_progress", count: 1, cards: [], groups: [{ key: "in-review", cards: [{ ...stageCard(9, "in_progress"), task: morningTask }] }] },
+  ],
+  lanes: [{ key: "project:demo", title: "demo", epic: null }],
+  epics: [],
+  waiting: [],
+  unlinked: [],
+};
+sandbox.window.headworkCanWrite = () => false;
+probe.setBoard(morningBoard);
+probe.render();
+const strip = find((node) => node.className === "kb-strip")[0];
+const chipTexts = [];
+strip.walk((node) => {
+  if (node.className.startsWith("chip ")) {
+    chipTexts.push(node.textContent);
+  }
+});
+results.morningStrip = chipTexts.filter((text) => text.startsWith("morning") || text.startsWith("review waiting") || text.startsWith("preview") || text.startsWith("PR"));
+
 (async () => {
   const calls = [];
   sandbox.window.headworkCanWrite = () => false;
