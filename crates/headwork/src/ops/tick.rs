@@ -2072,7 +2072,7 @@ impl<'b> Run<'_, 'b> {
                     if frees_slot {
                         self.unmark_idle(&session.id)?;
                     }
-                    self.hold_stuck(state, id, &session, &clock, frees_slot)?;
+                    self.hold_stuck(state, id, &session, &clock, idle_free.is_some())?;
                     continue;
                 };
                 let surface = SurfaceId(surface.to_owned());
@@ -2100,7 +2100,7 @@ impl<'b> Run<'_, 'b> {
                     if unchanged == Some(false) && frees_slot {
                         self.unmark_idle(&session.id)?;
                     }
-                    self.hold_stuck(state, id, &session, &clock, frees_slot)?;
+                    self.hold_stuck(state, id, &session, &clock, idle_free.is_some())?;
                     continue;
                 }
                 let busy = super::waiting::busy_facts(

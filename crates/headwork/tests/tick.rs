@@ -1601,6 +1601,7 @@ fn session_event(w: &World, task: &Task, session: &str, kind: &str) {
 fn a_changed_screen_and_a_rules_injected_event_do_not_clear_a_stuck_finding() {
     let mut w = world();
     w.limits.stuck_after = 0;
+    w.limits.idle_park_working = Some(7200);
     let (task, session) = working(&mut w, "sand");
     let surface = stuck_surface(&w, &session);
     run_tick(&mut w);
