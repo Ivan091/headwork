@@ -232,15 +232,18 @@ impl RuleFiles {
                 }
             }
         }
-        let lines: String = managed
+        let lines = managed
             .iter()
-            .map(|(name, hash)| {
-                format!(
-                    "{name} {hash}
-"
-                )
-            })
-            .collect();
+            .fold(String::new(), |mut lines, (name, hash)| {
+                lines.extend([
+                    name.as_str(),
+                    " ",
+                    hash.as_str(),
+                    "
+",
+                ]);
+                lines
+            });
         let path = self.dir.join(MANAGED_FILE);
         std::fs::write(&path, lines).with_context(|| format!("writing {}", path.display()))?;
         Ok(problems)
