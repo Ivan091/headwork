@@ -9,10 +9,11 @@
 
 use headwork_core::backlog::{
     BacklogActor as A, BacklogDate, BacklogStatus, Block, BlockReason as R, BranchProgress,
-    ChildDep, EpicChild, EpicFacts, EpicLimits, EpicStep, GateRun, IntegrationFacts, LinkEffect,
-    MergeChecks, MergeFacts, MoveFacts, MoveKind, MoveRefusal, MoveVia, ReplanTrigger, ReturnTo,
-    Start, Target, becomes_integration, branch_section, early_ready, epic_branch_name, epic_step,
-    gate_passed, holds_writes_line, integration_brief, integration_text, merge_hold, transition,
+    ChildDep, EpicChild, EpicFacts, EpicLimits, EpicStep, GateRun, IntegrationFacts,
+    IntegrationStartFacts, LinkEffect, MergeChecks, MergeFacts, MoveFacts, MoveKind, MoveRefusal, MoveVia,
+    ReplanTrigger, ReturnTo, Start, Target, becomes_integration, branch_section, early_ready,
+    epic_branch_name, epic_step, gate_passed, holds_writes_line, integration_brief,
+    integration_start_hold, integration_text, merge_hold, transition,
 };
 use headwork_core::wait::{CheckBucket, CheckFact};
 use proptest::prelude::*;
@@ -1110,5 +1111,135 @@ fn a_cap_of_one_starts_no_early_child_even_with_no_one_running() {
             skipped: Vec::new(),
             held: false
         }
+    );
+}
+
+fn explore_child(id: i64, status: BacklogStatus) -> EpicChild {
+    EpicChild {
+        explore: true,
+        ..child(id, status, Vec::new())
+    }
+}
+
+#[test]
+fn an_unstarted_integration_child_does_not_hide_the_end_of_the_plan() {
+    let with = |children: Vec<EpicChild>| EpicFacts {
+        integration_item: Some(3),
+        ..facts(children)
+    };
+    let complete = EpicStep::Replan(ReplanTrigger::PlanComplete);
+    let ready_integration = with(vec![
+        child(3, BacklogStatus::Backlog, Vec::new()),
+        child(4, BacklogStatus::Done, Vec::new()),
+    ]);
+    assert_eq!(epic_step(&ready_integration, &LIMITS), complete, "backlog");
+    let waiting_integration = with(vec![
+        child(3, depends(), vec![open(4)]),
+        child(4, BacklogStatus::Done, Vec::new()),
+    ]);
+    assert_eq!(
+        epic_step(&waiting_integration, &LIMITS),
+        complete,
+        "blocked on depends"
+    );
+    let checked = with(vec![
+        child(3, BacklogStatus::Backlog, Vec::new()),
+        child(4, BacklogStatus::Done, Vec::new()),
+        explore_child(5, BacklogStatus::Done),
+    ]);
+    assert_eq!(
+        epic_step(&checked, &LIMITS),
+        EpicStep::Run {
+            starts: vec![Start::ready(3)],
+            skipped: Vec::new(),
+            held: false
+        },
+        "the re-plan found the plan complete: the integration child starts"
+    );
+    let grown = with(vec![
+        child(3, depends(), vec![open(6)]),
+        child(4, BacklogStatus::Done, Vec::new()),
+        explore_child(5, BacklogStatus::Done),
+        child(6, BacklogStatus::Backlog, Vec::new()),
+    ]);
+    assert_eq!(
+        epic_step(&grown, &LIMITS),
+        EpicStep::Run {
+            starts: vec![Start::ready(6)],
+            skipped: Vec::new(),
+            held: false
+        },
+        "a stage the re-plan added runs first"
+    );
+    let grown_done = with(vec![
+        child(3, BacklogStatus::Backlog, Vec::new()),
+        explore_child(5, BacklogStatus::Done),
+        child(6, BacklogStatus::Done, Vec::new()),
+    ]);
+    assert_eq!(
+        epic_step(&grown_done, &LIMITS),
+        complete,
+        "the added stage is done: check the plan again"
+    );
+    let replanning = with(vec![
+        child(3, depends(), vec![open(5)]),
+        child(4, BacklogStatus::Done, Vec::new()),
+        explore_child(5, BacklogStatus::Backlog),
+    ]);
+    assert_eq!(
+        epic_step(&replanning, &LIMITS),
+        EpicStep::Run {
+            starts: vec![Start::ready(5)],
+            skipped: Vec::new(),
+            held: false
+        },
+        "the re-plan child waits to start, it is not another trigger"
+    );
+}
+
+#[test]
+fn the_integration_child_waits_for_no_second_integrator() {
+    let clear = IntegrationStartFacts {
+        branch: "epic-1-sand".to_owned(),
+        live_tasks: Vec::new(),
+        open_pr: None,
+        pr_lookup_failed: None,
+    };
+    assert_eq!(integration_start_hold(&clear), None);
+    let failed = IntegrationStartFacts {
+        pr_lookup_failed: Some("no remote".to_owned()),
+        ..clear.clone()
+    };
+    assert_eq!(
+        integration_start_hold(&failed),
+        None,
+        "no pull request is assumed"
+    );
+    let task = IntegrationStartFacts {
+        live_tasks: vec!["headwork-integrate".to_owned()],
+        ..failed
+    };
+    let why = integration_start_hold(&task).unwrap();
+    assert!(
+        why.contains("headwork-integrate") && why.contains("epic-1-sand"),
+        "{why}"
+    );
+    assert!(
+        why.contains("pull request lookup failed: no remote"),
+        "{why}"
+    );
+    let pr = IntegrationStartFacts {
+        open_pr: Some("https://github.com/o/r/pull/168".to_owned()),
+        ..clear
+    };
+    let why = integration_start_hold(&pr).unwrap();
+    assert!(why.contains("pull/168"), "{why}");
+    let both = IntegrationStartFacts {
+        live_tasks: vec!["a-b".to_owned()],
+        ..pr
+    };
+    assert!(
+        integration_start_hold(&both).unwrap().contains("a-b"),
+        "the task is named first"
     );
 }

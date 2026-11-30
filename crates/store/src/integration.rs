@@ -30,8 +30,10 @@ pub const EVENT_GATE_RELEASED: &str = "gate-released";
 /// What [`Store::integrate_epic_now`] did.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct IntegratedNow {
-    /// The integration child, added to the epic.
+    /// The integration child: the one the epic had, not started, or one added to the epic.
     pub integration: BacklogItem,
+    /// Whether `integration` is the epic's own child from before, kept as it was.
+    pub reused: bool,
     /// The follow-up epic the open children moved to; `None` when none was open.
     pub follow_up: Option<BacklogItem>,
     /// The children that moved, in order.
@@ -747,10 +749,11 @@ impl Store {
         Ok(EpicClaim::Claimed(Box::new(claimed)))
     }
 
-    /// Adds the integration child of epic `epic` for the explorer task `explorer`
-    /// (`docs/decisions/2026-11-29-epic-integration-branch.md`, point 8) in one immediate transaction: a child described by
+    /// Adds the integration child of epic `epic` (`docs/decisions/2026-11-29-epic-integration-branch.md`, point 8, and
+    /// `docs/decisions/2026-11-30-integration-child-from-the-start.md`) in one immediate transaction: a child described by
     /// `draft` and `plan`, depending on every open child of the epic except the explorer's own, recorded as the epic's
-    /// integration child; and every open child linked to the explorer's task moves to done by headwork with `own_note`.
+    /// integration child. With an `explorer` task, every open child linked to it moves to done by headwork with `own_note`;
+    /// with none (the epic's branch was just created) nothing finishes.
     ///
     /// # Errors
     ///
@@ -759,7 +762,7 @@ impl Store {
     pub fn add_integration_child(
         &mut self,
         epic: i64,
-        explorer: TaskId,
+        explorer: Option<TaskId>,
         (draft, plan): (&BacklogDraft, ItemPlan),
         own_note: &str,
         by: Actor,
@@ -784,8 +787,7 @@ impl Store {
                 )));
             }
         }
-        let own = open_children_of_task(&tx, epic, explorer)?;
-        let after = open_children_except(&tx, epic, Some(explorer))?;
+        let after = open_children_except(&tx, epic, explorer)?;
         let shape = ItemShape {
             kind: None,
             parent: Some(epic),
@@ -793,7 +795,10 @@ impl Store {
             plan,
         };
         let child = add_shaped(&tx, draft, by, BacklogActor::Headwork, None, &shape)?;
-        finish_children(&tx, &own, explorer, own_note, by)?;
+        if let Some(explorer) = explorer {
+            let own = open_children_of_task(&tx, epic, explorer)?;
+            finish_children(&tx, &own, explorer, own_note, by)?;
+        }
         tx.execute(
             "UPDATE epic_branches SET integration_item = ?2 WHERE epic_id = ?1",
             params![epic, child.id],
@@ -806,16 +811,18 @@ impl Store {
     /// new follow-up epic described by `follow_up` (in progress, same project; parent re-linked, dependencies kept), every
     /// item that depends on the epic depends on the follow-up epic too (so it waits for the rest, not only the first part),
     /// and the integration child described by `integration` is added and recorded, so it depends on no open child and
-    /// merges the children done so far. The follow-up epic is `None` when no child is open.
+    /// merges the children done so far. An integration child the epic has already, open and not started (in the backlog,
+    /// or blocked for its dependencies, with no task), is kept instead: it stays where it is, the children that move drop
+    /// out of its dependencies, and [`IntegratedNow::reused`] says so. A cancelled one is replaced. The follow-up epic is
+    /// `None` when no child is open.
     ///
     /// # Errors
     ///
     /// Returns [`StoreError::NoEpicBranch`] when the epic has no branch, [`StoreError::BacklogAddRefused`] when the epic is
-    /// not in progress, an explorer of it is live, it has its integration child already (a cancelled one does not count),
-    /// no child that is not `explore` is done yet, a child is in progress (it runs on the epic branch and cannot move:
-    /// wait for it or cancel it), an open child still has its task linked (it started on the epic branch: finish or cancel
-    /// it), or an open child holds the epic's store migration, or the refusal of moving a child; nothing
-    /// changes then.
+    /// not in progress, an explorer of it is live, its integration child has started or is done, no child that is not
+    /// `explore` is done yet, a child is in progress (it runs on the epic branch and cannot move: wait for it or cancel it),
+    /// an open child still has its task linked (it started on the epic branch: finish or cancel it), or an open child
+    /// holds the epic's store migration, or the refusal of moving a child; nothing changes then.
     pub fn integrate_epic_now(
         &mut self,
         epic: i64,
@@ -832,11 +839,24 @@ impl Store {
             return refuse(format!("#{epic} is not an epic in progress"));
         }
         let branch = require_branch(&tx, epic)?;
+        let mut kept = None;
         if let Some(existing) = branch.integration_item {
-            let status = load(&tx, existing)?.draft.status;
-            if status != BacklogStatus::Cancelled {
+            let item = load(&tx, existing)?;
+            let status = &item.draft.status;
+            let unstarted = item.task.is_none()
+                && matches!(
+                    status,
+                    BacklogStatus::Backlog
+                        | BacklogStatus::Blocked(Block {
+                            reason: BlockReason::Depends,
+                            ..
+                        })
+                );
+            if unstarted {
+                kept = Some(existing);
+            } else if *status != BacklogStatus::Cancelled {
                 return refuse(format!(
-                    "epic #{epic} has its integration child #{existing} already ({})",
+                    "epic #{epic} has its integration child #{existing} already ({}): it started or is done",
                     status.kind()
                 ));
             }
@@ -844,7 +864,10 @@ impl Store {
         if crate::epics::explorer_live(&tx, &parent)? {
             return refuse(format!("an explorer of epic #{epic} is live: wait for it"));
         }
-        let children = open_children(&tx, epic)?;
+        let children: Vec<i64> = open_children(&tx, epic)?
+            .into_iter()
+            .filter(|id| Some(*id) != kept)
+            .collect();
         if let Some(why) = unmovable(&tx, epic, &children, branch.migration_item)? {
             return refuse(why);
         }
@@ -879,23 +902,56 @@ impl Store {
             }
             Some(load(&tx, created.id)?)
         };
-        let shape = ItemShape {
-            kind: None,
-            parent: Some(epic),
-            after: Vec::new(),
-            plan,
+        let child = if let Some(id) = kept {
+            load(&tx, id)?
+        } else {
+            let shape = ItemShape {
+                kind: None,
+                parent: Some(epic),
+                after: Vec::new(),
+                plan,
+            };
+            let child = add_shaped(&tx, integration, by, BacklogActor::Headwork, None, &shape)?;
+            tx.execute(
+                "UPDATE epic_branches SET integration_item = ?2 WHERE epic_id = ?1",
+                params![epic, child.id],
+            )?;
+            child
         };
-        let child = add_shaped(&tx, integration, by, BacklogActor::Headwork, None, &shape)?;
-        tx.execute(
-            "UPDATE epic_branches SET integration_item = ?2 WHERE epic_id = ?1",
-            params![epic, child.id],
-        )?;
         tx.commit()?;
         Ok(IntegratedNow {
+            reused: kept.is_some(),
             integration: child,
             follow_up: follow,
             moved: children,
         })
+    }
+
+    /// The live tasks (not closed, dropped or failed) that work on epic `epic`'s branch `branch`: one whose worktree's
+    /// branch is `branch`, or one with a base recorded for the epic. Each is named `<project>-<slug>`, oldest first.
+    ///
+    /// # Errors
+    ///
+    /// Returns a read error.
+    pub fn live_tasks_on_epic(&self, epic: i64, branch: &str) -> Result<Vec<String>, StoreError> {
+        Ok(self
+            .conn
+            .prepare(
+                "SELECT t.project, t.slug FROM tasks t
+                 WHERE t.state NOT IN ('closed', 'dropped', 'failed', 'merged', 'closing')
+                   AND (EXISTS (SELECT 1 FROM task_bases b WHERE b.task_id = t.id AND b.epic_id = ?1)
+                        OR EXISTS (SELECT 1 FROM worktrees w WHERE w.branch = ?2 AND w.id = (
+                            SELECT max(id) FROM worktrees WHERE task_id = t.id AND helper = 0 AND state <> 'removed')))
+                 ORDER BY t.id",
+            )?
+            .query_map(params![epic, branch], |row| {
+                Ok(format!(
+                    "{}-{}",
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?
+                ))
+            })?
+            .collect::<Result<_, _>>()?)
     }
 
     /// The integration child of epic `epic` while it is open (in the backlog, blocked or in progress), else `None`.

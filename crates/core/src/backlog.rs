@@ -30,11 +30,11 @@ pub use deps::{
 };
 pub use epic::{
     AnalysisBrief, BLOCK_NOTE_CHARS, ChildBrief, ChildDep, DEFAULT_CHILD_KIND, EpicChild,
-    EpicFacts, EpicLimits, EpicStep, ItemBrief, ReplanBrief, ReplanCause, ReplanTrigger, Start,
-    analysis_brief, analysis_slug, block_note_from_error, child_brief, child_kind_refusal,
-    child_refusal, child_slug, counts_against_parallel, early_ready, epic_step, holds_epic,
-    holds_triggers, holds_writes_line, item_brief, item_slug, plan_file_name, replan_brief,
-    replan_stuck_note, runner_brief, short_slug,
+    EpicFacts, EpicLimits, EpicStep, IntegrationStartFacts, ItemBrief, ReplanBrief, ReplanCause,
+    ReplanTrigger, Start, analysis_brief, analysis_slug, block_note_from_error, child_brief,
+    child_kind_refusal, child_refusal, child_slug, counts_against_parallel, early_ready, epic_step,
+    holds_epic, holds_triggers, holds_writes_line, integration_start_hold, item_brief, item_slug,
+    plan_file_name, replan_brief, replan_stuck_note, runner_brief, short_slug,
 };
 pub use integration::{
     BranchProgress, GateRun, INTEGRATION_REVIEW_REASON, IntegrationFacts, MergeChecks, MergeFacts,

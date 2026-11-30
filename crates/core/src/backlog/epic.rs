@@ -496,8 +496,47 @@ pub struct EpicFacts {
     pub integration: bool,
     /// The epic's integration branch, once created.
     pub branch: Option<String>,
-    /// The integration child, once the explorer's finish added it.
+    /// The integration child, once added with the epic's branch.
     pub integration_item: Option<i64>,
+}
+
+/// What decides whether the integration child of an epic may start now.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IntegrationStartFacts {
+    /// The epic's integration branch.
+    pub branch: String,
+    /// The live tasks working on the branch (a worktree on it, or a base for the epic), each by name.
+    pub live_tasks: Vec<String>,
+    /// The URL of an open pull request whose head is the branch, when one was found.
+    pub open_pr: Option<String>,
+    /// Why the pull request lookup failed, when it did: no pull request is assumed then.
+    pub pr_lookup_failed: Option<String>,
+}
+
+/// Why the integration child of an epic may not start now, when it may not: another integrator is already at work.
+///
+/// A live task works on the epic branch, or an open pull request has it as its head; `None` when the way is clear.
+/// The one rule the runner and a hand start share (`docs/decisions/2026-11-30-integration-child-from-the-start.md`).
+#[must_use]
+pub fn integration_start_hold(facts: &IntegrationStartFacts) -> Option<String> {
+    let note = facts
+        .pr_lookup_failed
+        .as_ref()
+        .map(|why| format!(" (pull request lookup failed: {why})"))
+        .unwrap_or_default();
+    if !facts.live_tasks.is_empty() {
+        return Some(format!(
+            "task {} is live on the epic branch `{}`: a second integrator would merge it twice{note}",
+            facts.live_tasks.join(", "),
+            facts.branch
+        ));
+    }
+    facts.open_pr.as_ref().map(|url| {
+        format!(
+            "pull request {url} is open from the epic branch `{}`: a second integrator would merge it twice",
+            facts.branch
+        )
+    })
 }
 
 /// The limits one runner pass works under.
@@ -758,8 +797,51 @@ fn trigger(facts: &EpicFacts) -> Option<ReplanTrigger> {
     if !causes.is_empty() {
         return Some(ReplanTrigger::Blocked(causes));
     }
-    (!facts.children.iter().any(|child| child.status.is_open()))
-        .then_some(ReplanTrigger::PlanComplete)
+    let unstarted = unstarted_integration(facts);
+    let open = facts
+        .children
+        .iter()
+        .filter(|child| Some(child.id) != unstarted)
+        .any(|child| child.status.is_open());
+    if open || (unstarted.is_some() && plan_checked(facts, unstarted)) {
+        return None;
+    }
+    Some(ReplanTrigger::PlanComplete)
+}
+
+/// The integration child while it has not started: in the backlog, or blocked for its dependencies. It waits for the end of
+/// the plan, so it does not count as an open child for the "plan complete?" re-plan.
+#[must_use]
+fn unstarted_integration(facts: &EpicFacts) -> Option<i64> {
+    let item = facts.integration_item?;
+    facts
+        .children
+        .iter()
+        .find(|child| child.id == item)
+        .filter(|child| {
+            matches!(
+                child.status,
+                BacklogStatus::Backlog
+                    | BacklogStatus::Blocked(Block {
+                        reason: BlockReason::Depends,
+                        ..
+                    })
+            )
+        })
+        .map(|child| child.id)
+}
+
+/// Whether the plan was checked after its last stage: the newest child that is not the integration child (`unstarted`) is an
+/// `explore` child that is done. A re-plan child is added after the last stage ended, and the stages it adds come after
+/// it, so this holds exactly while its "plan complete?" answer stands.
+#[must_use]
+fn plan_checked(facts: &EpicFacts, unstarted: Option<i64>) -> bool {
+    facts
+        .children
+        .iter()
+        .filter(|child| Some(child.id) != unstarted)
+        .max_by_key(|child| child.id)
+        .is_some_and(|child| child.explore && child.status == BacklogStatus::Done)
 }
 
 /// Why a ready part of an integration epic waits: a dependency of it outside the epic is done but its code is not on the

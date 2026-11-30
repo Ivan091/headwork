@@ -1307,6 +1307,13 @@ fn plan_finish_on_an_integration_epic_adds_the_integration_child_which_finishes_
     let epic = rig.epic("Whole epic");
     let only = rig.child(epic, "Only piece", &[]);
     rig.pump();
+    let early = rig
+        .store
+        .epic_branch(epic)
+        .unwrap()
+        .unwrap()
+        .integration_item
+        .unwrap();
     let task = rig.task_of(only).unwrap();
     rig.merge(&task);
     let pumped = rig.pump();
@@ -1316,12 +1323,13 @@ fn plan_finish_on_an_integration_epic_adds_the_integration_child_which_finishes_
     let (is_error, text) = rig.worker_tool(&explorer, "plan_finish", &serde_json::json!({}));
     assert!(!is_error, "{text}");
     assert!(
-        text.contains("merges into master through child #"),
+        text.contains("already merges into its default branch through child #"),
         "{text}"
     );
     assert_eq!(rig.status(epic), BacklogStatus::InProgress, "not finished");
     let row = rig.store.epic_branch(epic).unwrap().unwrap();
     let integration = row.integration_item.unwrap();
+    assert_eq!(integration, early, "the child from the epic's first start");
     let item = rig.store.backlog_item(integration).unwrap();
     assert_eq!(
         item.draft.text,
@@ -2196,4 +2204,138 @@ fn the_cli_edits_an_item_into_an_epic_with_parent_and_out_of_it_with_no_parent()
         ],
     );
     assert!(!both.status.success(), "the two flags conflict");
+}
+
+#[test]
+fn the_first_part_start_of_an_integration_epic_adds_its_integration_child_once() {
+    let mut rig = integration_world();
+    let epic = rig.epic("Early child epic");
+    let a = rig.child(epic, "A piece", &[]);
+    let b = rig.child(epic, "B piece", &[a]);
+    assert!(rig.store.epic_branch(epic).unwrap().is_none());
+    rig.pump();
+    let row = rig.store.epic_branch(epic).unwrap().unwrap();
+    let integration = row.integration_item.unwrap();
+    let item = rig.store.backlog_item(integration).unwrap();
+    assert_eq!(
+        item.draft.text,
+        format!("Integrate epic #{epic} into master")
+    );
+    assert_eq!(item.parent, Some(epic));
+    let mut deps = item.deps;
+    deps.sort_unstable();
+    assert_eq!(deps, vec![a, b]);
+    assert!(rig.status(integration).block().is_some());
+    assert!(rig.task_of(integration).is_none());
+    assert_eq!(rig.store.backlog_plan(integration).unwrap().review, Some(1));
+    rig.pump();
+    assert_eq!(rig.children(epic).len(), 3, "no second integration child");
+    assert_eq!(
+        rig.store
+            .epic_branch(epic)
+            .unwrap()
+            .unwrap()
+            .integration_item,
+        Some(integration)
+    );
+}
+
+#[test]
+fn an_epic_whose_branch_has_no_integration_child_gets_one_at_its_next_part_start() {
+    let mut rig = integration_world();
+    let epic = rig.epic("In flight epic");
+    let a = rig.child(epic, "A piece", &[]);
+    let name = headwork_core::backlog::epic_branch_name(epic, "In flight epic");
+    rig.push_branch(&name);
+    rig.store.record_epic_branch(epic, "demo", &name).unwrap();
+    assert!(
+        rig.store
+            .epic_branch(epic)
+            .unwrap()
+            .unwrap()
+            .integration_item
+            .is_none()
+    );
+    rig.pump();
+    let integration = rig
+        .store
+        .epic_branch(epic)
+        .unwrap()
+        .unwrap()
+        .integration_item
+        .unwrap();
+    assert_eq!(
+        rig.store.backlog_item(integration).unwrap().deps,
+        vec![a],
+        "it waits for the part that started"
+    );
+}
+
+fn integration_startable(rig: &mut World) -> (i64, i64, Task) {
+    let epic = rig.epic("Rogue epic");
+    let only = rig.child(epic, "Only piece", &[]);
+    rig.pump();
+    let row = rig.store.epic_branch(epic).unwrap().unwrap();
+    let integration = row.integration_item.unwrap();
+    let plain = rig.add("A plain item", &ItemShape::default());
+    let rogue = rig.hand_spawn(plain, "rogue", None).unwrap().task;
+    rig.store
+        .record_task_base(rogue.id, epic, &row.branch, None)
+        .unwrap();
+    let task = rig.task_of(only).unwrap();
+    rig.merge(&task);
+    let pumped = rig.pump();
+    assert_eq!(started(&pumped).len(), 1, "the plan complete re-plan");
+    let replan = rig.children(epic).last().unwrap().clone();
+    let explorer = rig.task_of(replan.id).unwrap();
+    let (is_error, text) = rig.worker_tool(&explorer, "plan_finish", &serde_json::json!({}));
+    assert!(!is_error, "{text}");
+    rig.store
+        .drop_task(explorer.id, Actor::Orchestrator)
+        .unwrap();
+    (epic, integration, rogue)
+}
+
+#[test]
+fn the_runner_skips_the_integration_child_while_another_task_works_on_the_epic_branch() {
+    let mut rig = integration_world();
+    let (_, integration, rogue) = integration_startable(&mut rig);
+    for _ in 0..2 {
+        let pumped = rig.pump();
+        assert!(started(&pumped).is_empty(), "{pumped:?}");
+        assert_eq!(rig.status(integration), BacklogStatus::Backlog);
+    }
+    let skips: Vec<_> = rig
+        .events(headwork::ops::epic::EVENT_CHILD_SKIPPED)
+        .into_iter()
+        .filter(|data| data["item"] == serde_json::json!(integration))
+        .collect();
+    assert_eq!(skips.len(), 1, "logged once: {skips:?}");
+    let reason = skips[0]["reason"].as_str().unwrap();
+    assert!(reason.contains(rogue.slug().as_str()), "{reason}");
+    rig.store.drop_task(rogue.id, Actor::Orchestrator).unwrap();
+    let pumped = rig.pump();
+    assert_eq!(started(&pumped).len(), 1, "{pumped:?}");
+    assert!(rig.task_of(integration).is_some());
+}
+
+#[test]
+fn a_hand_start_of_the_integration_child_is_refused_while_another_task_works_on_the_epic_branch() {
+    let mut rig = integration_world();
+    let (_, integration, rogue) = integration_startable(&mut rig);
+    let refused = rig
+        .hand_spawn(integration, "integrate-by-hand", None)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        refused.contains("integration child") && refused.contains(rogue.slug().as_str()),
+        "{refused}"
+    );
+    assert_eq!(rig.status(integration), BacklogStatus::Backlog);
+    rig.store.drop_task(rogue.id, Actor::Orchestrator).unwrap();
+    let spawned = rig
+        .hand_spawn(integration, "integrate-by-hand", None)
+        .unwrap();
+    assert!(spawned.unlinked.is_none(), "{:?}", spawned.unlinked);
+    assert_eq!(rig.status(integration), BacklogStatus::InProgress);
 }

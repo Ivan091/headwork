@@ -7,13 +7,14 @@
 
 use anyhow::{Context, Result, anyhow, bail};
 use headwork_adapters::branches::SyncedBranch;
+use headwork_adapters::git::{Gh, GitHost, PrState};
 use headwork_core::backlog::{
     BacklogActor, BacklogDraft, BacklogItem, BacklogOwner, BacklogStatus, BlockReason,
     BranchProgress, ChildBrief, ChildDep, EpicFacts, EpicLimits, EpicStep,
-    INTEGRATION_REVIEW_REASON, IntegrationFacts, ItemKind, ItemStatus, MoveVia, ReplanBrief,
-    ReplanTrigger, Start, Target, becomes_integration, block_note_from_error, branch_section,
-    child_brief, child_refusal, child_slug, epic_branch_name, epic_step, replan_brief,
-    replan_stuck_note, runner_brief,
+    INTEGRATION_REVIEW_REASON, IntegrationFacts, IntegrationStartFacts, ItemKind, ItemStatus,
+    MoveVia, ReplanBrief, ReplanTrigger, Start, Target, becomes_integration, block_note_from_error,
+    branch_section, child_brief, child_refusal, child_slug, epic_branch_name, epic_step,
+    integration_start_hold, replan_brief, replan_stuck_note, runner_brief,
 };
 use headwork_core::flags::review_from_number;
 use headwork_core::{
@@ -28,6 +29,7 @@ use headwork_store::{
 use super::{DEFAULT_CHILD_KIND, epic_plan_file, free_slug, write_new};
 use crate::ops::Env;
 use crate::ops::backlog::export_after;
+use crate::ops::refusal::Refusal;
 use crate::ops::spawn::{Explored, PartBase, Pumped, SpawnRequest, spawn};
 
 /// The event of a runner step that failed (`error`, `epic` and `child` when they are known); the pump goes on.
@@ -318,7 +320,7 @@ pub(crate) fn ensure_epic_branch(
     epic: &BacklogItem,
 ) -> Result<EpicBranch> {
     if let Some(row) = store.epic_branch(epic.id)? {
-        return Ok(row);
+        return with_integration_child(store, env, epic, row);
     }
     let project = ProjectName::new(epic.draft.project.as_str())
         .ok()
@@ -333,7 +335,71 @@ pub(crate) fn ensure_epic_branch(
                 epic.id
             )
         })?;
-    Ok(store.record_epic_branch(epic.id, &epic.draft.project, &name)?)
+    let row = store.record_epic_branch(epic.id, &epic.draft.project, &name)?;
+    with_integration_child(store, env, epic, row)
+}
+
+/// Gives `row`, the branch of integration epic `epic`, its integration child when it has none: for the epic's first part
+/// start, and for an epic whose branch was made before the child existed from the start. Returns the row as it stands then.
+fn with_integration_child(
+    store: &mut Store,
+    env: &Env<'_>,
+    epic: &BacklogItem,
+    row: EpicBranch,
+) -> Result<EpicBranch> {
+    if row.integration_item.is_some() {
+        return Ok(row);
+    }
+    let Some(child) = super::add_early_integration_child(store, env, epic, &row)? else {
+        return Ok(row);
+    };
+    drop(export_after(store, env));
+    Ok(EpicBranch {
+        integration_item: Some(child.id),
+        ..row
+    })
+}
+
+/// Why the integration child `item` of `epic` may not start now, when it may not: another integrator works on the epic's
+/// branch ([`integration_start_hold`]). The live tasks come from the store. The open pull request comes from `gh` run in
+/// the project's main checkout, asked only when no task is live; when `gh` cannot answer (no GitHub remote, not signed
+/// in) no pull request is assumed and the failure is named in the hold's reason, if there is one.
+///
+/// # Errors
+///
+/// Fails on a store error.
+pub(crate) fn integration_hold(
+    store: &Store,
+    env: &Env<'_>,
+    epic: &BacklogItem,
+    item: i64,
+) -> Result<Option<String>> {
+    let Some(row) = store.epic_branch(epic.id)? else {
+        return Ok(None);
+    };
+    if row.integration_item != Some(item) {
+        return Ok(None);
+    }
+    let live_tasks = store.live_tasks_on_epic(epic.id, &row.branch)?;
+    let (mut open_pr, mut pr_lookup_failed) = (None, None);
+    let project = ProjectName::new(epic.draft.project.as_str())
+        .ok()
+        .and_then(|name| env.config.project(&name));
+    if live_tasks.is_empty()
+        && let Some(project) = project
+    {
+        match Gh::default().pr_for_branch(&env.home.expand(&project.main), &row.branch) {
+            Ok(Some(pr)) if pr.state == PrState::Open => open_pr = Some(pr.url),
+            Ok(_) => {}
+            Err(error) => pr_lookup_failed = Some(error.to_string()),
+        }
+    }
+    Ok(integration_start_hold(&IntegrationStartFacts {
+        branch: row.branch,
+        live_tasks,
+        open_pr,
+        pr_lookup_failed,
+    }))
 }
 
 fn skip_once(store: &Store, env: &Env<'_>, epic: i64, id: i64, why: &str) -> Result<()> {
@@ -439,6 +505,10 @@ fn start_child(
     out: &mut Vec<Pumped>,
     failed: &mut bool,
 ) -> Result<bool> {
+    if let Some(why) = integration_hold(store, env, epic, id)? {
+        skip_once(store, env, epic.id, id, &why)?;
+        return Ok(false);
+    }
     let max_parallel = env.config.epics.max_parallel_for(
         ProjectName::new(epic.draft.project.as_str())
             .ok()
@@ -1178,6 +1248,13 @@ pub(crate) fn hand_plan(
         || !is_integration(store, env, &epic)?
     {
         return Ok(None);
+    }
+    if let Some(why) = integration_hold(store, env, &epic, item.id)? {
+        return Err(Refusal::guard(format!(
+            "backlog item {} is the integration child of epic #{}: {why}",
+            item.id, epic.id
+        ))
+        .into());
     }
     let facts = store.epic_facts(epic.id, true, |project, kind| {
         child_skip(env.config, &epic.draft.project, project, kind)

@@ -733,25 +733,20 @@ pub fn finish(
     Ok(changed(store, env, &[item]))
 }
 
-/// `plan_finish` on an integration epic: adds the integration child (kind `code`, depending on every open child but the
-/// explorer's own, reviewed at `[epics] integration_review`) instead of finishing the epic, and finishes the explorer's own
-/// child. The epic is done when that child is, through the runner.
-fn add_integration_child(
-    store: &mut Store,
-    env: &Env<'_>,
-    explorer: &Explorer<'_>,
-    branch: &EpicBranch,
-) -> Result<Change> {
-    let epic = store.backlog_item(explorer.epic)?;
-    let project = ProjectName::new(epic.draft.project.as_str())
-        .ok()
-        .and_then(|name| env.config.project(&name))
-        .ok_or_else(|| anyhow!("`{}` is not a project headwork runs", epic.draft.project))?;
-    let default = env.project_worktrees(project).default_branch()?;
-    let draft = BacklogDraft {
+/// What an epic's integration child is made of: its draft, its plan and the default branch it merges into.
+#[derive(Debug)]
+pub(crate) struct IntegrationSpec {
+    pub(crate) draft: BacklogDraft,
+    pub(crate) plan: ItemPlan,
+    pub(crate) default: String,
+}
+
+/// An agent-owned backlog draft in the epic's project and section, added today, with `text`.
+fn epic_child_draft(store: &Store, epic: &BacklogItem, text: String) -> Result<BacklogDraft> {
+    Ok(BacklogDraft {
         project: epic.draft.project.clone(),
         section: epic.draft.section.clone(),
-        text: integration_text(epic.id, &default),
+        text,
         notes: Vec::new(),
         status: BacklogStatus::Backlog,
         owner: BacklogOwner::Agent,
@@ -760,29 +755,95 @@ fn add_integration_child(
         due: None,
         done_on: None,
         done_note: None,
-    };
+    })
+}
+
+/// The integration child of `epic` (kind `code`, reviewed at `[epics] integration_review`) merging `branch` into the
+/// project's default branch: the one description `plan_finish`, [`integrate_now`] and the epic's first part start share.
+///
+/// # Errors
+///
+/// Fails when the project is not one headwork runs, the default branch cannot be read, or the store fails.
+pub(crate) fn integration_spec(
+    store: &Store,
+    env: &Env<'_>,
+    epic: &BacklogItem,
+    branch: &str,
+) -> Result<IntegrationSpec> {
+    let project = ProjectName::new(epic.draft.project.as_str())
+        .ok()
+        .and_then(|name| env.config.project(&name))
+        .ok_or_else(|| anyhow!("`{}` is not a project headwork runs", epic.draft.project))?;
+    let default = env.project_worktrees(project).default_branch()?;
+    let draft = epic_child_draft(store, epic, integration_text(epic.id, &default))?;
     let plan = ItemPlan {
         brief: Some(integration_brief(
             epic.id,
             &epic.draft.text,
-            &branch.branch,
+            branch,
             &default,
         )),
         task_kind: Some(DEFAULT_CHILD_KIND.to_owned()),
         model: None,
         review: Some(env.config.epics.integration_review),
     };
+    Ok(IntegrationSpec {
+        draft,
+        plan,
+        default,
+    })
+}
+
+/// Adds the integration child of `epic` right after its branch is first recorded: it depends on every open child, so it
+/// waits for all of them (`docs/decisions/2026-11-30-integration-child-from-the-start.md`). Nothing happens when the epic
+/// has one recorded already, cancelled or not.
+///
+/// # Errors
+///
+/// Fails when the spec cannot be made or the store refuses.
+pub(crate) fn add_early_integration_child(
+    store: &mut Store,
+    env: &Env<'_>,
+    epic: &BacklogItem,
+    branch: &EpicBranch,
+) -> Result<Option<BacklogItem>> {
+    if branch.integration_item.is_some() {
+        return Ok(None);
+    }
+    let spec = integration_spec(store, env, epic, &branch.branch)?;
+    let child = store.add_integration_child(
+        epic.id,
+        None,
+        (&spec.draft, spec.plan),
+        OWN_CHILD_NOTE,
+        env.actor,
+    )?;
+    Ok(Some(child))
+}
+
+/// `plan_finish` on an integration epic with no integration child (an epic from before the child existed from the start):
+/// adds it (kind `code`, depending on every open child but the explorer's own, reviewed at `[epics] integration_review`)
+/// instead of finishing the epic, and finishes the explorer's own child. The epic is done when that child is, through the
+/// runner.
+fn add_integration_child(
+    store: &mut Store,
+    env: &Env<'_>,
+    explorer: &Explorer<'_>,
+    branch: &EpicBranch,
+) -> Result<Change> {
+    let epic = store.backlog_item(explorer.epic)?;
+    let spec = integration_spec(store, env, &epic, &branch.branch)?;
     let child = store.add_integration_child(
         explorer.epic,
-        explorer.task.id,
-        (&draft, plan),
+        Some(explorer.task.id),
+        (&spec.draft, spec.plan),
         OWN_CHILD_NOTE,
         env.actor,
     )?;
     let mut change = changed(store, env, std::slice::from_ref(&child));
     change.integration = Some(format!(
-        "epic #{} merges into {default} through child #{}: it starts once every other child is done",
-        epic.id, child.id
+        "epic #{} merges into {} through child #{}: it starts once every other child is done",
+        epic.id, spec.default, child.id
     ));
     Ok(change)
 }
@@ -800,59 +861,33 @@ pub fn integrate_now(store: &mut Store, env: &Env<'_>, epic_id: i64) -> Result<C
     let branch = store.epic_branch(epic_id)?.ok_or_else(|| {
         anyhow!("epic #{epic_id} has no integration branch: nothing is merged into it yet")
     })?;
-    let project = ProjectName::new(epic.draft.project.as_str())
-        .ok()
-        .and_then(|name| env.config.project(&name))
-        .ok_or_else(|| anyhow!("`{}` is not a project headwork runs", epic.draft.project))?;
-    let default = env.project_worktrees(project).default_branch()?;
-    let today = store.backlog_today()?;
-    let draft = |text: String| BacklogDraft {
-        project: epic.draft.project.clone(),
-        section: epic.draft.section.clone(),
-        text,
-        notes: Vec::new(),
-        status: BacklogStatus::Backlog,
-        owner: BacklogOwner::Agent,
-        added: Some(today.clone()),
-        not_before: None,
-        due: None,
-        done_on: None,
-        done_note: None,
-    };
-    let plan = ItemPlan {
-        brief: Some(integration_brief(
-            epic.id,
-            &epic.draft.text,
-            &branch.branch,
-            &default,
-        )),
-        task_kind: Some(DEFAULT_CHILD_KIND.to_owned()),
-        model: None,
-        review: Some(env.config.epics.integration_review),
-    };
-    let done = store.integrate_epic_now(
-        epic_id,
-        (&draft(integration_text(epic.id, &default)), plan),
-        &draft(format!(
-            "{} (rest, split from epic #{})",
-            epic.draft.text, epic.id
-        )),
-        env.actor,
+    let spec = integration_spec(store, env, &epic, &branch.branch)?;
+    let default = spec.default.clone();
+    let follow_up = epic_child_draft(
+        store,
+        &epic,
+        format!("{} (rest, split from epic #{})", epic.draft.text, epic.id),
     )?;
+    let done =
+        store.integrate_epic_now(epic_id, (&spec.draft, spec.plan), &follow_up, env.actor)?;
     let mut items = vec![done.integration.clone()];
     items.extend(done.follow_up.clone());
     let mut change = changed(store, env, &items);
+    let child = done.integration.id;
+    let kept = if done.reused {
+        " (its own, not started)"
+    } else {
+        ""
+    };
     change.integration = Some(match &done.follow_up {
         Some(follow) => format!(
-            "epic #{epic_id} merges into {default} through child #{} on the stages done so far; \
+            "epic #{epic_id} merges into {default} through child #{child}{kept} on the stages done so far; \
              {} open child(ren) moved to the follow-up epic #{}",
-            done.integration.id,
             done.moved.len(),
             follow.id
         ),
         None => format!(
-            "epic #{epic_id} merges into {default} through child #{}: no child was open",
-            done.integration.id
+            "epic #{epic_id} merges into {default} through child #{child}{kept}: no child was open"
         ),
     });
     Ok(change)
