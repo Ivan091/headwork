@@ -2485,7 +2485,7 @@ fn an_idle_session_in_review_or_merged_frees_its_slot() {
 }
 
 #[test]
-fn an_idle_mark_on_a_working_task_frees_nothing() {
+fn an_idle_mark_on_a_working_task_frees_its_slot() {
     let (mut store, config) = store();
     let (task, session) = live_session(&mut store, &config, "sand", 13);
     assert_eq!(
@@ -2494,7 +2494,7 @@ fn an_idle_mark_on_a_working_task_frees_nothing() {
         "working"
     );
     store.set_session_idle(&session, true, Actor::Tick).unwrap();
-    assert_eq!(workers(&store), (1, 0), "still holds its slot");
+    assert_eq!(workers(&store), (0, 1), "a parked working task waits");
 }
 
 #[test]
