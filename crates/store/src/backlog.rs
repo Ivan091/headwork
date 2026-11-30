@@ -1051,7 +1051,7 @@ pub(crate) fn add_shaped(
 
 /// Moves `current` into epic `parent` (or out of its epic) after the guards, and moves the `epic_id` of its task along when that
 /// names the epic it leaves (an explorer's; a part's task has none).
-fn reparent(
+pub(crate) fn reparent(
     tx: &Transaction<'_>,
     current: &BacklogItem,
     parent: Option<i64>,

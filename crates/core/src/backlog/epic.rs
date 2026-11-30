@@ -857,6 +857,7 @@ pub fn epic_step(facts: &EpicFacts, limits: &EpicLimits) -> EpicStep {
     let early: Vec<Start> = facts
         .children
         .iter()
+        .filter(|_| limits.max_parallel != 1)
         .filter_map(|child| {
             early_ready(child, facts).map(|on| Start {
                 child: child.id,
