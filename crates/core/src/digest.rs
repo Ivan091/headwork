@@ -81,7 +81,21 @@ pub struct FindingFact {
     pub open_s: u64,
 }
 
-/// A disputed finding the tick settled because nobody answered its `Dispute` ask in time (`[reviews] unsettled_fallback`).
+/// Who made a decision the digest lists.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum DecidedBy {
+    /// The tick, after a `Dispute` ask nobody answered in time: what events older builds wrote.
+    #[default]
+    Timeout,
+    /// The reviewer kept the finding against the lead's dispute.
+    Reviewer,
+    /// The reviewer accepted a dispute on a citation it confirmed.
+    Cited,
+}
+
+/// A disputed finding settled without the user: by the reviewer's keep or confirmed citation, or, in events older builds
+/// wrote, by the tick after an unanswered `Dispute` ask.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DecidedFact {
     /// The review.
@@ -92,10 +106,17 @@ pub struct DecidedFact {
     pub finding: i64,
     /// The finding's summary.
     pub summary: String,
-    /// What was decided.
+    /// The outcome: kept (the lead fixes it) or accepted.
     pub fallback: UnsettledFallback,
-    /// Minutes the ask waited.
+    /// Minutes the ask waited; 0 where no ask was made.
+    #[serde(default)]
     pub waited_min: u64,
+    /// Who decided.
+    #[serde(default)]
+    pub by: DecidedBy,
+    /// The `file:line` a cited accept rests on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub citation: Option<String>,
 }
 
 /// Everything a digest is built from.
@@ -437,13 +458,9 @@ pub fn build(facts: &Facts) -> Digest {
         )
     }));
     let mut digest = trim(lines);
-    digest.decided = facts
-        .decided
-        .iter()
-        .take(MAX_DECIDED)
-        .map(decided_line)
-        .collect();
-    let rest = facts.decided.len().saturating_sub(MAX_DECIDED);
+    let decided = decided_lines(&facts.decided);
+    let rest = decided.len().saturating_sub(MAX_DECIDED);
+    digest.decided = decided.into_iter().take(MAX_DECIDED).collect();
     if rest > 0 {
         digest.decided.push(format!(
             "... and {rest} more decided for you: headwork digest"
@@ -452,10 +469,65 @@ pub fn build(facts: &Facts) -> Digest {
     digest
 }
 
+fn decided_lines(decided: &[DecidedFact]) -> Vec<String> {
+    let mut lines = Vec::new();
+    let mut grouped: Vec<(i64, &str)> = Vec::new();
+    for fact in decided {
+        if fact.by == DecidedBy::Reviewer {
+            let key = (fact.review, fact.lead.as_str());
+            if grouped.contains(&key) {
+                continue;
+            }
+            grouped.push(key);
+            let findings: Vec<String> = decided
+                .iter()
+                .filter(|other| {
+                    other.by == DecidedBy::Reviewer && (other.review, other.lead.as_str()) == key
+                })
+                .map(|other| other.finding.to_string())
+                .collect();
+            lines.push(reviewer_kept_line(fact, &findings));
+        } else {
+            lines.push(decided_line(fact));
+        }
+    }
+    lines
+}
+
+/// How a kept finding is undone: nothing undoes one yet, so the line names the backlog item that adds the command.
+const KEPT_UNDO: &str = "undo: backlog #293, `headwork review reopen`";
+
+fn reviewer_kept_line(fact: &DecidedFact, findings: &[String]) -> String {
+    let (noun, pronoun) = if findings.len() == 1 {
+        ("finding", "it")
+    } else {
+        ("findings", "them")
+    };
+    format!(
+        "Review {} of {}: {noun} {} kept by the reviewer; {} fixes {pronoun} ({KEPT_UNDO})",
+        fact.review,
+        fact.lead,
+        findings.join(", "),
+        fact.lead
+    )
+}
+
 fn decided_line(decided: &DecidedFact) -> String {
+    if decided.by == DecidedBy::Cited {
+        return format!(
+            "Review {} of {}: finding {} ({}) accepted on {}'s citation {}; to have it fixed anyway, tell {} to fix it",
+            decided.review,
+            decided.lead,
+            decided.finding,
+            shorten(&decided.summary, TEXT_LIMIT),
+            decided.lead,
+            decided.citation.as_deref().unwrap_or("(none given)"),
+            decided.lead
+        );
+    }
     let (what, undo) = match decided.fallback {
         UnsettledFallback::Accept => ("dropped", "tell the lead to fix it anyway"),
-        UnsettledFallback::Keep => ("kept", "tell the lead to leave it, or reopen the finding"),
+        UnsettledFallback::Keep => ("kept", KEPT_UNDO),
     };
     format!(
         "review {} of {}: {what} finding {} ({}) after {}m with no answer; to reverse: {undo}",
@@ -556,6 +628,8 @@ mod tests {
             summary: "The cache never expires".to_owned(),
             fallback: UnsettledFallback::Keep,
             waited_min: 60,
+            by: DecidedBy::Timeout,
+            citation: None,
         });
         let digest = build(&given);
         assert!(!digest.is_empty(), "a decision is something to read");
@@ -568,16 +642,67 @@ mod tests {
             "{text}"
         );
         assert!(text.contains("after 60m with no answer"), "{text}");
-        assert!(
-            text.contains("to reverse: tell the lead to leave it, or reopen the finding"),
-            "{text}"
-        );
+        assert!(text.contains("to reverse: undo: backlog #293"), "{text}");
         given.decided[0].fallback = UnsettledFallback::Accept;
         let text = build(&given).render();
         assert!(
             text.contains("dropped finding 3") && text.contains("fix it anyway"),
             "{text}"
         );
+    }
+
+    fn decided(review: i64, finding: i64, by: DecidedBy, citation: Option<&str>) -> DecidedFact {
+        DecidedFact {
+            review,
+            lead: "demo-lead".to_owned(),
+            finding,
+            summary: "wrong layer".to_owned(),
+            fallback: if by == DecidedBy::Cited {
+                UnsettledFallback::Accept
+            } else {
+                UnsettledFallback::Keep
+            },
+            waited_min: 0,
+            by,
+            citation: citation.map(str::to_owned),
+        }
+    }
+
+    #[test]
+    fn reviewer_keeps_of_one_review_share_a_line_and_a_cited_accept_has_its_own() {
+        let mut given = facts();
+        given.decided = vec![
+            decided(12, 30, DecidedBy::Reviewer, None),
+            decided(12, 33, DecidedBy::Cited, Some("brief.md:4")),
+            decided(12, 31, DecidedBy::Reviewer, None),
+        ];
+        let digest = build(&given);
+        assert_eq!(digest.decided.len(), 2, "{:?}", digest.decided);
+        assert_eq!(
+            digest.decided[0],
+            concat!(
+                "Review 12 of demo-lead: findings 30, 31 kept by the reviewer; demo-lead fixes them ",
+                "(undo: backlog #293, `headwork review reopen`)"
+            )
+        );
+        assert_eq!(
+            digest.decided[1],
+            concat!(
+                "Review 12 of demo-lead: finding 33 (wrong layer) accepted on demo-lead's citation brief.md:4; ",
+                "to have it fixed anyway, tell demo-lead to fix it"
+            )
+        );
+    }
+
+    #[test]
+    fn an_old_event_without_the_new_fields_reads_as_a_timeout() {
+        let fact: DecidedFact = serde_json::from_str(
+            r#"{"review":1,"lead":"l","finding":2,"summary":"s","fallback":"keep"}"#,
+        )
+        .unwrap();
+        assert_eq!(fact.by, DecidedBy::Timeout);
+        assert_eq!(fact.waited_min, 0);
+        assert_eq!(fact.citation, None);
     }
 
     #[test]
@@ -592,6 +717,8 @@ mod tests {
                 summary: "wrong layer".to_owned(),
                 fallback: UnsettledFallback::Keep,
                 waited_min: 60,
+                by: DecidedBy::Timeout,
+                citation: None,
             });
         }
         let digest = build(&given);

@@ -1106,7 +1106,8 @@ const TOOLS: &[ToolDef] = &[
         name: "review_resolve",
         description: "A lead's tool: answer every finding the reviewer lead sent you, after committing the fixes. Each \
                       item is the finding's number, `fixed` (note: the commit) or `disputed` (note: the reason; at \
-                      level 2 and 3 with evidence). It pins your new HEAD for the re-check.",
+                      level 2 and 3 with evidence; cite the brief or a user decision as `file:line` in the note). A finding \
+                      the reviewer kept is fixed, never disputed again. It pins your new HEAD for the re-check.",
         roles: WORKER,
         schema: || {
             object(
@@ -1192,8 +1193,9 @@ const TOOLS: &[ToolDef] = &[
     ToolDef {
         name: "review_verdict",
         description: "A reviewer lead's tool: record your re-check of every fixed or disputed finding, from one batched \
-                      re-check subagent per resolve call: `fix` accepted or rejected, or `dispute` accepted or kept, with a note. headwork \
-                      applies the level's dispute rule and says what comes next.",
+                      re-check subagent per resolve call: `fix` accepted or rejected, or `dispute` accepts, keeps or cited, \
+                      with a note (`cited` needs `citation`, the \
+                      `file:line` you confirmed). headwork applies the level's dispute rule and says what comes next.",
         roles: WORKER,
         schema: || {
             object(
@@ -1205,7 +1207,8 @@ const TOOLS: &[ToolDef] = &[
                             "properties": {
                                 "id": { "type": "integer" },
                                 "fix": { "type": "string", "enum": ["accepted", "rejected"] },
-                                "dispute": { "type": "string", "enum": ["accepted", "kept"] },
+                                "dispute": { "type": "string", "enum": ["accepts", "keeps", "cited"] },
+                                "citation": { "type": "string" },
                                 "note": { "type": "string" },
                             },
                             "required": ["id"],

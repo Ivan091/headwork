@@ -568,6 +568,9 @@ fn the_open_important_findings_of_every_task_of_the_epic_are_counted() {
         (Resolution::Open, 1),
         (Resolution::FixRejected, 1),
         (Resolution::Asked, 1),
+        (Resolution::ReviewerKept, 1),
+        (Resolution::UserKept, 1),
+        (Resolution::CitedAccepted, 0),
         (Resolution::Fixed, 0),
         (Resolution::UserDropped, 0),
     ] {

@@ -4508,32 +4508,14 @@ mod review_part_failure {
     }
 
     #[test]
-    fn an_unanswered_dispute_keeps_the_finding_after_the_timeout_and_the_digest_says_so() {
-        let mut w = world_extra(true, 10, REVIEWS);
+    fn a_review_left_asking_is_settled_by_one_tick_with_enforcement_off() {
+        let mut w = world_extra(false, 10, REVIEWS);
         let (lead, review) = asking_review(&mut w);
-        sql(
-            &w,
-            "UPDATE asks SET created_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-30 minutes')",
-        );
-        age_review(&w, 600);
         let report = run_tick(&mut w);
         assert_eq!(
             resolution_of_first(&w, &review),
-            Some(Resolution::Asked),
-            "the ask is young, however old the review: {:?}",
-            report.lines
-        );
-
-        sql(
-            &w,
-            "UPDATE asks SET created_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-90 minutes')",
-        );
-        age_review(&w, 1);
-        let report = run_tick(&mut w);
-        assert_eq!(
-            resolution_of_first(&w, &review),
-            Some(Resolution::UserKept),
-            "the ask is old, however young the review: {:?}",
+            Some(Resolution::ReviewerKept),
+            "no waiting and no enforcement needed: {:?}",
             report.lines
         );
         assert_eq!(
@@ -4563,8 +4545,8 @@ mod review_part_failure {
         assert!(
             text.contains(
                 "Decided for you
-- review 1 of demo-plan: kept finding 1 (wrong layer 1)"
-            ) && text.contains("to reverse"),
+- Review 1 of demo-plan: finding 1 kept by the reviewer; demo-plan fixes it (undo: backlog #293, `headwork review reopen`)"
+            ),
             "{text}"
         );
 
@@ -4577,7 +4559,7 @@ mod review_part_failure {
     }
 
     #[test]
-    fn every_asked_finding_gets_its_own_decision() {
+    fn every_asked_finding_gets_its_own_decision_and_the_digest_groups_them() {
         let mut w = world_extra(true, 10, REVIEWS);
         let (_, review) = asking_review_with(&mut w, 3);
         run_tick(&mut w);
@@ -4588,13 +4570,22 @@ mod review_part_failure {
             .iter()
             .map(|row| row.resolution)
             .collect();
-        assert_eq!(resolutions, vec![Some(Resolution::UserKept); 3]);
+        assert_eq!(resolutions, vec![Some(Resolution::ReviewerKept); 3]);
         assert_eq!(count(&w, "review-unsettled"), 3, "one event per finding");
+        let text = headwork::ops::digest::digest(&w.store, &w.config)
+            .unwrap()
+            .render();
+        assert!(
+            text.contains(
+                "findings 1, 2, 3 kept by the reviewer; demo-plan fixes them (undo: backlog #293, `headwork review reopen`)"
+            ),
+            "{text}"
+        );
     }
 
     #[test]
     fn a_review_left_asking_with_decided_findings_is_moved_on_and_its_ask_answered() {
-        let mut w = world_extra(true, 10, REVIEWS);
+        let mut w = world_extra(false, 10, REVIEWS);
         let (lead, _) = asking_review(&mut w);
         sql(&w, "UPDATE review_findings SET resolution = 'user-kept'");
         run_tick(&mut w);
@@ -4604,13 +4595,97 @@ mod review_part_failure {
             "moved on"
         );
         assert_eq!(ask_state(&w), "answered", "the ask is answered");
+        assert_eq!(count(&w, "review-unsettled"), 0, "nothing was decided now");
+        assert!(
+            w.host
+                .calls()
+                .iter()
+                .any(|call| call.contains("wait on you: 1 (wrong layer 1)")),
+            "the lead is told which finding to fix: {:?}",
+            w.host.calls()
+        );
     }
 
     #[test]
-    fn the_accept_fallback_drops_the_finding() {
+    fn a_retried_settle_of_a_mixed_review_logs_each_finding_once_and_tells_every_waiting_one() {
+        let mut w = world_extra(false, 10, REVIEWS);
+        let (lead, review) = asking_review_with(&mut w, 3);
+        let ids: Vec<i64> = w
+            .store
+            .review_findings(review.id)
+            .unwrap()
+            .iter()
+            .map(|row| row.id)
+            .collect();
+        sql(
+            &w,
+            &format!(
+                "UPDATE review_findings SET resolution = 'user-kept' WHERE id = {}",
+                ids[1]
+            ),
+        );
+        sql(
+            &w,
+            &format!(
+                "UPDATE review_findings SET resolution = 'fix-rejected', note = 'still off by one' WHERE id = {}",
+                ids[2]
+            ),
+        );
+        sql(
+            &w,
+            &format!(
+                concat!(
+                    "INSERT INTO events (at, actor, task_id, type, data) VALUES ",
+                    "(strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), 'tick', {}, 'review-unsettled', ",
+                    "'{{\"review\":{},\"lead\":\"x\",\"finding\":{},\"summary\":\"wrong layer 1\",\"fallback\":\"keep\"}}')"
+                ),
+                lead.id.0, review.id, ids[0]
+            ),
+        );
+        run_tick(&mut w);
+        let resolutions: Vec<Option<Resolution>> = w
+            .store
+            .review_findings(review.id)
+            .unwrap()
+            .iter()
+            .map(|row| row.resolution)
+            .collect();
+        assert_eq!(
+            resolutions,
+            vec![
+                Some(Resolution::ReviewerKept),
+                Some(Resolution::UserKept),
+                Some(Resolution::FixRejected)
+            ],
+            "the asked finding is kept, the decided ones stay"
+        );
+        assert_eq!(
+            count(&w, "review-unsettled"),
+            1,
+            "the finding an earlier try logged is not logged again"
+        );
+        assert_eq!(
+            review_of(&w, &lead).state,
+            ReviewState::Delivered,
+            "moved on"
+        );
+        let told = w.host.calls().join("\n");
+        assert!(
+            told.contains(&format!("{} (wrong layer 1)", ids[0]))
+                && told.contains(&format!("{} (wrong layer 2)", ids[1]))
+                && told.contains(&format!(
+                    "{} (wrong layer 3; note: still off by one)",
+                    ids[2]
+                )),
+            "the lead hears of every finding that waits on it: {told}"
+        );
+    }
+
+    #[test]
+    fn the_old_timeout_settings_are_ignored() {
         let extra = format!(
             "{REVIEWS}unsettled_fallback = \"accept\"
-unsettled_timeout_min = 10
+unsettled_timeout_min = 0
 "
         );
         let mut w = world_extra(true, 10, &extra);
@@ -4618,32 +4693,7 @@ unsettled_timeout_min = 10
         run_tick(&mut w);
         assert_eq!(
             resolution_of_first(&w, &review),
-            Some(Resolution::UserDropped)
-        );
-    }
-
-    #[test]
-    fn a_zero_timeout_never_decides_and_shadow_mode_only_reports() {
-        let off = format!(
-            "{REVIEWS}unsettled_timeout_min = 0
-"
-        );
-        let mut w = world_extra(true, 10, &off);
-        let (_, review) = asking_review(&mut w);
-        run_tick(&mut w);
-        assert_eq!(resolution_of_first(&w, &review), Some(Resolution::Asked));
-
-        let mut w = world_extra(false, 10, REVIEWS);
-        let (_, review) = asking_review(&mut w);
-        let report = run_tick(&mut w);
-        assert_eq!(resolution_of_first(&w, &review), Some(Resolution::Asked));
-        assert_eq!(ask_state(&w), "open", "shadow touches nothing");
-        assert!(
-            report.lines.iter().any(
-                |line| line.rule == FindingId::ReviewUnsettled && line.status == Status::Shadow
-            ),
-            "{:?}",
-            report.lines
+            Some(Resolution::ReviewerKept)
         );
     }
 
@@ -4873,16 +4923,14 @@ unsettled_timeout_min = 10
         run_tick(&mut w);
         age_review(&w, 120);
         age_tasks(&w, &part, 120);
-        for other in ["delivered", "asking"] {
-            sql(&w, &format!("UPDATE reviews SET state = '{other}'"));
-            run_tick(&mut w);
-            let review = review_of(&w, &lead);
-            assert_eq!(
-                (review.respawns, review.state.as_str()),
-                (0, other),
-                "{other} never stalls"
-            );
-        }
+        sql(&w, "UPDATE reviews SET state = 'delivered'");
+        run_tick(&mut w);
+        let review = review_of(&w, &lead);
+        assert_eq!(
+            (review.respawns, review.state.as_str()),
+            (0, "delivered"),
+            "delivered never stalls"
+        );
         sql(&w, "UPDATE reviews SET state = 'rechecking'");
         run_tick(&mut w);
         let review = review_of(&w, &lead);

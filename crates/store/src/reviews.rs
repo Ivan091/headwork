@@ -468,7 +468,7 @@ fn counts_in(conn: &Connection, review: &ReviewRow) -> Result<FindingCounts, Sto
     Ok(FindingCounts {
         awaiting_lead: count(
             "SELECT COUNT(*) FROM review_findings WHERE review_id = ?1 AND round <= ?2 \
-             AND resolution IN ('open', 'fix-rejected', 'user-kept')",
+             AND resolution IN ('open', 'fix-rejected', 'user-kept', 'reviewer-kept')",
         )?,
         awaiting_verdict: count(
             "SELECT COUNT(*) FROM review_findings WHERE review_id = ?1 AND round <= ?2 \

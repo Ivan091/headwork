@@ -344,7 +344,7 @@ text_enum!(
         Delivered => "delivered",
         /// The reviewer lead re-checks the fixes and weighs the disputes.
         Rechecking => "rechecking",
-        /// Disputes the reviewer lead could not settle wait on the user.
+        /// Disputes an older build put to the user wait on them; no new review enters it.
         Asking => "asking",
         /// Finished.
         Done => "done",
@@ -432,20 +432,27 @@ text_enum!(
         DisputeAccepted => "dispute-accepted",
         /// The re-check found the fix wanting; the finding is open again.
         FixRejected => "fix-rejected",
-        /// The dispute went to the user.
+        /// The dispute went to the user (older builds only).
         Asked => "asked",
         /// The user kept the finding.
         UserKept => "user-kept",
         /// The user dropped the finding.
         UserDropped => "user-dropped",
+        /// The reviewer kept the finding against the lead's dispute; the lead fixes it.
+        ReviewerKept => "reviewer-kept",
+        /// The reviewer accepted the dispute because it cites the brief or a recorded user decision and the line checks out.
+        CitedAccepted => "cited-accepted",
     }
 );
 
 impl Resolution {
-    /// Whether the finding waits on the implementing lead: open, its fix rejected, or kept by the user.
+    /// Whether the finding waits on the implementing lead: open, its fix rejected, or kept by the user or the reviewer.
     #[must_use]
     pub const fn awaits_lead(self) -> bool {
-        matches!(self, Self::Open | Self::FixRejected | Self::UserKept)
+        matches!(
+            self,
+            Self::Open | Self::FixRejected | Self::UserKept | Self::ReviewerKept
+        )
     }
 
     /// Whether the finding is settled for good.
@@ -453,7 +460,7 @@ impl Resolution {
     pub const fn is_settled(self) -> bool {
         matches!(
             self,
-            Self::FixAccepted | Self::DisputeAccepted | Self::UserDropped
+            Self::FixAccepted | Self::DisputeAccepted | Self::CitedAccepted | Self::UserDropped
         )
     }
 }
@@ -586,7 +593,8 @@ text_enum!(
         /// A review ended `failed` because its reviewer part died twice; it stands while the lead is open and no newer review
         /// exists.
         ReviewFailed => "review-failed",
-        /// A `Dispute` ask nobody answered within `[reviews] unsettled_timeout_min` was settled by `unsettled_fallback`.
+        /// A disputed finding was settled without the user: kept, or accepted on a citation, by the reviewer, or by the tick in
+        /// a review an older build left asking.
         ReviewUnsettled => "review-unsettled",
         /// A part is still open while its lead is closed, closing, dropped or failed.
         OrphanPart => "orphan-part",

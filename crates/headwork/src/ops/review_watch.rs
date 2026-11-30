@@ -9,17 +9,15 @@ use std::path::Path;
 
 use anyhow::{Result, bail};
 use headwork_adapters::worktree::Worktrees;
-use headwork_core::digest::DecidedFact;
+use headwork_core::digest::DecidedBy;
 use headwork_core::lifecycle::Trigger;
 use headwork_core::review::ReviewTrigger;
 use headwork_core::{Resolution, ReviewState, TaskState, UnsettledFallback};
-use headwork_store::{
-    AskId, EVENT_REVIEW_UNSETTLED, FindingRow, ReviewRow, Store, StoreError, Task,
-};
+use headwork_store::{AskId, FindingRow, ReviewRow, Store, StoreError, Task};
 
 use super::flows::load_flow;
 use super::review::{part_slug, spawn_reviewer};
-use super::review_loop::{resolve_disputes, respawn_target, settle_unanswered};
+use super::review_loop::{Decided, move_past_asking, record_decided, respawn_target};
 use super::{Env, close, park, slashed};
 
 /// Why a reviewer part is gone.
@@ -126,56 +124,48 @@ pub fn watch(store: &mut Store, env: &Env<'_>, enforce: bool) -> Result<Watched>
     Ok(watched)
 }
 
-/// A review whose `Dispute` ask nobody answered within `[reviews] unsettled_timeout_min`.
+/// A review an older build left in `asking`, settled by the tick.
 #[derive(Debug, Clone)]
-pub struct Unsettled {
+pub struct Settled {
     /// The review.
     pub review: ReviewRow,
     /// The implementing lead.
     pub lead: Task,
     /// The reviewer part that asked.
     pub part: Task,
-    /// The findings the ask held, as they stood before the fallback.
+    /// The findings that were asked, as they stood before they became `reviewer-kept`.
     pub findings: Vec<FindingRow>,
-    /// What the fallback is.
-    pub fallback: UnsettledFallback,
-    /// Whole minutes the ask waited.
-    pub waited_min: u64,
-    /// Whether the fallback was applied: false while enforcement is off.
-    pub applied: bool,
-    /// Why the ask could not be marked answered, when it could not; the findings are settled all the same.
-    pub ask_error: Option<String>,
+    /// Every finding of the review that waits on the lead once it moved on (kept, rejected or open), so a tick that
+    /// retries after a failed move still tells the lead all it must answer.
+    pub kept: Vec<FindingRow>,
 }
 
-/// What one look at the unanswered `Dispute` asks found and did.
+/// What one look at the reviews left in `asking` found and did.
 #[derive(Debug, Default)]
-pub struct UnsettledWatch {
-    /// The reviews whose ask timed out.
-    pub settled: Vec<Unsettled>,
-    /// A review the watch could not handle, with why; the others were handled all the same.
+pub struct AskingWatch {
+    /// The reviews it settled.
+    pub settled: Vec<Settled>,
+    /// A review the watch could not handle, with why; it is tried again on the next tick, and the others were handled
+    /// all the same.
     pub errors: Vec<(i64, String)>,
 }
 
-/// Settles every open review's unanswered `Dispute` ask older than `[reviews] unsettled_timeout_min`.
+/// Settles every open review left in `asking` by an older build, at once and whatever `[hooks] enforce` says.
 ///
-/// The fallback `[reviews] unsettled_fallback` goes through the path the user's answer takes, and the ask itself is
-/// answered. Without `enforce` it only reports what it would do. One review's failure does not stop the others.
+/// Disputes no longer ask the user (#290): each `asked` finding becomes `reviewer-kept` with a `review-unsettled` event,
+/// the reviewer part's open ask is answered, and the review moves on. One review's failure does not stop the others.
 ///
 /// # Errors
 ///
 /// Fails when the list of reviews cannot be read.
-pub fn settle_unsettled(store: &mut Store, env: &Env<'_>, enforce: bool) -> Result<UnsettledWatch> {
-    let minutes = u64::from(env.config.reviews.unsettled_timeout_min);
-    let mut watch = UnsettledWatch::default();
-    if minutes == 0 {
-        return Ok(watch);
-    }
+pub fn settle_asking(store: &mut Store, env: &Env<'_>) -> Result<AskingWatch> {
+    let mut watch = AskingWatch::default();
     for review in store.reviews_with_part()? {
         if review.state != ReviewState::Asking {
             continue;
         }
         let id = review.id;
-        match unsettle(store, env, review, minutes, enforce) {
+        match settle_asked(store, env, review) {
             Ok(Some(done)) => watch.settled.push(done),
             Ok(None) => {}
             Err(error) => watch.errors.push((id, format!("{error:#}"))),
@@ -184,13 +174,7 @@ pub fn settle_unsettled(store: &mut Store, env: &Env<'_>, enforce: bool) -> Resu
     Ok(watch)
 }
 
-fn unsettle(
-    store: &mut Store,
-    env: &Env<'_>,
-    review: ReviewRow,
-    minutes: u64,
-    enforce: bool,
-) -> Result<Option<Unsettled>> {
+fn settle_asked(store: &mut Store, env: &Env<'_>, review: ReviewRow) -> Result<Option<Settled>> {
     let Some(part_id) = review.part_id else {
         return Ok(None);
     };
@@ -203,106 +187,67 @@ fn unsettle(
         return Ok(None);
     }
     let session = store.session_of(part.id)?;
+    let session_id = session.as_ref().map(|session| session.id.as_str());
+    let asked: Vec<FindingRow> = store
+        .review_findings(review.id)?
+        .into_iter()
+        .filter(|row| row.resolution == Some(Resolution::Asked))
+        .collect();
+    for finding in &asked {
+        record_decided(
+            store,
+            env,
+            &lead,
+            session_id,
+            &Decided {
+                review: review.id,
+                finding,
+                by: DecidedBy::Reviewer,
+                fallback: UnsettledFallback::Keep,
+                citation: None,
+            },
+        )?;
+        store.resolve_finding(finding.id, Resolution::ReviewerKept, None, false)?;
+    }
     let ask = match &session {
         Some(session) => store.open_ask_of(&session.id)?,
         None => None,
     };
-    let waited_s = match ask {
-        Some(ask) => store.ask_age_s(ask)?,
-        None => store.review_idle_s(review.id)?,
-    };
-    if waited_s < minutes * 60 {
-        return Ok(None);
-    }
-    let fallback = env.config.reviews.unsettled_fallback;
-    let all = store.review_findings(review.id)?;
-    let asked: Vec<FindingRow> = all
-        .iter()
-        .filter(|row| row.resolution == Some(Resolution::Asked))
-        .cloned()
+    answer_open_ask(store, env, &part, ask)?;
+    move_past_asking(store, env, &part, &review)?;
+    let kept = store
+        .review_findings(review.id)?
+        .into_iter()
+        .filter(|row| row.resolution.is_some_and(Resolution::awaits_lead))
         .collect();
-    if asked.is_empty() {
-        let decided = all.iter().any(|row| {
-            matches!(
-                row.resolution,
-                Some(Resolution::UserKept | Resolution::UserDropped)
-            )
-        });
-        if enforce && decided {
-            let fallback = env.config.reviews.unsettled_fallback;
-            let failed = answer_open_ask(store, env, &part, ask, waited_s / 60, fallback);
-            resolve_disputes(store, env, &part, &[])?;
-            if let Some(error) = failed {
-                bail!(
-                    "the ask of review {} could not be marked answered: {error}",
-                    review.id
-                );
-            }
-        }
-        return Ok(None);
-    }
-    let waited_min = waited_s / 60;
-    let mut ask_error = None;
-    if enforce {
-        for finding in &asked {
-            if store.unsettled_logged(review.id, finding.id)? {
-                continue;
-            }
-            let fact = DecidedFact {
-                review: review.id,
-                lead: lead.name.to_string(),
-                finding: finding.id,
-                summary: finding.summary.clone(),
-                fallback,
-                waited_min,
-            };
-            store.append_event(
-                env.actor,
-                Some(lead.id),
-                session.as_ref().map(|session| session.id.as_str()),
-                EVENT_REVIEW_UNSETTLED,
-                &serde_json::to_value(&fact)?,
-            )?;
-        }
-        settle_unanswered(store, &part, fallback)?;
-        ask_error = answer_open_ask(store, env, &part, ask, waited_min, fallback);
-        resolve_disputes(store, env, &part, &[])?;
-    }
-    Ok(Some(Unsettled {
+    Ok(Some(Settled {
         review,
         lead,
         part,
         findings: asked,
-        fallback,
-        waited_min,
-        applied: enforce,
-        ask_error,
+        kept,
     }))
 }
 
-/// Takes the part out of `needs_user` and marks its open ask answered with the fallback, in that order, so a failure
-/// between the two leaves the ask open for the next tick to finish; the reason it could not, when it could not.
+/// The answer the settled ask records.
+const ASK_SETTLED: &str = "headwork: settled as kept, disputes no longer ask the user";
+
+/// Takes the part out of `needs_user` and marks its open ask answered, in that order, so a failure between the two
+/// leaves the ask open for the next tick to finish.
 fn answer_open_ask(
     store: &mut Store,
     env: &Env<'_>,
     part: &Task,
     ask: Option<AskId>,
-    waited_min: u64,
-    fallback: UnsettledFallback,
-) -> Option<String> {
-    let ask = ask?;
-    let answer = format!(
-        "headwork fallback after {waited_min} min: {}",
-        fallback.as_str()
-    );
-    let moved = match store.transition(part.id, &Trigger::AskAnswered, env.actor) {
-        Ok(_) | Err(StoreError::Refused { .. }) => Ok(()),
-        Err(error) => Err(error),
+) -> Result<(), StoreError> {
+    let Some(ask) = ask else {
+        return Ok(());
     };
-    moved
-        .and_then(|()| store.answer_ask(ask, &answer, env.actor))
-        .err()
-        .map(|error| error.to_string())
+    match store.transition(part.id, &Trigger::AskAnswered, env.actor) {
+        Ok(_) | Err(StoreError::Refused { .. }) => {}
+        Err(error) => return Err(error),
+    }
+    store.answer_ask(ask, ASK_SETTLED, env.actor)
 }
 
 fn inspect(

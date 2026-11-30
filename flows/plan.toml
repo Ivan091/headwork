@@ -15,7 +15,7 @@ pushback = """
 Report what would make the plan fail, and the gaps that will cost a rework: choices left open, steps without an \
 owner or an order, estimates far off. Mark minor issues as nit. Expect each finding to be challenged with evidence."""
 dispute = "evidence"
-unsettled = "ask"
+unsettled = "keep"
 rounds = 1
 
 [levels.3]
@@ -23,7 +23,7 @@ pushback = """
 Be strict. Report failures, gaps and nits, and doubt the plan's approach and scope: say when a simpler plan, a \
 smaller first step or a different order would serve better, marked doubt. Ask for evidence."""
 dispute = "evidence"
-unsettled = "ask"
+unsettled = "keep"
 rounds = 2
 argue_back = true
 

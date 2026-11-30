@@ -132,11 +132,10 @@ part's worktree is removed with `git worktree remove --force`, never the project
 R3 is the loop (`ops/review_loop.rs`): the reviewer tools (only a task of kind `review` sees them) `review_next` (ready
 nodes with their model and exact prompt, marked running, at most `[reviews] parallel` at once), `review_node_done`
 (findings, an `each` instance's `verdict` or `verdicts` on its `checks`, or `failed`), `review_deliver` (refused while a node is open, `review-nodes-open`;
-findings a verify stage rejected stay back), `review_verdict` (fix accepted or rejected, dispute accepted or kept;
-`settle_dispute` applies the level: accept, argue back once, or ask) and `review_finish`; the lead tool `review_resolve`
+findings a verify stage rejected stay back), `review_verdict` (fix accepted or rejected, dispute accepts, keeps or cited with a `citation`;
+`settle_dispute` applies the level: accept, argue back once, keep or cited accept, never ask) and `review_finish`; the lead tool `review_resolve`
 (every waiting finding fixed or disputed, committed, `review-dirty` otherwise; it pins the new HEAD and moves the review
-worktree there). The reviewer lead's ask headed `Dispute` (one question per finding, `Finding <id>:`, options "Keep
-the finding" and "Drop it") is read by the `PostToolUse` hook. A lead's `done` is refused while its review is open
+worktree there). Disputes never ask the user (`docs/review-flows.md`, section 16); the tick settles a review an older build left in `asking`. A lead's `done` is refused while its review is open
 (`review-open`), a reviewer's while its review is not finished (`review-unfinished`), and the stop rule
 `review-unfinished` holds a reviewer lead with ready nodes (and a free `parallel` slot) or answers to re-check, unless it
 waits on its own background subagents; closing either task cancels the

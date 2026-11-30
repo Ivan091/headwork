@@ -17,7 +17,7 @@ pub enum ReviewTrigger {
     Resolve,
     /// The reviewer lead recorded its re-check.
     Verdict,
-    /// The user answered the disputes put to them.
+    /// The review left in `asking` by an older build moves on once nothing waits on the user; nothing new enters `asking`.
     Answer,
     /// The reviewer lead closed the review.
     Finish,
@@ -50,11 +50,11 @@ impl ReviewTrigger {
 pub struct ReviewFacts {
     /// Every node of the round is done or failed.
     pub round_complete: bool,
-    /// Findings waiting on the implementing lead: open, fix rejected, or kept by the user.
+    /// Findings waiting on the implementing lead: open, fix rejected, or kept by the user or the reviewer.
     pub awaiting_lead: u32,
     /// Findings the lead fixed or disputed that have no verdict yet.
     pub awaiting_verdict: u32,
-    /// Disputes put to the user that have no answer yet.
+    /// Disputes an older build put to the user that have no answer yet.
     pub asked: u32,
     /// Another full round is due.
     pub round_due: bool,
@@ -94,7 +94,8 @@ pub enum ReviewRefusal {
 ///
 /// `requested` → `running` → `delivered` → `rechecking`, and from there: `asking` while a dispute waits on the user,
 /// `delivered` again while a finding waits on the lead (a rejected fix, a finding the user kept), `running` when another
-/// round is due, else it stays `rechecking` until `finish`. `finish` also ends a delivered round with nothing in it.
+/// round is due, else it stays `rechecking` until `finish`. `asking` is left only for a review an older build put there:
+/// no verdict enters it any more, and `answer` takes it on. `finish` also ends a delivered round with nothing in it.
 /// `cancel` ends any open review, and so does `fail` when its reviewer part died for good.
 ///
 /// # Errors
@@ -167,9 +168,7 @@ pub const fn apply(
 }
 
 const fn after_recheck(facts: ReviewFacts) -> ReviewState {
-    if facts.asked > 0 {
-        ReviewState::Asking
-    } else if facts.awaiting_lead > 0 {
+    if facts.awaiting_lead > 0 {
         ReviewState::Delivered
     } else if facts.round_due {
         ReviewState::Running
@@ -199,6 +198,9 @@ pub enum ReviewerView {
     Accepts,
     /// The finding still stands.
     Keeps,
+    /// The dispute cites the brief or a recorded user decision as `file:line`, and the re-check confirmed the line says
+    /// what the lead claims.
+    Cited,
 }
 
 /// What becomes of a dispute.
@@ -209,14 +211,17 @@ pub enum DisputeCall {
     Accept,
     /// The reviewer lead argues back once; the implementing lead answers again.
     ArgueBack,
-    /// The dispute goes to the user.
-    AskUser,
+    /// The reviewer's keep stands; the implementing lead fixes the finding.
+    Keep,
+    /// The dispute is accepted on a citation the re-check confirmed.
+    CitedAccept,
 }
 
 /// Settles a dispute by the level.
 ///
-/// A `reason` level accepts every dispute; an `evidence` level accepts what the reviewer accepts, argues back once
-/// first where the level says so, then accepts or asks the user by `unsettled`.
+/// A `reason` level accepts every dispute. An `evidence` level accepts what the reviewer accepts and what cites a
+/// confirmed line, argues back once first where the level says so when the reviewer keeps the finding, then accepts or
+/// keeps it by `unsettled`. No outcome asks the user.
 #[must_use]
 pub const fn settle_dispute(
     spec: &LevelSpec,
@@ -227,13 +232,14 @@ pub const fn settle_dispute(
         (DisputeRule::Reason, _) | (DisputeRule::Evidence, ReviewerView::Accepts) => {
             DisputeCall::Accept
         }
+        (DisputeRule::Evidence, ReviewerView::Cited) => DisputeCall::CitedAccept,
         (DisputeRule::Evidence, ReviewerView::Keeps) => {
             if spec.argue_back && !argued_back {
                 DisputeCall::ArgueBack
             } else {
                 match spec.unsettled {
                     Unsettled::Accept => DisputeCall::Accept,
-                    Unsettled::Ask => DisputeCall::AskUser,
+                    Unsettled::Keep => DisputeCall::Keep,
                 }
             }
         }

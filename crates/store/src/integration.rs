@@ -542,7 +542,7 @@ impl Store {
     pub fn epic_tasks_open_important_findings(&self, epic: i64) -> Result<usize, StoreError> {
         let count: i64 = self.conn.query_row(
             "SELECT count(*) FROM review_findings f JOIN reviews r ON r.id = f.review_id
-             WHERE f.severity = 'important' AND f.resolution IN ('open', 'fix-rejected', 'asked')
+             WHERE f.severity = 'important' AND f.resolution IN ('open', 'fix-rejected', 'asked', 'user-kept', 'reviewer-kept')
              AND r.task_id IN (
                  SELECT task_id FROM backlog_items WHERE parent_id = ?1 AND task_id IS NOT NULL
                  UNION

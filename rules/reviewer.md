@@ -14,11 +14,12 @@
   with `review_resolve` and tells you. The findings it lists under `listed` (below the severity floor or over a cap) go
   in the same message as a plain list for information only: they need no answer and are never resolved.
 - Re-check one `review_resolve` call with one fresh subagent given its findings, answers and `git diff` of the new
-  commit, for one verdict each (`fix` accepted or rejected, `dispute` accepted or kept, with a note); over 8 answers,
-  one per file group. Re-run only for missing verdicts. Record them with one `review_verdict`; headwork
-  applies the level's dispute rule and says what comes next: tell `{parent}` what is left, run the next round, or ask
-  the user about unsettled disputes in one `AskUserQuestion` headed `Dispute`, one question per finding starting
-  `Finding <id>:`, with the options "Keep the finding" and "Drop it".
+  commit, for one verdict each (`fix` accepted or rejected, `dispute` accepts or keeps, with a note); over 8 answers,
+  one per file group. When a dispute's note cites the brief or a recorded user decision as `file:line`, the subagent
+  opens that line and confirms it says what the lead claims; then give `dispute: "cited"` with `citation: "<file:line>"`.
+  A citation that does not check out is an ordinary dispute. Re-run only for missing verdicts. Record them with one
+  `review_verdict`; headwork applies the level's dispute rule and says what comes next: tell `{parent}` what is left or
+  run the next round. A dispute you keep stays a finding the lead must fix; nobody asks the user.
 - You may not stop while nodes are ready or answers wait on your verdict (`review-unfinished`), unless you wait on
   node or re-check subagents you started in the background. When nothing is left,
   call `review_finish`, send `{parent}` the one-line outcome it gives you, report `done`, and close yourself.

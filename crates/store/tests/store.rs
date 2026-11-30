@@ -2793,3 +2793,84 @@ fn migration_32_reads_existing_items_as_plain_items_with_no_dependencies() {
     assert_eq!(json["kind"], "item");
     assert_eq!(json["deps"], serde_json::json!([]));
 }
+
+#[test]
+fn migration_38_lets_findings_be_reviewer_kept_and_cited_accepted_and_keeps_old_rows() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("state.db");
+    let before = MIGRATIONS.len() - 1;
+    old_store(&path, before);
+    {
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        conn.execute_batch(
+            "INSERT INTO tasks (id, project, slug, kind, state, model, brief_path, queued_at, updated_at)
+             VALUES (1, 'me-sim', 'sand', 'scene', 'working', 'opus', 'b.md', 't', 't');
+             INSERT INTO reviews (id, task_id, flow, level, state, requested_at) VALUES (1, 1, 'code', 2, 'asking', 't');
+             INSERT INTO review_findings (id, review_id, round, node, severity, summary, scenario, resolution, note, argued)
+             VALUES (1, 1, 1, 'n', 'important', 's', 'x', 'asked', NULL, 1),
+                    (2, 1, 1, 'n', 'nit', 's', 'x', 'user-kept', 'kept', 0);",
+        )
+        .unwrap();
+    }
+    let store = Store::open(&path).unwrap();
+    drop(store);
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    let rows: Vec<(i64, String, i64)> = conn
+        .prepare("SELECT id, resolution, argued FROM review_findings ORDER BY id")
+        .unwrap()
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    assert_eq!(
+        rows,
+        vec![(1, "asked".to_owned(), 1), (2, "user-kept".to_owned(), 0)],
+        "old rows survive"
+    );
+    for (id, word) in [(3, "reviewer-kept"), (4, "cited-accepted")] {
+        conn.execute(
+            "INSERT INTO review_findings (id, review_id, round, node, severity, summary, scenario, resolution)
+             VALUES (?1, 1, 1, 'n', 'nit', 's', 'x', ?2)",
+            rusqlite::params![id, word],
+        )
+        .unwrap();
+    }
+    assert!(
+        conn.execute(
+            "INSERT INTO review_findings (review_id, round, node, severity, summary, scenario, resolution)
+             VALUES (1, 1, 'n', 'nit', 's', 'x', 'bogus')",
+            [],
+        )
+        .is_err(),
+        "the check still refuses unknown words"
+    );
+}
+
+#[test]
+fn the_migration_files_are_numbered_by_their_place_in_the_list() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("migrations");
+    let mut files: Vec<String> = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .filter(|name| {
+            Path::new(name)
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("sql"))
+        })
+        .collect();
+    files.sort();
+    assert_eq!(files.len(), MIGRATIONS.len(), "every file is listed once");
+    for (index, (name, listed)) in files.iter().zip(MIGRATIONS).enumerate() {
+        assert!(
+            name.starts_with(&format!("{:04}_", index + 1)),
+            "{name} sits at place {} of the list, so its number must be that place",
+            index + 1
+        );
+        let text = std::fs::read_to_string(dir.join(name)).unwrap();
+        assert_eq!(
+            text.replace("\r\n", "\n"),
+            listed.replace("\r\n", "\n"),
+            "{name} is the migration listed at its place"
+        );
+    }
+}

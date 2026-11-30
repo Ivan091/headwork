@@ -1,5 +1,7 @@
 # 2026-11-29: an unanswered Dispute ask is settled by a fallback after an hour
 
+Superseded the same day by `2026-11-29-disputes-never-ask.md`: disputes no longer ask the user, so nothing times out.
+
 Ask 555, a level-2 review `Dispute`, blocked its review and the lead's whole chain for 9.3 hours (backlog item 270). The
 user's decision: after a timeout with no answer the finding is kept, so the reviewer's finding stands and the lead
 fixes it.

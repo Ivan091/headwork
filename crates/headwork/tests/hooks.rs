@@ -23,11 +23,12 @@ use headwork::ops::update::{Notice, UpdateState};
 use headwork::ops::waiting::FakeSlots;
 use headwork_adapters::git::{FakeGit, PrInfo, PrState};
 use headwork_adapters::host::fake::FakeHost;
+use headwork_core::digest::DecidedBy;
 use headwork_core::review::{Level, ReviewTrigger};
 use headwork_core::usage::{Tokens, UsageLine};
 use headwork_core::{
-    Actor, CloseMode, Config, Model, PermissionMode, Platform, ProjectName, ReviewState, Role,
-    SILENT_KIND, SessionState, Slug, TaskRequest, TaskState, Trigger,
+    Actor, CloseMode, Config, Model, PermissionMode, Platform, ProjectName, Resolution,
+    ReviewState, Role, SILENT_KIND, SessionState, Slug, TaskRequest, TaskState, Trigger,
 };
 use headwork_store::{
     EventFilter, EventRecord, FileMark, NewSession, Store, Task, UsageBatch, UsageTag,
@@ -4381,15 +4382,9 @@ fn a_level_one_review_runs_its_nodes_delivers_rechecks_the_fix_and_finishes() {
     assert_eq!(review.state, ReviewState::Done, "{review:?}");
 }
 
-#[test]
-#[expect(
-    clippy::too_many_lines,
-    reason = "one level-2 review walked through a batched verify and a dispute"
-)]
-fn a_level_two_dispute_the_reviewer_keeps_goes_to_the_user_and_their_answer_settles_it() {
-    let mut w = world(REVIEWS, false);
-    let part = started_review(&mut w, 2);
-    let me = reviewer(&w, &part);
+fn level_two_review_with_a_dispute(w: &mut World) -> (Identity, i64) {
+    let part = started_review(w, 2);
+    let me = reviewer(w, &part);
     let (_, text) = w.tool(me.clone(), "review_next", &json!({}));
     let nodes: Vec<String> = json_of(&text)["nodes"]
         .as_array()
@@ -4475,45 +4470,111 @@ fn a_level_two_dispute_the_reviewer_keeps_goes_to_the_user_and_their_answer_sett
     );
     let id = items[0];
     let dispute = json!({ "items": [{ "id": id, "action": "disputed", "note": "the layer is right: docs/design.md 3.2" }] });
+    let (is_error, text) = w.tool(worker_identity(w), "review_resolve", &dispute);
+    assert!(!is_error, "{text}");
+    (me, id)
+}
+
+#[test]
+fn a_level_two_dispute_the_reviewer_keeps_stays_a_finding_the_lead_fixes_and_asks_nobody() {
+    let mut w = world(REVIEWS, false);
+    let (me, id) = level_two_review_with_a_dispute(&mut w);
+    let (is_error, text) = w.tool(
+        me.clone(),
+        "review_verdict",
+        &json!({ "items": [{ "id": id, "dispute": "keeps", "note": "the layer is wrong" }] }),
+    );
+    assert!(!is_error, "{text}");
+    let next = json_of(&text)["next"].as_str().unwrap().to_owned();
+    assert!(
+        next.contains("fixed, not disputed again") && !next.contains("AskUserQuestion"),
+        "{text}"
+    );
+    let review = w.store.reviews_of(w.task.id).unwrap().pop().unwrap();
+    assert_eq!(review.state, ReviewState::Delivered, "{review:?}");
+    let row = w
+        .store
+        .review_findings(review.id)
+        .unwrap()
+        .into_iter()
+        .find(|row| row.id == id)
+        .unwrap();
+    assert_eq!(row.resolution, Some(Resolution::ReviewerKept));
+    assert_eq!(open_asks(&w), 0, "nobody is asked");
+    let events = w.store.digest_decided(1).unwrap();
+    assert_eq!(events.len(), 1, "one event: {events:?}");
+    assert_eq!(events[0].by, DecidedBy::Reviewer);
+    assert_eq!(events[0].finding, id);
+
+    let dispute = json!({ "items": [{ "id": id, "action": "disputed", "note": "still right" }] });
     let (is_error, text) = w.tool(worker_identity(&w), "review_resolve", &dispute);
+    assert!(
+        is_error && text.contains("the reviewer kept finding") && text.contains("fixed"),
+        "{text}"
+    );
+    let tree = w.worktree();
+    std::fs::write(tree.join("change.txt"), "fixed").unwrap();
+    git(&tree, &["commit", "-q", "-am", "fix"]);
+    let fix =
+        json!({ "items": [{ "id": id, "action": "fixed", "note": "fixed in the next commit" }] });
+    let (is_error, text) = w.tool(worker_identity(&w), "review_resolve", &fix);
     assert!(!is_error, "{text}");
     let (is_error, text) = w.tool(
         me.clone(),
         "review_verdict",
-        &json!({ "items": [{ "id": id, "dispute": "kept" }] }),
+        &json!({ "items": [{ "id": id, "fix": "accepted" }] }),
     );
     assert!(!is_error, "{text}");
-    assert!(
-        json_of(&text)["next"]
-            .as_str()
-            .unwrap()
-            .contains("headed `Dispute`"),
-        "{text}"
-    );
-    let review = w.store.reviews_of(w.task.id).unwrap().pop().unwrap();
-    assert_eq!(review.state, ReviewState::Asking, "{review:?}");
+    let (is_error, text) = w.tool(me, "review_finish", &json!({}));
+    assert!(!is_error && text.contains("1 fixed"), "{text}");
+}
 
-    let question = format!("Finding {id}: wrong layer. The lead says the layer is right. Keep it?");
-    let asked = json!({ "questions": [{ "question": question, "header": "Dispute", "options": [
-        { "label": "Keep the finding" }, { "label": "Drop it" }
-    ] }] });
-    let lead_session = std::mem::replace(&mut w.session, me.session.clone().unwrap());
-    let mut answers = serde_json::Map::new();
-    answers.insert(question, json!("Drop it"));
-    w.hook(
-        HookEvent::PostToolUse,
-        &json!({ "tool_name": "AskUserQuestion", "tool_input": asked, "tool_response": { "answers": answers } }),
+#[test]
+fn a_cited_dispute_is_accepted_with_its_citation_and_logged() {
+    let mut w = world(REVIEWS, false);
+    let (me, id) = level_two_review_with_a_dispute(&mut w);
+    let (is_error, text) = w.tool(
+        me.clone(),
+        "review_verdict",
+        &json!({ "items": [{ "id": id, "dispute": "cited" }] }),
     );
-    w.session = lead_session;
+    assert!(is_error && text.contains("citation"), "{text}");
+    let (is_error, text) = w.tool(
+        me.clone(),
+        "review_verdict",
+        &json!({ "items": [{ "id": id, "dispute": "cited", "citation": "  " }] }),
+    );
+    assert!(is_error && text.contains("citation"), "{text}");
+    let (is_error, text) = w.tool(
+        me.clone(),
+        "review_verdict",
+        &json!({ "items": [{ "id": id, "dispute": "keeps", "citation": "brief.md:4" }] }),
+    );
+    assert!(is_error && text.contains("citation"), "{text}");
+    let (is_error, text) = w.tool(
+        me.clone(),
+        "review_verdict",
+        &json!({ "items": [{ "id": id, "dispute": "cited", "citation": "brief.md:4" }] }),
+    );
+    assert!(!is_error, "{text}");
     let review = w.store.reviews_of(w.task.id).unwrap().pop().unwrap();
-    assert_eq!(
-        review.state,
-        ReviewState::Rechecking,
-        "the answer settles the dispute: {review:?}"
-    );
+    let row = w
+        .store
+        .review_findings(review.id)
+        .unwrap()
+        .into_iter()
+        .find(|row| row.id == id)
+        .unwrap();
+    assert_eq!(row.resolution, Some(Resolution::CitedAccepted));
+    assert_eq!(row.note.as_deref(), Some("brief.md:4"));
+    let events = w.store.digest_decided(1).unwrap();
+    assert_eq!(events.len(), 1, "{events:?}");
+    assert_eq!(events[0].by, DecidedBy::Cited);
+    assert_eq!(events[0].citation.as_deref(), Some("brief.md:4"));
+    assert_eq!(open_asks(&w), 0, "nobody is asked");
     let (is_error, text) = w.tool(me, "review_finish", &json!({}));
     assert!(
-        !is_error && text.contains("1 dropped by the user"),
+        !is_error && text.contains("1 disputes accepted (1 on a citation)"),
         "{text}"
     );
 }
@@ -6445,7 +6506,7 @@ fn the_integration_child_is_held_while_another_child_or_an_important_finding_is_
         )
         .unwrap();
     w.store
-        .resolve_finding(ids[0], headwork_core::Resolution::Open, None, false)
+        .resolve_finding(ids[0], Resolution::Open, None, false)
         .unwrap();
     assert!(merge_is_held(&mut w), "an important finding is open");
 }

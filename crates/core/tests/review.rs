@@ -241,12 +241,12 @@ rounds = 1
 [levels.2]
 pushback = "b"
 dispute = "evidence"
-unsettled = "ask"
+unsettled = "keep"
 rounds = 1
 [levels.3]
 pushback = "c"
 dispute = "evidence"
-unsettled = "ask"
+unsettled = "keep"
 rounds = 2
 "#;
 
@@ -560,7 +560,7 @@ fn every_transition_and_guard() {
             verdicts,
             Err(ReviewRefusal::VerdictsOpen(1)),
         ),
-        (S::Rechecking, T::Verdict, asked, Ok(S::Asking)),
+        (S::Rechecking, T::Verdict, asked, Ok(S::Rechecking)),
         (S::Rechecking, T::Verdict, lead, Ok(S::Delivered)),
         (S::Rechecking, T::Verdict, due, Ok(S::Running)),
         (S::Rechecking, T::Finish, facts(), Ok(S::Done)),
@@ -673,18 +673,30 @@ fn disputes_settle_by_the_level() {
     use DisputeCall as C;
     use ReviewerView as V;
     let light = spec(DisputeRule::Reason, Unsettled::Accept, false);
-    let standard = spec(DisputeRule::Evidence, Unsettled::Ask, false);
-    let strict = spec(DisputeRule::Evidence, Unsettled::Ask, true);
+    let standard = spec(DisputeRule::Evidence, Unsettled::Keep, false);
+    let strict = spec(DisputeRule::Evidence, Unsettled::Keep, true);
     let lenient = spec(DisputeRule::Evidence, Unsettled::Accept, false);
-    let table: [(&LevelSpec, V, bool, C); 8] = [
+    let table: [(&LevelSpec, V, bool, C); 20] = [
         (&light, V::Keeps, false, C::Accept),
         (&light, V::Accepts, false, C::Accept),
+        (&light, V::Cited, false, C::Accept),
+        (&light, V::Keeps, true, C::Accept),
         (&standard, V::Accepts, false, C::Accept),
-        (&standard, V::Keeps, false, C::AskUser),
+        (&standard, V::Keeps, false, C::Keep),
+        (&standard, V::Keeps, true, C::Keep),
+        (&standard, V::Cited, false, C::CitedAccept),
+        (&standard, V::Cited, true, C::CitedAccept),
         (&strict, V::Keeps, false, C::ArgueBack),
-        (&strict, V::Keeps, true, C::AskUser),
+        (&strict, V::Keeps, true, C::Keep),
         (&strict, V::Accepts, false, C::Accept),
+        (&strict, V::Accepts, true, C::Accept),
+        (&strict, V::Cited, false, C::CitedAccept),
+        (&strict, V::Cited, true, C::CitedAccept),
         (&lenient, V::Keeps, false, C::Accept),
+        (&lenient, V::Keeps, true, C::Accept),
+        (&lenient, V::Accepts, false, C::Accept),
+        (&lenient, V::Cited, false, C::CitedAccept),
+        (&lenient, V::Cited, true, C::CitedAccept),
     ];
     for (level, view, argued, want) in table {
         assert_eq!(
@@ -1168,4 +1180,14 @@ fn a_fix_round_names_its_scope_and_round_one_does_not() {
     assert!(scoped.contains("direct callers"), "{scoped}");
     let full = compose(node, "# C\n", Level::Strict, spec, &target(false), "", &[]);
     assert!(!full.contains("fix commits"), "{full}");
+}
+
+#[test]
+fn the_ask_value_of_unsettled_still_parses_as_keep() {
+    let old = CODE.replace("unsettled = \"keep\"", "unsettled = \"ask\"");
+    assert_ne!(old, CODE, "the built-in flow keeps at levels 2 and 3");
+    let flow = Flow::parse(&old).expect("the deprecated value parses");
+    assert_eq!(flow.level(Level::Standard).unsettled, Unsettled::Keep);
+    assert_eq!(flow.level(Level::Strict).unsettled, Unsettled::Keep);
+    assert_eq!(flow.level(Level::Light).unsettled, Unsettled::Accept);
 }
