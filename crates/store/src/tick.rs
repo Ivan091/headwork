@@ -212,6 +212,53 @@ impl Store {
         })
     }
 
+    /// The newest job of the task that ended (`done` or `failed`) at or after the session's last hook event: its id and
+    /// whether it failed. A session that never logged an event has none.
+    ///
+    /// # Errors
+    ///
+    /// Returns a read error.
+    pub fn job_ended_while_quiet(
+        &self,
+        task: TaskId,
+        session: &str,
+    ) -> Result<Option<(i64, bool)>, StoreError> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT j.id, j.state = 'failed' FROM jobs j JOIN sessions s ON s.id = ?2
+                 WHERE j.task_id = ?1 AND j.state IN ('done', 'failed') AND j.ended_at IS NOT NULL
+                     AND s.last_event_at IS NOT NULL AND j.ended_at >= s.last_event_at
+                 ORDER BY j.ended_at DESC, j.id DESC LIMIT 1",
+                params![task.0, session],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?)
+    }
+
+    /// The task the given task depends on, when that task moved to `merged` at or after the session's last hook event.
+    ///
+    /// # Errors
+    ///
+    /// Returns a read error.
+    pub fn dependency_merged_while_quiet(
+        &self,
+        task: TaskId,
+        session: &str,
+    ) -> Result<Option<TaskId>, StoreError> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT t.depends_on FROM tasks t JOIN sessions s ON s.id = ?2
+                 WHERE t.id = ?1 AND t.depends_on IS NOT NULL AND s.last_event_at IS NOT NULL AND EXISTS (
+                     SELECT 1 FROM events e WHERE e.task_id = t.depends_on AND e.type = 'transition'
+                         AND json_extract(e.data, '$.to') = 'merged' AND e.at >= s.last_event_at)",
+                params![task.0, session],
+                |row| row.get(0).map(TaskId),
+            )
+            .optional()?)
+    }
+
     /// Seconds since the task last changed state.
     ///
     /// # Errors

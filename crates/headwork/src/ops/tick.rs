@@ -44,11 +44,17 @@ const CAUSE_CHANGE_QUIET_S: u64 = 1800;
 /// The topic of the ask about a worktree that cannot be removed.
 pub(super) const WORKTREE_TOPIC: &str = "worktree";
 
-/// The topic once its answer was carried out.
+/// The event of a nudge line typed into a quiet session's pane, with its `cause` word and `text`.
+const EVENT_NUDGE: &str = "nudge";
+
+/// The event of a nudge that shadow mode only logged, with its `cause` word and `text`.
+const EVENT_WOULD_NUDGE: &str = "would-nudge";
+
 fn stuck_key(session: &str) -> String {
     format!("stuck:{session}")
 }
 
+/// The topic once its answer was carried out.
 const WORKTREE_DONE: &str = "worktree-handled";
 
 /// How long a session whose `claude` left on the exit ladder gets for its launcher to record the exit before the tick
@@ -2069,11 +2075,8 @@ impl<'b> Run<'_, 'b> {
                     self.hold_stuck(state, id, &session, &clock, idle_free.is_some())?;
                     continue;
                 };
-                let screen = match self
-                    .env()
-                    .host
-                    .read_screen(&SurfaceId(surface.to_owned()), 60)
-                {
+                let surface = SurfaceId(surface.to_owned());
+                let screen = match self.env().host.read_screen(&surface, 60) {
                     Ok(screen) => screen,
                     Err(error) => {
                         let actor = self.actor();
@@ -2110,15 +2113,16 @@ impl<'b> Run<'_, 'b> {
                     &procs,
                 )?;
                 if idle_free.is_none() {
-                    self.report_stuck(state, id, &session, busy)?;
+                    self.report_stuck(state, id, &session, busy, Some((&surface, &screen)))?;
                     continue;
                 }
-                if busy.runs_nothing() {
+                if busy.runs_nothing() && !self.nudge_pending(state, id, &session, busy, &screen)? {
+                    self.keep_nudge_memory(&session.id)?;
                     self.free_idle_slot(state, id, &session.id, clock.idle_age_s.unwrap_or(after))?;
                 } else {
                     let actor = self.actor();
                     self.store.set_session_idle(&session.id, false, actor)?;
-                    self.report_stuck(state, id, &session, busy)?;
+                    self.report_stuck(state, id, &session, busy, Some((&surface, &screen)))?;
                 }
             }
         }
@@ -2159,7 +2163,7 @@ impl<'b> Run<'_, 'b> {
         if frees_slot && busy.runs_nothing() {
             return Ok(());
         }
-        self.report_stuck(state, id, session, busy)
+        self.report_stuck(state, id, session, busy, None)
     }
 
     fn many_sessions(&mut self) -> Result<()> {
@@ -2180,7 +2184,7 @@ impl<'b> Run<'_, 'b> {
         self.sweep(FindingId::ManySessions)
     }
 
-    fn stuck_facts(&self, id: TaskId, busy: WaitFacts, claude_known: bool) -> Result<StuckFacts> {
+    fn stuck_facts(&self, id: TaskId, session: &SessionRow, busy: WaitFacts) -> Result<StuckFacts> {
         let task = self.store.task(id)?;
         let merged_pr = self
             .store
@@ -2206,7 +2210,8 @@ impl<'b> Run<'_, 'b> {
         Ok(StuckFacts {
             open_ask: self.store.open_ask_for_task(id)?,
             own_job: busy.running_job,
-            background_wait: busy.background_work || (busy.shell_running && claude_known),
+            background_wait: busy.background_work
+                || (busy.shell_running && session.claude_pid.is_some()),
             live_part: busy.live_part,
             review,
             merged_pr,
@@ -2214,7 +2219,104 @@ impl<'b> Run<'_, 'b> {
                 .store
                 .waiting_dependency(&task)?
                 .map(|dependency| dependency.name.to_string()),
+            ended_job: self.store.job_ended_while_quiet(id, &session.id)?,
+            merged_dependency: self
+                .store
+                .dependency_merged_while_quiet(id, &session.id)?
+                .map(|dependency| self.name(dependency))
+                .transpose()?,
         })
+    }
+
+    /// Types the cause's nudge line into a quiet session's pane, once per cause per episode (the words already nudged
+    /// ride in the finding's detail), only while the screen shows the idle prompt, and never into the orchestrator. In
+    /// shadow mode it logs a `would-nudge` event instead; under `hooks.enforce` it sends the line and logs `nudge`.
+    /// The verdict a `stuck` finding of this session would carry on this look, with the words already nudged in the
+    /// episode carried over from the open finding's detail. A detail that does not parse starts the memory afresh.
+    fn stuck_verdict(
+        &self,
+        id: TaskId,
+        session: &SessionRow,
+        busy: WaitFacts,
+    ) -> Result<(StuckCause, StuckVerdict)> {
+        let cause = StuckCause::of(&self.stuck_facts(id, session, busy)?);
+        let previous = self
+            .store
+            .finding_detail(&stuck_key(&session.id))?
+            .and_then(|detail| serde_json::from_str::<StuckVerdict>(&detail).ok());
+        let mut verdict = cause.verdict();
+        if let Some(before) = previous {
+            verdict.told = before.told;
+            verdict.nudged = before.nudged;
+        }
+        Ok((cause, verdict))
+    }
+
+    /// Whether a session that would free its idle slot has a nudge due instead: a lead in `in_review` whose review
+    /// finished, failed or waits on its answers is nudged, not parked.
+    fn nudge_pending(
+        &self,
+        state: TaskState,
+        id: TaskId,
+        session: &SessionRow,
+        busy: WaitFacts,
+        screen: &str,
+    ) -> Result<bool> {
+        let (cause, verdict) = self.stuck_verdict(id, session, busy)?;
+        Ok(verdict
+            .nudge_due(&cause, state, &self.name(id)?, screen)
+            .is_some())
+    }
+
+    /// Types the nudge due for the cause into the session's pane (see `StuckVerdict::nudge_due`) and returns whether it
+    /// did. In shadow mode it logs a `would-nudge` event instead; under `hooks.enforce` it sends the line and Enter and
+    /// logs `nudge`. The word counts as nudged once the line is in the pane, even when Enter then fails, so a stranded
+    /// line is reported as a tick error and never typed twice; a line that could not be typed is tried again later.
+    fn nudge(
+        &mut self,
+        state: TaskState,
+        id: TaskId,
+        session: &SessionRow,
+        cause: &StuckCause,
+        verdict: &mut StuckVerdict,
+        (surface, screen): (&SurfaceId, &str),
+    ) -> Result<bool> {
+        let Some(line) = verdict.nudge_due(cause, state, &self.name(id)?, screen) else {
+            return Ok(false);
+        };
+        let word = cause.word();
+        let actor = self.actor();
+        if !self.enforce {
+            verdict.nudged.push(word.to_owned());
+            let data = serde_json::json!({ "cause": word, "text": line });
+            self.store.append_event(
+                actor,
+                Some(id),
+                Some(&session.id),
+                EVENT_WOULD_NUDGE,
+                &data,
+            )?;
+            return Ok(true);
+        }
+        let host = self.env().host;
+        let key = format!("nudge:{}", session.id);
+        if let Err(error) = host.send_text(surface, &line) {
+            self.error(&key, Some(id), &error.to_string())?;
+            return Ok(false);
+        }
+        verdict.nudged.push(word.to_owned());
+        let entered = host.send_key(surface, Key::Enter);
+        let data = serde_json::json!({ "cause": word, "text": line, "entered": entered.is_ok() });
+        self.store
+            .append_event(actor, Some(id), Some(&session.id), EVENT_NUDGE, &data)?;
+        if let Err(error) = entered {
+            self.error(
+                &key,
+                Some(id),
+                &format!("the nudge line was typed but Enter failed: {error}"),
+            )?;
+        }
+        Ok(true)
     }
 
     fn report_stuck(
@@ -2223,23 +2325,29 @@ impl<'b> Run<'_, 'b> {
         id: TaskId,
         session: &SessionRow,
         busy: WaitFacts,
+        look: Option<(&SurfaceId, &str)>,
     ) -> Result<()> {
         let name = self.name(id)?;
-        let cause = StuckCause::of(&self.stuck_facts(id, busy, session.claude_pid.is_some())?);
         let key = stuck_key(&session.id);
-        let previous = self
-            .store
-            .finding_detail(&key)?
-            .and_then(|detail| serde_json::from_str::<StuckVerdict>(&detail).ok());
+        let (cause, mut verdict) = self.stuck_verdict(id, session, busy)?;
         let quiet = self.store.finding_quiet_s(&key)?;
-        let mut verdict = cause.verdict();
-        verdict.told = previous.as_ref().and_then(|before| before.told.clone());
+        let nudged = match look {
+            Some(look) => self.nudge(state, id, session, &cause, &mut verdict, look)?,
+            None => false,
+        };
         let place = if state == TaskState::Working {
             String::new()
         } else {
             format!(" in {state}")
         };
-        let notice = format!("{name} looks stuck{place}: {}", verdict.line());
+        let mut notice = format!("{name} looks stuck{place}: {}", verdict.line());
+        if nudged {
+            notice.push_str(if self.enforce {
+                " (nudged)"
+            } else {
+                " (would nudge)"
+            });
+        }
         let actor = self.actor();
         if !verdict.informational {
             if quiet.is_none() {
@@ -2274,6 +2382,21 @@ impl<'b> Run<'_, 'b> {
             self.notify(&format!("Still open: {notice}"));
             self.store
                 .note_finding_told(&key, FindingId::Stuck, Some(id), actor)?;
+        }
+        Ok(())
+    }
+
+    /// Keeps the open `stuck` finding of a session that frees its idle slot standing when it remembers a nudge, so the
+    /// episode's memory of what was nudged survives and the same line is not typed again on the next look.
+    fn keep_nudge_memory(&mut self, session: &str) -> Result<()> {
+        let key = stuck_key(session);
+        let nudged = self
+            .store
+            .finding_detail(&key)?
+            .and_then(|detail| serde_json::from_str::<StuckVerdict>(&detail).ok())
+            .is_some_and(|verdict| !verdict.nudged.is_empty());
+        if nudged {
+            self.seen.entry(FindingId::Stuck).or_default().push(key);
         }
         Ok(())
     }

@@ -239,6 +239,40 @@ pub fn trust_prompt(screen: &str) -> bool {
         .any(|line| screen.contains(line) && (*line != "yes, proceed" || screen.contains("trust")))
 }
 
+/// Lines that show Claude Code mid-turn or in a dialog that waits on the user, lower case.
+const BUSY_SCREEN_LINES: [&str; 5] = [
+    "esc to interrupt",
+    "enter to select",
+    "esc to cancel",
+    "do you want to",
+    "enter to confirm",
+];
+
+/// Whether a screen shows Claude Code at its idle prompt.
+///
+/// That is an empty input line (`>` or `❯`, inside a box border or not) as the last such line on the screen, with no
+/// turn running and no dialog open, so a line typed into the pane starts a new turn and lands in no draft. Earlier
+/// prompt lines (the transcript's own, or an empty one above a draft) do not count.
+#[must_use]
+pub fn idle_prompt(screen: &str) -> bool {
+    let lower = screen.to_lowercase();
+    if trust_prompt(screen) || BUSY_SCREEN_LINES.iter().any(|line| lower.contains(line)) {
+        return false;
+    }
+    screen
+        .lines()
+        .rev()
+        .find_map(|line| {
+            let line = line
+                .trim()
+                .trim_start_matches('│')
+                .trim_end_matches('│')
+                .trim();
+            line.strip_prefix('>').or_else(|| line.strip_prefix('❯'))
+        })
+        .is_some_and(|rest| rest.trim().is_empty())
+}
+
 /// How a merged task's session has behaved since the merge.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MergedSession {
@@ -619,5 +653,73 @@ Is this a project you created or one you trust?
         assert_eq!(limits.merged_grace, 10 * 60, "merged grace");
         assert_eq!(limits.merged_idle, 60 * 60, "merged idle");
         assert_eq!(limits.sample_floor(), GIB / 4, "sample floor");
+    }
+
+    #[test]
+    fn an_empty_prompt_with_no_turn_or_dialog_is_idle() {
+        let screens = [
+            "────
+> 
+────
+  ? for shortcuts",
+            "│ >                │",
+            "❯ ",
+            "╭────╮
+│ ❯                │
+╰────╯",
+        ];
+        for screen in screens {
+            assert!(idle_prompt(screen), "{screen:?}");
+        }
+    }
+
+    #[test]
+    fn a_busy_screen_a_dialog_a_draft_or_no_prompt_is_not_idle() {
+        let screens = [
+            "✻ Thinking… (esc to interrupt)
+────
+> 
+────",
+            "Which one?
+❯ 1. Yes
+  2. No
+Enter to select · Esc to cancel",
+            "Do you want to proceed?
+❯ 
+",
+            "────
+> half typed
+────",
+            "just some output
+and more output",
+            "",
+        ];
+        for screen in screens {
+            assert!(!idle_prompt(screen), "{screen:?}");
+        }
+    }
+
+    #[test]
+    fn only_the_last_prompt_line_decides_idleness() {
+        assert!(
+            !idle_prompt(
+                "────
+> 
+────
+> half typed
+────"
+            ),
+            "an empty prompt above a draft is not idle"
+        );
+        assert!(
+            idle_prompt(
+                "> some old prompt
+an answer
+────
+> 
+────"
+            ),
+            "a transcript prompt above an empty one is idle"
+        );
     }
 }

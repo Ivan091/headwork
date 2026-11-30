@@ -6086,3 +6086,582 @@ fn a_batched_ask_is_announced_after_night_when_the_digest_push_is_off() {
     );
     assert!(reminded(&w), "{:?}", w.host.calls());
 }
+
+mod nudges {
+    use super::*;
+
+    const IDLE_SCREEN: &str = "────\n> \n────\n  ? for shortcuts";
+    const DIALOG_SCREEN: &str = "Which one?\n❯ 1. Yes\n  2. No\nEnter to select · Esc to cancel";
+    const BUSY_SCREEN: &str = "✻ Thinking… (esc to interrupt)\n────\n> \n────";
+
+    fn quiet_world(enforce: bool, extra: &str) -> World {
+        let mut w = world_extra(enforce, 10, extra);
+        w.limits.stuck_after = 0;
+        w.limits.idle_free_merged = None;
+        w
+    }
+
+    fn idle_working(w: &mut World, slug: &str) -> (Task, String, SurfaceId) {
+        let (task, session) = working(w, slug);
+        let surface = stuck_surface(w, &session);
+        w.host.set_screen(&surface, IDLE_SCREEN);
+        (task, session, surface)
+    }
+
+    fn quiet_since_hours(w: &World, session: &str, hours: u32) {
+        let db = rusqlite::Connection::open(w.home.store_path()).unwrap();
+        db.execute(
+            &format!(
+                "UPDATE sessions SET last_event_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-{hours} hours') WHERE id = ?1"
+            ),
+            [session],
+        )
+        .unwrap();
+    }
+
+    fn typed(w: &World) -> Vec<String> {
+        w.host
+            .calls()
+            .into_iter()
+            .filter(|call| call.starts_with("send ") && call.contains("headwork: "))
+            .collect()
+    }
+
+    fn event_data(w: &World, kind: &str) -> Vec<serde_json::Value> {
+        let db = rusqlite::Connection::open(w.home.store_path()).unwrap();
+        let mut statement = db
+            .prepare("SELECT data FROM events WHERE type = ?1 ORDER BY id")
+            .unwrap();
+        statement
+            .query_map([kind], |row| row.get::<_, String>(0))
+            .unwrap()
+            .map(|text| serde_json::from_str(&text.unwrap()).unwrap())
+            .collect()
+    }
+
+    fn assert_nudged_once(w: &World, surface: &SurfaceId, line: &str, word: &str) {
+        let calls = w.host.calls();
+        let sent = format!("send {surface} {line}");
+        let at = calls.iter().position(|call| *call == sent);
+        assert!(at.is_some(), "the line was typed: {:?}", typed(w));
+        assert_eq!(typed(w).len(), 1, "once: {:?}", typed(w));
+        assert_eq!(
+            calls.get(at.unwrap() + 1),
+            Some(&format!("send-key {surface} Enter")),
+            "followed by Enter"
+        );
+        let events = event_data(w, "nudge");
+        assert_eq!(events.len(), 1, "one nudge event: {events:?}");
+        assert_eq!(events[0]["cause"], word, "{events:?}");
+        assert_eq!(events[0]["text"], line, "{events:?}");
+        assert_eq!(count(w, "would-nudge"), 0, "not shadow");
+    }
+
+    fn four_ticks(w: &mut World) {
+        for _ in 0..4 {
+            run_tick(w);
+        }
+    }
+
+    fn lead_with_review(w: &mut World, state: &str) -> (Task, SurfaceId) {
+        let (lead, _, surface) = idle_working(w, "sand");
+        w.store
+            .request_review(
+                lead.id,
+                "code",
+                headwork_core::review::Level::Standard,
+                "",
+                Actor::User,
+            )
+            .unwrap();
+        set_review_state(w, state);
+        (lead, surface)
+    }
+
+    #[test]
+    fn a_finished_review_nudges_the_lead_once() {
+        let mut w = quiet_world(true, LEADS);
+        let (_, surface) = lead_with_review(&mut w, "done");
+        four_ticks(&mut w);
+        assert_nudged_once(
+            &w,
+            &surface,
+            "headwork: review 1 finished: read its result, then report and call done.",
+            "review-finished",
+        );
+        assert!(notified(&w, "(nudged)"), "{:?}", w.host.calls());
+    }
+
+    #[test]
+    fn a_failed_review_nudges_the_lead_once() {
+        let mut w = quiet_world(true, LEADS);
+        let (_, surface) = lead_with_review(&mut w, "failed");
+        four_ticks(&mut w);
+        assert_nudged_once(
+            &w,
+            &surface,
+            "headwork: review 1 failed and was cancelled: request a new review with review_start, or report without one.",
+            "review-failed",
+        );
+    }
+
+    #[test]
+    fn delivered_findings_nudge_the_lead_once() {
+        let mut w = quiet_world(true, LEADS);
+        let (_, surface) = lead_with_review(&mut w, "delivered");
+        four_ticks(&mut w);
+        assert_nudged_once(
+            &w,
+            &surface,
+            "headwork: your reviewer waits on your answers to review 1: fix or dispute the findings, then call review_resolve.",
+            "review-findings",
+        );
+    }
+
+    fn record_merged_pr(w: &mut World, task: &Task) {
+        w.store
+            .record_pr(
+                task.id,
+                &PrSeen {
+                    repo: "acme/demo",
+                    number: 7,
+                    url: "https://github.com/acme/demo/pull/7",
+                    state: "merged",
+                },
+                Actor::Worker,
+            )
+            .unwrap();
+    }
+
+    fn set_task_state(w: &World, task: &Task, state: &str) {
+        let db = rusqlite::Connection::open(w.home.store_path()).unwrap();
+        db.execute(
+            "UPDATE tasks SET state = ?1 WHERE id = ?2",
+            rusqlite::params![state, task.id.0],
+        )
+        .unwrap();
+    }
+
+    fn session_id(w: &World, task: &Task) -> String {
+        w.store.session_of(task.id).unwrap().unwrap().id
+    }
+
+    fn open_tick_errors(w: &World) -> Vec<String> {
+        w.store.open_finding_keys(FindingId::TickError).unwrap()
+    }
+
+    #[test]
+    fn a_merged_pull_request_nudges_the_session_once() {
+        let mut w = quiet_world(true, "");
+        let (task, session, surface) = idle_working(&mut w, "sand");
+        w.git.set("sand", pr(PrState::Merged));
+        run_tick(&mut w);
+        assert_eq!(state(&w, &task), TaskState::Merged, "first part merged");
+        w.git.set("sand-part-two", second_pr(PrState::Open));
+        w.store
+            .record_pr(
+                task.id,
+                &PrSeen {
+                    repo: "acme/demo",
+                    number: 8,
+                    url: "https://github.com/acme/demo/pull/8",
+                    state: "open",
+                },
+                Actor::Worker,
+            )
+            .unwrap();
+        run_tick(&mut w);
+        assert_eq!(state(&w, &task), TaskState::InReview, "second part open");
+        quiet_since_hours(&w, &session, 2);
+        four_ticks(&mut w);
+        assert_nudged_once(
+            &w,
+            &surface,
+            "headwork: PR #7 merged: report and call done.",
+            "pr-merged",
+        );
+    }
+
+    #[test]
+    fn a_merged_or_closing_task_is_not_nudged() {
+        for target in ["merged", "closing"] {
+            let mut w = quiet_world(true, "");
+            let (task, _, _) = idle_working(&mut w, "sand");
+            record_merged_pr(&mut w, &task);
+            set_task_state(&w, &task, target);
+            four_ticks(&mut w);
+            assert!(typed(&w).is_empty(), "{target}: {:?}", typed(&w));
+            assert_eq!(
+                count(&w, "nudge") + count(&w, "would-nudge"),
+                0,
+                "{target}: no event"
+            );
+        }
+    }
+
+    #[test]
+    fn an_ended_job_nudges_the_session_once() {
+        for (state, text) in [
+            (headwork_core::JobState::Done, "done"),
+            (headwork_core::JobState::Failed, "failed"),
+        ] {
+            let mut w = quiet_world(true, "");
+            let (task, session, surface) = idle_working(&mut w, "sand");
+            quiet_since_hours(&w, &session, 2);
+            let argv = vec!["train".to_owned()];
+            let job = w
+                .store
+                .register_job(
+                    &NewJob {
+                        task_id: Some(task.id),
+                        session_id: Some(&session),
+                        project: "demo",
+                        label: "training",
+                        park_policy: ParkPolicy::Finish,
+                        argv: &argv,
+                        cwd: ".",
+                        pid: None,
+                        identity: None,
+                        checkpoint_path: None,
+                        gate: None,
+                        restart: false,
+                        log_path: "train.log",
+                    },
+                    Actor::Worker,
+                )
+                .unwrap();
+            w.store
+                .set_job_state(job, state, None, Actor::Worker)
+                .unwrap();
+            four_ticks(&mut w);
+            assert_nudged_once(
+                &w,
+                &surface,
+                &format!(
+                    "headwork: job {job} ended ({text}): read its log with job_status and carry on."
+                ),
+                "job-ended",
+            );
+        }
+    }
+
+    #[test]
+    fn a_merged_dependency_nudges_the_session_once() {
+        let mut w = quiet_world(true, "");
+        let (first, _, _) = idle_working(&mut w, "first");
+        let (second, session, surface) = idle_working(&mut w, "second");
+        let db = rusqlite::Connection::open(w.home.store_path()).unwrap();
+        db.execute(
+            "UPDATE tasks SET depends_on = ?1 WHERE id = ?2",
+            [first.id.0, second.id.0],
+        )
+        .unwrap();
+        quiet_since_hours(&w, &session, 2);
+        w.store
+            .append_event(
+                Actor::Tick,
+                Some(first.id),
+                None,
+                "transition",
+                &serde_json::json!({ "from": "in_review", "to": "merged" }),
+            )
+            .unwrap();
+        four_ticks(&mut w);
+        let events = event_data(&w, "nudge");
+        assert_eq!(events.len(), 1, "{events:?}");
+        assert_eq!(events[0]["cause"], "dependency-merged", "{events:?}");
+        let line = "headwork: demo-first merged: rebase onto the default branch (git fetch, git rebase) and push with --force-with-lease.";
+        assert_eq!(events[0]["text"], line, "{events:?}");
+        let calls = w.host.calls();
+        let at = calls
+            .iter()
+            .position(|call| *call == format!("send {surface} {line}"));
+        assert!(
+            at.is_some(),
+            "typed into the dependent's pane: {:?}",
+            typed(&w)
+        );
+        assert_eq!(
+            calls.get(at.unwrap() + 1),
+            Some(&format!("send-key {surface} Enter")),
+            "followed by Enter"
+        );
+    }
+
+    #[test]
+    fn shadow_mode_logs_would_nudge_and_sends_nothing() {
+        let mut w = quiet_world(false, LEADS);
+        lead_with_review(&mut w, "done");
+        four_ticks(&mut w);
+        assert!(typed(&w).is_empty(), "{:?}", typed(&w));
+        assert_eq!(count(&w, "nudge"), 0, "no nudge");
+        let events = event_data(&w, "would-nudge");
+        assert_eq!(events.len(), 1, "once: {events:?}");
+        assert_eq!(events[0]["cause"], "review-finished", "{events:?}");
+        assert!(notified(&w, "(would nudge)"), "{:?}", w.host.calls());
+        assert!(!notified(&w, "(nudged)"), "{:?}", w.host.calls());
+    }
+
+    #[test]
+    fn a_cause_is_not_nudged_twice_in_one_episode() {
+        let mut w = quiet_world(true, LEADS);
+        let (_, surface) = lead_with_review(&mut w, "done");
+        for _ in 0..6 {
+            run_tick(&mut w);
+        }
+        w.host
+            .set_screen(&surface, "────\n>  \n────\n  ? for shortcuts");
+        for _ in 0..4 {
+            run_tick(&mut w);
+        }
+        assert_eq!(typed(&w).len(), 1, "{:?}", typed(&w));
+        assert_eq!(count(&w, "nudge"), 1, "one nudge event");
+    }
+
+    #[test]
+    fn a_session_mid_turn_is_not_nudged_but_still_reported_stuck() {
+        let mut w = quiet_world(true, LEADS);
+        let (_, surface) = lead_with_review(&mut w, "done");
+        w.host.set_screen(&surface, BUSY_SCREEN);
+        run_tick(&mut w);
+        let second = run_tick(&mut w);
+        run_tick(&mut w);
+        assert!(typed(&w).is_empty(), "{:?}", typed(&w));
+        assert_eq!(count(&w, "nudge"), 0, "no event");
+        assert_eq!(
+            stuck_word(&second, "demo-sand"),
+            "review-finished",
+            "{:?}",
+            second.lines
+        );
+        w.host.set_screen(&surface, IDLE_SCREEN);
+        four_ticks(&mut w);
+        assert_eq!(typed(&w).len(), 1, "{:?}", typed(&w));
+        assert_eq!(count(&w, "nudge"), 1, "nudged once at the idle prompt");
+    }
+
+    #[test]
+    fn a_session_waiting_in_a_dialog_is_not_nudged() {
+        let mut w = quiet_world(true, LEADS);
+        let (_, surface) = lead_with_review(&mut w, "done");
+        w.host.set_screen(&surface, DIALOG_SCREEN);
+        run_tick(&mut w);
+        let second = run_tick(&mut w);
+        run_tick(&mut w);
+        assert!(typed(&w).is_empty(), "{:?}", typed(&w));
+        assert_eq!(count(&w, "nudge"), 0, "no event");
+        assert_eq!(
+            stuck_word(&second, "demo-sand"),
+            "review-finished",
+            "{:?}",
+            second.lines
+        );
+        w.host.set_screen(&surface, IDLE_SCREEN);
+        four_ticks(&mut w);
+        assert_eq!(typed(&w).len(), 1, "{:?}", typed(&w));
+        assert_eq!(count(&w, "nudge"), 1, "nudged once at the idle prompt");
+    }
+
+    #[test]
+    fn a_draft_in_the_prompt_is_not_nudged() {
+        let mut w = quiet_world(true, LEADS);
+        let (_, surface) = lead_with_review(&mut w, "done");
+        w.host.set_screen(&surface, "────\n> half typed\n────");
+        four_ticks(&mut w);
+        assert!(typed(&w).is_empty(), "{:?}", typed(&w));
+        w.host.set_screen(&surface, IDLE_SCREEN);
+        four_ticks(&mut w);
+        assert_eq!(typed(&w).len(), 1, "{:?}", typed(&w));
+        assert_eq!(count(&w, "nudge"), 1, "nudged once at the idle prompt");
+    }
+
+    #[test]
+    fn a_session_with_nothing_pending_is_not_nudged() {
+        let mut w = quiet_world(true, "");
+        idle_working(&mut w, "sand");
+        let first = run_tick(&mut w);
+        assert!(first.lines.is_empty(), "{:?}", first.lines);
+        let second = run_tick(&mut w);
+        run_tick(&mut w);
+        assert_eq!(
+            stuck_word(&second, "demo-sand"),
+            "nothing-pending",
+            "{:?}",
+            second.lines
+        );
+        assert!(typed(&w).is_empty(), "{:?}", typed(&w));
+        assert_eq!(count(&w, "nudge") + count(&w, "would-nudge"), 0, "no event");
+    }
+
+    #[test]
+    fn a_finished_review_nudges_an_in_review_lead_instead_of_freeing_its_slot() {
+        let mut w = world_extra(true, 10, LEADS);
+        let (lead, session, surface) = idle_working(&mut w, "sand");
+        w.store
+            .request_review(
+                lead.id,
+                "code",
+                headwork_core::review::Level::Standard,
+                "",
+                Actor::User,
+            )
+            .unwrap();
+        set_review_state(&w, "done");
+        w.git.set("sand", pr(PrState::Open));
+        run_tick(&mut w);
+        assert_eq!(state(&w, &lead), TaskState::InReview, "in review");
+        quiet_since_hours(&w, &session, 2);
+        run_tick(&mut w);
+        let report = run_tick(&mut w);
+        assert_nudged_once(
+            &w,
+            &surface,
+            "headwork: review 1 finished: read its result, then report and call done.",
+            "review-finished",
+        );
+        assert!(!idle_marked(&w, &session), "the slot is kept for the nudge");
+        assert!(
+            !report
+                .lines
+                .iter()
+                .any(|line| line.rule == FindingId::IdleSlot),
+            "{:?}",
+            report.lines
+        );
+        for _ in 0..4 {
+            run_tick(&mut w);
+        }
+        assert!(idle_marked(&w, &session), "freed once nudged");
+        assert_eq!(typed(&w).len(), 1, "not nudged again: {:?}", typed(&w));
+    }
+
+    #[test]
+    fn a_new_episode_nudges_the_same_cause_again() {
+        let mut w = quiet_world(true, LEADS);
+        let (lead, surface) = lead_with_review(&mut w, "done");
+        let session = session_id(&w, &lead);
+        four_ticks(&mut w);
+        assert_eq!(typed(&w).len(), 1, "{:?}", typed(&w));
+        w.host.set_screen(&surface, "it moved");
+        session_event(&w, &lead, &session, "prompt");
+        run_tick(&mut w);
+        assert_eq!(count(&w, "finding-cleared"), 1, "the episode ended");
+        w.host.set_screen(&surface, IDLE_SCREEN);
+        four_ticks(&mut w);
+        let lines = typed(&w);
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        assert_eq!(lines[0], lines[1], "the same line again");
+        assert_eq!(count(&w, "nudge"), 2, "two nudge events");
+    }
+
+    #[test]
+    fn an_enter_failure_marks_the_cause_nudged_and_reports_it() {
+        let mut w = quiet_world(true, LEADS);
+        let (lead, surface) = lead_with_review(&mut w, "done");
+        let session = session_id(&w, &lead);
+        w.host.fail_keys(&surface);
+        let mut reported = false;
+        for _ in 0..4 {
+            run_tick(&mut w);
+            reported |= open_tick_errors(&w)
+                .iter()
+                .any(|key| key.contains(&format!("nudge:{session}")));
+        }
+        assert!(
+            reported,
+            "a tick error names the nudge: {:?}",
+            open_tick_errors(&w)
+        );
+        let sent = format!(
+            "send {surface} headwork: review 1 finished: read its result, then report and call done."
+        );
+        let sends = w
+            .host
+            .calls()
+            .into_iter()
+            .filter(|call| *call == sent)
+            .count();
+        assert_eq!(sends, 1, "typed once: {:?}", w.host.calls());
+        let events = event_data(&w, "nudge");
+        assert_eq!(events.len(), 1, "{events:?}");
+        assert_eq!(events[0]["entered"], false, "{events:?}");
+        for _ in 0..3 {
+            run_tick(&mut w);
+        }
+        assert_eq!(typed(&w).len(), 1, "never typed twice: {:?}", typed(&w));
+        assert_eq!(count(&w, "nudge"), 1, "one event");
+    }
+
+    #[test]
+    fn a_failed_send_text_leaves_the_cause_unmarked_and_retries() {
+        let mut w = quiet_world(true, LEADS);
+        let (lead, surface) = lead_with_review(&mut w, "done");
+        let session = session_id(&w, &lead);
+        w.host.fail_texts(&surface);
+        let mut reported = false;
+        for _ in 0..4 {
+            run_tick(&mut w);
+            reported |= open_tick_errors(&w)
+                .iter()
+                .any(|key| key.contains(&format!("nudge:{session}")));
+        }
+        assert!(
+            reported,
+            "a tick error names the nudge: {:?}",
+            open_tick_errors(&w)
+        );
+        assert_eq!(count(&w, "nudge"), 0, "no nudge event");
+        let key = format!("stuck:{session}");
+        let detail = w.store.finding_detail(&key).unwrap().unwrap();
+        let verdict: serde_json::Value = serde_json::from_str(&detail).unwrap();
+        assert!(
+            verdict["nudged"].as_array().is_none_or(Vec::is_empty),
+            "{detail}"
+        );
+        let failed = typed(&w).len();
+        assert!(
+            !w.host
+                .calls()
+                .iter()
+                .any(|call| call.starts_with("send-key")),
+            "no Enter after a failed line: {:?}",
+            w.host.calls()
+        );
+        w.host.heal_texts(&surface);
+        four_ticks(&mut w);
+        assert_eq!(
+            typed(&w).len(),
+            failed + 1,
+            "typed once more: {:?}",
+            typed(&w)
+        );
+        let enters = w
+            .host
+            .calls()
+            .iter()
+            .filter(|call| **call == format!("send-key {surface} Enter"))
+            .count();
+        assert_eq!(enters, 1, "Enter once: {:?}", w.host.calls());
+        let events = event_data(&w, "nudge");
+        assert_eq!(events.len(), 1, "{events:?}");
+        assert_eq!(events[0]["cause"], "review-finished", "{events:?}");
+    }
+
+    #[test]
+    fn a_held_look_never_nudges() {
+        let mut w = quiet_world(true, LEADS);
+        let (lead, surface) = lead_with_review(&mut w, "done");
+        let session = session_id(&w, &lead);
+        w.host.set_screen(&surface, "plain output");
+        run_tick(&mut w);
+        run_tick(&mut w);
+        assert_eq!(count(&w, "finding"), 1, "stuck is raised");
+        assert!(typed(&w).is_empty(), "{:?}", typed(&w));
+        w.host.set_screen(&surface, IDLE_SCREEN);
+        session_event(&w, &lead, &session, "rules-injected");
+        run_tick(&mut w);
+        assert!(typed(&w).is_empty(), "{:?}", typed(&w));
+        assert_eq!(count(&w, "nudge") + count(&w, "would-nudge"), 0, "no event");
+        assert_eq!(count(&w, "finding-cleared"), 0, "the finding is held");
+    }
+}

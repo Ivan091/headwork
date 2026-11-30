@@ -3,7 +3,9 @@
 use serde::{Deserialize, Serialize};
 
 use crate::digest::age;
-use crate::vocabulary::ReviewState;
+use crate::names::is_orchestrator_address;
+use crate::vocabulary::{ReviewState, TaskState};
+use crate::watch::idle_prompt;
 
 /// A review as the quiet session sees it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -35,6 +37,10 @@ pub struct StuckFacts {
     pub merged_pr: Option<i64>,
     /// The name of the task whose pull request this task still waits to be merged.
     pub waits_on: Option<String>,
+    /// A job of the task that ended while the session sat quiet: its id and whether it failed.
+    pub ended_job: Option<(i64, bool)>,
+    /// The name of the task this task depended on, when its pull request merged while the session sat quiet.
+    pub merged_dependency: Option<String>,
 }
 
 /// Why a session sits quiet.
@@ -67,8 +73,17 @@ pub enum StuckCause {
     ReviewFailed(i64),
     /// A pull request merged.
     PrMerged(i64),
+    /// A job of the task ended while the session sat quiet.
+    JobEnded {
+        /// The job.
+        job: i64,
+        /// Whether it failed.
+        failed: bool,
+    },
     /// The task waits on another task's pull request.
     DependencyPr(String),
+    /// The pull request of the task this task depended on merged while the session sat quiet.
+    DependencyMerged(String),
     /// Nothing pending explains it.
     NothingPending,
 }
@@ -87,9 +102,33 @@ pub struct StuckVerdict {
     /// The word of the actionable cause the user was last told of, kept so a cause that flips back is not told again.
     #[serde(default)]
     pub told: Option<String>,
+    /// The words of the causes the tick already nudged the session about (or logged `would-nudge` for) in this episode.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub nudged: Vec<String>,
 }
 
 impl StuckVerdict {
+    /// The nudge line due for `cause` on this look, when every condition holds.
+    ///
+    /// The cause has a nudge, it was not nudged yet in this episode, the task is `working` or `in_review` (a merged task
+    /// is closed by the tick, a closing one is being ended), the session is not the orchestrator, and the screen shows the
+    /// idle prompt.
+    #[must_use]
+    pub fn nudge_due(
+        &self,
+        cause: &StuckCause,
+        state: TaskState,
+        name: &str,
+        screen: &str,
+    ) -> Option<String> {
+        let line = cause.nudge()?;
+        let due = matches!(state, TaskState::Working | TaskState::InReview)
+            && !self.nudged.iter().any(|done| done == cause.word())
+            && !is_orchestrator_address(name)
+            && idle_prompt(screen);
+        due.then_some(line)
+    }
+
     /// The cause and the next action in one line.
     #[must_use]
     pub fn line(&self) -> String {
@@ -98,8 +137,8 @@ impl StuckVerdict {
 }
 
 impl StuckCause {
-    /// Picks the cause in order: an open ask, a job or background wait, the review, a live part, the pull request, a
-    /// dependency.
+    /// Picks the cause in order: an open ask, a job or background wait, the review, a live part, the pull request, a job
+    /// that ended, a dependency that merged, a dependency still waited on.
     #[must_use]
     pub fn of(facts: &StuckFacts) -> Self {
         if let Some((ask, waiting_s)) = facts.open_ask {
@@ -122,6 +161,12 @@ impl StuckCause {
         }
         if let Some(number) = facts.merged_pr {
             return Self::PrMerged(number);
+        }
+        if let Some((job, failed)) = facts.ended_job {
+            return Self::JobEnded { job, failed };
+        }
+        if let Some(name) = &facts.merged_dependency {
+            return Self::DependencyMerged(name.clone());
         }
         if let Some(name) = &facts.waits_on {
             return Self::DependencyPr(name.clone());
@@ -178,7 +223,9 @@ impl StuckCause {
             Self::ReviewFinished(_) => "review-finished",
             Self::ReviewFailed(_) => "review-failed",
             Self::PrMerged(_) => "pr-merged",
+            Self::JobEnded { .. } => "job-ended",
             Self::DependencyPr(_) => "dependency-pr",
+            Self::DependencyMerged(_) => "dependency-merged",
             Self::NothingPending => "nothing-pending",
         }
     }
@@ -231,6 +278,17 @@ impl StuckCause {
                 format!("PR #{number} merged"),
                 "report and close".to_owned(),
             ),
+            Self::JobEnded { job, failed } => (
+                format!(
+                    "job {job} ended ({})",
+                    if *failed { "failed" } else { "done" }
+                ),
+                "read its log and carry on".to_owned(),
+            ),
+            Self::DependencyMerged(name) => (
+                format!("{name} merged"),
+                "rebase onto the default branch and push with --force-with-lease".to_owned(),
+            ),
             Self::DependencyPr(name) => (
                 format!("waits on the pull request of {name}"),
                 format!("wait for {name} to merge, then rebase"),
@@ -246,7 +304,43 @@ impl StuckCause {
             next_action,
             informational: self.informational(),
             told: None,
+            nudged: Vec::new(),
         }
+    }
+
+    /// The line the tick types into a quiet lead's pane when the cause is one the lead can act on now; none for a cause
+    /// that only waits, that the lead cannot resolve, or whose reason is unknown.
+    #[must_use]
+    pub fn nudge(&self) -> Option<String> {
+        let line = match self {
+            Self::ReviewFinished(id) => {
+                format!("review {id} finished: read its result, then report and call done")
+            }
+            Self::ReviewFailed(id) => format!(
+                "review {id} failed and was cancelled: request a new review with review_start, or report without one"
+            ),
+            Self::ReviewFindingsWait(id) => format!(
+                "your reviewer waits on your answers to review {id}: fix or dispute the findings, then call review_resolve"
+            ),
+            Self::PrMerged(number) => format!("PR #{number} merged: report and call done"),
+            Self::JobEnded { job, failed } => format!(
+                "job {job} ended ({}): read its log with job_status and carry on",
+                if *failed { "failed" } else { "done" }
+            ),
+            Self::DependencyMerged(name) => format!(
+                "{name} merged: rebase onto the default branch (git fetch, git rebase) and push with --force-with-lease"
+            ),
+            Self::OpenAsk { .. }
+            | Self::OwnJob
+            | Self::BackgroundWait
+            | Self::LivePart
+            | Self::ReviewerWaitsOnLead(_)
+            | Self::ReviewRunning(_)
+            | Self::ReviewNeverStarted(_)
+            | Self::DependencyPr(_)
+            | Self::NothingPending => return None,
+        };
+        Some(format!("headwork: {line}."))
     }
 }
 
@@ -473,5 +567,225 @@ mod tests {
         assert_eq!(back, verdict, "round trip");
         assert_eq!(back.line(), "PR #5 merged; next: report and close", "line");
         assert_eq!(back.word, "pr-merged", "word");
+    }
+
+    #[test]
+    fn each_resolvable_cause_has_its_exact_nudge_line() {
+        let cases = [
+            (
+                StuckCause::ReviewFinished(4),
+                "headwork: review 4 finished: read its result, then report and call done.",
+            ),
+            (
+                StuckCause::ReviewFailed(4),
+                "headwork: review 4 failed and was cancelled: request a new review with review_start, or report without one.",
+            ),
+            (
+                StuckCause::ReviewFindingsWait(4),
+                "headwork: your reviewer waits on your answers to review 4: fix or dispute the findings, then call review_resolve.",
+            ),
+            (
+                StuckCause::PrMerged(9),
+                "headwork: PR #9 merged: report and call done.",
+            ),
+            (
+                StuckCause::JobEnded {
+                    job: 3,
+                    failed: false,
+                },
+                "headwork: job 3 ended (done): read its log with job_status and carry on.",
+            ),
+            (
+                StuckCause::JobEnded {
+                    job: 3,
+                    failed: true,
+                },
+                "headwork: job 3 ended (failed): read its log with job_status and carry on.",
+            ),
+            (
+                StuckCause::DependencyMerged("demo-first".to_owned()),
+                "headwork: demo-first merged: rebase onto the default branch (git fetch, git rebase) and push with --force-with-lease.",
+            ),
+        ];
+        for (cause, line) in cases {
+            assert_eq!(cause.nudge().as_deref(), Some(line), "{cause:?}");
+        }
+    }
+
+    #[test]
+    fn a_cause_that_waits_or_is_unknown_has_no_nudge() {
+        let causes = [
+            StuckCause::OpenAsk {
+                ask: 1,
+                waiting_s: 60,
+            },
+            StuckCause::OwnJob,
+            StuckCause::BackgroundWait,
+            StuckCause::LivePart,
+            StuckCause::ReviewerWaitsOnLead(4),
+            StuckCause::ReviewRunning(4),
+            StuckCause::ReviewNeverStarted(4),
+            StuckCause::DependencyPr("demo-first".to_owned()),
+            StuckCause::NothingPending,
+        ];
+        for cause in causes {
+            assert_eq!(cause.nudge(), None, "{cause:?}");
+        }
+    }
+
+    #[test]
+    fn an_ended_job_and_a_merged_dependency_are_picked_in_order() {
+        let ended = Some((5, true));
+        let dependency = Some("demo-first".to_owned());
+        let waits = Some("demo-first".to_owned());
+        assert_eq!(
+            cause(&StuckFacts {
+                ended_job: ended,
+                ..StuckFacts::default()
+            }),
+            StuckCause::JobEnded {
+                job: 5,
+                failed: true
+            },
+            "an ended job"
+        );
+        assert_eq!(
+            cause(&StuckFacts {
+                merged_dependency: dependency.clone(),
+                ..StuckFacts::default()
+            }),
+            StuckCause::DependencyMerged("demo-first".to_owned()),
+            "a merged dependency"
+        );
+        assert_eq!(
+            cause(&StuckFacts {
+                merged_pr: Some(9),
+                ended_job: ended,
+                merged_dependency: dependency.clone(),
+                waits_on: waits.clone(),
+                ..StuckFacts::default()
+            }),
+            StuckCause::PrMerged(9),
+            "a merged pull request beats an ended job"
+        );
+        assert_eq!(
+            cause(&StuckFacts {
+                ended_job: ended,
+                merged_dependency: dependency.clone(),
+                waits_on: waits.clone(),
+                ..StuckFacts::default()
+            }),
+            StuckCause::JobEnded {
+                job: 5,
+                failed: true
+            },
+            "an ended job beats a merged dependency"
+        );
+        assert_eq!(
+            cause(&StuckFacts {
+                merged_dependency: dependency,
+                waits_on: waits,
+                ..StuckFacts::default()
+            }),
+            StuckCause::DependencyMerged("demo-first".to_owned()),
+            "a merged dependency beats a wait"
+        );
+    }
+
+    #[test]
+    fn a_review_or_a_live_part_beats_an_ended_job_and_a_merged_dependency() {
+        let pending = StuckFacts {
+            ended_job: Some((5, false)),
+            merged_dependency: Some("demo-first".to_owned()),
+            ..StuckFacts::default()
+        };
+        assert_eq!(
+            cause(&StuckFacts {
+                live_part: true,
+                ..pending.clone()
+            }),
+            StuckCause::LivePart,
+            "a live part"
+        );
+        assert_eq!(
+            cause(&StuckFacts {
+                review: Some(lead(ReviewState::Running, true)),
+                ..pending
+            }),
+            StuckCause::ReviewRunning(4),
+            "a review under way"
+        );
+    }
+
+    #[test]
+    fn a_verdict_with_nudged_causes_round_trips_and_an_old_one_parses() {
+        let mut verdict = StuckCause::PrMerged(5).verdict();
+        verdict.nudged = vec!["pr-merged".to_owned()];
+        let text = serde_json::to_string(&verdict).unwrap();
+        let back: StuckVerdict = serde_json::from_str(&text).unwrap();
+        assert_eq!(back, verdict, "round trip");
+        assert_eq!(back.nudged, ["pr-merged"], "nudged words");
+        let old = r#"{"word":"pr-merged","cause":"PR #5 merged","next_action":"report and close","informational":false}"#;
+        let parsed: StuckVerdict = serde_json::from_str(old).unwrap();
+        assert!(parsed.nudged.is_empty(), "an old verdict has none");
+        let plain = serde_json::to_string(&StuckCause::PrMerged(5).verdict()).unwrap();
+        assert!(!plain.contains("nudged"), "{plain}");
+    }
+
+    #[test]
+    fn a_nudge_is_due_only_when_every_condition_holds() {
+        const IDLE: &str = "────
+> 
+────";
+        const BUSY: &str = "✻ Thinking… (esc to interrupt)
+> ";
+        let pr = StuckCause::PrMerged(5);
+        let due = pr.nudge();
+        assert!(due.is_some(), "a merged pull request has a nudge");
+        let work = TaskState::Working;
+        let rows = [
+            ("working", false, work, "demo-sand", IDLE, true),
+            (
+                "in review",
+                false,
+                TaskState::InReview,
+                "demo-sand",
+                IDLE,
+                true,
+            ),
+            ("already nudged", true, work, "demo-sand", IDLE, false),
+            ("merged", false, TaskState::Merged, "demo-sand", IDLE, false),
+            (
+                "closing",
+                false,
+                TaskState::Closing,
+                "demo-sand",
+                IDLE,
+                false,
+            ),
+            ("queued", false, TaskState::Queued, "demo-sand", IDLE, false),
+            ("orchestrator", false, work, "orchestrator", IDLE, false),
+            ("root", false, work, "root", IDLE, false),
+            ("busy", false, work, "demo-sand", BUSY, false),
+            ("draft", false, work, "demo-sand", "> half typed", false),
+            ("no prompt", false, work, "demo-sand", "output only", false),
+        ];
+        for (label, was_nudged, state, name, screen, want) in rows {
+            let mut verdict = pr.verdict();
+            if was_nudged {
+                verdict.nudged = vec!["pr-merged".to_owned()];
+            }
+            let got = verdict.nudge_due(&pr, state, name, screen);
+            assert_eq!(got, want.then(|| due.clone()).flatten(), "{label}");
+        }
+    }
+
+    #[test]
+    fn a_cause_with_no_line_is_never_nudged() {
+        let own_job = StuckCause::OwnJob;
+        let got = own_job
+            .verdict()
+            .nudge_due(&own_job, TaskState::Working, "demo-sand", "> ");
+        assert_eq!(got, None, "no line");
     }
 }

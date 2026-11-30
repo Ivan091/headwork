@@ -297,6 +297,7 @@ fn a_stuck_finding_shows_its_cause_and_next_action_informational_or_not() {
             next_action: "nudge it".to_owned(),
             informational,
             told: None,
+            nudged: Vec::new(),
         };
         store
             .raise_finding(
