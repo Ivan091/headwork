@@ -130,7 +130,7 @@ fn counted_replans(conn: &Connection, epic: i64) -> Result<u32, StoreError> {
     Ok(u32::try_from(count).unwrap_or(u32::MAX))
 }
 
-fn explorer_live(conn: &Connection, epic: &BacklogItem) -> Result<bool, StoreError> {
+pub(crate) fn explorer_live(conn: &Connection, epic: &BacklogItem) -> Result<bool, StoreError> {
     let by_role: bool = conn.query_row(
         "SELECT EXISTS (SELECT 1 FROM tasks WHERE epic_id = ?1 AND state NOT IN ('closed', 'dropped', 'failed'))",
         params![epic.id],
