@@ -1919,15 +1919,20 @@ fn a_hand_spawn_of_a_child_with_an_open_dependency_is_refused_and_starts_early_o
     let epic = rig.epic("Order epic");
     let a = rig.child(epic, "A piece", &[]);
     let b = rig.child(epic, "B piece", &[a]);
-    assert!(rig.hand_spawn(b, "hand-b", None).is_err());
+    let refusal = rig.hand_spawn(b, "hand-b", None).unwrap_err();
+    assert!(
+        format!("{refusal:#}").contains("blocked to in_progress"),
+        "{refusal:#}"
+    );
     assert!(
         rig.store.epic_branch(epic).unwrap().is_none(),
         "nothing was made"
     );
     let first = rig.hand_spawn(a, "hand-a", None).unwrap();
+    let refusal = rig.hand_spawn(b, "hand-b", None).unwrap_err();
     assert!(
-        rig.hand_spawn(b, "hand-b", None).is_err(),
-        "a is not in review"
+        format!("{refusal:#}").contains("blocked to in_progress"),
+        "a is not in review: {refusal:#}"
     );
     rig.push_branch(first.task.slug().as_str());
     rig.in_review_with_pr(&first.task, 1);
@@ -1960,4 +1965,21 @@ fn spawn_after_a_task_of_the_same_integration_epic_is_refused_with_a_hint() {
         rig.hand_spawn(loose, "hand-loose", Some(first.task.id))
             .is_ok()
     );
+}
+
+#[test]
+fn a_hand_spawn_takes_no_base_in_a_done_epic() {
+    let mut rig = integration_world();
+    let epic = rig.epic("Edge epic");
+    let a = rig.child(epic, "A piece", &[]);
+    let spawned = rig.hand_spawn(a, "hand-a", None).unwrap();
+    assert!(rig.store.task_base(spawned.task.id).unwrap().is_some());
+    let mut done = integration_world();
+    let epic = done.epic("Done epic");
+    let child = done.child(epic, "A piece", &[]);
+    let finish = BacklogMove::new(Target::Done, BacklogActor::User, Actor::User, true);
+    done.store.move_backlog_item(epic, &finish).unwrap();
+    let spawned = done.hand_spawn(child, "hand-late", None).unwrap();
+    assert!(done.store.task_base(spawned.task.id).unwrap().is_none());
+    assert!(done.store.epic_branch(epic).unwrap().is_none());
 }
