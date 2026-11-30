@@ -7247,3 +7247,61 @@ fn a_task_closed_before_the_tick_saw_the_merge_still_finishes_the_items_it_names
         headwork_core::backlog::BacklogStatus::Done
     );
 }
+
+#[test]
+fn a_name_skips_an_item_a_live_task_holds_and_an_epic_and_still_finishes_the_rest() {
+    use headwork_core::backlog::{BacklogActor, BacklogStatus, ItemKind, MoveVia, Target};
+    let mut w = world();
+    let (_, _) = working(&mut w, "sand");
+    let (dune, _) = working(&mut w, "dune");
+    let held = add_demo_items(&mut w, &["Held"])[0];
+    let claim = headwork_store::BacklogMove {
+        link: Some(dune.id),
+        ..headwork_store::BacklogMove::new(
+            Target::InProgress,
+            BacklogActor::Orchestrator,
+            Actor::Orchestrator,
+            true,
+        )
+        .with_via(MoveVia::Spawn)
+    };
+    w.store.move_backlog_item(held, &claim).unwrap();
+    let draft = headwork_core::backlog::parse("## demo\n\n- [ ] Epic\n")
+        .items
+        .remove(0);
+    let shape = headwork_store::ItemShape {
+        kind: Some(ItemKind::Epic),
+        ..headwork_store::ItemShape::default()
+    };
+    let epic = w
+        .store
+        .add_backlog_item_shaped(&draft, Actor::User, BacklogActor::User, None, &shape)
+        .unwrap()
+        .id;
+    let plain = add_demo_items(&mut w, &["Plain"])[0];
+    w.git.set_text(
+        "https://github.com/acme/demo/pull/7",
+        &format!("backlog #{held}, #{epic}, #{plain}"),
+    );
+    w.git.set("sand", pr(PrState::Merged));
+    let report = run_tick(&mut w);
+    assert!(
+        !rules(&report)
+            .iter()
+            .any(|(rule, _)| *rule == FindingId::TickError),
+        "{:?}",
+        rules(&report)
+    );
+    assert_eq!(item_status(&w, held), BacklogStatus::InProgress);
+    assert_eq!(item_status(&w, epic), BacklogStatus::Backlog);
+    assert_eq!(item_status(&w, plain), BacklogStatus::Done);
+    let events = w
+        .store
+        .events(EventFilter {
+            task: None,
+            limit: 10_000,
+        })
+        .unwrap();
+    let read = events.iter().find(|e| e.kind == "pr-names-read").unwrap();
+    assert_eq!(read.data["closed"], serde_json::json!([plain]), "{read:?}");
+}
