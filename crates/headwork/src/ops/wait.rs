@@ -276,6 +276,30 @@ fn look(
     })
 }
 
+/// The time a wait measures and spends: wall time in production, a counter in tests.
+trait Clock {
+    /// Time since the wait started.
+    fn elapsed(&self) -> Duration;
+
+    /// Lets `delay` pass.
+    fn sleep(&mut self, delay: Duration);
+}
+
+#[derive(Debug)]
+struct WallClock {
+    started: Instant,
+}
+
+impl Clock for WallClock {
+    fn elapsed(&self) -> Duration {
+        self.started.elapsed()
+    }
+
+    fn sleep(&mut self, delay: Duration) {
+        std::thread::sleep(delay);
+    }
+}
+
 fn poll(
     store: &mut Store,
     git: &dyn GitHost,
@@ -285,7 +309,26 @@ fn poll(
     out: &mut impl Write,
     err: &mut impl Write,
 ) -> Result<u8> {
-    let started = Instant::now();
+    let mut clock = WallClock {
+        started: Instant::now(),
+    };
+    poll_with(&mut clock, store, git, dir, options, task, out, err)
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the clock joins the arguments of poll"
+)]
+fn poll_with(
+    clock: &mut impl Clock,
+    store: &mut Store,
+    git: &dyn GitHost,
+    dir: &Path,
+    options: &Options,
+    task: Option<TaskId>,
+    out: &mut impl Write,
+    err: &mut impl Write,
+) -> Result<u8> {
     let mut backoff = options
         .poll
         .map_or_else(|| Backoff::new(options.target.cap()), Backoff::fixed);
@@ -304,15 +347,15 @@ fn poll(
             Ok(Outcome::Pending) => failures.succeeded(),
             Err(error) => {
                 last_error = format!("{error:#}");
-                if failures.failed(started.elapsed()) {
-                    return gave_up(err, options, &failures, started.elapsed(), &last_error);
+                if failures.failed(clock.elapsed()) {
+                    return gave_up(err, options, &failures, clock.elapsed(), &last_error);
                 }
             }
         }
-        let remaining = options.timeout.saturating_sub(started.elapsed());
+        let remaining = options.timeout.saturating_sub(clock.elapsed());
         if remaining.is_zero() {
             if failures.is_failing() {
-                return gave_up(err, options, &failures, started.elapsed(), &last_error);
+                return gave_up(err, options, &failures, clock.elapsed(), &last_error);
             }
             writeln!(
                 err,
@@ -322,7 +365,7 @@ fn poll(
             )?;
             return Ok(EXIT_TIMEOUT);
         }
-        std::thread::sleep(backoff.next_delay().min(remaining));
+        clock.sleep(backoff.next_delay().min(remaining));
     }
 }
 
@@ -611,6 +654,21 @@ mod tests {
         }
     }
 
+    #[derive(Debug, Default)]
+    struct FakeClock {
+        now: Duration,
+    }
+
+    impl Clock for FakeClock {
+        fn elapsed(&self) -> Duration {
+            self.now
+        }
+
+        fn sleep(&mut self, delay: Duration) {
+            self.now += delay;
+        }
+    }
+
     #[test]
     fn a_success_between_failures_starts_the_failure_window_over() {
         let git = Flapping::default();
@@ -621,7 +679,9 @@ mod tests {
         };
         let mut store = Store::open_in_memory().unwrap();
         let (mut out, mut err) = (Vec::new(), Vec::new());
-        let code = run(
+        let mut clock = FakeClock::default();
+        let code = poll_with(
+            &mut clock,
             &mut store,
             &git,
             Path::new("."),
