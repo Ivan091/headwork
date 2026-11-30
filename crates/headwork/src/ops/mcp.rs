@@ -564,6 +564,17 @@ const TOOLS: &[ToolDef] = &[
         schema: || object(json!({ "id": { "type": "integer" } }), &["id"]),
     },
     ToolDef {
+        name: "backlog_integrate",
+        description: concat!(
+            "Ship an integration epic now: add its integration child on the stages done so far and move the epic's open ",
+            "children (backlog or blocked) to a new follow-up epic, dependencies kept, so a feature ships in parts. Refused ",
+            "while a stage is in progress, an explorer is live, the epic has its integration child already or no stage is ",
+            "done. Exports `backlog.md`.",
+        ),
+        roles: ORCHESTRATOR,
+        schema: || object(json!({ "epic": { "type": "integer" } }), &["epic"]),
+    },
+    ToolDef {
         name: "backlog_cancel",
         description: concat!(
             "Cancel a backlog item the user no longer wants, relaying the user's reason, and export `backlog.md`. Refused for a ",
@@ -842,6 +853,7 @@ const TOOLS: &[ToolDef] = &[
                     "due": { "type": "string", "description": "YYYY-MM-DD, or `none` to clear it." },
                     "append": { "type": "string", "description": "A note line to add." },
                     "night_ok": { "type": "boolean", "description": "Put the item on the night list (true) or take it off (false)." },
+                    "parent": { "type": "integer", "description": "Make the item a child of this epic; 0 takes it out of its epic." },
                 }),
                 &["id"],
             )
@@ -2123,6 +2135,13 @@ impl<'a> Server<'a> {
                 &self.env,
                 backlog_id(args)?,
             )?),
+            "backlog_integrate" => to_text(&super::epic::integrate_now(
+                self.store,
+                &self.env,
+                args.get("epic")
+                    .and_then(Value::as_i64)
+                    .context("`epic` is an epic's id")?,
+            )?),
             "backlog_later" => to_text(&super::backlog::later(
                 self.store,
                 &self.env,
@@ -2269,6 +2288,10 @@ impl<'a> Server<'a> {
             added: None,
             plan: headwork_store::ItemPlan::default(),
             night_ok: args.get("night_ok").and_then(Value::as_bool),
+            parent: args
+                .get("parent")
+                .and_then(Value::as_i64)
+                .map(|epic| (epic != 0).then_some(epic)),
         };
         to_text(&super::backlog::edit(
             self.store,

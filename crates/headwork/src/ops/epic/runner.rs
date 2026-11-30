@@ -173,12 +173,12 @@ fn run_epic(
 ) -> Result<()> {
     let config = env.config;
     reconcile(store, env, epic.id, failed)?;
-    let takes = ProjectName::new(epic.draft.project.as_str())
+    let project = ProjectName::new(epic.draft.project.as_str())
         .ok()
-        .and_then(|name| config.project(&name))
-        .is_some_and(takes_integration);
+        .and_then(|name| config.project(&name));
+    let takes = project.is_some_and(takes_integration);
     let integration = becomes_integration(&IntegrationFacts {
-        config_on: config.epics.integration,
+        config_on: config.epics.integration_for(project),
         takes,
         progress: BranchProgress::of(
             store.epic_branch(epic.id)?.is_some(),
@@ -190,7 +190,7 @@ fn run_epic(
             child_skip(config, &epic.draft.project, project, kind)
         })?;
         let limits = EpicLimits {
-            max_parallel: config.epics.max_parallel,
+            max_parallel: config.epics.max_parallel_for(project),
             max_replans: config.epics.max_replans,
             room: state.room,
         };
@@ -320,7 +320,11 @@ fn finish_integrated(store: &mut Store, env: &Env<'_>, epic: &BacklogItem) -> Re
 /// # Errors
 ///
 /// Fails when the project is not one headwork runs, or the fetch, the default branch lookup, the push or the store fails.
-fn ensure_epic_branch(store: &mut Store, env: &Env<'_>, epic: &BacklogItem) -> Result<EpicBranch> {
+pub(crate) fn ensure_epic_branch(
+    store: &mut Store,
+    env: &Env<'_>,
+    epic: &BacklogItem,
+) -> Result<EpicBranch> {
     if let Some(row) = store.epic_branch(epic.id)? {
         return Ok(row);
     }
@@ -443,7 +447,11 @@ fn start_child(
     out: &mut Vec<Pumped>,
     failed: &mut bool,
 ) -> Result<bool> {
-    let max_parallel = env.config.epics.max_parallel;
+    let max_parallel = env.config.epics.max_parallel_for(
+        ProjectName::new(epic.draft.project.as_str())
+            .ok()
+            .and_then(|name| env.config.project(&name)),
+    );
     let claim = match &early_on {
         None => store.claim_epic_child(id, max_parallel, env.actor)?,
         Some((dep, _)) => store.claim_epic_child_early(id, *dep, max_parallel, env.actor)?,
@@ -1061,12 +1069,7 @@ fn prepare(
     let part = part_start(store, epic, child, explore, early)?;
     if let (Some(part), Some(row)) = (&part, store.epic_branch(epic.id)?) {
         if row.integration_item == Some(child.id) {
-            request.review = review_from_number(env.config.epics.integration_review)
-                .map_err(|level| anyhow!("[epics] integration_review {level} is not 1 or 2"))?;
-            request.decision = Some(FlagDecision {
-                decided_by: DecidedBy::Judged,
-                reason: INTEGRATION_REVIEW_REASON.to_owned(),
-            });
+            set_integration_review(env, &mut request)?;
         } else {
             let early_on = part.dep_item.map(|dep| (dep, part.branch.as_str()));
             brief = format!(
@@ -1084,9 +1087,20 @@ fn prepare(
     })
 }
 
+/// Gives the integration child's request its own review level and flag decision.
+pub(crate) fn set_integration_review(env: &Env<'_>, request: &mut TaskRequest) -> Result<()> {
+    request.review = review_from_number(env.config.epics.integration_review)
+        .map_err(|level| anyhow!("[epics] integration_review {level} is not 1 or 2"))?;
+    request.decision = Some(FlagDecision {
+        decided_by: DecidedBy::Judged,
+        reason: INTEGRATION_REVIEW_REASON.to_owned(),
+    });
+    Ok(())
+}
+
 /// Where the part `child` of `epic` starts, when the epic has an integration branch and the child is not `explore`: the
 /// epic branch, or the branch of the dependency it starts on early (`early`).
-fn part_start(
+pub(crate) fn part_start(
     store: &Store,
     epic: &BacklogItem,
     child: &BacklogItem,
@@ -1118,4 +1132,142 @@ fn part_start(
             dep_item: None,
         },
     }))
+}
+
+/// Where a hand start of an epic's child stands: its epic, and the dependency it may start on early.
+#[derive(Debug)]
+pub(crate) struct HandPlan {
+    epic: BacklogItem,
+    /// The dependency item and branch of an early start.
+    pub(crate) early: Option<(i64, String)>,
+}
+
+/// Whether epic `epic` runs on an integration branch: the runner's own test.
+fn is_integration(store: &Store, env: &Env<'_>, epic: &BacklogItem) -> Result<bool> {
+    let project = ProjectName::new(epic.draft.project.as_str())
+        .ok()
+        .and_then(|name| env.config.project(&name));
+    let takes = project.is_some_and(takes_integration);
+    Ok(becomes_integration(&IntegrationFacts {
+        config_on: env.config.epics.integration_for(project),
+        takes,
+        progress: BranchProgress::of(
+            store.epic_branch(epic.id)?.is_some(),
+            store.epic_started_part(epic.id)?,
+        ),
+    }))
+}
+
+/// The plan of starting `item` by hand as a part of its epic, or `None` when it is not one: no epic, an epic that is not in
+/// progress or takes no integration branch, an `explore` kind, a task in the main checkout, or a task of another project
+/// than the epic's. A child blocked on its dependencies plans an early start only when the runner would start it early
+/// (one code-done dependency, the rest done); with any other open dependency it plans nothing and the ordinary guard
+/// refuses the start. Nothing is written.
+///
+/// # Errors
+///
+/// Fails on a store error.
+pub(crate) fn hand_plan(
+    store: &Store,
+    env: &Env<'_>,
+    item: &BacklogItem,
+    request: &TaskRequest,
+) -> Result<Option<HandPlan>> {
+    let Some(epic_id) = item.parent else {
+        return Ok(None);
+    };
+    let epic = store.backlog_item(epic_id)?;
+    let elsewhere = request.project.as_str() != epic.draft.project;
+    if request.kind == EXPLORE_KIND
+        || request.in_main
+        || elsewhere
+        || epic.kind != ItemKind::Epic
+        || epic.draft.status != BacklogStatus::InProgress
+        || !is_integration(store, env, &epic)?
+    {
+        return Ok(None);
+    }
+    let waits = matches!(
+        item.draft.status,
+        BacklogStatus::Blocked(headwork_core::backlog::Block {
+            reason: BlockReason::Depends,
+            ..
+        })
+    );
+    if !waits {
+        return Ok(Some(HandPlan { epic, early: None }));
+    }
+    let facts = store.epic_facts(epic.id, true, |project, kind| {
+        child_skip(env.config, &epic.draft.project, project, kind)
+    })?;
+    let early = facts
+        .children
+        .iter()
+        .find(|child| child.id == item.id)
+        .and_then(|child| headwork_core::backlog::early_ready(child, &facts));
+    Ok(early.map(|early| HandPlan {
+        epic,
+        early: Some(early),
+    }))
+}
+
+/// Where a part started by hand begins: its base, and the `## Branch` section to append to its brief (`None` for the
+/// epic's integration child, whose pull request goes to the default branch).
+#[derive(Debug)]
+pub(crate) struct HandStart {
+    pub(crate) part: PartStart,
+    /// Whether it is the integration child, which gets its own review level.
+    pub(crate) integration: bool,
+    pub(crate) section: Option<String>,
+}
+
+/// Makes sure the epic of `plan` has its branch ([`ensure_epic_branch`]) and works out where `item` starts, as the runner
+/// does for a child of its own.
+///
+/// # Errors
+///
+/// Fails when the branch cannot be made or on a store error.
+pub(crate) fn hand_start(
+    store: &mut Store,
+    env: &Env<'_>,
+    plan: &HandPlan,
+    item: &BacklogItem,
+) -> Result<HandStart> {
+    let row = ensure_epic_branch(store, env, &plan.epic)?;
+    let part = part_start(store, &plan.epic, item, false, plan.early.as_ref())?
+        .ok_or_else(|| anyhow!("epic #{} has no branch", plan.epic.id))?;
+    let section = (row.integration_item != Some(item.id)).then(|| {
+        let early_on = part.dep_item.map(|dep| (dep, part.branch.as_str()));
+        branch_section(&part.branch, &row.branch, early_on)
+    });
+    Ok(HandStart {
+        part,
+        integration: row.integration_item == Some(item.id),
+        section,
+    })
+}
+
+/// The epic an `--after` task and `item` both belong to, when it runs on an integration branch.
+///
+/// # Errors
+///
+/// Fails on a store error.
+pub(crate) fn shared_integration_epic(
+    store: &Store,
+    env: &Env<'_>,
+    item: &BacklogItem,
+    after: TaskId,
+) -> Result<Option<i64>> {
+    let Some(epic_id) = item.parent else {
+        return Ok(None);
+    };
+    let same = store
+        .backlog_items_of_task(after)?
+        .iter()
+        .any(|other| other.parent == Some(epic_id));
+    if !same {
+        return Ok(None);
+    }
+    let epic = store.backlog_item(epic_id)?;
+    Ok(is_integration(store, env, &epic)?.then_some(epic_id))
 }

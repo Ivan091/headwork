@@ -1301,3 +1301,40 @@ connect_within_min = 0
     );
     assert_eq!(config.reviews.connect_within_min, 0, "off");
 }
+
+#[test]
+fn a_project_s_epic_keys_override_the_epics_table_and_a_cap_of_one_turns_integration_off() {
+    let base = machine().projects.values().next().unwrap().clone();
+    let with = |cap: Option<u32>, integration: Option<bool>| {
+        let mut project = base.clone();
+        project.epic_max_parallel = cap;
+        project.epic_integration = integration;
+        project
+    };
+    let mut config = machine();
+    config.epics.max_parallel = 3;
+    for (global, cap, integration, want_cap, want_integration) in [
+        (true, None, None, 3, true),
+        (false, None, None, 3, false),
+        (true, Some(1), None, 1, false),
+        (true, Some(1), Some(true), 1, true),
+        (true, Some(2), None, 2, true),
+        (true, None, Some(false), 3, false),
+        (false, None, Some(true), 3, true),
+    ] {
+        config.epics.integration = global;
+        let project = with(cap, integration);
+        assert_eq!(
+            config.epics.max_parallel_for(Some(&project)),
+            want_cap,
+            "{global} {cap:?} {integration:?}"
+        );
+        assert_eq!(
+            config.epics.integration_for(Some(&project)),
+            want_integration,
+            "{global} {cap:?} {integration:?}"
+        );
+    }
+    config.epics.integration = true;
+    assert!(config.epics.integration_for(None));
+}

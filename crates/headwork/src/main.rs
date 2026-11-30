@@ -773,6 +773,15 @@ enum BacklogAction {
         #[arg(long)]
         json: bool,
     },
+    /// Ship an integration epic now: its integration child starts on the children done so far, and its open children move
+    /// to a new follow-up epic.
+    Integrate {
+        /// The epic's id.
+        epic: i64,
+        /// Print JSON instead of text.
+        #[arg(long)]
+        json: bool,
+    },
     /// Cancel an item that is not wanted any more; kept in the store and not exported. Refused while a live task works
     /// on it: drop the task first.
     Cancel {
@@ -851,6 +860,12 @@ enum BacklogAction {
         /// Put the item on the night list (`on`) or take it off (`off`).
         #[arg(long, value_name = "on|off", value_parser = ["on", "off"])]
         night: Option<String>,
+        /// Make the item a child of epic <ID>.
+        #[arg(long, value_name = "ID", conflicts_with = "no_parent")]
+        parent: Option<i64>,
+        /// Take the item out of its epic.
+        #[arg(long)]
+        no_parent: bool,
         /// Print JSON instead of text.
         #[arg(long)]
         json: bool,
@@ -2100,6 +2115,7 @@ fn backlog_command(
         | BacklogAction::Done { .. }
         | BacklogAction::Start { .. }
         | BacklogAction::Later { .. }
+        | BacklogAction::Integrate { .. }
         | BacklogAction::Cancel { .. }
         | BacklogAction::Block { .. }
         | BacklogAction::Unblock { .. }
@@ -2208,6 +2224,10 @@ fn backlog_change_command(
         }
         BacklogAction::Reopen { id, json } => (act(&mut |env| list::reopen(store, env, id))?, json),
         BacklogAction::Later { id, json } => (act(&mut |env| list::later(store, env, id))?, json),
+        BacklogAction::Integrate { epic, json } => (
+            act(&mut |env| headwork::ops::epic::integrate_now(store, env, epic))?,
+            json,
+        ),
         BacklogAction::Edit {
             id,
             text,
@@ -2218,6 +2238,8 @@ fn backlog_change_command(
             due,
             append,
             night,
+            parent,
+            no_parent,
             json,
         } => {
             let edit = headwork_store::BacklogEdit {
@@ -2231,6 +2253,11 @@ fn backlog_change_command(
                 added: None,
                 plan: headwork_store::ItemPlan::default(),
                 night_ok: night.map(|word| word == "on"),
+                parent: if no_parent {
+                    Some(None)
+                } else {
+                    parent.map(Some)
+                },
             };
             (act(&mut |env| list::edit(store, env, id, &edit))?, json)
         }
@@ -2273,6 +2300,7 @@ fn backlog_order_command(
         | BacklogAction::Start { .. }
         | BacklogAction::Analyze { .. }
         | BacklogAction::Later { .. }
+        | BacklogAction::Integrate { .. }
         | BacklogAction::Cancel { .. }
         | BacklogAction::Block { .. }
         | BacklogAction::Unblock { .. }
