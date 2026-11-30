@@ -85,6 +85,7 @@ fn error_reply(line: &str, message: &str) -> Value {
     json!({ "jsonrpc": "2.0", "id": id, "error": { "code": -32603, "message": message } })
 }
 
+#[must_use]
 fn method_of(line: &str) -> Option<String> {
     serde_json::from_str::<Value>(line)
         .ok()?
@@ -93,6 +94,7 @@ fn method_of(line: &str) -> Option<String> {
         .map(str::to_owned)
 }
 
+#[must_use]
 fn listed_names(reply: &str) -> Option<Vec<String>> {
     let reply = serde_json::from_str::<Value>(reply).ok()?;
     let mut names = reply
@@ -129,6 +131,21 @@ impl ToolWatch {
         }
         changed
     }
+}
+
+/// Asks the inner server for its tools through `exchange` and tells whether the names differ from what the client last saw.
+/// A reply that is garbled, an error, or lists no tool counts as no change; only a failing exchange is an error, and the
+/// caller then retires the inner server like any other failed exchange.
+fn probe_changed(
+    watch: &mut ToolWatch,
+    exchange: impl FnOnce(&str, Message) -> Result<Option<String>>,
+) -> Result<bool> {
+    let reply = exchange(PROBE, Message::Request)?;
+    Ok(reply
+        .as_deref()
+        .and_then(listed_names)
+        .filter(|names| !names.is_empty())
+        .is_some_and(|names| watch.called(names)))
 }
 
 const PROBE: &str = r#"{"jsonrpc":"2.0","id":"headwork-probe","method":"tools/list"}"#;
@@ -279,34 +296,37 @@ impl Relay {
             if swapped || kind == Message::Initialize {
                 watch.forget();
             }
-            let mut changed = false;
-            if let Some(reply) = &reply {
-                match method_of(&line).as_deref() {
-                    Some("tools/list") => {
-                        if let Some(names) = listed_names(reply) {
-                            watch.listed(names);
-                        }
-                    }
-                    Some("tools/call") => {
-                        let probe = self
-                            .inner
-                            .as_mut()
-                            .and_then(|inner| {
-                                inner.exchange(PROBE, Message::Request).ok().flatten()
-                            })
-                            .and_then(|probe| listed_names(&probe));
-                        changed = probe.is_some_and(|names| watch.called(names));
-                    }
-                    _ => {}
-                }
+            let method = method_of(&line);
+            if method.as_deref() == Some("tools/list")
+                && let Some(names) = reply.as_deref().and_then(listed_names)
+            {
+                watch.listed(names);
             }
+            let probe = method.as_deref() == Some("tools/call") && reply.is_some();
             if let Some(reply) = reply {
                 writeln!(output, "{reply}").context("writing a response")?;
             }
-            if swapped || changed {
+            if swapped {
                 writeln!(output, "{}", list_changed()).context("writing a notification")?;
             }
             output.flush().context("flushing a response")?;
+            if probe {
+                let changed = self.inner.as_mut().map(|inner| {
+                    probe_changed(&mut watch, |line, kind| inner.exchange(line, kind))
+                });
+                match changed {
+                    Some(Ok(true)) => {
+                        writeln!(output, "{}", list_changed()).context("writing a notification")?;
+                        output.flush().context("flushing a notification")?;
+                    }
+                    Some(Err(_)) => {
+                        if let Some(inner) = self.inner.take() {
+                            inner.retire();
+                        }
+                    }
+                    Some(Ok(false)) | None => {}
+                }
+            }
         }
         if let Some(inner) = self.inner.take() {
             inner.retire();
@@ -406,6 +426,62 @@ mod tests {
         assert!(
             !watch.called(names(&["z"])),
             "a forgotten listing has no baseline"
+        );
+    }
+
+    #[test]
+    #[expect(
+        clippy::unwrap_used,
+        reason = "tests fail loudly on an unexpected error"
+    )]
+    fn the_probe_tells_a_changed_listing_and_survives_bad_replies() {
+        let listing = |names: &str| {
+            Ok(Some(format!(
+                r#"{{"jsonrpc":"2.0","id":"headwork-probe","result":{{"tools":[{names}]}}}}"#
+            )))
+        };
+        let mut watch = ToolWatch::default();
+        watch.listed(vec!["a".to_owned()]);
+        assert!(
+            !probe_changed(&mut watch, |_, _| listing(r#"{"name":"a"}"#)).unwrap(),
+            "same names"
+        );
+        assert!(
+            probe_changed(&mut watch, |_, _| listing(
+                r#"{"name":"a"},{"name":"plan_add"}"#
+            ))
+            .unwrap(),
+            "a new tool"
+        );
+        assert!(
+            !probe_changed(&mut watch, |_, _| listing(
+                r#"{"name":"a"},{"name":"plan_add"}"#
+            ))
+            .unwrap(),
+            "noticed once"
+        );
+        assert!(
+            !probe_changed(&mut watch, |_, _| listing("")).unwrap(),
+            "an empty listing is no change"
+        );
+        assert!(
+            !probe_changed(&mut watch, |_, _| Ok(Some("garbage".to_owned()))).unwrap(),
+            "garbled"
+        );
+        assert!(
+            !probe_changed(&mut watch, |_, _| Ok(Some(
+                r#"{"id":1,"error":{"message":"x"}}"#.to_owned()
+            )))
+            .unwrap(),
+            "an error reply"
+        );
+        assert!(
+            !probe_changed(&mut watch, |_, _| Ok(None)).unwrap(),
+            "no reply"
+        );
+        assert!(
+            probe_changed(&mut watch, |_, _| Err(anyhow!("the server ended"))).is_err(),
+            "a failing exchange is reported so the caller retires the server"
         );
     }
 

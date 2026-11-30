@@ -41,7 +41,10 @@ session's end is never recorded (the tick only cleans it up later).
   modification time, which a copy keeps) with the one the inner server started from; when it changed, it starts a new
   inner server, replays the session's `initialize` handshake, retires the old one (stdin closed, 10 s grace, then
   killed), and after the response sends `notifications/tools/list_changed` so Claude lists the tools again. If the new
-  server does not start, the old one keeps serving. The server now advertises `tools.listChanged`. Every later build
+  server does not start, the old one keeps serving. After each `tools/call` reply the relay also lists the tools once
+  more, privately, and sends `list_changed` when the names differ from what the client last saw (a call such as
+  `analysis_split` gives the session the `plan_*` tools); the probe runs after the reply is written, and a failing probe
+  retires the inner server like any failed exchange. The server now advertises `tools.listChanged`. Every later build
   must keep accepting `mcp --serve`.
 - **The launcher hands its exit to the installed build.** When `claude` exits, the launcher runs
   `headwork exited --session ... --task ... --code ... --launcher-pid ...` from its own path (the installed build) and
@@ -61,7 +64,7 @@ session's end is never recorded (the tick only cleans it up later).
 | The relay process itself | Claude holds it for the session | nothing needed: it only passes lines; the server behind it is replaced |
 | A running launcher's start-up logic (how it started `claude`) | already done | nothing; its exit is handed to the installed build |
 | Plugin files (`hooks.json`, `.mcp.json`, `plugin.json`) | Claude Code reads them at session start | a new session (park and resume restarts every session) |
-| Tool descriptions and schemas | Claude caches them | the relay's `list_changed` makes Claude list them again; if a client ignored it, `/mcp` Reconnect |
+| Tool descriptions and schemas | Claude caches them | the relay's `list_changed` (after a build swap, or after a call that changed the tool names) makes Claude list them again; if a client ignored it, `/mcp` Reconnect |
 | A store migration (0006, task effort, arrived with this install) | a pinned launcher reopens the store with old code when `claude` exits, is refused, and records nothing | a close from outside (orchestrator, `headwork close`) waits for the launcher, then finishes the close itself; a self-close of a pinned session also starts a backup finisher from the new build, and every finisher records the session end its launcher missed. A session that simply exits stays `working` until `headwork close <name>` or the tick |
 
 ## Using it
