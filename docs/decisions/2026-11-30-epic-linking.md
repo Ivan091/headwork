@@ -18,3 +18,10 @@ item had `parent_id` NULL, so `epic_branches` and `task_bases` stayed empty.
 5. **`--after` within an integration epic** is refused with a hint to use `backlog depend`.
 6. Not done: the sync of the epic branch with the default branch for a child with a dependency outside its epic (the
    runner's `sync_epic_branch`); a hand start leaves it to the runner.
+7. **Review round 1.** Leaving an epic, or moving to another, releases the old epic's integration child (the dependency
+   `join` added is removed); the integration and migration children cannot leave. A hand start takes a base only for an
+   epic in progress, a kind and project the runner would start, and not in the main checkout; the integration child gets
+   the runner's own review level (`set_integration_review`). A branch made before a spawn that then fails stays, as after
+   a failed runner start: a retry reuses it. An item that already has a task counts as a started part, so linking it into
+   an epic without a branch leaves the epic a legacy one (no branch), as designed for epics whose parts began before
+   branches existed.

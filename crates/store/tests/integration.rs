@@ -928,3 +928,61 @@ fn a_partial_holder_keeps_the_migration_slot_while_its_migration_is_on_the_epic_
     );
     assert_eq!(slot(&db, clear_ep), None, "the branch adds none");
 }
+
+fn move_parent(
+    db: &mut Store,
+    id: i64,
+    edit: &headwork_store::BacklogEdit,
+) -> Result<(), StoreError> {
+    db.edit_backlog_item(id, edit, Actor::User).map(drop)
+}
+
+fn join(db: &mut Store, id: i64, epic: i64) -> Result<(), StoreError> {
+    let edit = headwork_store::BacklogEdit {
+        parent: Some(Some(epic)),
+        ..headwork_store::BacklogEdit::default()
+    };
+    move_parent(db, id, &edit)
+}
+
+fn leave(db: &mut Store, id: i64) -> Result<(), StoreError> {
+    let edit = headwork_store::BacklogEdit {
+        parent: Some(None),
+        ..headwork_store::BacklogEdit::default()
+    };
+    move_parent(db, id, &edit)
+}
+
+#[test]
+fn an_item_joining_an_epic_is_held_by_its_integration_child_and_released_on_leaving() {
+    let (mut db, _) = store();
+    let (ep, integration) = integration_child(&mut db);
+    let loose = shaped(&mut db, "Loose", &ItemShape::default());
+    join(&mut db, loose, ep).unwrap();
+    assert_eq!(db.backlog_item(integration).unwrap().deps, vec![loose]);
+    leave(&mut db, loose).unwrap();
+    assert_eq!(
+        db.backlog_item(integration).unwrap().deps,
+        Vec::<i64>::new()
+    );
+    assert!(matches!(
+        db.backlog_item(integration).unwrap().draft.status,
+        BacklogStatus::Backlog
+    ));
+}
+
+#[test]
+fn the_integration_child_cannot_leave_its_epic_and_a_moved_child_is_released_from_the_old_one() {
+    let (mut db, _) = store();
+    let (ep, integration) = integration_child(&mut db);
+    let refusal = leave(&mut db, integration).unwrap_err();
+    assert!(refusal.to_string().contains("integration"), "{refusal}");
+    let other = epic(&mut db);
+    let part = child(&mut db, ep, "Part", "code", &[]);
+    join(&mut db, part, other).unwrap();
+    assert_eq!(
+        db.backlog_item(integration).unwrap().deps,
+        Vec::<i64>::new()
+    );
+    assert_eq!(db.backlog_item(part).unwrap().parent, Some(other));
+}
