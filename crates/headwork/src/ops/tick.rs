@@ -25,7 +25,7 @@ use headwork_core::{
     Actor, AskState, FindingId, MachineMode, ProjectName, PullState, SessionState, TaskShape,
     TaskState, Trigger, UnsettledFallback,
 };
-use headwork_store::{IntegrationPart, SessionRow, Store, Task, TaskId};
+use headwork_store::{IntegrationPart, SessionClock, SessionRow, Store, Task, TaskId};
 use serde::Serialize;
 
 use super::close::{RemovalMode, finish, removal_status, remove_worktree, surface_present};
@@ -45,6 +45,10 @@ const CAUSE_CHANGE_QUIET_S: u64 = 1800;
 pub(super) const WORKTREE_TOPIC: &str = "worktree";
 
 /// The topic once its answer was carried out.
+fn stuck_key(session: &str) -> String {
+    format!("stuck:{session}")
+}
+
 const WORKTREE_DONE: &str = "worktree-handled";
 
 /// How long a session whose `claude` left on the exit ladder gets for its launcher to record the exit before the tick
@@ -2062,6 +2066,7 @@ impl<'b> Run<'_, 'b> {
                         let actor = self.actor();
                         self.store.set_session_idle(&session.id, false, actor)?;
                     }
+                    self.hold_stuck(state, id, &session, &clock, idle_free.is_some())?;
                     continue;
                 };
                 let screen = match self
@@ -2094,6 +2099,7 @@ impl<'b> Run<'_, 'b> {
                         let actor = self.actor();
                         self.store.set_session_idle(&session.id, false, actor)?;
                     }
+                    self.hold_stuck(state, id, &session, &clock, idle_free.is_some())?;
                     continue;
                 }
                 let busy = super::waiting::busy_facts(
@@ -2118,6 +2124,42 @@ impl<'b> Run<'_, 'b> {
         }
         self.sweep(FindingId::IdleSlot)?;
         self.sweep(FindingId::Stuck)
+    }
+
+    /// Keeps an open `stuck` finding of this session standing on a look that does not show it stuck (the idle clock
+    /// was reset by `rules-injected`, or the screen changed once): while the session has run no `prompt` and no
+    /// `tool-used` event since the finding was raised and runs no tool now, the finding is raised again through
+    /// `report_stuck`, so it is not cleared, re-told on schedule, and replaced when its cause changes. A session that
+    /// would free its idle slot is not held.
+    fn hold_stuck(
+        &mut self,
+        state: TaskState,
+        id: TaskId,
+        session: &SessionRow,
+        clock: &SessionClock,
+        frees_slot: bool,
+    ) -> Result<()> {
+        if clock.tool_in_flight {
+            return Ok(());
+        }
+        let key = stuck_key(&session.id);
+        if !self
+            .store
+            .open_finding_keys(FindingId::Stuck)?
+            .contains(&key)
+            || self.store.session_moved_since_finding(&key, &session.id)?
+        {
+            return Ok(());
+        }
+        let slots = self.t.slots;
+        let busy =
+            super::waiting::busy_facts(self.store, id, &session.id, session.claude_pid, &|| {
+                slots.processes()
+            })?;
+        if frees_slot && busy.runs_nothing() {
+            return Ok(());
+        }
+        self.report_stuck(state, id, session, busy)
     }
 
     fn many_sessions(&mut self) -> Result<()> {
@@ -2184,7 +2226,7 @@ impl<'b> Run<'_, 'b> {
     ) -> Result<()> {
         let name = self.name(id)?;
         let cause = StuckCause::of(&self.stuck_facts(id, busy, session.claude_pid.is_some())?);
-        let key = format!("stuck:{}", session.id);
+        let key = stuck_key(&session.id);
         let previous = self
             .store
             .finding_detail(&key)?

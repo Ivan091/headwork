@@ -1579,6 +1579,182 @@ fn a_session_with_an_unchanging_screen_is_stuck_on_the_second_look() {
     );
 }
 
+fn stuck_surface(w: &World, session: &str) -> SurfaceId {
+    let (row, _) = w.store.session(session).unwrap().unwrap();
+    SurfaceId(row.host_surface.unwrap())
+}
+
+fn session_event(w: &World, task: &Task, session: &str, kind: &str) {
+    w.store
+        .append_event(
+            Actor::Hook,
+            Some(task.id),
+            Some(session),
+            kind,
+            &serde_json::json!({}),
+        )
+        .unwrap();
+}
+
+#[test]
+fn a_changed_screen_and_a_rules_injected_event_do_not_clear_a_stuck_finding() {
+    let mut w = world();
+    w.limits.stuck_after = 0;
+    let (task, session) = working(&mut w, "sand");
+    let surface = stuck_surface(&w, &session);
+    run_tick(&mut w);
+    run_tick(&mut w);
+    assert_eq!(count(&w, "finding"), 1, "raised once");
+    w.host.set_screen(&surface, "a timer line changed");
+    run_tick(&mut w);
+    session_event(&w, &task, &session, "rules-injected");
+    run_tick(&mut w);
+    run_tick(&mut w);
+    assert_eq!(count(&w, "finding"), 1, "one episode, not a flap");
+    assert_eq!(count(&w, "finding-cleared"), 0, "never cleared");
+    assert_eq!(
+        w.store.open_finding_keys(FindingId::Stuck).unwrap().len(),
+        1,
+        "still open"
+    );
+}
+
+#[test]
+fn a_prompt_or_a_tool_after_a_stuck_finding_clears_it() {
+    for kind in ["prompt", "tool-used"] {
+        let mut w = world();
+        w.limits.stuck_after = 0;
+        let (task, session) = working(&mut w, "sand");
+        let surface = stuck_surface(&w, &session);
+        run_tick(&mut w);
+        run_tick(&mut w);
+        w.host.set_screen(&surface, "it moved");
+        session_event(&w, &task, &session, kind);
+        run_tick(&mut w);
+        assert_eq!(count(&w, "finding-cleared"), 1, "{kind} clears it");
+        run_tick(&mut w);
+        run_tick(&mut w);
+        assert_eq!(
+            count(&w, "finding"),
+            2,
+            "{kind}: a later stall is a new episode"
+        );
+    }
+}
+
+#[test]
+fn a_held_stuck_finding_is_told_again_on_schedule() {
+    let mut w = world();
+    w.limits.stuck_after = 0;
+    let (_, session) = working(&mut w, "sand");
+    let surface = stuck_surface(&w, &session);
+    run_tick(&mut w);
+    run_tick(&mut w);
+    assert_eq!(told(&w, "looks stuck"), 1, "told once");
+    age_findings(&w, 7);
+    w.host.set_screen(&surface, "a timer line changed");
+    run_tick(&mut w);
+    assert_eq!(told(&w, "looks stuck"), 2, "{:?}", w.host.calls());
+    assert!(notified(&w, "Still open: "), "{:?}", w.host.calls());
+}
+
+#[test]
+fn a_held_stuck_finding_takes_a_new_cause_under_the_same_key() {
+    let mut w = world();
+    w.limits.stuck_after = 0;
+    let (task, session) = working(&mut w, "sand");
+    let surface = stuck_surface(&w, &session);
+    run_tick(&mut w);
+    run_tick(&mut w);
+    open_ask(&mut w, &task, &session);
+    w.host.set_screen(&surface, "a timer line changed");
+    run_tick(&mut w);
+    let keys = w.store.open_finding_keys(FindingId::Stuck).unwrap();
+    assert_eq!(keys.len(), 1, "{keys:?}");
+    let detail = w.store.finding_detail(&keys[0]).unwrap().unwrap();
+    assert!(detail.contains("waiting on the user"), "{detail}");
+}
+
+#[test]
+fn a_tool_in_flight_releases_a_held_stuck_finding() {
+    let mut w = world();
+    w.limits.stuck_after = 0;
+    let (_, session) = working(&mut w, "sand");
+    let surface = stuck_surface(&w, &session);
+    run_tick(&mut w);
+    run_tick(&mut w);
+    set_tool_in_flight(&w, &session);
+    w.host.set_screen(&surface, "a timer line changed");
+    run_tick(&mut w);
+    assert_eq!(count(&w, "finding-cleared"), 1, "the session is busy");
+}
+
+#[test]
+fn a_task_that_leaves_the_checked_states_loses_its_held_stuck_finding() {
+    let mut w = world();
+    w.limits.stuck_after = 0;
+    let (task, session) = working(&mut w, "sand");
+    let surface = stuck_surface(&w, &session);
+    run_tick(&mut w);
+    run_tick(&mut w);
+    let db = rusqlite::Connection::open(w.home.store_path()).unwrap();
+    db.execute(
+        "UPDATE tasks SET state = 'needs_user' WHERE id = ?1",
+        [task.id.0],
+    )
+    .unwrap();
+    w.host.set_screen(&surface, "a timer line changed");
+    run_tick(&mut w);
+    assert_eq!(count(&w, "finding-cleared"), 1, "no longer checked");
+}
+
+#[test]
+fn a_stuck_finding_of_another_session_is_not_held_by_this_one() {
+    let mut w = world();
+    w.limits.stuck_after = 0;
+    let (task, session) = working(&mut w, "sand");
+    let surface = stuck_surface(&w, &session);
+    w.store
+        .raise_finding(
+            "stuck:another-session",
+            FindingId::Stuck,
+            Some(task.id),
+            &serde_json::json!({}),
+            Actor::Tick,
+        )
+        .unwrap();
+    run_tick(&mut w);
+    w.host.set_screen(&surface, "a timer line changed");
+    run_tick(&mut w);
+    assert_eq!(count(&w, "finding-cleared"), 1, "the stray key is swept");
+    assert!(
+        w.store
+            .open_finding_keys(FindingId::Stuck)
+            .unwrap()
+            .is_empty(),
+        "nothing is raised for this session on a look that does not show it stuck"
+    );
+}
+
+#[test]
+fn a_session_that_frees_its_idle_slot_is_not_held_as_stuck() {
+    let mut w = world_with(false, 1);
+    let task = merged(&mut w, "sand");
+    let session = w.store.session_of(task.id).unwrap().unwrap().id;
+    w.limits.idle_free_merged = Some(0);
+    w.store
+        .raise_finding(
+            &format!("stuck:{session}"),
+            FindingId::Stuck,
+            Some(task.id),
+            &serde_json::json!({}),
+            Actor::Tick,
+        )
+        .unwrap();
+    run_tick(&mut w);
+    assert_eq!(count(&w, "finding-cleared"), 1, "idle-slot takes over");
+}
+
 fn idle_marked(w: &World, session: &str) -> bool {
     w.store.session_idle_marked(session).unwrap()
 }
