@@ -2021,7 +2021,7 @@ fn a_session_with_its_own_job_is_waiting_not_stalled() {
 }
 
 #[test]
-fn a_session_with_a_running_shell_is_a_background_wait_only_when_its_claude_is_known() {
+fn a_session_with_a_running_shell_and_a_known_claude_is_a_background_wait() {
     let mut w = world();
     w.limits.stuck_after = 0;
     let (_, session) = working(&mut w, "sand");
