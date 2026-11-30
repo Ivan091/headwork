@@ -822,13 +822,37 @@ fn install_with_note() -> Install {
             clone.to_str().unwrap(),
         ],
     );
-    let path = install.home.config_path();
-    let text = std::fs::read_to_string(&path).unwrap().replace(
-        "S:/Code/me-sim/me-sim",
-        &clone.display().to_string().replace('\\', "/"),
-    );
-    std::fs::write(path, text).unwrap();
+    redirect_checkouts(&install, Some(&clone));
     install
+}
+
+fn redirect_checkouts(install: &Install, me_sim: Option<&Path>) {
+    let nowhere = |name: &str| {
+        install
+            .dir
+            .path()
+            .join("no-checkout")
+            .join(name)
+            .display()
+            .to_string()
+            .replace('\\', "/")
+    };
+    let me_sim = me_sim.map_or_else(
+        || nowhere("me-sim"),
+        |path| path.display().to_string().replace('\\', "/"),
+    );
+    let path = install.home.config_path();
+    let text = std::fs::read_to_string(&path)
+        .unwrap()
+        .replace(
+            "main = \"S:/Code/me-sim/me-sim\"",
+            &format!("main = \"{me_sim}\""),
+        )
+        .replace(
+            "main = \"S:/Code/me-studio/me-studio\"",
+            &format!("main = \"{}\"", nowhere("me-studio")),
+        );
+    std::fs::write(path, text).unwrap();
 }
 
 #[test]
@@ -865,6 +889,7 @@ fn doctor_warns_while_a_migration_note_waits_and_is_quiet_once_it_is_applied() {
 #[test]
 fn doctor_finds_no_pending_note_without_a_repository_that_has_an_origin() {
     let install = install();
+    redirect_checkouts(&install, None);
     let report = run(&install, &FakeProbe::default());
     assert_eq!(
         status(&report, "migrations-pending"),
