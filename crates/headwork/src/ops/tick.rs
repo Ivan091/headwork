@@ -19,11 +19,11 @@ use headwork_core::exit::ExitMode;
 use headwork_core::gate::{GateClass, Owner, lasted_minutes};
 use headwork_core::lifecycle::{CloseCause, CloseFacts, MergeSource, PrEnd};
 use headwork_core::slots::WaitFacts;
-use headwork_core::stuck::{ReviewFact, StuckCause, StuckFacts};
+use headwork_core::stuck::{ReviewView, StuckCause, StuckFacts, StuckVerdict};
 use headwork_core::watch::{self, DiskLevel, Limits, MergedSession, Runaway, Stuck};
 use headwork_core::{
-    Actor, AskState, FindingId, MachineMode, ProjectName, PullState, ReviewState, SessionState,
-    TaskShape, TaskState, Trigger, UnsettledFallback,
+    Actor, AskState, FindingId, MachineMode, ProjectName, PullState, SessionState, TaskShape,
+    TaskState, Trigger, UnsettledFallback,
 };
 use headwork_store::{IntegrationPart, SessionRow, Store, Task, TaskId};
 use serde::Serialize;
@@ -2101,7 +2101,7 @@ impl<'b> Run<'_, 'b> {
                     &procs,
                 )?;
                 if idle_free.is_none() {
-                    self.report_stuck(state, id, &session, clock.idle_age_s, busy)?;
+                    self.report_stuck(state, id, &session, busy)?;
                     continue;
                 }
                 if busy.runs_nothing() {
@@ -2109,7 +2109,7 @@ impl<'b> Run<'_, 'b> {
                 } else {
                     let actor = self.actor();
                     self.store.set_session_idle(&session.id, false, actor)?;
-                    self.report_stuck(state, id, &session, clock.idle_age_s, busy)?;
+                    self.report_stuck(state, id, &session, busy)?;
                 }
             }
         }
@@ -2135,46 +2135,34 @@ impl<'b> Run<'_, 'b> {
         self.sweep(FindingId::ManySessions)
     }
 
-    fn stuck_facts(&self, id: TaskId, busy: WaitFacts) -> Result<StuckFacts> {
+    fn stuck_facts(&self, id: TaskId, busy: WaitFacts, claude_known: bool) -> Result<StuckFacts> {
         let task = self.store.task(id)?;
-        let prs = self.store.recorded_prs(id)?;
-        let merged_pr = prs
+        let merged_pr = self
+            .store
+            .recorded_prs(id)?
             .iter()
             .rev()
             .find(|pr| pr.state == PullState::Merged.as_str())
             .map(|pr| pr.number);
-        let reviewer = self.store.open_review_of_part(id)?;
-        let review = if let Some(review) = reviewer {
-            (review.state == ReviewState::Delivered)
-                .then_some(ReviewFact::ReviewerWaitsOnLead(review.id))
-        } else {
-            self.store
+        let review = match self.store.open_review_of_part(id)? {
+            Some(review) => Some((review, true)),
+            None => self
+                .store
                 .reviews_of(id)?
-                .last()
-                .and_then(|review| match review.state {
-                    ReviewState::Requested if review.part_id.is_none() => {
-                        Some(ReviewFact::NeverStarted(review.id))
-                    }
-                    ReviewState::Delivered => Some(ReviewFact::FindingsWaitOnLead(review.id)),
-                    ReviewState::Done if merged_pr.is_none() => {
-                        Some(ReviewFact::Finished(review.id))
-                    }
-                    ReviewState::Failed if merged_pr.is_none() => {
-                        Some(ReviewFact::Failed(review.id))
-                    }
-                    ReviewState::Requested
-                    | ReviewState::Running
-                    | ReviewState::Rechecking
-                    | ReviewState::Asking
-                    | ReviewState::Done
-                    | ReviewState::Failed
-                    | ReviewState::Cancelled => None,
-                })
-        };
+                .pop()
+                .map(|review| (review, false)),
+        }
+        .map(|(review, as_reviewer)| ReviewView {
+            id: review.id,
+            state: review.state,
+            has_part: review.part_id.is_some(),
+            as_reviewer,
+        });
         Ok(StuckFacts {
             open_ask: self.store.open_ask_for_task(id)?,
             own_job: busy.running_job,
-            background_wait: busy.background_work || busy.shell_running,
+            background_wait: busy.background_work || (busy.shell_running && claude_known),
+            live_part: busy.live_part,
             review,
             merged_pr,
             waits_on: self
@@ -2189,38 +2177,49 @@ impl<'b> Run<'_, 'b> {
         state: TaskState,
         id: TaskId,
         session: &SessionRow,
-        idle_s: Option<u64>,
         busy: WaitFacts,
     ) -> Result<()> {
         let name = self.name(id)?;
-        let cause = StuckCause::of(&self.stuck_facts(id, busy)?);
+        let cause = StuckCause::of(&self.stuck_facts(id, busy, session.claude_pid.is_some())?);
         let verdict = cause.verdict();
-        let notice = (!verdict.informational).then(|| {
-            let place = if state == TaskState::Working {
-                String::new()
-            } else {
-                format!(" in {state}")
-            };
-            format!(
-                "{name} looks stuck{place}: {}; next: {}",
-                verdict.cause, verdict.next_action
-            )
-        });
-        self.standing(
-            &format!("stuck:{}:{}", session.id, cause.word()),
+        let place = if state == TaskState::Working {
+            String::new()
+        } else {
+            format!(" in {state}")
+        };
+        let notice = format!("{name} looks stuck{place}: {}", verdict.line());
+        let key = format!("stuck:{}", session.id);
+        let mut detail = serde_json::to_value(&verdict)?;
+        detail["state"] = serde_json::json!(state.as_str());
+        let is_new = self.standing(
+            &key,
             FindingId::Stuck,
             Some(id),
             Status::Standing,
-            &serde_json::json!({
-                "idle_s": idle_s,
-                "state": state.as_str(),
-                "cause": verdict.cause,
-                "next_action": verdict.next_action,
-                "informational": verdict.informational,
-            }),
-            notice.as_deref(),
-        )
-        .map(drop)
+            &detail,
+            (!verdict.informational).then_some(notice.as_str()),
+        )?;
+        if is_new {
+            return Ok(());
+        }
+        let before = self.store.refresh_finding_detail(&key, &detail)?;
+        let changed = before
+            .and_then(|before| serde_json::from_str::<StuckVerdict>(&before).ok())
+            .is_some_and(|before| before.word != verdict.word);
+        let actor = self.actor();
+        if changed && !verdict.informational {
+            self.notify(&notice);
+            self.store
+                .note_finding_told(&key, FindingId::Stuck, Some(id), actor)?;
+        } else if verdict.informational
+            && self.report.host_up
+            && self.retell_due(&key, FindingId::Stuck)?
+        {
+            self.notify(&format!("Still open: {notice}"));
+            self.store
+                .note_finding_told(&key, FindingId::Stuck, Some(id), actor)?;
+        }
+        Ok(())
     }
 
     fn free_idle_slot(

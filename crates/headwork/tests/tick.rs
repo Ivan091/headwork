@@ -1816,6 +1816,105 @@ fn a_stuck_finding_on_a_merged_pull_request_says_to_report_and_close() {
     );
 }
 
+fn stuck_notices(w: &World) -> usize {
+    told(w, "looks stuck")
+}
+
+#[test]
+fn a_changing_cause_keeps_one_finding_and_tells_only_when_it_turns_actionable() {
+    let mut w = world();
+    w.limits.stuck_after = 0;
+    let (task, session) = working(&mut w, "sand");
+    run_tick(&mut w);
+    run_tick(&mut w);
+    assert_eq!(stuck_notices(&w), 1, "nothing pending told");
+    open_ask(&mut w, &task, &session);
+    run_tick(&mut w);
+    assert_eq!(stuck_notices(&w), 1, "an open ask is informational");
+    assert_eq!(count(&w, "finding"), 1, "the same finding");
+    let facts = w.store.digest_findings().unwrap();
+    let why = facts.first().unwrap().why.clone().unwrap();
+    assert!(why.starts_with("waiting on the user: ask "), "{why}");
+    let ask = w.store.open_ask_of(&session).unwrap().unwrap();
+    w.store.answer_ask(ask, "A", Actor::User).unwrap();
+    run_tick(&mut w);
+    assert_eq!(stuck_notices(&w), 2, "told again once it is a stall again");
+    let facts = w.store.digest_findings().unwrap();
+    let why = facts.first().unwrap().why.clone().unwrap();
+    assert_eq!(
+        why, "ended its turn with nothing pending; next: nudge it",
+        "refreshed"
+    );
+}
+
+#[test]
+fn an_informational_stuck_finding_is_told_after_the_retell_hours() {
+    let mut w = world();
+    w.limits.stuck_after = 0;
+    let (task, session) = working(&mut w, "sand");
+    open_ask(&mut w, &task, &session);
+    run_tick(&mut w);
+    run_tick(&mut w);
+    assert_eq!(stuck_notices(&w), 0, "silent at first");
+    age_findings(&w, 7);
+    run_tick(&mut w);
+    assert_eq!(stuck_notices(&w), 1, "told after seven hours");
+    assert!(
+        notified(&w, "Still open: demo-sand"),
+        "{:?}",
+        w.host.calls()
+    );
+    run_tick(&mut w);
+    assert_eq!(stuck_notices(&w), 1, "then quiet for another stretch");
+}
+
+#[test]
+fn a_lead_with_a_live_part_is_waiting_not_stalled() {
+    let mut w = world_extra(false, 10, LEADS);
+    w.limits.stuck_after = 0;
+    let (lead, _) = working(&mut w, "sand");
+    working_part(&mut w, &lead, "part");
+    run_tick(&mut w);
+    let second = run_tick(&mut w);
+    let line = second
+        .lines
+        .iter()
+        .find(|line| line.rule == FindingId::Stuck && line.task.as_deref() == Some("demo-sand"))
+        .unwrap();
+    let detail: serde_json::Value = serde_json::from_str(&line.detail).unwrap();
+    assert_eq!(detail["word"], "live-part", "{detail}");
+    assert!(
+        !notified(&w, "demo-sand looks stuck"),
+        "no notice for the lead"
+    );
+}
+
+#[test]
+fn a_review_requested_and_never_started_is_named_and_told() {
+    let mut w = world();
+    w.limits.stuck_after = 0;
+    let (lead, _) = working(&mut w, "sand");
+    w.store
+        .request_review(
+            lead.id,
+            "code",
+            headwork_core::review::Level::Standard,
+            "",
+            Actor::User,
+        )
+        .unwrap();
+    run_tick(&mut w);
+    run_tick(&mut w);
+    assert!(
+        notified(
+            &w,
+            "was requested and never started; next: start the review or cancel it"
+        ),
+        "{:?}",
+        w.host.calls()
+    );
+}
+
 #[test]
 fn a_state_whose_idle_limit_is_off_gets_the_ordinary_stuck_finding() {
     for review in [false, true] {

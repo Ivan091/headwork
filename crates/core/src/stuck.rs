@@ -1,20 +1,21 @@
 //! The cause of a `stuck` finding and the next action, worked out from facts the tick already has.
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
-/// Where a review stands, seen from the session that is quiet.
+use crate::digest::age;
+use crate::vocabulary::ReviewState;
+
+/// A review as the quiet session sees it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ReviewFact {
-    /// The user asked for it and no reviewer part ever started.
-    NeverStarted(i64),
-    /// The review is the quiet session's own and its findings wait on the answers of the quiet session.
-    FindingsWaitOnLead(i64),
-    /// The quiet session is the reviewer part and the review waits on its implementing lead's answers.
-    ReviewerWaitsOnLead(i64),
-    /// The review finished.
-    Finished(i64),
-    /// The review ended because its reviewer part died.
-    Failed(i64),
+pub struct ReviewView {
+    /// The review's id.
+    pub id: i64,
+    /// Where it is.
+    pub state: ReviewState,
+    /// Whether a reviewer part was ever started.
+    pub has_part: bool,
+    /// Whether the quiet session is the reviewer part, not the implementing lead.
+    pub as_reviewer: bool,
 }
 
 /// What the tick knows about a quiet session.
@@ -26,8 +27,10 @@ pub struct StuckFacts {
     pub own_job: bool,
     /// The session has a background task or a shell of its own that runs.
     pub background_wait: bool,
-    /// The review the task leads or is the reviewer part of.
-    pub review: Option<ReviewFact>,
+    /// The task has a part that is not closed.
+    pub live_part: bool,
+    /// The newest review the task leads, or the open review it is the reviewer part of.
+    pub review: Option<ReviewView>,
     /// A recorded pull request of the task that was merged.
     pub merged_pr: Option<i64>,
     /// The name of the task whose pull request this task still waits to be merged.
@@ -48,8 +51,12 @@ pub enum StuckCause {
     OwnJob,
     /// A background task or shell of the session runs.
     BackgroundWait,
+    /// A part of the task is alive.
+    LivePart,
     /// The reviewer part waits on its lead.
     ReviewerWaitsOnLead(i64),
+    /// A review is under way.
+    ReviewRunning(i64),
     /// A review was requested and never started.
     ReviewNeverStarted(i64),
     /// A review delivered findings that the lead has not answered.
@@ -66,19 +73,30 @@ pub enum StuckCause {
     NothingPending,
 }
 
-/// The cause and the next action of a finding, as stored in its detail.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+/// The cause and the next action of a finding, stored as its detail.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StuckVerdict {
+    /// A short word for the cause.
+    pub word: String,
     /// The cause, one line.
     pub cause: String,
     /// The next action, one line.
     pub next_action: String,
-    /// Whether the finding is only logged and sends no notice.
+    /// Whether the finding only waits and tells nobody until it has stood a long time.
     pub informational: bool,
 }
 
+impl StuckVerdict {
+    /// The cause and the next action in one line.
+    #[must_use]
+    pub fn line(&self) -> String {
+        format!("{}; next: {}", self.cause, self.next_action)
+    }
+}
+
 impl StuckCause {
-    /// Picks the cause in order: an open ask, a job or background wait, the review, the pull request, a dependency.
+    /// Picks the cause in order: an open ask, a job or background wait, the review, a live part, the pull request, a
+    /// dependency.
     #[must_use]
     pub fn of(facts: &StuckFacts) -> Self {
         if let Some((ask, waiting_s)) = facts.open_ask {
@@ -90,13 +108,14 @@ impl StuckCause {
         if facts.background_wait {
             return Self::BackgroundWait;
         }
-        match facts.review {
-            Some(ReviewFact::ReviewerWaitsOnLead(id)) => return Self::ReviewerWaitsOnLead(id),
-            Some(ReviewFact::NeverStarted(id)) => return Self::ReviewNeverStarted(id),
-            Some(ReviewFact::FindingsWaitOnLead(id)) => return Self::ReviewFindingsWait(id),
-            Some(ReviewFact::Finished(id)) => return Self::ReviewFinished(id),
-            Some(ReviewFact::Failed(id)) => return Self::ReviewFailed(id),
-            None => {}
+        if let Some(cause) = facts
+            .review
+            .and_then(|review| Self::of_review(review, facts.merged_pr.is_some()))
+        {
+            return cause;
+        }
+        if facts.live_part {
+            return Self::LivePart;
         }
         if let Some(number) = facts.merged_pr {
             return Self::PrMerged(number);
@@ -107,7 +126,27 @@ impl StuckCause {
         Self::NothingPending
     }
 
-    /// Whether the session waits on something that is not a stall: the finding is logged and tells nobody.
+    fn of_review(review: ReviewView, merged: bool) -> Option<Self> {
+        let id = review.id;
+        if review.as_reviewer {
+            return (review.state == ReviewState::Delivered)
+                .then_some(Self::ReviewerWaitsOnLead(id));
+        }
+        match review.state {
+            ReviewState::Requested if !review.has_part => Some(Self::ReviewNeverStarted(id)),
+            ReviewState::Requested
+            | ReviewState::Running
+            | ReviewState::Rechecking
+            | ReviewState::Asking => Some(Self::ReviewRunning(id)),
+            ReviewState::Delivered => Some(Self::ReviewFindingsWait(id)),
+            ReviewState::Done => (!merged).then_some(Self::ReviewFinished(id)),
+            ReviewState::Failed => (!merged).then_some(Self::ReviewFailed(id)),
+            ReviewState::Cancelled => None,
+        }
+    }
+
+    /// Whether the session waits on something that is not a stall: the finding is logged and tells nobody until it has
+    /// stood for the retell period.
     #[must_use]
     pub const fn informational(&self) -> bool {
         matches!(
@@ -115,18 +154,22 @@ impl StuckCause {
             Self::OpenAsk { .. }
                 | Self::OwnJob
                 | Self::BackgroundWait
+                | Self::LivePart
                 | Self::ReviewerWaitsOnLead(_)
+                | Self::ReviewRunning(_)
         )
     }
 
-    /// A short word for the cause, used in the finding's key.
+    /// A short word for the cause.
     #[must_use]
     pub const fn word(&self) -> &'static str {
         match self {
             Self::OpenAsk { .. } => "open-ask",
             Self::OwnJob => "own-job",
             Self::BackgroundWait => "background-wait",
+            Self::LivePart => "live-part",
             Self::ReviewerWaitsOnLead(_) => "reviewer-waits",
+            Self::ReviewRunning(_) => "review-running",
             Self::ReviewNeverStarted(_) => "review-never-started",
             Self::ReviewFindingsWait(_) => "review-findings",
             Self::ReviewFinished(_) => "review-finished",
@@ -153,9 +196,17 @@ impl StuckCause {
                 "waiting on its own background task or shell".to_owned(),
                 "none: its end wakes the session".to_owned(),
             ),
+            Self::LivePart => (
+                "waiting on a live part".to_owned(),
+                "none: the part's report wakes it".to_owned(),
+            ),
             Self::ReviewerWaitsOnLead(id) => (
                 format!("review {id}: the reviewer waits on its lead's answers"),
                 "none: the implementing lead answers".to_owned(),
+            ),
+            Self::ReviewRunning(id) => (
+                format!("review {id} is under way"),
+                "none: its delivery wakes the lead".to_owned(),
             ),
             Self::ReviewNeverStarted(id) => (
                 format!("review {id} was requested and never started"),
@@ -187,6 +238,7 @@ impl StuckCause {
             ),
         };
         StuckVerdict {
+            word: self.word().to_owned(),
             cause,
             next_action,
             informational: self.informational(),
@@ -194,15 +246,11 @@ impl StuckCause {
     }
 }
 
-fn age(seconds: u64) -> String {
-    if seconds >= 3600 {
-        format!("{} h", seconds / 3600)
-    } else {
-        format!("{} min", seconds / 60)
-    }
-}
-
 #[cfg(test)]
+#[expect(
+    clippy::unwrap_used,
+    reason = "tests fail loudly on an unexpected error"
+)]
 mod tests {
     use super::*;
 
@@ -210,14 +258,30 @@ mod tests {
         StuckCause::of(facts)
     }
 
+    fn lead(state: ReviewState, has_part: bool) -> ReviewView {
+        ReviewView {
+            id: 4,
+            state,
+            has_part,
+            as_reviewer: false,
+        }
+    }
+
+    fn with_review(review: ReviewView, merged_pr: Option<i64>) -> StuckCause {
+        cause(&StuckFacts {
+            review: Some(review),
+            merged_pr,
+            ..StuckFacts::default()
+        })
+    }
+
     #[test]
     fn an_open_ask_is_informational() {
-        let facts = StuckFacts {
+        let got = cause(&StuckFacts {
             open_ask: Some((7, 7 * 3600)),
             own_job: true,
             ..StuckFacts::default()
-        };
-        let got = cause(&facts);
+        });
         assert_eq!(
             got,
             StuckCause::OpenAsk {
@@ -229,7 +293,7 @@ mod tests {
         assert!(got.informational(), "informational");
         assert_eq!(
             got.verdict().cause,
-            "waiting on the user: ask 7, 7 h",
+            "waiting on the user: ask 7, 7h",
             "cause"
         );
     }
@@ -255,22 +319,66 @@ mod tests {
     }
 
     #[test]
-    fn a_reviewer_waiting_on_its_lead_is_informational() {
+    fn a_live_part_is_informational() {
         let got = cause(&StuckFacts {
-            review: Some(ReviewFact::ReviewerWaitsOnLead(4)),
+            live_part: true,
             ..StuckFacts::default()
         });
+        assert_eq!(got, StuckCause::LivePart, "part");
+        assert!(got.informational(), "informational");
+    }
+
+    #[test]
+    fn a_reviewer_waiting_on_its_lead_is_informational() {
+        let got = with_review(
+            ReviewView {
+                id: 4,
+                state: ReviewState::Delivered,
+                has_part: true,
+                as_reviewer: true,
+            },
+            None,
+        );
         assert_eq!(got, StuckCause::ReviewerWaitsOnLead(4), "reviewer");
         assert!(got.informational(), "informational");
     }
 
     #[test]
+    fn a_reviewer_quiet_in_any_other_state_has_nothing_pending() {
+        let got = with_review(
+            ReviewView {
+                id: 4,
+                state: ReviewState::Running,
+                has_part: true,
+                as_reviewer: true,
+            },
+            None,
+        );
+        assert_eq!(got, StuckCause::NothingPending, "a reviewer that stalled");
+    }
+
+    #[test]
+    fn a_review_under_way_is_informational() {
+        for state in [
+            ReviewState::Running,
+            ReviewState::Rechecking,
+            ReviewState::Asking,
+        ] {
+            let got = with_review(lead(state, true), None);
+            assert_eq!(got, StuckCause::ReviewRunning(4), "{state:?}");
+            assert!(got.informational(), "{state:?}");
+        }
+        assert_eq!(
+            with_review(lead(ReviewState::Requested, true), None),
+            StuckCause::ReviewRunning(4),
+            "requested with a part"
+        );
+    }
+
+    #[test]
     fn a_review_never_started_tells_to_start_or_cancel() {
-        let got = cause(&StuckFacts {
-            review: Some(ReviewFact::NeverStarted(9)),
-            ..StuckFacts::default()
-        });
-        assert_eq!(got, StuckCause::ReviewNeverStarted(9), "never started");
+        let got = with_review(lead(ReviewState::Requested, false), None);
+        assert_eq!(got, StuckCause::ReviewNeverStarted(4), "never started");
         assert!(!got.informational(), "actionable");
         assert_eq!(
             got.verdict().next_action,
@@ -281,32 +389,29 @@ mod tests {
 
     #[test]
     fn delivered_findings_wait_on_the_lead() {
-        let got = cause(&StuckFacts {
-            review: Some(ReviewFact::FindingsWaitOnLead(2)),
-            ..StuckFacts::default()
-        });
-        assert_eq!(got, StuckCause::ReviewFindingsWait(2), "findings");
+        let got = with_review(lead(ReviewState::Delivered, true), None);
+        assert_eq!(got, StuckCause::ReviewFindingsWait(4), "findings");
         assert!(!got.informational(), "actionable");
     }
 
     #[test]
     fn a_finished_review_is_actionable() {
-        let got = cause(&StuckFacts {
-            review: Some(ReviewFact::Finished(3)),
-            ..StuckFacts::default()
-        });
-        assert_eq!(got, StuckCause::ReviewFinished(3), "finished");
+        let got = with_review(lead(ReviewState::Done, true), None);
+        assert_eq!(got, StuckCause::ReviewFinished(4), "finished");
         assert!(!got.informational(), "actionable");
     }
 
     #[test]
     fn a_failed_review_is_actionable() {
-        let got = cause(&StuckFacts {
-            review: Some(ReviewFact::Failed(5)),
-            ..StuckFacts::default()
-        });
-        assert_eq!(got, StuckCause::ReviewFailed(5), "failed");
+        let got = with_review(lead(ReviewState::Failed, true), None);
+        assert_eq!(got, StuckCause::ReviewFailed(4), "failed");
         assert!(!got.informational(), "actionable");
+    }
+
+    #[test]
+    fn a_cancelled_review_explains_nothing() {
+        let got = with_review(lead(ReviewState::Cancelled, true), None);
+        assert_eq!(got, StuckCause::NothingPending, "cancelled");
     }
 
     #[test]
@@ -318,6 +423,20 @@ mod tests {
         assert_eq!(got, StuckCause::PrMerged(141), "merged");
         assert_eq!(got.verdict().cause, "PR #141 merged", "cause");
         assert_eq!(got.verdict().next_action, "report and close", "action");
+    }
+
+    #[test]
+    fn a_finished_or_failed_review_gives_way_to_a_merged_pull_request() {
+        for state in [ReviewState::Done, ReviewState::Failed] {
+            let got = with_review(lead(state, true), Some(3));
+            assert_eq!(got, StuckCause::PrMerged(3), "{state:?}");
+        }
+        let got = with_review(lead(ReviewState::Delivered, true), Some(3));
+        assert_eq!(
+            got,
+            StuckCause::ReviewFindingsWait(4),
+            "open findings still win"
+        );
     }
 
     #[test]
@@ -343,12 +462,12 @@ mod tests {
     }
 
     #[test]
-    fn the_review_outranks_a_merged_pull_request() {
-        let got = cause(&StuckFacts {
-            review: Some(ReviewFact::Finished(1)),
-            merged_pr: Some(3),
-            ..StuckFacts::default()
-        });
-        assert_eq!(got, StuckCause::ReviewFinished(1), "review first");
+    fn the_verdict_round_trips_through_json_and_renders_one_line() {
+        let verdict = StuckCause::PrMerged(5).verdict();
+        let text = serde_json::to_string(&verdict).unwrap();
+        let back: StuckVerdict = serde_json::from_str(&text).unwrap();
+        assert_eq!(back, verdict, "round trip");
+        assert_eq!(back.line(), "PR #5 merged; next: report and close", "line");
+        assert_eq!(back.word, "pr-merged", "word");
     }
 }

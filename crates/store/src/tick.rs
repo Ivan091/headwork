@@ -594,6 +594,36 @@ impl Store {
         Ok(inserted > 0)
     }
 
+    /// Sets the detail of the open finding with this key and returns the detail it had when it changed; `None` when it
+    /// did not change or no such finding is open.
+    ///
+    /// # Errors
+    ///
+    /// Returns the SQLite error.
+    pub fn refresh_finding_detail(
+        &self,
+        key: &str,
+        detail: &serde_json::Value,
+    ) -> Result<Option<String>, StoreError> {
+        let before: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT detail FROM findings WHERE key = ?1 AND resolved_at IS NULL",
+                params![key],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let after = serde_json::to_string(detail)?;
+        let Some(before) = before.filter(|before| *before != after) else {
+            return Ok(None);
+        };
+        self.conn.execute(
+            "UPDATE findings SET detail = ?1 WHERE key = ?2 AND resolved_at IS NULL",
+            params![after, key],
+        )?;
+        Ok(Some(before))
+    }
+
     /// Seconds since the user was last told of the open finding with this key: its first sighting or the newest
     /// `finding-told` event, whichever is later. None when no such finding is open.
     ///

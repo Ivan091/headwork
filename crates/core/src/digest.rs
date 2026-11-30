@@ -110,7 +110,7 @@ pub struct FindingFact {
     /// Seconds since it was first seen.
     pub open_s: u64,
     /// The cause and the next action of a `stuck` finding, one line.
-    pub cause: Option<String>,
+    pub why: Option<String>,
 }
 
 /// Who made a decision the digest lists.
@@ -533,7 +533,7 @@ pub fn build(facts: &Facts) -> Digest {
     findings.sort_by_key(|finding| std::cmp::Reverse(finding.open_s));
     lines.extend(findings.into_iter().map(|finding| {
         let why = finding
-            .cause
+            .why
             .as_deref()
             .map_or_else(String::new, |cause| format!(": {cause}"));
         format!(
@@ -1038,13 +1038,13 @@ mod tests {
                 kind: "stuck".into(),
                 task: Some("demo-fix".into()),
                 open_s: 5 * 3600,
-                cause: None,
+                why: None,
             },
             FindingFact {
                 kind: "disk-warn".into(),
                 task: None,
                 open_s: 3600,
-                cause: None,
+                why: None,
             },
         ];
         let digest = build(&facts);
@@ -1096,7 +1096,7 @@ mod tests {
                 kind: (*kind).to_owned(),
                 task: Some("demo-fix".to_owned()),
                 open_s: 120,
-                cause: None,
+                why: None,
             })
             .collect();
         assert_eq!(
@@ -1110,13 +1110,29 @@ mod tests {
     }
 
     #[test]
+    fn a_finding_with_a_cause_lists_it_after_its_age() {
+        let mut facts = facts();
+        facts.findings = vec![FindingFact {
+            kind: "stuck".into(),
+            task: Some("demo-fix".into()),
+            open_s: 5 * 3600,
+            why: Some("PR #7 merged; next: report and close".into()),
+        }];
+        assert_eq!(
+            build(&facts).lines,
+            vec!["finding stuck demo-fix (open 5h): PR #7 merged; next: report and close"],
+            "cause shown"
+        );
+    }
+
+    #[test]
     fn closed_tasks_and_a_merged_idle_finding_show_at_once() {
         let mut facts = facts();
         facts.findings = vec![FindingFact {
             kind: "merged-idle".into(),
             task: Some("demo-fix".into()),
             open_s: 60,
-            cause: None,
+            why: None,
         }];
         facts.closed = vec![
             ClosedFact {

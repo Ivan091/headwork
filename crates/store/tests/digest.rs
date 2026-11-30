@@ -284,3 +284,111 @@ fn closed_for_you_leaves_out_a_close_older_than_a_day_and_keeps_an_orphan_event_
         "the day-old close and the task-less event are out"
     );
 }
+
+#[test]
+fn a_stuck_finding_shows_its_cause_and_next_action_informational_or_not() {
+    let (mut store, config) = store();
+    let task = task(&mut store, &config, "one");
+    for (key, informational) in [("stuck:a", false), ("stuck:b", true)] {
+        let verdict = headwork_core::stuck::StuckVerdict {
+            word: "w".to_owned(),
+            cause: "ended its turn".to_owned(),
+            next_action: "nudge it".to_owned(),
+            informational,
+        };
+        store
+            .raise_finding(
+                key,
+                FindingId::Stuck,
+                Some(task.id),
+                &serde_json::to_value(&verdict).unwrap(),
+                Actor::Tick,
+            )
+            .unwrap();
+    }
+    let findings = store.digest_findings().unwrap();
+    assert_eq!(findings.len(), 2, "both are listed");
+    assert!(
+        findings
+            .iter()
+            .all(|finding| finding.why.as_deref() == Some("ended its turn; next: nudge it")),
+        "{findings:?}"
+    );
+}
+
+#[test]
+fn refreshing_a_finding_detail_returns_the_old_one_only_when_it_changed() {
+    let (mut store, config) = store();
+    let task = task(&mut store, &config, "one");
+    store
+        .raise_finding(
+            "stuck:a",
+            FindingId::Stuck,
+            Some(task.id),
+            &serde_json::json!({ "n": 1 }),
+            Actor::Tick,
+        )
+        .unwrap();
+    assert_eq!(
+        store
+            .refresh_finding_detail("stuck:a", &serde_json::json!({ "n": 1 }))
+            .unwrap(),
+        None,
+        "same"
+    );
+    let old = store
+        .refresh_finding_detail("stuck:a", &serde_json::json!({ "n": 2 }))
+        .unwrap()
+        .unwrap();
+    assert_eq!(old, r#"{"n":1}"#, "changed");
+    assert_eq!(
+        store
+            .refresh_finding_detail("stuck:none", &serde_json::json!({}))
+            .unwrap(),
+        None,
+        "no such finding"
+    );
+}
+
+#[test]
+fn the_open_ask_of_a_task_counts_the_asks_of_its_review_part() {
+    let (mut store, config) = store();
+    let lead = task(&mut store, &config, "lead");
+    let part = task(&mut store, &config, "part");
+    let ask = |store: &mut Store, task: &Task, question: &str| {
+        store
+            .open_ask(
+                &NewAsk {
+                    task_id: Some(task.id),
+                    session_id: None,
+                    kind: AskKind::Question,
+                    question: question.to_owned(),
+                    options: vec!["yes".to_owned()],
+                },
+                Actor::Hook,
+            )
+            .unwrap()
+    };
+    assert_eq!(store.open_ask_for_task(lead.id).unwrap(), None, "none yet");
+    let review = store
+        .request_review(
+            lead.id,
+            "code",
+            headwork_core::review::Level::Standard,
+            "",
+            Actor::User,
+        )
+        .unwrap();
+    store
+        .set_review_target(review.id, Some(part.id), "base", "head", Actor::Tick)
+        .unwrap();
+    let on_part = ask(&mut store, &part, "On the part");
+    let found = store.open_ask_for_task(lead.id).unwrap().unwrap();
+    assert_eq!(found.0, on_part.0, "the part's ask");
+    let own = ask(&mut store, &lead, "On the lead");
+    let found = store.open_ask_for_task(lead.id).unwrap().unwrap();
+    assert_eq!(found.0, on_part.0.min(own.0), "the oldest");
+    store.answer_ask(on_part, "yes", Actor::User).unwrap();
+    store.answer_ask(own, "yes", Actor::User).unwrap();
+    assert_eq!(store.open_ask_for_task(lead.id).unwrap(), None, "answered");
+}
