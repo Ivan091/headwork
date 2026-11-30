@@ -4,6 +4,7 @@
 use serde::Serialize;
 
 use crate::backlog::MoveKind;
+use crate::guard::ask::is_review_header;
 
 /// The state `headwork night on|off` holds until the next `until_hour`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -89,4 +90,68 @@ pub const fn ends_night_approval(kind: MoveKind) -> bool {
         | MoveKind::Unlink
         | MoveKind::Analysis => false,
     }
+}
+
+/// Whether an ask whose first question is headed `header` is batched for the morning: a `Review` ask raised while night
+/// is on.
+///
+/// A batched ask needs no `PushNotification` before it and gets no `ask-stale` reminder until it is released
+/// ([`batch_released`]).
+#[must_use]
+pub fn batches_ask(header: &str, night_on: bool) -> bool {
+    night_on && is_review_header(header)
+}
+
+/// Where night stands for the reminder of a batched ask.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NightPhase {
+    /// Night is on.
+    Active,
+    /// Night is over: its window ended.
+    Over,
+    /// Night was switched off by hand.
+    SwitchedOff,
+}
+
+/// Whether the reminder of a batched ask may start.
+///
+/// It is held while night is on. Night switched off by hand releases it. Once the window is over it is released when the
+/// daily digest push is off (`push_hour` is `None`), when a `digest-pushed` event exists at or after the ask was batched
+/// (the digest that lists the ask has gone out), or when the morning push is no longer due ([`morning_push_due`]).
+#[must_use]
+pub const fn batch_released(
+    night: NightPhase,
+    push_hour: Option<u8>,
+    digest_pushed_since_batch: bool,
+    local_hour: u8,
+    from_hour: u8,
+    until_hour: u8,
+) -> bool {
+    match night {
+        NightPhase::Active => false,
+        NightPhase::SwitchedOff => true,
+        NightPhase::Over => match push_hour {
+            None => true,
+            Some(push) => {
+                digest_pushed_since_batch
+                    || !morning_push_due(push, local_hour, from_hour, until_hour)
+            }
+        },
+    }
+}
+
+/// Whether the morning digest push is still ahead or running now.
+///
+/// `push_hour` is a daytime hour (outside the night window) and the local hour is from `until_hour` up to and including
+/// `push_hour`.
+#[must_use]
+pub const fn morning_push_due(
+    push_hour: u8,
+    local_hour: u8,
+    from_hour: u8,
+    until_hour: u8,
+) -> bool {
+    !in_window(push_hour, from_hour, until_hour)
+        && local_hour >= until_hour
+        && local_hour <= push_hour
 }

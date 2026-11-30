@@ -57,6 +57,18 @@ its transition (`docs/decisions/2026-11-25-worktree-removal-backoff.md`).
 The `ask-push` rule counts a `PushNotification` recorded at `PreToolUse` (event `tool-pre`) only for a short grace
 (`PRE_ONLY_GRACE_SECS`, 5 s: the same batch of tool calls), a completed one (`tool-used`) when it came since the turn's
 prompt and no more than 600 s ago, and an identical re-ask within 120 s of its deny is not logged again.
+An ask whose first question is headed `Review` (`core/src/guard/ask.rs::is_review_header`, the one test for the batching,
+the stored kind and the `ask-review-file` rule, all on the first question only) raised while night is on (`[night]` window or `headwork night on`, `ops/night.rs::status`;
+decision `core/src/night.rs::batches_ask`) is batched: its row gets `batched_at` in the insert (migration 0039; the
+`ask-opened` event says `"batched": true`), `ask-push` does not apply to it, and the tick's `ask-stale` reminder skips it
+while night is on, and once it is not on until night is switched off by hand, `[digest] push` is off, a `digest-pushed`
+event exists at or after `batched_at`, or the morning push is no longer due: `push_hour` is a daytime hour and the local
+hour is from `until_hour` up to and including `push_hour` (`core/src/night.rs::batch_released`, `morning_push_due`).
+So an ask batched after an evening push waits for the next day's push, because `push_hour` is read as the user's
+morning (`docs/decisions/2026-11-29-morning-review-batch.md`). The digest lists it under `Morning review` (`docs/backlog.md`, section
+8). The hook's `tool-used` event of `SendUserFile` carries the `paths` sent (at most 8, 512 characters each), which the
+digest reads as the preview (`$.paths[0]` of the newest such event before the ask, unsafe characters dropped)
+(`docs/decisions/2026-11-29-morning-review-batch.md`).
 `headwork clean` (`ops/clean.rs`, pure decisions in `core/src/clean.rs`; it also sweeps close locks, see above) removes the worktrees of merged (session
 ended) and closed tasks through the project's own `worktree_remove`, and Claude Code agent worktrees inside main
 checkouts (`.claude/worktrees/agent-*`) whose locking agent is gone and whose branch is merged (branch deleted with

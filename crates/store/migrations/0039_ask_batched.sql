@@ -1,0 +1,1 @@
+ALTER TABLE asks ADD COLUMN batched_at TEXT;

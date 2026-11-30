@@ -182,6 +182,19 @@ other machine, if it ever needs the list, reads the file or imports it once; it 
 `ops/digest.rs` gathers the facts; the reads are in `store/src/digest.rs` and touch no network and no process). Empty
 when nothing waits. In order:
 
+0. Above all of them, a `Morning review (N)` heading lists the `Review` asks batched for the morning
+   (`docs/decisions/2026-11-29-morning-review-batch.md`): `<kind> <id> <task>: <first words>; <pull request urls>; preview
+   <path>; on Good: <action> (waiting 8h)`, the line starting with the stored kind (`review`). A Review ask is one whose
+   first question is headed `Review` (any case); a later question headed `Review` does not make it one, for the batching, the
+   stored kind and the `ask-review-file` rule alike. The pull request urls are the task's open ones (`no pull request` when
+   none). The preview is `$.paths[0]` of the newest `SendUserFile` `tool-used` event of the asking session before the ask (at
+   most 8 paths of 512 characters are logged), cut to its first non-empty line without bidirectional overrides, zero-width
+   characters or line separators (`preview none sent` when there is none or nothing visible is left). The action is the label of the option whose first word is `Good` (`Good`,
+   `Good, ...`, `Good: ...`; `Goodbye` and `Goodness` are not), without the word, the list number and the `(Recommended)`
+   mark only (a closing parenthesis of the action stays), cleaned like the preview; `see the question` when no label says more. At most four show, then a
+   `... and N more to review` line; their lines count against the ten of `Needs you` (the heading and its lines take room
+   from the lines below). A batched ask never appears among the plain asks of line 1. `digest --json` carries `morning`
+   and `morning_total`.
 1. `ask <id> <task>: <first words> (waiting 3h)`: asks pending or open, oldest first; an ask of the orchestrator says
    `orchestrator`.
 2. `backlog #<id>: <text, 80 characters> (due D)` or `(from D)`: open items whose due date is today or past, or whose
@@ -1144,6 +1157,10 @@ for the Retry. A move that clears a set flag says so with `night_cleared: true` 
   `unlinked: true`, `linked` (whether the link made again right away took) and `why`;
 - `night-start-failed` (`item`, `error`) when a claimed item could not start and was blocked `task_lost`;
 - `night-switch` (`mode`, `until`) for `headwork night on|off`;
+- A `Review` ask raised while night is on is batched (section 8, `docs/decisions/2026-11-29-morning-review-batch.md`): its
+  `ask-stale` reminder is held while night is on, and once night is not on it is released when night was switched off by hand,
+  when `[digest] push` is off, when a `digest-pushed` event exists at or after its `batched_at`, or when the morning push is
+  no longer due (`push_hour` is a daytime hour and the local hour is from `until_hour` up to and including `push_hour`);
 - `night-error` (`error`) when the pass, or a store write inside it, fails, the same error once until the next error-free pass;
 - `night-ok` after a full pass (the machine `normal`, night on, every candidate tried) with no error that follows a
   `night-error`; a pass that stops early because the machine is not `normal` or night is off proves nothing and logs none.

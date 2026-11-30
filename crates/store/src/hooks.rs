@@ -472,6 +472,19 @@ impl Store {
             .map(AskId))
     }
 
+    /// Whether an ask was batched for the morning.
+    ///
+    /// # Errors
+    ///
+    /// Returns a read error.
+    pub fn ask_batched(&self, ask: AskId) -> Result<bool, StoreError> {
+        Ok(self.conn.query_row(
+            "SELECT batched_at IS NOT NULL FROM asks WHERE id = ?1",
+            params![ask.0],
+            |row| row.get(0),
+        )?)
+    }
+
     /// How many seconds ago the ask was asked.
     ///
     /// # Errors

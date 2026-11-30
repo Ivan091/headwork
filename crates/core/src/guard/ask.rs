@@ -10,6 +10,15 @@ pub const MIN_OPTIONS: usize = 2;
 /// The mark of the recommended option.
 pub const RECOMMENDED: &str = "(recommended)";
 
+/// The header of an ask for the user's review of a result.
+pub const REVIEW_HEADER: &str = "Review";
+
+/// Whether `header` is the header of an ask for the user's review: [`REVIEW_HEADER`], trimmed, in any case.
+#[must_use]
+pub fn is_review_header(header: &str) -> bool {
+    header.trim().eq_ignore_ascii_case(REVIEW_HEADER)
+}
+
 /// Options that mean "needs changes"; the user types changes instead of picking one.
 const CHANGES: &[&str] = &[
     "needs changes",
@@ -89,8 +98,8 @@ pub fn check_ask(questions: &[Question<'_>], facts: AskFacts) -> Decision {
         );
     }
     let review = questions
-        .iter()
-        .any(|question| question.header.trim().eq_ignore_ascii_case("review"));
+        .first()
+        .is_some_and(|question| is_review_header(question.header));
     if review && facts.review_file == Precondition::Missing {
         return Decision::deny(
             RuleId::AskReviewFile,
@@ -112,14 +121,32 @@ pub fn check_ask(questions: &[Question<'_>], facts: AskFacts) -> Decision {
     Decision::Allow
 }
 
-fn means_changes(label: &str) -> bool {
-    let lower = label.to_lowercase().replace(RECOMMENDED, "");
-    let text = lower
+/// A label as the user reads it: without the recommended mark (in any case) and the list number in front.
+#[must_use]
+pub fn plain_label(label: &str) -> String {
+    let marked = label.to_ascii_lowercase().find(RECOMMENDED);
+    let without = marked.map_or_else(
+        || label.to_owned(),
+        |at| {
+            format!(
+                "{}{}",
+                label.get(..at).unwrap_or_default(),
+                label.get(at + RECOMMENDED.len()..).unwrap_or_default()
+            )
+        },
+    );
+    without
         .trim()
         .trim_start_matches(|c: char| {
             c.is_ascii_digit() || c == '.' || c == ')' || c.is_whitespace()
         })
-        .trim();
+        .trim()
+        .to_owned()
+}
+
+fn means_changes(label: &str) -> bool {
+    let plain = plain_label(label).to_lowercase();
+    let text = plain.as_str();
     CHANGES.iter().any(|phrase| {
         text.strip_prefix(phrase)
             .is_some_and(|rest| !rest.starts_with(|c: char| c.is_alphanumeric()))

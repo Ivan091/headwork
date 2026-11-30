@@ -75,7 +75,8 @@ pub use reviews::{
 };
 pub use sessions::{EndedSession, Launched, LivePids, Place};
 pub use tick::{
-    EVENT_FINDING_TOLD, OpenFinding, PrSeen, SessionClock, StoredAsk, TopicAsk, WaitingAsk,
+    BatchedAt, EVENT_FINDING_TOLD, OpenFinding, PrSeen, SessionClock, StoredAsk, TopicAsk,
+    WaitingAsk,
 };
 pub use usage::{
     ByModel, EVENT_HELPER_SESSION, EVENT_USAGE_ROLLED_UP, FileMark, RoleDelegation, RolledUp,

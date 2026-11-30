@@ -17,7 +17,7 @@ use headwork_core::backlog::{
     BacklogActor, BacklogItem, BlockReason, ItemKind, ItemStatus, Target, block_note_from_error,
     item_slug,
 };
-use headwork_core::night::{NightSwitch, night_active};
+use headwork_core::night::{NightPhase, NightSwitch, night_active};
 use headwork_core::{Actor, Config, MachineMode};
 use headwork_store::{BacklogMove, NightClaim, NightState, Store, TaskId};
 use serde::Serialize;
@@ -369,6 +369,22 @@ pub struct NightStatus {
 }
 
 impl NightStatus {
+    /// Where night stands for the reminder of a batched ask.
+    #[must_use]
+    pub fn phase(&self) -> NightPhase {
+        if self.active {
+            NightPhase::Active
+        } else if self
+            .switch
+            .as_ref()
+            .is_some_and(|held| held.mode == NightSwitch::Off)
+        {
+            NightPhase::SwitchedOff
+        } else {
+            NightPhase::Over
+        }
+    }
+
     /// The status as the CLI prints it.
     #[must_use]
     pub fn text(&self) -> String {
