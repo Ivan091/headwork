@@ -2,6 +2,7 @@
 //! with a plain-text question.
 
 use super::Decision;
+use crate::wait::WaitTarget;
 use crate::{Role, RuleId, TaskState};
 
 /// Consecutive blocked stops after which the gate lets a session stop, well under Claude's own limit of 8; the tick is
@@ -44,6 +45,11 @@ pub struct StopFacts<'a> {
     /// The task is a reviewer lead whose review has a ready node and a free parallel slot, or a resolution waiting on its
     /// verdict. It does not hold a lead that waits on its background subagents (`waiting_background`).
     pub reviewer_busy: bool,
+    /// What the task waits on with nothing to wake it: its open pull request, else its open review, else its running
+    /// job.
+    pub waiting_on: Option<WaitTarget>,
+    /// A `headwork wait` of the task is registered and its process still runs.
+    pub wait_running: bool,
     /// The last assistant message of the turn.
     pub last_message: Option<&'a str>,
 }
@@ -79,6 +85,25 @@ pub fn check_stop(facts: &StopFacts<'_>) -> Decision {
             "your review has nodes ready or answers to re-check: call `review_next` or `review_verdict` before you stop",
         );
     }
+    let unwatched = facts.role == Role::Worker
+        && !facts.keep
+        && matches!(
+            facts.task,
+            Some(TaskState::Working | TaskState::InReview | TaskState::Merged)
+        )
+        && !facts.wait_running
+        && !facts.asked
+        && !facts.user_present;
+    if let Some(target) = facts.waiting_on.filter(|_| unwatched) {
+        return Decision::deny(
+            RuleId::StopWaitUnwatched,
+            format!(
+                "you are waiting on {} and nothing will wake you: run `{}` with run_in_background before you stop",
+                target.thing(),
+                target.command()
+            ),
+        );
+    }
     let unfinished = facts.role == Role::Worker
         && !facts.keep
         && facts.task == Some(TaskState::Working)
@@ -86,6 +111,7 @@ pub fn check_stop(facts: &StopFacts<'_>) -> Decision {
         && !facts.messaged
         && !facts.reported
         && !facts.running_job
+        && !facts.wait_running
         && !facts.waiting_background
         && !facts.waiting_part
         && !facts.user_present;

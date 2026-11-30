@@ -3042,3 +3042,44 @@ fn the_morning_list_holds_only_open_batched_asks_of_live_tasks_with_open_prs_and
         "the file sent before the ask, not the one after"
     );
 }
+
+#[test]
+fn a_started_wait_is_live_until_it_ends() {
+    let (mut store, config) = store();
+    let one = create(&mut store, &config, "me-sim", "alpha").id;
+    let other = create(&mut store, &config, "me-sim", "beta").id;
+    let identity = ProcessIdentity {
+        image: "headwork.exe".to_owned(),
+        started: 1000,
+    };
+    let pids = |store: &Store, task| -> Vec<u32> {
+        store
+            .live_wait_records(task)
+            .unwrap()
+            .iter()
+            .map(|record| record.pid)
+            .collect()
+    };
+    store
+        .wait_started(one, None, 41, Some(&identity), "--pr 7 --merged")
+        .unwrap();
+    store.wait_started(one, None, 42, None, "--job 3").unwrap();
+    store
+        .wait_started(other, None, 43, Some(&identity), "--review 1")
+        .unwrap();
+    assert_eq!(pids(&store, one), [41, 42], "both started");
+    let live = store.live_wait_records(one).unwrap();
+    assert_eq!(live[0].identity, Some(identity), "identity kept");
+    assert_eq!(live[1].identity, None, "none when it could not be read");
+    store.wait_ended(one, None, 41, 0).unwrap();
+    assert_eq!(pids(&store, one), [42], "the ended one is gone");
+    assert_eq!(pids(&store, other), [43], "per task");
+    store
+        .wait_started(one, None, 41, None, "--pr 8 --merged")
+        .unwrap();
+    assert_eq!(
+        pids(&store, one),
+        [42, 41],
+        "a later wait with a reused pid counts"
+    );
+}

@@ -27,9 +27,10 @@ use headwork_core::lifecycle::{SessionFacts, Trigger};
 use headwork_core::names::kept_text;
 use headwork_core::night::batches_ask;
 use headwork_core::review::{ParsedCommand, parse_command};
+use headwork_core::wait::WaitTarget;
 use headwork_core::{
-    Actor, AskKind, Config, PermissionMode, ReviewState, Role, RuleId, SessionState, TaskState,
-    is_orchestrator_address,
+    Actor, AskKind, Config, PermissionMode, PullState, ReviewState, Role, RuleId, SessionState,
+    TaskState, is_orchestrator_address,
 };
 use headwork_store::{
     EVENT_DENY, EVENT_PROMPT, EVENT_READDRESSED, EVENT_TOOL, EVENT_TOOL_PRE, EVENT_WOULD_DENY,
@@ -1550,6 +1551,27 @@ fn allowed_patterns(config: &Config, asked: &Value, response: &Value) -> Vec<Str
     allowed
 }
 
+/// What the task waits on with nothing to wake it: its newest open pull request, else the open review it leads that
+/// is running or re-checking, else its running job.
+fn waiting_on(store: &Store, task: &Task) -> Result<Option<WaitTarget>> {
+    let open_pr = store
+        .recorded_prs(task.id)?
+        .into_iter()
+        .rev()
+        .find(|pr| pr.state == PullState::Open.as_str());
+    if let Some(pr) = open_pr {
+        return Ok(Some(WaitTarget::Pr(pr.number)));
+    }
+    let review = store.open_review(task.id)?.filter(|review| {
+        review.task_id == task.id
+            && matches!(review.state, ReviewState::Running | ReviewState::Rechecking)
+    });
+    if let Some(review) = review {
+        return Ok(Some(WaitTarget::Review(review.id)));
+    }
+    Ok(super::jobs::running_job_id(store, task.id)?.map(WaitTarget::Job))
+}
+
 fn stop(store: &Store, call: &Call<'_>) -> Result<HookReply> {
     let turn = store.turn_so_far(&call.session.id)?;
     let transcript_message = if call.text("last_assistant_message").is_none() {
@@ -1600,6 +1622,17 @@ fn stop(store: &Store, call: &Call<'_>) -> Result<HookReply> {
                 super::review_loop::reviewer_busy(store, &env, task).unwrap_or(false)
             }
             Some(_) | None => false,
+        },
+        waiting_on: match call.task {
+            Some(task) if task.kind != REVIEW_KIND => waiting_on(store, task)?,
+            Some(_) | None => None,
+        },
+        wait_running: match call.task {
+            Some(task) => store
+                .live_wait_records(task.id)?
+                .iter()
+                .any(super::session_procs::runs),
+            None => false,
         },
         last_message,
     };

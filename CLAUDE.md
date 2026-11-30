@@ -70,6 +70,7 @@ cargo run -p headwork -- park [--deadline S] [--keep-orchestrator]   # recaps, j
 cargo run -p headwork -- resume [--logon] [--wait S]   # after the restart: panes back with their recaps, jobs restarted
 cargo run -p headwork -- gate run cpu|gpu -- <cmd...>   # wait for a machine-wide slot, run the command holding it, exit with its code
 cargo run -p headwork -- gate status [--json]   # each gate class: count, holders (task, command, age, stale), waiters
+cargo run -p headwork -- wait (--pr N --merged | --checks N | --review N | --job N | --task <name> --merged) [--timeout 6h]   # block until the event, exit 0; 1 timeout, 2 cannot tell (docs/operations.md)
 cargo run -p headwork -- jobs              # the registered long-running jobs
 cargo run -p headwork -- job forget <id> --reason "..."   # mark a job over without touching any process
 cargo run -p headwork -- recap <name>      # a task's newest recap

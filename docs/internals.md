@@ -277,3 +277,4 @@ last stage read new lines; `board` and `status` show each task's tokens, a close
 orchestrator has a `usage` tool. `[usage.prices."<model or prefix>"]` (dollars per million tokens) turns them into an
 estimate at API list prices, never a bill. The tick sums rows older than `[usage] keep_days` (90) per day into
 `usage_daily`, and a helper `claude` gets a `--session-id` recorded in a `helper-session` event.
+`headwork wait` (`ops/wait.rs`, pure decisions in `core/src/wait.rs`) logs `wait-started` (pid, process identity, target) and `wait-ended` (pid, code) events for the task in `HEADWORK_TASK`; `Store::live_wait_records` lists the starts with no end. The `Stop` hook turns them and the task's open pull request, running review and running job into `StopFacts.waiting_on` and `wait_running` for `stop-wait-unwatched` (`docs/operations.md`, "Waiting in the background").

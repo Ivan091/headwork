@@ -528,6 +528,8 @@ text_enum!(
         AskReviewFile => "ask-review-file",
         /// A worker stops while working, without asking, reporting or closing.
         StopUnfinished => "stop-unfinished",
+        /// A worker stops while waiting on its pull request, review or job with no `headwork wait` running.
+        StopWaitUnwatched => "stop-wait-unwatched",
         /// A session ends its turn with a plain-text question.
         StopPlainQuestion => "stop-plain-question",
         /// A reviewer lead (a part of kind `review`) edits a file outside the scratchpad, or runs a git write or a build.

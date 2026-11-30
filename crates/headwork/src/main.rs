@@ -42,6 +42,7 @@ use headwork::ops::update::{
     update,
 };
 use headwork::ops::usage::{self, UsageOptions};
+use headwork::ops::wait::Target as WaitTarget;
 use headwork::ops::waiting::LiveSlots;
 use headwork::ops::{Env, host_for};
 use headwork_adapters::disk::SystemDisks;
@@ -390,6 +391,11 @@ enum Command {
         #[command(subcommand)]
         action: GateAction,
     },
+    /// Block until an event happens, so that a background run of it wakes the session that started it: a pull request
+    /// merged, a pull request's checks settled, a review no longer worked, a job over, or every pull request of a task
+    /// merged. Exits 0 when it happened, 1 on timeout, 2 when it cannot tell
+    /// (`docs/operations.md`, "Waiting in the background").
+    Wait(WaitArgs),
     /// Check the install: binary, config, store, host, gh, claude, plugin, hooks, disk. Exits 1 on a problem.
     Doctor {
         /// The Claude config folder.
@@ -1019,6 +1025,62 @@ enum RuleAction {
     },
 }
 
+/// The arguments of `wait`.
+#[derive(Debug, clap::Args)]
+#[command(group(
+    clap::ArgGroup::new("target")
+        .required(true)
+        .multiple(false)
+        .args(["pr", "checks", "review", "job", "task"])
+))]
+struct WaitArgs {
+    /// Wait for this pull request of the repository in the current directory (with `--merged`).
+    #[arg(long, value_name = "N")]
+    pr: Option<i64>,
+    /// Wait until every check of this pull request completed.
+    #[arg(long, value_name = "N")]
+    checks: Option<i64>,
+    /// Wait until this review (by id) is no longer requested, running or rechecking.
+    #[arg(long, value_name = "ID")]
+    review: Option<i64>,
+    /// Wait until this job (by id) is over.
+    #[arg(long, value_name = "ID")]
+    job: Option<i64>,
+    /// Wait for this task, as `<project>-<slug>` or `<project>/<slug>` (with `--merged`).
+    #[arg(long, value_name = "NAME")]
+    task: Option<String>,
+    /// The pull request or task is merged: required with `--pr` and `--task`.
+    #[arg(long)]
+    merged: bool,
+    /// Give up after this long: `90s`, `30m`, `6h` or `1d`.
+    #[arg(long, default_value = "6h", value_parser = headwork_core::wait::parse_timeout)]
+    timeout: std::time::Duration,
+    /// Look every this many milliseconds instead of backing off; for tests.
+    #[arg(long, hide = true)]
+    poll_ms: Option<u64>,
+}
+
+impl WaitArgs {
+    fn target(&self) -> std::result::Result<WaitTarget, &'static str> {
+        match (self.pr, self.checks, self.review, self.job, &self.task) {
+            (Some(number), None, None, None, None) if self.merged => {
+                Ok(WaitTarget::PrMerged(number))
+            }
+            (Some(_), None, None, None, None) => Err("--pr needs --merged"),
+            (None, None, None, None, Some(name)) if self.merged => {
+                Ok(WaitTarget::TaskMerged(name.clone()))
+            }
+            (None, None, None, None, Some(_)) => Err("--task needs --merged"),
+            (None, Some(number), None, None, None) if !self.merged => {
+                Ok(WaitTarget::Checks(number))
+            }
+            (None, None, Some(id), None, None) if !self.merged => Ok(WaitTarget::Review(id)),
+            (None, None, None, Some(id), None) if !self.merged => Ok(WaitTarget::Job(id)),
+            _ => Err("--merged goes only with --pr and --task"),
+        }
+    }
+}
+
 /// The arguments of `spawn`.
 #[derive(Debug, clap::Args)]
 struct SpawnArgs {
@@ -1110,6 +1172,51 @@ fn main() -> ExitCode {
                 return ExitCode::from(2);
             }
             ExitCode::FAILURE
+        }
+    }
+}
+
+fn wait_command(args: &WaitArgs, out: &mut impl Write) -> Result<ExitCode> {
+    use headwork::ops::wait::{self, EXIT_CANNOT_TELL, Options, Registration};
+    let mut err = io::stderr().lock();
+    let target = match args.target() {
+        Ok(target) => target,
+        Err(reason) => {
+            writeln!(err, "headwork wait: {reason}")?;
+            return Ok(ExitCode::from(EXIT_CANNOT_TELL));
+        }
+    };
+    let store = match Home::locate().and_then(|home| home.open_store()) {
+        Ok(store) => store,
+        Err(error) => {
+            writeln!(err, "headwork wait: cannot tell: {error:#}")?;
+            return Ok(ExitCode::from(EXIT_CANNOT_TELL));
+        }
+    };
+    let options = Options {
+        target,
+        timeout: args.timeout,
+        poll: args.poll_ms.map(std::time::Duration::from_millis),
+    };
+    let registration = Registration::from_env(&store);
+    let outcome = std::env::current_dir()
+        .context("reading the current directory")
+        .and_then(|dir| {
+            wait::run(
+                &store,
+                &Gh::default(),
+                &dir,
+                &options,
+                registration.as_ref(),
+                out,
+                &mut err,
+            )
+        });
+    match outcome {
+        Ok(code) => Ok(ExitCode::from(code)),
+        Err(error) => {
+            writeln!(err, "headwork wait: cannot tell: {error:#}")?;
+            Ok(ExitCode::from(EXIT_CANNOT_TELL))
         }
     }
 }
@@ -1217,6 +1324,7 @@ fn run(cli: Cli, out: &mut impl Write) -> Result<ExitCode> {
         }
         Command::Doctor { claude_dir, json } => return doctor_command(claude_dir, json, out),
         Command::Gate { action } => return gate_command(action, out),
+        Command::Wait(args) => return wait_command(&args, out),
         Command::Dash {
             port,
             bind,
@@ -1417,6 +1525,7 @@ fn run(cli: Cli, out: &mut impl Write) -> Result<ExitCode> {
         | Command::Import { .. }
         | Command::Doctor { .. }
         | Command::Gate { .. }
+        | Command::Wait(_)
         | Command::Dash { .. }
         | Command::Flow { .. }
         | Command::Config { .. }

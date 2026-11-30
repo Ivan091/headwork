@@ -31,6 +31,7 @@ is `{dir}`. These rules come with every session; the brief holds only the task.
 - Before an irreversible step (deleting a branch or a ref, a force push, `git reset --hard`, removing files no commit
   holds, rewriting a ledger), make a backup you can restore from, such as a branch or tag on the old commit or a copy
   of the files, and name it in your report. Deleting folders stays the user's.
+- Never end a turn waiting on a PR, review or job without `headwork wait ...` running in the background.
 - Delegate to keep your context small. Hand read-heavy steps (exploring code or logs, builds, tests and the gate
   reporting only failures, routine edits that follow a spec) to a `general-purpose` subagent on Sonnet (leave `model`
   unset). Ask for paths, line numbers and failing test names. Keep design, integration, the user's questions and the

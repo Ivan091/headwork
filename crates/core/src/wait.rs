@@ -1,0 +1,469 @@
+//! What `headwork wait` decides, from the facts the command observed.
+//!
+//! Whether the event a session waits on has happened, how long the command sleeps between looks, and how its timeout
+//! reads. Pure: the binary observes and sleeps.
+
+use std::time::Duration;
+
+use crate::{JobState, PullState, ReviewState, TaskState};
+
+/// First delay after the immediate first look.
+pub const FIRST_DELAY: Duration = Duration::from_secs(10);
+
+/// Longest delay between looks at a target that needs a `gh` call (a pull request or its checks).
+pub const GH_CAP: Duration = Duration::from_secs(120);
+
+/// Longest delay between looks at a target kept in the store (a review, a job, a task).
+pub const STORE_CAP: Duration = Duration::from_secs(60);
+
+/// Consecutive failed `gh` calls after which the command gives up with "cannot tell".
+pub const GH_FAILURE_LIMIT: u32 = 3;
+
+/// What one look at the target found.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Outcome {
+    /// The event happened; the line says what.
+    Holds(String),
+    /// Not yet: look again later.
+    Pending,
+    /// The event can no longer be told, or never could; the reason says why.
+    CannotTell(String),
+}
+
+/// How one check of a pull request stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CheckBucket {
+    /// Passed.
+    Pass,
+    /// Failed or was cancelled.
+    Fail,
+    /// Queued or running.
+    Pending,
+    /// Skipped; counts as settled and not failed.
+    Skipped,
+}
+
+/// One check of a pull request.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CheckFact {
+    /// The check's name.
+    pub name: String,
+    /// Where it stands.
+    pub bucket: CheckBucket,
+}
+
+/// What a session that is about to stop is waiting on, with nothing to wake it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WaitTarget {
+    /// The task's open pull request, by number.
+    Pr(i64),
+    /// An open review the task leads, by id.
+    Review(i64),
+    /// A running job of the task, by id.
+    Job(i64),
+}
+
+impl WaitTarget {
+    /// What it is, for a message: `pull request 157`.
+    #[must_use]
+    pub fn thing(self) -> String {
+        match self {
+            Self::Pr(number) => format!("pull request {number}"),
+            Self::Review(id) => format!("review {id}"),
+            Self::Job(id) => format!("job {id}"),
+        }
+    }
+
+    /// The exact command that wakes the session when the target settles.
+    #[must_use]
+    pub fn command(self) -> String {
+        match self {
+            Self::Pr(number) => format!("headwork wait --pr {number} --merged"),
+            Self::Review(id) => format!("headwork wait --review {id}"),
+            Self::Job(id) => format!("headwork wait --job {id}"),
+        }
+    }
+}
+
+fn closed_unmerged(number: i64) -> Outcome {
+    Outcome::CannotTell(format!("pull request {number} was closed unmerged"))
+}
+
+/// A pull request merged, as `--pr N --merged` reads it.
+#[must_use]
+pub fn pr_merged(number: i64, state: PullState) -> Outcome {
+    match state {
+        PullState::Merged => Outcome::Holds(format!("pull request {number} merged")),
+        PullState::Closed => closed_unmerged(number),
+        PullState::Open => Outcome::Pending,
+    }
+}
+
+/// The checks of a pull request settled, as `--checks N` reads it.
+///
+/// No check reported yet keeps waiting. A pull request that merged or closed before its checks settled ends the wait.
+#[must_use]
+pub fn checks_settled(number: i64, state: PullState, checks: &[CheckFact]) -> Outcome {
+    let settled = !checks.is_empty()
+        && checks
+            .iter()
+            .all(|check| check.bucket != CheckBucket::Pending);
+    if settled {
+        let failed: Vec<&str> = checks
+            .iter()
+            .filter(|check| check.bucket == CheckBucket::Fail)
+            .map(|check| check.name.as_str())
+            .collect();
+        return Outcome::Holds(if failed.is_empty() {
+            "checks passed".to_owned()
+        } else {
+            format!("checks failed: {}", failed.join(", "))
+        });
+    }
+    pr_merged(number, state)
+}
+
+/// A review no longer being worked, as `--review N` reads it; `None` is an unknown id.
+#[must_use]
+pub fn review_settled(id: i64, state: Option<ReviewState>) -> Outcome {
+    match state {
+        None => Outcome::CannotTell(format!("no review {id}")),
+        Some(ReviewState::Requested | ReviewState::Running | ReviewState::Rechecking) => {
+            Outcome::Pending
+        }
+        Some(state) => Outcome::Holds(format!("review {id} is {state}")),
+    }
+}
+
+/// What the binary saw of a job.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct JobFacts {
+    /// The job's state in the store.
+    pub state: JobState,
+    /// Its process still runs as itself (or it has no pid to check).
+    pub alive: bool,
+}
+
+/// A job being over, as `--job N` reads it; `None` is an unknown id.
+#[must_use]
+pub fn job_over(id: i64, job: Option<JobFacts>) -> Outcome {
+    let Some(job) = job else {
+        return Outcome::CannotTell(format!("no job {id}"));
+    };
+    match job.state {
+        JobState::Done | JobState::Failed => Outcome::Holds(format!("job {id} is {}", job.state)),
+        JobState::Running | JobState::Stopping if !job.alive => {
+            Outcome::Holds(format!("job {id} is over: its process ended"))
+        }
+        JobState::Running | JobState::Stopping | JobState::Parked => Outcome::Pending,
+    }
+}
+
+/// What the binary saw of a task.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TaskFacts {
+    /// The task's state.
+    pub state: TaskState,
+    /// The state of each pull request recorded for it.
+    pub prs: Vec<PullState>,
+}
+
+/// A task's pull requests all merged, as `--task <name> --merged` reads it; `None` is an unknown task.
+#[must_use]
+pub fn task_merged(name: &str, task: Option<&TaskFacts>) -> Outcome {
+    let Some(task) = task else {
+        return Outcome::CannotTell(format!("no task {name}"));
+    };
+    if !task.prs.is_empty() && task.prs.iter().all(|state| *state == PullState::Merged) {
+        return Outcome::Holds(format!("task {name}: every pull request merged"));
+    }
+    if task.prs.contains(&PullState::Closed) {
+        return Outcome::CannotTell(format!("task {name} has a pull request closed unmerged"));
+    }
+    if matches!(
+        task.state,
+        TaskState::Closed | TaskState::Dropped | TaskState::Failed
+    ) {
+        return Outcome::CannotTell(format!(
+            "task {name} ended ({}) without every pull request merged",
+            task.state
+        ));
+    }
+    Outcome::Pending
+}
+
+/// The delays between looks: starts at [`FIRST_DELAY`], grows by half each time, stops growing at `cap`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Backoff {
+    next: Duration,
+    cap: Duration,
+}
+
+impl Backoff {
+    /// A schedule that stops growing at `cap`.
+    #[must_use]
+    pub const fn new(cap: Duration) -> Self {
+        Self {
+            next: FIRST_DELAY,
+            cap,
+        }
+    }
+
+    /// A schedule of one fixed delay, for tests that must not wait.
+    #[must_use]
+    pub const fn fixed(delay: Duration) -> Self {
+        Self {
+            next: delay,
+            cap: delay,
+        }
+    }
+
+    /// The delay before the next look; the one after is longer until the cap.
+    pub fn next_delay(&mut self) -> Duration {
+        let now = self.next.min(self.cap);
+        self.next = (now * 3 / 2).min(self.cap);
+        now
+    }
+}
+
+/// Reads a timeout such as `90s`, `30m`, `6h` or `1d`.
+///
+/// # Errors
+///
+/// Returns why the text is not a whole number followed by `s`, `m`, `h` or `d`, or is zero.
+pub fn parse_timeout(text: &str) -> Result<Duration, String> {
+    let text = text.trim();
+    let bad = || format!("`{text}` is not a timeout: use 90s, 30m, 6h or 1d");
+    let unit = text.chars().last().ok_or_else(bad)?;
+    let seconds: u64 = match unit {
+        's' => 1,
+        'm' => 60,
+        'h' => 3600,
+        'd' => 86_400,
+        _ => return Err(bad()),
+    };
+    let amount: u64 = text
+        .get(..text.len() - 1)
+        .and_then(|digits| digits.parse().ok())
+        .ok_or_else(bad)?;
+    match amount.checked_mul(seconds) {
+        Some(0) => Err("the timeout must be above zero".to_owned()),
+        Some(total) => Ok(Duration::from_secs(total)),
+        None => Err(format!("`{text}` is too long a timeout")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn check(name: &str, bucket: CheckBucket) -> CheckFact {
+        CheckFact {
+            name: name.to_owned(),
+            bucket,
+        }
+    }
+
+    fn holds(text: &str) -> Outcome {
+        Outcome::Holds(text.to_owned())
+    }
+
+    fn cannot(text: &str) -> Outcome {
+        Outcome::CannotTell(text.to_owned())
+    }
+
+    #[test]
+    fn a_pull_request_is_waited_on_until_it_merges() {
+        let cases = [
+            (PullState::Open, Outcome::Pending),
+            (PullState::Merged, holds("pull request 7 merged")),
+            (
+                PullState::Closed,
+                cannot("pull request 7 was closed unmerged"),
+            ),
+        ];
+        for (state, expected) in cases {
+            assert_eq!(pr_merged(7, state), expected, "{state}");
+        }
+    }
+
+    #[test]
+    fn checks_settle_with_pass_or_fail_and_no_checks_keep_waiting() {
+        use CheckBucket::{Fail, Pass, Pending, Skipped};
+        let cases = [
+            (PullState::Open, vec![], Outcome::Pending),
+            (
+                PullState::Open,
+                vec![check("a", Pass), check("b", Pending)],
+                Outcome::Pending,
+            ),
+            (
+                PullState::Open,
+                vec![check("a", Pass), check("b", Skipped)],
+                holds("checks passed"),
+            ),
+            (
+                PullState::Open,
+                vec![check("a", Pass), check("b", Fail), check("c", Fail)],
+                holds("checks failed: b, c"),
+            ),
+            (
+                PullState::Merged,
+                vec![check("a", Pending)],
+                holds("pull request 7 merged"),
+            ),
+            (
+                PullState::Closed,
+                vec![],
+                cannot("pull request 7 was closed unmerged"),
+            ),
+            (
+                PullState::Merged,
+                vec![check("a", Fail)],
+                holds("checks failed: a"),
+            ),
+        ];
+        for (state, checks, expected) in cases {
+            assert_eq!(
+                checks_settled(7, state, &checks),
+                expected,
+                "{state} {checks:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_review_is_waited_on_while_requested_running_or_rechecking() {
+        let cases = [
+            (None, cannot("no review 3")),
+            (Some(ReviewState::Requested), Outcome::Pending),
+            (Some(ReviewState::Running), Outcome::Pending),
+            (Some(ReviewState::Rechecking), Outcome::Pending),
+            (Some(ReviewState::Delivered), holds("review 3 is delivered")),
+            (Some(ReviewState::Asking), holds("review 3 is asking")),
+            (Some(ReviewState::Done), holds("review 3 is done")),
+            (Some(ReviewState::Cancelled), holds("review 3 is cancelled")),
+            (Some(ReviewState::Failed), holds("review 3 is failed")),
+        ];
+        for (state, expected) in cases {
+            assert_eq!(review_settled(3, state), expected, "{state:?}");
+        }
+    }
+
+    #[test]
+    fn a_job_is_over_when_finished_or_its_process_is_gone() {
+        let job = |state, alive| Some(JobFacts { state, alive });
+        let ended = holds("job 4 is over: its process ended");
+        let cases = [
+            (None, cannot("no job 4")),
+            (job(JobState::Running, true), Outcome::Pending),
+            (job(JobState::Running, false), ended.clone()),
+            (job(JobState::Stopping, true), Outcome::Pending),
+            (job(JobState::Stopping, false), ended),
+            (job(JobState::Parked, false), Outcome::Pending),
+            (job(JobState::Done, true), holds("job 4 is done")),
+            (job(JobState::Failed, false), holds("job 4 is failed")),
+        ];
+        for (facts, expected) in cases {
+            assert_eq!(job_over(4, facts), expected, "{facts:?}");
+        }
+    }
+
+    #[test]
+    fn a_task_is_waited_on_until_every_pull_request_merged() {
+        use PullState::{Closed, Merged, Open};
+        let task = |state, prs: &[PullState]| {
+            Some(TaskFacts {
+                state,
+                prs: prs.to_vec(),
+            })
+        };
+        let all_merged = holds("task t: every pull request merged");
+        let ended = |state: &str| {
+            cannot(&format!(
+                "task t ended ({state}) without every pull request merged"
+            ))
+        };
+        let cases = [
+            (None, cannot("no task t")),
+            (task(TaskState::InReview, &[]), Outcome::Pending),
+            (task(TaskState::Working, &[Open]), Outcome::Pending),
+            (task(TaskState::InReview, &[Merged, Open]), Outcome::Pending),
+            (
+                task(TaskState::Merged, &[Merged, Merged]),
+                all_merged.clone(),
+            ),
+            (task(TaskState::Closed, &[Merged]), all_merged),
+            (
+                task(TaskState::InReview, &[Merged, Closed]),
+                cannot("task t has a pull request closed unmerged"),
+            ),
+            (task(TaskState::Dropped, &[Open]), ended("dropped")),
+            (task(TaskState::Failed, &[]), ended("failed")),
+            (task(TaskState::Closed, &[]), ended("closed")),
+            (task(TaskState::Interrupted, &[Open]), Outcome::Pending),
+        ];
+        for (facts, expected) in cases {
+            assert_eq!(task_merged("t", facts.as_ref()), expected, "{facts:?}");
+        }
+    }
+
+    #[test]
+    fn the_delays_grow_by_half_up_to_the_cap() {
+        let mut gh = Backoff::new(GH_CAP);
+        let seconds: Vec<u64> = (0..9).map(|_| gh.next_delay().as_secs()).collect();
+        assert_eq!(seconds, [10, 15, 22, 33, 50, 75, 113, 120, 120]);
+        let mut store = Backoff::new(STORE_CAP);
+        let seconds: Vec<u64> = (0..6).map(|_| store.next_delay().as_secs()).collect();
+        assert_eq!(seconds, [10, 15, 22, 33, 50, 60]);
+        let mut fixed = Backoff::fixed(Duration::from_millis(5));
+        assert_eq!(fixed.next_delay(), Duration::from_millis(5));
+        assert_eq!(fixed.next_delay(), Duration::from_millis(5));
+    }
+
+    #[test]
+    fn a_wait_target_names_the_command_that_waits_on_it() {
+        let cases = [
+            (
+                WaitTarget::Pr(157),
+                "pull request 157",
+                "headwork wait --pr 157 --merged",
+            ),
+            (
+                WaitTarget::Review(12),
+                "review 12",
+                "headwork wait --review 12",
+            ),
+            (WaitTarget::Job(4), "job 4", "headwork wait --job 4"),
+        ];
+        for (target, thing, command) in cases {
+            assert_eq!(target.thing(), thing);
+            assert_eq!(target.command(), command);
+        }
+    }
+
+    #[test]
+    fn timeouts_read_seconds_minutes_hours_and_days() {
+        let cases = [
+            ("90s", Some(90)),
+            ("30m", Some(1800)),
+            ("6h", Some(21_600)),
+            ("1d", Some(86_400)),
+            (" 2h ", Some(7200)),
+            ("0s", None),
+            ("", None),
+            ("h", None),
+            ("6", None),
+            ("6x", None),
+            ("-1h", None),
+            ("1.5h", None),
+        ];
+        for (text, expected) in cases {
+            assert_eq!(
+                parse_timeout(text).ok().map(|span| span.as_secs()),
+                expected,
+                "{text:?}"
+            );
+        }
+    }
+}

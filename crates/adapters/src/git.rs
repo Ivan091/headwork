@@ -55,6 +55,12 @@ pub struct PrInfo {
     pub created_at: Option<String>,
 }
 
+/// How one check of a pull request stands, as the host buckets it.
+pub use headwork_core::wait::CheckBucket;
+
+/// One check of a pull request.
+pub use headwork_core::wait::CheckFact as CheckInfo;
+
 /// A git host that knows pull requests.
 pub trait GitHost: fmt::Debug {
     /// The newest pull request whose head is `branch`, looked up from the repository checked out in `dir`.
@@ -74,6 +80,20 @@ pub trait GitHost: fmt::Debug {
     /// pull request: a URL that once named a pull request and no longer resolves is something to look into, not a
     /// pull request that never was.
     fn pr_by_url(&self, url: &str) -> Result<Option<PrInfo>, GitHostError>;
+
+    /// The pull request `number` of the repository checked out in `dir`, as it stands now.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GitHostError`] when the host cannot answer; a number the host does not know is an error too.
+    fn pr_by_number(&self, dir: &Path, number: i64) -> Result<Option<PrInfo>, GitHostError>;
+
+    /// The checks of pull request `number` of the repository checked out in `dir`; empty while none has reported.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GitHostError`] when the host cannot answer.
+    fn pr_checks(&self, dir: &Path, number: i64) -> Result<Vec<CheckInfo>, GitHostError>;
 }
 
 /// The `gh` CLI.
@@ -165,6 +185,24 @@ impl Gh {
     }
 }
 
+impl Gh {
+    fn checks(&self, dir: &Path, number: i64) -> Result<Vec<CheckInfo>, GitHostError> {
+        let number = number.to_string();
+        let args = ["pr", "checks", number.as_str(), "--json", "name,bucket"];
+        let shown = args.join(" ");
+        let mut command = Command::new(&self.program);
+        command.args(args).current_dir(dir);
+        let ran = timed::run(&mut command, GH_TIMEOUT).map_err(|error| match error {
+            TimedError::Start { source, .. } => GitHostError::Run(source),
+            TimedError::TimedOut { .. } => GitHostError::Failed {
+                command: shown.clone(),
+                message: error.to_string(),
+            },
+        })?;
+        interpret_checks(&shown, &ran.stdout, &ran.stderr)
+    }
+}
+
 impl GitHost for Gh {
     fn pr_for_branch(&self, dir: &Path, branch: &str) -> Result<Option<PrInfo>, GitHostError> {
         self.view(Some(dir), branch)
@@ -173,6 +211,62 @@ impl GitHost for Gh {
     fn pr_by_url(&self, url: &str) -> Result<Option<PrInfo>, GitHostError> {
         self.view(None, url)
     }
+
+    fn pr_by_number(&self, dir: &Path, number: i64) -> Result<Option<PrInfo>, GitHostError> {
+        self.view(Some(dir), &number.to_string())
+    }
+
+    fn pr_checks(&self, dir: &Path, number: i64) -> Result<Vec<CheckInfo>, GitHostError> {
+        self.checks(dir, number)
+    }
+}
+
+#[derive(Deserialize)]
+struct RawCheck {
+    name: String,
+    bucket: String,
+}
+
+/// Turns what `gh pr checks --json name,bucket` left into the checks.
+///
+/// `gh` exits non-zero while checks are pending or failed, yet still prints the JSON, so the text decides; a run that
+/// printed none and said no checks were reported is an empty list.
+///
+/// # Errors
+///
+/// Returns [`GitHostError::Failed`] when `gh` printed no JSON and did not say that no check was reported, and
+/// [`GitHostError::Parse`] when its JSON does not read.
+pub fn interpret_checks(
+    shown: &str,
+    stdout: &str,
+    stderr: &str,
+) -> Result<Vec<CheckInfo>, GitHostError> {
+    if stdout.trim().is_empty() {
+        if stderr.contains("no checks reported") {
+            return Ok(Vec::new());
+        }
+        return Err(GitHostError::Failed {
+            command: shown.to_owned(),
+            message: stderr.trim().to_owned(),
+        });
+    }
+    let raw: Vec<RawCheck> =
+        serde_json::from_str(stdout).map_err(|source| GitHostError::Parse {
+            command: shown.to_owned(),
+            source,
+        })?;
+    Ok(raw
+        .into_iter()
+        .map(|check| CheckInfo {
+            bucket: match check.bucket.as_str() {
+                "pass" => CheckBucket::Pass,
+                "fail" | "cancel" => CheckBucket::Fail,
+                "skipping" => CheckBucket::Skipped,
+                _ => CheckBucket::Pending,
+            },
+            name: check.name,
+        })
+        .collect())
 }
 
 /// Whether a failed `gh pr view` said only that the branch has no pull request.
@@ -221,6 +315,7 @@ pub fn repo_of_url(url: &str) -> String {
 #[derive(Debug, Default)]
 pub struct FakeGit {
     prs: RefCell<HashMap<String, PrInfo>>,
+    checks: RefCell<HashMap<i64, Vec<CheckInfo>>>,
 }
 
 impl FakeGit {
@@ -228,6 +323,11 @@ impl FakeGit {
     #[must_use]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Sets the checks of pull request `number`.
+    pub fn set_checks(&self, number: i64, checks: Vec<CheckInfo>) {
+        self.checks.borrow_mut().insert(number, checks);
     }
 
     /// Sets the pull request of a branch.
@@ -243,6 +343,24 @@ impl GitHost for FakeGit {
 
     fn pr_by_url(&self, url: &str) -> Result<Option<PrInfo>, GitHostError> {
         Ok(self.prs.borrow().values().find(|pr| pr.url == url).cloned())
+    }
+
+    fn pr_by_number(&self, _dir: &Path, number: i64) -> Result<Option<PrInfo>, GitHostError> {
+        Ok(self
+            .prs
+            .borrow()
+            .values()
+            .find(|pr| pr.number == number)
+            .cloned())
+    }
+
+    fn pr_checks(&self, _dir: &Path, number: i64) -> Result<Vec<CheckInfo>, GitHostError> {
+        Ok(self
+            .checks
+            .borrow()
+            .get(&number)
+            .cloned()
+            .unwrap_or_default())
     }
 }
 
@@ -291,6 +409,61 @@ mod tests {
             viewed(true, "not json", ""),
             Err(GitHostError::Parse { .. })
         ));
+    }
+
+    #[test]
+    fn gh_checks_read_by_bucket_and_none_reported_is_empty() {
+        let json = r#"[{"name":"a","bucket":"pass"},{"name":"b","bucket":"fail"},{"name":"c","bucket":"pending"},
+            {"name":"d","bucket":"skipping"},{"name":"e","bucket":"cancel"}]"#;
+        let checks = interpret_checks("pr checks 1", json, "").unwrap();
+        let buckets: Vec<CheckBucket> = checks.iter().map(|check| check.bucket).collect();
+        assert_eq!(
+            buckets,
+            [
+                CheckBucket::Pass,
+                CheckBucket::Fail,
+                CheckBucket::Pending,
+                CheckBucket::Skipped,
+                CheckBucket::Fail
+            ]
+        );
+        assert_eq!(
+            interpret_checks("pr checks 1", "", "no checks reported on the 'x' branch").unwrap(),
+            Vec::new()
+        );
+        assert!(matches!(
+            interpret_checks("pr checks 1", "", "HTTP 502"),
+            Err(GitHostError::Failed { .. })
+        ));
+        assert!(matches!(
+            interpret_checks("pr checks 1", "nope", ""),
+            Err(GitHostError::Parse { .. })
+        ));
+    }
+
+    #[test]
+    fn the_fake_host_answers_by_number_and_knows_checks() {
+        let git = FakeGit::new();
+        let pr = PrInfo {
+            repo: "o/r".to_owned(),
+            number: 7,
+            url: URL.to_owned(),
+            state: PrState::Open,
+            created_at: None,
+        };
+        git.set("branch", pr.clone());
+        git.set_checks(
+            7,
+            vec![CheckInfo {
+                name: "gate".to_owned(),
+                bucket: CheckBucket::Pass,
+            }],
+        );
+        let dir = Path::new(".");
+        assert_eq!(git.pr_by_number(dir, 7).unwrap(), Some(pr));
+        assert_eq!(git.pr_by_number(dir, 8).unwrap(), None);
+        assert_eq!(git.pr_checks(dir, 7).unwrap().len(), 1);
+        assert_eq!(git.pr_checks(dir, 8).unwrap(), Vec::new());
     }
 
     #[test]

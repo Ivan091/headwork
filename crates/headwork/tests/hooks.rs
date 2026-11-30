@@ -6944,3 +6944,198 @@ fn a_compact_or_clear_start_skips_the_mcp_probe() {
     let text = context(&w.start());
     assert!(text.contains("NOT reachable"), "startup probes: {text}");
 }
+
+fn open_pr(w: &mut World, number: i64) {
+    w.store
+        .record_pr(
+            w.task.id,
+            &headwork_store::PrSeen {
+                repo: "Ivan091/demo",
+                number,
+                url: &format!("https://github.com/Ivan091/demo/pull/{number}"),
+                state: "open",
+            },
+            Actor::Tick,
+        )
+        .unwrap();
+}
+
+fn running_job(w: &mut World) -> i64 {
+    let argv = vec!["bash".to_owned()];
+    w.store
+        .register_job(
+            &headwork_store::NewJob {
+                task_id: Some(w.task.id),
+                session_id: None,
+                project: "demo",
+                label: "training",
+                park_policy: headwork_core::config::ParkPolicy::Rerun,
+                argv: &argv,
+                cwd: "S:/Code/demo",
+                pid: None,
+                identity: None,
+                checkpoint_path: None,
+                gate: None,
+                restart: false,
+                log_path: "jobs/training.log",
+            },
+            Actor::Worker,
+        )
+        .unwrap()
+}
+
+fn register_own_wait(w: &World) {
+    let pid = std::process::id();
+    w.store
+        .wait_started(
+            w.task.id,
+            Some(&w.session),
+            pid,
+            headwork_adapters::proc::identify(pid).as_ref(),
+            "--pr 157 --merged",
+        )
+        .unwrap();
+}
+
+fn unwatched_stops(w: &World) -> usize {
+    w.denies()
+        .iter()
+        .filter(|(_, rule)| rule == "stop-wait-unwatched")
+        .count()
+}
+
+const NO_PRESENCE: &str = "push_window_secs = 0\nstop_presence_secs = 0";
+
+#[test]
+fn a_task_in_review_stops_only_with_a_live_wait_on_its_pull_request() {
+    let mut w = world(NO_PRESENCE, false);
+    w.start();
+    w.store
+        .transition(
+            w.task.id,
+            &Trigger::ReviewOpened { repo_allowed: true },
+            Actor::Hook,
+        )
+        .unwrap();
+    open_pr(&mut w, 157);
+    let stop = json!({ "last_assistant_message": "The pull request waits for its gate." });
+    w.hook(HookEvent::UserPromptSubmit, &json!({ "prompt": "go" }));
+    w.hook(HookEvent::Stop, &stop);
+    assert_eq!(unwatched_stops(&w), 1, "{:?}", w.denies());
+    let denied = w
+        .events()
+        .into_iter()
+        .find(|event| event.data["rule"] == "stop-wait-unwatched")
+        .unwrap();
+    assert!(
+        denied.data["reason"]
+            .as_str()
+            .unwrap()
+            .contains("`headwork wait --pr 157 --merged`"),
+        "{:?}",
+        denied.data
+    );
+    register_own_wait(&w);
+    w.hook(HookEvent::UserPromptSubmit, &json!({ "prompt": "again" }));
+    w.hook(HookEvent::Stop, &stop);
+    assert_eq!(unwatched_stops(&w), 1, "a live wait excuses the stop");
+    w.store
+        .wait_ended(w.task.id, Some(&w.session), std::process::id(), 0)
+        .unwrap();
+    w.hook(HookEvent::UserPromptSubmit, &json!({ "prompt": "again" }));
+    w.hook(HookEvent::Stop, &stop);
+    assert_eq!(unwatched_stops(&w), 2, "an ended wait does not");
+}
+
+#[test]
+fn a_wait_whose_process_is_gone_or_reused_does_not_excuse_the_stop() {
+    let mut w = world(NO_PRESENCE, false);
+    w.start();
+    w.store
+        .transition(
+            w.task.id,
+            &Trigger::ReviewOpened { repo_allowed: true },
+            Actor::Hook,
+        )
+        .unwrap();
+    open_pr(&mut w, 157);
+    let own = std::process::id();
+    let other = headwork_core::process::ProcessIdentity {
+        image: "not-this-program.exe".to_owned(),
+        started: 1,
+    };
+    w.store
+        .wait_started(w.task.id, None, own, Some(&other), "--pr 157 --merged")
+        .unwrap();
+    w.store
+        .wait_started(
+            w.task.id,
+            None,
+            u32::MAX - 1,
+            Some(&other),
+            "--pr 157 --merged",
+        )
+        .unwrap();
+    w.hook(HookEvent::UserPromptSubmit, &json!({ "prompt": "go" }));
+    w.hook(
+        HookEvent::Stop,
+        &json!({ "last_assistant_message": "Waiting for the gate." }),
+    );
+    assert_eq!(unwatched_stops(&w), 1, "{:?}", w.denies());
+}
+
+#[test]
+fn a_working_task_with_a_running_job_needs_a_wait_to_stop() {
+    let mut w = world(NO_PRESENCE, false);
+    w.start();
+    let job = running_job(&mut w);
+    let stop = json!({ "last_assistant_message": "Training runs." });
+    w.hook(HookEvent::UserPromptSubmit, &json!({ "prompt": "go" }));
+    w.hook(HookEvent::Stop, &stop);
+    let denied = w
+        .events()
+        .into_iter()
+        .find(|event| event.data["rule"] == "stop-wait-unwatched")
+        .unwrap();
+    assert!(
+        denied.data["reason"]
+            .as_str()
+            .unwrap()
+            .contains(&format!("`headwork wait --job {job}`")),
+        "{:?}",
+        denied.data
+    );
+    register_own_wait(&w);
+    w.hook(HookEvent::UserPromptSubmit, &json!({ "prompt": "again" }));
+    w.hook(HookEvent::Stop, &stop);
+    assert_eq!(unwatched_stops(&w), 1, "a live wait excuses it");
+}
+
+#[test]
+fn a_keep_task_a_present_user_or_an_ask_excuse_the_unwatched_stop() {
+    let mut keep = world(NO_PRESENCE, true);
+    keep.start();
+    keep.store
+        .transition(
+            keep.task.id,
+            &Trigger::ReviewOpened { repo_allowed: true },
+            Actor::Hook,
+        )
+        .unwrap();
+    open_pr(&mut keep, 3);
+    keep.hook(HookEvent::UserPromptSubmit, &json!({ "prompt": "go" }));
+    keep.hook(
+        HookEvent::Stop,
+        &json!({ "last_assistant_message": "Waiting." }),
+    );
+    assert_eq!(unwatched_stops(&keep), 0, "a keep task");
+    let mut present = world("", false);
+    present.start();
+    open_pr(&mut present, 3);
+    present.hook(HookEvent::UserPromptSubmit, &json!({ "prompt": "status?" }));
+    present.hook(
+        HookEvent::Stop,
+        &json!({ "last_assistant_message": "The pull request is open." }),
+    );
+    assert_eq!(unwatched_stops(&present), 0, "the user is at the pane");
+}
