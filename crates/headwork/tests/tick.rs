@@ -6051,6 +6051,170 @@ unsettled_timeout_min = 0
             state(&w, &part)
         );
     }
+
+    fn working_lead(w: &mut World) -> Task {
+        let lead = spawn_task(w, "plan");
+        let child = sleeper();
+        let pid = child.id();
+        w.children.push(child);
+        start(w, &lead, pid, pid);
+        w.store.task(lead.id).unwrap()
+    }
+
+    fn requested_review(w: &mut World, lead: &Task, minutes: u32) {
+        w.store
+            .request_review(lead.id, "code", Level::Standard, "", Actor::Hook)
+            .unwrap();
+        age_review(w, minutes);
+    }
+
+    fn record_lead_pr(w: &mut World, lead: &Task, state: &str) {
+        w.store
+            .record_pr(
+                lead.id,
+                &PrSeen {
+                    repo: "acme/demo",
+                    number: 7,
+                    url: "https://github.com/acme/demo/pull/7",
+                    state,
+                },
+                Actor::Worker,
+            )
+            .unwrap();
+    }
+
+    fn finish_review(w: &World, minutes: u32) {
+        sql(
+            w,
+            &format!(
+                "UPDATE reviews SET state = 'done', finished_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-{minutes} minutes')"
+            ),
+        );
+    }
+
+    #[test]
+    fn a_finished_review_whose_part_stays_open_has_it_closed() {
+        let mut w = world_extra(false, 10, REVIEWS);
+        let (lead, review, part) = running_review(&mut w);
+        started_part(&mut w, &part);
+        finish_review(&w, 11);
+        assert_eq!(w.store.live_parts(lead.id).unwrap(), 1, "held before");
+        let report = run_tick(&mut w);
+        assert!(
+            report
+                .lines
+                .iter()
+                .any(|line| line.rule == FindingId::ReviewPartClosed
+                    && line.status == Status::Applied),
+            "{:?}",
+            report.lines
+        );
+        assert_eq!(
+            state(&w, &part),
+            TaskState::Closed,
+            "the part is closed: {:?}",
+            report.lines
+        );
+        assert_eq!(
+            w.store.live_parts(lead.id).unwrap(),
+            0,
+            "the lead is no longer held"
+        );
+        assert_eq!(review_of(&w, &lead).id, review.id);
+    }
+
+    #[test]
+    fn a_review_finished_two_minutes_ago_keeps_its_part() {
+        let mut w = world_extra(false, 10, REVIEWS);
+        let (lead, _, part) = running_review(&mut w);
+        started_part(&mut w, &part);
+        finish_review(&w, 2);
+        let report = run_tick(&mut w);
+        assert!(
+            report
+                .lines
+                .iter()
+                .all(|line| line.rule != FindingId::ReviewPartClosed),
+            "{:?}",
+            report.lines
+        );
+        assert_eq!(state(&w, &part), TaskState::Working, "still working");
+        assert_eq!(w.store.live_parts(lead.id).unwrap(), 1);
+    }
+
+    #[test]
+    fn a_review_requested_long_ago_is_cancelled_when_the_work_merged() {
+        let mut w = world_extra(false, 10, REVIEWS);
+        let lead = working_lead(&mut w);
+        record_lead_pr(&mut w, &lead, "merged");
+        requested_review(&mut w, &lead, 31);
+        let report = run_tick(&mut w);
+        assert_eq!(
+            review_of(&w, &lead).state,
+            ReviewState::Cancelled,
+            "{:?}",
+            report.lines
+        );
+        assert!(
+            report
+                .lines
+                .iter()
+                .any(|line| line.rule == FindingId::ReviewNeverStarted
+                    && line.status == Status::Applied),
+            "{:?}",
+            report.lines
+        );
+    }
+
+    #[test]
+    fn a_review_requested_long_ago_is_started_when_the_pull_request_is_open() {
+        let mut w = world_extra(false, 10, REVIEWS);
+        let lead = working_lead(&mut w);
+        record_lead_pr(&mut w, &lead, "open");
+        requested_review(&mut w, &lead, 31);
+        let report = run_tick(&mut w);
+        let review = review_of(&w, &lead);
+        assert_eq!(review.state, ReviewState::Running, "{:?}", report.lines);
+        assert!(review.part_id.is_some(), "it has a reviewer part");
+        assert!(
+            report
+                .lines
+                .iter()
+                .any(|line| line.rule == FindingId::ReviewNeverStarted
+                    && line.status == Status::Applied),
+            "{:?}",
+            report.lines
+        );
+    }
+
+    #[test]
+    fn a_review_requested_long_ago_is_left_while_the_lead_has_no_pull_request() {
+        let mut w = world_extra(false, 10, REVIEWS);
+        let lead = working_lead(&mut w);
+        requested_review(&mut w, &lead, 31);
+        let report = run_tick(&mut w);
+        assert_eq!(
+            review_of(&w, &lead).state,
+            ReviewState::Requested,
+            "{:?}",
+            report.lines
+        );
+    }
+
+    #[test]
+    fn a_review_requested_five_minutes_ago_is_left_even_with_an_open_pull_request() {
+        let mut w = world_extra(false, 10, REVIEWS);
+        let lead = working_lead(&mut w);
+        record_lead_pr(&mut w, &lead, "open");
+        requested_review(&mut w, &lead, 5);
+        let report = run_tick(&mut w);
+        assert_eq!(
+            review_of(&w, &lead).state,
+            ReviewState::Requested,
+            "{:?}",
+            report.lines
+        );
+    }
 }
 
 #[test]

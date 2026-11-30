@@ -1569,6 +1569,7 @@ impl<'b> Run<'_, 'b> {
             }
         }
         self.asking_reviews(env)?;
+        self.review_leftovers(env)?;
         for review in self.store.failed_reviews()? {
             let lead = self.store.task(review.task_id)?;
             if matches!(
@@ -1596,6 +1597,40 @@ impl<'b> Run<'_, 'b> {
             )?;
         }
         self.sweep(FindingId::ReviewFailed)
+    }
+
+    /// Closes the reviewer parts of finished reviews that did not close themselves, and starts or cancels the reviews left
+    /// `requested` too long, so neither holds the lead's `done` (`review_leftovers`).
+    fn review_leftovers(&mut self, env: &Env<'_>) -> Result<()> {
+        let leftovers = super::review_leftovers::tidy(self.store, env)?;
+        for (id, error) in &leftovers.errors {
+            self.error(&format!("review-leftovers:{id}"), None, error)?;
+        }
+        for closed in leftovers.closed {
+            let text = closed.notice();
+            let detail = serde_json::json!({
+                "review": closed.review.id,
+                "part": closed.part.name.to_string(),
+                "message": text,
+            });
+            self.applied(FindingId::ReviewPartClosed, Some(closed.lead.id), detail)?;
+            self.tell_lead(&closed.lead, &text);
+        }
+        for action in leftovers.unstarted {
+            let text = action.notice();
+            let mut detail = serde_json::json!({ "review": action.review.id, "message": text });
+            match &action.outcome {
+                super::review_leftovers::Unstarted::Started { part } => {
+                    detail["started"] = serde_json::json!(part);
+                }
+                super::review_leftovers::Unstarted::Cancelled { why } => {
+                    detail["cancelled"] = serde_json::json!(why);
+                }
+            }
+            self.applied(FindingId::ReviewNeverStarted, Some(action.lead.id), detail)?;
+            self.tell_lead(&action.lead, &text);
+        }
+        Ok(())
     }
 
     /// Settles every review an older build left in `asking`, on every tick and whatever `[hooks] enforce` says: disputes

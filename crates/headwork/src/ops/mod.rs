@@ -45,6 +45,7 @@ pub mod reload;
 pub mod resume;
 pub mod resume_backlog;
 pub mod review;
+pub mod review_leftovers;
 pub mod review_loop;
 pub mod review_watch;
 pub mod rules;

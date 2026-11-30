@@ -813,6 +813,46 @@ impl Store {
         raws.into_iter().map(into_review).collect()
     }
 
+    /// Every `done` review that finished at least `minutes` ago and whose reviewer part is still open and not parked,
+    /// queued, starting, closing or failed: the part holds its lead's `done` (`lead-parts-live`) until it closes.
+    ///
+    /// # Errors
+    ///
+    /// Returns a read error.
+    pub fn finished_reviews_with_open_part(
+        &self,
+        minutes: u32,
+    ) -> Result<Vec<ReviewRow>, StoreError> {
+        let raws = self
+            .conn
+            .prepare(&format!(
+                "SELECT {REVIEW_COLUMNS} FROM reviews WHERE state = 'done' AND finished_at IS NOT NULL \
+                 AND julianday(finished_at) <= julianday('now', ?1) \
+                 AND part_id IN (SELECT id FROM tasks WHERE state IN \
+                 ('working', 'needs_user', 'interrupted', 'in_review', 'merged', 'dropped')) ORDER BY id"
+            ))?
+            .query_map(params![format!("-{minutes} minutes")], read_review)?
+            .collect::<Result<Vec<_>, _>>()?;
+        raws.into_iter().map(into_review).collect()
+    }
+
+    /// Every review still `requested` with no reviewer part that was requested at least `minutes` ago, oldest first.
+    ///
+    /// # Errors
+    ///
+    /// Returns a read error.
+    pub fn unstarted_reviews(&self, minutes: u32) -> Result<Vec<ReviewRow>, StoreError> {
+        let raws = self
+            .conn
+            .prepare(&format!(
+                "SELECT {REVIEW_COLUMNS} FROM reviews WHERE state = 'requested' AND part_id IS NULL \
+                 AND julianday(requested_at) <= julianday('now', ?1) ORDER BY id"
+            ))?
+            .query_map(params![format!("-{minutes} minutes")], read_review)?
+            .collect::<Result<Vec<_>, _>>()?;
+        raws.into_iter().map(into_review).collect()
+    }
+
     /// Every review that ended `failed`, oldest first.
     ///
     /// # Errors

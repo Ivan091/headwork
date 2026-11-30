@@ -598,6 +598,10 @@ text_enum!(
         /// A disputed finding was settled without the user: kept, or accepted on a citation, by the reviewer, or by the tick in
         /// a review an older build left asking.
         ReviewUnsettled => "review-unsettled",
+        /// A reviewer part still open well after its review finished was closed by the tick, so its lead may finish.
+        ReviewPartClosed => "review-part-closed",
+        /// A review left `requested` with no reviewer part too long was started or cancelled by the tick.
+        ReviewNeverStarted => "review-never-started",
         /// A part is still open while its lead is closed, closing, dropped or failed.
         OrphanPart => "orphan-part",
         /// A part's tab runs outside its lead's workspace (the user moved it).
