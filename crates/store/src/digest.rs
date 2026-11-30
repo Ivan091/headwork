@@ -8,6 +8,7 @@ use headwork_core::digest::{
     AskFact, ClosedFact, DecidedFact, FindingFact, MorningFact, NoteFact, PrFact,
 };
 use headwork_core::kanban::MorningReview;
+use headwork_core::stuck::StuckVerdict;
 use rusqlite::params;
 
 use crate::{Store, StoreError};
@@ -31,14 +32,12 @@ fn age_of(column: &str) -> String {
     format!("{AGE}{column}) AS INTEGER)")
 }
 
-fn cause_of(detail: &str) -> Option<String> {
-    let value: serde_json::Value = serde_json::from_str(detail).ok()?;
-    let field = |key: &str| value.get(key).and_then(serde_json::Value::as_str);
-    Some(format!(
-        "{}; next: {}",
-        field("cause")?,
-        field("next_action")?
-    ))
+fn why_of(kind: &str, detail: &str) -> Option<String> {
+    if kind != FindingId::Stuck.as_str() {
+        return None;
+    }
+    let verdict: StuckVerdict = serde_json::from_str(detail).ok()?;
+    Some(verdict.line())
 }
 
 fn seconds(value: i64) -> u64 {
@@ -178,17 +177,17 @@ impl Store {
         let mut statement = self.conn.prepare(&format!(
             "SELECT f.rule, t.project || '-' || t.slug, {}, f.detail
              FROM findings f LEFT JOIN tasks t ON t.id = f.task_id
-             WHERE f.resolved_at IS NULL AND f.rule <> ?1
-               AND COALESCE(json_extract(f.detail, '$.informational'), 0) = 0 ORDER BY f.id",
+             WHERE f.resolved_at IS NULL AND f.rule <> ?1 ORDER BY f.id",
             age_of("f.first_at")
         ))?;
         let rows = statement.query_map(params![FindingId::MigrationPending.as_str()], |row| {
+            let kind: String = row.get(0)?;
             let detail: String = row.get(3)?;
             Ok(FindingFact {
-                kind: row.get(0)?,
+                why: why_of(&kind, &detail),
+                kind,
                 task: row.get(1)?,
                 open_s: seconds(row.get(2)?),
-                cause: cause_of(&detail),
             })
         })?;
         Ok(rows.collect::<Result<_, _>>()?)
