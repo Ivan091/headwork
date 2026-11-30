@@ -2539,26 +2539,39 @@ fn the_kanban_board_rolls_a_lead_with_an_asking_part_into_needs_you_and_shows_it
 }
 
 #[test]
-fn the_kanban_board_marks_a_task_that_holds_a_batched_review_ask() {
+fn the_kanban_board_marks_a_lead_whose_task_or_part_holds_a_batched_review_ask() {
     use headwork::ops::kanban::kanban;
     use headwork_core::kanban::Options;
 
     let mut w = world_with("ask", LEADS);
     let (lead, session, _) = w.working("plan");
-    w.working("other");
-    w.store
-        .open_ask(
-            &NewAsk {
-                task_id: Some(lead.id),
-                session_id: Some(session),
-                kind: AskKind::Review,
-                batched: true,
-                question: "Ship it?".to_owned(),
-                options: vec!["Good".to_owned(), "Drop".to_owned()],
-            },
-            Actor::Hook,
-        )
-        .unwrap();
+    let (part, part_session, _) = w.part(&lead, "render");
+    let (plain, plain_session, _) = w.working("plain");
+    w.working("quiet");
+    let mut open = |task: &Task, session, kind, batched, question: &str| {
+        w.store
+            .open_ask(
+                &NewAsk {
+                    task_id: Some(task.id),
+                    session_id: Some(session),
+                    kind,
+                    batched,
+                    question: question.to_owned(),
+                    options: vec!["Good".to_owned(), "Drop".to_owned()],
+                },
+                Actor::Hook,
+            )
+            .unwrap()
+    };
+    let own = open(&lead, session, AskKind::Review, true, "Ship it?");
+    let held = open(&part, part_session, AskKind::Review, true, "Ship the part?");
+    open(
+        &plain,
+        plain_session,
+        AskKind::Review,
+        false,
+        "Plain review?",
+    );
     let board = kanban(
         &w.store,
         &headwork_core::usage::UsageConfig::default(),
@@ -2566,6 +2579,7 @@ fn the_kanban_board_marks_a_task_that_holds_a_batched_review_ask() {
         &Options::default(),
     )
     .unwrap();
+    assert!(board.morning_error.is_none(), "{:?}", board.morning_error);
     let find = |name: &str| {
         board
             .unlinked
@@ -2573,11 +2587,27 @@ fn the_kanban_board_marks_a_task_that_holds_a_batched_review_ask() {
             .find(|task| task.name == name)
             .unwrap()
     };
-    let morning = find("demo-plan").morning.as_ref().unwrap();
-    assert!(morning.ask > 0, "the ask is named");
+    let asks: Vec<i64> = find("demo-plan")
+        .morning
+        .iter()
+        .map(|mark| mark.ask)
+        .collect();
+    assert_eq!(
+        asks,
+        vec![own.0, held.0],
+        "the lead's and its part's asks, oldest first"
+    );
     assert!(
-        find("demo-other").morning.is_none(),
-        "a task without the ask has no mark"
+        find("demo-plain").morning.is_empty(),
+        "an unbatched ask is no mark"
+    );
+    assert!(
+        find("demo-quiet").morning.is_empty(),
+        "a task without an ask has no mark"
+    );
+    assert!(
+        find("demo-plan").morning[0].preview.is_none(),
+        "no file was sent"
     );
 }
 

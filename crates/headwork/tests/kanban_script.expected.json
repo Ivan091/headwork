@@ -140,5 +140,7 @@
                 {}
             ]
         ],
-        "morningStrip": ["review waiting", "PR #9", "morning review", "preview S:/out/preview.md"]
+        "morningStrip": ["review waiting", "morning review", "preview S:/out/preview.md", "review waiting", "morning review", "morning review", "preview S:/b.md"],
+        "morningStripCards": 3,
+        "morningColumn": [["review waiting", "morning review", "preview S:/out/preview.md"], ["review waiting", "morning review", "morning review", "preview S:/b.md"], [], []]
 }

@@ -1,7 +1,7 @@
-//! The kanban board of the dashboard (`docs/dashboard.md`, section 6a): backlog items and the tasks that work on them in,
+//! The kanban board of the dashboard (`docs/dashboard.md`, section 7a): backlog items and the tasks that work on them in,
 //! columns, groups and lanes out.
 //!
-//! Columns are the open stages an item passes (`docs/dashboard.md`, section 6a): Backlog, Analyzing (in progress under its
+//! Columns are the open stages an item passes (`docs/dashboard.md`, section 7a): Backlog, Analyzing (in progress under its
 //! analyzer), Review (blocked on a decision, an analysis ready among them), In progress (with the Planned children of a
 //! started epic) and Blocked. Done and cancelled items are no cards: they leave the board for the History tab and, for
 //! two days, the Finished strip ([`Kanban::recent`]). [`stage_of`] puts a card in its column. The tasks' statuses nest
@@ -22,7 +22,7 @@ pub const NO_TASK: &str = "no-task";
 /// The key of the group of In progress cards a started epic has planned but not begun.
 pub const PLANNED: &str = "planned";
 
-/// The facts about items the board cannot read from the items alone (`docs/dashboard.md`, section 6a): which are under
+/// The facts about items the board cannot read from the items alone (`docs/dashboard.md`, section 7a): which are under
 /// analysis, and which wait in Review because an analysis finished.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Marks {
@@ -45,7 +45,7 @@ pub struct CardReview {
     pub findings: u32,
 }
 
-/// A `Review` ask batched for the morning that the task holds (`docs/dashboard.md`, section 6a).
+/// A `Review` ask batched for the morning that the task holds (`docs/dashboard.md`, section 7a).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct MorningReview {
     /// The ask's id.
@@ -93,8 +93,8 @@ pub struct TaskCard {
     pub waiting_for: Option<String>,
     /// Whether it closes without asking the user.
     pub silent: bool,
-    /// The `Review` ask batched for the morning that it holds.
-    pub morning: Option<MorningReview>,
+    /// The `Review` asks batched for the morning that the task or one of its parts holds, oldest first.
+    pub morning: Vec<MorningReview>,
     /// The dependency that is gone, for a queued task.
     pub dead_dependency: Option<String>,
     /// When it last changed.
@@ -249,6 +249,8 @@ pub struct Kanban {
     pub recent_total: usize,
     /// Why the caller could not read the Finished strip, shown in place of it.
     pub recent_error: Option<String>,
+    /// Why the morning review marks are missing, when the store could not read them.
+    pub morning_error: Option<String>,
     /// The lanes that hold a card, by name.
     pub lanes: Vec<Lane>,
     /// Every epic with its colour.
@@ -424,6 +426,7 @@ pub fn build(
         recent: Vec::new(),
         recent_total: 0,
         recent_error: None,
+        morning_error: None,
         lanes,
         epics: tags,
         waiting: waiting.to_vec(),
@@ -680,7 +683,7 @@ mod tests {
             findings: 0,
             waiting_for: None,
             silent: false,
-            morning: None,
+            morning: Vec::new(),
             dead_dependency: None,
             updated_at: String::new(),
         }

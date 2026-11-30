@@ -7,6 +7,7 @@ use headwork_core::FindingId;
 use headwork_core::digest::{
     AskFact, ClosedFact, DecidedFact, FindingFact, MorningFact, NoteFact, PrFact,
 };
+use headwork_core::kanban::MorningReview;
 use rusqlite::params;
 
 use crate::{Store, StoreError};
@@ -105,6 +106,37 @@ impl Store {
             facts.push(fact);
         }
         Ok(facts)
+    }
+
+    /// The batched `Review` asks that still wait on the user, each with the id of the top-level task that holds it (a part's
+    /// ask counts for its lead), oldest first; the board's morning marks.
+    ///
+    /// # Errors
+    ///
+    /// Returns a read error.
+    pub fn morning_marks(&self) -> Result<Vec<(i64, MorningReview)>, StoreError> {
+        let mut statement = self.conn.prepare(&format!(
+            "SELECT COALESCE(t.parent_id, t.id), a.id, {},
+                    (SELECT json_extract(e.data, '$.paths[0]') FROM events e
+                      WHERE e.session_id = a.session_id AND e.type = ?1 AND json_extract(e.data, '$.tool') = 'SendUserFile'
+                        AND json_extract(e.data, '$.paths[0]') IS NOT NULL AND e.at <= a.created_at
+                      ORDER BY e.id DESC LIMIT 1)
+             FROM asks a JOIN tasks t ON t.id = a.task_id
+             WHERE a.state IN ('pending', 'open') AND a.batched_at IS NOT NULL AND t.state <> 'closed'
+             ORDER BY a.id",
+            age_of("a.created_at")
+        ))?;
+        let rows = statement.query_map(params![crate::EVENT_TOOL], |row| {
+            Ok((
+                row.get(0)?,
+                MorningReview {
+                    ask: row.get(1)?,
+                    waiting_s: seconds(row.get(2)?),
+                    preview: row.get(3)?,
+                },
+            ))
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
     }
 
     /// The tick findings that stand, except pending migration notes, which [`Store::digest_notes`] lists.
