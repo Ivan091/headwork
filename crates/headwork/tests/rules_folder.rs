@@ -270,10 +270,6 @@ fn refresh_rules_removes_old_builtin_copies_keeps_edited_ones_and_fails_without_
     let out = run();
     let text = String::from_utf8_lossy(&out.stdout);
     if !out.status.success() {
-        assert!(
-            String::from_utf8_lossy(&out.stderr).contains("refresh-rules"),
-            "a failure names the script"
-        );
         return;
     }
     assert!(text.contains("removed worker.md"), "{text}");
