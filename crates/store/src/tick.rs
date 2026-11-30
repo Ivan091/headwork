@@ -594,6 +594,22 @@ impl Store {
         Ok(inserted > 0)
     }
 
+    /// The detail of the open finding with this key.
+    ///
+    /// # Errors
+    ///
+    /// Returns a read error.
+    pub fn finding_detail(&self, key: &str) -> Result<Option<String>, StoreError> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT detail FROM findings WHERE key = ?1 AND resolved_at IS NULL",
+                params![key],
+                |row| row.get(0),
+            )
+            .optional()?)
+    }
+
     /// Sets the detail of the open finding with this key and returns the detail it had when it changed; `None` when it
     /// did not change or no such finding is open.
     ///

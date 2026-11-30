@@ -84,6 +84,9 @@ pub struct StuckVerdict {
     pub next_action: String,
     /// Whether the finding only waits and tells nobody until it has stood a long time.
     pub informational: bool,
+    /// The word of the actionable cause the user was last told of, kept so a cause that flips back is not told again.
+    #[serde(default)]
+    pub told: Option<String>,
 }
 
 impl StuckVerdict {
@@ -242,6 +245,7 @@ impl StuckCause {
             cause,
             next_action,
             informational: self.informational(),
+            told: None,
         }
     }
 }

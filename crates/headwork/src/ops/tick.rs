@@ -38,6 +38,9 @@ use super::update::{self as updates, Triggered, TriggeredBy, UpdateStarter};
 use super::{Env, slashed};
 use headwork_core::removal::RemovalDecision;
 
+/// Seconds a finding must have stood quiet before a changed actionable cause is told.
+const CAUSE_CHANGE_QUIET_S: u64 = 1800;
+
 /// The topic of the ask about a worktree that cannot be removed.
 pub(super) const WORKTREE_TOPIC: &str = "worktree";
 
@@ -2181,14 +2184,33 @@ impl<'b> Run<'_, 'b> {
     ) -> Result<()> {
         let name = self.name(id)?;
         let cause = StuckCause::of(&self.stuck_facts(id, busy, session.claude_pid.is_some())?);
-        let verdict = cause.verdict();
+        let key = format!("stuck:{}", session.id);
+        let previous = self
+            .store
+            .finding_detail(&key)?
+            .and_then(|detail| serde_json::from_str::<StuckVerdict>(&detail).ok());
+        let quiet = self.store.finding_quiet_s(&key)?;
+        let mut verdict = cause.verdict();
+        verdict.told = previous.as_ref().and_then(|before| before.told.clone());
         let place = if state == TaskState::Working {
             String::new()
         } else {
             format!(" in {state}")
         };
         let notice = format!("{name} looks stuck{place}: {}", verdict.line());
-        let key = format!("stuck:{}", session.id);
+        let actor = self.actor();
+        if !verdict.informational {
+            if quiet.is_none() {
+                verdict.told = Some(verdict.word.clone());
+            } else if verdict.told.as_deref() != Some(verdict.word.as_str())
+                && quiet.is_some_and(|quiet| quiet >= CAUSE_CHANGE_QUIET_S)
+            {
+                verdict.told = Some(verdict.word.clone());
+                self.notify(&notice);
+                self.store
+                    .note_finding_told(&key, FindingId::Stuck, Some(id), actor)?;
+            }
+        }
         let mut detail = serde_json::to_value(&verdict)?;
         detail["state"] = serde_json::json!(state.as_str());
         let is_new = self.standing(
@@ -2202,16 +2224,8 @@ impl<'b> Run<'_, 'b> {
         if is_new {
             return Ok(());
         }
-        let before = self.store.refresh_finding_detail(&key, &detail)?;
-        let changed = before
-            .and_then(|before| serde_json::from_str::<StuckVerdict>(&before).ok())
-            .is_some_and(|before| before.word != verdict.word);
-        let actor = self.actor();
-        if changed && !verdict.informational {
-            self.notify(&notice);
-            self.store
-                .note_finding_told(&key, FindingId::Stuck, Some(id), actor)?;
-        } else if verdict.informational
+        self.store.refresh_finding_detail(&key, &detail)?;
+        if verdict.informational
             && self.report.host_up
             && self.retell_due(&key, FindingId::Stuck)?
         {

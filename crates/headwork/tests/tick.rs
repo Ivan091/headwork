@@ -1821,7 +1821,7 @@ fn stuck_notices(w: &World) -> usize {
 }
 
 #[test]
-fn a_changing_cause_keeps_one_finding_and_tells_only_when_it_turns_actionable() {
+fn a_changing_cause_keeps_one_finding_and_refreshes_its_detail() {
     let mut w = world();
     w.limits.stuck_after = 0;
     let (task, session) = working(&mut w, "sand");
@@ -1838,7 +1838,11 @@ fn a_changing_cause_keeps_one_finding_and_tells_only_when_it_turns_actionable() 
     let ask = w.store.open_ask_of(&session).unwrap().unwrap();
     w.store.answer_ask(ask, "A", Actor::User).unwrap();
     run_tick(&mut w);
-    assert_eq!(stuck_notices(&w), 2, "told again once it is a stall again");
+    assert_eq!(
+        stuck_notices(&w),
+        1,
+        "the same actionable cause is not told again"
+    );
     let facts = w.store.digest_findings().unwrap();
     let why = facts.first().unwrap().why.clone().unwrap();
     assert_eq!(
@@ -1912,6 +1916,180 @@ fn a_review_requested_and_never_started_is_named_and_told() {
         ),
         "{:?}",
         w.host.calls()
+    );
+}
+
+fn stuck_word(report: &TickReport, task: &str) -> String {
+    let line = report
+        .lines
+        .iter()
+        .find(|line| line.rule == FindingId::Stuck && line.task.as_deref() == Some(task))
+        .unwrap();
+    let detail: serde_json::Value = serde_json::from_str(&line.detail).unwrap();
+    detail["word"].as_str().unwrap().to_owned()
+}
+
+fn set_review_state(w: &World, state: &str) {
+    let db = rusqlite::Connection::open(w.home.store_path()).unwrap();
+    db.execute("UPDATE reviews SET state = ?1", [state])
+        .unwrap();
+}
+
+#[test]
+fn a_flapping_cause_is_told_once_per_actionable_cause() {
+    let mut w = world();
+    w.limits.stuck_after = 0;
+    let (task, session) = working(&mut w, "sand");
+    run_tick(&mut w);
+    run_tick(&mut w);
+    assert_eq!(stuck_notices(&w), 1, "nothing pending told");
+    for _ in 0..3 {
+        open_ask(&mut w, &task, &session);
+        run_tick(&mut w);
+        let ask = w.store.open_ask_of(&session).unwrap().unwrap();
+        w.store.answer_ask(ask, "A", Actor::User).unwrap();
+        run_tick(&mut w);
+    }
+    assert_eq!(stuck_notices(&w), 1, "flipping back is not told again");
+    assert_eq!(count(&w, "finding"), 1, "one finding");
+}
+
+#[test]
+fn a_changed_actionable_cause_is_told_once_the_finding_has_stood_half_an_hour() {
+    let mut w = world();
+    w.limits.stuck_after = 0;
+    let (lead, _) = working(&mut w, "sand");
+    run_tick(&mut w);
+    run_tick(&mut w);
+    assert_eq!(stuck_notices(&w), 1, "nothing pending told");
+    w.store
+        .request_review(
+            lead.id,
+            "code",
+            headwork_core::review::Level::Standard,
+            "",
+            Actor::User,
+        )
+        .unwrap();
+    run_tick(&mut w);
+    assert_eq!(stuck_notices(&w), 1, "too soon after the last notice");
+    age_findings(&w, 1);
+    run_tick(&mut w);
+    assert_eq!(stuck_notices(&w), 2, "told after the finding stood");
+    run_tick(&mut w);
+    assert_eq!(stuck_notices(&w), 2, "once");
+}
+
+#[test]
+fn a_session_with_its_own_job_is_waiting_not_stalled() {
+    let mut w = world();
+    w.limits.stuck_after = 0;
+    let (task, session) = working(&mut w, "sand");
+    let mut child = sleeper();
+    let argv = vec!["train".to_owned()];
+    w.store
+        .register_job(
+            &NewJob {
+                task_id: Some(task.id),
+                session_id: Some(&session),
+                project: "demo",
+                label: "training",
+                park_policy: ParkPolicy::Finish,
+                argv: &argv,
+                cwd: ".",
+                pid: Some(child.id()),
+                identity: headwork_adapters::proc::identify(child.id()).as_ref(),
+                checkpoint_path: None,
+                gate: None,
+                restart: false,
+                log_path: "train.log",
+            },
+            Actor::Worker,
+        )
+        .unwrap();
+    run_tick(&mut w);
+    let second = run_tick(&mut w);
+    assert_eq!(
+        stuck_word(&second, "demo-sand"),
+        "own-job",
+        "{:?}",
+        second.lines
+    );
+    assert_eq!(stuck_notices(&w), 0, "silent");
+    child.kill().unwrap();
+    child.wait().unwrap();
+}
+
+#[test]
+fn a_session_with_a_running_shell_is_a_background_wait_only_when_its_claude_is_known() {
+    let mut w = world();
+    w.limits.stuck_after = 0;
+    let (_, session) = working(&mut w, "sand");
+    let launcher = sleeper();
+    let launcher_pid = launcher.id();
+    w.children.push(launcher);
+    w.store
+        .session_launched(
+            &session,
+            launcher_pid,
+            headwork::ops::waiting::FAKE_CLAUDE,
+            "job",
+        )
+        .unwrap();
+    w.slots.set_shell(true);
+    run_tick(&mut w);
+    let second = run_tick(&mut w);
+    assert_eq!(
+        stuck_word(&second, "demo-sand"),
+        "background-wait",
+        "{:?}",
+        second.lines
+    );
+    assert_eq!(stuck_notices(&w), 0, "silent");
+}
+
+#[test]
+fn a_lead_and_its_reviewer_part_name_their_own_side_of_a_delivered_review() {
+    let mut w = world_extra(false, 10, LEADS);
+    w.limits.stuck_after = 0;
+    let (lead, _) = working(&mut w, "sand");
+    let (part, _) = working_part(&mut w, &lead, "part");
+    let review = w
+        .store
+        .request_review(
+            lead.id,
+            "code",
+            headwork_core::review::Level::Standard,
+            "",
+            Actor::User,
+        )
+        .unwrap();
+    w.store
+        .set_review_target(review.id, Some(part.id), "base", "head", Actor::Tick)
+        .unwrap();
+    set_review_state(&w, "delivered");
+    run_tick(&mut w);
+    let second = run_tick(&mut w);
+    assert_eq!(
+        stuck_word(&second, "demo-sand"),
+        "review-findings",
+        "{:?}",
+        second.lines
+    );
+    assert_eq!(
+        stuck_word(&second, "demo-sand-part"),
+        "reviewer-waits",
+        "{:?}",
+        second.lines
+    );
+    assert!(
+        notified(&w, "demo-sand looks stuck: review"),
+        "the lead is told: {:?}",
+        w.host.calls()
+    );
+    assert!(
+        !notified(&w, "demo-sand-part looks stuck"),
+        "the reviewer is not"
     );
 }
 

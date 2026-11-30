@@ -9,6 +9,7 @@
 use std::path::Path;
 
 use headwork_core::lifecycle::SessionFacts;
+use headwork_core::review::ReviewTrigger;
 use headwork_core::{
     Actor, AskKind, Config, FindingId, PermissionMode, ProjectName, Role, Slug, TaskRequest,
     Trigger,
@@ -295,6 +296,7 @@ fn a_stuck_finding_shows_its_cause_and_next_action_informational_or_not() {
             cause: "ended its turn".to_owned(),
             next_action: "nudge it".to_owned(),
             informational,
+            told: None,
         };
         store
             .raise_finding(
@@ -391,4 +393,63 @@ fn the_open_ask_of_a_task_counts_the_asks_of_its_review_part() {
     store.answer_ask(on_part, "yes", Actor::User).unwrap();
     store.answer_ask(own, "yes", Actor::User).unwrap();
     assert_eq!(store.open_ask_for_task(lead.id).unwrap(), None, "answered");
+}
+
+#[test]
+fn the_asks_of_an_ended_review_part_no_longer_count() {
+    for trigger in [ReviewTrigger::Cancel, ReviewTrigger::Fail] {
+        let (mut store, config) = store();
+        let lead = task(&mut store, &config, "lead");
+        let part = task(&mut store, &config, "part");
+        let review = store
+            .request_review(
+                lead.id,
+                "code",
+                headwork_core::review::Level::Standard,
+                "",
+                Actor::User,
+            )
+            .unwrap();
+        store
+            .set_review_target(review.id, Some(part.id), "base", "head", Actor::Tick)
+            .unwrap();
+        store
+            .move_review(review.id, ReviewTrigger::Start, false, false, Actor::Worker)
+            .unwrap();
+        store
+            .open_ask(
+                &NewAsk {
+                    task_id: Some(part.id),
+                    session_id: None,
+                    kind: AskKind::Question,
+                    question: "On the part".to_owned(),
+                    options: vec!["yes".to_owned()],
+                },
+                Actor::Hook,
+            )
+            .unwrap();
+        assert!(
+            store.open_ask_for_task(lead.id).unwrap().is_some(),
+            "{trigger:?}: counts while the review runs"
+        );
+        store
+            .move_review(review.id, trigger, false, false, Actor::Tick)
+            .unwrap();
+        assert_eq!(
+            store.open_ask_for_task(lead.id).unwrap(),
+            None,
+            "{trigger:?}: an ended review's part ask does not count"
+        );
+    }
+}
+
+#[test]
+fn a_task_waits_on_its_dependency_until_that_merges() {
+    let (mut store, config) = store();
+    let first = task(&mut store, &config, "first");
+    let mut second = task(&mut store, &config, "second");
+    assert!(store.waiting_dependency(&second).unwrap().is_none(), "none");
+    second.depends_on = Some(first.id);
+    let waiting = store.waiting_dependency(&second).unwrap().unwrap();
+    assert_eq!(waiting.id, first.id, "waits on the first");
 }
