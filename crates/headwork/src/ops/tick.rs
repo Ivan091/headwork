@@ -23,7 +23,7 @@ use headwork_core::stuck::{ReviewView, StuckCause, StuckFacts, StuckVerdict};
 use headwork_core::watch::{self, DiskLevel, Limits, MergedSession, Runaway, Stuck};
 use headwork_core::{
     Actor, AskState, FindingId, MachineMode, ProjectName, PullState, SessionState, TaskShape,
-    TaskState, Trigger, UnsettledFallback, is_orchestrator_address,
+    TaskState, Trigger, UnsettledFallback,
 };
 use headwork_store::{IntegrationPart, SessionClock, SessionRow, Store, Task, TaskId};
 use serde::Serialize;
@@ -44,7 +44,6 @@ const CAUSE_CHANGE_QUIET_S: u64 = 1800;
 /// The topic of the ask about a worktree that cannot be removed.
 pub(super) const WORKTREE_TOPIC: &str = "worktree";
 
-/// The topic once its answer was carried out.
 /// The event of a nudge line typed into a quiet session's pane, with its `cause` word and `text`.
 const EVENT_NUDGE: &str = "nudge";
 
@@ -55,6 +54,7 @@ fn stuck_key(session: &str) -> String {
     format!("stuck:{session}")
 }
 
+/// The topic once its answer was carried out.
 const WORKTREE_DONE: &str = "worktree-handled";
 
 /// How long a session whose `claude` left on the exit ladder gets for its launcher to record the exit before the tick
@@ -2119,7 +2119,7 @@ impl<'b> Run<'_, 'b> {
                     self.report_stuck(state, id, &session, busy, Some(&screen))?;
                     continue;
                 }
-                if busy.runs_nothing() {
+                if busy.runs_nothing() && !self.nudge_pending(state, id, &session, busy, &screen)? {
                     self.free_idle_slot(state, id, &session.id, clock.idle_age_s.unwrap_or(after))?;
                 } else {
                     let actor = self.actor();
@@ -2233,44 +2233,67 @@ impl<'b> Run<'_, 'b> {
     /// Types the cause's nudge line into a quiet session's pane, once per cause per episode (the words already nudged
     /// ride in the finding's detail), only while the screen shows the idle prompt, and never into the orchestrator. In
     /// shadow mode it logs a `would-nudge` event instead; under `hooks.enforce` it sends the line and logs `nudge`.
+    /// The verdict a `stuck` finding of this session would carry on this look, with the words already nudged in the
+    /// episode carried over from the open finding's detail. A detail that does not parse starts the memory afresh.
+    fn stuck_verdict(
+        &self,
+        id: TaskId,
+        session: &SessionRow,
+        busy: WaitFacts,
+    ) -> Result<(StuckCause, StuckVerdict)> {
+        let cause = StuckCause::of(&self.stuck_facts(id, session, busy)?);
+        let previous = self
+            .store
+            .finding_detail(&stuck_key(&session.id))?
+            .and_then(|detail| serde_json::from_str::<StuckVerdict>(&detail).ok());
+        let mut verdict = cause.verdict();
+        if let Some(before) = previous {
+            verdict.told = before.told;
+            verdict.nudged = before.nudged;
+        }
+        Ok((cause, verdict))
+    }
+
+    /// Whether a session that would free its idle slot has a nudge due instead: a lead in `in_review` whose review
+    /// finished, failed or waits on its answers is nudged, not parked.
+    fn nudge_pending(
+        &self,
+        state: TaskState,
+        id: TaskId,
+        session: &SessionRow,
+        busy: WaitFacts,
+        screen: &str,
+    ) -> Result<bool> {
+        let (cause, verdict) = self.stuck_verdict(id, session, busy)?;
+        Ok(verdict
+            .nudge_due(&cause, state, &self.name(id)?, screen)
+            .is_some())
+    }
+
+    /// Types the nudge due for the cause into the session's pane (see `StuckVerdict::nudge_due`) and returns whether it
+    /// did. In shadow mode it logs a `would-nudge` event instead; under `hooks.enforce` it sends the line and Enter and
+    /// logs `nudge`. The word counts as nudged once the line is in the pane, even when Enter then fails, so a stranded
+    /// line is reported as a tick error and never typed twice; a line that could not be typed is tried again later.
     fn nudge(
         &mut self,
+        state: TaskState,
         id: TaskId,
         session: &SessionRow,
         cause: &StuckCause,
         verdict: &mut StuckVerdict,
         screen: &str,
-    ) -> Result<()> {
-        let Some(line) = cause.nudge() else {
-            return Ok(());
+    ) -> Result<bool> {
+        let Some(line) = verdict.nudge_due(cause, state, &self.name(id)?, screen) else {
+            return Ok(false);
+        };
+        let Some(surface) = session.host_surface.clone().map(SurfaceId) else {
+            return Ok(false);
         };
         let word = cause.word();
-        if verdict.nudged.iter().any(|done| done == word)
-            || !watch::idle_prompt(screen)
-            || is_orchestrator_address(&self.name(id)?)
-        {
-            return Ok(());
-        }
-        let Some(surface) = session.host_surface.clone().map(SurfaceId) else {
-            return Ok(());
-        };
-        let data = serde_json::json!({ "cause": word, "text": line });
         let actor = self.actor();
-        if self.enforce {
-            let host = self.env().host;
-            if let Err(error) = host
-                .send_text(&surface, &line)
-                .and_then(|()| host.send_key(&surface, Key::Enter))
-            {
-                return self.error(
-                    &format!("nudge:{}", session.id),
-                    Some(id),
-                    &error.to_string(),
-                );
-            }
-            self.store
-                .append_event(actor, Some(id), Some(&session.id), EVENT_NUDGE, &data)?;
-        } else {
+        if !self.enforce {
+            verdict.nudged.push(word.to_owned());
+            let data = serde_json::json!({ "cause": word, "text": line });
             self.store.append_event(
                 actor,
                 Some(id),
@@ -2278,9 +2301,27 @@ impl<'b> Run<'_, 'b> {
                 EVENT_WOULD_NUDGE,
                 &data,
             )?;
+            return Ok(true);
+        }
+        let host = self.env().host;
+        let key = format!("nudge:{}", session.id);
+        if let Err(error) = host.send_text(&surface, &line) {
+            self.error(&key, Some(id), &error.to_string())?;
+            return Ok(false);
         }
         verdict.nudged.push(word.to_owned());
-        Ok(())
+        let entered = host.send_key(&surface, Key::Enter);
+        let data = serde_json::json!({ "cause": word, "text": line, "entered": entered.is_ok() });
+        self.store
+            .append_event(actor, Some(id), Some(&session.id), EVENT_NUDGE, &data)?;
+        if let Err(error) = entered {
+            self.error(
+                &key,
+                Some(id),
+                &format!("the nudge line was typed but Enter failed: {error}"),
+            )?;
+        }
+        Ok(true)
     }
 
     fn report_stuck(
@@ -2292,25 +2333,26 @@ impl<'b> Run<'_, 'b> {
         screen: Option<&str>,
     ) -> Result<()> {
         let name = self.name(id)?;
-        let cause = StuckCause::of(&self.stuck_facts(id, session, busy)?);
         let key = stuck_key(&session.id);
-        let previous = self
-            .store
-            .finding_detail(&key)?
-            .and_then(|detail| serde_json::from_str::<StuckVerdict>(&detail).ok());
+        let (cause, mut verdict) = self.stuck_verdict(id, session, busy)?;
         let quiet = self.store.finding_quiet_s(&key)?;
-        let mut verdict = cause.verdict();
-        verdict.told = previous.as_ref().and_then(|before| before.told.clone());
-        verdict.nudged = previous.map(|before| before.nudged).unwrap_or_default();
-        if let Some(screen) = screen {
-            self.nudge(id, session, &cause, &mut verdict, screen)?;
-        }
+        let nudged = match screen {
+            Some(screen) => self.nudge(state, id, session, &cause, &mut verdict, screen)?,
+            None => false,
+        };
         let place = if state == TaskState::Working {
             String::new()
         } else {
             format!(" in {state}")
         };
-        let notice = format!("{name} looks stuck{place}: {}", verdict.line());
+        let mut notice = format!("{name} looks stuck{place}: {}", verdict.line());
+        if nudged {
+            notice.push_str(if self.enforce {
+                " (nudged)"
+            } else {
+                " (would nudge)"
+            });
+        }
         let actor = self.actor();
         if !verdict.informational {
             if quiet.is_none() {

@@ -3,7 +3,9 @@
 use serde::{Deserialize, Serialize};
 
 use crate::digest::age;
-use crate::vocabulary::ReviewState;
+use crate::names::is_orchestrator_address;
+use crate::vocabulary::{ReviewState, TaskState};
+use crate::watch::idle_prompt;
 
 /// A review as the quiet session sees it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -106,6 +108,27 @@ pub struct StuckVerdict {
 }
 
 impl StuckVerdict {
+    /// The nudge line due for `cause` on this look, when every condition holds.
+    ///
+    /// The cause has a nudge, it was not nudged yet in this episode, the task is `working` or `in_review` (a merged task
+    /// is closed by the tick, a closing one is being ended), the session is not the orchestrator, and the screen shows the
+    /// idle prompt.
+    #[must_use]
+    pub fn nudge_due(
+        &self,
+        cause: &StuckCause,
+        state: TaskState,
+        name: &str,
+        screen: &str,
+    ) -> Option<String> {
+        let line = cause.nudge()?;
+        let due = matches!(state, TaskState::Working | TaskState::InReview)
+            && !self.nudged.iter().any(|done| done == cause.word())
+            && !is_orchestrator_address(name)
+            && idle_prompt(screen);
+        due.then_some(line)
+    }
+
     /// The cause and the next action in one line.
     #[must_use]
     pub fn line(&self) -> String {
