@@ -366,6 +366,7 @@ fn the_open_ask_of_a_task_counts_the_asks_of_its_review_part() {
                     kind: AskKind::Question,
                     question: question.to_owned(),
                     options: vec!["yes".to_owned()],
+                    batched: false,
                 },
                 Actor::Hook,
             )
@@ -424,6 +425,7 @@ fn the_asks_of_an_ended_review_part_no_longer_count() {
                     kind: AskKind::Question,
                     question: "On the part".to_owned(),
                     options: vec!["yes".to_owned()],
+                    batched: false,
                 },
                 Actor::Hook,
             )

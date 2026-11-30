@@ -2094,6 +2094,59 @@ fn a_lead_and_its_reviewer_part_name_their_own_side_of_a_delivered_review() {
 }
 
 #[test]
+fn a_session_whose_claude_is_unknown_is_not_taken_for_a_background_wait() {
+    let mut w = world();
+    w.limits.stuck_after = 0;
+    let (_, session) = working(&mut w, "sand");
+    let db = rusqlite::Connection::open(w.home.store_path()).unwrap();
+    db.execute(
+        "UPDATE sessions SET claude_pid = NULL WHERE id = ?1",
+        [&session],
+    )
+    .unwrap();
+    w.slots.set_shell(true);
+    run_tick(&mut w);
+    let second = run_tick(&mut w);
+    assert_eq!(
+        stuck_word(&second, "demo-sand"),
+        "nothing-pending",
+        "{:?}",
+        second.lines
+    );
+    assert_eq!(stuck_notices(&w), 1, "told");
+}
+
+#[test]
+fn a_task_whose_dependency_has_not_merged_names_the_pull_request_it_waits_on() {
+    let mut w = world();
+    w.limits.stuck_after = 0;
+    let (first, _) = working(&mut w, "first");
+    let (second_task, _) = working(&mut w, "second");
+    let db = rusqlite::Connection::open(w.home.store_path()).unwrap();
+    db.execute(
+        "UPDATE tasks SET depends_on = ?1 WHERE id = ?2",
+        [first.id.0, second_task.id.0],
+    )
+    .unwrap();
+    run_tick(&mut w);
+    let report = run_tick(&mut w);
+    assert_eq!(
+        stuck_word(&report, "demo-second"),
+        "dependency-pr",
+        "{:?}",
+        report.lines
+    );
+    assert!(
+        notified(
+            &w,
+            "demo-second looks stuck: waits on the pull request of demo-first"
+        ),
+        "{:?}",
+        w.host.calls()
+    );
+}
+
+#[test]
 fn a_state_whose_idle_limit_is_off_gets_the_ordinary_stuck_finding() {
     for review in [false, true] {
         let mut w = world();
