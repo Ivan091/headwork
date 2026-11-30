@@ -199,16 +199,31 @@ const heading = () => find((node) => node.className.startsWith("kb-head ")).map(
 const labels = () => find((node) => node.className === "kb-act").map((node) => node.textContent);
 const texts = (className) => find((node) => node.className === className).map((node) => node.textContent);
 
-const morningTask = {
-  id: 7, name: "demo-x", project: "demo", status: "in-review", model: "sonnet", effort: "medium", prs: ["https://github.com/o/r/pull/9"],
-  asking_parts: [], parts: 0, tokens: 0, findings: 0,
-  morning: { ask: 3, preview: "S:/out/preview.md", waiting_s: 7200 },
-};
+const morningTask = (id, morning) => ({
+  id, name: "demo-t" + id, project: "demo", status: "needs-you", model: "sonnet", effort: "medium", prs: ["https://github.com/o/r/pull/9"],
+  asking_parts: [], parts: 0, tokens: 0, findings: 0, morning,
+});
+const morningCard = (id, task, extra) => ({ ...stageCard(id, "in_progress", {}, extra), task });
 const morningBoard = {
   today: "2026-11-28",
   columns: [
     { key: "backlog", count: 0, cards: [], groups: [] },
-    { key: "in_progress", count: 1, cards: [], groups: [{ key: "in-review", cards: [{ ...stageCard(9, "in_progress"), task: morningTask }] }] },
+    {
+      key: "in_progress",
+      count: 4,
+      cards: [],
+      groups: [
+        {
+          key: "needs-you",
+          cards: [
+            morningCard(9, morningTask(7, [{ ask: 3, preview: "S:/out/preview.md", waiting_s: 7200 }])),
+            morningCard(10, morningTask(8, [{ ask: 4, preview: null, waiting_s: 300 }, { ask: 5, preview: "S:/b.md", waiting_s: 60 }])),
+            morningCard(11, morningTask(9, [])),
+          ],
+        },
+        { key: "working", cards: [morningCard(12, { ...morningTask(10, []), status: "working" })] },
+      ],
+    },
   ],
   lanes: [{ key: "project:demo", title: "demo", epic: null }],
   epics: [],
@@ -218,14 +233,20 @@ const morningBoard = {
 sandbox.window.headworkCanWrite = () => false;
 probe.setBoard(morningBoard);
 probe.render();
-const strip = find((node) => node.className === "kb-strip")[0];
-const chipTexts = [];
-strip.walk((node) => {
-  if (node.className.startsWith("chip ")) {
-    chipTexts.push(node.textContent);
-  }
-});
-results.morningStrip = chipTexts.filter((text) => text.startsWith("morning") || text.startsWith("review waiting") || text.startsWith("preview") || text.startsWith("PR"));
+const chipsOf = (root) => {
+  const out = [];
+  root.walk((node) => {
+    if (node.className.startsWith("chip ")) {
+      out.push(node.textContent);
+    }
+  });
+  return out.filter((text) => /^(morning|review waiting|preview)/.test(text));
+};
+const stripNode = find((node) => node.className === "kb-strip")[0];
+results.morningStrip = chipsOf(stripNode);
+results.morningStripCards = find((node) => node.className === "kb-strip")[0].children[1].children.length;
+const columnCards = find((node) => node.className.startsWith("kb-card") && !stripNode.children[1].children.includes(node));
+results.morningColumn = columnCards.map((node) => chipsOf(node));
 
 (async () => {
   const calls = [];
