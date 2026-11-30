@@ -6593,6 +6593,61 @@ mod nudges {
     }
 
     #[test]
+    fn a_failed_send_text_leaves_the_cause_unmarked_and_retries() {
+        let mut w = quiet_world(true, LEADS);
+        let (lead, surface) = lead_with_review(&mut w, "done");
+        let session = session_id(&w, &lead);
+        w.host.fail_texts(&surface);
+        let mut reported = false;
+        for _ in 0..4 {
+            run_tick(&mut w);
+            reported |= open_tick_errors(&w)
+                .iter()
+                .any(|key| key.contains(&format!("nudge:{session}")));
+        }
+        assert!(
+            reported,
+            "a tick error names the nudge: {:?}",
+            open_tick_errors(&w)
+        );
+        assert_eq!(count(&w, "nudge"), 0, "no nudge event");
+        let key = format!("stuck:{session}");
+        let detail = w.store.finding_detail(&key).unwrap().unwrap();
+        let verdict: serde_json::Value = serde_json::from_str(&detail).unwrap();
+        assert!(
+            verdict["nudged"].as_array().is_none_or(Vec::is_empty),
+            "{detail}"
+        );
+        let failed = typed(&w).len();
+        assert!(
+            !w.host
+                .calls()
+                .iter()
+                .any(|call| call.starts_with("send-key")),
+            "no Enter after a failed line: {:?}",
+            w.host.calls()
+        );
+        w.host.heal_texts(&surface);
+        four_ticks(&mut w);
+        assert_eq!(
+            typed(&w).len(),
+            failed + 1,
+            "typed once more: {:?}",
+            typed(&w)
+        );
+        let enters = w
+            .host
+            .calls()
+            .iter()
+            .filter(|call| **call == format!("send-key {surface} Enter"))
+            .count();
+        assert_eq!(enters, 1, "Enter once: {:?}", w.host.calls());
+        let events = event_data(&w, "nudge");
+        assert_eq!(events.len(), 1, "{events:?}");
+        assert_eq!(events[0]["cause"], "review-finished", "{events:?}");
+    }
+
+    #[test]
     fn a_held_look_never_nudges() {
         let mut w = quiet_world(true, LEADS);
         let (lead, surface) = lead_with_review(&mut w, "done");

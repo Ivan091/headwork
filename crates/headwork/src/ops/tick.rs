@@ -2075,11 +2075,8 @@ impl<'b> Run<'_, 'b> {
                     self.hold_stuck(state, id, &session, &clock, idle_free.is_some())?;
                     continue;
                 };
-                let screen = match self
-                    .env()
-                    .host
-                    .read_screen(&SurfaceId(surface.to_owned()), 60)
-                {
+                let surface = SurfaceId(surface.to_owned());
+                let screen = match self.env().host.read_screen(&surface, 60) {
                     Ok(screen) => screen,
                     Err(error) => {
                         let actor = self.actor();
@@ -2116,7 +2113,7 @@ impl<'b> Run<'_, 'b> {
                     &procs,
                 )?;
                 if idle_free.is_none() {
-                    self.report_stuck(state, id, &session, busy, Some(&screen))?;
+                    self.report_stuck(state, id, &session, busy, Some((&surface, &screen)))?;
                     continue;
                 }
                 if busy.runs_nothing() && !self.nudge_pending(state, id, &session, busy, &screen)? {
@@ -2125,7 +2122,7 @@ impl<'b> Run<'_, 'b> {
                 } else {
                     let actor = self.actor();
                     self.store.set_session_idle(&session.id, false, actor)?;
-                    self.report_stuck(state, id, &session, busy, Some(&screen))?;
+                    self.report_stuck(state, id, &session, busy, Some((&surface, &screen)))?;
                 }
             }
         }
@@ -2282,12 +2279,9 @@ impl<'b> Run<'_, 'b> {
         session: &SessionRow,
         cause: &StuckCause,
         verdict: &mut StuckVerdict,
-        screen: &str,
+        (surface, screen): (&SurfaceId, &str),
     ) -> Result<bool> {
         let Some(line) = verdict.nudge_due(cause, state, &self.name(id)?, screen) else {
-            return Ok(false);
-        };
-        let Some(surface) = session.host_surface.clone().map(SurfaceId) else {
             return Ok(false);
         };
         let word = cause.word();
@@ -2306,12 +2300,12 @@ impl<'b> Run<'_, 'b> {
         }
         let host = self.env().host;
         let key = format!("nudge:{}", session.id);
-        if let Err(error) = host.send_text(&surface, &line) {
+        if let Err(error) = host.send_text(surface, &line) {
             self.error(&key, Some(id), &error.to_string())?;
             return Ok(false);
         }
         verdict.nudged.push(word.to_owned());
-        let entered = host.send_key(&surface, Key::Enter);
+        let entered = host.send_key(surface, Key::Enter);
         let data = serde_json::json!({ "cause": word, "text": line, "entered": entered.is_ok() });
         self.store
             .append_event(actor, Some(id), Some(&session.id), EVENT_NUDGE, &data)?;
@@ -2331,14 +2325,14 @@ impl<'b> Run<'_, 'b> {
         id: TaskId,
         session: &SessionRow,
         busy: WaitFacts,
-        screen: Option<&str>,
+        look: Option<(&SurfaceId, &str)>,
     ) -> Result<()> {
         let name = self.name(id)?;
         let key = stuck_key(&session.id);
         let (cause, mut verdict) = self.stuck_verdict(id, session, busy)?;
         let quiet = self.store.finding_quiet_s(&key)?;
-        let nudged = match screen {
-            Some(screen) => self.nudge(state, id, session, &cause, &mut verdict, screen)?,
+        let nudged = match look {
+            Some(look) => self.nudge(state, id, session, &cause, &mut verdict, look)?,
             None => false,
         };
         let place = if state == TaskState::Working {
