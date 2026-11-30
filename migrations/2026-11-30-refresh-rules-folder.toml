@@ -3,10 +3,10 @@ title = "Refresh the frozen role files in the rules folder"
 since = "2026-11-30"
 requires = ["headwork"]
 why = """headwork wrote the role files into ~/.headwork/rules once and never refreshed them, so every rules change since \
-shadowed by the old copies (the orchestrator still read that confirm is the default and leads lacked 'Close when clean'). \
+was shadowed by the old copies (the orchestrator still read that confirm is the default and leads lacked 'Close when clean'). \
 From now on headwork records the hash of each role file it writes and replaces a copy that still matches. This step backs \
-up the folder's role files, removes the ones equal to an older built-in version and names the hand-edited ones it keeps."""
-check = "headwork doctor"
+up the folder's role files (HEADWORK_RULES_DIR, else ~/.headwork/rules), \
+removes the ones equal to an older built-in version and names the hand-edited ones it keeps."""
 
 [[step]]
 kind = "agent"

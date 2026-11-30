@@ -2897,6 +2897,32 @@ fn a_task_with_a_running_job_is_unclean_whatever_else_holds() {
 }
 
 #[test]
+fn a_task_without_a_pull_request_follows_the_review_rules_too() {
+    let mut w = world_flagged(REVIEWS, "", false, "task", CloseMode::AutoWhenClean, None);
+    w.start();
+    w.post("SendMessage", &json!({}));
+    assert!(clean_unmerged(&w), "no review");
+    let review = w
+        .store
+        .request_review(w.task.id, "code", Level::Light, "", Actor::User)
+        .unwrap();
+    assert!(!clean_unmerged(&w), "an open review");
+    let db = rusqlite::Connection::open(w.home.store_path()).unwrap();
+    db.execute(
+        "UPDATE reviews SET state = 'cancelled' WHERE id = ?1",
+        [review.id],
+    )
+    .unwrap();
+    assert!(clean_unmerged(&w), "cancelled");
+    db.execute(
+        "UPDATE reviews SET state = 'failed' WHERE id = ?1",
+        [review.id],
+    )
+    .unwrap();
+    assert!(!clean_unmerged(&w), "failed");
+}
+
+#[test]
 fn a_merged_task_whose_newest_review_was_cancelled_is_clean_but_a_failed_one_is_not() {
     let mut w = world_flagged(REVIEWS, "", false, "task", CloseMode::AutoWhenClean, None);
     w.start();

@@ -6,6 +6,8 @@
 //! from the repository's `rules/`. Placeholders such as `{name}` and `{close}` are filled per session, and
 //! `{orchestrator}` with the orchestrator's address, which is part of the hash so a new address reaches every session.
 //! `{stray}`, `{kill}` and `{tick_install}` take the words of the OS headwork runs on ([`Platform`]).
+//! A role file headwork wrote is recorded by hash in `.managed` and refreshed while it still matches; any other copy is an
+//! override and stays.
 //! A keep task's rules lose their "Closing yourself" section.
 //!
 //! Leads (`docs/leads.md`): a lead's rules are `worker.md` and `lead.md`; a lead's and a part's `worker.md` lose the
@@ -89,6 +91,8 @@ pub struct RuleFiles {
     projects: Vec<(String, String)>,
     added: Vec<AddedRule>,
     managed: BTreeMap<String, String>,
+    legacy_orchestrator: Option<String>,
+    legacy_worker: Option<String>,
     hash: String,
 }
 
@@ -126,14 +130,22 @@ impl RuleFiles {
             Ok(read(name)?.filter(|text| !is_managed(&managed, name, text)))
         };
         let global = read("global.md")?;
-        let orchestrator = match own("orchestrator.md")? {
-            Some(text) => text,
-            None => read("root.md")?.unwrap_or_else(|| ORCHESTRATOR_RULES.to_owned()),
+        let own_orchestrator = own("orchestrator.md")?;
+        let legacy_orchestrator = match own_orchestrator {
+            Some(_) => None,
+            None => read("root.md")?,
         };
-        let worker = match own("worker.md")? {
-            Some(text) => text,
-            None => read("child.md")?.unwrap_or_else(|| WORKER_RULES.to_owned()),
+        let orchestrator = own_orchestrator
+            .or_else(|| legacy_orchestrator.clone())
+            .unwrap_or_else(|| ORCHESTRATOR_RULES.to_owned());
+        let own_worker = own("worker.md")?;
+        let legacy_worker = match own_worker {
+            Some(_) => None,
+            None => read("child.md")?,
         };
+        let worker = own_worker
+            .or_else(|| legacy_worker.clone())
+            .unwrap_or_else(|| WORKER_RULES.to_owned());
         let lead = own("lead.md")?.unwrap_or_else(|| LEAD_RULES.to_owned());
         let reviewer = own("reviewer.md")?.unwrap_or_else(|| REVIEWER_RULES.to_owned());
         let explorer = own("explorer.md")?.unwrap_or_else(|| EXPLORER_RULES.to_owned());
@@ -165,6 +177,8 @@ impl RuleFiles {
             projects,
             added: added.to_vec(),
             managed,
+            legacy_orchestrator,
+            legacy_worker,
             hash: format!("{:016x}", fnv1a(all.as_bytes())),
         })
     }
@@ -208,30 +222,48 @@ impl RuleFiles {
     }
 
     /// Writes what [`RuleFiles::folder_problems`] lists: missing role files, role files that are still the copy headwork
-    /// wrote (never overwriting an override) and a current `added.md`; the hash of each role file written is recorded
-    /// in [`MANAGED_FILE`]. Returns the names written.
+    /// wrote (never overwriting an override) and a current `added.md`. The hash of each role file written, and of each
+    /// role file already equal to the built-in, is recorded in [`MANAGED_FILE`], merged with what is on disk. Returns the
+    /// names written.
     ///
     /// # Errors
     ///
     /// Fails when the folder or a file cannot be written.
     pub fn sync_folder(&self) -> Result<Vec<String>> {
         let problems = self.folder_problems();
-        if problems.is_empty() {
+        let wanted = self.folder_wanted();
+        let unrecorded = |name: &str, text: &str, role: bool| {
+            role && std::fs::read_to_string(self.dir.join(name))
+                .is_ok_and(|found| found == text && !is_managed(&self.managed, name, &found))
+        };
+        if problems.is_empty()
+            && !wanted
+                .iter()
+                .any(|(name, text, role)| unrecorded(name, text, *role))
+        {
             return Ok(problems);
         }
         std::fs::create_dir_all(&self.dir)
             .with_context(|| format!("creating {}", self.dir.display()))?;
-        let mut managed = self.managed.clone();
-        for (name, text, role) in self.folder_wanted() {
+        let mut managed = read_managed(&self.dir)?;
+        for (name, text, role) in &wanted {
             if problems.iter().any(|problem| problem == name) {
                 let path = self.dir.join(name);
-                std::fs::write(&path, &text)
+                std::fs::write(&path, text)
                     .with_context(|| format!("writing {}", path.display()))?;
-                if role {
-                    managed.insert(name.to_owned(), hash_of(&text));
+                if *role {
+                    managed.insert((*name).to_owned(), hash_of(text));
+                    self.write_managed(&managed)?;
                 }
+            } else if unrecorded(name, text, *role) {
+                managed.insert((*name).to_owned(), hash_of(text));
+                self.write_managed(&managed)?;
             }
         }
+        Ok(problems)
+    }
+
+    fn write_managed(&self, managed: &BTreeMap<String, String>) -> Result<()> {
         let lines = managed
             .iter()
             .fold(String::new(), |mut lines, (name, hash)| {
@@ -245,14 +277,25 @@ impl RuleFiles {
                 lines
             });
         let path = self.dir.join(MANAGED_FILE);
-        std::fs::write(&path, lines).with_context(|| format!("writing {}", path.display()))?;
-        Ok(problems)
+        std::fs::write(&path, lines).with_context(|| format!("writing {}", path.display()))
     }
 
     fn folder_wanted(&self) -> Vec<(&'static str, String, bool)> {
         let mut wanted = vec![
-            ("orchestrator.md", ORCHESTRATOR_RULES.to_owned(), true),
-            ("worker.md", WORKER_RULES.to_owned(), true),
+            (
+                "orchestrator.md",
+                self.legacy_orchestrator
+                    .clone()
+                    .unwrap_or_else(|| ORCHESTRATOR_RULES.to_owned()),
+                true,
+            ),
+            (
+                "worker.md",
+                self.legacy_worker
+                    .clone()
+                    .unwrap_or_else(|| WORKER_RULES.to_owned()),
+                true,
+            ),
             ("lead.md", LEAD_RULES.to_owned(), true),
             ("reviewer.md", REVIEWER_RULES.to_owned(), true),
             ("explorer.md", EXPLORER_RULES.to_owned(), true),
