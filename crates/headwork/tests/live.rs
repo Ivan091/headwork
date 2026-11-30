@@ -515,7 +515,7 @@ fn a_lead_gets_a_workspace_and_its_part_a_tab_in_the_real_cmux() {
             Actor::Worker,
         )
         .unwrap();
-    let pumped = pump(&mut store, &env).unwrap();
+    let pumped = pump(&mut store, &env, &FakeGit::new()).unwrap();
     let lead_row = store.session_of(lead.id).unwrap().unwrap();
     let part_row = store.session_of(part.id).unwrap().unwrap();
     let workspace = WorkspaceId(lead_row.host_workspace.clone().unwrap());

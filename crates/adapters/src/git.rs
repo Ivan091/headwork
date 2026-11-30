@@ -63,6 +63,11 @@ pub use headwork_core::wait::CheckFact as CheckInfo;
 
 /// A git host that knows pull requests.
 pub trait GitHost: fmt::Debug {
+    /// Whether the host can be asked about a repository whose `origin` is `origin_url`.
+    fn serves_origin(&self, origin_url: &str) -> bool {
+        headwork_core::backlog::is_github_origin(origin_url)
+    }
+
     /// The newest pull request whose head is `branch`, looked up from the repository checked out in `dir`.
     ///
     /// # Errors
@@ -193,8 +198,20 @@ impl Gh {
 }
 
 impl Gh {
-    fn checks(&self, dir: Option<&Path>, pr: &str) -> Result<Vec<CheckInfo>, GitHostError> {
-        let args = ["pr", "checks", pr, "--json", "name,bucket"];
+    /// The checks of pull request `pr` (a number, URL or branch), or of the pull request of the branch checked out in `dir`
+    /// when `pr` is `None`; empty while none has reported.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GitHostError`] when `gh` cannot answer.
+    pub fn checks(
+        &self,
+        dir: Option<&Path>,
+        pr: Option<&str>,
+    ) -> Result<Vec<CheckInfo>, GitHostError> {
+        let mut args = vec!["pr", "checks"];
+        args.extend(pr);
+        args.extend(["--json", "name,bucket"]);
         let shown = args.join(" ");
         let mut command = Command::new(&self.program);
         command.args(args);
@@ -226,11 +243,11 @@ impl GitHost for Gh {
     }
 
     fn pr_checks(&self, dir: &Path, number: i64) -> Result<Vec<CheckInfo>, GitHostError> {
-        self.checks(Some(dir), &number.to_string())
+        self.checks(Some(dir), Some(&number.to_string()))
     }
 
     fn pr_checks_by_url(&self, url: &str) -> Result<Vec<CheckInfo>, GitHostError> {
-        self.checks(None, url)
+        self.checks(None, Some(url))
     }
 }
 
@@ -350,6 +367,10 @@ impl FakeGit {
 }
 
 impl GitHost for FakeGit {
+    fn serves_origin(&self, _origin_url: &str) -> bool {
+        true
+    }
+
     fn pr_for_branch(&self, _dir: &Path, branch: &str) -> Result<Option<PrInfo>, GitHostError> {
         Ok(self.prs.borrow().get(branch).cloned())
     }

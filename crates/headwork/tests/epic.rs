@@ -1794,3 +1794,83 @@ fn plan_add_with_a_lost_integration_child_adds_the_child_and_no_edge() {
     );
     assert_eq!(w.status(late), BacklogStatus::Backlog);
 }
+
+#[test]
+fn backlog_edit_moves_an_item_into_an_epic_and_zero_takes_it_out() {
+    let mut w = world();
+    let epic = w.add_epic("Holder");
+    w.ok(
+        "backlog_add",
+        &json!({ "project": "demo", "text": "Loose piece" }),
+    );
+    let item = w.last_item();
+    assert_eq!(w.store.backlog_item(item).unwrap().parent, None);
+    w.ok("backlog_edit", &json!({ "id": item, "parent": epic }));
+    assert_eq!(w.store.backlog_item(item).unwrap().parent, Some(epic));
+    w.ok("backlog_edit", &json!({ "id": item, "parent": 0 }));
+    assert_eq!(w.store.backlog_item(item).unwrap().parent, None);
+    let (is_error, text) = w.tool("backlog_edit", &json!({ "id": item, "parent": item }));
+    assert!(is_error, "{text}");
+}
+
+#[test]
+fn backlog_integrate_refuses_an_epic_without_a_branch_and_moves_its_open_children_after_one() {
+    use headwork_core::backlog::{BacklogActor, ItemKind, Target};
+    use headwork_store::BacklogMove;
+    let mut w = world();
+    let origin = w.dir.path().join("origin.git");
+    git(
+        w.dir.path(),
+        &["init", "-q", "--bare", "-b", "master", "origin.git"],
+    );
+    let main = w.dir.path().join("demo");
+    git(
+        &main,
+        &["remote", "add", "origin", &origin.display().to_string()],
+    );
+    git(&main, &["push", "-q", "origin", "master"]);
+    git(&main, &["remote", "set-head", "origin", "master"]);
+    let (epic, explorer) = w.spin_up("Shipped in parts");
+    let mut children = Vec::new();
+    for text in ["A piece", "B piece"] {
+        w.worker_ok(
+            &explorer,
+            "plan_add",
+            &json!({ "text": text, "brief": format!("Goal: {text}
+") }),
+        );
+        children.push(w.last_item());
+    }
+    let (a, b) = (children[0], children[1]);
+    w.worker_ok(&explorer, "plan_depend", &json!({ "id": b, "on": [a] }));
+    let task = w.store.find_task(&explorer).unwrap().unwrap();
+    w.store
+        .record_partial_outcome(&task, "session", Some("planned"), Actor::Worker)
+        .unwrap();
+    w.store.drop_task(task.id, Actor::Orchestrator).unwrap();
+    w.store
+        .move_backlog_item(
+            epic,
+            &BacklogMove::new(Target::InProgress, BacklogActor::User, Actor::User, true),
+        )
+        .unwrap();
+    let (is_error, text) = w.tool("backlog_integrate", &json!({ "epic": epic }));
+    assert!(is_error && text.contains("no integration branch"), "{text}");
+    w.store
+        .record_epic_branch(epic, "demo", "epic-1-shipped-in-parts")
+        .unwrap();
+    let step = |target| BacklogMove::new(target, BacklogActor::Headwork, Actor::Tick, true);
+    w.store
+        .move_backlog_item(a, &step(Target::InProgress))
+        .unwrap();
+    w.store.move_backlog_item(a, &step(Target::Done)).unwrap();
+    let (is_error, text) = w.tool("backlog_integrate", &json!({ "epic": epic }));
+    assert!(!is_error, "{text}");
+    assert!(text.contains("follow-up epic"), "{text}");
+    let moved = w.store.backlog_item(b).unwrap();
+    let follow = w.store.backlog_item(moved.parent.unwrap()).unwrap();
+    assert_ne!(follow.id, epic);
+    assert_eq!(follow.kind, ItemKind::Epic);
+    let (is_error, text) = w.tool("backlog_integrate", &json!({}));
+    assert!(is_error, "{text}");
+}

@@ -38,15 +38,38 @@ use serde_json::{Value, json};
 const EXE: &str = "S:/bin/headwork.exe";
 
 #[derive(Debug)]
-struct FixedGit(&'static str);
+struct FixedGit {
+    branch: &'static str,
+    checks: Result<Vec<headwork_core::wait::CheckFact>, String>,
+    asked: std::cell::RefCell<Vec<Option<String>>>,
+}
+
+impl FixedGit {
+    const fn on(branch: &'static str) -> Self {
+        Self {
+            branch,
+            checks: Ok(Vec::new()),
+            asked: std::cell::RefCell::new(Vec::new()),
+        }
+    }
+}
 
 impl GitProbe for FixedGit {
     fn branch(&self, _dir: &str) -> Option<String> {
-        Some(self.0.to_owned())
+        Some(self.branch.to_owned())
     }
 
     fn remotes(&self, _dir: &str) -> Vec<(String, String)> {
         vec![("origin".to_owned(), "Ivan091/demo".to_owned())]
+    }
+
+    fn pr_checks(
+        &self,
+        _dir: &str,
+        pr: Option<&str>,
+    ) -> Result<Vec<headwork_core::wait::CheckFact>, String> {
+        self.asked.borrow_mut().push(pr.map(str::to_owned));
+        self.checks.clone()
     }
 }
 
@@ -176,7 +199,7 @@ fn world_flagged(
         config,
         store,
         host,
-        git: FixedGit("sand"),
+        git: FixedGit::on("sand"),
         prs: FakeGit::new(),
         task,
         session,
@@ -505,7 +528,7 @@ fn changed_rules_reach_a_running_session_on_its_next_prompt_once() {
 fn shadow_mode_logs_what_it_would_deny_and_allows() {
     let mut w = world("", false);
     w.start();
-    w.git = FixedGit("master");
+    w.git = FixedGit::on("master");
     let reply = w.pre("Bash", &json!({ "command": "git commit -m x" }));
     assert_eq!(reply, HookReply::default(), "allowed in shadow mode");
     let outside = w.dir.path().join("demo").join("src.rs");
@@ -723,7 +746,7 @@ fn a_worker_closes_only_itself_and_writes_git_only_in_its_folders() {
 fn enforced_denies_exit_2_with_the_reason() {
     let mut w = world("enforce = true", false);
     w.start();
-    w.git = FixedGit("master");
+    w.git = FixedGit::on("master");
     let reply = w.pre("Bash", &json!({ "command": "git push" }));
     assert_eq!(reply.exit, 2, "blocked");
     let reason = reply.stderr.unwrap();
@@ -736,7 +759,7 @@ fn enforced_denies_exit_2_with_the_reason() {
         [("deny".to_owned(), "worker-default-branch".to_owned())],
         "logged as a deny"
     );
-    w.git = FixedGit("sand");
+    w.git = FixedGit::on("sand");
     assert_eq!(
         w.pre("Bash", &json!({ "command": "git push -u origin sand" })),
         HookReply::default(),
@@ -3156,7 +3179,7 @@ fn dropping_a_lead_drops_and_closes_its_parts_first() {
         exe: Path::new(EXE),
         actor: Actor::Orchestrator,
     };
-    let pumped = headwork::ops::spawn::pump(&mut w.store, &env).unwrap();
+    let pumped = headwork::ops::spawn::pump(&mut w.store, &env, &FakeGit::new()).unwrap();
     assert_eq!(pumped.len(), 2, "{pumped:?}");
     assert!(
         matches!(
@@ -3993,7 +4016,7 @@ fn a_freed_slot_runs_the_queue_when_a_task_waits() {
         exe: Path::new(EXE),
         actor: Actor::User,
     };
-    let started = headwork::ops::spawn::pump(&mut w.store, &env).unwrap();
+    let started = headwork::ops::spawn::pump(&mut w.store, &env, &FakeGit::new()).unwrap();
     assert_eq!(started.len(), 1, "one queued task tried");
     assert_eq!(
         w.store.task(next.id).unwrap().state,
@@ -6688,6 +6711,115 @@ fn the_integration_child_is_held_while_another_child_or_an_important_finding_is_
         .resolve_finding(ids[0], Resolution::Open, None, false)
         .unwrap();
     assert!(merge_is_held(&mut w), "an important finding is open");
+}
+
+#[test]
+fn a_parts_merge_reads_the_checks_of_the_pull_request_the_command_names() {
+    let (mut w, epic) = epic_world();
+    let own = child_of(&mut w, epic, "part", Vec::new());
+    link_to_task(&mut w, own);
+    w.store
+        .record_task_base(w.task.id, epic, "epic-1-the-epic", None)
+        .unwrap();
+    let cases = [
+        ("gh pr merge -t \"a title\" 12", Some("12")),
+        ("gh -R o/r pr merge --body msg 13 --squash", Some("13")),
+        ("cd x && gh pr merge --squash 14 | cat", Some("14")),
+        ("gh pr merge --auto", None),
+    ];
+    for (command, want) in cases {
+        w.git.asked.borrow_mut().clear();
+        w.pre("Bash", &json!({ "command": command }));
+        assert_eq!(
+            *w.git.asked.borrow(),
+            vec![want.map(str::to_owned)],
+            "{command}"
+        );
+    }
+}
+
+#[test]
+fn a_parts_merge_waits_for_its_pull_requests_checks() {
+    use headwork_core::wait::{CheckBucket, CheckFact};
+    let check = |name: &str, bucket| CheckFact {
+        name: name.to_owned(),
+        bucket,
+    };
+    let (mut w, epic) = epic_world();
+    let own = child_of(&mut w, epic, "part", Vec::new());
+    link_to_task(&mut w, own);
+    w.store
+        .record_task_base(w.task.id, epic, "epic-1-the-epic", None)
+        .unwrap();
+    assert!(!merge_is_held(&mut w), "no checks, no CI");
+    w.git.checks = Ok(vec![
+        check("gate (windows)", CheckBucket::Fail),
+        check("gate (macos)", CheckBucket::Pass),
+    ]);
+    assert!(merge_is_held(&mut w), "a check fails");
+    w.git.checks = Ok(vec![check("gate", CheckBucket::Pending)]);
+    assert!(merge_is_held(&mut w), "a check runs");
+    w.git.checks = Err("gh is down".to_owned());
+    assert!(merge_is_held(&mut w), "the checks cannot be read");
+    w.git.checks = Ok(vec![
+        check("gate (windows)", CheckBucket::Pass),
+        check("gate (macos)", CheckBucket::Skipped),
+    ]);
+    assert!(!merge_is_held(&mut w), "every check passed");
+    w.git.checks = Ok(vec![check("gate", CheckBucket::Fail)]);
+    let before = w.denies().len();
+    w.pre(
+        "Bash",
+        &json!({ "command": "gh pr create --base epic-1-the-epic --title t" }),
+    );
+    assert_eq!(w.denies().len(), before, "only a merge reads the checks");
+}
+
+#[test]
+fn a_part_with_ci_workflows_waits_while_no_check_has_reported() {
+    use headwork_core::wait::{CheckBucket, CheckFact};
+    let (mut w, epic) = epic_world();
+    let own = child_of(&mut w, epic, "part", Vec::new());
+    link_to_task(&mut w, own);
+    w.store
+        .record_task_base(w.task.id, epic, "epic-1-the-epic", None)
+        .unwrap();
+    assert!(!merge_is_held(&mut w), "no workflows, no CI");
+    let workflows = w.worktree().join(".github").join("workflows");
+    std::fs::create_dir_all(&workflows).unwrap();
+    std::fs::write(workflows.join("notes.txt"), "not a workflow").unwrap();
+    assert!(
+        !merge_is_held(&mut w),
+        "only a yml or yaml file is a workflow"
+    );
+    std::fs::write(
+        workflows.join("gate.yml"),
+        "name: gate
+",
+    )
+    .unwrap();
+    assert!(merge_is_held(&mut w), "CI exists and has not reported");
+    let held = w
+        .events()
+        .into_iter()
+        .any(|event| event.data.to_string().contains("no check has reported"));
+    assert!(held, "the reason says CI has not reported");
+    w.git.checks = Ok(vec![CheckFact {
+        name: "gate".to_owned(),
+        bucket: CheckBucket::Pass,
+    }]);
+    assert!(!merge_is_held(&mut w), "a check reported and passed");
+    w.git.checks = Ok(Vec::new());
+    std::fs::remove_file(workflows.join("gate.yml")).unwrap();
+    std::fs::write(
+        workflows.join("gate.yaml"),
+        "name: gate
+",
+    )
+    .unwrap();
+    assert!(merge_is_held(&mut w), "a yaml workflow counts too");
+    std::fs::remove_file(workflows.join("gate.yaml")).unwrap();
+    assert!(!merge_is_held(&mut w), "the workflows are gone");
 }
 
 #[test]

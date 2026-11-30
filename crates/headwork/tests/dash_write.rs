@@ -132,7 +132,12 @@ fn add_shaped(w: &mut World, text: &str, shape: ItemShape) -> i64 {
 
 fn write(w: &mut World, action: &WriteAction) -> WriteAnswer {
     let env = env!(w);
-    dash_write::run(&mut w.store, &env, action)
+    dash_write::run(
+        &mut w.store,
+        &env,
+        &headwork_adapters::git::FakeGit::new(),
+        action,
+    )
 }
 
 fn item_write(w: &mut World, id: i64, verb: ItemVerb) -> WriteAnswer {

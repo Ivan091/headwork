@@ -72,6 +72,19 @@ impl Worktrees {
         })
     }
 
+    /// The URL of the `origin` remote of the main checkout.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`WorktreeError`] when git cannot run or there is no `origin` remote.
+    pub fn origin_url(&self) -> Result<String, WorktreeError> {
+        self.output(
+            Command::new("git").args(["remote", "get-url", "origin"]),
+            "git remote get-url origin",
+        )
+        .map(|url| url.trim().to_owned())
+    }
+
     /// Whether `origin/<branch>` exists, as last fetched.
     ///
     /// # Errors

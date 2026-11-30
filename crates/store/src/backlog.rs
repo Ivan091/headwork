@@ -15,7 +15,7 @@ use headwork_core::backlog::{
     identity, on_analyzer_end, on_linked_end, on_task_end, transition,
 };
 use headwork_core::{Actor, TaskState};
-use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
+use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehavior, params};
 use serde::Serialize;
 
 use crate::integration::lost_with_its_epic;
@@ -58,6 +58,10 @@ pub const EVENT_BACKLOG_UNDEPENDED: &str = "backlog-undepended";
 
 /// The event of an item's fields changed.
 pub const EVENT_BACKLOG_EDITED: &str = "backlog-edited";
+
+/// The event of an item moved into another epic or out of its epic (`item`, `from`, `to`): what its epic saw of it before
+/// (its starts) stays with the epic it left.
+pub const EVENT_BACKLOG_REPARENTED: &str = "backlog-reparented";
 
 /// The event of a task recorded as the explorer of an epic, or the analyzer of an item (`epic`).
 pub const EVENT_TASK_EPIC: &str = "task-epic";
@@ -149,6 +153,10 @@ pub struct BacklogMove<'a> {
     pub actor_epic: Option<i64>,
     /// Why the move is made (`docs/backlog.md`, section 15): plain unless a spawn, an analyzer's spawn or an analysis.
     pub via: MoveVia,
+    /// The stage cap of the item's epic for a start (`max_parallel` of its project, 0: no limit): a move to in progress
+    /// of a child that is not `explore` is refused, in the move's own transaction, while that many other non-explore
+    /// children of the epic are in progress. `None` checks no cap.
+    pub epic_cap: Option<u32>,
 }
 
 impl<'a> BacklogMove<'a> {
@@ -166,6 +174,7 @@ impl<'a> BacklogMove<'a> {
             link: None,
             actor_epic: None,
             via: MoveVia::Plain,
+            epic_cap: None,
         }
     }
 
@@ -179,6 +188,15 @@ impl<'a> BacklogMove<'a> {
     #[must_use]
     pub fn with_via(self, via: MoveVia) -> Self {
         Self { via, ..self }
+    }
+
+    /// The same move checked against the stage cap `cap` of the item's epic ([`BacklogMove::epic_cap`]).
+    #[must_use]
+    pub fn with_epic_cap(self, cap: u32) -> Self {
+        Self {
+            epic_cap: Some(cap),
+            ..self
+        }
     }
 }
 
@@ -663,7 +681,7 @@ pub(crate) fn check(
     };
     let analyzed = item_analyzed(conn, item)?;
     let in_analysis_block = analysis_block(conn, item)?;
-    transition(
+    let step = transition(
         Some(&item.draft.status),
         &request.target,
         request.actor,
@@ -687,7 +705,13 @@ pub(crate) fn check(
             id: item.id,
             reason,
         }
-    })
+    })?;
+    if let (Some(cap), Target::InProgress) = (request.epic_cap, &request.target)
+        && let Some(reason) = crate::epics::stage_cap_refusal(conn, item, cap)?
+    {
+        return Err(refused(item.id, reason));
+    }
+    Ok(step)
 }
 
 /// Writes an allowed move and its `backlog-moved` event, applying the move's link and date effects ([`ItemMove`]); a move that
@@ -775,6 +799,9 @@ pub(crate) fn write_move_logged(
         &data,
     )?;
     let event = tx.last_insert_rowid();
+    if step.to == BacklogStatus::Cancelled {
+        release_integration_child(tx, before, request.by)?;
+    }
     for dependant in dependants(tx, id)? {
         settle_dependency_block(tx, dependant, request.by)?;
     }
@@ -785,6 +812,43 @@ pub(crate) fn write_move_logged(
     }
     settle_dependency_block(tx, id, request.by)?;
     Ok((load(tx, id)?, event))
+}
+
+/// Removes the dependency of the integration child of the epic `cancelled` belongs to on it, and settles the integration
+/// child, before the dependants of the cancelled item are settled: a cancelled stage is no longer awaited, so the
+/// integration child never passes through `dep_cancelled`.
+fn release_integration_child(
+    tx: &Transaction<'_>,
+    cancelled: &BacklogItem,
+    by: Actor,
+) -> Result<(), StoreError> {
+    let Some(epic) = cancelled.parent else {
+        return Ok(());
+    };
+    let Some(integration) =
+        crate::integration::read_epic_branch(tx, epic)?.and_then(|row| row.integration_item)
+    else {
+        return Ok(());
+    };
+    if integration == cancelled.id {
+        return Ok(());
+    }
+    let removed = tx.execute(
+        "DELETE FROM backlog_deps WHERE item_id = ?1 AND depends_on_id = ?2",
+        params![integration, cancelled.id],
+    )?;
+    if removed > 0 {
+        dep_event(
+            tx,
+            by,
+            None,
+            EVENT_BACKLOG_UNDEPENDED,
+            integration,
+            cancelled.id,
+        )?;
+        settle_dependency_block(tx, integration, by)?;
+    }
+    Ok(())
 }
 
 /// Moves a dependant as headwork, in the transaction of the move that caused it; a refusal is logged as
@@ -1049,8 +1113,12 @@ pub(crate) fn add_shaped(
     Ok(item)
 }
 
-/// Moves `current` into epic `parent` (or out of its epic) after the guards, and moves the `epic_id` of its task along when that
-/// names the epic it leaves (an explorer's; a part's task has none).
+/// Moves `current` into epic `parent` (or out of its epic) after the guards, moves the `epic_id` of its task along when that
+/// names the epic it leaves (an explorer's; a part's task has none), and logs [`EVENT_BACKLOG_REPARENTED`].
+///
+/// Refused: an item whose task runs on a base recorded for an epic, the integration or migration child of its epic, an
+/// item that would be its own epic or breaks the parent rules, and an item in progress on a task based on the default
+/// branch joining an epic that has an integration branch (its work would bypass the branch).
 pub(crate) fn reparent(
     tx: &Transaction<'_>,
     current: &BacklogItem,
@@ -1073,6 +1141,19 @@ pub(crate) fn reparent(
                 format!(
                     "its task {} already runs on a base recorded for an epic: it cannot move to another epic",
                     linked.name
+                ),
+            ));
+        }
+        if current.draft.status == BacklogStatus::InProgress
+            && let Some(epic) = parent
+            && let Some(row) = crate::integration::read_epic_branch(tx, epic)?
+        {
+            return Err(refused(
+                id,
+                format!(
+                    "it is in progress on task {}, based on the default branch, and epic #{epic} runs on branch {}: \
+                     its work would bypass that branch; finish or cancel it first",
+                    linked.name, row.branch
                 ),
             ));
         }
@@ -1118,6 +1199,14 @@ pub(crate) fn reparent(
             params![linked.id, old_epic, parent],
         )?;
     }
+    insert_event(
+        tx,
+        by,
+        None,
+        None,
+        EVENT_BACKLOG_REPARENTED,
+        &serde_json::json!({ "item": id, "from": current.parent, "to": parent }),
+    )?;
     if let Some(epic) = parent {
         crate::integration::hold_integration_child_for(tx, epic, id, by)?;
     }
@@ -1359,7 +1448,9 @@ impl Store {
         id: i64,
         request: &BacklogMove<'_>,
     ) -> Result<BacklogItem, StoreError> {
-        let tx = self.conn.transaction()?;
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let before = load(&tx, id)?;
         let step = check(&tx, &before, request)?;
         let item = write_move(&tx, &before, &step, request)?;

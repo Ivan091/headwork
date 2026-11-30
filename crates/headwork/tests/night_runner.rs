@@ -120,7 +120,12 @@ impl World {
             exe: Path::new(EXE),
             actor,
         };
-        pump(&mut self.store, &env).unwrap()
+        pump(
+            &mut self.store,
+            &env,
+            &headwork_adapters::git::FakeGit::new(),
+        )
+        .unwrap()
     }
 
     fn flagged(&mut self, text: &str, analyzed: bool) -> i64 {

@@ -49,7 +49,9 @@ before; `tasks.depends_on` stays the order of ad-hoc tasks.
    while (a) its item has a dependency that is not `done` (failed, lost, cancelled, blocked or still in review), (b) it
    adds a store migration and the epic's migration belongs to another child (point 7), or (c) it is the integration
    child and an important review finding of any task of the epic is unresolved (`open`, `fix-rejected` or `asked`), or
-   another child is open. The refusal names the reason. A failed or cancelled predecessor blocks its own item as today
+   another child is open, or (d) the pull request's checks are failing, running or unreadable
+   (`2026-11-30-epic-stage-checks.md`; no checks at all does not hold). GitHub's `gate required` ruleset covers `master`
+   only; extending it to `epic-*` branches is a repository setting for the user. The refusal names the reason. A failed or cancelled predecessor blocks its own item as today
    (`task_lost`, `dep_cancelled` on waiting dependents), which triggers the epic's re-plan; the re-plan explorer sees the
    children that started early on it in progress, held from merging, and decides whether they are rebased elsewhere or cancelled. The
    rules are in shadow mode like every guard rule until `hooks.enforce`; the tick's `epics` stage backs them with the
@@ -69,7 +71,9 @@ before; `tasks.depends_on` stays the order of ad-hoc tasks.
    collides, runs the full gate, opens one pull request into the default branch, waits for the full CI and merges; its
    review is `[epics] integration_review` (default 1, 1 or 2 allowed), decided by `judged` with the reason `the epic's
    integration review`. When its item is `done`, the runner finishes the epic (`done`, note `merged into master`)
-   instead of firing a "plan complete?" re-plan. One release ships at the end.
+   instead of firing a "plan complete?" re-plan. One release ships at the end. Amended 2026-11-30: the integration child is
+   added with the branch, at the epic's first part start, and `plan_finish` then finishes only the explorer's own child
+   (`docs/decisions/2026-11-30-integration-child-from-the-start.md`).
 
 9. **Park, resume and the runner.** `epic_branches` and `task_bases` are store rows, so a park keeps them. A respawn at
    resume and a re-plan child start from a base computed afresh (point 4). The runner's facts gain each child's

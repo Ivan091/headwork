@@ -1336,5 +1336,18 @@ fn a_project_s_epic_keys_override_the_epics_table_and_a_cap_of_one_turns_integra
         );
     }
     config.epics.integration = true;
-    assert!(config.epics.integration_for(None));
+    assert!(config.epics.integration_for(None), "no project");
+    config.epics.max_parallel = 1;
+    assert!(
+        config.epics.integration_for(Some(&with(None, None))),
+        "a machine-wide cap of 1 keeps the integration branch"
+    );
+    assert!(
+        config.epics.integration_for(None),
+        "a machine-wide cap of 1 keeps the integration branch without a project"
+    );
+    assert!(
+        !config.epics.integration_for(Some(&with(Some(1), None))),
+        "the project's own cap of 1 is model B"
+    );
 }

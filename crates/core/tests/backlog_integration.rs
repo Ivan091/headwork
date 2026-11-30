@@ -9,11 +9,13 @@
 
 use headwork_core::backlog::{
     BacklogActor as A, BacklogDate, BacklogStatus, Block, BlockReason as R, BranchProgress,
-    ChildDep, EpicChild, EpicFacts, EpicLimits, EpicStep, GateRun, IntegrationFacts, LinkEffect,
-    MergeFacts, MoveFacts, MoveKind, MoveRefusal, MoveVia, ReplanTrigger, ReturnTo, Start, Target,
-    becomes_integration, branch_section, early_ready, epic_branch_name, epic_step, gate_passed,
-    holds_writes_line, integration_brief, integration_text, merge_hold, transition,
+    ChildDep, EpicChild, EpicFacts, EpicLimits, EpicStep, GateRun, IntegrationFacts,
+    IntegrationStartFacts, LinkEffect, MergeChecks, MergeFacts, MoveFacts, MoveKind, MoveRefusal,
+    MoveVia, PrLookup, ReplanTrigger, ReturnTo, Start, Target, becomes_integration, branch_section,
+    early_ready, epic_branch_name, epic_step, gate_passed, holds_writes_line, integration_brief,
+    integration_start_hold, integration_text, is_github_origin, merge_hold, transition,
 };
+use headwork_core::wait::{CheckBucket, CheckFact};
 use proptest::prelude::*;
 
 fn date(text: &str) -> BacklogDate {
@@ -85,6 +87,7 @@ fn facts(children: Vec<EpicChild>) -> EpicFacts {
         integration: true,
         branch: Some("epic-1-sand".to_owned()),
         integration_item: None,
+        plan_confirmed: false,
     }
 }
 
@@ -449,6 +452,11 @@ fn the_merge_hold_names_its_reason_in_order() {
         integration: false,
         open_children: 2,
         open_important_findings: 3,
+        checks: MergeChecks::NotRead,
+    };
+    let check = |name: &str, bucket: CheckBucket| CheckFact {
+        name: name.to_owned(),
+        bucket,
     };
     let cases: Vec<(&str, MergeFacts, Option<&str>)> = vec![
         ("nothing holds a part", free.clone(), None),
@@ -526,6 +534,119 @@ fn the_merge_hold_names_its_reason_in_order() {
             None,
         ),
         (
+            "a failing check",
+            MergeFacts {
+                checks: MergeChecks::Read {
+                    checks: vec![
+                        check("gate (windows)", CheckBucket::Fail),
+                        check("gate (macos)", CheckBucket::Pass),
+                    ],
+                    expects_ci: true,
+                },
+                ..free.clone()
+            },
+            Some("failing checks (gate (windows)): fix them and push"),
+        ),
+        (
+            "a failing check beats a pending one",
+            MergeFacts {
+                checks: MergeChecks::Read {
+                    checks: vec![
+                        check("a", CheckBucket::Pending),
+                        check("b", CheckBucket::Fail),
+                    ],
+                    expects_ci: true,
+                },
+                ..free.clone()
+            },
+            Some("failing checks (b)"),
+        ),
+        (
+            "a pending check",
+            MergeFacts {
+                checks: MergeChecks::Read {
+                    checks: vec![check("gate", CheckBucket::Pending)],
+                    expects_ci: true,
+                },
+                ..free.clone()
+            },
+            Some("still running (gate): wait for them (`gh pr checks --watch`)"),
+        ),
+        (
+            "an unreadable check list",
+            MergeFacts {
+                checks: MergeChecks::Unknown("gh is down".to_owned()),
+                ..free.clone()
+            },
+            Some("could not read the pull request's checks: gh is down"),
+        ),
+        (
+            "passed and skipped checks",
+            MergeFacts {
+                checks: MergeChecks::Read {
+                    checks: vec![
+                        check("a", CheckBucket::Pass),
+                        check("b", CheckBucket::Skipped),
+                    ],
+                    expects_ci: true,
+                },
+                ..free.clone()
+            },
+            None,
+        ),
+        (
+            "no checks at all",
+            MergeFacts {
+                checks: MergeChecks::Read {
+                    checks: Vec::new(),
+                    expects_ci: false,
+                },
+                ..free.clone()
+            },
+            None,
+        ),
+        (
+            "no checks yet where the checkout has CI workflows",
+            MergeFacts {
+                checks: MergeChecks::Read {
+                    checks: Vec::new(),
+                    expects_ci: true,
+                },
+                ..free.clone()
+            },
+            Some(
+                "no check has reported on #5's pull request yet: wait for CI (`gh pr checks --watch`)",
+            ),
+        ),
+        (
+            "the integration child with no checks yet where the checkout has CI workflows",
+            MergeFacts {
+                integration: true,
+                open_important_findings: 0,
+                open_children: 0,
+                checks: MergeChecks::Read {
+                    checks: Vec::new(),
+                    expects_ci: true,
+                },
+                ..free.clone()
+            },
+            Some("no check has reported on #5"),
+        ),
+        (
+            "the integration child with a failing check",
+            MergeFacts {
+                integration: true,
+                open_important_findings: 0,
+                open_children: 0,
+                checks: MergeChecks::Read {
+                    checks: vec![check("gate", CheckBucket::Fail)],
+                    expects_ci: true,
+                },
+                ..free.clone()
+            },
+            Some("failing checks (gate)"),
+        ),
+        (
             "the integration child, free",
             MergeFacts {
                 integration: true,
@@ -578,6 +699,7 @@ fn a_part_brief_branch_section_names_its_base_target_and_early_start() {
     );
     assert!(plain.contains("gh pr create --base epic-7-sand"), "{plain}");
     assert!(plain.contains("one store migration"), "{plain}");
+    assert!(plain.contains("gh pr checks --watch"), "{plain}");
     assert!(!plain.contains("before #"), "{plain}");
     assert!(
         !plain.contains("git merge"),
@@ -1036,4 +1158,162 @@ fn a_cap_of_one_starts_no_early_child_even_with_no_one_running() {
             held: false
         }
     );
+}
+
+fn explore_child(id: i64, status: BacklogStatus) -> EpicChild {
+    EpicChild {
+        explore: true,
+        ..child(id, status, Vec::new())
+    }
+}
+
+#[test]
+fn an_unstarted_integration_child_does_not_hide_the_end_of_the_plan() {
+    let with = |children: Vec<EpicChild>| EpicFacts {
+        integration_item: Some(3),
+        ..facts(children)
+    };
+    let complete = EpicStep::Replan(ReplanTrigger::PlanComplete);
+    let ready_integration = with(vec![
+        child(3, BacklogStatus::Backlog, Vec::new()),
+        child(4, BacklogStatus::Done, Vec::new()),
+    ]);
+    assert_eq!(epic_step(&ready_integration, &LIMITS), complete, "backlog");
+    let waiting_integration = with(vec![
+        child(3, depends(), vec![open(4)]),
+        child(4, BacklogStatus::Done, Vec::new()),
+    ]);
+    assert_eq!(
+        epic_step(&waiting_integration, &LIMITS),
+        complete,
+        "blocked on depends"
+    );
+    let checked = EpicFacts {
+        plan_confirmed: true,
+        ..with(vec![
+            child(3, BacklogStatus::Backlog, Vec::new()),
+            child(4, BacklogStatus::Done, Vec::new()),
+            explore_child(5, BacklogStatus::Done),
+        ])
+    };
+    let block_replanned = with(vec![
+        child(3, BacklogStatus::Backlog, Vec::new()),
+        child(4, BacklogStatus::Done, Vec::new()),
+        explore_child(5, BacklogStatus::Done),
+    ]);
+    assert_eq!(
+        epic_step(&block_replanned, &LIMITS),
+        complete,
+        "a done block re-plan did not check the plan"
+    );
+    assert_eq!(
+        epic_step(&checked, &LIMITS),
+        EpicStep::Run {
+            starts: vec![Start::ready(3)],
+            skipped: Vec::new(),
+            held: false
+        },
+        "the re-plan found the plan complete: the integration child starts"
+    );
+    let grown = EpicFacts {
+        plan_confirmed: false,
+        ..with(vec![
+            child(3, depends(), vec![open(6)]),
+            child(4, BacklogStatus::Done, Vec::new()),
+            explore_child(5, BacklogStatus::Done),
+            child(6, BacklogStatus::Backlog, Vec::new()),
+        ])
+    };
+    assert_eq!(
+        epic_step(&grown, &LIMITS),
+        EpicStep::Run {
+            starts: vec![Start::ready(6)],
+            skipped: Vec::new(),
+            held: false
+        },
+        "a stage the re-plan added runs first"
+    );
+    let grown_done = with(vec![
+        child(3, BacklogStatus::Backlog, Vec::new()),
+        explore_child(5, BacklogStatus::Done),
+        child(6, BacklogStatus::Done, Vec::new()),
+    ]);
+    assert_eq!(
+        epic_step(&grown_done, &LIMITS),
+        complete,
+        "the added stage is done: check the plan again"
+    );
+    let replanning = with(vec![
+        child(3, depends(), vec![open(5)]),
+        child(4, BacklogStatus::Done, Vec::new()),
+        explore_child(5, BacklogStatus::Backlog),
+    ]);
+    assert_eq!(
+        epic_step(&replanning, &LIMITS),
+        EpicStep::Run {
+            starts: vec![Start::ready(5)],
+            skipped: Vec::new(),
+            held: false
+        },
+        "the re-plan child waits to start, it is not another trigger"
+    );
+}
+
+#[test]
+fn the_integration_child_waits_for_no_second_integrator() {
+    let facts = |tasks: &[&str], pr: PrLookup| IntegrationStartFacts {
+        branch: "epic-1-sand".to_owned(),
+        live_tasks: tasks.iter().map(|task| (*task).to_owned()).collect(),
+        pr,
+    };
+    for pr in [PrLookup::Skipped, PrLookup::NoPr] {
+        assert_eq!(integration_start_hold(&facts(&[], pr)), None);
+    }
+    let open = PrLookup::Open("https://github.com/o/r/pull/168".to_owned());
+    let why = integration_start_hold(&facts(&[], open.clone())).unwrap();
+    assert!(
+        why.contains("pull/168") && why.contains("epic-1-sand"),
+        "{why}"
+    );
+    let failed = PrLookup::Failed("gh is not signed in".to_owned());
+    let why = integration_start_hold(&facts(&[], failed.clone())).unwrap();
+    assert!(
+        why.contains("could not tell")
+            && why.contains("gh is not signed in")
+            && why.contains("epic-1-sand"),
+        "the lookup fails closed: {why}"
+    );
+    for pr in [PrLookup::Skipped, PrLookup::NoPr, open, failed] {
+        let why = integration_start_hold(&facts(&["headwork-integrate"], pr)).unwrap();
+        assert!(
+            why.contains("headwork-integrate") && why.contains("epic-1-sand"),
+            "{why}"
+        );
+    }
+}
+
+#[test]
+fn only_a_github_origin_has_pull_requests_to_look_for() {
+    for github in [
+        "git@github.com:Ivan091/headwork.git",
+        "https://github.com/Ivan091/headwork.git",
+        "ssh://git@github.com/Ivan091/headwork.git",
+        "https://user@GitHub.com/o/r",
+        "git@github.example.com:o/r.git",
+        "  https://github.com/o/r
+",
+    ] {
+        assert!(is_github_origin(github), "{github}");
+    }
+    for other in [
+        "C:/Users/User/origin.git",
+        "/tmp/origin.git",
+        "file:///tmp/origin.git",
+        "git@gitlab.com:o/github.com.git",
+        "https://example.com/github.com/r",
+        "https://notgithub.com/o/r",
+        "",
+    ] {
+        assert!(!is_github_origin(other), "{other}");
+    }
 }

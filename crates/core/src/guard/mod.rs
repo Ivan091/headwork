@@ -18,6 +18,7 @@ mod worktree_add;
 use serde::Serialize;
 
 use crate::{ORCHESTRATOR_ADDRESS, Role, RuleId};
+pub use epic_merge::{MergeTarget, merge_pr_arg, merge_target};
 use grants::{ForceKind, GrantedGit, PushForm, classify_push, granted_git};
 pub use paths::{GuardPath, Places};
 pub use shell::{SimpleCommand, commands};

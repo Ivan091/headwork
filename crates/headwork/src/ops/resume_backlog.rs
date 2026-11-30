@@ -6,6 +6,7 @@
 //!
 //! Nothing here fails the resume: each error goes into the `## Backlog` section of the summary.
 
+use headwork_adapters::git::GitHost;
 use std::fmt::Write as _;
 use std::path::Path;
 
@@ -45,6 +46,7 @@ pub struct ResumeBacklog {
 pub fn settle(
     store: &mut Store,
     env: &Env<'_>,
+    git: &dyn GitHost,
     since: i64,
     tasks: &[ResumedTask],
 ) -> ResumeBacklog {
@@ -57,7 +59,7 @@ pub fn settle(
             .errors
             .push(format!("listing the items in progress: {error:#}"));
     }
-    if let Err(error) = lost(store, env, since, &mut out) {
+    if let Err(error) = lost(store, env, git, since, &mut out) {
         out.section
             .errors
             .push(format!("respawning the lost items: {error:#}"));
@@ -66,7 +68,7 @@ pub fn settle(
         Ok(pumped) => out.pumped.extend(pumped),
         Err(error) => out.section.errors.push(format!("the queue: {error:#}")),
     }
-    for line in epic::run(store, env) {
+    for line in epic::run(store, env, git) {
         if matches!(line.outcome, Outcome::Started { .. }) {
             out.section.started.push(line.name.clone());
         }
@@ -190,9 +192,15 @@ fn settle_in_progress(
     Ok(())
 }
 
-fn lost(store: &mut Store, env: &Env<'_>, since: i64, out: &mut ResumeBacklog) -> Result<()> {
+fn lost(
+    store: &mut Store,
+    env: &Env<'_>,
+    git: &dyn GitHost,
+    since: i64,
+    out: &mut ResumeBacklog,
+) -> Result<()> {
     for found in store.items_lost_since(since)? {
-        if let Err(error) = settle_lost(store, env, out, found.item, found.old_task) {
+        if let Err(error) = settle_lost(store, env, git, out, found.item, found.old_task) {
             out.section
                 .errors
                 .push(format!("#{} lost its task: {error:#}", found.item));
@@ -204,6 +212,7 @@ fn lost(store: &mut Store, env: &Env<'_>, since: i64, out: &mut ResumeBacklog) -
 fn settle_lost(
     store: &mut Store,
     env: &Env<'_>,
+    git: &dyn GitHost,
     out: &mut ResumeBacklog,
     id: i64,
     old_task: Option<TaskId>,
@@ -240,7 +249,7 @@ fn settle_lost(
                 out.section.blocked.push(blocked(NotRespawned::Replanned));
                 return Ok(());
             }
-            match respawn(store, env, &item, old_task) {
+            match respawn(store, env, git, &item, old_task) {
                 Ok(Attempt::Done(done)) => {
                     out.section.respawned.push(done.respawned);
                     out.pumped.extend(done.pumped);
@@ -309,7 +318,7 @@ impl Retried {
 ///
 /// Refused as [`retry_refusal`] refuses (the item is not blocked as `task_lost` or `partial`, belongs to an epic or is
 /// one, was never analyzed, or lost its analyzer); fails as the respawn does.
-pub fn retry(store: &mut Store, env: &Env<'_>, id: i64) -> Result<Retried> {
+pub fn retry(store: &mut Store, env: &Env<'_>, git: &dyn GitHost, id: i64) -> Result<Retried> {
     let item = store.backlog_item(id)?;
     let block = item.draft.status.block().map(|block| block.reason);
     let lost = matches!(block, Some(BlockReason::TaskLost | BlockReason::Partial));
@@ -328,7 +337,7 @@ pub fn retry(store: &mut Store, env: &Env<'_>, id: i64) -> Result<Retried> {
     if let Some(refusal) = retry_refusal(&facts) {
         return Err(Refusal::wrong_state(format!("#{id} {refusal}")).into());
     }
-    let done = match respawn(store, env, &item, old_task)? {
+    let done = match respawn(store, env, git, &item, old_task)? {
         Attempt::Done(done) => done,
         Attempt::Waiting(why) => {
             return Err(Refusal::wrong_state(format!("#{id} waits on a dependency: {why}")).into());
@@ -366,6 +375,7 @@ enum Attempt {
 fn respawn(
     store: &mut Store,
     env: &Env<'_>,
+    git: &dyn GitHost,
     item: &BacklogItem,
     old_task: Option<TaskId>,
 ) -> Result<Attempt> {
@@ -409,7 +419,7 @@ fn respawn(
         allow_ask: &[],
         epic: plan.epic.map(spawn::Explored::Epic),
     };
-    let spawned = spawn_linked(store, env, &request, Some(item.id), via);
+    let spawned = spawn_linked(store, env, git, &request, Some(item.id), via);
     remove(&file);
     let linked = match spawned {
         Ok(linked) => linked,

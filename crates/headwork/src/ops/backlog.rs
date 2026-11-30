@@ -4,6 +4,7 @@
 //! The store is the source; the file is a copy git carries. An export never writes a file that was not imported first
 //! and keeps a copy of a file edited by hand since the last export.
 
+use headwork_adapters::git::GitHost;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -12,8 +13,8 @@ use anyhow::{Context, Result};
 use headwork_core::backlog::{
     self, AnalysisBrief, BacklogActor, BacklogDate, BacklogDraft, BacklogItem, BacklogOwner,
     BacklogStatus, BlockReason, ExportFacts, ExportPlan, ItemBrief, ItemKind, ItemStatus, MoveVia,
-    Target, Unparsed, analysis_brief, analysis_slug, clean_note, item_brief, item_slug,
-    runner_brief,
+    Target, Unparsed, analysis_brief, analysis_slug, block_note_from_error, clean_note, item_brief,
+    item_slug, runner_brief,
 };
 use headwork_core::config::ProjectConfig;
 use headwork_core::{Actor, CloseMode, Config, EXPLORE_KIND, ProjectName, TaskRequest, TaskState};
@@ -24,8 +25,9 @@ use serde::Serialize;
 use sha2::{Digest, Sha256};
 
 use super::epic::{
-    DEFAULT_CHILD_KIND, PlannedDefaults, analysis_path, free_slug, hand_plan, hand_start,
-    planned_request, set_integration_review, shared_integration_epic, spawn_with_brief, write_new,
+    DEFAULT_CHILD_KIND, HandStart, PlannedDefaults, analysis_path, free_slug, hand_plan,
+    hand_start, integration_hold, planned_request, set_integration_review, shared_integration_epic,
+    spawn_with_brief, write_new,
 };
 use super::refusal::Refusal;
 use super::spawn::{Outcome, Pumped, SpawnRequest, spawn};
@@ -942,15 +944,15 @@ pub fn cancel(store: &mut Store, env: &Env<'_>, id: i64, reason: Option<&str>) -
 /// # Errors
 ///
 /// As [`start_item`].
-pub fn start(store: &mut Store, env: &Env<'_>, id: i64) -> Result<Change> {
+pub fn start(store: &mut Store, env: &Env<'_>, git: &dyn GitHost, id: i64) -> Result<Change> {
     let item = store.backlog_item(id)?;
     let runs_epic = item.kind == ItemKind::Epic
         && item.parent.is_none()
         && item.draft.owner != BacklogOwner::User
         && store.item_analyzed(id)?;
-    let mut change = start_item(store, env, id)?;
+    let mut change = start_item(store, env, git, id)?;
     if runs_epic {
-        change.queue = super::spawn::pump(store, env)?;
+        change.queue = super::spawn::pump(store, env, git)?;
     }
     Ok(change)
 }
@@ -965,7 +967,7 @@ pub fn start(store: &mut Store, env: &Env<'_>, id: i64) -> Result<Change> {
 /// # Errors
 ///
 /// Refuses an epic's child, and as [`move_item`]; for a plain item, as [`spawn_planned`].
-pub fn start_item(store: &mut Store, env: &Env<'_>, id: i64) -> Result<Change> {
+pub fn start_item(store: &mut Store, env: &Env<'_>, git: &dyn GitHost, id: i64) -> Result<Change> {
     let item = store.backlog_item(id)?;
     if let Some(parent) = item.parent {
         return Err(Refusal::guard(format!(
@@ -979,12 +981,17 @@ pub fn start_item(store: &mut Store, env: &Env<'_>, id: i64) -> Result<Change> {
     {
         return move_item(store, env, None, id, Target::InProgress, None);
     }
-    spawn_item(store, env, &item)
+    spawn_item(store, env, git, &item)
 }
 
 /// [`spawn_planned`] of `item`, as the change of the item it linked.
-fn spawn_item(store: &mut Store, env: &Env<'_>, item: &BacklogItem) -> Result<Change> {
-    let started = spawn_planned(store, env, item)?;
+fn spawn_item(
+    store: &mut Store,
+    env: &Env<'_>,
+    git: &dyn GitHost,
+    item: &BacklogItem,
+) -> Result<Change> {
+    let started = spawn_planned(store, env, git, item)?;
     let item = store.backlog_item(item.id)?;
     let mut change = changed(store, env, &[item]);
     change.spawned = Some(started);
@@ -997,11 +1004,16 @@ fn spawn_item(store: &mut Store, env: &Env<'_>, item: &BacklogItem) -> Result<Ch
 /// # Errors
 ///
 /// As [`unblock`] or [`start`].
-pub fn start_or_approve(store: &mut Store, env: &Env<'_>, id: i64) -> Result<Change> {
+pub fn start_or_approve(
+    store: &mut Store,
+    env: &Env<'_>,
+    git: &dyn GitHost,
+    id: i64,
+) -> Result<Change> {
     if store.analysis_blocked(id)? {
-        unblock(store, env, id)
+        unblock(store, env, git, id)
     } else {
-        start(store, env, id)
+        start(store, env, git, id)
     }
 }
 
@@ -1015,7 +1027,12 @@ pub fn start_or_approve(store: &mut Store, env: &Env<'_>, id: i64) -> Result<Cha
 /// # Errors
 ///
 /// Fails when the project is not one headwork runs, a planned field does not parse, or the spawn fails.
-pub fn spawn_planned(store: &mut Store, env: &Env<'_>, item: &BacklogItem) -> Result<Started> {
+pub fn spawn_planned(
+    store: &mut Store,
+    env: &Env<'_>,
+    git: &dyn GitHost,
+    item: &BacklogItem,
+) -> Result<Started> {
     let plan = store.backlog_plan(item.id)?;
     let request = planned_item_request(store, env, item, &plan)?;
     let analysis = Some(analysis_path(env, item)?);
@@ -1048,7 +1065,14 @@ The item's analysis, read only: {path}
         .filter(|_| request.kind == EXPLORE_KIND)
         .map(|path| format!("{}-report.md", path.trim_end_matches(".md")));
     let brief = runner_brief(&brief, report.as_deref());
-    let spawned = spawn_with_brief(store, env, request, &brief, (item.id, None, MoveVia::Spawn))?;
+    let spawned = spawn_with_brief(
+        store,
+        env,
+        git,
+        request,
+        &brief,
+        (item.id, None, MoveVia::Spawn),
+    )?;
     Ok(Started::of(item.id, analysis, spawned))
 }
 
@@ -1152,13 +1176,14 @@ pub fn analyze_text(results: &[AnalyzeResult]) -> String {
 pub fn analyze(
     store: &mut Store,
     env: &Env<'_>,
+    git: &dyn GitHost,
     ids: &[i64],
     note: Option<&str>,
 ) -> Result<Vec<AnalyzeResult>> {
     let note = note.map(str::trim).filter(|note| !note.is_empty());
     let mut results = Vec::with_capacity(ids.len());
     for &id in ids {
-        results.push(match analyze_one(store, env, id, note) {
+        results.push(match analyze_one(store, env, git, id, note) {
             Ok(started) => AnalyzeResult {
                 item: id,
                 spawned: Some(started),
@@ -1174,7 +1199,13 @@ pub fn analyze(
     Ok(results)
 }
 
-fn analyze_one(store: &mut Store, env: &Env<'_>, id: i64, note: Option<&str>) -> Result<Started> {
+fn analyze_one(
+    store: &mut Store,
+    env: &Env<'_>,
+    git: &dyn GitHost,
+    id: i64,
+    note: Option<&str>,
+) -> Result<Started> {
     let item = store.backlog_item(id)?;
     if let Some(parent) = item.parent {
         return Err(Refusal::guard(format!(
@@ -1239,6 +1270,7 @@ fn analyze_one(store: &mut Store, env: &Env<'_>, id: i64, note: Option<&str>) ->
     let spawned = spawn_with_brief(
         store,
         env,
+        git,
         request,
         &brief,
         (id, Some(id), MoveVia::Analyze),
@@ -1301,11 +1333,11 @@ pub fn block(
 /// # Errors
 ///
 /// As [`move_item`].
-pub fn unblock(store: &mut Store, env: &Env<'_>, id: i64) -> Result<Change> {
+pub fn unblock(store: &mut Store, env: &Env<'_>, git: &dyn GitHost, id: i64) -> Result<Change> {
     let analysis = store.analysis_blocked(id)?;
-    let mut change = approve_item(store, env, id)?;
+    let mut change = approve_item(store, env, git, id)?;
     if analysis && store.backlog_item(id)?.kind == ItemKind::Epic {
-        change.queue = super::spawn::pump(store, env)?;
+        change.queue = super::spawn::pump(store, env, git)?;
     }
     Ok(change)
 }
@@ -1319,14 +1351,19 @@ pub fn unblock(store: &mut Store, env: &Env<'_>, id: i64) -> Result<Change> {
 /// # Errors
 ///
 /// As [`move_item`].
-pub fn approve_item(store: &mut Store, env: &Env<'_>, id: i64) -> Result<Change> {
+pub fn approve_item(
+    store: &mut Store,
+    env: &Env<'_>,
+    git: &dyn GitHost,
+    id: i64,
+) -> Result<Change> {
     let analysis = store.analysis_blocked(id)?;
     let mut change = move_item(store, env, None, id, Target::Unblock, None)?;
     let item = store.backlog_item(id)?;
     if !analysis || item.kind == ItemKind::Epic {
         return Ok(change);
     }
-    match spawn_item(store, env, &item) {
+    match spawn_item(store, env, git, &item) {
         Ok(started) => {
             change.items = started.items;
             change.spawned = started.spawned;
@@ -1420,18 +1457,23 @@ pub struct LinkedSpawn {
 pub fn spawn_linked(
     store: &mut Store,
     env: &Env<'_>,
+    git: &dyn GitHost,
     request: &SpawnRequest<'_>,
     item: Option<i64>,
     via: MoveVia,
 ) -> Result<LinkedSpawn> {
     let item_row = item.map(|id| store.backlog_item(id)).transpose()?;
+    if let Some(row) = &item_row {
+        refuse_second_integrator(store, env, git, row)?;
+    }
     let plan = match &item_row {
         Some(row) if request.base.is_none() => hand_plan(store, env, row, &request.request)?,
         _ => None,
     };
-    if let (Some(row), true) = (&item_row, request.base.is_none()) {
-        one_stage_at_a_time(store, env, row, &request.request.kind)?;
-    }
+    let cap = match (&item_row, request.base.is_none()) {
+        (Some(row), true) => stage_cap(store, env, row, &request.request.kind)?,
+        _ => None,
+    };
     let early = plan.as_ref().is_some_and(|plan| plan.early.is_some());
     let link = |task: Option<TaskId>| {
         let (mover, via) = if early {
@@ -1439,9 +1481,13 @@ pub fn spawn_linked(
         } else {
             (backlog_actor(env.actor), via)
         };
-        BacklogMove {
+        let start = BacklogMove {
             link: task,
             ..BacklogMove::new(Target::InProgress, mover, env.actor, true).with_via(via)
+        };
+        match cap {
+            Some(cap) => start.with_epic_cap(cap),
+            None => start,
         }
     };
     if let (Some(id), Some(row)) = (item, &item_row) {
@@ -1470,26 +1516,22 @@ pub fn spawn_linked(
         (Some(plan), Some(row)) => Some(hand_start(store, env, plan, row)?),
         _ => None,
     };
-    let (task, pumped) = match &hand {
-        Some(hand) => {
-            let staged = staged_part_brief(env, request, hand.section.as_deref())?;
-            let mut flagged = request.request.clone();
-            if hand.integration {
-                set_integration_review(env, &mut flagged)?;
-            }
-            let based = SpawnRequest {
-                request: flagged,
-                brief: staged.as_deref().unwrap_or(request.brief),
-                base: Some(hand.part.base()),
-                ..request.clone()
-            };
-            let spawned = spawn(store, env, &based);
-            if let Some(file) = &staged {
-                std::fs::remove_file(file).ok();
-            }
-            spawned?
+    let claimed = match item {
+        Some(id) if cap.is_some() => {
+            store.move_backlog_item(id, &link(None))?;
+            true
         }
-        None => spawn(store, env, request)?,
+        _ => false,
+    };
+    let spawned = spawn_for(store, env, request, hand.as_ref());
+    let (task, pumped) = match spawned {
+        Ok(spawned) => spawned,
+        Err(error) => {
+            if claimed && let Some(id) = item {
+                release_claim(store, env, id, &error);
+            }
+            return Err(error);
+        }
     };
     let mut unlinked = None;
     match item {
@@ -1519,36 +1561,98 @@ pub fn spawn_linked(
     })
 }
 
-/// Refuses starting a child of an epic whose project runs one stage at a time (`epic_max_parallel = 1`) while another
-/// stage of the same epic is live, naming that stage.
-fn one_stage_at_a_time(store: &Store, env: &Env<'_>, item: &BacklogItem, kind: &str) -> Result<()> {
+/// Refuses the start of `item` when it is the integration child of its epic and the epic's branch has an integrator
+/// already ([`integration_hold`]), whatever the flags of the start: a task in the main checkout or on a base of its own
+/// merges the epic branch as well.
+fn refuse_second_integrator(
+    store: &Store,
+    env: &Env<'_>,
+    git: &dyn GitHost,
+    item: &BacklogItem,
+) -> Result<()> {
     let Some(epic_id) = item.parent else {
         return Ok(());
     };
-    if kind == EXPLORE_KIND || item.draft.status == BacklogStatus::InProgress {
-        return Ok(());
-    }
     let epic = store.backlog_item(epic_id)?;
     if epic.kind != ItemKind::Epic {
         return Ok(());
     }
+    match integration_hold(store, env, git, &epic, item.id)? {
+        Some(why) => Err(Refusal::guard(format!(
+            "backlog item {} is the integration child of epic #{}: {why}",
+            item.id, epic.id
+        ))
+        .into()),
+        None => Ok(()),
+    }
+}
+
+/// Spawns the task of `request`: on the base of `hand` with its staged brief when the item is started as a part of an
+/// epic, else as it is. The staged brief file is removed whatever the spawn does.
+fn spawn_for(
+    store: &mut Store,
+    env: &Env<'_>,
+    request: &SpawnRequest<'_>,
+    hand: Option<&HandStart>,
+) -> Result<(Task, Vec<Pumped>)> {
+    let Some(hand) = hand else {
+        return spawn(store, env, request);
+    };
+    let staged = staged_part_brief(env, request, hand.section.as_deref())?;
+    let mut flagged = request.request.clone();
+    if hand.integration {
+        set_integration_review(env, &mut flagged)?;
+    }
+    let based = SpawnRequest {
+        request: flagged,
+        brief: staged.as_deref().unwrap_or(request.brief),
+        base: Some(hand.part.base()),
+        ..request.clone()
+    };
+    let spawned = spawn(store, env, &based);
+    if let Some(file) = &staged {
+        std::fs::remove_file(file).ok();
+    }
+    spawned
+}
+
+/// Puts back an item a start by hand claimed ([`spawn_linked`]) when its spawn failed: no move leads from in progress to
+/// the backlog, so the item is blocked `task_lost` with the error, as the epic runner does for a failed spawn, and starts
+/// again by a respawn.
+fn release_claim(store: &mut Store, env: &Env<'_>, id: i64, error: &anyhow::Error) {
+    let note = block_note_from_error(&format!("spawn failed: {error:#}"));
+    let block = BacklogMove::new(
+        Target::Blocked {
+            reason: BlockReason::TaskLost,
+            note: Some(note),
+        },
+        BacklogActor::Headwork,
+        env.actor,
+        true,
+    );
+    if store.move_backlog_item(id, &block).is_ok() {
+        drop(export_after(store, env));
+    }
+}
+
+/// The stage cap a start by hand of `item` as a task of `kind` is checked against: its epic project's `max_parallel_for`,
+/// or `None` for an item outside an epic or an `explore` task. The store applies it in the move itself
+/// ([`BacklogMove::with_epic_cap`]), so a tick's claim cannot slip a stage in between, and names the live stages.
+fn stage_cap(store: &Store, env: &Env<'_>, item: &BacklogItem, kind: &str) -> Result<Option<u32>> {
+    let Some(epic_id) = item.parent else {
+        return Ok(None);
+    };
+    if kind == EXPLORE_KIND {
+        return Ok(None);
+    }
+    let epic = store.backlog_item(epic_id)?;
+    if epic.kind != ItemKind::Epic {
+        return Ok(None);
+    }
     let project = ProjectName::new(epic.draft.project.as_str())
         .ok()
         .and_then(|name| env.config.project(&name));
-    if env.config.epics.max_parallel_for(project) != 1 {
-        return Ok(());
-    }
-    if let Some(live) = store.live_stage_of_epic(epic_id, item.id)? {
-        return Err(Refusal::guard(format!(
-            "epic #{epic_id} runs one stage at a time in this project: stage #{id} ({text}) is live; \
-             start #{item_id} once it is done",
-            id = live.id,
-            text = live.draft.text,
-            item_id = item.id,
-        ))
-        .into());
-    }
-    Ok(())
+    Ok(Some(env.config.epics.max_parallel_for(project)))
 }
 
 /// The brief of a part started by hand with the `## Branch` section appended, in a file of its own in `<home>/incoming`:

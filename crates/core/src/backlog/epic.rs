@@ -496,8 +496,82 @@ pub struct EpicFacts {
     pub integration: bool,
     /// The epic's integration branch, once created.
     pub branch: Option<String>,
-    /// The integration child, once the explorer's finish added it.
+    /// The integration child, once added with the epic's branch.
     pub integration_item: Option<i64>,
+    /// Whether the newest child that is not the integration child is a done `explore` child that was a "plan complete?"
+    /// re-plan (it answered no block): the plan was checked after its last stage.
+    pub plan_confirmed: bool,
+}
+
+/// What the look for a pull request from an epic branch found.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PrLookup {
+    /// No look was made: a live task already holds the child back, or the project's `origin` is not on GitHub, so there is
+    /// no pull request to find.
+    Skipped,
+    /// The host answered: no open pull request has the branch as its head.
+    NoPr,
+    /// The host answered: this open pull request (its URL) has the branch as its head.
+    Open(String),
+    /// The host could not answer (no `gh`, not signed in, no network): what it said.
+    Failed(String),
+}
+
+/// What decides whether the integration child of an epic may start now.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IntegrationStartFacts {
+    /// The epic's integration branch.
+    pub branch: String,
+    /// The live tasks working on the branch (a worktree on it, or a base for the epic), each by name.
+    pub live_tasks: Vec<String>,
+    /// What the look for an open pull request whose head is the branch found.
+    pub pr: PrLookup,
+}
+
+/// Why the integration child of an epic may not start now, when it may not: another integrator is already at work, or
+/// nobody can tell.
+///
+/// A live task works on the epic branch, an open pull request has it as its head, or the host could not say whether one
+/// does (the start fails closed); `None` when the way is clear. The one rule the runner and a hand start share
+/// (`docs/decisions/2026-11-30-integration-child-from-the-start.md`).
+#[must_use]
+pub fn integration_start_hold(facts: &IntegrationStartFacts) -> Option<String> {
+    if !facts.live_tasks.is_empty() {
+        return Some(format!(
+            "task {} is live on the epic branch `{}`: a second integrator would merge it twice",
+            facts.live_tasks.join(", "),
+            facts.branch
+        ));
+    }
+    match &facts.pr {
+        PrLookup::Skipped | PrLookup::NoPr => None,
+        PrLookup::Open(url) => Some(format!(
+            "pull request {url} is open from the epic branch `{}`: a second integrator would merge it twice",
+            facts.branch
+        )),
+        PrLookup::Failed(why) => Some(format!(
+            "could not tell whether a pull request is open from the epic branch `{}`: {why}; the integration child starts \
+             once the host answers",
+            facts.branch
+        )),
+    }
+}
+
+/// Whether the remote URL `url` is on GitHub.
+///
+/// The URL is `https://host/owner/name`, `ssh://git@host/owner/name` or `git@host:owner/name`; the host is `github.com` or
+/// a GitHub Enterprise one named `github.<domain>`. Only such a remote has pull requests to look for.
+#[must_use]
+pub fn is_github_origin(url: &str) -> bool {
+    let url = url.trim();
+    let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
+    let authority = rest.split(['/', ':']).next().unwrap_or_default();
+    let host = authority
+        .rsplit('@')
+        .next()
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    host == "github.com" || host.starts_with("github.")
 }
 
 /// The limits one runner pass works under.
@@ -758,13 +832,51 @@ fn trigger(facts: &EpicFacts) -> Option<ReplanTrigger> {
     if !causes.is_empty() {
         return Some(ReplanTrigger::Blocked(causes));
     }
-    (!facts.children.iter().any(|child| child.status.is_open()))
-        .then_some(ReplanTrigger::PlanComplete)
+    let unstarted = unstarted_integration(facts);
+    let open = facts
+        .children
+        .iter()
+        .filter(|child| Some(child.id) != unstarted)
+        .any(|child| child.status.is_open());
+    if open || (unstarted.is_some() && plan_checked(facts)) {
+        return None;
+    }
+    Some(ReplanTrigger::PlanComplete)
+}
+
+/// The integration child while it has not started: in the backlog, or blocked for its dependencies. It waits for the end of
+/// the plan, so it does not count as an open child for the "plan complete?" re-plan.
+#[must_use]
+fn unstarted_integration(facts: &EpicFacts) -> Option<i64> {
+    let item = facts.integration_item?;
+    facts
+        .children
+        .iter()
+        .find(|child| child.id == item)
+        .filter(|child| {
+            matches!(
+                child.status,
+                BacklogStatus::Backlog
+                    | BacklogStatus::Blocked(Block {
+                        reason: BlockReason::Depends,
+                        ..
+                    })
+            )
+        })
+        .map(|child| child.id)
+}
+
+/// Whether the plan was checked after its last stage ([`EpicFacts::plan_confirmed`]): a block re-plan that is done does not
+/// confirm it, and a stage added after the "plan complete?" re-plan makes it stale.
+#[must_use]
+const fn plan_checked(facts: &EpicFacts) -> bool {
+    facts.plan_confirmed
 }
 
 /// Why a ready part of an integration epic waits: a dependency of it outside the epic is done but its code is not on the
 /// default branch yet ([`ChildDep::waits_for_default`]).
-fn waits_reason(child: &EpicChild, facts: &EpicFacts) -> Option<String> {
+#[must_use]
+pub fn waits_reason(child: &EpicChild, facts: &EpicFacts) -> Option<String> {
     if !facts.integration || child.explore || facts.integration_item == Some(child.id) {
         return None;
     }

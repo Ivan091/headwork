@@ -905,7 +905,7 @@ fn closing_a_queued_task_closes_it_at_once_and_the_queue_moves() {
     assert_eq!(third.state, TaskState::Queued, "still one slot");
     let env = env!(w);
     close(&mut w.store, &env, running.id, None).unwrap();
-    let pumped = pump(&mut w.store, &env).unwrap();
+    let pumped = pump(&mut w.store, &env, &headwork_adapters::git::FakeGit::new()).unwrap();
     assert!(
         matches!(
             pumped.first().map(|p| &p.outcome),

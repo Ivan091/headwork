@@ -568,8 +568,9 @@ const TOOLS: &[ToolDef] = &[
         description: concat!(
             "Ship an integration epic now: add its integration child on the stages done so far and move the epic's open ",
             "children (backlog or blocked) to a new follow-up epic, dependencies kept, so a feature ships in parts. Refused ",
-            "while a stage is in progress, an explorer is live, the epic has its integration child already or no stage is ",
-            "done. Exports `backlog.md`.",
+            "while a stage is in progress or started on the epic branch, an open child holds the epic's migration, an explorer ",
+            "is live, the epic's integration child has started or is done, or no stage is done. An unstarted integration ",
+            "child is kept (the moved children leave its dependencies). Exports `backlog.md`.",
         ),
         roles: ORCHESTRATOR,
         schema: || object(json!({ "epic": { "type": "integer" } }), &["epic"]),
@@ -1428,7 +1429,7 @@ impl<'a> Server<'a> {
             OwnExit::Here,
         )?;
         if !report.left_to_launcher() {
-            pump(self.store, &self.env)?;
+            pump(self.store, &self.env, self.git)?;
         }
         Ok(())
     }
@@ -2112,6 +2113,7 @@ impl<'a> Server<'a> {
             "backlog_start" => to_text(&super::backlog::start(
                 self.store,
                 &self.env,
+                self.git,
                 backlog_id(args)?,
             )?),
             "backlog_cancel" => {
@@ -2133,6 +2135,7 @@ impl<'a> Server<'a> {
             "backlog_unblock" => to_text(&super::backlog::unblock(
                 self.store,
                 &self.env,
+                self.git,
                 backlog_id(args)?,
             )?),
             "backlog_integrate" => to_text(&super::epic::integrate_now(
@@ -2159,12 +2162,15 @@ impl<'a> Server<'a> {
                     bail!("`ids` must name at least one item id");
                 }
                 let note = args.get("note").and_then(Value::as_str);
-                to_text(&super::backlog::analyze(self.store, &self.env, &ids, note)?)
+                to_text(&super::backlog::analyze(
+                    self.store, &self.env, self.git, &ids, note,
+                )?)
             }
             "backlog_reopen" => self.backlog_move(args, Target::Backlog, None),
             "backlog_retry" => to_text(&super::resume_backlog::retry(
                 self.store,
                 &self.env,
+                self.git,
                 backlog_id(args)?,
             )?),
             other => bail!("unknown tool `{other}`"),
@@ -2599,6 +2605,7 @@ impl<'a> Server<'a> {
         let result = super::backlog::spawn_linked(
             self.store,
             &self.env,
+            self.git,
             &request,
             item,
             headwork_core::backlog::MoveVia::Spawn,
@@ -2743,7 +2750,7 @@ impl<'a> Server<'a> {
             &json!({ "lead": lead.name.to_string(), "reason": reason }),
         )?;
         let report = close_dropped_part(self.store, &self.env, lead.id, part.id)?;
-        pump(self.store, &self.env)?;
+        pump(self.store, &self.env, self.git)?;
         to_text(&report)
     }
 
@@ -2766,7 +2773,7 @@ impl<'a> Server<'a> {
             &json!({ "user_words": words }),
         )?;
         let report = close(self.store, &self.env, task.id, None)?;
-        pump(self.store, &self.env)?;
+        pump(self.store, &self.env, self.git)?;
         to_text(&report)
     }
 
@@ -2778,7 +2785,7 @@ impl<'a> Server<'a> {
             close(self.store, &self.env, task.id, None)?
         };
         super::prs::refresh_dependencies(self.store, &self.env, self.git)?;
-        pump(self.store, &self.env)?;
+        pump(self.store, &self.env, self.git)?;
         to_text(&report)
     }
 
@@ -2789,7 +2796,7 @@ impl<'a> Server<'a> {
         };
         let choice = text(args, "choice")?;
         let report = super::answer::answer(self.store, &self.env, ask, &choice)?;
-        pump(self.store, &self.env)?;
+        pump(self.store, &self.env, self.git)?;
         to_text(&report)
     }
 
@@ -2819,7 +2826,7 @@ impl<'a> Server<'a> {
         }
         reap(self.store, &self.env)?;
         super::prs::refresh_dependencies(self.store, &self.env, self.git)?;
-        to_text(&pump(self.store, &self.env)?)
+        to_text(&pump(self.store, &self.env, self.git)?)
     }
 
     fn rule_add(&mut self, args: &Value) -> Result<String> {

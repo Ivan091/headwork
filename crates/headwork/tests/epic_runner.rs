@@ -15,7 +15,7 @@ use headwork::ops::Env;
 use headwork::ops::mcp::{Identity, Server};
 use headwork::ops::spawn::SpawnRequest;
 use headwork::ops::spawn::{Outcome, Pumped, pump};
-use headwork_adapters::git::FakeGit;
+use headwork_adapters::git::{FakeGit, PrInfo, PrState};
 use headwork_adapters::host::fake::FakeHost;
 use headwork_core::backlog::{
     BacklogActor, BacklogDraft, BacklogOwner, BacklogStatus, BlockReason, ItemKind, MoveVia, Target,
@@ -32,6 +32,7 @@ struct World {
     config: Config,
     store: Store,
     host: FakeHost,
+    git_host: FakeGit,
 }
 
 fn git(dir: &Path, args: &[&str]) {
@@ -94,6 +95,7 @@ fn world_with(epics: &str, extra: &str) -> World {
         config,
         store,
         host: FakeHost::new(),
+        git_host: FakeGit::new(),
     }
 }
 
@@ -122,7 +124,7 @@ impl World {
             exe: Path::new(EXE),
             actor: Actor::Tick,
         };
-        pump(&mut self.store, &env).unwrap()
+        pump(&mut self.store, &env, &self.git_host).unwrap()
     }
 
     fn add(&mut self, text: &str, shape: &ItemShape) -> i64 {
@@ -1135,7 +1137,7 @@ impl World {
             exe: Path::new(EXE),
             actor: Actor::Tick,
         };
-        headwork::ops::resume_backlog::settle(&mut self.store, &env, 0, &[])
+        headwork::ops::resume_backlog::settle(&mut self.store, &env, &self.git_host, 0, &[])
     }
 
     fn fail(&mut self, id: i64) {
@@ -1307,6 +1309,13 @@ fn plan_finish_on_an_integration_epic_adds_the_integration_child_which_finishes_
     let epic = rig.epic("Whole epic");
     let only = rig.child(epic, "Only piece", &[]);
     rig.pump();
+    let early = rig
+        .store
+        .epic_branch(epic)
+        .unwrap()
+        .unwrap()
+        .integration_item
+        .unwrap();
     let task = rig.task_of(only).unwrap();
     rig.merge(&task);
     let pumped = rig.pump();
@@ -1316,12 +1325,13 @@ fn plan_finish_on_an_integration_epic_adds_the_integration_child_which_finishes_
     let (is_error, text) = rig.worker_tool(&explorer, "plan_finish", &serde_json::json!({}));
     assert!(!is_error, "{text}");
     assert!(
-        text.contains("merges into master through child #"),
+        text.contains("already merges into its default branch through child #"),
         "{text}"
     );
     assert_eq!(rig.status(epic), BacklogStatus::InProgress, "not finished");
     let row = rig.store.epic_branch(epic).unwrap().unwrap();
     let integration = row.integration_item.unwrap();
+    assert_eq!(integration, early, "the child from the epic's first start");
     let item = rig.store.backlog_item(integration).unwrap();
     assert_eq!(
         item.draft.text,
@@ -1830,6 +1840,16 @@ impl World {
         slug: &str,
         after: Option<TaskId>,
     ) -> anyhow::Result<headwork::ops::backlog::LinkedSpawn> {
+        self.hand_spawn_in(item, slug, after, false)
+    }
+
+    fn hand_spawn_in(
+        &mut self,
+        item: i64,
+        slug: &str,
+        after: Option<TaskId>,
+        in_main: bool,
+    ) -> anyhow::Result<headwork::ops::backlog::LinkedSpawn> {
         let brief = self.dir.path().join(format!("{slug}-brief.md"));
         std::fs::write(
             &brief,
@@ -1848,7 +1868,7 @@ Done when tests pass.
                 kind: "task".to_owned(),
                 model: Some(headwork_core::Model::Haiku),
                 effort: None,
-                in_main: false,
+                in_main,
                 keep: false,
                 close: headwork_core::CloseMode::Confirm,
                 review: None,
@@ -1870,6 +1890,7 @@ Done when tests pass.
         headwork::ops::backlog::spawn_linked(
             &mut self.store,
             &env,
+            &self.git_host,
             &request,
             Some(item),
             MoveVia::Spawn,
@@ -1948,6 +1969,105 @@ fn a_hand_spawn_of_a_child_with_an_open_dependency_is_refused_and_starts_early_o
     assert_eq!(base.dep_item, Some(a));
     assert!(World::brief_of(&early.task).contains(&format!("before #{a}'s review ended")));
     assert_eq!(rig.status(b), BacklogStatus::InProgress);
+}
+
+#[test]
+fn a_hand_spawn_that_fails_removes_the_staged_brief_and_leaves_the_item_unlinked() {
+    let mut rig = integration_world();
+    let epic = rig.epic("Hand failing epic");
+    let a = rig.child(epic, "A piece", &[]);
+    let name = headwork_core::TaskName::new(
+        headwork_core::ProjectName::new("demo").unwrap(),
+        headwork_core::Slug::new("hand-fail").unwrap(),
+    );
+    std::fs::create_dir_all(rig.home.brief_path(&name)).unwrap();
+    let error = rig.hand_spawn(a, "hand-fail", None).unwrap_err();
+    assert!(format!("{error:#}").contains("hand-fail"), "{error:#}");
+    let incoming = rig.home.root().join("incoming");
+    let left = std::fs::read_dir(&incoming).map_or(0, Iterator::count);
+    assert_eq!(left, 0, "the staged brief is removed");
+    assert!(
+        rig.status(a)
+            .block()
+            .is_some_and(|block| block.reason == BlockReason::TaskLost),
+        "a failed hand start puts the claimed item back out of progress: {:?}",
+        rig.status(a)
+    );
+    assert_eq!(rig.task_of(a), None);
+}
+
+#[test]
+fn a_hand_start_of_the_integration_child_in_main_is_refused_while_a_task_works_on_the_branch() {
+    let mut rig = integration_world();
+    let epic = rig.epic("Second integrator epic");
+    let a = rig.child(epic, "A piece", &[]);
+    let first = rig.hand_spawn(a, "hand-a", None).unwrap();
+    let integration = rig
+        .store
+        .epic_branch(epic)
+        .unwrap()
+        .and_then(|row| row.integration_item)
+        .unwrap();
+    let refusal = rig
+        .hand_spawn_in(integration, "hand-integrate", None, true)
+        .unwrap_err();
+    let text = format!("{refusal:#}");
+    assert!(
+        text.contains("integration child")
+            && text.contains(&format!("{}-{}", "demo", first.task.slug().as_str())),
+        "{text}"
+    );
+    assert_eq!(rig.task_of(integration), None);
+    assert!(
+        rig.store
+            .find_task("demo-hand-integrate")
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[test]
+fn a_capped_hand_start_is_refused_before_any_task_is_made() {
+    let mut rig = world_with(
+        "max_parallel = 1
+integration = true
+",
+        "",
+    );
+    let epic = rig.epic("Capped epic");
+    let a = rig.child(epic, "A piece", &[]);
+    let b = rig.child(epic, "B piece", &[]);
+    rig.hand_spawn(a, "hand-a", None).unwrap();
+    let refusal = rig.hand_spawn(b, "hand-b", None).unwrap_err();
+    let text = format!("{refusal:#}");
+    assert!(text.contains("one stage at a time"), "{text}");
+    assert!(rig.store.find_task("demo-hand-b").unwrap().is_none());
+    assert_eq!(rig.status(b), BacklogStatus::Backlog);
+    assert_eq!(rig.task_of(b), None);
+}
+
+#[test]
+fn a_hand_spawn_of_a_part_whose_outside_dependency_is_done_but_unmerged_is_refused_naming_it() {
+    let mut rig = integration_world();
+    let other = rig.epic("Other epic");
+    let other_part = rig.child(other, "Other piece", &[]);
+    rig.store
+        .record_epic_branch(other, "demo", "epic-other")
+        .unwrap();
+    let finish = BacklogMove::new(Target::Done, BacklogActor::User, Actor::User, true);
+    rig.store.move_backlog_item(other_part, &finish).unwrap();
+    let epic = rig.epic("Dependent epic");
+    let part = rig.child(epic, "Dependent piece", &[other_part]);
+    let refusal = rig.hand_spawn(part, "hand-dep", None).unwrap_err();
+    let text = format!("{refusal:#}");
+    assert!(
+        text.contains(&format!("#{other_part}")) && text.contains("default branch"),
+        "{text}"
+    );
+    assert_eq!(rig.status(part), BacklogStatus::Backlog);
+    assert!(rig.store.epic_branch(epic).unwrap().is_none());
+    rig.store.move_backlog_item(other, &finish).unwrap();
+    assert!(rig.hand_spawn(part, "hand-dep", None).is_ok());
 }
 
 #[test]
@@ -2116,4 +2236,235 @@ fn the_cli_integrates_an_epic_now_and_moves_its_open_children_to_a_follow_up_epi
         rig.store.backlog_item(integration).unwrap().draft.text,
         "Integrate epic #".to_owned() + &epic.to_string() + " into master"
     );
+}
+
+#[test]
+fn the_cli_edits_an_item_into_an_epic_with_parent_and_out_of_it_with_no_parent() {
+    let mut rig = integration_world();
+    let epic = rig.epic("Holder epic");
+    let loose = rig.add("Loose piece", &ItemShape::default());
+    let id = loose.to_string();
+    let attach = cli(
+        &rig,
+        &["backlog", "edit", &id, "--parent", &epic.to_string()],
+    );
+    assert!(
+        attach.status.success(),
+        "{}",
+        String::from_utf8_lossy(&attach.stderr)
+    );
+    assert_eq!(rig.store.backlog_item(loose).unwrap().parent, Some(epic));
+    let detach = cli(&rig, &["backlog", "edit", &id, "--no-parent"]);
+    assert!(
+        detach.status.success(),
+        "{}",
+        String::from_utf8_lossy(&detach.stderr)
+    );
+    assert_eq!(rig.store.backlog_item(loose).unwrap().parent, None);
+    let both = cli(
+        &rig,
+        &[
+            "backlog",
+            "edit",
+            &id,
+            "--parent",
+            &epic.to_string(),
+            "--no-parent",
+        ],
+    );
+    assert!(!both.status.success(), "the two flags conflict");
+}
+
+#[test]
+fn the_first_part_start_of_an_integration_epic_adds_its_integration_child_once() {
+    let mut rig = integration_world();
+    let epic = rig.epic("Early child epic");
+    let a = rig.child(epic, "A piece", &[]);
+    let b = rig.child(epic, "B piece", &[a]);
+    assert!(rig.store.epic_branch(epic).unwrap().is_none());
+    rig.pump();
+    let row = rig.store.epic_branch(epic).unwrap().unwrap();
+    let integration = row.integration_item.unwrap();
+    let item = rig.store.backlog_item(integration).unwrap();
+    assert_eq!(
+        item.draft.text,
+        format!("Integrate epic #{epic} into master")
+    );
+    assert_eq!(item.parent, Some(epic));
+    let mut deps = item.deps;
+    deps.sort_unstable();
+    assert_eq!(deps, vec![a, b]);
+    assert!(rig.status(integration).block().is_some());
+    assert!(rig.task_of(integration).is_none());
+    assert_eq!(rig.store.backlog_plan(integration).unwrap().review, Some(1));
+    rig.pump();
+    assert_eq!(rig.children(epic).len(), 3, "no second integration child");
+    assert_eq!(
+        rig.store
+            .epic_branch(epic)
+            .unwrap()
+            .unwrap()
+            .integration_item,
+        Some(integration)
+    );
+}
+
+#[test]
+fn an_epic_whose_branch_has_no_integration_child_gets_one_at_its_next_part_start() {
+    let mut rig = integration_world();
+    let epic = rig.epic("In flight epic");
+    let a = rig.child(epic, "A piece", &[]);
+    let name = headwork_core::backlog::epic_branch_name(epic, "In flight epic");
+    rig.push_branch(&name);
+    rig.store.record_epic_branch(epic, "demo", &name).unwrap();
+    assert!(
+        rig.store
+            .epic_branch(epic)
+            .unwrap()
+            .unwrap()
+            .integration_item
+            .is_none()
+    );
+    rig.pump();
+    let integration = rig
+        .store
+        .epic_branch(epic)
+        .unwrap()
+        .unwrap()
+        .integration_item
+        .unwrap();
+    assert_eq!(
+        rig.store.backlog_item(integration).unwrap().deps,
+        vec![a],
+        "it waits for the part that started"
+    );
+}
+
+fn integration_startable(rig: &mut World) -> (i64, i64, Task) {
+    let epic = rig.epic("Rogue epic");
+    let only = rig.child(epic, "Only piece", &[]);
+    rig.pump();
+    let row = rig.store.epic_branch(epic).unwrap().unwrap();
+    let integration = row.integration_item.unwrap();
+    let plain = rig.add("A plain item", &ItemShape::default());
+    let rogue = rig.hand_spawn(plain, "rogue", None).unwrap().task;
+    rig.store
+        .record_task_base(rogue.id, epic, &row.branch, None)
+        .unwrap();
+    let task = rig.task_of(only).unwrap();
+    rig.merge(&task);
+    let pumped = rig.pump();
+    assert_eq!(started(&pumped).len(), 1, "the plan complete re-plan");
+    let replan = rig.children(epic).last().unwrap().clone();
+    let explorer = rig.task_of(replan.id).unwrap();
+    let (is_error, text) = rig.worker_tool(&explorer, "plan_finish", &serde_json::json!({}));
+    assert!(!is_error, "{text}");
+    rig.store
+        .drop_task(explorer.id, Actor::Orchestrator)
+        .unwrap();
+    (epic, integration, rogue)
+}
+
+#[test]
+fn the_runner_skips_the_integration_child_while_another_task_works_on_the_epic_branch() {
+    let mut rig = integration_world();
+    let (_, integration, rogue) = integration_startable(&mut rig);
+    for _ in 0..2 {
+        let pumped = rig.pump();
+        assert!(started(&pumped).is_empty(), "{pumped:?}");
+        assert_eq!(rig.status(integration), BacklogStatus::Backlog);
+    }
+    let skips: Vec<_> = rig
+        .events(headwork::ops::epic::EVENT_CHILD_SKIPPED)
+        .into_iter()
+        .filter(|data| data["item"] == serde_json::json!(integration))
+        .collect();
+    assert_eq!(skips.len(), 1, "logged once: {skips:?}");
+    let reason = skips[0]["reason"].as_str().unwrap();
+    assert!(reason.contains(rogue.slug().as_str()), "{reason}");
+    rig.store.drop_task(rogue.id, Actor::Orchestrator).unwrap();
+    let pumped = rig.pump();
+    assert_eq!(started(&pumped).len(), 1, "{pumped:?}");
+    assert!(rig.task_of(integration).is_some());
+}
+
+#[test]
+fn a_hand_start_of_the_integration_child_is_refused_while_another_task_works_on_the_epic_branch() {
+    let mut rig = integration_world();
+    let (_, integration, rogue) = integration_startable(&mut rig);
+    let refused = rig
+        .hand_spawn(integration, "integrate-by-hand", None)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        refused.contains("integration child") && refused.contains(rogue.slug().as_str()),
+        "{refused}"
+    );
+    assert_eq!(rig.status(integration), BacklogStatus::Backlog);
+    rig.store.drop_task(rogue.id, Actor::Orchestrator).unwrap();
+    let spawned = rig
+        .hand_spawn(integration, "integrate-by-hand", None)
+        .unwrap();
+    assert!(spawned.unlinked.is_none(), "{:?}", spawned.unlinked);
+    assert_eq!(rig.status(integration), BacklogStatus::InProgress);
+}
+
+fn epic_pr(state: PrState) -> PrInfo {
+    PrInfo {
+        repo: "acme/demo".to_owned(),
+        number: 41,
+        url: "https://github.com/acme/demo/pull/41".to_owned(),
+        state,
+        created_at: None,
+    }
+}
+
+#[test]
+fn the_runner_skips_the_integration_child_while_the_host_reports_an_open_pull_request_from_the_epic_branch()
+ {
+    let mut rig = integration_world();
+    let (epic, integration, rogue) = integration_startable(&mut rig);
+    rig.store.drop_task(rogue.id, Actor::Orchestrator).unwrap();
+    let branch = rig.store.epic_branch(epic).unwrap().unwrap().branch;
+    rig.git_host.set(&branch, epic_pr(PrState::Open));
+    let pumped = rig.pump();
+    assert!(started(&pumped).is_empty(), "{pumped:?}");
+    assert_eq!(rig.status(integration), BacklogStatus::Backlog);
+    let skips = rig
+        .events(headwork::ops::epic::EVENT_CHILD_SKIPPED)
+        .into_iter()
+        .filter(|data| data["item"] == serde_json::json!(integration))
+        .collect::<Vec<_>>();
+    assert_eq!(skips.len(), 1, "{skips:?}");
+    let reason = skips[0]["reason"].as_str().unwrap();
+    assert!(reason.contains("pull/41"), "{reason}");
+    rig.git_host.set(&branch, epic_pr(PrState::Closed));
+    let pumped = rig.pump();
+    assert_eq!(started(&pumped).len(), 1, "{pumped:?}");
+    assert!(rig.task_of(integration).is_some());
+}
+
+#[test]
+fn a_hand_start_of_the_integration_child_is_refused_while_the_host_reports_an_open_pull_request_from_the_epic_branch()
+ {
+    let mut rig = integration_world();
+    let (epic, integration, rogue) = integration_startable(&mut rig);
+    rig.store.drop_task(rogue.id, Actor::Orchestrator).unwrap();
+    let branch = rig.store.epic_branch(epic).unwrap().unwrap().branch;
+    rig.git_host.set(&branch, epic_pr(PrState::Open));
+    let refused = rig
+        .hand_spawn(integration, "integrate-by-hand", None)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        refused.contains("integration child") && refused.contains("pull/41"),
+        "{refused}"
+    );
+    assert_eq!(rig.status(integration), BacklogStatus::Backlog);
+    rig.git_host.set(&branch, epic_pr(PrState::Closed));
+    let spawned = rig
+        .hand_spawn(integration, "integrate-by-hand", None)
+        .unwrap();
+    assert!(spawned.unlinked.is_none(), "{:?}", spawned.unlinked);
+    assert_eq!(rig.status(integration), BacklogStatus::InProgress);
 }

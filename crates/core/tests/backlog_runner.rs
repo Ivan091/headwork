@@ -56,6 +56,7 @@ fn facts(children: Vec<EpicChild>) -> EpicFacts {
         integration: false,
         branch: None,
         integration_item: None,
+        plan_confirmed: false,
     }
 }
 
