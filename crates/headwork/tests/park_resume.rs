@@ -2539,6 +2539,49 @@ fn the_kanban_board_rolls_a_lead_with_an_asking_part_into_needs_you_and_shows_it
 }
 
 #[test]
+fn the_kanban_board_marks_a_task_that_holds_a_batched_review_ask() {
+    use headwork::ops::kanban::kanban;
+    use headwork_core::kanban::Options;
+
+    let mut w = world_with("ask", LEADS);
+    let (lead, session, _) = w.working("plan");
+    w.working("other");
+    w.store
+        .open_ask(
+            &NewAsk {
+                task_id: Some(lead.id),
+                session_id: Some(session),
+                kind: AskKind::Review,
+                batched: true,
+                question: "Ship it?".to_owned(),
+                options: vec!["Good".to_owned(), "Drop".to_owned()],
+            },
+            Actor::Hook,
+        )
+        .unwrap();
+    let board = kanban(
+        &w.store,
+        &headwork_core::usage::UsageConfig::default(),
+        &[],
+        &Options::default(),
+    )
+    .unwrap();
+    let find = |name: &str| {
+        board
+            .unlinked
+            .iter()
+            .find(|task| task.name == name)
+            .unwrap()
+    };
+    let morning = find("demo-plan").morning.as_ref().unwrap();
+    assert!(morning.ask > 0, "the ask is named");
+    assert!(
+        find("demo-other").morning.is_none(),
+        "a task without the ask has no mark"
+    );
+}
+
+#[test]
 fn the_kanban_board_joins_an_item_to_its_linked_lead_by_task_id() {
     use headwork::ops::kanban::kanban;
     use headwork_core::backlog::{BacklogActor, BacklogDraft, BacklogOwner, BacklogStatus, Target};

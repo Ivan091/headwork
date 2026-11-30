@@ -45,6 +45,17 @@ pub struct CardReview {
     pub findings: u32,
 }
 
+/// A `Review` ask batched for the morning that the task holds (`docs/dashboard.md`, section 6a).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct MorningReview {
+    /// The ask's id.
+    pub ask: i64,
+    /// The newest file the task's session sent with `SendUserFile` before the ask.
+    pub preview: Option<String>,
+    /// Seconds since it was asked.
+    pub waiting_s: u64,
+}
+
 /// What a card shows of a top-level task, its parts rolled in.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct TaskCard {
@@ -82,6 +93,8 @@ pub struct TaskCard {
     pub waiting_for: Option<String>,
     /// Whether it closes without asking the user.
     pub silent: bool,
+    /// The `Review` ask batched for the morning that it holds.
+    pub morning: Option<MorningReview>,
     /// The dependency that is gone, for a queued task.
     pub dead_dependency: Option<String>,
     /// When it last changed.
@@ -667,6 +680,7 @@ mod tests {
             findings: 0,
             waiting_for: None,
             silent: false,
+            morning: None,
             dead_dependency: None,
             updated_at: String::new(),
         }

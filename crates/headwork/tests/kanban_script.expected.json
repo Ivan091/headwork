@@ -139,5 +139,6 @@
                 "/api/items/16/unblock",
                 {}
             ]
-        ]
-    }
+        ],
+        "morningStrip": ["review waiting", "PR #9", "morning review", "preview S:/out/preview.md"]
+}

@@ -175,6 +175,13 @@
     if (task.findings) {
       chips.append(chip(task.findings + " findings", "overdue"));
     }
+    if (task.morning) {
+      const waited = Math.round(task.morning.waiting_s / 3600);
+      chips.append(chip("morning review", "status-review", "a Review ask batched for the morning, waiting " + waited + "h"));
+      if (task.morning.preview) {
+        chips.append(chip("preview " + task.morning.preview, "preview", task.morning.preview));
+      }
+    }
     if (task.waiting_for) {
       chips.append(chip("waiting for " + task.waiting_for));
     }
@@ -460,6 +467,9 @@
     } else if (item.status === "blocked" && item.blocked_reason === "decision") {
       chips.append(chip("decision", "status-review"));
     }
+    if (card.task && card.task.morning) {
+      chips.append(chip("review waiting", "status-review", "the task holds a Review ask batched for the morning"));
+    }
     if (card.planned) {
       chips.append(chip("planned", "status-planned"));
     }
@@ -587,7 +597,7 @@
     for (const column of board.columns) {
       const all = column.cards.concat(...column.groups.map((group) => group.cards));
       for (const card of all) {
-        if (ids.has(card.item.id) || (card.task && card.task.status === "needs-you")) {
+        if (ids.has(card.item.id) || (card.task && (card.task.status === "needs-you" || card.task.morning))) {
           if (matches(card, text) && !cards.includes(card)) {
             cards.push(card);
           }
