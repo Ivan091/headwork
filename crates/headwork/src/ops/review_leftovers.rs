@@ -146,7 +146,7 @@ fn close_part(store: &mut Store, env: &Env<'_>, review: ReviewRow) -> Result<Opt
     };
     let part = store.task(part_id)?;
     let lead = store.task(review.task_id)?;
-    if !closes_finished_part(part.state) {
+    if part.shape.parent() != Some(lead.id) || !closes_finished_part(part.state) {
         return Ok(None);
     }
     if part.state != TaskState::Dropped {
