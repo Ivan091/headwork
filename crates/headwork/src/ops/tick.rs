@@ -18,10 +18,12 @@ use headwork_core::backlog::ItemStatus;
 use headwork_core::exit::ExitMode;
 use headwork_core::gate::{GateClass, Owner, lasted_minutes};
 use headwork_core::lifecycle::{CloseCause, CloseFacts, MergeSource, PrEnd};
+use headwork_core::slots::WaitFacts;
+use headwork_core::stuck::{ReviewFact, StuckCause, StuckFacts};
 use headwork_core::watch::{self, DiskLevel, Limits, MergedSession, Runaway, Stuck};
 use headwork_core::{
-    Actor, AskState, FindingId, MachineMode, ProjectName, SessionState, TaskShape, TaskState,
-    Trigger, UnsettledFallback,
+    Actor, AskState, FindingId, MachineMode, ProjectName, PullState, ReviewState, SessionState,
+    TaskShape, TaskState, Trigger, UnsettledFallback,
 };
 use headwork_store::{IntegrationPart, SessionRow, Store, Task, TaskId};
 use serde::Serialize;
@@ -2091,10 +2093,6 @@ impl<'b> Run<'_, 'b> {
                     }
                     continue;
                 }
-                if idle_free.is_none() {
-                    self.report_stuck(state, id, &session, clock.idle_age_s)?;
-                    continue;
-                }
                 let busy = super::waiting::busy_facts(
                     self.store,
                     id,
@@ -2102,12 +2100,16 @@ impl<'b> Run<'_, 'b> {
                     session.claude_pid,
                     &procs,
                 )?;
+                if idle_free.is_none() {
+                    self.report_stuck(state, id, &session, clock.idle_age_s, busy)?;
+                    continue;
+                }
                 if busy.runs_nothing() {
                     self.free_idle_slot(state, id, &session.id, clock.idle_age_s.unwrap_or(after))?;
                 } else {
                     let actor = self.actor();
                     self.store.set_session_idle(&session.id, false, actor)?;
-                    self.report_stuck(state, id, &session, clock.idle_age_s)?;
+                    self.report_stuck(state, id, &session, clock.idle_age_s, busy)?;
                 }
             }
         }
@@ -2133,26 +2135,90 @@ impl<'b> Run<'_, 'b> {
         self.sweep(FindingId::ManySessions)
     }
 
+    fn stuck_facts(&self, id: TaskId, busy: WaitFacts) -> Result<StuckFacts> {
+        let task = self.store.task(id)?;
+        let prs = self.store.recorded_prs(id)?;
+        let merged_pr = prs
+            .iter()
+            .rev()
+            .find(|pr| pr.state == PullState::Merged.as_str())
+            .map(|pr| pr.number);
+        let reviewer = self.store.open_review_of_part(id)?;
+        let review = if let Some(review) = reviewer {
+            (review.state == ReviewState::Delivered)
+                .then_some(ReviewFact::ReviewerWaitsOnLead(review.id))
+        } else {
+            self.store
+                .reviews_of(id)?
+                .last()
+                .and_then(|review| match review.state {
+                    ReviewState::Requested if review.part_id.is_none() => {
+                        Some(ReviewFact::NeverStarted(review.id))
+                    }
+                    ReviewState::Delivered => Some(ReviewFact::FindingsWaitOnLead(review.id)),
+                    ReviewState::Done if merged_pr.is_none() => {
+                        Some(ReviewFact::Finished(review.id))
+                    }
+                    ReviewState::Failed if merged_pr.is_none() => {
+                        Some(ReviewFact::Failed(review.id))
+                    }
+                    ReviewState::Requested
+                    | ReviewState::Running
+                    | ReviewState::Rechecking
+                    | ReviewState::Asking
+                    | ReviewState::Done
+                    | ReviewState::Failed
+                    | ReviewState::Cancelled => None,
+                })
+        };
+        Ok(StuckFacts {
+            open_ask: self.store.open_ask_for_task(id)?,
+            own_job: busy.running_job,
+            background_wait: busy.background_work || busy.shell_running,
+            review,
+            merged_pr,
+            waits_on: self
+                .store
+                .waiting_dependency(&task)?
+                .map(|dependency| dependency.name.to_string()),
+        })
+    }
+
     fn report_stuck(
         &mut self,
         state: TaskState,
         id: TaskId,
         session: &SessionRow,
         idle_s: Option<u64>,
+        busy: WaitFacts,
     ) -> Result<()> {
         let name = self.name(id)?;
-        let notice = if state == TaskState::Working {
-            format!("{name} looks stuck: no activity and an unchanged screen")
-        } else {
-            format!("{name} looks stuck in {state}: no activity and an unchanged screen")
-        };
+        let cause = StuckCause::of(&self.stuck_facts(id, busy)?);
+        let verdict = cause.verdict();
+        let notice = (!verdict.informational).then(|| {
+            let place = if state == TaskState::Working {
+                String::new()
+            } else {
+                format!(" in {state}")
+            };
+            format!(
+                "{name} looks stuck{place}: {}; next: {}",
+                verdict.cause, verdict.next_action
+            )
+        });
         self.standing(
-            &format!("stuck:{}", session.id),
+            &format!("stuck:{}:{}", session.id, cause.word()),
             FindingId::Stuck,
             Some(id),
             Status::Standing,
-            &serde_json::json!({ "idle_s": idle_s, "state": state.as_str() }),
-            Some(&notice),
+            &serde_json::json!({
+                "idle_s": idle_s,
+                "state": state.as_str(),
+                "cause": verdict.cause,
+                "next_action": verdict.next_action,
+                "informational": verdict.informational,
+            }),
+            notice.as_deref(),
         )
         .map(drop)
     }

@@ -1749,6 +1749,73 @@ fn idle_merged(w: &mut World, slug: &str) -> (Task, String) {
     (task, session)
 }
 
+fn stuck_detail(report: &TickReport) -> serde_json::Value {
+    let line = report
+        .lines
+        .iter()
+        .find(|line| line.rule == FindingId::Stuck)
+        .unwrap();
+    serde_json::from_str(&line.detail).unwrap()
+}
+
+#[test]
+fn a_stuck_finding_with_nothing_pending_names_the_cause_and_the_next_action() {
+    let mut w = world();
+    w.limits.stuck_after = 0;
+    working(&mut w, "sand");
+    run_tick(&mut w);
+    let second = run_tick(&mut w);
+    let detail = stuck_detail(&second);
+    assert_eq!(
+        detail["cause"], "ended its turn with nothing pending",
+        "{detail}"
+    );
+    assert_eq!(detail["next_action"], "nudge it", "{detail}");
+    assert!(
+        notified(&w, "ended its turn with nothing pending; next: nudge it"),
+        "{:?}",
+        w.host.calls()
+    );
+}
+
+#[test]
+fn a_stuck_finding_on_an_open_ask_is_logged_and_tells_nobody() {
+    let mut w = world();
+    w.limits.stuck_after = 0;
+    let (task, session) = working(&mut w, "sand");
+    open_ask(&mut w, &task, &session);
+    run_tick(&mut w);
+    let second = run_tick(&mut w);
+    let detail = stuck_detail(&second);
+    assert!(
+        detail["cause"]
+            .as_str()
+            .unwrap()
+            .starts_with("waiting on the user: ask "),
+        "{detail}"
+    );
+    assert_eq!(detail["informational"], true, "{detail}");
+    assert!(!notified(&w, "looks stuck"), "{:?}", w.host.calls());
+}
+
+#[test]
+fn a_stuck_finding_on_a_merged_pull_request_says_to_report_and_close() {
+    let mut w = world();
+    w.limits.stuck_after = 0;
+    w.limits.idle_free_merged = None;
+    merged(&mut w, "sand");
+    run_tick(&mut w);
+    let second = run_tick(&mut w);
+    let detail = stuck_detail(&second);
+    assert_eq!(detail["cause"], "PR #7 merged", "{detail}");
+    assert_eq!(detail["next_action"], "report and close", "{detail}");
+    assert!(
+        notified(&w, "PR #7 merged; next: report and close"),
+        "{:?}",
+        w.host.calls()
+    );
+}
+
 #[test]
 fn a_state_whose_idle_limit_is_off_gets_the_ordinary_stuck_finding() {
     for review in [false, true] {

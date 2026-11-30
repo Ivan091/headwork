@@ -779,6 +779,22 @@ impl Store {
         }
     }
 
+    /// The task `task` waits on while that task has not merged yet and is not gone.
+    ///
+    /// # Errors
+    ///
+    /// Returns a read error.
+    pub fn waiting_dependency(&self, task: &Task) -> Result<Option<Task>, StoreError> {
+        let Some(id) = task.depends_on else {
+            return Ok(None);
+        };
+        if self.dependency(Some(id))? == Dependency::Waiting {
+            Ok(Some(load_task(&self.conn, id)?))
+        } else {
+            Ok(None)
+        }
+    }
+
     /// The ending dependencies (`closing` or `closed`) of queued tasks that the store does not count merged yet: their
     /// recorded pull requests may be stale, so the queue asks the git host again before it starts anything.
     ///

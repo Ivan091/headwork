@@ -28,11 +28,41 @@ fn age_of(column: &str) -> String {
     format!("{AGE}{column}) AS INTEGER)")
 }
 
+fn cause_of(detail: &str) -> Option<String> {
+    let value: serde_json::Value = serde_json::from_str(detail).ok()?;
+    let field = |key: &str| value.get(key).and_then(serde_json::Value::as_str);
+    Some(format!(
+        "{}; next: {}",
+        field("cause")?,
+        field("next_action")?
+    ))
+}
+
 fn seconds(value: i64) -> u64 {
     u64::try_from(value).unwrap_or(0)
 }
 
 impl Store {
+    /// The oldest ask that waits on the user for a task or for the reviewer part of its open review: its id and how many
+    /// seconds it has waited.
+    ///
+    /// # Errors
+    ///
+    /// Returns a read error.
+    pub fn open_ask_for_task(&self, task: crate::TaskId) -> Result<Option<(i64, u64)>, StoreError> {
+        let mut statement = self.conn.prepare(&format!(
+            "SELECT a.id, {} FROM asks a
+             WHERE a.state IN ('pending', 'open') AND (a.task_id = ?1 OR a.task_id IN (
+                 SELECT part_id FROM reviews WHERE task_id = ?1 AND state NOT IN ('done', 'cancelled', 'failed')))
+             ORDER BY a.id LIMIT 1",
+            age_of("a.created_at")
+        ))?;
+        let mut rows = statement.query_map(params![task.0], |row| {
+            Ok((row.get::<_, i64>(0)?, seconds(row.get(1)?)))
+        })?;
+        Ok(rows.next().transpose()?)
+    }
+
     /// The asks that wait on the user: pending or open, of a task that is not closed or of none.
     ///
     /// # Errors
@@ -64,16 +94,19 @@ impl Store {
     /// Returns a read error.
     pub fn digest_findings(&self) -> Result<Vec<FindingFact>, StoreError> {
         let mut statement = self.conn.prepare(&format!(
-            "SELECT f.rule, t.project || '-' || t.slug, {}
+            "SELECT f.rule, t.project || '-' || t.slug, {}, f.detail
              FROM findings f LEFT JOIN tasks t ON t.id = f.task_id
-             WHERE f.resolved_at IS NULL AND f.rule <> ?1 ORDER BY f.id",
+             WHERE f.resolved_at IS NULL AND f.rule <> ?1
+               AND COALESCE(json_extract(f.detail, '$.informational'), 0) = 0 ORDER BY f.id",
             age_of("f.first_at")
         ))?;
         let rows = statement.query_map(params![FindingId::MigrationPending.as_str()], |row| {
+            let detail: String = row.get(3)?;
             Ok(FindingFact {
                 kind: row.get(0)?,
                 task: row.get(1)?,
                 open_s: seconds(row.get(2)?),
+                cause: cause_of(&detail),
             })
         })?;
         Ok(rows.collect::<Result<_, _>>()?)

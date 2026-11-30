@@ -79,6 +79,8 @@ pub struct FindingFact {
     pub task: Option<String>,
     /// Seconds since it was first seen.
     pub open_s: u64,
+    /// The cause and the next action of a `stuck` finding, one line.
+    pub cause: Option<String>,
 }
 
 /// Who made a decision the digest lists.
@@ -431,8 +433,12 @@ pub fn build(facts: &Facts) -> Digest {
         .collect();
     findings.sort_by_key(|finding| std::cmp::Reverse(finding.open_s));
     lines.extend(findings.into_iter().map(|finding| {
+        let why = finding
+            .cause
+            .as_deref()
+            .map_or_else(String::new, |cause| format!(": {cause}"));
         format!(
-            "finding {} {} (open {})",
+            "finding {} {} (open {}){why}",
             finding.kind,
             finding.task.as_deref().unwrap_or("-"),
             age(finding.open_s)
@@ -776,11 +782,13 @@ mod tests {
                 kind: "stuck".into(),
                 task: Some("demo-fix".into()),
                 open_s: 5 * 3600,
+                cause: None,
             },
             FindingFact {
                 kind: "disk-warn".into(),
                 task: None,
                 open_s: 3600,
+                cause: None,
             },
         ];
         let digest = build(&facts);
@@ -832,6 +840,7 @@ mod tests {
                 kind: (*kind).to_owned(),
                 task: Some("demo-fix".to_owned()),
                 open_s: 120,
+                cause: None,
             })
             .collect();
         assert_eq!(
@@ -851,6 +860,7 @@ mod tests {
             kind: "merged-idle".into(),
             task: Some("demo-fix".into()),
             open_s: 60,
+            cause: None,
         }];
         facts.closed = vec![
             ClosedFact {
