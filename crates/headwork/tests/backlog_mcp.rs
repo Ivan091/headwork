@@ -861,5 +861,8 @@ fn a_worker_cannot_relate_items() {
         &json!({ "id": own, "to": other, "relation": "see-also" }),
     );
     assert!(is_error);
-    assert!(w.store.backlog_item(other).unwrap().draft.notes.is_empty());
+    assert_eq!(
+        w.store.backlog_item(other).unwrap().draft.notes,
+        Vec::<String>::new()
+    );
 }
