@@ -1609,6 +1609,9 @@ impl<'a> Server<'a> {
 
     fn reviewer_tool(&mut self, name: &str, session: &str, args: &Value) -> Result<String> {
         let part = self.own_task(session)?;
+        if name == "review_next" {
+            self.note_connected(&part, session)?;
+        }
         match name {
             "review_next" => to_text(&review_loop::next(self.store, &self.env, &part)?),
             "review_node_done" => {
@@ -1626,6 +1629,28 @@ impl<'a> Server<'a> {
             "review_finish" => to_text(&review_loop::finish(self.store, &self.env, &part)?),
             other => bail!("unknown tool `{other}`"),
         }
+    }
+
+    fn note_connected(&self, part: &Task, session: &str) -> Result<()> {
+        if self
+            .store
+            .session_event(session, super::review_watch::EVENT_CONNECTED)?
+            .is_some()
+        {
+            return Ok(());
+        }
+        let review = self
+            .store
+            .open_review_of_part(part.id)?
+            .map(|review| review.id);
+        self.store.append_event(
+            self.identity.actor(),
+            Some(part.id),
+            Some(session),
+            super::review_watch::EVENT_CONNECTED,
+            &json!({ "review": review, "session": session }),
+        )?;
+        Ok(())
     }
 
     fn check_explorer_tool(&self, name: &str, role: Role) -> Result<()> {

@@ -1274,3 +1274,30 @@ fn night_defaults_parse_and_a_bad_hour_is_refused() {
     let unknown = format!("{base}\n[night]\nbogus = 1\n");
     assert!(Config::parse(&unknown, "unknown").is_err(), "unknown key");
 }
+
+#[test]
+fn the_mcp_probe_and_connect_window_keys_default_and_parse() {
+    let base = "[machine]
+host = \"wmux\"
+";
+    let config = Config::parse(base, "t").unwrap();
+    assert!(config.hooks.mcp_probe, "probe on by default");
+    assert_eq!(config.hooks.mcp_probe_command, None, "no override");
+    assert_eq!(config.reviews.connect_within_min, 10, "default");
+    let set = format!(
+        "{base}[hooks]
+mcp_probe = false
+mcp_probe_command = \"x\"
+[reviews]
+connect_within_min = 0
+"
+    );
+    let config = Config::parse(&set, "t").unwrap();
+    assert!(!config.hooks.mcp_probe, "off");
+    assert_eq!(
+        config.hooks.mcp_probe_command.as_deref(),
+        Some("x"),
+        "command"
+    );
+    assert_eq!(config.reviews.connect_within_min, 0, "off");
+}

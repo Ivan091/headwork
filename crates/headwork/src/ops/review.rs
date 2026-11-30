@@ -200,7 +200,13 @@ pub(super) fn spawn_reviewer(
     target: &ReviewTarget,
     slug: Slug,
 ) -> Result<(Task, Vec<Pumped>)> {
-    let text = brief(loaded, review, target, &lead.name.to_string())?;
+    let text = brief(
+        loaded,
+        review,
+        target,
+        &lead.name.to_string(),
+        &slashed(env.exe),
+    )?;
     let incoming = env.home.root().join("incoming");
     std::fs::create_dir_all(&incoming).context("creating the incoming briefs folder")?;
     let file = incoming.join(format!("{}-{slug}.md", lead.project()));
@@ -241,6 +247,7 @@ pub fn brief(
     review: &ReviewRow,
     target: &ReviewTarget,
     lead: &str,
+    exe: &str,
 ) -> Result<String> {
     let flow = &loaded.flow;
     let level = review.level;
@@ -301,7 +308,11 @@ pub fn brief(
             None => {}
         }
     }
-    let _ = writeln!(text, "\n\nStart with `review_next`.");
+    let _ = writeln!(
+        text,
+        "\n\nStart with `review_next`. When the headwork tools are missing from your session, {} and stop.",
+        super::mcp_probe::missing_instruction(exe, Some(lead))
+    );
     Ok(text)
 }
 

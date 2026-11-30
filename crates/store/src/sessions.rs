@@ -370,6 +370,62 @@ impl Store {
         Ok(data.map(|data| serde_json::from_str(&data)).transpose()?)
     }
 
+    /// The id of the session's newest event of this type.
+    ///
+    /// # Errors
+    ///
+    /// Returns a read error.
+    pub fn session_event_id(&self, session: &str, kind: &str) -> Result<Option<i64>, StoreError> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT id FROM events WHERE session_id = ?1 AND type = ?2 ORDER BY id DESC LIMIT 1",
+                params![session, kind],
+                |row| row.get(0),
+            )
+            .optional()?)
+    }
+
+    /// Whether a node of the review started or finished at or after the session started: proof that a reviewer session
+    /// that predates the `reviewer-connected` event reached the headwork tools.
+    ///
+    /// # Errors
+    ///
+    /// Returns a read error.
+    pub fn review_node_since_session(
+        &self,
+        review: i64,
+        session: &str,
+    ) -> Result<bool, StoreError> {
+        Ok(self.conn.query_row(
+            "SELECT EXISTS (
+                 SELECT 1 FROM review_nodes n, sessions s
+                 WHERE s.id = ?2 AND n.review_id = ?1
+                   AND (julianday(n.started_at) >= julianday(s.started_at)
+                        OR julianday(n.finished_at) >= julianday(s.started_at)))",
+            params![review, session],
+            |row| row.get(0),
+        )?)
+    }
+
+    /// Seconds since the session started; 0 for an unknown session.
+    ///
+    /// # Errors
+    ///
+    /// Returns a read error.
+    pub fn session_age_s(&self, session: &str) -> Result<u64, StoreError> {
+        let age: Option<i64> = self
+            .conn
+            .query_row(
+                "SELECT CAST(strftime('%s', 'now') AS INTEGER) - CAST(strftime('%s', started_at) AS INTEGER)
+                 FROM sessions WHERE id = ?1",
+                params![session],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(age.and_then(|age| u64::try_from(age).ok()).unwrap_or(0))
+    }
+
     /// The orchestrator's newest session that has not ended.
     ///
     /// # Errors

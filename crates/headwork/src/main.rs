@@ -281,6 +281,10 @@ enum Command {
         /// The event: session-start, user-prompt-submit, pre-tool-use, post-tool-use, stop or session-end.
         event: HookEvent,
     },
+    /// Tell headwork that this session's headwork tools are missing: logs an `mcp-probe` event with `ok` false for the
+    /// session named by `HEADWORK_SESSION`.
+    #[command(hide = true)]
+    McpMissing,
     /// Serve the MCP tools of the calling session over stdio: the plugin's `.mcp.json` runs this. It relays to an
     /// inner server and restarts that one when a new build is installed.
     #[command(hide = true)]
@@ -1149,6 +1153,7 @@ fn forward_if_launcher() -> Option<ExitCode> {
 fn run(cli: Cli, out: &mut impl Write) -> Result<ExitCode> {
     let command = match cli.command {
         Command::Hook { event } => return Ok(hook_command(event, out)),
+        Command::McpMissing => return mcp_missing_command(out),
         Command::Mcp { serve: true } => return mcp_command(),
         Command::Mcp { serve: false } => return relay_command(),
         Command::Exited {
@@ -1419,6 +1424,7 @@ fn run(cli: Cli, out: &mut impl Write) -> Result<ExitCode> {
         | Command::Orchestrator { .. }
         | Command::Hook { .. }
         | Command::Mcp { .. }
+        | Command::McpMissing
         | Command::Exited { .. }
         | Command::Install { .. }
         | Command::Update { .. }
@@ -2455,6 +2461,23 @@ fn mcp_command() -> Result<ExitCode> {
         server.finish_pending()?;
         Ok(response)
     })?;
+    Ok(ExitCode::SUCCESS)
+}
+
+fn mcp_missing_command(out: &mut impl Write) -> Result<ExitCode> {
+    let session = std::env::var(headwork_adapters::runtime::ENV_SESSION)
+        .context("HEADWORK_SESSION is not set: this is not a headwork session")?;
+    let home = Home::locate()?;
+    let store = home.open_store()?;
+    let Some(row) = store.hook_session(&session)? else {
+        bail!("session {session} is not known to headwork");
+    };
+    let outcome = Err(headwork::ops::mcp_probe::REPORTED_MISSING.to_owned());
+    headwork::ops::mcp_probe::record(&store, Actor::Worker, &row, &outcome)?;
+    writeln!(
+        out,
+        "headwork noted that the MCP server is missing for this session. Tell your lead and `orchestrator` in one line, then stop."
+    )?;
     Ok(ExitCode::SUCCESS)
 }
 

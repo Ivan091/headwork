@@ -56,10 +56,10 @@ fn world_with(writable: bool) -> World {
     let main_text = main.display().to_string().replace('\\', "/");
     let hooks = if writable {
         format!(
-            "[hooks]\nplugin_dir = \"S:/plugin\"\nbrief_writable = [\"{dir_text}/notes\", \"{dir_text}/other\"]\n\n"
+            "[hooks]\nplugin_dir = \"S:/plugin\"\nmcp_probe = false\nbrief_writable = [\"{dir_text}/notes\", \"{dir_text}/other\"]\n\n"
         )
     } else {
-        String::new()
+        "[hooks]\nmcp_probe = false\n\n".to_owned()
     };
     let text = format!(
         "[machine]\nhost = \"wmux\"\nmax_workers = 8\n\n[epics]\nintegration = false\n\n{hooks}[project.demo]\nmain = \"{main_text}\"\n\

@@ -1,7 +1,8 @@
 //! A review whose reviewer part died or went silent (`docs/review-flows.md`, "When the reviewer part dies").
 //!
-//! The tick finds an open review whose part failed, or sits interrupted without node progress for
-//! `[reviews] stall_after_min`. The first time, the reviewer part is replaced by a new one for the same review: the
+//! The tick finds an open review whose part failed, could not reach the headwork MCP server (a failed `mcp-probe`), sat
+//! interrupted without node progress for `[reviews] stall_after_min`, or never called `review_next` within
+//! `[reviews] connect_within_min`. The first time, the reviewer part is replaced by a new one for the same review: the
 //! review keeps its state, round, nodes and findings, and the replacement is not a new start by the user. The second
 //! time, or when the replacement cannot start, the review fails.
 
@@ -14,8 +15,10 @@ use headwork_core::lifecycle::Trigger;
 use headwork_core::review::ReviewTrigger;
 use headwork_core::{Resolution, ReviewState, TaskState, UnsettledFallback};
 use headwork_store::{AskId, FindingRow, ReviewRow, Store, StoreError, Task};
+use serde_json::Value;
 
 use super::flows::load_flow;
+use super::mcp_probe;
 use super::review::{part_slug, spawn_reviewer};
 use super::review_loop::{Decided, move_past_asking, record_decided, respawn_target};
 use super::{Env, close, park, slashed};
@@ -27,7 +30,15 @@ pub enum Cause {
     LaunchFailed,
     /// The part is interrupted or has no live session, and the review made no progress for the stall window.
     WentSilent,
+    /// The part's session logged an `mcp-probe` that failed: it runs without the headwork tools.
+    NoMcp,
+    /// The part has had a live session for `[reviews] connect_within_min` minutes and never called `review_next`.
+    NeverConnected,
 }
+
+/// The event a reviewer part's first `review_next` call of a session logs on the part's task, with `review` and `session`.
+/// It must not start with `review-`: the review's activity clock counts those.
+pub const EVENT_CONNECTED: &str = "reviewer-connected";
 
 impl Cause {
     /// The cause as the notice to the lead words it.
@@ -36,6 +47,8 @@ impl Cause {
         match self {
             Self::LaunchFailed => "failed at launch",
             Self::WentSilent => "went silent",
+            Self::NoMcp => "could not reach the headwork MCP server",
+            Self::NeverConnected => "never called `review_next` within the connect window",
         }
     }
 }
@@ -270,7 +283,7 @@ fn inspect(
     let Some(cause) = cause_of(store, env, &review, &part)? else {
         return Ok(None);
     };
-    let outcome = if cause == Cause::WentSilent && !enforce {
+    let outcome = if matches!(cause, Cause::WentSilent | Cause::NeverConnected) && !enforce {
         Outcome::Stalled
     } else {
         settle(store, env, &review, &lead, &part)?
@@ -290,15 +303,28 @@ fn cause_of(
     review: &ReviewRow,
     part: &Task,
 ) -> Result<Option<Cause>> {
+    if part.state == TaskState::Failed {
+        return Ok(Some(Cause::LaunchFailed));
+    }
+    let open = matches!(review.state, ReviewState::Running | ReviewState::Rechecking);
+    let session = store.session_of(part.id)?;
+    if open
+        && matches!(
+            part.state,
+            TaskState::Working | TaskState::NeedsUser | TaskState::Interrupted
+        )
+        && let Some(session) = &session
+        && probe_failed_unanswered(store, &session.id)?
+    {
+        return Ok(Some(Cause::NoMcp));
+    }
     let minutes = u64::from(env.config.reviews.stall_after_min);
+    let alive = session.as_ref().is_some_and(park::session_alive);
     let silent = match part.state {
-        TaskState::Failed => return Ok(Some(Cause::LaunchFailed)),
         TaskState::Interrupted => store.task_age_s(part.id)? >= minutes * 60,
-        TaskState::Working | TaskState::NeedsUser => !store
-            .session_of(part.id)?
-            .as_ref()
-            .is_some_and(park::session_alive),
-        TaskState::Queued
+        TaskState::Working | TaskState::NeedsUser => !alive,
+        TaskState::Failed
+        | TaskState::Queued
         | TaskState::Spawning
         | TaskState::Parking
         | TaskState::Parked
@@ -308,17 +334,40 @@ fn cause_of(
         | TaskState::Closing
         | TaskState::Closed => false,
     };
-    if !silent
-        || minutes == 0
-        || !matches!(review.state, ReviewState::Running | ReviewState::Rechecking)
+    if silent && minutes != 0 && open && store.review_idle_s(review.id)? >= minutes * 60 {
+        return Ok(Some(Cause::WentSilent));
+    }
+    let connect = u64::from(env.config.reviews.connect_within_min);
+    if connect != 0
+        && review.state == ReviewState::Running
+        && part.state == TaskState::Working
+        && alive
+        && let Some(session) = &session
+        && store.session_age_s(&session.id)? >= connect * 60
+        && !connected(store, review, &session.id)?
     {
-        return Ok(None);
+        return Ok(Some(Cause::NeverConnected));
     }
-    if store.review_idle_s(review.id)? >= minutes * 60 {
-        Ok(Some(Cause::WentSilent))
-    } else {
-        Ok(None)
+    Ok(None)
+}
+
+fn probe_failed_unanswered(store: &Store, session: &str) -> Result<bool> {
+    let failed = store
+        .session_event(session, mcp_probe::EVENT)?
+        .is_some_and(|data| data.get("ok").and_then(Value::as_bool) == Some(false));
+    if !failed {
+        return Ok(false);
     }
+    let probe = store.session_event_id(session, mcp_probe::EVENT)?;
+    let connected = store.session_event_id(session, EVENT_CONNECTED)?;
+    Ok(connected.is_none_or(|connected| Some(connected) < probe))
+}
+
+/// Whether this session reached the headwork tools: it logged `reviewer-connected`, or, for a session that started before
+/// that event existed, a node of the review started or finished since it started.
+fn connected(store: &Store, review: &ReviewRow, session: &str) -> Result<bool> {
+    Ok(store.session_event_id(session, EVENT_CONNECTED)?.is_some()
+        || store.review_node_since_session(review.id, session)?)
 }
 
 fn settle(

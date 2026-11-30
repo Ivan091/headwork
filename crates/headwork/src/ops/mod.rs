@@ -31,6 +31,7 @@ pub mod launchd;
 pub mod leftovers;
 pub mod lost;
 pub mod mcp;
+pub mod mcp_probe;
 pub mod migrate;
 pub mod night;
 pub mod park;

@@ -369,7 +369,58 @@ fn session_start(store: &mut Store, call: &Call<'_>) -> Result<HookReply> {
     } else {
         text
     };
+    let text = format!("{text}{}", mcp_section(store, call));
     Ok(HookReply::context(HookEvent::SessionStart, &text))
+}
+
+/// The MCP probe's section of a task session's start context: empty for the orchestrator, for a session without a task,
+/// while `[hooks] mcp_probe` is off and for a start that kept the process (`compact`, `clear`). A store failure is noted
+/// and never fails the hook.
+fn mcp_section(store: &Store, call: &Call<'_>) -> String {
+    let hooks = &call.env.config.hooks;
+    let Some(task) = call.task.filter(|_| hooks.mcp_probe) else {
+        return String::new();
+    };
+    if call.session.role == Role::Orchestrator
+        || !matches!(call.text("source"), None | Some("startup" | "resume"))
+    {
+        return String::new();
+    }
+    let mut command = super::mcp_probe::plugin_command(hooks.mcp_probe_command.as_deref());
+    let outcome = super::mcp_probe::probe(&mut command, super::mcp_probe::BUDGET);
+    if let Err(error) = super::mcp_probe::record(store, Actor::Hook, call.session, &outcome) {
+        drop(note(
+            store,
+            call,
+            &json!({ "mcp-probe": error.to_string() }),
+        ));
+    }
+    match outcome {
+        Ok(tools) => format!(
+            "
+{}
+",
+            super::mcp_probe::reachable_line(tools)
+        ),
+        Err(error) => {
+            let lead = task
+                .shape
+                .parent()
+                .and_then(|lead| store.task(lead).ok())
+                .map(|lead| lead.name.to_string());
+            format!(
+                "
+{}
+",
+                super::mcp_probe::unreachable_section(
+                    &task.name.to_string(),
+                    lead.as_deref(),
+                    &error,
+                    &slashed(call.env.exe)
+                )
+            )
+        }
+    }
 }
 
 fn prompt(store: &mut Store, call: &Call<'_>) -> Result<HookReply> {

@@ -311,6 +311,7 @@ floor = "doubt"                         # lightest severity delivered (important
 max_round_findings = 20                 # at most this many delivered per round; 0 is no cap
 max_task_findings = 40                  # at most this many delivered over every review of one task; 0 is no cap
 stall_after_min = 30                    # a silent reviewer part is replaced after this many minutes without progress; 0 never
+connect_within_min = 10                 # a reviewer part that never called review_next this long after its session started is replaced; 0 never
 unsettled_timeout_min = 60              # ignored since disputes stopped asking the user (#290)
 unsettled_fallback = "keep"             # ignored since disputes stopped asking the user (#290)
 ```
@@ -450,6 +451,30 @@ while the lead is still open and has no newer review; it clears when either chan
 Dead parts are handled whatever `[hooks] enforce` says, as a spawn timeout is; a silent part is respawned only when
 enforcement is on (in shadow mode the tick reports a `shadow` line). `docs/decisions/2026-11-29-review-part-failure.md`
 gives the reasons.
+
+### 15.1 The MCP server unreachable (2026-11-30, #299)
+
+Reviews 103 and 104: reviewer parts started with the headwork MCP server unreachable, had no `review_next`, and idled for
+hours. Two more causes feed the same respawn-once, fail-the-second-time path:
+
+- `NoMcp` ("could not reach the headwork MCP server"): the part's current session logged an `mcp-probe` event with `ok`
+  false (the SessionStart probe, or the session's own `headwork mcp-missing`; `docs/operations.md`, "The MCP probe"), the
+  review is `running` or `rechecking`, the part is `working`, `needs_user` or `interrupted`, and the session logged no
+  `reviewer-connected` after that probe (a later connection shows the tools came back). A hard fact, so it is handled
+  whatever `[hooks] enforce` says, like a dead part.
+- `NeverConnected` ("never called `review_next` within the connect window"): the review is `running`, the part is `working`
+  (not `needs_user`) with a live session that started at least `[reviews] connect_within_min` minutes ago (10; 0 never
+  times out), and that session has not connected: it logged no `reviewer-connected` event and no node of the review
+  started or finished at or after the session's start (the node check covers reviewers already running when the event
+  was introduced). The MCP server logs `reviewer-connected` on the part's
+  task (`{review, session}`) at the session's first `review_next`; the name avoids the `review-` prefix because the
+  review's activity clock counts those. It is a judgment about a quiet session, so it is respawned only when enforcement is
+  on; otherwise the tick reports a `shadow` line, as for a silent part.
+
+The failed notice words the cause: "its reviewer part PART could not reach the headwork MCP server after headwork had
+already replaced it once", or "never called `review_next` within the connect window". The reviewer's brief also names the
+fallback: when its headwork tools are missing it runs `<program path> mcp-missing` (the same full path the hook names), which records the same `mcp-probe` event.
+`docs/decisions/2026-11-30-mcp-probe.md` gives the reasons.
 
 ## 16. Disputes never ask the user (2026-11-29, #290, #291)
 
