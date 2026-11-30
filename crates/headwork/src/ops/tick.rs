@@ -2143,7 +2143,10 @@ impl<'b> Run<'_, 'b> {
             return Ok(());
         }
         let key = stuck_key(&session.id);
-        if !self.store.open_finding_keys(FindingId::Stuck)?.contains(&key)
+        if !self
+            .store
+            .open_finding_keys(FindingId::Stuck)?
+            .contains(&key)
             || self.store.session_moved_since_finding(&key, &session.id)?
         {
             return Ok(());

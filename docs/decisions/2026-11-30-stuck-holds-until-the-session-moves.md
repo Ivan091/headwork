@@ -7,7 +7,7 @@ Backlog #297, from `notes/stuck-agents-analysis-2026-11-30.md` (P2): 95 `stuck` 
   raised it again with a new notice.
 - Chosen: on a look that does not show the session stuck, keep its open `stuck` finding while the session has run no
   `prompt` and no `tool-used` event since the finding was raised and no tool is in flight. The hold sits in the per-session
-  loop (`hold_stuck`) and raises the finding again through `report_stuck`, so it is re-told on schedule, replaced by a new
+  loop (`hold_stuck`) and raises the finding again through `report_stuck`, so it is re-told on schedule, updated by a new
   cause, and given up when the session would free its idle slot or its task leaves the states the check covers.
 - Rejected: needing two changed looks before clearing. It only widens the window; a timer that changes every look still
   clears a finding it should not, and it adds a counter to store. The hold needs no new state: one query over the
