@@ -296,6 +296,7 @@ fn a_stuck_finding_shows_its_cause_and_next_action_informational_or_not() {
             cause: "ended its turn".to_owned(),
             next_action: "nudge it".to_owned(),
             informational,
+            needs_action: false,
             told: None,
             nudged: Vec::new(),
         };

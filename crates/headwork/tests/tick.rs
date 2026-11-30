@@ -6665,3 +6665,151 @@ mod nudges {
         assert_eq!(count(&w, "finding-cleared"), 0, "the finding is held");
     }
 }
+
+fn wake_pane(w: &mut World) -> SurfaceId {
+    let (_, session) = working(w, "orch");
+    let surface = stuck_surface(w, &session);
+    db(w)
+        .execute(
+            "UPDATE sessions SET role = 'orchestrator', task_id = NULL WHERE id = ?1",
+            [&session],
+        )
+        .unwrap();
+    surface
+}
+
+fn wake_typed(w: &World, surface: &SurfaceId, needle: &str) -> usize {
+    let prefix = format!("send {surface} ");
+    w.host
+        .calls()
+        .iter()
+        .filter(|c| c.starts_with(&prefix) && c.contains(needle))
+        .count()
+}
+
+fn wake_merged_quiet(w: &mut World) -> Task {
+    w.limits.stuck_after = 0;
+    let (task, _) = working(w, "sand");
+    run_tick(w);
+    run_tick(w);
+    run_tick(w);
+    task
+}
+
+#[test]
+fn a_stall_that_needs_an_action_is_typed_into_the_orchestrator_pane() {
+    let mut w = world();
+    let orchestrator = wake_pane(&mut w);
+    wake_merged_quiet(&mut w);
+    assert_eq!(
+        wake_typed(&w, &orchestrator, "looks stuck"),
+        1,
+        "{:?}",
+        w.host.calls()
+    );
+    assert_eq!(
+        wake_typed(&w, &orchestrator, "nothing pending"),
+        1,
+        "names the cause"
+    );
+    assert!(
+        UpdateState::load(&w.home).notices.is_empty(),
+        "no second copy as a notice"
+    );
+}
+
+#[test]
+fn a_stall_that_needs_an_action_is_told_again_after_one_hour() {
+    let mut w = world();
+    let orchestrator = wake_pane(&mut w);
+    wake_merged_quiet(&mut w);
+    let age = |w: &World, minutes: u32| {
+        db(w)
+            .execute(
+                &format!(
+                    "UPDATE findings SET first_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-{minutes} minutes') \
+                     WHERE rule = 'stuck'"
+                ),
+                [],
+            )
+            .unwrap();
+    };
+    age(&w, 50);
+    run_tick(&mut w);
+    assert_eq!(wake_typed(&w, &orchestrator, "Still open"), 0, "not yet");
+    age(&w, 70);
+    run_tick(&mut w);
+    assert_eq!(
+        wake_typed(&w, &orchestrator, "Still open"),
+        1,
+        "{:?}",
+        w.host.calls()
+    );
+}
+
+#[test]
+fn a_stall_without_an_orchestrator_pane_is_left_as_a_notice() {
+    let mut w = world();
+    wake_merged_quiet(&mut w);
+    let notices = UpdateState::load(&w.home).notices;
+    assert_eq!(notices.len(), 1, "{notices:?}");
+    assert!(notices[0].text.contains("looks stuck"), "{notices:?}");
+}
+
+#[test]
+fn an_informational_stall_stays_silent_for_the_orchestrator() {
+    let mut w = world();
+    let orchestrator = wake_pane(&mut w);
+    w.limits.stuck_after = 0;
+    let (task, session) = working(&mut w, "sand");
+    open_ask(&mut w, &task, &session);
+    run_tick(&mut w);
+    run_tick(&mut w);
+    run_tick(&mut w);
+    assert_eq!(
+        wake_typed(&w, &orchestrator, "looks stuck"),
+        0,
+        "{:?}",
+        w.host.calls()
+    );
+    assert!(
+        UpdateState::load(&w.home).notices.is_empty(),
+        "no notice is left"
+    );
+}
+
+#[test]
+fn at_night_only_a_stall_that_blocks_a_chain_asks_for_a_push() {
+    for blocks in [false, true] {
+        let mut w = world();
+        let orchestrator = wake_pane(&mut w);
+        w.store
+            .set_night_switch(headwork_core::night::NightSwitch::On, 7)
+            .unwrap();
+        w.limits.stuck_after = 0;
+        let (task, _) = working(&mut w, "sand");
+        if blocks {
+            let next = spawn_task(&mut w, "next");
+            db(&w)
+                .execute(
+                    "UPDATE tasks SET depends_on = ?1 WHERE id = ?2",
+                    [task.id.0, next.id.0],
+                )
+                .unwrap();
+        }
+        run_tick(&mut w);
+        run_tick(&mut w);
+        run_tick(&mut w);
+        assert_eq!(
+            wake_typed(&w, &orchestrator, "looks stuck"),
+            1,
+            "blocks {blocks}"
+        );
+        assert_eq!(
+            wake_typed(&w, &orchestrator, "Push to the user's phone"),
+            usize::from(blocks),
+            "blocks {blocks}: {:?}",
+            w.host.calls()
+        );
+    }
+}

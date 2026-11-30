@@ -782,6 +782,20 @@ impl Store {
         }
     }
 
+    /// Whether a task that has not ended waits on `id` to merge: a dependency chain this task blocks.
+    ///
+    /// # Errors
+    ///
+    /// Returns a read error.
+    pub fn blocks_dependents(&self, id: TaskId) -> Result<bool, StoreError> {
+        Ok(self.conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM tasks WHERE depends_on = ?1
+                 AND state NOT IN ('closing', 'closed', 'merged', 'dropped', 'failed'))",
+            params![id.0],
+            |row| row.get(0),
+        )?)
+    }
+
     /// The task `task` waits on while that task has not merged yet and is not gone.
     ///
     /// # Errors
