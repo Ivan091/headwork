@@ -731,4 +731,61 @@ mod tests {
         let plain = serde_json::to_string(&StuckCause::PrMerged(5).verdict()).unwrap();
         assert!(!plain.contains("nudged"), "{plain}");
     }
+
+    #[test]
+    fn a_nudge_is_due_only_when_every_condition_holds() {
+        const IDLE: &str = "────
+> 
+────";
+        const BUSY: &str = "✻ Thinking… (esc to interrupt)
+> ";
+        let pr = StuckCause::PrMerged(5);
+        let due = pr.nudge();
+        assert!(due.is_some(), "a merged pull request has a nudge");
+        let work = TaskState::Working;
+        let rows = [
+            ("working", false, work, "demo-sand", IDLE, true),
+            (
+                "in review",
+                false,
+                TaskState::InReview,
+                "demo-sand",
+                IDLE,
+                true,
+            ),
+            ("already nudged", true, work, "demo-sand", IDLE, false),
+            ("merged", false, TaskState::Merged, "demo-sand", IDLE, false),
+            (
+                "closing",
+                false,
+                TaskState::Closing,
+                "demo-sand",
+                IDLE,
+                false,
+            ),
+            ("queued", false, TaskState::Queued, "demo-sand", IDLE, false),
+            ("orchestrator", false, work, "orchestrator", IDLE, false),
+            ("root", false, work, "root", IDLE, false),
+            ("busy", false, work, "demo-sand", BUSY, false),
+            ("draft", false, work, "demo-sand", "> half typed", false),
+            ("no prompt", false, work, "demo-sand", "output only", false),
+        ];
+        for (label, was_nudged, state, name, screen, want) in rows {
+            let mut verdict = pr.verdict();
+            if was_nudged {
+                verdict.nudged = vec!["pr-merged".to_owned()];
+            }
+            let got = verdict.nudge_due(&pr, state, name, screen);
+            assert_eq!(got, want.then(|| due.clone()).flatten(), "{label}");
+        }
+    }
+
+    #[test]
+    fn a_cause_with_no_line_is_never_nudged() {
+        let own_job = StuckCause::OwnJob;
+        let got = own_job
+            .verdict()
+            .nudge_due(&own_job, TaskState::Working, "demo-sand", "> ");
+        assert_eq!(got, None, "no line");
+    }
 }

@@ -698,4 +698,28 @@ and more output",
             assert!(!idle_prompt(screen), "{screen:?}");
         }
     }
+
+    #[test]
+    fn only_the_last_prompt_line_decides_idleness() {
+        assert!(
+            !idle_prompt(
+                "────
+> 
+────
+> half typed
+────"
+            ),
+            "an empty prompt above a draft is not idle"
+        );
+        assert!(
+            idle_prompt(
+                "> some old prompt
+an answer
+────
+> 
+────"
+            ),
+            "a transcript prompt above an empty one is idle"
+        );
+    }
 }

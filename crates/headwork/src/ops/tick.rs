@@ -2120,6 +2120,7 @@ impl<'b> Run<'_, 'b> {
                     continue;
                 }
                 if busy.runs_nothing() && !self.nudge_pending(state, id, &session, busy, &screen)? {
+                    self.keep_nudge_memory(&session.id)?;
                     self.free_idle_slot(state, id, &session.id, clock.idle_age_s.unwrap_or(after))?;
                 } else {
                     let actor = self.actor();
@@ -2387,6 +2388,21 @@ impl<'b> Run<'_, 'b> {
             self.notify(&format!("Still open: {notice}"));
             self.store
                 .note_finding_told(&key, FindingId::Stuck, Some(id), actor)?;
+        }
+        Ok(())
+    }
+
+    /// Keeps the open `stuck` finding of a session that frees its idle slot standing when it remembers a nudge, so the
+    /// episode's memory of what was nudged survives and the same line is not typed again on the next look.
+    fn keep_nudge_memory(&mut self, session: &str) -> Result<()> {
+        let key = stuck_key(session);
+        let nudged = self
+            .store
+            .finding_detail(&key)?
+            .and_then(|detail| serde_json::from_str::<StuckVerdict>(&detail).ok())
+            .is_some_and(|verdict| !verdict.nudged.is_empty());
+        if nudged {
+            self.seen.entry(FindingId::Stuck).or_default().push(key);
         }
         Ok(())
     }

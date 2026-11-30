@@ -15,7 +15,8 @@ and #297 (the finding holds until the session moves).
   nudge there would only start a turn in a session headwork is ending.
 - An `in_review` lead that runs nothing would free its idle slot after `idle_free_review_min`; when a nudge is due it is
   nudged and reported `stuck` instead, so a finished or failed review, or findings waiting on the lead, reach it. Once
-  that cause was nudged in the episode, the slot is freed as before.
+  that cause was nudged in the episode, the slot is freed as before. Its `stuck` finding then stays open beside the `idle-slot` one, so the memory of
+  the nudge survives until the session moves and the line is not typed again.
 - The line is typed only on the look that read the screen and found it unchanged (the `stuck` verdict), and only when
   `watch::idle_prompt` sees an empty `>` or `❯` input line as the last prompt line on the screen (an empty one above a
   draft does not count), with no "esc to interrupt" (mid-turn), no dialog ("enter to

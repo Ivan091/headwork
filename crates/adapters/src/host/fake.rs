@@ -22,6 +22,7 @@ struct State {
     calls: Vec<String>,
     screens: Vec<(SurfaceId, String)>,
     unreadable: Vec<SurfaceId>,
+    refusing_keys: Vec<SurfaceId>,
     stray_splits: bool,
     leave_on_exit: Vec<SurfaceId>,
     states_fail_once_typed: bool,
@@ -183,6 +184,11 @@ impl FakeHost {
     /// Makes reading this surface's screen fail from now on, as a host that errors on one pane does.
     pub fn fail_screen(&self, surface: &SurfaceId) {
         self.state.borrow_mut().unreadable.push(surface.clone());
+    }
+
+    /// Makes sending a key to this surface fail from now on, as a host whose pane takes text but refuses Enter does.
+    pub fn fail_keys(&self, surface: &SurfaceId) {
+        self.state.borrow_mut().refusing_keys.push(surface.clone());
     }
 
     /// Marks a pane's program as exited, as if it ended by itself.
@@ -485,6 +491,12 @@ impl TerminalHost for FakeHost {
 
     fn send_key(&self, surface: &SurfaceId, key: Key) -> Result<(), HostError> {
         self.record(format!("send-key {surface} {key:?}"));
+        if self.state.borrow().refusing_keys.contains(surface) {
+            return Err(HostError::Failed {
+                command: format!("send-key {surface}"),
+                message: "the pane refuses keys".to_owned(),
+            });
+        }
         self.state.borrow_mut().typed = true;
         Ok(())
     }
