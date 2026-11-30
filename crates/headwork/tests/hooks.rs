@@ -6900,3 +6900,20 @@ fn a_part_whose_mcp_server_cannot_start_is_told_to_tell_its_lead_and_stop() {
         "on the session"
     );
 }
+
+#[test]
+fn a_compact_or_clear_start_skips_the_mcp_probe() {
+    let hooks = format!(
+        "mcp_probe = true\nmcp_probe_command = \"S:/does/not/exist/headwork.exe\"\n{LEADS}"
+    );
+    let mut w = world(&hooks, false);
+    let part = part_session(&mut w, "part-compact");
+    for source in ["compact", "clear"] {
+        let input = json!({ "session_id": "part-compact", "source": source });
+        let text = context(&w.hook(HookEvent::SessionStart, &input));
+        assert!(!text.contains("headwork MCP server"), "{source}: {text}");
+    }
+    assert!(probe_events(&w, &part).is_empty(), "no event");
+    let text = context(&w.start());
+    assert!(text.contains("NOT reachable"), "startup probes: {text}");
+}

@@ -167,6 +167,17 @@ pub fn reachable_line(tools: usize) -> String {
     format!("headwork MCP server: reachable ({tools} tools).")
 }
 
+/// What a session does when its headwork tools are missing at any time: tell headwork through the CLI, then its lead (when
+/// it has one) and `orchestrator` in one line.
+#[must_use]
+pub fn missing_instruction(exe: &str, lead: Option<&str>) -> String {
+    let whom = lead.map_or_else(
+        || "`orchestrator`".to_owned(),
+        |lead| format!("`{lead}` and `orchestrator`"),
+    );
+    format!("run `{exe} mcp-missing` in bash to tell headwork, send {whom} the same one line")
+}
+
 /// The section a session whose server is not reachable gets: what is wrong, whom to tell, and the CLI fallback.
 #[must_use]
 pub fn unreachable_section(task: &str, lead: Option<&str>, error: &str, exe: &str) -> String {
@@ -178,6 +189,7 @@ pub fn unreachable_section(task: &str, lead: Option<&str>, error: &str, exe: &st
         "headwork MCP server: NOT reachable ({error}). The headwork tools (`report`, `done`, `review_next` and the rest) \
          will be missing from this session. Do this at once: `SendMessage` to {whom} the one line \"{task}: the headwork \
          MCP server is unreachable at start ({error})\", then stop: end your turn without working. If the tools are \
-         missing later, run `{exe} mcp-missing` in bash to tell headwork, and send the same line."
+         missing later, {}.",
+        missing_instruction(exe, lead)
     )
 }
