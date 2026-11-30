@@ -383,8 +383,8 @@ fn mcp_section(store: &Store, call: &Call<'_>) -> Result<String> {
     if call.session.role == Role::Orchestrator {
         return Ok(String::new());
     }
-    let command = super::mcp_probe::plugin_command(hooks.mcp_probe_command.as_deref());
-    let outcome = super::mcp_probe::probe(command, super::mcp_probe::TIMEOUT);
+    let mut command = super::mcp_probe::plugin_command(hooks.mcp_probe_command.as_deref());
+    let outcome = super::mcp_probe::probe(&mut command, super::mcp_probe::TIMEOUT);
     super::mcp_probe::record(store, Actor::Hook, call.session, &outcome)?;
     Ok(match outcome {
         Ok(tools) => format!("\n{}\n", super::mcp_probe::reachable_line(tools)),

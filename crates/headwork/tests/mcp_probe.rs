@@ -9,13 +9,13 @@ use std::path::Path;
 use std::process::Command;
 use std::time::Duration;
 
-use headwork::ops::mcp_probe::probe;
+use headwork::ops::mcp_probe::{probe, probe_with};
 
 #[test]
 fn a_missing_command_fails_fast_with_an_error() {
     let started = std::time::Instant::now();
     let error = probe(
-        Command::new("S:/does/not/exist/headwork.exe"),
+        &mut Command::new("S:/does/not/exist/headwork.exe"),
         Duration::from_secs(10),
     )
     .unwrap_err();
@@ -27,7 +27,7 @@ fn a_missing_command_fails_fast_with_an_error() {
 fn a_command_that_exits_without_answering_fails() {
     let mut command = Command::new(env!("CARGO_BIN_EXE_headwork"));
     command.arg("hook").arg("stop");
-    let error = probe(command, Duration::from_millis(300)).unwrap_err();
+    let error = probe(&mut command, Duration::from_millis(300)).unwrap_err();
     assert!(
         error.contains("no answer") || error.contains("exited"),
         "{error}"
@@ -52,6 +52,37 @@ fn the_built_binary_lists_its_tools() {
         .env("HEADWORK_SESSION", "probe-test")
         .env("HEADWORK_ROLE", "worker")
         .env_remove("HEADWORK_EXE");
-    let tools = probe(command, Duration::from_secs(30)).unwrap();
+    let tools = probe(&mut command, Duration::from_secs(30)).unwrap();
     assert!(tools > 0, "{tools}");
+}
+
+#[test]
+fn a_failed_first_try_is_retried_once() {
+    let mut calls = 0;
+    let found = probe_with(|| {
+        calls += 1;
+        if calls == 1 {
+            Err("slow".to_owned())
+        } else {
+            Ok(3)
+        }
+    });
+    assert_eq!(found, Ok(3), "second try wins");
+    assert_eq!(calls, 2, "two tries");
+    let mut calls = 0;
+    let found = probe_with(|| {
+        calls += 1;
+        Err(format!("failure {calls}"))
+    });
+    assert_eq!(found, Err("failure 2".to_owned()), "last error");
+    assert_eq!(calls, 2, "only two tries");
+    let mut calls = 0;
+    assert_eq!(
+        probe_with(|| {
+            calls += 1;
+            Ok(1)
+        }),
+        Ok(1)
+    );
+    assert_eq!(calls, 1, "no retry after success");
 }

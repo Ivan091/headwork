@@ -36,12 +36,28 @@ pub fn plugin_command(program: Option<&str>) -> Command {
     command
 }
 
-/// Starts the command, performs the MCP handshake and lists the tools; the child is killed afterwards.
+/// How long a finished probe gives the server to exit on its own, once its input is closed, before it is killed.
+const EXIT_GRACE: Duration = Duration::from_secs(1);
+
+/// Runs the probe once more when the first try fails, whatever the reason; returns the first success, else the last error.
+///
+/// # Errors
+///
+/// Returns the error of the last try.
+pub fn probe_with(mut once: impl FnMut() -> Result<usize, String>) -> Result<usize, String> {
+    once().or_else(|_| once())
+}
+
+/// Starts the command, performs the MCP handshake and lists the tools, trying twice; the child is ended afterwards.
 ///
 /// # Errors
 ///
 /// Returns a short reason: the command did not start, it did not answer in time, it listed no tools or it answered badly.
-pub fn probe(mut command: Command, timeout: Duration) -> Result<usize, String> {
+pub fn probe(command: &mut Command, timeout: Duration) -> Result<usize, String> {
+    probe_with(|| probe_once(command, timeout))
+}
+
+fn probe_once(command: &mut Command, timeout: Duration) -> Result<usize, String> {
     let mut child = command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -49,13 +65,26 @@ pub fn probe(mut command: Command, timeout: Duration) -> Result<usize, String> {
         .spawn()
         .map_err(|error| format!("could not start the server: {error}"))?;
     let outcome = converse(&mut child, timeout);
-    drop(child.kill());
-    drop(child.wait());
+    end(&mut child);
     outcome
 }
 
+/// Closes the child's input so the relay closes its inner server's, waits a moment for it to exit, then kills it.
+fn end(child: &mut std::process::Child) {
+    drop(child.stdin.take());
+    let deadline = std::time::Instant::now() + EXIT_GRACE;
+    while std::time::Instant::now() < deadline {
+        if matches!(child.try_wait(), Ok(Some(_))) {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    drop(child.kill());
+    drop(child.wait());
+}
+
 fn converse(child: &mut std::process::Child, timeout: Duration) -> Result<usize, String> {
-    let mut stdin = child.stdin.take().ok_or("no stdin to the server")?;
+    let stdin = child.stdin.as_mut().ok_or("no stdin to the server")?;
     let stdout = child.stdout.take().ok_or("no stdout from the server")?;
     let requests = [
         json!({
