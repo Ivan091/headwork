@@ -6,7 +6,8 @@ use std::collections::BTreeSet;
 
 use headwork_core::backlog::{
     BacklogActor, BacklogDraft, BacklogItem, BacklogStatus, Block, BlockReason, ChildDep, DepNode,
-    GateRun, ItemKind, ItemStatus, MoveVia, ReturnTo, Target, check_dependency, gate_passed,
+    GateRun, ItemKind, ItemStatus, LinkedTask, MoveVia, ReturnTo, Target, check_dependency,
+    gate_passed,
 };
 use headwork_core::{Actor, EXPLORE_KIND, TaskState};
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehavior, params};
@@ -424,10 +425,7 @@ impl Store {
                 .status
                 .block()
                 .is_some_and(|block| block.reason == BlockReason::TaskLost)
-                && !item
-                    .task
-                    .as_ref()
-                    .is_some_and(headwork_core::backlog::LinkedTask::is_live);
+                && !item.task.as_ref().is_some_and(LinkedTask::is_live);
             let release = match item.draft.status.kind() {
                 ItemStatus::Cancelled => true,
                 ItemStatus::Done => branch_clear.contains(&epic),
@@ -927,31 +925,56 @@ impl Store {
         })
     }
 
-    /// The live tasks (not closed, dropped or failed) that work on epic `epic`'s branch `branch`: one whose worktree's
-    /// branch is `branch`, or one with a base recorded for the epic. Each is named `<project>-<slug>`, oldest first.
+    /// The live tasks that work on epic `epic`'s branch `branch`: one whose worktree's branch is `branch`, or one with a base
+    /// recorded for the epic. Live is [`LinkedTask::is_live`] without the tasks already merged or closing, which integrate
+    /// nothing any more. The epic's integration child's own tasks, now or before (the item's task, or the task of a move of
+    /// the item), are left out: an interrupted or lost task of the integrator does not stop its restart. Each is named
+    /// `<project>-<slug>`, oldest first.
     ///
     /// # Errors
     ///
     /// Returns a read error.
     pub fn live_tasks_on_epic(&self, epic: i64, branch: &str) -> Result<Vec<String>, StoreError> {
-        Ok(self
-            .conn
-            .prepare(
-                "SELECT t.project, t.slug FROM tasks t
-                 WHERE t.state NOT IN ('closed', 'dropped', 'failed', 'merged', 'closing')
-                   AND (EXISTS (SELECT 1 FROM task_bases b WHERE b.task_id = t.id AND b.epic_id = ?1)
-                        OR EXISTS (SELECT 1 FROM worktrees w WHERE w.branch = ?2 AND w.id = (
-                            SELECT max(id) FROM worktrees WHERE task_id = t.id AND helper = 0 AND state <> 'removed')))
-                 ORDER BY t.id",
-            )?
-            .query_map(params![epic, branch], |row| {
-                Ok(format!(
-                    "{}-{}",
-                    row.get::<_, String>(0)?,
-                    row.get::<_, String>(1)?
+        let integration = read_epic_branch(&self.conn, epic)?.and_then(|row| row.integration_item);
+        let mut statement = self.conn.prepare(
+            "SELECT t.id, t.project, t.slug, t.state FROM tasks t
+             WHERE (EXISTS (SELECT 1 FROM task_bases b WHERE b.task_id = t.id AND b.epic_id = ?1)
+                    OR EXISTS (SELECT 1 FROM worktrees w WHERE w.branch = ?2 AND w.id = (
+                        SELECT max(id) FROM worktrees WHERE task_id = t.id AND helper = 0 AND state <> 'removed')))
+               AND NOT EXISTS (SELECT 1 FROM backlog_items i WHERE i.id = ?3 AND i.task_id = t.id)
+               AND NOT EXISTS (SELECT 1 FROM events e WHERE e.type = ?4 AND json_extract(e.data, '$.item') = ?3
+                               AND json_extract(e.data, '$.task') = t.id)
+             ORDER BY t.id",
+        )?;
+        let rows = statement.query_map(
+            params![epic, branch, integration, EVENT_BACKLOG_MOVED],
+            |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    format!("{}-{}", row.get::<_, String>(1)?, row.get::<_, String>(2)?),
+                    row.get::<_, String>(3)?,
                 ))
-            })?
-            .collect::<Result<_, _>>()?)
+            },
+        )?;
+        let mut live = Vec::new();
+        for row in rows {
+            let (id, name, state) = row?;
+            let state = state
+                .parse::<TaskState>()
+                .map_err(|source| StoreError::BadRow {
+                    row: format!("task {id}"),
+                    source,
+                })?;
+            let task = LinkedTask {
+                id,
+                name: name.clone(),
+                state,
+            };
+            if task.is_live() && !matches!(state, TaskState::Merged | TaskState::Closing) {
+                live.push(name);
+            }
+        }
+        Ok(live)
     }
 
     /// The integration child of epic `epic` while it is open (in the backlog, blocked or in progress), else `None`.

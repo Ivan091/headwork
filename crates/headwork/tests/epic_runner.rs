@@ -1838,6 +1838,16 @@ impl World {
         slug: &str,
         after: Option<TaskId>,
     ) -> anyhow::Result<headwork::ops::backlog::LinkedSpawn> {
+        self.hand_spawn_in(item, slug, after, false)
+    }
+
+    fn hand_spawn_in(
+        &mut self,
+        item: i64,
+        slug: &str,
+        after: Option<TaskId>,
+        in_main: bool,
+    ) -> anyhow::Result<headwork::ops::backlog::LinkedSpawn> {
         let brief = self.dir.path().join(format!("{slug}-brief.md"));
         std::fs::write(
             &brief,
@@ -1856,7 +1866,7 @@ Done when tests pass.
                 kind: "task".to_owned(),
                 model: Some(headwork_core::Model::Haiku),
                 effort: None,
-                in_main: false,
+                in_main,
                 keep: false,
                 close: headwork_core::CloseMode::Confirm,
                 review: None,
@@ -1973,8 +1983,64 @@ fn a_hand_spawn_that_fails_removes_the_staged_brief_and_leaves_the_item_unlinked
     let incoming = rig.home.root().join("incoming");
     let left = std::fs::read_dir(&incoming).map_or(0, Iterator::count);
     assert_eq!(left, 0, "the staged brief is removed");
-    assert_eq!(rig.status(a), BacklogStatus::Backlog);
+    assert!(
+        rig.status(a)
+            .block()
+            .is_some_and(|block| block.reason == BlockReason::TaskLost),
+        "a failed hand start puts the claimed item back out of progress: {:?}",
+        rig.status(a)
+    );
     assert_eq!(rig.task_of(a), None);
+}
+
+#[test]
+fn a_hand_start_of_the_integration_child_in_main_is_refused_while_a_task_works_on_the_branch() {
+    let mut rig = integration_world();
+    let epic = rig.epic("Second integrator epic");
+    let a = rig.child(epic, "A piece", &[]);
+    let first = rig.hand_spawn(a, "hand-a", None).unwrap();
+    let integration = rig
+        .store
+        .epic_branch(epic)
+        .unwrap()
+        .and_then(|row| row.integration_item)
+        .unwrap();
+    let refusal = rig
+        .hand_spawn_in(integration, "hand-integrate", None, true)
+        .unwrap_err();
+    let text = format!("{refusal:#}");
+    assert!(
+        text.contains("integration child")
+            && text.contains(&format!("{}-{}", "demo", first.task.slug().as_str())),
+        "{text}"
+    );
+    assert_eq!(rig.task_of(integration), None);
+    assert!(
+        rig.store
+            .find_task("demo-hand-integrate")
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[test]
+fn a_capped_hand_start_is_refused_before_any_task_is_made() {
+    let mut rig = world_with(
+        "max_parallel = 1
+integration = true
+",
+        "",
+    );
+    let epic = rig.epic("Capped epic");
+    let a = rig.child(epic, "A piece", &[]);
+    let b = rig.child(epic, "B piece", &[]);
+    rig.hand_spawn(a, "hand-a", None).unwrap();
+    let refusal = rig.hand_spawn(b, "hand-b", None).unwrap_err();
+    let text = format!("{refusal:#}");
+    assert!(text.contains("one stage at a time"), "{text}");
+    assert!(rig.store.find_task("demo-hand-b").unwrap().is_none());
+    assert_eq!(rig.status(b), BacklogStatus::Backlog);
+    assert_eq!(rig.task_of(b), None);
 }
 
 #[test]

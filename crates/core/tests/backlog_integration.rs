@@ -11,9 +11,9 @@ use headwork_core::backlog::{
     BacklogActor as A, BacklogDate, BacklogStatus, Block, BlockReason as R, BranchProgress,
     ChildDep, EpicChild, EpicFacts, EpicLimits, EpicStep, GateRun, IntegrationFacts,
     IntegrationStartFacts, LinkEffect, MergeChecks, MergeFacts, MoveFacts, MoveKind, MoveRefusal,
-    MoveVia, ReplanTrigger, ReturnTo, Start, Target, becomes_integration, branch_section,
+    MoveVia, PrLookup, ReplanTrigger, ReturnTo, Start, Target, becomes_integration, branch_section,
     early_ready, epic_branch_name, epic_step, gate_passed, holds_writes_line, integration_brief,
-    integration_start_hold, integration_text, merge_hold, transition,
+    integration_start_hold, integration_text, is_github_origin, merge_hold, transition,
 };
 use headwork_core::wait::{CheckBucket, CheckFact};
 use proptest::prelude::*;
@@ -87,6 +87,7 @@ fn facts(children: Vec<EpicChild>) -> EpicFacts {
         integration: true,
         branch: Some("epic-1-sand".to_owned()),
         integration_item: None,
+        plan_confirmed: false,
     }
 }
 
@@ -1142,11 +1143,24 @@ fn an_unstarted_integration_child_does_not_hide_the_end_of_the_plan() {
         complete,
         "blocked on depends"
     );
-    let checked = with(vec![
+    let checked = EpicFacts {
+        plan_confirmed: true,
+        ..with(vec![
+            child(3, BacklogStatus::Backlog, Vec::new()),
+            child(4, BacklogStatus::Done, Vec::new()),
+            explore_child(5, BacklogStatus::Done),
+        ])
+    };
+    let block_replanned = with(vec![
         child(3, BacklogStatus::Backlog, Vec::new()),
         child(4, BacklogStatus::Done, Vec::new()),
         explore_child(5, BacklogStatus::Done),
     ]);
+    assert_eq!(
+        epic_step(&block_replanned, &LIMITS),
+        complete,
+        "a done block re-plan did not check the plan"
+    );
     assert_eq!(
         epic_step(&checked, &LIMITS),
         EpicStep::Run {
@@ -1156,12 +1170,15 @@ fn an_unstarted_integration_child_does_not_hide_the_end_of_the_plan() {
         },
         "the re-plan found the plan complete: the integration child starts"
     );
-    let grown = with(vec![
-        child(3, depends(), vec![open(6)]),
-        child(4, BacklogStatus::Done, Vec::new()),
-        explore_child(5, BacklogStatus::Done),
-        child(6, BacklogStatus::Backlog, Vec::new()),
-    ]);
+    let grown = EpicFacts {
+        plan_confirmed: false,
+        ..with(vec![
+            child(3, depends(), vec![open(6)]),
+            child(4, BacklogStatus::Done, Vec::new()),
+            explore_child(5, BacklogStatus::Done),
+            child(6, BacklogStatus::Backlog, Vec::new()),
+        ])
+    };
     assert_eq!(
         epic_step(&grown, &LIMITS),
         EpicStep::Run {
@@ -1199,47 +1216,59 @@ fn an_unstarted_integration_child_does_not_hide_the_end_of_the_plan() {
 
 #[test]
 fn the_integration_child_waits_for_no_second_integrator() {
-    let clear = IntegrationStartFacts {
+    let facts = |tasks: &[&str], pr: PrLookup| IntegrationStartFacts {
         branch: "epic-1-sand".to_owned(),
-        live_tasks: Vec::new(),
-        open_pr: None,
-        pr_lookup_failed: None,
+        live_tasks: tasks.iter().map(|task| (*task).to_owned()).collect(),
+        pr,
     };
-    assert_eq!(integration_start_hold(&clear), None);
-    let failed = IntegrationStartFacts {
-        pr_lookup_failed: Some("no remote".to_owned()),
-        ..clear.clone()
-    };
-    assert_eq!(
-        integration_start_hold(&failed),
-        None,
-        "no pull request is assumed"
-    );
-    let task = IntegrationStartFacts {
-        live_tasks: vec!["headwork-integrate".to_owned()],
-        ..failed
-    };
-    let why = integration_start_hold(&task).unwrap();
+    for pr in [PrLookup::Skipped, PrLookup::NoPr] {
+        assert_eq!(integration_start_hold(&facts(&[], pr)), None);
+    }
+    let open = PrLookup::Open("https://github.com/o/r/pull/168".to_owned());
+    let why = integration_start_hold(&facts(&[], open.clone())).unwrap();
     assert!(
-        why.contains("headwork-integrate") && why.contains("epic-1-sand"),
+        why.contains("pull/168") && why.contains("epic-1-sand"),
         "{why}"
     );
+    let failed = PrLookup::Failed("gh is not signed in".to_owned());
+    let why = integration_start_hold(&facts(&[], failed.clone())).unwrap();
     assert!(
-        why.contains("pull request lookup failed: no remote"),
-        "{why}"
+        why.contains("could not tell")
+            && why.contains("gh is not signed in")
+            && why.contains("epic-1-sand"),
+        "the lookup fails closed: {why}"
     );
-    let pr = IntegrationStartFacts {
-        open_pr: Some("https://github.com/o/r/pull/168".to_owned()),
-        ..clear
-    };
-    let why = integration_start_hold(&pr).unwrap();
-    assert!(why.contains("pull/168"), "{why}");
-    let both = IntegrationStartFacts {
-        live_tasks: vec!["a-b".to_owned()],
-        ..pr
-    };
-    assert!(
-        integration_start_hold(&both).unwrap().contains("a-b"),
-        "the task is named first"
-    );
+    for pr in [PrLookup::Skipped, PrLookup::NoPr, open, failed] {
+        let why = integration_start_hold(&facts(&["headwork-integrate"], pr)).unwrap();
+        assert!(
+            why.contains("headwork-integrate") && why.contains("epic-1-sand"),
+            "{why}"
+        );
+    }
+}
+
+#[test]
+fn only_a_github_origin_has_pull_requests_to_look_for() {
+    for github in [
+        "git@github.com:Ivan091/headwork.git",
+        "https://github.com/Ivan091/headwork.git",
+        "ssh://git@github.com/Ivan091/headwork.git",
+        "https://user@GitHub.com/o/r",
+        "git@github.example.com:o/r.git",
+        "  https://github.com/o/r
+",
+    ] {
+        assert!(is_github_origin(github), "{github}");
+    }
+    for other in [
+        "C:/Users/User/origin.git",
+        "/tmp/origin.git",
+        "file:///tmp/origin.git",
+        "git@gitlab.com:o/github.com.git",
+        "https://example.com/github.com/r",
+        "https://notgithub.com/o/r",
+        "",
+    ] {
+        assert!(!is_github_origin(other), "{other}");
+    }
 }

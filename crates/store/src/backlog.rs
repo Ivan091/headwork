@@ -799,6 +799,9 @@ pub(crate) fn write_move_logged(
         &data,
     )?;
     let event = tx.last_insert_rowid();
+    if step.to == BacklogStatus::Cancelled {
+        release_integration_child(tx, before, request.by)?;
+    }
     for dependant in dependants(tx, id)? {
         settle_dependency_block(tx, dependant, request.by)?;
     }
@@ -809,6 +812,43 @@ pub(crate) fn write_move_logged(
     }
     settle_dependency_block(tx, id, request.by)?;
     Ok((load(tx, id)?, event))
+}
+
+/// Removes the dependency of the integration child of the epic `cancelled` belongs to on it, and settles the integration
+/// child, before the dependants of the cancelled item are settled: a cancelled stage is no longer awaited, so the
+/// integration child never passes through `dep_cancelled`.
+fn release_integration_child(
+    tx: &Transaction<'_>,
+    cancelled: &BacklogItem,
+    by: Actor,
+) -> Result<(), StoreError> {
+    let Some(epic) = cancelled.parent else {
+        return Ok(());
+    };
+    let Some(integration) =
+        crate::integration::read_epic_branch(tx, epic)?.and_then(|row| row.integration_item)
+    else {
+        return Ok(());
+    };
+    if integration == cancelled.id {
+        return Ok(());
+    }
+    let removed = tx.execute(
+        "DELETE FROM backlog_deps WHERE item_id = ?1 AND depends_on_id = ?2",
+        params![integration, cancelled.id],
+    )?;
+    if removed > 0 {
+        dep_event(
+            tx,
+            by,
+            None,
+            EVENT_BACKLOG_UNDEPENDED,
+            integration,
+            cancelled.id,
+        )?;
+        settle_dependency_block(tx, integration, by)?;
+    }
+    Ok(())
 }
 
 /// Moves a dependant as headwork, in the transaction of the move that caused it; a refusal is logged as

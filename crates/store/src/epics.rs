@@ -256,6 +256,11 @@ fn gather(
         });
     }
     let branch = read_epic_branch(conn, epic)?;
+    let plan_confirmed = plan_confirmed(
+        conn,
+        epic,
+        branch.as_ref().and_then(|row| row.integration_item),
+    )?;
     Ok(EpicFacts {
         epic,
         explorer_live: explorer_live(conn, &item)?,
@@ -266,7 +271,39 @@ fn gather(
         integration,
         integration_item: branch.as_ref().and_then(|row| row.integration_item),
         branch: branch.map(|row| row.branch),
+        plan_confirmed,
     })
+}
+
+/// Whether the newest child of `epic` that is not its integration child is a done `explore` child whose `epic-replan`
+/// event named no cause: a "plan complete?" re-plan that answered.
+fn plan_confirmed(
+    conn: &Connection,
+    epic: i64,
+    integration: Option<i64>,
+) -> Result<bool, StoreError> {
+    let newest: Option<i64> = conn.query_row(
+        "SELECT max(id) FROM backlog_items WHERE parent_id = ?1 AND id IS NOT ?2",
+        params![epic, integration],
+        |row| row.get(0),
+    )?;
+    let Some(newest) = newest else {
+        return Ok(false);
+    };
+    Ok(conn.query_row(
+        "SELECT EXISTS (
+             SELECT 1 FROM backlog_items b
+             JOIN events e ON e.type = ?3 AND json_extract(e.data, '$.child') = b.id
+             WHERE b.id = ?1 AND b.status = 'done'
+             AND json_array_length(json_extract(e.data, '$.causes')) = 0
+             AND ?2 = 1)",
+        params![
+            newest,
+            i64::from(is_explore(task_kind(conn, newest)?.as_deref())),
+            EVENT_EPIC_REPLAN
+        ],
+        |row| row.get(0),
+    )?)
 }
 
 impl Store {

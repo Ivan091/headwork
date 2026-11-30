@@ -182,27 +182,6 @@ impl GitProbe for Git {
     }
 }
 
-/// A `gh pr merge` command: the pull request it names, the first word after `pr merge` that is not a flag, or `None` for
-/// the pull request of the current branch.
-#[derive(Debug, Clone, Copy)]
-struct MergeCommand<'a> {
-    pr: Option<&'a str>,
-}
-
-/// The merge a command runs, if it is a `gh pr merge`.
-fn merge_target(command: &str) -> Option<MergeCommand<'_>> {
-    let words: Vec<&str> = command.split_whitespace().collect();
-    let at = words
-        .windows(3)
-        .position(|w| w[0] == "gh" && w[1] == "pr" && w[2] == "merge")?;
-    let pr = words[at + 3..]
-        .iter()
-        .take_while(|word| !matches!(**word, "&&" | "||" | ";" | "|"))
-        .find(|word| !word.starts_with('-'))
-        .copied();
-    Some(MergeCommand { pr })
-}
-
 /// Everything a hook acts with besides the store.
 #[derive(Debug, Clone, Copy)]
 pub struct HookEnv<'a> {
@@ -801,10 +780,15 @@ fn task_facts(
     scope.reviewer = task.kind == REVIEW_KIND;
     scope.explorer = task.kind == EXPLORE_KIND;
     if command.is_some_and(|command| command.contains("gh")) {
-        let merging = command.and_then(merge_target);
-        scope.epic_pr =
-            epic_merge_facts(store, task, merging.map(|merge| (env.git, dir, merge.pr)))
-                .unwrap_or_else(|error| EpicPr::Unread(error.to_string()));
+        let merging = command.and_then(headwork_core::guard::merge_target);
+        scope.epic_pr = epic_merge_facts(
+            store,
+            task,
+            merging
+                .as_ref()
+                .map(|merge| (env.git, dir, merge.pr.as_deref())),
+        )
+        .unwrap_or_else(|error| EpicPr::Unread(error.to_string()));
     }
     Ok(())
 }

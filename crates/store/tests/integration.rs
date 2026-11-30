@@ -1656,3 +1656,159 @@ fn live_tasks_on_an_epic_branch_are_those_with_a_worktree_on_it_or_a_base_for_th
         Vec::<String>::new()
     );
 }
+
+#[test]
+fn the_integration_childs_own_interrupted_tasks_are_no_second_integrator_but_others_are() {
+    let (mut db, config) = store();
+    let (ep, integration) = integration_child(&mut db);
+    let branch = format!("epic-x-{ep}");
+    let own = started(&mut db, &config, "t-own");
+    let other = started(&mut db, &config, "t-other");
+    db.record_worktree(own.id, "/w/own", &branch, Actor::Tick)
+        .unwrap();
+    db.record_worktree(other.id, "/w/other", &branch, Actor::Tick)
+        .unwrap();
+    assert_eq!(db.live_tasks_on_epic(ep, &branch).unwrap().len(), 2);
+    assert!(matches!(
+        db.claim_epic_child(integration, 0, Actor::Tick).unwrap(),
+        EpicClaim::Claimed(_)
+    ));
+    let link = BacklogMove {
+        link: Some(own.id),
+        ..BacklogMove::new(
+            Target::InProgress,
+            BacklogActor::Headwork,
+            Actor::Tick,
+            true,
+        )
+    };
+    db.move_backlog_item(integration, &link).unwrap();
+    let lost = Trigger::ProcessLost {
+        machine: headwork_core::MachineMode::Normal,
+    };
+    for task in [own.id, other.id] {
+        db.transition(task, &lost, Actor::Tick).unwrap();
+        assert_eq!(
+            db.task(task).unwrap().state,
+            headwork_core::TaskState::Interrupted
+        );
+    }
+    assert_eq!(
+        db.live_tasks_on_epic(ep, &branch).unwrap(),
+        vec![format!("me-sim-{}", other.slug().as_str())],
+        "the integrator's own interrupted task is left out, another task's is not"
+    );
+    let block = BacklogMove::new(
+        Target::Blocked {
+            reason: BlockReason::TaskLost,
+            note: Some("lost".to_owned()),
+        },
+        BacklogActor::Headwork,
+        Actor::Tick,
+        true,
+    );
+    db.move_backlog_item(integration, &block).unwrap();
+    assert_eq!(
+        db.live_tasks_on_epic(ep, &branch).unwrap().len(),
+        1,
+        "still left out after its link ended: its moves remember it"
+    );
+}
+
+#[test]
+fn a_cancelled_stage_is_released_by_the_integration_child_without_a_dep_cancelled_block() {
+    let (mut db, _) = store();
+    let (ep, integration) = integration_child(&mut db);
+    let a = child(&mut db, ep, "A", "code", &[]);
+    let b = child(&mut db, ep, "B", "code", &[]);
+    assert_eq!(db.backlog_item(integration).unwrap().deps, vec![a, b]);
+    let cancel = BacklogMove::new(Target::Cancelled, BacklogActor::User, Actor::User, true);
+    db.move_backlog_item(a, &cancel).unwrap();
+    let held = db.backlog_item(integration).unwrap();
+    assert_eq!(
+        held.deps,
+        vec![b],
+        "the cancelled stage is no longer awaited"
+    );
+    assert_eq!(
+        held.draft.status.block().map(|block| block.reason),
+        Some(BlockReason::Depends)
+    );
+    let finish = BacklogMove::new(Target::Done, BacklogActor::User, Actor::User, true);
+    db.move_backlog_item(b, &finish).unwrap();
+    assert_eq!(
+        db.backlog_item(integration).unwrap().draft.status,
+        BacklogStatus::Backlog,
+        "it settles back once every other stage is done"
+    );
+    assert!(
+        events_of(&db, "backlog-moved")
+            .iter()
+            .all(|event| event.data["blocked_reason"] != "dep_cancelled"),
+        "the integration child never passed through dep_cancelled"
+    );
+    let facts = db.epic_facts(ep, true, |_, _| None).unwrap();
+    assert!(facts.children.iter().all(|child| {
+        child
+            .status
+            .block()
+            .is_none_or(|block| block.reason != BlockReason::DepCancelled)
+    }));
+}
+
+#[test]
+fn a_plan_is_confirmed_only_by_a_done_plan_complete_re_plan_after_the_last_stage() {
+    let (mut db, _) = store();
+    let (ep, _) = integration_child(&mut db);
+    let stage = child(&mut db, ep, "Stage", "code", &[]);
+    let finish = BacklogMove::new(Target::Done, BacklogActor::User, Actor::User, true);
+    db.move_backlog_item(stage, &finish).unwrap();
+    let confirmed = |db: &Store| db.epic_facts(ep, true, |_, _| None).unwrap().plan_confirmed;
+    assert!(!confirmed(&db));
+    let shape = ItemShape {
+        parent: Some(ep),
+        plan: ItemPlan {
+            task_kind: Some(EXPLORE_KIND.to_owned()),
+            brief: Some("Goal: re-plan".to_owned()),
+            ..ItemPlan::default()
+        },
+        ..ItemShape::default()
+    };
+    let replan = |db: &mut Store, causes: &[headwork_store::ReplanRow]| {
+        db.add_epic_replan(
+            &headwork_store::NewReplan {
+                epic: ep,
+                draft: &draft("Re-plan"),
+                shape: &shape,
+                reason: "why",
+                causes,
+            },
+            |_, _| None,
+            Actor::Tick,
+        )
+        .unwrap()
+        .unwrap()
+        .id
+    };
+    let by_block = replan(
+        &mut db,
+        &[headwork_store::ReplanRow {
+            item: stage,
+            event: None,
+        }],
+    );
+    db.move_backlog_item(by_block, &finish).unwrap();
+    assert!(
+        !confirmed(&db),
+        "a done block re-plan does not confirm the plan"
+    );
+    let by_plan = replan(&mut db, &[]);
+    assert!(!confirmed(&db), "an open plan-complete re-plan does not");
+    db.move_backlog_item(by_plan, &finish).unwrap();
+    assert!(confirmed(&db));
+    child(&mut db, ep, "Later", "code", &[]);
+    assert!(
+        !confirmed(&db),
+        "a stage added after the re-plan makes the answer stale"
+    );
+}

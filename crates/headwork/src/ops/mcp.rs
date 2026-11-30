@@ -568,8 +568,9 @@ const TOOLS: &[ToolDef] = &[
         description: concat!(
             "Ship an integration epic now: add its integration child on the stages done so far and move the epic's open ",
             "children (backlog or blocked) to a new follow-up epic, dependencies kept, so a feature ships in parts. Refused ",
-            "while a stage is in progress, an explorer is live, the epic has its integration child already or no stage is ",
-            "done. Exports `backlog.md`.",
+            "while a stage is in progress or started on the epic branch, an open child holds the epic's migration, an explorer ",
+            "is live, the epic's integration child has started or is done, or no stage is done. An unstarted integration ",
+            "child is kept (the moved children leave its dependencies). Exports `backlog.md`.",
         ),
         roles: ORCHESTRATOR,
         schema: || object(json!({ "epic": { "type": "integer" } }), &["epic"]),

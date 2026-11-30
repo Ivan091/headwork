@@ -1,7 +1,7 @@
 //! The rule `epic-merge-hold`: a part of an integration epic opens its pull request against the epic branch and does not
 //! merge it while its dependencies are not done (`docs/decisions/2026-11-29-epic-integration-branch.md`, points 3 and 6).
 
-use super::shell::SimpleCommand;
+use super::shell::{SimpleCommand, commands};
 use super::{Decision, EpicPr, RuleId, Scope};
 
 /// The refusal of a `gh pr merge` held back by the part's hold, or of a `gh pr create` that does not target its base.
@@ -10,7 +10,7 @@ pub(super) fn check_epic_pr(scope: &Scope, command: &SimpleCommand) -> Option<De
         return None;
     }
     let args: Vec<&str> = command.args().iter().map(String::as_str).collect();
-    match (&scope.epic_pr, args.as_slice()) {
+    match (&scope.epic_pr, after_globals(&args)) {
         (EpicPr::Unread(error), ["pr", "merge" | "create", ..]) => Some(Decision::deny(
             RuleId::EpicMergeHold,
             format!("could not read the epic facts: {error}"),
@@ -36,6 +36,71 @@ pub(super) fn check_epic_pr(scope: &Scope, command: &SimpleCommand) -> Option<De
     }
 }
 
+const MERGE_VALUE_FLAGS: &[&str] = &[
+    "-t",
+    "--subject",
+    "-b",
+    "--body",
+    "-F",
+    "--body-file",
+    "-A",
+    "--author-email",
+    "--match-head-commit",
+    "-R",
+    "--repo",
+];
+
+/// The pull request a `gh pr merge` command names.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MergeTarget {
+    /// The number, URL or branch given, or `None` for the pull request of the current branch.
+    pub pr: Option<String>,
+}
+
+/// The arguments of a `gh` command after its global `-R/--repo` option.
+fn after_globals<'a, 'b>(args: &'b [&'a str]) -> &'b [&'a str] {
+    let mut rest = args;
+    loop {
+        rest = match rest {
+            ["-R" | "--repo", _, tail @ ..] => tail,
+            [flag, tail @ ..] if flag.starts_with("--repo=") || flag.starts_with("-R=") => tail,
+            _ => return rest,
+        };
+    }
+}
+
+/// The merge a `gh` command's arguments (after the program) run, if they are `pr merge`: the pull request it names,
+/// skipping flags and the values of the flags that take one.
+#[must_use]
+pub fn merge_pr_arg(args: &[&str]) -> Option<MergeTarget> {
+    let ["pr", "merge", rest @ ..] = after_globals(args) else {
+        return None;
+    };
+    let mut iter = rest.iter();
+    while let Some(arg) = iter.next() {
+        if MERGE_VALUE_FLAGS.contains(arg) {
+            iter.next();
+        } else if !arg.starts_with('-') {
+            return Some(MergeTarget {
+                pr: Some((*arg).to_owned()),
+            });
+        }
+    }
+    Some(MergeTarget { pr: None })
+}
+
+/// The `gh pr merge` a Bash command line runs, if any simple command of it is one.
+#[must_use]
+pub fn merge_target(line: &str) -> Option<MergeTarget> {
+    commands(line).iter().find_map(|command| {
+        if command.program_name() != "gh" {
+            return None;
+        }
+        let args: Vec<&str> = command.args().iter().map(String::as_str).collect();
+        merge_pr_arg(&args)
+    })
+}
+
 fn names_base(args: &[&str], base: &str) -> bool {
     let mut iter = args.iter();
     while let Some(arg) = iter.next() {
@@ -50,4 +115,64 @@ fn names_base(args: &[&str], base: &str) -> bool {
         }
     }
     false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn arg(pr: &str) -> MergeTarget {
+        MergeTarget {
+            pr: Some(pr.to_owned()),
+        }
+    }
+
+    const CURRENT: Option<MergeTarget> = Some(MergeTarget { pr: None });
+
+    #[test]
+    fn the_pull_request_argument_skips_flags_and_their_values() {
+        let table: &[(&str, Option<MergeTarget>)] = &[
+            ("gh pr merge 12", Some(arg("12"))),
+            ("gh pr merge 12 --squash --delete-branch", Some(arg("12"))),
+            ("gh pr merge -t \"a title\" 12", Some(arg("12"))),
+            ("gh pr merge --body msg 12", Some(arg("12"))),
+            ("gh pr merge --subject=s --body=b 12", Some(arg("12"))),
+            (
+                "gh pr merge -F notes.md -A a@b.c --match-head-commit abc 12",
+                Some(arg("12")),
+            ),
+            ("gh pr merge --squash 12", Some(arg("12"))),
+            ("gh pr merge", CURRENT),
+            ("gh pr merge --auto --squash", CURRENT),
+            ("gh pr merge -b", CURRENT),
+            ("gh -R o/r pr merge 12", Some(arg("12"))),
+            ("gh --repo o/r pr merge", CURRENT),
+            ("gh --repo=o/r pr merge 7", Some(arg("7"))),
+            (
+                "gh pr merge https://github.com/o/r/pull/9",
+                Some(arg("https://github.com/o/r/pull/9")),
+            ),
+            ("gh pr merge my-branch --merge", Some(arg("my-branch"))),
+            ("cd x && gh pr merge 12 && echo done", Some(arg("12"))),
+            ("echo a; gh pr merge --squash 3 | cat", Some(arg("3"))),
+            ("gh pr view 12", None),
+            ("gh pr create --base b", None),
+            ("echo gh pr merge 12", None),
+            ("git merge 12", None),
+        ];
+        for (line, want) in table {
+            assert_eq!(merge_target(line), *want, "{line}");
+        }
+    }
+
+    #[test]
+    fn merge_pr_arg_reads_bare_arguments() {
+        assert_eq!(
+            merge_pr_arg(&["pr", "merge", "-R", "o/r", "5"]),
+            Some(MergeTarget {
+                pr: Some("5".to_owned())
+            })
+        );
+        assert_eq!(merge_pr_arg(&["pr", "list"]), None);
+    }
 }

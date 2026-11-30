@@ -41,6 +41,7 @@ const EXE: &str = "S:/bin/headwork.exe";
 struct FixedGit {
     branch: &'static str,
     checks: Result<Vec<headwork_core::wait::CheckFact>, String>,
+    asked: std::cell::RefCell<Vec<Option<String>>>,
 }
 
 impl FixedGit {
@@ -48,6 +49,7 @@ impl FixedGit {
         Self {
             branch,
             checks: Ok(Vec::new()),
+            asked: std::cell::RefCell::new(Vec::new()),
         }
     }
 }
@@ -64,8 +66,9 @@ impl GitProbe for FixedGit {
     fn pr_checks(
         &self,
         _dir: &str,
-        _pr: Option<&str>,
+        pr: Option<&str>,
     ) -> Result<Vec<headwork_core::wait::CheckFact>, String> {
+        self.asked.borrow_mut().push(pr.map(str::to_owned));
         self.checks.clone()
     }
 }
@@ -6708,6 +6711,31 @@ fn the_integration_child_is_held_while_another_child_or_an_important_finding_is_
         .resolve_finding(ids[0], Resolution::Open, None, false)
         .unwrap();
     assert!(merge_is_held(&mut w), "an important finding is open");
+}
+
+#[test]
+fn a_parts_merge_reads_the_checks_of_the_pull_request_the_command_names() {
+    let (mut w, epic) = epic_world();
+    let own = child_of(&mut w, epic, "part", Vec::new());
+    link_to_task(&mut w, own);
+    w.store
+        .record_task_base(w.task.id, epic, "epic-1-the-epic", None)
+        .unwrap();
+    let cases = [
+        ("gh pr merge -t \"a title\" 12", Some("12")),
+        ("gh -R o/r pr merge --body msg 13 --squash", Some("13")),
+        ("cd x && gh pr merge --squash 14 | cat", Some("14")),
+        ("gh pr merge --auto", None),
+    ];
+    for (command, want) in cases {
+        w.git.asked.borrow_mut().clear();
+        w.pre("Bash", &json!({ "command": command }));
+        assert_eq!(
+            *w.git.asked.borrow(),
+            vec![want.map(str::to_owned)],
+            "{command}"
+        );
+    }
 }
 
 #[test]

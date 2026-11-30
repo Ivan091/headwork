@@ -1117,7 +1117,8 @@ re-linked, dependencies kept), and the integration child is added with no open c
 far. Refused when the epic has no branch, no stage is done, a stage is in progress (it runs on the epic branch), an explorer is
 live, or the integration child started or is done. An integration child the epic has, not started (in the backlog, or blocked
 for its dependencies), is kept: the moved children drop out of its dependencies and it is the one that merges. A cancelled one is
-replaced. Decision: `docs/decisions/2026-11-30-per-project-epic-mode.md`.
+replaced. Decisions: `docs/decisions/2026-11-30-per-project-epic-mode.md` and
+`docs/decisions/2026-11-30-integration-child-from-the-start.md`.
 
 ### Risks accepted
 

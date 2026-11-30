@@ -5,6 +5,8 @@
 //! Each start is a claim ([`Store::claim_epic_child`]), the ordinary [`spawn`], then the link; the pure decision is
 //! [`epic_step`]. The runner is best effort: an error is logged as [`EVENT_RUNNER_ERROR`] and never fails the pump.
 
+use std::path::Path;
+
 use anyhow::{Context, Result, anyhow, bail};
 use headwork_adapters::branches::SyncedBranch;
 use headwork_adapters::git::{Gh, GitHost, PrState};
@@ -12,9 +14,10 @@ use headwork_core::backlog::{
     BacklogActor, BacklogDraft, BacklogItem, BacklogOwner, BacklogStatus, BlockReason,
     BranchProgress, ChildBrief, ChildDep, EpicFacts, EpicLimits, EpicStep,
     INTEGRATION_REVIEW_REASON, IntegrationFacts, IntegrationStartFacts, ItemKind, ItemStatus,
-    MoveVia, ReplanBrief, ReplanTrigger, Start, Target, becomes_integration, block_note_from_error,
-    branch_section, child_brief, child_refusal, child_slug, epic_branch_name, epic_step,
-    integration_start_hold, replan_brief, replan_stuck_note, runner_brief,
+    MoveVia, PrLookup, ReplanBrief, ReplanTrigger, Start, Target, becomes_integration,
+    block_note_from_error, branch_section, child_brief, child_refusal, child_slug,
+    epic_branch_name, epic_step, integration_start_hold, is_github_origin, replan_brief,
+    replan_stuck_note, runner_brief, waits_reason,
 };
 use headwork_core::flags::review_from_number;
 use headwork_core::{
@@ -361,9 +364,9 @@ fn with_integration_child(
 }
 
 /// Why the integration child `item` of `epic` may not start now, when it may not: another integrator works on the epic's
-/// branch ([`integration_start_hold`]). The live tasks come from the store. The open pull request comes from `gh` run in
-/// the project's main checkout, asked only when no task is live; when `gh` cannot answer (no GitHub remote, not signed
-/// in) no pull request is assumed and the failure is named in the hold's reason, if there is one.
+/// branch, or nobody can tell ([`integration_start_hold`]). The live tasks come from the store. The pull request is looked
+/// for with `gh` ([`epic_branch_pr`]) in the project's main checkout, only when no task is live; a `gh` that cannot answer
+/// holds the start, unless the project's `origin` is not on GitHub.
 ///
 /// # Errors
 ///
@@ -381,25 +384,46 @@ pub(crate) fn integration_hold(
         return Ok(None);
     }
     let live_tasks = store.live_tasks_on_epic(epic.id, &row.branch)?;
-    let (mut open_pr, mut pr_lookup_failed) = (None, None);
     let project = ProjectName::new(epic.draft.project.as_str())
         .ok()
         .and_then(|name| env.config.project(&name));
-    if live_tasks.is_empty()
-        && let Some(project) = project
-    {
-        match Gh::default().pr_for_branch(&env.home.expand(&project.main), &row.branch) {
-            Ok(Some(pr)) if pr.state == PrState::Open => open_pr = Some(pr.url),
-            Ok(_) => {}
-            Err(error) => pr_lookup_failed = Some(error.to_string()),
+    let pr = match project {
+        Some(project) if live_tasks.is_empty() => {
+            let origin = env.project_worktrees(project).origin_url().ok();
+            epic_branch_pr(
+                &Gh::default(),
+                &env.home.expand(&project.main),
+                origin.as_deref(),
+                &row.branch,
+            )
         }
-    }
+        _ => PrLookup::Skipped,
+    };
     Ok(integration_start_hold(&IntegrationStartFacts {
         branch: row.branch,
         live_tasks,
-        open_pr,
-        pr_lookup_failed,
+        pr,
     }))
+}
+
+/// What `host` says of the pull request from `branch`, looked up in the checkout `main`, whose `origin` is `origin_url`:
+/// [`PrLookup::Skipped`] when the project has no `origin` or it is not on GitHub ([`is_github_origin`]), so there is no
+/// host to ask; else [`PrLookup::Open`] for an open pull request, [`PrLookup::NoPr`] for none or a closed or merged one,
+/// and [`PrLookup::Failed`] when the host cannot answer.
+pub(crate) fn epic_branch_pr(
+    host: &dyn GitHost,
+    main: &Path,
+    origin_url: Option<&str>,
+    branch: &str,
+) -> PrLookup {
+    if !origin_url.is_some_and(is_github_origin) {
+        return PrLookup::Skipped;
+    }
+    match host.pr_for_branch(main, branch) {
+        Ok(Some(pr)) if pr.state == PrState::Open => PrLookup::Open(pr.url),
+        Ok(_) => PrLookup::NoPr,
+        Err(error) => PrLookup::Failed(error.to_string()),
+    }
 }
 
 fn skip_once(store: &Store, env: &Env<'_>, epic: i64, id: i64, why: &str) -> Result<()> {
@@ -704,8 +728,7 @@ fn block_on_conflict(
 /// Whether a task a failed spawn left is whole enough to run: its brief file exists and, for an explore task, its epic
 /// is recorded (without it the explorer has no `plan_*` tools).
 fn whole(task: &Task) -> bool {
-    std::path::Path::new(&task.brief_path).is_file()
-        && (task.kind != EXPLORE_KIND || task.epic.is_some())
+    Path::new(&task.brief_path).is_file() && (task.kind != EXPLORE_KIND || task.epic.is_some())
 }
 
 const fn is_over(state: TaskState) -> bool {
@@ -1249,30 +1272,19 @@ pub(crate) fn hand_plan(
     {
         return Ok(None);
     }
-    if let Some(why) = integration_hold(store, env, &epic, item.id)? {
-        return Err(Refusal::guard(format!(
-            "backlog item {} is the integration child of epic #{}: {why}",
-            item.id, epic.id
-        ))
-        .into());
-    }
     let facts = store.epic_facts(epic.id, true, |project, kind| {
         child_skip(env.config, &epic.draft.project, project, kind)
     })?;
     let child = facts.children.iter().find(|child| child.id == item.id);
     if let Some(child) = child
-        && !child.explore
-        && facts.integration_item != Some(child.id)
-        && let Some(dep) = child.deps.iter().find(|dep| dep.waits_for_default())
+        && let Some(why) = waits_reason(child, &facts)
     {
-        bail!(
-            "backlog item {} waits for #{} to reach the default branch: its code is done but not merged, so a part of epic #{} \
-             started now would be cut without it; start it once #{} is merged",
-            item.id,
-            dep.item,
-            epic.id,
-            dep.item
-        );
+        return Err(Refusal::guard(format!(
+            "backlog item {} {why}: its code is done but not merged, so a part of epic #{} started now would be cut without \
+             it; start it once that is merged",
+            item.id, epic.id
+        ))
+        .into());
     }
     let waits = matches!(
         item.draft.status,
@@ -1350,4 +1362,104 @@ pub(crate) fn shared_integration_epic(
     }
     let epic = store.backlog_item(epic_id)?;
     Ok(is_integration(store, env, &epic)?.then_some(epic_id))
+}
+
+#[cfg(test)]
+mod tests {
+    use headwork_adapters::git::CheckInfo;
+    use headwork_adapters::git::{FakeGit, GitHostError, PrInfo};
+
+    use super::*;
+
+    const GITHUB: &str = "git@github.com:Ivan091/demo.git";
+    const BRANCH: &str = "epic-1-sand";
+
+    fn pr(state: PrState) -> PrInfo {
+        PrInfo {
+            repo: "Ivan091/demo".to_owned(),
+            number: 7,
+            url: "https://github.com/Ivan091/demo/pull/7".to_owned(),
+            state,
+            created_at: None,
+        }
+    }
+
+    fn lookup(host: &dyn GitHost, origin: Option<&str>) -> PrLookup {
+        epic_branch_pr(host, Path::new("main"), origin, BRANCH)
+    }
+
+    #[derive(Debug)]
+    struct Down;
+
+    impl GitHost for Down {
+        fn pr_for_branch(&self, _: &Path, _: &str) -> Result<Option<PrInfo>, GitHostError> {
+            Err(down())
+        }
+
+        fn pr_by_url(&self, _: &str) -> Result<Option<PrInfo>, GitHostError> {
+            Err(down())
+        }
+
+        fn pr_by_number(&self, _: &Path, _: i64) -> Result<Option<PrInfo>, GitHostError> {
+            Err(down())
+        }
+
+        fn pr_checks(&self, _: &Path, _: i64) -> Result<Vec<CheckInfo>, GitHostError> {
+            Err(down())
+        }
+
+        fn pr_checks_by_url(&self, _: &str) -> Result<Vec<CheckInfo>, GitHostError> {
+            Err(down())
+        }
+    }
+
+    fn down() -> GitHostError {
+        GitHostError::Failed {
+            command: "pr view".to_owned(),
+            message: "not signed in".to_owned(),
+        }
+    }
+
+    #[test]
+    fn an_open_pull_request_from_the_branch_is_found() {
+        let host = FakeGit::new();
+        host.set(BRANCH, pr(PrState::Open));
+        assert_eq!(
+            lookup(&host, Some(GITHUB)),
+            PrLookup::Open("https://github.com/Ivan091/demo/pull/7".to_owned())
+        );
+    }
+
+    #[test]
+    fn a_closed_merged_or_missing_pull_request_is_no_pull_request() {
+        let host = FakeGit::new();
+        assert_eq!(lookup(&host, Some(GITHUB)), PrLookup::NoPr);
+        host.set(BRANCH, pr(PrState::Closed));
+        assert_eq!(lookup(&host, Some(GITHUB)), PrLookup::NoPr);
+        host.set(BRANCH, pr(PrState::Merged));
+        assert_eq!(lookup(&host, Some(GITHUB)), PrLookup::NoPr);
+    }
+
+    #[test]
+    fn a_host_that_cannot_answer_fails_the_lookup_with_its_reason() {
+        let found = lookup(&Down, Some(GITHUB));
+        assert!(
+            matches!(&found, PrLookup::Failed(why) if why.contains("not signed in")),
+            "{found:?}"
+        );
+    }
+
+    #[test]
+    fn an_origin_off_github_or_missing_is_never_asked() {
+        let host = FakeGit::new();
+        host.set(BRANCH, pr(PrState::Open));
+        for origin in [
+            None,
+            Some("C:/work/origin.git"),
+            Some("git@gitlab.com:o/r.git"),
+        ] {
+            assert_eq!(lookup(&host, origin), PrLookup::Skipped, "{origin:?}");
+            assert_eq!(lookup(&Down, origin), PrLookup::Skipped, "{origin:?}");
+        }
+    }
 }

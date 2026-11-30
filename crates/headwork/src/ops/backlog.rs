@@ -12,8 +12,8 @@ use anyhow::{Context, Result};
 use headwork_core::backlog::{
     self, AnalysisBrief, BacklogActor, BacklogDate, BacklogDraft, BacklogItem, BacklogOwner,
     BacklogStatus, BlockReason, ExportFacts, ExportPlan, ItemBrief, ItemKind, ItemStatus, MoveVia,
-    Target, Unparsed, analysis_brief, analysis_slug, clean_note, item_brief, item_slug,
-    runner_brief,
+    Target, Unparsed, analysis_brief, analysis_slug, block_note_from_error, clean_note, item_brief,
+    item_slug, runner_brief,
 };
 use headwork_core::config::ProjectConfig;
 use headwork_core::{Actor, CloseMode, Config, EXPLORE_KIND, ProjectName, TaskRequest, TaskState};
@@ -24,8 +24,9 @@ use serde::Serialize;
 use sha2::{Digest, Sha256};
 
 use super::epic::{
-    DEFAULT_CHILD_KIND, PlannedDefaults, analysis_path, free_slug, hand_plan, hand_start,
-    planned_request, set_integration_review, shared_integration_epic, spawn_with_brief, write_new,
+    DEFAULT_CHILD_KIND, HandStart, PlannedDefaults, analysis_path, free_slug, hand_plan,
+    hand_start, integration_hold, planned_request, set_integration_review, shared_integration_epic,
+    spawn_with_brief, write_new,
 };
 use super::refusal::Refusal;
 use super::spawn::{Outcome, Pumped, SpawnRequest, spawn};
@@ -1425,6 +1426,9 @@ pub fn spawn_linked(
     via: MoveVia,
 ) -> Result<LinkedSpawn> {
     let item_row = item.map(|id| store.backlog_item(id)).transpose()?;
+    if let Some(row) = &item_row {
+        refuse_second_integrator(store, env, row)?;
+    }
     let plan = match &item_row {
         Some(row) if request.base.is_none() => hand_plan(store, env, row, &request.request)?,
         _ => None,
@@ -1475,26 +1479,22 @@ pub fn spawn_linked(
         (Some(plan), Some(row)) => Some(hand_start(store, env, plan, row)?),
         _ => None,
     };
-    let (task, pumped) = match &hand {
-        Some(hand) => {
-            let staged = staged_part_brief(env, request, hand.section.as_deref())?;
-            let mut flagged = request.request.clone();
-            if hand.integration {
-                set_integration_review(env, &mut flagged)?;
-            }
-            let based = SpawnRequest {
-                request: flagged,
-                brief: staged.as_deref().unwrap_or(request.brief),
-                base: Some(hand.part.base()),
-                ..request.clone()
-            };
-            let spawned = spawn(store, env, &based);
-            if let Some(file) = &staged {
-                std::fs::remove_file(file).ok();
-            }
-            spawned?
+    let claimed = match item {
+        Some(id) if cap.is_some() => {
+            store.move_backlog_item(id, &link(None))?;
+            true
         }
-        None => spawn(store, env, request)?,
+        _ => false,
+    };
+    let spawned = spawn_for(store, env, request, hand.as_ref());
+    let (task, pumped) = match spawned {
+        Ok(spawned) => spawned,
+        Err(error) => {
+            if claimed && let Some(id) = item {
+                release_claim(store, env, id, &error);
+            }
+            return Err(error);
+        }
     };
     let mut unlinked = None;
     match item {
@@ -1522,6 +1522,75 @@ pub fn spawn_linked(
         pumped,
         unlinked,
     })
+}
+
+/// Refuses the start of `item` when it is the integration child of its epic and the epic's branch has an integrator
+/// already ([`integration_hold`]), whatever the flags of the start: a task in the main checkout or on a base of its own
+/// merges the epic branch as well.
+fn refuse_second_integrator(store: &Store, env: &Env<'_>, item: &BacklogItem) -> Result<()> {
+    let Some(epic_id) = item.parent else {
+        return Ok(());
+    };
+    let epic = store.backlog_item(epic_id)?;
+    if epic.kind != ItemKind::Epic {
+        return Ok(());
+    }
+    match integration_hold(store, env, &epic, item.id)? {
+        Some(why) => Err(Refusal::guard(format!(
+            "backlog item {} is the integration child of epic #{}: {why}",
+            item.id, epic.id
+        ))
+        .into()),
+        None => Ok(()),
+    }
+}
+
+/// Spawns the task of `request`: on the base of `hand` with its staged brief when the item is started as a part of an
+/// epic, else as it is. The staged brief file is removed whatever the spawn does.
+fn spawn_for(
+    store: &mut Store,
+    env: &Env<'_>,
+    request: &SpawnRequest<'_>,
+    hand: Option<&HandStart>,
+) -> Result<(Task, Vec<Pumped>)> {
+    let Some(hand) = hand else {
+        return spawn(store, env, request);
+    };
+    let staged = staged_part_brief(env, request, hand.section.as_deref())?;
+    let mut flagged = request.request.clone();
+    if hand.integration {
+        set_integration_review(env, &mut flagged)?;
+    }
+    let based = SpawnRequest {
+        request: flagged,
+        brief: staged.as_deref().unwrap_or(request.brief),
+        base: Some(hand.part.base()),
+        ..request.clone()
+    };
+    let spawned = spawn(store, env, &based);
+    if let Some(file) = &staged {
+        std::fs::remove_file(file).ok();
+    }
+    spawned
+}
+
+/// Puts back an item a start by hand claimed ([`spawn_linked`]) when its spawn failed: no move leads from in progress to
+/// the backlog, so the item is blocked `task_lost` with the error, as the epic runner does for a failed spawn, and starts
+/// again by a respawn.
+fn release_claim(store: &mut Store, env: &Env<'_>, id: i64, error: &anyhow::Error) {
+    let note = block_note_from_error(&format!("spawn failed: {error:#}"));
+    let block = BacklogMove::new(
+        Target::Blocked {
+            reason: BlockReason::TaskLost,
+            note: Some(note),
+        },
+        BacklogActor::Headwork,
+        env.actor,
+        true,
+    );
+    if store.move_backlog_item(id, &block).is_ok() {
+        drop(export_after(store, env));
+    }
 }
 
 /// The stage cap a start by hand of `item` as a task of `kind` is checked against: its epic project's `max_parallel_for`,
