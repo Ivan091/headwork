@@ -16,7 +16,13 @@ use crate::vocabulary::{CloseMode, FindingId, Model, RuleId, Severity};
 pub const PLACEHOLDERS: &[&str] = &["slug", "branch", "main", "worktree", "base", "out", "temp"];
 
 /// Keys a project-local file may set.
-pub const OVERLAY_KEYS: &[&str] = &["long_jobs", "user_only", "migrations"];
+pub const OVERLAY_KEYS: &[&str] = &[
+    "long_jobs",
+    "user_only",
+    "migrations",
+    "epic_max_parallel",
+    "epic_integration",
+];
 
 /// Why a configuration is not valid.
 #[derive(Debug, thiserror::Error)]
@@ -735,6 +741,14 @@ pub struct ProjectConfig {
     /// in it (`docs/decisions/2026-11-29-epic-integration-branch.md`, point 7). A project-local file may set it.
     #[serde(default)]
     pub migrations: Option<String>,
+    /// Overrides `[epics] max_parallel` for the epics of this project; 1 runs one stage of an epic at a time
+    /// (`docs/backlog.md`, section 16). A project-local file may set it when the machine config does not.
+    #[serde(default)]
+    pub epic_max_parallel: Option<u32>,
+    /// Overrides `[epics] integration` for the epics of this project. A project-local file may set it when the machine
+    /// config does not.
+    #[serde(default)]
+    pub epic_integration: Option<bool>,
 }
 
 /// One entry of a project's `extra_writable`: a file or folder outside the task's own folder that its workers may write,
@@ -814,6 +828,12 @@ pub struct ProjectOverlay {
     /// hold, so it narrows what a worker may do and never widens it.
     #[serde(default)]
     pub migrations: Option<String>,
+    /// Overrides `[epics] max_parallel` for this project's epics, when the machine config sets none.
+    #[serde(default)]
+    pub epic_max_parallel: Option<u32>,
+    /// Overrides `[epics] integration` for this project's epics, when the machine config sets none.
+    #[serde(default)]
+    pub epic_integration: Option<bool>,
 }
 
 /// The overflow used when `[machine] max_workers` is set and `idle_overflow` is not.
@@ -1131,6 +1151,26 @@ pub struct EpicsConfig {
     pub integration: bool,
     /// The review level of the integration child: 1 or 2.
     pub integration_review: u8,
+}
+
+impl EpicsConfig {
+    /// The children of one epic of `project` in progress at once: the project's `epic_max_parallel`, else `max_parallel`.
+    #[must_use]
+    pub fn max_parallel_for(&self, project: Option<&ProjectConfig>) -> u32 {
+        project
+            .and_then(|project| project.epic_max_parallel)
+            .unwrap_or(self.max_parallel)
+    }
+
+    /// Whether epics of `project` run on an integration branch by configuration: the project's `epic_integration`, else
+    /// `integration` unless the project runs one stage at a time (`epic_max_parallel = 1`, stages straight to the default
+    /// branch).
+    #[must_use]
+    pub fn integration_for(&self, project: Option<&ProjectConfig>) -> bool {
+        project
+            .and_then(|project| project.epic_integration)
+            .unwrap_or_else(|| self.integration && self.max_parallel_for(project) != 1)
+    }
 }
 
 impl Default for EpicsConfig {
@@ -1530,6 +1570,12 @@ impl ProjectConfig {
         self.user_only.extend(overlay.user_only);
         if self.migrations.is_none() {
             self.migrations = overlay.migrations;
+        }
+        if self.epic_max_parallel.is_none() {
+            self.epic_max_parallel = overlay.epic_max_parallel;
+        }
+        if self.epic_integration.is_none() {
+            self.epic_integration = overlay.epic_integration;
         }
         self
     }
