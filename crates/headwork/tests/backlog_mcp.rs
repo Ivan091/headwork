@@ -820,4 +820,46 @@ fn backlog_edit_moves_an_item_to_another_project_and_keeps_its_epic() {
         (item.draft.project.as_str(), item.parent),
         ("demo", Some(epic))
     );
+    w.ok("backlog_edit", &json!({ "id": loose, "project": "other" }));
+    let item = w.store.backlog_item(loose).unwrap();
+    assert_eq!(
+        (item.draft.project.as_str(), item.parent),
+        ("other", Some(epic))
+    );
+    w.ok("backlog_edit", &json!({ "id": epic, "project": "other" }));
+    assert_eq!(w.store.backlog_item(epic).unwrap().draft.project, "other");
+    w.store.record_epic_branch(epic, "other", "epic-x").unwrap();
+    let (is_error, text) = w.tool("backlog_edit", &json!({ "id": epic, "project": "demo" }));
+    assert!(is_error && text.contains("epic with a branch"), "{text}");
+}
+
+#[test]
+fn backlog_edit_refuses_a_project_move_while_the_items_task_lives() {
+    let mut w = world();
+    let id = w.spawn_plain(
+        "moving",
+        "# Goal: Move me
+",
+    );
+    let (is_error, text) = w.tool("backlog_edit", &json!({ "id": id, "project": "other" }));
+    assert!(is_error && text.contains("runs in project demo"), "{text}");
+    assert_eq!(w.store.backlog_item(id).unwrap().draft.project, "demo");
+}
+
+#[test]
+fn a_worker_cannot_relate_items() {
+    let mut w = world();
+    let own = w.spawn_plain(
+        "own",
+        "# Goal: Mine
+",
+    );
+    let other = w.add("demo", "other");
+    let (is_error, _) = w.worker_tool(
+        "demo-own",
+        "backlog_relate",
+        &json!({ "id": own, "to": other, "relation": "see-also" }),
+    );
+    assert!(is_error);
+    assert!(w.store.backlog_item(other).unwrap().draft.notes.is_empty());
 }

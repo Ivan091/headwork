@@ -1139,8 +1139,7 @@ fn check_project_move(
                 ),
             ));
         }
-        if !children(tx, id)?.is_empty() || crate::integration::read_epic_branch(tx, id)?.is_some()
-        {
+        if crate::integration::read_epic_branch(tx, id)?.is_some() {
             return Err(refused(
                 id,
                 "it is an epic with a branch, which belongs to its project: finish the epic first"
@@ -1689,7 +1688,7 @@ impl Store {
             text.clone_into(&mut item.text);
         }
         if let Some(project) = &edit.project {
-            project.clone_into(&mut item.project);
+            project.trim().clone_into(&mut item.project);
         }
         if let Some(section) = &edit.section {
             item.section.clone_from(section);
