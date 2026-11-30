@@ -113,3 +113,89 @@ fn the_pointer_names_added_md_only_when_rules_were_added() {
     let text = some.render(headwork_core::Role::Worker, &config, exe, None);
     assert!(text.contains("added.md"), "{text}");
 }
+
+fn worker_file(dir: &tempfile::TempDir) -> std::path::PathBuf {
+    dir.path().join("rules/worker.md")
+}
+
+#[test]
+fn a_copy_headwork_wrote_is_replaced_when_the_built_in_changes() {
+    let (dir, home, config) = setup();
+    RuleFiles::load(&home, &config, &[], "orchestrator")
+        .unwrap()
+        .sync_folder()
+        .unwrap();
+    let old = "worker rules of an older build";
+    std::fs::write(worker_file(&dir), old).unwrap();
+    let hash = format!("{:016x}", headwork::ops::rules::fnv1a(old.as_bytes()));
+    std::fs::write(
+        dir.path().join("rules/.managed"),
+        format!(
+            "worker.md {hash}
+"
+        ),
+    )
+    .unwrap();
+    let files = RuleFiles::load(&home, &config, &[], "orchestrator").unwrap();
+    assert!(
+        files.overrides().is_empty(),
+        "a managed copy is no override"
+    );
+    assert!(
+        files.folder_problems().contains(&"worker.md".to_owned()),
+        "the stale copy is listed"
+    );
+    let text = files.render(
+        headwork_core::Role::Worker,
+        &config,
+        std::path::Path::new("headwork"),
+        None,
+    );
+    assert!(!text.contains(old), "the built-in is used before the sync");
+    files.sync_folder().unwrap();
+    assert_eq!(
+        std::fs::read_to_string(worker_file(&dir)).unwrap(),
+        headwork::ops::rules::WORKER_RULES,
+        "the copy is refreshed"
+    );
+    let again = RuleFiles::load(&home, &config, &[], "orchestrator").unwrap();
+    assert!(again.folder_problems().is_empty(), "nothing is stale now");
+}
+
+#[test]
+fn a_hand_edited_copy_stays_an_override_and_is_named() {
+    let (dir, home, config) = setup();
+    RuleFiles::load(&home, &config, &[], "orchestrator")
+        .unwrap()
+        .sync_folder()
+        .unwrap();
+    std::fs::write(worker_file(&dir), "my own worker rules").unwrap();
+    let files = RuleFiles::load(&home, &config, &[], "orchestrator").unwrap();
+    assert_eq!(files.overrides(), ["worker.md"], "the override is named");
+    assert!(files.folder_problems().is_empty(), "it is not stale");
+    files.sync_folder().unwrap();
+    assert_eq!(
+        std::fs::read_to_string(worker_file(&dir)).unwrap(),
+        "my own worker rules"
+    );
+    let text = files.render(
+        headwork_core::Role::Worker,
+        &config,
+        std::path::Path::new("headwork"),
+        None,
+    );
+    assert!(text.contains("my own worker rules"), "the override wins");
+}
+
+#[test]
+fn a_copy_without_a_record_is_an_override() {
+    let (dir, home, config) = setup();
+    std::fs::create_dir_all(dir.path().join("rules")).unwrap();
+    std::fs::write(worker_file(&dir), "written by an older headwork").unwrap();
+    let files = RuleFiles::load(&home, &config, &[], "orchestrator").unwrap();
+    assert_eq!(
+        files.overrides(),
+        ["worker.md"],
+        "no record, so an override"
+    );
+}

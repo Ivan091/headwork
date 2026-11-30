@@ -340,8 +340,9 @@ pub fn close_go(store: &Store, config: &Config, task: &Task, merged: bool) -> Re
 
 /// Whether a task may close without the user's go.
 ///
-/// Its pull request is merged (which the gate passed), its newest review is done (a planned review has run), and no ask,
-/// job, part or open review is left. A `keep` task is never clean.
+/// Its pull request is merged (which the gate passed), its newest review is done or was cancelled (a planned review has
+/// run), and no ask, job, part or open review is left. A task with no recorded pull request is clean when its report
+/// reached its parent and the same holds. A `keep` task is never clean.
 ///
 /// # Errors
 ///
@@ -349,7 +350,6 @@ pub fn close_go(store: &Store, config: &Config, task: &Task, merged: bool) -> Re
 pub fn is_clean(store: &Store, config: &Config, task: &Task, merged: bool) -> Result<bool> {
     let id = task.id;
     if task.keep
-        || !merged
         || store.close_kept(id)?
         || store.review_plan_broken(id)?
         || store.has_waiting_ask(id)?
@@ -357,13 +357,19 @@ pub fn is_clean(store: &Store, config: &Config, task: &Task, merged: bool) -> Re
     {
         return Ok(false);
     }
+    if !merged && (!store.recorded_prs(id)?.is_empty() || !store.report_sent(id)?) {
+        return Ok(false);
+    }
     if store.live_parts(id)? > 0 || store.open_review(id)?.is_some() {
         return Ok(false);
     }
     let reviews = store.reviews_of(id)?;
-    let planned = config.reviews.enabled && task.review_plan.is_some();
+    let planned = merged && config.reviews.enabled && task.review_plan.is_some();
     Ok(reviews.last().map_or(!planned, |newest| {
-        newest.state == headwork_core::ReviewState::Done
+        matches!(
+            newest.state,
+            headwork_core::ReviewState::Done | headwork_core::ReviewState::Cancelled
+        )
     }))
 }
 
