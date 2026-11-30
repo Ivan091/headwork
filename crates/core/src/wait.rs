@@ -16,8 +16,92 @@ pub const GH_CAP: Duration = Duration::from_secs(120);
 /// Longest delay between looks at a target kept in the store (a review, a job, a task).
 pub const STORE_CAP: Duration = Duration::from_secs(60);
 
-/// Consecutive failed `gh` calls after which the command gives up with "cannot tell".
-pub const GH_FAILURE_LIMIT: u32 = 3;
+/// How long looks may keep failing, without one success between, before the command gives up with "cannot tell".
+pub const FAILURE_WINDOW: Duration = Duration::from_mins(15);
+
+/// A run of failed looks: it starts at the first failure, a success ends it, and it gives up once it has lasted a window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FailureRun {
+    since: Option<Duration>,
+    window: Duration,
+}
+
+impl FailureRun {
+    /// No failure yet; it gives up after failures of `window`.
+    #[must_use]
+    pub const fn new(window: Duration) -> Self {
+        Self {
+            since: None,
+            window,
+        }
+    }
+
+    /// A look succeeded: the run is over.
+    pub const fn succeeded(&mut self) {
+        self.since = None;
+    }
+
+    /// A look failed `at` this long after the wait started. True when failures have lasted the whole window.
+    pub fn failed(&mut self, at: Duration) -> bool {
+        let since = *self.since.get_or_insert(at);
+        at.saturating_sub(since) >= self.window
+    }
+
+    /// How long the failures have lasted at `at`; zero when none is running.
+    #[must_use]
+    pub fn lasted(&self, at: Duration) -> Duration {
+        self.since
+            .map_or(Duration::ZERO, |since| at.saturating_sub(since))
+    }
+
+    /// Whether a failing run is on.
+    #[must_use]
+    pub const fn is_failing(&self) -> bool {
+        self.since.is_some()
+    }
+}
+
+/// A pull request as the command line names it: a number in the repository of the current directory, or a full URL.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PrRef {
+    /// A number, looked up in the repository checked out in the current directory.
+    Number(i64),
+    /// A full pull request URL.
+    Url(String),
+}
+
+impl PrRef {
+    /// Reads `157` or `https://github.com/owner/repo/pull/157`.
+    ///
+    /// # Errors
+    ///
+    /// Returns why the text is neither a positive number nor an http(s) URL.
+    pub fn parse(text: &str) -> Result<Self, String> {
+        let text = text.trim();
+        if let Ok(number) = text.parse::<i64>() {
+            return if number > 0 {
+                Ok(Self::Number(number))
+            } else {
+                Err(format!("`{text}` is not a pull request number"))
+            };
+        }
+        if text.starts_with("https://") || text.starts_with("http://") {
+            return Ok(Self::Url(text.to_owned()));
+        }
+        Err(format!(
+            "`{text}` is neither a pull request number nor a pull request URL"
+        ))
+    }
+
+    /// The reference as the command line spells it.
+    #[must_use]
+    pub fn text(&self) -> String {
+        match self {
+            Self::Number(number) => number.to_string(),
+            Self::Url(url) => url.clone(),
+        }
+    }
+}
 
 /// What one look at the target found.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -54,35 +138,84 @@ pub struct CheckFact {
 
 /// What a session that is about to stop is waiting on, with nothing to wake it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum WaitTarget {
-    /// The task's open pull request, by number.
-    Pr(i64),
+pub enum WaitTarget<'a> {
+    /// An open pull request of the task.
+    Pr {
+        /// Its number.
+        number: i64,
+        /// Its URL, which the wait commands take so that they cannot read another repository's pull request.
+        url: &'a str,
+    },
     /// An open review the task leads, by id.
     Review(i64),
     /// A running job of the task, by id.
     Job(i64),
 }
 
-impl WaitTarget {
+impl WaitTarget<'_> {
     /// What it is, for a message: `pull request 157`.
     #[must_use]
-    pub fn thing(self) -> String {
+    pub fn thing(&self) -> String {
         match self {
-            Self::Pr(number) => format!("pull request {number}"),
+            Self::Pr { number, .. } => format!("pull request {number}"),
             Self::Review(id) => format!("review {id}"),
             Self::Job(id) => format!("job {id}"),
         }
     }
 
-    /// The exact command that wakes the session when the target settles.
+    /// The commands that wake the session when the target settles; for a pull request, the one for CI and the one for
+    /// a merge by someone else.
     #[must_use]
-    pub fn command(self) -> String {
+    pub fn command(&self) -> String {
         match self {
-            Self::Pr(number) => format!("headwork wait --pr {number} --merged"),
-            Self::Review(id) => format!("headwork wait --review {id}"),
-            Self::Job(id) => format!("headwork wait --job {id}"),
+            Self::Pr { url, .. } => format!(
+                "`headwork wait --checks {url}` (CI) or `headwork wait --pr {url} --merged` (a merge by someone else)"
+            ),
+            Self::Review(id) => format!("`headwork wait --review {id}`"),
+            Self::Job(id) => format!("`headwork wait --job {id}`"),
         }
     }
+}
+
+/// What a recorded `headwork wait` waits on, as the command line named it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WaitedOn {
+    /// `--pr` or `--checks`, by number or by URL.
+    Pr(PrRef),
+    /// `--review ID`.
+    Review(i64),
+    /// `--job ID`.
+    Job(i64),
+    /// `--task NAME`: matches no target of the `Stop` guard.
+    Task,
+}
+
+impl WaitedOn {
+    /// Whether this wait watches the target.
+    #[must_use]
+    pub fn matches(&self, target: &WaitTarget<'_>) -> bool {
+        match (self, target) {
+            (Self::Pr(PrRef::Url(url)), WaitTarget::Pr { url: wanted, .. }) => url == wanted,
+            (Self::Pr(PrRef::Number(number)), WaitTarget::Pr { number: wanted, .. }) => {
+                number == wanted
+            }
+            (Self::Review(id), WaitTarget::Review(wanted))
+            | (Self::Job(id), WaitTarget::Job(wanted)) => id == wanted,
+            _ => false,
+        }
+    }
+}
+
+/// The first target, in the order given, that no live wait watches.
+#[must_use]
+pub fn first_unwatched<'a>(
+    targets: &[WaitTarget<'a>],
+    waits: &[WaitedOn],
+) -> Option<WaitTarget<'a>> {
+    targets
+        .iter()
+        .find(|target| !waits.iter().any(|wait| wait.matches(target)))
+        .copied()
 }
 
 fn closed_unmerged(number: i64) -> Outcome {
@@ -425,21 +558,118 @@ mod tests {
     fn a_wait_target_names_the_command_that_waits_on_it() {
         let cases = [
             (
-                WaitTarget::Pr(157),
+                pr(157),
                 "pull request 157",
-                "headwork wait --pr 157 --merged",
+                "`headwork wait --checks https://github.com/o/r/pull/157` (CI) or `headwork wait --pr \
+                 https://github.com/o/r/pull/157 --merged` (a merge by someone else)",
             ),
             (
                 WaitTarget::Review(12),
                 "review 12",
-                "headwork wait --review 12",
+                "`headwork wait --review 12`",
             ),
-            (WaitTarget::Job(4), "job 4", "headwork wait --job 4"),
+            (WaitTarget::Job(4), "job 4", "`headwork wait --job 4`"),
         ];
         for (target, thing, command) in cases {
             assert_eq!(target.thing(), thing);
             assert_eq!(target.command(), command);
         }
+    }
+
+    const URL_157: &str = "https://github.com/o/r/pull/157";
+    const URL_158: &str = "https://github.com/o/r/pull/158";
+
+    fn pr(number: i64) -> WaitTarget<'static> {
+        WaitTarget::Pr {
+            number,
+            url: if number == 157 { URL_157 } else { URL_158 },
+        }
+    }
+
+    fn by_url(url: &str) -> WaitedOn {
+        WaitedOn::Pr(PrRef::Url(url.to_owned()))
+    }
+
+    #[test]
+    fn a_wait_matches_only_the_target_it_names() {
+        let cases = [
+            (by_url(URL_157), pr(157), true),
+            (by_url(URL_158), pr(157), false),
+            (WaitedOn::Pr(PrRef::Number(157)), pr(157), true),
+            (WaitedOn::Pr(PrRef::Number(158)), pr(157), false),
+            (WaitedOn::Review(3), WaitTarget::Review(3), true),
+            (WaitedOn::Review(3), WaitTarget::Review(4), false),
+            (WaitedOn::Job(3), WaitTarget::Job(3), true),
+            (WaitedOn::Job(3), WaitTarget::Review(3), false),
+            (WaitedOn::Job(3), pr(157), false),
+            (WaitedOn::Task, pr(157), false),
+            (WaitedOn::Task, WaitTarget::Job(3), false),
+            (by_url(URL_157), WaitTarget::Job(157), false),
+        ];
+        for (wait, target, expected) in cases {
+            assert_eq!(wait.matches(&target), expected, "{wait:?} {target:?}");
+        }
+    }
+
+    #[test]
+    fn the_first_target_without_a_matching_wait_is_the_one_to_deny() {
+        let targets = [pr(157), pr(158), WaitTarget::Review(3), WaitTarget::Job(4)];
+        let cases = [
+            (vec![], Some(pr(157))),
+            (vec![WaitedOn::Job(4)], Some(pr(157))),
+            (vec![WaitedOn::Task], Some(pr(157))),
+            (vec![by_url(URL_157)], Some(pr(158))),
+            (
+                vec![by_url(URL_157), WaitedOn::Pr(PrRef::Number(158))],
+                Some(WaitTarget::Review(3)),
+            ),
+            (
+                vec![by_url(URL_157), by_url(URL_158), WaitedOn::Review(3)],
+                Some(WaitTarget::Job(4)),
+            ),
+            (
+                vec![
+                    by_url(URL_157),
+                    by_url(URL_158),
+                    WaitedOn::Review(3),
+                    WaitedOn::Job(4),
+                ],
+                None,
+            ),
+        ];
+        for (waits, expected) in cases {
+            assert_eq!(first_unwatched(&targets, &waits), expected, "{waits:?}");
+        }
+        assert_eq!(first_unwatched(&[], &[]), None);
+    }
+
+    #[test]
+    fn a_pull_request_reads_as_a_number_or_a_url() {
+        assert_eq!(PrRef::parse(" 157 "), Ok(PrRef::Number(157)));
+        assert_eq!(PrRef::parse(URL_157), Ok(PrRef::Url(URL_157.to_owned())));
+        for bad in ["", "0", "-3", "abc", "github.com/o/r/pull/1", "ftp://x/1"] {
+            assert!(PrRef::parse(bad).is_err(), "{bad}");
+        }
+        assert_eq!(PrRef::Number(7).text(), "7");
+        assert_eq!(PrRef::Url(URL_157.to_owned()).text(), URL_157);
+    }
+
+    #[test]
+    fn failures_give_up_after_a_window_and_a_success_starts_it_over() {
+        let at = Duration::from_secs;
+        let mut run = FailureRun::new(at(900));
+        assert!(!run.is_failing());
+        assert!(!run.failed(at(100)));
+        assert!(run.is_failing());
+        assert!(!run.failed(at(999)));
+        assert_eq!(run.lasted(at(999)), at(899));
+        assert!(run.failed(at(1000)));
+        run.succeeded();
+        assert!(!run.is_failing());
+        assert_eq!(run.lasted(at(1050)), Duration::ZERO);
+        assert!(!run.failed(at(1100)));
+        assert!(!run.failed(at(1999)));
+        assert!(run.failed(at(2000)));
     }
 
     #[test]

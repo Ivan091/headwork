@@ -94,6 +94,13 @@ pub trait GitHost: fmt::Debug {
     ///
     /// Returns [`GitHostError`] when the host cannot answer.
     fn pr_checks(&self, dir: &Path, number: i64) -> Result<Vec<CheckInfo>, GitHostError>;
+
+    /// The checks of the pull request at `url`, whatever repository is checked out; empty while none has reported.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GitHostError`] when the host cannot answer.
+    fn pr_checks_by_url(&self, url: &str) -> Result<Vec<CheckInfo>, GitHostError>;
 }
 
 /// The `gh` CLI.
@@ -186,12 +193,14 @@ impl Gh {
 }
 
 impl Gh {
-    fn checks(&self, dir: &Path, number: i64) -> Result<Vec<CheckInfo>, GitHostError> {
-        let number = number.to_string();
-        let args = ["pr", "checks", number.as_str(), "--json", "name,bucket"];
+    fn checks(&self, dir: Option<&Path>, pr: &str) -> Result<Vec<CheckInfo>, GitHostError> {
+        let args = ["pr", "checks", pr, "--json", "name,bucket"];
         let shown = args.join(" ");
         let mut command = Command::new(&self.program);
-        command.args(args).current_dir(dir);
+        command.args(args);
+        if let Some(dir) = dir {
+            command.current_dir(dir);
+        }
         let ran = timed::run(&mut command, GH_TIMEOUT).map_err(|error| match error {
             TimedError::Start { source, .. } => GitHostError::Run(source),
             TimedError::TimedOut { .. } => GitHostError::Failed {
@@ -217,7 +226,11 @@ impl GitHost for Gh {
     }
 
     fn pr_checks(&self, dir: &Path, number: i64) -> Result<Vec<CheckInfo>, GitHostError> {
-        self.checks(dir, number)
+        self.checks(Some(dir), &number.to_string())
+    }
+
+    fn pr_checks_by_url(&self, url: &str) -> Result<Vec<CheckInfo>, GitHostError> {
+        self.checks(None, url)
     }
 }
 
@@ -362,6 +375,18 @@ impl GitHost for FakeGit {
             .cloned()
             .unwrap_or_default())
     }
+
+    fn pr_checks_by_url(&self, url: &str) -> Result<Vec<CheckInfo>, GitHostError> {
+        let number = self
+            .prs
+            .borrow()
+            .values()
+            .find(|pr| pr.url == url)
+            .map(|pr| pr.number);
+        Ok(number
+            .and_then(|number| self.checks.borrow().get(&number).cloned())
+            .unwrap_or_default())
+    }
 }
 
 #[cfg(test)]
@@ -464,6 +489,12 @@ mod tests {
         assert_eq!(git.pr_by_number(dir, 8).unwrap(), None);
         assert_eq!(git.pr_checks(dir, 7).unwrap().len(), 1);
         assert_eq!(git.pr_checks(dir, 8).unwrap(), Vec::new());
+        assert_eq!(git.pr_checks_by_url(URL).unwrap().len(), 1);
+        assert_eq!(
+            git.pr_checks_by_url("https://github.com/o/r/pull/99")
+                .unwrap(),
+            Vec::new()
+        );
     }
 
     #[test]

@@ -27,7 +27,7 @@ use headwork_core::lifecycle::{SessionFacts, Trigger};
 use headwork_core::names::kept_text;
 use headwork_core::night::batches_ask;
 use headwork_core::review::{ParsedCommand, parse_command};
-use headwork_core::wait::WaitTarget;
+use headwork_core::wait::{WaitTarget, WaitedOn, first_unwatched};
 use headwork_core::{
     Actor, AskKind, Config, PermissionMode, PullState, ReviewState, Role, RuleId, SessionState,
     TaskState, is_orchestrator_address,
@@ -1551,25 +1551,47 @@ fn allowed_patterns(config: &Config, asked: &Value, response: &Value) -> Vec<Str
     allowed
 }
 
-/// What the task waits on with nothing to wake it: its newest open pull request, else the open review it leads that
-/// is running or re-checking, else its running job.
-fn waiting_on(store: &Store, task: &Task) -> Result<Option<WaitTarget>> {
-    let open_pr = store
-        .recorded_prs(task.id)?
-        .into_iter()
-        .rev()
-        .find(|pr| pr.state == PullState::Open.as_str());
-    if let Some(pr) = open_pr {
-        return Ok(Some(WaitTarget::Pr(pr.number)));
+/// What a task waits on with nothing to wake it: each open recorded pull request (newest first), the open review it
+/// leads that is running or re-checking, its running job.
+struct Waited {
+    prs: Vec<headwork_store::RecordedPr>,
+    review: Option<i64>,
+    job: Option<i64>,
+}
+
+impl Waited {
+    fn of(store: &Store, task: &Task) -> Result<Self> {
+        let prs = store
+            .recorded_prs(task.id)?
+            .into_iter()
+            .rev()
+            .filter(|pr| pr.state == PullState::Open.as_str())
+            .collect();
+        let review = store
+            .open_review(task.id)?
+            .filter(|review| {
+                review.task_id == task.id
+                    && matches!(review.state, ReviewState::Running | ReviewState::Rechecking)
+            })
+            .map(|review| review.id);
+        Ok(Self {
+            prs,
+            review,
+            job: super::jobs::running_job_id(store, task.id)?,
+        })
     }
-    let review = store.open_review(task.id)?.filter(|review| {
-        review.task_id == task.id
-            && matches!(review.state, ReviewState::Running | ReviewState::Rechecking)
-    });
-    if let Some(review) = review {
-        return Ok(Some(WaitTarget::Review(review.id)));
+
+    fn targets(&self) -> Vec<WaitTarget<'_>> {
+        self.prs
+            .iter()
+            .map(|pr| WaitTarget::Pr {
+                number: pr.number,
+                url: &pr.url,
+            })
+            .chain(self.review.map(WaitTarget::Review))
+            .chain(self.job.map(WaitTarget::Job))
+            .collect()
     }
-    Ok(super::jobs::running_job_id(store, task.id)?.map(WaitTarget::Job))
 }
 
 fn stop(store: &Store, call: &Call<'_>) -> Result<HookReply> {
@@ -1583,6 +1605,23 @@ fn stop(store: &Store, call: &Call<'_>) -> Result<HookReply> {
     let last_message = call
         .text("last_assistant_message")
         .or(transcript_message.as_deref());
+    let live_waits: Vec<_> = match call.task {
+        Some(task) => store
+            .live_wait_records(task.id)?
+            .into_iter()
+            .filter(|wait| super::session_procs::runs(&wait.pid))
+            .collect(),
+        None => Vec::new(),
+    };
+    let waited_on: Vec<WaitedOn> = live_waits
+        .iter()
+        .filter_map(|wait| wait.waits_on.clone())
+        .collect();
+    let waited = match call.task {
+        Some(task) if task.kind != REVIEW_KIND => Some(Waited::of(store, task)?),
+        Some(_) | None => None,
+    };
+    let targets = waited.as_ref().map(Waited::targets).unwrap_or_default();
     let facts = StopFacts {
         role: call.session.role,
         task: call.task.map(|task| task.state),
@@ -1623,17 +1662,8 @@ fn stop(store: &Store, call: &Call<'_>) -> Result<HookReply> {
             }
             Some(_) | None => false,
         },
-        waiting_on: match call.task {
-            Some(task) if task.kind != REVIEW_KIND => waiting_on(store, task)?,
-            Some(_) | None => None,
-        },
-        wait_running: match call.task {
-            Some(task) => store
-                .live_wait_records(task.id)?
-                .iter()
-                .any(super::session_procs::runs),
-            None => false,
-        },
+        waiting_on: first_unwatched(&targets, &waited_on),
+        wait_running: !live_waits.is_empty(),
         last_message,
     };
     let decision = check_stop(&facts);

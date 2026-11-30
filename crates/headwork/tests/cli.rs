@@ -1060,4 +1060,164 @@ mod wait {
             "without HEADWORK_TASK nothing is registered"
         );
     }
+
+    fn wait_ended_codes(store: &Store, task: &Task) -> Vec<u64> {
+        store
+            .events(EventFilter {
+                task: Some(task.id),
+                limit: 100,
+            })
+            .unwrap()
+            .iter()
+            .filter(|event| event.kind == "wait-ended")
+            .filter_map(|event| event.data["code"].as_u64())
+            .collect()
+    }
+
+    #[test]
+    fn a_registered_wait_logs_its_end_on_a_timeout_and_when_it_cannot_tell() {
+        let home = home_with_fixture();
+        let (mut store, config) = open(home.path());
+        let lead = task(&mut store, &config, "lead");
+        let review = store
+            .request_review(lead.id, "code", Level::Light, "", Actor::User)
+            .unwrap();
+        let task_id = lead.id.0.to_string();
+        let env = [("HEADWORK_TASK", task_id.as_str())];
+        let id = review.id.to_string();
+        let timed_out = wait(home.path(), &["--review", &id, "--timeout", "1s"], &env);
+        assert_eq!(code(&timed_out), 1, "{}", stderr(&timed_out));
+        assert_eq!(wait_ended_codes(&store, &lead), [1]);
+        let unknown = wait(home.path(), &["--review", "999"], &env);
+        assert_eq!(code(&unknown), 2, "{}", stderr(&unknown));
+        assert_eq!(wait_ended_codes(&store, &lead), [1, 2]);
+        assert_eq!(store.live_wait_records(lead.id).unwrap().len(), 0);
+    }
+
+    #[test]
+    fn a_wait_that_cannot_be_registered_warns_and_runs_on() {
+        let home = home_with_fixture();
+        let (mut store, config) = open(home.path());
+        let lead = task(&mut store, &config, "lead");
+        let review = store
+            .request_review(lead.id, "code", Level::Light, "", Actor::User)
+            .unwrap();
+        set(home.path(), "UPDATE reviews SET state = 'done'");
+        let id = review.id.to_string();
+        let cases: [(&[(&str, &str)], &str); 4] = [
+            (&[("HEADWORK_SESSION", "s1")], "HEADWORK_TASK is not set"),
+            (
+                &[("HEADWORK_SESSION", "s1"), ("HEADWORK_TASK", "soon")],
+                "is not a task id",
+            ),
+            (
+                &[("HEADWORK_SESSION", "s1"), ("HEADWORK_TASK", "999")],
+                "is not a task in the store",
+            ),
+            (
+                &[("HEADWORK_SESSION", "s1"), ("HEADWORK_TASK", "1")],
+                "HEADWORK_SESSION `s1` is not a session in the store",
+            ),
+        ];
+        for (env, warning) in cases {
+            let output = wait(home.path(), &["--review", &id], env);
+            assert_eq!(code(&output), 0, "{}", stderr(&output));
+            let text = stderr(&output);
+            assert!(text.contains("headwork wait: not registered ("), "{text}");
+            assert!(text.contains(warning), "{text}");
+            assert!(
+                text.contains("the Stop guard will not see this wait"),
+                "{text}"
+            );
+        }
+        let quiet = wait(home.path(), &["--review", &id], &[]);
+        assert_eq!(stderr(&quiet), "", "no session, no warning");
+    }
+
+    #[test]
+    fn a_pull_request_by_url_is_read_and_a_merged_one_is_recorded_as_merged() {
+        use headwork::ops::wait::{Options, Registration, Target, run};
+        use headwork_adapters::git::{FakeGit, PrInfo, PrState};
+        use headwork_core::wait::PrRef;
+        let home = home_with_fixture();
+        let (mut store, config) = open(home.path());
+        let worker = task(&mut store, &config, "worker");
+        pr(&mut store, &worker, 7, "open");
+        let url = "https://github.com/Ivan091/me-sim/pull/7";
+        let git = FakeGit::new();
+        git.set(
+            "branch",
+            PrInfo {
+                repo: "Ivan091/me-sim".to_owned(),
+                number: 7,
+                url: url.to_owned(),
+                state: PrState::Open,
+                created_at: None,
+            },
+        );
+        let options = |target| Options {
+            poll: Some(std::time::Duration::from_millis(5)),
+            ..Options::new(target, std::time::Duration::from_millis(100))
+        };
+        let registration = Registration {
+            task: worker.id,
+            session: None,
+        };
+        let state = |store: &Store| store.recorded_prs(worker.id).unwrap()[0].state.clone();
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let target = Target::PrMerged(PrRef::Url(url.to_owned()));
+        let waited = run(
+            &mut store,
+            &git,
+            home.path(),
+            &options(target.clone()),
+            Some(&registration),
+            &mut out,
+            &mut err,
+        )
+        .unwrap();
+        assert_eq!(waited, 1, "still open");
+        assert_eq!(state(&store), "open");
+        git.set(
+            "branch",
+            PrInfo {
+                repo: "Ivan091/me-sim".to_owned(),
+                number: 7,
+                url: url.to_owned(),
+                state: PrState::Merged,
+                created_at: None,
+            },
+        );
+        let waited = run(
+            &mut store,
+            &git,
+            home.path(),
+            &options(target),
+            Some(&registration),
+            &mut out,
+            &mut err,
+        )
+        .unwrap();
+        assert_eq!(waited, 0, "{}", String::from_utf8_lossy(&err));
+        assert_eq!(state(&store), "merged", "the guard stops asking for a wait");
+        assert_eq!(wait_ended_codes(&store, &worker), [1, 0]);
+    }
+
+    #[test]
+    fn a_pull_request_reads_as_a_number_or_a_url_on_the_command_line() {
+        let home = home_with_fixture();
+        for args in [
+            &["--pr", "soon", "--merged"][..],
+            &["--checks", "0"],
+            &["--pr", "github.com/o/r/pull/1", "--merged"],
+        ] {
+            let output = wait(home.path(), args, &[]);
+            assert_eq!(code(&output), 2, "{args:?}: {}", stderr(&output));
+            assert!(
+                stderr(&output).contains("pull request"),
+                "{args:?}: {}",
+                stderr(&output)
+            );
+        }
+    }
 }

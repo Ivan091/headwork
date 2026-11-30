@@ -194,7 +194,9 @@ whose it is, and the live-name uniqueness check stays as it is. Its tab shows on
 - Guard: no new scope. A lead keeps the worker scope (its worktree, its helper worktrees, which include worktrees it
   made itself with `git worktree add`: `docs/decisions/2026-11-27-self-made-worktrees.md`). A part has its own. The
   `worker-git-outside` and grant rules apply unchanged. The `stop-unfinished` rule treats a lead with a live part like a
-  worker with background work: it may stop and wait for the part's message.
+  worker with background work: it may stop and wait for the part's message. A live part excuses `stop-unfinished`, not
+  `stop-wait-unwatched`: a part is no wait target, and the lead's own open pull request, running review or running job
+  still needs its own live `headwork wait` (`docs/operations.md`, "Waiting in the background").
 
 ## 6. Messages between them
 

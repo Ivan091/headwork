@@ -45,10 +45,10 @@ pub struct StopFacts<'a> {
     /// The task is a reviewer lead whose review has a ready node and a free parallel slot, or a resolution waiting on its
     /// verdict. It does not hold a lead that waits on its background subagents (`waiting_background`).
     pub reviewer_busy: bool,
-    /// What the task waits on with nothing to wake it: its open pull request, else its open review, else its running
-    /// job.
-    pub waiting_on: Option<WaitTarget>,
-    /// A `headwork wait` of the task is registered and its process still runs.
+    /// The first thing the task waits on that no live `headwork wait` watches: an open pull request, else the open
+    /// review it leads, else its running job.
+    pub waiting_on: Option<WaitTarget<'a>>,
+    /// Some `headwork wait` of the task is registered and its process still runs, whatever it waits on.
     pub wait_running: bool,
     /// The last assistant message of the turn.
     pub last_message: Option<&'a str>,
@@ -91,14 +91,13 @@ pub fn check_stop(facts: &StopFacts<'_>) -> Decision {
             facts.task,
             Some(TaskState::Working | TaskState::InReview | TaskState::Merged)
         )
-        && !facts.wait_running
         && !facts.asked
         && !facts.user_present;
     if let Some(target) = facts.waiting_on.filter(|_| unwatched) {
         return Decision::deny(
             RuleId::StopWaitUnwatched,
             format!(
-                "you are waiting on {} and nothing will wake you: run `{}` with run_in_background before you stop",
+                "you are waiting on {} and nothing will wake you: run {} with run_in_background before you stop",
                 target.thing(),
                 target.command()
             ),

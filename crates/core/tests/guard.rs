@@ -1530,6 +1530,11 @@ fn stop_while_a_job_runs() {
     );
 }
 
+const PR_157: WaitTarget<'static> = WaitTarget::Pr {
+    number: 157,
+    url: "https://github.com/o/r/pull/157",
+};
+
 #[test]
 #[expect(
     clippy::too_many_lines,
@@ -1550,7 +1555,7 @@ fn stop_while_waiting_unwatched() {
         user_present: false,
         review_requested: false,
         reviewer_busy: false,
-        waiting_on: Some(WaitTarget::Pr(157)),
+        waiting_on: Some(PR_157),
         wait_running: false,
         last_message: Some("The pull request waits for its checks."),
     };
@@ -1599,17 +1604,27 @@ fn stop_while_waiting_unwatched() {
                 wait_running: true,
                 ..unwatched
             },
+            Some(RuleId::StopWaitUnwatched),
+            "a live wait does not excuse a target it does not watch",
+        ),
+        (
+            StopFacts {
+                wait_running: true,
+                waiting_on: None,
+                ..unwatched
+            },
             None,
-            "a live wait excuses it",
+            "every target has a live wait",
         ),
         (
             StopFacts {
                 task: Some(TaskState::Working),
                 wait_running: true,
+                waiting_on: None,
                 ..unwatched
             },
             None,
-            "a live wait on anything excuses a working task too",
+            "any live wait excuses an unfinished working task",
         ),
         (
             StopFacts {
@@ -1725,7 +1740,7 @@ fn the_unwatched_stop_names_the_exact_command() {
         user_present: false,
         review_requested: false,
         reviewer_busy: false,
-        waiting_on: Some(WaitTarget::Pr(157)),
+        waiting_on: Some(PR_157),
         wait_running: false,
         last_message: None,
     };
@@ -1734,7 +1749,9 @@ fn the_unwatched_stop_names_the_exact_command() {
         Decision::Allow => String::new(),
     };
     assert!(
-        reason.contains("`headwork wait --pr 157 --merged`") && reason.contains("pull request 157"),
+        reason.contains("`headwork wait --checks https://github.com/o/r/pull/157` (CI)")
+            && reason.contains("`headwork wait --pr https://github.com/o/r/pull/157 --merged` (a merge by someone else)")
+            && reason.contains("pull request 157"),
         "{reason}"
     );
 }

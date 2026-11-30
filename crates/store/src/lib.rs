@@ -84,7 +84,7 @@ pub use usage::{
     TaskTokens, UsageBatch, UsageQuery, UsageTag, UsageTotal, all_models,
 };
 pub use waiting::{EVENT_SESSION_IDLE, EVENT_SESSION_WAITING, WaitingCandidate};
-pub use waits::{EVENT_WAIT_ENDED, EVENT_WAIT_STARTED};
+pub use waits::{EVENT_WAIT_ENDED, EVENT_WAIT_STARTED, LiveWait};
 
 /// The SQL expression for the current time, UTC, with milliseconds.
 pub(crate) const NOW: &str = "strftime('%Y-%m-%dT%H:%M:%fZ', 'now')";

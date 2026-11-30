@@ -1034,12 +1034,13 @@ enum RuleAction {
         .args(["pr", "checks", "review", "job", "task"])
 ))]
 struct WaitArgs {
-    /// Wait for this pull request of the repository in the current directory (with `--merged`).
-    #[arg(long, value_name = "N")]
-    pr: Option<i64>,
-    /// Wait until every check of this pull request completed.
-    #[arg(long, value_name = "N")]
-    checks: Option<i64>,
+    /// Wait for this pull request (with `--merged`): a number in the repository of the current directory, or a full URL.
+    #[arg(long, value_name = "N|URL", value_parser = headwork_core::wait::PrRef::parse)]
+    pr: Option<headwork_core::wait::PrRef>,
+    /// Wait until every check of this pull request completed: a number in the repository of the current directory, or
+    /// a full URL.
+    #[arg(long, value_name = "N|URL", value_parser = headwork_core::wait::PrRef::parse)]
+    checks: Option<headwork_core::wait::PrRef>,
     /// Wait until this review (by id) is no longer requested, running or rechecking.
     #[arg(long, value_name = "ID")]
     review: Option<i64>,
@@ -1062,17 +1063,17 @@ struct WaitArgs {
 
 impl WaitArgs {
     fn target(&self) -> std::result::Result<WaitTarget, &'static str> {
-        match (self.pr, self.checks, self.review, self.job, &self.task) {
-            (Some(number), None, None, None, None) if self.merged => {
-                Ok(WaitTarget::PrMerged(number))
+        match (&self.pr, &self.checks, self.review, self.job, &self.task) {
+            (Some(pr), None, None, None, None) if self.merged => {
+                Ok(WaitTarget::PrMerged(pr.clone()))
             }
             (Some(_), None, None, None, None) => Err("--pr needs --merged"),
             (None, None, None, None, Some(name)) if self.merged => {
                 Ok(WaitTarget::TaskMerged(name.clone()))
             }
             (None, None, None, None, Some(_)) => Err("--task needs --merged"),
-            (None, Some(number), None, None, None) if !self.merged => {
-                Ok(WaitTarget::Checks(number))
+            (None, Some(pr), None, None, None) if !self.merged => {
+                Ok(WaitTarget::Checks(pr.clone()))
             }
             (None, None, Some(id), None, None) if !self.merged => Ok(WaitTarget::Review(id)),
             (None, None, None, Some(id), None) if !self.merged => Ok(WaitTarget::Job(id)),
@@ -1186,7 +1187,7 @@ fn wait_command(args: &WaitArgs, out: &mut impl Write) -> Result<ExitCode> {
             return Ok(ExitCode::from(EXIT_CANNOT_TELL));
         }
     };
-    let store = match Home::locate().and_then(|home| home.open_store()) {
+    let mut store = match Home::locate().and_then(|home| home.open_store()) {
         Ok(store) => store,
         Err(error) => {
             writeln!(err, "headwork wait: cannot tell: {error:#}")?;
@@ -1194,16 +1195,15 @@ fn wait_command(args: &WaitArgs, out: &mut impl Write) -> Result<ExitCode> {
         }
     };
     let options = Options {
-        target,
-        timeout: args.timeout,
         poll: args.poll_ms.map(std::time::Duration::from_millis),
+        ..Options::new(target, args.timeout)
     };
-    let registration = Registration::from_env(&store);
+    let registration = Registration::from_env(&store, &mut err)?;
     let outcome = std::env::current_dir()
         .context("reading the current directory")
         .and_then(|dir| {
             wait::run(
-                &store,
+                &mut store,
                 &Gh::default(),
                 &dir,
                 &options,

@@ -6984,7 +6984,11 @@ fn running_job(w: &mut World) -> i64 {
         .unwrap()
 }
 
-fn register_own_wait(w: &World) {
+fn pr_url(number: i64) -> String {
+    format!("https://github.com/Ivan091/demo/pull/{number}")
+}
+
+fn register_wait(w: &World, target: &headwork_core::wait::WaitedOn, args: &str) {
     let pid = std::process::id();
     w.store
         .wait_started(
@@ -6992,9 +6996,39 @@ fn register_own_wait(w: &World) {
             Some(&w.session),
             pid,
             headwork_adapters::proc::identify(pid).as_ref(),
-            "--pr 157 --merged",
+            target,
+            args,
         )
         .unwrap();
+}
+
+fn register_own_wait(w: &World) {
+    let pr = headwork_core::wait::PrRef::Url(pr_url(157));
+    register_wait(w, &headwork_core::wait::WaitedOn::Pr(pr), "--checks url");
+}
+
+fn register_job_wait(w: &World, job: i64) {
+    register_wait(
+        w,
+        &headwork_core::wait::WaitedOn::Job(job),
+        &format!("--job {job}"),
+    );
+}
+
+fn stop_deny(w: &mut World, prompt: &str) -> Option<String> {
+    let before = unwatched_stops(w);
+    w.hook(HookEvent::UserPromptSubmit, &json!({ "prompt": prompt }));
+    w.hook(
+        HookEvent::Stop,
+        &json!({ "last_assistant_message": "Waiting." }),
+    );
+    if unwatched_stops(w) == before {
+        return None;
+    }
+    w.events()
+        .into_iter()
+        .rfind(|event| event.data["rule"] == "stop-wait-unwatched")
+        .and_then(|event| event.data["reason"].as_str().map(str::to_owned))
 }
 
 fn unwatched_stops(w: &World) -> usize {
@@ -7031,7 +7065,10 @@ fn a_task_in_review_stops_only_with_a_live_wait_on_its_pull_request() {
         denied.data["reason"]
             .as_str()
             .unwrap()
-            .contains("`headwork wait --pr 157 --merged`"),
+            .contains(&format!(
+                "`headwork wait --checks {url}` (CI) or `headwork wait --pr {url} --merged` (a merge by someone else)",
+                url = pr_url(157)
+            )),
         "{:?}",
         denied.data
     );
@@ -7064,8 +7101,16 @@ fn a_wait_whose_process_is_gone_or_reused_does_not_excuse_the_stop() {
         image: "not-this-program.exe".to_owned(),
         started: 1,
     };
+    let target = headwork_core::wait::WaitedOn::Pr(headwork_core::wait::PrRef::Url(pr_url(157)));
     w.store
-        .wait_started(w.task.id, None, own, Some(&other), "--pr 157 --merged")
+        .wait_started(
+            w.task.id,
+            None,
+            own,
+            Some(&other),
+            &target,
+            "--pr url --merged",
+        )
         .unwrap();
     w.store
         .wait_started(
@@ -7073,7 +7118,8 @@ fn a_wait_whose_process_is_gone_or_reused_does_not_excuse_the_stop() {
             None,
             u32::MAX - 1,
             Some(&other),
-            "--pr 157 --merged",
+            &target,
+            "--pr url --merged",
         )
         .unwrap();
     w.hook(HookEvent::UserPromptSubmit, &json!({ "prompt": "go" }));
@@ -7105,10 +7151,211 @@ fn a_working_task_with_a_running_job_needs_a_wait_to_stop() {
         "{:?}",
         denied.data
     );
-    register_own_wait(&w);
+    register_job_wait(&w, job);
     w.hook(HookEvent::UserPromptSubmit, &json!({ "prompt": "again" }));
     w.hook(HookEvent::Stop, &stop);
-    assert_eq!(unwatched_stops(&w), 1, "a live wait excuses it");
+    assert_eq!(unwatched_stops(&w), 1, "a live wait on the job excuses it");
+}
+
+fn merged_world() -> World {
+    let mut w = world(NO_PRESENCE, false);
+    w.start();
+    for trigger in [
+        Trigger::ReviewOpened { repo_allowed: true },
+        Trigger::Merged {
+            source: headwork_core::lifecycle::MergeSource::GitHost,
+            policy: headwork_core::lifecycle::MergePolicy::Deliver,
+        },
+    ] {
+        w.store
+            .transition(w.task.id, &trigger, Actor::Hook)
+            .unwrap();
+    }
+    w
+}
+
+#[test]
+fn a_merged_task_with_a_running_job_and_no_wait_is_denied() {
+    let mut w = merged_world();
+    assert_eq!(w.state(), TaskState::Merged);
+    let job = running_job(&mut w);
+    let reason = stop_deny(&mut w, "go").unwrap();
+    assert!(
+        reason.contains(&format!("`headwork wait --job {job}`")),
+        "{reason}"
+    );
+    register_job_wait(&w, job);
+    assert_eq!(stop_deny(&mut w, "again"), None, "{:?}", w.denies());
+}
+
+#[test]
+fn a_live_wait_excuses_only_the_target_it_watches() {
+    let mut w = world(NO_PRESENCE, false);
+    w.start();
+    open_pr(&mut w, 157);
+    let job = running_job(&mut w);
+    register_job_wait(&w, job);
+    let reason = stop_deny(&mut w, "go").unwrap();
+    assert!(
+        reason.contains(&pr_url(157)),
+        "a job wait leaves the pull request: {reason}"
+    );
+    register_wait(
+        &w,
+        &headwork_core::wait::WaitedOn::Task,
+        "--task t --merged",
+    );
+    assert!(
+        stop_deny(&mut w, "two").is_some(),
+        "a task wait matches no target"
+    );
+    register_wait(
+        &w,
+        &headwork_core::wait::WaitedOn::Pr(headwork_core::wait::PrRef::Url(pr_url(157))),
+        &format!("--checks {}", pr_url(157)),
+    );
+    assert_eq!(stop_deny(&mut w, "three"), None, "{:?}", w.denies());
+}
+
+#[test]
+fn a_wait_by_number_excuses_its_pull_request_and_another_number_does_not() {
+    let mut w = world(NO_PRESENCE, false);
+    w.start();
+    open_pr(&mut w, 157);
+    let wait =
+        |number| headwork_core::wait::WaitedOn::Pr(headwork_core::wait::PrRef::Number(number));
+    register_wait(&w, &wait(158), "--pr 158 --merged");
+    assert!(stop_deny(&mut w, "one").is_some());
+    register_wait(&w, &wait(157), "--pr 157 --merged");
+    assert_eq!(stop_deny(&mut w, "two"), None);
+}
+
+#[test]
+fn a_merged_or_closed_recorded_pull_request_is_not_a_target() {
+    let mut w = world(NO_PRESENCE, false);
+    w.start();
+    open_pr(&mut w, 157);
+    assert!(stop_deny(&mut w, "one").is_some(), "open");
+    for state in ["merged", "closed"] {
+        w.store
+            .record_pr(
+                w.task.id,
+                &headwork_store::PrSeen {
+                    repo: "Ivan091/demo",
+                    number: 157,
+                    url: &pr_url(157),
+                    state,
+                },
+                Actor::Tick,
+            )
+            .unwrap();
+        assert_eq!(stop_deny(&mut w, state), None, "{state}");
+    }
+}
+
+fn review_world() -> World {
+    world(&format!("{NO_PRESENCE}{REVIEWS}"), false)
+}
+
+fn set_review_state(w: &World, id: i64, state: &str) {
+    let db = rusqlite::Connection::open(w.home.store_path()).unwrap();
+    db.execute(
+        "UPDATE reviews SET state = ?1 WHERE id = ?2",
+        rusqlite::params![state, id],
+    )
+    .unwrap();
+}
+
+#[test]
+fn an_open_review_the_task_leads_is_a_target_only_while_running_or_rechecking() {
+    let mut w = review_world();
+    w.start();
+    let review = w
+        .store
+        .request_review(w.task.id, "code", Level::Light, "", Actor::User)
+        .unwrap();
+    assert_eq!(stop_deny(&mut w, "one"), None, "requested");
+    assert!(
+        w.denies()
+            .iter()
+            .any(|(_, rule)| rule == "review-unstarted"),
+        "{:?}",
+        w.denies()
+    );
+    for state in ["running", "rechecking"] {
+        set_review_state(&w, review.id, state);
+        let reason = stop_deny(&mut w, state).unwrap();
+        assert!(
+            reason.contains(&format!("`headwork wait --review {}`", review.id)),
+            "{reason}"
+        );
+    }
+    set_review_state(&w, review.id, "delivered");
+    assert_eq!(stop_deny(&mut w, "delivered"), None);
+    set_review_state(&w, review.id, "running");
+    register_wait(
+        &w,
+        &headwork_core::wait::WaitedOn::Review(review.id),
+        &format!("--review {}", review.id),
+    );
+    assert_eq!(stop_deny(&mut w, "watched"), None);
+}
+
+#[test]
+fn a_review_of_another_task_is_not_a_target() {
+    let mut w = review_world();
+    w.start();
+    let other = w.part("other");
+    let review = w
+        .store
+        .request_review(other.id, "code", Level::Light, "", Actor::User)
+        .unwrap();
+    let db = rusqlite::Connection::open(w.home.store_path()).unwrap();
+    db.execute(
+        "UPDATE reviews SET state = 'running', part_id = ?1 WHERE id = ?2",
+        rusqlite::params![w.task.id.0, review.id],
+    )
+    .unwrap();
+    let seen = w.store.open_review(w.task.id).unwrap().unwrap();
+    assert_eq!(
+        seen.task_id, other.id,
+        "the review is reached through its part"
+    );
+    assert_eq!(stop_deny(&mut w, "go"), None);
+}
+
+#[test]
+fn the_deny_goes_to_the_pull_request_then_the_review_then_the_job() {
+    let mut w = review_world();
+    w.start();
+    open_pr(&mut w, 157);
+    let review = w
+        .store
+        .request_review(w.task.id, "code", Level::Light, "", Actor::User)
+        .unwrap();
+    set_review_state(&w, review.id, "running");
+    let job = running_job(&mut w);
+    let reason = stop_deny(&mut w, "one").unwrap();
+    assert!(reason.contains(&pr_url(157)), "{reason}");
+    register_wait(
+        &w,
+        &headwork_core::wait::WaitedOn::Pr(headwork_core::wait::PrRef::Number(157)),
+        "--checks 157",
+    );
+    let reason = stop_deny(&mut w, "two").unwrap();
+    assert!(
+        reason.contains(&format!("--review {}", review.id)),
+        "{reason}"
+    );
+    register_wait(
+        &w,
+        &headwork_core::wait::WaitedOn::Review(review.id),
+        "--review",
+    );
+    let reason = stop_deny(&mut w, "three").unwrap();
+    assert!(reason.contains(&format!("--job {job}")), "{reason}");
+    register_job_wait(&w, job);
+    assert_eq!(stop_deny(&mut w, "four"), None);
 }
 
 #[test]
