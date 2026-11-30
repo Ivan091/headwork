@@ -8,6 +8,10 @@
 //! `initialize` handshake to it, retires the old one, and after the response tells Claude the tool list changed. A new
 //! server that does not start leaves the old one serving.
 //!
+//! After each `tools/call` the relay lists the tools once more, privately, and tells Claude the list changed when the
+//! names differ from what Claude last saw: the server's tool set depends on the session's task (an analyzer that splits
+//! its item into an epic gains the `plan_*` tools), and the server itself keeps no state between requests.
+//!
 //! Every later build must keep accepting `mcp --serve`, since relays of older builds start it.
 
 use std::io::{BufRead, BufReader, Write};
@@ -80,6 +84,54 @@ fn error_reply(line: &str, message: &str) -> Value {
         .unwrap_or(Value::Null);
     json!({ "jsonrpc": "2.0", "id": id, "error": { "code": -32603, "message": message } })
 }
+
+fn method_of(line: &str) -> Option<String> {
+    serde_json::from_str::<Value>(line)
+        .ok()?
+        .get("method")
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+}
+
+fn listed_names(reply: &str) -> Option<Vec<String>> {
+    let reply = serde_json::from_str::<Value>(reply).ok()?;
+    let mut names = reply
+        .get("result")?
+        .get("tools")?
+        .as_array()?
+        .iter()
+        .filter_map(|tool| tool.get("name").and_then(Value::as_str).map(str::to_owned))
+        .collect::<Vec<_>>();
+    names.sort();
+    Some(names)
+}
+
+/// The tool names the client last saw, so a call that changes what the session may list (`analysis_split` turns an item
+/// into an epic, which brings the `plan_*` tools) is followed by `notifications/tools/list_changed`.
+#[derive(Debug, Default)]
+struct ToolWatch {
+    seen: Option<Vec<String>>,
+}
+
+impl ToolWatch {
+    fn forget(&mut self) {
+        self.seen = None;
+    }
+
+    fn listed(&mut self, names: Vec<String>) {
+        self.seen = Some(names);
+    }
+
+    fn called(&mut self, names: Vec<String>) -> bool {
+        let changed = self.seen.as_ref().is_some_and(|seen| *seen != names);
+        if changed {
+            self.seen = Some(names);
+        }
+        changed
+    }
+}
+
+const PROBE: &str = r#"{"jsonrpc":"2.0","id":"headwork-probe","method":"tools/list"}"#;
 
 /// The notification that makes Claude list the tools again.
 #[must_use]
@@ -193,6 +245,7 @@ impl Relay {
     /// Fails when reading `input` or writing `output` fails; a failing inner server is answered with an error and
     /// started again at the next request.
     pub fn serve(&mut self, input: impl BufRead, mut output: impl Write) -> Result<()> {
+        let mut watch = ToolWatch::default();
         for line in input.lines() {
             let line = line.context("reading a message")?;
             if line.trim().is_empty() {
@@ -221,12 +274,36 @@ impl Relay {
                 }
             };
             if kind == Message::Initialize || is_initialized(&line) {
-                self.handshake.push(line);
+                self.handshake.push(line.clone());
+            }
+            if swapped || kind == Message::Initialize {
+                watch.forget();
+            }
+            let mut changed = false;
+            if let Some(reply) = &reply {
+                match method_of(&line).as_deref() {
+                    Some("tools/list") => {
+                        if let Some(names) = listed_names(reply) {
+                            watch.listed(names);
+                        }
+                    }
+                    Some("tools/call") => {
+                        let probe = self
+                            .inner
+                            .as_mut()
+                            .and_then(|inner| {
+                                inner.exchange(PROBE, Message::Request).ok().flatten()
+                            })
+                            .and_then(|probe| listed_names(&probe));
+                        changed = probe.is_some_and(|names| watch.called(names));
+                    }
+                    _ => {}
+                }
             }
             if let Some(reply) = reply {
                 writeln!(output, "{reply}").context("writing a response")?;
             }
-            if swapped {
+            if swapped || changed {
                 writeln!(output, "{}", list_changed()).context("writing a notification")?;
             }
             output.flush().context("flushing a response")?;
@@ -300,6 +377,56 @@ mod tests {
             "notifications get no answer"
         );
         assert!(Message::Unreadable.answered(), "garbage gets a parse error");
+    }
+
+    #[test]
+    fn a_call_that_changes_the_listing_is_noticed_once() {
+        let names = |list: &[&str]| {
+            list.iter()
+                .map(|name| (*name).to_owned())
+                .collect::<Vec<_>>()
+        };
+        let mut watch = ToolWatch::default();
+        assert!(
+            !watch.called(names(&["a"])),
+            "nothing was listed yet, so nothing changed"
+        );
+        watch.listed(names(&["a", "b"]));
+        assert!(!watch.called(names(&["a", "b"])), "the same listing");
+        assert!(
+            watch.called(names(&["a", "b", "plan_add"])),
+            "a tool appeared"
+        );
+        assert!(
+            !watch.called(names(&["a", "b", "plan_add"])),
+            "the new listing is the baseline"
+        );
+        assert!(watch.called(names(&["a"])), "tools went away");
+        watch.forget();
+        assert!(
+            !watch.called(names(&["z"])),
+            "a forgotten listing has no baseline"
+        );
+    }
+
+    #[test]
+    fn the_names_come_from_a_tools_list_reply() {
+        let reply = r#"{"jsonrpc":"2.0","id":1,"result":{"tools":[{"name":"b"},{"name":"a"}]}}"#;
+        assert_eq!(
+            listed_names(reply),
+            Some(vec!["a".to_owned(), "b".to_owned()]),
+            "sorted names"
+        );
+        assert_eq!(
+            listed_names(r#"{"id":1,"error":{}}"#),
+            None,
+            "an error has none"
+        );
+        assert_eq!(
+            method_of(r#"{"method":"tools/call","id":1}"#).as_deref(),
+            Some("tools/call"),
+            "the method"
+        );
     }
 
     #[test]
