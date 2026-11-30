@@ -191,14 +191,12 @@ pub enum WaitedOn {
 }
 
 impl WaitedOn {
-    /// Whether this wait watches the target.
+    /// Whether this wait watches the target. A pull request by number alone never does: the number resolves in the
+    /// wait's own folder, which may be another repository than the recorded pull request's.
     #[must_use]
     pub fn matches(&self, target: &WaitTarget<'_>) -> bool {
         match (self, target) {
             (Self::Pr(PrRef::Url(url)), WaitTarget::Pr { url: wanted, .. }) => url == wanted,
-            (Self::Pr(PrRef::Number(number)), WaitTarget::Pr { number: wanted, .. }) => {
-                number == wanted
-            }
             (Self::Review(id), WaitTarget::Review(wanted))
             | (Self::Job(id), WaitTarget::Job(wanted)) => id == wanted,
             _ => false,
@@ -595,7 +593,7 @@ mod tests {
         let cases = [
             (by_url(URL_157), pr(157), true),
             (by_url(URL_158), pr(157), false),
-            (WaitedOn::Pr(PrRef::Number(157)), pr(157), true),
+            (WaitedOn::Pr(PrRef::Number(157)), pr(157), false),
             (WaitedOn::Pr(PrRef::Number(158)), pr(157), false),
             (WaitedOn::Review(3), WaitTarget::Review(3), true),
             (WaitedOn::Review(3), WaitTarget::Review(4), false),
@@ -621,7 +619,7 @@ mod tests {
             (vec![by_url(URL_157)], Some(pr(158))),
             (
                 vec![by_url(URL_157), WaitedOn::Pr(PrRef::Number(158))],
-                Some(WaitTarget::Review(3)),
+                Some(pr(158)),
             ),
             (
                 vec![by_url(URL_157), by_url(URL_158), WaitedOn::Review(3)],

@@ -216,19 +216,30 @@ fn look(
     dir: &Path,
     target: &Target,
     task: Option<TaskId>,
+    err: &mut impl Write,
 ) -> Result<Outcome> {
     Ok(match target {
         Target::PrMerged(pr) => match pr_info(git, dir, pr)? {
             None => Outcome::CannotTell(format!("no pull request {}", pr.text())),
             Some(seen) => {
-                note_pr_state(store, task, &seen)?;
+                if let Err(error) = note_pr_state(store, task, &seen) {
+                    writeln!(
+                        err,
+                        "headwork wait: could not record the pull request's state: {error:#}"
+                    )?;
+                }
                 pr_merged(seen.number, seen.state)
             }
         },
         Target::Checks(pr) => match pr_info(git, dir, pr)? {
             None => Outcome::CannotTell(format!("no pull request {}", pr.text())),
             Some(seen) => {
-                note_pr_state(store, task, &seen)?;
+                if let Err(error) = note_pr_state(store, task, &seen) {
+                    writeln!(
+                        err,
+                        "headwork wait: could not record the pull request's state: {error:#}"
+                    )?;
+                }
                 checks_settled(seen.number, seen.state, &pr_checks(git, dir, pr)?)
             }
         },
@@ -281,7 +292,7 @@ fn poll(
     let mut failures = FailureRun::new(options.failure_window);
     let mut last_error = String::new();
     loop {
-        match look(store, git, dir, &options.target, task) {
+        match look(store, git, dir, &options.target, task, err) {
             Ok(Outcome::Holds(line)) => {
                 writeln!(out, "{line}")?;
                 return Ok(EXIT_HOLDS);

@@ -7218,7 +7218,7 @@ fn a_live_wait_excuses_only_the_target_it_watches() {
 }
 
 #[test]
-fn a_wait_by_number_excuses_its_pull_request_and_another_number_does_not() {
+fn a_wait_by_number_alone_never_excuses_a_pull_request() {
     let mut w = world(NO_PRESENCE, false);
     w.start();
     open_pr(&mut w, 157);
@@ -7227,7 +7227,10 @@ fn a_wait_by_number_excuses_its_pull_request_and_another_number_does_not() {
     register_wait(&w, &wait(158), "--pr 158 --merged");
     assert!(stop_deny(&mut w, "one").is_some());
     register_wait(&w, &wait(157), "--pr 157 --merged");
-    assert_eq!(stop_deny(&mut w, "two"), None);
+    assert!(
+        stop_deny(&mut w, "two").is_some(),
+        "the number may name another repository's pull request"
+    );
 }
 
 #[test]
@@ -7339,8 +7342,8 @@ fn the_deny_goes_to_the_pull_request_then_the_review_then_the_job() {
     assert!(reason.contains(&pr_url(157)), "{reason}");
     register_wait(
         &w,
-        &headwork_core::wait::WaitedOn::Pr(headwork_core::wait::PrRef::Number(157)),
-        "--checks 157",
+        &headwork_core::wait::WaitedOn::Pr(headwork_core::wait::PrRef::Url(pr_url(157))),
+        "--checks <url>",
     );
     let reason = stop_deny(&mut w, "two").unwrap();
     assert!(

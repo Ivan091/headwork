@@ -159,7 +159,7 @@ in the store, or a session id the store does not know (the session is then left 
 The rule `stop-wait-unwatched` denies a worker's stop while its task is working, in review or merged and it has a target
 nothing watches: an open recorded pull request, a running or rechecking review it leads, a running job, in that order,
 with no ask this turn and no user at the pane. A target is watched by a live `headwork wait` that names it: `--pr` or
-`--checks` on that pull request (by URL or number), `--review N` for the review, `--job N` for the job
+`--checks` on that pull request by its URL (a bare number may resolve in another repository), `--review N` for the review, `--job N` for the job
 (`core::wait::first_unwatched`, `WaitedOn::matches`); a wait on something else, and `--task`, watch no target. The
 reason names the first unwatched target and the commands for it: for a pull request `headwork wait --checks <url>` while
 CI runs, or `headwork wait --pr <url> --merged` for a merge by someone else. Any live wait still excuses

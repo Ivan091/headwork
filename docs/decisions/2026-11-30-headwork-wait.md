@@ -12,7 +12,7 @@
 - Target-matched: the rule computes every target of the task (each open recorded pull request, the open review it
   leads while running or rechecking, the running job) and denies for the first, in that order, that no live wait names.
   A wait records its target structured (kind, number, URL) beside the arguments; a wait matches a pull request by URL
-  or number, a review by `--review`, a job by `--job`, and `--task` matches none. A wait on the job no longer excuses
+  only (a bare number resolves in the wait's folder, which may be another repository), a review by `--review`, a job by `--job`, and `--task` matches none. A wait on the job no longer excuses
   an unwatched open pull request.
 - `--pr` and `--checks` take a number or a URL. The guard remembers only the recorded pull request, and a number is read
   in the repository of the current folder, so a wait could watch another repository's pull request; the deny therefore
