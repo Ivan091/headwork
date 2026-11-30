@@ -813,8 +813,9 @@ impl Store {
         raws.into_iter().map(into_review).collect()
     }
 
-    /// Every `done` review that finished at least `minutes` ago and whose reviewer part is still open and not parked,
-    /// queued, starting, closing or failed: the part holds its lead's `done` (`lead-parts-live`) until it closes.
+    /// Every `done` review that finished at least `minutes` ago and whose reviewer part is not closing or closed: the
+    /// part holds its lead's `done` (`lead-parts-live`) until it closes. Which part states the tick closes is
+    /// `headwork_core::review::closes_finished_part`.
     ///
     /// # Errors
     ///
@@ -828,8 +829,7 @@ impl Store {
             .prepare(&format!(
                 "SELECT {REVIEW_COLUMNS} FROM reviews WHERE state = 'done' AND finished_at IS NOT NULL \
                  AND julianday(finished_at) <= julianday('now', ?1) \
-                 AND part_id IN (SELECT id FROM tasks WHERE state IN \
-                 ('working', 'needs_user', 'interrupted', 'in_review', 'merged', 'dropped')) ORDER BY id"
+                 AND part_id IN (SELECT id FROM tasks WHERE state NOT IN ('closing', 'closed')) ORDER BY id"
             ))?
             .query_map(params![format!("-{minutes} minutes")], read_review)?
             .collect::<Result<Vec<_>, _>>()?;

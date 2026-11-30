@@ -4,16 +4,18 @@
 //! A reviewer part whose review finished is told to close itself; when it is still open
 //! [`FINISHED_PART_GRACE_MIN`] minutes after the finish, the tick drops and closes it, so the lead's `done` stops
 //! refusing `lead-parts-live`. A review left `requested` with no reviewer part for [`UNSTARTED_AFTER_MIN`] minutes is
-//! cancelled when the lead's work already merged, started when the lead has a pull request open, and left alone while
-//! the lead still works without one; so the lead's `done` stops refusing `review-open`. Both act whatever
-//! `[hooks] enforce` says, as the dead-part watch does: nothing else resolves either state.
+//! cancelled when the lead's work already merged, started when the lead is `in_review`, and left alone otherwise
+//! (`headwork_core::review::unstarted_step`); so the lead's `done` stops refusing `review-open`. A start that fails is
+//! tried again on every tick and cancels the review only once it was requested [`UNSTARTED_GIVE_UP_MIN`] minutes ago.
+//! Both act whatever `[hooks] enforce` says, as the dead-part watch does: nothing else resolves either state.
 
 use anyhow::Result;
 use headwork_core::TaskState;
-use headwork_core::review::ReviewTrigger;
+use headwork_core::review::{UnstartedFacts, UnstartedStep, closes_finished_part, unstarted_step};
 use headwork_store::{ReviewRow, Store, Task};
 
 use super::review::{StartMode, start_in};
+use super::review_loop::cancel_open;
 use super::{Env, close};
 
 /// Minutes after its review finished that a reviewer part still open is closed by the tick.
@@ -21,6 +23,9 @@ pub const FINISHED_PART_GRACE_MIN: u32 = 10;
 
 /// Minutes a review may stay `requested` with no reviewer part before the tick starts or cancels it.
 pub const UNSTARTED_AFTER_MIN: u32 = 30;
+
+/// Minutes after its request that a review whose automatic start keeps failing is cancelled instead of tried again.
+pub const UNSTARTED_GIVE_UP_MIN: u32 = 60;
 
 /// A reviewer part of a finished review that the tick closed.
 #[derive(Debug, Clone)]
@@ -77,13 +82,13 @@ impl UnstartedAction {
     pub fn notice(&self) -> String {
         match &self.outcome {
             Unstarted::Started { part } => format!(
-                "headwork: review {} waited {UNSTARTED_AFTER_MIN} min without starting while your pull request is open, \
-                 so headwork started it as your part `{part}` on your committed HEAD. Wait for its findings.",
+                "headwork: review {} waited {UNSTARTED_AFTER_MIN} min without starting while you are in review, so \
+                 headwork started it as your part `{part}` on your committed HEAD. Wait for its findings.",
                 self.review.id
             ),
             Unstarted::Cancelled { why } => format!(
-                "headwork: review {} waited {UNSTARTED_AFTER_MIN} min without starting and was cancelled ({why}); your \
-                 `done` no longer waits on it. Ask the user whether a new review is wanted.",
+                "headwork: review {} never started and was cancelled ({why}); your `done` \
+ no longer waits on it. Ask the user whether a new review is wanted.",
                 self.review.id
             ),
         }
@@ -119,9 +124,14 @@ pub fn tidy(store: &mut Store, env: &Env<'_>) -> Result<Leftovers> {
             Err(error) => leftovers.errors.push((id, format!("{error:#}"))),
         }
     }
+    let given_up: Vec<i64> = store
+        .unstarted_reviews(UNSTARTED_GIVE_UP_MIN)?
+        .into_iter()
+        .map(|review| review.id)
+        .collect();
     for review in store.unstarted_reviews(UNSTARTED_AFTER_MIN)? {
         let id = review.id;
-        match settle_unstarted(store, env, review) {
+        match settle_unstarted(store, env, review, given_up.contains(&id)) {
             Ok(Some(action)) => leftovers.unstarted.push(action),
             Ok(None) => {}
             Err(error) => leftovers.errors.push((id, format!("{error:#}"))),
@@ -136,7 +146,7 @@ fn close_part(store: &mut Store, env: &Env<'_>, review: ReviewRow) -> Result<Opt
     };
     let part = store.task(part_id)?;
     let lead = store.task(review.task_id)?;
-    if part.shape.parent() != Some(lead.id) {
+    if !closes_finished_part(part.state) {
         return Ok(None);
     }
     if part.state != TaskState::Dropped {
@@ -150,37 +160,38 @@ fn settle_unstarted(
     store: &mut Store,
     env: &Env<'_>,
     review: ReviewRow,
+    give_up: bool,
 ) -> Result<Option<UnstartedAction>> {
     let lead = store.task(review.task_id)?;
-    if matches!(
-        lead.state,
-        TaskState::Closing | TaskState::Closed | TaskState::Dropped | TaskState::Failed
-    ) {
-        return Ok(None);
-    }
     let prs = store.recorded_prs(lead.id)?;
-    let merged = lead.state == TaskState::Merged
-        || (!prs.is_empty() && prs.iter().all(|pr| pr.state == "merged"));
-    let open = lead.state == TaskState::InReview || prs.iter().any(|pr| pr.state == "open");
-    let outcome = if merged {
-        cancel(
+    let count = |state: &str| prs.iter().filter(|pr| pr.state == state).count();
+    let step = unstarted_step(UnstartedFacts {
+        lead: lead.state,
+        open_prs: count("open"),
+        merged_prs: count("merged"),
+    });
+    let outcome = match step {
+        UnstartedStep::Wait => return Ok(None),
+        UnstartedStep::Cancel => cancel(
             store,
             env,
-            &review,
+            &lead,
             "the work merged before the review started".to_owned(),
-        )?
-    } else if open {
-        match start_in(store, env, &lead, StartMode::Auto) {
+        )?,
+        UnstartedStep::Start => match start_in(store, env, &lead, StartMode::Auto) {
             Ok(started) => Unstarted::Started { part: started.part },
-            Err(error) => cancel(
+            Err(error) if give_up => cancel(
                 store,
                 env,
-                &review,
-                format!("it could not start: {error:#}"),
+                &lead,
+                format!(
+                    "its automatic start kept failing for {UNSTARTED_GIVE_UP_MIN} min: {error:#}"
+                ),
             )?,
-        }
-    } else {
-        return Ok(None);
+            Err(error) => {
+                return Err(error.context("the automatic start failed; the next tick tries again"));
+            }
+        },
     };
     Ok(Some(UnstartedAction {
         review,
@@ -189,7 +200,7 @@ fn settle_unstarted(
     }))
 }
 
-fn cancel(store: &mut Store, env: &Env<'_>, review: &ReviewRow, why: String) -> Result<Unstarted> {
-    store.move_review(review.id, ReviewTrigger::Cancel, false, false, env.actor)?;
+fn cancel(store: &mut Store, env: &Env<'_>, lead: &Task, why: String) -> Result<Unstarted> {
+    cancel_open(store, lead, env.actor)?;
     Ok(Unstarted::Cancelled { why })
 }

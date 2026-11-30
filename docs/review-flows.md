@@ -520,15 +520,17 @@ finished its review but never called `done`, so the lead's `done` refused `lead-
 `requested` that never started, so it refused `review-open`. The tick stage `reviews` (`ops/review_leftovers.rs`)
 resolves both on every tick, whatever `[hooks] enforce` says, as it handles a dead part:
 
-- A `done` review whose reviewer part is still open (working, asking, interrupted, in review, merged or dropped) 10
-  minutes after `finished_at`: the part is dropped and closed (`close_dropped_part`), the applied finding
-  `review-part-closed` is logged on the lead and the lead's pane is told. A parked, queued, starting, closing or failed
-  part is left alone.
-- A `requested` review with no part, requested 30 minutes ago or more: cancelled when the lead is `merged` or every
-  recorded pull request of it merged; started with the automatic start (committed `HEAD`, as at `report review`) when
-  the lead is `in_review` or has an open pull request, and cancelled when that start fails; left alone while the lead
-  works without a pull request, since a planned review waits for the lead's `report review`. Each logs the applied
-  finding `review-never-started` (detail `started` or `cancelled`) and tells the lead.
+- A `done` review whose reviewer part is not over 10 minutes after `finished_at`: the part is dropped and closed
+  (`close_dropped_part`), the applied finding `review-part-closed` is logged on the lead and the lead's pane is told.
+  Which part states qualify is `closes_finished_part` in `headwork_core::review`: every state but queued, spawning,
+  parking, parked, closing and closed, so a `failed` or `dropped` part is closed too.
+- A `requested` review with no part, requested 30 minutes ago or more, follows `unstarted_step`: cancelled when the
+  lead is `merged`, or a recorded pull request of it merged and none is open; started with the automatic start
+  (committed `HEAD`, as at `report review`) when the lead is `in_review`; left alone in every other state, since a
+  `working` lead may still be fixing CI or feedback, and a lead that is over cancels the review as it closes. Each
+  logs the applied finding `review-never-started` (detail `started` or `cancelled`) and tells the lead. A start that
+  fails records the tick error and is tried again on the next tick; once the review was requested 60 minutes ago, a
+  failing start cancels it.
 
 A review the stage cannot handle records the tick error `review-leftovers:<id>` and is tried again on the next tick.
 
