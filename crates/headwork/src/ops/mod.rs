@@ -36,6 +36,7 @@ pub mod migrate;
 pub mod night;
 pub mod park;
 pub mod place;
+pub mod pr_items;
 pub mod prs;
 pub mod reap;
 pub mod recap;

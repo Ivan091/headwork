@@ -727,4 +727,21 @@ impl Store {
             .optional()?
             .is_some())
     }
+
+    /// Whether an event of `kind` names the pull request at `url` (`data.url`).
+    ///
+    /// # Errors
+    ///
+    /// Returns a read error.
+    pub fn url_event_logged(&self, kind: &str, url: &str) -> Result<bool, StoreError> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT 1 FROM events WHERE type = ?1 AND json_extract(data, '$.url') = ?2 LIMIT 1",
+                params![kind, url],
+                |row| row.get::<_, i64>(0),
+            )
+            .optional()?
+            .is_some())
+    }
 }

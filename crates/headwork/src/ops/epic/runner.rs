@@ -1422,6 +1422,10 @@ mod tests {
         fn pr_checks_by_url(&self, _: &str) -> Result<Vec<CheckInfo>, GitHostError> {
             Err(down())
         }
+
+        fn pr_text_by_url(&self, _: &str) -> Result<String, GitHostError> {
+            Err(down())
+        }
     }
 
     fn down() -> GitHostError {

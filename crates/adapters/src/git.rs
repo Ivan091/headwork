@@ -106,6 +106,14 @@ pub trait GitHost: fmt::Debug {
     ///
     /// Returns [`GitHostError`] when the host cannot answer.
     fn pr_checks_by_url(&self, url: &str) -> Result<Vec<CheckInfo>, GitHostError>;
+
+    /// What the pull request at `url` says about itself: its title, its body and the messages of its commits, joined by
+    /// blank lines; the text a `backlog #N` is looked for in.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GitHostError`] when the host cannot answer.
+    fn pr_text_by_url(&self, url: &str) -> Result<String, GitHostError>;
 }
 
 /// The `gh` CLI.
@@ -249,6 +257,69 @@ impl GitHost for Gh {
     fn pr_checks_by_url(&self, url: &str) -> Result<Vec<CheckInfo>, GitHostError> {
         self.checks(None, Some(url))
     }
+
+    fn pr_text_by_url(&self, url: &str) -> Result<String, GitHostError> {
+        let args = ["pr", "view", url, "--json", "title,body,commits"];
+        let shown = args.join(" ");
+        let mut command = Command::new(&self.program);
+        command.args(args);
+        let ran = timed::run(&mut command, GH_TIMEOUT).map_err(|error| match error {
+            TimedError::Start { source, .. } => GitHostError::Run(source),
+            TimedError::TimedOut { .. } => GitHostError::Failed {
+                command: shown.clone(),
+                message: error.to_string(),
+            },
+        })?;
+        if !ran.success() {
+            return Err(GitHostError::Failed {
+                command: shown,
+                message: ran.stderr.trim().to_owned(),
+            });
+        }
+        parse_pr_text(&ran.stdout).map_err(|source| GitHostError::Parse {
+            command: shown,
+            source,
+        })
+    }
+}
+
+#[derive(Deserialize)]
+struct RawText {
+    #[serde(default)]
+    title: String,
+    #[serde(default)]
+    body: String,
+    #[serde(default)]
+    commits: Vec<RawCommit>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawCommit {
+    #[serde(default)]
+    message_headline: String,
+    #[serde(default)]
+    message_body: String,
+}
+
+/// Parses the JSON of `gh pr view --json title,body,commits` into the title, the body and every commit message, joined
+/// by blank lines.
+///
+/// # Errors
+///
+/// Returns the parser's error.
+pub fn parse_pr_text(text: &str) -> Result<String, serde_json::Error> {
+    let raw: RawText = serde_json::from_str(text)?;
+    let mut parts = vec![raw.title, raw.body];
+    for commit in raw.commits {
+        parts.push(commit.message_headline);
+        parts.push(commit.message_body);
+    }
+    Ok(parts.join(
+        "
+
+",
+    ))
 }
 
 #[derive(Deserialize)]
@@ -345,6 +416,8 @@ pub fn repo_of_url(url: &str) -> String {
 #[derive(Debug, Default)]
 pub struct FakeGit {
     prs: RefCell<HashMap<String, PrInfo>>,
+    texts: RefCell<HashMap<String, String>>,
+    texts_down: std::cell::Cell<bool>,
     checks: RefCell<HashMap<i64, Vec<CheckInfo>>>,
 }
 
@@ -358,6 +431,18 @@ impl FakeGit {
     /// Sets the checks of pull request `number`.
     pub fn set_checks(&self, number: i64, checks: Vec<CheckInfo>) {
         self.checks.borrow_mut().insert(number, checks);
+    }
+
+    /// Sets what the pull request at `url` says about itself.
+    pub fn set_text(&self, url: &str, text: &str) {
+        self.texts
+            .borrow_mut()
+            .insert(url.to_owned(), text.to_owned());
+    }
+
+    /// Makes every read of a pull request's text fail (`down`) or work again.
+    pub fn set_texts_down(&self, down: bool) {
+        self.texts_down.set(down);
     }
 
     /// Sets the pull request of a branch.
@@ -408,6 +493,16 @@ impl GitHost for FakeGit {
             .and_then(|number| self.checks.borrow().get(&number).cloned())
             .unwrap_or_default())
     }
+
+    fn pr_text_by_url(&self, url: &str) -> Result<String, GitHostError> {
+        if self.texts_down.get() {
+            return Err(GitHostError::Failed {
+                command: "pr view".to_owned(),
+                message: "text unavailable".to_owned(),
+            });
+        }
+        Ok(self.texts.borrow().get(url).cloned().unwrap_or_default())
+    }
 }
 
 #[cfg(test)]
@@ -420,6 +515,28 @@ mod tests {
 
     fn viewed(success: bool, stdout: &str, stderr: &str) -> Result<Option<PrInfo>, GitHostError> {
         interpret_view("pr view x", success, stdout, stderr)
+    }
+
+    #[test]
+    fn a_pull_requests_text_is_its_title_body_and_commit_messages() {
+        let json = r#"{"title":"T","body":"B (backlog #1)","commits":[{"messageHeadline":"H","messageBody":"M #2"}]}"#;
+        let text = parse_pr_text(json).unwrap();
+        assert_eq!(
+            text,
+            "T
+
+B (backlog #1)
+
+H
+
+M #2"
+        );
+        assert_eq!(
+            parse_pr_text(r#"{"commits":[]}"#).unwrap(),
+            "
+
+"
+        );
     }
 
     #[test]

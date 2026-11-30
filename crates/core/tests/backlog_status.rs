@@ -1776,3 +1776,66 @@ fn the_dependencies_refusal_reads_well_for_each_mix() {
     assert!(text(1, 0).contains("1 open dependency"));
     assert!(text(1, 1).contains("1 open and 1 cancelled dependencies"));
 }
+
+const NAMED: MoveFacts<'static> = MoveFacts {
+    via: MoveVia::NamedByPr,
+    ..PLAIN
+};
+
+#[test]
+fn a_name_in_a_merged_pull_request_finishes_an_open_item_with_no_live_task() {
+    for from in [
+        BacklogStatus::Backlog,
+        BacklogStatus::InProgress,
+        blocked(R::Decision, ReturnTo::Backlog),
+        blocked(R::Event, ReturnTo::Backlog),
+    ] {
+        let moved = transition(Some(&from), &Target::Done, A::Headwork, &NAMED);
+        assert!(
+            matches!(&moved, Ok(m) if m.to == BacklogStatus::Done && m.kind == MoveKind::Finish),
+            "{from:?}: {moved:?}"
+        );
+    }
+}
+
+#[test]
+fn a_name_in_a_merged_pull_request_never_finishes_what_a_task_epic_or_someone_else_holds() {
+    let live = MoveFacts {
+        live_task: Some("headwork-x"),
+        ..NAMED
+    };
+    assert_eq!(
+        transition(
+            Some(&BacklogStatus::InProgress),
+            &Target::Done,
+            A::Headwork,
+            &live
+        ),
+        Err(MoveRefusal::TaskWorks("headwork-x".to_owned()))
+    );
+    let epic = MoveFacts {
+        is_epic: true,
+        ..NAMED
+    };
+    assert!(
+        transition(
+            Some(&BacklogStatus::Backlog),
+            &Target::Done,
+            A::Headwork,
+            &epic
+        )
+        .is_err()
+    );
+    for from in [BacklogStatus::Done, BacklogStatus::Cancelled] {
+        assert!(
+            transition(Some(&from), &Target::Done, A::Headwork, &NAMED).is_err(),
+            "{from:?}"
+        );
+    }
+    for actor in [A::Worker, A::Explorer] {
+        assert!(
+            transition(Some(&BacklogStatus::Backlog), &Target::Done, actor, &NAMED).is_err(),
+            "{actor:?}"
+        );
+    }
+}

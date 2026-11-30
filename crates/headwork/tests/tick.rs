@@ -7036,3 +7036,272 @@ fn a_project_with_push_none_gets_no_push_line_for_a_stall() {
     assert_eq!(wake_typed(&w, &orchestrator, "looks stuck"), 1);
     assert_eq!(wake_typed(&w, &orchestrator, "Push to the user's phone"), 0);
 }
+
+fn add_demo_items(w: &mut World, texts: &[&str]) -> Vec<i64> {
+    let mut body = String::new();
+    for text in texts {
+        body.push_str("- [ ] ");
+        body.push_str(text);
+        body.push('\n');
+    }
+    headwork_core::backlog::parse(&format!("## demo\n\n{body}"))
+        .items
+        .into_iter()
+        .map(|draft| {
+            w.store
+                .add_backlog_item(&draft, Actor::Orchestrator)
+                .unwrap()
+                .id
+        })
+        .collect()
+}
+
+fn item_status(w: &World, id: i64) -> headwork_core::backlog::BacklogStatus {
+    w.store.backlog_item(id).unwrap().draft.status
+}
+
+#[test]
+fn a_merged_pull_request_finishes_the_open_items_it_names_and_only_those() {
+    let mut w = world();
+    let (task, _) = working(&mut w, "sand");
+    let ids = add_demo_items(&mut w, &["Named", "Also named", "Not named", "Gone later"]);
+    let url = "https://github.com/acme/demo/pull/7";
+    w.git.set_text(
+        url,
+        &format!(
+            "feat: sand\n\n(backlog #{}, #{}, #9999)\n\nCloses #{}",
+            ids[0], ids[1], ids[2]
+        ),
+    );
+    w.git.set("sand", pr(PrState::Open));
+    run_tick(&mut w);
+    assert_eq!(state(&w, &task), TaskState::InReview);
+    assert_eq!(
+        item_status(&w, ids[0]),
+        headwork_core::backlog::BacklogStatus::Backlog,
+        "an open pull request closes nothing"
+    );
+    w.git.set("sand", pr(PrState::Merged));
+    let report = run_tick(&mut w);
+    assert!(
+        !rules(&report)
+            .iter()
+            .any(|(rule, _)| *rule == FindingId::TickError),
+        "{:?}",
+        rules(&report)
+    );
+    let done = headwork_core::backlog::BacklogStatus::Done;
+    assert_eq!(item_status(&w, ids[0]), done);
+    assert_eq!(item_status(&w, ids[1]), done);
+    assert_eq!(
+        item_status(&w, ids[2]),
+        headwork_core::backlog::BacklogStatus::Backlog,
+        "a bare #N names no item"
+    );
+    let note = w.store.backlog_item(ids[0]).unwrap().draft.done_note;
+    assert_eq!(
+        note.as_deref(),
+        Some("named by merged pull request https://github.com/acme/demo/pull/7")
+    );
+    assert_eq!(count(&w, "pr-names-read"), 1);
+    run_tick(&mut w);
+    assert_eq!(count(&w, "pr-names-read"), 1, "read once");
+}
+
+#[test]
+fn an_item_a_live_task_works_on_is_left_to_that_task() {
+    let mut w = world();
+    let (task, _) = working(&mut w, "sand");
+    let ids = add_demo_items(&mut w, &["Taken"]);
+    let spawned = headwork_store::BacklogMove::new(
+        headwork_core::backlog::Target::InProgress,
+        headwork_core::backlog::BacklogActor::Orchestrator,
+        Actor::Orchestrator,
+        true,
+    )
+    .with_via(headwork_core::backlog::MoveVia::Spawn);
+    let linked = headwork_store::BacklogMove {
+        link: Some(task.id),
+        ..spawned
+    };
+    w.store.move_backlog_item(ids[0], &linked).unwrap();
+    let url = "https://github.com/acme/demo/pull/7";
+    w.git.set_text(url, &format!("backlog #{}", ids[0]));
+    w.git.set("sand", pr(PrState::Merged));
+    run_tick(&mut w);
+    let item = w.store.backlog_item(ids[0]).unwrap();
+    assert!(
+        item.draft
+            .done_note
+            .as_deref()
+            .is_some_and(|note| note.starts_with("task demo-sand merged")),
+        "the task's own end finished it, not the name: {item:?}"
+    );
+}
+
+#[test]
+fn done_cancelled_and_other_project_items_stay_as_they_are() {
+    use headwork_core::backlog::{BacklogActor, BacklogStatus, Target};
+    let mut w = world();
+    let (_, _) = working(&mut w, "sand");
+    let ids = add_demo_items(&mut w, &["Done", "Cancelled"]);
+    let other = headwork_core::backlog::parse(
+        "## elsewhere
+
+- [ ] Foreign
+",
+    )
+    .items
+    .remove(0);
+    let foreign = w
+        .store
+        .add_backlog_item(&other, Actor::Orchestrator)
+        .unwrap()
+        .id;
+    for (id, target) in [(ids[0], Target::Done), (ids[1], Target::Cancelled)] {
+        let request =
+            headwork_store::BacklogMove::new(target, BacklogActor::User, Actor::User, true);
+        w.store.move_backlog_item(id, &request).unwrap();
+    }
+    w.git.set_text(
+        "https://github.com/acme/demo/pull/7",
+        &format!("backlog #{}, #{}, #{foreign}", ids[0], ids[1]),
+    );
+    w.git.set("sand", pr(PrState::Merged));
+    let report = run_tick(&mut w);
+    assert!(
+        !rules(&report)
+            .iter()
+            .any(|(rule, _)| *rule == FindingId::TickError),
+        "refusals are no errors: {:?}",
+        rules(&report)
+    );
+    assert_eq!(item_status(&w, ids[0]), BacklogStatus::Done);
+    assert_eq!(item_status(&w, ids[1]), BacklogStatus::Cancelled);
+    assert_eq!(item_status(&w, foreign), BacklogStatus::Backlog);
+    assert_eq!(count(&w, "pr-names-read"), 1);
+}
+
+#[test]
+fn a_text_that_cannot_be_read_is_a_tick_error_and_is_read_again_next_tick() {
+    let mut w = world();
+    let (_, _) = working(&mut w, "sand");
+    let ids = add_demo_items(&mut w, &["Named"]);
+    w.git.set_text(
+        "https://github.com/acme/demo/pull/7",
+        &format!("backlog #{}", ids[0]),
+    );
+    w.git.set("sand", pr(PrState::Merged));
+    w.git.set_texts_down(true);
+    let report = run_tick(&mut w);
+    assert!(
+        rules(&report)
+            .iter()
+            .any(|(rule, _)| *rule == FindingId::TickError),
+        "{:?}",
+        rules(&report)
+    );
+    assert_eq!(count(&w, "pr-names-read"), 0, "nothing recorded");
+    assert_eq!(
+        item_status(&w, ids[0]),
+        headwork_core::backlog::BacklogStatus::Backlog
+    );
+    w.git.set_texts_down(false);
+    run_tick(&mut w);
+    assert_eq!(
+        item_status(&w, ids[0]),
+        headwork_core::backlog::BacklogStatus::Done
+    );
+    assert_eq!(count(&w, "pr-names-read"), 1);
+}
+
+#[test]
+fn a_task_closed_before_the_tick_saw_the_merge_still_finishes_the_items_it_names() {
+    let mut w = world();
+    let (task, _) = working(&mut w, "sand");
+    let ids = add_demo_items(&mut w, &["Named"]);
+    w.git.set_text(
+        "https://github.com/acme/demo/pull/7",
+        &format!("backlog #{}", ids[0]),
+    );
+    w.git.set("sand", pr(PrState::Merged));
+    w.store
+        .append_event(
+            Actor::Worker,
+            Some(task.id),
+            None,
+            "tool-used",
+            &serde_json::json!({ "tool": "SendMessage" }),
+        )
+        .unwrap();
+    let env = Env {
+        home: &w.home,
+        config: &w.config,
+        host: &w.host,
+        exe: Path::new("S:/bin/headwork.exe"),
+        actor: Actor::Worker,
+    };
+    headwork::ops::close::begin_own_close(&mut w.store, &env, &w.git, task.id).unwrap();
+    assert_eq!(
+        item_status(&w, ids[0]),
+        headwork_core::backlog::BacklogStatus::Done
+    );
+}
+
+#[test]
+fn a_name_skips_an_item_a_live_task_holds_and_an_epic_and_still_finishes_the_rest() {
+    use headwork_core::backlog::{BacklogActor, BacklogStatus, ItemKind, MoveVia, Target};
+    let mut w = world();
+    let (_, _) = working(&mut w, "sand");
+    let (dune, _) = working(&mut w, "dune");
+    let held = add_demo_items(&mut w, &["Held"])[0];
+    let claim = headwork_store::BacklogMove {
+        link: Some(dune.id),
+        ..headwork_store::BacklogMove::new(
+            Target::InProgress,
+            BacklogActor::Orchestrator,
+            Actor::Orchestrator,
+            true,
+        )
+        .with_via(MoveVia::Spawn)
+    };
+    w.store.move_backlog_item(held, &claim).unwrap();
+    let draft = headwork_core::backlog::parse("## demo\n\n- [ ] Epic\n")
+        .items
+        .remove(0);
+    let shape = headwork_store::ItemShape {
+        kind: Some(ItemKind::Epic),
+        ..headwork_store::ItemShape::default()
+    };
+    let epic = w
+        .store
+        .add_backlog_item_shaped(&draft, Actor::User, BacklogActor::User, None, &shape)
+        .unwrap()
+        .id;
+    let plain = add_demo_items(&mut w, &["Plain"])[0];
+    w.git.set_text(
+        "https://github.com/acme/demo/pull/7",
+        &format!("backlog #{held}, #{epic}, #{plain}"),
+    );
+    w.git.set("sand", pr(PrState::Merged));
+    let report = run_tick(&mut w);
+    assert!(
+        !rules(&report)
+            .iter()
+            .any(|(rule, _)| *rule == FindingId::TickError),
+        "{:?}",
+        rules(&report)
+    );
+    assert_eq!(item_status(&w, held), BacklogStatus::InProgress);
+    assert_eq!(item_status(&w, epic), BacklogStatus::Backlog);
+    assert_eq!(item_status(&w, plain), BacklogStatus::Done);
+    let events = w
+        .store
+        .events(EventFilter {
+            task: None,
+            limit: 10_000,
+        })
+        .unwrap();
+    let read = events.iter().find(|e| e.kind == "pr-names-read").unwrap();
+    assert_eq!(read.data["closed"], serde_json::json!([plain]), "{read:?}");
+}
