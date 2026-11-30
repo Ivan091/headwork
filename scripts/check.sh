@@ -44,6 +44,10 @@ bash scripts/dated-tests.sh
 step "untangle tests"
 node dash/untangle.test.js
 
+step "store migration numbers"
+bash scripts/test-migration-numbers.sh
+bash scripts/migration-numbers.sh
+
 step "migration notes"
 bash scripts/test-migration-line.sh
 bash scripts/test-release-migration-notes.sh
