@@ -34,7 +34,9 @@ One review goes through these steps:
 7. The implementing lead fixes each finding or disputes it with a reason, commits the fixes, records them
    (`review_resolve`) and tells the reviewer lead with `SendMessage`.
 8. The reviewer lead re-checks the fixes and weighs the disputes by the level's pushback; level 3 runs a second full
-   round on the new commit. Disputes it cannot settle go to the user as one ask in the review tab.
+   round on the new commit. A dispute it does not accept stays a finding the lead fixes (`reviewer-kept`), and one that
+   cites the brief or a recorded user decision it confirmed is accepted (`cited-accepted`); nobody asks the user
+   (section 16).
 9. The review closes (`review_finish`), the part closes with it, and the lead tells the user the outcome in one line.
 
 ## 2. The user's answers (2026-11-22)
@@ -43,7 +45,8 @@ One review goes through these steps:
 2. A flow is a TOML graph that headwork tracks: the reviewer lead runs each node as a fresh `Agent` subagent and
    reports each node through MCP tools, so headwork stores the progress, enforces the order and survives a park.
 3. The implementing lead fixes the findings or disputes each with a reason; the reviewer lead re-checks; level 3 runs a
-   second round; disputes it cannot settle go to the user as one ask.
+   second round; disputes it cannot settle go to the user as one ask. Superseded on 2026-11-29 by section 16: disputes
+   never ask the user.
 4. The level sets breadth, depth and pushback together (section 4).
 
 Decided here without asking (recorded in `docs/decisions.md`): the trigger syntax, a read-only detached worktree for
@@ -108,7 +111,7 @@ target = "diff"                     # diff: base..head of the task's branch; fil
 [levels.1]
 pushback = "Report only defects you can show with a concrete failing scenario. Accept any reasoned dispute."
 dispute = "reason"                  # reason | evidence
-unsettled = "accept"                # accept | keep (ask, the old word, reads as keep)
+unsettled = "accept"                # accept | keep
 rounds = 1
 
 [levels.2]
@@ -120,7 +123,7 @@ rounds = 1
 [levels.3]
 pushback = "Challenge the approach and the scope as well as the code. Argue back once before accepting a dispute."
 dispute = "evidence"
-unsettled = "ask"
+unsettled = "keep"
 rounds = 2
 
 [[node]]
@@ -467,9 +470,9 @@ waited 9.3 hours overnight, and the user agreed with the reviewer in 10 of 11 an
 Each `keep` and `cited-accept` writes one `review-unsettled` event before the findings are resolved (a `DecidedFact`:
 review, lead, finding, summary, `fallback` keep or accept, `by` reviewer or cited, `citation`; `waited_min` is 0, and an
 event of an older build without `by` reads as `timeout`). The digest lists them under `Decided for you` for 48 hours:
-the reviewer keeps of one review on one line (`Review 12 of x: findings 30, 31 kept by the reviewer; to drop one, tell x
-to leave it`), each cited accept on its own (`... accepted on x's citation <file:line>; to have it fixed anyway, tell x
-to fix it`); the older timeout lines read as before. At most four lines are listed, then a count; in the session-start
+the reviewer keeps of one review on one line (`Review 12 of x: findings 30, 31 kept by the reviewer; x fixes them
+(undo: backlog #293)`; nothing undoes a keep until `headwork review reopen` lands), each cited accept on its own
+(`... accepted on x's citation <file:line>; to have it fixed anyway, tell x to fix it`); the older timeout lines read as before. At most four lines are listed, then a count; in the session-start
 digest they shrink to one count line before any `Needs you` line is cut. Decisions alone make the digest non-empty.
 
 `[reviews] unsettled_timeout_min` and `unsettled_fallback` are still parsed, so old configs load, and ignored.

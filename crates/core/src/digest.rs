@@ -494,14 +494,17 @@ fn decided_lines(decided: &[DecidedFact]) -> Vec<String> {
     lines
 }
 
+/// How a kept finding is undone: nothing undoes one yet, so the line names the backlog item that adds the command.
+const KEPT_UNDO: &str = "undo: backlog #293, `headwork review reopen`";
+
 fn reviewer_kept_line(fact: &DecidedFact, findings: &[String]) -> String {
     let (noun, pronoun) = if findings.len() == 1 {
         ("finding", "it")
     } else {
-        ("findings", "one")
+        ("findings", "them")
     };
     format!(
-        "Review {} of {}: {noun} {} kept by the reviewer; to drop {pronoun}, tell {} to leave it",
+        "Review {} of {}: {noun} {} kept by the reviewer; {} fixes {pronoun} ({KEPT_UNDO})",
         fact.review,
         fact.lead,
         findings.join(", "),
@@ -524,7 +527,7 @@ fn decided_line(decided: &DecidedFact) -> String {
     }
     let (what, undo) = match decided.fallback {
         UnsettledFallback::Accept => ("dropped", "tell the lead to fix it anyway"),
-        UnsettledFallback::Keep => ("kept", "tell the lead to leave it, or reopen the finding"),
+        UnsettledFallback::Keep => ("kept", KEPT_UNDO),
     };
     format!(
         "review {} of {}: {what} finding {} ({}) after {}m with no answer; to reverse: {undo}",
@@ -639,10 +642,7 @@ mod tests {
             "{text}"
         );
         assert!(text.contains("after 60m with no answer"), "{text}");
-        assert!(
-            text.contains("to reverse: tell the lead to leave it, or reopen the finding"),
-            "{text}"
-        );
+        assert!(text.contains("to reverse: undo: backlog #293"), "{text}");
         given.decided[0].fallback = UnsettledFallback::Accept;
         let text = build(&given).render();
         assert!(
@@ -680,7 +680,7 @@ mod tests {
         assert_eq!(digest.decided.len(), 2, "{:?}", digest.decided);
         assert_eq!(
             digest.decided[0],
-            "Review 12 of demo-lead: findings 30, 31 kept by the reviewer; to drop one, tell demo-lead to leave it"
+            "Review 12 of demo-lead: findings 30, 31 kept by the reviewer; demo-lead fixes them (undo: backlog #293, `headwork review reopen`)"
         );
         assert_eq!(
             digest.decided[1],

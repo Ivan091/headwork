@@ -199,7 +199,7 @@ Items linked to a live task (any state but closed, dropped or failed), done or c
 `not_before` are left out; an item whose linked task is over waits again. When more than nine items
 wait, eight show and the last line is `... and N more: headwork digest`. Below them a `Decided for you` heading lists the
 disputes settled without the user in the last 48 hours, with how to reverse each: the reviewer's keeps of one review on one
-line (`Review 12 of x: findings 30, 31 kept by the reviewer; to drop one, tell x to leave it`), each cited accept on its own
+line (`Review 12 of x: findings 30, 31 kept by the reviewer; x fixes them (undo: backlog #293)`), each cited accept on its own
 line (`Review 12 of x: finding 33 (summary) accepted on x's citation <file:line>; to have it fixed anyway, tell x to fix it`),
 and the timeout decisions of older builds as before (`docs/review-flows.md`, section 16).
 

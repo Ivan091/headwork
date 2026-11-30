@@ -8,8 +8,9 @@ The data (`notes/review-disputes-never-ask-2026-11-29.md`, reviews since 2026-11
 97 kept-or-accepted disputes, in 7 asks. The user kept the finding 10 times and dropped it once, and 8 of the 10 kept
 findings were real defects or test gaps. A kept finding cost the lead 2 to 43 minutes; one ask waited 559 minutes.
 
-Two new finding resolutions, `reviewer-kept` and `cited-accepted`, and so a store migration (`0038_review_decided.sql`,
-the `resolution` check of `review_findings`; 0037 is taken by an open pull request). `reviewer-kept` awaits the lead like
+Two new finding resolutions, `reviewer-kept` and `cited-accepted`, and so a store migration (`*_review_decided.sql`,
+the `resolution` check of `review_findings`), numbered after the night list's migration once that merges, since the
+schema version is the migration's place in the list and a store test pins the file numbers to it. `reviewer-kept` awaits the lead like
 `user-kept` and may not be disputed again. The old words stay readable for old rows, and `asking`, `answer` and the
 `unsettled` value `ask` (read as `keep`) stay for one release.
 

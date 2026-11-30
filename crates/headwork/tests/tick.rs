@@ -4545,7 +4545,7 @@ mod review_part_failure {
         assert!(
             text.contains(
                 "Decided for you
-- Review 1 of demo-plan: finding 1 kept by the reviewer; to drop it, tell demo-plan to leave it"
+- Review 1 of demo-plan: finding 1 kept by the reviewer; demo-plan fixes it (undo: backlog #293, `headwork review reopen`)"
             ),
             "{text}"
         );
@@ -4577,7 +4577,7 @@ mod review_part_failure {
             .render();
         assert!(
             text.contains(
-                "findings 1, 2, 3 kept by the reviewer; to drop one, tell demo-plan to leave it"
+                "findings 1, 2, 3 kept by the reviewer; demo-plan fixes them (undo: backlog #293, `headwork review reopen`)"
             ),
             "{text}"
         );
@@ -4600,9 +4600,84 @@ mod review_part_failure {
             w.host
                 .calls()
                 .iter()
-                .any(|call| call.contains("keeps the finding(s) 1 (wrong layer 1)")),
+                .any(|call| call.contains("wait on you: 1 (wrong layer 1)")),
             "the lead is told which finding to fix: {:?}",
             w.host.calls()
+        );
+    }
+
+    #[test]
+    fn a_retried_settle_of_a_mixed_review_logs_each_finding_once_and_tells_every_waiting_one() {
+        let mut w = world_extra(false, 10, REVIEWS);
+        let (lead, review) = asking_review_with(&mut w, 3);
+        let ids: Vec<i64> = w
+            .store
+            .review_findings(review.id)
+            .unwrap()
+            .iter()
+            .map(|row| row.id)
+            .collect();
+        sql(
+            &w,
+            &format!(
+                "UPDATE review_findings SET resolution = 'user-kept' WHERE id = {}",
+                ids[1]
+            ),
+        );
+        sql(
+            &w,
+            &format!(
+                "UPDATE review_findings SET resolution = 'fix-rejected', note = 'still off by one' WHERE id = {}",
+                ids[2]
+            ),
+        );
+        sql(
+            &w,
+            &format!(
+                concat!(
+                    "INSERT INTO events (at, actor, task_id, type, data) VALUES ",
+                    "(strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), 'tick', {}, 'review-unsettled', ",
+                    "'{{\"review\":{},\"lead\":\"x\",\"finding\":{},\"summary\":\"wrong layer 1\",\"fallback\":\"keep\"}}')"
+                ),
+                lead.id.0, review.id, ids[0]
+            ),
+        );
+        run_tick(&mut w);
+        let resolutions: Vec<Option<Resolution>> = w
+            .store
+            .review_findings(review.id)
+            .unwrap()
+            .iter()
+            .map(|row| row.resolution)
+            .collect();
+        assert_eq!(
+            resolutions,
+            vec![
+                Some(Resolution::ReviewerKept),
+                Some(Resolution::UserKept),
+                Some(Resolution::FixRejected)
+            ],
+            "the asked finding is kept, the decided ones stay"
+        );
+        assert_eq!(
+            count(&w, "review-unsettled"),
+            1,
+            "the finding an earlier try logged is not logged again"
+        );
+        assert_eq!(
+            review_of(&w, &lead).state,
+            ReviewState::Delivered,
+            "moved on"
+        );
+        let told = w.host.calls().join("\n");
+        assert!(
+            told.contains(&format!("{} (wrong layer 1)", ids[0]))
+                && told.contains(&format!("{} (wrong layer 2)", ids[1]))
+                && told.contains(&format!(
+                    "{} (wrong layer 3; note: still off by one)",
+                    ids[2]
+                )),
+            "the lead hears of every finding that waits on it: {told}"
         );
     }
 

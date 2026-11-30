@@ -225,6 +225,7 @@ turn enforcement on before that.
 `headwork shadow-report --since <when>` reads only events at or after `<when>` (an RFC 3339 time, a date `YYYY-MM-DD`
 as midnight UTC, or a span back from now such as `24h`, `7d`); text and `--json` both carry the window. `[hooks]
 enforce_rules = ["stop-unfinished", ...]` makes denies by the listed rules block even while `enforce = false` (every other
-rule stays shadow; unknown ids are a config error; the tick's closing and removing still wait for `enforce`);
+rule stays shadow; unknown ids are a config error; the tick's closing and removing still wait for `enforce`; settling a review an older build left in `asking` does not,
+since it is policy, not a deny, `docs/review-flows.md` section 16);
 `doctor` and `shadow-report` show the list. It is empty by default. A worker that started background work (a background
 `Bash`, `Monitor`, `Agent` or `Workflow`) since its last prompt may stop: it waits for the notification.

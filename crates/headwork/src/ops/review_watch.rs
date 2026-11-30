@@ -135,8 +135,8 @@ pub struct Settled {
     pub part: Task,
     /// The findings that were asked, as they stood before they became `reviewer-kept`.
     pub findings: Vec<FindingRow>,
-    /// Every finding of the review kept for the lead once it moved on, by the user or the reviewer, so a tick that
-    /// retries after a failed move still tells the lead what to fix.
+    /// Every finding of the review that waits on the lead once it moved on (kept, rejected or open), so a tick that
+    /// retries after a failed move still tells the lead all it must answer.
     pub kept: Vec<FindingRow>,
 }
 
@@ -218,12 +218,7 @@ fn settle_asked(store: &mut Store, env: &Env<'_>, review: ReviewRow) -> Result<O
     let kept = store
         .review_findings(review.id)?
         .into_iter()
-        .filter(|row| {
-            matches!(
-                row.resolution,
-                Some(Resolution::UserKept | Resolution::ReviewerKept)
-            )
-        })
+        .filter(|row| row.resolution.is_some_and(Resolution::awaits_lead))
         .collect();
     Ok(Some(Settled {
         review,

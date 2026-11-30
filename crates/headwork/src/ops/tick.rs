@@ -1617,14 +1617,25 @@ impl<'b> Run<'_, 'b> {
                 let list: Vec<String> = settled
                     .kept
                     .iter()
-                    .map(|finding| format!("{} ({})", finding.id, finding.summary))
+                    .map(|finding| {
+                        match finding
+                            .note
+                            .as_deref()
+                            .filter(|note| !note.trim().is_empty())
+                        {
+                            Some(note) => {
+                                format!("{} ({}; note: {note})", finding.id, finding.summary)
+                            }
+                            None => format!("{} ({})", finding.id, finding.summary),
+                        }
+                    })
                     .collect();
                 self.tell_lead(
                     &settled.lead,
                     &format!(
                         concat!(
-                            "headwork: disputes no longer ask the user, so review {} keeps the finding(s) {}: fix them ",
-                            "and answer each with `review_resolve`."
+                            "headwork: disputes no longer ask the user, so review {} moved on and these finding(s) wait ",
+                            "on you: {}. Fix each (a kept one may not be disputed again) and answer with `review_resolve`."
                         ),
                         settled.review.id,
                         list.join(", ")

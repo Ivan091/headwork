@@ -2845,3 +2845,28 @@ fn migration_38_lets_findings_be_reviewer_kept_and_cited_accepted_and_keeps_old_
         "the check still refuses unknown words"
     );
 }
+
+#[test]
+fn the_migration_files_are_numbered_by_their_place_in_the_list() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("migrations");
+    let mut files: Vec<String> = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .filter(|name| name.ends_with(".sql"))
+        .collect();
+    files.sort();
+    assert_eq!(files.len(), MIGRATIONS.len(), "every file is listed once");
+    for (index, (name, listed)) in files.iter().zip(MIGRATIONS).enumerate() {
+        assert!(
+            name.starts_with(&format!("{:04}_", index + 1)),
+            "{name} sits at place {} of the list, so its number must be that place",
+            index + 1
+        );
+        let text = std::fs::read_to_string(dir.join(name)).unwrap();
+        assert_eq!(
+            text.replace("\r\n", "\n"),
+            listed.replace("\r\n", "\n"),
+            "{name} is the migration listed at its place"
+        );
+    }
+}
