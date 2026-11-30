@@ -1727,6 +1727,13 @@ fn a_stuck_finding_of_another_session_is_not_held_by_this_one() {
     w.host.set_screen(&surface, "a timer line changed");
     run_tick(&mut w);
     assert_eq!(count(&w, "finding-cleared"), 1, "the stray key is swept");
+    assert!(
+        w.store
+            .open_finding_keys(FindingId::Stuck)
+            .unwrap()
+            .is_empty(),
+        "nothing is raised for this session on a look that does not show it stuck"
+    );
 }
 
 #[test]
