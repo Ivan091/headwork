@@ -139,6 +139,68 @@ pub(crate) fn explorer_live(conn: &Connection, epic: &BacklogItem) -> Result<boo
     Ok(by_role || epic.task.as_ref().is_some_and(LinkedTask::is_live))
 }
 
+/// Whether `running` non-explore children in progress fill the stage cap `cap` (0: no limit): the one rule of every start
+/// of a child, the runner's claims and a start by hand alike.
+pub(crate) fn cap_reached(running: usize, cap: u32) -> bool {
+    cap != 0 && running >= usize::try_from(cap).unwrap_or(usize::MAX)
+}
+
+/// The children of epic `epic` other than `except` that are in progress and not `explore`: its live stages.
+pub(crate) fn live_stages(
+    conn: &Connection,
+    epic: i64,
+    except: i64,
+) -> Result<Vec<BacklogItem>, StoreError> {
+    let ids: Vec<i64> = conn
+        .prepare(
+            "SELECT id FROM backlog_items WHERE parent_id = ?1 AND id != ?2 AND status = 'in_progress'
+             AND COALESCE(task_kind, '') != ?3 ORDER BY id",
+        )?
+        .query_map(params![epic, except, EXPLORE_KIND], |row| row.get(0))?
+        .collect::<Result<_, _>>()?;
+    ids.into_iter().map(|id| load(conn, id)).collect()
+}
+
+/// Why starting `item` would break the stage cap `cap` of its epic, naming the live stages, or `None` when it may start:
+/// it is no child of an epic, it is `explore` or in progress already, the cap is 0, or fewer than `cap` other non-explore
+/// children of the epic are in progress.
+pub(crate) fn stage_cap_refusal(
+    conn: &Connection,
+    item: &BacklogItem,
+    cap: u32,
+) -> Result<Option<String>, StoreError> {
+    let Some(epic) = item.parent else {
+        return Ok(None);
+    };
+    if cap == 0 || item.draft.status == BacklogStatus::InProgress || is_explore_item(conn, item.id)?
+    {
+        return Ok(None);
+    }
+    if load(conn, epic)?.kind != ItemKind::Epic {
+        return Ok(None);
+    }
+    let live = live_stages(conn, epic, item.id)?;
+    if !cap_reached(live.len(), cap) {
+        return Ok(None);
+    }
+    let named: Vec<String> = live
+        .iter()
+        .map(|stage| format!("stage #{} ({})", stage.id, stage.draft.text))
+        .collect();
+    let id = item.id;
+    Ok(Some(if cap == 1 {
+        format!(
+            "epic #{epic} runs one stage at a time in this project: {} is live; start #{id} once it is done",
+            named.join(", ")
+        )
+    } else {
+        format!(
+            "epic #{epic} runs at most {cap} stages at a time in this project: {} are live; start #{id} once one is done",
+            named.join(", ")
+        )
+    }))
+}
+
 /// The children of `epic` with `status`, split into explore children and the rest.
 pub(crate) fn children_in(
     conn: &Connection,
@@ -270,10 +332,7 @@ impl Store {
             )));
         }
         let explore = is_explore(task_kind(&tx, child)?.as_deref());
-        if !explore
-            && max_parallel != 0
-            && others_running >= usize::try_from(max_parallel).unwrap_or(usize::MAX)
-        {
+        if !explore && cap_reached(others_running, max_parallel) {
             return Ok(EpicClaim::Skipped(format!(
                 "epic #{epic} has {others_running} children in progress, max_parallel {max_parallel}"
             )));

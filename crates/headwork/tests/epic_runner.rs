@@ -1951,6 +1951,49 @@ fn a_hand_spawn_of_a_child_with_an_open_dependency_is_refused_and_starts_early_o
 }
 
 #[test]
+fn a_hand_spawn_that_fails_removes_the_staged_brief_and_leaves_the_item_unlinked() {
+    let mut rig = integration_world();
+    let epic = rig.epic("Hand failing epic");
+    let a = rig.child(epic, "A piece", &[]);
+    let name = headwork_core::TaskName::new(
+        headwork_core::ProjectName::new("demo").unwrap(),
+        headwork_core::Slug::new("hand-fail").unwrap(),
+    );
+    std::fs::create_dir_all(rig.home.brief_path(&name)).unwrap();
+    let error = rig.hand_spawn(a, "hand-fail", None).unwrap_err();
+    assert!(format!("{error:#}").contains("hand-fail"), "{error:#}");
+    let incoming = rig.home.root().join("incoming");
+    let left = std::fs::read_dir(&incoming).map_or(0, Iterator::count);
+    assert_eq!(left, 0, "the staged brief is removed");
+    assert_eq!(rig.status(a), BacklogStatus::Backlog);
+    assert_eq!(rig.task_of(a), None);
+}
+
+#[test]
+fn a_hand_spawn_of_a_part_whose_outside_dependency_is_done_but_unmerged_is_refused_naming_it() {
+    let mut rig = integration_world();
+    let other = rig.epic("Other epic");
+    let other_part = rig.child(other, "Other piece", &[]);
+    rig.store
+        .record_epic_branch(other, "demo", "epic-other")
+        .unwrap();
+    let finish = BacklogMove::new(Target::Done, BacklogActor::User, Actor::User, true);
+    rig.store.move_backlog_item(other_part, &finish).unwrap();
+    let epic = rig.epic("Dependent epic");
+    let part = rig.child(epic, "Dependent piece", &[other_part]);
+    let refusal = rig.hand_spawn(part, "hand-dep", None).unwrap_err();
+    let text = format!("{refusal:#}");
+    assert!(
+        text.contains(&format!("#{other_part}")) && text.contains("default branch"),
+        "{text}"
+    );
+    assert_eq!(rig.status(part), BacklogStatus::Backlog);
+    assert!(rig.store.epic_branch(epic).unwrap().is_none());
+    rig.store.move_backlog_item(other, &finish).unwrap();
+    assert!(rig.hand_spawn(part, "hand-dep", None).is_ok());
+}
+
+#[test]
 fn spawn_after_a_task_of_the_same_integration_epic_is_refused_with_a_hint() {
     let mut rig = integration_world();
     let epic = rig.epic("After epic");
@@ -2116,4 +2159,41 @@ fn the_cli_integrates_an_epic_now_and_moves_its_open_children_to_a_follow_up_epi
         rig.store.backlog_item(integration).unwrap().draft.text,
         "Integrate epic #".to_owned() + &epic.to_string() + " into master"
     );
+}
+
+#[test]
+fn the_cli_edits_an_item_into_an_epic_with_parent_and_out_of_it_with_no_parent() {
+    let mut rig = integration_world();
+    let epic = rig.epic("Holder epic");
+    let loose = rig.add("Loose piece", &ItemShape::default());
+    let id = loose.to_string();
+    let attach = cli(
+        &rig,
+        &["backlog", "edit", &id, "--parent", &epic.to_string()],
+    );
+    assert!(
+        attach.status.success(),
+        "{}",
+        String::from_utf8_lossy(&attach.stderr)
+    );
+    assert_eq!(rig.store.backlog_item(loose).unwrap().parent, Some(epic));
+    let detach = cli(&rig, &["backlog", "edit", &id, "--no-parent"]);
+    assert!(
+        detach.status.success(),
+        "{}",
+        String::from_utf8_lossy(&detach.stderr)
+    );
+    assert_eq!(rig.store.backlog_item(loose).unwrap().parent, None);
+    let both = cli(
+        &rig,
+        &[
+            "backlog",
+            "edit",
+            &id,
+            "--parent",
+            &epic.to_string(),
+            "--no-parent",
+        ],
+    );
+    assert!(!both.status.success(), "the two flags conflict");
 }

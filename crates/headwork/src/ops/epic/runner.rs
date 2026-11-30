@@ -176,15 +176,7 @@ fn run_epic(
     let project = ProjectName::new(epic.draft.project.as_str())
         .ok()
         .and_then(|name| config.project(&name));
-    let takes = project.is_some_and(takes_integration);
-    let integration = becomes_integration(&IntegrationFacts {
-        config_on: config.epics.integration_for(project),
-        takes,
-        progress: BranchProgress::of(
-            store.epic_branch(epic.id)?.is_some(),
-            store.epic_started_part(epic.id)?,
-        ),
-    });
+    let integration = is_integration(store, env, epic)?;
     for _ in 0..2 {
         let facts = store.epic_facts(epic.id, integration, |project, kind| {
             child_skip(config, &epic.draft.project, project, kind)
@@ -1187,6 +1179,24 @@ pub(crate) fn hand_plan(
     {
         return Ok(None);
     }
+    let facts = store.epic_facts(epic.id, true, |project, kind| {
+        child_skip(env.config, &epic.draft.project, project, kind)
+    })?;
+    let child = facts.children.iter().find(|child| child.id == item.id);
+    if let Some(child) = child
+        && !child.explore
+        && facts.integration_item != Some(child.id)
+        && let Some(dep) = child.deps.iter().find(|dep| dep.waits_for_default())
+    {
+        bail!(
+            "backlog item {} waits for #{} to reach the default branch: its code is done but not merged, so a part of epic #{} \
+             started now would be cut without it; start it once #{} is merged",
+            item.id,
+            dep.item,
+            epic.id,
+            dep.item
+        );
+    }
     let waits = matches!(
         item.draft.status,
         BacklogStatus::Blocked(headwork_core::backlog::Block {
@@ -1197,14 +1207,7 @@ pub(crate) fn hand_plan(
     if !waits {
         return Ok(Some(HandPlan { epic, early: None }));
     }
-    let facts = store.epic_facts(epic.id, true, |project, kind| {
-        child_skip(env.config, &epic.draft.project, project, kind)
-    })?;
-    let early = facts
-        .children
-        .iter()
-        .find(|child| child.id == item.id)
-        .and_then(|child| headwork_core::backlog::early_ready(child, &facts));
+    let early = child.and_then(|child| headwork_core::backlog::early_ready(child, &facts));
     Ok(early.map(|early| HandPlan {
         epic,
         early: Some(early),
