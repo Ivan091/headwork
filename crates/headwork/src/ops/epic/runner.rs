@@ -1065,12 +1065,7 @@ fn prepare(
     let part = part_start(store, epic, child, explore, early)?;
     if let (Some(part), Some(row)) = (&part, store.epic_branch(epic.id)?) {
         if row.integration_item == Some(child.id) {
-            request.review = review_from_number(env.config.epics.integration_review)
-                .map_err(|level| anyhow!("[epics] integration_review {level} is not 1 or 2"))?;
-            request.decision = Some(FlagDecision {
-                decided_by: DecidedBy::Judged,
-                reason: INTEGRATION_REVIEW_REASON.to_owned(),
-            });
+            set_integration_review(env, &mut request)?;
         } else {
             let early_on = part.dep_item.map(|dep| (dep, part.branch.as_str()));
             brief = format!(
@@ -1086,6 +1081,17 @@ fn prepare(
         explore,
         part,
     })
+}
+
+/// Gives the integration child's request its own review level and flag decision.
+pub(crate) fn set_integration_review(env: &Env<'_>, request: &mut TaskRequest) -> Result<()> {
+    request.review = review_from_number(env.config.epics.integration_review)
+        .map_err(|level| anyhow!("[epics] integration_review {level} is not 1 or 2"))?;
+    request.decision = Some(FlagDecision {
+        decided_by: DecidedBy::Judged,
+        reason: INTEGRATION_REVIEW_REASON.to_owned(),
+    });
+    Ok(())
 }
 
 /// Where the part `child` of `epic` starts, when the epic has an integration branch and the child is not `explore`: the
@@ -1148,8 +1154,8 @@ fn is_integration(store: &Store, env: &Env<'_>, epic: &BacklogItem) -> Result<bo
     }))
 }
 
-/// The plan of starting `item` by hand as a part of its epic, or `None` when it is not one: no epic, an epic that takes no
-/// integration branch, or an `explore` kind. A child blocked on its dependencies plans an early start only when the runner
+/// The plan of starting `item` by hand as a part of its epic, or `None` when it is not one: no epic, an epic that is not in
+/// progress or takes no integration branch, an `explore` kind, a task in the main checkout, or a task of another project than the epic's. A child blocked on its dependencies plans an early start only when the runner
 /// would start it early (one code-done dependency, the rest done); with any other open dependency it plans nothing and the
 /// ordinary guard refuses the start. Nothing is written.
 ///
@@ -1160,13 +1166,20 @@ pub(crate) fn hand_plan(
     store: &Store,
     env: &Env<'_>,
     item: &BacklogItem,
-    kind: &str,
+    request: &TaskRequest,
 ) -> Result<Option<HandPlan>> {
     let Some(epic_id) = item.parent else {
         return Ok(None);
     };
     let epic = store.backlog_item(epic_id)?;
-    if kind == EXPLORE_KIND || epic.kind != ItemKind::Epic || !is_integration(store, env, &epic)? {
+    let elsewhere = request.project.as_str() != epic.draft.project;
+    if request.kind == EXPLORE_KIND
+        || request.in_main
+        || elsewhere
+        || epic.kind != ItemKind::Epic
+        || epic.draft.status != BacklogStatus::InProgress
+        || !is_integration(store, env, &epic)?
+    {
         return Ok(None);
     }
     let waits = matches!(
@@ -1198,6 +1211,8 @@ pub(crate) fn hand_plan(
 #[derive(Debug)]
 pub(crate) struct HandStart {
     pub(crate) part: PartStart,
+    /// Whether it is the integration child, which gets its own review level.
+    pub(crate) integration: bool,
     pub(crate) section: Option<String>,
 }
 
@@ -1220,7 +1235,11 @@ pub(crate) fn hand_start(
         let early_on = part.dep_item.map(|dep| (dep, part.branch.as_str()));
         branch_section(&part.branch, &row.branch, early_on)
     });
-    Ok(HandStart { part, section })
+    Ok(HandStart {
+        part,
+        integration: row.integration_item == Some(item.id),
+        section,
+    })
 }
 
 /// The epic an `--after` task and `item` both belong to, when it runs on an integration branch.

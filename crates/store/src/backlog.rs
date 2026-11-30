@@ -1071,11 +1071,27 @@ fn reparent(
             return Err(refused(
                 id,
                 format!(
-                    "its task {} already runs on a base recorded for epic #{}: it cannot move to another epic",
-                    linked.name,
-                    current.parent.unwrap_or_default()
+                    "its task {} already runs on a base recorded for an epic: it cannot move to another epic",
+                    linked.name
                 ),
             ));
+        }
+    }
+    if let Some(old_epic) = current.parent
+        && let Some(row) = crate::integration::read_epic_branch(tx, old_epic)?
+    {
+        if row.integration_item == Some(id) || row.migration_item == Some(id) {
+            return Err(refused(
+                id,
+                format!(
+                    "it is the integration or migration child of epic #{old_epic}: it stays in it"
+                ),
+            ));
+        }
+        if let Some(integration) = row.integration_item
+            && load(tx, integration)?.deps.contains(&id)
+        {
+            remove_dependency(tx, integration, id, by, None)?;
         }
     }
     if let Some(epic) = parent {

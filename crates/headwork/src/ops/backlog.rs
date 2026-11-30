@@ -25,7 +25,7 @@ use sha2::{Digest, Sha256};
 
 use super::epic::{
     DEFAULT_CHILD_KIND, PlannedDefaults, analysis_path, free_slug, hand_plan, hand_start,
-    planned_request, shared_integration_epic, spawn_with_brief, write_new,
+    planned_request, set_integration_review, shared_integration_epic, spawn_with_brief, write_new,
 };
 use super::refusal::Refusal;
 use super::spawn::{Outcome, Pumped, SpawnRequest, spawn};
@@ -1426,7 +1426,7 @@ pub fn spawn_linked(
 ) -> Result<LinkedSpawn> {
     let item_row = item.map(|id| store.backlog_item(id)).transpose()?;
     let plan = match &item_row {
-        Some(row) if request.base.is_none() => hand_plan(store, env, row, &request.request.kind)?,
+        Some(row) if request.base.is_none() => hand_plan(store, env, row, &request.request)?,
         _ => None,
     };
     let early = plan.as_ref().is_some_and(|plan| plan.early.is_some());
@@ -1470,7 +1470,12 @@ pub fn spawn_linked(
     let (task, pumped) = match &hand {
         Some(hand) => {
             let staged = staged_part_brief(env, request, hand.section.as_deref())?;
+            let mut flagged = request.request.clone();
+            if hand.integration {
+                set_integration_review(env, &mut flagged)?;
+            }
             let based = SpawnRequest {
+                request: flagged,
                 brief: staged.as_deref().unwrap_or(request.brief),
                 base: Some(hand.part.base()),
                 ..request.clone()
