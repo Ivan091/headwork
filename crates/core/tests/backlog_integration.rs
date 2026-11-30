@@ -970,3 +970,70 @@ fn an_epic_that_started_parts_before_its_branch_stays_off_integration() {
     );
     assert_eq!(BranchProgress::of(false, false), BranchProgress::NotStarted);
 }
+
+#[test]
+fn a_per_project_cap_of_one_runs_one_live_child_and_starts_nothing_early() {
+    let cases = [
+        (
+            "none live: one ready child starts",
+            vec![
+                child(2, BacklogStatus::Backlog, Vec::new()),
+                child(3, BacklogStatus::Backlog, Vec::new()),
+            ],
+            vec![Start::ready(2)],
+            false,
+        ),
+        (
+            "one live: nothing starts, no early start on its code-done branch",
+            vec![
+                child(2, BacklogStatus::InProgress, Vec::new()),
+                child(3, BacklogStatus::Backlog, Vec::new()),
+                child(4, depends(), vec![code_done(2)]),
+            ],
+            vec![],
+            false,
+        ),
+    ];
+    let limits = EpicLimits {
+        max_parallel: 1,
+        ..LIMITS
+    };
+    for (name, children, starts, held) in cases {
+        let step = epic_step(&facts(children), &limits);
+        let EpicStep::Run {
+            starts: got,
+            held: got_held,
+            ..
+        } = step
+        else {
+            unreachable!("{name}: expected a run");
+        };
+        assert_eq!(got, starts, "{name}");
+        assert_eq!(got_held, held, "{name}");
+    }
+}
+
+#[test]
+fn a_cap_of_one_starts_no_early_child_even_with_no_one_running() {
+    let children = vec![child(4, depends(), vec![code_done(2)])];
+    let limits = EpicLimits {
+        max_parallel: 1,
+        ..LIMITS
+    };
+    assert_eq!(
+        epic_step(&facts(children.clone()), &limits),
+        EpicStep::Run {
+            starts: vec![],
+            skipped: Vec::new(),
+            held: false
+        }
+    );
+    assert_eq!(
+        epic_step(&facts(children), &LIMITS),
+        EpicStep::Run {
+            starts: vec![early(4, 2)],
+            skipped: Vec::new(),
+            held: false
+        }
+    );
+}

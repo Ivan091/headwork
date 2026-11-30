@@ -173,12 +173,12 @@ fn run_epic(
 ) -> Result<()> {
     let config = env.config;
     reconcile(store, env, epic.id, failed)?;
-    let takes = ProjectName::new(epic.draft.project.as_str())
+    let project = ProjectName::new(epic.draft.project.as_str())
         .ok()
-        .and_then(|name| config.project(&name))
-        .is_some_and(takes_integration);
+        .and_then(|name| config.project(&name));
+    let takes = project.is_some_and(takes_integration);
     let integration = becomes_integration(&IntegrationFacts {
-        config_on: config.epics.integration,
+        config_on: config.epics.integration_for(project),
         takes,
         progress: BranchProgress::of(
             store.epic_branch(epic.id)?.is_some(),
@@ -190,7 +190,7 @@ fn run_epic(
             child_skip(config, &epic.draft.project, project, kind)
         })?;
         let limits = EpicLimits {
-            max_parallel: config.epics.max_parallel,
+            max_parallel: config.epics.max_parallel_for(project),
             max_replans: config.epics.max_replans,
             room: state.room,
         };
@@ -447,7 +447,11 @@ fn start_child(
     out: &mut Vec<Pumped>,
     failed: &mut bool,
 ) -> Result<bool> {
-    let max_parallel = env.config.epics.max_parallel;
+    let max_parallel = env.config.epics.max_parallel_for(
+        ProjectName::new(epic.draft.project.as_str())
+            .ok()
+            .and_then(|name| env.config.project(&name)),
+    );
     let claim = match &early_on {
         None => store.claim_epic_child(id, max_parallel, env.actor)?,
         Some((dep, _)) => store.claim_epic_child_early(id, *dep, max_parallel, env.actor)?,
@@ -1140,12 +1144,12 @@ pub(crate) struct HandPlan {
 
 /// Whether epic `epic` runs on an integration branch: the runner's own test.
 fn is_integration(store: &Store, env: &Env<'_>, epic: &BacklogItem) -> Result<bool> {
-    let takes = ProjectName::new(epic.draft.project.as_str())
+    let project = ProjectName::new(epic.draft.project.as_str())
         .ok()
-        .and_then(|name| env.config.project(&name))
-        .is_some_and(takes_integration);
+        .and_then(|name| env.config.project(&name));
+    let takes = project.is_some_and(takes_integration);
     Ok(becomes_integration(&IntegrationFacts {
-        config_on: env.config.epics.integration,
+        config_on: env.config.epics.integration_for(project),
         takes,
         progress: BranchProgress::of(
             store.epic_branch(epic.id)?.is_some(),

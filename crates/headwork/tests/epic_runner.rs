@@ -80,6 +80,12 @@ fn world_with(epics: &str, extra: &str) -> World {
         .unwrap()
         .with_claude_json(dir.path().join(".claude.json"))
         .with_claude_dir(dir.path().join(".claude"));
+    std::fs::create_dir_all(dir.path().join("home")).unwrap();
+    std::fs::write(
+        dir.path().join("home").join("config.toml"),
+        text.replace("@DIR@", &dir_text),
+    )
+    .unwrap();
     let mut store = home.open_store().unwrap();
     store.sync_projects(&config).unwrap();
     World {
@@ -1982,4 +1988,132 @@ fn a_hand_spawn_takes_no_base_in_a_done_epic() {
     let spawned = done.hand_spawn(child, "hand-late", None).unwrap();
     assert!(done.store.task_base(spawned.task.id).unwrap().is_none());
     assert!(done.store.epic_branch(epic).unwrap().is_none());
+}
+
+#[test]
+fn a_project_cap_of_one_runs_one_stage_at_a_time_on_the_default_branch_and_refuses_a_second_by_hand()
+ {
+    let mut rig = world_with(
+        "max_parallel = 3
+integration = true
+",
+        "epic_max_parallel = 1
+",
+    );
+    let epic = rig.epic("Serial epic");
+    let a = rig.child(epic, "A piece", &[]);
+    let c = rig.child(epic, "C piece", &[]);
+    let d = rig.child(epic, "D piece", &[]);
+    let started = rig.pump();
+    assert_eq!(started.len(), 1, "one live stage: {started:?}");
+    let live = [a, c, d]
+        .into_iter()
+        .find(|id| rig.status(*id) == BacklogStatus::InProgress)
+        .unwrap();
+    let other = [a, c, d].into_iter().find(|id| *id != live).unwrap();
+    assert!(
+        rig.store.epic_branch(epic).unwrap().is_none(),
+        "stages go to the default branch"
+    );
+    let refusal = format!(
+        "{:#}",
+        rig.hand_spawn(other, "hand-other", None).unwrap_err()
+    );
+    assert!(
+        refusal.contains(&format!("stage #{live}")) && refusal.contains("one stage at a time"),
+        "{refusal}"
+    );
+    assert_eq!(rig.status(other), BacklogStatus::Backlog);
+    assert_eq!(rig.pump().len(), 0, "a later pump starts no second stage");
+}
+
+#[test]
+fn a_project_overlay_sets_the_epic_keys_only_when_the_machine_config_does_not() {
+    let rig = world_with(
+        "max_parallel = 3
+",
+        "epic_max_parallel = 2
+",
+    );
+    let project = rig
+        .config
+        .project(&headwork_core::ProjectName::new("demo").unwrap())
+        .cloned()
+        .unwrap();
+    let overlay = headwork_core::config::ProjectOverlay::parse(
+        "epic_max_parallel = 1
+epic_integration = true
+",
+        ".headwork.toml",
+    )
+    .unwrap();
+    let merged = project.with_overlay(overlay);
+    assert_eq!(merged.epic_max_parallel, Some(2), "the machine config wins");
+    assert_eq!(
+        merged.epic_integration,
+        Some(true),
+        "the overlay fills the gap"
+    );
+    assert_eq!(rig.config.epics.max_parallel_for(Some(&merged)), 2);
+    assert_eq!(rig.config.epics.max_parallel_for(None), 3);
+}
+
+fn cli(rig: &World, args: &[&str]) -> std::process::Output {
+    Command::new(env!("CARGO_BIN_EXE_headwork"))
+        .current_dir(rig.dir.path())
+        .args(args)
+        .env("HEADWORK_HOME", rig.dir.path().join("home"))
+        .env("HEADWORK_CLAUDE_JSON", rig.dir.path().join(".claude.json"))
+        .env("HEADWORK_CLAUDE_DIR", rig.dir.path().join(".claude"))
+        .env_remove("HEADWORK_ROLE")
+        .env_remove("HEADWORK_SESSION")
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn the_cli_integrates_an_epic_now_and_moves_its_open_children_to_a_follow_up_epic() {
+    let mut rig = integration_world();
+    let epic = rig.epic("Shipped in parts");
+    let a = rig.child(epic, "A piece", &[]);
+    let b = rig.child(epic, "B piece", &[a]);
+    let refused = cli(&rig, &["backlog", "integrate", &epic.to_string()]);
+    assert!(!refused.status.success(), "no branch yet");
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("no integration branch"));
+    rig.store
+        .record_epic_branch(epic, "demo", "epic-1-shipped-in-parts")
+        .unwrap();
+    let finish = BacklogMove::new(Target::Done, BacklogActor::Headwork, Actor::Tick, true);
+    let running = BacklogMove::new(
+        Target::InProgress,
+        BacklogActor::Headwork,
+        Actor::Tick,
+        true,
+    );
+    rig.store.move_backlog_item(a, &running).unwrap();
+    rig.store.move_backlog_item(a, &finish).unwrap();
+    let out = cli(&rig, &["backlog", "integrate", &epic.to_string(), "--json"]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let text = String::from_utf8(out.stdout).unwrap();
+    assert!(text.contains("follow-up epic"), "{text}");
+    let moved = rig.store.backlog_item(b).unwrap();
+    let follow = rig.store.backlog_item(moved.parent.unwrap()).unwrap();
+    assert_ne!(follow.id, epic);
+    assert_eq!(follow.kind, ItemKind::Epic);
+    assert_eq!(moved.deps, vec![a], "dependencies kept");
+    let integration = rig
+        .store
+        .epic_branch(epic)
+        .unwrap()
+        .unwrap()
+        .integration_item
+        .unwrap();
+    assert_eq!(
+        rig.store.backlog_item(integration).unwrap().draft.text,
+        "Integrate epic #".to_owned() + &epic.to_string() + " into master"
+    );
 }

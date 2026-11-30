@@ -56,7 +56,8 @@ pub use hooks::{
     EVENT_USER_ONLY_ALLOWED, EVENT_WOULD_DENY, HookSession, RulesVersion, TurnSoFar,
 };
 pub use integration::{
-    EVENT_EPIC_REBASE_DUE, EVENT_GATE_RELEASED, EpicBranch, IntegrationPart, TaskBase,
+    EVENT_EPIC_REBASE_DUE, EVENT_GATE_RELEASED, EpicBranch, IntegratedNow, IntegrationPart,
+    TaskBase,
 };
 pub use leftovers::EVENT_RC_ARCHIVED;
 pub use migrate::{MIGRATIONS, migrate};
