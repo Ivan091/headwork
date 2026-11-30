@@ -71,7 +71,9 @@ before; `tasks.depends_on` stays the order of ad-hoc tasks.
    collides, runs the full gate, opens one pull request into the default branch, waits for the full CI and merges; its
    review is `[epics] integration_review` (default 1, 1 or 2 allowed), decided by `judged` with the reason `the epic's
    integration review`. When its item is `done`, the runner finishes the epic (`done`, note `merged into master`)
-   instead of firing a "plan complete?" re-plan. One release ships at the end.
+   instead of firing a "plan complete?" re-plan. One release ships at the end. Amended 2026-11-30: the integration child is
+   added with the branch, at the epic's first part start, and `plan_finish` then finishes only the explorer's own child
+   (`docs/decisions/2026-11-30-integration-child-from-the-start.md`).
 
 9. **Park, resume and the runner.** `epic_branches` and `task_bases` are store rows, so a park keeps them. A respawn at
    resume and a re-plan child start from a base computed afresh (point 4). The runner's facts gain each child's

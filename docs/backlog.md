@@ -1050,17 +1050,29 @@ that fails is a tick error that keeps it.
 
 ### The final merge
 
-`plan_finish` on an integration epic does not finish it. It adds the integration child (kind `code`, text `Integrate epic #N into
-<default branch>`, depending on every open child; `core::backlog::integration_text`), records it in `epic_branches.integration_item`,
-and moves the explorer's own child to `done`. The runner starts it like any child once its dependencies are done. Its task
-branches from the epic branch, renumbers a colliding migration, runs the full gate, opens one pull request into the default branch,
-waits for the full CI and merges. Its review level is `[epics] integration_review` (default 1; 1 or 2, never skipped), decided by
-`judged` with the reason `the epic's integration review` (`INTEGRATION_REVIEW_REASON`). When its item is `done`, `EpicStep::Finish`
-finishes the epic (`done`, note `merged into master`) instead of firing a "plan complete?" re-plan. One release ships, at that
-merge. A second `plan_finish` while the integration child is open (a re-plan explorer's) finishes only the explorer's own child and
-answers that the epic already merges through the integration child. A child added meanwhile (`plan_add`, a re-plan child) that
-finds the integration child in the backlog or blocked also becomes a dependency of it, so it waits again; when the integration
-child is already in progress the child is added and the open-children case of the merge hold keeps its merge back.
+The integration child exists from the epic's first part start: when the runner (or a hand start) creates the epic's branch it also
+adds the integration child (kind `code`, text `Integrate epic #N into <default branch>`, depending on every open child;
+`core::backlog::integration_text`) and records it in `epic_branches.integration_item`. An epic whose branch has no integration
+child (made before this) gets one at its next part start. Children added later (`plan_add`, a re-plan child) that find it in the
+backlog or blocked become a dependency of it, so it waits again; when it is already in progress the child is added and the
+open-children case of the merge hold keeps its merge back. It never starts before the plan is complete: it does not count as an
+open child for the "plan complete?" re-plan (`trigger`), so once every stage is done the runner still adds the re-plan child, the
+integration child waits on it, and the re-plan child is the newest child when it ends, which says the plan was checked.
+
+`plan_finish` on an integration epic does not finish it. It finishes only the explorer's own child and answers that the epic
+already merges through the integration child (an epic with no integration child yet gets one then, as before). The runner starts
+the integration child like any child once its dependencies are done. Its task branches from the epic branch, renumbers a
+colliding migration, runs the full gate, opens one pull request into the default branch, waits for the full CI and merges. Its
+review level is `[epics] integration_review` (default 1; 1 or 2, never skipped), decided by `judged` with the reason `the epic's
+integration review` (`INTEGRATION_REVIEW_REASON`). When its item is `done`, `EpicStep::Finish` finishes the epic (`done`, note
+`merged into master`) instead of firing a "plan complete?" re-plan. One release ships, at that merge.
+
+One integrator only: the runner and the hand path (`spawn --backlog`) refuse to start the integration child while another live
+task works on the epic branch (a worktree on it, or a base recorded for the epic; a merged or closing task does not count) or an
+open pull request has the epic branch as its head (`integration_start_hold`). The runner skips it (one `epic-child-skipped` event
+naming the task or pull request), the hand path refuses naming it. The pull request comes from `gh` run in the project's main
+checkout, only when no task is live; when `gh` cannot answer (no GitHub remote, not signed in) no pull request is assumed.
+Decision: `docs/decisions/2026-11-30-integration-child-from-the-start.md`.
 
 ### Park and resume
 
@@ -1103,7 +1115,9 @@ stages but keeps the integration branch. The runner and the hand path read the s
 open children (backlog or blocked, so a stage the user holds moves too) go to a new follow-up epic in progress (parent
 re-linked, dependencies kept), and the integration child is added with no open child to wait on, so it merges the stages done so
 far. Refused when the epic has no branch, no stage is done, a stage is in progress (it runs on the epic branch), an explorer is
-live, or the integration child exists. Decision: `docs/decisions/2026-11-30-per-project-epic-mode.md`.
+live, or the integration child started or is done. An integration child the epic has, not started (in the backlog, or blocked
+for its dependencies), is kept: the moved children drop out of its dependencies and it is the one that merges. A cancelled one is
+replaced. Decision: `docs/decisions/2026-11-30-per-project-epic-mode.md`.
 
 ### Risks accepted
 
