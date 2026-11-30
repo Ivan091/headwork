@@ -13,8 +13,8 @@ use anyhow::{Context, Result};
 use headwork_core::backlog::{
     self, AnalysisBrief, BacklogActor, BacklogDate, BacklogDraft, BacklogItem, BacklogOwner,
     BacklogStatus, BlockReason, ExportFacts, ExportPlan, ItemBrief, ItemKind, ItemStatus, MoveVia,
-    Target, Unparsed, analysis_brief, analysis_slug, block_note_from_error, clean_note, item_brief,
-    item_slug, runner_brief,
+    Relation, Target, Unparsed, analysis_brief, analysis_slug, block_note_from_error, clean_note,
+    item_brief, item_slug, runner_brief,
 };
 use headwork_core::config::ProjectConfig;
 use headwork_core::{Actor, CloseMode, Config, EXPLORE_KIND, ProjectName, TaskRequest, TaskState};
@@ -829,6 +829,25 @@ pub fn undepend(store: &mut Store, env: &Env<'_>, id: i64, dep: i64) -> Result<C
     }
     let item = store.remove_backlog_dependency(id, dep, env.actor, None)?;
     Ok(changed(store, env, &[item]))
+}
+
+/// Relates two items as `relation` says and exports: a note line on each, none added twice.
+///
+/// # Errors
+///
+/// Fails when a worker asks, an item is unknown, both are one item, or the store fails.
+pub fn relate(
+    store: &mut Store,
+    env: &Env<'_>,
+    id: i64,
+    other: i64,
+    relation: Relation,
+) -> Result<Change> {
+    if backlog_actor(env.actor) == BacklogActor::Worker {
+        return Err(Refusal::guard("a worker does not relate items: ask the orchestrator").into());
+    }
+    let items = store.relate_backlog_items(id, other, relation, env.actor)?;
+    Ok(changed(store, env, &<[BacklogItem; 2]>::from(items)))
 }
 
 /// Who moves an item for the guard, from who acts.

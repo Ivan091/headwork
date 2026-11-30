@@ -754,3 +754,70 @@ fn the_dependency_and_epic_arguments_must_have_their_types() {
         "nothing was added"
     );
 }
+
+#[test]
+fn backlog_relate_writes_a_note_on_each_item_once() {
+    let mut w = world();
+    let first = w.add("demo", "first");
+    let second = w.add("demo", "second");
+    w.ok(
+        "backlog_relate",
+        &json!({ "id": first, "to": second, "relation": "see-also" }),
+    );
+    w.ok(
+        "backlog_relate",
+        &json!({ "id": first, "to": second, "relation": "see-also" }),
+    );
+    assert_eq!(
+        w.store.backlog_item(first).unwrap().draft.notes,
+        [format!("See also #{second}")]
+    );
+    assert_eq!(
+        w.store.backlog_item(second).unwrap().draft.notes,
+        [format!("See also #{first}")]
+    );
+    w.ok(
+        "backlog_relate",
+        &json!({ "id": second, "to": first, "relation": "duplicate" }),
+    );
+    let notes = |id| w.store.backlog_item(id).unwrap().draft.notes;
+    assert!(notes(second).contains(&format!("Duplicate of #{first}")));
+    assert!(notes(first).contains(&format!("Duplicated by #{second}")));
+    let (is_error, text) = w.tool(
+        "backlog_relate",
+        &json!({ "id": first, "to": first, "relation": "see-also" }),
+    );
+    assert!(is_error && text.contains("itself"), "{text}");
+    let (is_error, _) = w.tool(
+        "backlog_relate",
+        &json!({ "id": first, "to": 9999, "relation": "see-also" }),
+    );
+    assert!(is_error);
+}
+
+#[test]
+fn backlog_edit_moves_an_item_to_another_project_and_keeps_its_epic() {
+    let mut w = world();
+    let loose = w.add("demo", "loose");
+    w.ok("backlog_edit", &json!({ "id": loose, "project": "other" }));
+    assert_eq!(w.store.backlog_item(loose).unwrap().draft.project, "other");
+    w.ok(
+        "backlog_add",
+        &json!({ "project": "demo", "text": "the epic", "epic": true }),
+    );
+    let epic = w
+        .store
+        .backlog_items(&BacklogFilter::default())
+        .unwrap()
+        .into_iter()
+        .find(|item| item.draft.text == "the epic")
+        .unwrap()
+        .id;
+    w.ok("backlog_edit", &json!({ "id": loose, "parent": epic }));
+    w.ok("backlog_edit", &json!({ "id": loose, "project": "demo" }));
+    let item = w.store.backlog_item(loose).unwrap();
+    assert_eq!(
+        (item.draft.project.as_str(), item.parent),
+        ("demo", Some(epic))
+    );
+}

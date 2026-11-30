@@ -487,6 +487,25 @@ const TOOLS: &[ToolDef] = &[
         },
     },
     ToolDef {
+        name: "backlog_relate",
+        description: concat!(
+            "Relate two backlog items and export `backlog.md`: a note line on each, `See also #N` for `see-also`, or ",
+            "`Duplicate of #N` on `id` and `Duplicated by #M` on `to` for `duplicate`. Nothing else changes (cancel or merge ",
+            "the copy yourself); a note already there is not added twice.",
+        ),
+        roles: ORCHESTRATOR,
+        schema: || {
+            object(
+                json!({
+                    "id": { "type": "integer", "description": "The item that gets the first note." },
+                    "to": { "type": "integer", "description": "The other item." },
+                    "relation": { "type": "string", "enum": ["see-also", "duplicate"], "description": "`duplicate`: `id` repeats `to`." },
+                }),
+                &["id", "to", "relation"],
+            )
+        },
+    },
+    ToolDef {
         name: "backlog_undepend",
         description: concat!(
             "Remove a dependency of a backlog item, and export `backlog.md`; its dependency block is settled again: with ",
@@ -2096,18 +2115,8 @@ impl<'a> Server<'a> {
                     &on,
                 )?)
             }
-            "backlog_undepend" => {
-                let on = args
-                    .get("on")
-                    .and_then(Value::as_i64)
-                    .context("`on` is an item id")?;
-                to_text(&super::backlog::undepend(
-                    self.store,
-                    &self.env,
-                    backlog_id(args)?,
-                    on,
-                )?)
-            }
+            "backlog_undepend" => self.backlog_undepend(args),
+            "backlog_relate" => self.backlog_relate(args),
             "backlog_done" => self.backlog_done(args),
             "backlog_edit" => self.backlog_edit(args),
             "backlog_start" => to_text(&super::backlog::start(
@@ -2267,6 +2276,38 @@ impl<'a> Server<'a> {
             backlog_id(args)?,
             target,
             reason,
+        )?)
+    }
+
+    fn backlog_undepend(&mut self, args: &Value) -> Result<String> {
+        let on = args
+            .get("on")
+            .and_then(Value::as_i64)
+            .context("`on` is an item id")?;
+        to_text(&super::backlog::undepend(
+            self.store,
+            &self.env,
+            backlog_id(args)?,
+            on,
+        )?)
+    }
+
+    fn backlog_relate(&mut self, args: &Value) -> Result<String> {
+        let to = args
+            .get("to")
+            .and_then(Value::as_i64)
+            .context("`to` is an item id")?;
+        let relation = args
+            .get("relation")
+            .and_then(Value::as_str)
+            .context("`relation` is `see-also` or `duplicate`")?
+            .parse()?;
+        to_text(&super::backlog::relate(
+            self.store,
+            &self.env,
+            backlog_id(args)?,
+            to,
+            relation,
         )?)
     }
 

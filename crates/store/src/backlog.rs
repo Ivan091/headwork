@@ -10,9 +10,10 @@ use std::collections::HashSet;
 use headwork_core::backlog::{
     BacklogActor, BacklogDate, BacklogDraft, BacklogItem, BacklogOwner, BacklogStatus, DateEffect,
     DepNode, ItemKind, ItemMove, ItemStatus, LinkEffect, LinkedEnd, LinkedTask, MakeEpicFacts,
-    MoveFacts, MoveKind, MoveRefusal, MoveVia, ParentFacts, Target, TaskEndEffect, TaskOutcome,
-    WaitingDependencies, check_dependency, check_make_epic, check_parent, dependency_block,
-    identity, on_analyzer_end, on_linked_end, on_task_end, transition,
+    MoveFacts, MoveKind, MoveRefusal, MoveVia, ParentFacts, Relation, Target, TaskEndEffect,
+    TaskOutcome, WaitingDependencies, check_dependency, check_make_epic, check_parent,
+    dependency_block, identity, on_analyzer_end, on_linked_end, on_task_end, transition,
+    with_relation_note,
 };
 use headwork_core::{Actor, TaskState};
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehavior, params};
@@ -1113,6 +1114,43 @@ pub(crate) fn add_shaped(
     Ok(item)
 }
 
+/// Refuses a project change that would leave an item's task or its epic branch in the old project.
+///
+/// A new project is refused for an item with a live task (its task keeps the old project) and for an epic that has a branch
+/// (the branch belongs to the project).
+fn check_project_move(
+    tx: &Transaction<'_>,
+    current: &BacklogItem,
+    edit: &BacklogEdit,
+) -> Result<(), StoreError> {
+    let id = current.id;
+    let project = edit
+        .project
+        .as_deref()
+        .map_or(current.draft.project.as_str(), str::trim);
+    let moves = project != current.draft.project;
+    if moves {
+        if let Some(linked) = current.task.as_ref().filter(|task| task.is_live()) {
+            return Err(refused(
+                id,
+                format!(
+                    "its task {} runs in project {}: finish or drop the task before moving the item",
+                    linked.name, current.draft.project
+                ),
+            ));
+        }
+        if !children(tx, id)?.is_empty() || crate::integration::read_epic_branch(tx, id)?.is_some()
+        {
+            return Err(refused(
+                id,
+                "it is an epic with a branch, which belongs to its project: finish the epic first"
+                    .to_owned(),
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// Moves `current` into epic `parent` (or out of its epic) after the guards, moves the `epic_id` of its task along when that
 /// names the epic it leaves (an explorer's; a part's task has none), and logs [`EVENT_BACKLOG_REPARENTED`].
 ///
@@ -1561,6 +1599,50 @@ impl Store {
         Ok(item)
     }
 
+    /// Relates two items: adds the note lines of `relation` to each (one a note already holds is left as it is) and logs
+    /// `backlog-edited` for each item that changed, in one transaction. Returns both items, `item` first.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError::BacklogRefused`] when `item` and `other` are one item,
+    /// [`StoreError::UnknownBacklogItem`] when either is missing, or a write error.
+    pub fn relate_backlog_items(
+        &mut self,
+        item: i64,
+        other: i64,
+        relation: Relation,
+        by: Actor,
+    ) -> Result<(BacklogItem, BacklogItem), StoreError> {
+        if item == other {
+            return Err(refused(
+                item,
+                "an item cannot be related to itself".to_owned(),
+            ));
+        }
+        let tx = self.conn.transaction()?;
+        let (first, second) = relation.notes(item, other);
+        for (id, line) in [(item, first), (other, second)] {
+            let current = load(&tx, id)?;
+            let Some(notes) = with_relation_note(&current.draft.notes, &line) else {
+                continue;
+            };
+            tx.execute(
+                &format!("UPDATE backlog_items SET notes = ?2, updated_at = {NOW} WHERE id = ?1"),
+                params![
+                    id,
+                    notes.join(
+                        "
+"
+                    )
+                ],
+            )?;
+            event(&tx, by, None, EVENT_BACKLOG_EDITED, &load(&tx, id)?)?;
+        }
+        let items = (load(&tx, item)?, load(&tx, other)?);
+        tx.commit()?;
+        Ok(items)
+    }
+
     /// Whether the guard would allow a move, without making it.
     ///
     /// # Errors
@@ -1598,6 +1680,7 @@ impl Store {
     ) -> Result<BacklogItem, StoreError> {
         let tx = self.conn.transaction()?;
         let current = load(&tx, id)?;
+        check_project_move(&tx, &current, edit)?;
         if let Some(parent) = edit.parent {
             reparent(&tx, &current, parent, actor)?;
         }

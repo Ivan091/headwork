@@ -1347,3 +1347,26 @@ fn the_cli_flags_an_item_for_the_night_lists_the_flagged_and_switches_night() {
     let shown: serde_json::Value = serde_json::from_str(&m.ok(&["night", "--json"])).unwrap();
     assert_eq!(shown["active"], serde_json::json!(false), "{shown}");
 }
+
+#[test]
+fn the_cli_relates_two_items_and_refuses_one_item_twice() {
+    let m = Machine::new(true);
+    let first = id_of(&m.ok(&["backlog", "add", "me-sim", "First"]));
+    let second = id_of(&m.ok(&["backlog", "add", "me-sim", "Second"]));
+    m.ok(&["backlog", "relate", &first, "--duplicate-of", &second]);
+    let listed = m.ok(&["backlog", "list", "--json"]);
+    assert!(
+        listed.contains(&format!("Duplicate of #{second}")),
+        "{listed}"
+    );
+    assert!(
+        listed.contains(&format!("Duplicated by #{first}")),
+        "{listed}"
+    );
+    assert!(
+        !m.run(&["backlog", "relate", &first, "--see-also", &first])
+            .status
+            .success()
+    );
+    assert!(!m.run(&["backlog", "relate", &first]).status.success());
+}

@@ -1631,6 +1631,7 @@ fn mcp_tools_follow_the_role() {
             "backlog_list",
             "backlog_add",
             "backlog_depend",
+            "backlog_relate",
             "backlog_undepend",
             "backlog_done",
             "backlog_start",
