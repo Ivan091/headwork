@@ -38,15 +38,35 @@ use serde_json::{Value, json};
 const EXE: &str = "S:/bin/headwork.exe";
 
 #[derive(Debug)]
-struct FixedGit(&'static str);
+struct FixedGit {
+    branch: &'static str,
+    checks: Result<Vec<headwork_core::wait::CheckFact>, String>,
+}
+
+impl FixedGit {
+    const fn on(branch: &'static str) -> Self {
+        Self {
+            branch,
+            checks: Ok(Vec::new()),
+        }
+    }
+}
 
 impl GitProbe for FixedGit {
     fn branch(&self, _dir: &str) -> Option<String> {
-        Some(self.0.to_owned())
+        Some(self.branch.to_owned())
     }
 
     fn remotes(&self, _dir: &str) -> Vec<(String, String)> {
         vec![("origin".to_owned(), "Ivan091/demo".to_owned())]
+    }
+
+    fn pr_checks(
+        &self,
+        _dir: &str,
+        _pr: Option<&str>,
+    ) -> Result<Vec<headwork_core::wait::CheckFact>, String> {
+        self.checks.clone()
     }
 }
 
@@ -176,7 +196,7 @@ fn world_flagged(
         config,
         store,
         host,
-        git: FixedGit("sand"),
+        git: FixedGit::on("sand"),
         prs: FakeGit::new(),
         task,
         session,
@@ -505,7 +525,7 @@ fn changed_rules_reach_a_running_session_on_its_next_prompt_once() {
 fn shadow_mode_logs_what_it_would_deny_and_allows() {
     let mut w = world("", false);
     w.start();
-    w.git = FixedGit("master");
+    w.git = FixedGit::on("master");
     let reply = w.pre("Bash", &json!({ "command": "git commit -m x" }));
     assert_eq!(reply, HookReply::default(), "allowed in shadow mode");
     let outside = w.dir.path().join("demo").join("src.rs");
@@ -723,7 +743,7 @@ fn a_worker_closes_only_itself_and_writes_git_only_in_its_folders() {
 fn enforced_denies_exit_2_with_the_reason() {
     let mut w = world("enforce = true", false);
     w.start();
-    w.git = FixedGit("master");
+    w.git = FixedGit::on("master");
     let reply = w.pre("Bash", &json!({ "command": "git push" }));
     assert_eq!(reply.exit, 2, "blocked");
     let reason = reply.stderr.unwrap();
@@ -736,7 +756,7 @@ fn enforced_denies_exit_2_with_the_reason() {
         [("deny".to_owned(), "worker-default-branch".to_owned())],
         "logged as a deny"
     );
-    w.git = FixedGit("sand");
+    w.git = FixedGit::on("sand");
     assert_eq!(
         w.pre("Bash", &json!({ "command": "git push -u origin sand" })),
         HookReply::default(),
@@ -6688,6 +6708,43 @@ fn the_integration_child_is_held_while_another_child_or_an_important_finding_is_
         .resolve_finding(ids[0], Resolution::Open, None, false)
         .unwrap();
     assert!(merge_is_held(&mut w), "an important finding is open");
+}
+
+#[test]
+fn a_parts_merge_waits_for_its_pull_requests_checks() {
+    use headwork_core::wait::{CheckBucket, CheckFact};
+    let check = |name: &str, bucket| CheckFact {
+        name: name.to_owned(),
+        bucket,
+    };
+    let (mut w, epic) = epic_world();
+    let own = child_of(&mut w, epic, "part", Vec::new());
+    link_to_task(&mut w, own);
+    w.store
+        .record_task_base(w.task.id, epic, "epic-1-the-epic", None)
+        .unwrap();
+    assert!(!merge_is_held(&mut w), "no checks, no CI");
+    w.git.checks = Ok(vec![
+        check("gate (windows)", CheckBucket::Fail),
+        check("gate (macos)", CheckBucket::Pass),
+    ]);
+    assert!(merge_is_held(&mut w), "a check fails");
+    w.git.checks = Ok(vec![check("gate", CheckBucket::Pending)]);
+    assert!(merge_is_held(&mut w), "a check runs");
+    w.git.checks = Err("gh is down".to_owned());
+    assert!(merge_is_held(&mut w), "the checks cannot be read");
+    w.git.checks = Ok(vec![
+        check("gate (windows)", CheckBucket::Pass),
+        check("gate (macos)", CheckBucket::Skipped),
+    ]);
+    assert!(!merge_is_held(&mut w), "every check passed");
+    w.git.checks = Ok(vec![check("gate", CheckBucket::Fail)]);
+    let before = w.denies().len();
+    w.pre(
+        "Bash",
+        &json!({ "command": "gh pr create --base epic-1-the-epic --title t" }),
+    );
+    assert_eq!(w.denies().len(), before, "only a merge reads the checks");
 }
 
 #[test]

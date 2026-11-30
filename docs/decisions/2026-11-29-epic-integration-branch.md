@@ -49,7 +49,9 @@ before; `tasks.depends_on` stays the order of ad-hoc tasks.
    while (a) its item has a dependency that is not `done` (failed, lost, cancelled, blocked or still in review), (b) it
    adds a store migration and the epic's migration belongs to another child (point 7), or (c) it is the integration
    child and an important review finding of any task of the epic is unresolved (`open`, `fix-rejected` or `asked`), or
-   another child is open. The refusal names the reason. A failed or cancelled predecessor blocks its own item as today
+   another child is open, or (d) the pull request's checks are failing, running or unreadable
+   (`2026-11-30-epic-stage-checks.md`; no checks at all does not hold). GitHub's `gate required` ruleset covers `master`
+   only; extending it to `epic-*` branches is a repository setting for the user. The refusal names the reason. A failed or cancelled predecessor blocks its own item as today
    (`task_lost`, `dep_cancelled` on waiting dependents), which triggers the epic's re-plan; the re-plan explorer sees the
    children that started early on it in progress, held from merging, and decides whether they are rebased elsewhere or cancelled. The
    rules are in shadow mode like every guard rule until `hooks.enforce`; the tick's `epics` stage backs them with the

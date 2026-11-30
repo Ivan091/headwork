@@ -10,10 +10,11 @@
 use headwork_core::backlog::{
     BacklogActor as A, BacklogDate, BacklogStatus, Block, BlockReason as R, BranchProgress,
     ChildDep, EpicChild, EpicFacts, EpicLimits, EpicStep, GateRun, IntegrationFacts, LinkEffect,
-    MergeFacts, MoveFacts, MoveKind, MoveRefusal, MoveVia, ReplanTrigger, ReturnTo, Start, Target,
-    becomes_integration, branch_section, early_ready, epic_branch_name, epic_step, gate_passed,
-    holds_writes_line, integration_brief, integration_text, merge_hold, transition,
+    MergeChecks, MergeFacts, MoveFacts, MoveKind, MoveRefusal, MoveVia, ReplanTrigger, ReturnTo,
+    Start, Target, becomes_integration, branch_section, early_ready, epic_branch_name, epic_step,
+    gate_passed, holds_writes_line, integration_brief, integration_text, merge_hold, transition,
 };
+use headwork_core::wait::{CheckBucket, CheckFact};
 use proptest::prelude::*;
 
 fn date(text: &str) -> BacklogDate {
@@ -449,6 +450,11 @@ fn the_merge_hold_names_its_reason_in_order() {
         integration: false,
         open_children: 2,
         open_important_findings: 3,
+        checks: MergeChecks::NotRead,
+    };
+    let check = |name: &str, bucket: CheckBucket| CheckFact {
+        name: name.to_owned(),
+        bucket,
     };
     let cases: Vec<(&str, MergeFacts, Option<&str>)> = vec![
         ("nothing holds a part", free.clone(), None),
@@ -526,6 +532,74 @@ fn the_merge_hold_names_its_reason_in_order() {
             None,
         ),
         (
+            "a failing check",
+            MergeFacts {
+                checks: MergeChecks::Read(vec![
+                    check("gate (windows)", CheckBucket::Fail),
+                    check("gate (macos)", CheckBucket::Pass),
+                ]),
+                ..free.clone()
+            },
+            Some("failing checks (gate (windows)): fix them and push"),
+        ),
+        (
+            "a failing check beats a pending one",
+            MergeFacts {
+                checks: MergeChecks::Read(vec![
+                    check("a", CheckBucket::Pending),
+                    check("b", CheckBucket::Fail),
+                ]),
+                ..free.clone()
+            },
+            Some("failing checks (b)"),
+        ),
+        (
+            "a pending check",
+            MergeFacts {
+                checks: MergeChecks::Read(vec![check("gate", CheckBucket::Pending)]),
+                ..free.clone()
+            },
+            Some("still running (gate): wait for them (`gh pr checks --watch`)"),
+        ),
+        (
+            "an unreadable check list",
+            MergeFacts {
+                checks: MergeChecks::Unknown("gh is down".to_owned()),
+                ..free.clone()
+            },
+            Some("could not read the pull request's checks: gh is down"),
+        ),
+        (
+            "passed and skipped checks",
+            MergeFacts {
+                checks: MergeChecks::Read(vec![
+                    check("a", CheckBucket::Pass),
+                    check("b", CheckBucket::Skipped),
+                ]),
+                ..free.clone()
+            },
+            None,
+        ),
+        (
+            "no checks at all",
+            MergeFacts {
+                checks: MergeChecks::Read(Vec::new()),
+                ..free.clone()
+            },
+            None,
+        ),
+        (
+            "the integration child with a failing check",
+            MergeFacts {
+                integration: true,
+                open_important_findings: 0,
+                open_children: 0,
+                checks: MergeChecks::Read(vec![check("gate", CheckBucket::Fail)]),
+                ..free.clone()
+            },
+            Some("failing checks (gate)"),
+        ),
+        (
             "the integration child, free",
             MergeFacts {
                 integration: true,
@@ -578,6 +652,7 @@ fn a_part_brief_branch_section_names_its_base_target_and_early_start() {
     );
     assert!(plain.contains("gh pr create --base epic-7-sand"), "{plain}");
     assert!(plain.contains("one store migration"), "{plain}");
+    assert!(plain.contains("gh pr checks --watch"), "{plain}");
     assert!(!plain.contains("before #"), "{plain}");
     assert!(
         !plain.contains("git merge"),

@@ -1021,7 +1021,12 @@ checked in this order):
 2. it adds a store migration and the epic's migration belongs to another child (never for the integration child, which renumbers
    the epic's one);
 3. it is the integration child and an important review finding of any task of the epic is unresolved (`open`, `fix-rejected` or
-   `asked`), or another child of the epic is open.
+   `asked`), or another child of the epic is open;
+4. the pull request's checks are not green, for a part and the integration child alike: a failing check or a running one holds,
+   naming the checks (wait with `gh pr checks --watch`); a check list that cannot be read holds; a pull request that reports
+   no check at all (a project without CI) does not. The hook reads the checks only at a `gh pr merge`
+   (`docs/decisions/2026-11-30-epic-stage-checks.md`). GitHub's `gate required` ruleset covers `master` only, so extending it
+   to `epic-*` branches is a repository setting for the user.
 
 A failed or cancelled predecessor blocks its own item as before (`task_lost`, `dep_cancelled` on its dependants), which triggers the
 epic's re-plan (section 13). The re-plan explorer sees the children that started early on it in progress, held from merging, and

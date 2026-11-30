@@ -193,8 +193,20 @@ impl Gh {
 }
 
 impl Gh {
-    fn checks(&self, dir: Option<&Path>, pr: &str) -> Result<Vec<CheckInfo>, GitHostError> {
-        let args = ["pr", "checks", pr, "--json", "name,bucket"];
+    /// The checks of pull request `pr` (a number, URL or branch), or of the pull request of the branch checked out in `dir`
+    /// when `pr` is `None`; empty while none has reported.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GitHostError`] when `gh` cannot answer.
+    pub fn checks(
+        &self,
+        dir: Option<&Path>,
+        pr: Option<&str>,
+    ) -> Result<Vec<CheckInfo>, GitHostError> {
+        let mut args = vec!["pr", "checks"];
+        args.extend(pr);
+        args.extend(["--json", "name,bucket"]);
         let shown = args.join(" ");
         let mut command = Command::new(&self.program);
         command.args(args);
@@ -226,11 +238,11 @@ impl GitHost for Gh {
     }
 
     fn pr_checks(&self, dir: &Path, number: i64) -> Result<Vec<CheckInfo>, GitHostError> {
-        self.checks(Some(dir), &number.to_string())
+        self.checks(Some(dir), Some(&number.to_string()))
     }
 
     fn pr_checks_by_url(&self, url: &str) -> Result<Vec<CheckInfo>, GitHostError> {
-        self.checks(None, url)
+        self.checks(None, Some(url))
     }
 }
 

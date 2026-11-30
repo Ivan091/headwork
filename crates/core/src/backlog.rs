@@ -37,7 +37,7 @@ pub use epic::{
     replan_stuck_note, runner_brief, short_slug,
 };
 pub use integration::{
-    BranchProgress, GateRun, INTEGRATION_REVIEW_REASON, IntegrationFacts, MergeFacts,
+    BranchProgress, GateRun, INTEGRATION_REVIEW_REASON, IntegrationFacts, MergeChecks, MergeFacts,
     becomes_integration, branch_section, epic_branch_name, gate_passed, integration_brief,
     integration_text, merge_hold,
 };
