@@ -1112,3 +1112,107 @@ fn the_live_stage_of_an_epic_is_its_other_child_in_progress_but_never_an_explore
         "the item itself is excepted"
     );
 }
+
+fn integrate_plan() -> ItemPlan {
+    ItemPlan {
+        brief: Some("Goal: integrate".to_owned()),
+        task_kind: Some("code".to_owned()),
+        review: Some(1),
+        ..ItemPlan::default()
+    }
+}
+
+fn finished_stage(db: &mut Store, ep: i64) -> i64 {
+    let a = child(db, ep, "A", "code", &[]);
+    let running = BacklogMove::new(
+        Target::InProgress,
+        BacklogActor::Headwork,
+        Actor::Tick,
+        true,
+    );
+    let finish = BacklogMove::new(Target::Done, BacklogActor::Headwork, Actor::Tick, true);
+    db.move_backlog_item(a, &running).unwrap();
+    db.move_backlog_item(a, &finish).unwrap();
+    a
+}
+
+#[test]
+fn integrating_now_is_refused_for_an_epic_not_in_progress() {
+    let (mut db, _config) = store();
+    let ep = shaped(
+        &mut db,
+        "Idle epic",
+        &ItemShape {
+            kind: Some(ItemKind::Epic),
+            ..ItemShape::default()
+        },
+    );
+    let refused = db.integrate_epic_now(
+        ep,
+        (&draft("Integrate epic"), integrate_plan()),
+        &draft("Rest"),
+        Actor::Orchestrator,
+    );
+    assert!(
+        matches!(&refused, Err(StoreError::BacklogAddRefused(why)) if why.contains("in progress")),
+        "{refused:?}"
+    );
+}
+
+#[test]
+fn integrating_now_is_refused_while_an_explorer_of_the_epic_is_live() {
+    let (mut db, config) = store();
+    let ep = epic(&mut db);
+    db.record_epic_branch(ep, "me-sim", "epic-1-the-epic")
+        .unwrap();
+    finished_stage(&mut db, ep);
+    let explorer = started(&mut db, &config, "t-live-explorer");
+    db.set_task_epic(explorer.id, ep, Actor::Tick).unwrap();
+    let refused = db.integrate_epic_now(
+        ep,
+        (&draft("Integrate epic"), integrate_plan()),
+        &draft("Rest"),
+        Actor::Orchestrator,
+    );
+    assert!(
+        matches!(&refused, Err(StoreError::BacklogAddRefused(why)) if why.contains("explorer")),
+        "{refused:?}"
+    );
+}
+
+#[test]
+fn integrating_now_with_no_open_child_ships_without_a_follow_up_and_again_after_a_cancelled_integration_child()
+ {
+    let (mut db, _config) = store();
+    let ep = epic(&mut db);
+    db.record_epic_branch(ep, "me-sim", "epic-1-the-epic")
+        .unwrap();
+    finished_stage(&mut db, ep);
+    let integrate = draft("Integrate epic");
+    let rest = draft("Rest");
+    let first = db
+        .integrate_epic_now(
+            ep,
+            (&integrate, integrate_plan()),
+            &rest,
+            Actor::Orchestrator,
+        )
+        .unwrap();
+    assert!(first.follow_up.is_none(), "no open child to move");
+    assert!(first.moved.is_empty());
+    let cancel = BacklogMove::new(Target::Cancelled, BacklogActor::User, Actor::User, true);
+    db.move_backlog_item(first.integration.id, &cancel).unwrap();
+    let second = db
+        .integrate_epic_now(
+            ep,
+            (&integrate, integrate_plan()),
+            &rest,
+            Actor::Orchestrator,
+        )
+        .unwrap();
+    assert_ne!(second.integration.id, first.integration.id);
+    assert_eq!(
+        db.epic_branch(ep).unwrap().unwrap().integration_item,
+        Some(second.integration.id)
+    );
+}
