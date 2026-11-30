@@ -11,7 +11,9 @@ migration clash, and the second one waited 8.1 h for the first to merge.
   also the line two branches both edit, so a rename after the gate would need a second commit on a green branch and
   would re-run the gate. The check is a script of the same kind as `migration-line.sh`, and costs nothing when there
   is no clash.
-- The second pull request no longer waits: once `origin/master` has the other migration, `--quick` says to renumber and
-  rebase, and the worker does that at once. Before the first merges, nothing can tell, and the one-migration-in-flight
-  rule in grooming (`docs/backlog.md`, "One store migration per epic") still applies.
+- The base comparison fetches `origin/master` first (quietly, best effort) and prints a note, without failing, when the
+  ref is still missing or shares no history. It only sees migrations that already merged; in CI the merged tree holds
+  both files, so the duplicate check catches the clash there. Until the first pull request merges nothing can tell, so
+  only the renumber step becomes immediate; the one-migration-in-flight rule in grooming (`docs/backlog.md`, "One store
+  migration per epic") still applies.
 - Tests: `scripts/test-migration-numbers.sh` (duplicate, gap, unlisted file, bad name, number taken on the base).

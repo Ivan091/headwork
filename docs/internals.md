@@ -213,7 +213,7 @@ it), opens the store writable for the call and runs the `ops::backlog` function 
 answer comes back as a `HeldAnswer` holding the lock guard, whose `respond` sends the response before it releases the
 lock, so an update's restart (a blocking hold) never cuts it. Retry runs `ops::resume_backlog::retry`, admitted by the
 pure core guard `core::backlog::retry_refusal`.
-Store migration numbers (`crates/store/migrations/`) are checked by `scripts/migration-numbers.sh` in `check.sh`: no duplicate or skipped number, the `include_str!` list in `migrate.rs` in step, and no number that `origin/master` already has; the message says what to renumber to (`docs/decisions/2026-11-30-migration-numbers-checked-not-renamed.md`).
+Store migration numbers (`crates/store/migrations/`) are checked by `scripts/migration-numbers.sh` in `check.sh`: no duplicate or skipped number, the `include_str!` list in `migrate.rs` in step, and no number that `origin/master` already has (fetched first; a missing ref only prints a note); the message says what to renumber to (`docs/decisions/2026-11-30-migration-numbers-checked-not-renamed.md`).
 
 Migration notes (`docs/migrations.md`) tell another machine what a change asks of it: one TOML file per note in a repository's
 `migrations/`, read from the remote default branch (`adapters/src/notes.rs`: fetch in batch ssh mode, `git show`, never the working

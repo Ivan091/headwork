@@ -37,26 +37,42 @@ for n in $(printf '%s\n' "${numbers[@]}" | sort -u); do
   expected=$((expected + 1))
 done
 
-listed=$(grep -o 'migrations/[0-9]\{4\}_[a-z0-9_]*\.sql' "$list" | sed 's|migrations/||')
-present=$(cd "$dir" && ls ./*.sql | sed 's|^\./||')
+listed=$(grep -o 'include_str!("[^"]*migrations/[0-9]\{4\}_[a-z0-9_]*\.sql")' "$list" | sed 's|.*migrations/||; s|")$||' || true)
+present=$(cd "$dir" && LC_ALL=C ls ./*.sql | sed 's|^\./||')
 if [[ "$listed" != "$present" ]]; then
   echo "the include_str! list in $list does not match the files in $dir, in order:" >&2
-  diff <(printf '%s\n' "$listed") <(printf '%s\n' "$present") >&2 || true
+  diff <(printf '%s
+' "$listed") <(printf '%s
+' "$present") >&2 || true
   fail=1
 fi
 
-if git rev-parse --verify -q "$base" > /dev/null 2>&1; then
+if [[ "$base" == origin/* ]]; then
+  git fetch -q origin "${base#origin/}" 2> /dev/null || echo "note: could not fetch $base; comparing with the copy already here" >&2
+fi
+
+if ! git rev-parse --verify -q "$base" > /dev/null 2>&1; then
+  echo "note: $base not found, so numbers are not compared with the base branch (fetch it: git fetch origin)" >&2
+elif ! added=$(git diff --name-only --no-renames --diff-filter=A "$base"...HEAD -- "$dir/" 2> /dev/null); then
+  echo "note: no common history with $base, so numbers are not compared with the base branch" >&2
+else
+  top=$(git ls-tree --name-only "$base" -- "$dir/" | sed 's|.*/||' | sort | tail -1)
+  mine=$(printf '%s
+' "${numbers[@]}" | sort | tail -1)
+  next=$((10#${top:0:4}))
+  if ((10#$mine > next)); then next=$((10#$mine)); fi
   while read -r path; do
     [[ -z "$path" ]] && continue
-    n=$(basename "$path"); n=${n:0:4}
+    name=$(basename "$path")
+    n=${name:0:4}
     taken=$(git ls-tree --name-only "$base" -- "$dir/" | grep "/$n"_ || true)
-    if [[ -n "$taken" ]]; then
-      top=$(git ls-tree --name-only "$base" -- "$dir/" | sed 's|.*/||' | sort | tail -1)
+    if [[ -n "$taken" && "$(basename "$taken")" != "$name" ]]; then
+      next=$((next + 1))
       echo "$path takes number $n, which $base already has as $(basename "$taken")" >&2
-      echo "renumber it to $(printf '%04d' $((10#${top:0:4} + 1))) and rebase; do not wait for the other pull request to merge" >&2
+      echo "renumber it to $(printf '%04d' "$next") and rebase; do not wait for the other pull request to merge" >&2
       fail=1
     fi
-  done < <(git diff --name-only --diff-filter=A "$base"...HEAD -- "$dir/" 2> /dev/null || true)
+  done <<< "$added"
 fi
 
 exit "$fail"

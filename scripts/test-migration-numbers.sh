@@ -65,11 +65,40 @@ mkdir -p "$repo/m"
   git commit -q -m other
   git checkout -q feature
 )
-got=0
-(cd "$repo" && bash "$root/scripts/migration-numbers.sh" m migrate.rs master 2> "$dir/err") || got=$?
-if [[ "$got" != 1 ]] || ! grep -q 'renumber it to 0003' "$dir/err"; then
-  echo "migration numbers test failed: number taken on the base (exit $got)" >&2
+run_base() {
+  (cd "$repo" && bash "$root/scripts/migration-numbers.sh" m migrate.rs "$1" 2> "$dir/err") && return 0
+  return 1
+}
+
+if run_base master; then
+  echo "migration numbers test failed: number taken on the base passed" >&2
+  exit 1
+fi
+if ! grep -q 'renumber it to 0003' "$dir/err"; then
+  echo "migration numbers test failed: no renumber hint" >&2
   cat "$dir/err" >&2
   exit 1
 fi
+
+if ! run_base nosuchbase || ! grep -q 'not found' "$dir/err"; then
+  echo "migration numbers test failed: a missing base must warn and pass" >&2
+  exit 1
+fi
+
+(
+  cd "$repo"
+  git checkout -q master
+  git checkout -q -b free
+  : > m/0003_z.sql
+  printf 'include_str!("../migrations/0003_z.sql"),
+' >> migrate.rs
+  git add -A
+  git commit -q -m free
+)
+if ! run_base master; then
+  echo "migration numbers test failed: a free number was refused" >&2
+  cat "$dir/err" >&2
+  exit 1
+fi
+
 echo "migration numbers tests passed"
