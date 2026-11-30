@@ -28,6 +28,7 @@ pub fn digest(store: &Store, config: &Config) -> Result<Digest> {
     Ok(build(&Facts {
         today: store.backlog_today()?,
         asks: store.digest_asks()?,
+        morning: store.digest_morning()?,
         backlog_items,
         notes: store.digest_notes()?,
         prs: store.digest_prs()?,

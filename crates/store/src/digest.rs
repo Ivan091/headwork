@@ -4,7 +4,9 @@
 use std::collections::BTreeMap;
 
 use headwork_core::FindingId;
-use headwork_core::digest::{AskFact, ClosedFact, DecidedFact, FindingFact, NoteFact, PrFact};
+use headwork_core::digest::{
+    AskFact, ClosedFact, DecidedFact, FindingFact, MorningFact, NoteFact, PrFact,
+};
 use rusqlite::params;
 
 use crate::{Store, StoreError};
@@ -42,7 +44,7 @@ impl Store {
         let mut statement = self.conn.prepare(&format!(
             "SELECT a.id, t.project || '-' || t.slug, a.question, {}
              FROM asks a LEFT JOIN tasks t ON t.id = a.task_id
-             WHERE a.state IN ('pending', 'open') AND (t.id IS NULL OR t.state <> 'closed')
+             WHERE a.state IN ('pending', 'open') AND a.batched_at IS NULL AND (t.id IS NULL OR t.state <> 'closed')
              ORDER BY a.id",
             age_of("a.created_at")
         ))?;
@@ -55,6 +57,54 @@ impl Store {
             })
         })?;
         Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// The asks batched for the morning that still wait on the user, oldest first, each with the task's open pull request
+    /// URLs and the newest file its session sent with `SendUserFile` before the ask.
+    ///
+    /// # Errors
+    ///
+    /// Returns a read error.
+    pub fn digest_morning(&self) -> Result<Vec<MorningFact>, StoreError> {
+        let mut statement = self.conn.prepare(&format!(
+            "SELECT a.id, a.kind, t.project || '-' || t.slug, a.question, a.options, {},
+                    (SELECT group_concat(url, char(10)) FROM
+                        (SELECT p.url FROM prs p WHERE p.task_id = a.task_id AND p.state = 'open' ORDER BY p.id)),
+                    (SELECT json_extract(e.data, '$.paths[0]') FROM events e
+                      WHERE e.session_id = a.session_id AND e.type = ?1 AND json_extract(e.data, '$.tool') = 'SendUserFile'
+                        AND json_extract(e.data, '$.paths[0]') IS NOT NULL AND e.at <= a.created_at
+                      ORDER BY e.id DESC LIMIT 1)
+             FROM asks a LEFT JOIN tasks t ON t.id = a.task_id
+             WHERE a.state IN ('pending', 'open') AND a.batched_at IS NOT NULL AND (t.id IS NULL OR t.state <> 'closed')
+             ORDER BY a.id",
+            age_of("a.created_at")
+        ))?;
+        let rows = statement.query_map(params![crate::EVENT_TOOL], |row| {
+            Ok((
+                MorningFact {
+                    id: row.get(0)?,
+                    kind: row.get(1)?,
+                    task: row.get(2)?,
+                    question: row.get(3)?,
+                    options: Vec::new(),
+                    urls: Vec::new(),
+                    preview: row.get(7)?,
+                    waiting_s: seconds(row.get(5)?),
+                },
+                row.get::<_, String>(4)?,
+                row.get::<_, Option<String>>(6)?,
+            ))
+        })?;
+        let mut facts = Vec::new();
+        for row in rows {
+            let (mut fact, options, urls) = row?;
+            fact.options = serde_json::from_str(&options)?;
+            fact.urls = urls
+                .map(|urls| urls.lines().map(str::to_owned).collect())
+                .unwrap_or_default();
+            facts.push(fact);
+        }
+        Ok(facts)
     }
 
     /// The tick findings that stand, except pending migration notes, which [`Store::digest_notes`] lists.

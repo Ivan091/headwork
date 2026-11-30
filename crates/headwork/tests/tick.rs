@@ -1985,6 +1985,7 @@ fn open_ask(w: &mut World, task: &Task, session: &str) {
                 task_id: Some(task.id),
                 session_id: Some(session.to_owned()),
                 kind: headwork_core::AskKind::Question,
+                batched: false,
                 question: "Which one?".to_owned(),
                 options: vec!["A".to_owned(), "B".to_owned()],
             },
@@ -2421,6 +2422,7 @@ fn an_ask_of_a_sessions_own_dialog_is_not_answered_by_id() {
                 task_id: Some(task.id),
                 session_id: Some(session.id),
                 kind: headwork_core::AskKind::Question,
+                batched: false,
                 question: "Ship it?".to_owned(),
                 options: vec!["Yes".to_owned(), "No".to_owned()],
             },
@@ -5160,4 +5162,143 @@ fn a_failing_night_runner_stands_as_a_finding_until_a_pass_goes_through() {
             .is_empty(),
         "swept once a pass goes through"
     );
+}
+
+const NIGHT_OVER: &str = "\n[night]\nfrom_hour = 0\nuntil_hour = 0\n";
+
+fn batched_world(extra: &str) -> World {
+    let mut w = world_extra(false, 10, extra);
+    let (task, session) = working(&mut w, "sand");
+    open_ask(&mut w, &task, &session);
+    w.limits.ask_remind = 0;
+    w
+}
+
+fn db(w: &World) -> rusqlite::Connection {
+    rusqlite::Connection::open(w.home.store_path()).unwrap()
+}
+
+fn batch_the_open_asks_at(w: &World, offset: &str) {
+    db(w)
+        .execute(
+            &format!(
+                "UPDATE asks SET batched_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '{offset}') WHERE state = 'open'"
+            ),
+            [],
+        )
+        .unwrap();
+}
+
+fn digest_pushed_at(w: &World, offset: &str) {
+    db(w)
+        .execute(
+            &format!(
+                "INSERT INTO events (at, actor, type, data) VALUES ({}, 'tick', 'digest-pushed', '{{}}')",
+                format_args!("strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '{offset}')")
+            ),
+            [],
+        )
+        .unwrap();
+}
+
+fn reminded(w: &World) -> bool {
+    notified(w, "for your answer: Which one?")
+}
+
+#[test]
+fn a_batched_ask_is_held_while_night_is_active() {
+    let mut w = batched_world(NIGHT_OVER);
+    batch_the_open_asks_at(&w, "-2 days");
+    digest_pushed_at(&w, "-1 day");
+    w.store
+        .set_night_switch(headwork_core::night::NightSwitch::On, 7)
+        .unwrap();
+    run_tick(&mut w);
+    assert_eq!(count(&w, "finding"), 0, "no reminder");
+    assert!(!reminded(&w), "{:?}", w.host.calls());
+}
+
+#[test]
+fn a_batched_ask_is_held_after_night_until_the_digest_that_lists_it_is_pushed() {
+    let hour = Store::open_in_memory().unwrap().local_hour().unwrap();
+    let mut w = batched_world(&format!(
+        "{NIGHT_OVER}
+[digest]
+push_hour = {hour}
+"
+    ));
+    batch_the_open_asks_at(&w, "+1 hour");
+    digest_pushed_at(&w, "0 seconds");
+    run_tick(&mut w);
+    let same_hour = Store::open_in_memory().unwrap().local_hour().unwrap() == hour;
+    if same_hour {
+        assert_eq!(
+            count(&w, "finding"),
+            0,
+            "held: the push was before the batch"
+        );
+        assert!(!reminded(&w), "{:?}", w.host.calls());
+    }
+    digest_pushed_at(&w, "+2 hours");
+    let report = run_tick(&mut w);
+    assert_eq!(
+        rules(&report),
+        [(FindingId::AskStale, Status::Applied)],
+        "released by the later push"
+    );
+    assert!(reminded(&w), "{:?}", w.host.calls());
+}
+
+#[test]
+fn a_batched_ask_is_announced_at_nights_end_when_the_push_hour_is_inside_the_night_window() {
+    let hour = Store::open_in_memory().unwrap().local_hour().unwrap();
+    let from = (hour + 2) % 24;
+    let until = (hour + 3) % 24;
+    let mut w = batched_world(&format!(
+        "
+[night]
+from_hour = {from}
+until_hour = {until}
+[digest]
+push_hour = {from}
+"
+    ));
+    batch_the_open_asks_at(&w, "+1 hour");
+    let report = run_tick(&mut w);
+    assert_eq!(
+        rules(&report),
+        [(FindingId::AskStale, Status::Applied)],
+        "reminded"
+    );
+    assert!(reminded(&w), "{:?}", w.host.calls());
+}
+
+#[test]
+fn a_batched_ask_is_announced_at_once_when_night_is_switched_off_by_hand() {
+    let mut w = batched_world("");
+    batch_the_open_asks_at(&w, "+1 hour");
+    digest_pushed_at(&w, "0 seconds");
+    w.store
+        .set_night_switch(headwork_core::night::NightSwitch::Off, 7)
+        .unwrap();
+    let report = run_tick(&mut w);
+    assert_eq!(
+        rules(&report),
+        [(FindingId::AskStale, Status::Applied)],
+        "reminded"
+    );
+    assert!(reminded(&w), "{:?}", w.host.calls());
+}
+
+#[test]
+fn a_batched_ask_is_announced_after_night_when_the_digest_push_is_off() {
+    let mut w = batched_world(&format!("{NIGHT_OVER}\n[digest]\npush = false\n"));
+    batch_the_open_asks_at(&w, "+1 hour");
+    let report = run_tick(&mut w);
+    assert_eq!(
+        rules(&report),
+        [(FindingId::AskStale, Status::Applied)],
+        "reminded"
+    );
+    assert!(reminded(&w), "{:?}", w.host.calls());
 }

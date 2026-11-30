@@ -340,6 +340,7 @@ fn populate(store: &mut Store, config: &Config) -> (Task, Task) {
                 task_id: Some(lead.id),
                 session_id: Some("lead".to_owned()),
                 kind: AskKind::Question,
+                batched: false,
                 question: "Which scope should the dashboard take?".to_owned(),
                 options: vec!["a".to_owned(), "b".to_owned()],
             },

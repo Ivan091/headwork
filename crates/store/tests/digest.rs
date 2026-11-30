@@ -108,6 +108,7 @@ fn asks_wait_with_their_task_and_age() {
                     task_id,
                     session_id: None,
                     kind: AskKind::Question,
+                    batched: false,
                     question: question.to_owned(),
                     options: vec!["yes".to_owned()],
                 },

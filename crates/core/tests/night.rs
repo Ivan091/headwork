@@ -2,7 +2,10 @@
 //! an item's night approval.
 
 use headwork_core::backlog::MoveKind;
-use headwork_core::night::{NightSwitch, ends_night_approval, night_active};
+use headwork_core::guard::ask::is_review_header;
+use headwork_core::night::{
+    NightPhase, NightSwitch, batch_released, batches_ask, ends_night_approval, night_active,
+};
 
 #[test]
 fn the_window_and_the_switch_decide_whether_night_is_on() {
@@ -64,4 +67,58 @@ fn only_an_end_a_return_to_the_backlog_or_a_new_analysis_ends_the_approval() {
     for (kind, expected) in cases {
         assert_eq!(ends_night_approval(kind), expected, "{kind:?}");
     }
+}
+
+#[test]
+fn only_a_review_ask_at_night_is_batched() {
+    let cases = [
+        ("Review", true, true),
+        ("review", true, true),
+        (" Review ", true, true),
+        ("Review", false, false),
+        ("Close", true, false),
+        ("Question", true, false),
+        ("", true, false),
+        ("Reviews", true, false),
+    ];
+    for (header, night, expected) in cases {
+        assert_eq!(
+            batches_ask(header, night),
+            expected,
+            "header {header:?}, night {night}"
+        );
+    }
+}
+
+#[test]
+fn a_batched_asks_reminder_is_released_by_one_rule() {
+    use NightPhase::{Active, Over, SwitchedOff};
+    let cases = [
+        (Active, Some(9), false, 3, 22, 7, false),
+        (Active, Some(9), true, 3, 22, 7, false),
+        (Active, None, false, 3, 22, 7, false),
+        (Over, Some(9), false, 8, 0, 7, false),
+        (Over, Some(9), false, 9, 0, 7, false),
+        (Over, Some(9), false, 10, 0, 7, true),
+        (Over, Some(9), true, 8, 0, 7, true),
+        (Over, Some(23), false, 7, 22, 7, true),
+        (Over, None, false, 7, 22, 7, true),
+        (Over, Some(6), false, 7, 0, 7, true),
+        (SwitchedOff, Some(9), false, 3, 0, 7, true),
+        (SwitchedOff, None, false, 3, 0, 7, true),
+    ];
+    for (night, push, pushed, hour, from, until, expected) in cases {
+        assert_eq!(
+            batch_released(night, push, pushed, hour, from, until),
+            expected,
+            "{night:?}, push {push:?}, pushed since {pushed}, hour {hour}, night {from}..{until}"
+        );
+    }
+}
+
+#[test]
+fn the_review_header_ignores_case_and_padding_only() {
+    assert!(is_review_header(" REVIEW "), "padded");
+    assert!(!is_review_header("Reviews"), "longer");
+    assert!(!is_review_header(""), "empty");
 }

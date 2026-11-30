@@ -219,3 +219,51 @@ fn a_push_hour_not_reached_sends_nothing() {
     let pushed = digest::push_due(&store, &config, Actor::Tick, |_| ()).unwrap();
     assert_eq!(pushed.is_some(), reached, "only from the hour on");
 }
+
+#[test]
+fn a_batched_review_shows_under_morning_review_above_the_plain_asks_and_in_the_json() {
+    let m = Machine::new("");
+    let mut store = m.store();
+    let ask = |question: &str, kind| headwork_store::NewAsk {
+        task_id: None,
+        session_id: None,
+        kind,
+        batched: false,
+        question: question.to_owned(),
+        options: vec![
+            "Good, merge it (Recommended)".to_owned(),
+            "Drop it".to_owned(),
+        ],
+    };
+    let plain = store
+        .open_ask(
+            &ask("Which colour?", headwork_core::AskKind::Question),
+            Actor::Hook,
+        )
+        .unwrap();
+    let review = store
+        .open_ask(
+            &headwork_store::NewAsk {
+                batched: true,
+                ..ask("Ship the button?", headwork_core::AskKind::Review)
+            },
+            Actor::Hook,
+        )
+        .unwrap();
+    drop(store);
+    let digest = m.ok(&["digest"]);
+    assert!(
+        digest.starts_with(&format!(
+            concat!(
+                "Morning review (1)\n- review {} orchestrator: Ship the button?; no pull request; preview none sent; ",
+                "on Good: merge it (waiting 0m)\nNeeds you\n- ask {} orchestrator: Which colour?"
+            ),
+            review.0, plain.0
+        )),
+        "{digest}"
+    );
+    assert_eq!(digest.matches("Ship the button?").count(), 1, "not twice");
+    let json = m.ok(&["digest", "--json"]);
+    assert!(json.contains("\"morning_total\": 1"), "{json}");
+    assert!(json.contains("Ship the button?"), "{json}");
+}

@@ -3383,6 +3383,7 @@ fn a_leads_board_and_inbox_show_only_the_lead_and_its_parts() {
                 task_id: Some(other.id),
                 session_id: None,
                 kind: headwork_core::AskKind::Tool,
+                batched: false,
                 question: "Other?".to_owned(),
                 options: vec!["1".to_owned(), "2".to_owned()],
             },
@@ -3526,6 +3527,7 @@ fn a_lead_hears_on_its_next_prompt_which_part_waits_for_the_user() {
         task_id: Some(part.id),
         session_id: None,
         kind: headwork_core::AskKind::Review,
+        batched: false,
         question: "Ship it?".to_owned(),
         options: vec!["Ship it".to_owned(), "Drop it".to_owned()],
     };
@@ -6630,4 +6632,190 @@ fn the_integration_child_s_review_diffs_against_the_default_branch_and_a_part_s_
     assert_eq!(base, master, "the whole epic is under review");
     let (base, _, epic_tip) = review_base_of_an_epic_task(false);
     assert_eq!(base, epic_tip, "a part is reviewed against its base");
+}
+
+fn denied_rules(w: &World) -> Vec<String> {
+    w.denies().into_iter().map(|(_, rule)| rule).collect()
+}
+
+#[test]
+fn a_review_ask_at_night_is_batched_and_needs_no_push() {
+    let mut w = world("enforce = true", false);
+    w.start();
+    w.store
+        .set_night_switch(headwork_core::night::NightSwitch::On, 7)
+        .unwrap();
+    w.post("SendUserFile", &json!({}));
+    let reply = w.pre(
+        "AskUserQuestion",
+        &ask_input(&["Good, merge (Recommended)", "Drop it"], "Review"),
+    );
+    assert_eq!(reply.exit, 0, "allowed without a push");
+    assert!(denied_rules(&w).is_empty(), "{:?}", denied_rules(&w));
+    let ask = w.store.open_ask_of(&w.session).unwrap().unwrap();
+    assert!(w.store.ask_batched(ask).unwrap(), "batched");
+}
+
+#[test]
+fn a_review_ask_by_day_is_not_batched_and_needs_its_push() {
+    let mut w = world("enforce = true", false);
+    w.start();
+    w.store
+        .set_night_switch(headwork_core::night::NightSwitch::Off, 7)
+        .unwrap();
+    w.post("SendUserFile", &json!({}));
+    let options = ask_input(&["Good, merge (Recommended)", "Drop it"], "Review");
+    assert_eq!(w.pre("AskUserQuestion", &options).exit, 2, "no push first");
+    assert_eq!(denied_rules(&w), ["ask-push"], "the rule");
+    w.post("PushNotification", &json!({}));
+    assert_eq!(w.pre("AskUserQuestion", &options).exit, 0, "after the push");
+    let ask = w.store.open_ask_of(&w.session).unwrap().unwrap();
+    assert!(!w.store.ask_batched(ask).unwrap(), "not batched");
+}
+
+#[test]
+fn a_question_at_night_is_not_batched_and_still_needs_its_push() {
+    let mut w = world("enforce = true", false);
+    w.start();
+    w.store
+        .set_night_switch(headwork_core::night::NightSwitch::On, 7)
+        .unwrap();
+    let options = ask_input(&["Ship it (Recommended)", "Drop it"], "Ship");
+    assert_eq!(w.pre("AskUserQuestion", &options).exit, 2, "no push first");
+    assert_eq!(denied_rules(&w), ["ask-push"], "the rule");
+    w.post("PushNotification", &json!({}));
+    assert_eq!(w.pre("AskUserQuestion", &options).exit, 0, "after the push");
+    let ask = w.store.open_ask_of(&w.session).unwrap().unwrap();
+    assert!(!w.store.ask_batched(ask).unwrap(), "not batched");
+}
+
+#[test]
+fn the_send_user_file_event_keeps_the_paths_sent() {
+    let mut w = world("", false);
+    w.start();
+    let input = json!({
+        "tool_name": "SendUserFile",
+        "tool_input": { "file_path": "/tmp/preview.png" },
+        "tool_response": {}
+    });
+    w.hook(HookEvent::PostToolUse, &input);
+    let sent = w
+        .events()
+        .into_iter()
+        .find(|event| event.kind == "tool-used" && event.data["tool"] == "SendUserFile")
+        .unwrap();
+    assert_eq!(sent.data["paths"], json!(["/tmp/preview.png"]), "{sent:?}");
+}
+
+fn two_questions(first: &str, second: &str) -> Value {
+    let options = json!([
+        { "label": "Good, merge (Recommended)", "description": "d" },
+        { "label": "Drop it", "description": "d" }
+    ]);
+    json!({ "questions": [
+        { "question": "First?", "header": first, "options": options, "multiSelect": false },
+        { "question": "Second?", "header": second, "options": options, "multiSelect": false }
+    ] })
+}
+
+fn opened_ask_event(w: &World) -> Value {
+    w.events()
+        .into_iter()
+        .rev()
+        .find(|event| event.kind == "ask-opened")
+        .unwrap()
+        .data
+}
+
+#[test]
+fn an_ask_whose_first_question_is_not_a_review_is_not_batched_at_night() {
+    let mut w = world("enforce = true", false);
+    w.start();
+    w.store
+        .set_night_switch(headwork_core::night::NightSwitch::On, 7)
+        .unwrap();
+    w.post("SendUserFile", &json!({}));
+    let input = two_questions("Ship", "Review");
+    assert_eq!(w.pre("AskUserQuestion", &input).exit, 2, "no push first");
+    assert_eq!(denied_rules(&w), ["ask-push"], "the rule");
+    w.post("PushNotification", &json!({}));
+    assert_eq!(w.pre("AskUserQuestion", &input).exit, 0, "after the push");
+    let ask = w.store.open_ask_of(&w.session).unwrap().unwrap();
+    assert!(!w.store.ask_batched(ask).unwrap(), "not batched");
+    let data = opened_ask_event(&w);
+    assert_eq!(data["kind"], "question", "{data}");
+    assert!(data.get("batched").is_none(), "{data}");
+}
+
+#[test]
+fn an_ask_whose_first_question_is_a_review_is_batched_at_night_with_the_review_kind() {
+    let mut w = world("enforce = true", false);
+    w.start();
+    w.store
+        .set_night_switch(headwork_core::night::NightSwitch::On, 7)
+        .unwrap();
+    w.post("SendUserFile", &json!({}));
+    let reply = w.pre("AskUserQuestion", &two_questions("Review", "Other"));
+    assert_eq!(reply.exit, 0, "allowed without a push");
+    let ask = w.store.open_ask_of(&w.session).unwrap().unwrap();
+    assert!(w.store.ask_batched(ask).unwrap(), "batched");
+    let data = opened_ask_event(&w);
+    assert_eq!(data["kind"], "review", "{data}");
+    assert_eq!(data["batched"], true, "{data}");
+}
+
+#[test]
+fn the_review_file_is_demanded_for_a_first_question_review_only() {
+    let mut w = world("enforce = true", false);
+    w.start();
+    w.store
+        .set_night_switch(headwork_core::night::NightSwitch::Off, 7)
+        .unwrap();
+    w.post("PushNotification", &json!({}));
+    let second = two_questions("Ship", "Review");
+    assert_eq!(w.pre("AskUserQuestion", &second).exit, 0, "no file needed");
+    assert!(denied_rules(&w).is_empty(), "{:?}", denied_rules(&w));
+    let first = two_questions("Review", "Other");
+    assert_eq!(w.pre("AskUserQuestion", &first).exit, 2, "no file sent");
+    assert_eq!(denied_rules(&w), ["ask-review-file"], "the rule");
+}
+
+#[test]
+fn the_send_user_file_event_drops_unsafe_characters_from_the_paths() {
+    let mut w = world("", false);
+    w.start();
+    let input = json!({
+        "tool_name": "SendUserFile",
+        "tool_input": { "file_paths": ["/tmp/\u{202E}a\u{200B}.png", "\u{2028}"] },
+        "tool_response": {}
+    });
+    w.hook(HookEvent::PostToolUse, &input);
+    let sent = w
+        .events()
+        .into_iter()
+        .find(|event| event.kind == "tool-used" && event.data["tool"] == "SendUserFile")
+        .unwrap();
+    assert_eq!(sent.data["paths"], json!(["/tmp/a.png"]), "{sent:?}");
+}
+
+#[test]
+fn the_send_user_file_event_caps_the_paths_it_keeps() {
+    let mut w = world("", false);
+    w.start();
+    let many: Vec<String> = (0..20).map(|n| format!("/tmp/{n}.png")).collect();
+    let long = "x".repeat(2000);
+    let input = json!({
+        "tool_name": "SendUserFile",
+        "tool_input": { "file_paths": many, "path": long },
+        "tool_response": {}
+    });
+    w.hook(HookEvent::PostToolUse, &input);
+    let sent = w
+        .events()
+        .into_iter()
+        .find(|event| event.kind == "tool-used" && event.data["tool"] == "SendUserFile")
+        .unwrap();
+    let paths = sent.data["paths"].as_array().unwrap();
+    assert_eq!(paths.len(), 8, "a few paths");
+    assert_eq!(paths[0].as_str().unwrap().len(), 512, "capped");
 }

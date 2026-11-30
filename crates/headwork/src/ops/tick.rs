@@ -2184,9 +2184,27 @@ impl<'b> Run<'_, 'b> {
     fn asks(&mut self) -> Result<()> {
         let actor = self.actor();
         self.store.supersede_asks_of_closed(actor)?;
+        let config = self.env().config;
+        let push_hour = config.digest.push.then_some(config.digest.push_hour);
+        let night = super::night::status(self.store, config).ok();
         for ask in self.store.overdue_asks(self.limits.ask_remind)? {
             if !watch::ask_due(ask.age_s, ask.since_notified_s, &self.limits) {
                 continue;
+            }
+            if let Some(batched) = ask.batched {
+                let released = night.as_ref().is_some_and(|night| {
+                    headwork_core::night::batch_released(
+                        night.phase(),
+                        push_hour,
+                        batched.digest_pushed,
+                        night.local_hour,
+                        night.from_hour,
+                        night.until_hour,
+                    )
+                });
+                if !released {
+                    continue;
+                }
             }
             let who = match ask.task_id {
                 Some(id) => self.name(id)?,

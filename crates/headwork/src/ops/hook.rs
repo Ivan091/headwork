@@ -15,6 +15,7 @@ use headwork_adapters::host::{Choice, SurfaceId, TerminalHost};
 use headwork_core::config::{
     Delivery, EXPLORE_KIND, ProjectConfig, PushMode, REVIEW_KIND, WorktreeCommand,
 };
+use headwork_core::guard::ask::is_review_header;
 use headwork_core::guard::ask::{AskFacts, Precondition, Question, check_ask};
 use headwork_core::guard::grants::brief_grants;
 use headwork_core::guard::stop::{StopFacts, check_stop};
@@ -24,6 +25,7 @@ use headwork_core::guard::{
 };
 use headwork_core::lifecycle::{SessionFacts, Trigger};
 use headwork_core::names::kept_text;
+use headwork_core::night::batches_ask;
 use headwork_core::review::{ParsedCommand, parse_command};
 use headwork_core::{
     Actor, AskKind, Config, PermissionMode, ReviewState, Role, RuleId, SessionState, TaskState,
@@ -1060,6 +1062,11 @@ fn ask_decision(store: &Store, call: &Call<'_>, tool_input: &Value) -> Result<De
         Some(_) | None => Precondition::NotRequired,
     };
     let parsed = questions(tool_input);
+    let push = if batches(store, call, &parsed)? {
+        Precondition::NotRequired
+    } else {
+        push
+    };
     let questions: Vec<Question<'_>> = parsed
         .iter()
         .map(|(_, header, options)| Question {
@@ -1077,12 +1084,31 @@ fn ask_decision(store: &Store, call: &Call<'_>, tool_input: &Value) -> Result<De
     ))
 }
 
+/// Whether the ask is batched for the morning: its first question, the one that gives the stored kind, is a `Review` one
+/// and night is on ([`headwork_core::night::batches_ask`]); the night window and switch are the ones `headwork night`
+/// reads, and are read only for such an ask.
+fn batches(
+    store: &Store,
+    call: &Call<'_>,
+    parsed: &[(String, String, Vec<String>)],
+) -> Result<bool> {
+    let Some((_, header, _)) = parsed.first() else {
+        return Ok(false);
+    };
+    if !is_review_header(header) {
+        return Ok(false);
+    }
+    let night_on = super::night::status(store, call.env.config)?.active;
+    Ok(batches_ask(header, night_on))
+}
+
 fn open_ask(store: &mut Store, call: &Call<'_>, tool_input: &Value) -> Result<()> {
     let parsed = questions(tool_input);
     let Some((question, header, options)) = parsed.first() else {
         return Ok(());
     };
-    let kind = if header.trim().eq_ignore_ascii_case("review") {
+    let batched = batches(store, call, &parsed)?;
+    let kind = if is_review_header(header) {
         AskKind::Review
     } else {
         AskKind::Question
@@ -1093,6 +1119,7 @@ fn open_ask(store: &mut Store, call: &Call<'_>, tool_input: &Value) -> Result<()
             task_id: call.session.task_id,
             session_id: Some(call.session.id.clone()),
             kind,
+            batched,
             question: question.clone(),
             options: options.clone(),
         },
@@ -1148,6 +1175,9 @@ const ADDRESS_CHARS: usize = 120;
 /// and the sender's short summary (never the message body), kept by [`kept_text`], which the agent graph draws as a
 /// message edge.
 fn tool_used(tool: &str, input: Option<&Value>) -> Value {
+    if tool == "SendUserFile" {
+        return json!({ "tool": tool, "paths": sent_paths(input) });
+    }
     if tool != "SendMessage" {
         return json!({ "tool": tool });
     }
@@ -1161,6 +1191,37 @@ fn tool_used(tool: &str, input: Option<&Value>) -> Value {
         "to": field("to").and_then(|to| kept_text(to, ADDRESS_CHARS)),
         "summary": field("summary").and_then(|summary| kept_text(summary, SUMMARY_CHARS)),
     })
+}
+
+/// The input fields `SendUserFile` may name a file in: a path, or a list of paths or of objects holding one.
+const FILE_KEYS: [&str; 6] = ["file_path", "path", "file", "file_paths", "paths", "files"];
+
+/// The most file paths a `SendUserFile` event keeps, and the longest path kept, in characters.
+const MAX_SENT_PATHS: usize = 8;
+const MAX_SENT_PATH_CHARS: usize = 512;
+
+/// The file paths in a `SendUserFile` tool input, in order, at most [`MAX_SENT_PATHS`] of at most
+/// [`MAX_SENT_PATH_CHARS`] characters each.
+fn sent_paths(input: Option<&Value>) -> Vec<String> {
+    let mut paths = Vec::new();
+    for key in FILE_KEYS {
+        match input.and_then(|input| input.get(key)) {
+            Some(Value::String(path)) => paths.push(path.as_str()),
+            Some(Value::Array(items)) => paths.extend(items.iter().filter_map(|item| {
+                item.as_str().or_else(|| {
+                    FILE_KEYS
+                        .iter()
+                        .find_map(|key| item.get(key).and_then(Value::as_str))
+                })
+            })),
+            Some(_) | None => {}
+        }
+    }
+    paths
+        .into_iter()
+        .filter_map(|path| kept_text(path, MAX_SENT_PATH_CHARS))
+        .take(MAX_SENT_PATHS)
+        .collect()
 }
 
 /// The event a worker's `PreToolUse` leaves for a Bash line with `git worktree add`: the folders the line aims at that
