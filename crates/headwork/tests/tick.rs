@@ -1642,6 +1642,38 @@ fn a_prompt_or_a_tool_after_a_stuck_finding_clears_it() {
     }
 }
 
+#[test]
+fn a_held_stuck_finding_is_told_again_on_schedule() {
+    let mut w = world();
+    w.limits.stuck_after = 0;
+    let (_, session) = working(&mut w, "sand");
+    let surface = stuck_surface(&w, &session);
+    run_tick(&mut w);
+    run_tick(&mut w);
+    assert_eq!(told(&w, "looks stuck"), 1, "told once");
+    age_findings(&w, 7);
+    w.host.set_screen(&surface, "a timer line changed");
+    run_tick(&mut w);
+    assert_eq!(told(&w, "looks stuck"), 2, "{:?}", w.host.calls());
+    assert!(notified(&w, "Still open: "), "{:?}", w.host.calls());
+}
+
+#[test]
+fn a_held_stuck_finding_gives_way_to_a_new_cause() {
+    let mut w = world();
+    w.limits.stuck_after = 0;
+    let (task, session) = working(&mut w, "sand");
+    let surface = stuck_surface(&w, &session);
+    run_tick(&mut w);
+    run_tick(&mut w);
+    open_ask(&mut w, &task, &session);
+    w.host.set_screen(&surface, "a timer line changed");
+    run_tick(&mut w);
+    let keys = w.store.open_finding_keys(FindingId::Stuck).unwrap();
+    assert_eq!(keys.len(), 1, "{keys:?}");
+    assert!(keys[0].ends_with(":open-ask"), "{keys:?}");
+}
+
 fn idle_marked(w: &World, session: &str) -> bool {
     w.store.session_idle_marked(session).unwrap()
 }
