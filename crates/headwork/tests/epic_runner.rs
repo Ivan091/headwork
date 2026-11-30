@@ -13,6 +13,7 @@ use std::process::Command;
 use headwork::home::Home;
 use headwork::ops::Env;
 use headwork::ops::mcp::{Identity, Server};
+use headwork::ops::spawn::SpawnRequest;
 use headwork::ops::spawn::{Outcome, Pumped, pump};
 use headwork_adapters::git::FakeGit;
 use headwork_adapters::host::fake::FakeHost;
@@ -635,7 +636,7 @@ fn a_stale_claim_is_linked_to_its_task_or_blocked_as_never_linked() {
         exe: Path::new(EXE),
         actor: Actor::Tick,
     };
-    let request = headwork::ops::spawn::SpawnRequest {
+    let request = SpawnRequest {
         base: None,
         request: headwork_core::TaskRequest {
             project: headwork_core::ProjectName::new("demo").unwrap(),
@@ -1019,7 +1020,7 @@ fn reconcile_links_only_a_task_with_the_runner_s_own_name() {
         exe: Path::new(EXE),
         actor: Actor::Tick,
     };
-    let request = headwork::ops::spawn::SpawnRequest {
+    let request = SpawnRequest {
         base: None,
         request: headwork_core::TaskRequest {
             project: headwork_core::ProjectName::new("demo").unwrap(),
@@ -1814,4 +1815,149 @@ fn a_part_whose_outside_dependency_waits_in_an_unmerged_epic_is_skipped_once_unt
     rig.store.move_backlog_item(other, &finish).unwrap();
     rig.pump();
     assert_eq!(rig.status(part), BacklogStatus::InProgress);
+}
+
+impl World {
+    fn hand_spawn(
+        &mut self,
+        item: i64,
+        slug: &str,
+        after: Option<TaskId>,
+    ) -> anyhow::Result<headwork::ops::backlog::LinkedSpawn> {
+        let brief = self.dir.path().join(format!("{slug}-brief.md"));
+        std::fs::write(
+            &brief,
+            format!(
+                "Goal: {slug}
+
+Done when tests pass.
+"
+            ),
+        )?;
+        let request = SpawnRequest {
+            base: None,
+            request: headwork_core::TaskRequest {
+                project: headwork_core::ProjectName::new("demo")?,
+                slug: headwork_core::Slug::new(slug)?,
+                kind: "task".to_owned(),
+                model: Some(headwork_core::Model::Haiku),
+                effort: None,
+                in_main: false,
+                keep: false,
+                close: headwork_core::CloseMode::Confirm,
+                review: None,
+                decision: None,
+            },
+            brief: &brief,
+            depends_on: after,
+            permission_mode: headwork_core::PermissionMode::Auto,
+            allow_ask: &[],
+            epic: None,
+        };
+        let env = Env {
+            home: &self.home,
+            config: &self.config,
+            host: &self.host,
+            exe: Path::new(EXE),
+            actor: Actor::Orchestrator,
+        };
+        headwork::ops::backlog::spawn_linked(
+            &mut self.store,
+            &env,
+            &request,
+            Some(item),
+            MoveVia::Spawn,
+        )
+    }
+}
+
+#[test]
+fn a_hand_spawn_of_an_epic_child_records_the_epic_branch_and_the_task_base() {
+    let mut rig = integration_world();
+    let epic = rig.epic("Hand epic");
+    let a = rig.child(epic, "A piece", &[]);
+    assert!(rig.store.epic_branch(epic).unwrap().is_none());
+    let spawned = rig.hand_spawn(a, "hand-a", None).unwrap();
+    assert!(spawned.unlinked.is_none(), "{:?}", spawned.unlinked);
+    let name = headwork_core::backlog::epic_branch_name(epic, "Hand epic");
+    assert_eq!(epic_branch_of(&rig, epic), name);
+    assert!(rig.origin_has(&name));
+    let base = rig.store.task_base(spawned.task.id).unwrap().unwrap();
+    assert_eq!(
+        (base.epic, base.base_branch.as_str(), base.dep_item),
+        (epic, name.as_str(), None)
+    );
+    let brief = World::brief_of(&spawned.task);
+    assert!(brief.contains("Goal: hand-a"), "{brief}");
+    assert!(
+        brief.contains(&format!("gh pr create --base {name}")),
+        "{brief}"
+    );
+    assert_eq!(rig.status(a), BacklogStatus::InProgress);
+    assert_eq!(spawned.task.epic, None, "a part is no explorer");
+}
+
+#[test]
+fn a_hand_spawn_of_a_plain_item_or_of_a_child_of_a_legacy_epic_takes_no_base() {
+    let mut rig = integration_world();
+    let plain = rig.add("Loose", &ItemShape::default());
+    let spawned = rig.hand_spawn(plain, "hand-plain", None).unwrap();
+    assert!(rig.store.task_base(spawned.task.id).unwrap().is_none());
+    assert!(!World::brief_of(&spawned.task).contains("## Branch"));
+    let mut legacy = world();
+    let epic = legacy.epic("Legacy epic");
+    let child = legacy.child(epic, "A piece", &[]);
+    let spawned = legacy.hand_spawn(child, "hand-legacy", None).unwrap();
+    assert!(legacy.store.epic_branch(epic).unwrap().is_none());
+    assert!(legacy.store.task_base(spawned.task.id).unwrap().is_none());
+}
+
+#[test]
+fn a_hand_spawn_of_a_child_with_an_open_dependency_is_refused_and_starts_early_on_a_code_done_one()
+{
+    let mut rig = integration_world();
+    let epic = rig.epic("Order epic");
+    let a = rig.child(epic, "A piece", &[]);
+    let b = rig.child(epic, "B piece", &[a]);
+    assert!(rig.hand_spawn(b, "hand-b", None).is_err());
+    assert!(
+        rig.store.epic_branch(epic).unwrap().is_none(),
+        "nothing was made"
+    );
+    let first = rig.hand_spawn(a, "hand-a", None).unwrap();
+    assert!(
+        rig.hand_spawn(b, "hand-b", None).is_err(),
+        "a is not in review"
+    );
+    rig.push_branch(first.task.slug().as_str());
+    rig.in_review_with_pr(&first.task, 1);
+    let early = rig.hand_spawn(b, "hand-b", None).unwrap();
+    let base = rig.store.task_base(early.task.id).unwrap().unwrap();
+    assert_eq!(base.base_branch, first.task.slug().as_str());
+    assert_eq!(base.dep_item, Some(a));
+    assert!(World::brief_of(&early.task).contains(&format!("before #{a}'s review ended")));
+    assert_eq!(rig.status(b), BacklogStatus::InProgress);
+}
+
+#[test]
+fn spawn_after_a_task_of_the_same_integration_epic_is_refused_with_a_hint() {
+    let mut rig = integration_world();
+    let epic = rig.epic("After epic");
+    let a = rig.child(epic, "A piece", &[]);
+    let c = rig.child(epic, "C piece", &[]);
+    let first = rig.hand_spawn(a, "hand-a", None).unwrap();
+    let refusal = rig
+        .hand_spawn(c, "hand-c", Some(first.task.id))
+        .unwrap_err();
+    let text = format!("{refusal:#}");
+    assert!(
+        text.contains("backlog depend") && text.contains(&format!("#{epic}")),
+        "{text}"
+    );
+    assert_eq!(rig.status(c), BacklogStatus::Backlog);
+    let loose = rig.add("Loose", &ItemShape::default());
+    assert!(
+        rig.hand_spawn(loose, "hand-loose", Some(first.task.id))
+            .is_ok()
+    );
 }
