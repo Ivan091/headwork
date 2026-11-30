@@ -51,7 +51,11 @@ Take the ready items (`backlog`, owner agent, analyzed or covered by a plan step
   number of dependencies and stays blocked `depends` until all are done. The task-level `depends_on` is still one task,
   merged, no fan-in. Group work that belongs together in an epic (`backlog_add` with `epic`, children with `parent`):
   the analyzer plans its children and the epic runner starts them as their dependencies finish, so they are not
-  spawned by hand and need no wave of their own.
+  spawned by hand and need no wave of their own. A multi-stage feature always becomes an epic whose children carry
+  `parent_id` (`backlog_add` with `parent`, or `backlog_edit` with `parent` on an item that exists): "epic #N" only in an
+  item's text links nothing, so the stages would not run on the epic's integration branch. The order between the stages
+  is item dependencies, never the task `depends_on` (`spawn --after` between two children of one integration epic is
+  refused).
 - At most one store migration in flight per project (migration numbers collide), outside an integration epic, which holds one for the whole epic (docs/backlog.md, section 16).
 - Sessions are uncapped unless a cap key (`[machine] max_workers`, a project's own) is set; the tick's `many-sessions`
   finding warns past 20 live ones, so keep a wave well under that. CPU and GPU work waits on the `[gates]` slots

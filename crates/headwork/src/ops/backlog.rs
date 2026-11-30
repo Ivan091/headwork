@@ -24,8 +24,8 @@ use serde::Serialize;
 use sha2::{Digest, Sha256};
 
 use super::epic::{
-    DEFAULT_CHILD_KIND, PlannedDefaults, analysis_path, free_slug, planned_request,
-    spawn_with_brief,
+    DEFAULT_CHILD_KIND, PlannedDefaults, analysis_path, free_slug, hand_plan, hand_start,
+    planned_request, shared_integration_epic, spawn_with_brief, write_new,
 };
 use super::refusal::Refusal;
 use super::spawn::{Outcome, Pumped, SpawnRequest, spawn};
@@ -1424,30 +1424,65 @@ pub fn spawn_linked(
     item: Option<i64>,
     via: MoveVia,
 ) -> Result<LinkedSpawn> {
-    let link = |task: Option<TaskId>| BacklogMove {
-        link: task,
-        ..BacklogMove::new(
-            Target::InProgress,
-            backlog_actor(env.actor),
-            env.actor,
-            true,
-        )
-        .with_via(via)
+    let item_row = item.map(|id| store.backlog_item(id)).transpose()?;
+    let plan = match &item_row {
+        Some(row) if request.base.is_none() => hand_plan(store, env, row, &request.request.kind)?,
+        _ => None,
     };
-    if let Some(id) = item {
-        let deps = store.backlog_item(id)?.deps;
-        if request.depends_on.is_some() && !deps.is_empty() {
-            let ids: Vec<String> = deps.iter().map(|dep| format!("#{dep}")).collect();
+    let early = plan.as_ref().is_some_and(|plan| plan.early.is_some());
+    let link = |task: Option<TaskId>| {
+        let (mover, via) = if early {
+            (BacklogActor::Headwork, MoveVia::EarlyStart)
+        } else {
+            (backlog_actor(env.actor), via)
+        };
+        BacklogMove {
+            link: task,
+            ..BacklogMove::new(Target::InProgress, mover, env.actor, true).with_via(via)
+        }
+    };
+    if let (Some(id), Some(row)) = (item, &item_row) {
+        if request.depends_on.is_some() && !row.deps.is_empty() {
+            let ids: Vec<String> = row.deps.iter().map(|dep| format!("#{dep}")).collect();
             return Err(Refusal::guard(format!(
-                "backlog item {id} depends on {}: its order comes from those items, so `--after` (a task dependency) is refused; \
-                 remove the item dependencies or drop `--after`",
+                "backlog item {id} depends on {}: its order comes from those items, so `--after` (a task dependency) \
+                 is refused; remove the item dependencies or drop `--after`",
                 ids.join(", ")
+            ))
+            .into());
+        }
+        if let Some(after) = request.depends_on
+            && let Some(epic) = shared_integration_epic(store, env, row, after)?
+        {
+            return Err(Refusal::guard(format!(
+                "backlog item {id} and the task it would wait for both belong to epic #{epic}, \
+                 which runs on an integration branch: order its children with item dependencies \
+                 (`headwork backlog depend {id} --on <item>`), not `--after`"
             ))
             .into());
         }
         store.check_backlog_move(id, &link(None))?;
     }
-    let (task, pumped) = spawn(store, env, request)?;
+    let hand = match (&plan, &item_row) {
+        (Some(plan), Some(row)) => Some(hand_start(store, env, plan, row)?),
+        _ => None,
+    };
+    let (task, pumped) = match &hand {
+        Some(hand) => {
+            let staged = staged_part_brief(env, request, hand.section.as_deref())?;
+            let based = SpawnRequest {
+                brief: staged.as_deref().unwrap_or(request.brief),
+                base: Some(hand.part.base()),
+                ..request.clone()
+            };
+            let spawned = spawn(store, env, &based);
+            if let Some(file) = &staged {
+                std::fs::remove_file(file).ok();
+            }
+            spawned?
+        }
+        None => spawn(store, env, request)?,
+    };
     let mut unlinked = None;
     match item {
         Some(id) => match store.move_backlog_item(id, &link(Some(TaskId(task.id.0)))) {
@@ -1474,6 +1509,34 @@ pub fn spawn_linked(
         pumped,
         unlinked,
     })
+}
+
+/// The brief of a part started by hand with the `## Branch` section appended, in a file of its own in `<home>/incoming`:
+/// `None` when there is no section to add. The caller removes the file after the spawn.
+fn staged_part_brief(
+    env: &Env<'_>,
+    request: &SpawnRequest<'_>,
+    section: Option<&str>,
+) -> Result<Option<PathBuf>> {
+    let Some(section) = section else {
+        return Ok(None);
+    };
+    let text = std::fs::read_to_string(request.brief)
+        .with_context(|| format!("reading {}", request.brief.display()))?;
+    let incoming = env.home.root().join("incoming");
+    std::fs::create_dir_all(&incoming).context("creating the incoming briefs folder")?;
+    let stem = format!("{}-{}", request.request.project, request.request.slug);
+    write_new(
+        &incoming,
+        &stem,
+        &format!(
+            "{}
+
+{section}",
+            text.trim_end()
+        ),
+    )
+    .map(Some)
 }
 
 /// The item a spawn without `--backlog` gets (decision D1): the brief's goal line as text, owner agent, in progress and

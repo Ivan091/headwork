@@ -39,7 +39,9 @@ count (uncapped unless a cap key is set; `many-sessions` warns past 20), store m
 `gpu` slots held and waited for), plus any live task editing the same files. A conflict gets `depends_on` on that task, or
 the step moves a wave. Order between items is an item dependency (`backlog_depend`), which holds the dependent
 `blocked` `depends` and frees it by itself. An epic is not spawned by hand: the user's start (after the analysis
-review) hands it to the epic runner, which starts its children in dependency order.
+review) hands it to the epic runner, which starts its children in dependency order. A stage started by hand
+(`spawn` with `backlog`) of an epic child takes the same integration branch and base as the runner's start, so link the
+stages first (`backlog_edit` with `parent`) and order them with `backlog_depend`; never chain them with `depends_on`.
 
 ## 4. Spawn and follow through
 
