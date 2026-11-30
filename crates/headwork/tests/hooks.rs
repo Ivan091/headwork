@@ -4213,6 +4213,33 @@ fn review_unfinished(w: &World, part: &Task) -> usize {
 }
 
 #[test]
+fn a_reviewers_first_review_next_logs_one_connection_per_session() {
+    let mut w = world(REVIEWS_TWO_AT_ONCE, false);
+    let part = started_review(&mut w, 1);
+    let me = reviewer(&w, &part);
+    let connections = |w: &World| {
+        w.store
+            .events(EventFilter {
+                task: Some(part.id),
+                limit: 500,
+            })
+            .unwrap()
+            .into_iter()
+            .filter(|event| event.kind == "reviewer-connected")
+            .collect::<Vec<_>>()
+    };
+    assert!(connections(&w).is_empty(), "nothing before the first call");
+    let (is_error, text) = w.tool(me.clone(), "review_next", &json!({}));
+    assert!(!is_error, "{text}");
+    let first = connections(&w);
+    assert_eq!(first.len(), 1, "one event");
+    assert_eq!(first[0].session_id, me.session, "on the session");
+    assert_eq!(first[0].data["session"].as_str(), me.session.as_deref());
+    w.tool(me, "review_next", &json!({}));
+    assert_eq!(connections(&w).len(), 1, "a second call adds none");
+}
+
+#[test]
 fn a_reviewer_lead_waiting_on_its_nodes_may_stop() {
     let mut w = world(REVIEWS_TWO_AT_ONCE, false);
     let part = started_review(&mut w, 1);

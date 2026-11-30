@@ -704,3 +704,105 @@ fn self_exit_is_a_hidden_closer_that_every_build_accepts() {
     let output = headwork(home.path(), &["self-exit", "--task", "1", "--session", "x"]);
     assert!(!output.status.success(), "the closer needs --after");
 }
+
+fn missing_command(home: &Path, session: Option<&str>) -> Output {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_headwork"));
+    command
+        .arg("mcp-missing")
+        .env("HEADWORK_HOME", home)
+        .env("HEADWORK_CLAUDE_JSON", home.join(".claude.json"))
+        .env("HEADWORK_CLAUDE_DIR", home.join(".claude"))
+        .env_remove("HEADWORK_SESSION");
+    if let Some(session) = session {
+        command.env("HEADWORK_SESSION", session);
+    }
+    command.output().unwrap()
+}
+
+#[test]
+fn mcp_missing_needs_a_known_session_and_records_a_failed_probe_on_its_task() {
+    use headwork_core::{
+        Actor, CloseMode, Config, Model, PermissionMode, ProjectName, Role, Slug, TaskRequest,
+        TaskShape,
+    };
+    use headwork_store::{EventFilter, NewSession, NewTask, Store};
+
+    let home = home_with_fixture();
+    let without = missing_command(home.path(), None);
+    assert!(!without.status.success(), "no session");
+    assert!(
+        stderr(&without).contains("HEADWORK_SESSION"),
+        "{}",
+        stderr(&without)
+    );
+    let unknown = missing_command(home.path(), Some("nobody"));
+    assert!(!unknown.status.success(), "unknown session");
+    assert!(stderr(&unknown).contains("nobody"), "{}", stderr(&unknown));
+
+    let config = Config::parse(&fixture("config.toml"), "test").unwrap();
+    let mut store = Store::open(&home.path().join("state.db")).unwrap();
+    store.sync_projects(&config).unwrap();
+    let task = store
+        .create_task(
+            &config,
+            &NewTask {
+                request: TaskRequest {
+                    project: ProjectName::new("me-sim").unwrap(),
+                    slug: Slug::new("probe").unwrap(),
+                    kind: "task".to_owned(),
+                    model: Some(Model::Haiku),
+                    effort: None,
+                    in_main: false,
+                    keep: false,
+                    close: CloseMode::Confirm,
+                    review: None,
+                    decision: None,
+                },
+                brief_path: home.path().join("brief.md").display().to_string(),
+                depends_on: None,
+                permission_mode: PermissionMode::Auto,
+                shape: TaskShape::Lead,
+            },
+            Actor::User,
+        )
+        .unwrap();
+    store
+        .record_session(
+            &NewSession {
+                id: "s-1".to_owned(),
+                task_id: Some(task.id),
+                role: Role::Worker,
+                rc_name: "probe".to_owned(),
+                host: "wmux".to_owned(),
+                host_workspace: None,
+                host_surface: None,
+            },
+            Actor::User,
+        )
+        .unwrap();
+    drop(store);
+
+    let done = missing_command(home.path(), Some("s-1"));
+    assert!(done.status.success(), "{}", stderr(&done));
+    let store = Store::open(&home.path().join("state.db")).unwrap();
+    let probes: Vec<_> = store
+        .events(EventFilter {
+            task: Some(task.id),
+            limit: 100,
+        })
+        .unwrap()
+        .into_iter()
+        .filter(|event| event.kind == "mcp-probe")
+        .collect();
+    assert_eq!(probes.len(), 1, "one event");
+    assert_eq!(
+        probes[0].session_id.as_deref(),
+        Some("s-1"),
+        "on the session"
+    );
+    assert_eq!(probes[0].data["ok"], serde_json::json!(false));
+    assert_eq!(
+        probes[0].data["error"],
+        serde_json::json!("reported missing by the session")
+    );
+}
