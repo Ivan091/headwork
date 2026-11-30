@@ -1199,7 +1199,7 @@ fn integrating_now_with_no_open_child_ships_without_a_follow_up_and_again_after_
         )
         .unwrap();
     assert!(first.follow_up.is_none(), "no open child to move");
-    assert!(first.moved.is_empty());
+    assert_eq!(first.moved, Vec::<i64>::new());
     let cancel = BacklogMove::new(Target::Cancelled, BacklogActor::User, Actor::User, true);
     db.move_backlog_item(first.integration.id, &cancel).unwrap();
     let second = db
