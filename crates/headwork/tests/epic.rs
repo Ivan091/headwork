@@ -2447,3 +2447,19 @@ fn an_explorer_report_without_a_writable_folder_has_no_path_and_no_file() {
     assert_eq!(report_paths(&w, item), [None]);
     assert!(!w.dir.path().join("notes").exists(), "no file anywhere");
 }
+
+#[test]
+fn an_orchestrators_body_only_report_gets_no_default_path_and_no_file() {
+    let mut w = world();
+    w.ok(
+        "backlog_add",
+        &json!({ "project": "demo", "text": "Weigh the cache" }),
+    );
+    let item = w.last_item();
+    let stored = w.ok(
+        "item_output_add",
+        &json!({ "id": item, "kind": "report", "title": "Findings", "body": "# Findings\n" }),
+    );
+    assert!(stored["output"]["path"].is_null(), "{stored}");
+    assert!(!Path::new(&format!("{}/reports", w.notes())).exists());
+}
