@@ -180,7 +180,7 @@ const TOOLS: &[ToolDef] = &[
         name: "item_show",
         description: concat!(
             "One backlog item of any project with its fields, dependencies, children, every task that worked on it, and their ",
-            "pull requests, reviews, asks, recaps and reports. Read only."
+            "pull requests, reviews, asks, recaps, reports and stored outputs. Read only."
         ),
         roles: BOTH,
         schema: || {

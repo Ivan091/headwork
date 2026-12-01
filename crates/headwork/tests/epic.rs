@@ -1874,3 +1874,80 @@ fn backlog_integrate_refuses_an_epic_without_a_branch_and_moves_its_open_childre
     let (is_error, text) = w.tool("backlog_integrate", &json!({}));
     assert!(is_error, "{text}");
 }
+
+#[test]
+fn an_explorers_done_stores_its_report_file_as_a_report_output_on_its_item() {
+    let mut w = world();
+    let notes = w.notes();
+    let path = format!("{notes}/look.md");
+    w.ok(
+        "spawn",
+        &json!({ "project": "demo", "slug": "look", "kind": "explore", "brief": format!("# Goal: Look around\nWrites: {path}\n") }),
+    );
+    let task = w.store.find_task("demo-look").unwrap().unwrap();
+    let item = w.store.backlog_items_of_task(task.id).unwrap()[0].id;
+    std::fs::create_dir_all(&notes).unwrap();
+    std::fs::write(&path, "# Findings\n\nThe cache is cold.\n").unwrap();
+    w.reported("demo-look");
+    let (is_error, text) = w.worker("demo-look", "done", &json!({ "summary": "looked" }));
+    assert!(!is_error, "{text}");
+    let outputs = w.store.item_outputs(item).unwrap();
+    let report = outputs
+        .newest(headwork_core::backlog::OutputKind::Report)
+        .unwrap();
+    assert_eq!(
+        report.body, "# Findings\n\nThe cache is cold.\n",
+        "the body is the file text"
+    );
+    assert_eq!(
+        report.path.as_deref(),
+        Some(path.as_str()),
+        "the path is the report path"
+    );
+    assert_eq!(
+        report.task.as_deref(),
+        Some("demo-look"),
+        "attributed to the explorer"
+    );
+    assert!(
+        w.store.output_export_hash(&path).unwrap().is_some(),
+        "the export hash is recorded"
+    );
+}
+
+#[test]
+fn analysis_finish_stores_the_plan_file_as_a_plan_output() {
+    let mut w = world();
+    w.ok(
+        "backlog_add",
+        &json!({ "project": "demo", "text": "Weigh it" }),
+    );
+    let id = w.last_item();
+    let started = w.ok("backlog_analyze", &json!({ "ids": [id] }));
+    let analyzer = started[0]["spawned"]["task"].as_str().unwrap().to_owned();
+    let finished = w.worker_ok(
+        &analyzer,
+        "analysis_finish",
+        &json!({ "summary": "Small.", "verdict": "reject", "estimate": "S" }),
+    );
+    let path = finished["plan_file"].as_str().unwrap().to_owned();
+    let outputs = w.store.item_outputs(id).unwrap();
+    let plan = outputs
+        .newest(headwork_core::backlog::OutputKind::Plan)
+        .unwrap();
+    assert_eq!(
+        plan.body,
+        std::fs::read_to_string(&path).unwrap(),
+        "the body is the plan file text"
+    );
+    assert_eq!(
+        plan.path.as_deref(),
+        Some(path.as_str()),
+        "the path is the plan file"
+    );
+    assert!(
+        plan.body.contains("Small."),
+        "the summary is in it: {}",
+        plan.body
+    );
+}

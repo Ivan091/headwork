@@ -1190,6 +1190,10 @@ none
     .unwrap();
     let full = dash::answer(&db, &route);
     let body: serde_json::Value = serde_json::from_slice(&full.body).unwrap();
+    assert_eq!(
+        body["plan"]["source"], "file",
+        "no stored plan: read from the file"
+    );
     assert_eq!(body["plan"]["summary"], "Do it.");
     assert_eq!(body["plan"]["verdict"], "single");
     assert_eq!(body["plan"]["estimate"], "S, 1M tokens");
@@ -1270,4 +1274,57 @@ fn the_item_route_serves_the_ticket_page_and_refuses_what_is_not_an_item() {
         get(&format!("/api/items/{id}/analysis")),
         dash::Route::Analysis(_)
     ));
+}
+
+#[test]
+fn a_stored_plan_output_is_served_from_the_store_whatever_the_file_holds() {
+    let mut w = analysis_world();
+    let id = in_review(&mut w, "Plan me");
+    let stored = w
+        .store
+        .add_output(
+            &headwork_store::NewOutput {
+                item_id: id,
+                task_id: None,
+                kind: headwork_core::backlog::OutputKind::Plan,
+                title: "Analysis plan",
+                body: "# Plan me
+
+## Summary
+
+From the store.
+
+## Verdict
+
+single
+",
+                url: None,
+                path: Some("S:/gone/plan.md"),
+                meta: None,
+                created_by: "demo-plan",
+            },
+            Actor::Worker,
+        )
+        .unwrap();
+    let db = w.home.store_path();
+    let get = |url: &str| dash::route("GET", url, Some("127.0.0.1:8740"), 8740);
+    let answer = dash::answer(&db, &get(&format!("/api/items/{id}/analysis")));
+    assert_eq!(
+        answer.status,
+        200,
+        "{}",
+        String::from_utf8_lossy(&answer.body)
+    );
+    let body: serde_json::Value = serde_json::from_slice(&answer.body).unwrap();
+    assert_eq!(body["plan"]["source"], "store", "{body}");
+    assert_eq!(body["plan"]["output"], stored.id, "{body}");
+    assert_eq!(body["plan"]["summary"], "From the store.", "{body}");
+    assert!(body["plan_error"].is_null(), "no error: {body}");
+    let page = dash::answer(&db, &get(&format!("/api/items/{id}")));
+    let page: serde_json::Value = serde_json::from_slice(&page.body).unwrap();
+    assert_eq!(
+        page["outputs"]["current"][0]["id"], stored.id,
+        "the ticket page lists outputs: {page}"
+    );
+    assert_eq!(page["outputs"]["current"][0]["kind"], "plan", "{page}");
 }

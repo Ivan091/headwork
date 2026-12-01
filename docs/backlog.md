@@ -1254,3 +1254,41 @@ newest recap per task and last reports.
 - The MCP tool `item_show {id}`: read only, any item of any project, for the orchestrator and every worker; it returns the
   JSON.
 - The dashboard route `GET /api/items/<id>`: the same JSON, 404 for an unknown item; `/api/items/<id>/analysis` is unchanged.
+
+### Outputs stored on a ticket
+
+What agents produce for an item is stored on it in `item_outputs` (added to migration 0040, the epic's one migration):
+`(id, item_id, task_id, kind, title, body, url, path, meta, created_by, created_at, superseded_by)`. The kind is one word of
+`core::backlog::OutputKind`: `report`, `plan`, `decision`, `preview`, `render`, `note`, `pr_summary`, `review_summary` or
+`link`; a new kind is a new word in code, never a migration. `meta` is a JSON object of free facts. Rows are immutable: a new
+output of the same item and kind with the same `path` (or, without a path, the same title) replaces the current one, which
+gets `superseded_by` and stays in the history. Each store logs `item-output-added`.
+
+The store row is authoritative and a file is its export, as `backlog.md` is the export of the backlog. `output_exports`
+keeps, per path, the hash headwork last wrote. Writing a body to its file does nothing when the file already holds it,
+writes it when the file is missing or holds what headwork wrote last, and copies a file changed by hand to
+`<home>/output-backups/<millis>-<output id>-<file name>` before it overwrites it (`core::backlog::report_export`). headwork
+only exports to paths under `[hooks] brief_writable`; a path elsewhere is kept as a pointer.
+
+Who stores what:
+
+- `analysis_finish` stores the analyzer's whole plan file, after it wrote the fixed headings, as a `plan` output titled
+  `Analysis plan` with the file's path; a re-analysis replaces it.
+- An exploration (a top-level task of kind `explore`) linked to an item stores its report at `done`: the text of the first
+  `Writes:` path of its brief becomes a `report` output titled `Exploration report`, and that body is exported back to the
+  file. A missing or empty file stores nothing; an analyzer's file is its plan and is not stored twice.
+- `item_output_add {kind, title, body | path, url, meta}` stores any output. A worker stores on the item its own task works on
+  (the item linked to it now, else the last one `item_tasks` names) and gives no `id`; the orchestrator names the `id`. A text
+  kind given only a `path` under `[hooks] brief_writable` stores that file's text (at most 512 KiB; elsewhere it is refused) and counts the file as written; `preview`, `render`
+  and `link` only point at their path or URL. A body given with a path under `[hooks] brief_writable` is exported there.
+
+Reading them: `item_output_list {id}` and `headwork backlog output list <id> [--json]` return the current outputs, the
+replaced ones (both newest first) and, for an epic, its children's current outputs. `ItemView` carries the same value as
+`outputs`, so `item_show`, `backlog show` (sections Outputs, Replaced outputs and Children's outputs) and
+`GET /api/items/<id>` include them. `GET /api/items/<id>/analysis` serves the newest stored `plan` (else `report`) output
+with `source: "store"` and reads the analyzer's plan file only when none is stored (`source: "file"`).
+`headwork backlog output add <id> --kind K --title T [--body B | --body-file F] [--path P] [--url U] [--meta JSON]` stores
+one from the CLI.
+
+The guard `explore-no-report` and the worker and explorer rule texts still ask for the `Writes:` file; the switch to reading
+the stored outputs comes later.
