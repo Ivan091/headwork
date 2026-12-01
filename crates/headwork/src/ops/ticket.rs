@@ -88,10 +88,14 @@ fn review_lines(view: &ItemView) -> Vec<String> {
         .iter()
         .map(|review| {
             format!(
-                "#{} {} state={} round={} level={} ({}) findings: {}",
+                "#{} {} state={}{} round={} level={} ({}) findings: {}",
                 review.id,
                 review.flow,
                 review.state,
+                review
+                    .outcome
+                    .as_deref()
+                    .map_or_else(String::new, |outcome| format!(" outcome={outcome}")),
                 review.round,
                 review.level,
                 review.task,

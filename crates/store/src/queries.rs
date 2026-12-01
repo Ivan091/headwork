@@ -1161,6 +1161,7 @@ impl Store {
             "ask-answered",
             &data,
         )?;
+        crate::outputs::record_decision(&tx, id.0, actor)?;
         tx.commit()?;
         Ok(())
     }
