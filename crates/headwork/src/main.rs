@@ -2143,7 +2143,8 @@ fn backlog_command(
     match action {
         BacklogAction::List(filter) => backlog_list_command(store, &filter, out)?,
         BacklogAction::Show { id, json } => {
-            let view = store.item_view(id)?;
+            let mut view = store.item_view(id)?;
+            headwork::ops::outputs::mark_missing(&mut view.outputs);
             if json {
                 json_out(out, &view)?;
             } else {
@@ -2231,7 +2232,8 @@ fn backlog_output_command(
     use headwork::ops::outputs::{self, OutputRequest};
     match action {
         OutputAction::List { id, json } => {
-            let found = store.item_outputs(id)?;
+            let mut found = store.item_outputs(id)?;
+            outputs::mark_missing(&mut found);
             if json {
                 json_out(out, &found)?;
             } else {

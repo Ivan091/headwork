@@ -7836,3 +7836,84 @@ fn a_superseded_ask_records_why_the_user_typed_past_it_or_the_session_asked_agai
         "a typed prompt supersedes the second"
     );
 }
+
+#[test]
+fn a_review_ask_attaches_the_file_it_sent_as_a_preview_once_and_quotes_its_id() {
+    use headwork_core::backlog::{BacklogActor, MoveVia, OutputKind, Target};
+    use headwork_store::{BacklogMove, ItemShape};
+    let mut w = world("", false);
+    w.start();
+    let item = epic_item(&mut w, "Shots", &ItemShape::default());
+    w.store
+        .move_backlog_item(
+            item,
+            &BacklogMove {
+                link: Some(w.task.id),
+                ..BacklogMove::new(
+                    Target::InProgress,
+                    BacklogActor::Orchestrator,
+                    Actor::Orchestrator,
+                    true,
+                )
+                .with_via(MoveVia::Spawn)
+            },
+        )
+        .unwrap();
+    let shot = w.dir.path().join("preview.png");
+    std::fs::write(&shot, b"pixels").unwrap();
+    let path = shot.display().to_string().replace('\\', "/");
+    let sent = json!({
+        "tool_name": "SendUserFile",
+        "tool_input": { "file_path": path },
+        "tool_response": {}
+    });
+    let asked = ask_input(&["Good, merge (Recommended)", "Drop it"], "Review");
+    for round in 0..2 {
+        w.hook(HookEvent::PostToolUse, &sent);
+        assert_eq!(w.pre("AskUserQuestion", &asked).exit, 0, "round {round}");
+    }
+    let outputs = w.store.item_outputs(item).unwrap();
+    assert_eq!(
+        outputs.current.len(),
+        1,
+        "same hash, stored once: {outputs:?}"
+    );
+    assert!(outputs.history.is_empty(), "nothing replaced");
+    let preview = &outputs.current[0];
+    assert_eq!(preview.kind, OutputKind::Preview.as_str());
+    assert_eq!(preview.path.as_deref(), Some(path.as_str()));
+    assert_eq!(preview.meta["size"], 6, "{:?}", preview.meta);
+    let ask = w.store.open_ask_of(&w.session).unwrap().unwrap();
+    let question = w.store.ask(ask).unwrap().unwrap().question;
+    assert!(
+        question.contains(&format!("output #{} on item #{item}", preview.id)),
+        "{question}"
+    );
+}
+
+#[test]
+fn a_review_ask_of_a_task_without_an_item_or_a_question_attaches_nothing() {
+    let mut w = world("", false);
+    w.start();
+    let shot = w.dir.path().join("preview.png");
+    std::fs::write(&shot, b"pixels").unwrap();
+    w.hook(
+        HookEvent::PostToolUse,
+        &json!({
+            "tool_name": "SendUserFile",
+            "tool_input": { "file_path": shot.display().to_string() },
+            "tool_response": {}
+        }),
+    );
+    assert_eq!(
+        w.pre(
+            "AskUserQuestion",
+            &ask_input(&["Good", "Drop it"], "Review")
+        )
+        .exit,
+        0
+    );
+    let ask = w.store.open_ask_of(&w.session).unwrap().unwrap();
+    let question = w.store.ask(ask).unwrap().unwrap().question;
+    assert_eq!(question, "Ship?", "no item, no quote");
+}

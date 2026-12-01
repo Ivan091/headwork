@@ -319,9 +319,12 @@ Outputs on a ticket (`item_outputs` and `output_exports`, both in migration 0040
 `ops/outputs.rs`, `core::backlog::OutputKind`): immutable rows, a new version supersedes the current one of the same item,
 kind and path (or title). `analysis_finish` stores the plan file as a `plan` output, an exploration's `done` stores its
 `Writes:` file as a `report` output and exports it back, and `item_output_add`, `item_output_list` and
-`headwork backlog output add|list` reach them. A body is exported only under `[hooks] brief_writable`, and a hand-edited file
+`headwork backlog output add|list` reach them. A `preview` or `render` records the size, SHA-256 and media type of its file
+in `meta` when it is added and is marked `missing` by the readers when the file is gone (`ops::outputs::file_facts`,
+`mark_missing`); a `Review` ask attaches the file it sent as a `preview` of the task's item
+(`ops::outputs::attach_review_preview`, called from the `AskUserQuestion` hook), deduplicated by hash. A body is exported only under `[hooks] brief_writable`, and a hand-edited file
 is copied to `<home>/output-backups` first. `docs/backlog.md`, section 19, "Outputs stored on a ticket";
-`docs/decisions/2026-12-01-item-outputs.md`.
+`docs/decisions/2026-12-01-item-outputs.md`, `docs/decisions/2026-12-01-preview-outputs-by-path.md`.
 
 ## Pull request facts
 

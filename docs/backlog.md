@@ -1283,8 +1283,29 @@ Who stores what:
   (the single item linked to it now, else the single one `item_tasks` linked it to; with several it names one of them
   as `id`, and an item it never worked on is refused); the orchestrator names any `id`. An export that fails after the row
   is stored comes back as `export_error`. A text
-  kind given only a `path` under `[hooks] brief_writable` stores that file's text (at most 512 KiB; elsewhere it is refused) and counts the file as written; `preview`, `render`
-  and `link` only point at their path or URL. A body given with a path under `[hooks] brief_writable` is exported there.
+  kind given only a `path` under `[hooks] brief_writable` stores that file's text (at most 512 KiB; elsewhere it is refused) and counts the file as written; `link`
+  only points at its path or URL. A body given with a path under `[hooks] brief_writable` is exported there.
+- A `preview` or `render` points at a file by path (see "Previews and renders" below).
+
+#### Previews and renders
+
+Thumbnails, clips, rendered videos and screenshots an agent produces for a ticket are stored as `preview` and `render`
+outputs that reference the file by path; nothing is copied into a folder headwork owns (the user's decision, recorded in
+`docs/decisions/2026-12-01-preview-outputs-by-path.md`).
+
+- `item_output_add {kind: preview|render, path}` (and `headwork backlog output add`) checks that the path is an existing file
+  and records, byte for byte, `size`, `sha256` and `media_type` (from the extension; absent for an extension the dashboard
+  does not serve) in `meta`, next to any `meta` the caller gave. A missing path is refused. Re-adding the same path replaces
+  the current row as for any output.
+- A `Review` ask opened by a task that works on exactly one item attaches the file the session last sent with
+  `SendUserFile` (within `[hooks] file_window_secs`) as a `preview` output titled `Review preview`, made by the hook, and the
+  stored question ends with `(preview: output #<id> on item #<item>)`. An item that already holds a current preview with the
+  same `sha256` gets no second row, so asking again about an unchanged file adds nothing. A task with no or several items, a
+  file that is gone and a failure (logged as a `review-preview` note on the task) attach nothing and never block the ask.
+- The file can move or vanish (worktree cleaned): readers never fail on it. `item_show`, `item_output_list`,
+  `backlog show --json` and `GET /api/items/<id>` set `missing: true` on a preview or render whose file is gone (`false` while
+  it is there; absent for other kinds), and the text forms print `[missing]`. The stored row, its hash and its history stay.
+- The dashboard serves a recorded file on `GET /api/items/<id>/outputs/<output id>/file` (`docs/dashboard.md`).
 
 Reading them: `item_output_list {id}` and `headwork backlog output list <id> [--json]` return the current outputs, the
 replaced ones (both newest first) and, for an epic, its children's current outputs. `ItemView` carries the same value as

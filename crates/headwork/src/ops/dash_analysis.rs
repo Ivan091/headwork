@@ -76,6 +76,25 @@ pub struct Analysis {
     pub plan: Option<PlanFile>,
     /// Why there is no plan file, when there is none: no analyzer, no `Writes:` line, or the read that failed.
     pub plan_error: Option<String>,
+    /// The item's current previews and renders, newest first, each served by `/api/items/<id>/outputs/<output>/file`.
+    pub files: Vec<FileCard>,
+}
+
+/// A preview or render of the item, as the Review panel shows it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct FileCard {
+    /// The output's id.
+    pub output: i64,
+    /// `preview` or `render`.
+    pub kind: String,
+    /// Its title.
+    pub title: String,
+    /// The file it points at.
+    pub path: String,
+    /// Its media type, when the dashboard serves files of its extension.
+    pub media_type: Option<&'static str>,
+    /// Whether the file is gone.
+    pub missing: bool,
 }
 
 /// The answer for item `id`, or `None` when there is no such item.
@@ -165,6 +184,7 @@ pub fn analysis(db: &Path, id: i64) -> Result<Option<Analysis>> {
         name: task.name.to_string(),
         state: task.state.to_string(),
     });
+    let files = file_cards(&store, id)?;
     Ok(Some(Analysis {
         item,
         review,
@@ -173,7 +193,28 @@ pub fn analysis(db: &Path, id: i64) -> Result<Option<Analysis>> {
         analyzer,
         plan,
         plan_error,
+        files,
     }))
+}
+
+fn file_cards(store: &Store, id: i64) -> Result<Vec<FileCard>> {
+    let mut outputs = store.item_outputs(id)?;
+    super::outputs::mark_missing(&mut outputs);
+    Ok(outputs
+        .current
+        .into_iter()
+        .filter_map(|output| {
+            let path = output.path?;
+            output.missing.map(|missing| FileCard {
+                output: output.id,
+                kind: output.kind,
+                title: output.title,
+                media_type: headwork_core::backlog::media_type_of(&path),
+                path,
+                missing,
+            })
+        })
+        .collect())
 }
 
 fn stored_plan(output: &ItemOutput) -> PlanFile {

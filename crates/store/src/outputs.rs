@@ -92,6 +92,10 @@ pub struct ItemOutput {
     pub created_at: String,
     /// The output that replaced it.
     pub superseded_by: Option<i64>,
+    /// For a preview or render that points at a file: whether the file is gone. Filled in by the readers that look at the
+    /// disk; the store never does, and a stored row carries `None`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub missing: Option<bool>,
 }
 
 /// The outputs of one item: the current ones, the replaced ones, and for an epic its children's current ones.
@@ -106,6 +110,14 @@ pub struct ItemOutputs {
 }
 
 impl ItemOutputs {
+    /// Every output in it: the current ones, the replaced ones and the children's, for filling in what only the disk knows.
+    pub fn all_mut(&mut self) -> impl Iterator<Item = &mut ItemOutput> {
+        self.current
+            .iter_mut()
+            .chain(self.history.iter_mut())
+            .chain(self.children.iter_mut())
+    }
+
     /// The newest current output of `kind`.
     #[must_use]
     pub fn newest(&self, kind: OutputKind) -> Option<&ItemOutput> {
@@ -139,6 +151,7 @@ fn output_row(row: &Row<'_>) -> rusqlite::Result<(ItemOutput, String)> {
             created_by: row.get(11)?,
             created_at: row.get(12)?,
             superseded_by: row.get(13)?,
+            missing: None,
         },
         row.get(10)?,
     ))
@@ -300,6 +313,45 @@ impl Store {
              AND item_id NOT IN (SELECT id FROM backlog_items WHERE task_id = ?1) ORDER BY item_id",
         )?;
         Ok(TaskItems { live, past })
+    }
+
+    /// The path of the newest file session `session` sent with `SendUserFile` within the last `seconds`.
+    ///
+    /// # Errors
+    ///
+    /// Returns a read error.
+    pub fn latest_sent_path(
+        &self,
+        session: &str,
+        seconds: u32,
+    ) -> Result<Option<String>, StoreError> {
+        let since = format!("-{seconds} seconds");
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT json_extract(data, '$.paths[0]') FROM events
+                 WHERE session_id = ?1 AND type = ?2 AND json_extract(data, '$.tool') = 'SendUserFile'
+                   AND json_extract(data, '$.paths[0]') IS NOT NULL
+                   AND at >= strftime('%Y-%m-%dT%H:%M:%fZ', 'now', ?3)
+                 ORDER BY id DESC LIMIT 1",
+                params![session, crate::EVENT_TOOL, since],
+                |row| row.get(0),
+            )
+            .optional()?)
+    }
+
+    /// The output of `item_id` that is a file `path` recorded, current or replaced; the dashboard serves only these.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError::UnknownOutput`] when the item has no such output, or a read error.
+    pub fn item_file_output(&self, item_id: i64, output_id: i64) -> Result<ItemOutput, StoreError> {
+        let output = output_by_id(&self.conn, output_id)?;
+        if output.item_id == item_id && output.path.is_some() {
+            Ok(output)
+        } else {
+            Err(StoreError::UnknownOutput(output_id))
+        }
     }
 
     /// The hash headwork last wrote to the export file `path`, when it wrote one.

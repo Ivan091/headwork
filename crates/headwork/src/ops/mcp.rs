@@ -195,8 +195,10 @@ const TOOLS: &[ToolDef] = &[
         description: concat!(
             "Store an output on a backlog item: a report, plan, decision, preview, render, note, pr_summary, review_summary ",
             "or link. A worker stores on the item its own task works on and passes no `id`; the orchestrator names the `id`. ",
-            "Give `body` (Markdown), or `path` alone to store the text of that file (preview, render and link only point at ",
-            "it). A body with a `path` under the writable notes folders is exported to that file. A new output with the same ",
+            "Give `body` (Markdown), or `path` alone to store the text of that file. A preview or render needs a `path` to an ",
+            "existing file (a screenshot, thumbnail, clip or video): it is referenced, never copied, and its size, sha256 and ",
+            "media type are recorded in `meta`; the ticket marks it `missing` when the file is gone. ",
+            "A body with a `path` under the writable notes folders is exported to that file. A new output with the same ",
             "kind and path (or title, without a path) replaces the older one, which stays in the history."
         ),
         roles: BOTH,
@@ -1596,8 +1598,16 @@ impl<'a> Server<'a> {
             analysis if ANALYSIS_TOOLS.contains(&analysis) => self.analysis_tool(analysis, args),
             "board" => self.board(&session, role, args),
             "inbox" => self.inbox(&session, role),
-            "item_show" => to_text(&self.store.item_view(backlog_id(args)?)?),
-            "item_output_list" => to_text(&self.store.item_outputs(backlog_id(args)?)?),
+            "item_show" => {
+                let mut view = self.store.item_view(backlog_id(args)?)?;
+                super::outputs::mark_missing(&mut view.outputs);
+                to_text(&view)
+            }
+            "item_output_list" => {
+                let mut found = self.store.item_outputs(backlog_id(args)?)?;
+                super::outputs::mark_missing(&mut found);
+                to_text(&found)
+            }
             "item_output_add" => self.item_output_add(&session, role, args),
             "status" => self.status(args),
             "usage" => self.usage(args),
