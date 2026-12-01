@@ -56,7 +56,9 @@ failure, make the tick ask keep or delete, and nothing is retried until it is an
 its transition (`docs/decisions/2026-11-25-worktree-removal-backoff.md`).
 The `ask-push` rule counts a `PushNotification` recorded at `PreToolUse` (event `tool-pre`) only for a short grace
 (`PRE_ONLY_GRACE_SECS`, 5 s: the same batch of tool calls), a completed one (`tool-used`) when it came since the turn's
-prompt and no more than 600 s ago, and an identical re-ask within 120 s of its deny is not logged again.
+prompt and no more than 600 s ago, and an identical re-ask within 120 s of its deny is not logged again. An ask that
+finds no push looks again every 50 ms for up to `[hooks] push_settle_ms` (2000, at most 5000; only while `ask-push` is enforced) before it is refused, since the
+`PreToolUse` hooks of one tool batch run at once (`docs/decisions/2026-12-01-ask-push-settle.md`).
 An ask whose first question is headed `Review` (`core/src/guard/ask.rs::is_review_header`, the one test for the batching,
 the stored kind and the `ask-review-file` rule, all on the first question only) raised while night is on (`[night]` window or `headwork night on`, `ops/night.rs::status`;
 decision `core/src/night.rs::batches_ask`) is batched: its row gets `batched_at` in the insert (migration 0039; the

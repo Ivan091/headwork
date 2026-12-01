@@ -68,6 +68,9 @@ pub enum ConfigError {
     /// of a whole epic's diff is not offered.
     #[error("epics.integration_review ({0}) must be 1 or 2")]
     IntegrationReview(u8),
+    /// `hooks.push_settle_ms` would keep the `PreToolUse` hook past its timeout.
+    #[error("hooks.push_settle_ms ({0}) must be at most {PUSH_SETTLE_MS_MAX}")]
+    PushSettle(u32),
     /// `digest.push_hour` is not an hour of the day.
     #[error("digest.push_hour ({0}) must be from 0 to 23")]
     DigestHour(u8),
@@ -572,6 +575,11 @@ pub struct HooksConfig {
     /// silent stop. `0` never presumes them there. A push for an ask counts by its own window: sent since the turn's
     /// prompt, at most ten minutes ago.
     pub push_window_secs: u32,
+    /// How long an ask with no push yet waits for one, in milliseconds, before `ask-push` refuses it. Claude Code runs the
+    /// `PreToolUse` hooks of one tool batch at once, so the record of a push sent in the same batch can land just after the
+    /// ask's hook first looks. `0` does not wait, nor does a machine that keeps `ask-push` in shadow mode; at most
+    /// [`PUSH_SETTLE_MS_MAX`].
+    pub push_settle_ms: u32,
     /// The stop gate presumes the user in a live chat for this long after their last prompt (or `push_window_secs` if
     /// that is longer), so a turn another session's message started during the chat is no silent stop. `0` leaves
     /// the stop gate on `push_window_secs` alone.
@@ -584,6 +592,10 @@ pub struct HooksConfig {
     /// The program the probe runs instead of `$HEADWORK_EXE`, else `headwork`.
     pub mcp_probe_command: Option<String>,
 }
+
+/// The longest `[hooks] push_settle_ms`: a third of the plugin's 15 s `PreToolUse` hook timeout, which kills the hook and
+/// leaves the ask neither refused nor logged.
+pub const PUSH_SETTLE_MS_MAX: u32 = 5000;
 
 impl HooksConfig {
     /// Whether a deny by this rule blocks the call: everything with `enforce`, else only the listed rules.
@@ -607,6 +619,7 @@ impl Default for HooksConfig {
             orchestrator_repos: Vec::new(),
             brief_writable: Vec::new(),
             push_window_secs: 120,
+            push_settle_ms: 2000,
             stop_presence_secs: 300,
             file_window_secs: 300,
             mcp_probe: true,
@@ -1327,6 +1340,9 @@ impl Config {
             return Err(ConfigError::IntegrationReview(
                 self.epics.integration_review,
             ));
+        }
+        if self.hooks.push_settle_ms > PUSH_SETTLE_MS_MAX {
+            return Err(ConfigError::PushSettle(self.hooks.push_settle_ms));
         }
         if self.digest.push_hour > 23 {
             return Err(ConfigError::DigestHour(self.digest.push_hour));

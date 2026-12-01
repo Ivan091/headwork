@@ -1351,3 +1351,27 @@ fn a_project_s_epic_keys_override_the_epics_table_and_a_cap_of_one_turns_integra
         "the project's own cap of 1 is model B"
     );
 }
+
+#[test]
+fn push_settle_ms_defaults_parses_and_is_capped_below_the_hook_timeout() {
+    let base = "[machine]\nhost = \"wmux\"\n";
+    assert_eq!(
+        Config::parse(base, "minimal").unwrap().hooks.push_settle_ms,
+        2000,
+        "the default"
+    );
+    let set = format!("{base}\n[hooks]\npush_settle_ms = 5000\n");
+    assert_eq!(
+        Config::parse(&set, "set").unwrap().hooks.push_settle_ms,
+        5000,
+        "the cap itself"
+    );
+    let bad = format!("{base}\n[hooks]\npush_settle_ms = 5001\n");
+    assert!(
+        matches!(
+            Config::parse(&bad, "bad").unwrap_err(),
+            ConfigError::PushSettle(5001)
+        ),
+        "past the cap"
+    );
+}
