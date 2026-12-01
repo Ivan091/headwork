@@ -7974,3 +7974,45 @@ fn only_a_review_ask_with_a_file_still_there_attaches_a_preview() {
     let ask = w.store.open_ask_of(&w.session).unwrap().unwrap();
     assert_eq!(w.store.ask(ask).unwrap().unwrap().question, "Ship?");
 }
+
+#[test]
+fn a_file_sent_before_the_file_window_is_not_attached() {
+    use headwork_core::backlog::{BacklogActor, MoveVia, Target};
+    use headwork_store::{BacklogMove, ItemShape};
+    let mut w = world("file_window_secs = 0", false);
+    w.start();
+    let item = epic_item(&mut w, "Shots", &ItemShape::default());
+    w.store
+        .move_backlog_item(
+            item,
+            &BacklogMove {
+                link: Some(w.task.id),
+                ..BacklogMove::new(
+                    Target::InProgress,
+                    BacklogActor::Orchestrator,
+                    Actor::Orchestrator,
+                    true,
+                )
+                .with_via(MoveVia::Spawn)
+            },
+        )
+        .unwrap();
+    let shot = w.dir.path().join("old.png");
+    std::fs::write(&shot, b"pixels").unwrap();
+    w.hook(
+        HookEvent::PostToolUse,
+        &json!({
+            "tool_name": "SendUserFile",
+            "tool_input": { "file_path": shot.display().to_string() },
+            "tool_response": {}
+        }),
+    );
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    let review = ask_input(&["Good", "Drop it"], "Review");
+    assert_eq!(w.pre("AskUserQuestion", &review).exit, 0);
+    assert_eq!(
+        w.store.item_outputs(item).unwrap().current.len(),
+        0,
+        "a file sent outside the window attaches nothing"
+    );
+}
