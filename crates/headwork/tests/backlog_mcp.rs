@@ -865,7 +865,9 @@ fn a_worker_cannot_relate_items() {
         w.store.backlog_item(other).unwrap().draft.notes,
         Vec::<String>::new()
     );
+}
 
+#[test]
 fn item_show_reads_any_item_and_is_listed_for_the_orchestrator() {
     let mut w = world();
     let id = w.add("beta", "Show me");

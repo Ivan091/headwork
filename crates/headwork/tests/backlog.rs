@@ -1369,6 +1369,7 @@ fn the_cli_relates_two_items_and_refuses_one_item_twice() {
             .success()
     );
     assert!(!m.run(&["backlog", "relate", &first]).status.success());
+}
 
 #[expect(
     clippy::too_many_lines,
