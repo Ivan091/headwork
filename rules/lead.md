@@ -49,5 +49,5 @@
 
 - When the task is finished (every pull request merged, every part closed), send the report to `{orchestrator}` and call
   `done`: it closes without a question while the task is clean (merged, review passed, no ask, job or part open).
-- When `done` is refused with `lead-close-unasked`, the task is not clean: ask the user as `Close` (an `AskUserQuestion`
-  with "Close it (Recommended)" and "Keep it open"), then call `done` after "Close it".
+- When the task is not clean (partial outcome, open ask, job or part), ask `Close` (an `AskUserQuestion` with "Close it
+  (Recommended)" and "Keep it open") before the first `done`; call `done` after "Close it". Never call `done` to find out.

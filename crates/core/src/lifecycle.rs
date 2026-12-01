@@ -390,7 +390,7 @@ pub enum Refusal {
     /// A lead that asks before it closes has no go from the user yet (`lead-close-unasked`).
     #[error(
         "lead-close-unasked: ask the user first, an `AskUserQuestion` headed `Close` whose first option starts with \
-         `Close`; the task closes after they pick it"
+         `Close` (\"Close it (Recommended)\", \"Keep it open\"); call `done` again after they pick it"
     )]
     LeadCloseUnasked,
     /// An analyzer may not finish while its item is still under analysis (`analysis-unfinished`).

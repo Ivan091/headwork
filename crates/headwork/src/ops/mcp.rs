@@ -928,7 +928,9 @@ const TOOLS: &[ToolDef] = &[
         description: "Finish the task through the checked close: a merged pull request moves it through in_review and \
                       merged, then this session, its pane and its worktree close. Refused, with the task left as it \
                       was, while a pull request of the task is open, a question waits on the user, a job runs, or \
-                      your report has not reached the orchestrator by SendMessage.",
+                      your report has not reached the orchestrator by SendMessage. A lead whose task is not clean \
+                      (outcome partial, an open ask, job or part) asks the user an `AskUserQuestion` headed `Close` \
+                      before the first call.",
         roles: WORKER,
         schema: || {
             object(
