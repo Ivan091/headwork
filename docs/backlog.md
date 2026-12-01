@@ -207,7 +207,9 @@ when nothing waits. In order:
 5. `finding <kind> <task> (open 5h)`: standing tick findings older than `[digest] finding_hours` (default 3), except
    pending notes. Gate findings and `merged-idle` show at once.
 6. `backlog #<id>: <text>`: the other open items of owner `user`.
-7. `closed for you <task>: <urls>`: tasks that closed without the user's go because they were clean (close mode
+7. `merged for you <task>: <urls>`: pull requests that merged while their task was on `merge: auto`, for 24 h after the
+   merge (`docs/decisions/2026-12-01-merge-auto-flag.md`); the mode is the one the merged `pr-state` event recorded.
+8. `closed for you <task>: <urls>`: tasks that closed without the user's go because they were clean (close mode
    `auto-when-clean`, `docs/leads.md`), for 24 h after the close; last, so they never push a waiting line out.
 
 Items linked to a live task (any state but closed, dropped or failed), done or cancelled items, and items with a future

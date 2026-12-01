@@ -43,6 +43,7 @@ fn task(store: &mut Store, config: &Config, slug: &str, shape: TaskShape<TaskId>
             close: headwork_core::CloseMode::Confirm,
             review: None,
             decision: None,
+            merge: headwork_core::MergeMode::Ask,
         },
         brief_path: format!("briefs/{slug}.md"),
         depends_on: None,

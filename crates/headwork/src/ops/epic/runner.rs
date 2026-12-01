@@ -1110,6 +1110,7 @@ pub(crate) fn planned_request(
         keep: false,
         review,
         decision,
+        merge: headwork_core::MergeMode::Ask,
     })
 }
 

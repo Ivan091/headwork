@@ -620,6 +620,7 @@ fn review_trigger(store: &mut Store, call: &Call<'_>, prompt: &str) -> Result<St
     let level = command.level;
     match store.request_review(task.id, &flow, level, &command.focus, Actor::Hook) {
         Ok(review) => {
+            let merge_note = merge_back_to_ask(store, call, task)?;
             let focus = if command.focus.is_empty() {
                 String::new()
             } else {
@@ -627,7 +628,7 @@ fn review_trigger(store: &mut Store, call: &Call<'_>, prompt: &str) -> Result<St
             };
             Ok(format!(
                 "\nheadwork: the user asked for a level-{level} review (review {}) with the flow `{flow}`.{focus} Commit your \
-                 work, then call the headwork `review_start` tool now.\n",
+                 work, then call the headwork `review_start` tool now.\n{merge_note}",
                 review.id
             ))
         }
@@ -639,28 +640,107 @@ fn review_trigger(store: &mut Store, call: &Call<'_>, prompt: &str) -> Result<St
     }
 }
 
-/// The user's `silent`, `confirm` or `no review` in a lead's tab: sets the task's close mode or clears its planned review,
-/// logs `flags-set` and tells the lead. Empty for every other prompt and session.
+/// The user's `silent`, `confirm`, `no review`, `merge auto` or `merge ask` in a task's tab: sets the task's close mode,
+/// clears its planned review or sets its merge mode, logs `flags-set` and tells the session. The close and review words
+/// apply to leads only; the merge words to any task, and `merge auto` runs the same `check_merge` a spawn does.
+/// Empty for every other prompt and session.
 fn flag_prompt(store: &mut Store, call: &Call<'_>, prompt: &str) -> Result<String> {
-    let Some(task) = call.task.filter(|task| task.shape.is_lead()) else {
+    let Some(task) = call.task else {
         return Ok(String::new());
     };
     let Some(parsed) = headwork_core::flags::parse_flag_prompt(prompt) else {
         return Ok(String::new());
     };
-    match parsed.close() {
-        Some(mode) => {
-            store.set_task_close(task.id, mode, headwork_core::DecidedBy::User, Actor::User)?;
-        }
-        None => {
-            store.set_review_plan(task.id, None, headwork_core::DecidedBy::User, Actor::User)?;
-        }
+    if let Some(mode) = parsed.merge() {
+        return merge_prompt(store, call, task, parsed.words(), mode);
     }
-    Ok(format!(
+    if !task.shape.is_lead() {
+        return Ok(String::new());
+    }
+    let mut reply = format!(
         "
 headwork: the user set this task to {}.
 ",
         parsed.words()
+    );
+    if let Some(mode) = parsed.close() {
+        store.set_task_close(task.id, mode, headwork_core::DecidedBy::User, Actor::User)?;
+    } else {
+        store.set_review_plan(task.id, None, headwork_core::DecidedBy::User, Actor::User)?;
+        reply.push_str(&merge_back_to_ask(store, call, task)?);
+    }
+    Ok(reply)
+}
+
+/// The user's `merge auto` or `merge ask`: a refused `auto` keeps the mode and logs `flags-refused`; an accepted one
+/// sets it and the reply carries the worker rules' `## Merge when clean` section (`auto`) or says it no longer applies.
+fn merge_prompt(
+    store: &mut Store,
+    call: &Call<'_>,
+    task: &Task,
+    words: &str,
+    mode: headwork_core::MergeMode,
+) -> Result<String> {
+    let task = store.task(task.id)?;
+    if let Some(refusal) = super::flags::merge_refusal(store, call.env.config, &task, mode)? {
+        store.append_event(
+            Actor::Hook,
+            Some(task.id),
+            None,
+            headwork_store::EVENT_FLAGS_REFUSED,
+            &json!({ "words": words, "reason": refusal.to_string() }),
+        )?;
+        return Ok(format!(
+            "
+headwork: the user asked for {words}, but {refusal}; the task stays on `merge {}`.
+",
+            task.merge
+        ));
+    }
+    store.set_task_merge(task.id, mode, headwork_core::DecidedBy::User, Actor::User)?;
+    let mut reply = format!(
+        "
+headwork: the user set this task to {words}.
+"
+    );
+    match mode {
+        headwork_core::MergeMode::Auto => {
+            let files = rules::current(store, call.env.home, call.env.config, call.env.host)?;
+            reply.push_str(&files.worker_section(rules::MERGE_WHEN_CLEAN_HEADING));
+        }
+        headwork_core::MergeMode::Ask => reply.push_str(
+            "The `Merge when clean` rules no longer apply: raise the `Review` ask and let the user merge.
+",
+        ),
+    }
+    Ok(reply)
+}
+
+/// After the task's review changed (`no review`, or a review asked for): when the task is on `merge auto` and
+/// `check_merge` now refuses it, sets it back to `ask` and says why.
+fn merge_back_to_ask(store: &mut Store, call: &Call<'_>, task: &Task) -> Result<String> {
+    let task = store.task(task.id)?;
+    if task.merge != headwork_core::MergeMode::Auto {
+        return Ok(String::new());
+    }
+    let Some(refusal) = super::flags::merge_refusal(
+        store,
+        call.env.config,
+        &task,
+        headwork_core::MergeMode::Auto,
+    )?
+    else {
+        return Ok(String::new());
+    };
+    store.set_task_merge(
+        task.id,
+        headwork_core::MergeMode::Ask,
+        headwork_core::DecidedBy::User,
+        Actor::Hook,
+    )?;
+    Ok(format!(
+        "headwork: merge is back to ask: {refusal}. The `Merge when clean` rules no longer apply; raise the `Review` ask.
+"
     ))
 }
 

@@ -42,7 +42,10 @@ pub use config::{
     LayoutMode, LeadsConfig, NightConfig, ProjectConfig, ProjectOverlay, REVIEW_KIND,
     ReviewsConfig, SILENT_KIND, UnsettledFallback, UpdateConfig, takes_integration,
 };
-pub use flags::{DecidedBy, DecisionError, FlagDecision, FlagPrompt, PlanMoment, PlannedReview};
+pub use flags::{
+    DecidedBy, DecisionError, FlagDecision, FlagPrompt, MergeRefusal, PlanMoment, PlannedReview,
+    check_merge,
+};
 pub use guard::{Decision, Verdict};
 pub use lead::{
     PartSlots, QueueEntry, QueueKey, ShapeError, StatusFacts, TaskShape, TaskStatus, queue_order,
@@ -56,7 +59,7 @@ pub use names::{
 pub use platform::Platform;
 pub use vocabulary::{
     Actor, AskKind, AskState, ChecksState, CloseMode, Effort, FindingId, FindingVerdict, JobState,
-    MachineMode, Mergeable, Model, NodeState, PermissionMode, PlaceKind, PrFacts, PullState,
-    RecapKind, Resolution, ReviewDecision, ReviewOutcome, ReviewState, Role, RuleId, SessionState,
-    Severity, TaskState, UnknownWord, UsageGroup, UsageRole,
+    MachineMode, MergeMode, Mergeable, Model, NodeState, PermissionMode, PlaceKind, PrFacts,
+    PullState, RecapKind, Resolution, ReviewDecision, ReviewOutcome, ReviewState, Role, RuleId,
+    SessionState, Severity, TaskState, UnknownWord, UsageGroup, UsageRole,
 };

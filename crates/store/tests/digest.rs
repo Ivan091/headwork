@@ -40,6 +40,7 @@ fn task(store: &mut Store, config: &Config, slug: &str) -> Task {
                     close: headwork_core::CloseMode::Confirm,
                     review: None,
                     decision: None,
+                    merge: headwork_core::MergeMode::Ask,
                 },
                 brief_path: format!("briefs/me-sim-{slug}.md"),
                 depends_on: None,
@@ -246,6 +247,117 @@ fn closed_for_you_lists_auto_closes_with_their_urls_and_survives_bad_data() {
     );
     assert!(closed[1].urls.is_empty(), "a missing prs field");
     assert!(closed[2].urls.is_empty(), "a null payload");
+}
+
+#[test]
+fn merged_for_you_lists_the_merges_of_auto_tasks_only_grouped_in_event_order() {
+    let (mut store, config) = store();
+    let auto = task(&mut store, &config, "auto");
+    let ask = task(&mut store, &config, "ask");
+    store
+        .set_task_merge(
+            auto.id,
+            headwork_core::MergeMode::Auto,
+            headwork_core::DecidedBy::User,
+            Actor::User,
+        )
+        .unwrap();
+    let mut see = |task: &Task, number: i64, url: &str, state: &str| {
+        store
+            .record_pr(
+                task.id,
+                &PrSeen {
+                    repo: "Ivan091/me-sim",
+                    number,
+                    url,
+                    state,
+                },
+                Actor::Tick,
+            )
+            .unwrap();
+    };
+    see(&auto, 1, "https://example.test/pull/1", "open");
+    see(&auto, 2, "https://example.test/pull/2", "open");
+    see(&auto, 2, "https://example.test/pull/2", "merged");
+    see(&auto, 1, "https://example.test/pull/1", "merged");
+    see(&auto, 3, "https://example.test/pull/3", "closed");
+    see(&ask, 4, "https://example.test/pull/4", "merged");
+    let merged = store.digest_merged().unwrap();
+    assert_eq!(merged.len(), 1, "{merged:?}");
+    assert_eq!(merged[0].task, "me-sim-auto");
+    assert_eq!(
+        merged[0].urls,
+        ["https://example.test/pull/2", "https://example.test/pull/1"],
+        "event order, merged only"
+    );
+}
+
+#[test]
+fn merged_for_you_reads_the_mode_stored_at_merge_time_and_leaves_out_a_day_old_merge() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("state.db");
+    let config = {
+        let fixture =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/config.toml");
+        Config::parse(&std::fs::read_to_string(fixture).unwrap(), "config.toml").unwrap()
+    };
+    let mut store = Store::open(&path).unwrap();
+    store.sync_projects(&config).unwrap();
+    let flipped_to_auto = task(&mut store, &config, "flipped-to-auto");
+    let flipped_to_ask = task(&mut store, &config, "flipped-to-ask");
+    let stale = task(&mut store, &config, "stale");
+    let mut set = |task: &Task, mode: headwork_core::MergeMode| {
+        store
+            .set_task_merge(task.id, mode, headwork_core::DecidedBy::User, Actor::User)
+            .unwrap();
+    };
+    set(&flipped_to_ask, headwork_core::MergeMode::Auto);
+    set(&stale, headwork_core::MergeMode::Auto);
+    let see = |store: &mut Store, task: &Task, url: &str| {
+        store
+            .record_pr(
+                task.id,
+                &PrSeen {
+                    repo: "Ivan091/me-sim",
+                    number: 1,
+                    url,
+                    state: "merged",
+                },
+                Actor::Tick,
+            )
+            .unwrap();
+    };
+    see(&mut store, &flipped_to_auto, "https://example.test/pull/1");
+    see(&mut store, &flipped_to_ask, "https://example.test/pull/2");
+    see(&mut store, &stale, "https://example.test/pull/3");
+    store
+        .set_task_merge(
+            flipped_to_auto.id,
+            headwork_core::MergeMode::Auto,
+            headwork_core::DecidedBy::User,
+            Actor::User,
+        )
+        .unwrap();
+    store
+        .set_task_merge(
+            flipped_to_ask.id,
+            headwork_core::MergeMode::Ask,
+            headwork_core::DecidedBy::User,
+            Actor::User,
+        )
+        .unwrap();
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.execute(
+        "UPDATE events SET at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-25 hours') WHERE task_id = ?1 AND type = 'pr-state'",
+        [stale.id.0],
+    )
+    .unwrap();
+    let merged = store.digest_merged().unwrap();
+    assert_eq!(
+        merged.iter().map(|m| m.task.as_str()).collect::<Vec<_>>(),
+        ["me-sim-flipped-to-ask"],
+        "auto when it merged and ask now is listed; ask when it merged and auto now, and a day-old merge, are not"
+    );
 }
 
 #[test]

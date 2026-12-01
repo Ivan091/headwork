@@ -45,6 +45,7 @@ pub use backlog::{
 pub use backup::{BACKUP_DIR, BACKUPS_KEPT, Backup};
 pub use digest::{
     CLOSED_FOR_YOU_HOURS, EVENT_AUTO_CLOSED, EVENT_DIGEST_PUSHED, EVENT_REVIEW_UNSETTLED,
+    MERGED_FOR_YOU_HOURS,
 };
 pub use epics::{
     EVENT_EPIC_CHURN, EVENT_EPIC_REPLAN, EVENT_EPIC_REPLAN_REFUSED, EVENT_EPIC_RUNNER_ERROR,
@@ -69,8 +70,8 @@ pub use night::{EVENT_NIGHT_ERROR, EVENT_NIGHT_OK, NIGHT_CLAIM_REASON, NightClai
 pub use outputs::{EVENT_OUTPUT_ADDED, ItemOutput, ItemOutputs, NewOutput, TaskItems};
 pub use park::{JobRow, NewJob, NewRecap, ParkRow, RecapRow};
 pub use queries::{
-    EVENT_FLAGS_SET, EVENT_LAUNCH_RETRY, EventFilter, FABLE_ALLOW, LaunchRetry, NewAsk, NewSession,
-    NewTask,
+    EVENT_ALLOW_ASK, EVENT_FLAGS_REFUSED, EVENT_FLAGS_SET, EVENT_LAUNCH_RETRY, EventFilter,
+    FABLE_ALLOW, LaunchRetry, NewAsk, NewSession, NewTask,
 };
 pub use queue::AdoptTask;
 pub use records::{

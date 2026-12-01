@@ -44,6 +44,7 @@ fn task_after(store: &mut Store, config: &Config, slug: &str, after: Option<Task
                     close: headwork_core::CloseMode::Confirm,
                     review: None,
                     decision: None,
+                    merge: headwork_core::MergeMode::Ask,
                 },
                 brief_path: format!("briefs/me-sim-{slug}.md"),
                 depends_on: after,

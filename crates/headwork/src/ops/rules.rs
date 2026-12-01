@@ -20,7 +20,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result};
 use headwork_adapters::host::TerminalHost;
 use headwork_core::config::{Delivery, EXPLORE_KIND, REVIEW_KIND};
-use headwork_core::{Config, Platform, Role, TaskShape};
+use headwork_core::{Config, MergeMode, Platform, Role, TaskShape};
 use headwork_store::{AddedRule, Store, Task, TaskId};
 
 use super::slashed;
@@ -67,6 +67,10 @@ pub const ASK_BEFORE_CLOSE_HEADING: &str = "## Ask before you close";
 
 /// The heading of the section of a lead's rules that closes without a question while its task is clean.
 pub const CLOSE_WHEN_CLEAN_HEADING: &str = "## Close when clean";
+
+/// The heading of `worker.md`'s section that has a worker merge its own pull request when clean; left out unless the task
+/// has `merge: auto`.
+pub const MERGE_WHEN_CLEAN_HEADING: &str = "## Merge when clean";
 
 /// The file in the rules folder that records the hash of each role file headwork wrote, one `<name> <hash>` line each.
 ///
@@ -325,6 +329,12 @@ impl RuleFiles {
         wanted
     }
 
+    /// The worker rules' section headed `heading`, as the files hold it; empty when the worker file has no such section.
+    #[must_use]
+    pub fn worker_section(&self, heading: &str) -> String {
+        section(&self.worker, heading)
+    }
+
     /// The hash of every rules file; a change bumps the rules version.
     #[must_use]
     pub fn hash(&self) -> &str {
@@ -360,6 +370,9 @@ impl RuleFiles {
                 };
                 if !matches!(shape, TaskShape::Plain) {
                     worker = without_section(&worker, PLAIN_LEAD_HEADING);
+                }
+                if card.is_none_or(|card| card.task.merge != MergeMode::Auto) {
+                    worker = without_section(&worker, MERGE_WHEN_CLEAN_HEADING);
                 }
                 parts.push(worker);
                 if shape.is_lead() {

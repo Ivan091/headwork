@@ -3,9 +3,9 @@
 use headwork_core::lifecycle::{Dependency, FableGate, SlotClaim, StartFacts, droppable};
 use headwork_core::review::Level;
 use headwork_core::{
-    Actor, AskKind, AskState, CloseMode, Config, DecidedBy, Effort, MachineMode, PartSlots,
-    PermissionMode, ProjectConfig, ProjectName, Refusal, Role, SessionState, Slug, Step, TaskName,
-    TaskRequest, TaskShape, TaskState, Trigger, admit, apply,
+    Actor, AskKind, AskState, CloseMode, Config, DecidedBy, Effort, MachineMode, MergeMode,
+    PartSlots, PermissionMode, ProjectConfig, ProjectName, Refusal, Role, SessionState, Slug, Step,
+    TaskName, TaskRequest, TaskShape, TaskState, Trigger, admit, apply,
 };
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
 
@@ -38,6 +38,12 @@ pub enum LaunchRetry {
 /// The event a change of a task's close mode or planned review logs.
 pub const EVENT_FLAGS_SET: &str = "flags-set";
 
+/// The event a refused flag change (`merge auto` that `check_merge` turned down) logs.
+pub const EVENT_FLAGS_REFUSED: &str = "flags-refused";
+
+/// The event a spawn with `--allow-ask` commands logs; a task that has one keeps the `Review` ask.
+pub const EVENT_ALLOW_ASK: &str = "allow-ask";
+
 /// The answer to a Fable approval ask that lets the task start.
 pub const FABLE_ALLOW: &str = "Allow Fable";
 
@@ -45,7 +51,7 @@ const FABLE_DECLINE: &str = "Use Opus instead";
 
 const TASK_COLUMNS: &str = "id, project, slug, kind, state, state_before_park, model, keep, in_main, depends_on, \
                             fable_ask, brief_path, last_report, queued_at, updated_at, permission_mode, effort, parent_id, lead, \
-                            close_mode, review_plan, epic_id";
+                            close_mode, review_plan, epic_id, merge_mode";
 
 /// A task to create.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -130,6 +136,7 @@ struct RawTask {
     close_mode: String,
     review_plan: Option<u8>,
     epic_id: Option<i64>,
+    merge_mode: String,
 }
 
 impl RawTask {
@@ -157,6 +164,7 @@ impl RawTask {
             close_mode: row.get(19)?,
             review_plan: row.get(20)?,
             epic_id: row.get(21)?,
+            merge_mode: row.get(22)?,
         })
     }
 
@@ -175,6 +183,7 @@ impl RawTask {
             effort: self.effort.map(|effort| effort.parse()).transpose()?,
             keep: self.keep,
             close: self.close_mode.parse()?,
+            merge: self.merge_mode.parse()?,
             review_plan: self
                 .review_plan
                 .map(Level::try_from)
@@ -504,8 +513,8 @@ impl Store {
         tx.execute(
             &format!(
                 "INSERT INTO tasks (project, slug, kind, state, model, keep, in_main, depends_on, brief_path, queued_at,
-                     updated_at, permission_mode, effort, parent_id, lead, close_mode, review_plan)
-                 VALUES (?1, ?2, ?3, 'queued', ?4, ?5, ?6, ?7, ?8, {NOW}, {NOW}, ?9, ?10, ?11, ?12, ?13, ?14)"
+                     updated_at, permission_mode, effort, parent_id, lead, close_mode, review_plan, merge_mode)
+                 VALUES (?1, ?2, ?3, 'queued', ?4, ?5, ?6, ?7, ?8, {NOW}, {NOW}, ?9, ?10, ?11, ?12, ?13, ?14, ?15)"
             ),
             params![
                 request.project.as_str(),
@@ -522,6 +531,7 @@ impl Store {
                 new.shape.is_lead(),
                 request.close.as_str(),
                 request.review.map(Level::number),
+                request.merge.as_str(),
             ],
         )?;
         let id = TaskId(tx.last_insert_rowid());
@@ -543,7 +553,7 @@ impl Store {
         }
         let data = serde_json::json!({
             "name": name.to_string(), "kind": request.kind, "model": admitted.model, "effort": admitted.effort, "in_main": request.in_main,
-            "keep": request.keep, "shape": new.shape, "close": request.close,
+            "keep": request.keep, "shape": new.shape, "close": request.close, "merge": request.merge,
             "review": request.review.map_or(0, Level::number),
             "decided_by": request.decision.as_ref().map(|decision| decision.decided_by),
             "reason": request.decision.as_ref().map(|decision| decision.reason.as_str()),
@@ -551,6 +561,38 @@ impl Store {
         insert_event(&tx, actor, Some(id), None, EVENT_TASK_CREATED, &data)?;
         tx.commit()?;
         load_task(&self.conn, id)
+    }
+
+    /// Sets a task's merge mode, logging `flags-set` with who decided.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError::UnknownTask`] or the SQLite error.
+    pub fn set_task_merge(
+        &mut self,
+        task: TaskId,
+        merge: MergeMode,
+        decided_by: DecidedBy,
+        actor: Actor,
+    ) -> Result<(), StoreError> {
+        let tx = self.conn.transaction()?;
+        let changed = tx.execute(
+            "UPDATE tasks SET merge_mode = ?1 WHERE id = ?2",
+            params![merge.as_str(), task.0],
+        )?;
+        if changed == 0 {
+            return Err(StoreError::UnknownTask(task.0));
+        }
+        insert_event(
+            &tx,
+            actor,
+            Some(task),
+            None,
+            EVENT_FLAGS_SET,
+            &serde_json::json!({ "merge": merge, "decided_by": decided_by }),
+        )?;
+        tx.commit()?;
+        Ok(())
     }
 
     /// Sets a task's close mode, logging `flags-set` with who decided.

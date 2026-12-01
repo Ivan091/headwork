@@ -259,10 +259,15 @@ const TOOLS: &[ToolDef] = &[
                         "maximum": 3,
                         "description": "Planned review: 0 none, 1 light, 2 standard, 3 strict. Follow the decision table in your rules."
                     },
+                    "merge": {
+                        "type": "string",
+                        "enum": ["ask", "auto"],
+                        "description": "ask (default): the user merges; auto: the worker merges when clean. Needs review 1-2, no allow_ask."
+                    },
                     "decided_by": {
                         "type": "string",
                         "enum": ["user", "judged"],
-                        "description": "`user`: the user's words set it; `judged`: the table did. Needed with either."
+                        "description": "`user`: the user's words set it; `judged`: the table did. Needed with any of them."
                     },
                     "reason": {
                         "type": "string",
@@ -1160,10 +1165,15 @@ const TOOLS: &[ToolDef] = &[
                         "maximum": 3,
                         "description": "Planned review: 0 none, 1 light, 2 standard, 3 strict. Follow the decision table in your rules."
                     },
+                    "merge": {
+                        "type": "string",
+                        "enum": ["ask", "auto"],
+                        "description": "ask (default): the user merges; auto: the worker merges when clean. Needs review 1-2, no allow_ask."
+                    },
                     "decided_by": {
                         "type": "string",
                         "enum": ["user", "judged"],
-                        "description": "`user`: the user's words set it; `judged`: the table did. Needed with either."
+                        "description": "`user`: the user's words set it; `judged`: the table did. Needed with any of them."
                     },
                     "flag_reason": {
                         "type": "string",
@@ -2717,7 +2727,8 @@ impl<'a> Server<'a> {
             },
             str::to_owned,
         );
-        let flags = spawn_flags(args, &kind, "reason")?;
+        let carries_go = brief_carries_go(args, &brief, self.env.config)?;
+        let flags = spawn_flags(args, &kind, "reason", &project, carries_go, self.env.config)?;
         let model: Option<Model> = args
             .get("model")
             .and_then(Value::as_str)
@@ -2755,6 +2766,7 @@ impl<'a> Server<'a> {
                 close: flags.close,
                 review: flags.review,
                 decision: flags.decision,
+                merge: flags.merge,
             },
             brief: &file,
             depends_on,
@@ -2831,8 +2843,8 @@ impl<'a> Server<'a> {
             None => None,
         };
         let allow_ask = allow_asks(args)?;
-        let carries_go = !allow_ask.is_empty()
-            || !user_go::named_user_only(&brief, &self.env.config.all_user_only()).is_empty();
+        let config = self.env.config;
+        let carries_go = brief_carries_go(args, &brief, config)?;
         if carries_go && !lead.in_main {
             bail!(
                 "a part names a user-only command, which runs in the main checkout, but you, its lead, run in a worktree: \
@@ -2840,7 +2852,7 @@ impl<'a> Server<'a> {
             );
         }
         let (kind, in_main, model) = part_kind(lead, carries_go, model, &self.env.config.models);
-        let flags = spawn_flags(args, &kind, "flag_reason")?;
+        let flags = spawn_flags(args, &kind, "flag_reason", &project, carries_go, config)?;
         let incoming = self.env.home.root().join("incoming");
         std::fs::create_dir_all(&incoming).context("creating the incoming briefs folder")?;
         let file = incoming.join(format!("{project}-{slug}.md"));
@@ -2858,6 +2870,7 @@ impl<'a> Server<'a> {
                 close: flags.close,
                 review: flags.review,
                 decision: flags.decision,
+                merge: flags.merge,
             },
             brief: &file,
             depends_on,
@@ -3299,7 +3312,24 @@ fn text(args: &Value, key: &str) -> Result<String> {
         .ok_or_else(|| anyhow!("`{key}` is required and must be a string"))
 }
 
-fn spawn_flags(args: &Value, kind: &str, reason_key: &str) -> Result<super::flags::SpawnFlags> {
+fn brief_carries_go(args: &Value, brief: &str, config: &headwork_core::Config) -> Result<bool> {
+    Ok(!allow_asks(args)?.is_empty()
+        || !user_go::named_user_only(brief, &config.all_user_only()).is_empty())
+}
+
+fn spawn_flags(
+    args: &Value,
+    kind: &str,
+    reason_key: &str,
+    project: &ProjectName,
+    carries_go: bool,
+    config: &headwork_core::Config,
+) -> Result<super::flags::SpawnFlags> {
+    let merge: Option<headwork_core::MergeMode> = args
+        .get("merge")
+        .and_then(Value::as_str)
+        .map(str::parse)
+        .transpose()?;
     let close: Option<headwork_core::CloseMode> = args
         .get("close")
         .and_then(Value::as_str)
@@ -3318,6 +3348,8 @@ fn spawn_flags(args: &Value, kind: &str, reason_key: &str) -> Result<super::flag
         kind,
         close,
         review,
+        merge,
+        super::flags::MergeFacts::of_spawn(config, project, carries_go),
         args.get("decided_by").and_then(Value::as_str),
         args.get(reason_key).and_then(Value::as_str),
     )

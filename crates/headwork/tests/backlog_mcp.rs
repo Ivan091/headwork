@@ -1032,6 +1032,7 @@ fn a_worker_without_a_linked_item_is_refused() {
                     close: headwork_core::CloseMode::Silent,
                     review: None,
                     decision: None,
+                    merge: headwork_core::MergeMode::Ask,
                 },
                 brief_path: "briefs/demo-loose.md".to_owned(),
                 depends_on: None,

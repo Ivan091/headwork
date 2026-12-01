@@ -228,7 +228,7 @@ fn spawn_checked(
             env.actor,
             Some(task.id),
             None,
-            "allow-ask",
+            headwork_store::EVENT_ALLOW_ASK,
             &serde_json::json!({ "commands": commands }),
         )?;
     }

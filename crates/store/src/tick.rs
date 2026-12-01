@@ -687,9 +687,17 @@ impl Store {
             params![task.0, pr.repo, pr.number, pr.url, pr.state],
         )?;
         if before.as_deref() != Some(pr.state) {
-            let data = serde_json::json!({
+            let mut data = serde_json::json!({
                 "repo": pr.repo, "number": pr.number, "url": pr.url, "from": before, "to": pr.state,
             });
+            if pr.state == "merged" {
+                let merge: String = tx.query_row(
+                    "SELECT merge_mode FROM tasks WHERE id = ?1",
+                    params![task.0],
+                    |row| row.get(0),
+                )?;
+                data["merge"] = serde_json::Value::String(merge);
+            }
             insert_event(&tx, actor, Some(task), None, EVENT_PR_STATE, &data)?;
         }
         tx.commit()?;

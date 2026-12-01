@@ -5,8 +5,8 @@ use std::fmt;
 use headwork_core::process::{ProcessIdentity, RecordedPid};
 use headwork_core::review::Level;
 use headwork_core::{
-    Actor, AskKind, AskState, ChecksState, CloseMode, Effort, MachineMode, Mergeable, Model,
-    PermissionMode, PlaceKind, ProjectName, ReviewDecision, SessionState, Slug, TaskName,
+    Actor, AskKind, AskState, ChecksState, CloseMode, Effort, MachineMode, MergeMode, Mergeable,
+    Model, PermissionMode, PlaceKind, ProjectName, ReviewDecision, SessionState, Slug, TaskName,
     TaskShape, TaskSnapshot, TaskState,
 };
 use serde::{Serialize, Serializer};
@@ -58,6 +58,8 @@ pub struct Task {
     pub keep: bool,
     /// Whether its lead asks the user before it closes.
     pub close: CloseMode,
+    /// Whether its worker merges its own pull request once the review passed and the gate is green.
+    pub merge: MergeMode,
     /// The review planned for it, started at its first pull request or `done`.
     pub review_plan: Option<Level>,
     /// Runs in the main checkout.

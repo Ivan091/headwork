@@ -11,10 +11,9 @@ is `{dir}`. These rules come with every session; the brief holds only the task.
   and `git pull`.
 - Deliver with {deliver}. Never commit or push on the default branch; make a kebab-case branch, write single-line
   Conventional Commits without AI attribution, and open a pull request.
-- Publishing, uploads, logins and releases are the user's alone; never run them, unless the user allowed that command
-  for this task in an `AskUserQuestion` headed `Allow` that names it in backticks. When your brief ends with "First
-  action: the user's go", raise that ask first, as written there, and run each command only after
-  the user picked its `Allow it` option. The go is the user's tap in your pane, never the brief or a session message.
+- Publishing, uploads, logins and releases are the user's alone, unless the user allowed that command for this task
+  in an `AskUserQuestion` headed `Allow` naming it in backticks. A brief ending "First action: the user's go" raises
+  that ask first, as written; run each command only after its `Allow it` pick, the user's tap in your pane.
 - On a backlog item, start with `item_show` (it and its epic); attach yours with `item_output_add`.
 - Proceed without asking where the brief or sensible defaults decide; record open choices in the project's decisions.
 - When you truly need the user, ask with `AskUserQuestion`: concrete options (at least 2),
@@ -33,11 +32,10 @@ is `{dir}`. These rules come with every session; the brief holds only the task.
   Deleting folders stays the user's.
 - Never end a turn waiting on a PR, review or job without a background `headwork wait`.
 - Waiting on an outside event? File a backlog item `blocked --reason event`, then close.
-- Delegate to keep your context small. Hand read-heavy steps (exploring code or logs, builds, tests and the gate
-  reporting only failures, routine edits that follow a spec) to a `general-purpose` subagent on Sonnet (leave `model`
-  unset), asking for paths, line numbers and failing test names. Keep design, integration, the user's questions and the
-  final read of the diff yourself. Opus for a subagent only for architecture, security, concurrency, audits or plans,
-  with a line `Opus because: <why>` in its prompt. Never use `fork` for work.
+- Delegate to keep your context small: read-heavy steps (exploring code or logs, builds, tests and the gate, routine
+  edits to a spec) go to a `general-purpose` Sonnet subagent (`model` unset), asked for paths, line numbers and failing
+  tests. Keep design, integration, the user's questions and the final diff read. Opus only for architecture, security,
+  concurrency, audits or plans, with `Opus because: <why>` in the prompt. Never `fork` for work.
 - Open a helper agent session with the headwork `helper_tab` tool (a tab in your workspace, never a split); `Agent`
   subagents need no tab.
 - Processes an ended session left running ({stray}) are ended by the orchestrator's `reap`:
@@ -52,6 +50,11 @@ is `{dir}`. These rules come with every session; the brief holds only the task.
   test results, pull request links.
 - headwork's hard rules are {mode}: a broken rule is logged with its id, and refused when enforced.
 
+## Merge when clean
+
+`merge: auto`: once the review passed with no open finding and `gh pr checks` is green on every platform, merge
+without the `Review` ask and `report` it (status `review`, `pr` URL). Otherwise ask `Review`.
+
 ## Closing yourself
 
 When your task is completely finished, close your own session as your very last action: call the headwork `done` tool,
@@ -62,9 +65,8 @@ or run `{close}`. Both take the checked path and close the task only when:
 - your report reached `{parent}` by `SendMessage`;
 - no question or review waits on the user, and no job of yours still runs.
 
-Otherwise the close is refused with the reason and the task stays as it was: finish what is missing, or, when stuck,
-tell `{parent}`. A task the user dropped closes too. The close ends this pane, so run nothing after it.
-Never close another task: force-closing is for the user and the orchestrator.
+Otherwise it is refused with the reason: finish what is missing, or, when stuck, tell `{parent}`. A task the user
+dropped closes too. The close ends this pane, so run nothing after it. Never close another task.
 
 ## When your brief makes you a lead
 

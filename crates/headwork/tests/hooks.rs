@@ -15,8 +15,8 @@ use headwork::ops::hook::{GitProbe, HookEnv, HookEvent, HookReply, run_hook};
 use headwork::ops::mcp::{Identity, Server};
 use headwork::ops::rules::{
     ASK_BEFORE_CLOSE_HEADING, CLOSE_WHEN_CLEAN_HEADING, CLOSING_HEADING, EXPLORER_PART_HEADING,
-    EXPLORER_RULES, ORCHESTRATOR_RULES, PLAIN_LEAD_HEADING, RuleFiles, WORKER_RULES,
-    platform_words,
+    EXPLORER_RULES, MERGE_WHEN_CLEAN_HEADING, ORCHESTRATOR_RULES, PLAIN_LEAD_HEADING, RuleFiles,
+    WORKER_RULES, platform_words,
 };
 use headwork::ops::spawn::{SpawnRequest, spawn};
 use headwork::ops::update::{Notice, UpdateState};
@@ -27,7 +27,7 @@ use headwork_core::digest::DecidedBy;
 use headwork_core::review::{Level, ReviewTrigger};
 use headwork_core::usage::{Tokens, UsageLine};
 use headwork_core::{
-    Actor, CloseMode, Config, Model, PermissionMode, Platform, ProjectName, Resolution,
+    Actor, CloseMode, Config, MergeMode, Model, PermissionMode, Platform, ProjectName, Resolution,
     ReviewState, Role, SILENT_KIND, SessionState, Slug, TaskRequest, TaskState, Trigger,
 };
 use headwork_store::{
@@ -178,6 +178,7 @@ fn world_flagged(
             close,
             review,
             decision: None,
+            merge: MergeMode::Ask,
         },
         brief: &brief,
         depends_on: None,
@@ -2736,6 +2737,7 @@ impl World {
                 close: CloseMode::Confirm,
                 review: None,
                 decision: None,
+                merge: MergeMode::Ask,
             },
             brief_path: self.dir.path().join("brief.md").display().to_string(),
             depends_on: None,
@@ -4125,6 +4127,7 @@ fn a_freed_slot_runs_the_queue_when_a_task_waits() {
             close: CloseMode::Confirm,
             review: None,
             decision: None,
+            merge: MergeMode::Ask,
         },
         brief: &brief,
         depends_on: None,
@@ -5203,6 +5206,312 @@ fn the_user_s_review_command_clears_the_plan() {
         &json!({ "prompt": "review 3" }),
     );
     assert_eq!(w.store.task(w.task.id).unwrap().review_plan, None);
+}
+
+#[test]
+fn the_merge_section_reaches_only_tasks_set_to_merge_auto() {
+    let mut w = world("", false);
+    let default_rules = context(&w.start());
+    assert!(
+        !default_rules.contains(MERGE_WHEN_CLEAN_HEADING),
+        "a default task keeps the Review ask: {default_rules}"
+    );
+    w.store
+        .set_task_merge(
+            w.task.id,
+            MergeMode::Auto,
+            headwork_core::DecidedBy::User,
+            Actor::User,
+        )
+        .unwrap();
+    let auto_rules = context(&w.start());
+    assert!(
+        auto_rules.contains(MERGE_WHEN_CLEAN_HEADING),
+        "{auto_rules}"
+    );
+    assert!(auto_rules.len() < 10_000, "{}", auto_rules.len());
+    assert!(auto_rules.len() > default_rules.len());
+    for close in [CloseMode::AutoWhenClean, CloseMode::Confirm] {
+        let mut lead = world_flagged(LEADS, "", false, "task", close, None);
+        lead.store
+            .set_task_merge(
+                lead.task.id,
+                MergeMode::Auto,
+                headwork_core::DecidedBy::User,
+                Actor::User,
+            )
+            .unwrap();
+        let lead_rules = context(&lead.start());
+        assert!(
+            lead_rules.contains("You are the lead of this task")
+                && lead_rules.contains(MERGE_WHEN_CLEAN_HEADING),
+            "a {close} lead set to merge auto gets its full rules: {lead_rules}"
+        );
+        assert!(lead_rules.len() < 10_000, "{close}: {}", lead_rules.len());
+    }
+}
+
+fn merge_prompt(w: &mut World, text: &str) -> String {
+    context(&w.hook(HookEvent::UserPromptSubmit, &json!({ "prompt": text })))
+}
+
+fn merge_of(w: &World) -> MergeMode {
+    w.store.task(w.task.id).unwrap().merge
+}
+
+fn merge_world(level: Option<Level>) -> World {
+    world_flagged(REVIEWS, "", false, "task", CloseMode::Confirm, level)
+}
+
+fn refusals(w: &World) -> Vec<EventRecord> {
+    w.events()
+        .into_iter()
+        .filter(|event| event.kind == "flags-refused")
+        .collect()
+}
+
+#[test]
+fn the_user_s_merge_words_set_the_merge_mode_and_carry_the_section() {
+    let mut w = merge_world(Some(Level::Light));
+    w.start();
+    let text = merge_prompt(&mut w, "Merge auto.");
+    assert!(
+        text.contains("the user set this task to merge auto")
+            && text.contains(MERGE_WHEN_CLEAN_HEADING)
+            && text.contains("without the `Review` ask"),
+        "the reply carries the conditions: {text}"
+    );
+    assert_eq!(merge_of(&w), MergeMode::Auto);
+    let text = merge_prompt(&mut w, "merge ask");
+    assert!(
+        text.contains("the user set this task to merge ask")
+            && text.contains("no longer apply")
+            && !text.contains(MERGE_WHEN_CLEAN_HEADING),
+        "{text}"
+    );
+    assert_eq!(merge_of(&w), MergeMode::Ask);
+}
+
+#[test]
+fn merge_auto_in_a_prompt_runs_the_spawn_check() {
+    let mut none = merge_world(None);
+    none.start();
+    let text = merge_prompt(&mut none, "merge auto");
+    assert!(text.contains("needs a planned review"), "{text}");
+    assert!(text.contains("stays on `merge ask`"), "{text}");
+    assert_eq!(merge_of(&none), MergeMode::Ask);
+    let logged = refusals(&none);
+    assert_eq!(logged.len(), 1, "the refusal leaves a trace");
+    assert_eq!(logged[0].data["words"], "merge auto");
+    assert!(
+        logged[0].data["reason"]
+            .as_str()
+            .unwrap()
+            .contains("planned review"),
+        "{}",
+        logged[0].data
+    );
+
+    let mut strict = merge_world(Some(Level::Strict));
+    strict.start();
+    let text = merge_prompt(&mut strict, "merge auto");
+    assert!(text.contains("level-3"), "{text}");
+    assert_eq!(merge_of(&strict), MergeMode::Ask);
+
+    let mut standard = merge_world(Some(Level::Standard));
+    standard.start();
+    let text = merge_prompt(&mut standard, "merge auto");
+    assert!(
+        text.contains("the user set this task to merge auto"),
+        "{text}"
+    );
+    assert_eq!(merge_of(&standard), MergeMode::Auto);
+    assert_eq!(
+        refusals(&standard).len(),
+        0,
+        "an accepted merge words logs no refusal"
+    );
+
+    let mut running = world(REVIEWS, false);
+    started_review(&mut running, 2);
+    assert_eq!(
+        running.store.task(running.task.id).unwrap().review_plan,
+        None,
+        "no plan stands while the review runs"
+    );
+    let text = merge_prompt(&mut running, "merge auto");
+    assert!(
+        text.contains("the user set this task to merge auto"),
+        "a running level-2 review counts: {text}"
+    );
+    assert_eq!(merge_of(&running), MergeMode::Auto);
+
+    let mut strict_running = world(REVIEWS, false);
+    started_review(&mut strict_running, 3);
+    let text = merge_prompt(&mut strict_running, "merge auto");
+    assert!(text.contains("level-3"), "{text}");
+    assert_eq!(merge_of(&strict_running), MergeMode::Ask);
+}
+
+#[test]
+fn merge_auto_in_a_prompt_is_refused_with_allowed_asks_and_leaves_an_auto_task_alone() {
+    let mut w = merge_world(Some(Level::Light));
+    w.start();
+    w.store
+        .append_event(
+            Actor::Orchestrator,
+            Some(w.task.id),
+            None,
+            headwork_store::EVENT_ALLOW_ASK,
+            &json!({ "commands": ["scripts/publish.sh"] }),
+        )
+        .unwrap();
+    let text = merge_prompt(&mut w, "merge auto");
+    assert!(text.contains("keeps the `Review` ask"), "{text}");
+    assert_eq!(merge_of(&w), MergeMode::Ask);
+    w.store
+        .set_task_merge(
+            w.task.id,
+            MergeMode::Auto,
+            headwork_core::DecidedBy::User,
+            Actor::User,
+        )
+        .unwrap();
+    let text = merge_prompt(&mut w, "merge auto");
+    assert!(text.contains("stays on `merge auto`"), "{text}");
+    assert_eq!(merge_of(&w), MergeMode::Auto, "a refusal changes nothing");
+}
+
+#[test]
+fn changing_the_review_sends_an_auto_task_back_to_ask() {
+    let mut w = merge_world(Some(Level::Standard));
+    w.start();
+    merge_prompt(&mut w, "merge auto");
+    assert_eq!(merge_of(&w), MergeMode::Auto);
+    let text = merge_prompt(&mut w, "no review");
+    assert!(
+        text.contains("merge is back to ask") && text.contains("planned review"),
+        "{text}"
+    );
+    assert_eq!(merge_of(&w), MergeMode::Ask);
+    assert_eq!(w.store.task(w.task.id).unwrap().review_plan, None);
+
+    let mut up = merge_world(Some(Level::Standard));
+    up.start();
+    merge_prompt(&mut up, "merge auto");
+    let text = merge_prompt(&mut up, "review 3");
+    assert!(
+        text.contains("merge is back to ask") && text.contains("level-3"),
+        "{text}"
+    );
+    assert_eq!(merge_of(&up), MergeMode::Ask);
+
+    let mut keeps = merge_world(Some(Level::Standard));
+    keeps.start();
+    merge_prompt(&mut keeps, "merge auto");
+    let text = merge_prompt(&mut keeps, "review 2");
+    assert!(!text.contains("back to ask"), "{text}");
+    assert_eq!(
+        merge_of(&keeps),
+        MergeMode::Auto,
+        "a level-2 review still vets it"
+    );
+}
+
+#[test]
+fn a_keep_task_on_merge_auto_gets_the_merge_section() {
+    let mut w = world("", true);
+    w.store
+        .set_task_merge(
+            w.task.id,
+            MergeMode::Auto,
+            headwork_core::DecidedBy::User,
+            Actor::User,
+        )
+        .unwrap();
+    let rules = context(&w.start());
+    assert!(rules.contains(MERGE_WHEN_CLEAN_HEADING), "{rules}");
+}
+
+#[test]
+fn spawn_tools_store_the_merge_mode_and_refuse_a_brief_that_carries_a_go() {
+    let mut w = world(LEADS, false);
+    w.start();
+    let (is_error, text) = w.tool(
+        orchestrator_identity(),
+        "spawn",
+        &json!({
+            "project": "demo", "slug": "merging", "brief": "Do it.",
+            "review": 2, "merge": "auto", "decided_by": "user"
+        }),
+    );
+    assert!(!is_error, "{text}");
+    let task = w.store.find_task("demo-merging").unwrap().unwrap();
+    assert_eq!(task.merge, MergeMode::Auto);
+    let created = w
+        .store
+        .events(EventFilter {
+            task: Some(task.id),
+            limit: 50,
+        })
+        .unwrap()
+        .into_iter()
+        .find(|event| event.kind == "task-created")
+        .unwrap();
+    assert_eq!(created.data["merge"], "auto", "{}", created.data);
+    let (is_error, text) = w.tool(
+        orchestrator_identity(),
+        "spawn",
+        &json!({
+            "project": "demo", "slug": "plain", "brief": "Do it.",
+            "merge": "auto", "decided_by": "user"
+        }),
+    );
+    assert!(is_error && text.contains("planned review"), "{text}");
+    let (is_error, text) = w.tool(
+        orchestrator_identity(),
+        "spawn",
+        &json!({
+            "project": "demo", "slug": "go", "brief": "Run `scripts/publish.sh`.",
+            "review": 2, "merge": "auto", "decided_by": "user"
+        }),
+    );
+    assert!(
+        is_error && text.contains("keeps the `Review` ask"),
+        "a brief naming a user-only command keeps the Review ask: {text}"
+    );
+}
+
+#[test]
+fn a_part_that_carries_a_go_cannot_be_spawned_on_merge_auto() {
+    let mut w = world_of(LEADS, "main_only = [\"publish\"]", false, "publish");
+    w.start();
+    for arguments in [
+        json!({
+            "slug": "named", "brief": "Then run `scripts/publish.sh --all`.",
+            "review": 2, "merge": "auto", "decided_by": "user"
+        }),
+        json!({
+            "slug": "allowed", "brief": "Publish the build.",
+            "allow_ask": ["scripts/publish.sh --all"],
+            "review": 2, "merge": "auto", "decided_by": "user"
+        }),
+    ] {
+        let (is_error, text) = part_spawn(&mut w, &arguments);
+        assert!(
+            is_error && text.contains("keeps the `Review` ask"),
+            "{text}"
+        );
+    }
+    let (is_error, text) = part_spawn(
+        &mut w,
+        &json!({
+            "slug": "plain", "brief": "Fix it.",
+            "review": 2, "merge": "auto", "decided_by": "user"
+        }),
+    );
+    assert!(!is_error, "{text}");
+    assert_eq!(part_named(&w, "sand-plain").merge, MergeMode::Auto);
 }
 
 #[test]

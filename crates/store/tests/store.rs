@@ -46,6 +46,7 @@ fn request(project: &str, slug: &str, kind: &str) -> NewTask {
             close: headwork_core::CloseMode::Confirm,
             review: None,
             decision: None,
+            merge: headwork_core::MergeMode::Ask,
         },
         brief_path: format!("briefs/{project}-{slug}.md"),
         depends_on: None,

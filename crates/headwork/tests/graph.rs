@@ -37,6 +37,7 @@ fn store_with_task() -> (Store, TaskId) {
             close: headwork_core::CloseMode::Confirm,
             review: None,
             decision: None,
+            merge: headwork_core::MergeMode::Ask,
         },
         brief_path: "briefs/sand.md".to_owned(),
         depends_on: None,
