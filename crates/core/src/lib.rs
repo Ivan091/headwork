@@ -57,6 +57,6 @@ pub use platform::Platform;
 pub use vocabulary::{
     Actor, AskKind, AskState, ChecksState, CloseMode, Effort, FindingId, FindingVerdict, JobState,
     MachineMode, Mergeable, Model, NodeState, PermissionMode, PlaceKind, PrFacts, PullState,
-    RecapKind, Resolution, ReviewDecision, ReviewState, Role, RuleId, SessionState, Severity,
-    TaskState, UnknownWord, UsageGroup, UsageRole,
+    RecapKind, Resolution, ReviewDecision, ReviewOutcome, ReviewState, Role, RuleId, SessionState,
+    Severity, TaskState, UnknownWord, UsageGroup, UsageRole,
 };

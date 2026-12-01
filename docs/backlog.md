@@ -1316,5 +1316,25 @@ stored trimmed, with `~` expanded and forward slashes.
 `headwork backlog output add <id> --kind K --title T [--body B | --body-file F] [--path P] [--url U] [--meta JSON]` stores
 one from the CLI.
 
+### Decisions, review outcomes and recaps on a ticket
+
+Migration 0042 adds `reviews.summary` (the final text) and `reviews.outcome` (`core::ReviewOutcome`: `approved`, `fixed`,
+`user_kept`, `dropped` or `failed`) and backfills both, and backfills the decisions below from answered asks.
+
+- **Decisions.** `Store::answer_ask` (so the dialog hook, `headwork answer` and the pane all) inserts a `decision` output on
+  the item the asking task works on (the single item linked now, else the single one `item_tasks` linked it to; none or
+  several stores nothing). Title: the question on one line; body: question, options and `Answer: <choice>`; `meta`: `ask`,
+  `kind`, `topic`, `options`, `answer`, `channel` (`dialog` for an ask asked in a session's own dialog, else the answering
+  actor: `user`, `hook`, `orchestrator`) and `answered_at`. Only `question` and `review` asks count; permission and tool asks
+  and answers that headwork settled itself (`headwork: ...`) leave none. One row per ask, and decisions never replace one
+  another by title. Long-form decisions stay in `docs/decisions/*.md`; a session that records one stores a `decision` output
+  with `item_output_add {kind: "decision", path: "docs/decisions/<file>.md"}`, so the ticket only indexes it.
+- **Reviews.** `Store::move_review` fills `summary` and `outcome` when a review ends (done, cancelled or failed, so
+  `review_finish`, a cancel by the close or the user and a failed reviewer all count) and stores a `review_summary` output
+  titled `Review <id>: <outcome>` on the reviewed task's item. The outcome is `failed` or `dropped` for those end states;
+  for a finished review `user_kept` when the user kept a finding, else `fixed` when a finding was fixed, else `approved`.
+  `headwork backlog show` prints `outcome=` on the review line and the summary under Outputs.
+- **Recaps.** `item_show` and `backlog show` list the newest recap of each linked task (a view of `recaps`, no copy).
+
 The guard `explore-no-report` and the worker and explorer rule texts still ask for the `Writes:` file; the switch to reading
 the stored outputs comes later.
