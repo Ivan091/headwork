@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 
-use headwork_core::{Actor, AskKind, AskState, FindingId, TaskState};
+use headwork_core::{Actor, AskKind, AskState, FindingId, PrFacts, TaskState};
 use rusqlite::{OptionalExtension, params};
 use serde::Serialize;
 
@@ -693,6 +693,38 @@ impl Store {
             insert_event(&tx, actor, Some(task), None, EVENT_PR_STATE, &data)?;
         }
         tx.commit()?;
+        Ok(())
+    }
+
+    /// Stores what the git host said about a task's pull request beyond its state. A pull request the task has not
+    /// recorded is left alone.
+    ///
+    /// # Errors
+    ///
+    /// Returns the SQLite error.
+    pub fn record_pr_facts(
+        &mut self,
+        task: TaskId,
+        url: &str,
+        facts: &PrFacts,
+    ) -> Result<(), StoreError> {
+        self.conn.execute(
+            "UPDATE prs SET title = ?3, branch = ?4, head_sha = ?5, checks_state = ?6, checks_url = ?7,
+                 review_state = ?8, mergeable = ?9, merged_at = ?10
+             WHERE task_id = ?1 AND url = ?2",
+            params![
+                task.0,
+                url,
+                facts.title,
+                facts.branch,
+                facts.head_sha,
+                facts.checks.as_str(),
+                facts.checks_url,
+                facts.review.as_str(),
+                facts.mergeable.as_str(),
+                facts.merged_at,
+            ],
+        )?;
         Ok(())
     }
 

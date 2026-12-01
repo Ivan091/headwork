@@ -141,8 +141,13 @@ pub fn render(view: &ItemView) -> String {
         .iter()
         .map(|pr| {
             format!(
-                "{}#{} {} ({}) {}",
-                pr.repo, pr.number, pr.state, pr.task, pr.url
+                "{}#{} {} ({}) {}{}",
+                pr.repo,
+                pr.number,
+                pr.state,
+                pr.task,
+                pr.url,
+                pr_facts_text(pr)
             )
         })
         .collect();
@@ -251,6 +256,23 @@ pub fn render_outputs(outputs: &ItemOutputs) -> String {
             .map(|output| output_line(output, true))
             .collect();
         section(&mut text, "Children's outputs", &children);
+    }
+    text
+}
+
+fn pr_facts_text(pr: &headwork_store::ItemPr) -> String {
+    let mut text = String::new();
+    if let Some(title) = &pr.title {
+        let _ = write!(text, " \"{title}\"");
+    }
+    if let Some(checks) = pr.checks_state {
+        let _ = write!(text, " checks {checks}");
+    }
+    if let Some(review) = pr.review_state {
+        let _ = write!(text, " review {review}");
+    }
+    if let Some(mergeable) = pr.mergeable {
+        let _ = write!(text, " {mergeable}");
     }
     text
 }

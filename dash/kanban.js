@@ -164,6 +164,13 @@
       link.rel = "noopener noreferrer";
       link.addEventListener("click", (event) => event.stopPropagation());
       chips.append(link);
+      const badge = (task.pr_badges || []).find((entry) => entry.url === url);
+      if (badge && badge.checks !== "none") {
+        chips.append(chip("checks " + badge.checks, "checks-" + badge.checks));
+      }
+      if (badge && badge.mergeable === "conflicting") {
+        chips.append(chip("conflicts", "checks-failing"));
+      }
     });
     if (task.parts) {
       const asking = task.asking_parts.length;

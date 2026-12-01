@@ -1153,6 +1153,7 @@ mod wait {
                 url: url.to_owned(),
                 state: PrState::Open,
                 created_at: None,
+                facts: headwork_core::PrFacts::default(),
             },
         );
         let options = |target| Options {
@@ -1186,6 +1187,7 @@ mod wait {
                 url: url.to_owned(),
                 state: PrState::Merged,
                 created_at: None,
+                facts: headwork_core::PrFacts::default(),
             },
         );
         let waited = run(
