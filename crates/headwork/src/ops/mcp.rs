@@ -9,7 +9,7 @@ use std::io::{BufRead, Write};
 
 use anyhow::{Context, Result, anyhow, bail};
 use headwork_adapters::git::GitHost;
-use headwork_core::backlog::{ItemStatus, Target, TaskOutcome};
+use headwork_core::backlog::{ItemStatus, OutputKind, Target, TaskOutcome};
 use headwork_core::lifecycle::Trigger;
 use headwork_core::{
     Actor, Effort, MachineMode, Model, PermissionMode, ProjectName, RecapKind, Role, Slug,
@@ -180,7 +180,47 @@ const TOOLS: &[ToolDef] = &[
         name: "item_show",
         description: concat!(
             "One backlog item of any project with its fields, dependencies, children, every task that worked on it, and their ",
-            "pull requests, reviews, asks, recaps and reports. Read only."
+            "pull requests, reviews, asks, recaps, reports and stored outputs. Read only."
+        ),
+        roles: BOTH,
+        schema: || {
+            object(
+                json!({ "id": { "type": "integer", "description": "The backlog item's id." } }),
+                &["id"],
+            )
+        },
+    },
+    ToolDef {
+        name: "item_output_add",
+        description: concat!(
+            "Store an output on a backlog item: a report, plan, decision, preview, render, note, pr_summary, review_summary ",
+            "or link. A worker stores on the item its own task works on and passes no `id`; the orchestrator names the `id`. ",
+            "Give `body` (Markdown), or `path` alone to store the text of that file (preview, render and link only point at ",
+            "it). A body with a `path` under the writable notes folders is exported to that file. A new output with the same ",
+            "kind and path (or title, without a path) replaces the older one, which stays in the history."
+        ),
+        roles: BOTH,
+        schema: || {
+            object(
+                json!({
+                    "id": { "type": "integer", "description": "The item; the orchestrator only." },
+                    "kind": { "type": "string", "enum": ["report", "plan", "decision", "preview", "render", "note",
+                        "pr_summary", "review_summary", "link"] },
+                    "title": { "type": "string", "description": "One line." },
+                    "body": { "type": "string", "description": "The full text, Markdown." },
+                    "path": { "type": "string", "description": "The file it points at or is exported to." },
+                    "url": { "type": "string" },
+                    "meta": { "type": "object", "description": "Free facts." }
+                }),
+                &["kind", "title"],
+            )
+        },
+    },
+    ToolDef {
+        name: "item_output_list",
+        description: concat!(
+            "The outputs stored on a backlog item: the current ones and the replaced ones, newest first, and for an epic its ",
+            "children's current ones. Read only."
         ),
         roles: BOTH,
         schema: || {
@@ -1557,6 +1597,8 @@ impl<'a> Server<'a> {
             "board" => self.board(&session, role, args),
             "inbox" => self.inbox(&session, role),
             "item_show" => to_text(&self.store.item_view(backlog_id(args)?)?),
+            "item_output_list" => to_text(&self.store.item_outputs(backlog_id(args)?)?),
+            "item_output_add" => self.item_output_add(&session, role, args),
             "status" => self.status(args),
             "usage" => self.usage(args),
             "part_spawn" | "part_drop" | "review_start" | "review_resolve" => {
@@ -2464,6 +2506,60 @@ impl<'a> Server<'a> {
         )
     }
 
+    fn store_report(&mut self, task: &Task) -> Option<String> {
+        let warning = match super::outputs::store_exploration_report(self.store, &self.env, task) {
+            Ok(Some(added)) => added.export_error.map(|error| {
+                format!("the report was stored on its item, but its file was not written: {error}")
+            }),
+            Ok(None) => None,
+            Err(error) => Some(format!("the report was not stored on its item: {error:#}")),
+        };
+        if let Some(text) = &warning {
+            let logged = self.store.append_event(
+                self.env.actor,
+                Some(task.id),
+                None,
+                super::outputs::EVENT_REPORT_STORE_FAILED,
+                &json!({ "warning": text }),
+            );
+            if let Err(error) = logged {
+                return Some(format!("{text}; logging it failed too: {error}"));
+            }
+        }
+        warning
+    }
+
+    fn item_output_add(&mut self, session: &str, role: Role, args: &Value) -> Result<String> {
+        let kind: OutputKind = text(args, "kind")?.parse()?;
+        let title = text(args, "title")?;
+        let optional = |key: &str| args.get(key).and_then(Value::as_str);
+        let (item, task_id, created_by) = if role == Role::Orchestrator {
+            (backlog_id(args)?, None, "orchestrator".to_owned())
+        } else {
+            let task = self.own_task(session)?;
+            let named = args.get("id").and_then(Value::as_i64);
+            let item = super::outputs::item_of(self.store, &task, named)
+                .map_err(|error| anyhow!("item_output_add: {error:#}"))?;
+            (item, Some(task.id.0), task.name.to_string())
+        };
+        let added = super::outputs::add(
+            self.store,
+            &self.env,
+            &super::outputs::OutputRequest {
+                item_id: item,
+                task_id,
+                kind,
+                title: &title,
+                body: optional("body"),
+                path: optional("path"),
+                url: optional("url"),
+                meta: args.get("meta").filter(|meta| !meta.is_null()),
+                created_by: &created_by,
+            },
+        )?;
+        to_text(&added)
+    }
+
     fn own_task(&self, session: &str) -> Result<Task> {
         let row = self
             .store
@@ -3104,28 +3200,34 @@ impl<'a> Server<'a> {
             ),
             super::flags::PlannedOutcome::None | super::flags::PlannedOutcome::AlreadyOpen => {}
         }
-        let summary = args
-            .get("summary")
-            .and_then(Value::as_str)
-            .unwrap_or("done")
-            .to_owned();
+        let said = args.get("summary").and_then(Value::as_str);
+        let summary = said.unwrap_or("done").to_owned();
         let outcome = outcome_of(args)?;
+        let report_warning = self.store_report(&task);
         begin_own_close(self.store, &self.env, self.git, task.id)?;
         self.store
             .record_report(task.id, session, "done", &summary, &[], None)?;
-        let said = args.get("summary").and_then(Value::as_str);
         let partial = self.record_outcome(&task, session, outcome, said)?;
         self.closing = Some(task);
-        if let Some(text) = partial {
-            return Ok(text);
-        }
-        Ok(unsure.map_or_else(
-            || "done recorded; this session, its pane and its worktree close now".to_owned(),
-            |why| {
-                let head = "done recorded; this session, its pane and its worktree close now.";
-                format!("{head} The done check could not tell ({why}): it did not block")
-            },
-        ))
+        Ok(done_reply(partial, unsure, report_warning))
+    }
+}
+
+fn done_reply(
+    partial: Option<String>,
+    unsure: Option<String>,
+    report_warning: Option<String>,
+) -> String {
+    let head = "done recorded; this session, its pane and its worktree close now";
+    let text = partial.unwrap_or_else(|| {
+        unsure.map_or_else(
+            || head.to_owned(),
+            |why| format!("{head}. The done check could not tell ({why}): it did not block"),
+        )
+    });
+    match report_warning {
+        Some(warning) => format!("{text}. Warning: {warning}"),
+        None => text,
     }
 }
 

@@ -7,10 +7,10 @@
 use std::path::Path;
 
 use anyhow::Result;
-use headwork_core::backlog::{BacklogItem, BlockReason, ItemKind};
+use headwork_core::backlog::{BacklogItem, BlockReason, ItemKind, OutputKind};
 use headwork_core::backlog::{PlanView, plan_view};
 use headwork_core::guard::grants::brief_writes;
-use headwork_store::{BacklogFilter, ItemPlan, Store, StoreError};
+use headwork_store::{BacklogFilter, ItemOutput, ItemPlan, Store, StoreError};
 use serde::Serialize;
 
 /// The most of a plan file the panel is sent, in bytes.
@@ -49,6 +49,11 @@ pub struct PlanFile {
     pub text: String,
     /// Whether the text was cut.
     pub truncated: bool,
+    /// `store` when the text is the `plan` output the item's analyzer stored at `analysis_finish`, `file` when the analyzer
+    /// stored none and the text was read from its plan file.
+    pub source: &'static str,
+    /// The stored output's id, when the text came from the store.
+    pub output: Option<i64>,
     /// The fixed sections.
     #[serde(flatten)]
     pub view: PlanView,
@@ -136,7 +141,18 @@ pub fn analysis(db: &Path, id: i64) -> Result<Option<Analysis>> {
         },
         None => None,
     };
-    let (plan, plan_error) = match task.as_ref().map(plan_file) {
+    let stored = match task.as_ref() {
+        Some(task) => store
+            .item_outputs(id)?
+            .current
+            .iter()
+            .find(|output| {
+                output.kind == OutputKind::Plan.as_str() && output.task_id == Some(task.id.0)
+            })
+            .map(stored_plan),
+        None => None,
+    };
+    let (plan, plan_error) = match stored.map(Ok).or_else(|| task.as_ref().map(plan_file)) {
         Some(Ok(plan)) => (Some(plan), None),
         Some(Err(why)) => (None, Some(why)),
         None => (
@@ -160,6 +176,23 @@ pub fn analysis(db: &Path, id: i64) -> Result<Option<Analysis>> {
     }))
 }
 
+fn stored_plan(output: &ItemOutput) -> PlanFile {
+    let cap = usize::try_from(MAX_PLAN_BYTES).unwrap_or(usize::MAX);
+    let mut end = output.body.len().min(cap);
+    while !output.body.is_char_boundary(end) {
+        end -= 1;
+    }
+    let text = output.body.get(..end).unwrap_or_default().to_owned();
+    PlanFile {
+        file: output.path.clone().unwrap_or_default(),
+        truncated: end < output.body.len(),
+        text,
+        source: "store",
+        output: Some(output.id),
+        view: plan_view(&output.body),
+    }
+}
+
 fn plan_file(task: &headwork_store::Task) -> Result<PlanFile, String> {
     use std::io::Read as _;
     let brief = std::fs::read_to_string(&task.brief_path)
@@ -181,6 +214,8 @@ fn plan_file(task: &headwork_store::Task) -> Result<PlanFile, String> {
         file,
         text,
         truncated,
+        source: "file",
+        output: None,
         view,
     })
 }

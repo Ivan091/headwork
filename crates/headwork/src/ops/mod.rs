@@ -34,6 +34,7 @@ pub mod mcp;
 pub mod mcp_probe;
 pub mod migrate;
 pub mod night;
+pub mod outputs;
 pub mod park;
 pub mod place;
 pub mod pr_items;

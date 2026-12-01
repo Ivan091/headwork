@@ -303,7 +303,7 @@ pub fn report_scope(env: &Env<'_>) -> (Vec<GuardPath>, Places) {
     (brief_roots(env), places)
 }
 
-fn brief_roots(env: &Env<'_>) -> Vec<GuardPath> {
+pub(crate) fn brief_roots(env: &Env<'_>) -> Vec<GuardPath> {
     env.config
         .hooks
         .brief_writable
@@ -312,7 +312,7 @@ fn brief_roots(env: &Env<'_>) -> Vec<GuardPath> {
         .collect()
 }
 
-fn report_path(env: &Env<'_>, task: &Task) -> Option<String> {
+pub(crate) fn report_path(env: &Env<'_>, task: &Task) -> Option<String> {
     let brief = std::fs::read_to_string(&task.brief_path).ok()?;
     let places = Places {
         home: Some(slashed(&env.home.expand("~"))),

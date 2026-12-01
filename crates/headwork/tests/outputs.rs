@@ -1,0 +1,416 @@
+//! Storing outputs and exporting their bodies to files: hand-edit backups, current files and paths outside the writable folders.
+
+#![expect(
+    clippy::unwrap_used,
+    clippy::panic,
+    reason = "tests fail loudly on an unexpected error"
+)]
+
+use std::path::Path;
+
+use headwork::home::Home;
+use headwork::ops::Env;
+use headwork::ops::outputs::{self, Exported, MAX_OUTPUT_FILE_BYTES, OutputRequest};
+use headwork_adapters::host::fake::FakeHost;
+use headwork_core::backlog::{
+    BacklogActor, BacklogDraft, BacklogStatus, OutputKind, OutputRefusal, parse,
+};
+use headwork_core::{Actor, Config};
+use headwork_store::{ItemShape, Store, StoreError};
+
+struct World {
+    dir: tempfile::TempDir,
+    home: Home,
+    config: Config,
+    store: Store,
+    host: FakeHost,
+}
+
+fn forward(path: &Path) -> String {
+    path.display().to_string().replace('\\', "/")
+}
+
+fn world() -> World {
+    let dir = tempfile::tempdir().unwrap();
+    let notes = forward(&dir.path().join("notes"));
+    let text = format!(
+        "[machine]\nhost = \"wmux\"\nmax_workers = 4\n\n[hooks]\nbrief_writable = [\"{notes}\"]\n\n[project.demo]\nmain = \"{}\"\n\
+         worktree_new = \"builtin\"\nworktree_remove = \"builtin\"\nworktree_path = \"{{main}}-{{slug}}\"\n\
+         deliver = \"pr\"\nmerge = \"deliver\"\nallowed_repos = [\"acme/demo\"]\n",
+        forward(&dir.path().join("demo"))
+    );
+    let config = Config::parse(&text, "test").unwrap();
+    let home = Home::at(Some(dir.path().join("home")))
+        .unwrap()
+        .with_claude_json(dir.path().join(".claude.json"))
+        .with_claude_dir(dir.path().join(".claude"));
+    let mut store = home.open_store().unwrap();
+    store.sync_projects(&config).unwrap();
+    World {
+        dir,
+        home,
+        config,
+        store,
+        host: FakeHost::new(),
+    }
+}
+
+fn item(w: &mut World) -> i64 {
+    let mut draft: BacklogDraft = parse("## demo\n\n- [ ] Item\n").items.remove(0);
+    draft.status = BacklogStatus::Backlog;
+    w.store
+        .add_backlog_item_shaped(
+            &draft,
+            Actor::Orchestrator,
+            BacklogActor::Orchestrator,
+            None,
+            &ItemShape::default(),
+        )
+        .unwrap()
+        .id
+}
+
+fn add(
+    w: &mut World,
+    item_id: i64,
+    kind: OutputKind,
+    body: Option<&str>,
+    path: &str,
+) -> anyhow::Result<outputs::Added> {
+    let env = Env {
+        home: &w.home,
+        config: &w.config,
+        host: &w.host,
+        exe: Path::new("S:/bin/headwork.exe"),
+        actor: Actor::User,
+    };
+    outputs::add(
+        &mut w.store,
+        &env,
+        &OutputRequest {
+            item_id,
+            task_id: None,
+            kind,
+            title: "Report",
+            body,
+            path: Some(path),
+            url: None,
+            meta: None,
+            created_by: "user",
+        },
+    )
+}
+
+#[test]
+fn a_hand_edited_export_is_backed_up_before_the_next_version_overwrites_it() {
+    let mut w = world();
+    let id = item(&mut w);
+    let path = forward(&w.dir.path().join("notes/report.md"));
+    let first = add(&mut w, id, OutputKind::Report, Some("first\n"), &path).unwrap();
+    assert_eq!(
+        first.exported,
+        Some(Exported::Written {
+            path: path.clone(),
+            backup: None
+        }),
+        "the first export writes without a backup"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&path).unwrap(),
+        "first\n",
+        "the file holds the body"
+    );
+    std::fs::write(&path, "hand edit\n").unwrap();
+    let second = add(&mut w, id, OutputKind::Report, Some("second\n"), &path).unwrap();
+    let Some(Exported::Written {
+        backup: Some(backup),
+        ..
+    }) = second.exported
+    else {
+        panic!("expected a backup: {:?}", second.exported);
+    };
+    assert_eq!(
+        std::fs::read_to_string(&backup).unwrap(),
+        "hand edit\n",
+        "the backup keeps the hand edit"
+    );
+    assert!(backup.contains("output-backups"), "{backup}");
+    assert_eq!(
+        std::fs::read_to_string(&path).unwrap(),
+        "second\n",
+        "the file holds the new body"
+    );
+    let third = add(&mut w, id, OutputKind::Report, Some("second\n"), &path).unwrap();
+    assert_eq!(
+        third.exported,
+        Some(Exported::Current { path }),
+        "the same body again writes nothing"
+    );
+}
+
+#[test]
+fn a_path_outside_brief_writable_is_stored_but_not_exported() {
+    let mut w = world();
+    let id = item(&mut w);
+    let path = forward(&w.dir.path().join("elsewhere/report.md"));
+    let added = add(&mut w, id, OutputKind::Report, Some("text\n"), &path).unwrap();
+    assert_eq!(added.exported, None, "nothing is exported");
+    assert!(!Path::new(&path).exists(), "no file is written");
+    assert_eq!(
+        added.output.path.as_deref(),
+        Some(path.as_str()),
+        "the path is kept on the row"
+    );
+    assert_eq!(
+        w.store.item_outputs(id).unwrap().current.len(),
+        1,
+        "the row is stored"
+    );
+}
+
+#[test]
+fn a_path_only_text_output_reads_the_file_only_under_brief_writable() {
+    let mut w = world();
+    let id = item(&mut w);
+    let outside = forward(&w.dir.path().join("elsewhere.md"));
+    std::fs::write(&outside, "text\n").unwrap();
+    let refused = add(&mut w, id, OutputKind::Report, None, &outside).unwrap_err();
+    assert!(refused.to_string().contains("brief_writable"), "{refused}");
+    assert!(
+        w.store.item_outputs(id).unwrap().current.is_empty(),
+        "nothing was stored"
+    );
+    let inside = forward(&w.dir.path().join("notes/in.md"));
+    std::fs::create_dir_all(w.dir.path().join("notes")).unwrap();
+    std::fs::write(&inside, "inside\n").unwrap();
+    let added = add(&mut w, id, OutputKind::Report, None, &inside).unwrap();
+    assert_eq!(added.output.body, "inside\n", "the body is the file text");
+    assert_eq!(added.exported, None, "the file already is the body");
+    assert!(
+        w.store.output_export_hash(&inside).unwrap().is_some(),
+        "the file counts as written by headwork"
+    );
+    let link = add(&mut w, id, OutputKind::Link, None, &outside).unwrap();
+    assert!(link.output.body.is_empty(), "a pointing kind keeps no body");
+}
+
+#[test]
+fn an_unedited_export_is_overwritten_by_the_next_version_without_a_backup() {
+    let mut w = world();
+    let id = item(&mut w);
+    let path = forward(&w.dir.path().join("notes/report.md"));
+    add(
+        &mut w,
+        id,
+        OutputKind::Report,
+        Some(
+            "v1
+",
+        ),
+        &path,
+    )
+    .unwrap();
+    let second = add(
+        &mut w,
+        id,
+        OutputKind::Report,
+        Some(
+            "v2
+",
+        ),
+        &path,
+    )
+    .unwrap();
+    assert_eq!(
+        second.exported,
+        Some(Exported::Written {
+            path: path.clone(),
+            backup: None
+        }),
+        "an unedited file is overwritten with no backup"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&path).unwrap(),
+        "v2
+",
+        "the file holds v2"
+    );
+    assert!(second.export_error.is_none(), "no export error");
+}
+
+#[test]
+fn an_oversize_file_is_refused_as_a_path_only_body() {
+    let mut w = world();
+    let id = item(&mut w);
+    std::fs::create_dir_all(w.dir.path().join("notes")).unwrap();
+    let path = forward(&w.dir.path().join("notes/big.md"));
+    let size = usize::try_from(MAX_OUTPUT_FILE_BYTES).unwrap() + 1;
+    std::fs::write(&path, "x".repeat(size)).unwrap();
+    let refused = add(&mut w, id, OutputKind::Report, None, &path).unwrap_err();
+    assert!(refused.to_string().contains("at most"), "{refused}");
+    assert!(
+        w.store.item_outputs(id).unwrap().current.is_empty(),
+        "nothing was stored"
+    );
+}
+
+#[test]
+fn the_brief_writable_root_itself_is_not_exportable() {
+    let mut w = world();
+    let id = item(&mut w);
+    let root = forward(&w.dir.path().join("notes"));
+    std::fs::create_dir_all(&root).unwrap();
+    let added = add(
+        &mut w,
+        id,
+        OutputKind::Report,
+        Some(
+            "text
+",
+        ),
+        &root,
+    )
+    .unwrap();
+    assert_eq!(added.exported, None, "the root is not exported to");
+    assert!(added.export_error.is_none(), "and that is no error");
+    assert_eq!(
+        added.output.body,
+        "text
+",
+        "the body is stored"
+    );
+    assert!(Path::new(&root).is_dir(), "the root is still a folder");
+}
+
+#[test]
+fn a_blank_body_is_refused_without_a_usable_path_and_stored_unexported_with_one() {
+    let mut w = world();
+    let id = item(&mut w);
+    let refused = add(
+        &mut w,
+        id,
+        OutputKind::Report,
+        Some(
+            "  
+",
+        ),
+        "  ",
+    )
+    .unwrap_err();
+    let store_error = refused.downcast_ref::<StoreError>();
+    assert!(
+        matches!(
+            store_error,
+            Some(StoreError::OutputRefused(OutputRefusal::Empty))
+        ),
+        "{refused:?}"
+    );
+    let path = forward(&w.dir.path().join("notes/blank.md"));
+    let kept = add(
+        &mut w,
+        id,
+        OutputKind::Report,
+        Some(
+            "  
+",
+        ),
+        &path,
+    )
+    .unwrap();
+    assert_eq!(kept.exported, None, "a blank body is never exported");
+    assert!(!Path::new(&path).exists(), "no file is written");
+}
+
+#[test]
+fn a_path_only_output_with_a_missing_file_is_an_error() {
+    let mut w = world();
+    let id = item(&mut w);
+    let path = forward(&w.dir.path().join("notes/missing.md"));
+    let error = add(&mut w, id, OutputKind::Report, None, &path).unwrap_err();
+    assert!(error.to_string().contains("reading"), "{error}");
+    assert!(
+        w.store.item_outputs(id).unwrap().current.is_empty(),
+        "nothing was stored"
+    );
+}
+
+#[test]
+fn slash_and_backslash_spellings_of_one_path_supersede_each_other() {
+    let mut w = world();
+    let id = item(&mut w);
+    let slashed = forward(&w.dir.path().join("notes/r.md"));
+    let native = slashed.replace('/', "\\");
+    let first = add(
+        &mut w,
+        id,
+        OutputKind::Report,
+        Some(
+            "one
+",
+        ),
+        &slashed,
+    )
+    .unwrap();
+    let second = add(
+        &mut w,
+        id,
+        OutputKind::Report,
+        Some(
+            "two
+",
+        ),
+        &format!("  {native}  "),
+    )
+    .unwrap();
+    assert_eq!(
+        second.output.path.as_deref(),
+        Some(slashed.as_str()),
+        "the stored path is normalised"
+    );
+    let outputs = w.store.item_outputs(id).unwrap();
+    assert_eq!(outputs.current.len(), 1, "one current row");
+    assert_eq!(outputs.current[0].id, second.output.id, "the newer one");
+    assert_eq!(
+        outputs.history[0].id, first.output.id,
+        "the older one is history"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&slashed).unwrap(),
+        "two
+",
+        "the file holds the newer body"
+    );
+}
+
+#[test]
+fn a_failing_export_keeps_the_row_and_reports_the_error() {
+    let mut w = world();
+    let id = item(&mut w);
+    let dir = w.dir.path().join("notes/a-folder.md");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = forward(&dir);
+    let added = add(
+        &mut w,
+        id,
+        OutputKind::Report,
+        Some(
+            "text
+",
+        ),
+        &path,
+    )
+    .unwrap();
+    assert!(added.exported.is_none(), "nothing was exported");
+    assert!(
+        added.export_error.is_some(),
+        "the failure is reported: {added:?}"
+    );
+    let outputs = w.store.item_outputs(id).unwrap();
+    assert_eq!(outputs.current.len(), 1, "the row is stored");
+    assert_eq!(
+        outputs.current[0].body,
+        "text
+",
+        "with its body"
+    );
+}
