@@ -24,7 +24,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, bail};
 use headwork_adapters::host::{SurfaceId, Target, TerminalHost};
 use headwork_core::backlog::{BacklogSection, render_backlog_section};
-use headwork_core::config::{CrashResume, ParkPolicy};
+use headwork_core::config::{CrashResume, ParkPolicy, ResumeOccasion};
 use headwork_core::exit::ExitMode;
 use headwork_core::lifecycle::Trigger;
 use headwork_core::{JobState, MachineMode, PermissionMode, PlaceKind, RecapKind, Role, TaskState};
@@ -393,7 +393,13 @@ fn restore_tasks(
     let mut tasks = Vec::new();
     let mut notes = Vec::new();
     for (task, crash) in to_resume(store)? {
-        tasks.push(restore_one(store, env, opts, &task, crash, &mut notes)?);
+        tasks.push(restore_one(
+            store,
+            env,
+            (opts, MachineMode::Resuming),
+            (&task, crash),
+            &mut notes,
+        )?);
     }
     Ok((tasks, notes))
 }
@@ -402,9 +408,8 @@ fn restore_tasks(
 fn restore_one(
     store: &mut Store,
     env: &Env<'_>,
-    opts: &ResumeOptions,
-    task: &Task,
-    crash: bool,
+    (opts, machine): (&ResumeOptions, MachineMode),
+    (task, crash): (&Task, bool),
     notes: &mut Vec<String>,
 ) -> Result<ResumedTask> {
     if let Some(item) = ended_item(store, task)? {
@@ -420,7 +425,14 @@ fn restore_one(
             open_question: None,
         });
     }
-    if crash && opts.logon && env.config.machine.resume_after_crash != CrashResume::Always {
+    if crash
+        && opts.logon
+        && !env
+            .config
+            .machine
+            .resume_after_crash
+            .allows(ResumeOccasion::Logon)
+    {
         return Ok(ResumedTask {
             name: task.name.to_string(),
             outcome: TaskOutcome::Skipped {
@@ -437,24 +449,30 @@ fn restore_one(
             open_question: None,
         });
     }
-    resume_task(store, env, opts, task, crash)
+    resume_task(store, env, (opts, machine), (task, crash))
 }
 
 /// Brings one interrupted task back as a crash resume does.
 ///
 /// It runs outside a whole-machine resume: the task is dropped when its backlog items ended, skipped while its lead is not
-/// back, else a new session starts from its brief and recap. The tick's night recovery uses it.
+/// back, else a new session starts from its brief and recap. The tick's night recovery uses it, with the machine mode it
+/// read, which the resume guard checks.
 ///
 /// # Errors
 ///
 /// Fails when the store fails; a pane that cannot be opened is reported as `failed`.
-pub fn resume_interrupted(store: &mut Store, env: &Env<'_>, task: &Task) -> Result<ResumedTask> {
+pub fn resume_interrupted(
+    store: &mut Store,
+    env: &Env<'_>,
+    task: &Task,
+    machine: MachineMode,
+) -> Result<ResumedTask> {
     let opts = ResumeOptions {
         logon: false,
         wait_for_host: Duration::ZERO,
         claude_dir: env.home.claude_dir().to_path_buf(),
     };
-    restore_one(store, env, &opts, task, true, &mut Vec::new())
+    restore_one(store, env, (&opts, machine), (task, true), &mut Vec::new())
 }
 
 /// The parked tasks, then the interrupted ones (`true`), each oldest first, with every part moved behind the leads
@@ -496,9 +514,8 @@ fn waiting_for_lead(store: &Store, task: &Task) -> Result<Option<String>> {
 fn resume_task(
     store: &mut Store,
     env: &Env<'_>,
-    opts: &ResumeOptions,
-    task: &Task,
-    crash: bool,
+    (opts, machine): (&ResumeOptions, MachineMode),
+    (task, crash): (&Task, bool),
 ) -> Result<ResumedTask> {
     let name = task.name.to_string();
     let open_question = store.latest_recap(task.id)?.and_then(|recap| {
@@ -509,13 +526,7 @@ fn resume_task(
     });
     let dir = env.task_dir(task)?;
     if !dir.is_dir() {
-        store.transition(
-            task.id,
-            &Trigger::Resume {
-                machine: MachineMode::Resuming,
-            },
-            env.actor,
-        )?;
+        store.transition(task.id, &Trigger::Resume { machine }, env.actor)?;
         store.transition(task.id, &Trigger::LaunchFailed, env.actor)?;
         return Ok(ResumedTask {
             name,
@@ -525,31 +536,26 @@ fn resume_task(
             open_question,
         });
     }
-    store.transition(
-        task.id,
-        &Trigger::Resume {
-            machine: MachineMode::Resuming,
-        },
-        env.actor,
-    )?;
+    store.transition(task.id, &Trigger::Resume { machine }, env.actor)?;
     let mode = parked_mode(opts, store.session_of(task.id)?.as_ref());
     let prepared =
         ensure_handoff(store, env, task, crash).and_then(|()| session_for(store, env, task));
     let (session_id, fresh_reason) = match prepared {
         Ok(prepared) => prepared,
         Err(error) => {
-            let error = format!("{error:#}");
             store.append_event(
                 env.actor,
                 Some(task.id),
                 None,
                 "launch-error",
-                &serde_json::json!({ "error": error }),
+                &super::launch::launch_error_data(&error),
             )?;
             store.transition(task.id, &Trigger::LaunchFailed, env.actor)?;
             return Ok(ResumedTask {
                 name,
-                outcome: TaskOutcome::Failed { error },
+                outcome: TaskOutcome::Failed {
+                    error: format!("{error:#}"),
+                },
                 open_question,
             });
         }
@@ -582,19 +588,20 @@ fn resume_task(
             open_question,
         },
         Err(error) => {
-            let error = format!("{error:#}");
             store.session_ended(&session_id, None)?;
             store.append_event(
                 env.actor,
                 Some(task.id),
                 Some(&session_id),
                 "launch-error",
-                &serde_json::json!({ "error": error }),
+                &super::launch::launch_error_data(&error),
             )?;
             store.transition(task.id, &Trigger::LaunchFailed, env.actor)?;
             ResumedTask {
                 name,
-                outcome: TaskOutcome::Failed { error },
+                outcome: TaskOutcome::Failed {
+                    error: format!("{error:#}"),
+                },
                 open_question,
             }
         }

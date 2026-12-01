@@ -8,12 +8,12 @@
 use std::collections::HashSet;
 
 use headwork_core::backlog::{
-    BacklogActor, BacklogDate, BacklogDraft, BacklogItem, BacklogOwner, BacklogStatus, DateEffect,
-    DepNode, ItemKind, ItemMove, ItemStatus, LinkEffect, LinkedEnd, LinkedTask, MakeEpicFacts,
-    MoveFacts, MoveKind, MoveRefusal, MoveVia, ParentFacts, Relation, Target, TaskEndEffect,
-    TaskOutcome, WaitingDependencies, check_dependency, check_make_epic, check_parent,
-    dependency_block, identity, on_analyzer_end, on_linked_end, on_task_end, transition,
-    with_relation_note,
+    BacklogActor, BacklogDate, BacklogDraft, BacklogItem, BacklogOwner, BacklogStatus, Block,
+    BlockReason, DateEffect, DepNode, ItemKind, ItemMove, ItemStatus, LinkEffect, LinkedEnd,
+    LinkedTask, MakeEpicFacts, MoveFacts, MoveKind, MoveRefusal, MoveVia, ParentFacts, Relation,
+    Target, TaskEndEffect, TaskOutcome, WaitingDependencies, check_dependency, check_make_epic,
+    check_parent, dependency_block, identity, on_analyzer_end, on_linked_end, on_task_end,
+    transition, with_relation_note,
 };
 use headwork_core::{Actor, TaskState};
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehavior, params};
@@ -1070,6 +1070,69 @@ pub(crate) fn task_ended(
         }
     }
     Ok(())
+}
+
+/// What a retried launch finds behind its task: the items to put back in progress, or a sign that an item moved on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum RetryItems {
+    /// Every item whose newest link was the task and that is blocked `task_lost` now, in id order; may be empty.
+    Relink(Vec<i64>),
+    /// An item the task held is no longer blocked `task_lost`, or its newest link names another task.
+    Respawned,
+}
+
+/// The items behind task `task`, found by the moves logged for it (the link, the block that followed, or a block the epic
+/// runner made for it with no link): an item the task held is relinked only while it is blocked `task_lost`, unlinked, and
+/// its newest move logged for a task names this one.
+pub(crate) fn retry_items(tx: &Transaction<'_>, task: TaskId) -> Result<RetryItems, StoreError> {
+    let held: Vec<i64> = tx
+        .prepare(
+            "SELECT DISTINCT json_extract(data, '$.item') FROM events WHERE type = ?1 AND task_id = ?2 ORDER BY 1",
+        )?
+        .query_map(params![EVENT_BACKLOG_MOVED, task.0], |row| row.get(0))?
+        .collect::<Result<_, _>>()?;
+    let mut relink = Vec::new();
+    for id in held {
+        let item = load(tx, id)?;
+        let newest: Option<i64> = tx
+            .query_row(
+                "SELECT task_id FROM events
+                 WHERE type = ?1 AND json_extract(data, '$.item') = ?2 AND task_id IS NOT NULL
+                 ORDER BY id DESC LIMIT 1",
+                params![EVENT_BACKLOG_MOVED, id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let lost = matches!(
+            item.draft.status,
+            BacklogStatus::Blocked(Block {
+                reason: BlockReason::TaskLost,
+                ..
+            })
+        ) && item.task.is_none();
+        if !lost || newest != Some(task.0) {
+            return Ok(RetryItems::Respawned);
+        }
+        relink.push(id);
+    }
+    Ok(RetryItems::Relink(relink))
+}
+
+/// Moves item `id` from blocked `task_lost` back to in progress, linked to `task`, as a spawn does.
+pub(crate) fn relink_to(
+    tx: &Transaction<'_>,
+    id: i64,
+    task: TaskId,
+    actor: Actor,
+) -> Result<(), StoreError> {
+    let item = load(tx, id)?;
+    let request = BacklogMove {
+        link: Some(task),
+        ..BacklogMove::new(Target::InProgress, BacklogActor::Headwork, actor, true)
+            .with_via(MoveVia::Spawn)
+    };
+    let step = check(tx, &item, &request)?;
+    write_move(tx, &item, &step, &request).map(drop)
 }
 
 /// Adds an item of `shape` inside `tx`, as [`Store::add_backlog_item_shaped`] describes, and logs `backlog-added`.

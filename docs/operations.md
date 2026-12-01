@@ -103,6 +103,14 @@ and cancelled tasks are never parked, so it never brings them back.
 
 `--logon` leaves sessions a crash interrupted to `machine.resume_after_crash`; by hand they are resumed too.
 
+Night resume: while night is active and the machine mode is normal (checked again before each task, so a park stops it), the tick resumes an
+`interrupted` task whose newest interrupt came from `process-lost`, not from a session the user ended, 10 minutes after it became
+interrupted and at most once per 12 h (event `night-resume`). `machine.resume_after_crash = "never"` stops it. `always` and `ask` both
+allow it: `ask` does not stop the night resume, because the user asked for unattended overnight recovery and nobody is there to answer
+at night. A task with no free room (no slot, full overflow, project or part cap, busy main-only kind) is left silently and tried on a
+later tick. Launch retry: a task that failed at its first start on a host timeout is requeued once, 60 s to 1 h later
+(`docs/internals.md`).
+
 The orchestrator (started with `headwork orchestrator`, which records the pane it runs in) is parked and resumed too:
 park takes the recap it wrote in the turn that started the park, else asks it for one in its pane and waits (event
 `orchestrator-asked`, or `orchestrator-unasked` with the reason), and closes it as its very last step, after every worker:

@@ -191,6 +191,29 @@ pub enum CrashResume {
     Never,
 }
 
+/// When a lost session may be resumed without the user at hand.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ResumeOccasion {
+    /// The whole machine is resumed after a restart or a logon.
+    Logon,
+    /// The tick resumes it overnight, with the user away.
+    Night,
+}
+
+impl CrashResume {
+    /// Whether a task whose session was lost to a crash is resumed by itself on `occasion`.
+    ///
+    /// At logon only `always` resumes it; `ask` leaves it to the orchestrator to ask the user. At night `always` and `ask`
+    /// both do, since the user asked for unattended overnight recovery; `never` does not.
+    #[must_use]
+    pub const fn allows(self, occasion: ResumeOccasion) -> bool {
+        match (self, occasion) {
+            (Self::Always, _) | (Self::Ask, ResumeOccasion::Night) => true,
+            (Self::Ask, ResumeOccasion::Logon) | (Self::Never, _) => false,
+        }
+    }
+}
+
 /// What a job does when the machine parks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]

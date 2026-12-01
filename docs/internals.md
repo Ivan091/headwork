@@ -28,15 +28,19 @@ that finds the claim held waits up to two minutes for that finisher and reports 
 asks are superseded, at close and by the tick. A running task whose session ended or whose launcher is gone
 becomes `interrupted` through `ops/lost.rs`, called by the `SessionEnd` hook, `board` and the tick alike.
 Two recoveries need no user (`docs/decisions/2026-11-30-launch-retry-and-night-resume.md`). Tick stage `launch_retries`: a task that
-failed at its first start on a host timeout (its newest `launch-error`, the one right before the move to `failed`, reads "may still
-have completed" or "did not finish within", `headwork_core::host_timed_out`) and has stood failed between 60 s and 1 h is put back in
-the queue once (trigger `retry-launch`, `failed` to `queued`, event `launch-retry`, finding `launch-retry`, a notice), unless a pane
-for it exists (its session's surface or a running pane labelled `<project>/<slug>`): then it stays failed, the `launch-retry` event
-says `"skipped": "pane exists"`, and the notice asks someone to look. A failed resume (`state_before_park` set) is never retried.
-Tick stage `night_resumes`: while night is active, the machine is in normal mode, the host answers and `[machine] resume_after_crash`
-is not `never`, an `interrupted` task that has been so for 10 minutes is resumed as a crash resume does (`ops::resume::resume_interrupted`),
-leads and plain tasks before parts, at most once per 12 h (event `night-resume` with the `outcome`, finding `night-resume`, a notice);
-a part whose lead is not back is skipped and leaves no event.
+failed at its first start (no `state_before_park`) on a typed host timeout (`host_timeout: true` in its newest `launch-error`, the one right
+before the move to `failed`) and has stood failed between 60 s and 1 h is put back in the queue once ever. In one store transaction it
+logs `launch-retry`, moves `failed` to `queued` (trigger `retry-launch`), ends the task's old session rows and moves the backlog items
+blocked `task_lost` back to in progress, linked to the task (found by the task's link, so items the epic runner or night runner blocked
+without naming the task come too). It adds the finding `launch-retry` and a notice. It is skipped, and still logged as `launch-retry`
+with `skipped`, when a pane for the task exists (its session's surface or a running pane labelled `<project>/<slug>`: the orchestrator is
+told) or when the item was already respawned to another task (`item respawned`). A failed resume is never retried.
+Tick stage `night_resumes`: while night is active and the machine is in normal mode (checked again before each task), an `interrupted`
+task whose newest interrupt came from `process-lost` is resumed as a crash resume does (`ops::resume::resume_interrupted`) 10 minutes
+after it became interrupted, at most once per 12 h (event `night-resume` with the `outcome`, finding `night-resume`, a notice).
+`resume_after_crash = never` stops it; `always` and `ask` both allow it (`CrashResume` decides in one core function). A task with no free
+room (`Refusal::is_room`) is left silently, with no event, and tried again on a later tick; a task with no interrupted transition counts
+as settled. Leads come before parts; a part whose lead is not back is skipped without an event and tried again later.
 A task may deliver in several pull requests: close and the tick find them through one lookup (`ops/prs.rs`: recorded
 URLs, the stored branch, the branch checked out), a later pull request takes a `merged` task back to `in_review`, and
 `finish` takes a close claim (`<home>/closing/<id>.lock`) so two finishers never run one close; `headwork clean` deletes the lock files of closed tasks that no finisher holds

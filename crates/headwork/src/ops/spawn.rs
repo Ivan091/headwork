@@ -301,16 +301,17 @@ pub fn pump_queue(store: &mut Store, env: &Env<'_>) -> Result<Vec<Pumped>> {
             Ok(_) => match open_pane(store, env, &task) {
                 Ok(surface) => Outcome::Started { surface },
                 Err(error) => {
-                    let error = format!("{error:#}");
                     store.append_event(
                         env.actor,
                         Some(id),
                         None,
                         "launch-error",
-                        &serde_json::json!({ "error": error }),
+                        &launch::launch_error_data(&error),
                     )?;
                     store.transition(id, &Trigger::LaunchFailed, env.actor)?;
-                    Outcome::Failed { error }
+                    Outcome::Failed {
+                        error: format!("{error:#}"),
+                    }
                 }
             },
             Err(StoreError::Refused { refusal, .. }) => Outcome::Waiting {

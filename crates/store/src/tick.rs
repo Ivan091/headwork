@@ -59,6 +59,8 @@ pub struct SessionClock {
 pub struct LaunchFailure {
     /// The text of the `launch-error` event the failing transition followed.
     pub error: String,
+    /// Whether the host timed out, so the pane may or may not exist (`host_timeout` of the event).
+    pub host_timeout: bool,
     /// Seconds since the task moved to `failed`.
     pub failed_age_s: u64,
 }
@@ -321,6 +323,28 @@ impl Store {
         Ok(age.map(seconds))
     }
 
+    /// The name of the trigger of the task's newest transition into `state`, or none when it never made one.
+    ///
+    /// # Errors
+    ///
+    /// Returns a read error.
+    pub fn trigger_of_transition_to(
+        &self,
+        task: TaskId,
+        state: TaskState,
+    ) -> Result<Option<String>, StoreError> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT json_extract(data, '$.trigger') FROM events WHERE task_id = ?1 AND type = 'transition'
+                 AND json_extract(data, '$.to') = ?2 ORDER BY id DESC LIMIT 1",
+                params![task.0, state.as_str()],
+                |row| row.get(0),
+            )
+            .optional()?
+            .flatten())
+    }
+
     /// The `launch-error` that caused the task's newest move to `failed`: the error logged right before that transition,
     /// with no other transition between. None when the task failed another way (a spawn timeout) or never failed.
     ///
@@ -329,7 +353,7 @@ impl Store {
     /// Returns a read error.
     pub fn launch_failure(&self, task: TaskId) -> Result<Option<LaunchFailure>, StoreError> {
         let sql = format!(
-            "SELECT json_extract(l.data, '$.error'), {}
+            "SELECT json_extract(l.data, '$.error'), COALESCE(json_extract(l.data, '$.host_timeout'), 0), {}
              FROM events f JOIN events l ON l.task_id = f.task_id AND l.type = 'launch-error' AND l.id < f.id
              WHERE f.id = (SELECT MAX(id) FROM events WHERE task_id = ?1 AND type = 'transition'
                            AND json_extract(data, '$.to') = 'failed')
@@ -338,12 +362,15 @@ impl Store {
              ORDER BY l.id DESC LIMIT 1",
             age_of("f.at")
         );
-        let found: Option<(Option<String>, i64)> = self
+        let found: Option<(Option<String>, bool, i64)> = self
             .conn
-            .query_row(&sql, params![task.0], |row| Ok((row.get(0)?, row.get(1)?)))
+            .query_row(&sql, params![task.0], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+            })
             .optional()?;
-        Ok(found.map(|(error, age)| LaunchFailure {
+        Ok(found.map(|(error, host_timeout, age)| LaunchFailure {
             error: error.unwrap_or_default(),
+            host_timeout,
             failed_age_s: seconds(age),
         }))
     }

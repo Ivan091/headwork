@@ -9,9 +9,7 @@ use headwork_core::lifecycle::{
     CleanupFacts, CloseCause, CloseFacts, CloseGo, Dependency, FableGate, FinishFacts, MergePolicy,
     MergeSource, ParkedFacts, PrEnd, SessionFacts, SlotClaim, StartFacts, WorktreeEnd,
 };
-use headwork_core::{
-    MachineMode, PartSlots, Refusal, TaskSnapshot, TaskState, Trigger, apply, host_timed_out,
-};
+use headwork_core::{MachineMode, PartSlots, Refusal, TaskSnapshot, TaskState, Trigger, apply};
 use proptest::prelude::*;
 
 use TaskState as S;
@@ -1183,18 +1181,49 @@ fn a_failed_launch_goes_back_to_the_queue_keeping_its_park_marker() {
 }
 
 #[test]
-fn host_timeouts_are_told_from_other_launch_errors() {
-    let cases = [
-        (
-            "`list-workspaces` failed: Error: workspace.list timed out after 30000ms – wmux accepted the request but sent no reply. \
-             The command may still have completed.",
-            true,
-        ),
-        ("`wmux` did not finish within 30 s: list-workspaces", true),
-        ("`claude` exited with code 1", false),
-        ("", false),
+fn only_a_lack_of_room_is_a_room_refusal() {
+    let room = [
+        Refusal::NoFreeSlot { max: 3 },
+        Refusal::OverflowFull {
+            max: 3,
+            overflow: 1,
+            waiting: 1,
+        },
+        Refusal::ProjectCapReached { cap: 1 },
+        Refusal::PartCapReached { max: 2 },
+        Refusal::MainOnlyKindBusy,
     ];
-    for (error, expected) in cases {
-        assert_eq!(host_timed_out(error), expected, "{error}");
+    for refusal in room {
+        assert!(refusal.is_room(), "{refusal}");
+    }
+    let other = [
+        Refusal::DependencyNotMerged,
+        Refusal::DependencyGone,
+        Refusal::FableNotAllowed,
+        Refusal::MachineMode(MachineMode::Parking),
+        Refusal::KeepTask,
+    ];
+    for refusal in other {
+        assert!(!refusal.is_room(), "{refusal}");
+    }
+}
+
+#[test]
+fn a_night_resume_is_allowed_unless_resume_after_crash_is_never() {
+    use headwork_core::config::{CrashResume, ResumeOccasion};
+    let table = [
+        (CrashResume::Always, ResumeOccasion::Logon, true),
+        (CrashResume::Always, ResumeOccasion::Night, true),
+        (CrashResume::Ask, ResumeOccasion::Logon, false),
+        (CrashResume::Ask, ResumeOccasion::Night, true),
+        (CrashResume::Never, ResumeOccasion::Logon, false),
+        (CrashResume::Never, ResumeOccasion::Night, false),
+    ];
+    for (setting, occasion, expected) in table {
+        assert_eq!(
+            setting.allows(occasion),
+            expected,
+            "{setting:?} {occasion:?}"
+        );
     }
 }

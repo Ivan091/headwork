@@ -154,13 +154,12 @@ pub fn launch(home: &Home, id: TaskId, mode: StartMode) -> Result<Option<i32>> {
     let child = match started {
         Ok(child) => child,
         Err(error) => {
-            let reason = format!("{error:#}");
             store.append_event(
                 Actor::Worker,
                 Some(id),
                 Some(&session.id),
                 "launch-error",
-                &serde_json::json!({ "error": reason }),
+                &launch_error_data(&error),
             )?;
             if task.state == TaskState::Spawning {
                 store.transition(id, &Trigger::LaunchFailed, Actor::Worker)?;
@@ -177,6 +176,16 @@ pub fn launch(home: &Home, id: TaskId, mode: StartMode) -> Result<Option<i32>> {
     hand_exit(home, &session.id, Some(id), code)?;
     status?;
     Ok(code)
+}
+
+/// The data of a `launch-error` event: the error text, and `host_timeout` when the terminal host did not answer in time,
+/// so the pane may exist though the launch failed.
+pub(super) fn launch_error_data(error: &anyhow::Error) -> serde_json::Value {
+    let host_timeout = error
+        .chain()
+        .filter_map(|cause| cause.downcast_ref::<headwork_adapters::host::HostError>())
+        .any(headwork_adapters::host::HostError::is_timeout);
+    serde_json::json!({ "error": format!("{error:#}"), "host_timeout": host_timeout })
 }
 
 /// Has the installed build record the end of a session (`headwork exited`), so a launcher that has run for days
@@ -532,5 +541,43 @@ pub fn orchestrator_agent(claude_dir: &Path, dir: &Path) -> &'static str {
         "root"
     } else {
         "orchestrator"
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use headwork_adapters::host::HostError;
+
+    use super::launch_error_data;
+
+    #[test]
+    fn a_host_timeout_behind_context_sets_the_flag() {
+        let timed_out = HostError::TimedOut {
+            command: "list-workspaces".to_owned(),
+            message: "no reply".to_owned(),
+        };
+        let error = anyhow::Error::new(timed_out).context("opening the pane");
+        let data = launch_error_data(&error);
+        assert_eq!(data["host_timeout"], true, "{data}");
+        assert!(
+            data["error"]
+                .as_str()
+                .is_some_and(|text| text.contains("may still have completed")),
+            "{data}"
+        );
+    }
+
+    #[test]
+    fn other_errors_leave_the_flag_off() {
+        let failed = HostError::Failed {
+            command: "list-workspaces".to_owned(),
+            message: "boom".to_owned(),
+        };
+        let data = launch_error_data(&anyhow::Error::new(failed));
+        assert_eq!(data["host_timeout"], false, "{data}");
+        assert_eq!(
+            launch_error_data(&anyhow::anyhow!("x"))["host_timeout"],
+            false
+        );
     }
 }

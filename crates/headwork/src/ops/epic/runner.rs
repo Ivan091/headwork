@@ -777,6 +777,7 @@ fn settle(
                 store,
                 env,
                 id,
+                Some(task.id),
                 &format!("task {} failed to start", task.name),
             ),
             false,
@@ -786,6 +787,7 @@ fn settle(
                 store,
                 env,
                 id,
+                None,
                 &format!(
                     "spawn failed: {}",
                     spawn_text.as_deref().unwrap_or("no task")
@@ -805,8 +807,9 @@ fn settle(
 }
 
 /// Blocks a claimed child `task_lost` with `note` cut to one line the status tag can hold; the whole error is in the
-/// `epic-runner-error` event.
-fn lost(store: &mut Store, env: &Env<'_>, id: i64, note: &str) -> Result<()> {
+/// `epic-runner-error` event. The move is logged for `task` when the failed spawn left one, so a retry of its launch finds
+/// the child.
+fn lost(store: &mut Store, env: &Env<'_>, id: i64, task: Option<TaskId>, note: &str) -> Result<()> {
     let note = block_note_from_error(note);
     let block = BacklogMove::new(
         Target::Blocked {
@@ -817,6 +820,10 @@ fn lost(store: &mut Store, env: &Env<'_>, id: i64, note: &str) -> Result<()> {
         env.actor,
         true,
     );
+    let block = BacklogMove {
+        actor_task: task,
+        ..block
+    };
     store.move_backlog_item(id, &block)?;
     Ok(())
 }
@@ -849,7 +856,7 @@ fn reconcile(store: &mut Store, env: &Env<'_>, epic: i64, failed: &mut bool) -> 
             Some(task) => {
                 claimed_via(store, &child).and_then(|via| link(store, env, id, (task, via)))
             }
-            None => lost(store, env, id, NEVER_LINKED),
+            None => lost(store, env, id, None, NEVER_LINKED),
         };
         if let Err(error) = moved {
             log_error(

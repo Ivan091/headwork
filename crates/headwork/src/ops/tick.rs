@@ -14,8 +14,8 @@ use headwork_adapters::branch_diff::BranchDiff;
 use headwork_adapters::disk::{Disks, large_files, volume_of};
 use headwork_adapters::git::GitHost;
 use headwork_adapters::host::{Choice, Key, SurfaceId, WorkspaceId};
-use headwork_core::backlog::{BacklogActor, ItemStatus, MoveVia, Target};
-use headwork_core::config::CrashResume;
+use headwork_core::backlog::ItemStatus;
+use headwork_core::config::ResumeOccasion;
 use headwork_core::exit::ExitMode;
 use headwork_core::gate::{GateClass, Owner, lasted_minutes};
 use headwork_core::lifecycle::{CloseCause, CloseFacts, MergeSource, PrEnd};
@@ -24,10 +24,11 @@ use headwork_core::stuck::{ESCALATED_RETELL_S, ReviewView, StuckCause, StuckFact
 use headwork_core::watch::{self, DiskLevel, Limits, MergedSession, Runaway, Stuck};
 use headwork_core::{
     Actor, AskState, FindingId, MachineMode, ProjectName, PullState, SessionState, TaskShape,
-    TaskState, Trigger, UnsettledFallback, host_timed_out,
+    TaskState, Trigger, UnsettledFallback,
 };
-use headwork_store::BacklogMove;
-use headwork_store::{IntegrationPart, SessionClock, SessionRow, Store, Task, TaskId};
+use headwork_store::{
+    EVENT_LAUNCH_RETRY, IntegrationPart, LaunchRetry, SessionClock, SessionRow, Store, Task, TaskId,
+};
 use serde::Serialize;
 
 use super::close::{RemovalMode, finish, removal_status, remove_worktree, surface_present};
@@ -55,9 +56,6 @@ const NIGHT_RESUME_SETTLE_S: u64 = 600;
 
 /// Seconds after one night resume of a task during which the tick resumes it no more.
 const NIGHT_RESUME_CAP_S: u64 = 12 * 3600;
-
-/// The event of a launch retry, or of a retry skipped because a pane for the task exists.
-const EVENT_LAUNCH_RETRY: &str = "launch-retry";
 
 /// The event of a night resume of an interrupted task, with its `outcome`.
 const EVENT_NIGHT_RESUME: &str = "night-resume";
@@ -1024,7 +1022,7 @@ impl<'b> Run<'_, 'b> {
             let Some(failure) = self.store.launch_failure(id)? else {
                 continue;
             };
-            if !host_timed_out(&failure.error)
+            if !failure.host_timeout
                 || !(LAUNCH_RETRY_AFTER_S..=LAUNCH_RETRY_UNTIL_S).contains(&failure.failed_age_s)
             {
                 continue;
@@ -1050,63 +1048,37 @@ impl<'b> Run<'_, 'b> {
                 ))?;
                 continue;
             }
-            self.store.end_task_sessions(id, actor)?;
-            if self
-                .store
-                .transition(id, &Trigger::RetryLaunch, actor)
-                .is_err()
-            {
-                continue;
-            }
-            self.relink_lost_items(id)?;
-            self.store.append_event(
-                actor,
-                Some(id),
-                None,
-                EVENT_LAUNCH_RETRY,
-                &serde_json::json!({ "after_s": failure.failed_age_s, "error": failure.error }),
-            )?;
-            self.applied(
-                FindingId::LaunchRetry,
-                Some(id),
-                serde_json::json!({ "after_s": failure.failed_age_s }),
-            )?;
-            self.tell_orchestrator(format!(
-                "the tick retried the launch of {name} after a host timeout."
-            ))?;
-        }
-        Ok(())
-    }
-
-    /// Moves the items the task's failure blocked as `task_lost` back to in progress, linked to the task again, so a
-    /// retried launch does not leave its item open for a second task.
-    fn relink_lost_items(&mut self, id: TaskId) -> Result<()> {
-        let mut moved = false;
-        for lost in self.store.items_lost_since(0)? {
-            if lost.old_task != Some(id) {
-                continue;
-            }
-            let request = BacklogMove {
-                link: Some(id),
-                ..BacklogMove::new(
-                    Target::InProgress,
-                    BacklogActor::Headwork,
-                    self.actor(),
-                    true,
-                )
-                .with_via(MoveVia::Spawn)
-            };
-            match self.store.move_backlog_item(lost.item, &request) {
-                Ok(_) => moved = true,
+            match self.store.retry_launch(id, actor, &failure) {
+                Ok(LaunchRetry::Requeued { relinked }) => {
+                    if !relinked.is_empty() {
+                        drop(super::backlog::export_after(self.store, self.env()));
+                    }
+                    self.applied(
+                        FindingId::LaunchRetry,
+                        Some(id),
+                        serde_json::json!({ "after_s": failure.failed_age_s, "relinked": relinked }),
+                    )?;
+                    self.tell_orchestrator(format!(
+                        "the tick retried the launch of {name} after a host timeout."
+                    ))?;
+                }
+                Ok(LaunchRetry::ItemRespawned) => {
+                    self.applied(
+                        FindingId::LaunchRetry,
+                        Some(id),
+                        serde_json::json!({ "skipped": "item respawned" }),
+                    )?;
+                    self.tell_orchestrator(format!(
+                        "{name} failed its launch on a host timeout, but its backlog item was respawned since; the tick \
+                         did not retry it."
+                    ))?;
+                }
                 Err(error) => self.error(
-                    &format!("launch-retry-relink:{}", lost.item),
+                    &format!("launch-retry:{id}"),
                     Some(id),
-                    &format!("backlog item {} was not relinked: {error}", lost.item),
+                    &format!("the launch of {name} was not retried: {error}"),
                 )?,
             }
-        }
-        if moved {
-            drop(super::backlog::export_after(self.store, self.env()));
         }
         Ok(())
     }
@@ -1139,12 +1111,18 @@ impl<'b> Run<'_, 'b> {
     }
 
     /// At night, with the machine in normal mode, an interrupted task is resumed once per night as a crash resume does,
-    /// so a session lost overnight does not wait for the user. Leads and plain tasks come before parts; a part whose lead
-    /// is not back is skipped without a trace and tried again on a later tick.
+    /// so a session lost overnight does not wait for the user. Only a session found gone is resumed: one the user ended
+    /// (its `SessionEnd`) stays as it is. Leads and plain tasks come before parts; a part whose lead is not back is
+    /// skipped without a trace and tried again on a later tick. The machine mode is read again before each task, so a
+    /// park that starts meanwhile stops the loop.
     fn night_resumes(&mut self) -> Result<()> {
         if !self.report.host_up
-            || self.store.machine_mode()? != MachineMode::Normal
-            || self.env().config.machine.resume_after_crash == CrashResume::Never
+            || !self
+                .env()
+                .config
+                .machine
+                .resume_after_crash
+                .allows(ResumeOccasion::Night)
             || !super::night::status(self.store, self.env().config)?.active
         {
             return Ok(());
@@ -1156,6 +1134,13 @@ impl<'b> Run<'_, 'b> {
         tasks.sort_by_key(|task| task.shape.parent().map(|lead| (lead, task.id)));
         for task in tasks {
             let id = task.id;
+            let machine = self.store.machine_mode()?;
+            if machine != MachineMode::Normal {
+                break;
+            }
+            if !self.lost_not_ended(id)? {
+                continue;
+            }
             let settled = self
                 .store
                 .seconds_since_transition_to(id, TaskState::Interrupted)?
@@ -1170,7 +1155,8 @@ impl<'b> Run<'_, 'b> {
             if self.store.slot_refusal(self.env().config, id)?.is_some() {
                 continue;
             }
-            let resumed = super::resume::resume_interrupted(self.store, self.env(), &task)?;
+            let resumed =
+                super::resume::resume_interrupted(self.store, self.env(), &task, machine)?;
             let word = match &resumed.outcome {
                 TaskOutcome::Skipped { .. } => continue,
                 TaskOutcome::Fresh { .. } => "resumed",
@@ -1187,6 +1173,25 @@ impl<'b> Run<'_, 'b> {
             ))?;
         }
         Ok(())
+    }
+
+    /// Whether the task became interrupted because its session was lost (`process-lost`) and that session was not ended by
+    /// the user: a `SessionEnd` leaves the session `ended`, a lost one `gone`.
+    fn lost_not_ended(&self, id: TaskId) -> Result<bool> {
+        Ok(self
+            .store
+            .trigger_of_transition_to(id, TaskState::Interrupted)?
+            .as_deref()
+            == Some(
+                Trigger::ProcessLost {
+                    machine: MachineMode::Normal,
+                }
+                .name(),
+            )
+            && self
+                .store
+                .session_of(id)?
+                .is_some_and(|session| session.state == SessionState::Gone))
     }
 
     fn waiting_on_trust(&self, id: TaskId) -> Result<bool> {

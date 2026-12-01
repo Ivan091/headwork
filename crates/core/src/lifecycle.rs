@@ -461,6 +461,43 @@ pub enum Refusal {
     NoHandoff,
 }
 
+impl Refusal {
+    /// Whether the refusal only says there is no room to start the task now: a worker slot, the overflow, the project or part
+    /// cap, or a main-only kind in use. Every other refusal is a fact about the task itself.
+    #[must_use]
+    pub const fn is_room(&self) -> bool {
+        match self {
+            Self::NoFreeSlot { .. }
+            | Self::OverflowFull { .. }
+            | Self::ProjectCapReached { .. }
+            | Self::PartCapReached { .. }
+            | Self::MainOnlyKindBusy => true,
+            Self::WrongState { .. }
+            | Self::LeadPartsLive { .. }
+            | Self::LeadCloseUnasked
+            | Self::AnalysisUnfinished
+            | Self::DependencyNotMerged
+            | Self::DependencyGone
+            | Self::FableNotAllowed
+            | Self::MachineMode(_)
+            | Self::SessionMismatch
+            | Self::LauncherDead
+            | Self::RepoNotAllowed
+            | Self::HumanMergeOnly
+            | Self::KeepTask
+            | Self::OpenAsk
+            | Self::RunningJob
+            | Self::ReportMissing
+            | Self::PrOpen
+            | Self::PrMerged
+            | Self::PaneOpen
+            | Self::ProcessesAlive
+            | Self::WorktreePresent
+            | Self::NoHandoff => false,
+        }
+    }
+}
+
 impl Trigger {
     /// Whether the trigger applies to a task in `state` at all, before its guard is checked.
     #[must_use]
@@ -593,12 +630,6 @@ pub const fn apply(task: &TaskSnapshot, trigger: &Trigger) -> Result<Step, Refus
         Ok(()) => Ok(trigger.step(*task)),
         Err(refusal) => Err(refusal),
     }
-}
-
-/// Whether a launch error means the host did not answer in time, so the pane may or may not exist.
-#[must_use]
-pub fn host_timed_out(error: &str) -> bool {
-    error.contains("may still have completed") || error.contains("did not finish within")
 }
 
 /// Whether `drop` applies: every state that is not closing or over.

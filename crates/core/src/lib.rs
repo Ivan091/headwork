@@ -48,7 +48,7 @@ pub use lead::{
     PartSlots, QueueEntry, QueueKey, ShapeError, StatusFacts, TaskShape, TaskStatus, queue_order,
     status,
 };
-pub use lifecycle::{Refusal, SlotClaim, Step, TaskSnapshot, Trigger, apply, host_timed_out};
+pub use lifecycle::{Refusal, SlotClaim, Step, TaskSnapshot, Trigger, apply};
 pub use names::{
     LEGACY_ORCHESTRATOR_ADDRESS, NameError, ORCHESTRATOR_ADDRESS, ProjectName, Slug, TaskName,
     is_orchestrator_address, orchestrator_address,

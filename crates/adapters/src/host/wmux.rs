@@ -99,7 +99,7 @@ impl Runner for Cli {
                 program: self.node.display().to_string(),
                 source,
             },
-            TimedError::TimedOut { .. } => HostError::Failed {
+            TimedError::TimedOut { .. } => HostError::TimedOut {
                 command: args.join(" "),
                 message: error.to_string(),
             },
@@ -107,12 +107,20 @@ impl Runner for Cli {
         if ran.success() {
             Ok(ran.stdout)
         } else {
-            Err(HostError::Failed {
-                command: args.join(" "),
-                message: format!("{}{}", ran.stderr.trim(), ran.stdout.trim()),
-            })
+            let message = format!("{}{}", ran.stderr.trim(), ran.stdout.trim());
+            let command = args.join(" ");
+            if reports_timeout(&message) {
+                Err(HostError::TimedOut { command, message })
+            } else {
+                Err(HostError::Failed { command, message })
+            }
         }
     }
+}
+
+/// Whether wmux's own error text says a request got no reply in time (`workspace.list timed out after 30000ms`).
+fn reports_timeout(message: &str) -> bool {
+    message.contains("timed out after") && message.contains("may still have completed")
 }
 
 /// wmux behind a [`Runner`].

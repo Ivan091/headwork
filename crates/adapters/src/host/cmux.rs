@@ -77,7 +77,7 @@ impl Runner for Cli {
                 program: self.program.display().to_string(),
                 source,
             },
-            TimedError::TimedOut { .. } => HostError::Failed {
+            TimedError::TimedOut { .. } => HostError::TimedOut {
                 command: args.join(" "),
                 message: error.to_string(),
             },
