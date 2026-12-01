@@ -267,3 +267,60 @@ fn a_batched_review_shows_under_morning_review_above_the_plain_asks_and_in_the_j
     assert!(json.contains("\"morning_total\": 1"), "{json}");
     assert!(json.contains("Ship the button?"), "{json}");
 }
+
+fn lost_review(m: &Machine, question: &str, reason: Option<&str>, hours_ago: u32) {
+    drop(m.store());
+    let db = rusqlite::Connection::open(m.home().join("state.db")).unwrap();
+    db.execute(
+        "INSERT INTO asks (kind, question, options, state, created_at)
+         VALUES ('review', ?1, '[]', 'superseded', strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-' || (?2 + 5) || ' hours'))",
+        rusqlite::params![question, hours_ago],
+    )
+    .unwrap();
+    let ask = db.last_insert_rowid();
+    let data = reason.map_or_else(
+        || serde_json::json!({ "ask": ask }),
+        |reason| serde_json::json!({ "ask": ask, "reason": reason }),
+    );
+    db.execute(
+        "INSERT INTO events (at, actor, type, data)
+         VALUES (strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-' || ?1 || ' hours'), 'hook', 'ask-superseded', ?2)",
+        rusqlite::params![hours_ago, data.to_string()],
+    )
+    .unwrap();
+}
+
+#[test]
+fn lost_review_asks_show_within_three_days_with_their_reason_and_older_or_reasonless_ones_do_not() {
+    let m = Machine::new("");
+    lost_review(&m, "Typed past", Some("user-typed-past"), 1);
+    lost_review(&m, "Asked again", Some("session-asked-again"), 2);
+    lost_review(&m, "Gone", Some("question-gone"), 3);
+    lost_review(&m, "Closed", Some("task-closed"), 1);
+    lost_review(&m, "Parked", Some("parked"), 1);
+    lost_review(&m, "Too old", Some("user-typed-past"), 100);
+    lost_review(&m, "No reason", None, 1);
+    let lost = m.store().digest_lost(72).unwrap();
+    let shown: Vec<(&str, &str)> = lost
+        .iter()
+        .map(|ask| (ask.question.as_str(), ask.reason.as_str()))
+        .collect();
+    assert_eq!(
+        shown,
+        [
+            ("Typed past", "the user typed past it"),
+            ("Asked again", "the session asked again"),
+            ("Gone", "the question went away"),
+        ],
+        "only the lost ones within the window"
+    );
+    assert_eq!(lost[0].waited_s, 5 * 3600, "how long it waited");
+    let digest = m.ok(&["digest"]);
+    assert!(
+        digest.contains(
+            "lost review 1 orchestrator: Typed past (waited 5h, ended: the user typed past it)"
+        ),
+        "the command lists it: {digest}"
+    );
+    assert!(!digest.contains("Too old"), "{digest}");
+}
