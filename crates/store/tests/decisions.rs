@@ -392,7 +392,7 @@ fn review_summaries(store: &Store, item: i64) -> usize {
 }
 
 #[test]
-fn migration_0041_backfill_outcomes_follow_the_findings_and_the_item_link_falls_back_to_item_tasks()
+fn migration_0042_backfill_outcomes_follow_the_findings_and_the_item_link_falls_back_to_item_tasks()
 {
     let mut conn = rusqlite::Connection::open_in_memory().unwrap();
     conn.pragma_update(None, "foreign_keys", true).unwrap();
