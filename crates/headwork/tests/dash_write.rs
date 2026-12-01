@@ -1280,12 +1280,13 @@ fn the_item_route_serves_the_ticket_page_and_refuses_what_is_not_an_item() {
 fn a_stored_plan_output_is_served_from_the_store_whatever_the_file_holds() {
     let mut w = analysis_world();
     let id = in_review(&mut w, "Plan me");
+    let analyzer = w.store.analyzer_task(id).unwrap().unwrap();
     let stored = w
         .store
         .add_output(
             &headwork_store::NewOutput {
                 item_id: id,
-                task_id: None,
+                task_id: Some(analyzer.0),
                 kind: headwork_core::backlog::OutputKind::Plan,
                 title: "Analysis plan",
                 body: "# Plan me
@@ -1327,4 +1328,79 @@ single
         "the ticket page lists outputs: {page}"
     );
     assert_eq!(page["outputs"]["current"][0]["kind"], "plan", "{page}");
+}
+
+#[test]
+fn only_the_analyzers_plan_output_is_served_as_the_plan() {
+    use headwork_core::backlog::OutputKind;
+    let mut w = analysis_world();
+    let id = in_review(&mut w, "Plan me");
+    let analyzer = w.store.analyzer_task(id).unwrap().unwrap();
+    let task = w.store.task(analyzer).unwrap();
+    let brief = std::fs::read_to_string(&task.brief_path).unwrap();
+    let file = headwork_core::guard::grants::brief_writes(&brief)
+        .last()
+        .map(|path| (*path).to_owned())
+        .unwrap();
+    std::fs::create_dir_all(Path::new(&file).parent().unwrap()).unwrap();
+    std::fs::write(
+        &file,
+        "# Plan me
+
+## Summary
+
+From the file.
+",
+    )
+    .unwrap();
+    let mut store = |kind, title, task_id, body| {
+        w.store
+            .add_output(
+                &headwork_store::NewOutput {
+                    item_id: id,
+                    task_id,
+                    kind,
+                    title,
+                    body,
+                    url: None,
+                    path: None,
+                    meta: None,
+                    created_by: "someone",
+                },
+                Actor::Worker,
+            )
+            .unwrap();
+    };
+    store(
+        OutputKind::Report,
+        "Exploration report",
+        Some(analyzer.0),
+        "## Summary
+
+A report.
+",
+    );
+    store(
+        OutputKind::Plan,
+        "Analysis plan",
+        None,
+        "## Summary
+
+A plan from nobody.
+",
+    );
+    let db = w.home.store_path();
+    let route = dash::route(
+        "GET",
+        &format!("/api/items/{id}/analysis"),
+        Some("127.0.0.1:8740"),
+        8740,
+    );
+    let answer = dash::answer(&db, &route);
+    let body: serde_json::Value = serde_json::from_slice(&answer.body).unwrap();
+    assert_eq!(
+        body["plan"]["source"], "file",
+        "a report or a foreign plan is not the plan: {body}"
+    );
+    assert_eq!(body["plan"]["summary"], "From the file.", "{body}");
 }

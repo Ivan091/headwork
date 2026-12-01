@@ -11,8 +11,11 @@ use headwork_core::backlog::{
     BacklogActor, BacklogDraft, BacklogStatus, ItemKind, MoveVia, OutputKind, OutputRefusal,
     Target, parse,
 };
+use headwork_core::lifecycle::{CleanupFacts, Trigger, WorktreeEnd};
 use headwork_core::{Actor, Config, PermissionMode, ProjectName, Slug, TaskRequest};
-use headwork_store::{BacklogMove, ItemShape, NewOutput, NewTask, Store, StoreError, Task};
+use headwork_store::{
+    BacklogMove, ItemShape, NewOutput, NewTask, Store, StoreError, Task, TaskItems,
+};
 
 fn store() -> (Store, Config) {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/config.toml");
@@ -312,19 +315,10 @@ fn the_item_view_carries_outputs_and_the_event_is_logged() {
     );
 }
 
-#[test]
-fn own_item_is_the_linked_item() {
-    let (mut store, config) = store();
-    let id = plain(&mut store, "Item");
-    let worker = task(&mut store, &config, "work");
-    assert_eq!(
-        store.own_item(worker.id.0).unwrap(),
-        None,
-        "nothing linked yet"
-    );
+fn link(store: &mut Store, item: i64, worker: &Task) {
     store
         .move_backlog_item(
-            id,
+            item,
             &BacklogMove {
                 link: Some(worker.id),
                 ..BacklogMove::new(
@@ -337,10 +331,99 @@ fn own_item_is_the_linked_item() {
             },
         )
         .unwrap();
+}
+
+fn end_task_and_release(store: &mut Store, item: i64, worker: &Task) {
+    store
+        .transition(worker.id, &Trigger::ForceClose, Actor::Orchestrator)
+        .unwrap();
+    store
+        .transition(
+            worker.id,
+            &Trigger::Cleaned(CleanupFacts {
+                pane_gone: true,
+                processes_gone: true,
+                worktree: WorktreeEnd::Removed,
+            }),
+            Actor::Tick,
+        )
+        .unwrap();
+    store
+        .move_backlog_item(
+            item,
+            &BacklogMove::new(Target::Backlog, BacklogActor::User, Actor::User, true),
+        )
+        .unwrap();
+}
+
+#[test]
+fn task_items_lists_live_and_past_items_and_single_picks_one() {
+    let (mut store, config) = store();
+    let first = plain(&mut store, "First");
+    let second = plain(&mut store, "Second");
+    let worker = task(&mut store, &config, "work");
+    let none = store.task_items(worker.id.0).unwrap();
+    assert_eq!(none, TaskItems::default(), "nothing linked yet");
+    assert_eq!(none.single(), None, "no item is no single item");
+    assert!(
+        !none.contains(first),
+        "it does not contain an unlinked item"
+    );
+
+    link(&mut store, first, &worker);
+    let one_live = store.task_items(worker.id.0).unwrap();
+    assert_eq!(one_live.live, vec![first], "the linked item is live");
+    assert!(one_live.past.is_empty(), "nothing is past");
+    assert_eq!(one_live.single(), Some(first), "one live item is single");
+    assert!(one_live.contains(first), "it contains the live item");
+    assert!(!one_live.contains(second), "not the other");
+
+    end_task_and_release(&mut store, first, &worker);
+    let one_past = store.task_items(worker.id.0).unwrap();
+    assert!(one_past.live.is_empty(), "nothing live now");
     assert_eq!(
-        store.own_item(worker.id.0).unwrap(),
-        Some(id),
-        "the linked item"
+        one_past.past,
+        vec![first],
+        "the item it was linked to is past"
+    );
+    assert_eq!(
+        one_past.single(),
+        Some(first),
+        "none live and one past is single"
+    );
+    assert!(one_past.contains(first), "it contains the past item");
+
+    link(&mut store, second, &worker);
+    let both = store.task_items(worker.id.0).unwrap();
+    assert_eq!(both.live, vec![second], "the new item is live");
+    assert_eq!(both.past, vec![first], "the old one is past");
+    assert_eq!(both.single(), Some(second), "one live wins over a past one");
+    assert!(
+        both.contains(first) && both.contains(second),
+        "it contains both"
+    );
+}
+
+#[test]
+fn single_is_none_with_several_live_or_several_past_items() {
+    let live = TaskItems {
+        live: vec![1, 2],
+        past: vec![],
+    };
+    assert_eq!(live.single(), None, "two live items");
+    let past = TaskItems {
+        live: vec![],
+        past: vec![1, 2],
+    };
+    assert_eq!(past.single(), None, "none live and two past");
+    let mixed = TaskItems {
+        live: vec![1, 2],
+        past: vec![3],
+    };
+    assert_eq!(mixed.single(), None, "several live and one past");
+    assert!(
+        mixed.contains(3) && !mixed.contains(4),
+        "contains looks at both lists"
     );
 }
 

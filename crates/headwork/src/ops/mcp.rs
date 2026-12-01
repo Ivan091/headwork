@@ -2506,10 +2506,27 @@ impl<'a> Server<'a> {
         )
     }
 
-    fn store_report(&mut self, task: &Task) -> Result<()> {
-        super::outputs::store_exploration_report(self.store, &self.env, task)
-            .context("storing the exploration report on its item")?;
-        Ok(())
+    fn store_report(&mut self, task: &Task) -> Option<String> {
+        let warning = match super::outputs::store_exploration_report(self.store, &self.env, task) {
+            Ok(Some(added)) => added.export_error.map(|error| {
+                format!("the report was stored on its item, but its file was not written: {error}")
+            }),
+            Ok(None) => None,
+            Err(error) => Some(format!("the report was not stored on its item: {error:#}")),
+        };
+        if let Some(text) = &warning {
+            let logged = self.store.append_event(
+                self.env.actor,
+                Some(task.id),
+                None,
+                super::outputs::EVENT_REPORT_STORE_FAILED,
+                &json!({ "warning": text }),
+            );
+            if let Err(error) = logged {
+                return Some(format!("{text}; logging it failed too: {error}"));
+            }
+        }
+        warning
     }
 
     fn item_output_add(&mut self, session: &str, role: Role, args: &Value) -> Result<String> {
@@ -2520,18 +2537,9 @@ impl<'a> Server<'a> {
             (backlog_id(args)?, None, "orchestrator".to_owned())
         } else {
             let task = self.own_task(session)?;
-            let item = self.store.own_item(task.id.0)?.ok_or_else(|| {
-                anyhow!("item_output_add: your task is linked to no backlog item; the orchestrator can store it with an `id`")
-            })?;
-            if let Some(named) = args
-                .get("id")
-                .and_then(Value::as_i64)
-                .filter(|named| *named != item)
-            {
-                bail!(
-                    "item_output_add: your task works on item #{item}, not #{named}; leave out `id`"
-                );
-            }
+            let named = args.get("id").and_then(Value::as_i64);
+            let item = super::outputs::item_of(self.store, &task, named)
+                .map_err(|error| anyhow!("item_output_add: {error:#}"))?;
             (item, Some(task.id.0), task.name.to_string())
         };
         let added = super::outputs::add(
@@ -2545,7 +2553,7 @@ impl<'a> Server<'a> {
                 body: optional("body"),
                 path: optional("path"),
                 url: optional("url"),
-                meta: args.get("meta"),
+                meta: args.get("meta").filter(|meta| !meta.is_null()),
                 created_by: &created_by,
             },
         )?;
@@ -3195,22 +3203,31 @@ impl<'a> Server<'a> {
         let said = args.get("summary").and_then(Value::as_str);
         let summary = said.unwrap_or("done").to_owned();
         let outcome = outcome_of(args)?;
-        self.store_report(&task)?;
+        let report_warning = self.store_report(&task);
         begin_own_close(self.store, &self.env, self.git, task.id)?;
         self.store
             .record_report(task.id, session, "done", &summary, &[], None)?;
         let partial = self.record_outcome(&task, session, outcome, said)?;
         self.closing = Some(task);
-        if let Some(text) = partial {
-            return Ok(text);
-        }
-        Ok(unsure.map_or_else(
-            || "done recorded; this session, its pane and its worktree close now".to_owned(),
-            |why| {
-                let head = "done recorded; this session, its pane and its worktree close now.";
-                format!("{head} The done check could not tell ({why}): it did not block")
-            },
-        ))
+        Ok(done_reply(partial, unsure, report_warning))
+    }
+}
+
+fn done_reply(
+    partial: Option<String>,
+    unsure: Option<String>,
+    report_warning: Option<String>,
+) -> String {
+    let head = "done recorded; this session, its pane and its worktree close now";
+    let text = partial.unwrap_or_else(|| {
+        unsure.map_or_else(
+            || head.to_owned(),
+            |why| format!("{head}. The done check could not tell ({why}): it did not block"),
+        )
+    });
+    match report_warning {
+        Some(warning) => format!("{text}. Warning: {warning}"),
+        None => text,
     }
 }
 

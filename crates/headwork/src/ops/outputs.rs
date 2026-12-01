@@ -7,11 +7,11 @@ use std::fmt::Write as _;
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use anyhow::{Context as _, Result, bail};
+use anyhow::{Context as _, Result, anyhow, bail};
 use headwork_core::backlog::{OutputKind, ReportExport, report_export};
 use headwork_core::guard::GuardPath;
 use headwork_core::{Actor, EXPLORE_KIND};
-use headwork_store::{ItemOutput, NewOutput, Store, Task};
+use headwork_store::{ItemOutput, NewOutput, Store, Task, TaskItems};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 
@@ -27,6 +27,9 @@ pub const MAX_OUTPUT_FILE_BYTES: u64 = 512 * 1024;
 
 /// The title of an exploration's report stored at its `done`.
 pub const EXPLORATION_REPORT_TITLE: &str = "Exploration report";
+
+/// The event of an exploration's report that `done` could not store or export (`warning`); `done` goes on.
+pub const EVENT_REPORT_STORE_FAILED: &str = "report-store-failed";
 
 /// The title of an analysis plan stored at `analysis_finish`.
 pub const ANALYSIS_PLAN_TITLE: &str = "Analysis plan";
@@ -70,6 +73,45 @@ pub struct Added {
     /// What the export did, when the output's body is exported to its path.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub exported: Option<Exported>,
+    /// Why the export failed; the row is stored all the same, and the next version or `done` writes the file again.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub export_error: Option<String>,
+}
+
+/// The item a task's output goes to: `named` when it is one of the task's items, else its single item
+/// ([`TaskItems::single`]).
+///
+/// # Errors
+///
+/// Fails when `named` is not one of the task's items, the task has no item, or several and none is named.
+pub fn item_of(store: &Store, task: &Task, named: Option<i64>) -> Result<i64> {
+    let items: TaskItems = store.task_items(task.id.0)?;
+    match named {
+        Some(id) if items.contains(id) => Ok(id),
+        Some(id) => bail!(
+            "your task does not work on item #{id} (its items: {:?} now, {:?} before)",
+            items.live,
+            items.past
+        ),
+        None => items.single().ok_or_else(|| {
+            if items.live.is_empty() && items.past.is_empty() {
+                anyhow!("your task is linked to no backlog item; the orchestrator can store it with an `id`")
+            } else {
+                anyhow!(
+                    "your task works on several backlog items ({:?} now, {:?} before): pass `id`",
+                    items.live,
+                    items.past
+                )
+            }
+        }),
+    }
+}
+
+/// The form a path is stored and compared in: trimmed, `~` expanded, forward slashes.
+#[must_use]
+pub fn normal_path(home: &Home, path: &str) -> Option<String> {
+    let path = path.trim();
+    (!path.is_empty()).then(|| slashed(&home.expand(path)))
 }
 
 /// An output asked for by a tool or the CLI, before its body is settled.
@@ -141,9 +183,11 @@ pub fn exportable(env: &Env<'_>, path: &str) -> bool {
 ///
 /// # Errors
 ///
-/// Fails when the file cannot be read, the store refuses the output, or the export fails.
+/// Fails when the file cannot be read or the store refuses the output. An export that fails after the row is stored is
+/// reported in [`Added::export_error`].
 pub fn add(store: &mut Store, env: &Env<'_>, request: &OutputRequest<'_>) -> Result<Added> {
-    let path = request.path.map(str::trim).filter(|path| !path.is_empty());
+    let normal = request.path.and_then(|path| normal_path(env.home, path));
+    let path = normal.as_deref();
     let read = match (request.body, path) {
         (None, Some(path)) if carries_text(request.kind) => {
             if !exportable(env, path) {
@@ -170,19 +214,26 @@ pub fn add(store: &mut Store, env: &Env<'_>, request: &OutputRequest<'_>) -> Res
         },
         env.actor,
     )?;
-    let exported = match path {
+    let mut added = Added {
+        output,
+        exported: None,
+        export_error: None,
+    };
+    match path {
         Some(path) if read.is_some() => {
-            store.record_output_export(path, output.id, &content_hash(body))?;
-            None
+            store.record_output_export(path, added.output.id, &content_hash(body))?;
         }
         Some(path)
             if carries_text(request.kind) && !body.trim().is_empty() && exportable(env, path) =>
         {
-            Some(export(store, env.home, &output)?)
+            match export(store, env.home, &added.output) {
+                Ok(exported) => added.exported = Some(exported),
+                Err(error) => added.export_error = Some(format!("{error:#}")),
+            }
         }
-        _ => None,
-    };
-    Ok(Added { output, exported })
+        _ => {}
+    }
+    Ok(added)
 }
 
 /// Writes a stored output's body to its path.
@@ -282,12 +333,12 @@ pub fn store_plan(
 ///
 /// The text of the `Writes:` file of its brief, as a `report` output on
 /// the item the task works on, then exports the stored body back to the file. Nothing for a task that is not an
-/// exploration, has no item, no report file, or whose file is missing or empty; an analyzer's plan is stored at
-/// `analysis_finish` instead.
+/// exploration, has no single item, no report file, or whose file is missing, empty or already stored as it is; an
+/// analyzer's plan is stored at `analysis_finish` instead. `done` treats a failure as a warning, never as a refusal.
 ///
 /// # Errors
 ///
-/// Fails when the file cannot be read, the store refuses the output, or the export fails.
+/// Fails when the file cannot be read (or is larger than [`MAX_OUTPUT_FILE_BYTES`]) or the store fails.
 pub fn store_exploration_report(
     store: &mut Store,
     env: &Env<'_>,
@@ -296,21 +347,30 @@ pub fn store_exploration_report(
     if task.kind != EXPLORE_KIND {
         return Ok(None);
     }
-    let Some(item) = store.own_item(task.id.0)? else {
+    let Some(item) = store.task_items(task.id.0)?.single() else {
         return Ok(None);
     };
     if store.is_analyzer(item, task.id)? {
         return Ok(None);
     }
-    let Some(path) = report_path(env, task) else {
+    let Some(path) = report_path(env, task).and_then(|path| normal_path(env.home, &path)) else {
         return Ok(None);
     };
-    let body = match std::fs::read_to_string(&path) {
-        Ok(text) if !text.trim().is_empty() => text,
-        Ok(_) => return Ok(None),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(error).with_context(|| format!("reading {path}")),
-    };
+    if !Path::new(&path).exists() {
+        return Ok(None);
+    }
+    let body = read_text(&path)?;
+    if body.trim().is_empty() {
+        return Ok(None);
+    }
+    let unchanged = store.item_outputs(item)?.current.iter().any(|output| {
+        output.kind == OutputKind::Report.as_str()
+            && output.path.as_deref() == Some(path.as_str())
+            && output.body == body
+    });
+    if unchanged {
+        return Ok(None);
+    }
     let report_env = Env {
         actor: Actor::Worker,
         ..*env

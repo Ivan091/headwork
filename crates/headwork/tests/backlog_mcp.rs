@@ -1005,7 +1005,7 @@ fn a_worker_stores_on_its_own_item_only() {
         &json!({ "id": other, "kind": "note", "title": "Theirs", "body": "text" }),
     );
     assert!(
-        is_error && text.contains("not #"),
+        is_error && text.contains("does not work on item"),
         "another item is refused: {text}"
     );
     assert!(
@@ -1066,5 +1066,124 @@ fn a_path_only_text_output_outside_brief_writable_is_refused() {
     assert!(
         w.store.item_outputs(id).unwrap().current.is_empty(),
         "nothing was stored"
+    );
+}
+
+#[test]
+fn a_worker_with_several_items_names_one_or_stores_on_the_live_one() {
+    let mut w = world();
+    let live = w.spawn_plain(
+        "multi",
+        "Work on a
+",
+    );
+    let past = w.add("demo", "Also b");
+    let never = w.add("demo", "Never touched");
+    let task = w.store.find_task("demo-multi").unwrap().unwrap();
+    w.store
+        .count_respawn(past, None, task.id, Actor::Orchestrator)
+        .unwrap();
+    let items = w.store.task_items(task.id.0).unwrap();
+    assert_eq!(items.live, vec![live], "one item is live");
+    assert_eq!(items.past, vec![past], "the other is past");
+    let store = |w: &mut World, args: Value| w.worker_tool("demo-multi", "item_output_add", &args);
+    let (is_error, text) = store(
+        &mut w,
+        json!({ "kind": "note", "title": "Bare", "body": "x" }),
+    );
+    assert!(!is_error, "no id goes to the live item: {text}");
+    assert_eq!(
+        w.store.item_outputs(live).unwrap().current.len(),
+        1,
+        "stored on the live item"
+    );
+    let (is_error, text) = store(
+        &mut w,
+        json!({ "id": past, "kind": "note", "title": "Past", "body": "x" }),
+    );
+    assert!(!is_error, "naming the past item works: {text}");
+    assert_eq!(
+        w.store.item_outputs(past).unwrap().current.len(),
+        1,
+        "stored on the named item"
+    );
+    let (is_error, text) = store(
+        &mut w,
+        json!({ "id": live, "kind": "note", "title": "Live", "body": "x" }),
+    );
+    assert!(!is_error, "naming the live item works: {text}");
+    let (is_error, text) = store(
+        &mut w,
+        json!({ "id": never, "kind": "note", "title": "Never", "body": "x" }),
+    );
+    assert!(
+        is_error && text.contains("does not work on item"),
+        "an item it never worked on is refused: {text}"
+    );
+    assert!(
+        w.store.item_outputs(never).unwrap().current.is_empty(),
+        "nothing stored on it"
+    );
+}
+
+#[test]
+fn a_worker_with_two_live_items_must_name_one() {
+    let mut w = world();
+    let first = w.spawn_plain(
+        "pair",
+        "Work on a
+",
+    );
+    let second = w.add("demo", "Second");
+    let task = w.store.find_task("demo-pair").unwrap().unwrap();
+    w.store
+        .move_backlog_item(
+            second,
+            &headwork_store::BacklogMove {
+                link: Some(task.id),
+                ..headwork_store::BacklogMove::new(
+                    headwork_core::backlog::Target::InProgress,
+                    headwork_core::backlog::BacklogActor::Orchestrator,
+                    Actor::Orchestrator,
+                    true,
+                )
+                .with_via(headwork_core::backlog::MoveVia::Spawn)
+            },
+        )
+        .unwrap();
+    let (is_error, text) = w.worker_tool(
+        "demo-pair",
+        "item_output_add",
+        &json!({ "kind": "note", "title": "Bare", "body": "x" }),
+    );
+    assert!(is_error && text.contains("pass `id`"), "{text}");
+    for item in [first, second] {
+        let (is_error, text) = w.worker_tool(
+            "demo-pair",
+            "item_output_add",
+            &json!({ "id": item, "kind": "note", "title": "Named", "body": "x" }),
+        );
+        assert!(!is_error, "naming either works: {text}");
+        assert_eq!(
+            w.store.item_outputs(item).unwrap().current.len(),
+            1,
+            "stored on item {item}"
+        );
+    }
+}
+
+#[test]
+fn a_null_meta_is_treated_as_absent() {
+    let mut w = world();
+    let id = w.add("beta", "Keep a note");
+    let (is_error, text) = w.tool(
+        "item_output_add",
+        &json!({ "id": id, "kind": "note", "title": "N", "body": "b", "meta": null }),
+    );
+    assert!(!is_error, "{text}");
+    assert_eq!(
+        w.store.item_outputs(id).unwrap().current[0].meta,
+        json!({}),
+        "no meta stored"
     );
 }
