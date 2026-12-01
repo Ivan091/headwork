@@ -4,8 +4,8 @@ The per-feature detail that used to follow the layout tree in `CLAUDE.md`, uncha
 ladders, leads, review flows, explorations, the delivery policy, the agent graph and dashboard, migration notes, the
 backlog, gates, jobs, park and resume hooks, and token usage.
 
-The MCP server (`headwork mcp`, `ops/mcp.rs`) offers the orchestrator tools (board, status, usage, inbox, item_show, spawn, drop, close, answer, queue, clean, reap, update, config_sync, migrate_list, migrate_mark,
-backlog_list, backlog_add, backlog_depend, backlog_undepend, backlog_relate, backlog_done, backlog_start, backlog_analyze, backlog_later, backlog_cancel, backlog_block, backlog_unblock, backlog_reopen, backlog_retry, backlog_edit, backlog_integrate, rules, rule_add, rule_retire, job_status, job_forget, park, resume; an explorer, a worker of kind `explore`, also gets `backlog_list` and `backlog_add`) and the worker tools (board, inbox, migrate_list, report, done (with `outcome` `done` or `partial`), recap, item_block, item_unblock, job_start,
+The MCP server (`headwork mcp`, `ops/mcp.rs`) offers the orchestrator tools (board, status, usage, inbox, item_show, item_output_add, item_output_list, spawn, drop, close, answer, queue, clean, reap, update, config_sync, migrate_list, migrate_mark,
+backlog_list, backlog_add, backlog_depend, backlog_undepend, backlog_relate, backlog_done, backlog_start, backlog_analyze, backlog_later, backlog_cancel, backlog_block, backlog_unblock, backlog_reopen, backlog_retry, backlog_edit, backlog_integrate, rules, rule_add, rule_retire, job_status, job_forget, park, resume; an explorer, a worker of kind `explore`, also gets `backlog_list` and `backlog_add`) and the worker tools (board, inbox, item_show, item_output_add, item_output_list, migrate_list, report, done (with `outcome` `done` or `partial`), recap, item_block, item_unblock, job_start,
 job_register, job_status, job_stop, job_forget, helper_tab, worktree_add, and for a lead part_spawn and part_drop; an epic explorer also gets plan_list, plan_add, plan_edit, plan_depend, plan_undepend, plan_cancel and plan_finish, and an
 item's analyzer analysis_brief, analysis_split and analysis_finish) by the session's identity. A lead's or part's board and inbox show only the lead and its parts; a lead's rules add `rules/lead.md`, and `{parent}` in `rules/worker.md` names a part's lead (L3, `docs/leads.md`). `headwork mcp` itself is a relay (`ops/relay.rs`) over
 `headwork mcp --serve`, replaced when a new build is installed; every build must keep accepting `mcp --serve`. Hot
@@ -314,3 +314,11 @@ A wait that sees its pull request merged or closed writes that state to the task
 the rows from the move and respawn events, and the reviewer role is derived from `reviews.part_id`, never stored. The read
 model is `Store::item_view` (`crates/store/src/ticket.rs`), shown by `headwork backlog show <id> [--json]` (`ops/ticket.rs`),
 the MCP tool `item_show` and the dashboard route `GET /api/items/<id>`. `docs/backlog.md`, section 19.
+
+Outputs on a ticket (`item_outputs` and `output_exports`, both in migration 0040; `crates/store/src/outputs.rs`,
+`ops/outputs.rs`, `core::backlog::OutputKind`): immutable rows, a new version supersedes the current one of the same item,
+kind and path (or title). `analysis_finish` stores the plan file as a `plan` output, an exploration's `done` stores its
+`Writes:` file as a `report` output and exports it back, and `item_output_add`, `item_output_list` and
+`headwork backlog output add|list` reach them. A body is exported only under `[hooks] brief_writable`, and a hand-edited file
+is copied to `<home>/output-backups` first. `docs/backlog.md`, section 19, "Outputs stored on a ticket";
+`docs/decisions/2026-12-01-item-outputs.md`.

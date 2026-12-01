@@ -136,7 +136,7 @@ pub fn exportable(env: &Env<'_>, path: &str) -> bool {
 
 /// Stores an output.
 ///
-/// A text kind given a path and no body takes the file's text as its body, and the file counts as
+/// A text kind given a path under `[hooks] brief_writable` and no body takes the file's text as its body, and the file counts as
 /// written by headwork; a text kind given both a body and a path under `[hooks] brief_writable` is exported there.
 ///
 /// # Errors
@@ -145,7 +145,14 @@ pub fn exportable(env: &Env<'_>, path: &str) -> bool {
 pub fn add(store: &mut Store, env: &Env<'_>, request: &OutputRequest<'_>) -> Result<Added> {
     let path = request.path.map(str::trim).filter(|path| !path.is_empty());
     let read = match (request.body, path) {
-        (None, Some(path)) if carries_text(request.kind) => Some(read_text(path)?),
+        (None, Some(path)) if carries_text(request.kind) => {
+            if !exportable(env, path) {
+                bail!(
+                    "{path} is not under `[hooks] brief_writable`: give the text as `body`, or keep the file under a notes folder"
+                );
+            }
+            Some(read_text(path)?)
+        }
         _ => None,
     };
     let body = read.as_deref().or(request.body).unwrap_or_default();

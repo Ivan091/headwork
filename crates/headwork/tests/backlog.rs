@@ -1547,3 +1547,55 @@ fn the_cli_shows_an_items_ticket_page_as_text_and_json() {
     let why = String::from_utf8_lossy(&missing.stderr);
     assert!(why.contains("no backlog item with id 999"), "{why}");
 }
+
+#[test]
+fn the_cli_stores_lists_and_shows_an_items_outputs() {
+    let m = Machine::new(false);
+    m.ok(&["backlog", "list"]);
+    let (store, id) = ticket_store(&m);
+    drop(store);
+    let id = id.to_string();
+    let stored = m.ok(&[
+        "backlog",
+        "output",
+        "add",
+        &id,
+        "--kind",
+        "note",
+        "--title",
+        "Remember",
+        "--body",
+        "The cache is cold.",
+    ]);
+    assert!(stored.contains("stored output 1 (note)"), "{stored}");
+    let listed = m.ok(&["backlog", "output", "list", &id]);
+    assert!(
+        listed.contains("Outputs") && listed.contains("Remember"),
+        "{listed}"
+    );
+    let shown = m.ok(&["backlog", "show", &id]);
+    assert!(
+        shown.contains("Outputs") && shown.contains("Remember"),
+        "{shown}"
+    );
+    m.ok(&[
+        "backlog",
+        "output",
+        "add",
+        &id,
+        "--kind",
+        "note",
+        "--title",
+        "Remember",
+        "--body",
+        "Now warm.",
+    ]);
+    let json: serde_json::Value =
+        serde_json::from_str(&m.ok(&["backlog", "output", "list", &id, "--json"])).unwrap();
+    assert_eq!(json["current"][0]["body"], "Now warm.", "{json}");
+    assert_eq!(json["history"][0]["body"], "The cache is cold.", "{json}");
+    let refused = m.run(&[
+        "backlog", "output", "add", "999", "--kind", "note", "--title", "x", "--body", "y",
+    ]);
+    assert!(!refused.status.success(), "an unknown item is refused");
+}
