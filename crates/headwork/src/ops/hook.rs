@@ -1249,6 +1249,19 @@ fn open_ask(store: &mut Store, call: &Call<'_>, tool_input: &Value) -> Result<()
         Actor::Hook,
         headwork_store::SupersedeReason::SessionAskedAgain,
     )?;
+    let question = match review_preview(store, call, kind) {
+        Ok(Some(quote)) => format!("{question} {quote}"),
+        Ok(None) => question.clone(),
+        Err(error) => {
+            note(
+                store,
+                call,
+                &json!({ "review-preview": format!("{error:#}") }),
+            )?;
+            question.clone()
+        }
+    };
+    let question = &question;
     store.open_ask(
         &NewAsk {
             task_id: call.session.task_id,
@@ -1282,6 +1295,27 @@ fn open_ask(store: &mut Store, call: &Call<'_>, tool_input: &Value) -> Result<()
         }
     }
     Ok(())
+}
+
+/// For a `Review` ask of a task linked to a backlog item, attaches the file the session sent last as a preview output of the
+/// item and returns the words that quote its id in the ask; `None` when the ask is not a review, the task has no single
+/// item, or nothing was sent within the file window.
+fn review_preview(store: &mut Store, call: &Call<'_>, kind: AskKind) -> Result<Option<String>> {
+    let Some(task) = call.task.filter(|_| kind == AskKind::Review) else {
+        return Ok(None);
+    };
+    let Some(sent) =
+        store.latest_sent_path(&call.session.id, call.env.config.hooks.file_window_secs)?
+    else {
+        return Ok(None);
+    };
+    let attached = super::outputs::attach_review_preview(store, &call.env.ops_env(), task, &sent)?;
+    Ok(attached.map(|output| {
+        format!(
+            "(preview: output #{} on item #{})",
+            output.id, output.item_id
+        )
+    }))
 }
 
 /// A worker that now waits on the user and runs nothing else gives up its slot, and a queued task may take it.

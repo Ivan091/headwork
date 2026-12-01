@@ -94,6 +94,31 @@ pub fn check_output(draft: &OutputDraft<'_>) -> Result<(), OutputRefusal> {
     Ok(())
 }
 
+/// The media type the dashboard serves a file under, from its extension.
+///
+/// `None` for a file it does not serve: anything that could run in the page, such as HTML, SVG or scripts, is never served.
+#[must_use]
+pub fn media_type_of(path: &str) -> Option<&'static str> {
+    let name = path.rsplit(['/', '\\']).next().unwrap_or(path);
+    let (_, extension) = name.rsplit_once('.')?;
+    match extension.to_ascii_lowercase().as_str() {
+        "png" => Some("image/png"),
+        "jpg" | "jpeg" => Some("image/jpeg"),
+        "gif" => Some("image/gif"),
+        "webp" => Some("image/webp"),
+        "mp4" | "m4v" => Some("video/mp4"),
+        "webm" => Some("video/webm"),
+        "mov" => Some("video/quicktime"),
+        _ => None,
+    }
+}
+
+/// Whether outputs of `kind` point at a file whose size, hash and media type are recorded when they are added.
+#[must_use]
+pub const fn is_file_kind(kind: OutputKind) -> bool {
+    matches!(kind, OutputKind::Preview | OutputKind::Render)
+}
+
 /// What writing a stored report to its file does, decided from the file as it is now.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReportExport {
@@ -187,6 +212,22 @@ mod tests {
         ];
         for (input, expected) in cases {
             assert_eq!(&check_output(input), expected, "{input:?}");
+        }
+    }
+
+    #[test]
+    fn media_types_come_from_the_extension_and_never_include_active_content() {
+        let cases = [
+            ("S:/a/shot.PNG", Some("image/png")),
+            (r"S:\a\clip.mp4", Some("video/mp4")),
+            ("x.jpeg", Some("image/jpeg")),
+            ("page.html", None),
+            ("vector.svg", None),
+            ("noextension", None),
+            ("S:/dir.png/file", None),
+        ];
+        for (path, expected) in cases {
+            assert_eq!(media_type_of(path), expected, "{path}");
         }
     }
 

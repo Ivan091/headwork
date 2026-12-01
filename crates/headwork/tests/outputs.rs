@@ -414,3 +414,66 @@ fn a_failing_export_keeps_the_row_and_reports_the_error() {
         "with its body"
     );
 }
+
+#[test]
+fn a_preview_records_its_size_hash_and_media_type_and_is_marked_missing_when_the_file_goes() {
+    let mut w = world();
+    let id = item(&mut w);
+    let shot = w.dir.path().join("shots/shot.png");
+    std::fs::create_dir_all(shot.parent().unwrap()).unwrap();
+    std::fs::write(&shot, b"not really a png").unwrap();
+    let path = forward(&shot);
+    let added = add(&mut w, id, OutputKind::Preview, None, &path).unwrap();
+    let meta = &added.output.meta;
+    assert_eq!(meta["size"], 16, "{meta}");
+    assert_eq!(meta["media_type"], "image/png", "{meta}");
+    let expected = outputs::file_facts(&path).unwrap().sha256;
+    assert_eq!(meta["sha256"], expected.as_str(), "{meta}");
+    assert_eq!(expected.len(), 64);
+    assert!(added.exported.is_none(), "a preview is only pointed at");
+    let mut found = w.store.item_outputs(id).unwrap();
+    outputs::mark_missing(&mut found);
+    assert_eq!(found.current[0].missing, Some(false));
+    std::fs::remove_file(&shot).unwrap();
+    outputs::mark_missing(&mut found);
+    assert_eq!(found.current[0].missing, Some(true), "the file is gone");
+    let shown = headwork::ops::ticket::render_outputs(&found);
+    assert!(shown.contains("[missing]"), "{shown}");
+}
+
+#[test]
+fn a_preview_or_render_of_a_file_that_does_not_exist_is_refused() {
+    let mut w = world();
+    let id = item(&mut w);
+    let path = forward(&w.dir.path().join("nope.mp4"));
+    for kind in [OutputKind::Preview, OutputKind::Render] {
+        let error = add(&mut w, id, kind, None, &path).unwrap_err();
+        assert!(format!("{error:#}").contains("nope.mp4"), "{error:#}");
+    }
+    assert_eq!(
+        w.store.item_outputs(id).unwrap().current.len(),
+        0,
+        "nothing is stored"
+    );
+}
+
+#[test]
+fn a_note_output_is_never_marked_missing() {
+    let mut w = world();
+    let id = item(&mut w);
+    let path = forward(&w.dir.path().join("notes/note.md"));
+    add(
+        &mut w,
+        id,
+        OutputKind::Note,
+        Some(
+            "text
+",
+        ),
+        &path,
+    )
+    .unwrap();
+    let mut found = w.store.item_outputs(id).unwrap();
+    outputs::mark_missing(&mut found);
+    assert_eq!(found.current[0].missing, None);
+}

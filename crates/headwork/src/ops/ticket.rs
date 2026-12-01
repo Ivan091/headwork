@@ -216,13 +216,18 @@ fn output_line(output: &ItemOutput, item: bool) -> String {
     } else {
         String::new()
     };
+    let gone = if output.missing == Some(true) {
+        " [missing]"
+    } else {
+        ""
+    };
     let size = if output.body.is_empty() {
         String::new()
     } else {
         format!(" ({} lines)", output.body.lines().count())
     };
     format!(
-        "{on}{} [{}] {}{size}{at} by {by}, {}",
+        "{on}{} [{}] {}{size}{at}{gone} by {by}, {}",
         output.id, output.kind, output.title, output.created_at
     )
 }

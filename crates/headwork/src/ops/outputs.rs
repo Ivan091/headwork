@@ -8,10 +8,12 @@ use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context as _, Result, anyhow, bail};
-use headwork_core::backlog::{OutputKind, ReportExport, report_export};
+use headwork_core::backlog::{
+    OutputKind, ReportExport, is_file_kind, media_type_of, report_export,
+};
 use headwork_core::guard::GuardPath;
 use headwork_core::{Actor, EXPLORE_KIND};
-use headwork_store::{ItemOutput, NewOutput, Store, Task, TaskItems};
+use headwork_store::{ItemOutput, ItemOutputs, NewOutput, Store, Task, TaskItems};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 
@@ -156,6 +158,86 @@ pub fn content_hash(text: &str) -> String {
     hex
 }
 
+/// The title of the preview a `Review` ask's file becomes on the ticket.
+pub const REVIEW_PREVIEW_TITLE: &str = "Review preview";
+
+/// The facts recorded for a preview or render that points at a file: its size, SHA-256 and media type.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileFacts {
+    /// Its size in bytes.
+    pub size: u64,
+    /// The SHA-256 of its bytes, in hex.
+    pub sha256: String,
+    /// Its media type, when the dashboard can serve files of its extension.
+    pub media_type: Option<&'static str>,
+}
+
+impl FileFacts {
+    /// The facts as the keys `size`, `sha256` and `media_type` of a meta object.
+    #[must_use]
+    pub fn into_meta(self, meta: Option<&serde_json::Value>) -> serde_json::Value {
+        let mut object = meta
+            .and_then(serde_json::Value::as_object)
+            .cloned()
+            .unwrap_or_default();
+        object.insert("size".to_owned(), self.size.into());
+        object.insert("sha256".to_owned(), self.sha256.into());
+        if let Some(media) = self.media_type {
+            object.insert("media_type".to_owned(), media.into());
+        }
+        serde_json::Value::Object(object)
+    }
+}
+
+/// Reads the size, hash and media type of the file at `path`, byte for byte (unlike [`content_hash`], which reads text).
+///
+/// # Errors
+///
+/// Fails when `path` is not a readable file.
+pub fn file_facts(path: &str) -> Result<FileFacts> {
+    use std::io::Read as _;
+    let metadata = std::fs::metadata(path).with_context(|| format!("reading {path}"))?;
+    if !metadata.is_file() {
+        bail!("{path} is not a file");
+    }
+    let mut file = std::fs::File::open(path).with_context(|| format!("opening {path}"))?;
+    let mut hasher = Sha256::new();
+    let mut buffer = vec![0_u8; 64 * 1024];
+    loop {
+        let read = file
+            .read(&mut buffer)
+            .with_context(|| format!("reading {path}"))?;
+        let Some(chunk) = buffer.get(..read).filter(|chunk| !chunk.is_empty()) else {
+            break;
+        };
+        hasher.update(chunk);
+    }
+    let mut sha256 = String::with_capacity(64);
+    for byte in hasher.finalize() {
+        let _infallible = write!(sha256, "{byte:02x}");
+    }
+    Ok(FileFacts {
+        size: metadata.len(),
+        sha256,
+        media_type: media_type_of(path),
+    })
+}
+
+/// Fills in `missing` on every preview or render of `outputs` that points at a file: whether the file is gone now.
+pub fn mark_missing(outputs: &mut ItemOutputs) {
+    for output in outputs.all_mut() {
+        output.missing = file_missing(output);
+    }
+}
+
+/// Whether the file a preview or render points at is gone; `None` for an output that is not a file kind or has no path.
+#[must_use]
+pub fn file_missing(output: &ItemOutput) -> Option<bool> {
+    let kind: OutputKind = output.kind.parse().ok()?;
+    let path = output.path.as_deref().filter(|_| is_file_kind(kind))?;
+    Some(!Path::new(path).is_file())
+}
+
 fn read_text(path: &str) -> Result<String> {
     let size = std::fs::metadata(path)
         .with_context(|| format!("reading {path}"))?
@@ -200,6 +282,11 @@ pub fn add(store: &mut Store, env: &Env<'_>, request: &OutputRequest<'_>) -> Res
         _ => None,
     };
     let body = read.as_deref().or(request.body).unwrap_or_default();
+    let facts_meta = match path {
+        Some(path) if is_file_kind(request.kind) => Some(file_facts(path)?.into_meta(request.meta)),
+        _ => None,
+    };
+    let meta = facts_meta.as_ref().or(request.meta);
     let output = store.add_output(
         &NewOutput {
             item_id: request.item_id,
@@ -209,7 +296,7 @@ pub fn add(store: &mut Store, env: &Env<'_>, request: &OutputRequest<'_>) -> Res
             body,
             url: request.url,
             path,
-            meta: request.meta,
+            meta,
             created_by: request.created_by,
         },
         env.actor,
@@ -391,4 +478,61 @@ pub fn store_exploration_report(
         },
     )?;
     Ok(Some(added))
+}
+
+/// Attaches the file a `Review` ask shows to the item the task works on, as a `preview` output, and returns it.
+///
+/// A file whose hash the item already holds as a current preview is not stored again; that output is returned.
+/// Nothing for a task with no single item, or a file that is gone or is not a file.
+///
+/// # Errors
+///
+/// Fails when the store refuses the output or the file cannot be read.
+pub fn attach_review_preview(
+    store: &mut Store,
+    env: &Env<'_>,
+    task: &Task,
+    path: &str,
+) -> Result<Option<ItemOutput>> {
+    let Some(item) = store.task_items(task.id.0)?.single() else {
+        return Ok(None);
+    };
+    let Some(path) = normal_path(env.home, path) else {
+        return Ok(None);
+    };
+    if !Path::new(&path).is_file() {
+        return Ok(None);
+    }
+    let facts = file_facts(&path)?;
+    let held = store
+        .item_outputs(item)?
+        .current
+        .into_iter()
+        .find(|output| {
+            output.kind == OutputKind::Preview.as_str()
+                && output
+                    .meta
+                    .get("sha256")
+                    .and_then(serde_json::Value::as_str)
+                    == Some(facts.sha256.as_str())
+        });
+    if held.is_some() {
+        return Ok(held);
+    }
+    let added = add(
+        store,
+        env,
+        &OutputRequest {
+            item_id: item,
+            task_id: Some(task.id.0),
+            kind: OutputKind::Preview,
+            title: REVIEW_PREVIEW_TITLE,
+            body: None,
+            path: Some(&path),
+            url: None,
+            meta: None,
+            created_by: &task.name.to_string(),
+        },
+    )?;
+    Ok(Some(added.output))
 }

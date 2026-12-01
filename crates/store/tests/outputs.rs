@@ -454,3 +454,34 @@ fn the_export_hash_round_trips() {
         "overwritten"
     );
 }
+
+#[test]
+fn a_file_output_is_found_only_under_its_own_item_and_a_stored_row_is_never_marked_missing() {
+    let (mut store, _) = store();
+    let first = plain(&mut store, "First");
+    let second = plain(&mut store, "Second");
+    let shot = add(
+        &mut store,
+        &NewOutput {
+            path: Some("S:/shots/a.png"),
+            ..output(first, OutputKind::Preview, "Shot", "")
+        },
+    );
+    assert_eq!(
+        shot.missing, None,
+        "only the readers that look at the disk fill it in"
+    );
+    assert_eq!(store.item_file_output(first, shot.id).unwrap().id, shot.id);
+    assert!(matches!(
+        store.item_file_output(second, shot.id),
+        Err(StoreError::UnknownOutput(_))
+    ));
+    let text = add(&mut store, &output(first, OutputKind::Note, "Note", "text"));
+    assert!(
+        matches!(
+            store.item_file_output(first, text.id),
+            Err(StoreError::UnknownOutput(_))
+        ),
+        "an output with no path has no file"
+    );
+}
