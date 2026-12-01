@@ -486,6 +486,7 @@ mod tests {
             url: format!("https://github.com/o/r/pull/{number}"),
             state,
             created_at: None,
+            facts: headwork_core::PrFacts::default(),
         }
     }
 

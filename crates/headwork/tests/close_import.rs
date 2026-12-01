@@ -1475,6 +1475,7 @@ fn merged_pr(state: headwork_adapters::git::PrState) -> headwork_adapters::git::
         url: "https://github.com/acme/demo/pull/7".to_owned(),
         state,
         created_at: None,
+        facts: headwork_core::PrFacts::default(),
     }
 }
 

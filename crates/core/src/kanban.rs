@@ -15,6 +15,7 @@ use serde::Serialize;
 use crate::TaskState;
 use crate::TaskStatus;
 use crate::backlog::{BacklogDate, BacklogItem, BacklogStatus, BlockReason, ItemKind, ItemStatus};
+use crate::{ChecksState, Mergeable};
 
 /// The key of the group of In progress cards whose task is gone or never was.
 pub const NO_TASK: &str = "no-task";
@@ -56,6 +57,17 @@ pub struct MorningReview {
     pub waiting_s: u64,
 }
 
+/// The checks and the conflicts of one open pull request, for a card's badge.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct PrBadge {
+    /// The pull request URL.
+    pub url: String,
+    /// How its checks stood when the tick last asked.
+    pub checks: ChecksState,
+    /// Whether it merged cleanly when the tick last asked.
+    pub mergeable: Mergeable,
+}
+
 /// What a card shows of a top-level task, its parts rolled in.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct TaskCard {
@@ -79,6 +91,8 @@ pub struct TaskCard {
     pub review: Option<CardReview>,
     /// The open pull requests of the task and its parts.
     pub prs: Vec<String>,
+    /// What the tick stored about each of them: checks and conflicts.
+    pub pr_badges: Vec<PrBadge>,
     /// How many parts it has.
     pub parts: u32,
     /// The parts that wait on the user.
@@ -676,6 +690,7 @@ mod tests {
             review_plan: None,
             review: None,
             prs: Vec::new(),
+            pr_badges: Vec::new(),
             parts: 0,
             asking_parts: Vec::new(),
             tokens: 0,

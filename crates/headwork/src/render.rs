@@ -307,6 +307,17 @@ fn task_line(
     }
     if let Some(pr) = &task.pr {
         let _ = write!(text, " · PR {} {}", pr.state, pr.url);
+        if pr.state == "open" {
+            if let Some(checks) = pr
+                .checks
+                .filter(|checks| *checks != headwork_core::ChecksState::None)
+            {
+                let _ = write!(text, " · checks {checks}");
+            }
+            if pr.mergeable == Some(headwork_core::Mergeable::Conflicting) {
+                text.push_str(" · conflicts");
+            }
+        }
     }
     if let Some(gone) = &task.dead_dependency {
         let _ = write!(

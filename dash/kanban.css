@@ -216,6 +216,19 @@ body[data-view="board"] #board {
   border-color: var(--red);
 }
 
+#board .chip.checks-failing {
+  color: var(--red);
+  border-color: var(--red);
+}
+
+#board .chip.checks-pending {
+  border-color: var(--amber);
+}
+
+#board .chip.checks-passing {
+  border-color: var(--green);
+}
+
 #board .chip.held {
   color: var(--grey);
 }

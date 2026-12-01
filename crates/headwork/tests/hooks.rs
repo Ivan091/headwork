@@ -2033,6 +2033,7 @@ fn pr(state: PrState) -> PrInfo {
         url: PR_URL.to_owned(),
         state,
         created_at: None,
+        facts: headwork_core::PrFacts::default(),
     }
 }
 
