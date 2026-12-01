@@ -1915,3 +1915,161 @@ fn a_task_was_dropped_stays_true_after_it_closes_and_is_false_for_a_task_never_d
     assert!(store.task_was_dropped(dropped.id).unwrap());
     assert!(!store.task_was_dropped(failed.id).unwrap());
 }
+
+fn failure() -> headwork_store::LaunchFailure {
+    headwork_store::LaunchFailure {
+        error: "timed out".to_owned(),
+        host_timeout: true,
+        failed_age_s: 90,
+    }
+}
+
+fn failed_with_item(store: &mut Store, config: &Config, slug: &str) -> (Task, i64) {
+    let (worker, id) = linked(store, config, slug, "Launch me");
+    store.start_task(config, worker.id, Actor::Tick).unwrap();
+    store
+        .transition(worker.id, &Trigger::LaunchFailed, Actor::Tick)
+        .unwrap();
+    (worker, id)
+}
+
+fn events_of(store: &Store, task: TaskId, kind: &str) -> Vec<serde_json::Value> {
+    store
+        .events(EventFilter {
+            task: Some(task),
+            limit: 1000,
+        })
+        .unwrap()
+        .into_iter()
+        .filter(|event| event.kind == kind)
+        .map(|event| event.data)
+        .collect()
+}
+
+#[test]
+fn a_retried_launch_requeues_the_task_and_relinks_its_item_in_one_step() {
+    let (mut store, config) = store();
+    let (worker, id) = failed_with_item(&mut store, &config, "retry");
+    assert_eq!(store.task(worker.id).unwrap().state, TaskState::Failed);
+    let outcome = store
+        .retry_launch(worker.id, Actor::Tick, &failure())
+        .unwrap();
+    assert_eq!(
+        outcome,
+        headwork_store::LaunchRetry::Requeued { relinked: vec![id] }
+    );
+    assert_eq!(store.task(worker.id).unwrap().state, TaskState::Queued);
+    let item = store.backlog_item(id).unwrap();
+    assert_eq!(item.draft.status, BacklogStatus::InProgress);
+    assert_eq!(item.task.map(|task| task.id), Some(worker.id.0));
+    let retries = events_of(&store, worker.id, headwork_store::EVENT_LAUNCH_RETRY);
+    assert_eq!(retries.len(), 1, "{retries:?}");
+    assert_eq!(retries[0]["relinked"], serde_json::json!([id]));
+}
+
+#[test]
+fn a_refused_retry_changes_nothing_and_logs_no_retry() {
+    let (mut store, config) = store();
+    let (worker, id) = linked(&mut store, &config, "working", "Running");
+    store.start_task(&config, worker.id, Actor::Tick).unwrap();
+    let error = store
+        .retry_launch(worker.id, Actor::Tick, &failure())
+        .unwrap_err();
+    assert!(matches!(error, StoreError::Refused { .. }), "{error:?}");
+    assert_eq!(store.task(worker.id).unwrap().state, TaskState::Spawning);
+    assert_eq!(
+        store.backlog_item(id).unwrap().draft.status,
+        BacklogStatus::InProgress
+    );
+    assert_eq!(
+        events_of(&store, worker.id, headwork_store::EVENT_LAUNCH_RETRY).len(),
+        0
+    );
+}
+
+#[test]
+fn an_item_blocked_with_no_task_in_the_event_is_found_by_the_move_logged_for_the_task() {
+    let (mut store, config) = store();
+    let item = store
+        .add_backlog_item(&draft("Claimed by a runner"), Actor::Orchestrator)
+        .unwrap()
+        .id;
+    let worker = task(&mut store, &config, "runner");
+    store.start_task(&config, worker.id, Actor::Tick).unwrap();
+    store
+        .move_backlog_item(
+            item,
+            &BacklogMove::new(
+                Target::InProgress,
+                BacklogActor::Headwork,
+                Actor::Tick,
+                true,
+            ),
+        )
+        .unwrap();
+    store
+        .transition(worker.id, &Trigger::LaunchFailed, Actor::Tick)
+        .unwrap();
+    store
+        .move_backlog_item(
+            item,
+            &BacklogMove {
+                actor_task: Some(worker.id),
+                ..BacklogMove::new(
+                    Target::Blocked {
+                        reason: BlockReason::TaskLost,
+                        note: Some("task failed to start".to_owned()),
+                    },
+                    BacklogActor::Headwork,
+                    Actor::Tick,
+                    true,
+                )
+            },
+        )
+        .unwrap();
+    let block = moves(&store).into_iter().last().unwrap();
+    assert_eq!(block["to"], "blocked", "{block}");
+    assert!(block["task"].is_null(), "the event names no task: {block}");
+    let outcome = store
+        .retry_launch(worker.id, Actor::Tick, &failure())
+        .unwrap();
+    assert_eq!(
+        outcome,
+        headwork_store::LaunchRetry::Requeued {
+            relinked: vec![item]
+        }
+    );
+    let relinked = store.backlog_item(item).unwrap();
+    assert_eq!(relinked.draft.status, BacklogStatus::InProgress);
+    assert_eq!(relinked.task.map(|task| task.id), Some(worker.id.0));
+}
+
+#[test]
+fn a_retry_is_skipped_once_when_an_item_behind_the_task_was_respawned() {
+    let (mut store, config) = store();
+    let (worker, id) = failed_with_item(&mut store, &config, "first");
+    let other = task(&mut store, &config, "second");
+    link(&mut store, id, other.id).unwrap();
+    let outcome = store
+        .retry_launch(worker.id, Actor::Tick, &failure())
+        .unwrap();
+    assert_eq!(outcome, headwork_store::LaunchRetry::ItemRespawned);
+    assert_eq!(store.task(worker.id).unwrap().state, TaskState::Failed);
+    let item = store.backlog_item(id).unwrap();
+    assert_eq!(item.task.map(|task| task.id), Some(other.id.0));
+    let retries = events_of(&store, worker.id, headwork_store::EVENT_LAUNCH_RETRY);
+    assert_eq!(retries.len(), 1, "{retries:?}");
+    assert_eq!(retries[0]["skipped"], "item respawned");
+}
+
+#[test]
+fn a_retry_is_skipped_when_the_item_is_no_longer_blocked_task_lost() {
+    let (mut store, config) = store();
+    let (worker, id) = failed_with_item(&mut store, &config, "cancelled");
+    by_user(&mut store, id, Target::Cancelled, Some("not needed")).unwrap();
+    let outcome = store
+        .retry_launch(worker.id, Actor::Tick, &failure())
+        .unwrap();
+    assert_eq!(outcome, headwork_store::LaunchRetry::ItemRespawned);
+    assert_eq!(store.task(worker.id).unwrap().state, TaskState::Failed);
+}

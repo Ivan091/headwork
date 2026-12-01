@@ -65,7 +65,10 @@ pub use migrate::{MIGRATIONS, migrate};
 pub use migrations::{EVENT_MIGRATION_APPLIED, EVENT_MIGRATION_SKIPPED, MigrationRow};
 pub use night::{EVENT_NIGHT_ERROR, EVENT_NIGHT_OK, NIGHT_CLAIM_REASON, NightClaim, NightState};
 pub use park::{JobRow, NewJob, NewRecap, ParkRow, RecapRow};
-pub use queries::{EVENT_FLAGS_SET, EventFilter, FABLE_ALLOW, NewAsk, NewSession, NewTask};
+pub use queries::{
+    EVENT_FLAGS_SET, EVENT_LAUNCH_RETRY, EventFilter, FABLE_ALLOW, LaunchRetry, NewAsk, NewSession,
+    NewTask,
+};
 pub use queue::AdoptTask;
 pub use records::{
     AskId, AskRow, Board, BoardTask, EventRecord, PrRow, ProjectRow, RemovalAttempts, SessionRow,
@@ -78,8 +81,8 @@ pub use reviews::{
 };
 pub use sessions::{EndedSession, Launched, LivePids, Place};
 pub use tick::{
-    BatchedAt, EVENT_FINDING_TOLD, OpenFinding, PrSeen, SessionClock, StoredAsk, TopicAsk,
-    WaitingAsk,
+    BatchedAt, EVENT_FINDING_TOLD, LaunchFailure, OpenFinding, PrSeen, SessionClock, StoredAsk,
+    TopicAsk, WaitingAsk,
 };
 pub use usage::{
     ByModel, EVENT_HELPER_SESSION, EVENT_USAGE_ROLLED_UP, FileMark, RoleDelegation, RolledUp,

@@ -250,7 +250,8 @@ Transitions and their guards:
 | `closing` → `closed` | tick | host pane gone; launcher and all descendants gone; worktree removed by the project's command, or `kept` by the user's answer |
 | live → `interrupted` | tick | launcher or claude process gone, no `done`, machine not parking |
 | live → `parking` → `parked` | `park` | section 6 |
-| `parked`/`interrupted` → `spawning` | `resume` | machine mode `resuming` or `normal` |
+| `parked`/`interrupted` → `spawning` | `resume`; the tick (night resume, `interrupted` after `process-lost` only) | machine mode `resuming` or `normal`; the night resume also needs night active and `resume_after_crash` not `never` |
+| `failed` → `queued` | tick (`retry-launch`, once, after a host timeout at a first start) | failed 60 s to 1 h; no pane for the task; no `state_before_park` |
 
 `done` is the child's only exit. It refuses while an ask is open, a PR of the task is open, the worktree has uncommitted changes, a job of the task runs, or the child has not sent its report to `root` (seen by `PostToolUse` on SendMessage). On success it sets `closing` and starts a detached `agentctl close <task>`, so the pane can be ended from outside the dying process.
 
@@ -510,7 +511,7 @@ Run by hand or at logon (Task Scheduler / launchd, delayed until `host.ping` ans
 5. The root starts last, with a first prompt pointing at the recap: what came back, what did not, what waits on the user, what was lost.
 6. Machine `normal`, queue resumes.
 
-**Crash or power cut.** No park ran, so the tick finds sessions gone and sets `interrupted`. `agentctl resume` treats them the same way, with mechanical handoffs and "resumed after a crash" in the prompt. Whether resume runs automatically at logon after a crash is a config switch (`resume_after_crash = "ask"` by default: the root asks).
+**Crash or power cut.** No park ran, so the tick finds sessions gone and sets `interrupted`. `agentctl resume` treats them the same way, with mechanical handoffs and "resumed after a crash" in the prompt. Whether resume runs automatically at logon after a crash is a config switch (`resume_after_crash = "ask"` by default: the root asks). At night the tick also resumes a task a crash interrupted, once per 12 h, unless the value is `never`; `ask` does not stop it, because nobody is there to answer (`docs/decisions/2026-11-30-launch-retry-and-night-resume.md`).
 
 ## 7. Day to day, and migration
 

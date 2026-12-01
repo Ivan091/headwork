@@ -12,6 +12,14 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
+impl HostError {
+    /// Whether the host did not answer in time: the pane may exist though the command failed.
+    #[must_use]
+    pub const fn is_timeout(&self) -> bool {
+        matches!(self, Self::TimedOut { .. })
+    }
+}
+
 /// Why a host operation failed.
 #[derive(Debug, thiserror::Error)]
 pub enum HostError {
@@ -30,6 +38,14 @@ pub enum HostError {
         /// The command line, without the program.
         command: String,
         /// What the host printed.
+        message: String,
+    },
+    /// The host did not answer in time, so the command may or may not have taken effect.
+    #[error("`{command}` timed out: {message} The command may still have completed.")]
+    TimedOut {
+        /// The command line, without the program.
+        command: String,
+        /// What the host or the runner said about the timeout.
         message: String,
     },
     /// The host's answer did not parse.

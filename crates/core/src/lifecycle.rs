@@ -248,6 +248,8 @@ pub enum Trigger {
     /// The pane or `claude` could not be started, or `claude` exited before its session started: `spawning` →
     /// `failed`.
     LaunchFailed,
+    /// The tick retries a launch that failed on a host timeout: `failed` → `queued`.
+    RetryLaunch,
     /// `AskUserQuestion` or a permission prompt: `working` → `needs_user`. In `in_review` and `merged` the task stays
     /// where it is: the ask is about a pull request, and the asks table tells that it waits.
     AskOpened,
@@ -306,6 +308,7 @@ impl Trigger {
             Self::SessionStarted(_) => "session-started",
             Self::SpawnTimedOut => "spawn-timed-out",
             Self::LaunchFailed => "launch-failed",
+            Self::RetryLaunch => "retry-launch",
             Self::AskOpened => "ask-opened",
             Self::AskAnswered => "ask-answered",
             Self::ReviewOpened { .. } => "review-opened",
@@ -458,6 +461,43 @@ pub enum Refusal {
     NoHandoff,
 }
 
+impl Refusal {
+    /// Whether the refusal only says there is no room to start the task now: a worker slot, the overflow, the project or part
+    /// cap, or a main-only kind in use. Every other refusal is a fact about the task itself.
+    #[must_use]
+    pub const fn is_room(&self) -> bool {
+        match self {
+            Self::NoFreeSlot { .. }
+            | Self::OverflowFull { .. }
+            | Self::ProjectCapReached { .. }
+            | Self::PartCapReached { .. }
+            | Self::MainOnlyKindBusy => true,
+            Self::WrongState { .. }
+            | Self::LeadPartsLive { .. }
+            | Self::LeadCloseUnasked
+            | Self::AnalysisUnfinished
+            | Self::DependencyNotMerged
+            | Self::DependencyGone
+            | Self::FableNotAllowed
+            | Self::MachineMode(_)
+            | Self::SessionMismatch
+            | Self::LauncherDead
+            | Self::RepoNotAllowed
+            | Self::HumanMergeOnly
+            | Self::KeepTask
+            | Self::OpenAsk
+            | Self::RunningJob
+            | Self::ReportMissing
+            | Self::PrOpen
+            | Self::PrMerged
+            | Self::PaneOpen
+            | Self::ProcessesAlive
+            | Self::WorktreePresent
+            | Self::NoHandoff => false,
+        }
+    }
+}
+
 impl Trigger {
     /// Whether the trigger applies to a task in `state` at all, before its guard is checked.
     #[must_use]
@@ -468,6 +508,7 @@ impl Trigger {
             Self::SessionStarted(_) | Self::SpawnTimedOut | Self::LaunchFailed => {
                 matches!(state, S::Spawning)
             }
+            Self::RetryLaunch => matches!(state, S::Failed),
             Self::Finish(_) => matches!(state, S::Working),
             Self::ReviewOpened { .. } => matches!(state, S::Working | S::Merged),
             Self::AskOpened => matches!(state, S::Working | S::InReview | S::Merged),
@@ -525,6 +566,7 @@ impl Trigger {
             } => Err(Refusal::MachineMode(machine)),
             Self::SpawnTimedOut
             | Self::LaunchFailed
+            | Self::RetryLaunch
             | Self::ForceClose
             | Self::AskOpened
             | Self::AskAnswered
@@ -548,6 +590,7 @@ impl Trigger {
             Self::Start(_) | Self::Resume { .. } => (S::Spawning, keep),
             Self::SessionStarted(_) => (resume_target(keep), None),
             Self::SpawnTimedOut | Self::LaunchFailed => (S::Failed, keep),
+            Self::RetryLaunch => (S::Queued, keep),
             Self::AskOpened | Self::AskAnswered if matches!(from, S::InReview | S::Merged) => {
                 (from, keep)
             }

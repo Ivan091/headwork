@@ -80,6 +80,7 @@ fn passing_triggers() -> Vec<Trigger> {
         Trigger::SessionStarted(LIVE),
         Trigger::SpawnTimedOut,
         Trigger::LaunchFailed,
+        Trigger::RetryLaunch,
         Trigger::AskOpened,
         Trigger::AskAnswered,
         Trigger::ReviewOpened { repo_allowed: true },
@@ -111,6 +112,7 @@ const TABLE: &[(&str, TaskState, TaskState)] = &[
     ("session-started", S::Spawning, S::Working),
     ("spawn-timed-out", S::Spawning, S::Failed),
     ("launch-failed", S::Spawning, S::Failed),
+    ("retry-launch", S::Failed, S::Queued),
     ("ask-opened", S::Working, S::NeedsUser),
     ("ask-answered", S::NeedsUser, S::Working),
     ("ask-opened", S::InReview, S::InReview),
@@ -852,6 +854,7 @@ fn trigger() -> impl Strategy<Value = Trigger> {
         }),
         Just(Trigger::SpawnTimedOut),
         Just(Trigger::LaunchFailed),
+        Just(Trigger::RetryLaunch),
         Just(Trigger::ForceClose),
         Just(Trigger::AskOpened),
         Just(Trigger::AskAnswered),
@@ -984,6 +987,7 @@ fn guard_held(task: TaskSnapshot, trigger: &Trigger) -> bool {
         }
         Trigger::SpawnTimedOut
         | Trigger::LaunchFailed
+        | Trigger::RetryLaunch
         | Trigger::ForceClose
         | Trigger::AskOpened
         | Trigger::AskAnswered
@@ -1026,7 +1030,7 @@ proptest! {
             }
             if current.state_before_park.is_some() {
                 prop_assert!(
-                    parked_like || matches!(current.state, S::Spawning | S::Failed),
+                    parked_like || matches!(current.state, S::Spawning | S::Failed | S::Queued),
                     "state_before_park lingers in {}",
                     current.state
                 );
@@ -1160,6 +1164,66 @@ fn only_a_part_of_kind_review_claims_a_review_slot() {
             SlotClaim::for_task(kind, shape),
             expected,
             "{kind} {shape:?}"
+        );
+    }
+}
+
+#[test]
+fn a_failed_launch_goes_back_to_the_queue_keeping_its_park_marker() {
+    let failed = TaskSnapshot {
+        state: S::Failed,
+        state_before_park: Some(S::Working),
+        keep: false,
+    };
+    let step = apply(&failed, &Trigger::RetryLaunch).unwrap();
+    assert_eq!(step.to, S::Queued);
+    assert_eq!(step.state_before_park, Some(S::Working));
+}
+
+#[test]
+fn only_a_lack_of_room_is_a_room_refusal() {
+    let room = [
+        Refusal::NoFreeSlot { max: 3 },
+        Refusal::OverflowFull {
+            max: 3,
+            overflow: 1,
+            waiting: 1,
+        },
+        Refusal::ProjectCapReached { cap: 1 },
+        Refusal::PartCapReached { max: 2 },
+        Refusal::MainOnlyKindBusy,
+    ];
+    for refusal in room {
+        assert!(refusal.is_room(), "{refusal}");
+    }
+    let other = [
+        Refusal::DependencyNotMerged,
+        Refusal::DependencyGone,
+        Refusal::FableNotAllowed,
+        Refusal::MachineMode(MachineMode::Parking),
+        Refusal::KeepTask,
+    ];
+    for refusal in other {
+        assert!(!refusal.is_room(), "{refusal}");
+    }
+}
+
+#[test]
+fn a_night_resume_is_allowed_unless_resume_after_crash_is_never() {
+    use headwork_core::config::{CrashResume, ResumeOccasion};
+    let table = [
+        (CrashResume::Always, ResumeOccasion::Logon, true),
+        (CrashResume::Always, ResumeOccasion::Night, true),
+        (CrashResume::Ask, ResumeOccasion::Logon, false),
+        (CrashResume::Ask, ResumeOccasion::Night, true),
+        (CrashResume::Never, ResumeOccasion::Logon, false),
+        (CrashResume::Never, ResumeOccasion::Night, false),
+    ];
+    for (setting, occasion, expected) in table {
+        assert_eq!(
+            setting.allows(occasion),
+            expected,
+            "{setting:?} {occasion:?}"
         );
     }
 }

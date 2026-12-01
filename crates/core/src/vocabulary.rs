@@ -554,6 +554,11 @@ text_enum!(
     FindingId, "finding" {
         /// A spawning task's session never reported `SessionStart` in time.
         SpawnTimeout => "spawn-timeout",
+        /// A launch that failed on a host timeout was put back in the queue once, or left failed because a pane for the task
+        /// already exists.
+        LaunchRetry => "launch-retry",
+        /// An interrupted task was resumed during the night by the tick, once per night.
+        NightResume => "night-resume",
         /// A running task's pane or launcher is gone.
         PaneLost => "pane-lost",
         /// A running pane carries a task label no task owns.
