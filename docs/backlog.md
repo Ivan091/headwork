@@ -1345,8 +1345,10 @@ Phase P6 of the epic makes the ticket the place agents collaborate; a file under
   with `item_show` and read earlier reports, plans, decisions and review outcomes there. The analyzer and re-plan briefs
   name the item id and `item_show` instead of a notes path to read.
 - **Write.** Agents attach reports, plans, previews and notes with `item_output_add`. An explorer's `report` output with a
-  `body` and no `path` is exported to `<first [hooks] brief_writable root>/reports/<id>-<slug>.md` when a root is
-  configured (`epic::report_file`); the row carries that path, so a second report supersedes it. The re-plan explorer
+  `body` and no `path` gets one in `outputs::explorer_report_path`: the brief's `Writes:` file when it has one, else
+  `<first [hooks] brief_writable root>/reports/<item id>-<slug of the title>.md` (none when no root is configured: the
+  report stays on the ticket only). A report with another title is a file of its own; the same title is a new version.
+  The open-questions ask rule reads the task's stored reports when it has no file. The re-plan explorer
   stores its plan notes file as a `plan` output on the epic (`item_output_add` with kind `plan` and the path), exported as before.
 - **Guard.** `explore-no-report` no longer applies to an exploration spawned `--backlog <id>` or by the epic runner (the
   ticket holds the report); an exploration with no explicit item still needs a `Writes:` path. `done` still stores a

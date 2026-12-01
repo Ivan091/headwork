@@ -19,6 +19,7 @@ use headwork::ops::rules::{
 use headwork_adapters::git::FakeGit;
 use headwork_adapters::host::fake::FakeHost;
 use headwork_core::backlog::{BacklogStatus, BlockReason, ItemStatus};
+use headwork_core::guard::ask::Precondition;
 use headwork_core::lifecycle::{SessionFacts, Trigger};
 use headwork_core::{Actor, CloseMode, Config, Model, Role, TaskShape, TaskState};
 use headwork_store::{NewSession, Store, Task};
@@ -2251,4 +2252,82 @@ fn a_linked_exploration_needs_no_writes_line_and_finishes_with_a_stored_report()
         "# Findings\n\nThe cache is cold.\n",
         "the file is the export"
     );
+}
+
+#[test]
+fn a_ticket_report_with_open_questions_requires_the_ask_and_other_reports_get_their_own_file() {
+    let mut w = world();
+    w.ok(
+        "backlog_add",
+        &json!({ "project": "demo", "text": "Weigh the cache" }),
+    );
+    let item = w.last_item();
+    w.ok(
+        "spawn",
+        &json!({ "project": "demo", "slug": "look", "kind": "explore", "backlog": item, "brief": "# Goal: Look around\n" }),
+    );
+    let env = Env {
+        home: &w.home,
+        config: &w.config,
+        host: &w.host,
+        exe: Path::new(EXE),
+        actor: Actor::Worker,
+    };
+    let task = w.store.find_task("demo-look").unwrap().unwrap();
+    let before = headwork::ops::explore::open_questions_precondition(&w.store, &env, &task);
+    assert!(
+        matches!(before, Ok(Precondition::NotRequired)),
+        "no report yet"
+    );
+    let (is_error, text) = w.worker(
+        "demo-look",
+        "item_output_add",
+        &json!({ "kind": "report", "title": "First", "body": "# A\n\n## Open questions\n\n1. Why?\n" }),
+    );
+    assert!(!is_error, "{text}");
+    let (is_error, text) = w.worker(
+        "demo-look",
+        "item_output_add",
+        &json!({ "kind": "report", "title": "Second", "body": "# B\n" }),
+    );
+    assert!(!is_error, "{text}");
+    let env = Env {
+        home: &w.home,
+        config: &w.config,
+        host: &w.host,
+        exe: Path::new(EXE),
+        actor: Actor::Worker,
+    };
+    let after = headwork::ops::explore::open_questions_precondition(&w.store, &env, &task);
+    assert!(
+        matches!(after, Ok(Precondition::Missing)),
+        "the stored report is read"
+    );
+    let outputs = w.store.item_outputs(item).unwrap();
+    let paths: Vec<_> = outputs
+        .current
+        .iter()
+        .filter(|output| output.kind == "report")
+        .map(|output| output.path.clone().unwrap())
+        .collect();
+    assert_eq!(paths.len(), 2, "both reports are current: {paths:?}");
+    assert_ne!(paths[0], paths[1], "other titles, other files");
+    let (_, text) = w.worker(
+        "demo-look",
+        "item_output_add",
+        &json!({ "kind": "note", "title": "Aside", "body": "x" }),
+    );
+    assert!(
+        text.contains("\"kind\": \"note\"") || text.contains("note"),
+        "{text}"
+    );
+    let notes = w
+        .store
+        .item_outputs(item)
+        .unwrap()
+        .current
+        .into_iter()
+        .filter(|output| output.kind == "note")
+        .count();
+    assert_eq!(notes, 1);
 }

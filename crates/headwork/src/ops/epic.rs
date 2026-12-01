@@ -45,9 +45,6 @@ pub const PLAN_DIR: &str = "epics";
 /// The folder under the first `[hooks] brief_writable` root that holds the items' analyses (`docs/backlog.md`, section 15).
 pub const IDEAS_DIR: &str = "ideas";
 
-/// The folder under the first `[hooks] brief_writable` root that an exploration's stored report is exported to by default.
-pub const REPORTS_DIR: &str = "reports";
-
 pub use headwork_core::backlog::DEFAULT_CHILD_KIND;
 
 /// The done note of a re-plan explorer's own child when it finishes the epic.
@@ -130,15 +127,6 @@ pub fn epic_plan_file(env: &Env<'_>, epic: &BacklogItem) -> Result<String> {
 /// Refuses with [`NO_PLAN_PATH`] when `[hooks] brief_writable` is empty.
 pub fn analysis_path(env: &Env<'_>, item: &BacklogItem) -> Result<String> {
     writable_file(env, IDEAS_DIR, item)
-}
-
-/// The default export file of the report of an exploration on `item`: `<first [hooks] brief_writable root>/reports/<id>-<slug>.md`.
-///
-/// # Errors
-///
-/// Refuses with [`NO_PLAN_PATH`] when `[hooks] brief_writable` is empty.
-pub fn report_file(env: &Env<'_>, item: &BacklogItem) -> Result<String> {
-    writable_file(env, REPORTS_DIR, item)
 }
 
 /// Spawns a task for backlog item `item` from a brief text, linked to the item by a move made for `via`: the brief goes to
