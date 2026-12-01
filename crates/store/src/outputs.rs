@@ -36,6 +36,33 @@ pub struct NewOutput<'a> {
     pub created_by: &'a str,
 }
 
+/// The items a task works on.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TaskItems {
+    /// The items linked to it now.
+    pub live: Vec<i64>,
+    /// The items it was linked to before and is not now.
+    pub past: Vec<i64>,
+}
+
+impl TaskItems {
+    /// The one item the task works on: the one linked now, else, with none linked now, the one it was linked to; `None`
+    /// when there is none or several.
+    #[must_use]
+    pub const fn single(&self) -> Option<i64> {
+        match (self.live.as_slice(), self.past.as_slice()) {
+            ([id], _) | ([], [id]) => Some(*id),
+            _ => None,
+        }
+    }
+
+    /// Whether `id` is one of them.
+    #[must_use]
+    pub fn contains(&self, id: i64) -> bool {
+        self.live.contains(&id) || self.past.contains(&id)
+    }
+}
+
 /// One stored output.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ItemOutput {
@@ -254,23 +281,25 @@ impl Store {
         output_by_id(&self.conn, id)
     }
 
-    /// The item task `task_id` works on: the item linked to it now, else the item it was linked to last.
+    /// The items task `task_id` works on: those linked to it now, then the others `item_tasks` links it to, each by id.
     ///
     /// # Errors
     ///
     /// Returns a read error.
-    pub fn own_item(&self, task_id: i64) -> Result<Option<i64>, StoreError> {
-        Ok(self
-            .conn
-            .query_row(
-                "SELECT id FROM (
-                     SELECT id, 1 AS live, 0 AS at FROM backlog_items WHERE task_id = ?1
-                     UNION ALL SELECT item_id, 0, linked_at FROM item_tasks WHERE task_id = ?1
-                 ) ORDER BY live DESC, at DESC, id DESC LIMIT 1",
-                params![task_id],
-                |row| row.get(0),
-            )
-            .optional()?)
+    pub fn task_items(&self, task_id: i64) -> Result<TaskItems, StoreError> {
+        let ids = |sql: &str| -> Result<Vec<i64>, StoreError> {
+            Ok(self
+                .conn
+                .prepare(sql)?
+                .query_map(params![task_id], |row| row.get(0))?
+                .collect::<Result<_, _>>()?)
+        };
+        let live = ids("SELECT id FROM backlog_items WHERE task_id = ?1 ORDER BY id")?;
+        let past = ids(
+            "SELECT item_id FROM item_tasks WHERE task_id = ?1
+             AND item_id NOT IN (SELECT id FROM backlog_items WHERE task_id = ?1) ORDER BY item_id",
+        )?;
+        Ok(TaskItems { live, past })
     }
 
     /// The hash headwork last wrote to the export file `path`, when it wrote one.

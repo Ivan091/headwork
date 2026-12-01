@@ -1915,6 +1915,178 @@ fn an_explorers_done_stores_its_report_file_as_a_report_output_on_its_item() {
     );
 }
 
+fn spawn_writer(w: &mut World, slug: &str, kind: &str) -> (String, i64, String) {
+    let notes = w.notes();
+    let path = format!("{notes}/{slug}.md");
+    w.ok(
+        "spawn",
+        &json!({ "project": "demo", "slug": slug, "kind": kind, "brief": format!("# Goal: Look around
+Writes: {path}
+") }),
+    );
+    let name = format!("demo-{slug}");
+    let task = w.store.find_task(&name).unwrap().unwrap();
+    let item = w.store.backlog_items_of_task(task.id).unwrap()[0].id;
+    std::fs::create_dir_all(&notes).unwrap();
+    (path, item, name)
+}
+
+fn reports(w: &World, item: i64) -> usize {
+    let outputs = w.store.item_outputs(item).unwrap();
+    outputs
+        .current
+        .iter()
+        .chain(&outputs.history)
+        .filter(|output| output.kind == "report")
+        .count()
+}
+
+fn stored_a_report(w: &mut World, name: &str) -> bool {
+    let task = w.store.find_task(name).unwrap().unwrap();
+    let env = Env {
+        home: &w.home,
+        config: &w.config,
+        host: &w.host,
+        exe: Path::new(EXE),
+        actor: Actor::Worker,
+    };
+    headwork::ops::outputs::store_exploration_report(&mut w.store, &env, &task)
+        .unwrap()
+        .is_some()
+}
+
+#[test]
+fn an_explorers_done_without_a_report_file_or_with_an_empty_one_stores_nothing() {
+    let mut w = world();
+    let (path, item, name) = spawn_writer(&mut w, "none", "explore");
+    w.reported(&name);
+    let (is_error, text) = w.worker(&name, "done", &json!({ "summary": "looked" }));
+    assert!(!is_error, "a missing file does not fail done: {text}");
+    assert_eq!(reports(&w, item), 0, "nothing stored for a missing file");
+    let (path2, item2, name2) = spawn_writer(&mut w, "blank", "explore");
+    std::fs::write(
+        &path2, "  
+
+",
+    )
+    .unwrap();
+    w.reported(&name2);
+    let (is_error, text) = w.worker(&name2, "done", &json!({ "summary": "looked" }));
+    assert!(!is_error, "an empty file does not fail done: {text}");
+    assert_eq!(reports(&w, item2), 0, "nothing stored for an empty file");
+    assert!(!Path::new(&path).exists(), "no file was invented");
+}
+
+#[test]
+fn a_report_that_is_not_utf8_is_a_warning_on_done_and_a_logged_event() {
+    let mut w = world();
+    let (path, item, name) = spawn_writer(&mut w, "binary", "explore");
+    std::fs::write(&path, [0xff_u8, 0xfe, 0xfd]).unwrap();
+    w.reported(&name);
+    let (is_error, text) = w.worker(&name, "done", &json!({ "summary": "looked" }));
+    assert!(!is_error, "done still succeeds: {text}");
+    assert!(text.contains("Warning"), "the reply warns: {text}");
+    assert_eq!(reports(&w, item), 0, "nothing was stored");
+    let task = w.store.find_task(&name).unwrap().unwrap();
+    let logged = w
+        .store
+        .events(headwork_store::EventFilter {
+            task: Some(task.id),
+            limit: 500,
+        })
+        .unwrap();
+    assert!(
+        logged
+            .iter()
+            .any(|event| event.kind == headwork::ops::outputs::EVENT_REPORT_STORE_FAILED),
+        "report-store-failed is logged"
+    );
+}
+
+#[test]
+fn a_non_explore_task_stores_no_report_at_done() {
+    let mut w = world();
+    let (path, item, name) = spawn_writer(&mut w, "plain", "work");
+    std::fs::write(
+        &path,
+        "# Findings
+",
+    )
+    .unwrap();
+    assert!(!stored_a_report(&mut w, &name), "nothing for a work task");
+    w.reported(&name);
+    let (is_error, text) = w.worker(&name, "done", &json!({ "summary": "worked" }));
+    assert!(!is_error, "{text}");
+    assert_eq!(reports(&w, item), 0, "no report row");
+}
+
+#[test]
+fn an_analyzers_report_file_is_not_stored_as_a_report() {
+    let mut w = world();
+    let (item, analyzer) = w.analyze_plain("Weigh the idea");
+    let task = w.store.find_task(&analyzer).unwrap().unwrap();
+    let brief = std::fs::read_to_string(&task.brief_path).unwrap();
+    let file = headwork_core::guard::grants::brief_writes(&brief)
+        .last()
+        .map(|path| (*path).to_owned())
+        .unwrap();
+    std::fs::create_dir_all(Path::new(&file).parent().unwrap()).unwrap();
+    std::fs::write(
+        &file,
+        "# Plan
+
+Body.
+",
+    )
+    .unwrap();
+    assert_eq!(
+        task.kind,
+        headwork_core::EXPLORE_KIND,
+        "the analyzer explores"
+    );
+    assert!(
+        !stored_a_report(&mut w, &analyzer),
+        "an analyzer stores no report"
+    );
+    assert_eq!(reports(&w, item), 0, "no report row on the item");
+}
+
+#[test]
+fn a_repeated_store_with_an_unchanged_file_adds_no_row_and_a_changed_one_supersedes() {
+    let mut w = world();
+    let (path, item, name) = spawn_writer(&mut w, "again", "explore");
+    std::fs::write(
+        &path, "# One
+",
+    )
+    .unwrap();
+    assert!(stored_a_report(&mut w, &name), "the first store adds a row");
+    assert_eq!(reports(&w, item), 1, "one row");
+    assert!(!stored_a_report(&mut w, &name), "unchanged: nothing");
+    assert_eq!(reports(&w, item), 1, "still one row");
+    std::fs::write(
+        &path, "# Two
+",
+    )
+    .unwrap();
+    assert!(stored_a_report(&mut w, &name), "a changed file adds a row");
+    let outputs = w.store.item_outputs(item).unwrap();
+    assert_eq!(outputs.current.len(), 1, "one current report");
+    assert_eq!(
+        outputs.current[0].body,
+        "# Two
+",
+        "it holds the new text"
+    );
+    assert_eq!(outputs.history.len(), 1, "one replaced report");
+    assert_eq!(
+        outputs.history[0].body,
+        "# One
+",
+        "it holds the old text"
+    );
+}
+
 #[test]
 fn analysis_finish_stores_the_plan_file_as_a_plan_output() {
     let mut w = world();

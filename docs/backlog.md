@@ -1276,17 +1276,22 @@ Who stores what:
   `Analysis plan` with the file's path; a re-analysis replaces it.
 - An exploration (a top-level task of kind `explore`) linked to an item stores its report at `done`: the text of the first
   `Writes:` path of its brief becomes a `report` output titled `Exploration report`, and that body is exported back to the
-  file. A missing or empty file stores nothing; an analyzer's file is its plan and is not stored twice.
+  file. A missing or empty file, an unchanged report or a task with several items stores nothing; an analyzer's file is its
+  plan and is not stored twice. A failure never refuses `done`: it is logged as `report-store-failed` and `done`'s reply
+  carries it as a warning.
 - `item_output_add {kind, title, body | path, url, meta}` stores any output. A worker stores on the item its own task works on
-  (the item linked to it now, else the last one `item_tasks` names) and gives no `id`; the orchestrator names the `id`. A text
+  (the single item linked to it now, else the single one `item_tasks` linked it to; with several it names one of them
+  as `id`, and an item it never worked on is refused); the orchestrator names any `id`. An export that fails after the row
+  is stored comes back as `export_error`. A text
   kind given only a `path` under `[hooks] brief_writable` stores that file's text (at most 512 KiB; elsewhere it is refused) and counts the file as written; `preview`, `render`
   and `link` only point at their path or URL. A body given with a path under `[hooks] brief_writable` is exported there.
 
 Reading them: `item_output_list {id}` and `headwork backlog output list <id> [--json]` return the current outputs, the
 replaced ones (both newest first) and, for an epic, its children's current outputs. `ItemView` carries the same value as
 `outputs`, so `item_show`, `backlog show` (sections Outputs, Replaced outputs and Children's outputs) and
-`GET /api/items/<id>` include them. `GET /api/items/<id>/analysis` serves the newest stored `plan` (else `report`) output
-with `source: "store"` and reads the analyzer's plan file only when none is stored (`source: "file"`).
+`GET /api/items/<id>` include them. `GET /api/items/<id>/analysis` serves the current `plan` output stored by the item's
+analyzer with `source: "store"`, and reads that analyzer's plan file only when it stored none (`source: "file"`). Paths are
+stored trimmed, with `~` expanded and forward slashes.
 `headwork backlog output add <id> --kind K --title T [--body B | --body-file F] [--path P] [--url U] [--meta JSON]` stores
 one from the CLI.
 
