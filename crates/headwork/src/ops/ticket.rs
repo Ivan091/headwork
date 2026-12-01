@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
-use headwork_store::{ItemRef, ItemView};
+use headwork_store::{ItemOutput, ItemOutputs, ItemRef, ItemView};
 
 const RECAP_LINES: usize = 10;
 
@@ -194,5 +194,63 @@ pub fn render(view: &ItemView) -> String {
         })
         .collect();
     section(&mut text, "Reports", &reports);
+    text.push_str(&render_outputs(&view.outputs));
+    text
+}
+
+fn output_line(output: &ItemOutput, item: bool) -> String {
+    let at = output
+        .path
+        .as_deref()
+        .or(output.url.as_deref())
+        .map(|place| format!(" -> {place}"))
+        .unwrap_or_default();
+    let by = output.task.as_deref().unwrap_or(&output.created_by);
+    let on = if item {
+        format!("#{} ", output.item_id)
+    } else {
+        String::new()
+    };
+    let size = if output.body.is_empty() {
+        String::new()
+    } else {
+        format!(" ({} lines)", output.body.lines().count())
+    };
+    format!(
+        "{on}{} [{}] {}{size}{at} by {by}, {}",
+        output.id, output.kind, output.title, output.created_at
+    )
+}
+
+/// The sections Outputs and Replaced outputs, and for an epic Children's outputs, each printing `none` when empty.
+#[must_use]
+pub fn render_outputs(outputs: &ItemOutputs) -> String {
+    let mut text = String::new();
+    let current: Vec<String> = outputs
+        .current
+        .iter()
+        .map(|output| output_line(output, false))
+        .collect();
+    section(&mut text, "Outputs", &current);
+    let history: Vec<String> = outputs
+        .history
+        .iter()
+        .map(|output| {
+            let by = output
+                .superseded_by
+                .map(|id| format!(" (replaced by {id})"))
+                .unwrap_or_default();
+            format!("{}{by}", output_line(output, false))
+        })
+        .collect();
+    section(&mut text, "Replaced outputs", &history);
+    if !outputs.children.is_empty() {
+        let children: Vec<String> = outputs
+            .children
+            .iter()
+            .map(|output| output_line(output, true))
+            .collect();
+        section(&mut text, "Children's outputs", &children);
+    }
     text
 }

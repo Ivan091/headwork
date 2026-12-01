@@ -16,6 +16,7 @@ mod leftovers;
 mod migrate;
 mod migrations;
 mod night;
+mod outputs;
 mod park;
 mod queries;
 mod queue;
@@ -65,6 +66,7 @@ pub use leftovers::EVENT_RC_ARCHIVED;
 pub use migrate::{MIGRATIONS, migrate};
 pub use migrations::{EVENT_MIGRATION_APPLIED, EVENT_MIGRATION_SKIPPED, MigrationRow};
 pub use night::{EVENT_NIGHT_ERROR, EVENT_NIGHT_OK, NIGHT_CLAIM_REASON, NightClaim, NightState};
+pub use outputs::{EVENT_OUTPUT_ADDED, ItemOutput, ItemOutputs, NewOutput};
 pub use park::{JobRow, NewJob, NewRecap, ParkRow, RecapRow};
 pub use queries::{
     EVENT_FLAGS_SET, EVENT_LAUNCH_RETRY, EventFilter, FABLE_ALLOW, LaunchRetry, NewAsk, NewSession,

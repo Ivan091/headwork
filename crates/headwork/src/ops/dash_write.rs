@@ -820,6 +820,8 @@ const fn store_status(error: &StoreError) -> u16 {
         | StoreError::NotALead { .. }
         | StoreError::NoEpicBranch(_)
         | StoreError::NoTaskBase(_)
+        | StoreError::UnknownOutput(_)
+        | StoreError::OutputRefused(_)
         | StoreError::InvalidBacklogItem(_) => 409,
         StoreError::Sqlite(_)
         | StoreError::SchemaTooNew { .. }

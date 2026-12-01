@@ -9,7 +9,7 @@ use std::io::{BufRead, Write};
 
 use anyhow::{Context, Result, anyhow, bail};
 use headwork_adapters::git::GitHost;
-use headwork_core::backlog::{ItemStatus, Target, TaskOutcome};
+use headwork_core::backlog::{ItemStatus, OutputKind, Target, TaskOutcome};
 use headwork_core::lifecycle::Trigger;
 use headwork_core::{
     Actor, Effort, MachineMode, Model, PermissionMode, ProjectName, RecapKind, Role, Slug,
@@ -181,6 +181,46 @@ const TOOLS: &[ToolDef] = &[
         description: concat!(
             "One backlog item of any project with its fields, dependencies, children, every task that worked on it, and their ",
             "pull requests, reviews, asks, recaps and reports. Read only."
+        ),
+        roles: BOTH,
+        schema: || {
+            object(
+                json!({ "id": { "type": "integer", "description": "The backlog item's id." } }),
+                &["id"],
+            )
+        },
+    },
+    ToolDef {
+        name: "item_output_add",
+        description: concat!(
+            "Store an output on a backlog item: a report, plan, decision, preview, render, note, pr_summary, review_summary ",
+            "or link. A worker stores on the item its own task works on and passes no `id`; the orchestrator names the `id`. ",
+            "Give `body` (Markdown), or `path` alone to store the text of that file (preview, render and link only point at ",
+            "it). A body with a `path` under the writable notes folders is exported to that file. A new output with the same ",
+            "kind and path (or title, without a path) replaces the older one, which stays in the history."
+        ),
+        roles: BOTH,
+        schema: || {
+            object(
+                json!({
+                    "id": { "type": "integer", "description": "The item; the orchestrator only." },
+                    "kind": { "type": "string", "enum": ["report", "plan", "decision", "preview", "render", "note",
+                        "pr_summary", "review_summary", "link"] },
+                    "title": { "type": "string", "description": "One line." },
+                    "body": { "type": "string", "description": "The full text, Markdown." },
+                    "path": { "type": "string", "description": "The file it points at or is exported to." },
+                    "url": { "type": "string" },
+                    "meta": { "type": "object", "description": "Free facts." }
+                }),
+                &["kind", "title"],
+            )
+        },
+    },
+    ToolDef {
+        name: "item_output_list",
+        description: concat!(
+            "The outputs stored on a backlog item: the current ones and the replaced ones, newest first, and for an epic its ",
+            "children's current ones. Read only."
         ),
         roles: BOTH,
         schema: || {
@@ -1559,6 +1599,8 @@ impl<'a> Server<'a> {
             "board" => self.board(&session, role, args),
             "inbox" => self.inbox(&session, role),
             "item_show" => to_text(&self.store.item_view(backlog_id(args)?)?),
+            "item_output_list" => to_text(&self.store.item_outputs(backlog_id(args)?)?),
+            "item_output_add" => self.item_output_add(&session, role, args),
             "status" => self.status(args),
             "usage" => self.usage(args),
             "part_spawn" | "part_drop" | "review_start" | "review_resolve" => {
@@ -2466,6 +2508,52 @@ impl<'a> Server<'a> {
         )
     }
 
+    fn store_report(&mut self, task: &Task) -> Result<()> {
+        super::outputs::store_exploration_report(self.store, &self.env, task)
+            .context("storing the exploration report on its item")?;
+        Ok(())
+    }
+
+    fn item_output_add(&mut self, session: &str, role: Role, args: &Value) -> Result<String> {
+        let kind: OutputKind = text(args, "kind")?.parse()?;
+        let title = text(args, "title")?;
+        let optional = |key: &str| args.get(key).and_then(Value::as_str);
+        let (item, task_id, created_by) = if role == Role::Orchestrator {
+            (backlog_id(args)?, None, "orchestrator".to_owned())
+        } else {
+            let task = self.own_task(session)?;
+            let item = self.store.own_item(task.id.0)?.ok_or_else(|| {
+                anyhow!("item_output_add: your task is linked to no backlog item; the orchestrator can store it with an `id`")
+            })?;
+            if let Some(named) = args
+                .get("id")
+                .and_then(Value::as_i64)
+                .filter(|named| *named != item)
+            {
+                bail!(
+                    "item_output_add: your task works on item #{item}, not #{named}; leave out `id`"
+                );
+            }
+            (item, Some(task.id.0), task.name.to_string())
+        };
+        let added = super::outputs::add(
+            self.store,
+            &self.env,
+            &super::outputs::OutputRequest {
+                item_id: item,
+                task_id,
+                kind,
+                title: &title,
+                body: optional("body"),
+                path: optional("path"),
+                url: optional("url"),
+                meta: args.get("meta"),
+                created_by: &created_by,
+            },
+        )?;
+        to_text(&added)
+    }
+
     fn own_task(&self, session: &str) -> Result<Task> {
         let row = self
             .store
@@ -3106,16 +3194,13 @@ impl<'a> Server<'a> {
             ),
             super::flags::PlannedOutcome::None | super::flags::PlannedOutcome::AlreadyOpen => {}
         }
-        let summary = args
-            .get("summary")
-            .and_then(Value::as_str)
-            .unwrap_or("done")
-            .to_owned();
+        let said = args.get("summary").and_then(Value::as_str);
+        let summary = said.unwrap_or("done").to_owned();
         let outcome = outcome_of(args)?;
+        self.store_report(&task)?;
         begin_own_close(self.store, &self.env, self.git, task.id)?;
         self.store
             .record_report(task.id, session, "done", &summary, &[], None)?;
-        let said = args.get("summary").and_then(Value::as_str);
         let partial = self.record_outcome(&task, session, outcome, said)?;
         self.closing = Some(task);
         if let Some(text) = partial {
