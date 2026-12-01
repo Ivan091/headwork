@@ -88,6 +88,7 @@ pub fn lookup(
                 url: recorded.url,
                 state: PrState::Merged,
                 created_at: None,
+                facts: headwork_core::PrFacts::default(),
             });
         } else if let Some(pr) = git.pr_by_url(&recorded.url)? {
             seen.push(pr.clone());
@@ -113,6 +114,7 @@ pub fn lookup(
             },
             env.actor,
         )?;
+        store.record_pr_facts(task.id, &pr.url, &pr.facts)?;
     }
     Ok(PrLookup { seen })
 }
@@ -184,6 +186,7 @@ mod tests {
             url: format!("https://github.com/o/r/pull/{number}"),
             state,
             created_at: None,
+            facts: headwork_core::PrFacts::default(),
         }
     }
 

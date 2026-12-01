@@ -141,8 +141,13 @@ pub fn render(view: &ItemView) -> String {
         .iter()
         .map(|pr| {
             format!(
-                "{}#{} {} ({}) {}",
-                pr.repo, pr.number, pr.state, pr.task, pr.url
+                "{}#{} {} ({}) {}{}",
+                pr.repo,
+                pr.number,
+                pr.state,
+                pr.task,
+                pr.url,
+                pr_facts_text(pr)
             )
         })
         .collect();
@@ -253,4 +258,62 @@ pub fn render_outputs(outputs: &ItemOutputs) -> String {
         section(&mut text, "Children's outputs", &children);
     }
     text
+}
+
+fn pr_facts_text(pr: &headwork_store::ItemPr) -> String {
+    let mut text = String::new();
+    if let Some(title) = &pr.title {
+        let _ = write!(text, " \"{title}\"");
+    }
+    if let Some(checks) = pr.checks_state {
+        let _ = write!(text, " checks {checks}");
+    }
+    if let Some(review) = pr.review_state {
+        let _ = write!(text, " review {review}");
+    }
+    if let Some(mergeable) = pr.mergeable {
+        let _ = write!(text, " {mergeable}");
+    }
+    text
+}
+
+#[cfg(test)]
+mod tests {
+    use headwork_core::{ChecksState, Mergeable, ReviewDecision};
+    use headwork_store::ItemPr;
+
+    fn pr() -> ItemPr {
+        ItemPr {
+            task: "headwork-x".to_owned(),
+            repo: "o/r".to_owned(),
+            number: 7,
+            url: "https://github.com/o/r/pull/7".to_owned(),
+            state: "open".to_owned(),
+            checked_at: None,
+            title: None,
+            branch: None,
+            head_sha: None,
+            checks_state: None,
+            checks_url: None,
+            review_state: None,
+            mergeable: None,
+            merged_at: None,
+        }
+    }
+
+    #[test]
+    fn a_pull_request_line_shows_what_the_tick_stored_and_nothing_before_it_looked() {
+        assert_eq!(super::pr_facts_text(&pr()), "");
+        let looked = ItemPr {
+            title: Some("Fix it".to_owned()),
+            checks_state: Some(ChecksState::Failing),
+            review_state: Some(ReviewDecision::ChangesRequested),
+            mergeable: Some(Mergeable::Conflicting),
+            ..pr()
+        };
+        assert_eq!(
+            super::pr_facts_text(&looked),
+            " \"Fix it\" checks failing review changes_requested conflicting"
+        );
+    }
 }

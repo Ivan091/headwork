@@ -278,6 +278,7 @@ fn pr(state: PrState) -> PrInfo {
         url: "https://github.com/acme/demo/pull/7".to_owned(),
         state,
         created_at: None,
+        facts: headwork_core::PrFacts::default(),
     }
 }
 
@@ -572,6 +573,77 @@ fn pull_requests_move_a_task_through_review_to_merged() {
             .state,
         "merged",
         "recorded"
+    );
+}
+
+#[test]
+fn the_tick_stores_the_checks_review_and_conflicts_of_a_pull_request_and_their_changes() {
+    use headwork_core::{ChecksState, Mergeable, PrFacts, ReviewDecision};
+    let mut w = world();
+    let (_task, _) = working(&mut w, "sand");
+    let mut open = pr(PrState::Open);
+    open.facts = PrFacts {
+        checks: ChecksState::Pending,
+        mergeable: Mergeable::Unknown,
+        ..PrFacts::default()
+    };
+    w.git.set("sand", open.clone());
+    run_tick(&mut w);
+    let stored = |w: &World| {
+        let board = w.store.board(false).unwrap();
+        let row = board.tasks[0].pr.clone().unwrap();
+        (row.checks, row.mergeable, row.review)
+    };
+    assert_eq!(
+        stored(&w),
+        (
+            Some(ChecksState::Pending),
+            Some(Mergeable::Unknown),
+            Some(ReviewDecision::None)
+        ),
+        "first look"
+    );
+    open.facts = PrFacts {
+        checks: ChecksState::Failing,
+        mergeable: Mergeable::Conflicting,
+        review: ReviewDecision::ChangesRequested,
+        ..PrFacts::default()
+    };
+    w.git.set("sand", open);
+    run_tick(&mut w);
+    assert_eq!(
+        stored(&w),
+        (
+            Some(ChecksState::Failing),
+            Some(Mergeable::Conflicting),
+            Some(ReviewDecision::ChangesRequested)
+        ),
+        "changed"
+    );
+    let url = "https://github.com/acme/demo/pull/7";
+    let lines = |w: &World| {
+        let board = w.store.board(true).unwrap();
+        headwork::ops::status::lines(&w.store, &board, &w.config.usage).unwrap()
+    };
+    let shown = lines(&w);
+    assert_eq!(shown[0].prs, [url], "open pull request listed");
+    assert_eq!(
+        shown[0].pr_badges,
+        [headwork_core::kanban::PrBadge {
+            url: url.to_owned(),
+            checks: ChecksState::Failing,
+            mergeable: Mergeable::Conflicting,
+        }],
+        "badge"
+    );
+    w.git.set("sand", pr(PrState::Merged));
+    run_tick(&mut w);
+    let shown = lines(&w);
+    assert!(
+        shown
+            .iter()
+            .all(|line| line.prs.is_empty() && line.pr_badges.is_empty()),
+        "a merged pull request has no badge"
     );
 }
 
@@ -3191,6 +3263,7 @@ fn a_dependency_closed_from_review_counts_merged_once_its_pull_request_merged() 
         url: "https://github.com/acme/demo/pull/48".to_owned(),
         state: PrState::Open,
         created_at: None,
+        facts: headwork_core::PrFacts::default(),
     };
     w.store
         .record_pr(

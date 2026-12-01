@@ -1399,6 +1399,7 @@ mod tests {
             url: "https://github.com/Ivan091/demo/pull/7".to_owned(),
             state,
             created_at: None,
+            facts: headwork_core::PrFacts::default(),
         }
     }
 

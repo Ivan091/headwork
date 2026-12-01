@@ -3,6 +3,7 @@
 
 use std::collections::BTreeMap;
 
+use headwork_core::{ChecksState, Mergeable, ReviewDecision};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
 
@@ -63,6 +64,22 @@ pub struct ItemPr {
     pub state: String,
     /// When it was last checked.
     pub checked_at: Option<String>,
+    /// The title the host gave it.
+    pub title: Option<String>,
+    /// Its head branch.
+    pub branch: Option<String>,
+    /// Its head commit.
+    pub head_sha: Option<String>,
+    /// How its checks stood when last checked.
+    pub checks_state: Option<ChecksState>,
+    /// The page of its checks.
+    pub checks_url: Option<String>,
+    /// Its review decision.
+    pub review_state: Option<ReviewDecision>,
+    /// Whether it merges cleanly.
+    pub mergeable: Option<Mergeable>,
+    /// When it was merged.
+    pub merged_at: Option<String>,
 }
 
 /// A review of a task that worked on the ticket.
@@ -295,7 +312,8 @@ fn tasks_of(
 
 fn prs_of(conn: &Connection, id: i64) -> Result<Vec<ItemPr>, StoreError> {
     let mut statement = conn.prepare(&format!(
-        "SELECT t.project, t.slug, p.repo, p.number, p.url, p.state, p.checked_at
+        "SELECT t.project, t.slug, p.repo, p.number, p.url, p.state, p.checked_at,
+                p.title, p.branch, p.head_sha, p.checks_state, p.checks_url, p.review_state, p.mergeable, p.merged_at
          FROM prs p JOIN tasks t ON t.id = p.task_id WHERE p.task_id IN ({LINKED_IDS}) ORDER BY p.id"
     ))?;
     let rows = statement.query_map(params![id], |row| {
@@ -306,6 +324,14 @@ fn prs_of(conn: &Connection, id: i64) -> Result<Vec<ItemPr>, StoreError> {
             url: row.get(4)?,
             state: row.get(5)?,
             checked_at: row.get(6)?,
+            title: row.get(7)?,
+            branch: row.get(8)?,
+            head_sha: row.get(9)?,
+            checks_state: parsed(row.get(10)?),
+            checks_url: row.get(11)?,
+            review_state: parsed(row.get(12)?),
+            mergeable: parsed(row.get(13)?),
+            merged_at: row.get(14)?,
         })
     })?;
     Ok(rows.collect::<Result<_, _>>()?)
@@ -518,4 +544,8 @@ impl Store {
         view.outputs = outputs_of(conn, id)?;
         Ok(view)
     }
+}
+
+fn parsed<T: std::str::FromStr>(text: Option<String>) -> Option<T> {
+    text.and_then(|text| text.parse().ok())
 }

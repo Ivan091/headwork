@@ -40,6 +40,9 @@ pub enum GitHostError {
 /// Where a pull request is: the one vocabulary the store and the graph use too.
 pub use headwork_core::PullState as PrState;
 
+pub use headwork_core::PrFacts;
+use headwork_core::{ChecksState, Mergeable, ReviewDecision};
+
 /// A pull request.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PrInfo {
@@ -53,6 +56,8 @@ pub struct PrInfo {
     pub state: PrState,
     /// When it was opened, as the host writes it (RFC 3339), when the host told.
     pub created_at: Option<String>,
+    /// What the host says beyond the state: title, branch, checks, review, conflicts.
+    pub facts: PrFacts,
 }
 
 /// How one check of a pull request stands, as the host buckets it.
@@ -146,6 +151,63 @@ struct RawPr {
     url: String,
     #[serde(default)]
     created_at: Option<String>,
+    #[serde(default)]
+    title: Option<String>,
+    #[serde(default)]
+    head_ref_name: Option<String>,
+    #[serde(default)]
+    head_ref_oid: Option<String>,
+    #[serde(default)]
+    status_check_rollup: Option<Vec<RollupEntry>>,
+    #[serde(default)]
+    review_decision: Option<String>,
+    #[serde(default)]
+    mergeable: Option<String>,
+    #[serde(default)]
+    merged_at: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RollupEntry {
+    #[serde(default)]
+    status: Option<String>,
+    #[serde(default)]
+    conclusion: Option<String>,
+    #[serde(default)]
+    state: Option<String>,
+}
+
+/// Folds the `statusCheckRollup` of `gh pr view` into one state: failing beats pending beats passing; no entry is none.
+fn checks_state_of(rollup: &[RollupEntry]) -> ChecksState {
+    let mut state = ChecksState::None;
+    for check in rollup {
+        let word = |text: &Option<String>| text.as_deref().unwrap_or("").to_ascii_uppercase();
+        let (status, conclusion, legacy) = (
+            word(&check.status),
+            word(&check.conclusion),
+            word(&check.state),
+        );
+        let this = if matches!(
+            conclusion.as_str(),
+            "FAILURE" | "TIMED_OUT" | "CANCELLED" | "ACTION_REQUIRED" | "STARTUP_FAILURE"
+        ) || matches!(legacy.as_str(), "FAILURE" | "ERROR")
+        {
+            ChecksState::Failing
+        } else if (!status.is_empty() && status != "COMPLETED")
+            || matches!(legacy.as_str(), "PENDING" | "EXPECTED")
+        {
+            ChecksState::Pending
+        } else {
+            ChecksState::Passing
+        };
+        state = match (state, this) {
+            (ChecksState::Failing, _) | (_, ChecksState::Failing) => ChecksState::Failing,
+            (ChecksState::Pending, _) | (_, ChecksState::Pending) => ChecksState::Pending,
+            _ => ChecksState::Passing,
+        };
+    }
+    state
 }
 
 /// How long one `gh` call may take before it is ended and reported as a failure, so a hung `gh` never holds up the
@@ -187,7 +249,13 @@ pub fn interpret_view(
 
 impl Gh {
     fn view(&self, dir: Option<&Path>, target: &str) -> Result<Option<PrInfo>, GitHostError> {
-        let args = ["pr", "view", target, "--json", "number,state,url,createdAt"];
+        let args = [
+            "pr",
+            "view",
+            target,
+            "--json",
+            "number,state,url,createdAt,title,headRefName,headRefOid,statusCheckRollup,reviewDecision,mergeable,mergedAt",
+        ];
         let shown = args.join(" ");
         let mut command = Command::new(&self.program);
         command.args(args);
@@ -379,7 +447,8 @@ pub fn means_no_pr(stderr: &str) -> bool {
     stderr.contains("no pull requests found")
 }
 
-/// Parses the JSON of `gh pr view --json number,state,url,createdAt`.
+/// Parses the JSON of `gh pr view --json number,state,url,createdAt,title,headRefName,headRefOid,
+/// statusCheckRollup,reviewDecision,mergeable,mergedAt`.
 ///
 /// # Errors
 ///
@@ -391,12 +460,36 @@ pub fn parse_pr(text: &str) -> Result<PrInfo, serde_json::Error> {
         "CLOSED" => PrState::Closed,
         _ => PrState::Open,
     };
+    let checks = raw
+        .status_check_rollup
+        .as_deref()
+        .map_or(ChecksState::None, checks_state_of);
+    let facts = PrFacts {
+        title: raw.title,
+        branch: raw.head_ref_name,
+        head_sha: raw.head_ref_oid,
+        checks,
+        checks_url: (checks != ChecksState::None).then(|| format!("{}/checks", raw.url)),
+        review: match raw.review_decision.as_deref() {
+            Some("APPROVED") => ReviewDecision::Approved,
+            Some("CHANGES_REQUESTED") => ReviewDecision::ChangesRequested,
+            Some("REVIEW_REQUIRED") => ReviewDecision::ReviewRequired,
+            _ => ReviewDecision::None,
+        },
+        mergeable: match raw.mergeable.as_deref() {
+            Some("MERGEABLE") => Mergeable::Mergeable,
+            Some("CONFLICTING") => Mergeable::Conflicting,
+            _ => Mergeable::Unknown,
+        },
+        merged_at: raw.merged_at.filter(|at| !at.starts_with("0001")),
+    };
     Ok(PrInfo {
         repo: repo_of_url(&raw.url),
         number: raw.number,
         url: raw.url,
         state,
         created_at: raw.created_at,
+        facts,
     })
 }
 
@@ -613,6 +706,7 @@ M #2"
             url: URL.to_owned(),
             state: PrState::Open,
             created_at: None,
+            facts: PrFacts::default(),
         };
         git.set("branch", pr.clone());
         git.set_checks(
@@ -663,10 +757,72 @@ M #2"
                     url: url.to_owned(),
                     state: PrState::Merged,
                     created_at: None,
+                    facts: PrFacts::default(),
                 },
                 "{url}"
             );
         }
+    }
+
+    #[test]
+    fn gh_facts_read_as_checks_review_and_conflicts() {
+        let json = |rollup: &str, review: &str, mergeable: &str| {
+            format!(
+                r#"{{"number":7,"state":"OPEN","url":"https://github.com/o/r/pull/7","title":"T","headRefName":"b",
+                "headRefOid":"abc","statusCheckRollup":{rollup},"reviewDecision":"{review}","mergeable":"{mergeable}",
+                "mergedAt":null}}"#
+            )
+        };
+        let cases = [
+            ("[]", ChecksState::None),
+            (
+                r#"[{"status":"COMPLETED","conclusion":"SUCCESS"}]"#,
+                ChecksState::Passing,
+            ),
+            (
+                r#"[{"status":"COMPLETED","conclusion":"SKIPPED"},{"state":"SUCCESS"}]"#,
+                ChecksState::Passing,
+            ),
+            (
+                r#"[{"status":"IN_PROGRESS","conclusion":""},{"status":"COMPLETED","conclusion":"SUCCESS"}]"#,
+                ChecksState::Pending,
+            ),
+            (
+                r#"[{"status":"IN_PROGRESS"},{"status":"COMPLETED","conclusion":"FAILURE"}]"#,
+                ChecksState::Failing,
+            ),
+            (r#"[{"state":"ERROR"}]"#, ChecksState::Failing),
+            (r#"[{"state":"PENDING"}]"#, ChecksState::Pending),
+        ];
+        for (rollup, want) in cases {
+            let pr = parse_pr(&json(rollup, "", "UNKNOWN")).unwrap();
+            assert_eq!(pr.facts.checks, want, "{rollup}");
+        }
+        let pr = parse_pr(&json("[]", "CHANGES_REQUESTED", "CONFLICTING")).unwrap();
+        assert_eq!(pr.facts.review, ReviewDecision::ChangesRequested, "review");
+        assert_eq!(pr.facts.mergeable, Mergeable::Conflicting, "conflicts");
+        assert_eq!(pr.facts.title.as_deref(), Some("T"), "title");
+        assert_eq!(pr.facts.branch.as_deref(), Some("b"), "branch");
+        assert_eq!(pr.facts.head_sha.as_deref(), Some("abc"), "sha");
+        assert_eq!(pr.facts.checks_url, None, "no checks, no page");
+        let pr = parse_pr(&json(r#"[{"state":"SUCCESS"}]"#, "APPROVED", "MERGEABLE")).unwrap();
+        assert_eq!(
+            pr.facts.checks_url.as_deref(),
+            Some("https://github.com/o/r/pull/7/checks")
+        );
+        assert_eq!(pr.facts.review, ReviewDecision::Approved, "approved");
+        let zero = r#"{"number":7,"state":"OPEN","url":"https://github.com/o/r/pull/7","mergedAt":"0001-01-01T00:00:00Z",
+            "reviewDecision":"","mergeable":"SOMETHING"}"#;
+        let pr = parse_pr(zero).unwrap();
+        assert_eq!(pr.facts.merged_at, None, "gh's zero time is no merge");
+        assert_eq!(pr.facts.review, ReviewDecision::None, "empty decision");
+        assert_eq!(pr.facts.mergeable, Mergeable::Unknown, "unmapped word");
+        let merged = r#"{"number":7,"state":"MERGED","url":"https://github.com/o/r/pull/7","mergedAt":"2026-12-01T10:00:00Z"}"#;
+        assert_eq!(
+            parse_pr(merged).unwrap().facts.merged_at.as_deref(),
+            Some("2026-12-01T10:00:00Z"),
+            "merged"
+        );
     }
 
     #[test]
