@@ -258,8 +258,10 @@ pub fn brief_report<'a>(brief: &'a str, roots: &[GuardPath], places: &Places) ->
         .find(|word| !brief_grants(&format!("{WRITES_MARK} {word}"), roots, places).is_empty())
 }
 
-/// The refusal `explore-no-report` for the brief of an exploration (kind `explore`, not a part): it must name at least
-/// one path strictly under `roots` on a `Writes:` line, which is where its report goes.
+/// The refusal `explore-no-report` for the brief of an exploration (kind `explore`, not a part).
+///
+/// The brief must name at least one path strictly under `roots` on a `Writes:` line, which is where its report goes. An
+/// exploration `linked` to a backlog item needs none: its report is stored on the item.
 ///
 /// # Errors
 ///
@@ -268,13 +270,15 @@ pub fn explore_report_check(
     brief: &str,
     roots: &[GuardPath],
     places: &Places,
+    linked: bool,
 ) -> Result<(), String> {
-    if brief_report(brief, roots, places).is_some() {
+    if linked || brief_report(brief, roots, places).is_some() {
         return Ok(());
     }
     Err(
         "explore-no-report: a task of kind `explore` ends in a report and the brief names none; add a line \
-         `Writes: <path under [hooks] brief_writable>` (for example `Writes: S:/Code/notes/<slug>-<date>.md`)"
+         `Writes: <path under [hooks] brief_writable>` (for example `Writes: S:/Code/notes/<slug>-<date>.md`), \
+         or link the exploration to a backlog item (`--backlog <id>`), whose ticket then holds the report"
             .to_owned(),
     )
 }
@@ -503,7 +507,7 @@ Writes: S:/Code/notes/x.md",
             ("Read S:/Code/notes/x.md", false),
         ];
         for (brief, ok) in table {
-            let got = explore_report_check(brief, &roots, &places());
+            let got = explore_report_check(brief, &roots, &places(), false);
             assert_eq!(got.is_ok(), *ok, "{brief}");
             if let Err(message) = got {
                 assert!(
@@ -521,9 +525,19 @@ Writes: S:/Code/notes/x.md",
             Some("S:/Code/notes/x.md")
         );
         assert!(
-            explore_report_check("Writes: S:/Code/notes/x.md", &[], &places()).is_err(),
+            explore_report_check("Writes: S:/Code/notes/x.md", &[], &places(), false).is_err(),
             "no roots"
         );
+        for brief in ["Explore, no report.", "Writes: S:/Code/other/x.md", ""] {
+            assert!(
+                explore_report_check(brief, &roots, &places(), true).is_ok(),
+                "linked to an item, the report is stored on the ticket: {brief}"
+            );
+            assert!(
+                explore_report_check(brief, &[], &places(), true).is_ok(),
+                "linked, no roots: {brief}"
+            );
+        }
     }
 
     #[test]

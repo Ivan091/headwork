@@ -368,8 +368,6 @@ text_enum!(
         Approved => "approved",
         /// Findings were fixed and the fixes accepted.
         Fixed => "fixed",
-        /// The user kept a finding the lead disputed.
-        UserKept => "user_kept",
         /// The review was cancelled before it finished.
         Dropped => "dropped",
         /// The review could not run to its end.
@@ -449,8 +447,8 @@ text_enum!(
 
 impl ReviewOutcome {
     /// How a review that ended in `end` turned out, from where its findings stand: a failed or cancelled review is
-    /// `failed` or `dropped`, else `user_kept` when the user kept a finding, else `fixed` when a finding was fixed,
-    /// else `approved`.
+    /// `failed` or `dropped`, else `fixed` when a finding was fixed, else `approved`. A finding the user or the
+    /// reviewer kept is fixed by the lead before a review can finish, so it ends as `fixed`.
     #[must_use]
     pub fn of(end: ReviewState, resolutions: &[Option<Resolution>]) -> Self {
         let any = |wanted: &[Resolution]| {
@@ -462,8 +460,6 @@ impl ReviewOutcome {
             Self::Failed
         } else if end == ReviewState::Cancelled {
             Self::Dropped
-        } else if any(&[Resolution::UserKept]) {
-            Self::UserKept
         } else if any(&[Resolution::Fixed, Resolution::FixAccepted]) {
             Self::Fixed
         } else {
@@ -829,10 +825,12 @@ mod tests {
 
     #[test]
     fn a_review_outcome_follows_the_end_state_then_the_strongest_resolution() {
-        use Resolution::{DisputeAccepted, FixAccepted, Fixed, Open, UserKept};
-        use ReviewOutcome::{Approved, Dropped, Failed, UserKept as Kept};
+        use Resolution::{
+            DisputeAccepted, FixAccepted, FixRejected, Fixed, Open, ReviewerKept, UserKept,
+        };
+        use ReviewOutcome::{Approved, Dropped, Failed};
         let done = ReviewState::Done;
-        let table: [(ReviewState, &[Option<Resolution>], ReviewOutcome); 9] = [
+        let table: [(ReviewState, &[Option<Resolution>], ReviewOutcome); 11] = [
             (ReviewState::Failed, &[Some(UserKept)], Failed),
             (ReviewState::Cancelled, &[Some(Fixed)], Dropped),
             (done, &[], Approved),
@@ -840,8 +838,14 @@ mod tests {
             (done, &[Some(Open)], Approved),
             (done, &[Some(FixAccepted)], ReviewOutcome::Fixed),
             (done, &[Some(Fixed)], ReviewOutcome::Fixed),
-            (done, &[Some(FixAccepted), Some(UserKept)], Kept),
-            (done, &[Some(UserKept), Some(Fixed)], Kept),
+            (
+                done,
+                &[Some(FixAccepted), Some(UserKept)],
+                ReviewOutcome::Fixed,
+            ),
+            (done, &[Some(UserKept), Some(Fixed)], ReviewOutcome::Fixed),
+            (done, &[Some(ReviewerKept)], Approved),
+            (done, &[Some(FixRejected)], Approved),
         ];
         for (end, resolutions, expected) in table {
             assert_eq!(

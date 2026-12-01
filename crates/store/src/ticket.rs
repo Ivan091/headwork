@@ -103,7 +103,7 @@ pub struct ItemReview {
     pub requested_at: String,
     /// When it finished.
     pub finished_at: Option<String>,
-    /// How it ended: `approved`, `fixed`, `user_kept`, `dropped` or `failed`; none while it runs.
+    /// How it ended: `approved`, `fixed`, `dropped` or `failed`; none while it runs.
     pub outcome: Option<String>,
     /// Its final text; empty while it runs.
     pub summary: String,

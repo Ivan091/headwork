@@ -1319,7 +1319,7 @@ one from the CLI.
 ### Decisions, review outcomes and recaps on a ticket
 
 Migration 0042 adds `reviews.summary` (the final text) and `reviews.outcome` (`core::ReviewOutcome`: `approved`, `fixed`,
-`user_kept`, `dropped` or `failed`) and backfills both, and backfills the decisions below from answered asks.
+`dropped` or `failed`) and backfills both, and backfills the decisions below from answered asks.
 
 - **Decisions.** `Store::answer_ask` (so the dialog hook, `headwork answer` and the pane all) inserts a `decision` output on
   the item the asking task works on (the single item linked now, else the single one `item_tasks` linked it to; none or
@@ -1332,9 +1332,24 @@ Migration 0042 adds `reviews.summary` (the final text) and `reviews.outcome` (`c
 - **Reviews.** `Store::move_review` fills `summary` and `outcome` when a review ends (done, cancelled or failed, so
   `review_finish`, a cancel by the close or the user and a failed reviewer all count) and stores a `review_summary` output
   titled `Review <id>: <outcome>` on the reviewed task's item. The outcome is `failed` or `dropped` for those end states;
-  for a finished review `user_kept` when the user kept a finding, else `fixed` when a finding was fixed, else `approved`.
+  for a finished review `fixed` when a finding was fixed (a finding the user kept is fixed by the lead before the review can finish), else `approved`.
   `headwork backlog show` prints `outcome=` on the review line and the summary under Outputs.
 - **Recaps.** `item_show` and `backlog show` list the newest recap of each linked task (a view of `recaps`, no copy).
 
-The guard `explore-no-report` and the worker and explorer rule texts still ask for the `Writes:` file; the switch to reading
-the stored outputs comes later.
+### Agents read and write the ticket
+
+Phase P6 of the epic makes the ticket the place agents collaborate; a file under `notes/` is an export.
+
+- **Read.** A task session linked to an item gets one line at SessionStart naming the item (and its epic) and telling it to
+  call `item_show` (`hook::item_line`; no dump). The worker, explorer, lead, reviewer and orchestrator rules say to start
+  with `item_show` and read earlier reports, plans, decisions and review outcomes there. The analyzer and re-plan briefs
+  name the item id and `item_show` instead of a notes path to read.
+- **Write.** Agents attach reports, plans, previews and notes with `item_output_add`. An explorer's `report` output with a
+  `body` and no `path` gets one in `outputs::explorer_report_path`: the brief's `Writes:` file when it has one, else
+  `<first [hooks] brief_writable root>/reports/<item id>-<slug of the title>.md` (none when no root is configured: the
+  report stays on the ticket only). A report with another title is a file of its own; the same title is a new version.
+  The open-questions ask rule reads the task's stored reports when it has no file. The re-plan explorer
+  stores its plan notes file as a `plan` output on the epic (`item_output_add` with kind `plan` and the path), exported as before.
+- **Guard.** `explore-no-report` no longer applies to an exploration spawned `--backlog <id>` or by the epic runner (the
+  ticket holds the report); an exploration with no explicit item still needs a `Writes:` path. `done` still stores a
+  `Writes:` report file as before.

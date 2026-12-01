@@ -1161,7 +1161,16 @@ impl Store {
             "ask-answered",
             &data,
         )?;
-        crate::outputs::record_decision(&tx, id.0, actor)?;
+        if let Err(error) = crate::outputs::record_decision(&tx, id.0, actor) {
+            insert_event(
+                &tx,
+                actor,
+                task.map(TaskId),
+                session.as_deref(),
+                "decision-not-stored",
+                &serde_json::json!({ "ask": id.0, "error": error.to_string() }),
+            )?;
+        }
         tx.commit()?;
         Ok(())
     }

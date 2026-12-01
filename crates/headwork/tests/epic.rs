@@ -19,6 +19,7 @@ use headwork::ops::rules::{
 use headwork_adapters::git::FakeGit;
 use headwork_adapters::host::fake::FakeHost;
 use headwork_core::backlog::{BacklogStatus, BlockReason, ItemStatus};
+use headwork_core::guard::ask::Precondition;
 use headwork_core::lifecycle::{SessionFacts, Trigger};
 use headwork_core::{Actor, CloseMode, Config, Model, Role, TaskShape, TaskState};
 use headwork_store::{NewSession, Store, Task};
@@ -2197,4 +2198,268 @@ fn an_explorers_done_with_no_backlog_item_stores_nothing_and_logs_no_failure() {
             item.id
         );
     }
+}
+
+#[test]
+fn a_linked_exploration_needs_no_writes_line_and_finishes_with_a_stored_report() {
+    let mut w = world();
+    let (is_error, text) = w.tool(
+        "spawn",
+        &json!({ "project": "demo", "slug": "bare", "kind": "explore", "brief": "# Goal: Look around\n" }),
+    );
+    assert!(
+        is_error && text.contains("explore-no-report"),
+        "an unlinked exploration needs a Writes: line: {text}"
+    );
+    w.ok(
+        "backlog_add",
+        &json!({ "project": "demo", "text": "Weigh the cache" }),
+    );
+    let item = w.last_item();
+    w.ok(
+        "spawn",
+        &json!({ "project": "demo", "slug": "look", "kind": "explore", "backlog": item, "brief": "# Goal: Look around\n" }),
+    );
+    let name = "demo-look";
+    let start = w.session_start(name);
+    assert!(
+        start.contains(&format!("backlog item #{item}")) && start.contains("item_show"),
+        "the start context names the item: {start}"
+    );
+    let (is_error, text) = w.worker(
+        name,
+        "item_output_add",
+        &json!({ "kind": "report", "title": "Findings", "body": "# Findings\n\nThe cache is cold.\n" }),
+    );
+    assert!(!is_error, "{text}");
+    w.reported(name);
+    let (is_error, text) = w.worker(name, "done", &json!({ "summary": "looked" }));
+    assert!(!is_error, "{text}");
+    let outputs = w.store.item_outputs(item).unwrap();
+    let report = outputs
+        .newest(headwork_core::backlog::OutputKind::Report)
+        .unwrap();
+    assert_eq!(report.body, "# Findings\n\nThe cache is cold.\n");
+    let path = report.path.clone().unwrap();
+    assert!(
+        path.starts_with(&format!("{}/reports/", w.notes())),
+        "exported under the notes folder: {path}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&path)
+            .unwrap()
+            .replace("\r\n", "\n"),
+        "# Findings\n\nThe cache is cold.\n",
+        "the file is the export"
+    );
+}
+
+#[test]
+fn a_ticket_report_with_open_questions_requires_the_ask_and_other_reports_get_their_own_file() {
+    let mut w = world();
+    w.ok(
+        "backlog_add",
+        &json!({ "project": "demo", "text": "Weigh the cache" }),
+    );
+    let item = w.last_item();
+    w.ok(
+        "spawn",
+        &json!({ "project": "demo", "slug": "look", "kind": "explore", "backlog": item, "brief": "# Goal: Look around\n" }),
+    );
+    let env = Env {
+        home: &w.home,
+        config: &w.config,
+        host: &w.host,
+        exe: Path::new(EXE),
+        actor: Actor::Worker,
+    };
+    let task = w.store.find_task("demo-look").unwrap().unwrap();
+    let before = headwork::ops::explore::open_questions_precondition(&w.store, &env, &task);
+    assert!(
+        matches!(before, Ok(Precondition::NotRequired)),
+        "no report yet"
+    );
+    let (is_error, text) = w.worker(
+        "demo-look",
+        "item_output_add",
+        &json!({ "kind": "report", "title": "First", "body": "# A\n\n## Open questions\n\n1. Why?\n" }),
+    );
+    assert!(!is_error, "{text}");
+    let (is_error, text) = w.worker(
+        "demo-look",
+        "item_output_add",
+        &json!({ "kind": "report", "title": "Second", "body": "# B\n" }),
+    );
+    assert!(!is_error, "{text}");
+    let env = Env {
+        home: &w.home,
+        config: &w.config,
+        host: &w.host,
+        exe: Path::new(EXE),
+        actor: Actor::Worker,
+    };
+    let after = headwork::ops::explore::open_questions_precondition(&w.store, &env, &task);
+    assert!(
+        matches!(after, Ok(Precondition::Missing)),
+        "the stored report is read"
+    );
+    let outputs = w.store.item_outputs(item).unwrap();
+    let paths: Vec<_> = outputs
+        .current
+        .iter()
+        .filter(|output| output.kind == "report")
+        .map(|output| output.path.clone().unwrap())
+        .collect();
+    assert_eq!(paths.len(), 2, "both reports are current: {paths:?}");
+    assert_ne!(paths[0], paths[1], "other titles, other files");
+    let (_, text) = w.worker(
+        "demo-look",
+        "item_output_add",
+        &json!({ "kind": "note", "title": "Aside", "body": "x" }),
+    );
+    assert!(text.contains("\"kind\": \"note\""), "{text}");
+    let notes = w
+        .store
+        .item_outputs(item)
+        .unwrap()
+        .current
+        .into_iter()
+        .filter(|output| output.kind == "note")
+        .count();
+    assert_eq!(notes, 1);
+}
+
+fn report_paths(w: &World, item: i64) -> Vec<Option<String>> {
+    w.store
+        .item_outputs(item)
+        .unwrap()
+        .current
+        .iter()
+        .filter(|output| output.kind == "report")
+        .map(|output| output.path.clone())
+        .collect()
+}
+
+fn spawn_on_item(w: &mut World, slug: &str, kind: &str, brief: &str) -> i64 {
+    w.ok(
+        "backlog_add",
+        &json!({ "project": "demo", "text": format!("Item {slug}") }),
+    );
+    let item = w.last_item();
+    w.ok(
+        "spawn",
+        &json!({ "project": "demo", "slug": slug, "kind": kind, "backlog": item, "brief": brief }),
+    );
+    item
+}
+
+#[test]
+fn a_non_explorer_report_without_a_path_is_stored_with_none() {
+    let mut w = world();
+    let item = spawn_on_item(
+        &mut w,
+        "build",
+        "work",
+        "# Goal: Build
+",
+    );
+    let (is_error, text) = w.worker(
+        "demo-build",
+        "item_output_add",
+        &json!({ "kind": "report", "title": "Result", "body": "# R
+" }),
+    );
+    assert!(!is_error, "{text}");
+    assert_eq!(report_paths(&w, item), [None]);
+}
+
+#[test]
+fn an_explorer_report_defaults_to_its_writes_file_and_writes_it() {
+    let mut w = world();
+    let notes = w.notes();
+    let item = spawn_on_item(
+        &mut w,
+        "look",
+        "explore",
+        &format!(
+            "Look.
+Writes: {notes}/x.md"
+        ),
+    );
+    let (is_error, text) = w.worker(
+        "demo-look",
+        "item_output_add",
+        &json!({ "kind": "report", "title": "Findings", "body": "# F
+" }),
+    );
+    assert!(!is_error, "{text}");
+    let expected = format!("{notes}/x.md");
+    assert_eq!(report_paths(&w, item), [Some(expected.clone())]);
+    assert!(Path::new(&expected).is_file(), "the Writes file is written");
+}
+
+#[test]
+fn an_explorer_keeps_an_explicit_report_path_under_notes() {
+    let mut w = world();
+    let notes = w.notes();
+    let item = spawn_on_item(
+        &mut w,
+        "look",
+        "explore",
+        &format!(
+            "Look.
+Writes: {notes}/x.md"
+        ),
+    );
+    let explicit = format!("{notes}/chosen.md");
+    let (is_error, text) = w.worker(
+        "demo-look",
+        "item_output_add",
+        &json!({ "kind": "report", "title": "Findings", "body": "# F
+", "path": explicit }),
+    );
+    assert!(!is_error, "{text}");
+    assert_eq!(report_paths(&w, item), [Some(explicit.clone())]);
+    assert!(Path::new(&explicit).is_file(), "the chosen file is written");
+    assert!(
+        !Path::new(&format!("{notes}/x.md")).exists(),
+        "the Writes file is not"
+    );
+}
+
+#[test]
+fn an_explorer_report_without_a_writable_folder_has_no_path_and_no_file() {
+    let mut w = world_with(false);
+    let item = spawn_on_item(
+        &mut w,
+        "look",
+        "explore",
+        "# Goal: Look
+",
+    );
+    let (is_error, text) = w.worker(
+        "demo-look",
+        "item_output_add",
+        &json!({ "kind": "report", "title": "Findings", "body": "# F
+" }),
+    );
+    assert!(!is_error, "{text}");
+    assert_eq!(report_paths(&w, item), [None]);
+    assert!(!w.dir.path().join("notes").exists(), "no file anywhere");
+}
+
+#[test]
+fn an_orchestrators_body_only_report_gets_no_default_path_and_no_file() {
+    let mut w = world();
+    w.ok(
+        "backlog_add",
+        &json!({ "project": "demo", "text": "Weigh the cache" }),
+    );
+    let item = w.last_item();
+    let stored = w.ok(
+        "item_output_add",
+        &json!({ "id": item, "kind": "report", "title": "Findings", "body": "# Findings\n" }),
+    );
+    assert!(stored["output"]["path"].is_null(), "{stored}");
+    assert!(!Path::new(&format!("{}/reports", w.notes())).exists());
 }

@@ -386,8 +386,53 @@ fn session_start(store: &mut Store, call: &Call<'_>) -> Result<HookReply> {
     } else {
         text
     };
-    let text = format!("{text}{}", mcp_section(store, call));
+    let text = format!(
+        "{text}{}{}",
+        item_line(store, call),
+        mcp_section(store, call)
+    );
     Ok(HookReply::context(HookEvent::SessionStart, &text))
+}
+
+/// The line of a task session's start context naming the backlog item its task works on and, when it has one, the epic,
+/// and saying that `item_show` holds their history: empty without a task or an item. A store failure is noted and never
+/// fails the hook.
+fn item_line(store: &Store, call: &Call<'_>) -> String {
+    let Some(task) = call
+        .task
+        .filter(|_| call.session.role != Role::Orchestrator)
+    else {
+        return String::new();
+    };
+    let found = store.task_items(task.id.0).and_then(|items| {
+        let mut ids = items.live;
+        ids.extend(items.past);
+        let epic = match ids.as_slice() {
+            [id] => store.backlog_item(*id)?.parent,
+            _ => None,
+        };
+        Ok((ids, epic))
+    });
+    match found {
+        Ok((ids, _)) if ids.is_empty() => String::new(),
+        Ok((ids, epic)) => {
+            let items: Vec<String> = ids.iter().map(|id| format!("#{id}")).collect();
+            let epic = epic.map_or_else(String::new, |id| format!(" (epic #{id})"));
+            format!(
+                "\nYour task works on backlog item {}{epic}: call `item_show` on it first; it holds the earlier reports, \
+                 decisions and review outcomes, and `item_output_add` attaches yours.\n",
+                items.join(", ")
+            )
+        }
+        Err(error) => {
+            drop(note(
+                store,
+                call,
+                &json!({ "item-line": error.to_string() }),
+            ));
+            String::new()
+        }
+    }
 }
 
 /// The MCP probe's section of a task session's start context: empty for the orchestrator, for a session without a task,

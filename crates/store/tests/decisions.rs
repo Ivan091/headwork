@@ -362,3 +362,178 @@ fn migration_0042_backfills_decisions_and_review_outcomes() {
     assert_eq!(outcomes[..4], expected, "{outcomes:?}");
     assert_eq!(outcomes[4], None, "a running review has none");
 }
+
+fn review_of(store: &mut Store, worker: &Task) -> headwork_store::ReviewRow {
+    let review = store
+        .request_review(worker.id, "code", Level::Standard, "", Actor::User)
+        .unwrap();
+    store
+        .move_review(review.id, ReviewTrigger::Start, false, false, Actor::Worker)
+        .unwrap()
+}
+
+fn finish(store: &mut Store, review: i64) {
+    store
+        .move_review(review, ReviewTrigger::Deliver, true, false, Actor::Worker)
+        .unwrap();
+    store
+        .move_review(review, ReviewTrigger::Finish, true, false, Actor::Worker)
+        .unwrap();
+}
+
+fn review_summaries(store: &Store, item: i64) -> usize {
+    store
+        .item_outputs(item)
+        .unwrap()
+        .current
+        .iter()
+        .filter(|output| output.kind == "review_summary")
+        .count()
+}
+
+#[test]
+fn migration_0042_backfill_outcomes_follow_the_findings_and_the_item_link_falls_back_to_item_tasks()
+{
+    let mut conn = rusqlite::Connection::open_in_memory().unwrap();
+    conn.pragma_update(None, "foreign_keys", true).unwrap();
+    let before = headwork_store::MIGRATIONS
+        .iter()
+        .position(|sql| sql.contains("ADD COLUMN outcome"))
+        .unwrap();
+    for (number, sql) in headwork_store::MIGRATIONS.iter().take(before).enumerate() {
+        conn.execute_batch(sql).unwrap();
+        conn.pragma_update(None, "user_version", i64::try_from(number + 1).unwrap())
+            .unwrap();
+    }
+    conn.execute_batch(
+        "INSERT INTO projects (name, main_path, config_hash) VALUES ('demo', 'S:/demo', 'h');
+         INSERT INTO tasks (project, slug, kind, state, model, brief_path, queued_at, updated_at)
+             VALUES ('demo', 'a', 'task', 'working', 'haiku', 'b.md', 'now', 'now'),
+                    ('demo', 'b', 'task', 'working', 'haiku', 'b.md', 'now', 'now');
+         INSERT INTO backlog_items (id, project, text, status, owner, position, created_at, updated_at, task_id)
+             VALUES (1, 'demo', 'live', 'in_progress', 'agent', 1, 'now', 'now', 1),
+                    (2, 'demo', 'past', 'done', 'agent', 2, 'now', 'now', NULL);
+         INSERT INTO item_tasks (item_id, task_id, role, linked_at) VALUES (1, 1, 'worker', 'now'), (2, 2, 'worker', 'now');
+         INSERT INTO asks (task_id, kind, question, options, state, answer, created_at, answered_at) VALUES
+             (2, 'question', 'Past?', '[\"Yes\"]', 'answered', 'Yes', 'c', 'a');
+         INSERT INTO reviews (task_id, flow, level, state, requested_at) VALUES
+             (1, 'code', 1, 'done', 'r'), (1, 'code', 1, 'done', 'r'), (2, 'code', 1, 'done', 'r');
+         INSERT INTO review_findings (review_id, round, node, severity, summary, scenario, resolution) VALUES
+             (1, 1, 'n', 'nit', 's', 'c', 'user-kept'),
+             (2, 1, 'n', 'nit', 's', 'c', 'fixed'),
+             (3, 1, 'n', 'nit', 's', 'c', 'fixed');",
+    )
+    .unwrap();
+    migrate(&mut conn).unwrap();
+    let outcomes: Vec<String> = conn
+        .prepare("SELECT outcome FROM reviews ORDER BY id")
+        .unwrap()
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    assert_eq!(outcomes[1..], ["fixed", "fixed"], "{outcomes:?}");
+    assert_eq!(
+        outcomes[0], "approved",
+        "a user-kept finding alone counts for nothing: {outcomes:?}"
+    );
+    let decision_items: Vec<i64> = conn
+        .prepare("SELECT item_id FROM item_outputs WHERE kind = 'decision'")
+        .unwrap()
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    assert_eq!(decision_items, [2], "the decision falls back to item_tasks");
+}
+
+#[test]
+fn a_review_with_fixed_and_disputed_findings_ends_fixed_and_lists_each_finding() {
+    let (mut store, config) = store();
+    let item = plain(&mut store, "reviewed");
+    let worker = task(&mut store, &config, "worker");
+    link(&mut store, item, &worker);
+    let review = review_of(&mut store, &worker);
+    let instance = headwork_core::review::Instance {
+        node: headwork_core::review::NodeId::new("correctness").unwrap(),
+        item: 0,
+    };
+    let make = |summary| headwork_store::NewFinding {
+        file: Some("src/lib.rs"),
+        line: Some(7),
+        severity: headwork_core::Severity::Important,
+        summary,
+        scenario: "x",
+    };
+    let ids = store
+        .finish_review_node(
+            &review,
+            &instance,
+            headwork_core::NodeState::Done,
+            &[make("off by one"), make("wrong default")],
+            &[],
+            Actor::Worker,
+        )
+        .unwrap();
+    store
+        .resolve_finding(ids[0], headwork_core::Resolution::FixAccepted, None, false)
+        .unwrap();
+    store
+        .resolve_finding(
+            ids[1],
+            headwork_core::Resolution::DisputeAccepted,
+            None,
+            false,
+        )
+        .unwrap();
+    finish(&mut store, review.id);
+    let view = store.item_view(item).unwrap();
+    assert_eq!(view.reviews[0].outcome.as_deref(), Some("fixed"), "outcome");
+    let summary = view.outputs.newest(OutputKind::ReviewSummary).unwrap();
+    assert_eq!(
+        summary.title,
+        format!("Review {}: fixed", review.id),
+        "title"
+    );
+    assert_eq!(summary.meta["findings"], 2, "meta");
+    assert!(
+        summary
+            .body
+            .contains("2 finding(s): 1 dispute-accepted, 1 fix-accepted"),
+        "{}",
+        summary.body
+    );
+    assert!(
+        summary
+            .body
+            .contains("- [fix-accepted] important (src/lib.rs:7): off by one"),
+        "{}",
+        summary.body
+    );
+    assert!(
+        summary
+            .body
+            .contains("- [dispute-accepted] important (src/lib.rs:7): wrong default"),
+        "{}",
+        summary.body
+    );
+}
+
+#[test]
+fn a_review_end_for_a_task_with_no_single_item_ends_the_review_and_stores_no_summary() {
+    let (mut store, config) = store();
+    let first = plain(&mut store, "first");
+    let second = plain(&mut store, "second");
+    let two = task(&mut store, &config, "two");
+    link(&mut store, first, &two);
+    link(&mut store, second, &two);
+    let none = task(&mut store, &config, "none");
+    for worker in [&two, &none] {
+        let review = review_of(&mut store, worker);
+        finish(&mut store, review.id);
+        let ended = store.review(review.id).unwrap().unwrap();
+        assert_eq!(ended.state, ReviewState::Done, "the review still ends");
+    }
+    assert_eq!(review_summaries(&store, first), 0, "several items");
+    assert_eq!(review_summaries(&store, second), 0, "several items");
+}

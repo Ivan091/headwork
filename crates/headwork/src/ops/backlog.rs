@@ -30,7 +30,7 @@ use super::epic::{
     spawn_with_brief, write_new,
 };
 use super::refusal::Refusal;
-use super::spawn::{Outcome, Pumped, SpawnRequest, spawn};
+use super::spawn::{Outcome, Pumped, SpawnRequest, spawn, spawn_on_item};
 use super::{Env, slashed, stage_file};
 use crate::home::Home;
 
@@ -1542,7 +1542,7 @@ pub fn spawn_linked(
         }
         _ => false,
     };
-    let spawned = spawn_for(store, env, request, hand.as_ref());
+    let spawned = spawn_for(store, env, request, hand.as_ref(), item.is_some());
     let (task, pumped) = match spawned {
         Ok(spawned) => spawned,
         Err(error) => {
@@ -1613,9 +1613,17 @@ fn spawn_for(
     env: &Env<'_>,
     request: &SpawnRequest<'_>,
     hand: Option<&HandStart>,
+    linked: bool,
 ) -> Result<(Task, Vec<Pumped>)> {
+    let spawn = |store: &mut Store, request: &SpawnRequest<'_>| {
+        if linked {
+            spawn_on_item(store, env, request)
+        } else {
+            spawn(store, env, request)
+        }
+    };
     let Some(hand) = hand else {
-        return spawn(store, env, request);
+        return spawn(store, request);
     };
     let staged = staged_part_brief(env, request, hand.section.as_deref())?;
     let mut flagged = request.request.clone();
@@ -1628,7 +1636,7 @@ fn spawn_for(
         base: Some(hand.part.base()),
         ..request.clone()
     };
-    let spawned = spawn(store, env, &based);
+    let spawned = spawn(store, &based);
     if let Some(file) = &staged {
         std::fs::remove_file(file).ok();
     }

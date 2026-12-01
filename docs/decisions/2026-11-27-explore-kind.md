@@ -18,7 +18,8 @@ adds the picks itself (option B of `S:/Code/notes/explore-kind-proposal-2026-11-
   Sonnet when allowed, unless the lead names another model (`ModelsConfig::for_part`). Parts ignore
   `[models.by_kind] explore` on purpose: that key sets the lead's model (Opus for audits and plans), and the lead's
   model ladder (`rules/lead.md`: a part runs on Sonnet unless the lead names another) keeps parts off it.
-- Refusal `explore-no-report`: spawn (the CLI and the orchestrator's tool alike) refuses a top-level `explore` task whose
+- (Amended 2026-12-01: an exploration linked to an item by `--backlog` needs no `Writes:` line, see
+  `2026-12-01-agents-read-and-write-the-ticket.md`.) Refusal `explore-no-report`: spawn (the CLI and the orchestrator's tool alike) refuses a top-level `explore` task whose
   brief has no `Writes:` path strictly under `[hooks] brief_writable`, the same paths the guard later grants. Parts are
   exempt.
 - Close: the default close mode of the kind is `silent`; the `Backlog` ask is the user's checkpoint, so the lead rules
