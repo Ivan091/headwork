@@ -1336,5 +1336,18 @@ Migration 0042 adds `reviews.summary` (the final text) and `reviews.outcome` (`c
   `headwork backlog show` prints `outcome=` on the review line and the summary under Outputs.
 - **Recaps.** `item_show` and `backlog show` list the newest recap of each linked task (a view of `recaps`, no copy).
 
-The guard `explore-no-report` and the worker and explorer rule texts still ask for the `Writes:` file; the switch to reading
-the stored outputs comes later.
+### Agents read and write the ticket
+
+Phase P6 of the epic makes the ticket the place agents collaborate; a file under `notes/` is an export.
+
+- **Read.** A task session linked to an item gets one line at SessionStart naming the item (and its epic) and telling it to
+  call `item_show` (`hook::item_line`; no dump). The worker, explorer, lead, reviewer and orchestrator rules say to start
+  with `item_show` and read earlier reports, plans, decisions and review outcomes there. The analyzer and re-plan briefs
+  name the item id and `item_show` instead of a notes path to read.
+- **Write.** Agents attach reports, plans, previews and notes with `item_output_add`. An explorer's `report` output with a
+  `body` and no `path` is exported to `<first [hooks] brief_writable root>/reports/<id>-<slug>.md` when a root is
+  configured (`epic::report_file`); the row carries that path, so a second report supersedes it. The re-plan explorer
+  stores its plan notes file as a `plan` output on the epic (`item_output_add` with kind `plan` and the path), exported as before.
+- **Guard.** `explore-no-report` no longer applies to an exploration spawned `--backlog <id>` or by the epic runner (the
+  ticket holds the report); an exploration with no explicit item still needs a `Writes:` path. `done` still stores a
+  `Writes:` report file as before.

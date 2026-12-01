@@ -33,7 +33,7 @@ use super::{DEFAULT_CHILD_KIND, epic_plan_file, free_slug, write_new};
 use crate::ops::Env;
 use crate::ops::backlog::export_after;
 use crate::ops::refusal::Refusal;
-use crate::ops::spawn::{Explored, PartBase, Pumped, SpawnRequest, spawn};
+use crate::ops::spawn::{Explored, PartBase, Pumped, SpawnRequest, spawn_on_item};
 
 /// The event of a runner step that failed (`error`, `epic` and `child` when they are known); the pump goes on.
 ///
@@ -943,7 +943,7 @@ fn spawn_child(
         epic: prepared.explore.then_some(Explored::Epic(epic.id)),
         base: prepared.part.as_ref().map(PartStart::base),
     };
-    let spawned = spawn(store, env, &request);
+    let spawned = spawn_on_item(store, env, &request);
     std::fs::remove_file(&file).ok();
     spawned.map_err(named)
 }

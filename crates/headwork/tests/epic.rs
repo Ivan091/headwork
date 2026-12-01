@@ -2198,3 +2198,57 @@ fn an_explorers_done_with_no_backlog_item_stores_nothing_and_logs_no_failure() {
         );
     }
 }
+
+#[test]
+fn a_linked_exploration_needs_no_writes_line_and_finishes_with_a_stored_report() {
+    let mut w = world();
+    let (is_error, text) = w.tool(
+        "spawn",
+        &json!({ "project": "demo", "slug": "bare", "kind": "explore", "brief": "# Goal: Look around\n" }),
+    );
+    assert!(
+        is_error && text.contains("explore-no-report"),
+        "an unlinked exploration needs a Writes: line: {text}"
+    );
+    w.ok(
+        "backlog_add",
+        &json!({ "project": "demo", "text": "Weigh the cache" }),
+    );
+    let item = w.last_item();
+    w.ok(
+        "spawn",
+        &json!({ "project": "demo", "slug": "look", "kind": "explore", "backlog": item, "brief": "# Goal: Look around\n" }),
+    );
+    let name = "demo-look";
+    let start = w.session_start(name);
+    assert!(
+        start.contains(&format!("backlog item #{item}")) && start.contains("item_show"),
+        "the start context names the item: {start}"
+    );
+    let (is_error, text) = w.worker(
+        name,
+        "item_output_add",
+        &json!({ "kind": "report", "title": "Findings", "body": "# Findings\n\nThe cache is cold.\n" }),
+    );
+    assert!(!is_error, "{text}");
+    w.reported(name);
+    let (is_error, text) = w.worker(name, "done", &json!({ "summary": "looked" }));
+    assert!(!is_error, "{text}");
+    let outputs = w.store.item_outputs(item).unwrap();
+    let report = outputs
+        .newest(headwork_core::backlog::OutputKind::Report)
+        .unwrap();
+    assert_eq!(report.body, "# Findings\n\nThe cache is cold.\n");
+    let path = report.path.clone().unwrap();
+    assert!(
+        path.starts_with(&format!("{}/reports/", w.notes())),
+        "exported under the notes folder: {path}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&path)
+            .unwrap()
+            .replace("\r\n", "\n"),
+        "# Findings\n\nThe cache is cold.\n",
+        "the file is the export"
+    );
+}

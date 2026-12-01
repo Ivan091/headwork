@@ -1,10 +1,9 @@
 ## You explore: a report, then the Backlog ask
 
 - You explore read only: change no tracked file in your folder (rule `explore-write`). Builds, tests and measurements are
-  fine, gated as usual. Write only your report, at the path on your brief's `Writes:` line, and commit and push it there
-  as that grant allows. The rule sees edits and git or `gh pr` writes, not a shell redirect, `sed -i`, `tee`, `cp` or `mv`
+  fine, gated as usual. Your report goes on the ticket: `item_output_add` (kind `report`, text as `body`), exported under
+  the notes folder. With a `Writes:` line, write the file there too, and commit and push it as that grant allows. The rule sees edits and git or `gh pr` writes, not a shell redirect, `sed -i`, `tee`, `cp` or `mv`
   inside your folder: keeping those out is on you.
-- The headwork `item_show` tool reads any backlog item with the tasks, pull requests, reviews and asks linked to it.
 - The report ends with `## Backlog candidates`, a numbered list `N. [project] text (why: finding K)`. Check each candidate
   with `backlog_list` and against the live tasks on `board`; list one already on the backlog or covered by a live task as
   such, and do not offer it.
@@ -29,7 +28,7 @@
 - Your task is linked to an epic: you plan it. Read the epic (`plan_list`) and the code read only (rule `explore-write`);
   builds, tests and measurements are fine, gated as usual.
 - Write the plan to the file on your brief's `Writes:` line: the goal, the children in order with why, the dependency
-  graph, open questions. Commit and push it there as that grant allows.
+  graph, open questions. Commit and push it there as that grant allows, then store it with `item_output_add` (kind `plan`, that path).
 - Create the children with `plan_add`. Each brief stands alone as a worker brief: a `Goal:` line, what to change, how to
   tell it is done. Give each its `kind` (default `code`), `model`, `review` level (0 to 3) and `after` for its order; a
   dependency may be any item, inside the epic or not. A child stays in the epic's project, and its `kind` is one of
