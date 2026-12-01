@@ -37,7 +37,7 @@ holds work stays and is logged). A worktree a worker makes itself with `git work
 `PostToolUse` hook once the command succeeds (`core/src/guard/worktree_add.rs`, `ops/helpers.rs` `record_self_made`; only
 a linked worktree no row holds), so edits and git there pass `worker-edit-outside` and `worker-git-outside`
 (`docs/decisions/2026-11-27-self-made-worktrees.md`). Workers may also write `<main>/.claude/worktrees` (subagent
-worktrees), fast-forward the main checkout with `git pull --ff-only` and run `git worktree add` and `git worktree prune`
+worktrees), fast-forward the main checkout with `git pull --ff-only` or `git merge --ff-only origin/<branch>` and run `git worktree add` and `git worktree prune`
 there; the guard rule `worker-force-push` refuses a plain force, `-f` or `+refspec`
 and allows `--force-with-lease` only to the task's own recorded branch, one branch at a time (`--all`, `--branches`,
 `--mirror`, `--tags`, `--prune`, `--delete` are refused); `install = true` on a project lets its workers run
