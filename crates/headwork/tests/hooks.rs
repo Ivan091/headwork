@@ -7793,3 +7793,39 @@ fn a_keep_task_a_present_user_or_an_ask_excuse_the_unwatched_stop() {
     );
     assert_eq!(unwatched_stops(&present), 0, "the user is at the pane");
 }
+
+fn superseded_reasons(w: &World) -> Vec<String> {
+    w.events()
+        .iter()
+        .filter(|event| event.kind == "ask-superseded")
+        .map(|event| event.data["reason"].as_str().unwrap_or_default().to_owned())
+        .collect()
+}
+
+#[test]
+fn a_superseded_ask_records_why_the_user_typed_past_it_or_the_session_asked_again() {
+    let mut w = world("", false);
+    w.start();
+    w.pre(
+        "AskUserQuestion",
+        &ask_input(&["Good, merge", "Drop"], "Review"),
+    );
+    w.pre(
+        "AskUserQuestion",
+        &ask_input(&["Merge (Recommended)", "Wait"], "Merge"),
+    );
+    assert_eq!(
+        superseded_reasons(&w),
+        ["session-asked-again"],
+        "a new ask supersedes the first"
+    );
+    w.hook(
+        HookEvent::UserPromptSubmit,
+        &json!({ "prompt": "merge it after CI" }),
+    );
+    assert_eq!(
+        superseded_reasons(&w),
+        ["session-asked-again", "user-typed-past"],
+        "a typed prompt supersedes the second"
+    );
+}
