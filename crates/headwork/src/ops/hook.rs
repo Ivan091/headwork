@@ -16,7 +16,8 @@ use headwork_adapters::git::Gh;
 use headwork_adapters::host::{Choice, SurfaceId, TerminalHost};
 use headwork_core::backlog::MergeChecks;
 use headwork_core::config::{
-    Delivery, EXPLORE_KIND, ProjectConfig, PushMode, REVIEW_KIND, WorktreeCommand,
+    Delivery, EXPLORE_KIND, PUSH_SETTLE_MS_MAX, ProjectConfig, PushMode, REVIEW_KIND,
+    WorktreeCommand,
 };
 use headwork_core::guard::ask::is_review_header;
 use headwork_core::guard::ask::{AskFacts, Precondition, Question, check_ask};
@@ -1149,6 +1150,11 @@ fn ask_decision(store: &Store, call: &Call<'_>, tool_input: &Value) -> Result<De
     let config = call.env.config;
     let project = call.task.and_then(|task| config.project(task.project()));
     let parsed = questions(tool_input);
+    let settle_ms = if config.hooks.enforces(RuleId::AskPush) {
+        config.hooks.push_settle_ms.min(PUSH_SETTLE_MS_MAX)
+    } else {
+        0
+    };
     let push = match config.effective_push(call.task.map(Task::project)) {
         PushMode::None => Precondition::NotRequired,
         PushMode::Claude if batches(store, call, &parsed)? => Precondition::NotRequired,
@@ -1157,9 +1163,7 @@ fn ask_decision(store: &Store, call: &Call<'_>, tool_input: &Value) -> Result<De
         {
             Precondition::NotRequired
         }
-        PushMode::Claude
-            if pushed_this_turn(store, &call.session.id, config.hooks.push_settle_ms)? =>
-        {
+        PushMode::Claude if pushed_this_turn(store, &call.session.id, settle_ms)? => {
             Precondition::Met
         }
         PushMode::Claude => Precondition::Missing,
