@@ -2557,14 +2557,7 @@ impl<'a> Server<'a> {
         let default_path = match (kind, optional("path"), optional("body")) {
             (OutputKind::Report, None, Some(_)) if role != Role::Orchestrator => {
                 let task = self.own_task(session)?;
-                if super::explore::is_explorer(&task)
-                    && !self.env.config.hooks.brief_writable.is_empty()
-                {
-                    let row = self.store.backlog_item(item)?;
-                    Some(super::epic::report_file(&self.env, &row)?)
-                } else {
-                    None
-                }
+                super::outputs::explorer_report_path(&self.env, &task, item, &title)?
             }
             _ => None,
         };

@@ -33,6 +33,10 @@ pub const EXPLORATION_REPORT_TITLE: &str = "Exploration report";
 /// The event of an exploration's report that `done` could not store or export (`warning`); `done` goes on.
 pub const EVENT_REPORT_STORE_FAILED: &str = "report-store-failed";
 
+/// The folder under the first `[hooks] brief_writable` root that an exploration's report is exported to when its brief
+/// names no `Writes:` file.
+pub const REPORTS_DIR: &str = "reports";
+
 /// The title of an analysis plan stored at `analysis_finish`.
 pub const ANALYSIS_PLAN_TITLE: &str = "Analysis plan";
 
@@ -414,6 +418,37 @@ pub fn store_plan(
         },
     )?;
     Ok(added.output)
+}
+
+/// The file a body-only `report` of an exploration on `item` is exported to.
+///
+/// The `Writes:` file of its brief when it has one, else
+/// `<first [hooks] brief_writable root>/reports/<item id>-<slug of the title>.md` (so reports with other titles do not
+/// replace each other, and one with the same title is a new version); `None` for a task that is not an exploration or
+/// when no root is configured, so the report stays on the ticket only.
+///
+/// # Errors
+///
+/// Fails when the store does.
+pub fn explorer_report_path(
+    env: &Env<'_>,
+    task: &Task,
+    item: i64,
+    title: &str,
+) -> Result<Option<String>> {
+    if !super::explore::is_explorer(task) {
+        return Ok(None);
+    }
+    if let Some(path) = report_path(env, task).and_then(|path| normal_path(env.home, &path)) {
+        return Ok(Some(path));
+    }
+    Ok(env.config.hooks.brief_writable.first().map(|dir| {
+        format!(
+            "{}/{REPORTS_DIR}/{}",
+            slashed(&env.home.expand(dir)).trim_end_matches('/'),
+            headwork_core::backlog::plan_file_name(item, title)
+        )
+    }))
 }
 
 /// Stores an exploration's report at its `done`.

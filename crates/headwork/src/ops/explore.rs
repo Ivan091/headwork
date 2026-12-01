@@ -237,6 +237,26 @@ pub fn has_open_questions(report: &str) -> bool {
     })
 }
 
+fn stored_report(store: &Store, task: &Task) -> Result<Option<String>> {
+    let name = task.name.to_string();
+    let Some(item) = store.task_items(task.id.0)?.single() else {
+        return Ok(None);
+    };
+    let reports: Vec<String> = store
+        .item_outputs(item)?
+        .current
+        .into_iter()
+        .filter(|output| output.kind == "report" && output.task.as_deref() == Some(name.as_str()))
+        .map(|output| output.body)
+        .collect();
+    Ok((!reports.is_empty()).then(|| {
+        reports.join(
+            "
+",
+        )
+    }))
+}
+
 /// `Missing` while the explorer's report has an `Open questions` heading and no ask of the task was answered yet.
 ///
 /// # Errors
@@ -247,11 +267,10 @@ pub fn open_questions_precondition(
     env: &Env<'_>,
     task: &Task,
 ) -> Result<Precondition> {
-    let Some(path) = report_path(env, task) else {
-        return Ok(Precondition::NotRequired);
-    };
-    let Ok(report) = std::fs::read_to_string(&path) else {
-        return Ok(Precondition::NotRequired);
+    let from_file = report_path(env, task).and_then(|path| std::fs::read_to_string(path).ok());
+    let report = match from_file {
+        Some(report) => report,
+        None => stored_report(store, task)?.unwrap_or_default(),
     };
     if !has_open_questions(&report) {
         return Ok(Precondition::NotRequired);
