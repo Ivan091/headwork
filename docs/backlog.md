@@ -1319,7 +1319,7 @@ one from the CLI.
 ### Decisions, review outcomes and recaps on a ticket
 
 Migration 0042 adds `reviews.summary` (the final text) and `reviews.outcome` (`core::ReviewOutcome`: `approved`, `fixed`,
-`user_kept`, `dropped` or `failed`) and backfills both, and backfills the decisions below from answered asks.
+`dropped` or `failed`) and backfills both, and backfills the decisions below from answered asks.
 
 - **Decisions.** `Store::answer_ask` (so the dialog hook, `headwork answer` and the pane all) inserts a `decision` output on
   the item the asking task works on (the single item linked now, else the single one `item_tasks` linked it to; none or
@@ -1332,7 +1332,7 @@ Migration 0042 adds `reviews.summary` (the final text) and `reviews.outcome` (`c
 - **Reviews.** `Store::move_review` fills `summary` and `outcome` when a review ends (done, cancelled or failed, so
   `review_finish`, a cancel by the close or the user and a failed reviewer all count) and stores a `review_summary` output
   titled `Review <id>: <outcome>` on the reviewed task's item. The outcome is `failed` or `dropped` for those end states;
-  for a finished review `user_kept` when the user kept a finding, else `fixed` when a finding was fixed, else `approved`.
+  for a finished review `fixed` when a finding was fixed (a finding the user kept is fixed by the lead before the review can finish), else `approved`.
   `headwork backlog show` prints `outcome=` on the review line and the summary under Outputs.
 - **Recaps.** `item_show` and `backlog show` list the newest recap of each linked task (a view of `recaps`, no copy).
 

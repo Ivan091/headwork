@@ -1003,8 +1003,16 @@ impl Store {
         if matches!(
             to,
             ReviewState::Done | ReviewState::Cancelled | ReviewState::Failed
-        ) {
-            record_review_end(&tx, &review, to, actor)?;
+        ) && let Err(error) = record_review_end(&tx, &review, to, actor)
+        {
+            insert_event(
+                &tx,
+                actor,
+                Some(review.task_id),
+                None,
+                "review-end-not-stored",
+                &serde_json::json!({ "review": id, "error": error.to_string() }),
+            )?;
         }
         let row = review_in(&tx, id)?.ok_or(ReviewError::Unknown(id))?;
         tx.commit()?;

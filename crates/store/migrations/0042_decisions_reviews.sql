@@ -1,10 +1,9 @@
 ALTER TABLE reviews ADD COLUMN summary TEXT NOT NULL DEFAULT '';
-ALTER TABLE reviews ADD COLUMN outcome TEXT CHECK (outcome IS NULL OR outcome IN ('approved', 'fixed', 'user_kept', 'dropped', 'failed'));
+ALTER TABLE reviews ADD COLUMN outcome TEXT CHECK (outcome IS NULL OR outcome IN ('approved', 'fixed', 'dropped', 'failed'));
 
 UPDATE reviews SET outcome = CASE
     WHEN state = 'failed' THEN 'failed'
     WHEN state = 'cancelled' THEN 'dropped'
-    WHEN EXISTS (SELECT 1 FROM review_findings f WHERE f.review_id = reviews.id AND f.resolution = 'user-kept') THEN 'user_kept'
     WHEN EXISTS (SELECT 1 FROM review_findings f WHERE f.review_id = reviews.id AND f.resolution IN ('fixed', 'fix-accepted')) THEN 'fixed'
     ELSE 'approved'
 END
