@@ -1,4 +1,4 @@
-//! What agents leave on a ticket (`docs/backlog.md`, section 18): the kinds of stored outputs, the rule a new output
+//! What agents leave on a ticket (`docs/backlog.md`, section 19): the kinds of stored outputs, the rule a new output
 //! must meet, and the plan for exporting a stored report to its file.
 //!
 //! Pure: the store keeps the rows (`item_outputs`), the binary reads and writes the files.

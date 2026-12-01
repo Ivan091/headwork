@@ -2123,3 +2123,78 @@ fn analysis_finish_stores_the_plan_file_as_a_plan_output() {
         plan.body
     );
 }
+
+#[test]
+fn an_explorers_done_with_no_backlog_item_stores_nothing_and_logs_no_failure() {
+    let mut w = world();
+    let notes = w.notes();
+    let path = format!("{notes}/orphan.md");
+    std::fs::create_dir_all(&notes).unwrap();
+    std::fs::write(&path, "# Findings\n\nNo item owns this.\n").unwrap();
+    let brief = format!("{notes}/orphan-brief.md");
+    std::fs::write(&brief, format!("# Goal: Look around\nWrites: {path}\n")).unwrap();
+    let mut request = new_task("orphan", "explore", TaskShape::Plain);
+    request.brief_path = brief;
+    let created = w
+        .store
+        .create_task(&w.config, &request, Actor::Orchestrator)
+        .unwrap();
+    assert!(
+        w.store
+            .backlog_items_of_task(created.id)
+            .unwrap()
+            .is_empty(),
+        "no item is linked"
+    );
+    let free = headwork_core::lifecycle::StartFacts {
+        slot: headwork_core::SlotClaim::Worker,
+        live_workers: 0,
+        waiting_workers: 0,
+        max_workers: Some(10),
+        idle_overflow: 4,
+        project_live: 0,
+        project_cap: Some(3),
+        main_only_kind_busy: false,
+        part_slots: None,
+        dependency: headwork_core::lifecycle::Dependency::Merged,
+        fable: headwork_core::lifecycle::FableGate::NotNeeded,
+        machine: headwork_core::MachineMode::Normal,
+    };
+    w.store
+        .transition(created.id, &Trigger::Start(free), Actor::Orchestrator)
+        .unwrap();
+    w.reported("demo-orphan");
+    let (is_error, text) = w.worker("demo-orphan", "done", &json!({ "summary": "looked" }));
+    assert!(!is_error, "done succeeds without an item: {text}");
+    let task = w.store.task(created.id).unwrap();
+    assert_eq!(task.state, TaskState::Closing, "the task is closing");
+    let logged = w
+        .store
+        .events(headwork_store::EventFilter {
+            task: Some(created.id),
+            limit: 500,
+        })
+        .unwrap();
+    assert!(
+        !logged
+            .iter()
+            .any(|event| event.kind == headwork::ops::outputs::EVENT_REPORT_STORE_FAILED),
+        "no report-store-failed event"
+    );
+    assert!(
+        !logged.iter().any(|event| event.kind == "item-output-added"),
+        "no item-output-added event"
+    );
+    let items = w
+        .store
+        .backlog_items(&headwork_store::BacklogFilter::default())
+        .unwrap();
+    for item in items {
+        assert_eq!(
+            reports(&w, item.id),
+            0,
+            "item {} has no report output",
+            item.id
+        );
+    }
+}

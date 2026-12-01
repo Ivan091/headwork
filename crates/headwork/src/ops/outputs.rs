@@ -1,4 +1,4 @@
-//! Outputs on a ticket (`docs/backlog.md`, section 18): storing them and exporting a stored body to its file.
+//! Outputs on a ticket (`docs/backlog.md`, section 19): storing them and exporting a stored body to its file.
 //!
 //! The store row is authoritative; the file is written from it, and a file changed by hand since
 //! headwork last wrote it is copied to `<home>/output-backups` before it is overwritten.
