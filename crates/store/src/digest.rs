@@ -5,12 +5,13 @@ use std::collections::BTreeMap;
 
 use headwork_core::FindingId;
 use headwork_core::digest::{
-    AskFact, ClosedFact, DecidedFact, FindingFact, MorningFact, NoteFact, PrFact,
+    AskFact, ClosedFact, DecidedFact, FindingFact, LostFact, MorningFact, NoteFact, PrFact,
 };
 use headwork_core::kanban::MorningReview;
 use headwork_core::stuck::StuckVerdict;
 use rusqlite::params;
 
+use crate::hooks::{EVENT_ASK_SUPERSEDED, SupersedeReason};
 use crate::{Store, StoreError};
 
 /// The event that records a disputed finding the tick settled with `[reviews] unsettled_fallback`; its data is a
@@ -166,6 +167,48 @@ impl Store {
             ))
         })?;
         Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// The `Review` asks superseded without an answer within the last `hours`, oldest first, each with how long it waited
+    /// and why it ended. Asks that ended with their task or a park are no loss and stay out, as do asks whose event
+    /// records no reason.
+    ///
+    /// # Errors
+    ///
+    /// Returns a read error.
+    pub fn digest_lost(&self, hours: u32) -> Result<Vec<LostFact>, StoreError> {
+        let mut statement = self.conn.prepare(
+            "SELECT a.id, t.project || '-' || t.slug, a.question,
+                    MAX(0, CAST(strftime('%s', e.at) AS INTEGER) - CAST(strftime('%s', a.created_at) AS INTEGER)),
+                    json_extract(e.data, '$.reason')
+             FROM events e JOIN asks a ON a.id = json_extract(e.data, '$.ask') LEFT JOIN tasks t ON t.id = a.task_id
+             WHERE e.type = ?1 AND a.kind = 'review' AND a.state = 'superseded'
+               AND julianday('now') - julianday(e.at) <= ?2 / 24.0
+             ORDER BY e.id",
+        )?;
+        let rows = statement.query_map(params![EVENT_ASK_SUPERSEDED, hours], |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, Option<String>>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, i64>(3)?,
+                row.get::<_, Option<String>>(4)?,
+            ))
+        })?;
+        let mut lost = Vec::new();
+        for row in rows {
+            let (id, task, question, waited, word) = row?;
+            if let Some(reason) = word.as_deref().and_then(SupersedeReason::lost_text) {
+                lost.push(LostFact {
+                    id,
+                    task,
+                    question,
+                    waited_s: seconds(waited),
+                    reason: reason.to_owned(),
+                });
+            }
+        }
+        Ok(lost)
     }
 
     /// The tick findings that stand, except pending migration notes, which [`Store::digest_notes`] lists.

@@ -15,6 +15,9 @@ use super::rules::CONTEXT_LIMIT;
 /// How long a decision the tick made for the user stays in the digest.
 const DECIDED_HOURS: u32 = 48;
 
+/// How long a `Review` ask that ended unanswered stays in the digest.
+const LOST_HOURS: u32 = 72;
+
 /// The digest as the store and the config give it now.
 ///
 /// # Errors
@@ -29,6 +32,7 @@ pub fn digest(store: &Store, config: &Config) -> Result<Digest> {
         today: store.backlog_today()?,
         asks: store.digest_asks()?,
         morning: store.digest_morning()?,
+        lost: store.digest_lost(LOST_HOURS)?,
         backlog_items,
         notes: store.digest_notes()?,
         prs: store.digest_prs()?,
