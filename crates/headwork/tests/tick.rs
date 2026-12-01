@@ -2496,6 +2496,67 @@ fn a_working_task_is_not_parked_while_a_limit_is_off_or_a_pull_request_is_open()
 }
 
 #[test]
+fn an_open_pull_request_with_failing_checks_or_a_conflict_is_a_stuck_cause() {
+    use headwork_core::{ChecksState, Mergeable, PrFacts};
+    let mut w = park_world(None);
+    let (task, _) = working(&mut w, "sand");
+    for _ in 0..3 {
+        run_tick(&mut w);
+    }
+    w.store
+        .record_pr(
+            task.id,
+            &PrSeen {
+                repo: "acme/demo",
+                number: 7,
+                url: "https://github.com/acme/demo/pull/7",
+                state: "open",
+            },
+            Actor::Worker,
+        )
+        .unwrap();
+    let url = "https://github.com/acme/demo/pull/7";
+    let set = |w: &mut World, checks, mergeable| {
+        let facts = PrFacts {
+            checks,
+            mergeable,
+            ..PrFacts::default()
+        };
+        w.store.record_pr_facts(task.id, url, &facts).unwrap();
+    };
+    set(&mut w, ChecksState::Failing, Mergeable::Mergeable);
+    w.limits.idle_park_working = Some(0);
+    for _ in 0..2 {
+        run_tick(&mut w);
+    }
+    let last = run_tick(&mut w);
+    assert_eq!(
+        stuck_word(&last, "demo-sand"),
+        "pr-checks-failing",
+        "{:?}",
+        last.lines
+    );
+    set(&mut w, ChecksState::Failing, Mergeable::Conflicting);
+    run_tick(&mut w);
+    let last = run_tick(&mut w);
+    assert_eq!(
+        stuck_word(&last, "demo-sand"),
+        "pr-conflicting",
+        "{:?}",
+        last.lines
+    );
+    set(&mut w, ChecksState::Passing, Mergeable::Mergeable);
+    run_tick(&mut w);
+    let last = run_tick(&mut w);
+    assert_eq!(
+        stuck_word(&last, "demo-sand"),
+        "pr-open",
+        "{:?}",
+        last.lines
+    );
+}
+
+#[test]
 fn a_working_task_with_a_running_shell_is_not_parked() {
     let mut w = park_world(Some(0));
     let (_, session) = working(&mut w, "sand");

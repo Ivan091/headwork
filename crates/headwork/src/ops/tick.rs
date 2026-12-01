@@ -2508,6 +2508,10 @@ impl<'b> Run<'_, 'b> {
         };
         let merged_pr = numbered(PullState::Merged);
         let open_pr = numbered(PullState::Open);
+        let open_row = prs
+            .iter()
+            .rev()
+            .find(|pr| pr.state == PullState::Open.as_str());
         let review = match self.store.open_review_of_part(id)? {
             Some(review) => Some((review, true)),
             None => self
@@ -2531,6 +2535,8 @@ impl<'b> Run<'_, 'b> {
             review,
             merged_pr,
             open_pr,
+            open_pr_checks: open_row.and_then(|pr| pr.checks_state),
+            open_pr_mergeable: open_row.and_then(|pr| pr.mergeable),
             waits_on: self
                 .store
                 .waiting_dependency(&task)?
