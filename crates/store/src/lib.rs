@@ -24,6 +24,7 @@ mod reports;
 mod reviews;
 mod sessions;
 mod tick;
+mod ticket;
 mod usage;
 mod waiting;
 mod waits;
@@ -83,6 +84,9 @@ pub use sessions::{EndedSession, Launched, LivePids, Place};
 pub use tick::{
     BatchedAt, EVENT_FINDING_TOLD, LaunchFailure, OpenFinding, PrSeen, SessionClock, StoredAsk,
     TopicAsk, WaitingAsk,
+};
+pub use ticket::{
+    ItemAsk, ItemPr, ItemRecap, ItemRef, ItemReport, ItemReview, ItemTaskView, ItemView,
 };
 pub use usage::{
     ByModel, EVENT_HELPER_SESSION, EVENT_USAGE_ROLLED_UP, FileMark, RoleDelegation, RolledUp,

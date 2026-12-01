@@ -4,6 +4,7 @@
   fine, gated as usual. Write only your report, at the path on your brief's `Writes:` line, and commit and push it there
   as that grant allows. The rule sees edits and git or `gh pr` writes, not a shell redirect, `sed -i`, `tee`, `cp` or `mv`
   inside your folder: keeping those out is on you.
+- The headwork `item_show` tool reads any backlog item with the tasks, pull requests, reviews and asks linked to it.
 - The report ends with `## Backlog candidates`, a numbered list `N. [project] text (why: finding K)`. Check each candidate
   with `backlog_list` and against the live tasks on `board`; list one already on the backlog or covered by a live task as
   such, and do not offer it.

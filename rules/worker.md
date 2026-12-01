@@ -39,6 +39,7 @@ is `{dir}`. These rules come with every session; the brief holds only the task.
   with a line `Opus because: <why>` in its prompt. Never use `fork` for work.
 - Open a helper agent session with the headwork `helper_tab` tool: a tab in your own workspace, never a new workspace
   or a split. `Agent` subagents need no tab.
+- The headwork `item_show` tool reads any backlog item with the tasks, pull requests, reviews and asks linked to it.
 - Processes an ended session left running ({stray}) are ended by the orchestrator's `reap`:
   `headwork reap --dry-run` shows what it would end; ask the orchestrator to reap, never run {kill} on them, and
   never hand the kill to the user. Never run `headwork tick --install` or `--uninstall` unless the user allowed that

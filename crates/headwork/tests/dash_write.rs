@@ -1239,3 +1239,35 @@ fn the_guards_write_routes_are_the_servers() {
         assert_eq!(is_write_path(path), WritePath::of(path).is_some(), "{path}");
     }
 }
+
+#[test]
+fn the_item_route_serves_the_ticket_page_and_refuses_what_is_not_an_item() {
+    let mut w = analysis_world();
+    let id = in_review(&mut w, "Page me");
+    let db = w.home.store_path();
+    let get = |url: &str| dash::route("GET", url, Some("127.0.0.1:8740"), 8740);
+    let missing = dash::answer(&db, &get("/api/items/9999"));
+    assert_eq!(missing.status, 404, "no such item");
+    let page = dash::answer(&db, &get(&format!("/api/items/{id}")));
+    assert_eq!(page.status, 200, "{}", String::from_utf8_lossy(&page.body));
+    let body: serde_json::Value = serde_json::from_slice(&page.body).unwrap();
+    assert_eq!(body["id"], id);
+    assert_eq!(body["text"], "Page me");
+    assert_eq!(body["tasks"][0]["role"], "analyzer");
+    for url in [
+        "/api/items/0",
+        "/api/items/-3",
+        "/api/items/x",
+        "/api/items/4?y=1",
+    ] {
+        let route = get(url);
+        assert!(
+            matches!(route, dash::Route::BadRequest(_)),
+            "{url}: {route:?}"
+        );
+    }
+    assert!(matches!(
+        get(&format!("/api/items/{id}/analysis")),
+        dash::Route::Analysis(_)
+    ));
+}
