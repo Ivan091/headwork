@@ -2739,6 +2739,22 @@ mod tests {
             &slashed(&dir.path().join("gone.webm")),
         );
         let clip = record(&mut store, item, OutputKind::Render, &slashed(&new));
+        store
+            .add_output(
+                &headwork_store::NewOutput {
+                    item_id: item,
+                    task_id: None,
+                    kind: OutputKind::Note,
+                    title: "Pathless note",
+                    body: "text",
+                    url: None,
+                    path: None,
+                    meta: None,
+                    created_by: "user",
+                },
+                headwork_core::Actor::User,
+            )
+            .unwrap();
         let found = crate::ops::dash_analysis::analysis(&db, item)
             .unwrap()
             .unwrap();
