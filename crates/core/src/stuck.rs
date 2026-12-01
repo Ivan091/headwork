@@ -6,6 +6,7 @@ use crate::digest::age;
 use crate::names::is_orchestrator_address;
 use crate::vocabulary::{ReviewState, TaskState};
 use crate::watch::idle_prompt;
+use crate::{ChecksState, Mergeable};
 
 /// Seconds after which a stall that needs an action is told to the orchestrator again.
 pub const ESCALATED_RETELL_S: u64 = 3600;
@@ -46,6 +47,10 @@ pub struct StuckFacts {
     pub merged_dependency: Option<String>,
     /// The number of a recorded pull request of the task that is open.
     pub open_pr: Option<i64>,
+    /// How the checks of that open pull request stood when the tick last looked.
+    pub open_pr_checks: Option<ChecksState>,
+    /// Whether that open pull request merged cleanly when the tick last looked.
+    pub open_pr_mergeable: Option<Mergeable>,
 }
 
 /// Why a session sits quiet.
@@ -89,6 +94,10 @@ pub enum StuckCause {
     DependencyPr(String),
     /// The pull request of the task this task depended on merged while the session sat quiet.
     DependencyMerged(String),
+    /// A pull request of the task is open and conflicts with its base.
+    PrConflicting(i64),
+    /// A pull request of the task is open and has failing checks.
+    PrChecksFailing(i64),
     /// A pull request of the task is open: its checks and review run.
     PrOpen(i64),
     /// Nothing pending explains it.
@@ -182,6 +191,12 @@ impl StuckCause {
             return Self::DependencyPr(name.clone());
         }
         if let Some(number) = facts.open_pr {
+            if facts.open_pr_mergeable == Some(Mergeable::Conflicting) {
+                return Self::PrConflicting(number);
+            }
+            if facts.open_pr_checks == Some(ChecksState::Failing) {
+                return Self::PrChecksFailing(number);
+            }
             return Self::PrOpen(number);
         }
         Self::NothingPending
@@ -234,6 +249,8 @@ impl StuckCause {
                 | Self::ReviewFinished(_)
                 | Self::ReviewFailed(_)
                 | Self::PrMerged(_)
+                | Self::PrConflicting(_)
+                | Self::PrChecksFailing(_)
                 | Self::NothingPending
         )
     }
@@ -256,6 +273,8 @@ impl StuckCause {
             Self::JobEnded { .. } => "job-ended",
             Self::DependencyPr(_) => "dependency-pr",
             Self::DependencyMerged(_) => "dependency-merged",
+            Self::PrConflicting(_) => "pr-conflicting",
+            Self::PrChecksFailing(_) => "pr-checks-failing",
             Self::PrOpen(_) => "pr-open",
             Self::NothingPending => "nothing-pending",
         }
@@ -324,6 +343,14 @@ impl StuckCause {
                 format!("waits on the pull request of {name}"),
                 format!("wait for {name} to merge, then rebase"),
             ),
+            Self::PrConflicting(number) => (
+                format!("PR #{number} conflicts with its base"),
+                "rebase onto the default branch and push with --force-with-lease".to_owned(),
+            ),
+            Self::PrChecksFailing(number) => (
+                format!("PR #{number} has failing checks"),
+                "read the failing checks with gh pr checks, fix and push".to_owned(),
+            ),
             Self::PrOpen(number) => (
                 format!("PR #{number} is open"),
                 "none: its checks and review run".to_owned(),
@@ -365,6 +392,13 @@ impl StuckCause {
             ),
             Self::DependencyMerged(name) => format!(
                 "{name} merged: rebase onto the default branch (git fetch, git rebase) and push with --force-with-lease"
+            ),
+            Self::PrConflicting(number) => format!(
+                "PR #{number} conflicts with its base: rebase onto the default branch (git fetch, git rebase) \
+                 and push with --force-with-lease"
+            ),
+            Self::PrChecksFailing(number) => format!(
+                "PR #{number} has failing checks: read them with gh pr checks, fix and push"
             ),
             Self::OpenAsk { .. }
             | Self::OwnJob
@@ -855,6 +889,8 @@ mod tests {
             StuckCause::ReviewFinished(1),
             StuckCause::ReviewFailed(1),
             StuckCause::PrMerged(1),
+            StuckCause::PrConflicting(1),
+            StuckCause::PrChecksFailing(1),
             StuckCause::NothingPending,
         ];
         for cause in acting {
@@ -877,5 +913,55 @@ mod tests {
         for cause in silent {
             assert!(!cause.needs_action(), "{cause:?}");
         }
+    }
+
+    fn open_with(checks: Option<ChecksState>, mergeable: Option<Mergeable>) -> StuckCause {
+        cause(&StuckFacts {
+            open_pr: Some(7),
+            open_pr_checks: checks,
+            open_pr_mergeable: mergeable,
+            ..StuckFacts::default()
+        })
+    }
+
+    #[test]
+    fn an_open_pull_request_with_failing_checks_or_a_conflict_names_the_cause() {
+        let failing = open_with(Some(ChecksState::Failing), Some(Mergeable::Mergeable));
+        assert_eq!(failing, StuckCause::PrChecksFailing(7), "failing checks");
+        assert!(!failing.informational(), "actionable");
+        assert_eq!(failing.verdict().cause, "PR #7 has failing checks", "cause");
+        let conflicting = open_with(Some(ChecksState::Failing), Some(Mergeable::Conflicting));
+        assert_eq!(conflicting, StuckCause::PrConflicting(7), "conflict first");
+        assert_eq!(
+            conflicting.verdict().cause,
+            "PR #7 conflicts with its base",
+            "cause"
+        );
+        assert_eq!(
+            open_with(Some(ChecksState::Passing), Some(Mergeable::Mergeable)),
+            StuckCause::PrOpen(7),
+            "healthy"
+        );
+        assert_eq!(
+            open_with(Some(ChecksState::Pending), Some(Mergeable::Unknown)),
+            StuckCause::PrOpen(7),
+            "pending"
+        );
+        assert_eq!(open_with(None, None), StuckCause::PrOpen(7), "unseen");
+    }
+
+    #[test]
+    fn a_failing_pull_request_has_a_nudge_line() {
+        assert_eq!(
+            StuckCause::PrChecksFailing(7).nudge().as_deref(),
+            Some("headwork: PR #7 has failing checks: read them with gh pr checks, fix and push."),
+            "checks"
+        );
+        assert!(
+            StuckCause::PrConflicting(7)
+                .nudge()
+                .is_some_and(|line| line.contains("--force-with-lease")),
+            "conflict"
+        );
     }
 }
