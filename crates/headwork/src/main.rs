@@ -2138,6 +2138,7 @@ fn spawn_command(
     Ok(exit_for(&spawned.pumped))
 }
 
+#[expect(clippy::too_many_lines, reason = "one arm per backlog action")]
 fn backlog_command(
     store: &mut Store,
     ctx: &Ctx<'_>,
@@ -2210,15 +2211,7 @@ fn backlog_command(
             backlog_order_command(store, ctx, ordering, out)?;
         }
         BacklogAction::Refine { apply, json } => {
-            let actor = Identity::from_env().actor();
-            let refined = ctx.with_actor(actor, |env| {
-                headwork::ops::refine::run(store, env, &Gh::default(), apply)
-            })?;
-            if json {
-                json_out(out, &refined)?;
-            } else {
-                out.write_all(refined.text().as_bytes())?;
-            }
+            backlog_refine_command(store, ctx, apply, json, out)?;
         }
         BacklogAction::Retry { id, json } => {
             let actor = Identity::from_env().actor();
@@ -2330,6 +2323,24 @@ fn backlog_output_command(
         }
     }
     Ok(())
+}
+
+fn backlog_refine_command(
+    store: &mut Store,
+    ctx: &Ctx<'_>,
+    apply: bool,
+    json: bool,
+    out: &mut impl Write,
+) -> Result<()> {
+    let actor = Identity::from_env().actor();
+    let refined = ctx.with_actor(actor, |env| {
+        headwork::ops::refine::run(store, env, &Gh::default(), apply)
+    })?;
+    if json {
+        json_out(out, &refined)
+    } else {
+        Ok(out.write_all(refined.text().as_bytes())?)
+    }
 }
 
 fn backlog_list_command(

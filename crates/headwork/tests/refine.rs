@@ -273,6 +273,7 @@ fn a_merged_pull_request_that_names_an_item_is_found_and_an_unreadable_one_is_co
                     close: headwork_core::CloseMode::Silent,
                     review: None,
                     decision: None,
+                    merge: headwork_core::MergeMode::Ask,
                 },
                 brief_path: "briefs/demo-docs.md".to_owned(),
                 depends_on: None,
