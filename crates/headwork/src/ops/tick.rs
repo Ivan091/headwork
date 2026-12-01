@@ -14,7 +14,8 @@ use headwork_adapters::branch_diff::BranchDiff;
 use headwork_adapters::disk::{Disks, large_files, volume_of};
 use headwork_adapters::git::GitHost;
 use headwork_adapters::host::{Choice, Key, SurfaceId, WorkspaceId};
-use headwork_core::backlog::ItemStatus;
+use headwork_core::backlog::{BacklogActor, ItemStatus, MoveVia, Target};
+use headwork_core::config::CrashResume;
 use headwork_core::exit::ExitMode;
 use headwork_core::gate::{GateClass, Owner, lasted_minutes};
 use headwork_core::lifecycle::{CloseCause, CloseFacts, MergeSource, PrEnd};
@@ -23,14 +24,16 @@ use headwork_core::stuck::{ESCALATED_RETELL_S, ReviewView, StuckCause, StuckFact
 use headwork_core::watch::{self, DiskLevel, Limits, MergedSession, Runaway, Stuck};
 use headwork_core::{
     Actor, AskState, FindingId, MachineMode, ProjectName, PullState, SessionState, TaskShape,
-    TaskState, Trigger, UnsettledFallback,
+    TaskState, Trigger, UnsettledFallback, host_timed_out,
 };
+use headwork_store::BacklogMove;
 use headwork_store::{IntegrationPart, SessionClock, SessionRow, Store, Task, TaskId};
 use serde::Serialize;
 
 use super::close::{RemovalMode, finish, removal_status, remove_worktree, surface_present};
 use super::exit::ExitTarget;
 use super::lost::{self, LostCause, RUNNING};
+use super::resume::TaskOutcome;
 use super::rules::{self, fnv1a};
 use super::session_procs;
 use super::spawn::{Pumped, pump};
@@ -40,6 +43,24 @@ use headwork_core::removal::RemovalDecision;
 
 /// Seconds a finding must have stood quiet before a changed actionable cause is told.
 const CAUSE_CHANGE_QUIET_S: u64 = 1800;
+
+/// Seconds a launch failure must stand before the tick retries it, so a host that is only slow can settle.
+const LAUNCH_RETRY_AFTER_S: u64 = 60;
+
+/// Seconds after which a launch failure is too old to retry; older failures are left to the user.
+const LAUNCH_RETRY_UNTIL_S: u64 = 3600;
+
+/// Seconds a task must have been interrupted before the tick resumes it at night.
+const NIGHT_RESUME_SETTLE_S: u64 = 600;
+
+/// Seconds after one night resume of a task during which the tick resumes it no more.
+const NIGHT_RESUME_CAP_S: u64 = 12 * 3600;
+
+/// The event of a launch retry, or of a retry skipped because a pane for the task exists.
+const EVENT_LAUNCH_RETRY: &str = "launch-retry";
+
+/// The event of a night resume of an interrupted task, with its `outcome`.
+const EVENT_NIGHT_RESUME: &str = "night-resume";
 
 /// The topic of the ask about a worktree that cannot be removed.
 pub(super) const WORKTREE_TOPIC: &str = "worktree";
@@ -210,7 +231,9 @@ pub fn tick(store: &mut Store, tick_env: &TickEnv<'_>) -> Result<TickReport> {
     run.stage("rules", Run::rules)?;
     run.stage("trust_prompts", Run::trust_prompts)?;
     run.stage("spawn_timeouts", Run::spawn_timeouts)?;
+    run.stage("launch_retries", Run::launch_retries)?;
     run.stage("lost_sessions", Run::lost_sessions)?;
+    run.stage("night_resumes", Run::night_resumes)?;
     run.stage("orphan_panes", Run::orphan_panes)?;
     run.stage("titles", |run| run.titles())?;
     run.stage("pull_requests", Run::pull_requests)?;
@@ -975,6 +998,192 @@ impl<'b> Run<'_, 'b> {
             let name = self.name(id)?;
             self.tell_orchestrator(format!(
                 "the tick failed {name}: its session did not start within {age} s."
+            ))?;
+        }
+        Ok(())
+    }
+
+    /// A task whose first launch failed on a host timeout may have had its pane opened all the same, so it is put back in
+    /// the queue once, after `LAUNCH_RETRY_AFTER_S`, when no pane for it exists. A pane that exists counts as the attempt
+    /// and is told to the orchestrator. Resumes (`state_before_park` set) and failures older than `LAUNCH_RETRY_UNTIL_S`
+    /// are left alone.
+    fn launch_retries(&mut self) -> Result<()> {
+        if !self.report.host_up {
+            return Ok(());
+        }
+        for id in self.store.tasks_in(TaskState::Failed)? {
+            let task = self.store.task(id)?;
+            if task.state_before_park.is_some()
+                || self
+                    .store
+                    .seconds_since_event(id, EVENT_LAUNCH_RETRY)?
+                    .is_some()
+            {
+                continue;
+            }
+            let Some(failure) = self.store.launch_failure(id)? else {
+                continue;
+            };
+            if !host_timed_out(&failure.error)
+                || !(LAUNCH_RETRY_AFTER_S..=LAUNCH_RETRY_UNTIL_S).contains(&failure.failed_age_s)
+            {
+                continue;
+            }
+            let actor = self.actor();
+            let name = task.name.to_string();
+            if self.pane_exists(&task)? {
+                self.store.append_event(
+                    actor,
+                    Some(id),
+                    None,
+                    EVENT_LAUNCH_RETRY,
+                    &serde_json::json!({ "skipped": "pane exists", "error": failure.error }),
+                )?;
+                self.applied(
+                    FindingId::LaunchRetry,
+                    Some(id),
+                    serde_json::json!({ "skipped": "pane exists" }),
+                )?;
+                self.tell_orchestrator(format!(
+                    "a pane for {name} exists though its launch timed out on the host; the tick did not retry it, \
+                     someone should look."
+                ))?;
+                continue;
+            }
+            self.store.end_task_sessions(id, actor)?;
+            if self
+                .store
+                .transition(id, &Trigger::RetryLaunch, actor)
+                .is_err()
+            {
+                continue;
+            }
+            self.relink_lost_items(id)?;
+            self.store.append_event(
+                actor,
+                Some(id),
+                None,
+                EVENT_LAUNCH_RETRY,
+                &serde_json::json!({ "after_s": failure.failed_age_s, "error": failure.error }),
+            )?;
+            self.applied(
+                FindingId::LaunchRetry,
+                Some(id),
+                serde_json::json!({ "after_s": failure.failed_age_s }),
+            )?;
+            self.tell_orchestrator(format!(
+                "the tick retried the launch of {name} after a host timeout."
+            ))?;
+        }
+        Ok(())
+    }
+
+    /// Moves the items the task's failure blocked as `task_lost` back to in progress, linked to the task again, so a
+    /// retried launch does not leave its item open for a second task.
+    fn relink_lost_items(&mut self, id: TaskId) -> Result<()> {
+        let mut moved = false;
+        for lost in self.store.items_lost_since(0)? {
+            if lost.old_task != Some(id) {
+                continue;
+            }
+            let request = BacklogMove {
+                link: Some(id),
+                ..BacklogMove::new(
+                    Target::InProgress,
+                    BacklogActor::Headwork,
+                    self.actor(),
+                    true,
+                )
+                .with_via(MoveVia::Spawn)
+            };
+            match self.store.move_backlog_item(lost.item, &request) {
+                Ok(_) => moved = true,
+                Err(error) => self.error(
+                    &format!("launch-retry-relink:{}", lost.item),
+                    Some(id),
+                    &format!("backlog item {} was not relinked: {error}", lost.item),
+                )?,
+            }
+        }
+        if moved {
+            drop(super::backlog::export_after(self.store, self.env()));
+        }
+        Ok(())
+    }
+
+    /// Whether the host holds a pane of the task: its newest session's surface, or any running pane with the task's label.
+    fn pane_exists(&self, task: &Task) -> Result<bool> {
+        if let Some(session) = self.store.session_of(task.id)?
+            && let Some(surface) = session.host_surface.as_deref()
+        {
+            let workspace = session
+                .host_workspace
+                .as_deref()
+                .filter(|_| !task.shape.is_part())
+                .map(|w| WorkspaceId(w.to_owned()));
+            if surface_present(
+                self.env().host,
+                workspace.as_ref(),
+                &SurfaceId(surface.to_owned()),
+            )? {
+                return Ok(true);
+            }
+        }
+        let label = super::label(task);
+        Ok(self
+            .env()
+            .host
+            .panes()?
+            .iter()
+            .any(|pane| pane.running && pane.label == label))
+    }
+
+    /// At night, with the machine in normal mode, an interrupted task is resumed once per night as a crash resume does,
+    /// so a session lost overnight does not wait for the user. Leads and plain tasks come before parts; a part whose lead
+    /// is not back is skipped without a trace and tried again on a later tick.
+    fn night_resumes(&mut self) -> Result<()> {
+        if !self.report.host_up
+            || self.store.machine_mode()? != MachineMode::Normal
+            || self.env().config.machine.resume_after_crash == CrashResume::Never
+            || !super::night::status(self.store, self.env().config)?.active
+        {
+            return Ok(());
+        }
+        let mut tasks = Vec::new();
+        for id in self.store.tasks_by_age(TaskState::Interrupted)? {
+            tasks.push(self.store.task(id)?);
+        }
+        tasks.sort_by_key(|task| task.shape.parent().map(|lead| (lead, task.id)));
+        for task in tasks {
+            let id = task.id;
+            let settled = self
+                .store
+                .seconds_since_transition_to(id, TaskState::Interrupted)?
+                .is_none_or(|age| age >= NIGHT_RESUME_SETTLE_S);
+            let capped = self
+                .store
+                .seconds_since_event(id, EVENT_NIGHT_RESUME)?
+                .is_some_and(|age| age < NIGHT_RESUME_CAP_S);
+            if !settled || capped {
+                continue;
+            }
+            if self.store.slot_refusal(self.env().config, id)?.is_some() {
+                continue;
+            }
+            let resumed = super::resume::resume_interrupted(self.store, self.env(), &task)?;
+            let word = match &resumed.outcome {
+                TaskOutcome::Skipped { .. } => continue,
+                TaskOutcome::Fresh { .. } => "resumed",
+                TaskOutcome::Failed { .. } => "failed to resume",
+                TaskOutcome::Dropped { .. } => "dropped",
+            };
+            let detail = serde_json::to_value(&resumed.outcome)?;
+            self.store
+                .append_event(self.actor(), Some(id), None, EVENT_NIGHT_RESUME, &detail)?;
+            self.applied(FindingId::NightResume, Some(id), detail)?;
+            self.tell_orchestrator(format!(
+                "the tick {word} {} during the night after its session was lost.",
+                resumed.name
             ))?;
         }
         Ok(())

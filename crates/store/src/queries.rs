@@ -681,6 +681,29 @@ impl Store {
         }
     }
 
+    /// The refusal the start guard would give the task for lack of room, if any: no free worker slot, a full overflow, the
+    /// project or part cap, or a busy main-only kind. Dependencies and other gates are not looked at.
+    ///
+    /// # Errors
+    ///
+    /// Returns a read error.
+    pub fn slot_refusal(&self, config: &Config, id: TaskId) -> Result<Option<Refusal>, StoreError> {
+        Ok(
+            headwork_core::lifecycle::check_start(&self.start_facts(config, id)?)
+                .err()
+                .filter(|refusal| {
+                    matches!(
+                        refusal,
+                        Refusal::NoFreeSlot { .. }
+                            | Refusal::OverflowFull { .. }
+                            | Refusal::ProjectCapReached { .. }
+                            | Refusal::PartCapReached { .. }
+                            | Refusal::MainOnlyKindBusy
+                    )
+                }),
+        )
+    }
+
     fn start_facts(&self, config: &Config, id: TaskId) -> Result<StartFacts, StoreError> {
         let task = load_task(&self.conn, id)?;
         let live = live_tasks(&self.conn)?;

@@ -393,44 +393,68 @@ fn restore_tasks(
     let mut tasks = Vec::new();
     let mut notes = Vec::new();
     for (task, crash) in to_resume(store)? {
-        if let Some(item) = ended_item(store, &task)? {
-            match drop_ended(store, env, &task, item) {
-                Ok(dropped) => {
-                    tasks.push(dropped);
-                    continue;
-                }
-                Err(note) => notes.push(note),
-            }
-        }
-        if let Some(reason) = waiting_for_lead(store, &task)? {
-            tasks.push(ResumedTask {
-                name: task.name.to_string(),
-                outcome: TaskOutcome::Skipped { reason },
-                open_question: None,
-            });
-            continue;
-        }
-        if crash && opts.logon && env.config.machine.resume_after_crash != CrashResume::Always {
-            tasks.push(ResumedTask {
-                name: task.name.to_string(),
-                outcome: TaskOutcome::Skipped {
-                    reason: match env.config.machine.resume_after_crash {
-                        CrashResume::Ask => {
-                            "interrupted by a crash; the orchestrator asks whether to resume it"
-                                .to_owned()
-                        }
-                        CrashResume::Never | CrashResume::Always => {
-                            "interrupted by a crash; resume_after_crash is never".to_owned()
-                        }
-                    },
-                },
-                open_question: None,
-            });
-            continue;
-        }
-        tasks.push(resume_task(store, env, opts, &task, crash)?);
+        tasks.push(restore_one(store, env, opts, &task, crash, &mut notes)?);
     }
     Ok((tasks, notes))
+}
+
+/// The outcome for one parked or interrupted task; a refused drop of an ended item adds its note and the task resumes.
+fn restore_one(
+    store: &mut Store,
+    env: &Env<'_>,
+    opts: &ResumeOptions,
+    task: &Task,
+    crash: bool,
+    notes: &mut Vec<String>,
+) -> Result<ResumedTask> {
+    if let Some(item) = ended_item(store, task)? {
+        match drop_ended(store, env, task, item) {
+            Ok(dropped) => return Ok(dropped),
+            Err(note) => notes.push(note),
+        }
+    }
+    if let Some(reason) = waiting_for_lead(store, task)? {
+        return Ok(ResumedTask {
+            name: task.name.to_string(),
+            outcome: TaskOutcome::Skipped { reason },
+            open_question: None,
+        });
+    }
+    if crash && opts.logon && env.config.machine.resume_after_crash != CrashResume::Always {
+        return Ok(ResumedTask {
+            name: task.name.to_string(),
+            outcome: TaskOutcome::Skipped {
+                reason: match env.config.machine.resume_after_crash {
+                    CrashResume::Ask => {
+                        "interrupted by a crash; the orchestrator asks whether to resume it"
+                            .to_owned()
+                    }
+                    CrashResume::Never | CrashResume::Always => {
+                        "interrupted by a crash; resume_after_crash is never".to_owned()
+                    }
+                },
+            },
+            open_question: None,
+        });
+    }
+    resume_task(store, env, opts, task, crash)
+}
+
+/// Brings one interrupted task back as a crash resume does.
+///
+/// It runs outside a whole-machine resume: the task is dropped when its backlog items ended, skipped while its lead is not
+/// back, else a new session starts from its brief and recap. The tick's night recovery uses it.
+///
+/// # Errors
+///
+/// Fails when the store fails; a pane that cannot be opened is reported as `failed`.
+pub fn resume_interrupted(store: &mut Store, env: &Env<'_>, task: &Task) -> Result<ResumedTask> {
+    let opts = ResumeOptions {
+        logon: false,
+        wait_for_host: Duration::ZERO,
+        claude_dir: env.home.claude_dir().to_path_buf(),
+    };
+    restore_one(store, env, &opts, task, true, &mut Vec::new())
 }
 
 /// The parked tasks, then the interrupted ones (`true`), each oldest first, with every part moved behind the leads

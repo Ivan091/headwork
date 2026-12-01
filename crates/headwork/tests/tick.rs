@@ -7642,3 +7642,320 @@ fn a_name_skips_an_item_a_live_task_holds_and_an_epic_and_still_finishes_the_res
     let read = events.iter().find(|e| e.kind == "pr-names-read").unwrap();
     assert_eq!(read.data["closed"], serde_json::json!([plain]), "{read:?}");
 }
+
+const HOST_TIMEOUT: &str = "`list-workspaces` failed: workspace.list timed out: wmux sent no reply. The command may still have completed.";
+
+fn sql_for(w: &World, statement: &str) {
+    db(w).execute(statement, []).unwrap();
+}
+
+fn fail_launch(w: &mut World, task: &Task, error: &str, age_s: u32) {
+    w.store
+        .append_event(
+            Actor::Tick,
+            Some(task.id),
+            None,
+            "launch-error",
+            &serde_json::json!({ "error": error }),
+        )
+        .unwrap();
+    w.store
+        .transition(task.id, &Trigger::LaunchFailed, Actor::Tick)
+        .unwrap();
+    sql_for(
+        w,
+        &format!(
+            "UPDATE events SET at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-{age_s} seconds') WHERE task_id = {} AND
+             (type = 'launch-error' OR (type = 'transition' AND json_extract(data, '$.to') = 'failed'))",
+            task.id.0
+        ),
+    );
+}
+
+fn close_pane(w: &World, task: &Task) {
+    let session = w.store.session_of(task.id).unwrap().unwrap();
+    w.host
+        .close_surface(&SurfaceId(session.host_surface.unwrap()))
+        .unwrap();
+}
+
+fn failed_launch(w: &mut World, slug: &str, error: &str, age_s: u32) -> Task {
+    let task = spawn_task(w, slug);
+    close_pane(w, &task);
+    fail_launch(w, &task, error, age_s);
+    task
+}
+
+fn retried(report: &TickReport) -> bool {
+    rules(report).contains(&(FindingId::LaunchRetry, Status::Applied))
+}
+
+#[test]
+fn a_launch_that_timed_out_on_the_host_is_retried_after_sixty_seconds() {
+    let mut w = world();
+    let task = failed_launch(&mut w, "sand", HOST_TIMEOUT, 30);
+    let report = run_tick(&mut w);
+    assert_eq!(state(&w, &task), TaskState::Failed, "too soon");
+    assert!(!retried(&report), "{:?}", report.lines);
+    assert_eq!(count(&w, "launch-retry"), 0, "nothing logged");
+    sql_for(
+        &w,
+        "UPDATE events SET at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-61 seconds')
+         WHERE type = 'launch-error' OR (type = 'transition' AND json_extract(data, '$.to') = 'failed')",
+    );
+    let report = run_tick(&mut w);
+    assert!(retried(&report), "{:?}", report.lines);
+    assert_eq!(count(&w, "launch-retry"), 1, "logged once");
+    assert_ne!(
+        state(&w, &task),
+        TaskState::Failed,
+        "queued, then started by the same tick"
+    );
+    assert_eq!(report.started.len(), 1, "{:?}", report.started);
+    let notices = UpdateState::load(&w.home).notices;
+    assert!(
+        notices
+            .iter()
+            .any(|n| n.text.contains("retried the launch of demo-sand")),
+        "{notices:?}"
+    );
+}
+
+#[test]
+fn a_launch_is_retried_only_once() {
+    let mut w = world();
+    let task = failed_launch(&mut w, "sand", HOST_TIMEOUT, 90);
+    run_tick(&mut w);
+    assert_ne!(state(&w, &task), TaskState::Failed, "retried");
+    close_pane(&w, &task);
+    fail_launch(&mut w, &task, HOST_TIMEOUT, 90);
+    let report = run_tick(&mut w);
+    assert_eq!(state(&w, &task), TaskState::Failed, "left failed");
+    assert!(!retried(&report), "{:?}", report.lines);
+    assert_eq!(count(&w, "launch-retry"), 1, "one attempt ever");
+}
+
+#[test]
+fn a_launch_that_failed_another_way_is_not_retried() {
+    let mut w = world();
+    let task = failed_launch(&mut w, "sand", "the folder is gone", 90);
+    let report = run_tick(&mut w);
+    assert_eq!(state(&w, &task), TaskState::Failed, "left failed");
+    assert!(!retried(&report), "{:?}", report.lines);
+}
+
+#[test]
+fn a_launch_failure_older_than_an_hour_is_left_alone() {
+    let mut w = world();
+    let task = failed_launch(&mut w, "sand", HOST_TIMEOUT, 3700);
+    let report = run_tick(&mut w);
+    assert_eq!(state(&w, &task), TaskState::Failed, "too old");
+    assert!(!retried(&report), "{:?}", report.lines);
+}
+
+#[test]
+fn a_failed_resume_is_not_retried() {
+    let mut w = world();
+    let task = failed_launch(&mut w, "sand", HOST_TIMEOUT, 90);
+    sql_for(
+        &w,
+        &format!(
+            "UPDATE tasks SET state_before_park = 'working' WHERE id = {}",
+            task.id.0
+        ),
+    );
+    let report = run_tick(&mut w);
+    assert_eq!(
+        state(&w, &task),
+        TaskState::Failed,
+        "a resume would lose its recap"
+    );
+    assert!(!retried(&report), "{:?}", report.lines);
+}
+
+#[test]
+fn a_launch_is_not_retried_while_a_pane_for_the_task_exists() {
+    let mut w = world();
+    let task = spawn_task(&mut w, "sand");
+    fail_launch(&mut w, &task, HOST_TIMEOUT, 90);
+    let report = run_tick(&mut w);
+    assert_eq!(state(&w, &task), TaskState::Failed, "left failed");
+    assert!(
+        retried(&report),
+        "the skipped attempt is told: {:?}",
+        report.lines
+    );
+    let events = w
+        .store
+        .events(EventFilter {
+            task: Some(task.id),
+            limit: 1000,
+        })
+        .unwrap();
+    let skipped = events.iter().find(|e| e.kind == "launch-retry").unwrap();
+    assert_eq!(skipped.data["skipped"], "pane exists", "{skipped:?}");
+    run_tick(&mut w);
+    assert_eq!(count(&w, "launch-retry"), 1, "counted as the one attempt");
+    let notices = UpdateState::load(&w.home).notices;
+    assert!(
+        notices
+            .iter()
+            .any(|n| n.text.contains("a pane for demo-sand exists")),
+        "{notices:?}"
+    );
+}
+
+fn lost_task(w: &mut World, slug: &str) -> Task {
+    let (task, _) = working(w, slug);
+    close_pane(w, &task);
+    run_tick(w);
+    assert_eq!(state(w, &task), TaskState::Interrupted, "interrupted");
+    task
+}
+
+fn interrupted_for(w: &World, task: &Task, seconds: u32) {
+    sql_for(
+        w,
+        &format!(
+            "UPDATE events SET at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-{seconds} seconds') WHERE task_id = {} AND
+             type = 'transition' AND json_extract(data, '$.to') = 'interrupted'",
+            task.id.0
+        ),
+    );
+}
+
+fn night_on(w: &World) {
+    w.store
+        .set_night_switch(headwork_core::night::NightSwitch::On, 7)
+        .unwrap();
+}
+
+#[test]
+fn a_task_lost_at_night_is_resumed_once_per_night() {
+    let mut w = world();
+    night_on(&w);
+    let task = lost_task(&mut w, "sand");
+    assert_eq!(count(&w, "night-resume"), 0, "settling for ten minutes");
+    interrupted_for(&w, &task, 700);
+    let report = run_tick(&mut w);
+    assert_eq!(state(&w, &task), TaskState::Spawning, "resumed");
+    assert_eq!(count(&w, "night-resume"), 1, "logged");
+    assert!(
+        rules(&report).contains(&(FindingId::NightResume, Status::Applied)),
+        "{:?}",
+        report.lines
+    );
+    let notices = UpdateState::load(&w.home).notices;
+    assert!(
+        notices.iter().any(|n| n.text.contains("demo-sand")),
+        "{notices:?}"
+    );
+    let child = sleeper();
+    let pid = child.id();
+    w.children.push(child);
+    let current = w.store.task(task.id).unwrap();
+    start(&mut w, &current, pid, pid);
+    close_pane(&w, &task);
+    run_tick(&mut w);
+    assert_eq!(state(&w, &task), TaskState::Interrupted, "lost again");
+    interrupted_for(&w, &task, 700);
+    run_tick(&mut w);
+    assert_eq!(state(&w, &task), TaskState::Interrupted, "once per night");
+    assert_eq!(count(&w, "night-resume"), 1, "no second resume");
+}
+
+#[test]
+fn a_task_lost_by_day_waits_for_the_user() {
+    let mut w = world();
+    w.store
+        .set_night_switch(headwork_core::night::NightSwitch::Off, 7)
+        .unwrap();
+    let task = lost_task(&mut w, "sand");
+    interrupted_for(&w, &task, 700);
+    run_tick(&mut w);
+    assert_eq!(state(&w, &task), TaskState::Interrupted, "not at night");
+    assert_eq!(count(&w, "night-resume"), 0);
+}
+
+#[test]
+fn a_lost_task_is_not_resumed_while_the_machine_parks_or_is_parked() {
+    for mode in [MachineMode::Parking, MachineMode::Parked] {
+        let mut w = world();
+        night_on(&w);
+        let task = lost_task(&mut w, "sand");
+        interrupted_for(&w, &task, 700);
+        w.store.set_machine_mode(mode, Actor::User).unwrap();
+        run_tick(&mut w);
+        assert_eq!(state(&w, &task), TaskState::Interrupted, "{mode:?}");
+        assert_eq!(count(&w, "night-resume"), 0, "{mode:?}");
+    }
+}
+
+#[test]
+fn a_lost_task_is_not_resumed_when_resume_after_crash_is_never() {
+    let mut w = world();
+    w.config.machine.resume_after_crash = headwork_core::config::CrashResume::Never;
+    night_on(&w);
+    let task = lost_task(&mut w, "sand");
+    interrupted_for(&w, &task, 700);
+    run_tick(&mut w);
+    assert_eq!(state(&w, &task), TaskState::Interrupted, "never");
+    assert_eq!(count(&w, "night-resume"), 0);
+}
+
+#[test]
+fn a_retried_launch_takes_its_backlog_item_back_linked_to_the_task() {
+    let mut w = world();
+    let ids = add_demo_items(&mut w, &["Sand"]);
+    let task = spawn_task(&mut w, "sand");
+    let claim = headwork_store::BacklogMove {
+        link: Some(task.id),
+        ..headwork_store::BacklogMove::new(
+            headwork_core::backlog::Target::InProgress,
+            headwork_core::backlog::BacklogActor::Orchestrator,
+            Actor::Orchestrator,
+            true,
+        )
+        .with_via(headwork_core::backlog::MoveVia::Spawn)
+    };
+    w.store.move_backlog_item(ids[0], &claim).unwrap();
+    close_pane(&w, &task);
+    fail_launch(&mut w, &task, HOST_TIMEOUT, 90);
+    let blocked = w.store.backlog_item(ids[0]).unwrap();
+    assert!(
+        matches!(
+            blocked.draft.status,
+            headwork_core::backlog::BacklogStatus::Blocked(_)
+        ),
+        "{blocked:?}"
+    );
+    assert!(blocked.task.is_none(), "unlinked by the failure");
+    run_tick(&mut w);
+    let item = w.store.backlog_item(ids[0]).unwrap();
+    assert_eq!(
+        item.draft.status,
+        headwork_core::backlog::BacklogStatus::InProgress,
+        "{item:?}"
+    );
+    assert_eq!(item.task.map(|t| t.id), Some(task.id.0), "linked again");
+}
+
+#[test]
+fn a_lost_task_waits_at_night_while_every_slot_is_taken() {
+    let mut w = world_with(false, 1);
+    night_on(&w);
+    let task = lost_task(&mut w, "sand");
+    interrupted_for(&w, &task, 700);
+    let (other, _) = working(&mut w, "other");
+    run_tick(&mut w);
+    assert_eq!(state(&w, &task), TaskState::Interrupted, "no free slot");
+    assert_eq!(count(&w, "night-resume"), 0, "and nothing is logged");
+    w.store.drop_task(other.id, Actor::User).unwrap();
+    run_tick(&mut w);
+    assert_eq!(
+        state(&w, &task),
+        TaskState::Spawning,
+        "resumed once a slot is free"
+    );
+    assert_eq!(count(&w, "night-resume"), 1);
+}

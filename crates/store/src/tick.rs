@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 
-use headwork_core::{Actor, AskKind, AskState, FindingId};
+use headwork_core::{Actor, AskKind, AskState, FindingId, TaskState};
 use rusqlite::{OptionalExtension, params};
 use serde::Serialize;
 
@@ -52,6 +52,15 @@ pub struct SessionClock {
     pub tool_in_flight: bool,
     /// The rules version it last received.
     pub rules_seen: i64,
+}
+
+/// Why a task's launch failed and how long ago it failed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct LaunchFailure {
+    /// The text of the `launch-error` event the failing transition followed.
+    pub error: String,
+    /// Seconds since the task moved to `failed`.
+    pub failed_age_s: u64,
 }
 
 /// An ask that waits on the user.
@@ -288,6 +297,55 @@ impl Store {
             .query_row(&sql, params![task.0], |row| row.get(0))
             .optional()?;
         age.map_or_else(|| self.task_age_s(task), |age| Ok(seconds(age)))
+    }
+
+    /// Seconds since the task's newest transition into `state`, or none when it never made one.
+    ///
+    /// # Errors
+    ///
+    /// Returns a read error.
+    pub fn seconds_since_transition_to(
+        &self,
+        task: TaskId,
+        state: TaskState,
+    ) -> Result<Option<u64>, StoreError> {
+        let sql = format!(
+            "SELECT {} FROM events WHERE task_id = ?1 AND type = 'transition'
+             AND json_extract(data, '$.to') = ?2 ORDER BY id DESC LIMIT 1",
+            age_of("at")
+        );
+        let age: Option<i64> = self
+            .conn
+            .query_row(&sql, params![task.0, state.as_str()], |row| row.get(0))
+            .optional()?;
+        Ok(age.map(seconds))
+    }
+
+    /// The `launch-error` that caused the task's newest move to `failed`: the error logged right before that transition,
+    /// with no other transition between. None when the task failed another way (a spawn timeout) or never failed.
+    ///
+    /// # Errors
+    ///
+    /// Returns a read error.
+    pub fn launch_failure(&self, task: TaskId) -> Result<Option<LaunchFailure>, StoreError> {
+        let sql = format!(
+            "SELECT json_extract(l.data, '$.error'), {}
+             FROM events f JOIN events l ON l.task_id = f.task_id AND l.type = 'launch-error' AND l.id < f.id
+             WHERE f.id = (SELECT MAX(id) FROM events WHERE task_id = ?1 AND type = 'transition'
+                           AND json_extract(data, '$.to') = 'failed')
+               AND NOT EXISTS (SELECT 1 FROM events t WHERE t.task_id = f.task_id AND t.type = 'transition'
+                               AND t.id > l.id AND t.id < f.id)
+             ORDER BY l.id DESC LIMIT 1",
+            age_of("f.at")
+        );
+        let found: Option<(Option<String>, i64)> = self
+            .conn
+            .query_row(&sql, params![task.0], |row| Ok((row.get(0)?, row.get(1)?)))
+            .optional()?;
+        Ok(found.map(|(error, age)| LaunchFailure {
+            error: error.unwrap_or_default(),
+            failed_age_s: seconds(age),
+        }))
     }
 
     /// Whether the user answered the task's `Close` ask "keep it open" after the newest go (or without any go).

@@ -9,7 +9,9 @@ use headwork_core::lifecycle::{
     CleanupFacts, CloseCause, CloseFacts, CloseGo, Dependency, FableGate, FinishFacts, MergePolicy,
     MergeSource, ParkedFacts, PrEnd, SessionFacts, SlotClaim, StartFacts, WorktreeEnd,
 };
-use headwork_core::{MachineMode, PartSlots, Refusal, TaskSnapshot, TaskState, Trigger, apply};
+use headwork_core::{
+    MachineMode, PartSlots, Refusal, TaskSnapshot, TaskState, Trigger, apply, host_timed_out,
+};
 use proptest::prelude::*;
 
 use TaskState as S;
@@ -80,6 +82,7 @@ fn passing_triggers() -> Vec<Trigger> {
         Trigger::SessionStarted(LIVE),
         Trigger::SpawnTimedOut,
         Trigger::LaunchFailed,
+        Trigger::RetryLaunch,
         Trigger::AskOpened,
         Trigger::AskAnswered,
         Trigger::ReviewOpened { repo_allowed: true },
@@ -111,6 +114,7 @@ const TABLE: &[(&str, TaskState, TaskState)] = &[
     ("session-started", S::Spawning, S::Working),
     ("spawn-timed-out", S::Spawning, S::Failed),
     ("launch-failed", S::Spawning, S::Failed),
+    ("retry-launch", S::Failed, S::Queued),
     ("ask-opened", S::Working, S::NeedsUser),
     ("ask-answered", S::NeedsUser, S::Working),
     ("ask-opened", S::InReview, S::InReview),
@@ -852,6 +856,7 @@ fn trigger() -> impl Strategy<Value = Trigger> {
         }),
         Just(Trigger::SpawnTimedOut),
         Just(Trigger::LaunchFailed),
+        Just(Trigger::RetryLaunch),
         Just(Trigger::ForceClose),
         Just(Trigger::AskOpened),
         Just(Trigger::AskAnswered),
@@ -984,6 +989,7 @@ fn guard_held(task: TaskSnapshot, trigger: &Trigger) -> bool {
         }
         Trigger::SpawnTimedOut
         | Trigger::LaunchFailed
+        | Trigger::RetryLaunch
         | Trigger::ForceClose
         | Trigger::AskOpened
         | Trigger::AskAnswered
@@ -1026,7 +1032,7 @@ proptest! {
             }
             if current.state_before_park.is_some() {
                 prop_assert!(
-                    parked_like || matches!(current.state, S::Spawning | S::Failed),
+                    parked_like || matches!(current.state, S::Spawning | S::Failed | S::Queued),
                     "state_before_park lingers in {}",
                     current.state
                 );
@@ -1161,5 +1167,34 @@ fn only_a_part_of_kind_review_claims_a_review_slot() {
             expected,
             "{kind} {shape:?}"
         );
+    }
+}
+
+#[test]
+fn a_failed_launch_goes_back_to_the_queue_keeping_its_park_marker() {
+    let failed = TaskSnapshot {
+        state: S::Failed,
+        state_before_park: Some(S::Working),
+        keep: false,
+    };
+    let step = apply(&failed, &Trigger::RetryLaunch).unwrap();
+    assert_eq!(step.to, S::Queued);
+    assert_eq!(step.state_before_park, Some(S::Working));
+}
+
+#[test]
+fn host_timeouts_are_told_from_other_launch_errors() {
+    let cases = [
+        (
+            "`list-workspaces` failed: Error: workspace.list timed out after 30000ms – wmux accepted the request but sent no reply. \
+             The command may still have completed.",
+            true,
+        ),
+        ("`wmux` did not finish within 30 s: list-workspaces", true),
+        ("`claude` exited with code 1", false),
+        ("", false),
+    ];
+    for (error, expected) in cases {
+        assert_eq!(host_timed_out(error), expected, "{error}");
     }
 }

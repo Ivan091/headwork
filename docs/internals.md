@@ -27,6 +27,16 @@ does). Events: `exit-asked` (`attempt`, `step`, `mode`), `exit-ignored`, `exit-u
 that finds the claim held waits up to two minutes for that finisher and reports how it ended. A closed task's waiting
 asks are superseded, at close and by the tick. A running task whose session ended or whose launcher is gone
 becomes `interrupted` through `ops/lost.rs`, called by the `SessionEnd` hook, `board` and the tick alike.
+Two recoveries need no user (`docs/decisions/2026-11-30-launch-retry-and-night-resume.md`). Tick stage `launch_retries`: a task that
+failed at its first start on a host timeout (its newest `launch-error`, the one right before the move to `failed`, reads "may still
+have completed" or "did not finish within", `headwork_core::host_timed_out`) and has stood failed between 60 s and 1 h is put back in
+the queue once (trigger `retry-launch`, `failed` to `queued`, event `launch-retry`, finding `launch-retry`, a notice), unless a pane
+for it exists (its session's surface or a running pane labelled `<project>/<slug>`): then it stays failed, the `launch-retry` event
+says `"skipped": "pane exists"`, and the notice asks someone to look. A failed resume (`state_before_park` set) is never retried.
+Tick stage `night_resumes`: while night is active, the machine is in normal mode, the host answers and `[machine] resume_after_crash`
+is not `never`, an `interrupted` task that has been so for 10 minutes is resumed as a crash resume does (`ops::resume::resume_interrupted`),
+leads and plain tasks before parts, at most once per 12 h (event `night-resume` with the `outcome`, finding `night-resume`, a notice);
+a part whose lead is not back is skipped and leaves no event.
 A task may deliver in several pull requests: close and the tick find them through one lookup (`ops/prs.rs`: recorded
 URLs, the stored branch, the branch checked out), a later pull request takes a `merged` task back to `in_review`, and
 `finish` takes a close claim (`<home>/closing/<id>.lock`) so two finishers never run one close; `headwork clean` deletes the lock files of closed tasks that no finisher holds
