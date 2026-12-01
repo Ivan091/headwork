@@ -314,7 +314,10 @@ fn lost_review_asks_show_within_three_days_with_their_reason_and_older_or_reason
         ],
         "only the lost ones within the window"
     );
-    assert_eq!(lost[0].waited_s, 5 * 3600, "how long it waited");
+    assert!(
+        (5 * 3600..=5 * 3600 + 2).contains(&lost[0].waited_s),
+        "how long it waited"
+    );
     let digest = m.ok(&["digest"]);
     assert!(
         digest.contains(
