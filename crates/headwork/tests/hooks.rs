@@ -2779,6 +2779,10 @@ fn a_lead_may_not_finish_while_a_part_is_not_closed() {
     );
     let (is_error, text) = w.tool(identity.clone(), "done", &json!({ "summary": "built" }));
     assert!(is_error && text.contains("lead-close-unasked"), "{text}");
+    assert!(
+        text.contains("Close it (Recommended)"),
+        "the refusal names the ask: {text}"
+    );
     give_close_go(&mut w, "Close it (Recommended)");
     let mut server = w.server(identity);
     let message = json!({
