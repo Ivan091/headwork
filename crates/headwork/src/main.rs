@@ -727,6 +727,26 @@ enum BacklogAction {
         #[arg(long)]
         json: bool,
     },
+    /// Relate two items with a note line on each: `--see-also` (both name each other) or `--duplicate-of` (the first repeats the
+    /// second). Nothing else changes; a note already there is not added twice.
+    Relate {
+        /// The item that gets the first note.
+        id: i64,
+        /// The other item.
+        #[arg(
+            long,
+            value_name = "ID",
+            conflicts_with = "duplicate_of",
+            required_unless_present = "duplicate_of"
+        )]
+        see_also: Option<i64>,
+        /// The item this one repeats.
+        #[arg(long, value_name = "ID")]
+        duplicate_of: Option<i64>,
+        /// Print JSON instead of text.
+        #[arg(long)]
+        json: bool,
+    },
     /// Mark an item no live task works on done, today.
     Done {
         /// The item's id.
@@ -2089,7 +2109,9 @@ fn backlog_command(
                 return Ok(ExitCode::FAILURE);
             }
         }
-        ordering @ (BacklogAction::Depend { .. } | BacklogAction::Undepend { .. }) => {
+        ordering @ (BacklogAction::Depend { .. }
+        | BacklogAction::Undepend { .. }
+        | BacklogAction::Relate { .. }) => {
             backlog_order_command(store, ctx, ordering, out)?;
         }
         BacklogAction::Retry { id, json } => {
@@ -2271,6 +2293,7 @@ fn backlog_change_command(
         BacklogAction::List(_)
         | BacklogAction::Depend { .. }
         | BacklogAction::Undepend { .. }
+        | BacklogAction::Relate { .. }
         | BacklogAction::Analyze { .. }
         | BacklogAction::Retry { .. }
         | BacklogAction::Import { .. }
@@ -2300,6 +2323,22 @@ fn backlog_order_command(
         }
         BacklogAction::Undepend { id, on, json } => {
             (act(&mut |env| list::undepend(store, env, id, on))?, json)
+        }
+        BacklogAction::Relate {
+            id,
+            see_also,
+            duplicate_of,
+            json,
+        } => {
+            let (other, relation) = match (see_also, duplicate_of) {
+                (Some(other), None) => (other, headwork_core::backlog::Relation::SeeAlso),
+                (None, Some(other)) => (other, headwork_core::backlog::Relation::DuplicateOf),
+                _ => bail!("give one of --see-also and --duplicate-of"),
+            };
+            (
+                act(&mut |env| list::relate(store, env, id, other, relation))?,
+                json,
+            )
         }
         BacklogAction::List(_)
         | BacklogAction::Add { .. }

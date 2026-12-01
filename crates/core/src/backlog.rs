@@ -17,6 +17,7 @@ mod deps;
 mod epic;
 mod integration;
 mod named;
+mod relation;
 mod resume;
 mod status;
 
@@ -44,6 +45,7 @@ pub use integration::{
     integration_text, merge_hold,
 };
 pub use named::named_items;
+pub use relation::{Relation, with_relation_note};
 pub use resume::{
     BackInProgress, BacklogSection, LinkedState, MAX_RESPAWNS, NotRespawned, Respawned,
     ResumeAction, ResumeFacts, ResumeStanding, RetryFacts, RetryRefusal, StillBlocked,

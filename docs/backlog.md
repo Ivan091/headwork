@@ -129,6 +129,7 @@ headwork backlog cancel <id> [--reason R]
 headwork backlog done <id> [--note N]
 headwork backlog reopen <id>
 headwork backlog retry <id>          # the dashboard's Retry: respawn an item blocked task_lost or partial (section 15)
+headwork backlog relate <id> --see-also <id> | --duplicate-of <id>   # a note line on each item (section 18)
 headwork backlog edit <id> [--text T] [--project P] [--section S|none] [--owner O] [--not-before D|none] [--due D|none] [--append T] [--night on|off] [--parent EPIC | --no-parent]
 headwork backlog integrate <epic>   # ship the finished stages of an integration epic, the rest to a follow-up epic (section 16)
 headwork backlog import [--file P] [--dry-run] [--json]
@@ -145,7 +146,7 @@ as an import reads a line (date groups become the fields, a `For you:` prefix th
 refuse what is left with the reason; the store refuses it too.
 
 The orchestrator has `backlog_list` (with `status`), `backlog_add`, `backlog_analyze`, `backlog_later`, `backlog_start`, `backlog_block`, `backlog_unblock`,
-`backlog_cancel` (its `reason` is required), `backlog_done`, `backlog_reopen`, `backlog_retry` (the respawn of a lost item) and `backlog_edit` with the same filters and
+`backlog_relate`, `backlog_cancel` (its `reason` is required), `backlog_done`, `backlog_reopen`, `backlog_retry` (the respawn of a lost item) and `backlog_edit` with the same filters and
 fields; each returns the item lines and the export outcome. Workers have none of them, except an explorer (a task of kind `explore`, not a part):
 it has `backlog_list` and a narrow `backlog_add` that adds only what the user picked in its `Backlog` ask (`backlog-unasked`
 otherwise), logs `backlog-added` with its task and appends ` Source: <report>, task <name>` (`docs/decisions/2026-11-27-explore-kind.md`).
@@ -1218,3 +1219,18 @@ for the Retry. A move that clears a set flag says so with `night_cleared: true` 
   `night-error`; a pass that stops early because the machine is not `normal` or night is off proves nothing and logs none.
   The tick stage `night`, right after `epics` and with its own `tick-error` key, keeps the standing finding `night-error`
   (notice `the night runner fails: <error>`) while the newest of the two is a `night-error`.
+
+## 18. Refinement edits: project, parent, related items
+
+Three edits a backlog refinement needs (backlog #318, epic #315), none of which needs a store migration.
+
+- **Parent.** `backlog edit <id> --parent <epic>` and `--no-parent` (section 16).
+- **Project.** `backlog edit <id> --project P` (`backlog_edit` with `project`) moves an item to another project. It is refused
+  for an item whose live task runs in the old project and for an epic that has an epic branch (the branch belongs to its
+  project). An epic's children may be in other projects, so moving a child or an epic does not touch the rest.
+- **Related items.** `backlog relate <id> --see-also <other>` (MCP `backlog_relate` with `to` and `relation` `see-also`) writes
+  `See also #<other>` on `<id>` and `See also #<id>` on `<other>`; `--duplicate-of <other>` (`relation` `duplicate`) writes
+  `Duplicate of #<other>` on `<id>` and `Duplicated by #<id>` on `<other>`. The links are note lines, so they show in the
+  export and the item's notes and need no table; a line an item already holds is not added twice, and each changed item logs
+  `backlog-edited`. A duplicate is not cancelled or merged by the link: cancel it with `backlog cancel`. The orchestrator only;
+  a worker is refused.
