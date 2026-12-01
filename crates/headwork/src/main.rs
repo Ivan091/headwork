@@ -900,6 +900,17 @@ enum BacklogAction {
         #[arg(long)]
         json: bool,
     },
+    /// List the open items that need cleanup, by kind: delivered but open, superseded, a date or a wait only in the text, a done
+    /// dependency with its own condition, stale, one source with no epic, wrong project. `--apply` makes the safe kinds alone (a
+    /// date in the text into `not_before`, a wait in the text into a block) and logs each as `backlog-refined`.
+    Refine {
+        /// Make the safe changes.
+        #[arg(long)]
+        apply: bool,
+        /// Print JSON instead of text.
+        #[arg(long)]
+        json: bool,
+    },
     /// Take a done or cancelled item back to the backlog.
     Reopen {
         /// The item's id.
@@ -2198,6 +2209,17 @@ fn backlog_command(
         | BacklogAction::Relate { .. }) => {
             backlog_order_command(store, ctx, ordering, out)?;
         }
+        BacklogAction::Refine { apply, json } => {
+            let actor = Identity::from_env().actor();
+            let refined = ctx.with_actor(actor, |env| {
+                headwork::ops::refine::run(store, env, &Gh::default(), apply)
+            })?;
+            if json {
+                json_out(out, &refined)?;
+            } else {
+                out.write_all(refined.text().as_bytes())?;
+            }
+        }
         BacklogAction::Retry { id, json } => {
             let actor = Identity::from_env().actor();
             let retried = ctx.with_actor(actor, |env| {
@@ -2453,6 +2475,7 @@ fn backlog_change_command(
         BacklogAction::List(_)
         | BacklogAction::Show { .. }
         | BacklogAction::Output { .. }
+        | BacklogAction::Refine { .. }
         | BacklogAction::Depend { .. }
         | BacklogAction::Undepend { .. }
         | BacklogAction::Relate { .. }
@@ -2505,6 +2528,7 @@ fn backlog_order_command(
         BacklogAction::List(_)
         | BacklogAction::Show { .. }
         | BacklogAction::Output { .. }
+        | BacklogAction::Refine { .. }
         | BacklogAction::Add { .. }
         | BacklogAction::Done { .. }
         | BacklogAction::Start { .. }

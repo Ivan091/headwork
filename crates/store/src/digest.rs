@@ -32,6 +32,15 @@ pub const CLOSED_FOR_YOU_HOURS: u32 = 24;
 /// How long a `merged for you` line stays in the digest, in hours.
 pub const MERGED_FOR_YOU_HOURS: u32 = 24;
 
+/// The event of one change `backlog refine --apply` made (`item`, `kind`, `summary`).
+pub const EVENT_BACKLOG_REFINED: &str = "backlog-refined";
+
+/// The event of one `backlog refine --apply` run, with or without changes; the tick runs it once a day.
+pub const EVENT_REFINE_RAN: &str = "backlog-refine-ran";
+
+/// Hours an item refined for the user stays in the digest.
+pub const REFINED_FOR_YOU_HOURS: u32 = 24;
+
 const AGE: &str = "CAST(strftime('%s', 'now') AS INTEGER) - CAST(strftime('%s', ";
 
 fn age_of(column: &str) -> String {
@@ -411,6 +420,82 @@ impl Store {
             }
         }
         Ok(merged)
+    }
+
+    /// The changes `backlog refine --apply` made in the last [`REFINED_FOR_YOU_HOURS`] hours, oldest first, one line each:
+    /// `#<item>: <summary>`.
+    ///
+    /// # Errors
+    ///
+    /// Returns a read error.
+    pub fn digest_refined(&self) -> Result<Vec<String>, StoreError> {
+        let mut statement = self.conn.prepare(
+            "SELECT data FROM events
+             WHERE type = ?1 AND CAST(strftime('%s', 'now') AS INTEGER) - CAST(strftime('%s', at) AS INTEGER) < ?2
+             ORDER BY id",
+        )?;
+        let rows = statement.query_map(
+            params![
+                EVENT_BACKLOG_REFINED,
+                i64::from(REFINED_FOR_YOU_HOURS) * 3600
+            ],
+            |row| row.get::<_, String>(0),
+        )?;
+        let mut lines = Vec::new();
+        for row in rows {
+            let value: serde_json::Value = serde_json::from_str(&row?).unwrap_or_default();
+            let item = value.get("item").and_then(serde_json::Value::as_i64);
+            let summary = value.get("summary").and_then(serde_json::Value::as_str);
+            if let (Some(item), Some(summary)) = (item, summary) {
+                lines.push(format!("#{item}: {summary}"));
+            }
+        }
+        Ok(lines)
+    }
+
+    /// Whether `backlog refine --apply` already changed `item` for `kind`, so a change the user undid is not made again.
+    ///
+    /// # Errors
+    ///
+    /// Returns a read error.
+    pub fn refined_before(&self, item: i64, kind: &str) -> Result<bool, StoreError> {
+        Ok(self.conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM events WHERE type = ?1
+                            AND json_extract(data, '$.item') = ?2 AND json_extract(data, '$.kind') = ?3)",
+            params![EVENT_BACKLOG_REFINED, item, kind],
+            |row| row.get(0),
+        )?)
+    }
+
+    /// Whether the daily `backlog refine --apply` is due: the local hour is `hour` or later and no
+    /// [`EVENT_REFINE_RAN`] event carries today's local date.
+    ///
+    /// # Errors
+    ///
+    /// Returns a read error.
+    pub fn refine_due(&self, hour: u8) -> Result<bool, StoreError> {
+        Ok(self.conn.query_row(
+            "SELECT CAST(strftime('%H', 'now', 'localtime') AS INTEGER) >= ?1
+                AND NOT EXISTS (SELECT 1 FROM events WHERE type = ?2
+                                AND date(at, 'localtime') = date('now', 'localtime'))",
+            params![hour, EVENT_REFINE_RAN],
+            |row| row.get(0),
+        )?)
+    }
+
+    /// The newest `limit` merged pull requests with the task each belongs to, newest first.
+    ///
+    /// # Errors
+    ///
+    /// Returns a read error.
+    pub fn merged_prs(&self, limit: u32) -> Result<Vec<(String, crate::TaskId)>, StoreError> {
+        let mut statement = self.conn.prepare(
+            "SELECT url, task_id FROM prs WHERE state = 'merged' ORDER BY id DESC LIMIT ?1",
+        )?;
+        let rows = statement.query_map(params![limit], |row| {
+            Ok((row.get::<_, String>(0)?, crate::TaskId(row.get(1)?)))
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
     }
 
     /// Whether the daily push is due: the local hour is `hour` or later and no `digest-pushed` event carries today's
