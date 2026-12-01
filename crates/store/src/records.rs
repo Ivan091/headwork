@@ -5,8 +5,8 @@ use std::fmt;
 use headwork_core::process::{ProcessIdentity, RecordedPid};
 use headwork_core::review::Level;
 use headwork_core::{
-    Actor, AskKind, AskState, ChecksState, CloseMode, Effort, MachineMode, MergeMode, Mergeable, Model,
-    PermissionMode, PlaceKind, ProjectName, ReviewDecision, SessionState, Slug, TaskName,
+    Actor, AskKind, AskState, ChecksState, CloseMode, Effort, MachineMode, MergeMode, Mergeable,
+    Model, PermissionMode, PlaceKind, ProjectName, ReviewDecision, SessionState, Slug, TaskName,
     TaskShape, TaskSnapshot, TaskState,
 };
 use serde::{Serialize, Serializer};

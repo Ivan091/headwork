@@ -1416,6 +1416,7 @@ fn ticket_store(m: &Machine) -> (Store, i64) {
                         close: headwork_core::CloseMode::Silent,
                         review: None,
                         decision: None,
+                        merge: headwork_core::MergeMode::Ask,
                     },
                     brief_path: format!("briefs/me-sim-{slug}.md"),
                     depends_on: None,
