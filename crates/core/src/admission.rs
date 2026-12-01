@@ -5,7 +5,7 @@ use crate::flags::FlagDecision;
 use crate::names::{ProjectName, Slug};
 use crate::review::Level;
 use crate::user_go::quoted_list;
-use crate::vocabulary::{CloseMode, Effort, MachineMode, Model};
+use crate::vocabulary::{CloseMode, Effort, MachineMode, MergeMode, Model};
 
 /// A request for a new task.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -30,6 +30,8 @@ pub struct TaskRequest {
     pub review: Option<Level>,
     /// How `close` and `review` were chosen, when the spawn named either.
     pub decision: Option<FlagDecision>,
+    /// Whether the task's worker merges its own pull request once the review passed and the gate is green.
+    pub merge: MergeMode,
 }
 
 /// A request that passed the guard, with the values it resolved.

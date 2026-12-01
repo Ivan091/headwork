@@ -5,13 +5,15 @@ use std::collections::BTreeMap;
 
 use headwork_core::FindingId;
 use headwork_core::digest::{
-    AskFact, ClosedFact, DecidedFact, FindingFact, LostFact, MorningFact, NoteFact, PrFact,
+    AskFact, ClosedFact, DecidedFact, FindingFact, LostFact, MergedFact, MorningFact, NoteFact,
+    PrFact,
 };
 use headwork_core::kanban::MorningReview;
 use headwork_core::stuck::StuckVerdict;
 use rusqlite::params;
 
 use crate::hooks::{EVENT_ASK_SUPERSEDED, SupersedeReason};
+use crate::tick::EVENT_PR_STATE;
 use crate::{Store, StoreError};
 
 /// The event that records a disputed finding the tick settled with `[reviews] unsettled_fallback`; its data is a
@@ -26,6 +28,9 @@ pub const EVENT_AUTO_CLOSED: &str = "auto-closed";
 
 /// Hours a task closed for the user stays in the digest.
 pub const CLOSED_FOR_YOU_HOURS: u32 = 24;
+
+/// How long a `merged for you` line stays in the digest, in hours.
+pub const MERGED_FOR_YOU_HOURS: u32 = 24;
 
 const AGE: &str = "CAST(strftime('%s', 'now') AS INTEGER) - CAST(strftime('%s', ";
 
@@ -373,6 +378,39 @@ impl Store {
             closed.push(ClosedFact { task, urls });
         }
         Ok(closed)
+    }
+
+    /// The pull requests tasks with `merge: auto` merged in the last [`MERGED_FOR_YOU_HOURS`] hours, read from the
+    /// `pr-state` events that moved a pull request to `merged` while the task was on `auto` (the event's `merge`): one
+    /// fact per task, oldest first, its URLs in event order.
+    ///
+    /// # Errors
+    ///
+    /// Returns a read error.
+    pub fn digest_merged(&self) -> Result<Vec<MergedFact>, StoreError> {
+        let mut statement = self.conn.prepare(
+            "SELECT t.project || '-' || t.slug, json_extract(e.data, '$.url') FROM events e JOIN tasks t ON t.id = e.task_id
+             WHERE e.type = ?1 AND json_valid(e.data) AND json_extract(e.data, '$.merge') = 'auto'
+               AND json_extract(e.data, '$.to') = 'merged' AND json_type(e.data, '$.url') = 'text'
+               AND CAST(strftime('%s', 'now') AS INTEGER) - CAST(strftime('%s', e.at) AS INTEGER) < ?2
+             ORDER BY e.id",
+        )?;
+        let rows = statement.query_map(
+            params![EVENT_PR_STATE, i64::from(MERGED_FOR_YOU_HOURS) * 3600],
+            |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+        )?;
+        let mut merged: Vec<MergedFact> = Vec::new();
+        for row in rows {
+            let (task, url) = row?;
+            match merged.iter_mut().find(|fact| fact.task == task) {
+                Some(fact) => fact.urls.push(url),
+                None => merged.push(MergedFact {
+                    task,
+                    urls: vec![url],
+                }),
+            }
+        }
+        Ok(merged)
     }
 
     /// Whether the daily push is due: the local hour is `hour` or later and no `digest-pushed` event carries today's

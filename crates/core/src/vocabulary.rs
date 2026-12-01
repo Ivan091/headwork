@@ -166,6 +166,26 @@ impl CloseMode {
 }
 
 text_enum!(
+    /// Whether a task's worker merges its own pull request once the review passed and the gate is green.
+    MergeMode, "merge mode" {
+        /// The worker raises the `Review` ask and the user merges (the default).
+        Ask => "ask",
+        /// The worker merges its own pull request without the `Review` ask.
+        Auto => "auto",
+    }
+);
+
+#[expect(
+    clippy::derivable_impls,
+    reason = "text_enum! declares the derives and cannot mark a default variant"
+)]
+impl Default for MergeMode {
+    fn default() -> Self {
+        Self::Ask
+    }
+}
+
+text_enum!(
     /// The machine-wide mode (design section 6).
     MachineMode, "machine mode" {
         /// Everything runs.

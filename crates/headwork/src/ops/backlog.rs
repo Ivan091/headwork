@@ -1285,6 +1285,7 @@ fn analyze_one(
         close: CloseMode::default_for(EXPLORE_KIND),
         review: None,
         decision: None,
+        merge: headwork_core::MergeMode::Ask,
     };
     let spawned = spawn_with_brief(
         store,

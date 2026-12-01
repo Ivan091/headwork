@@ -51,8 +51,8 @@ use headwork_adapters::release::Curl;
 use headwork_core::guard::{ToolCall, check_tool};
 use headwork_core::watch::Limits;
 use headwork_core::{
-    Actor, CloseMode, Config, Decision, Effort, FindingId, Model, PermissionMode, Platform,
-    ProjectName, Role, Slug, TaskRequest,
+    Actor, CloseMode, Config, Decision, Effort, FindingId, MergeMode, Model, PermissionMode,
+    Platform, ProjectName, Role, Slug, TaskRequest,
 };
 use headwork_store::{AskId, EventFilter, Store, TaskId};
 
@@ -1207,10 +1207,14 @@ struct SpawnArgs {
     /// The review planned for the task, started at its first pull request or `done`: 0 none, 1 light, 2 standard, 3 strict.
     #[arg(long, value_name = "N", value_parser = clap::value_parser!(u8).range(0..=3))]
     review: Option<u8>,
-    /// Who chose `--close` and `--review`: `user` when the user's own words did, `judged` when the rules' table did.
+    /// Whether the worker merges its own pull request once the review passed and the gate is green: `ask` (the default) or
+    /// `auto` (needs `--review 1` or `2` and no `--allow-ask`).
+    #[arg(long)]
+    merge: Option<MergeMode>,
+    /// Who chose `--close`, `--review` and `--merge`: `user` when the user's own words did, `judged` when the rules' table did.
     #[arg(long, value_name = "WHO")]
     decided_by: Option<String>,
-    /// A one-line reason; required when `--close` or `--review` was judged.
+    /// A one-line reason; required when `--close`, `--review` or `--merge` was judged.
     #[arg(long)]
     reason: Option<String>,
     /// Start only after this task is merged.
@@ -2062,6 +2066,12 @@ fn spawn_command(
         &kind,
         args.close,
         args.review,
+        args.merge,
+        headwork::ops::flags::MergeFacts::of_spawn(
+            ctx.config,
+            &ProjectName::new(args.project.clone())?,
+            !args.allow_ask.is_empty(),
+        ),
         args.decided_by.as_deref(),
         args.reason.as_deref(),
     )?;
@@ -2078,6 +2088,7 @@ fn spawn_command(
             close: flags.close,
             review: flags.review,
             decision: flags.decision,
+            merge: flags.merge,
         },
         brief: &args.brief,
         depends_on,

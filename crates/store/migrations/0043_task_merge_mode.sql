@@ -1,0 +1,1 @@
+ALTER TABLE tasks ADD COLUMN merge_mode TEXT NOT NULL DEFAULT 'ask';

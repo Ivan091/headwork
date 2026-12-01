@@ -297,6 +297,78 @@ fn spawn_rejects_an_unknown_effort() {
 }
 
 #[test]
+fn spawn_with_review_and_merge_auto_stores_the_mode_and_logs_it() {
+    let home = tempfile::tempdir().unwrap();
+    let config = fixture("config.toml").replace(
+        "[machine]",
+        "[machine]
+host_bin = \"S:/no-such-host/wmux.js\"",
+    );
+    std::fs::write(home.path().join("config.toml"), config).unwrap();
+    std::fs::write(
+        home.path().join("brief.md"),
+        "# Task
+
+Do it.
+",
+    )
+    .unwrap();
+    let brief = home.path().join("brief.md").display().to_string();
+    let refused = headwork(
+        home.path(),
+        &[
+            "spawn",
+            "me-sim",
+            "no-review",
+            &brief,
+            "--merge",
+            "auto",
+            "--decided-by",
+            "user",
+        ],
+    );
+    assert!(!refused.status.success(), "auto needs a planned review");
+    assert!(
+        stderr(&refused).contains("planned review"),
+        "{}",
+        stderr(&refused)
+    );
+    let output = headwork(
+        home.path(),
+        &[
+            "spawn",
+            "me-sim",
+            "merging",
+            &brief,
+            "--review",
+            "2",
+            "--merge",
+            "auto",
+            "--decided-by",
+            "user",
+        ],
+    );
+    assert!(
+        stdout(&output).contains("me-sim-merging"),
+        "the task exists although its pane cannot open here: {}",
+        stdout(&output)
+    );
+    let store = headwork_store::Store::open(&home.path().join("state.db")).unwrap();
+    let task = store.find_task("me-sim-merging").unwrap().unwrap();
+    assert_eq!(task.merge, headwork_core::MergeMode::Auto);
+    let created = store
+        .events(headwork_store::EventFilter {
+            task: Some(task.id),
+            limit: 50,
+        })
+        .unwrap()
+        .into_iter()
+        .find(|event| event.kind == "task-created")
+        .unwrap();
+    assert_eq!(created.data["merge"], "auto", "{}", created.data);
+}
+
+#[test]
 fn root_is_a_hidden_alias_of_orchestrator() {
     let home = tempfile::tempdir().unwrap();
     let help = stdout(&headwork(home.path(), &["--help"]));
@@ -757,6 +829,7 @@ fn mcp_missing_needs_a_known_session_and_records_a_failed_probe_on_its_task() {
                     close: CloseMode::Confirm,
                     review: None,
                     decision: None,
+                    merge: headwork_core::MergeMode::Ask,
                 },
                 brief_path: home.path().join("brief.md").display().to_string(),
                 depends_on: None,
@@ -861,6 +934,7 @@ mod wait {
                 close: CloseMode::Confirm,
                 review: None,
                 decision: None,
+                merge: headwork_core::MergeMode::Ask,
             },
             brief_path: format!("briefs/{slug}.md"),
             depends_on: None,

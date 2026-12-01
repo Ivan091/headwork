@@ -185,6 +185,7 @@ fn workers_split_panes_and_take_them_away_in_the_real_host() {
                 close: headwork_core::CloseMode::Confirm,
                 review: None,
                 decision: None,
+                merge: headwork_core::MergeMode::Ask,
             },
             brief: &brief,
             depends_on: None,
@@ -337,6 +338,7 @@ fn open_two(layout: &str) -> Vec<(String, Shape)> {
                 close: headwork_core::CloseMode::Confirm,
                 review: None,
                 decision: None,
+                merge: headwork_core::MergeMode::Ask,
             },
             brief: &brief,
             depends_on: None,
@@ -487,6 +489,7 @@ fn a_lead_gets_a_workspace_and_its_part_a_tab_in_the_real_cmux() {
         close: headwork_core::CloseMode::Confirm,
         review: None,
         decision: None,
+        merge: headwork_core::MergeMode::Ask,
     };
     let (lead, _) = spawn(
         &mut store,

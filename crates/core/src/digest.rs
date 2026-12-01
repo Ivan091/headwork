@@ -115,6 +115,15 @@ pub struct ClosedFact {
     pub urls: Vec<String>,
 }
 
+/// A task that merges its own pull requests (`merge: auto`) and had some merged.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MergedFact {
+    /// The task's name.
+    pub task: String,
+    /// Its merged pull requests, in the order they merged.
+    pub urls: Vec<String>,
+}
+
 /// A tick finding that stands.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FindingFact {
@@ -189,6 +198,8 @@ pub struct Facts {
     pub decided: Vec<DecidedFact>,
     /// The tasks closed for the user, which the digest tells once and drops after a day.
     pub closed: Vec<ClosedFact>,
+    /// The pull requests merged for the user by tasks with `merge: auto`, told once and dropped after a day.
+    pub merged: Vec<MergedFact>,
     /// Hours a finding must stand before it is listed.
     pub finding_hours: u32,
 }
@@ -580,6 +591,12 @@ pub fn build(facts: &Facts) -> Digest {
             shorten(&item.draft.text, TEXT_LIMIT)
         )
     }));
+    lines.extend(
+        facts
+            .merged
+            .iter()
+            .map(|merged| format!("merged for you {}: {}", merged.task, merged.urls.join(" "))),
+    );
     lines.extend(facts.closed.iter().map(|closed| {
         format!(
             "closed for you {}: {}",
@@ -761,6 +778,7 @@ mod tests {
             findings: Vec::new(),
             decided: Vec::new(),
             closed: Vec::new(),
+            merged: Vec::new(),
             finding_hours: 3,
         }
     }
@@ -1201,6 +1219,29 @@ mod tests {
                 "closed for you demo-b: no pull request",
             ],
             "closed lines come last"
+        );
+    }
+
+    #[test]
+    fn merged_tasks_show_right_before_the_closed_ones() {
+        let mut facts = facts();
+        facts.merged = vec![MergedFact {
+            task: "demo-m".into(),
+            urls: vec![
+                "https://example.test/pull/2".into(),
+                "https://example.test/pull/3".into(),
+            ],
+        }];
+        facts.closed = vec![ClosedFact {
+            task: "demo-a".into(),
+            urls: Vec::new(),
+        }];
+        assert_eq!(
+            build(&facts).lines,
+            [
+                "merged for you demo-m: https://example.test/pull/2 https://example.test/pull/3",
+                "closed for you demo-a: no pull request",
+            ]
         );
     }
 

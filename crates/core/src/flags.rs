@@ -3,8 +3,9 @@
 
 use std::fmt;
 
+use crate::lifecycle::MergePolicy;
 use crate::review::Level;
-use crate::vocabulary::CloseMode;
+use crate::vocabulary::{CloseMode, MergeMode};
 
 /// Who set a task's flags.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
@@ -88,6 +89,51 @@ pub fn check_decision(
     }))
 }
 
+/// Why `merge: auto` was refused for a task.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum MergeRefusal {
+    /// No review is planned, so nothing vets the merge.
+    #[error("`merge: auto` needs a planned review of level 1 or 2")]
+    NoReview,
+    /// Level-3 work keeps the `Review` ask.
+    #[error("level-3 work (security, concurrency, publishing, ledger) keeps the `Review` ask")]
+    LevelThree,
+    /// A task with allowed asks keeps the `Review` ask.
+    #[error(
+        "a task with `allow_ask` commands (publishing, uploads, releases) keeps the `Review` ask"
+    )]
+    AllowAsks,
+    /// The project's pull requests are merged by a person.
+    #[error("the project's merges are the human's (`merge = \"human\"`)")]
+    HumanPolicy,
+}
+
+/// Checks that a task may merge its own pull request: `auto` needs a project that lets the delivery command merge, a
+/// review of level 1 or 2 (planned, or the newest not cancelled) and no allowed asks.
+///
+/// # Errors
+///
+/// Returns the [`MergeRefusal`] for the first rule `auto` breaks; `ask` always passes.
+pub const fn check_merge(
+    merge: MergeMode,
+    policy: MergePolicy,
+    review: Option<Level>,
+    allow_asks: bool,
+) -> Result<(), MergeRefusal> {
+    if matches!(merge, MergeMode::Ask) {
+        return Ok(());
+    }
+    if matches!(policy, MergePolicy::Human) {
+        return Err(MergeRefusal::HumanPolicy);
+    }
+    match review {
+        None => Err(MergeRefusal::NoReview),
+        Some(Level::Strict) => Err(MergeRefusal::LevelThree),
+        Some(_) if allow_asks => Err(MergeRefusal::AllowAsks),
+        Some(_) => Ok(()),
+    }
+}
+
 /// A review level as a spawn argument: `0` is none.
 ///
 /// # Errors
@@ -147,6 +193,10 @@ pub enum FlagPrompt {
     Auto,
     /// `no review`.
     NoReview,
+    /// `merge auto`.
+    MergeAuto,
+    /// `merge ask`.
+    MergeAsk,
 }
 
 impl FlagPrompt {
@@ -158,6 +208,18 @@ impl FlagPrompt {
             Self::Confirm => "confirm",
             Self::Auto => "auto",
             Self::NoReview => "no review",
+            Self::MergeAuto => "merge auto",
+            Self::MergeAsk => "merge ask",
+        }
+    }
+
+    /// The merge mode the prompt sets, if it sets one.
+    #[must_use]
+    pub const fn merge(self) -> Option<MergeMode> {
+        match self {
+            Self::MergeAuto => Some(MergeMode::Auto),
+            Self::MergeAsk => Some(MergeMode::Ask),
+            Self::Silent | Self::Confirm | Self::Auto | Self::NoReview => None,
         }
     }
 
@@ -168,7 +230,7 @@ impl FlagPrompt {
             Self::Silent => Some(CloseMode::Silent),
             Self::Confirm => Some(CloseMode::Confirm),
             Self::Auto => Some(CloseMode::AutoWhenClean),
-            Self::NoReview => None,
+            Self::NoReview | Self::MergeAuto | Self::MergeAsk => None,
         }
     }
 }
@@ -186,6 +248,8 @@ pub fn parse_flag_prompt(prompt: &str) -> Option<FlagPrompt> {
         "confirm" => Some(FlagPrompt::Confirm),
         "auto" => Some(FlagPrompt::Auto),
         "no review" => Some(FlagPrompt::NoReview),
+        "merge auto" => Some(FlagPrompt::MergeAuto),
+        "merge ask" => Some(FlagPrompt::MergeAsk),
         _ => None,
     }
 }
@@ -317,6 +381,9 @@ mod tests {
             ("CONFIRM!", Some(FlagPrompt::Confirm)),
             ("no review", Some(FlagPrompt::NoReview)),
             ("No Review!.", Some(FlagPrompt::NoReview)),
+            ("merge auto", Some(FlagPrompt::MergeAuto)),
+            (" Merge Ask. ", Some(FlagPrompt::MergeAsk)),
+            ("merge  auto", None),
             ("make it silent", None),
             ("silent please", None),
             ("no  review", None),
@@ -327,5 +394,61 @@ mod tests {
         }
         assert_eq!(FlagPrompt::Silent.close(), Some(CloseMode::Silent));
         assert_eq!(FlagPrompt::NoReview.close(), None);
+        assert_eq!(FlagPrompt::MergeAuto.close(), None);
+        assert_eq!(FlagPrompt::MergeAuto.merge(), Some(MergeMode::Auto));
+        assert_eq!(FlagPrompt::MergeAsk.merge(), Some(MergeMode::Ask));
+        assert_eq!(FlagPrompt::Silent.merge(), None);
+    }
+
+    #[test]
+    fn merge_auto_needs_a_vetted_plain_task() {
+        use MergeMode::{Ask, Auto};
+        use MergePolicy::{Deliver, Human};
+        let table = [
+            (Ask, Deliver, None, true, Ok(())),
+            (Ask, Human, Some(Level::Strict), true, Ok(())),
+            (Auto, Deliver, None, false, Err(MergeRefusal::NoReview)),
+            (
+                Auto,
+                Deliver,
+                Some(Level::Strict),
+                false,
+                Err(MergeRefusal::LevelThree),
+            ),
+            (
+                Auto,
+                Deliver,
+                Some(Level::Light),
+                true,
+                Err(MergeRefusal::AllowAsks),
+            ),
+            (
+                Auto,
+                Deliver,
+                Some(Level::Standard),
+                true,
+                Err(MergeRefusal::AllowAsks),
+            ),
+            (Auto, Deliver, Some(Level::Light), false, Ok(())),
+            (Auto, Deliver, Some(Level::Standard), false, Ok(())),
+            (
+                Auto,
+                Human,
+                Some(Level::Standard),
+                false,
+                Err(MergeRefusal::HumanPolicy),
+            ),
+            (Auto, Human, None, true, Err(MergeRefusal::HumanPolicy)),
+        ];
+        for (merge, policy, review, allow_asks, want) in table {
+            assert_eq!(
+                check_merge(merge, policy, review, allow_asks),
+                want,
+                "{merge} {policy:?} {review:?} {allow_asks}"
+            );
+        }
+        assert_eq!(MergeMode::default(), Ask);
+        assert_eq!("auto".parse(), Ok(Auto));
+        assert!("maybe".parse::<MergeMode>().is_err());
     }
 }

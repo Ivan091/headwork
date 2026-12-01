@@ -3,10 +3,67 @@
 use std::path::Path;
 
 use anyhow::{Result, anyhow, bail};
-use headwork_core::flags::{check_decision, planned_review, review_from_number};
+use headwork_core::flags::{check_decision, check_merge, planned_review, review_from_number};
+use headwork_core::lifecycle::MergePolicy;
 use headwork_core::review::Level;
-use headwork_core::{Actor, CloseMode, Config, DecidedBy, FlagDecision, PlanMoment, PlannedReview};
-use headwork_store::{ReviewError, Store, Task};
+use headwork_core::{
+    Actor, CloseMode, Config, DecidedBy, FlagDecision, MergeMode, MergeRefusal, PlanMoment,
+    PlannedReview, ProjectName,
+};
+use headwork_store::{EVENT_ALLOW_ASK, ReviewError, Store, Task};
+
+/// The facts about a spawn, besides its review, that decide whether `merge: auto` may stand.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MergeFacts {
+    /// Who merges the project's pull requests.
+    pub policy: MergePolicy,
+    /// Whether the task has `allow_ask` commands.
+    pub allow_asks: bool,
+}
+
+impl MergeFacts {
+    /// The facts of a spawn in `project` with or without allow-asks; a project the config does not know delivers.
+    #[must_use]
+    pub fn of_spawn(config: &Config, project: &ProjectName, allow_asks: bool) -> Self {
+        Self {
+            policy: project_policy(config, project),
+            allow_asks,
+        }
+    }
+}
+
+fn project_policy(config: &Config, project: &ProjectName) -> MergePolicy {
+    config
+        .project(project)
+        .map_or(MergePolicy::Deliver, |project| project.merge)
+}
+
+/// Why `mode` may not stand on the task now, from the facts a spawn checks.
+///
+/// The review is the task's planned one, else its newest review that is not cancelled; the asks are whether it has an
+/// `allow-ask` event; the policy is its project's.
+///
+/// # Errors
+///
+/// Fails when the store does.
+pub fn merge_refusal(
+    store: &Store,
+    config: &Config,
+    task: &Task,
+    mode: MergeMode,
+) -> Result<Option<MergeRefusal>> {
+    let review = match task.review_plan {
+        Some(level) => Some(level),
+        None => store.newest_review_level(task.id)?,
+    };
+    let facts = MergeFacts {
+        policy: project_policy(config, task.project()),
+        allow_asks: store
+            .seconds_since_event(task.id, EVENT_ALLOW_ASK)?
+            .is_some(),
+    };
+    Ok(check_merge(mode, facts.policy, review, facts.allow_asks).err())
+}
 
 /// What a spawn's flag arguments resolved to.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -15,19 +72,24 @@ pub struct SpawnFlags {
     pub close: CloseMode,
     /// The planned review; none for level 0 or when absent.
     pub review: Option<Level>,
-    /// How the flags were chosen, when the spawn named `close` or `review`.
+    /// How the flags were chosen, when the spawn named `close`, `review` or `merge`.
     pub decision: Option<FlagDecision>,
+    /// The merge mode: the one named, else `ask`.
+    pub merge: MergeMode,
 }
 
 /// Resolves and checks the flag arguments of a spawn.
 ///
 /// # Errors
 ///
-/// Fails when `review` is above 3, `decided_by` is not `user` or `judged`, or a judged choice has no reason.
+/// Fails when `review` is above 3, `decided_by` is not `user` or `judged`, a judged choice has no reason, or `merge: auto`
+/// is refused for the resolved review plan, the allowed asks or the project's merge policy.
 pub fn resolve(
     kind: &str,
     close: Option<CloseMode>,
     review: Option<u8>,
+    merge: Option<MergeMode>,
+    facts: MergeFacts,
     decided_by: Option<&str>,
     reason: Option<&str>,
 ) -> Result<SpawnFlags> {
@@ -43,8 +105,15 @@ pub fn resolve(
         },
         None => None,
     };
-    let decision = check_decision(close.is_some() || review.is_some(), decided_by, reason)?;
+    let decision = check_decision(
+        close.is_some() || review.is_some() || merge.is_some(),
+        decided_by,
+        reason,
+    )?;
+    let merge = merge.unwrap_or_default();
+    check_merge(merge, facts.policy, planned, facts.allow_asks)?;
     Ok(SpawnFlags {
+        merge,
         close: close.unwrap_or_else(|| CloseMode::default_for(kind)),
         review: planned,
         decision,
@@ -164,32 +233,107 @@ pub fn start_planned(
 mod tests {
     use super::*;
 
+    const PLAIN: MergeFacts = MergeFacts {
+        policy: MergePolicy::Deliver,
+        allow_asks: false,
+    };
+    const WITH_ASKS: MergeFacts = MergeFacts {
+        policy: MergePolicy::Deliver,
+        allow_asks: true,
+    };
+    const HUMAN: MergeFacts = MergeFacts {
+        policy: MergePolicy::Human,
+        allow_asks: false,
+    };
+
     #[test]
     fn nothing_named_keeps_the_kind_default() {
-        let flags = resolve("silent", None, None, None, None).unwrap();
+        let flags = resolve("silent", None, None, None, PLAIN, None, None).unwrap();
         assert_eq!(flags.close, CloseMode::Silent);
         assert_eq!(flags.review, None);
         assert_eq!(flags.decision, None);
         assert_eq!(
-            resolve("task", None, None, None, None).unwrap().close,
+            resolve("task", None, None, None, PLAIN, None, None)
+                .unwrap()
+                .close,
             CloseMode::AutoWhenClean
         );
     }
 
     #[test]
     fn an_explicit_close_beats_the_kind() {
-        let flags = resolve("silent", Some(CloseMode::Confirm), None, Some("user"), None).unwrap();
+        let flags = resolve(
+            "silent",
+            Some(CloseMode::Confirm),
+            None,
+            None,
+            PLAIN,
+            Some("user"),
+            None,
+        )
+        .unwrap();
         assert_eq!(flags.close, CloseMode::Confirm);
     }
 
     #[test]
     fn judged_flags_need_a_reason() {
-        assert!(resolve("task", Some(CloseMode::Silent), None, Some("judged"), None).is_err());
-        assert!(resolve("task", None, Some(2), None, None).is_err());
-        let flags = resolve("task", None, Some(2), Some("judged"), Some("new schema")).unwrap();
+        assert!(
+            resolve(
+                "task",
+                Some(CloseMode::Silent),
+                None,
+                None,
+                PLAIN,
+                Some("judged"),
+                None
+            )
+            .is_err()
+        );
+        assert!(resolve("task", None, Some(2), None, PLAIN, None, None).is_err());
+        let flags = resolve(
+            "task",
+            None,
+            Some(2),
+            None,
+            PLAIN,
+            Some("judged"),
+            Some("new schema"),
+        )
+        .unwrap();
         assert_eq!(flags.review, Some(Level::Standard));
-        assert!(resolve("task", None, Some(0), Some("user"), None).is_ok());
-        assert!(resolve("task", None, Some(4), Some("user"), None).is_err());
-        assert!(resolve("task", None, None, Some("sure"), None).is_err());
+        assert!(resolve("task", None, Some(0), None, PLAIN, Some("user"), None).is_ok());
+        assert!(resolve("task", None, Some(4), None, PLAIN, Some("user"), None).is_err());
+        assert!(resolve("task", None, None, None, PLAIN, Some("sure"), None).is_err());
+    }
+
+    #[test]
+    fn merge_auto_is_checked_against_the_review_and_asks() {
+        let auto = Some(MergeMode::Auto);
+        let user = Some("user");
+        assert!(resolve("task", None, None, auto, PLAIN, user, None).is_err());
+        assert!(resolve("task", None, Some(3), auto, PLAIN, user, None).is_err());
+        assert!(resolve("task", None, Some(2), auto, WITH_ASKS, user, None).is_err());
+        assert!(resolve("task", None, Some(2), auto, PLAIN, None, None).is_err());
+        assert!(resolve("task", None, Some(2), auto, HUMAN, user, None).is_err());
+        assert!(
+            resolve(
+                "task",
+                None,
+                Some(2),
+                Some(MergeMode::Ask),
+                HUMAN,
+                user,
+                None
+            )
+            .is_ok()
+        );
+        let flags = resolve("task", None, Some(2), auto, PLAIN, user, None).unwrap();
+        assert_eq!(flags.merge, MergeMode::Auto);
+        assert_eq!(
+            resolve("task", None, None, None, PLAIN, None, None)
+                .unwrap()
+                .merge,
+            MergeMode::Ask
+        );
     }
 }

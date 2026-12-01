@@ -31,6 +31,7 @@ fn an_open_review_shows_level_flow_and_round_and_none_shows_null() {
             close: headwork_core::CloseMode::Confirm,
             review: None,
             decision: None,
+            merge: headwork_core::MergeMode::Ask,
         },
         brief_path: "briefs/me-sim-feature.md".to_owned(),
         depends_on: None,

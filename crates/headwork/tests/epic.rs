@@ -1253,6 +1253,7 @@ fn new_task(
             close: CloseMode::Silent,
             review: None,
             decision: None,
+            merge: headwork_core::MergeMode::Ask,
         },
         brief_path: format!("briefs/demo-{slug}.md"),
         depends_on: None,

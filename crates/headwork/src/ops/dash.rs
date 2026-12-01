@@ -1816,6 +1816,7 @@ mod tests {
                 close: headwork_core::CloseMode::Confirm,
                 review: None,
                 decision: None,
+                merge: headwork_core::MergeMode::Ask,
             },
             brief_path: "brief.md".to_owned(),
             depends_on: None,

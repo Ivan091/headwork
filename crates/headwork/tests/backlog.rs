@@ -485,6 +485,7 @@ fn request<'a>(brief: &'a Path, slug: &str) -> SpawnRequest<'a> {
             close: headwork_core::CloseMode::Confirm,
             review: None,
             decision: None,
+            merge: headwork_core::MergeMode::Ask,
         },
         brief,
         depends_on: None,

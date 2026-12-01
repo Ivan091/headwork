@@ -134,6 +134,7 @@ fn spawn_task(w: &mut World, slug: &str, in_main: bool) -> Task {
             close: headwork_core::CloseMode::Confirm,
             review: None,
             decision: None,
+            merge: headwork_core::MergeMode::Ask,
         },
         brief: &w.brief,
         depends_on: None,
