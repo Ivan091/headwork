@@ -796,11 +796,17 @@ fn fast_forwards(sub: &str, args: &[String]) -> bool {
     match sub {
         "pull" => ff_only,
         "merge" => {
+            let refs = args
+                .iter()
+                .filter(|arg| !arg.starts_with('-'))
+                .collect::<Vec<_>>();
             ff_only
+                && !refs.is_empty()
+                && refs.iter().all(|arg| arg.starts_with("origin/"))
                 && args
                     .iter()
-                    .filter(|arg| !arg.starts_with('-'))
-                    .all(|arg| arg.starts_with("origin/"))
+                    .filter(|arg| arg.starts_with('-'))
+                    .all(|arg| matches!(arg.as_str(), "--ff-only" | "-q" | "--quiet"))
         }
         _ => false,
     }

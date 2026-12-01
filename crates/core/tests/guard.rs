@@ -171,6 +171,18 @@ fn a_worker_may_fast_forward_its_main_checkout_and_nothing_more() {
             Some(RuleId::WorkerGitOutside),
         ),
         (
+            "git -C S:/Code/me-sim/me-sim merge --ff-only",
+            Some(RuleId::WorkerGitOutside),
+        ),
+        (
+            "git -C S:/Code/me-sim/me-sim merge --ff-only --no-ff origin/master",
+            Some(RuleId::WorkerGitOutside),
+        ),
+        (
+            "git -C S:/Code/me-sim/me-sim merge --ff-only --squash origin/master",
+            Some(RuleId::WorkerGitOutside),
+        ),
+        (
             "git -C S:/Code/me-sim/me-sim merge origin/master",
             Some(RuleId::WorkerGitOutside),
         ),
