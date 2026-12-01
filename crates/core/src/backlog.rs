@@ -17,6 +17,7 @@ mod deps;
 mod epic;
 mod integration;
 mod named;
+mod outputs;
 mod relation;
 mod resume;
 mod status;
@@ -45,6 +46,10 @@ pub use integration::{
     integration_text, merge_hold,
 };
 pub use named::named_items;
+pub use outputs::{
+    MAX_OUTPUT_TITLE, OutputDraft, OutputKind, OutputRefusal, ReportExport, check_output,
+    is_file_kind, media_type_of, report_export,
+};
 pub use relation::{Relation, with_relation_note};
 pub use resume::{
     BackInProgress, BacklogSection, LinkedState, MAX_RESPAWNS, NotRespawned, Respawned,

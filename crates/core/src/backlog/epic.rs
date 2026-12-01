@@ -111,7 +111,8 @@ pub fn analysis_brief(brief: &AnalysisBrief<'_>) -> String {
     let mut out = format!(
         "Goal: Analyze backlog item #{id} ({project}): {text}\n\n\
          You analyze backlog item #{id} of project {project}. This is analysis only: read the code and the docs read only, \
-         change nothing in the repository, and write the analysis to the plan file named on the `Writes:` line.\n\n\
+         change nothing in the repository, and write the analysis to the plan file named on the `Writes:` line. \
+         Call `item_show` on #{id} first: the ticket holds its earlier reports, plans and decisions.\n\n\
          ## The item\n\n#{id} {text}\n"
     );
     if !notes.is_empty() {
@@ -386,9 +387,10 @@ pub fn replan_brief(brief: &ReplanBrief<'_>) -> String {
     let mut out = format!(
         "Goal: Re-plan epic #{epic}: {reason}\n\n\
          You explore epic #{epic} of project {project} again, read only: {epic_text}. The epic runner started you because \
-         {why}. Read the plan notes file below and `plan_list`, then change the plan as your rules say (\"You explore an \
-         epic\"): add, edit, order or cancel children, or finish the epic with `plan_finish` when nothing is left to do. \
-         Note in the plan notes file what you changed and why.\n",
+         {why}. Call `item_show` on #{epic} (its stored plan, reports and decisions) and `plan_list`, then change the plan \
+         as your rules say (\"You explore an epic\"): add, edit, order or cancel children, or finish the epic with \
+         `plan_finish` when nothing is left to do. Note in the plan file below what you changed and why, then store it \
+         on the epic: `item_output_add` with kind `plan` and that path.\n",
         reason = trigger.reason(),
     );
     if !trigger.causes().is_empty() {

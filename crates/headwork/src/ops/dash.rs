@@ -158,6 +158,15 @@ pub enum Route {
     Kanban(KanbanQuery),
     /// What the Review panel shows for an item: `/api/items/<id>/analysis`.
     Analysis(i64),
+    /// An item's ticket page: the item with its tasks, pull requests, reviews and asks.
+    Item(i64),
+    /// The file a preview or render of an item points at: `/api/items/<id>/outputs/<output id>/file`.
+    OutputFile {
+        /// The item.
+        item: i64,
+        /// The output, which must belong to the item and record a path.
+        output: i64,
+    },
     /// The finished items, newest first, in pages: `/api/history?project=&epic=&outcome=&from=&to=&q=&after=&limit=`.
     History(HistoryQuery),
     /// Server-sent events: a `change` naming the newest event id whenever the log grows: `/api/stream`.
@@ -354,6 +363,30 @@ pub fn route(method: &str, url: &str, host: Option<&str>, port: u16) -> Route {
     {
         return match id.parse::<i64>() {
             Ok(id) if query.is_empty() && id > 0 => Route::Analysis(id),
+            Ok(_) | Err(_) => Route::BadRequest("an item id and no parameters".to_owned()),
+        };
+    }
+    if let Some(rest) = path
+        .strip_prefix("/api/items/")
+        .and_then(|rest| rest.strip_suffix("/file"))
+    {
+        let ids = rest.split('/').collect::<Vec<_>>();
+        if let [item, "outputs", output] = ids.as_slice()
+            && query.is_empty()
+            && let (Ok(item), Ok(output)) = (item.parse::<i64>(), output.parse::<i64>())
+            && item > 0
+            && output > 0
+        {
+            return Route::OutputFile { item, output };
+        }
+        return Route::BadRequest("an item id, an output id and no parameters".to_owned());
+    }
+    if let Some(id) = path
+        .strip_prefix("/api/items/")
+        .filter(|rest| !rest.is_empty() && !rest.contains('/'))
+    {
+        return match id.parse::<i64>() {
+            Ok(id) if query.is_empty() && id > 0 => Route::Item(id),
             Ok(_) | Err(_) => Route::BadRequest("an item id and no parameters".to_owned()),
         };
     }
@@ -755,6 +788,12 @@ pub fn answer(db: &Path, route: &Route) -> Answer {
             Ok(None) => Answer::error(404, "no such item"),
             Err(error) => Answer::error(500, &format!("{error:#}")),
         },
+        Route::Item(id) => match item_answer(db, *id) {
+            Ok(Some(view)) => Answer::json(200, &view),
+            Ok(None) => Answer::error(404, "no such item"),
+            Err(error) => Answer::error(500, &format!("{error:#}")),
+        },
+        Route::OutputFile { item, output } => output_file(db, *item, *output),
         Route::History(query) => match history_answer(db, query) {
             Ok(page) => Answer::json(200, &page),
             Err(error) => Answer::error(500, &format!("{error:#}")),
@@ -765,6 +804,73 @@ pub fn answer(db: &Path, route: &Route) -> Answer {
             Ok(None) => Answer::error(404, "no such node"),
             Err(error) => Answer::error(500, &format!("{error:#}")),
         },
+    }
+}
+
+/// The largest file the dashboard serves for an output, in bytes; the file is read whole.
+pub const MAX_SERVED_FILE_BYTES: u64 = 256 * 1024 * 1024;
+
+/// Serves the file of a preview or render: only one whose path the store records for that item, only of a kind that points
+/// at a file, and only a media type the dashboard knows (images and video, never anything that runs in a page). A file that
+/// is gone is answered 404 with `{"missing": true}`, which the page shows as missing.
+fn output_file(db: &Path, item: i64, output: i64) -> Answer {
+    let store = match Store::open_read_only(db) {
+        Ok(store) => store,
+        Err(error) => return Answer::error(500, &error.to_string()),
+    };
+    let found = match store.item_file_output(item, output) {
+        Ok(found) => found,
+        Err(headwork_store::StoreError::UnknownOutput(_)) => {
+            return Answer::error(404, "no such file output on this item");
+        }
+        Err(error) => return Answer::error(500, &error.to_string()),
+    };
+    let kind = found.kind.parse::<headwork_core::backlog::OutputKind>();
+    let Some(path) = found
+        .path
+        .as_deref()
+        .filter(|_| kind.is_ok_and(headwork_core::backlog::is_file_kind))
+    else {
+        return Answer::error(404, "no such file output on this item");
+    };
+    let Some(content_type) = headwork_core::backlog::media_type_of(path) else {
+        return Answer::error(415, "only images and video are served");
+    };
+    let missing = || {
+        Answer::json(
+            404,
+            &serde_json::json!({ "error": "missing", "missing": true }),
+        )
+    };
+    let Ok(metadata) = std::fs::metadata(path).map(|metadata| (metadata.is_file(), metadata.len()))
+    else {
+        return missing();
+    };
+    match metadata {
+        (false, _) => missing(),
+        (true, size) if size > MAX_SERVED_FILE_BYTES => {
+            Answer::error(413, "the file is too large to serve; open it from disk")
+        }
+        (true, _) => std::fs::read(path).map_or_else(
+            |_| missing(),
+            |body| Answer {
+                status: 200,
+                content_type,
+                body,
+            },
+        ),
+    }
+}
+
+fn item_answer(db: &Path, id: i64) -> Result<Option<headwork_store::ItemView>> {
+    let store = Store::open_read_only(db)?;
+    match store.item_view(id) {
+        Ok(mut view) => {
+            super::outputs::mark_missing(&mut view.outputs);
+            Ok(Some(view))
+        }
+        Err(headwork_store::StoreError::UnknownBacklogItem(_)) => Ok(None),
+        Err(error) => Err(error.into()),
     }
 }
 
@@ -1204,6 +1310,7 @@ fn dispatch(mut request: impl Exchange, found: &Route, db: &Path, port: u16, wri
 mod tests {
     use super::*;
     use crate::ops::dash_write::Token;
+    use crate::ops::slashed;
 
     #[test]
     fn the_server_args_carry_the_port_and_only_the_flags_asked_for() {
@@ -2448,5 +2555,217 @@ mod tests {
             page.find("/app.js").unwrap() < page.find("/kanban.js").unwrap(),
             "kanban.js loads after app.js"
         );
+    }
+
+    fn file_store(dir: &Path) -> (PathBuf, Store, i64) {
+        use headwork_core::backlog::{BacklogDraft, BacklogOwner, BacklogStatus};
+        let db = dir.join("state.db");
+        let mut store = Store::open(&db).unwrap();
+        let item = store
+            .add_backlog_item(
+                &BacklogDraft {
+                    project: "demo".to_owned(),
+                    section: None,
+                    text: "shots".to_owned(),
+                    notes: Vec::new(),
+                    status: BacklogStatus::Backlog,
+                    owner: BacklogOwner::Agent,
+                    added: None,
+                    not_before: None,
+                    due: None,
+                    done_on: None,
+                    done_note: None,
+                },
+                headwork_core::Actor::User,
+            )
+            .unwrap()
+            .id;
+        (db, store, item)
+    }
+
+    fn record(
+        store: &mut Store,
+        item: i64,
+        kind: headwork_core::backlog::OutputKind,
+        path: &str,
+    ) -> i64 {
+        store
+            .add_output(
+                &headwork_store::NewOutput {
+                    item_id: item,
+                    task_id: None,
+                    kind,
+                    title: "Shot",
+                    body: "",
+                    url: None,
+                    path: Some(path),
+                    meta: None,
+                    created_by: "user",
+                },
+                headwork_core::Actor::User,
+            )
+            .unwrap()
+            .id
+    }
+
+    #[test]
+    fn the_output_file_route_takes_two_ids_and_is_get_only_behind_the_host_check() {
+        let host = Some("127.0.0.1:8740");
+        assert_eq!(
+            route("GET", "/api/items/4/outputs/9/file", host, 8740),
+            Route::OutputFile { item: 4, output: 9 }
+        );
+        for bad in [
+            "/api/items/4/outputs/x/file",
+            "/api/items/0/outputs/9/file",
+            "/api/items/4/outputs/9/file?x=1",
+            "/api/items/4/files/9/file",
+            "/api/items/outputs/9/file",
+        ] {
+            assert!(
+                matches!(route("GET", bad, host, 8740), Route::BadRequest(_)),
+                "{bad}"
+            );
+        }
+        assert_eq!(
+            route(
+                "GET",
+                "/api/items/4/outputs/9/file",
+                Some("evil.example:8740"),
+                8740
+            ),
+            Route::BadHost
+        );
+        assert_eq!(
+            route("POST", "/api/items/4/outputs/9/file", host, 8740),
+            Route::MethodNotAllowed
+        );
+    }
+
+    #[test]
+    fn a_recorded_preview_is_served_with_its_media_type() {
+        use headwork_core::backlog::OutputKind;
+        let dir = tempfile::tempdir().unwrap();
+        let (db, mut store, item) = file_store(dir.path());
+        let shot = dir.path().join("shot.png");
+        std::fs::write(&shot, b"png bytes").unwrap();
+        let output = record(&mut store, item, OutputKind::Preview, &slashed(&shot));
+        let reply = answer(&db, &Route::OutputFile { item, output });
+        assert_eq!(reply.status, 200);
+        assert_eq!(reply.content_type, "image/png");
+        assert_eq!(reply.body, b"png bytes");
+    }
+
+    #[test]
+    fn a_path_the_store_does_not_record_for_that_item_is_refused() {
+        use headwork_core::backlog::OutputKind;
+        let dir = tempfile::tempdir().unwrap();
+        let (db, mut store, item) = file_store(dir.path());
+        let secret = dir.path().join("secret.png");
+        std::fs::write(&secret, b"x").unwrap();
+        let note = store
+            .add_output(
+                &headwork_store::NewOutput {
+                    item_id: item,
+                    task_id: None,
+                    kind: OutputKind::Note,
+                    title: "Note",
+                    body: "text",
+                    url: None,
+                    path: Some(&slashed(&secret)),
+                    meta: None,
+                    created_by: "user",
+                },
+                headwork_core::Actor::User,
+            )
+            .unwrap()
+            .id;
+        for (item, output, why) in [
+            (item, note, "a note is not a file output"),
+            (item, 9999, "an unknown output"),
+            (item + 1, note, "another item's output"),
+        ] {
+            assert_eq!(
+                answer(&db, &Route::OutputFile { item, output }).status,
+                404,
+                "{why}"
+            );
+        }
+    }
+
+    #[test]
+    fn only_images_and_video_are_served_even_when_recorded() {
+        use headwork_core::backlog::OutputKind;
+        let dir = tempfile::tempdir().unwrap();
+        let (db, mut store, item) = file_store(dir.path());
+        let page = dir.path().join("page.html");
+        std::fs::write(&page, b"<script>1</script>").unwrap();
+        let output = record(&mut store, item, OutputKind::Preview, &slashed(&page));
+        assert_eq!(answer(&db, &Route::OutputFile { item, output }).status, 415);
+    }
+
+    #[test]
+    fn a_missing_file_is_answered_as_missing_and_the_ticket_marks_it() {
+        use headwork_core::backlog::OutputKind;
+        let dir = tempfile::tempdir().unwrap();
+        let (db, mut store, item) = file_store(dir.path());
+        let gone = slashed(&dir.path().join("gone.mp4"));
+        let output = record(&mut store, item, OutputKind::Render, &gone);
+        let reply = answer(&db, &Route::OutputFile { item, output });
+        assert_eq!(reply.status, 404);
+        let body: serde_json::Value = serde_json::from_slice(&reply.body).unwrap();
+        assert_eq!(body["missing"], true, "{body}");
+        let ticket = answer(&db, &Route::Item(item));
+        assert_eq!(ticket.status, 200);
+        let view: serde_json::Value = serde_json::from_slice(&ticket.body).unwrap();
+        assert_eq!(view["outputs"]["current"][0]["missing"], true, "{view}");
+    }
+
+    #[test]
+    fn the_review_panel_lists_current_files_newest_first_with_media_type_and_missing() {
+        use headwork_core::backlog::OutputKind;
+        let dir = tempfile::tempdir().unwrap();
+        let (db, mut store, item) = file_store(dir.path());
+        let old = dir.path().join("old.png");
+        let new = dir.path().join("new.mp4");
+        std::fs::write(&old, b"a").unwrap();
+        std::fs::write(&new, b"b").unwrap();
+        let first = record(&mut store, item, OutputKind::Preview, &slashed(&old));
+        record(&mut store, item, OutputKind::Preview, &slashed(&old));
+        let gone = record(
+            &mut store,
+            item,
+            OutputKind::Render,
+            &slashed(&dir.path().join("gone.webm")),
+        );
+        let clip = record(&mut store, item, OutputKind::Render, &slashed(&new));
+        store
+            .add_output(
+                &headwork_store::NewOutput {
+                    item_id: item,
+                    task_id: None,
+                    kind: OutputKind::Preview,
+                    title: "Pathless preview",
+                    body: "",
+                    url: Some("https://example.com/clip"),
+                    path: None,
+                    meta: None,
+                    created_by: "user",
+                },
+                headwork_core::Actor::User,
+            )
+            .unwrap();
+        let found = crate::ops::dash_analysis::analysis(&db, item)
+            .unwrap()
+            .unwrap();
+        let ids: Vec<i64> = found.files.iter().map(|file| file.output).collect();
+        assert_eq!(ids.len(), 3, "the replaced row is not listed: {ids:?}");
+        assert!(!ids.contains(&first), "{ids:?}");
+        assert_eq!(found.files[0].output, clip, "newest first");
+        assert_eq!(found.files[0].media_type, Some("video/mp4"));
+        assert!(!found.files[0].missing);
+        let gone = found.files.iter().find(|file| file.output == gone).unwrap();
+        assert!(gone.missing, "a vanished file is flagged");
+        assert_eq!(gone.media_type, Some("video/webm"));
     }
 }

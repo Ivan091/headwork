@@ -386,8 +386,53 @@ fn session_start(store: &mut Store, call: &Call<'_>) -> Result<HookReply> {
     } else {
         text
     };
-    let text = format!("{text}{}", mcp_section(store, call));
+    let text = format!(
+        "{text}{}{}",
+        item_line(store, call),
+        mcp_section(store, call)
+    );
     Ok(HookReply::context(HookEvent::SessionStart, &text))
+}
+
+/// The line of a task session's start context naming the backlog item its task works on and, when it has one, the epic,
+/// and saying that `item_show` holds their history: empty without a task or an item. A store failure is noted and never
+/// fails the hook.
+fn item_line(store: &Store, call: &Call<'_>) -> String {
+    let Some(task) = call
+        .task
+        .filter(|_| call.session.role != Role::Orchestrator)
+    else {
+        return String::new();
+    };
+    let found = store.task_items(task.id.0).and_then(|items| {
+        let mut ids = items.live;
+        ids.extend(items.past);
+        let epic = match ids.as_slice() {
+            [id] => store.backlog_item(*id)?.parent,
+            _ => None,
+        };
+        Ok((ids, epic))
+    });
+    match found {
+        Ok((ids, _)) if ids.is_empty() => String::new(),
+        Ok((ids, epic)) => {
+            let items: Vec<String> = ids.iter().map(|id| format!("#{id}")).collect();
+            let epic = epic.map_or_else(String::new, |id| format!(" (epic #{id})"));
+            format!(
+                "\nYour task works on backlog item {}{epic}: call `item_show` on it first; it holds the earlier reports, \
+                 decisions and review outcomes, and `item_output_add` attaches yours.\n",
+                items.join(", ")
+            )
+        }
+        Err(error) => {
+            drop(note(
+                store,
+                call,
+                &json!({ "item-line": error.to_string() }),
+            ));
+            String::new()
+        }
+    }
 }
 
 /// The MCP probe's section of a task session's start context: empty for the orchestrator, for a session without a task,
@@ -1249,6 +1294,19 @@ fn open_ask(store: &mut Store, call: &Call<'_>, tool_input: &Value) -> Result<()
         Actor::Hook,
         headwork_store::SupersedeReason::SessionAskedAgain,
     )?;
+    let question = match review_preview(store, call, kind) {
+        Ok(Some(quote)) => format!("{question} {quote}"),
+        Ok(None) => question.clone(),
+        Err(error) => {
+            note(
+                store,
+                call,
+                &json!({ "review-preview": format!("{error:#}") }),
+            )?;
+            question.clone()
+        }
+    };
+    let question = &question;
     store.open_ask(
         &NewAsk {
             task_id: call.session.task_id,
@@ -1282,6 +1340,27 @@ fn open_ask(store: &mut Store, call: &Call<'_>, tool_input: &Value) -> Result<()
         }
     }
     Ok(())
+}
+
+/// For a `Review` ask of a task linked to a backlog item, attaches the file the session sent last as a preview output of the
+/// item and returns the words that quote its id in the ask; `None` when the ask is not a review, the task has no single
+/// item, or nothing was sent within the file window.
+fn review_preview(store: &mut Store, call: &Call<'_>, kind: AskKind) -> Result<Option<String>> {
+    let Some(task) = call.task.filter(|_| kind == AskKind::Review) else {
+        return Ok(None);
+    };
+    let Some(sent) =
+        store.latest_sent_path(&call.session.id, call.env.config.hooks.file_window_secs)?
+    else {
+        return Ok(None);
+    };
+    let attached = super::outputs::attach_review_preview(store, &call.env.ops_env(), task, &sent)?;
+    Ok(attached.map(|output| {
+        format!(
+            "(preview: output #{} on item #{})",
+            output.id, output.item_id
+        )
+    }))
 }
 
 /// A worker that now waits on the user and runs nothing else gives up its slot, and a queued task may take it.

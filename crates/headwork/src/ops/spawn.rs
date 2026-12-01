@@ -125,6 +125,24 @@ pub fn spawn(
     spawn_shaped(store, env, new, shape)
 }
 
+/// [`spawn`] for a task linked to a backlog item: an exploration then needs no `Writes:` report path.
+///
+/// # Errors
+///
+/// As [`spawn`].
+pub fn spawn_on_item(
+    store: &mut Store,
+    env: &Env<'_>,
+    new: &SpawnRequest<'_>,
+) -> Result<(Task, Vec<Pumped>)> {
+    let shape = if env.config.leads.enabled {
+        TaskShape::Lead
+    } else {
+        TaskShape::Plain
+    };
+    spawn_checked(store, env, new, shape, true)
+}
+
 /// Creates the task in the given shape, copies its brief, and runs the queue: [`spawn`] for a top-level task, a lead's
 /// `part_spawn` for a part.
 ///
@@ -136,6 +154,16 @@ pub fn spawn_shaped(
     env: &Env<'_>,
     new: &SpawnRequest<'_>,
     shape: TaskShape<TaskId>,
+) -> Result<(Task, Vec<Pumped>)> {
+    spawn_checked(store, env, new, shape, false)
+}
+
+fn spawn_checked(
+    store: &mut Store,
+    env: &Env<'_>,
+    new: &SpawnRequest<'_>,
+    shape: TaskShape<TaskId>,
+    linked: bool,
 ) -> Result<(Task, Vec<Pumped>)> {
     let brief = std::fs::read_to_string(new.brief)
         .with_context(|| format!("reading the brief {}", new.brief.display()))?;
@@ -150,7 +178,7 @@ pub fn spawn_shaped(
         TaskShape::Lead | TaskShape::Plain => None,
     };
     if new.request.kind == EXPLORE_KIND && !matches!(shape, TaskShape::Part { .. }) {
-        explore::check_report(env, &brief)?;
+        explore::check_report(env, &brief, linked || new.epic.is_some())?;
     }
     let asks = match env.config.project(&new.request.project) {
         Some(project) => user_go::check_go(&GoFacts {

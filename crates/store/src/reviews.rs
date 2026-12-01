@@ -5,14 +5,18 @@
 
 use std::collections::BTreeSet;
 
+use headwork_core::backlog::OutputKind;
 use headwork_core::review::{
     Instance, Level, NodeId, Progress, ReviewFacts, ReviewRefusal, ReviewTrigger,
 };
 use headwork_core::usage::short_count;
-use headwork_core::{Actor, FindingVerdict, NodeState, Resolution, ReviewState, Severity};
+use headwork_core::{
+    Actor, FindingVerdict, NodeState, Resolution, ReviewOutcome, ReviewState, Severity,
+};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde::Serialize;
 
+use crate::outputs::{NewOutput, add_output_in, task_items_in};
 use crate::queries::insert_event;
 use crate::records::TaskId;
 use crate::{NOW, Store, StoreError};
@@ -996,6 +1000,20 @@ impl Store {
                 "round": review.round + u8::from(next_round),
             }),
         )?;
+        if matches!(
+            to,
+            ReviewState::Done | ReviewState::Cancelled | ReviewState::Failed
+        ) && let Err(error) = record_review_end(&tx, &review, to, actor)
+        {
+            insert_event(
+                &tx,
+                actor,
+                Some(review.task_id),
+                None,
+                "review-end-not-stored",
+                &serde_json::json!({ "review": id, "error": error.to_string() }),
+            )?;
+        }
         let row = review_in(&tx, id)?.ok_or(ReviewError::Unknown(id))?;
         tx.commit()?;
         Ok(row)
@@ -1190,13 +1208,104 @@ impl Store {
     ///
     /// Returns a read error, or a stored word this build does not know.
     pub fn review_findings(&self, review: i64) -> Result<Vec<FindingRow>, StoreError> {
-        let raws = self
-            .conn
-            .prepare(&format!(
-                "SELECT {FINDING_COLUMNS} FROM review_findings WHERE review_id = ?1 ORDER BY id"
-            ))?
-            .query_map(params![review], read_finding)?
-            .collect::<Result<Vec<_>, _>>()?;
-        raws.into_iter().map(into_finding).collect()
+        findings_in(&self.conn, review)
     }
+}
+
+fn findings_in(conn: &Connection, review: i64) -> Result<Vec<FindingRow>, StoreError> {
+    let raws = conn
+        .prepare(&format!(
+            "SELECT {FINDING_COLUMNS} FROM review_findings WHERE review_id = ?1 ORDER BY id"
+        ))?
+        .query_map(params![review], read_finding)?
+        .collect::<Result<Vec<_>, _>>()?;
+    raws.into_iter().map(into_finding).collect()
+}
+
+fn summary_of(review: &ReviewRow, outcome: ReviewOutcome, findings: &[FindingRow]) -> String {
+    let mut counts = std::collections::BTreeMap::<&str, usize>::new();
+    for row in findings {
+        *counts
+            .entry(row.resolution.map_or("open", Resolution::as_str))
+            .or_default() += 1;
+    }
+    let listed: Vec<String> = counts
+        .iter()
+        .map(|(word, count)| format!("{count} {word}"))
+        .collect();
+    let detail = if listed.is_empty() {
+        String::new()
+    } else {
+        format!(": {}", listed.join(", "))
+    };
+    let mut lines = vec![format!(
+        "Review {} ({}, level {}, {} round(s)): {outcome}. {} finding(s){detail}.",
+        review.id,
+        review.flow,
+        review.level.number(),
+        review.round,
+        findings.len()
+    )];
+    for row in findings {
+        let place = row.file.as_deref().map_or_else(String::new, |file| {
+            row.line
+                .map_or_else(|| format!(" ({file})"), |line| format!(" ({file}:{line})"))
+        });
+        lines.push(format!(
+            "- [{}] {}{place}: {}",
+            row.resolution.map_or("open", Resolution::as_str),
+            row.severity,
+            row.summary
+        ));
+    }
+    lines.join(
+        "
+",
+    )
+}
+
+/// Stores a finished review's summary and outcome on the review, and its summary on the item its task works on.
+fn record_review_end(
+    tx: &Connection,
+    review: &ReviewRow,
+    to: ReviewState,
+    actor: Actor,
+) -> Result<(), StoreError> {
+    let findings = findings_in(tx, review.id)?;
+    let resolutions: Vec<Option<Resolution>> = findings.iter().map(|row| row.resolution).collect();
+    let outcome = ReviewOutcome::of(to, &resolutions);
+    let mut ended = review.clone();
+    ended.state = to;
+    let summary = summary_of(&ended, outcome, &findings);
+    tx.execute(
+        "UPDATE reviews SET summary = ?2, outcome = ?3 WHERE id = ?1",
+        params![review.id, summary, outcome.as_str()],
+    )?;
+    if let Some(item) = task_items_in(tx, review.task_id.0)?.single() {
+        let title = format!("Review {}: {outcome}", review.id);
+        let meta = serde_json::json!({
+            "review": review.id,
+            "outcome": outcome.as_str(),
+            "flow": review.flow,
+            "level": review.level.number(),
+            "round": review.round,
+            "findings": findings.len(),
+        });
+        add_output_in(
+            tx,
+            &NewOutput {
+                item_id: item,
+                task_id: Some(review.task_id.0),
+                kind: OutputKind::ReviewSummary,
+                title: &title,
+                body: &summary,
+                url: None,
+                path: None,
+                meta: Some(&meta),
+                created_by: actor.as_str(),
+            },
+            actor,
+        )?;
+    }
+    Ok(())
 }

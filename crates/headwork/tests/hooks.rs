@@ -1719,6 +1719,9 @@ fn mcp_tools_follow_the_role() {
         [
             "board",
             "inbox",
+            "item_show",
+            "item_output_add",
+            "item_output_list",
             "migrate_list",
             "item_block",
             "item_unblock",
@@ -1743,6 +1746,9 @@ fn mcp_tools_follow_the_role() {
             "status",
             "usage",
             "inbox",
+            "item_show",
+            "item_output_add",
+            "item_output_list",
             "spawn",
             "drop",
             "close",
@@ -2027,6 +2033,7 @@ fn pr(state: PrState) -> PrInfo {
         url: PR_URL.to_owned(),
         state,
         created_at: None,
+        facts: headwork_core::PrFacts::default(),
     }
 }
 
@@ -7831,5 +7838,181 @@ fn a_superseded_ask_records_why_the_user_typed_past_it_or_the_session_asked_agai
         superseded_reasons(&w),
         ["session-asked-again", "user-typed-past"],
         "a typed prompt supersedes the second"
+    );
+}
+
+#[test]
+fn a_review_ask_attaches_the_file_it_sent_as_a_preview_once_and_quotes_its_id() {
+    use headwork_core::backlog::{BacklogActor, MoveVia, OutputKind, Target};
+    use headwork_store::{BacklogMove, ItemShape};
+    let mut w = world("", false);
+    w.start();
+    let item = epic_item(&mut w, "Shots", &ItemShape::default());
+    w.store
+        .move_backlog_item(
+            item,
+            &BacklogMove {
+                link: Some(w.task.id),
+                ..BacklogMove::new(
+                    Target::InProgress,
+                    BacklogActor::Orchestrator,
+                    Actor::Orchestrator,
+                    true,
+                )
+                .with_via(MoveVia::Spawn)
+            },
+        )
+        .unwrap();
+    let shot = w.dir.path().join("preview.png");
+    std::fs::write(&shot, b"pixels").unwrap();
+    let path = shot.display().to_string().replace('\\', "/");
+    let sent = json!({
+        "tool_name": "SendUserFile",
+        "tool_input": { "file_path": path },
+        "tool_response": {}
+    });
+    let asked = ask_input(&["Good, merge (Recommended)", "Drop it"], "Review");
+    for round in 0..2 {
+        w.hook(HookEvent::PostToolUse, &sent);
+        assert_eq!(w.pre("AskUserQuestion", &asked).exit, 0, "round {round}");
+    }
+    let outputs = w.store.item_outputs(item).unwrap();
+    assert_eq!(
+        outputs.current.len(),
+        1,
+        "same hash, stored once: {outputs:?}"
+    );
+    assert!(outputs.history.is_empty(), "nothing replaced");
+    let preview = &outputs.current[0];
+    assert_eq!(preview.kind, OutputKind::Preview.as_str());
+    assert_eq!(preview.path.as_deref(), Some(path.as_str()));
+    assert_eq!(preview.meta["size"], 6, "{:?}", preview.meta);
+    let ask = w.store.open_ask_of(&w.session).unwrap().unwrap();
+    let question = w.store.ask(ask).unwrap().unwrap().question;
+    assert!(
+        question.contains(&format!("output #{} on item #{item}", preview.id)),
+        "{question}"
+    );
+}
+
+#[test]
+fn a_review_ask_of_a_task_without_an_item_or_a_question_attaches_nothing() {
+    let mut w = world("", false);
+    w.start();
+    let shot = w.dir.path().join("preview.png");
+    std::fs::write(&shot, b"pixels").unwrap();
+    w.hook(
+        HookEvent::PostToolUse,
+        &json!({
+            "tool_name": "SendUserFile",
+            "tool_input": { "file_path": shot.display().to_string() },
+            "tool_response": {}
+        }),
+    );
+    assert_eq!(
+        w.pre(
+            "AskUserQuestion",
+            &ask_input(&["Good", "Drop it"], "Review")
+        )
+        .exit,
+        0
+    );
+    let ask = w.store.open_ask_of(&w.session).unwrap().unwrap();
+    let question = w.store.ask(ask).unwrap().unwrap().question;
+    assert_eq!(question, "Ship?", "no item, no quote");
+}
+
+#[test]
+fn only_a_review_ask_with_a_file_still_there_attaches_a_preview() {
+    use headwork_core::backlog::{BacklogActor, MoveVia, Target};
+    use headwork_store::{BacklogMove, ItemShape};
+    let mut w = world("", false);
+    w.start();
+    let item = epic_item(&mut w, "Shots", &ItemShape::default());
+    w.store
+        .move_backlog_item(
+            item,
+            &BacklogMove {
+                link: Some(w.task.id),
+                ..BacklogMove::new(
+                    Target::InProgress,
+                    BacklogActor::Orchestrator,
+                    Actor::Orchestrator,
+                    true,
+                )
+                .with_via(MoveVia::Spawn)
+            },
+        )
+        .unwrap();
+    let shot = w.dir.path().join("gone.png");
+    std::fs::write(&shot, b"pixels").unwrap();
+    let sent = json!({
+        "tool_name": "SendUserFile",
+        "tool_input": { "file_path": shot.display().to_string() },
+        "tool_response": {}
+    });
+    w.hook(HookEvent::PostToolUse, &sent);
+    let ship = ask_input(&["Ship it", "Drop it"], "Ship");
+    assert_eq!(w.pre("AskUserQuestion", &ship).exit, 0);
+    assert_eq!(
+        w.store.item_outputs(item).unwrap().current.len(),
+        0,
+        "a non-review ask attaches nothing"
+    );
+    std::fs::remove_file(&shot).unwrap();
+    let review = ask_input(&["Good", "Drop it"], "Review");
+    assert_eq!(
+        w.pre("AskUserQuestion", &review).exit,
+        0,
+        "a gone file never blocks the ask"
+    );
+    assert_eq!(
+        w.store.item_outputs(item).unwrap().current.len(),
+        0,
+        "a file that is gone attaches nothing"
+    );
+    let ask = w.store.open_ask_of(&w.session).unwrap().unwrap();
+    assert_eq!(w.store.ask(ask).unwrap().unwrap().question, "Ship?");
+}
+
+#[test]
+fn a_file_sent_before_the_file_window_is_not_attached() {
+    use headwork_core::backlog::{BacklogActor, MoveVia, Target};
+    use headwork_store::{BacklogMove, ItemShape};
+    let mut w = world("file_window_secs = 0", false);
+    w.start();
+    let item = epic_item(&mut w, "Shots", &ItemShape::default());
+    w.store
+        .move_backlog_item(
+            item,
+            &BacklogMove {
+                link: Some(w.task.id),
+                ..BacklogMove::new(
+                    Target::InProgress,
+                    BacklogActor::Orchestrator,
+                    Actor::Orchestrator,
+                    true,
+                )
+                .with_via(MoveVia::Spawn)
+            },
+        )
+        .unwrap();
+    let shot = w.dir.path().join("old.png");
+    std::fs::write(&shot, b"pixels").unwrap();
+    w.hook(
+        HookEvent::PostToolUse,
+        &json!({
+            "tool_name": "SendUserFile",
+            "tool_input": { "file_path": shot.display().to_string() },
+            "tool_response": {}
+        }),
+    );
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    let review = ask_input(&["Good", "Drop it"], "Review");
+    assert_eq!(w.pre("AskUserQuestion", &review).exit, 0);
+    assert_eq!(
+        w.store.item_outputs(item).unwrap().current.len(),
+        0,
+        "a file sent outside the window attaches nothing"
     );
 }

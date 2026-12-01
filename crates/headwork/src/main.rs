@@ -664,11 +664,67 @@ struct BacklogListArgs {
     json: bool,
 }
 
+/// What `backlog output` does.
+#[derive(Debug, Subcommand)]
+enum OutputAction {
+    /// Store an output on an item; a new one with the same kind and path (or title) replaces the older one.
+    Add {
+        /// The item's id.
+        id: i64,
+        /// `report`, `plan`, `decision`, `preview`, `render`, `note`, `pr_summary`, `review_summary` or `link`.
+        #[arg(long)]
+        kind: String,
+        /// One line.
+        #[arg(long)]
+        title: String,
+        /// The text; without it a text kind reads `--path`.
+        #[arg(long, conflicts_with = "body_file")]
+        body: Option<String>,
+        /// A file to read the text from.
+        #[arg(long)]
+        body_file: Option<PathBuf>,
+        /// The file it points at, or exports its body to (under `[hooks] brief_writable`).
+        #[arg(long)]
+        path: Option<String>,
+        /// The URL it points at.
+        #[arg(long)]
+        url: Option<String>,
+        /// Free facts, a JSON object.
+        #[arg(long)]
+        meta: Option<String>,
+        /// Print JSON instead of text.
+        #[arg(long)]
+        json: bool,
+    },
+    /// List an item's outputs: current, replaced, and an epic's children's.
+    List {
+        /// The item's id.
+        id: i64,
+        /// Print JSON instead of text.
+        #[arg(long)]
+        json: bool,
+    },
+}
+
 /// What `backlog` does.
 #[derive(Debug, Subcommand)]
 enum BacklogAction {
     /// List items, open ones by default.
     List(BacklogListArgs),
+    /// Show one item's ticket page: fields, links, tasks, pull requests, reviews, asks, recaps and reports.
+    Show {
+        /// The item's id.
+        id: i64,
+        /// Print JSON instead of text.
+        #[arg(long)]
+        json: bool,
+    },
+    /// The outputs stored on an item: reports, plans, notes, links.
+    Output {
+        /// What to do with them.
+        #[command(subcommand)]
+        action: OutputAction,
+    },
     /// Add an item, last.
     Add {
         /// The area heading, such as `me-sim` or `Setup`.
@@ -2068,7 +2124,14 @@ fn backlog_command(
 ) -> Result<ExitCode> {
     use headwork::ops::backlog as list;
     let action = args.action.unwrap_or(BacklogAction::List(args.list));
-    if !matches!(action, BacklogAction::List(_)) {
+    if !matches!(
+        action,
+        BacklogAction::List(_)
+            | BacklogAction::Show { .. }
+            | BacklogAction::Output {
+                action: OutputAction::List { .. }
+            }
+    ) {
         let identity = Identity::from_env();
         if identity.session.is_some() && identity.role.is_none() {
             bail!(
@@ -2079,6 +2142,16 @@ fn backlog_command(
     }
     match action {
         BacklogAction::List(filter) => backlog_list_command(store, &filter, out)?,
+        BacklogAction::Show { id, json } => {
+            let mut view = store.item_view(id)?;
+            headwork::ops::outputs::mark_missing(&mut view.outputs);
+            if json {
+                json_out(out, &view)?;
+            } else {
+                out.write_all(headwork::ops::ticket::render(&view).as_bytes())?;
+            }
+        }
+        BacklogAction::Output { action } => backlog_output_command(store, ctx, action, out)?,
         BacklogAction::Import {
             file,
             dry_run,
@@ -2148,6 +2221,82 @@ fn backlog_command(
         | BacklogAction::Edit { .. }) => backlog_change_command(store, ctx, changing, out)?,
     }
     Ok(ExitCode::SUCCESS)
+}
+
+fn backlog_output_command(
+    store: &mut Store,
+    ctx: &Ctx<'_>,
+    action: OutputAction,
+    out: &mut impl Write,
+) -> Result<()> {
+    use headwork::ops::outputs::{self, OutputRequest};
+    match action {
+        OutputAction::List { id, json } => {
+            let mut found = store.item_outputs(id)?;
+            outputs::mark_missing(&mut found);
+            if json {
+                json_out(out, &found)?;
+            } else {
+                out.write_all(headwork::ops::ticket::render_outputs(&found).as_bytes())?;
+            }
+        }
+        OutputAction::Add {
+            id,
+            kind,
+            title,
+            body,
+            body_file,
+            path,
+            url,
+            meta,
+            json,
+        } => {
+            let kind: headwork_core::backlog::OutputKind = kind.parse()?;
+            let body = match body_file {
+                Some(file) => Some(
+                    std::fs::read_to_string(&file)
+                        .with_context(|| format!("reading {}", file.display()))?,
+                ),
+                None => body,
+            };
+            let meta: Option<serde_json::Value> = meta
+                .as_deref()
+                .map(serde_json::from_str)
+                .transpose()
+                .context("`--meta` is not JSON")?;
+            let actor = Identity::from_env().actor();
+            let added = ctx.with_actor(actor, |env| {
+                outputs::add(
+                    store,
+                    env,
+                    &OutputRequest {
+                        item_id: id,
+                        task_id: None,
+                        kind,
+                        title: &title,
+                        body: body.as_deref(),
+                        path: path.as_deref(),
+                        url: url.as_deref(),
+                        meta: meta.as_ref(),
+                        created_by: actor.as_str(),
+                    },
+                )
+            })?;
+            if json {
+                json_out(out, &added)?;
+            } else {
+                writeln!(
+                    out,
+                    "stored output {} ({}) on #{id}",
+                    added.output.id, added.output.kind
+                )?;
+                if let Some(exported) = &added.exported {
+                    writeln!(out, "{}", outputs::exported_line(exported))?;
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 fn backlog_list_command(
@@ -2291,6 +2440,8 @@ fn backlog_change_command(
             (act(&mut |env| list::edit(store, env, id, &edit))?, json)
         }
         BacklogAction::List(_)
+        | BacklogAction::Show { .. }
+        | BacklogAction::Output { .. }
         | BacklogAction::Depend { .. }
         | BacklogAction::Undepend { .. }
         | BacklogAction::Relate { .. }
@@ -2341,6 +2492,8 @@ fn backlog_order_command(
             )
         }
         BacklogAction::List(_)
+        | BacklogAction::Show { .. }
+        | BacklogAction::Output { .. }
         | BacklogAction::Add { .. }
         | BacklogAction::Done { .. }
         | BacklogAction::Start { .. }

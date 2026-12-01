@@ -36,6 +36,8 @@ pub struct StatusLine {
     pub status: TaskStatus,
     /// The open pull requests of the task and its parts.
     pub prs: Vec<String>,
+    /// The checks and conflicts the tick stored for those pull requests.
+    pub pr_badges: Vec<headwork_core::kanban::PrBadge>,
     /// The parts that wait on the user.
     pub asking_parts: Vec<String>,
     /// For a queued task, the dependency that is gone (name and state): it never merges.
@@ -161,12 +163,8 @@ pub fn lines_waiting(
             .map(|part| facts(store, part))
             .collect::<Result<Vec<_>>>()?;
         let status = headwork_core::status(facts(store, top)?, &part_facts);
-        let prs: Vec<String> = std::iter::once(top)
-            .chain(parts.iter().copied())
-            .filter_map(|entry| entry.pr.as_ref())
-            .filter(|pr| pr.state == "open")
-            .map(|pr| pr.url.clone())
-            .collect();
+        let pr_badges = pr_badges(top, &parts);
+        let prs: Vec<String> = pr_badges.iter().map(|badge| badge.url.clone()).collect();
         let asking_parts = asking(&parts, &part_facts);
         let task = top.task.name.to_string();
         let line = match status {
@@ -230,6 +228,7 @@ pub fn lines_waiting(
             updated_at: top.task.updated_at.clone(),
             status,
             prs,
+            pr_badges,
             asking_parts,
             dead_dependency,
             line,
@@ -328,4 +327,17 @@ pub fn estimate(prices: &UsageConfig, models: &ByModel) -> Option<String> {
             )
             .to_string(),
     )
+}
+
+fn pr_badges(top: &BoardTask, parts: &[&BoardTask]) -> Vec<headwork_core::kanban::PrBadge> {
+    std::iter::once(top)
+        .chain(parts.iter().copied())
+        .filter_map(|entry| entry.pr.as_ref())
+        .filter(|pr| pr.state == "open")
+        .map(|pr| headwork_core::kanban::PrBadge {
+            url: pr.url.clone(),
+            checks: pr.checks.unwrap_or(headwork_core::ChecksState::None),
+            mergeable: pr.mergeable.unwrap_or(headwork_core::Mergeable::Unknown),
+        })
+        .collect()
 }

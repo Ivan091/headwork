@@ -1234,3 +1234,122 @@ Three edits a backlog refinement needs (backlog #318, epic #315), none of which 
   export and the item's notes and need no table; a line an item already holds is not added twice, and each changed item logs
   `backlog-edited`. A duplicate is not cancelled or merged by the link: cancel it with `backlog cancel`. The orchestrator only;
   a worker is refused.
+
+## 19. Tickets
+
+A backlog item is a ticket: the table `item_tasks` links it to every task that worked on it, so its page can show the whole
+history after `backlog_items.task_id`, which stays the one live link, has moved on. A row is `(item_id, task_id, role,
+linked_at)`; the role is `analyzer`, `worker`, `reviewer`, `respawn` or `replan`. Every move that links a task writes its row
+in the same transaction (an analyze links an `analyzer`, a spawn a `worker`, a respawn a `respawn`, an epic's re-plan child a
+`replan`), a task is linked once and keeps its first role, and migration 0040 backfilled the rows from the `backlog-moved`
+and `backlog-respawned` events, the live links and the re-plans. The reviewer parts of an item's reviews are not stored in
+`item_tasks`: the page derives them from `reviews.part_id`.
+
+The page is read only and has four doors onto one value, `Store::item_view` (`ItemView`): the item's fields, its dependencies,
+dependants and children, every linked task, and their pull requests, reviews with finding counts by resolution, asks,
+newest recap per task and last reports.
+
+- `headwork backlog show <id> [--json]`: plain text with the sections Fields, Dependencies, Children, Tasks, Pull requests,
+  Reviews, Asks, Recaps and Reports (an empty one prints `none`), or the `ItemView` JSON; an unknown id is an error.
+- The MCP tool `item_show {id}`: read only, any item of any project, for the orchestrator and every worker; it returns the
+  JSON.
+- The dashboard route `GET /api/items/<id>`: the same JSON, 404 for an unknown item; `/api/items/<id>/analysis` is unchanged.
+
+### Outputs stored on a ticket
+
+What agents produce for an item is stored on it in `item_outputs` (added to migration 0040, the epic's one migration):
+`(id, item_id, task_id, kind, title, body, url, path, meta, created_by, created_at, superseded_by)`. The kind is one word of
+`core::backlog::OutputKind`: `report`, `plan`, `decision`, `preview`, `render`, `note`, `pr_summary`, `review_summary` or
+`link`; a new kind is a new word in code, never a migration. `meta` is a JSON object of free facts. Rows are immutable: a new
+output of the same item and kind with the same `path` (or, without a path, the same title) replaces the current one, which
+gets `superseded_by` and stays in the history. Each store logs `item-output-added`.
+
+The store row is authoritative and a file is its export, as `backlog.md` is the export of the backlog. `output_exports`
+keeps, per path, the hash headwork last wrote. Writing a body to its file does nothing when the file already holds it,
+writes it when the file is missing or holds what headwork wrote last, and copies a file changed by hand to
+`<home>/output-backups/<millis>-<output id>-<file name>` before it overwrites it (`core::backlog::report_export`). headwork
+only exports to paths under `[hooks] brief_writable`; a path elsewhere is kept as a pointer.
+
+Who stores what:
+
+- `analysis_finish` stores the analyzer's whole plan file, after it wrote the fixed headings, as a `plan` output titled
+  `Analysis plan` with the file's path; a re-analysis replaces it.
+- An exploration (a top-level task of kind `explore`) linked to an item stores its report at `done`: the text of the first
+  `Writes:` path of its brief becomes a `report` output titled `Exploration report`, and that body is exported back to the
+  file. A missing or empty file, an unchanged report or a task with several items stores nothing; an analyzer's file is its
+  plan and is not stored twice. A failure never refuses `done`: it is logged as `report-store-failed` and `done`'s reply
+  carries it as a warning.
+- `item_output_add {kind, title, body | path, url, meta}` stores any output. A worker stores on the item its own task works on
+  (the single item linked to it now, else the single one `item_tasks` linked it to; with several it names one of them
+  as `id`, and an item it never worked on is refused); the orchestrator names any `id`. An export that fails after the row
+  is stored comes back as `export_error`. A text
+  kind given only a `path` under `[hooks] brief_writable` stores that file's text (at most 512 KiB; elsewhere it is refused) and counts the file as written; `link`
+  only points at its path or URL. A body given with a path under `[hooks] brief_writable` is exported there.
+- A `preview` or `render` points at a file by path (see "Previews and renders" below).
+
+#### Previews and renders
+
+Thumbnails, clips, rendered videos and screenshots an agent produces for a ticket are stored as `preview` and `render`
+outputs that reference the file by path; nothing is copied into a folder headwork owns (the user's decision, recorded in
+`docs/decisions/2026-12-01-preview-outputs-by-path.md`).
+
+- `item_output_add {kind: preview|render, path}` (and `headwork backlog output add`) checks that the path is an existing file
+  and records, byte for byte, `size`, `sha256` and `media_type` (from the extension; absent for an extension the dashboard
+  does not serve) in `meta`, next to any `meta` the caller gave. A missing path is refused. Re-adding the same path replaces
+  the current row as for any output.
+- A `Review` ask opened by a task that works on exactly one item attaches the file the session last sent with
+  `SendUserFile` (within `[hooks] file_window_secs`) as a `preview` output titled `Review preview`, made by the hook, and the
+  stored question ends with `(preview: output #<id> on item #<item>)`. An item that already holds a current preview with the
+  same `sha256` gets no second row, so asking again about an unchanged file adds nothing. A task with no or several items, a
+  file that is gone and a failure (logged as a `review-preview` note on the task) attach nothing and never block the ask.
+- The file can move or vanish (worktree cleaned): readers never fail on it. `item_show`, `item_output_list`,
+  `backlog show --json` and `GET /api/items/<id>` set `missing: true` on a preview or render whose file is gone (`false` while
+  it is there; absent for other kinds), and the text forms print `[missing]`. The stored row, its hash and its history stay.
+- The dashboard serves a recorded file on `GET /api/items/<id>/outputs/<output id>/file` (`docs/dashboard.md`).
+
+Reading them: `item_output_list {id}` and `headwork backlog output list <id> [--json]` return the current outputs, the
+replaced ones (both newest first) and, for an epic, its children's current outputs. `ItemView` carries the same value as
+`outputs`, so `item_show`, `backlog show` (sections Outputs, Replaced outputs and Children's outputs) and
+`GET /api/items/<id>` include them. `GET /api/items/<id>/analysis` serves the current `plan` output stored by the item's
+analyzer with `source: "store"`, and reads that analyzer's plan file only when it stored none (`source: "file"`). Paths are
+stored trimmed, with `~` expanded and forward slashes.
+`headwork backlog output add <id> --kind K --title T [--body B | --body-file F] [--path P] [--url U] [--meta JSON]` stores
+one from the CLI.
+
+### Decisions, review outcomes and recaps on a ticket
+
+Migration 0042 adds `reviews.summary` (the final text) and `reviews.outcome` (`core::ReviewOutcome`: `approved`, `fixed`,
+`dropped` or `failed`) and backfills both, and backfills the decisions below from answered asks.
+
+- **Decisions.** `Store::answer_ask` (so the dialog hook, `headwork answer` and the pane all) inserts a `decision` output on
+  the item the asking task works on (the single item linked now, else the single one `item_tasks` linked it to; none or
+  several stores nothing). Title: the question on one line; body: question, options and `Answer: <choice>`; `meta`: `ask`,
+  `kind`, `topic`, `options`, `answer`, `channel` (`dialog` for an ask asked in a session's own dialog, else the answering
+  actor: `user`, `hook`, `orchestrator`) and `answered_at`. Only `question` and `review` asks count; permission and tool asks
+  and answers that headwork settled itself (`headwork: ...`) leave none. One row per ask, and decisions never replace one
+  another by title. Long-form decisions stay in `docs/decisions/*.md`; a session that records one stores a `decision` output
+  with `item_output_add {kind: "decision", path: "docs/decisions/<file>.md"}`, so the ticket only indexes it.
+- **Reviews.** `Store::move_review` fills `summary` and `outcome` when a review ends (done, cancelled or failed, so
+  `review_finish`, a cancel by the close or the user and a failed reviewer all count) and stores a `review_summary` output
+  titled `Review <id>: <outcome>` on the reviewed task's item. The outcome is `failed` or `dropped` for those end states;
+  for a finished review `fixed` when a finding was fixed (a finding the user kept is fixed by the lead before the review can finish), else `approved`.
+  `headwork backlog show` prints `outcome=` on the review line and the summary under Outputs.
+- **Recaps.** `item_show` and `backlog show` list the newest recap of each linked task (a view of `recaps`, no copy).
+
+### Agents read and write the ticket
+
+Phase P6 of the epic makes the ticket the place agents collaborate; a file under `notes/` is an export.
+
+- **Read.** A task session linked to an item gets one line at SessionStart naming the item (and its epic) and telling it to
+  call `item_show` (`hook::item_line`; no dump). The worker, explorer, lead, reviewer and orchestrator rules say to start
+  with `item_show` and read earlier reports, plans, decisions and review outcomes there. The analyzer and re-plan briefs
+  name the item id and `item_show` instead of a notes path to read.
+- **Write.** Agents attach reports, plans, previews and notes with `item_output_add`. An explorer's `report` output with a
+  `body` and no `path` gets one in `outputs::explorer_report_path`: the brief's `Writes:` file when it has one, else
+  `<first [hooks] brief_writable root>/reports/<item id>-<slug of the title>.md` (none when no root is configured: the
+  report stays on the ticket only). A report with another title is a file of its own; the same title is a new version.
+  The open-questions ask rule reads the task's stored reports when it has no file. The re-plan explorer
+  stores its plan notes file as a `plan` output on the epic (`item_output_add` with kind `plan` and the path), exported as before.
+- **Guard.** `explore-no-report` no longer applies to an exploration spawned `--backlog <id>` or by the epic runner (the
+  ticket holds the report); an exploration with no explicit item still needs a `Writes:` path. `done` still stores a
+  `Writes:` report file as before.

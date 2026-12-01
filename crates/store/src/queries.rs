@@ -1161,6 +1161,16 @@ impl Store {
             "ask-answered",
             &data,
         )?;
+        if let Err(error) = crate::outputs::record_decision(&tx, id.0, actor) {
+            insert_event(
+                &tx,
+                actor,
+                task.map(TaskId),
+                session.as_deref(),
+                "decision-not-stored",
+                &serde_json::json!({ "ask": id.0, "error": error.to_string() }),
+            )?;
+        }
         tx.commit()?;
         Ok(())
     }
@@ -1300,12 +1310,16 @@ impl Store {
         Ok(self
             .conn
             .query_row(
-                "SELECT url, state FROM prs WHERE task_id = ?1 ORDER BY id DESC LIMIT 1",
+                "SELECT url, state, checks_state, mergeable, review_state FROM prs WHERE task_id = ?1
+                 ORDER BY id DESC LIMIT 1",
                 params![task.0],
                 |row| {
                     Ok(PrRow {
                         url: row.get(0)?,
                         state: row.get(1)?,
+                        checks: word(row.get(2)?),
+                        mergeable: word(row.get(3)?),
+                        review: word(row.get(4)?),
                     })
                 },
             )
@@ -1399,4 +1413,8 @@ fn insert_ask(tx: &Transaction<'_>, ask: &NewAsk, state: AskState) -> Result<Ask
         ],
     )?;
     Ok(AskId(tx.last_insert_rowid()))
+}
+
+fn word<T: std::str::FromStr>(text: Option<String>) -> Option<T> {
+    text.and_then(|text| text.parse().ok())
 }

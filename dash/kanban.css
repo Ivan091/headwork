@@ -216,6 +216,19 @@ body[data-view="board"] #board {
   border-color: var(--red);
 }
 
+#board .chip.checks-failing {
+  color: var(--red);
+  border-color: var(--red);
+}
+
+#board .chip.checks-pending {
+  border-color: var(--amber);
+}
+
+#board .chip.checks-passing {
+  border-color: var(--green);
+}
+
 #board .chip.held {
   color: var(--grey);
 }
@@ -473,4 +486,11 @@ body[data-view="board"] #board {
 .kb-finished summary {
   cursor: pointer;
   font-weight: 600;
+}
+
+.kb-thumb {
+  display: block;
+  max-width: 100%;
+  max-height: 14rem;
+  margin-top: 0.25rem;
 }

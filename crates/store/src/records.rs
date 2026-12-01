@@ -5,8 +5,9 @@ use std::fmt;
 use headwork_core::process::{ProcessIdentity, RecordedPid};
 use headwork_core::review::Level;
 use headwork_core::{
-    Actor, AskKind, AskState, CloseMode, Effort, MachineMode, Model, PermissionMode, PlaceKind,
-    ProjectName, SessionState, Slug, TaskName, TaskShape, TaskSnapshot, TaskState,
+    Actor, AskKind, AskState, ChecksState, CloseMode, Effort, MachineMode, Mergeable, Model,
+    PermissionMode, PlaceKind, ProjectName, ReviewDecision, SessionState, Slug, TaskName,
+    TaskShape, TaskSnapshot, TaskState,
 };
 use serde::{Serialize, Serializer};
 
@@ -214,6 +215,12 @@ pub struct PrRow {
     pub url: String,
     /// `open`, `merged` or `closed`.
     pub state: String,
+    /// How its checks stood when the tick last asked, none before it did.
+    pub checks: Option<ChecksState>,
+    /// Whether it merged cleanly when the tick last asked.
+    pub mergeable: Option<Mergeable>,
+    /// Its review decision when the tick last asked.
+    pub review: Option<ReviewDecision>,
 }
 
 /// One task on the board.

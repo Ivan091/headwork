@@ -307,6 +307,17 @@ fn task_line(
     }
     if let Some(pr) = &task.pr {
         let _ = write!(text, " · PR {} {}", pr.state, pr.url);
+        if pr.state == "open" {
+            if let Some(checks) = pr
+                .checks
+                .filter(|checks| *checks != headwork_core::ChecksState::None)
+            {
+                let _ = write!(text, " · checks {checks}");
+            }
+            if pr.mergeable == Some(headwork_core::Mergeable::Conflicting) {
+                text.push_str(" · conflicts");
+            }
+        }
     }
     if let Some(gone) = &task.dead_dependency {
         let _ = write!(
@@ -1475,6 +1486,55 @@ mod tests {
             super::leftovers(&[]),
             "no Remote Control leftovers\n",
             "empty"
+        );
+    }
+
+    #[test]
+    fn the_board_line_of_an_open_pull_request_names_failing_checks_and_conflicts_but_a_merged_one_does_not()
+     {
+        use headwork_core::{ChecksState, Mergeable, PrFacts};
+        use headwork_store::PrSeen;
+        let (mut store, config) = store();
+        let sand = task(&mut store, &config, "me-sim", "sand-cascade");
+        let url = "https://github.com/o/r/pull/9";
+        let seen = |state| PrSeen {
+            repo: "o/r",
+            number: 9,
+            url,
+            state,
+        };
+        store
+            .record_pr(sand.id, &seen("open"), Actor::Tick)
+            .unwrap();
+        let facts = PrFacts {
+            checks: ChecksState::Failing,
+            mergeable: Mergeable::Conflicting,
+            ..PrFacts::default()
+        };
+        store.record_pr_facts(sand.id, url, &facts).unwrap();
+        let show = |store: &Store| {
+            super::board(
+                &store.board(true).unwrap(),
+                Some(10),
+                &headwork_core::usage::UsageConfig::default(),
+            )
+        };
+        let text = show(&store);
+        assert!(
+            text.contains(" · PR open https://github.com/o/r/pull/9 · checks failing · conflicts"),
+            "{text}"
+        );
+        store
+            .record_pr(sand.id, &seen("merged"), Actor::Tick)
+            .unwrap();
+        let text = show(&store);
+        assert!(
+            text.contains(" · PR merged https://github.com/o/r/pull/9"),
+            "{text}"
+        );
+        assert!(
+            !text.contains("checks failing") && !text.contains("conflicts"),
+            "{text}"
         );
     }
 

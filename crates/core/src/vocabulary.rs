@@ -334,6 +334,96 @@ text_enum!(
 );
 
 text_enum!(
+    /// How a pull request's checks stand, as `prs.checks_state` holds it.
+    ChecksState, "checks state" {
+        /// At least one check has not finished.
+        Pending => "pending",
+        /// Every check passed or was skipped.
+        Passing => "passing",
+        /// At least one check failed.
+        Failing => "failing",
+        /// No check reported.
+        None => "none",
+    }
+);
+
+text_enum!(
+    /// The review decision of a pull request, as `prs.review_state` holds it.
+    ReviewDecision, "review decision" {
+        /// Approved.
+        Approved => "approved",
+        /// A reviewer asked for changes.
+        ChangesRequested => "changes_requested",
+        /// A review is required and none decided.
+        ReviewRequired => "review_required",
+        /// The repository asks for no review.
+        None => "none",
+    }
+);
+
+text_enum!(
+    /// How a review ended, stored with its final summary on the review and on its ticket.
+    ReviewOutcome, "review outcome" {
+        /// The reviewer found nothing that needed a change, or every dispute was accepted.
+        Approved => "approved",
+        /// Findings were fixed and the fixes accepted.
+        Fixed => "fixed",
+        /// The review was cancelled before it finished.
+        Dropped => "dropped",
+        /// The review could not run to its end.
+        Failed => "failed",
+    }
+);
+
+text_enum!(
+    /// Whether a pull request merges cleanly, as `prs.mergeable` holds it.
+    Mergeable, "mergeable state" {
+        /// It merges without conflicts.
+        Mergeable => "mergeable",
+        /// It conflicts with its base.
+        Conflicting => "conflicting",
+        /// The host has not worked it out yet.
+        Unknown => "unknown",
+    }
+);
+
+/// What the git host says about a pull request beyond its state, as the tick stores it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PrFacts {
+    /// The title.
+    pub title: Option<String>,
+    /// The head branch.
+    pub branch: Option<String>,
+    /// The head commit.
+    pub head_sha: Option<String>,
+    /// How the checks stand.
+    pub checks: ChecksState,
+    /// The page of the checks.
+    pub checks_url: Option<String>,
+    /// The review decision.
+    pub review: ReviewDecision,
+    /// Whether it merges cleanly.
+    pub mergeable: Mergeable,
+    /// When it was merged (RFC 3339).
+    pub merged_at: Option<String>,
+}
+
+impl Default for PrFacts {
+    fn default() -> Self {
+        Self {
+            title: None,
+            branch: None,
+            head_sha: None,
+            checks: ChecksState::None,
+            checks_url: None,
+            review: ReviewDecision::None,
+            mergeable: Mergeable::Unknown,
+            merged_at: None,
+        }
+    }
+}
+
+text_enum!(
     /// Where a review is (`docs/review-flows.md`, section 7).
     ReviewState, "review state" {
         /// The user asked for it; the lead has not started it.
@@ -354,6 +444,29 @@ text_enum!(
         Failed => "failed",
     }
 );
+
+impl ReviewOutcome {
+    /// How a review that ended in `end` turned out, from where its findings stand: a failed or cancelled review is
+    /// `failed` or `dropped`, else `fixed` when a finding was fixed, else `approved`. A finding the user or the
+    /// reviewer kept is fixed by the lead before a review can finish, so it ends as `fixed`.
+    #[must_use]
+    pub fn of(end: ReviewState, resolutions: &[Option<Resolution>]) -> Self {
+        let any = |wanted: &[Resolution]| {
+            resolutions
+                .iter()
+                .any(|found| found.is_some_and(|resolution| wanted.contains(&resolution)))
+        };
+        if end == ReviewState::Failed {
+            Self::Failed
+        } else if end == ReviewState::Cancelled {
+            Self::Dropped
+        } else if any(&[Resolution::Fixed, Resolution::FixAccepted]) {
+            Self::Fixed
+        } else {
+            Self::Approved
+        }
+    }
+}
 
 impl ReviewState {
     /// Whether the review is still open: every state but `done`, `cancelled` and `failed`.
@@ -709,6 +822,39 @@ text_enum!(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_review_outcome_follows_the_end_state_then_the_strongest_resolution() {
+        use Resolution::{
+            DisputeAccepted, FixAccepted, FixRejected, Fixed, Open, ReviewerKept, UserKept,
+        };
+        use ReviewOutcome::{Approved, Dropped, Failed};
+        let done = ReviewState::Done;
+        let table: [(ReviewState, &[Option<Resolution>], ReviewOutcome); 11] = [
+            (ReviewState::Failed, &[Some(UserKept)], Failed),
+            (ReviewState::Cancelled, &[Some(Fixed)], Dropped),
+            (done, &[], Approved),
+            (done, &[Some(DisputeAccepted), None], Approved),
+            (done, &[Some(Open)], Approved),
+            (done, &[Some(FixAccepted)], ReviewOutcome::Fixed),
+            (done, &[Some(Fixed)], ReviewOutcome::Fixed),
+            (
+                done,
+                &[Some(FixAccepted), Some(UserKept)],
+                ReviewOutcome::Fixed,
+            ),
+            (done, &[Some(UserKept), Some(Fixed)], ReviewOutcome::Fixed),
+            (done, &[Some(ReviewerKept)], Approved),
+            (done, &[Some(FixRejected)], Approved),
+        ];
+        for (end, resolutions, expected) in table {
+            assert_eq!(
+                ReviewOutcome::of(end, resolutions),
+                expected,
+                "{end} {resolutions:?}"
+            );
+        }
+    }
 
     #[test]
     fn every_spelling_round_trips() {

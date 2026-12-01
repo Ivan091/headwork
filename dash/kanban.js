@@ -164,6 +164,13 @@
       link.rel = "noopener noreferrer";
       link.addEventListener("click", (event) => event.stopPropagation());
       chips.append(link);
+      const badge = (task.pr_badges || []).find((entry) => entry.url === url);
+      if (badge && badge.checks !== "none") {
+        chips.append(chip("checks " + badge.checks, "checks-" + badge.checks));
+      }
+      if (badge && badge.mergeable === "conflicting") {
+        chips.append(chip("conflicts", "checks-failing"));
+      }
     });
     if (task.parts) {
       const asking = task.asking_parts.length;
@@ -326,6 +333,29 @@
       box.append(make("div", "note", "no plan file to read"));
     }
     field("Brief", data.brief || "");
+    (data.files || []).forEach((file) => {
+      const row = make("div", "kb-file");
+      const url = "/api/items/" + encodeURIComponent(String(id)) + "/outputs/" + encodeURIComponent(String(file.output)) + "/file";
+      row.append(make("b", "", file.kind + " " + file.title + " "));
+      if (file.missing) {
+        row.append(make("span", "kb-msg failed", "missing: " + file.path));
+      } else if (file.media_type && file.media_type.startsWith("image/")) {
+        const image = make("img", "kb-thumb");
+        image.src = url;
+        image.alt = file.title;
+        image.loading = "lazy";
+        row.append(image);
+      } else if (file.media_type && file.media_type.startsWith("video/")) {
+        const video = make("video", "kb-thumb");
+        video.src = url;
+        video.controls = true;
+        video.preload = "metadata";
+        row.append(video);
+      } else {
+        row.append(make("span", "", file.path));
+      }
+      box.append(row);
+    });
     if (data.children.length) {
       box.append(make("h5", "", "Children"));
       data.children.forEach((child, index) => {

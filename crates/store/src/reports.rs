@@ -33,6 +33,10 @@ pub struct RecordedPr {
     pub url: String,
     /// `open`, `merged` or `closed`, as last seen.
     pub state: String,
+    /// How its checks stood when last checked; none before the tick first looked.
+    pub checks_state: Option<headwork_core::ChecksState>,
+    /// Whether it merged cleanly when last checked; none before the tick first looked.
+    pub mergeable: Option<headwork_core::Mergeable>,
 }
 
 /// A soft rule added with `rule_add`.
@@ -101,13 +105,19 @@ impl Store {
     pub fn recorded_prs(&self, task: TaskId) -> Result<Vec<RecordedPr>, StoreError> {
         let mut statement = self
             .conn
-            .prepare("SELECT repo, number, url, state FROM prs WHERE task_id = ?1 ORDER BY id")?;
+            .prepare("SELECT repo, number, url, state, checks_state, mergeable FROM prs WHERE task_id = ?1 ORDER BY id")?;
         let rows = statement.query_map(params![task.0], |row| {
             Ok(RecordedPr {
                 repo: row.get(0)?,
                 number: row.get(1)?,
                 url: row.get(2)?,
                 state: row.get(3)?,
+                checks_state: row
+                    .get::<_, Option<String>>(4)?
+                    .and_then(|text| text.parse().ok()),
+                mergeable: row
+                    .get::<_, Option<String>>(5)?
+                    .and_then(|text| text.parse().ok()),
             })
         })?;
         Ok(rows.collect::<Result<_, _>>()?)

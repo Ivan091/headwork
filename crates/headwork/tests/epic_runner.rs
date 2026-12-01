@@ -2416,6 +2416,7 @@ fn epic_pr(state: PrState) -> PrInfo {
         url: "https://github.com/acme/demo/pull/41".to_owned(),
         state,
         created_at: None,
+        facts: headwork_core::PrFacts::default(),
     }
 }
 

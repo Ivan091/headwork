@@ -16,6 +16,7 @@ mod leftovers;
 mod migrate;
 mod migrations;
 mod night;
+mod outputs;
 mod park;
 mod queries;
 mod queue;
@@ -24,6 +25,7 @@ mod reports;
 mod reviews;
 mod sessions;
 mod tick;
+mod ticket;
 mod usage;
 mod waiting;
 mod waits;
@@ -64,6 +66,7 @@ pub use leftovers::EVENT_RC_ARCHIVED;
 pub use migrate::{MIGRATIONS, migrate};
 pub use migrations::{EVENT_MIGRATION_APPLIED, EVENT_MIGRATION_SKIPPED, MigrationRow};
 pub use night::{EVENT_NIGHT_ERROR, EVENT_NIGHT_OK, NIGHT_CLAIM_REASON, NightClaim, NightState};
+pub use outputs::{EVENT_OUTPUT_ADDED, ItemOutput, ItemOutputs, NewOutput, TaskItems};
 pub use park::{JobRow, NewJob, NewRecap, ParkRow, RecapRow};
 pub use queries::{
     EVENT_FLAGS_SET, EVENT_LAUNCH_RETRY, EventFilter, FABLE_ALLOW, LaunchRetry, NewAsk, NewSession,
@@ -83,6 +86,9 @@ pub use sessions::{EndedSession, Launched, LivePids, Place};
 pub use tick::{
     BatchedAt, EVENT_FINDING_TOLD, LaunchFailure, OpenFinding, PrSeen, SessionClock, StoredAsk,
     TopicAsk, WaitingAsk,
+};
+pub use ticket::{
+    ItemAsk, ItemPr, ItemRecap, ItemRef, ItemReport, ItemReview, ItemTaskView, ItemView,
 };
 pub use usage::{
     ByModel, EVENT_HELPER_SESSION, EVENT_USAGE_ROLLED_UP, FileMark, RoleDelegation, RolledUp,
