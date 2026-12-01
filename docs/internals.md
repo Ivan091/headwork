@@ -313,4 +313,4 @@ A wait that sees its pull request merged or closed writes that state to the task
 `reviewer`, `respawn` or `replan`) and the link time; `backlog_items.task_id` stays the live link. The migration backfilled
 the rows from the move and respawn events, and the reviewer role is derived from `reviews.part_id`, never stored. The read
 model is `Store::item_view` (`crates/store/src/ticket.rs`), shown by `headwork backlog show <id> [--json]` (`ops/ticket.rs`),
-the MCP tool `item_show` and the dashboard route `GET /api/items/<id>`. `docs/backlog.md`, section 18.
+the MCP tool `item_show` and the dashboard route `GET /api/items/<id>`. `docs/backlog.md`, section 19.
