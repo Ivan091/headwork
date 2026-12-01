@@ -3,7 +3,7 @@
 //! `notes/` that carry a report are exports of these rows (`output_exports` keeps the hash last written to each path).
 
 use headwork_core::Actor;
-use headwork_core::backlog::{OutputDraft, OutputKind, check_output};
+use headwork_core::backlog::{MAX_OUTPUT_TITLE, OutputDraft, OutputKind, check_output};
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde::Serialize;
 
@@ -198,66 +198,8 @@ impl Store {
         new: &NewOutput<'_>,
         actor: Actor,
     ) -> Result<ItemOutput, StoreError> {
-        let meta_is_object = new.meta.is_none_or(serde_json::Value::is_object);
-        check_output(&OutputDraft {
-            title: new.title,
-            body: new.body,
-            path: new.path,
-            url: new.url,
-            meta_is_object,
-        })
-        .map_err(StoreError::OutputRefused)?;
-        let meta = new
-            .meta
-            .map_or_else(|| "{}".to_owned(), ToString::to_string);
-        let path = new.path.map(str::trim).filter(|path| !path.is_empty());
-        let url = new.url.map(str::trim).filter(|url| !url.is_empty());
-        let title = new.title.trim();
         let tx = self.conn.transaction()?;
-        require_item(&tx, new.item_id)?;
-        let replaced: Option<i64> = match path {
-            Some(path) => tx.query_row(
-                "SELECT max(id) FROM item_outputs WHERE item_id = ?1 AND kind = ?2 AND path = ?3 AND superseded_by IS NULL",
-                params![new.item_id, new.kind.as_str(), path],
-                |row| row.get(0),
-            )?,
-            None => tx.query_row(
-                "SELECT max(id) FROM item_outputs
-                 WHERE item_id = ?1 AND kind = ?2 AND path IS NULL AND title = ?3 AND superseded_by IS NULL",
-                params![new.item_id, new.kind.as_str(), title],
-                |row| row.get(0),
-            )?,
-        };
-        tx.execute(
-            &format!(
-                "INSERT INTO item_outputs (item_id, task_id, kind, title, body, url, path, meta, created_by, created_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, {NOW})"
-            ),
-            params![new.item_id, new.task_id, new.kind.as_str(), title, new.body, url, path, meta, new.created_by],
-        )?;
-        let id = tx.last_insert_rowid();
-        if let Some(old) = replaced {
-            tx.execute(
-                "UPDATE item_outputs SET superseded_by = ?1 WHERE id = ?2",
-                params![id, old],
-            )?;
-        }
-        insert_event(
-            &tx,
-            actor,
-            None,
-            None,
-            EVENT_OUTPUT_ADDED,
-            &serde_json::json!({
-                "item": new.item_id,
-                "output": id,
-                "kind": new.kind.as_str(),
-                "title": title,
-                "task": new.task_id,
-                "supersedes": replaced,
-            }),
-        )?;
-        let output = output_by_id(&tx, id)?;
+        let output = add_output_in(&tx, new, actor)?;
         tx.commit()?;
         Ok(output)
     }
@@ -287,19 +229,7 @@ impl Store {
     ///
     /// Returns a read error.
     pub fn task_items(&self, task_id: i64) -> Result<TaskItems, StoreError> {
-        let ids = |sql: &str| -> Result<Vec<i64>, StoreError> {
-            Ok(self
-                .conn
-                .prepare(sql)?
-                .query_map(params![task_id], |row| row.get(0))?
-                .collect::<Result<_, _>>()?)
-        };
-        let live = ids("SELECT id FROM backlog_items WHERE task_id = ?1 ORDER BY id")?;
-        let past = ids(
-            "SELECT item_id FROM item_tasks WHERE task_id = ?1
-             AND item_id NOT IN (SELECT id FROM backlog_items WHERE task_id = ?1) ORDER BY item_id",
-        )?;
-        Ok(TaskItems { live, past })
+        task_items_in(&self.conn, task_id)
     }
 
     /// The hash headwork last wrote to the export file `path`, when it wrote one.
@@ -346,4 +276,238 @@ fn output_by_id(conn: &Connection, id: i64) -> Result<ItemOutput, StoreError> {
         .into_iter()
         .next()
         .ok_or(StoreError::UnknownOutput(id))
+}
+
+/// Whether outputs of `kind` without a path replace an earlier one of the same title: logs of what happened never do.
+const fn supersedes_by_title(kind: OutputKind) -> bool {
+    !matches!(kind, OutputKind::Decision | OutputKind::ReviewSummary)
+}
+
+pub(crate) fn add_output_in(
+    tx: &Connection,
+    new: &NewOutput<'_>,
+    actor: Actor,
+) -> Result<ItemOutput, StoreError> {
+    let meta_is_object = new.meta.is_none_or(serde_json::Value::is_object);
+    check_output(&OutputDraft {
+        title: new.title,
+        body: new.body,
+        path: new.path,
+        url: new.url,
+        meta_is_object,
+    })
+    .map_err(StoreError::OutputRefused)?;
+    let meta = new
+        .meta
+        .map_or_else(|| "{}".to_owned(), ToString::to_string);
+    let path = new.path.map(str::trim).filter(|path| !path.is_empty());
+    let url = new.url.map(str::trim).filter(|url| !url.is_empty());
+    let title = new.title.trim();
+    require_item(tx, new.item_id)?;
+    let replaced: Option<i64> = match path {
+        Some(path) => tx.query_row(
+            "SELECT max(id) FROM item_outputs WHERE item_id = ?1 AND kind = ?2 AND path = ?3 AND superseded_by IS NULL",
+            params![new.item_id, new.kind.as_str(), path],
+            |row| row.get(0),
+        )?,
+        None if !supersedes_by_title(new.kind) => None,
+        None => tx.query_row(
+            "SELECT max(id) FROM item_outputs
+             WHERE item_id = ?1 AND kind = ?2 AND path IS NULL AND title = ?3 AND superseded_by IS NULL",
+            params![new.item_id, new.kind.as_str(), title],
+            |row| row.get(0),
+        )?,
+    };
+    tx.execute(
+        &format!(
+            "INSERT INTO item_outputs (item_id, task_id, kind, title, body, url, path, meta, created_by, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, {NOW})"
+        ),
+        params![new.item_id, new.task_id, new.kind.as_str(), title, new.body, url, path, meta, new.created_by],
+    )?;
+    let id = tx.last_insert_rowid();
+    if let Some(old) = replaced {
+        tx.execute(
+            "UPDATE item_outputs SET superseded_by = ?1 WHERE id = ?2",
+            params![id, old],
+        )?;
+    }
+    insert_event(
+        tx,
+        actor,
+        None,
+        None,
+        EVENT_OUTPUT_ADDED,
+        &serde_json::json!({
+            "item": new.item_id,
+            "output": id,
+            "kind": new.kind.as_str(),
+            "title": title,
+            "task": new.task_id,
+            "supersedes": replaced,
+        }),
+    )?;
+    let output = output_by_id(tx, id)?;
+    Ok(output)
+}
+
+pub(crate) fn task_items_in(conn: &Connection, task_id: i64) -> Result<TaskItems, StoreError> {
+    let ids = |sql: &str| -> Result<Vec<i64>, StoreError> {
+        Ok(conn
+            .prepare(sql)?
+            .query_map(params![task_id], |row| row.get(0))?
+            .collect::<Result<_, _>>()?)
+    };
+    let live = ids("SELECT id FROM backlog_items WHERE task_id = ?1 ORDER BY id")?;
+    let past = ids("SELECT item_id FROM item_tasks WHERE task_id = ?1
+         AND item_id NOT IN (SELECT id FROM backlog_items WHERE task_id = ?1) ORDER BY item_id")?;
+    Ok(TaskItems { live, past })
+}
+
+/// The decision an answered ask leaves on the item its task works on: the question, its options, the chosen answer, the
+/// channel that answered and when, in `meta`. Nothing for permission and tool asks, for a task linked to no single item,
+/// or for an ask that already has its row.
+pub(crate) fn record_decision(
+    tx: &Connection,
+    ask: i64,
+    actor: Actor,
+) -> Result<Option<ItemOutput>, StoreError> {
+    type RawAsk = (
+        Option<i64>,
+        Option<String>,
+        String,
+        Option<String>,
+        String,
+        String,
+        Option<String>,
+        Option<String>,
+    );
+    let raw: RawAsk = tx.query_row(
+        "SELECT task_id, session_id, kind, topic, question, options, answer, answered_at FROM asks WHERE id = ?1",
+        params![ask],
+        |row| {
+            Ok((
+                row.get(0)?,
+                row.get(1)?,
+                row.get(2)?,
+                row.get(3)?,
+                row.get(4)?,
+                row.get(5)?,
+                row.get(6)?,
+                row.get(7)?,
+            ))
+        },
+    )?;
+    let (Some(task), session, kind, topic, question, options, Some(answer), answered_at) = raw
+    else {
+        return Ok(None);
+    };
+    if !matches!(kind.as_str(), "question" | "review") || answer.starts_with("headwork:") {
+        return Ok(None);
+    }
+    let Some(item) = task_items_in(tx, task)?.single() else {
+        return Ok(None);
+    };
+    let stored: Option<i64> = tx
+        .query_row(
+            "SELECT max(id) FROM item_outputs WHERE item_id = ?1 AND kind = 'decision' AND json_extract(meta, '$.ask') = ?2",
+            params![item, ask],
+            |row| row.get(0),
+        )?;
+    if stored.is_some() {
+        return Ok(None);
+    }
+    let facts = DecisionFacts {
+        ask,
+        kind: &kind,
+        topic: topic.as_deref(),
+        question: &question,
+        options: &options,
+        answer: &answer,
+        answered_at: answered_at.as_deref(),
+        channel: if session.is_some() {
+            "dialog"
+        } else {
+            actor.as_str()
+        },
+    };
+    let (title, body, meta) = facts.render();
+    let created_by = actor.as_str();
+    add_output_in(
+        tx,
+        &NewOutput {
+            item_id: item,
+            task_id: Some(task),
+            kind: OutputKind::Decision,
+            title: &title,
+            body: &body,
+            url: None,
+            path: None,
+            meta: Some(&meta),
+            created_by,
+        },
+        actor,
+    )
+    .map(Some)
+}
+
+struct DecisionFacts<'a> {
+    ask: i64,
+    kind: &'a str,
+    topic: Option<&'a str>,
+    question: &'a str,
+    options: &'a str,
+    answer: &'a str,
+    answered_at: Option<&'a str>,
+    channel: &'a str,
+}
+
+impl DecisionFacts<'_> {
+    fn render(&self) -> (String, String, serde_json::Value) {
+        let options: serde_json::Value =
+            serde_json::from_str(self.options).unwrap_or(serde_json::Value::Null);
+        let listed = options
+            .as_array()
+            .map(|all| {
+                all.iter()
+                    .map(|option| {
+                        format!(
+                            "- {}",
+                            option
+                                .as_str()
+                                .map_or_else(|| option.to_string(), str::to_owned)
+                        )
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            })
+            .unwrap_or_default();
+        let title: String = self
+            .question
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .chars()
+            .take(MAX_OUTPUT_TITLE)
+            .collect();
+        let title = if title.is_empty() {
+            format!("Ask {}", self.ask)
+        } else {
+            title
+        };
+        let meta = serde_json::json!({
+            "ask": self.ask,
+            "kind": self.kind,
+            "topic": self.topic,
+            "options": options,
+            "answer": self.answer,
+            "channel": self.channel,
+            "answered_at": self.answered_at,
+        });
+        let body = format!(
+            "{}\n\nOptions:\n{listed}\n\nAnswer: {}",
+            self.question, self.answer
+        );
+        (title, body, meta)
+    }
 }

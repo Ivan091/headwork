@@ -362,6 +362,22 @@ text_enum!(
 );
 
 text_enum!(
+    /// How a review ended, stored with its final summary on the review and on its ticket.
+    ReviewOutcome, "review outcome" {
+        /// The reviewer found nothing that needed a change, or every dispute was accepted.
+        Approved => "approved",
+        /// Findings were fixed and the fixes accepted.
+        Fixed => "fixed",
+        /// The user kept a finding the lead disputed.
+        UserKept => "user_kept",
+        /// The review was cancelled before it finished.
+        Dropped => "dropped",
+        /// The review could not run to its end.
+        Failed => "failed",
+    }
+);
+
+text_enum!(
     /// Whether a pull request merges cleanly, as `prs.mergeable` holds it.
     Mergeable, "mergeable state" {
         /// It merges without conflicts.
@@ -430,6 +446,31 @@ text_enum!(
         Failed => "failed",
     }
 );
+
+impl ReviewOutcome {
+    /// How a review that ended in `end` turned out, from where its findings stand: a failed or cancelled review is
+    /// `failed` or `dropped`, else `user_kept` when the user kept a finding, else `fixed` when a finding was fixed,
+    /// else `approved`.
+    #[must_use]
+    pub fn of(end: ReviewState, resolutions: &[Option<Resolution>]) -> Self {
+        let any = |wanted: &[Resolution]| {
+            resolutions
+                .iter()
+                .any(|found| found.is_some_and(|resolution| wanted.contains(&resolution)))
+        };
+        if end == ReviewState::Failed {
+            Self::Failed
+        } else if end == ReviewState::Cancelled {
+            Self::Dropped
+        } else if any(&[Resolution::UserKept]) {
+            Self::UserKept
+        } else if any(&[Resolution::Fixed, Resolution::FixAccepted]) {
+            Self::Fixed
+        } else {
+            Self::Approved
+        }
+    }
+}
 
 impl ReviewState {
     /// Whether the review is still open: every state but `done`, `cancelled` and `failed`.
@@ -785,6 +826,31 @@ text_enum!(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_review_outcome_follows_the_end_state_then_the_strongest_resolution() {
+        use Resolution::{DisputeAccepted, FixAccepted, Fixed, Open, UserKept};
+        use ReviewOutcome::{Approved, Dropped, Failed, UserKept as Kept};
+        let done = ReviewState::Done;
+        let table: [(ReviewState, &[Option<Resolution>], ReviewOutcome); 9] = [
+            (ReviewState::Failed, &[Some(UserKept)], Failed),
+            (ReviewState::Cancelled, &[Some(Fixed)], Dropped),
+            (done, &[], Approved),
+            (done, &[Some(DisputeAccepted), None], Approved),
+            (done, &[Some(Open)], Approved),
+            (done, &[Some(FixAccepted)], ReviewOutcome::Fixed),
+            (done, &[Some(Fixed)], ReviewOutcome::Fixed),
+            (done, &[Some(FixAccepted), Some(UserKept)], Kept),
+            (done, &[Some(UserKept), Some(Fixed)], Kept),
+        ];
+        for (end, resolutions, expected) in table {
+            assert_eq!(
+                ReviewOutcome::of(end, resolutions),
+                expected,
+                "{end} {resolutions:?}"
+            );
+        }
+    }
 
     #[test]
     fn every_spelling_round_trips() {

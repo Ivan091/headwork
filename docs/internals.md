@@ -323,6 +323,10 @@ kind and path (or title). `analysis_finish` stores the plan file as a `plan` out
 is copied to `<home>/output-backups` first. `docs/backlog.md`, section 19, "Outputs stored on a ticket";
 `docs/decisions/2026-12-01-item-outputs.md`.
 
+Decisions and review outcomes (migration 0042): answering an ask stores a `decision` output on its task's item
+(`outputs::record_decision`), a review's end stores `reviews.summary`, `reviews.outcome` and a `review_summary` output
+(`reviews::record_review_end`); `docs/backlog.md`, section 19, "Decisions, review outcomes and recaps on a ticket".
+
 ## Pull request facts
 
 The `prs` row of a task holds, besides the state, what the git host said when the tick last asked (migration 0041): `title`, `branch`, `head_sha`, `checks_state` (`pending`, `passing`, `failing`, `none`), `checks_url`, `review_state` (`approved`, `changes_requested`, `review_required`, `none`), `mergeable` (`mergeable`, `conflicting`, `unknown`) and `merged_at`. They come from the same `gh pr view --json` call that reads the state (`statusCheckRollup`, `reviewDecision`, `mergeable`, `mergedAt` added), so a lookup costs no extra request; `PrInfo.facts` carries them, `FakeGit` returns whatever a test sets, and `Store::record_pr_facts` writes them after `record_pr`. A merged pull request is not asked again, so its last facts stay. The checks fold as failing before pending before passing; an empty rollup is `none`. They show in `headwork backlog show <id>` and `item_show` (the pull request lines and the JSON `prs`), in the `PR` part of a `headwork board` line (`checks failing`, `conflicts`) and as chips on the dashboard kanban cards (`pr_badges`).

@@ -103,6 +103,10 @@ pub struct ItemReview {
     pub requested_at: String,
     /// When it finished.
     pub finished_at: Option<String>,
+    /// How it ended: `approved`, `fixed`, `user_kept`, `dropped` or `failed`; none while it runs.
+    pub outcome: Option<String>,
+    /// Its final text; empty while it runs.
+    pub summary: String,
     /// How many findings carry each resolution word.
     pub findings: BTreeMap<String, u32>,
     /// All findings.
@@ -339,7 +343,8 @@ fn prs_of(conn: &Connection, id: i64) -> Result<Vec<ItemPr>, StoreError> {
 
 fn reviews_of(conn: &Connection, id: i64) -> Result<Vec<ItemReview>, StoreError> {
     let mut statement = conn.prepare(
-        "SELECT r.id, t.project, t.slug, pt.project, pt.slug, r.flow, r.level, r.round, r.state, r.requested_at, r.finished_at
+        "SELECT r.id, t.project, t.slug, pt.project, pt.slug, r.flow, r.level, r.round, r.state, r.requested_at, r.finished_at,
+                r.outcome, r.summary
          FROM reviews r JOIN item_tasks l ON l.task_id = r.task_id AND l.item_id = ?1
          JOIN tasks t ON t.id = r.task_id LEFT JOIN tasks pt ON pt.id = r.part_id ORDER BY r.id",
     )?;
@@ -355,6 +360,8 @@ fn reviews_of(conn: &Connection, id: i64) -> Result<Vec<ItemReview>, StoreError>
                 state: row.get(8)?,
                 requested_at: row.get(9)?,
                 finished_at: row.get(10)?,
+                outcome: row.get(11)?,
+                summary: row.get(12)?,
                 findings: BTreeMap::new(),
                 findings_total: 0,
             })
