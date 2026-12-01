@@ -487,3 +487,10 @@ body[data-view="board"] #board {
   cursor: pointer;
   font-weight: 600;
 }
+
+.kb-thumb {
+  display: block;
+  max-width: 100%;
+  max-height: 14rem;
+  margin-top: 0.25rem;
+}

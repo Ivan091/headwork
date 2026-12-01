@@ -48,7 +48,7 @@ pub use integration::{
 pub use named::named_items;
 pub use outputs::{
     MAX_OUTPUT_TITLE, OutputDraft, OutputKind, OutputRefusal, ReportExport, check_output,
-    report_export,
+    is_file_kind, media_type_of, report_export,
 };
 pub use relation::{Relation, with_relation_note};
 pub use resume::{
