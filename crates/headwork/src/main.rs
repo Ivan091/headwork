@@ -669,6 +669,14 @@ struct BacklogListArgs {
 enum BacklogAction {
     /// List items, open ones by default.
     List(BacklogListArgs),
+    /// Show one item's ticket page: fields, links, tasks, pull requests, reviews, asks, recaps and reports.
+    Show {
+        /// The item's id.
+        id: i64,
+        /// Print JSON instead of text.
+        #[arg(long)]
+        json: bool,
+    },
     /// Add an item, last.
     Add {
         /// The area heading, such as `me-sim` or `Setup`.
@@ -2068,7 +2076,7 @@ fn backlog_command(
 ) -> Result<ExitCode> {
     use headwork::ops::backlog as list;
     let action = args.action.unwrap_or(BacklogAction::List(args.list));
-    if !matches!(action, BacklogAction::List(_)) {
+    if !matches!(action, BacklogAction::List(_) | BacklogAction::Show { .. }) {
         let identity = Identity::from_env();
         if identity.session.is_some() && identity.role.is_none() {
             bail!(
@@ -2079,6 +2087,14 @@ fn backlog_command(
     }
     match action {
         BacklogAction::List(filter) => backlog_list_command(store, &filter, out)?,
+        BacklogAction::Show { id, json } => {
+            let view = store.item_view(id)?;
+            if json {
+                json_out(out, &view)?;
+            } else {
+                out.write_all(headwork::ops::ticket::render(&view).as_bytes())?;
+            }
+        }
         BacklogAction::Import {
             file,
             dry_run,
@@ -2291,6 +2307,7 @@ fn backlog_change_command(
             (act(&mut |env| list::edit(store, env, id, &edit))?, json)
         }
         BacklogAction::List(_)
+        | BacklogAction::Show { .. }
         | BacklogAction::Depend { .. }
         | BacklogAction::Undepend { .. }
         | BacklogAction::Relate { .. }
@@ -2341,6 +2358,7 @@ fn backlog_order_command(
             )
         }
         BacklogAction::List(_)
+        | BacklogAction::Show { .. }
         | BacklogAction::Add { .. }
         | BacklogAction::Done { .. }
         | BacklogAction::Start { .. }

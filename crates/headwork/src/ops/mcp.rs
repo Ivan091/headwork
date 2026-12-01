@@ -177,6 +177,20 @@ const TOOLS: &[ToolDef] = &[
         schema: || object(json!({}), &[]),
     },
     ToolDef {
+        name: "item_show",
+        description: concat!(
+            "One backlog item of any project with its fields, dependencies, children, every task that worked on it, and their ",
+            "pull requests, reviews, asks, recaps and reports. Read only."
+        ),
+        roles: BOTH,
+        schema: || {
+            object(
+                json!({ "id": { "type": "integer", "description": "The backlog item's id." } }),
+                &["id"],
+            )
+        },
+    },
+    ToolDef {
         name: "spawn",
         description: "Create a task from a brief and start it in its own pane when a slot is free; otherwise it queues.",
         roles: ORCHESTRATOR,
@@ -1516,6 +1530,7 @@ impl<'a> Server<'a> {
         }
     }
 
+    #[expect(clippy::too_many_lines, reason = "one arm per tool")]
     fn dispatch(&mut self, name: &str, args: &Value) -> Result<String> {
         let Some((session, role)) = self.identity.managed() else {
             bail!("this session is not managed by headwork: its tools are unavailable");
@@ -1543,6 +1558,7 @@ impl<'a> Server<'a> {
             analysis if ANALYSIS_TOOLS.contains(&analysis) => self.analysis_tool(analysis, args),
             "board" => self.board(&session, role, args),
             "inbox" => self.inbox(&session, role),
+            "item_show" => to_text(&self.store.item_view(backlog_id(args)?)?),
             "status" => self.status(args),
             "usage" => self.usage(args),
             "part_spawn" | "part_drop" | "review_start" | "review_resolve" => {

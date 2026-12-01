@@ -58,6 +58,7 @@ pub mod status;
 pub mod store_backup;
 pub mod tick;
 pub mod tick_lock;
+pub mod ticket;
 pub mod title;
 pub mod trust;
 pub mod update;

@@ -1234,3 +1234,23 @@ Three edits a backlog refinement needs (backlog #318, epic #315), none of which 
   export and the item's notes and need no table; a line an item already holds is not added twice, and each changed item logs
   `backlog-edited`. A duplicate is not cancelled or merged by the link: cancel it with `backlog cancel`. The orchestrator only;
   a worker is refused.
+
+## 19. Tickets
+
+A backlog item is a ticket: the table `item_tasks` links it to every task that worked on it, so its page can show the whole
+history after `backlog_items.task_id`, which stays the one live link, has moved on. A row is `(item_id, task_id, role,
+linked_at)`; the role is `analyzer`, `worker`, `reviewer`, `respawn` or `replan`. Every move that links a task writes its row
+in the same transaction (an analyze links an `analyzer`, a spawn a `worker`, a respawn a `respawn`, an epic's re-plan child a
+`replan`), a task is linked once and keeps its first role, and migration 0040 backfilled the rows from the `backlog-moved`
+and `backlog-respawned` events, the live links and the re-plans. The reviewer parts of an item's reviews are not stored in
+`item_tasks`: the page derives them from `reviews.part_id`.
+
+The page is read only and has four doors onto one value, `Store::item_view` (`ItemView`): the item's fields, its dependencies,
+dependants and children, every linked task, and their pull requests, reviews with finding counts by resolution, asks,
+newest recap per task and last reports.
+
+- `headwork backlog show <id> [--json]`: plain text with the sections Fields, Dependencies, Children, Tasks, Pull requests,
+  Reviews, Asks, Recaps and Reports (an empty one prints `none`), or the `ItemView` JSON; an unknown id is an error.
+- The MCP tool `item_show {id}`: read only, any item of any project, for the orchestrator and every worker; it returns the
+  JSON.
+- The dashboard route `GET /api/items/<id>`: the same JSON, 404 for an unknown item; `/api/items/<id>/analysis` is unchanged.

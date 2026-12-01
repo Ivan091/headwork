@@ -727,6 +727,55 @@ pub(crate) fn write_move(
     write_move_logged(tx, before, step, request).map(|(item, _)| item)
 }
 
+/// The role a task gets on an item it is linked to for the first time: `analyzer` for an analyze move, `respawn` for a
+/// respawn or relink, `replan` on an epic's replanned child, `respawn` when another task already worked on the item, else
+/// `worker`.
+fn item_task_role(
+    conn: &Connection,
+    item: i64,
+    task: TaskId,
+    kind: Option<MoveKind>,
+) -> Result<&'static str, StoreError> {
+    match kind {
+        Some(MoveKind::Analyze) => return Ok("analyzer"),
+        Some(MoveKind::Respawn | MoveKind::Relink) => return Ok("respawn"),
+        _ => {}
+    }
+    let replan: bool = conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM epic_replans WHERE child_id = ?1)",
+        params![item],
+        |row| row.get(0),
+    )?;
+    if replan {
+        return Ok("replan");
+    }
+    let worked: bool = conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM item_tasks WHERE item_id = ?1 AND task_id <> ?2
+                        AND role IN ('worker', 'respawn', 'replan'))",
+        params![item, task.0],
+        |row| row.get(0),
+    )?;
+    Ok(if worked { "respawn" } else { "worker" })
+}
+
+/// Records that `task` worked on `item`, with the role [`item_task_role`] gives; a task already linked to the item keeps its
+/// first role.
+pub(crate) fn link_item_task(
+    conn: &Connection,
+    item: i64,
+    task: TaskId,
+    kind: Option<MoveKind>,
+) -> Result<(), StoreError> {
+    let role = item_task_role(conn, item, task, kind)?;
+    conn.execute(
+        &format!(
+            "INSERT OR IGNORE INTO item_tasks (item_id, task_id, role, linked_at) VALUES (?1, ?2, ?3, {NOW})"
+        ),
+        params![item, task.0, role],
+    )?;
+    Ok(())
+}
+
 /// As [`write_move`], returning also the id of the move's own `backlog-moved` event.
 pub(crate) fn write_move_logged(
     tx: &Transaction<'_>,
@@ -771,6 +820,9 @@ pub(crate) fn write_move_logged(
             done_note,
         ],
     )?;
+    if let Some(task) = task {
+        link_item_task(tx, id, TaskId(task), Some(step.kind))?;
+    }
     let night_cleared = before.night_ok && headwork_core::night::ends_night_approval(step.kind);
     if night_cleared {
         tx.execute(
@@ -1879,6 +1931,7 @@ impl Store {
             params![id],
             |row| row.get(0),
         )?;
+        link_item_task(&tx, id, task, Some(MoveKind::Respawn))?;
         insert_event(
             &tx,
             actor,
