@@ -177,8 +177,10 @@ reviewer part has left `queued` (from `set_review_target`, `record_review_respaw
 the seconds between the part's creation and its first move to `spawning`, 0 when it started at once (`Store::note_review_queued`). The planned live trial at each level remains. A reviewer part that dies is
 replaced once and then fails its review (`ops/review_watch.rs`, the tick stage `reviews`, finding `review-failed`; `docs/review-flows.md`, section 15). Two events feed that watch: `mcp-probe` (`{ok, tools, error}`, on a task session's start or from `headwork mcp-missing`; `ops/mcp_probe.rs`) and `reviewer-connected` (`{review, session}`, on the part's task at a session's first `review_next`), with the `[reviews] connect_within_min` and `[hooks] mcp_probe` keys (section 15.1). The same stage closes a reviewer part left open 10 minutes after its review finished and starts or cancels a review left `requested` for 30 minutes (`ops/review_leftovers.rs`, findings `review-part-closed` and `review-never-started`; `docs/review-flows.md`, section 17).
 Explorations (`docs/decisions/2026-11-27-explore-kind.md`): kind `explore` (`EXPLORE_KIND`) is for audits and read-only research. Spawn
-refuses a top-level one whose brief has no `Writes:` path under `[hooks] brief_writable` (`explore-no-report`,
-`explore_report_check` in `core/src/guard/grants.rs`), the kind defaults to Opus (`ModelsConfig::for_kind`) and a silent close, and
+refuses a top-level one whose brief has no `Writes:` path under `[hooks] brief_writable` unless it is linked to an item by
+`--backlog` or the epic runner, whose ticket holds the report (`explore-no-report`,
+`explore_report_check(.., linked)` in `core/src/guard/grants.rs`; SessionStart adds an item line pointing at `item_show`,
+`hook::item_line`; `docs/backlog.md`, section 19), the kind defaults to Opus (`ModelsConfig::for_kind`) and a silent close, and
 the guard rule `explore-write` (shadow unless in `enforce_rules`) keeps it to the scratchpad and its `Writes:` paths. `rules/explorer.md`
 (`ops/rules.rs`) tells it to end its report with `## Backlog candidates` and ask the user one multi-select `AskUserQuestion` headed
 `Backlog`; `ops/explore.rs` records the answer as the event `backlog-picked` (from the `PostToolUse` hook) and lets the explorer, and

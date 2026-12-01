@@ -2554,6 +2554,20 @@ impl<'a> Server<'a> {
                 .map_err(|error| anyhow!("item_output_add: {error:#}"))?;
             (item, Some(task.id.0), task.name.to_string())
         };
+        let default_path = match (kind, optional("path"), optional("body")) {
+            (OutputKind::Report, None, Some(_)) if role != Role::Orchestrator => {
+                let task = self.own_task(session)?;
+                if super::explore::is_explorer(&task)
+                    && !self.env.config.hooks.brief_writable.is_empty()
+                {
+                    let row = self.store.backlog_item(item)?;
+                    Some(super::epic::report_file(&self.env, &row)?)
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        };
         let added = super::outputs::add(
             self.store,
             &self.env,
@@ -2563,7 +2577,7 @@ impl<'a> Server<'a> {
                 kind,
                 title: &title,
                 body: optional("body"),
-                path: optional("path"),
+                path: default_path.as_deref().or_else(|| optional("path")),
                 url: optional("url"),
                 meta: args.get("meta").filter(|meta| !meta.is_null()),
                 created_by: &created_by,

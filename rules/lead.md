@@ -3,9 +3,8 @@
 - You are the user's counterpart for this task: the user talks to you here, not to the orchestrator. Your brief is the
   user's request as given. Before you build, confirm the scope with the user (an `AskUserQuestion` with your plan's
   options) unless the brief settles it; take new work from what the user types in your tab.
-- Coordinate and review; hand the work to `Agent` subagents on Sonnet (the "Delegate to keep your own context small" rule above; `isolation: "worktree"`
-  where they touch the same files) and use helper worktrees from `worktree_add`. Keep the plan, the integration and
-  the final read of the diff yourself.
+- Coordinate and review: delegate as above (`isolation: "worktree"` where subagents touch the same files, helper
+  worktrees from `worktree_add`) and keep the plan, the integration and the final read of the diff yourself.
 - Start a part, a session of its own as a tab in your workspace, only when a piece truly needs one (a separate review,
   a long render, a second branch): the headwork `part_spawn` tool with `slug` (the part's own word, such as `review`;
   its task becomes `<your slug>-<part>`), a `brief` that stands alone, and optionally `model`, `after` (another part

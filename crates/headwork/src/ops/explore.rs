@@ -283,14 +283,15 @@ pub fn with_source(text: &str, report: Option<&str>, task: &str) -> String {
     format!("{} Source: {place}", text.trim_end())
 }
 
-/// Refuses a top-level exploration whose brief names no report path under `[hooks] brief_writable`.
+/// Refuses a top-level exploration that is not `linked` to a backlog item and whose brief names no report path under
+/// `[hooks] brief_writable`.
 ///
 /// # Errors
 ///
 /// The refusal `explore-no-report`.
-pub fn check_report(env: &Env<'_>, brief: &str) -> Result<()> {
+pub fn check_report(env: &Env<'_>, brief: &str, linked: bool) -> Result<()> {
     let (roots, places) = report_scope(env);
-    explore_report_check(brief, &roots, &places).map_err(|message| anyhow!(message))
+    explore_report_check(brief, &roots, &places, linked).map_err(|message| anyhow!(message))
 }
 
 /// The `[hooks] brief_writable` roots and the places `explore-no-report` judges a brief's `Writes:` paths with.
