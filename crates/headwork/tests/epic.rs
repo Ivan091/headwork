@@ -2317,10 +2317,7 @@ fn a_ticket_report_with_open_questions_requires_the_ask_and_other_reports_get_th
         "item_output_add",
         &json!({ "kind": "note", "title": "Aside", "body": "x" }),
     );
-    assert!(
-        text.contains("\"kind\": \"note\"") || text.contains("note"),
-        "{text}"
-    );
+    assert!(text.contains("\"kind\": \"note\""), "{text}");
     let notes = w
         .store
         .item_outputs(item)
@@ -2330,4 +2327,123 @@ fn a_ticket_report_with_open_questions_requires_the_ask_and_other_reports_get_th
         .filter(|output| output.kind == "note")
         .count();
     assert_eq!(notes, 1);
+}
+
+fn report_paths(w: &World, item: i64) -> Vec<Option<String>> {
+    w.store
+        .item_outputs(item)
+        .unwrap()
+        .current
+        .iter()
+        .filter(|output| output.kind == "report")
+        .map(|output| output.path.clone())
+        .collect()
+}
+
+fn spawn_on_item(w: &mut World, slug: &str, kind: &str, brief: &str) -> i64 {
+    w.ok(
+        "backlog_add",
+        &json!({ "project": "demo", "text": format!("Item {slug}") }),
+    );
+    let item = w.last_item();
+    w.ok(
+        "spawn",
+        &json!({ "project": "demo", "slug": slug, "kind": kind, "backlog": item, "brief": brief }),
+    );
+    item
+}
+
+#[test]
+fn a_non_explorer_report_without_a_path_is_stored_with_none() {
+    let mut w = world();
+    let item = spawn_on_item(
+        &mut w,
+        "build",
+        "work",
+        "# Goal: Build
+",
+    );
+    let (is_error, text) = w.worker(
+        "demo-build",
+        "item_output_add",
+        &json!({ "kind": "report", "title": "Result", "body": "# R
+" }),
+    );
+    assert!(!is_error, "{text}");
+    assert_eq!(report_paths(&w, item), [None]);
+}
+
+#[test]
+fn an_explorer_report_defaults_to_its_writes_file_and_writes_it() {
+    let mut w = world();
+    let notes = w.notes();
+    let item = spawn_on_item(
+        &mut w,
+        "look",
+        "explore",
+        &format!(
+            "Look.
+Writes: {notes}/x.md"
+        ),
+    );
+    let (is_error, text) = w.worker(
+        "demo-look",
+        "item_output_add",
+        &json!({ "kind": "report", "title": "Findings", "body": "# F
+" }),
+    );
+    assert!(!is_error, "{text}");
+    let expected = format!("{notes}/x.md");
+    assert_eq!(report_paths(&w, item), [Some(expected.clone())]);
+    assert!(Path::new(&expected).is_file(), "the Writes file is written");
+}
+
+#[test]
+fn an_explorer_keeps_an_explicit_report_path_under_notes() {
+    let mut w = world();
+    let notes = w.notes();
+    let item = spawn_on_item(
+        &mut w,
+        "look",
+        "explore",
+        &format!(
+            "Look.
+Writes: {notes}/x.md"
+        ),
+    );
+    let explicit = format!("{notes}/chosen.md");
+    let (is_error, text) = w.worker(
+        "demo-look",
+        "item_output_add",
+        &json!({ "kind": "report", "title": "Findings", "body": "# F
+", "path": explicit }),
+    );
+    assert!(!is_error, "{text}");
+    assert_eq!(report_paths(&w, item), [Some(explicit.clone())]);
+    assert!(Path::new(&explicit).is_file(), "the chosen file is written");
+    assert!(
+        !Path::new(&format!("{notes}/x.md")).exists(),
+        "the Writes file is not"
+    );
+}
+
+#[test]
+fn an_explorer_report_without_a_writable_folder_has_no_path_and_no_file() {
+    let mut w = world_with(false);
+    let item = spawn_on_item(
+        &mut w,
+        "look",
+        "explore",
+        "# Goal: Look
+",
+    );
+    let (is_error, text) = w.worker(
+        "demo-look",
+        "item_output_add",
+        &json!({ "kind": "report", "title": "Findings", "body": "# F
+" }),
+    );
+    assert!(!is_error, "{text}");
+    assert_eq!(report_paths(&w, item), [None]);
+    assert!(!w.dir.path().join("notes").exists(), "no file anywhere");
 }
