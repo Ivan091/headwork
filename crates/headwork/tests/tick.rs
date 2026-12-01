@@ -620,6 +620,31 @@ fn the_tick_stores_the_checks_review_and_conflicts_of_a_pull_request_and_their_c
         ),
         "changed"
     );
+    let url = "https://github.com/acme/demo/pull/7";
+    let lines = |w: &World| {
+        let board = w.store.board(true).unwrap();
+        headwork::ops::status::lines(&w.store, &board, &w.config.usage).unwrap()
+    };
+    let shown = lines(&w);
+    assert_eq!(shown[0].prs, [url], "open pull request listed");
+    assert_eq!(
+        shown[0].pr_badges,
+        [headwork_core::kanban::PrBadge {
+            url: url.to_owned(),
+            checks: ChecksState::Failing,
+            mergeable: Mergeable::Conflicting,
+        }],
+        "badge"
+    );
+    w.git.set("sand", pr(PrState::Merged));
+    run_tick(&mut w);
+    let shown = lines(&w);
+    assert!(
+        shown
+            .iter()
+            .all(|line| line.prs.is_empty() && line.pr_badges.is_empty()),
+        "a merged pull request has no badge"
+    );
 }
 
 #[test]

@@ -447,7 +447,8 @@ pub fn means_no_pr(stderr: &str) -> bool {
     stderr.contains("no pull requests found")
 }
 
-/// Parses the JSON of `gh pr view --json number,state,url,createdAt,title,headRefName,headRefOid,statusCheckRollup,reviewDecision,mergeable,mergedAt`.
+/// Parses the JSON of `gh pr view --json number,state,url,createdAt,title,headRefName,headRefOid,
+/// statusCheckRollup,reviewDecision,mergeable,mergedAt`.
 ///
 /// # Errors
 ///
@@ -810,6 +811,18 @@ M #2"
             Some("https://github.com/o/r/pull/7/checks")
         );
         assert_eq!(pr.facts.review, ReviewDecision::Approved, "approved");
+        let zero = r#"{"number":7,"state":"OPEN","url":"https://github.com/o/r/pull/7","mergedAt":"0001-01-01T00:00:00Z",
+            "reviewDecision":"","mergeable":"SOMETHING"}"#;
+        let pr = parse_pr(zero).unwrap();
+        assert_eq!(pr.facts.merged_at, None, "gh's zero time is no merge");
+        assert_eq!(pr.facts.review, ReviewDecision::None, "empty decision");
+        assert_eq!(pr.facts.mergeable, Mergeable::Unknown, "unmapped word");
+        let merged = r#"{"number":7,"state":"MERGED","url":"https://github.com/o/r/pull/7","mergedAt":"2026-12-01T10:00:00Z"}"#;
+        assert_eq!(
+            parse_pr(merged).unwrap().facts.merged_at.as_deref(),
+            Some("2026-12-01T10:00:00Z"),
+            "merged"
+        );
     }
 
     #[test]

@@ -491,3 +491,84 @@ fn item_view_gathers_what_every_linked_task_left_behind() {
     assert_eq!(view.reports[0].links, ["https://example.com/x"]);
     assert_eq!(view.reports[0].task, "me-sim-work");
 }
+
+#[test]
+fn every_stored_pull_request_fact_reaches_the_ticket_page_and_changes_with_the_next_look() {
+    use headwork_core::{ChecksState, Mergeable, PrFacts, ReviewDecision};
+    let (mut store, config) = store();
+    let id = plain(&mut store, "Ticket under test");
+    let worker = task(&mut store, &config, "work");
+    store
+        .move_backlog_item(id, &start(MoveVia::Spawn, Some(worker.id)))
+        .unwrap();
+    let url = "https://github.com/Ivan091/headwork/pull/7";
+    store
+        .record_pr(
+            worker.id,
+            &PrSeen {
+                repo: "Ivan091/headwork",
+                number: 7,
+                url,
+                state: "open",
+            },
+            Actor::Tick,
+        )
+        .unwrap();
+    assert_eq!(
+        store.item_view(id).unwrap().prs[0].checks_state,
+        None,
+        "before any look"
+    );
+    let facts = PrFacts {
+        title: Some("A title".to_owned()),
+        branch: Some("a-branch".to_owned()),
+        head_sha: Some("abc123".to_owned()),
+        checks: ChecksState::Failing,
+        checks_url: Some("https://example.test/checks".to_owned()),
+        review: ReviewDecision::ChangesRequested,
+        mergeable: Mergeable::Conflicting,
+        merged_at: Some("the-merge-time".to_owned()),
+    };
+    store.record_pr_facts(worker.id, url, &facts).unwrap();
+    let pr = store.item_view(id).unwrap().prs.remove(0);
+    assert_eq!(
+        (
+            pr.title.as_deref(),
+            pr.branch.as_deref(),
+            pr.head_sha.as_deref(),
+            pr.checks_state,
+            pr.checks_url.as_deref(),
+            pr.review_state,
+            pr.mergeable,
+            pr.merged_at.as_deref()
+        ),
+        (
+            Some("A title"),
+            Some("a-branch"),
+            Some("abc123"),
+            Some(ChecksState::Failing),
+            Some("https://example.test/checks"),
+            Some(ReviewDecision::ChangesRequested),
+            Some(Mergeable::Conflicting),
+            Some("the-merge-time")
+        ),
+        "stored"
+    );
+    let later = PrFacts {
+        checks: ChecksState::Passing,
+        mergeable: Mergeable::Mergeable,
+        ..PrFacts::default()
+    };
+    store.record_pr_facts(worker.id, url, &later).unwrap();
+    let pr = store.item_view(id).unwrap().prs.remove(0);
+    assert_eq!(
+        (pr.title, pr.checks_state, pr.mergeable, pr.merged_at),
+        (
+            None,
+            Some(ChecksState::Passing),
+            Some(Mergeable::Mergeable),
+            None
+        ),
+        "replaced"
+    );
+}
