@@ -163,6 +163,18 @@ fn a_worker_may_fast_forward_its_main_checkout_and_nothing_more() {
             Some(RuleId::WorkerGitOutside),
         ),
         (
+            "git -C S:/Code/me-sim/me-sim merge -q --ff-only origin/master",
+            None,
+        ),
+        (
+            "git -C S:/Code/me-sim/me-sim merge --ff-only origin/master sand",
+            Some(RuleId::WorkerGitOutside),
+        ),
+        (
+            "git -C S:/Code/me-sim/me-sim merge origin/master",
+            Some(RuleId::WorkerGitOutside),
+        ),
+        (
             "git -C S:/Code/me-sim/me-sim reset --hard",
             Some(RuleId::WorkerGitOutside),
         ),

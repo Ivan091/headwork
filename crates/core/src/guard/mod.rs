@@ -740,8 +740,8 @@ fn headwork_args(command: &SimpleCommand) -> Option<&[String]> {
 }
 
 /// A worker's git write against a folder outside its writable folders ([`git_folder`]; an unknown folder is allowed).
-/// A fast-forward of the project's main checkout (`git pull --ff-only`) is allowed, as the ship flow does after a
-/// merge, and so are `git worktree add` and `git worktree prune` there, and a write the worker's extra writable paths
+/// A fast-forward of the project's main checkout (`git pull --ff-only`, `git merge --ff-only origin/<branch>`) is allowed, as the ship
+/// flow does after a merge, and so are `git worktree add` and `git worktree prune` there, and a write the worker's extra writable paths
 /// allow ([`grants`]).
 fn check_git_outside(
     scope: &Scope,
@@ -759,7 +759,7 @@ fn check_git_outside(
     if scope.writable.iter().any(|root| folder.is_within(root)) {
         return GitPlace::Own;
     }
-    let fast_forward = sub == "pull" && args.iter().any(|arg| arg == "--ff-only");
+    let fast_forward = fast_forwards(sub, args);
     let worktree_upkeep = sub == "worktree"
         && match args.first().map(String::as_str) {
             Some("add") => !forces_a_branch(&args[1..]),
@@ -787,6 +787,23 @@ fn check_git_outside(
         ),
     };
     GitPlace::Refused(Decision::deny(RuleId::WorkerGitOutside, reason))
+}
+
+/// Whether a git write fast-forwards the checkout: `git pull --ff-only`, or `git merge --ff-only origin/<branch>`, which the
+/// ship scripts run after fetching. A merge of a local branch or tag stays refused.
+fn fast_forwards(sub: &str, args: &[String]) -> bool {
+    let ff_only = args.iter().any(|arg| arg == "--ff-only");
+    match sub {
+        "pull" => ff_only,
+        "merge" => {
+            ff_only
+                && args
+                    .iter()
+                    .filter(|arg| !arg.starts_with('-'))
+                    .all(|arg| arg.starts_with("origin/"))
+        }
+        _ => false,
+    }
 }
 
 /// Whether the arguments of a `git worktree add` carry `-f`, `--force` or `-B`, which can reset an existing branch or
