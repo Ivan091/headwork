@@ -2621,6 +2621,83 @@ fn a_worker_or_an_explorer_never_uses_the_dashboards_write_api_or_reads_its_toke
 }
 
 #[test]
+fn the_read_tool_and_powershell_are_guarded_like_bash_for_the_dashboards_write_api() {
+    let denied = Some(RuleId::WorkerDashWrite);
+    let reads: &[(&str, Option<RuleId>)] = &[
+        ("C:/Users/User/.headwork/dash-token-8740", denied),
+        (r"C:\Users\User\.headwork\dash-token-8740", denied),
+        ("/home/u/.headwork/dash-token-*", denied),
+        ("C:/Users/User/.headwork/state.db", None),
+        ("S:/Code/headwork/docs/dash-token-notes.md", None),
+    ];
+    let shells: &[(&str, Option<RuleId>)] = &[
+        (
+            "Invoke-RestMethod -Method Post -Uri http://127.0.0.1:8740/api/items -Body $b",
+            denied,
+        ),
+        (
+            "iwr -Uri 'http://localhost:8740/api/items/4/start' -Method Post",
+            denied,
+        ),
+        (
+            "Invoke-WebRequest -Headers @{'X-Headwork-Token'='abc'} http://127.0.0.1:8740/api/graph",
+            denied,
+        ),
+        (
+            "Invoke-RestMethod -Headers @{ 'X-Headwork-Token' = $t } -Uri http://x",
+            denied,
+        ),
+        (
+            r"Get-Content $env:USERPROFILE\.headwork\dash-token-8740",
+            denied,
+        ),
+        (r#"$t = gc "$HOME/.headwork/dash-token-$port""#, denied),
+        ("Invoke-RestMethod http://127.0.0.1:8740/api/items/4", None),
+        ("Invoke-RestMethod http://127.0.0.1:8740/api/graph", None),
+        ("Write-Output 'dash-token-file'", None),
+        ("Get-ChildItem", None),
+    ];
+    let explorer = Scope {
+        explorer: true,
+        ..worker("sand")
+    };
+    for scope in [worker("sand"), explorer] {
+        for (path, expected) in reads {
+            assert_eq!(
+                rule(&check_tool(&scope, &ToolCall::Read { path })),
+                *expected,
+                "{path}"
+            );
+        }
+        for (command, expected) in shells {
+            assert_eq!(
+                rule(&check_tool(&scope, &ToolCall::PowerShell { command })),
+                *expected,
+                "{command}"
+            );
+        }
+    }
+    assert_eq!(
+        check_tool(
+            &orchestrator(),
+            &ToolCall::Read {
+                path: "C:/Users/User/.headwork/dash-token-8740"
+            }
+        ),
+        Decision::Allow
+    );
+    assert_eq!(
+        check_tool(
+            &orchestrator(),
+            &ToolCall::PowerShell {
+                command: "Invoke-RestMethod -Method Post http://127.0.0.1:8740/api/items"
+            }
+        ),
+        Decision::Allow
+    );
+}
+
+#[test]
 fn the_dashboards_reads_and_plain_mentions_of_its_names_stay_open_to_a_worker() {
     let table: &[&str] = &[
         "curl http://127.0.0.1:8740/api/items/4",

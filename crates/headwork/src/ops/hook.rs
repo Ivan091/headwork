@@ -944,6 +944,10 @@ fn tool_call<'a>(name: &'a str, input: &'a Value) -> ToolCall<'a> {
                 .and_then(Value::as_bool)
                 .unwrap_or_default(),
         }),
+        "Read" => text("file_path").map_or(ToolCall::Other, |path| ToolCall::Read { path }),
+        "PowerShell" => {
+            text("command").map_or(ToolCall::Other, |command| ToolCall::PowerShell { command })
+        }
         "Skill" => text("skill").map_or(ToolCall::Other, |name| ToolCall::Skill { name }),
         "Agent" | "Task" => ToolCall::Agent {
             tool: name,
@@ -1044,6 +1048,8 @@ fn pre_tool(store: &mut Store, call: &Call<'_>) -> Result<HookReply> {
         let command = match parsed {
             ToolCall::Bash { command, .. } => Some(command),
             ToolCall::Write { .. }
+            | ToolCall::Read { .. }
+            | ToolCall::PowerShell { .. }
             | ToolCall::Skill { .. }
             | ToolCall::Agent { .. }
             | ToolCall::Other => None,

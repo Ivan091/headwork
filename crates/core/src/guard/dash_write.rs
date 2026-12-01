@@ -14,8 +14,11 @@
 //!
 //! Search and prose are left alone: `rg dash-token- crates` and a commit message that names the header do not match.
 //!
-//! Gaps that remain: a host or path built at run time (`curl "$BASE/api/items"`), a script file that holds the URL, and
-//! the Read tool and PowerShell tool calls, which the hook does not hand to the guard. The rule is shadow (it logs, never
+//! The Read tool is refused a token file's path, and a PowerShell tool call is read as one line of text: the same two
+//! checks, with `=` accepted after the header name (`@{'X-Headwork-Token'='..'}`).
+//!
+//! Gaps that remain: a host or path built at run time (`curl "$BASE/api/items"`), and a script file that holds the URL.
+//! The rule is shadow (it logs, never
 //! blocks) unless `worker-dash-write` is listed in `[hooks] enforce_rules` or `[hooks] enforce` is on. The routes are
 //! mirrored here from the server's own table (`WritePath::of` in the binary); a test there keeps the two equal.
 
@@ -66,6 +69,19 @@ pub(super) fn check_dash_write(command: &SimpleCommand) -> Option<Decision> {
         .then(|| Decision::deny(RuleId::WorkerDashWrite, HINT))
 }
 
+/// Refuses a Read of a token file.
+pub(super) fn check_read(path: &str) -> Option<Decision> {
+    is_token_file_path(path).then(|| Decision::deny(RuleId::WorkerDashWrite, HINT))
+}
+
+/// Refuses a PowerShell command that names a token file, a write route of a loopback URL or the token header.
+pub(super) fn check_powershell(line: &str) -> Option<Decision> {
+    (check_token_file(line).is_some()
+        || sets_header(line, &[':', '='])
+        || loopback_paths(line).iter().any(|path| is_write_route(path)))
+    .then(|| Decision::deny(RuleId::WorkerDashWrite, HINT))
+}
+
 /// Whether a word is a path whose last segment is a token file: [`TOKEN_FILE_PREFIX`] and then a port digit, a glob or a
 /// variable.
 fn is_token_file_path(word: &str) -> bool {
@@ -77,11 +93,16 @@ fn is_token_file_path(word: &str) -> bool {
 
 /// Whether a word holds the token header as a header: its name, quotes and blanks, then a colon.
 fn sets_token_header(word: &str) -> bool {
+    sets_header(word, &[':'])
+}
+
+/// Whether a text holds the token header's name followed, past quotes and blanks, by one of `signs`.
+fn sets_header(word: &str, signs: &[char]) -> bool {
     let word = word.to_lowercase();
     let name = TOKEN_HEADER.to_lowercase();
     word.match_indices(&name).any(|(at, found)| {
         word.get(at + found.len()..)
-            .is_some_and(|rest| rest.trim_start_matches(['\'', '"', ' ']).starts_with(':'))
+            .is_some_and(|rest| rest.trim_start_matches(['\'', '"', ' ']).starts_with(signs))
     })
 }
 

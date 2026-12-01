@@ -9,4 +9,8 @@
 - The header and file prefix constants live in `headwork-core` and the binary re-exports them; the route table is
   mirrored from `WritePath::of`, and `the_guards_write_routes_are_the_servers` in `crates/headwork/tests/dash_write.rs`
   fails when they differ.
-- Left open and documented: runtime-built URLs, script files, the Read tool and PowerShell calls (the hook maps Bash only).
+- The Read tool and PowerShell calls reach the rule too (backlog #280): `plugin/hooks/hooks.json` adds `PowerShell|Read` to the
+  `PreToolUse` matcher; a Read of a token file's path and a PowerShell line that names a token file, a write route or the
+  header (`=` accepted after the name, for `@{'X-Headwork-Token'='..'}`) are denied. Still shadow: the rule is not in
+  `enforce_rules` (enforcement is #354).
+- Left open and documented: runtime-built URLs and script files.

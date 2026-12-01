@@ -188,6 +188,16 @@ pub enum ToolCall<'a> {
         /// Started with `run_in_background`.
         background: bool,
     },
+    /// A Read of a file.
+    Read {
+        /// The file, as given.
+        path: &'a str,
+    },
+    /// A PowerShell command.
+    PowerShell {
+        /// The command line.
+        command: &'a str,
+    },
     /// A skill.
     Skill {
         /// Its name, perhaps `plugin:name`.
@@ -310,6 +320,18 @@ pub fn check_tool(scope: &Scope, call: &ToolCall<'_>) -> Decision {
             command,
             background,
         } => check_bash(scope, role, command, background),
+        ToolCall::Read { path } => {
+            let denied = (role == Role::Worker)
+                .then(|| dash_write::check_read(path))
+                .flatten();
+            denied.unwrap_or(Decision::Allow)
+        }
+        ToolCall::PowerShell { command } => {
+            let denied = (role == Role::Worker)
+                .then(|| dash_write::check_powershell(command))
+                .flatten();
+            denied.unwrap_or(Decision::Allow)
+        }
         ToolCall::Skill { name } => check_skill(scope, role, name),
         ToolCall::Agent {
             tool,

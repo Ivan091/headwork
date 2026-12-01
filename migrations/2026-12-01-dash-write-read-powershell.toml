@@ -1,0 +1,13 @@
+id = "2026-12-01-dash-write-read-powershell"
+title = "The plugin hooks Read and PowerShell at PreToolUse"
+since = "2026-12-01"
+requires = ["headwork"]
+why = """plugin/hooks/hooks.json adds PowerShell and Read to the PreToolUse matcher, so worker-dash-write sees a Read of \
+a dash-token file and a PowerShell call to the dashboard's write API (docs/decisions/2026-11-29-worker-dash-write-rule.md). \
+Plugin files load at session start: sessions started after the pull get the matcher, running ones keep the old one. \
+The rule stays shadow, so nothing breaks; restart sessions only when it is enforced."""
+check = "headwork doctor"
+
+[[step]]
+kind = "agent"
+run = "headwork doctor"
