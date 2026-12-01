@@ -866,3 +866,45 @@ fn a_worker_cannot_relate_items() {
         Vec::<String>::new()
     );
 }
+
+#[test]
+fn item_show_reads_any_item_and_is_listed_for_the_orchestrator() {
+    let mut w = world();
+    let id = w.add("beta", "Show me");
+    let other = w.add("alpha", "Wait for me");
+    w.ok("backlog_depend", &json!({ "id": other, "on": [id] }));
+    let shown = w.ok("item_show", &json!({ "id": id }));
+    assert_eq!(shown["text"], "Show me");
+    assert_eq!(shown["project"], "beta");
+    assert_eq!(shown["dependents"][0]["id"], other);
+    assert_eq!(shown["tasks"], json!([]));
+    let (is_error, text) = w.tool("item_show", &json!({ "id": 999 }));
+    assert!(
+        is_error && text.contains("no backlog item with id 999"),
+        "{text}"
+    );
+    let (is_error, _) = w.tool("item_show", &json!({}));
+    assert!(is_error, "an id is required");
+    let message = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" });
+    let env = Env {
+        home: &w.home,
+        config: &w.config,
+        host: &w.host,
+        exe: Path::new("S:/bin/headwork.exe"),
+        actor: Actor::User,
+    };
+    let identity = Identity {
+        session: Some("root-session".to_owned()),
+        role: Some(Role::Orchestrator),
+    };
+    let reply = Server::new(&mut w.store, env, &w.prs, identity)
+        .handle(&message)
+        .unwrap();
+    let names: Vec<&str> = reply["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|tool| tool["name"].as_str())
+        .collect();
+    assert!(names.contains(&"item_show"), "{names:?}");
+}

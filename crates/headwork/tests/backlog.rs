@@ -1370,3 +1370,180 @@ fn the_cli_relates_two_items_and_refuses_one_item_twice() {
     );
     assert!(!m.run(&["backlog", "relate", &first]).status.success());
 }
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "one scenario builds every kind of output"
+)]
+fn ticket_store(m: &Machine) -> (Store, i64) {
+    use headwork_core::backlog::{BacklogActor, MoveVia, Target, parse};
+    use headwork_core::lifecycle::{CleanupFacts, WorktreeEnd};
+    use headwork_core::review::{Instance, Level, NodeId};
+    use headwork_core::{NodeState, Severity, Trigger};
+    use headwork_store::{BacklogMove, NewFinding, NewTask, PrSeen};
+    let path = Path::new(std::env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/config.toml");
+    let config = Config::parse(&std::fs::read_to_string(path).unwrap(), "config.toml").unwrap();
+    let mut store = Store::open(&m.home().join("state.db")).unwrap();
+    store.sync_projects(&config).unwrap();
+    let mut draft = parse("## me-sim\n\n- [ ] Ticket under test\n")
+        .items
+        .remove(0);
+    draft.status = BacklogStatus::Backlog;
+    let id = store
+        .add_backlog_item_shaped(
+            &draft,
+            Actor::Orchestrator,
+            BacklogActor::Orchestrator,
+            None,
+            &ItemShape::default(),
+        )
+        .unwrap()
+        .id;
+    let mut make = |slug: &str| {
+        store
+            .create_task(
+                &config,
+                &NewTask {
+                    request: TaskRequest {
+                        project: ProjectName::new("me-sim").unwrap(),
+                        slug: Slug::new(slug).unwrap(),
+                        kind: "task".to_owned(),
+                        model: None,
+                        effort: None,
+                        in_main: false,
+                        keep: false,
+                        close: headwork_core::CloseMode::Silent,
+                        review: None,
+                        decision: None,
+                    },
+                    brief_path: format!("briefs/me-sim-{slug}.md"),
+                    depends_on: None,
+                    permission_mode: PermissionMode::Auto,
+                    shape: headwork_core::TaskShape::Plain,
+                },
+                Actor::Orchestrator,
+            )
+            .unwrap()
+    };
+    let analyzer = make("weigh");
+    let worker = make("work");
+    let respawned = make("work-2");
+    let reviewer = make("review-part");
+    let start = |via, link| BacklogMove {
+        link,
+        ..BacklogMove::new(
+            Target::InProgress,
+            BacklogActor::Orchestrator,
+            Actor::Orchestrator,
+            true,
+        )
+        .with_via(via)
+    };
+    store
+        .set_task_epic(analyzer.id, id, Actor::Orchestrator)
+        .unwrap();
+    store
+        .move_backlog_item(id, &start(MoveVia::Analyze, Some(analyzer.id)))
+        .unwrap();
+    store
+        .transition(analyzer.id, &Trigger::ForceClose, Actor::Orchestrator)
+        .unwrap();
+    store
+        .transition(
+            analyzer.id,
+            &Trigger::Cleaned(CleanupFacts {
+                pane_gone: true,
+                processes_gone: true,
+                worktree: WorktreeEnd::Removed,
+            }),
+            Actor::Tick,
+        )
+        .unwrap();
+    store
+        .move_backlog_item(
+            id,
+            &BacklogMove::new(Target::Backlog, BacklogActor::User, Actor::User, true),
+        )
+        .unwrap();
+    store
+        .move_backlog_item(id, &start(MoveVia::Spawn, Some(worker.id)))
+        .unwrap();
+    store
+        .count_respawn(id, Some(worker.id), respawned.id, Actor::Orchestrator)
+        .unwrap();
+    store
+        .record_pr(
+            worker.id,
+            &PrSeen {
+                repo: "Ivan091/headwork",
+                number: 7,
+                url: "https://github.com/Ivan091/headwork/pull/7",
+                state: "merged",
+            },
+            Actor::Tick,
+        )
+        .unwrap();
+    let review = store
+        .request_review(worker.id, "code", Level::Standard, "", Actor::Hook)
+        .unwrap();
+    store
+        .set_review_target(review.id, Some(reviewer.id), "b", "h", Actor::Hook)
+        .unwrap();
+    store
+        .finish_review_node(
+            &review,
+            &Instance {
+                node: NodeId::new("correctness").unwrap(),
+                item: 0,
+            },
+            NodeState::Done,
+            &[NewFinding {
+                file: None,
+                line: None,
+                severity: Severity::Nit,
+                summary: "one",
+                scenario: "x",
+            }],
+            &[],
+            Actor::Worker,
+        )
+        .unwrap();
+    (store, id)
+}
+
+#[test]
+fn the_cli_shows_an_items_ticket_page_as_text_and_json() {
+    let m = Machine::new(false);
+    m.ok(&["backlog", "list"]);
+    let (store, id) = ticket_store(&m);
+    drop(store);
+    let text = m.ok(&["backlog", "show", &id.to_string()]);
+    for wanted in [
+        "Ticket under test",
+        "Fields",
+        "Dependencies",
+        "Children",
+        "me-sim-weigh role=analyzer",
+        "me-sim-work role=worker",
+        "live",
+        "me-sim-work-2 role=respawn",
+        "me-sim-review-part role=reviewer",
+        "Ivan091/headwork#7 merged",
+        "findings: 1 open",
+        "Asks\n  none",
+        "Recaps\n  none",
+        "Reports\n  none",
+    ] {
+        assert!(text.contains(wanted), "{wanted}: {text}");
+    }
+    let json: serde_json::Value =
+        serde_json::from_str(&m.ok(&["backlog", "show", &id.to_string(), "--json"])).unwrap();
+    assert_eq!(json["id"], id);
+    assert_eq!(json["tasks"].as_array().unwrap().len(), 4, "{json}");
+    assert_eq!(json["prs"][0]["number"], 7);
+    assert_eq!(json["reviews"][0]["findings_total"], 1);
+    let missing = m.run(&["backlog", "show", "999"]);
+    assert!(!missing.status.success());
+    let why = String::from_utf8_lossy(&missing.stderr);
+    assert!(why.contains("no backlog item with id 999"), "{why}");
+}

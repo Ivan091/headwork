@@ -158,6 +158,8 @@ pub enum Route {
     Kanban(KanbanQuery),
     /// What the Review panel shows for an item: `/api/items/<id>/analysis`.
     Analysis(i64),
+    /// An item's ticket page: the item with its tasks, pull requests, reviews and asks.
+    Item(i64),
     /// The finished items, newest first, in pages: `/api/history?project=&epic=&outcome=&from=&to=&q=&after=&limit=`.
     History(HistoryQuery),
     /// Server-sent events: a `change` naming the newest event id whenever the log grows: `/api/stream`.
@@ -354,6 +356,15 @@ pub fn route(method: &str, url: &str, host: Option<&str>, port: u16) -> Route {
     {
         return match id.parse::<i64>() {
             Ok(id) if query.is_empty() && id > 0 => Route::Analysis(id),
+            Ok(_) | Err(_) => Route::BadRequest("an item id and no parameters".to_owned()),
+        };
+    }
+    if let Some(id) = path
+        .strip_prefix("/api/items/")
+        .filter(|rest| !rest.is_empty() && !rest.contains('/'))
+    {
+        return match id.parse::<i64>() {
+            Ok(id) if query.is_empty() && id > 0 => Route::Item(id),
             Ok(_) | Err(_) => Route::BadRequest("an item id and no parameters".to_owned()),
         };
     }
@@ -755,6 +766,11 @@ pub fn answer(db: &Path, route: &Route) -> Answer {
             Ok(None) => Answer::error(404, "no such item"),
             Err(error) => Answer::error(500, &format!("{error:#}")),
         },
+        Route::Item(id) => match item_answer(db, *id) {
+            Ok(Some(view)) => Answer::json(200, &view),
+            Ok(None) => Answer::error(404, "no such item"),
+            Err(error) => Answer::error(500, &format!("{error:#}")),
+        },
         Route::History(query) => match history_answer(db, query) {
             Ok(page) => Answer::json(200, &page),
             Err(error) => Answer::error(500, &format!("{error:#}")),
@@ -765,6 +781,15 @@ pub fn answer(db: &Path, route: &Route) -> Answer {
             Ok(None) => Answer::error(404, "no such node"),
             Err(error) => Answer::error(500, &format!("{error:#}")),
         },
+    }
+}
+
+fn item_answer(db: &Path, id: i64) -> Result<Option<headwork_store::ItemView>> {
+    let store = Store::open_read_only(db)?;
+    match store.item_view(id) {
+        Ok(view) => Ok(Some(view)),
+        Err(headwork_store::StoreError::UnknownBacklogItem(_)) => Ok(None),
+        Err(error) => Err(error.into()),
     }
 }
 

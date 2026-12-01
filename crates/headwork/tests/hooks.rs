@@ -1719,6 +1719,7 @@ fn mcp_tools_follow_the_role() {
         [
             "board",
             "inbox",
+            "item_show",
             "migrate_list",
             "item_block",
             "item_unblock",
@@ -1743,6 +1744,7 @@ fn mcp_tools_follow_the_role() {
             "status",
             "usage",
             "inbox",
+            "item_show",
             "spawn",
             "drop",
             "close",
