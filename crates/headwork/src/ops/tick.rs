@@ -1090,7 +1090,12 @@ impl<'b> Run<'_, 'b> {
             .filter(|ask| ask.state.is_waiting())
         {
             let actor = self.actor();
-            self.store.supersede_ask(ask.id, id, actor)?;
+            self.store.supersede_ask(
+                ask.id,
+                id,
+                actor,
+                headwork_store::SupersedeReason::QuestionGone,
+            )?;
             self.store.set_ask_topic(ask.id, TRUST_DONE)?;
             drop(self.env().host.clear_blocked(surface));
         }

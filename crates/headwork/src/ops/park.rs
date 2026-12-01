@@ -310,7 +310,7 @@ fn begin_sessions(store: &mut Store, env: &Env<'_>) -> Result<Vec<Target>> {
             let session = store.session_of(id)?;
             let blocked = state == TaskState::NeedsUser;
             let asked = if blocked {
-                store.supersede_asks(id, env.actor)?
+                store.supersede_asks(id, env.actor, headwork_store::SupersedeReason::Parked)?
             } else {
                 Vec::new()
             };

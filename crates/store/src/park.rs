@@ -816,6 +816,7 @@ impl Store {
         &mut self,
         task: TaskId,
         actor: Actor,
+        reason: crate::hooks::SupersedeReason,
     ) -> Result<Vec<(String, String)>, StoreError> {
         let tx = self.conn.transaction()?;
         let asked: Vec<(i64, String, String)> = {
@@ -838,7 +839,7 @@ impl Store {
                 Some(task),
                 None,
                 crate::hooks::EVENT_ASK_SUPERSEDED,
-                &serde_json::json!({ "ask": id }),
+                &serde_json::json!({ "ask": id, "reason": reason.as_str() }),
             )?;
         }
         tx.commit()?;

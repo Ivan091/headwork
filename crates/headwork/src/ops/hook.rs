@@ -459,7 +459,11 @@ fn prompt(store: &mut Store, call: &Call<'_>) -> Result<HookReply> {
     )?;
     if !text.starts_with("<cross-session-message")
         && !notification
-        && store.supersede_session_asks(&call.session.id, Actor::Hook)? > 0
+        && store.supersede_session_asks(
+            &call.session.id,
+            Actor::Hook,
+            headwork_store::SupersedeReason::UserTypedPast,
+        )? > 0
         && let Some(task) = call.task
         && task.state == TaskState::NeedsUser
     {
@@ -1217,7 +1221,11 @@ fn open_ask(store: &mut Store, call: &Call<'_>, tool_input: &Value) -> Result<()
     } else {
         AskKind::Question
     };
-    store.supersede_session_asks(&call.session.id, Actor::Hook)?;
+    store.supersede_session_asks(
+        &call.session.id,
+        Actor::Hook,
+        headwork_store::SupersedeReason::SessionAskedAgain,
+    )?;
     store.open_ask(
         &NewAsk {
             task_id: call.session.task_id,

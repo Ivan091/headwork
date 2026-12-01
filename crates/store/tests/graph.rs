@@ -420,7 +420,13 @@ fn the_facts_draw_a_lead_its_part_and_their_talk() {
 fn a_superseded_ask_closes_when_it_was_superseded() {
     let (mut store, config) = store();
     let (lead, _) = populate(&mut store, &config);
-    store.supersede_session_asks("lead", Actor::Hook).unwrap();
+    store
+        .supersede_session_asks(
+            "lead",
+            Actor::Hook,
+            headwork_store::SupersedeReason::SessionAskedAgain,
+        )
+        .unwrap();
     let facts = store.graph_facts().unwrap();
     let ask = facts
         .asks

@@ -19,6 +19,46 @@ pub const EVENT_TOOL_PRE: &str = "tool-pre";
 pub(crate) const PRE_ONLY_GRACE_SECS: u32 = 5;
 /// The event of an ask superseded without an answer; its time is when the ask closed.
 pub(crate) const EVENT_ASK_SUPERSEDED: &str = "ask-superseded";
+
+/// Why an ask ended without an answer; the `reason` of its `ask-superseded` event.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SupersedeReason {
+    /// The user typed a prompt instead of answering the dialog.
+    UserTypedPast,
+    /// The session asked again before the first ask was answered.
+    SessionAskedAgain,
+    /// The task closed.
+    TaskClosed,
+    /// The task was parked for a restart.
+    Parked,
+    /// The question went away by itself (a dialog that is gone, a worktree decided another way).
+    QuestionGone,
+}
+
+impl SupersedeReason {
+    /// The word the event records.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::UserTypedPast => "user-typed-past",
+            Self::SessionAskedAgain => "session-asked-again",
+            Self::TaskClosed => "task-closed",
+            Self::Parked => "parked",
+            Self::QuestionGone => "question-gone",
+        }
+    }
+
+    /// The reason in words for the digest, or none for the words of a reason that is no loss.
+    #[must_use]
+    pub fn lost_text(word: &str) -> Option<&'static str> {
+        match word {
+            "user-typed-past" => Some("the user typed past it"),
+            "session-asked-again" => Some("the session asked again"),
+            "question-gone" => Some("the question went away"),
+            _ => None,
+        }
+    }
+}
 /// The event of a deny that blocked.
 pub const EVENT_DENY: &str = "deny";
 /// The event of a deny that shadow mode only logged.
@@ -373,6 +413,7 @@ impl Store {
         &mut self,
         session: &str,
         actor: Actor,
+        reason: SupersedeReason,
     ) -> Result<usize, StoreError> {
         let tx = self.conn.transaction()?;
         let open: Vec<(i64, Option<i64>)> = {
@@ -393,7 +434,7 @@ impl Store {
                 task.map(TaskId),
                 Some(session),
                 EVENT_ASK_SUPERSEDED,
-                &serde_json::json!({ "ask": id }),
+                &serde_json::json!({ "ask": id, "reason": reason.as_str() }),
             )?;
         }
         tx.commit()?;

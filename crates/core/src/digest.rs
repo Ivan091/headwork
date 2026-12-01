@@ -73,6 +73,21 @@ pub struct MorningFact {
     pub waiting_s: u64,
 }
 
+/// A `Review` ask that ended without an answer, so the user never saw the result it held.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LostFact {
+    /// The ask's id.
+    pub id: i64,
+    /// The task's name; none for an ask of the orchestrator.
+    pub task: Option<String>,
+    /// The question.
+    pub question: String,
+    /// Seconds the ask waited before it ended.
+    pub waited_s: u64,
+    /// Why it ended, in words.
+    pub reason: String,
+}
+
 /// A migration note that waits for this machine.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NoteFact {
@@ -160,6 +175,8 @@ pub struct Facts {
     pub asks: Vec<AskFact>,
     /// The `Review` asks batched for the morning; not in `asks`.
     pub morning: Vec<MorningFact>,
+    /// The `Review` asks that ended unanswered, newly lost.
+    pub lost: Vec<LostFact>,
     /// The backlog items, in any state.
     pub backlog_items: Vec<BacklogItem>,
     /// The migration notes that wait.
@@ -313,6 +330,17 @@ fn ask_line(ask: &AskFact) -> String {
         ask.task.as_deref().unwrap_or("orchestrator"),
         shorten(&ask.question, ASK_LIMIT),
         age(ask.waiting_s)
+    )
+}
+
+fn lost_line(ask: &LostFact) -> String {
+    format!(
+        "lost review {} {}: {} (waited {}, ended: {})",
+        ask.id,
+        ask.task.as_deref().unwrap_or("orchestrator"),
+        shorten(&ask.question, ASK_LIMIT),
+        age(ask.waited_s),
+        ask.reason
     )
 }
 
@@ -504,6 +532,7 @@ pub fn build(facts: &Facts) -> Digest {
     let mut asks: Vec<&AskFact> = facts.asks.iter().collect();
     asks.sort_by_key(|ask| (std::cmp::Reverse(ask.waiting_s), ask.id));
     let mut lines: Vec<String> = asks.into_iter().map(ask_line).collect();
+    lines.extend(facts.lost.iter().map(lost_line));
     let blocked = blocked_for_user(&facts.backlog_items);
     let blocked_ids: Vec<i64> = blocked.iter().map(|item| item.id).collect();
     let dated = dated_backlog_items(&facts.backlog_items, &facts.today, &blocked_ids);
@@ -725,6 +754,7 @@ mod tests {
             today: date("2026-11-26"),
             asks: Vec::new(),
             morning: Vec::new(),
+            lost: Vec::new(),
             backlog_items: Vec::new(),
             notes: Vec::new(),
             prs: Vec::new(),
@@ -1122,6 +1152,23 @@ mod tests {
             build(&facts).lines,
             vec!["finding stuck demo-fix (open 5h): PR #7 merged; next: report and close"],
             "cause shown"
+        );
+    }
+
+    #[test]
+    fn a_lost_review_ask_shows_with_how_long_it_waited_and_why_it_ended() {
+        let mut facts = facts();
+        facts.lost = vec![LostFact {
+            id: 45,
+            task: Some("me-sim-render".into()),
+            question: "Ship it?".into(),
+            waited_s: 215 * 3600,
+            reason: "the session asked again".into(),
+        }];
+        assert_eq!(
+            build(&facts).lines,
+            ["lost review 45 me-sim-render: Ship it? (waited 8d, ended: the session asked again)"],
+            "the lost ask"
         );
     }
 

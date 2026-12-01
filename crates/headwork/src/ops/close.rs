@@ -856,7 +856,7 @@ fn finish_claimed(
     };
     match store.transition(id, &Trigger::Cleaned(facts), env.actor) {
         Ok(_) => {
-            store.supersede_asks(id, env.actor)?;
+            store.supersede_asks(id, env.actor, headwork_store::SupersedeReason::TaskClosed)?;
             record_usage_total(store, env, id);
             update_after_close(store, env, &task);
             super::backlog::after_close(store, env);
@@ -917,7 +917,12 @@ fn keep_worktree(store: &mut Store, env: &Env<'_>, id: TaskId) -> Result<Worktre
         .topic_ask(id, super::tick::WORKTREE_TOPIC)?
         .filter(|ask| ask.state.is_waiting())
     {
-        store.supersede_ask(ask.id, id, env.actor)?;
+        store.supersede_ask(
+            ask.id,
+            id,
+            env.actor,
+            headwork_store::SupersedeReason::QuestionGone,
+        )?;
     }
     store.append_event(
         env.actor,

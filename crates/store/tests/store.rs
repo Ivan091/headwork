@@ -18,7 +18,7 @@ use headwork_core::{
 };
 use headwork_store::{
     BACKUP_DIR, Backup, EventFilter, FABLE_ALLOW, Launched, MIGRATIONS, NewAsk, NewJob, NewPr,
-    NewRecap, NewSession, NewTask, Place, PrSeen, Store, StoreError, Task, TaskId,
+    NewRecap, NewSession, NewTask, Place, PrSeen, Store, StoreError, SupersedeReason, Task, TaskId,
 };
 
 fn config() -> Config {
@@ -2952,6 +2952,33 @@ fn a_batched_ask_is_marked_kept_out_of_the_plain_asks_and_listed_with_its_previe
 }
 
 #[test]
+fn a_review_ask_superseded_unanswered_is_lost_with_its_reason_but_a_close_or_an_answer_is_not() {
+    let (mut store, task, session) = hook_world();
+    let review = |question: &str| NewAsk {
+        task_id: Some(task.id),
+        session_id: Some(session.clone()),
+        kind: AskKind::Review,
+        batched: true,
+        question: question.to_owned(),
+        options: vec!["Good, merge".to_owned(), "Drop".to_owned()],
+    };
+    let answered = store.open_ask(&review("Answered?"), Actor::Hook).unwrap();
+    store.answer_ask(answered, "Drop", Actor::User).unwrap();
+    store.open_ask(&review("Typed past?"), Actor::Hook).unwrap();
+    store
+        .supersede_session_asks(&session, Actor::Hook, SupersedeReason::UserTypedPast)
+        .unwrap();
+    store.open_ask(&review("Closed?"), Actor::Hook).unwrap();
+    store
+        .supersede_asks(task.id, Actor::Hook, SupersedeReason::TaskClosed)
+        .unwrap();
+    let lost = store.digest_lost(72).unwrap();
+    assert_eq!(lost.len(), 1, "only the ask the user typed past");
+    assert_eq!(lost[0].question, "Typed past?", "which ask");
+    assert_eq!(lost[0].reason, "the user typed past it", "why");
+}
+
+#[test]
 fn the_morning_list_holds_only_open_batched_asks_of_live_tasks_with_open_prs_and_an_earlier_preview()
  {
     let (mut store, task, session) = hook_world();
@@ -2997,7 +3024,9 @@ fn the_morning_list_holds_only_open_batched_asks_of_live_tasks_with_open_prs_and
             Actor::Hook,
         )
         .unwrap();
-    store.supersede_session_asks(&session, Actor::Hook).unwrap();
+    store
+        .supersede_session_asks(&session, Actor::Hook, SupersedeReason::SessionAskedAgain)
+        .unwrap();
     sent(&store, "/tmp/early.png");
     pause();
     let live = store

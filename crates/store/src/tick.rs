@@ -406,7 +406,11 @@ impl Store {
             rows.collect::<Result<_, _>>()?
         };
         for task in &tasks {
-            self.supersede_asks(TaskId(*task), actor)?;
+            self.supersede_asks(
+                TaskId(*task),
+                actor,
+                crate::hooks::SupersedeReason::TaskClosed,
+            )?;
         }
         Ok(tasks.len())
     }
@@ -535,6 +539,7 @@ impl Store {
         ask: AskId,
         task: TaskId,
         actor: Actor,
+        reason: crate::hooks::SupersedeReason,
     ) -> Result<(), StoreError> {
         let tx = self.conn.transaction()?;
         let changed = tx.execute(
@@ -548,7 +553,7 @@ impl Store {
                 Some(task),
                 None,
                 crate::hooks::EVENT_ASK_SUPERSEDED,
-                &serde_json::json!({ "ask": ask.0 }),
+                &serde_json::json!({ "ask": ask.0, "reason": reason.as_str() }),
             )?;
         }
         tx.commit()?;
