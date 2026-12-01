@@ -1087,11 +1087,7 @@ fn board_of(w: &World) -> headwork_core::kanban::Kanban {
 fn column_of(board: &headwork_core::kanban::Kanban, id: i64) -> Option<&'static str> {
     board.columns.iter().find_map(|column| {
         let on_card = column.cards.iter().any(|card| card.item.id == id);
-        let in_group = column
-            .groups
-            .iter()
-            .any(|group| group.cards.iter().any(|card| card.item.id == id));
-        (on_card || in_group).then_some(column.key)
+        on_card.then_some(column.key)
     })
 }
 
