@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
 
+use crate::outputs::{ItemOutputs, outputs_of};
 use crate::reports::EVENT_REPORT;
 use crate::{Store, StoreError};
 
@@ -211,6 +212,8 @@ pub struct ItemView {
     pub recaps: Vec<ItemRecap>,
     /// The last reports of those tasks, oldest first.
     pub reports: Vec<ItemReport>,
+    /// The outputs stored on it, and for an epic its children's.
+    pub outputs: ItemOutputs,
 }
 
 const LINKED_IDS: &str = "SELECT task_id FROM item_tasks WHERE item_id = ?1
@@ -483,6 +486,7 @@ impl Store {
                         asks: Vec::new(),
                         recaps: Vec::new(),
                         reports: Vec::new(),
+                        outputs: ItemOutputs::default(),
                     })
                 },
             )
@@ -511,6 +515,7 @@ impl Store {
         view.asks = asks_of(conn, id)?;
         view.recaps = recaps_of(conn, id)?;
         view.reports = reports_of(conn, id)?;
+        view.outputs = outputs_of(conn, id)?;
         Ok(view)
     }
 }

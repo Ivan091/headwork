@@ -213,6 +213,7 @@ pub fn finish(
     let line = verdict_line(verdict, open_children);
     let path = plan_file(env, analyzer.task, &item)?;
     write_plan(&path, report, &line)?;
+    super::outputs::store_plan(store, env, analyzer.task, item.id, &path)?;
     let note = ready_note(&line);
     let request = BacklogMove {
         actor_task: Some(analyzer.task.id),

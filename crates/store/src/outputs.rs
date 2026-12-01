@@ -1,0 +1,320 @@
+//! Outputs stored on a ticket (`item_outputs`): reports, plans, notes and links agents leave on a backlog item. Rows are
+//! immutable; a new version inserts a row and points the one it replaces at it with `superseded_by`. The files under
+//! `notes/` that carry a report are exports of these rows (`output_exports` keeps the hash last written to each path).
+
+use headwork_core::Actor;
+use headwork_core::backlog::{OutputDraft, OutputKind, check_output};
+use rusqlite::{Connection, OptionalExtension, Row, params};
+use serde::Serialize;
+
+use crate::queries::insert_event;
+use crate::{NOW, Store, StoreError};
+
+/// The event of an output stored on an item (`item`, `output`, `kind`, `title`, `supersedes`).
+pub const EVENT_OUTPUT_ADDED: &str = "item-output-added";
+
+/// An output about to be stored.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewOutput<'a> {
+    /// The item it belongs to.
+    pub item_id: i64,
+    /// The task that made it, when a task did.
+    pub task_id: Option<i64>,
+    /// Its kind.
+    pub kind: OutputKind,
+    /// Its one-line title.
+    pub title: &'a str,
+    /// Its body, empty when it only points somewhere.
+    pub body: &'a str,
+    /// The URL it points at.
+    pub url: Option<&'a str>,
+    /// The file it points at, or the file its body is exported to.
+    pub path: Option<&'a str>,
+    /// Free facts, a JSON object.
+    pub meta: Option<&'a serde_json::Value>,
+    /// Who stored it: a task name, `orchestrator` or `user`.
+    pub created_by: &'a str,
+}
+
+/// One stored output.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ItemOutput {
+    /// Its id.
+    pub id: i64,
+    /// The item it belongs to.
+    pub item_id: i64,
+    /// The id of the task that made it.
+    pub task_id: Option<i64>,
+    /// That task's name.
+    pub task: Option<String>,
+    /// Its kind word.
+    pub kind: String,
+    /// Its title.
+    pub title: String,
+    /// Its body.
+    pub body: String,
+    /// The URL it points at.
+    pub url: Option<String>,
+    /// The file it points at.
+    pub path: Option<String>,
+    /// Its facts, a JSON object.
+    pub meta: serde_json::Value,
+    /// Who stored it.
+    pub created_by: String,
+    /// When.
+    pub created_at: String,
+    /// The output that replaced it.
+    pub superseded_by: Option<i64>,
+}
+
+/// The outputs of one item: the current ones, the replaced ones, and for an epic its children's current ones.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct ItemOutputs {
+    /// The outputs not replaced, newest first.
+    pub current: Vec<ItemOutput>,
+    /// The replaced outputs, newest first.
+    pub history: Vec<ItemOutput>,
+    /// For an epic, its children's current outputs, newest first.
+    pub children: Vec<ItemOutput>,
+}
+
+impl ItemOutputs {
+    /// The newest current output of `kind`.
+    #[must_use]
+    pub fn newest(&self, kind: OutputKind) -> Option<&ItemOutput> {
+        self.current
+            .iter()
+            .find(|output| output.kind == kind.as_str())
+    }
+}
+
+const COLUMNS: &str =
+    "o.id, o.item_id, o.task_id, k.project, k.slug, o.kind, o.title, o.body, o.url, o.path, o.meta,
+     o.created_by, o.created_at, o.superseded_by";
+
+fn output_row(row: &Row<'_>) -> rusqlite::Result<(ItemOutput, String)> {
+    let project: Option<String> = row.get(3)?;
+    let slug: Option<String> = row.get(4)?;
+    Ok((
+        ItemOutput {
+            id: row.get(0)?,
+            item_id: row.get(1)?,
+            task_id: row.get(2)?,
+            task: project
+                .zip(slug)
+                .map(|(project, slug)| format!("{project}-{slug}")),
+            kind: row.get(5)?,
+            title: row.get(6)?,
+            body: row.get(7)?,
+            url: row.get(8)?,
+            path: row.get(9)?,
+            meta: serde_json::Value::Null,
+            created_by: row.get(11)?,
+            created_at: row.get(12)?,
+            superseded_by: row.get(13)?,
+        },
+        row.get(10)?,
+    ))
+}
+
+fn outputs_where(conn: &Connection, filter: &str, id: i64) -> Result<Vec<ItemOutput>, StoreError> {
+    let sql = format!(
+        "SELECT {COLUMNS} FROM item_outputs o LEFT JOIN tasks k ON k.id = o.task_id WHERE {filter} ORDER BY o.id DESC"
+    );
+    let mut statement = conn.prepare(&sql)?;
+    let rows = statement.query_map(params![id], output_row)?;
+    rows.map(|row| {
+        let (mut output, meta) = row?;
+        output.meta = serde_json::from_str(&meta)?;
+        Ok(output)
+    })
+    .collect()
+}
+
+fn require_item(conn: &Connection, id: i64) -> Result<(), StoreError> {
+    conn.query_row(
+        "SELECT 1 FROM backlog_items WHERE id = ?1",
+        params![id],
+        |_| Ok(()),
+    )
+    .optional()?
+    .ok_or(StoreError::UnknownBacklogItem(id))
+}
+
+pub(crate) fn outputs_of(conn: &Connection, item_id: i64) -> Result<ItemOutputs, StoreError> {
+    let (current, history) = outputs_where(conn, "o.item_id = ?1", item_id)?
+        .into_iter()
+        .partition(|output| output.superseded_by.is_none());
+    let children = outputs_where(
+        conn,
+        "o.superseded_by IS NULL AND o.item_id IN (SELECT id FROM backlog_items WHERE parent_id = ?1)",
+        item_id,
+    )?;
+    Ok(ItemOutputs {
+        current,
+        history,
+        children,
+    })
+}
+
+impl Store {
+    /// Stores an output on its item and, in the same transaction, marks the current output it replaces: the one of the
+    /// same item and kind with the same `path` when the new one has a path, else the same title. Logs
+    /// [`EVENT_OUTPUT_ADDED`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError::UnknownBacklogItem`] for an unknown item, [`StoreError::OutputRefused`] when the draft
+    /// breaks [`check_output`], or a write error.
+    pub fn add_output(
+        &mut self,
+        new: &NewOutput<'_>,
+        actor: Actor,
+    ) -> Result<ItemOutput, StoreError> {
+        let meta_is_object = new.meta.is_none_or(serde_json::Value::is_object);
+        check_output(&OutputDraft {
+            title: new.title,
+            body: new.body,
+            path: new.path,
+            url: new.url,
+            meta_is_object,
+        })
+        .map_err(StoreError::OutputRefused)?;
+        let meta = new
+            .meta
+            .map_or_else(|| "{}".to_owned(), ToString::to_string);
+        let path = new.path.map(str::trim).filter(|path| !path.is_empty());
+        let url = new.url.map(str::trim).filter(|url| !url.is_empty());
+        let title = new.title.trim();
+        let tx = self.conn.transaction()?;
+        require_item(&tx, new.item_id)?;
+        let replaced: Option<i64> = match path {
+            Some(path) => tx.query_row(
+                "SELECT max(id) FROM item_outputs WHERE item_id = ?1 AND kind = ?2 AND path = ?3 AND superseded_by IS NULL",
+                params![new.item_id, new.kind.as_str(), path],
+                |row| row.get(0),
+            )?,
+            None => tx.query_row(
+                "SELECT max(id) FROM item_outputs
+                 WHERE item_id = ?1 AND kind = ?2 AND path IS NULL AND title = ?3 AND superseded_by IS NULL",
+                params![new.item_id, new.kind.as_str(), title],
+                |row| row.get(0),
+            )?,
+        };
+        tx.execute(
+            &format!(
+                "INSERT INTO item_outputs (item_id, task_id, kind, title, body, url, path, meta, created_by, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, {NOW})"
+            ),
+            params![new.item_id, new.task_id, new.kind.as_str(), title, new.body, url, path, meta, new.created_by],
+        )?;
+        let id = tx.last_insert_rowid();
+        if let Some(old) = replaced {
+            tx.execute(
+                "UPDATE item_outputs SET superseded_by = ?1 WHERE id = ?2",
+                params![id, old],
+            )?;
+        }
+        insert_event(
+            &tx,
+            actor,
+            None,
+            None,
+            EVENT_OUTPUT_ADDED,
+            &serde_json::json!({
+                "item": new.item_id,
+                "output": id,
+                "kind": new.kind.as_str(),
+                "title": title,
+                "task": new.task_id,
+                "supersedes": replaced,
+            }),
+        )?;
+        let output = output_by_id(&tx, id)?;
+        tx.commit()?;
+        Ok(output)
+    }
+
+    /// The outputs of item `item_id`: current and replaced, and for an epic its children's current ones.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError::UnknownBacklogItem`] for an unknown item, or a read error.
+    pub fn item_outputs(&self, item_id: i64) -> Result<ItemOutputs, StoreError> {
+        require_item(&self.conn, item_id)?;
+        outputs_of(&self.conn, item_id)
+    }
+
+    /// One output by id.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError::UnknownOutput`] when there is none, or a read error.
+    pub fn output(&self, id: i64) -> Result<ItemOutput, StoreError> {
+        output_by_id(&self.conn, id)
+    }
+
+    /// The item task `task_id` works on: the item linked to it now, else the item it was linked to last.
+    ///
+    /// # Errors
+    ///
+    /// Returns a read error.
+    pub fn own_item(&self, task_id: i64) -> Result<Option<i64>, StoreError> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT id FROM (
+                     SELECT id, 1 AS live, 0 AS at FROM backlog_items WHERE task_id = ?1
+                     UNION ALL SELECT item_id, 0, linked_at FROM item_tasks WHERE task_id = ?1
+                 ) ORDER BY live DESC, at DESC, id DESC LIMIT 1",
+                params![task_id],
+                |row| row.get(0),
+            )
+            .optional()?)
+    }
+
+    /// The hash headwork last wrote to the export file `path`, when it wrote one.
+    ///
+    /// # Errors
+    ///
+    /// Returns a read error.
+    pub fn output_export_hash(&self, path: &str) -> Result<Option<String>, StoreError> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT sha256 FROM output_exports WHERE path = ?1",
+                params![path],
+                |row| row.get(0),
+            )
+            .optional()?)
+    }
+
+    /// Records that output `output_id` was written to `path` with content hash `sha256`.
+    ///
+    /// # Errors
+    ///
+    /// Returns a write error.
+    pub fn record_output_export(
+        &self,
+        path: &str,
+        output_id: i64,
+        sha256: &str,
+    ) -> Result<(), StoreError> {
+        self.conn.execute(
+            &format!(
+                "INSERT INTO output_exports (path, output_id, sha256, written_at) VALUES (?1, ?2, ?3, {NOW})
+                 ON CONFLICT (path) DO UPDATE SET output_id = excluded.output_id, sha256 = excluded.sha256,
+                 written_at = excluded.written_at"
+            ),
+            params![path, output_id, sha256],
+        )?;
+        Ok(())
+    }
+}
+
+fn output_by_id(conn: &Connection, id: i64) -> Result<ItemOutput, StoreError> {
+    outputs_where(conn, "o.id = ?1", id)?
+        .into_iter()
+        .next()
+        .ok_or(StoreError::UnknownOutput(id))
+}
