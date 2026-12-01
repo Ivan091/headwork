@@ -7917,3 +7917,56 @@ fn a_review_ask_of_a_task_without_an_item_or_a_question_attaches_nothing() {
     let question = w.store.ask(ask).unwrap().unwrap().question;
     assert_eq!(question, "Ship?", "no item, no quote");
 }
+
+#[test]
+fn only_a_review_ask_with_a_file_still_there_attaches_a_preview() {
+    use headwork_core::backlog::{BacklogActor, MoveVia, Target};
+    use headwork_store::{BacklogMove, ItemShape};
+    let mut w = world("", false);
+    w.start();
+    let item = epic_item(&mut w, "Shots", &ItemShape::default());
+    w.store
+        .move_backlog_item(
+            item,
+            &BacklogMove {
+                link: Some(w.task.id),
+                ..BacklogMove::new(
+                    Target::InProgress,
+                    BacklogActor::Orchestrator,
+                    Actor::Orchestrator,
+                    true,
+                )
+                .with_via(MoveVia::Spawn)
+            },
+        )
+        .unwrap();
+    let shot = w.dir.path().join("gone.png");
+    std::fs::write(&shot, b"pixels").unwrap();
+    let sent = json!({
+        "tool_name": "SendUserFile",
+        "tool_input": { "file_path": shot.display().to_string() },
+        "tool_response": {}
+    });
+    w.hook(HookEvent::PostToolUse, &sent);
+    let ship = ask_input(&["Ship it", "Drop it"], "Ship");
+    assert_eq!(w.pre("AskUserQuestion", &ship).exit, 0);
+    assert_eq!(
+        w.store.item_outputs(item).unwrap().current.len(),
+        0,
+        "a non-review ask attaches nothing"
+    );
+    std::fs::remove_file(&shot).unwrap();
+    let review = ask_input(&["Good", "Drop it"], "Review");
+    assert_eq!(
+        w.pre("AskUserQuestion", &review).exit,
+        0,
+        "a gone file never blocks the ask"
+    );
+    assert_eq!(
+        w.store.item_outputs(item).unwrap().current.len(),
+        0,
+        "a file that is gone attaches nothing"
+    );
+    let ask = w.store.open_ask_of(&w.session).unwrap().unwrap();
+    assert_eq!(w.store.ask(ask).unwrap().unwrap().question, "Ship?");
+}

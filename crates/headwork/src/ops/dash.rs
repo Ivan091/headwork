@@ -2720,4 +2720,36 @@ mod tests {
         let view: serde_json::Value = serde_json::from_slice(&ticket.body).unwrap();
         assert_eq!(view["outputs"]["current"][0]["missing"], true, "{view}");
     }
+
+    #[test]
+    fn the_review_panel_lists_current_files_newest_first_with_media_type_and_missing() {
+        use headwork_core::backlog::OutputKind;
+        let dir = tempfile::tempdir().unwrap();
+        let (db, mut store, item) = file_store(dir.path());
+        let old = dir.path().join("old.png");
+        let new = dir.path().join("new.mp4");
+        std::fs::write(&old, b"a").unwrap();
+        std::fs::write(&new, b"b").unwrap();
+        let first = record(&mut store, item, OutputKind::Preview, &slashed(&old));
+        record(&mut store, item, OutputKind::Preview, &slashed(&old));
+        let gone = record(
+            &mut store,
+            item,
+            OutputKind::Render,
+            &slashed(&dir.path().join("gone.webm")),
+        );
+        let clip = record(&mut store, item, OutputKind::Render, &slashed(&new));
+        let found = crate::ops::dash_analysis::analysis(&db, item)
+            .unwrap()
+            .unwrap();
+        let ids: Vec<i64> = found.files.iter().map(|file| file.output).collect();
+        assert_eq!(ids.len(), 3, "the replaced row is not listed: {ids:?}");
+        assert!(!ids.contains(&first), "{ids:?}");
+        assert_eq!(found.files[0].output, clip, "newest first");
+        assert_eq!(found.files[0].media_type, Some("video/mp4"));
+        assert!(!found.files[0].missing);
+        let gone = found.files.iter().find(|file| file.output == gone).unwrap();
+        assert!(gone.missing, "a vanished file is flagged");
+        assert_eq!(gone.media_type, Some("video/webm"));
+    }
 }
