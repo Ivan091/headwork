@@ -9,6 +9,7 @@ use std::io::{Read as _, Seek as _, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::str::FromStr;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use headwork_adapters::git::Gh;
@@ -1121,25 +1122,43 @@ fn readdress(store: &Store, call: &Call<'_>, tool_input: &Value) -> Result<Optio
 /// How old a `PushNotification` of the current turn may be and still count for an ask, in seconds.
 pub const PUSH_TURN_WINDOW_SECS: u32 = 600;
 
+/// How often an ask with no push yet looks again while it waits `[hooks] push_settle_ms`.
+const PUSH_SETTLE_POLL: Duration = Duration::from_millis(50);
+
+/// Whether the session pushed this turn, looking again for up to `settle_ms` while it has not: Claude Code runs the
+/// `PreToolUse` hooks of one tool batch at once, so a push sent with the ask can be recorded a few milliseconds after the
+/// ask's hook first looks (`docs/decisions/2026-12-01-ask-push-settle.md`).
+fn pushed_this_turn(store: &Store, session: &str, settle_ms: u32) -> Result<bool> {
+    let deadline = Instant::now() + Duration::from_millis(u64::from(settle_ms));
+    loop {
+        if store.used_tool_this_turn_within(session, "PushNotification", PUSH_TURN_WINDOW_SECS)? {
+            return Ok(true);
+        }
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Ok(false);
+        }
+        std::thread::sleep(PUSH_SETTLE_POLL.min(left));
+    }
+}
+
 /// How long an identical `ask-push` deny in a session is not logged again, in seconds; no other rule is deduplicated.
 pub const REPEAT_DENY_SECS: u32 = 120;
 
 fn ask_decision(store: &Store, call: &Call<'_>, tool_input: &Value) -> Result<Decision> {
     let config = call.env.config;
     let project = call.task.and_then(|task| config.project(task.project()));
+    let parsed = questions(tool_input);
     let push = match config.effective_push(call.task.map(Task::project)) {
         PushMode::None => Precondition::NotRequired,
+        PushMode::Claude if batches(store, call, &parsed)? => Precondition::NotRequired,
         PushMode::Claude
             if store.user_prompted_within(&call.session.id, config.hooks.push_window_secs)? =>
         {
             Precondition::NotRequired
         }
         PushMode::Claude
-            if store.used_tool_this_turn_within(
-                &call.session.id,
-                "PushNotification",
-                PUSH_TURN_WINDOW_SECS,
-            )? =>
+            if pushed_this_turn(store, &call.session.id, config.hooks.push_settle_ms)? =>
         {
             Precondition::Met
         }
@@ -1164,12 +1183,6 @@ fn ask_decision(store: &Store, call: &Call<'_>, tool_input: &Value) -> Result<De
             super::explore::open_questions_precondition(store, &call.env.ops_env(), task)?
         }
         Some(_) | None => Precondition::NotRequired,
-    };
-    let parsed = questions(tool_input);
-    let push = if batches(store, call, &parsed)? {
-        Precondition::NotRequired
-    } else {
-        push
     };
     let questions: Vec<Question<'_>> = parsed
         .iter()

@@ -572,6 +572,10 @@ pub struct HooksConfig {
     /// silent stop. `0` never presumes them there. A push for an ask counts by its own window: sent since the turn's
     /// prompt, at most ten minutes ago.
     pub push_window_secs: u32,
+    /// How long an ask with no push yet waits for one, in milliseconds, before `ask-push` refuses it. Claude Code runs the
+    /// `PreToolUse` hooks of one tool batch at once, so the record of a push sent in the same batch can land just after the
+    /// ask's hook first looks. `0` does not wait.
+    pub push_settle_ms: u32,
     /// The stop gate presumes the user in a live chat for this long after their last prompt (or `push_window_secs` if
     /// that is longer), so a turn another session's message started during the chat is no silent stop. `0` leaves
     /// the stop gate on `push_window_secs` alone.
@@ -607,6 +611,7 @@ impl Default for HooksConfig {
             orchestrator_repos: Vec::new(),
             brief_writable: Vec::new(),
             push_window_secs: 120,
+            push_settle_ms: 2000,
             stop_presence_secs: 300,
             file_window_secs: 300,
             mcp_probe: true,

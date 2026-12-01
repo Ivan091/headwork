@@ -142,7 +142,8 @@ fn world_flagged(
     git(&main, &["commit", "-q", "--allow-empty", "-m", "init"]);
     let main_text = main.display().to_string().replace('\\', "/");
     let text = format!(
-        "[machine]\nhost = \"wmux\"\n\n[hooks]\nplugin_dir = \"S:/plugin\"\n{hooks}\n\n[project.demo]\nmain = \"{main_text}\"\n\
+        "[machine]\nhost = \"wmux\"\n\n[hooks]\nplugin_dir = \"S:/plugin\"\npush_settle_ms = 0\n{hooks}\n\n\
+         [project.demo]\nmain = \"{main_text}\"\n\
          worktree_new = \"builtin\"\nworktree_remove = \"builtin\"\nworktree_path = \"{{main}}-{{slug}}\"\n\
          deliver = \"scripts/ship.sh\"\nmerge = \"deliver\"\nallowed_repos = [\"Ivan091/demo\"]\n\
          user_only = [\"scripts/publish.sh\"]\n{project}\n"
@@ -875,6 +876,63 @@ stop_presence_secs = 0",
     w.pre("PushNotification", &json!({ "message": "Ship?" }));
     assert_eq!(w.pre("AskUserQuestion", &plain_ask()).exit, 0, "same batch");
     assert!(w.denies().is_empty(), "no deny logged");
+}
+
+#[test]
+fn a_push_recorded_while_the_ask_waits_counts() {
+    let mut w = world(
+        "enforce = true\npush_window_secs = 0\nstop_presence_secs = 0",
+        false,
+    );
+    w.config.hooks.push_settle_ms = 10_000;
+    w.start();
+    w.hook(HookEvent::UserPromptSubmit, &json!({ "prompt": "go" }));
+    let path = w.home.store_path();
+    let task = w.task.id;
+    let session = w.session.clone();
+    let pusher = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        let store = Store::open(&path).unwrap();
+        store
+            .append_event(
+                Actor::Hook,
+                Some(task),
+                Some(&session),
+                headwork_store::EVENT_TOOL_PRE,
+                &json!({ "tool": "PushNotification" }),
+            )
+            .unwrap();
+    });
+    let started = std::time::Instant::now();
+    let reply = w.pre("AskUserQuestion", &plain_ask());
+    pusher.join().unwrap();
+    assert_eq!(
+        reply.exit, 0,
+        "the push of the same batch, recorded after the ask's hook looked"
+    );
+    assert!(w.denies().is_empty(), "no deny logged: {:?}", w.denies());
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(5),
+        "allowed once the push lands, not at the end of the wait"
+    );
+}
+
+#[test]
+fn an_ask_with_no_push_waits_the_settle_time_then_is_refused() {
+    let mut w = world(
+        "enforce = true\npush_window_secs = 0\nstop_presence_secs = 0",
+        false,
+    );
+    w.config.hooks.push_settle_ms = 200;
+    w.start();
+    w.hook(HookEvent::UserPromptSubmit, &json!({ "prompt": "go" }));
+    let started = std::time::Instant::now();
+    assert_eq!(w.pre("AskUserQuestion", &plain_ask()).exit, 2, "no push");
+    assert!(
+        started.elapsed() >= std::time::Duration::from_millis(200),
+        "looked again for the settle time first"
+    );
+    assert_eq!(denied_rules(&w), ["ask-push"], "the rule");
 }
 
 fn age_pre_pushes(w: &World, seconds: u32) {
