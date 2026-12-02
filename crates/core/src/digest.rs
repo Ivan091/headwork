@@ -615,17 +615,7 @@ pub fn build(facts: &Facts) -> Digest {
             .iter()
             .map(|merged| format!("merged for you {}: {}", merged.task, merged.urls.join(" "))),
     );
-    lines.extend(facts.closed.iter().map(|closed| {
-        format!(
-            "closed for you {}: {}",
-            closed.task,
-            if closed.urls.is_empty() {
-                "no pull request".to_owned()
-            } else {
-                closed.urls.join(" ")
-            }
-        )
-    }));
+    lines.extend(facts.closed.iter().map(closed_line));
     lines.extend(
         facts
             .refined
@@ -657,6 +647,15 @@ pub fn build(facts: &Facts) -> Digest {
         ));
     }
     digest
+}
+
+fn closed_line(closed: &ClosedFact) -> String {
+    let urls = if closed.urls.is_empty() {
+        "no pull request".to_owned()
+    } else {
+        closed.urls.join(" ")
+    };
+    format!("closed for you {}: {urls}", closed.task)
 }
 
 fn decided_lines(decided: &[DecidedFact]) -> Vec<String> {
