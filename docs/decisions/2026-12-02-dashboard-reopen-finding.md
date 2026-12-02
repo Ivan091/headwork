@@ -1,6 +1,6 @@
 # The dashboard reopens review findings
 
-Date: 2026-12-03. Backlog #292, part 3 (#366).
+Date: 2026-12-02. Backlog #292, part 3 (#366).
 
 - **Route.** `POST /api/findings/<id>/reopen` with an optional `{note}`, through the existing write admission, runs
   `review_reopen::reopen` as the user and logs a `dash-write` event of action `reopen-finding` with no items. The op's

@@ -457,7 +457,11 @@ fn decided_of(conn: &Connection, review: i64) -> Result<Vec<DecidedFinding>, Sto
         }
         decided.push(DecidedFinding {
             finding,
-            citation: citation_of(conn, review, finding)?,
+            citation: if resolution == "cited-accepted" {
+                citation_of(conn, review, finding)?
+            } else {
+                None
+            },
             resolution,
             summary,
             note,
