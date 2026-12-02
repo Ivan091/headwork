@@ -1,5 +1,6 @@
 //! Plain-text views of the board and the event log.
 
+use std::collections::BTreeMap;
 use std::fmt::Write;
 
 use headwork::ops::clean::{BranchOutcome, CleanReport, GcOutcome, Outcome as CleanOutcome};
@@ -19,6 +20,7 @@ use headwork::ops::status::StatusLine;
 use headwork::ops::tick::TickReport;
 use headwork::ops::usage::{UsageReport, UsageRow};
 use headwork_core::graph::Graph;
+use headwork_core::kanban::{Kanban, stage_name, stage_of, task_stage};
 use headwork_core::leftover::Leftover;
 use headwork_core::names::is_unsafe_char;
 use headwork_core::reap::{Reason as ReapReason, Spare};
@@ -126,7 +128,7 @@ pub(crate) fn pumped(pumped: &[Pumped]) -> String {
 #[cfg(test)]
 #[must_use]
 pub(crate) fn board(board: &Board, max_workers: Option<u32>, prices: &UsageConfig) -> String {
-    board_with(board, max_workers, prices, None, 0)
+    board_with(board, max_workers, prices, None, 0, &BTreeMap::new())
 }
 
 /// The board as text: a header line, the `Gates:` line when there is one, then each project with its tasks, sessions and
@@ -138,6 +140,7 @@ pub(crate) fn board_with(
     prices: &UsageConfig,
     gates: Option<&str>,
     leftovers: usize,
+    stages: &BTreeMap<i64, &'static str>,
 ) -> String {
     let asks = board
         .tasks
@@ -196,7 +199,7 @@ pub(crate) fn board_with(
             text.push_str("  no tasks\n");
         }
         for (task, depth) in tree(&tasks) {
-            task_line(&mut text, task, width, depth, prices);
+            task_line(&mut text, task, width, depth, prices, stages);
         }
     }
     if !board.other_asks.is_empty() {
@@ -218,6 +221,70 @@ tick findings that stand
                 finding.rule,
                 finding.task.as_deref().unwrap_or("-"),
                 headwork_core::digest::age(finding.open_s)
+            );
+        }
+    }
+    text
+}
+
+/// The stage name of each top-level task the kanban board places, by task id.
+#[must_use]
+pub(crate) fn stage_names(kanban: &Kanban) -> BTreeMap<i64, &'static str> {
+    let mut names = BTreeMap::new();
+    for column in &kanban.columns {
+        for card in &column.cards {
+            if let Some(task) = &card.task {
+                names.insert(task.id, stage_name(stage_of(card)));
+            }
+        }
+    }
+    for task in &kanban.unlinked {
+        names.insert(task.id, stage_name(task_stage(task)));
+    }
+    names
+}
+
+/// The seven stages as text: each name with its count, then its items (id, text, task) and the tasks no item links.
+#[must_use]
+pub(crate) fn items(kanban: &Kanban) -> String {
+    let mut text = String::new();
+    for column in &kanban.columns {
+        let _ = writeln!(text, "{} ({})", stage_name(column.key), column.count);
+        for card in &column.cards {
+            let _ = write!(
+                text,
+                "  #{} {}",
+                card.item.id,
+                headwork_core::digest::shorten(&card.item.draft.text, 80)
+            );
+            if let Some(task) = &card.task {
+                let _ = write!(
+                    text,
+                    " · task #{} {} {}",
+                    task.id,
+                    task.name,
+                    task.state.as_str()
+                );
+            }
+            if let Some(label) = &card.stage_label {
+                let _ = write!(text, " · {label}");
+            }
+            text.push('\n');
+        }
+        if column.count > column.cards.len() {
+            let _ = writeln!(text, "  … {} more", column.count - column.cards.len());
+        }
+    }
+    if !kanban.unlinked.is_empty() {
+        text.push_str("Tasks no item links\n");
+        for task in &kanban.unlinked {
+            let _ = writeln!(
+                text,
+                "  task #{} {} {} [{}]",
+                task.id,
+                task.name,
+                task.state.as_str(),
+                stage_name(task_stage(task))
             );
         }
     }
@@ -249,6 +316,7 @@ fn task_line(
     width: usize,
     depth: usize,
     prices: &UsageConfig,
+    stages: &BTreeMap<i64, &'static str>,
 ) {
     let t = &task.task;
     let name = t.name.to_string();
@@ -266,6 +334,9 @@ fn task_line(
         t.effort_label(),
         t.kind
     );
+    if let Some(stage) = stages.get(&t.id.0).filter(|_| depth == 0) {
+        let _ = write!(text, " [{stage}]");
+    }
     if t.in_main {
         text.push_str(" (main)");
     }
@@ -1175,6 +1246,8 @@ pub(crate) fn scheduled(report: &ScheduleReport) -> String {
     reason = "tests fail loudly on an unexpected error"
 )]
 mod tests {
+    use std::collections::BTreeMap;
+
     #[test]
     fn cleaned_names_the_close_lock_sweep() {
         let report = super::CleanReport {
@@ -1441,6 +1514,50 @@ mod tests {
     }
 
     #[test]
+    fn a_top_level_task_line_names_its_stage() {
+        let (mut store, config) = store();
+        let sand = task(&mut store, &config, "me-sim", "sand-cascade");
+        let board = store.board(false).unwrap();
+        let stages = BTreeMap::from([(sand.id.0, "Working")]);
+        let prices = headwork_core::usage::UsageConfig::default();
+        let text = super::board_with(&board, Some(10), &prices, None, 0, &stages);
+        assert!(text.contains("[Working]"), "{text}");
+        let plain = super::board_with(&board, Some(10), &prices, None, 0, &BTreeMap::new());
+        assert!(!plain.contains("[Working]"), "{plain}");
+    }
+
+    #[test]
+    fn the_items_text_lists_the_seven_stages_in_order() {
+        let kanban = headwork_core::kanban::build(
+            &[],
+            &[],
+            &[],
+            &BTreeMap::new(),
+            &headwork_core::backlog::BacklogDate::parse("2026-11-28").unwrap(),
+            &headwork_core::kanban::Marks::default(),
+            &headwork_core::kanban::Options::default(),
+        );
+        let text = super::items(&kanban);
+        let names: Vec<&str> = text
+            .lines()
+            .map(|line| line.split(" (").next().unwrap_or(line))
+            .collect();
+        assert_eq!(
+            names,
+            [
+                "Backlog",
+                "Analyzing",
+                "Your review",
+                "Up next",
+                "Working",
+                "PR review",
+                "Stuck"
+            ],
+            "{text}"
+        );
+    }
+
+    #[test]
     fn board_prints_the_gates_line_under_the_header() {
         let (store, _) = store();
         let text = super::board_with(
@@ -1449,6 +1566,7 @@ mod tests {
             &headwork_core::usage::UsageConfig::default(),
             Some("Gates: cpu 0/3 \u{b7} gpu 0/2\n"),
             0,
+            &BTreeMap::new(),
         );
         let lines: Vec<&str> = text.lines().collect();
         assert!(lines[0].starts_with("machine "), "{text}");
@@ -1460,9 +1578,9 @@ mod tests {
         let (store, _) = store();
         let board = store.board(false).unwrap();
         let prices = headwork_core::usage::UsageConfig::default();
-        let quiet = super::board_with(&board, Some(10), &prices, None, 0);
+        let quiet = super::board_with(&board, Some(10), &prices, None, 0, &BTreeMap::new());
         assert!(!quiet.contains("leftovers"), "{quiet}");
-        let loud = super::board_with(&board, Some(10), &prices, None, 3);
+        let loud = super::board_with(&board, Some(10), &prices, None, 3, &BTreeMap::new());
         assert_eq!(
             loud.lines().nth(1),
             Some("Remote Control leftovers: 3 (headwork leftovers)"),

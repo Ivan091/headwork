@@ -75,6 +75,11 @@
             "Retry",
             "Re-analyze"
         ],
+    "analyzedChips": [
+        "not analyzed",
+        "analyzed",
+        "not analyzed"
+    ],
         "blockedButtons": [
             "Open the review",
             "Open the review",

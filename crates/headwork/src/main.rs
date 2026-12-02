@@ -74,6 +74,9 @@ enum Command {
         /// Print JSON instead of text.
         #[arg(long)]
         json: bool,
+        /// Print the seven stages with their items and tasks.
+        #[arg(long)]
+        items: bool,
     },
     /// One line per top-level task, rolled up from its parts: working, needs you, in review, finished, failed.
     Status {
@@ -1543,7 +1546,7 @@ fn run(cli: Cli, out: &mut impl Write) -> Result<ExitCode> {
         exe: &exe,
     };
     match command {
-        Command::Board { all, json } => board(&mut store, &ctx, all, json, out),
+        Command::Board { all, json, items } => board(&mut store, &ctx, all, json, items, out),
         Command::Status { all, json } => status_command(&mut store, &ctx, all, json, out),
         Command::Graph {
             at,
@@ -1904,6 +1907,7 @@ fn board(
     ctx: &Ctx<'_>,
     all: bool,
     json: bool,
+    items: bool,
     out: &mut impl Write,
 ) -> Result<ExitCode> {
     ctx.with_env(|env| headwork::ops::lost::reconcile(store, env).map(drop))?;
@@ -1915,6 +1919,17 @@ fn board(
         json_out(out, &board)?;
     } else {
         out.write_all(headwork::ops::digest::section(store, ctx.config).as_bytes())?;
+        let waiting = headwork::ops::gate::waiting_tasks(ctx.home, &ctx.config.gates);
+        let kanban = headwork::ops::kanban::kanban(
+            store,
+            &ctx.config.usage,
+            &waiting,
+            &headwork_core::kanban::Options::default(),
+        )?;
+        if items {
+            out.write_all(render::items(&kanban).as_bytes())?;
+            out.write_all(b"\n")?;
+        }
         out.write_all(
             render::board_with(
                 &board,
@@ -1925,6 +1940,7 @@ fn board(
                 &ctx.config.usage,
                 headwork::ops::gate::board_line(ctx.home, &ctx.config.gates).as_deref(),
                 headwork::ops::leftovers::count(store, ctx.config).unwrap_or(0),
+                &render::stage_names(&kanban),
             )
             .as_bytes(),
         )?;

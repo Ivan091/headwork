@@ -25,6 +25,8 @@ pub struct Marks {
     pub analyzing: BTreeSet<i64>,
     /// The blocked items whose newest block is an analysis: the Review column's "analysis ready" cards.
     pub analysis_ready: BTreeSet<i64>,
+    /// The items whose analysis was logged: the Backlog column's `analyzed` mark.
+    pub analyzed: BTreeSet<i64>,
 }
 
 /// The review open on a task.
@@ -168,6 +170,8 @@ pub struct Card {
     pub analyzer: bool,
     /// Whether a finished analysis blocks it (a Review card told from the other decision blocks).
     pub analysis_ready: bool,
+    /// Whether an analysis of it was logged (the Backlog column's `analyzed` mark).
+    pub analyzed: bool,
     /// Whether it is a child of a started epic that has not begun (the In progress column's Planned group).
     pub planned: bool,
     /// What its stage adds: what an Up next card waits for, why a Stuck card is stuck, a PR review card's state.
@@ -327,14 +331,52 @@ pub fn stage_of(card: &Card) -> &'static str {
 }
 
 fn in_progress_stage(card: &Card) -> &'static str {
-    match card.task.as_ref().filter(|_| !card.drift).map(stage_status) {
-        Some(TaskStatus::Queued) => "up_next",
-        Some(TaskStatus::InReview | TaskStatus::Finished) => "pr_review",
-        Some(TaskStatus::Working | TaskStatus::NeedsYou) => "working",
-        Some(
-            TaskStatus::Parked | TaskStatus::Interrupted | TaskStatus::Failed | TaskStatus::Dropped,
-        )
-        | None => "stuck",
+    card.task
+        .as_ref()
+        .filter(|_| !card.drift)
+        .map_or("stuck", task_stage)
+}
+
+/// The column key a task stands in by itself: Up next while queued, PR review with a pull request open or merged and
+/// closing, Working at work, Stuck when parked, interrupted, failed or dropped.
+#[must_use]
+pub fn task_stage(task: &TaskCard) -> &'static str {
+    match stage_status(task) {
+        TaskStatus::Queued => "up_next",
+        TaskStatus::InReview | TaskStatus::Finished => "pr_review",
+        TaskStatus::Working | TaskStatus::NeedsYou => "working",
+        TaskStatus::Parked | TaskStatus::Interrupted | TaskStatus::Failed | TaskStatus::Dropped => {
+            "stuck"
+        }
+    }
+}
+
+/// The column key an item stands in from its status alone, without its task: `None` for an item that is over or in
+/// progress (its column depends on the task).
+#[must_use]
+pub const fn item_stage(status: &BacklogStatus) -> Option<&'static str> {
+    match status {
+        BacklogStatus::Backlog => Some("backlog"),
+        BacklogStatus::Blocked(block) => Some(if matches!(block.reason, BlockReason::Decision) {
+            "review"
+        } else {
+            "stuck"
+        }),
+        BacklogStatus::InProgress | BacklogStatus::Done | BacklogStatus::Cancelled => None,
+    }
+}
+
+/// The name a column goes by on screen.
+#[must_use]
+pub fn stage_name(key: &str) -> &'static str {
+    match key {
+        "backlog" => "Backlog",
+        "analyzing" => "Analyzing",
+        "review" => "Your review",
+        "up_next" => "Up next",
+        "working" => "Working",
+        "pr_review" => "PR review",
+        _ => "Stuck",
     }
 }
 
@@ -638,6 +680,7 @@ fn card(
         analyzer,
         analysis_ready: marks.analysis_ready.contains(&item.id)
             && item.draft.status.kind() == ItemStatus::Blocked,
+        analyzed: marks.analyzed.contains(&item.id),
         planned,
         stage_label: None,
         task,
@@ -1293,6 +1336,58 @@ mod tests {
     }
 
     #[test]
+    fn the_analyzed_mark_reaches_the_backlog_card_only_for_logged_analyses() {
+        let marks = Marks {
+            analyzed: BTreeSet::from([1]),
+            ..Marks::default()
+        };
+        let board = board_marked(
+            &[
+                item(1, "demo", BacklogStatus::Backlog, None),
+                item(2, "demo", BacklogStatus::Backlog, None),
+            ],
+            &marks,
+        );
+        let flags: Vec<(i64, bool)> = board.columns[0]
+            .cards
+            .iter()
+            .map(|card| (card.item.id, card.analyzed))
+            .collect();
+        assert_eq!(flags, [(1, true), (2, false)], "analyzed flags");
+    }
+
+    #[test]
+    fn every_column_key_has_its_screen_name_and_an_item_stage_follows_its_status() {
+        let names: Vec<&str> = COLUMN_KEYS.iter().map(|key| stage_name(key)).collect();
+        assert_eq!(
+            names,
+            [
+                "Backlog",
+                "Analyzing",
+                "Your review",
+                "Up next",
+                "Working",
+                "PR review",
+                "Stuck"
+            ],
+            "names"
+        );
+        assert_eq!(
+            item_stage(&BacklogStatus::Backlog),
+            Some("backlog"),
+            "backlog"
+        );
+        assert_eq!(item_stage(&blocked()), Some("review"), "decision");
+        let lost = BacklogStatus::Blocked(Block {
+            reason: BlockReason::TaskLost,
+            note: None,
+            before: ReturnTo::Backlog,
+        });
+        assert_eq!(item_stage(&lost), Some("stuck"), "task lost");
+        assert_eq!(item_stage(&BacklogStatus::InProgress), None, "in progress");
+    }
+
+    #[test]
     fn the_columns_are_the_seven_stages_in_order() {
         let board = board_marked(&[], &Marks::default());
         let keys: Vec<&str> = board.columns.iter().map(|column| column.key).collect();
@@ -1327,6 +1422,7 @@ mod tests {
         let marks = Marks {
             analyzing: BTreeSet::from([1]),
             analysis_ready: BTreeSet::new(),
+            ..Marks::default()
         };
         let board = board_marked(&[analyzed, worked], &marks);
         assert_eq!(column_ids(&board, "analyzing"), vec![1], "analyzing");
@@ -1352,6 +1448,7 @@ mod tests {
         let marks = Marks {
             analyzing: BTreeSet::new(),
             analysis_ready: BTreeSet::from([1]),
+            ..Marks::default()
         };
         let board = board_marked(&[ready, churn, lost, event], &marks);
         assert_eq!(column_ids(&board, "review"), vec![1, 2], "review");
@@ -1476,6 +1573,7 @@ mod tests {
         let marks = Marks {
             analyzing: BTreeSet::from([9]),
             analysis_ready: BTreeSet::new(),
+            ..Marks::default()
         };
         let board = board_marked(&[analyzing, child], &marks);
         assert_eq!(
@@ -1492,6 +1590,7 @@ mod tests {
         let ready = Marks {
             analyzing: BTreeSet::new(),
             analysis_ready: BTreeSet::from([9]),
+            ..Marks::default()
         };
         let board = board_marked(&[reviewed], &ready);
         assert_eq!(
@@ -1557,6 +1656,7 @@ mod tests {
             let marks = Marks {
                 analyzing: BTreeSet::from([6]),
                 analysis_ready: BTreeSet::new(),
+                ..Marks::default()
             };
             let board = board_marked(&[started.clone(), card_item], &marks);
             assert_eq!(column_of_id(&board, id), Some(key), "item {id}");

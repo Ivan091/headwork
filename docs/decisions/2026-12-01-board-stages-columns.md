@@ -12,4 +12,4 @@ Backlog, Analyzing, Your review, Up next, Working, PR review, Stuck. Choices tak
   shows a red chip and edge, sorts such cards first in their column, and keeps the strip on top.
 - **Stuck** holds Paused, Interrupted, Failed, Dropped and task-less items in progress, plus every blocked item that is not
   a decision.
-- Left for step 2: the `analyzed` mark on Backlog cards, `headwork board --items` and the stage word in the digest.
+- Left for step 2 (done in `2026-12-02-board-stages-items.md`): the `analyzed` mark on Backlog cards, `headwork board --items` and the stage word in the digest.

@@ -492,6 +492,9 @@
     if (card.drift) {
       chips.append(chip("no live task", "overdue"));
     }
+    if (item.status === "backlog") {
+      chips.append(chip(card.analyzed ? "analyzed" : "not analyzed", card.analyzed ? "analyzed" : ""));
+    }
     if (card.analysis_ready) {
       chips.append(chip("analysis ready", "status-review"));
     } else if (item.status === "blocked" && item.blocked_reason === "decision") {

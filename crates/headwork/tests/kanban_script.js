@@ -154,6 +154,7 @@ const stageCard = (id, status, extra, flags) => ({
   deps: [],
   ...flags,
 });
+const backlogged = [stageCard(30, "backlog", {}, { analyzed: true }), stageCard(31, "backlog", {}, {})];
 const analyzing = [stageCard(11, "in_progress", {}, { analyzer: true })];
 const progress = [
   stageCard(12, "in_progress", {}, {}),
@@ -172,7 +173,7 @@ const blocked = [
 const staged = {
   today: "2026-11-28",
   columns: [
-    { key: "backlog", count: 0, cards: [] },
+    { key: "backlog", count: 2, cards: backlogged },
     { key: "analyzing", count: 1, cards: analyzing },
     { key: "review", count: 2, cards: review },
     { key: "up_next", count: 2, cards: progress.filter((card) => card.planned) },
@@ -247,6 +248,7 @@ results.morningColumn = columnCards.map((node) => chipsOf(node));
   probe.render();
   results.headings = heading();
   results.readOnlyButtons = labels();
+  results.analyzedChips = find((node) => node.className.startsWith("chip")).map((node) => node.textContent).filter((text) => text.includes("analyzed"));
   results.readyChip = find((node) => node.className === "chip status-review").map((node) => node.textContent);
 
   sandbox.window.headworkCanWrite = () => true;
