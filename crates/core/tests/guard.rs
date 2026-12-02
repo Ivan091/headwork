@@ -1240,6 +1240,16 @@ fn skills_and_agents() {
         Some(RuleId::SubagentOpus),
         "full id"
     );
+    assert_eq!(
+        deny(agent(Some("us.anthropic.claude-opus-5-5"), false)),
+        Some(RuleId::SubagentOpus),
+        "a Bedrock id"
+    );
+    assert_eq!(
+        deny(agent(Some("claude-fable-5-2"), false)),
+        Some(RuleId::WorkerFable),
+        "a full Fable id"
+    );
     assert_eq!(deny(agent(Some("opus"), true)), None, "opus with reason");
     assert_eq!(deny(agent(Some("sonnet"), false)), None, "sonnet");
     assert_eq!(deny(agent(None, false)), None, "no model");

@@ -95,6 +95,8 @@ const ALL_EVENTS: &[(&str, &str)] = &[
     ("PreToolUse", "pre-tool-use"),
     ("PostToolUse", "post-tool-use"),
     ("Stop", "stop"),
+    ("SubagentStop", "subagent-stop"),
+    ("PreCompact", "pre-compact"),
     ("SessionEnd", "session-end"),
 ];
 

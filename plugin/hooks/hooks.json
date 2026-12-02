@@ -28,6 +28,12 @@
     "Stop": [
       { "hooks": [{ "type": "command", "command": "\"${HEADWORK_EXE:-true}\" hook stop", "timeout": 15 }] }
     ],
+    "SubagentStop": [
+      { "hooks": [{ "type": "command", "command": "\"${HEADWORK_EXE:-true}\" hook subagent-stop", "timeout": 15 }] }
+    ],
+    "PreCompact": [
+      { "hooks": [{ "type": "command", "command": "\"${HEADWORK_EXE:-true}\" hook pre-compact", "timeout": 15 }] }
+    ],
     "SessionEnd": [
       { "hooks": [{ "type": "command", "command": "\"${HEADWORK_EXE:-true}\" hook session-end", "timeout": 5 }] }
     ]

@@ -284,6 +284,7 @@ The video flow (`docs/video-flow.md`, `core/src/video_flow.rs`, `ops/done_check.
 push outbox (`[machine] push_outbox`, cursor = the event `push-outbox-sent`), and a project's `done_check` runs me-studio's `pipeline-ack` on the
 `scenes` a worker's `done` names for the listed kinds (exit 1 refuses with the waiting scenes, exit 2 does not block).
 Milestone 6 is park and resume (`ops/park.rs`, `ops/resume.rs`), recaps (`ops/recap.rs`) and the jobs registry (`ops/jobs.rs`), stored by migration 0005.
+The `PreCompact` hook stores a `compact` recap (migration 0044) that the `SessionStart` after the compaction hands back under the rules; the recap lookups pass over that kind. `SubagentStop` reads usage and logs `subagent-opus` after the fact from the model the subagent's transcript shows (`docs/decisions/2026-12-02-compact-and-subagent-hooks.md`).
 Resume settles the backlog after `finish_resume` (`docs/backlog.md`, section 14; `ops/resume_backlog.rs`, pure decisions in
 `core/src/backlog/resume.rs`): items whose task is gone are blocked `task_lost`, those lost since the park are respawned once
 (`respawns`, event `backlog-respawned`), a parked task whose items all ended is dropped and closed instead of restored,

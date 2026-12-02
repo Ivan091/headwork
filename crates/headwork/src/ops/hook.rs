@@ -33,12 +33,12 @@ use headwork_core::night::batches_ask;
 use headwork_core::review::{ParsedCommand, parse_command};
 use headwork_core::wait::{CheckFact, WaitTarget, WaitedOn, first_unwatched};
 use headwork_core::{
-    Actor, AskKind, Config, PermissionMode, PullState, ReviewState, Role, RuleId, SessionState,
-    TaskState, is_orchestrator_address,
+    Actor, AskKind, Config, PermissionMode, PullState, RecapKind, ReviewState, Role, RuleId,
+    SessionState, TaskState, is_orchestrator_address,
 };
 use headwork_store::{
     EVENT_DENY, EVENT_PROMPT, EVENT_READDRESSED, EVENT_TOOL, EVENT_TOOL_PRE, EVENT_WOULD_DENY,
-    HookSession, NewAsk, ReviewError, Store, StoreError, Task,
+    HookSession, NewAsk, NewRecap, ReviewError, Store, StoreError, Task,
 };
 use serde_json::{Value, json};
 
@@ -60,6 +60,10 @@ pub enum HookEvent {
     PostToolUse,
     /// The turn is ending.
     Stop,
+    /// A subagent finished.
+    SubagentStop,
+    /// The context is about to be compacted.
+    PreCompact,
     /// The session ended.
     SessionEnd,
 }
@@ -74,6 +78,8 @@ impl HookEvent {
             Self::PreToolUse => "PreToolUse",
             Self::PostToolUse => "PostToolUse",
             Self::Stop => "Stop",
+            Self::SubagentStop => "SubagentStop",
+            Self::PreCompact => "PreCompact",
             Self::SessionEnd => "SessionEnd",
         }
     }
@@ -89,6 +95,8 @@ impl FromStr for HookEvent {
             "pre-tool-use" | "PreToolUse" => Self::PreToolUse,
             "post-tool-use" | "PostToolUse" => Self::PostToolUse,
             "stop" | "Stop" => Self::Stop,
+            "subagent-stop" | "SubagentStop" => Self::SubagentStop,
+            "pre-compact" | "PreCompact" => Self::PreCompact,
             "session-end" | "SessionEnd" => Self::SessionEnd,
             other => anyhow::bail!("unknown hook event `{other}`"),
         })
@@ -242,7 +250,10 @@ pub fn run_hook(
     {
         store.set_session_mode(&session.id, mode, Actor::Hook)?;
     }
-    if matches!(event, HookEvent::Stop | HookEvent::SessionEnd) {
+    if matches!(
+        event,
+        HookEvent::Stop | HookEvent::SubagentStop | HookEvent::PreCompact | HookEvent::SessionEnd
+    ) {
         read_usage(store, env, &session, input);
     }
     let task = session.task_id.map(|id| store.task(id)).transpose()?;
@@ -258,6 +269,8 @@ pub fn run_hook(
         HookEvent::PreToolUse => pre_tool(store, &call),
         HookEvent::PostToolUse => post_tool(store, &call),
         HookEvent::Stop => stop(store, &call),
+        HookEvent::SubagentStop => subagent_stop(store, &call),
+        HookEvent::PreCompact => pre_compact(store, &call),
         HookEvent::SessionEnd => session_end(store, &call),
     }
 }
@@ -386,12 +399,213 @@ fn session_start(store: &mut Store, call: &Call<'_>) -> Result<HookReply> {
     } else {
         text
     };
-    let text = format!(
+    let mut text = format!(
         "{text}{}{}",
         item_line(store, call),
         mcp_section(store, call)
     );
+    if call.text("source") == Some("compact") {
+        compaction_section(store, call, &mut text);
+    }
     Ok(HookReply::context(HookEvent::SessionStart, &text))
+}
+
+/// Stores a `compact` recap of the session's task, or of the orchestrator, before its context is compacted; the
+/// `SessionStart` that follows hands it back. A failure is noted and never fails the hook.
+fn pre_compact(store: &mut Store, call: &Call<'_>) -> Result<HookReply> {
+    let trigger = call.text("trigger").unwrap_or("auto");
+    let body = match call.task {
+        Some(task) => super::recap::compaction(store, &call.env.ops_env(), task, trigger),
+        None if call.session.role == Role::Orchestrator => super::recap::orchestrator_mechanical(
+            store,
+            &format!("before the {trigger} compaction"),
+        )
+        .map(|body| format!("{body}{}", super::recap::COMPACTION_FOOTER)),
+        None => return Ok(HookReply::default()),
+    };
+    let stored = body.and_then(|body| {
+        store
+            .add_recap(
+                &NewRecap {
+                    task_id: call.task.map(|task| task.id),
+                    session_id: Some(&call.session.id),
+                    kind: RecapKind::Compact,
+                    body: &body,
+                },
+                Actor::Hook,
+            )
+            .map_err(Into::into)
+    });
+    if let Err(error) = stored {
+        note(store, call, &json!({ "pre-compact": format!("{error:#}") }))?;
+    }
+    Ok(HookReply::default())
+}
+
+/// Appends the session's newest `compact` recap to the start context of a compacted session, cut at a line to stay
+/// within [`rules::CONTEXT_LIMIT`]. A store failure is noted and never fails the hook.
+fn compaction_section(store: &Store, call: &Call<'_>, text: &mut String) {
+    let recap = match store.latest_session_recap_of_kind(&call.session.id, RecapKind::Compact) {
+        Ok(Some(recap)) => recap,
+        Ok(None) => return,
+        Err(error) => {
+            drop(note(
+                store,
+                call,
+                &json!({ "compaction-section": error.to_string() }),
+            ));
+            return;
+        }
+    };
+    let head = format!(
+        "\n## Before the compaction\n\nheadwork stored these facts at {}, just before your context was compacted:\n\n",
+        recap.created_at
+    );
+    let room = rules::CONTEXT_LIMIT.saturating_sub(text.len() + head.len());
+    if room < COMPACTION_ROOM_MIN {
+        return;
+    }
+    text.push_str(&head);
+    text.push_str(&cut_at_line(&recap.body, room));
+}
+
+/// The fewest characters left under the context limit worth spending on the compaction facts.
+const COMPACTION_ROOM_MIN: usize = 200;
+
+/// The marker that ends a text [`cut_at_line`] shortened.
+const CUT_MARK: &str = "- (cut to fit the start context)\n";
+
+/// `body` whole when it fits in `room` bytes, else its leading whole lines and [`CUT_MARK`] within `room`.
+fn cut_at_line(body: &str, room: usize) -> String {
+    if body.len() <= room {
+        return body.to_owned();
+    }
+    let budget = room.saturating_sub(CUT_MARK.len());
+    let mut kept = String::new();
+    for line in body.split_inclusive('\n') {
+        if kept.len() + line.len() > budget {
+            break;
+        }
+        kept.push_str(line);
+    }
+    kept.push_str(CUT_MARK);
+    kept
+}
+
+/// Checks the subagent that finished against the rule its start could not see: the model it really ran on, read from
+/// its transcript, needs an `Opus because:` line in its prompt when it is Opus (`subagent-opus`), as when the `Agent`
+/// call named no model and the subagent took Opus from its definition or the session. The subagent is over, so the
+/// finding is always logged as `would-deny` with `after` set, never refused. A failure is noted and never fails the hook.
+fn subagent_stop(store: &Store, call: &Call<'_>) -> Result<HookReply> {
+    let Some(path) = call.text("agent_transcript_path").map(PathBuf::from) else {
+        return Ok(HookReply::default());
+    };
+    let Some(started) = subagent_start(&path) else {
+        return Ok(HookReply::default());
+    };
+    let Some(model) = started.model.as_deref() else {
+        return Ok(HookReply::default());
+    };
+    let scope = scope_for(
+        store,
+        call.env,
+        call.session.role,
+        call.task,
+        &call.cwd(),
+        None,
+    )?;
+    let decision = check_tool(
+        &scope,
+        &ToolCall::Agent {
+            tool: "Agent",
+            model: Some(model),
+            reason: has_opus_reason(&started.prompt),
+        },
+    );
+    let Some(verdict) = decision.verdict() else {
+        return Ok(HookReply::default());
+    };
+    store.append_event(
+        Actor::Hook,
+        call.session.task_id,
+        Some(&call.session.id),
+        EVENT_WOULD_DENY,
+        &json!({
+            "hook": HookEvent::SubagentStop.claude_name(),
+            "tool": "Agent",
+            "rule": verdict.rule,
+            "reason": verdict.reason,
+            "input": model,
+            "cwd": call.cwd(),
+            "after": true,
+            "agent_id": call.text("agent_id"),
+            "agent_type": call.text("agent_type"),
+        }),
+    )?;
+    Ok(HookReply::default())
+}
+
+/// How a subagent started, from the head of its transcript.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct SubagentStart {
+    /// The text of its first user message: the prompt it was given.
+    pub prompt: String,
+    /// The model of its first assistant message.
+    pub model: Option<String>,
+}
+
+/// Reads [`SubagentStart`] from the first lines of a subagent's transcript; `None` when the file cannot be read or holds
+/// no user message.
+#[must_use]
+pub fn subagent_start(path: &Path) -> Option<SubagentStart> {
+    const HEAD: usize = 200;
+    let file = std::fs::File::open(path).ok()?;
+    let mut prompt = None;
+    let mut model = None;
+    for line in std::io::BufRead::lines(std::io::BufReader::new(file))
+        .take(HEAD)
+        .map_while(Result::ok)
+    {
+        let Ok(entry) = serde_json::from_str::<Value>(&line) else {
+            continue;
+        };
+        let message = entry.get("message");
+        match entry.get("type").and_then(Value::as_str) {
+            Some("user") if prompt.is_none() => {
+                prompt = message
+                    .and_then(|message| message.get("content"))
+                    .map(content_text);
+            }
+            Some("assistant") if model.is_none() => {
+                model = message
+                    .and_then(|message| message.get("model"))
+                    .and_then(Value::as_str)
+                    .filter(|model| !model.starts_with('<'))
+                    .map(str::to_owned);
+            }
+            Some(_) | None => {}
+        }
+        if prompt.is_some() && model.is_some() {
+            break;
+        }
+    }
+    Some(SubagentStart {
+        prompt: prompt?,
+        model,
+    })
+}
+
+fn content_text(content: &Value) -> String {
+    match content {
+        Value::String(text) => text.clone(),
+        Value::Array(parts) => parts
+            .iter()
+            .filter(|part| part.get("type").and_then(Value::as_str) == Some("text"))
+            .filter_map(|part| part.get("text").and_then(Value::as_str))
+            .collect::<Vec<_>>()
+            .join("\n"),
+        Value::Null | Value::Bool(_) | Value::Number(_) | Value::Object(_) => String::new(),
+    }
 }
 
 /// The line of a task session's start context naming the backlog item its task works on and, when it has one, the epic,

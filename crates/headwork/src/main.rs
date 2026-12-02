@@ -279,7 +279,8 @@ enum Command {
     /// Answer a Claude Code hook: the plugin's hooks run this with the event's JSON on stdin.
     #[command(hide = true)]
     Hook {
-        /// The event: session-start, user-prompt-submit, pre-tool-use, post-tool-use, stop or session-end.
+        /// The event: session-start, user-prompt-submit, pre-tool-use, post-tool-use, stop, subagent-stop, pre-compact or
+        /// session-end.
         event: HookEvent,
     },
     /// Tell headwork that this session's headwork tools are missing: logs an `mcp-probe` event with `ok` false for the

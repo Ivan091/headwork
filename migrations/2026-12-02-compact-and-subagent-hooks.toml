@@ -1,0 +1,13 @@
+id = "2026-12-02-compact-and-subagent-hooks"
+title = "The plugin hooks PreCompact and SubagentStop"
+since = "2026-12-02"
+requires = ["headwork"]
+why = """plugin/hooks/hooks.json adds PreCompact (a `compact` recap the next start hands back) and SubagentStop (usage, and \
+subagent-opus from the model a subagent ran on), and doctor now expects both events \
+(docs/decisions/2026-12-02-compact-and-subagent-hooks.md). Plugin files load at session start: sessions started after the \
+pull get the hooks, running ones keep the old set and lose nothing they had. Store migration 0044 runs on its own."""
+check = "headwork doctor"
+
+[[step]]
+kind = "agent"
+run = "headwork doctor"

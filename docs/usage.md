@@ -145,6 +145,7 @@ CREATE TABLE usage_files (
 - When it runs:
   - the `Stop` hook, for the session's own transcript and its subagents: a few kilobytes per turn, next to the 30 ms a
     hook takes today; a failure is logged as `usage-error` and never blocks;
+  - `SubagentStop` and `PreCompact`, the same read as `Stop`, as a subagent ends and before a compaction;
   - `SessionEnd`, a last read;
   - the tick, for every live and recently ended store session (subagents that ran in the background, sessions whose
     hook did not run), and for every other transcript under `~/.claude/projects` changed since its `read_to`;
