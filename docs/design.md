@@ -1,5 +1,11 @@
 # headwork (formerly agentctl): design
 
+> **Historical.** This is the approved design of 2026-11-13, kept as the record of intent, not as the description of the
+> built tool. Where it and the code disagree, the code wins. Known drift: hooks may rewrite tool input (`updatedInput`
+> in `crates/headwork/src/hook.rs`); the `Notification` hook is planned but not installed; the review flows, leads,
+> parts, gates, the merge flag and the backlog came after it. Current behaviour is in `docs/internals.md` and
+> `docs/operations.md`; the index is `docs/README.md`.
+
 > **Renamed.** The tool was designed as `agentctl` and is built as `headwork` (`~/.headwork`, `HEADWORK_HOME`, `headwork.exe`; see `decisions.md`, 2026-11-13). Every `agentctl` below means `headwork`, and root and child mean orchestrator and worker. The text keeps the old words so it stays the approved design.
 
 Design of 2026-11-13, built on `research.md` and the four trials in `trials/`. **Approved by the user on 2026-11-13; the tool is named `headwork`** (section 9). The text below still says `agentctl`; read it as `headwork`. Since 2026-11-14 the root is called the **orchestrator** and its children **workers** (`decisions.md`); the text below keeps the old words. Marks: **[V]** verified in a trial or in source, **[U]** not verified yet.
@@ -272,7 +278,7 @@ This solves four problems at once: wmux `agent spawn --cmd` runs a program direc
 
 ### 3.2 Claude Code hooks
 
-Shipped in a Claude Code plugin (`hooks/hooks.json`), each calling `agentctl hook <event>`. Hooks only allow, deny or add context; they never rewrite tool input, because a rewritten call makes auto mode review it again (seen with `rtk`). Deny is exit code 2 with the reason on stderr, the form that blocks in every mode **[V]**. Each hook must answer in under 200 ms; it opens SQLite, decides and writes one event.
+Shipped in a Claude Code plugin (`hooks/hooks.json`), each calling `agentctl hook <event>`. Hooks were designed to only allow, deny or add context and never rewrite tool input (the built hook does rewrite in a few cases, see the banner), because a rewritten call makes auto mode review it again (seen with `rtk`). Deny is exit code 2 with the reason on stderr, the form that blocks in every mode **[V]**. Each hook must answer in under 200 ms; it opens SQLite, decides and writes one event.
 
 | Hook | Rule enforced |
 |---|---|

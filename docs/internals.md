@@ -4,10 +4,20 @@ The per-feature detail that used to follow the layout tree in `CLAUDE.md`, uncha
 ladders, leads, review flows, explorations, the delivery policy, the agent graph and dashboard, migration notes, the
 backlog, gates, jobs, park and resume hooks, and token usage.
 
-The MCP server (`headwork mcp`, `ops/mcp.rs`) offers the orchestrator tools (board, status, usage, inbox, item_show, item_output_add, item_output_list, spawn, drop, close, answer, queue, clean, reap, update, config_sync, migrate_list, migrate_mark,
-backlog_list, backlog_add, backlog_depend, backlog_undepend, backlog_relate, backlog_done, backlog_start, backlog_analyze, backlog_later, backlog_cancel, backlog_block, backlog_unblock, backlog_reopen, backlog_retry, backlog_edit, backlog_integrate, rules, rule_add, rule_retire, job_status, job_forget, park, resume; an explorer, a worker of kind `explore`, also gets `backlog_list` and `backlog_add`) and the worker tools (board, inbox, item_show, item_output_add, item_output_list, migrate_list, report, done (with `outcome` `done` or `partial`), recap, item_block, item_unblock, job_start,
-job_register, job_status, job_stop, job_forget, helper_tab, worktree_add, and for a lead part_spawn and part_drop; an epic explorer also gets plan_list, plan_add, plan_edit, plan_depend, plan_undepend, plan_cancel and plan_finish, and an
-item's analyzer analysis_brief, analysis_split and analysis_finish) by the session's identity. A lead's or part's board and inbox show only the lead and its parts; a lead's rules add `rules/lead.md`, and `{parent}` in `rules/worker.md` names a part's lead (L3, `docs/leads.md`). `headwork mcp` itself is a relay (`ops/relay.rs`) over
+The MCP server (`headwork mcp`, `ops/mcp.rs`) offers the orchestrator tools (board, status, usage, inbox, item_show,
+item_output_add, item_output_list, spawn, drop, close, answer, queue, clean, reap, update, config_sync, migrate_list,
+migrate_mark,
+backlog_list, backlog_add, backlog_depend, backlog_undepend, backlog_relate, backlog_done, backlog_start,
+backlog_analyze, backlog_later, backlog_cancel, backlog_block, backlog_unblock, backlog_reopen, backlog_retry,
+backlog_edit, backlog_integrate, rules, rule_add, rule_retire, job_status, job_forget, park, resume; an explorer, a
+worker of kind `explore`, also gets `backlog_list` and `backlog_add`) and the worker tools (board, inbox, item_show,
+item_output_add, item_output_list, migrate_list, report, done (with `outcome` `done` or `partial`), recap, item_block,
+item_unblock, job_start,
+job_register, job_status, job_stop, job_forget, helper_tab, worktree_add, and for a lead part_spawn and part_drop; an
+epic explorer also gets plan_list, plan_add, plan_edit, plan_depend, plan_undepend, plan_cancel and plan_finish, and an
+item's analyzer analysis_brief, analysis_split and analysis_finish) by the session's identity. A lead's or part's board
+and inbox show only the lead and its parts; a lead's rules add `rules/lead.md`, and `{parent}` in `rules/worker.md`
+names a part's lead (L3, `docs/leads.md`). `headwork mcp` itself is a relay (`ops/relay.rs`) over
 `headwork mcp --serve`, replaced when a new build is installed; every build must keep accepting `mcp --serve`. Hot
 reload (`ops/install.rs`, `ops/reload.rs`, `headwork exited`) is described in `docs/hot-reload.md`.
 Milestone 5 is the tick (`ops/tick.rs`, pure decisions in
@@ -43,7 +53,8 @@ room (`Refusal::is_room`) is left silently, with no event, and tried again on a 
 as settled. Leads come before parts; a part whose lead is not back is skipped without an event and tried again later.
 A task may deliver in several pull requests: close and the tick find them through one lookup (`ops/prs.rs`: recorded
 URLs, the stored branch, the branch checked out), a later pull request takes a `merged` task back to `in_review`, and
-`finish` takes a close claim (`<home>/closing/<id>.lock`) so two finishers never run one close; `headwork clean` deletes the lock files of closed tasks that no finisher holds
+`finish` takes a close claim (`<home>/closing/<id>.lock`) so two finishers never run one close; `headwork clean` deletes
+the lock files of closed tasks that no finisher holds
 (`locks` in its report, `docs/decisions/2026-11-29-clean-sweeps-close-locks.md`).
 A lead gets helper worktrees for its parts from the worker tool `worktree_add` (`ops/helpers.rs`, migration 0012): made by
 the project's `worktree_new` at `worktree_path` with the part's slug, writable for the task, removed at close (one that
@@ -51,7 +62,8 @@ holds work stays and is logged). A worktree a worker makes itself with `git work
 `PostToolUse` hook once the command succeeds (`core/src/guard/worktree_add.rs`, `ops/helpers.rs` `record_self_made`; only
 a linked worktree no row holds), so edits and git there pass `worker-edit-outside` and `worker-git-outside`
 (`docs/decisions/2026-11-27-self-made-worktrees.md`). Workers may also write `<main>/.claude/worktrees` (subagent
-worktrees), fast-forward the main checkout with `git pull --ff-only` or `git merge --ff-only origin/<branch>` and run `git worktree add` and `git worktree prune`
+worktrees), fast-forward the main checkout with `git pull --ff-only` or `git merge --ff-only origin/<branch>` and run
+`git worktree add` and `git worktree prune`
 there; the guard rule `worker-force-push` refuses a plain force, `-f` or `+refspec`
 and allows `--force-with-lease` only to the task's own recorded branch, one branch at a time (`--all`, `--branches`,
 `--mirror`, `--tags`, `--prune`, `--delete` are refused); `install = true` on a project lets its workers run
@@ -71,10 +83,12 @@ its transition (`docs/decisions/2026-11-25-worktree-removal-backoff.md`).
 The `ask-push` rule counts a `PushNotification` recorded at `PreToolUse` (event `tool-pre`) only for a short grace
 (`PRE_ONLY_GRACE_SECS`, 5 s: the same batch of tool calls), a completed one (`tool-used`) when it came since the turn's
 prompt and no more than 600 s ago, and an identical re-ask within 120 s of its deny is not logged again. An ask that
-finds no push looks again every 50 ms for up to `[hooks] push_settle_ms` (2000, at most 5000; only while `ask-push` is enforced) before it is refused, since the
+finds no push looks again every 50 ms for up to `[hooks] push_settle_ms` (2000, at most 5000; only while `ask-push` is
+enforced) before it is refused, since the
 `PreToolUse` hooks of one tool batch run at once (`docs/decisions/2026-12-01-ask-push-settle.md`).
 An ask whose first question is headed `Review` (`core/src/guard/ask.rs::is_review_header`, the one test for the batching,
-the stored kind and the `ask-review-file` rule, all on the first question only) raised while night is on (`[night]` window or `headwork night on`, `ops/night.rs::status`;
+the stored kind and the `ask-review-file` rule, all on the first question only) raised while night is on (`[night]`
+window or `headwork night on`, `ops/night.rs::status`;
 decision `core/src/night.rs::batches_ask`) is batched: its row gets `batched_at` in the insert (migration 0039; the
 `ask-opened` event says `"batched": true`), `ask-push` does not apply to it, and the tick's `ask-stale` reminder skips it
 while night is on, and once it is not on until night is switched off by hand, `[digest] push` is off, a `digest-pushed`
@@ -85,7 +99,8 @@ morning (`docs/decisions/2026-11-29-morning-review-batch.md`). The digest lists 
 8). The hook's `tool-used` event of `SendUserFile` carries the `paths` sent (at most 8, 512 characters each), which the
 digest reads as the preview (`$.paths[0]` of the newest such event before the ask, unsafe characters dropped)
 (`docs/decisions/2026-11-29-morning-review-batch.md`).
-`headwork clean` (`ops/clean.rs`, pure decisions in `core/src/clean.rs`; it also sweeps close locks, see above) removes the worktrees of merged (session
+`headwork clean` (`ops/clean.rs`, pure decisions in `core/src/clean.rs`; it also sweeps close locks, see above) removes
+the worktrees of merged (session
 ended) and closed tasks through the project's own `worktree_remove`, and Claude Code agent worktrees inside main
 checkouts (`.claude/worktrees/agent-*`) whose locking agent is gone and whose branch is merged (branch deleted with
 `git branch -d`), superseded by commits of the same subjects, or gone upstream (branch kept). It never touches a dirty
@@ -104,7 +119,8 @@ code) stays listed there. `headwork leftovers [--all] [--json]` lists them withi
 processes their launcher and `claude` started, rebuilt from parent links and start times; on unix also those `launchd`
 adopted that run in the task's worktrees, which `close` ends at once) and, on Windows only, orphaned `tail` and
 `bash` idle for over 10 minutes (on unix every `launchd` job looks orphaned), never `claude`, `me-studio`, `headwork`
-or a registered job, nor what they started or what started them; Git Bash shells take their parents from Git Bash's `ps -el`. The orchestrator's `close` takes
+or a registered job, nor what they started or what started them; Git Bash shells take their parents from Git Bash's `ps
+-el`. The orchestrator's `close` takes
 `force` for a task stuck in `closing` whose pull requests are all merged and that has no live job (`close_forced` in
 `ops/close.rs`), and for a dropped task with none: a worktree the remove command refuses is recorded `kept` instead of
 blocking. A closing task whose session ended frees its worker slot, and so does a session that waits in its own
@@ -113,22 +129,78 @@ blocking. A closing task whose session ended frees its worker slot, and so does 
 `max_workers` and `[leads] max_parts` are all optional and absent means no cap (`check_start` never refuses with `NoFreeSlot`
 or `OverflowFull` without `max_workers`; with it, `idle_overflow` absent means 4). `doctor` (check `config-keys`) warns while any of
 these keys is set, and the tick raises the standing finding `many-sessions` with a notice while more than `[watch] many_sessions` (20; 0
-is off) sessions are live; it refuses nothing (`docs/decisions/2026-11-26-gates-in-headwork.md`). With a cap set, queued tasks may start until all
+is off) sessions are live; it refuses nothing (`docs/decisions/2026-11-26-gates-in-headwork.md`). With a cap set, queued
+tasks may start until all
 sessions reach `max_workers` plus `idle_overflow`, and an answered session works again at once, over the cap if need be. A review part
-(kind `review`, shape part) is the exception: `check_start` lets it in past `max_workers`, `idle_overflow`, the project cap and its lead's `max_parts`
-(`StartFacts.slot = SlotClaim::Review`, set by `Store::start_facts`), because its lead holds a slot while it waits on the part, so making it queue
+(kind `review`, shape part) is the exception: `check_start` lets it in past `max_workers`, `idle_overflow`, the project
+cap and its lead's `max_parts`
+(`StartFacts.slot = SlotClaim::Review`, set by `Store::start_facts`), because its lead holds a slot while it waits on
+the part, so making it queue
 can deadlock, and it runs no builds (0 `gate-acquired` events: a gate holder is a running command, never a session waiting on a review, so
-gates cannot deadlock either). It still counts as a slot holder for every other task, so ordinary tasks wait while reviews run. A lead has at most one live
-review part (a respawn replaces the old part), so reviews add at most one session per lead under review: up to 2x `max_workers` on the machine.
-Machine mode, main-only kinds, dependencies and the Fable approval still apply to it (`docs/decisions/2026-11-29-review-parts-skip-queue.md`). A session idle at its prompt in `in_review` (`[watch] idle_free_review_min`, 60) or `merged` (`idle_free_merged_min`, 30) that runs
+gates cannot deadlock either). It still counts as a slot holder for every other task, so ordinary tasks wait while
+reviews run. A lead has at most one live
+review part (a respawn replaces the old part), so reviews add at most one session per lead under review: up to 2x
+`max_workers` on the machine.
+Machine mode, main-only kinds, dependencies and the Fable approval still apply to it
+(`docs/decisions/2026-11-29-review-parts-skip-queue.md`). A session idle at its prompt in `in_review` (`[watch]
+idle_free_review_min`, 60) or `merged` (`idle_free_merged_min`, 30) that runs
 nothing frees its slot the same way after at least that long (the screen is compared over two ticks): `sessions.idle_since`, migration 0025,
-event `session-idle`, standing finding `idle-slot` with a notice. Its next hook call takes the slot back, and the tick never closes it. A limit
-of 0 means that state gets only the ordinary `stuck` finding at `stuck_after_min`. A standing finding with a notice is told again after `[watch] retell_after_h` hours (6; per kind in `[watch.retell_after_h_by_rule]`; event `finding-told`), `board` and `status` list open findings, and a task the tick failed, interrupted or began closing on its own leaves a `source = "tick"` notice for the orchestrator's next prompt (`docs/decisions/2026-11-26-tick-tells-again.md`). The stuck check also covers `in_review`, `merged` and
-`closing` (live session); a closing session is only reported stuck, never freed. A `stuck` finding names its cause: its detail is a `StuckVerdict` (`word`, `cause`, `next_action`, `informational`, `needs_action`, `told`, `nudged`), the notice reads "<task> looks stuck: <cause>; next: <next action>", and the digest line adds the same. The cause is the first that holds of: an open ask on the task or its reviewer part, a running job of the task, a background task or shell of the session (a shell counts only when the session's `claude` process is known), the review (the reviewer part waiting on its lead; the lead's review under way, requested and never started, with findings delivered and unanswered, finished, or failed, the last two only while no pull request is merged), a live part, a merged pull request, a dependency not merged, an open pull request that conflicts with its base (`pr-conflicting`) or has failing checks (`pr-checks-failing`), both read from the stored pull request facts and both needing an action, else an open pull request (`pr-open`, informational), else "ended its turn with nothing pending: nudge it". An open ask, an own job or background wait, a live part, a review under way and a reviewer waiting on its lead are informational: no notice at first, told after `[watch] retell_after_h` hours and then every such stretch ("Still open"). The finding key stays `stuck:<session>`; its detail is refreshed on every tick, and a change of cause to one that needs an action is told once the finding stood 30 min. While a task is in a state the stuck check covers and its session is live, an open `stuck` finding stays open and is re-told on schedule as long as the session has run no `prompt` and no counted `tool-used` event since the finding was raised and runs no tool now: a `rules-injected` event or one changed screen no longer clears it, so a quiet session is one episode and one notice. A changed cause updates it, a session that frees its idle slot (`idle-slot`) is not held, and the end of the session or a state outside the check clears it. (`docs/decisions/2026-11-30-stuck-holds-until-the-session-moves.md`). A cause that needs an action (a pull request conflicting or failing its checks, a review never started, with unanswered findings, finished or failed, a merged pull request, nothing pending) is typed into the live orchestrator's pane so it wakes, is told again after 1 hour, and at night asks for one phone push when a task waits on the stalled one (`docs/decisions/2026-11-30-stall-notices-wake-the-orchestrator.md`). The tick stores a pull request's checks and conflicts (see "Pull request facts"), and a conflict or a failing check is a cause (`docs/decisions/2026-12-01-pr-failures-are-stuck-causes.md`; earlier `docs/decisions/2026-11-30-stuck-names-its-cause.md`). A job of the task that ended, or the dependency's pull request that merged, after the session's last hook event is a cause too (`job-ended`, `dependency-merged`, after a merged pull request and before a dependency still waited on). Nudges: when the cause is one the session can act on now (a review finished or failed, a reviewer waiting on the lead's answers, a merged pull request, a conflicting or failing open pull request, a job ended, a dependency merged) and the look that read the screen shows Claude Code's empty idle prompt (no turn running, no dialog), the tick types one line such as "headwork: PR #141 merged: report and call done." and Enter into the pane; in shadow mode it only logs `would-nudge` (`cause`, `text`), under `hooks.enforce` it sends and logs `nudge`. Only in `working` and `in_review`; an `in_review` lead with a nudge due is nudged instead of freeing its idle slot. The notice of a look that nudged ends with "(nudged)" or "(would nudge)". At most one nudge per cause per episode (the words nudged ride in the finding's detail as `nudged`), never into the orchestrator, never on a held look (`docs/decisions/2026-11-30-tick-nudges-per-cause.md`). A `working` session quiet for `[watch] idle_park_working_min` (120; 0 off) that runs nothing and whose cause is "nothing pending" (a recorded open pull request is its own cause, `pr-open`, informational, and never parks) also frees its slot (the queue may start another task) and gets `idle-slot`; the notice "park it as backlog" is typed into the orchestrator's pane like a stall that needs an action, and told again after the retell period. The park wait is the larger of `idle_park_working_min` and `stuck_after_min`, and the ordinary `stuck` finding comes first. Its rest waits on an outside event, so the worker files or updates a backlog item `blocked --reason event` and closes (`docs/decisions/2026-11-30-outside-waits-go-to-the-backlog.md`). Doctor check `idle-slots` warns when `idle_free_merged_min` or `idle_free_review_min` is 0; it does not cover `idle_park_working_min`. Asks the tick raises have no dialog: `headwork
+event `session-idle`, standing finding `idle-slot` with a notice. Its next hook call takes the slot back, and the tick
+never closes it. A limit
+of 0 means that state gets only the ordinary `stuck` finding at `stuck_after_min`. A standing finding with a notice is
+told again after `[watch] retell_after_h` hours (6; per kind in `[watch.retell_after_h_by_rule]`; event `finding-told`),
+`board` and `status` list open findings, and a task the tick failed, interrupted or began closing on its own leaves a
+`source = "tick"` notice for the orchestrator's next prompt (`docs/decisions/2026-11-26-tick-tells-again.md`). The stuck
+check also covers `in_review`, `merged` and
+`closing` (live session); a closing session is only reported stuck, never freed. A `stuck` finding names its cause: its
+detail is a `StuckVerdict` (`word`, `cause`, `next_action`, `informational`, `needs_action`, `told`, `nudged`), the
+notice reads "<task> looks stuck: <cause>; next: <next action>", and the digest line adds the same. The cause is the
+first that holds of: an open ask on the task or its reviewer part, a running job of the task, a background task or shell
+of the session (a shell counts only when the session's `claude` process is known), the review (the reviewer part waiting
+on its lead; the lead's review under way, requested and never started, with findings delivered and unanswered, finished,
+or failed, the last two only while no pull request is merged), a live part, a merged pull request, a dependency not
+merged, an open pull request that conflicts with its base (`pr-conflicting`) or has failing checks
+(`pr-checks-failing`), both read from the stored pull request facts and both needing an action, else an open pull
+request (`pr-open`, informational), else "ended its turn with nothing pending: nudge it". An open ask, an own job or
+background wait, a live part, a review under way and a reviewer waiting on its lead are informational: no notice at
+first, told after `[watch] retell_after_h` hours and then every such stretch ("Still open"). The finding key stays
+`stuck:<session>`; its detail is refreshed on every tick, and a change of cause to one that needs an action is told once
+the finding stood 30 min. While a task is in a state the stuck check covers and its session is live, an open `stuck`
+finding stays open and is re-told on schedule as long as the session has run no `prompt` and no counted `tool-used`
+event since the finding was raised and runs no tool now: a `rules-injected` event or one changed screen no longer clears
+it, so a quiet session is one episode and one notice. A changed cause updates it, a session that frees its idle slot
+(`idle-slot`) is not held, and the end of the session or a state outside the check clears it.
+(`docs/decisions/2026-11-30-stuck-holds-until-the-session-moves.md`). A cause that needs an action (a pull request
+conflicting or failing its checks, a review never started, with unanswered findings, finished or failed, a merged pull
+request, nothing pending) is typed into the live orchestrator's pane so it wakes, is told again after 1 hour, and at
+night asks for one phone push when a task waits on the stalled one
+(`docs/decisions/2026-11-30-stall-notices-wake-the-orchestrator.md`). The tick stores a pull request's checks and
+conflicts (see "Pull request facts"), and a conflict or a failing check is a cause
+(`docs/decisions/2026-12-01-pr-failures-are-stuck-causes.md`; earlier
+`docs/decisions/2026-11-30-stuck-names-its-cause.md`). A job of the task that ended, or the dependency's pull request
+that merged, after the session's last hook event is a cause too (`job-ended`, `dependency-merged`, after a merged pull
+request and before a dependency still waited on). Nudges: when the cause is one the session can act on now (a review
+finished or failed, a reviewer waiting on the lead's answers, a merged pull request, a conflicting or failing open pull
+request, a job ended, a dependency merged) and the look that read the screen shows Claude Code's empty idle prompt (no
+turn running, no dialog), the tick types one line such as "headwork: PR #141 merged: report and call done." and Enter
+into the pane; in shadow mode it only logs `would-nudge` (`cause`, `text`), under `hooks.enforce` it sends and logs
+`nudge`. Only in `working` and `in_review`; an `in_review` lead with a nudge due is nudged instead of freeing its idle
+slot. The notice of a look that nudged ends with "(nudged)" or "(would nudge)". At most one nudge per cause per episode
+(the words nudged ride in the finding's detail as `nudged`), never into the orchestrator, never on a held look
+(`docs/decisions/2026-11-30-tick-nudges-per-cause.md`). A `working` session quiet for `[watch] idle_park_working_min`
+(120; 0 off) that runs nothing and whose cause is "nothing pending" (a recorded open pull request is its own cause,
+`pr-open`, informational, and never parks) also frees its slot (the queue may start another task) and gets `idle-slot`;
+the notice "park it as backlog" is typed into the orchestrator's pane like a stall that needs an action, and told again
+after the retell period. The park wait is the larger of `idle_park_working_min` and `stuck_after_min`, and the ordinary
+`stuck` finding comes first. Its rest waits on an outside event, so the worker files or updates a backlog item `blocked
+--reason event` and closes (`docs/decisions/2026-11-30-outside-waits-go-to-the-backlog.md`). Doctor check `idle-slots`
+warns when `idle_free_merged_min` or `idle_free_review_min` is 0; it does not cover `idle_park_working_min`. Asks the
+tick raises have no dialog: `headwork
 answer` or the orchestrator's `answer` tool answers them by id (`ops/answer.rs`), recording who answered.
 Leads (`docs/leads.md`) start with L1: a task's shape (`core/src/lead.rs`: `Lead`, `Part { parent }`, `Plain`, from
 `tasks.parent_id` and `tasks.lead`, migration 0013), `[leads]` (`enabled`, off for now; `max_parts`; `part_title`), a
-part waiting behind its lead in the queue and, only when `[leads] max_parts` is set (optional, absent or 0 = no limit), for it at start, a lead's `done` refused while a part is not
+part waiting behind its lead in the queue and, only when `[leads] max_parts` is set (optional, absent or 0 = no limit),
+for it at start, a lead's `done` refused while a part is not
 closed (`lead-parts-live`), and a lead's drop or close ending its parts first (`Store::drop_task`, `ops/close.rs`).
 L2 places them (`ops/place.rs`): a lead gets a workspace of its own titled with its name whatever `[layout] mode`
 says, its parts and helpers open as tabs of the lead's workspace (by recorded id, then by title; a part is refused when
@@ -139,8 +211,32 @@ outside its lead's workspace), a line in a lead's next prompt per part waiting o
 `status` (`ops/status.rs`, roll-up in `core/src/lead.rs`), a CLI command and an orchestrator MCP tool.
 `[leads] ask_before_close` (default on) holds a lead's own close and the tick's merged-grace close until the user
 answers its ask headed `Close` with a go (`close-go` event, refusal `lead-close-unasked`); the lead's rules gain "Ask
-before you close" while it is on. A task whose `close` flag is `silent` (`CloseMode`, `tasks.close_mode`; kind `silent` (`SILENT_KIND`) still maps to it) never asks: it closes without the go; `auto-when-clean` (the default for every kind; `confirm` only on the user's or the brief's words) closes without it while the task is clean (`ops::close::is_clean`: a merged pull request, or none recorded and the report sent to the parent; newest review done or cancelled; no ask, job, live part, open review, `keep` or `close-kept`) and records `auto-closed` for the digest (`docs/leads.md`). The rules folder's role files are copies headwork refreshes while their hash in `.managed` still matches; a hand-edited one is an override that `doctor` names (`docs/decisions/2026-11-30-close-clean-without-pr.md`). The tick's `merged_idle` stage raises the standing finding `merged-idle:<task>` (age from the `merged` transition, the reason is core's `Refusal` for the same `CloseFacts` the merged-grace close uses) once a task has stayed `merged` for `[watch] merged_idle_min` (60) minutes. A planned review (`tasks.review_plan`, `review` at spawn, `ops/flags.rs`) is requested at the lead's first `report` with status `review` or at its `done` (refused with `review-planned`); the user's `silent`, `confirm`, `no review` or `review N` in the lead's tab changes the flags.
-The `merge` flag (`MergeMode`, `tasks.merge_mode` from migration 0043, `--merge` and the `merge` param of `spawn` and `part_spawn`) is `ask` by default; `auto` lets the worker merge its own pull request without the `Review` ask once its review passed and the gate is green. `core::flags::check_merge` refuses `auto` under the project's `merge = "human"`, without a review of level 1 or 2 (the task's `review_plan`, or, once the plan is cleared because the review started, the level of its newest review that is not cancelled), at level 3, and for a task with an `allow-ask` event (`EVENT_ALLOW_ASK`; at spawn, `allow_ask` or a brief that names a user-only command); the spawn tools and the prompt path run that one check (`ops::flags::merge_refusal`). The worker rules' `## Merge when clean` section (`MERGE_WHEN_CLEAN_HEADING`) is rendered whenever the task is on `auto`, keep tasks included. The user's `merge auto` or `merge ask` in any task's tab sets the mode: a refused `merge auto` keeps the mode, says why and logs `flags-refused`; an accepted one has the hook reply carry the section, and `merge ask` says it no longer applies. A `no review` or `review N` that leaves an `auto` task refused by `check_merge` sets it back to `ask` with a `flags-set` event and "merge is back to ask" in the reply. The digest tells `merged for you <task>: <urls>` from the `pr-state` events that moved a pull request to `merged` in the last day, reading the `merge` mode `record_pr` stored in the event, not the task's mode now (`docs/decisions/2026-12-01-merge-auto-flag.md`).
+before you close" while it is on. A task whose `close` flag is `silent` (`CloseMode`, `tasks.close_mode`; kind `silent`
+(`SILENT_KIND`) still maps to it) never asks: it closes without the go; `auto-when-clean` (the default for every kind;
+`confirm` only on the user's or the brief's words) closes without it while the task is clean (`ops::close::is_clean`: a
+merged pull request, or none recorded and the report sent to the parent; newest review done or cancelled; no ask, job,
+live part, open review, `keep` or `close-kept`) and records `auto-closed` for the digest (`docs/leads.md`). The rules
+folder's role files are copies headwork refreshes while their hash in `.managed` still matches; a hand-edited one is an
+override that `doctor` names (`docs/decisions/2026-11-30-close-clean-without-pr.md`). The tick's `merged_idle` stage
+raises the standing finding `merged-idle:<task>` (age from the `merged` transition, the reason is core's `Refusal` for
+the same `CloseFacts` the merged-grace close uses) once a task has stayed `merged` for `[watch] merged_idle_min` (60)
+minutes. A planned review (`tasks.review_plan`, `review` at spawn, `ops/flags.rs`) is requested at the lead's first
+`report` with status `review` or at its `done` (refused with `review-planned`); the user's `silent`, `confirm`, `no
+review` or `review N` in the lead's tab changes the flags.
+The `merge` flag (`MergeMode`, `tasks.merge_mode` from migration 0043, `--merge` and the `merge` param of `spawn` and
+`part_spawn`) is `ask` by default; `auto` lets the worker merge its own pull request without the `Review` ask once its
+review passed and the gate is green. `core::flags::check_merge` refuses `auto` under the project's `merge = "human"`,
+without a review of level 1 or 2 (the task's `review_plan`, or, once the plan is cleared because the review started, the
+level of its newest review that is not cancelled), at level 3, and for a task with an `allow-ask` event
+(`EVENT_ALLOW_ASK`; at spawn, `allow_ask` or a brief that names a user-only command); the spawn tools and the prompt
+path run that one check (`ops::flags::merge_refusal`). The worker rules' `## Merge when clean` section
+(`MERGE_WHEN_CLEAN_HEADING`) is rendered whenever the task is on `auto`, keep tasks included. The user's `merge auto` or
+`merge ask` in any task's tab sets the mode: a refused `merge auto` keeps the mode, says why and logs `flags-refused`;
+an accepted one has the hook reply carry the section, and `merge ask` says it no longer applies. A `no review` or
+`review N` that leaves an `auto` task refused by `check_merge` sets it back to `ask` with a `flags-set` event and "merge
+is back to ask" in the reply. The digest tells `merged for you <task>: <urls>` from the `pr-state` events that moved a
+pull request to `merged` in the last day, reading the `merge` mode `record_pr` stored in the event, not the task's mode
+now (`docs/decisions/2026-12-01-merge-auto-flag.md`).
 Review flows (`docs/review-flows.md`) start with R1: the pure model in `core/src/review/` (the `review [<flow>] <level>
 [<focus>]` parser, flows as TOML graphs and their validation, ready-node scheduling, the review state machine, the
 dispute rule), migration 0019 with `Store::request_review`, `move_review` and the node and finding queries
@@ -150,7 +246,8 @@ R2 starts reviews: `[reviews]` (`enabled`, off for now; `lead_model`; `flows` by
 `max_round_findings`, `max_task_findings`), the
 `UserPromptSubmit` hook's trigger in a lead's tab (`review_trigger` in `ops/hook.rs`: the user's own prompt only, a
 `requested` review and a line telling the lead to call `review_start` (a planned review starts by itself at the lead's
-`report` with status `review` or at its `done`, `StartMode::Auto`, on the committed `HEAD` even with a dirty tree); a near miss, an unknown flow or a review already
+`report` with status `review` or at its `done`, `StartMode::Auto`, on the committed `HEAD` even with a dirty tree); a
+near miss, an unknown flow or a review already
 open get a line and no review), the lead tool `review_start` (`ops/review.rs`: refused without a request
 `review-unrequested` or with uncommitted changes `review-dirty`; pins HEAD and the merge base with the default branch,
 makes a detached worktree at the part's `worktree_path` with `git worktree add --detach`, starts the part
@@ -160,23 +257,36 @@ only the temp folder and runs no git write, `gh pr` write or build) and the stop
 part's worktree is removed with `git worktree remove --force`, never the project's command.
 R3 is the loop (`ops/review_loop.rs`): the reviewer tools (only a task of kind `review` sees them) `review_next` (ready
 nodes with their model and exact prompt, marked running, at most `[reviews] parallel` at once), `review_node_done`
-(findings, an `each` instance's `verdict` or `verdicts` on its `checks`, or `failed`), `review_deliver` (refused while a node is open, `review-nodes-open`;
+(findings, an `each` instance's `verdict` or `verdicts` on its `checks`, or `failed`), `review_deliver` (refused while a
+node is open, `review-nodes-open`;
 findings a verify stage rejected stay back), `review_verdict` (fix accepted or rejected, dispute accepts, keeps or cited with a `citation`;
-`settle_dispute` applies the level: accept, argue back once, keep or cited accept, never ask) and `review_finish`; the lead tool `review_resolve`
+`settle_dispute` applies the level: accept, argue back once, keep or cited accept, never ask) and `review_finish`; the
+lead tool `review_resolve`
 (every waiting finding fixed or disputed, committed, `review-dirty` otherwise; it pins the new HEAD and moves the review
-worktree there). Disputes never ask the user (`docs/review-flows.md`, section 16); the tick settles a review an older build left in `asking`. A lead's `done` is refused while its review is open
+worktree there). Disputes never ask the user (`docs/review-flows.md`, section 16); the tick settles a review an older
+build left in `asking`. A lead's `done` is refused while its review is open
 (`review-open`), a reviewer's while its review is not finished (`review-unfinished`), and the stop rule
 `review-unfinished` holds a reviewer lead with ready nodes (and a free `parallel` slot) or answers to re-check, unless it
 waits on its own background subagents; closing either task cancels the
 review.
 R4 surfaces them: `board` prints a lead's open review under it (`Store::review_summary`), `status` ends its line with
-`in review (level N)` (`review requested (level N)` before it starts), `doctor` validates every flow (check `flows`: a broken one fails while reviews are on, warns while
+`in review (level N)` (`review requested (level N)` before it starts), `doctor` validates every flow (check `flows`: a
+broken one fails while reviews are on, warns while
 off), and the built-in `plan` flow (target `files`) reviews plan documents; the event log carries `review-requested`,
 `review-start`, `review-node`, `review-deliver`, `review-resolve`, `review-verdict`, `review-answer`, `review-finish`,
-`review-cancel`, `review-fail`, `review-respawned`, `review-unsettled` (`docs/review-flows.md`, section 16), `review-queued` and `review-refused`. `review-queued` is logged on the implementing lead once the
-reviewer part has left `queued` (from `set_review_target`, `record_review_respawn` or `start_task`), once per part, with `{review, part, queued_s}`:
-the seconds between the part's creation and its first move to `spawning`, 0 when it started at once (`Store::note_review_queued`). The planned live trial at each level remains. A reviewer part that dies is
-replaced once and then fails its review (`ops/review_watch.rs`, the tick stage `reviews`, finding `review-failed`; `docs/review-flows.md`, section 15). Two events feed that watch: `mcp-probe` (`{ok, tools, error}`, on a task session's start or from `headwork mcp-missing`; `ops/mcp_probe.rs`) and `reviewer-connected` (`{review, session}`, on the part's task at a session's first `review_next`), with the `[reviews] connect_within_min` and `[hooks] mcp_probe` keys (section 15.1). The same stage closes a reviewer part left open 10 minutes after its review finished and starts or cancels a review left `requested` for 30 minutes (`ops/review_leftovers.rs`, findings `review-part-closed` and `review-never-started`; `docs/review-flows.md`, section 17).
+`review-cancel`, `review-fail`, `review-respawned`, `review-unsettled` (`docs/review-flows.md`, section 16),
+`review-queued` and `review-refused`. `review-queued` is logged on the implementing lead once the
+reviewer part has left `queued` (from `set_review_target`, `record_review_respawn` or `start_task`), once per part, with
+`{review, part, queued_s}`:
+the seconds between the part's creation and its first move to `spawning`, 0 when it started at once
+(`Store::note_review_queued`). The planned live trial at each level remains. A reviewer part that dies is
+replaced once and then fails its review (`ops/review_watch.rs`, the tick stage `reviews`, finding `review-failed`;
+`docs/review-flows.md`, section 15). Two events feed that watch: `mcp-probe` (`{ok, tools, error}`, on a task session's
+start or from `headwork mcp-missing`; `ops/mcp_probe.rs`) and `reviewer-connected` (`{review, session}`, on the part's
+task at a session's first `review_next`), with the `[reviews] connect_within_min` and `[hooks] mcp_probe` keys (section
+15.1). The same stage closes a reviewer part left open 10 minutes after its review finished and starts or cancels a
+review left `requested` for 30 minutes (`ops/review_leftovers.rs`, findings `review-part-closed` and
+`review-never-started`; `docs/review-flows.md`, section 17).
 Explorations (`docs/decisions/2026-11-27-explore-kind.md`): kind `explore` (`EXPLORE_KIND`) is for audits and read-only research. Spawn
 refuses a top-level one whose brief has no `Writes:` path under `[hooks] brief_writable` unless it is linked to an item by
 `--backlog` or the epic runner, whose ticket holds the report (`explore-no-report`,
@@ -186,17 +296,22 @@ the guard rule `explore-write` (shadow unless in `enforce_rules`) keeps it to th
 (`ops/rules.rs`) tells it to end its report with `## Backlog candidates` and ask the user one multi-select `AskUserQuestion` headed
 `Backlog`; `ops/explore.rs` records the answer as the event `backlog-picked` (from the `PostToolUse` hook) and lets the explorer, and
 only it, use `EXPLORER_TOOLS` (`backlog_list`, `backlog_add`, `ops/mcp.rs`): headwork caps its adds at the number of picks (`adds_left`,
-`Store::backlog_pick_counts`) and refuses more as `backlog-unasked`; adding exactly the picked candidates is the explorer's rule. An add logs
+`Store::backlog_pick_counts`) and refuses more as `backlog-unasked`; adding exactly the picked candidates is the
+explorer's rule. An add logs
 `backlog-added` with the task and gets a `Source:` suffix. An epic explorer (`docs/backlog.md`, section 12; `ops/epic.rs`) is the explorer
-`backlog analyze` (the orchestrator's `backlog_analyze`) of an epic spawns, or a runner's re-plan, linked to it and recorded on its task (`tasks.epic_id`, migration
+`backlog analyze` (the orchestrator's `backlog_analyze`) of an epic spawns, or a runner's re-plan, linked to it and
+recorded on its task (`tasks.epic_id`, migration
 0033), with a generated brief whose `Writes:` line is the plan notes file under the first `[hooks] brief_writable` root; it plans the
-epic's children with `EPIC_TOOLS` (no `Backlog` ask; `plan_add` is exempt from the pick cap), and its task's end blocks an analyzed epic for the user's review (a re-plan's end leaves it in progress).
+epic's children with `EPIC_TOOLS` (no `Backlog` ask; `plan_add` is exempt from the pick cap), and its task's end blocks
+an analyzed epic for the user's review (a re-plan's end leaves it in progress).
 The night runner (`docs/backlog.md`, section 17; `ops/night.rs`, `ops::night::run` between every `pump`'s queue and the epic runner;
 `core/src/night.rs` for the window, the switch and `ends_night_approval`; `store/src/night.rs` for the switch, the candidates, the claim
 `claim_night_item`, the stale claims and the running count; migration 0037; `[night]`; `docs/decisions/2026-11-29-night-list.md`) acts as
 headwork, claims each ready flagged item, starts it with `ops::backlog::start_item`, blocks a failed start `task_lost`, reconciles claims
-no task took, and logs `night-started`, `night-start-failed`, `night-switch`, `night-error` (once until `night-ok`, with the standing tick finding `night-error`) and `night-ok`.
-The epic runner (`docs/backlog.md`, section 13; `ops/epic/runner.rs`, `ops::epic::run` after every `pump`'s queue and night runner, pure step
+no task took, and logs `night-started`, `night-start-failed`, `night-switch`, `night-error` (once until `night-ok`, with
+the standing tick finding `night-error`) and `night-ok`.
+The epic runner (`docs/backlog.md`, section 13; `ops/epic/runner.rs`, `ops::epic::run` after every `pump`'s queue and
+night runner, pure step
 `core::backlog::epic_step`, migration 0034 `epic_replans`; `docs/decisions/2026-11-28-epic-runner.md`) claims, spawns and links each
 ready child of an epic in progress up to `[epics] max_parallel`, adds and starts an `explore` re-plan child when a child is blocked
 `task_lost`, `partial` or `dep_cancelled` or none is open, starts only `[epics] kinds` of the epic's project, reconciles claims left
@@ -223,8 +338,11 @@ that checks the `Host` header; the page (`dash/index.html`, `app.js`, `style.css
 fcose (`dash/vendor/`, versions and checksums in `dash/VENDOR.md`) are built into the binary. D3 adds `/api/range`,
 `/api/events?since=` and `/api/stream` (server-sent `change` lines written straight to the socket when the event log
 grows), and the page's timeline: live, a slider over the log, play at 1x to 1000x, pulses on new talk, and "replay
-this task". D4 adds tokens (`Facts::spend`, `Store::spend_of`) for "size by cost" and the panel, item and epic nodes with their `depends`, `part-of` and `tracks` edges (`docs/dashboard.md`, section 4a), and badges: open tick
-findings on a task, open asks on the user, review findings on a review and its flow nodes. The header view `backlog` is the Backlog tab (`/api/backlog?status=backlog`, `dash/backlog.js`; `docs/dashboard.md`, section 7d; polled every 30 s). The backlog writes (`ops/dash_write.rs`, `docs/dashboard.md`, section 8a) are the only `POST`s: the router names them
+this task". D4 adds tokens (`Facts::spend`, `Store::spend_of`) for "size by cost" and the panel, item and epic nodes
+with their `depends`, `part-of` and `tracks` edges (`docs/dashboard.md`, section 4a), and badges: open tick
+findings on a task, open asks on the user, review findings on a review and its flow nodes. The header view `backlog` is
+the Backlog tab (`/api/backlog?status=backlog`, `dash/backlog.js`; `docs/dashboard.md`, section 7d; polled every 30 s).
+The backlog writes (`ops/dash_write.rs`, `docs/dashboard.md`, section 8a) are the only `POST`s: the router names them
 (`Route::Write`), `Writes::answer_held` admits each by its origin, fetch site, JSON type and the per-run token (`dash/token.js`
 keeps it in the tab's `sessionStorage`; the server saves its own token in `<home>/dash-token-<port>`, one file per port, and
 opens its page itself after binding), then takes the write lock with `try_lock` (503 at once while another write holds
@@ -232,7 +350,10 @@ it), opens the store writable for the call and runs the `ops::backlog` function 
 answer comes back as a `HeldAnswer` holding the lock guard, whose `respond` sends the response before it releases the
 lock, so an update's restart (a blocking hold) never cuts it. Retry runs `ops::resume_backlog::retry`, admitted by the
 pure core guard `core::backlog::retry_refusal`.
-Store migration numbers (`crates/store/migrations/`) are checked by `scripts/migration-numbers.sh` in `check.sh`: no duplicate or skipped number, the `include_str!` list in `migrate.rs` in step, and no number that `origin/master` already has (fetched first; a missing ref only prints a note); the message says what to renumber to (`docs/decisions/2026-11-30-migration-numbers-checked-not-renamed.md`).
+Store migration numbers (`crates/store/migrations/`) are checked by `scripts/migration-numbers.sh` in `check.sh`: no
+duplicate or skipped number, the `include_str!` list in `migrate.rs` in step, and no number that `origin/master` already
+has (fetched first; a missing ref only prints a note); the message says what to renumber to
+(`docs/decisions/2026-11-30-migration-numbers-checked-not-renamed.md`).
 
 Migration notes (`docs/migrations.md`) tell another machine what a change asks of it: one TOML file per note in a repository's
 `migrations/`, read from the remote default branch (`adapters/src/notes.rs`: fetch in batch ssh mode, `git show`, never the working
@@ -242,21 +363,41 @@ claude_config repository of `sources.toml` and `[hooks] orchestrator_repos`). `d
 finding `migration-pending` and `update.json` notices (after `update` and `config sync`, once per note) surface pending notes;
 `scripts/check.sh` validates `migrations/` and, on a pull request, its `Migration:` line; `release.yml` lists new notes in the
 release. Every pull request body carries `Migration: migrations/<id>.toml` or `Migration: none (<reason>)`.
-The backlog (`docs/backlog.md`, migrations 0026, 0027, 0031, 0032, 0033 and 0034; it was the to-do list) lives in the store: `core/src/backlog.rs` parses and renders `backlog.md` (pure),
-`store/src/backlog.rs` holds the rows (`backlog_items`) and `backlog_files`, `ops/backlog.rs` imports, exports and changes items for `headwork backlog` and
+The backlog (`docs/backlog.md`, migrations 0026, 0027, 0031, 0032, 0033 and 0034; it was the to-do list) lives in the
+store: `core/src/backlog.rs` parses and renders `backlog.md` (pure),
+`store/src/backlog.rs` holds the rows (`backlog_items`) and `backlog_files`, `ops/backlog.rs` imports, exports and
+changes items for `headwork backlog` and
 the orchestrator's `backlog_*` tools. `[backlog] file` (machine-only) names the generated file: an export writes it after every
 change, after a close and in each tick, refuses a file never imported, and copies a hand-edited one to `<home>/backlog-backups`
 first; pointing it at a new file moves the list there (`backlog-file-moved`, `configured_at`; the old file stays, with a pointer
 line under `[backlog] leave_pointer`). Each item has a stored status (`backlog`, `in_progress`, `blocked`, `done`, `cancelled`;
 section 10): moves go through the pure guard `core::backlog::transition` and `Store::move_backlog_item` (logs `backlog-moved`), adds through
 `transition(None, ...)`, and import is the one way in that skips the guard.
-Item dependencies and epics (`docs/backlog.md`, section 11, migration 0032) live in `backlog_deps` and the `kind` and `parent_id` columns: `core::backlog::check_dependency` and `check_parent` are the pure guards, and `write_move` settles the block of every dependant (`settle_dependency_block`) after any move of an item, so the CLI, the tools, a task's end and close all keep the gate.
-The epic integration branch (`docs/backlog.md`, section 16; `docs/decisions/2026-11-29-epic-integration-branch.md`; migration 0035 `epic_branches` and `task_bases`; `core/src/backlog/integration.rs`, `store/src/integration.rs`): the parts of an epic merge into one `epic-<id>-<words>` branch, a dependent may start on a code-done dependency's branch, the guard rule `epic-merge-hold` holds a part's merge, and one integration child merges the epic into master.
-The idea flow (`docs/backlog.md`, section 15; `docs/decisions/2026-11-29-idea-flow-f1.md`): `backlog analyze` (tool `backlog_analyze`) spawns an `explore` analyzer per item, linked by a move of kind `analyze`, whose end blocks the item `decision` for review by a move of kind `analysis`; `backlog later` (`backlog_later`) parks it back in the backlog (kind `later`), `backlog unblock` starts it from its stored plan, and the guard refuses a bare start of an item never analyzed (`MoveVia` tells it from a spawn).
-`spawn --backlog <id>` links an item and moves it to `in_progress`, and a spawn without it gets an item of its own from the brief's goal line (`auto_item`); `backlog cancel` drops the item's live task first; a worker's `done` with `partial` blocks its item (`record_partial_outcome`); the digest lists `decision`, `task_lost`, `partial` and `dep_cancelled` blocks; `apply_in` runs the task-end table on every linked in-progress
-item (merged or closed: done; dropped or failed: blocked `task_lost`). The old names (`headwork todo`, `todo_*` tools, `spawn --todo`, `[todo] file`, the `todo-backups` folder) work for one release and are
+Item dependencies and epics (`docs/backlog.md`, section 11, migration 0032) live in `backlog_deps` and the `kind` and
+`parent_id` columns: `core::backlog::check_dependency` and `check_parent` are the pure guards, and `write_move` settles
+the block of every dependant (`settle_dependency_block`) after any move of an item, so the CLI, the tools, a task's end
+and close all keep the gate.
+The epic integration branch (`docs/backlog.md`, section 16; `docs/decisions/2026-11-29-epic-integration-branch.md`;
+migration 0035 `epic_branches` and `task_bases`; `core/src/backlog/integration.rs`, `store/src/integration.rs`): the
+parts of an epic merge into one `epic-<id>-<words>` branch, a dependent may start on a code-done dependency's branch,
+the guard rule `epic-merge-hold` holds a part's merge, and one integration child merges the epic into master.
+The idea flow (`docs/backlog.md`, section 15; `docs/decisions/2026-11-29-idea-flow-f1.md`): `backlog analyze` (tool
+`backlog_analyze`) spawns an `explore` analyzer per item, linked by a move of kind `analyze`, whose end blocks the item
+`decision` for review by a move of kind `analysis`; `backlog later` (`backlog_later`) parks it back in the backlog (kind
+`later`), `backlog unblock` starts it from its stored plan, and the guard refuses a bare start of an item never analyzed
+(`MoveVia` tells it from a spawn).
+`spawn --backlog <id>` links an item and moves it to `in_progress`, and a spawn without it gets an item of its own from
+the brief's goal line (`auto_item`); `backlog cancel` drops the item's live task first; a worker's `done` with `partial`
+blocks its item (`record_partial_outcome`); the digest lists `decision`, `task_lost`, `partial` and `dep_cancelled`
+blocks; `apply_in` runs the task-end table on every linked in-progress
+item (merged or closed: done; dropped or failed: blocked `task_lost`). The old names (`headwork todo`, `todo_*` tools,
+`spawn --todo`, `[todo] file`, the `todo-backups` folder) work for one release and are
 listed in `docs/backlog.md`, section 9.
-The "Needs you" digest (`docs/backlog.md`, section 8; `core/src/digest.rs` builds it, `store/src/digest.rs` reads, `ops/digest.rs` gathers) lists what waits on the user in at most ten lines: asks, backlog items due, migration notes the tick found, pull requests whose session ended, old findings, the user's open items. It leads the orchestrator's session start (deferred to its first prompt when the rules leave no room), `board`, `status`, the park recap and resume summary, and goes out once a day through the tick's `digest` stage (`[digest]`).
+The "Needs you" digest (`docs/backlog.md`, section 8; `core/src/digest.rs` builds it, `store/src/digest.rs` reads,
+`ops/digest.rs` gathers) lists what waits on the user in at most ten lines: asks, backlog items due, migration notes the
+tick found, pull requests whose session ended, old findings, the user's open items. It leads the orchestrator's session
+start (deferred to its first prompt when the rules leave no room), `board`, `status`, the park recap and resume summary,
+and goes out once a day through the tick's `digest` stage (`[digest]`).
 Gates (`docs/decisions/2026-11-26-gates-in-headwork.md`): CPU-heavy work (cargo build, test, clippy and bench, `check.sh`,
 renders, scans, `git gc`) holds one of `[gates] cpu` (3) machine-wide slots and training one of `gpu` (2). The classes, the
 owner file and the pure decisions are `core/src/gate.rs`; the folders `adapters/src/gate.rs`: `<dir>/<class>/slot-N`
@@ -274,16 +415,22 @@ again, and `job_status` / `headwork jobs` say `waiting_for` / `waiting for cpu` 
 `job_register` takes a free slot for the registered pid (`Slots::claim_for`) or warns that the job runs over the gate. The
 tick stage `gates` (`ops/tick.rs`) reaps stale slots and dead waiters' files (event `gate-reaped`) and keeps the standing
 findings `gate-held-long` (a live `cpu` holder past `held_long_min`) and `gate-starved` (a live waiter past `starved_min`),
-one per holder or waiter, cleared when it ends. `board` prints `Gates: cpu 2/3 (...) · 1 waiting · gpu 0/2` (a `gates` field in the MCP board; only when the
+one per holder or waiter, cleared when it ends. `board` prints `Gates: cpu 2/3 (...) · 1 waiting · gpu 0/2` (a `gates`
+field in the MCP board; only when the
 slot folder exists), `status` ends a task's line with `waiting for cpu` (a lead counts its parts), and the "Needs you" digest
 lists gate findings at once. The guard rule `heavy-ungated` (`core/src/guard/heavy.rs`) denies a worker's ungated cargo
 build, test, clippy or bench and `check.sh`, with the hint `headwork gate run cpu -- <the command>`; it is shadow until
 listed in `[hooks] enforce_rules`.
-The daily store backup (`docs/store-backup.md`, `ops/store_backup.rs`): the tick stage `store_backup` copies `state.db` with `VACUUM INTO` to `<home>/backups/daily-<millis>.db` once a day, keeps seven, logs `store-backup` or `store-backup-failed` only; `doctor` check `store-backup` warns past two days.
-The video flow (`docs/video-flow.md`, `core/src/video_flow.rs`, `ops/done_check.rs`): the tick stage `push_outbox` pushes each new line of me-studio's
-push outbox (`[machine] push_outbox`, cursor = the event `push-outbox-sent`), and a project's `done_check` runs me-studio's `pipeline-ack` on the
+The daily store backup (`docs/store-backup.md`, `ops/store_backup.rs`): the tick stage `store_backup` copies `state.db`
+with `VACUUM INTO` to `<home>/backups/daily-<millis>.db` once a day, keeps seven, logs `store-backup` or
+`store-backup-failed` only; `doctor` check `store-backup` warns past two days.
+The video flow (`docs/video-flow.md`, `core/src/video_flow.rs`, `ops/done_check.rs`): the tick stage `push_outbox`
+pushes each new line of me-studio's
+push outbox (`[machine] push_outbox`, cursor = the event `push-outbox-sent`), and a project's `done_check` runs
+me-studio's `pipeline-ack` on the
 `scenes` a worker's `done` names for the listed kinds (exit 1 refuses with the waiting scenes, exit 2 does not block).
-Milestone 6 is park and resume (`ops/park.rs`, `ops/resume.rs`), recaps (`ops/recap.rs`) and the jobs registry (`ops/jobs.rs`), stored by migration 0005.
+Milestone 6 is park and resume (`ops/park.rs`, `ops/resume.rs`), recaps (`ops/recap.rs`) and the jobs registry
+(`ops/jobs.rs`), stored by migration 0005.
 Resume settles the backlog after `finish_resume` (`docs/backlog.md`, section 14; `ops/resume_backlog.rs`, pure decisions in
 `core/src/backlog/resume.rs`): items whose task is gone are blocked `task_lost`, those lost since the park are respawned once
 (`respawns`, event `backlog-respawned`), a parked task whose items all ended is dropped and closed instead of restored,
@@ -325,7 +472,8 @@ kind and path (or title). `analysis_finish` stores the plan file as a `plan` out
 `headwork backlog output add|list` reach them. A `preview` or `render` records the size, SHA-256 and media type of its file
 in `meta` when it is added and is marked `missing` by the readers when the file is gone (`ops::outputs::file_facts`,
 `mark_missing`); a `Review` ask attaches the file it sent as a `preview` of the task's item
-(`ops::outputs::attach_review_preview`, called from the `AskUserQuestion` hook), deduplicated by hash. A body is exported only under `[hooks] brief_writable`, and a hand-edited file
+(`ops::outputs::attach_review_preview`, called from the `AskUserQuestion` hook), deduplicated by hash. A body is
+exported only under `[hooks] brief_writable`, and a hand-edited file
 is copied to `<home>/output-backups` first. `docs/backlog.md`, section 19, "Outputs stored on a ticket";
 `docs/decisions/2026-12-01-item-outputs.md`, `docs/decisions/2026-12-01-preview-outputs-by-path.md`.
 
@@ -335,4 +483,13 @@ Decisions and review outcomes (migration 0042): answering an ask stores a `decis
 
 ## Pull request facts
 
-The `prs` row of a task holds, besides the state, what the git host said when the tick last asked (migration 0041): `title`, `branch`, `head_sha`, `checks_state` (`pending`, `passing`, `failing`, `none`), `checks_url`, `review_state` (`approved`, `changes_requested`, `review_required`, `none`), `mergeable` (`mergeable`, `conflicting`, `unknown`) and `merged_at`. They come from the same `gh pr view --json` call that reads the state (`statusCheckRollup`, `reviewDecision`, `mergeable`, `mergedAt` added), so a lookup costs no extra request; `PrInfo.facts` carries them, `FakeGit` returns whatever a test sets, and `Store::record_pr_facts` writes them after `record_pr`. A merged pull request is not asked again, so its last facts stay. The checks fold as failing before pending before passing; an empty rollup is `none`. They show in `headwork backlog show <id>` and `item_show` (the pull request lines and the JSON `prs`), in the `PR` part of a `headwork board` line (`checks failing`, `conflicts`) and as chips on the dashboard kanban cards (`pr_badges`).
+The `prs` row of a task holds, besides the state, what the git host said when the tick last asked (migration 0041):
+`title`, `branch`, `head_sha`, `checks_state` (`pending`, `passing`, `failing`, `none`), `checks_url`, `review_state`
+(`approved`, `changes_requested`, `review_required`, `none`), `mergeable` (`mergeable`, `conflicting`, `unknown`) and
+`merged_at`. They come from the same `gh pr view --json` call that reads the state (`statusCheckRollup`,
+`reviewDecision`, `mergeable`, `mergedAt` added), so a lookup costs no extra request; `PrInfo.facts` carries them,
+`FakeGit` returns whatever a test sets, and `Store::record_pr_facts` writes them after `record_pr`. A merged pull
+request is not asked again, so its last facts stay. The checks fold as failing before pending before passing; an empty
+rollup is `none`. They show in `headwork backlog show <id>` and `item_show` (the pull request lines and the JSON `prs`),
+in the `PR` part of a `headwork board` line (`checks failing`, `conflicts`) and as chips on the dashboard kanban cards
+(`pr_badges`).

@@ -13,12 +13,29 @@ headwork's orchestrator rules own every tool call, flag table and the model ladd
 
 Read the code the step touches first: a subagent on Sonnet for anything more than a few files. Then write the brief:
 
-- Goal: the user's words from the backlog item, quoted, and the outcome that ends the task.
-- Scope: what changes, with the files and the risks the reading found (shared files, a store migration, hooks, the MCP
-  surface, a deploy).
-- Tests and checks that must pass, and the delivery (pull request, `Migration:` line, deploy timing where it applies).
-- What not to touch: files other running or queued tasks own, user-only steps.
-- A `Writes: <absolute path>` line per notes file outside the worker's folder.
+Read the code the step touches first: a subagent on Sonnet for anything more than a few files. Then fill this template
+around the user's request, quoted verbatim at the top:
+
+```
+Request (verbatim): "<the user's words from the backlog item>"
+
+## Objective
+<one or two sentences: the outcome that ends the task>
+
+## Out of scope
+<files other running or queued tasks own, user-only steps, what the request does not ask for>
+
+## Done when
+<the checks that must pass, and the delivery: pull request, `Migration:` line, deploy timing>
+
+## Output
+<what the worker hands back: pull request, report on the backlog item, files named by `Writes:` lines>
+```
+
+Put what the reading found (files, shared files, a store migration, hooks, the MCP surface, a deploy) under Objective or
+Done when. Never leave a section empty: write "none" instead.
+
+- A `Writes: <absolute path>` line per notes file outside the worker's folder, under Output.
 - An audit, exploration, shadow review or read-only research is spawned with kind `explore`, and its `Writes:` line names its
   report under the notes folder (spawn refuses one without). The explorer asks the user which findings go on the backlog
   and adds the picks itself: do not relay them.
