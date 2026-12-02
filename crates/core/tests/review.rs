@@ -658,6 +658,44 @@ fn every_transition_and_guard() {
     }
 }
 
+#[test]
+fn reopen_takes_only_a_done_review_with_something_waiting_on_the_lead() {
+    use ReviewRefusal as R;
+    use ReviewState as S;
+    let waiting = ReviewFacts {
+        awaiting_lead: 1,
+        ..ReviewFacts::default()
+    };
+    for from in [
+        S::Requested,
+        S::Running,
+        S::Delivered,
+        S::Rechecking,
+        S::Asking,
+        S::Cancelled,
+        S::Failed,
+    ] {
+        for given in [ReviewFacts::default(), waiting] {
+            assert_eq!(
+                apply(from, ReviewTrigger::Reopen, given),
+                Err(R::WrongState {
+                    from,
+                    trigger: "reopen"
+                }),
+                "{from} {given:?}"
+            );
+        }
+    }
+    assert_eq!(
+        apply(S::Done, ReviewTrigger::Reopen, waiting),
+        Ok(S::Delivered)
+    );
+    assert_eq!(
+        apply(S::Done, ReviewTrigger::Reopen, ReviewFacts::default()),
+        Err(R::NothingAwaits)
+    );
+}
+
 const fn spec(dispute: DisputeRule, unsettled: Unsettled, argue_back: bool) -> LevelSpec {
     LevelSpec {
         pushback: String::new(),

@@ -77,6 +77,7 @@ cargo run -p headwork -- wait (--pr N|URL --merged | --checks N|URL | --review N
 cargo run -p headwork -- jobs              # the registered long-running jobs
 cargo run -p headwork -- job forget <id> --reason "..."   # mark a job over without touching any process
 cargo run -p headwork -- review show <review> [--json]   # a review's findings and the history of each resolution (docs/review-flows.md, section 18)
+cargo run -p headwork -- review reopen <finding>... [--note N] [--json]   # reverse findings decided without you: kept -> dropped, accepted -> kept; reopens a done review while its PR is unmerged (docs/review-flows.md, section 19)
 cargo run -p headwork -- recap <name>      # a task's newest recap
 cargo run -p headwork -- doctor            # check the install; exit 1 on a problem
 cargo run -p headwork -- config sync [--no-pull] [--dry-run] | check | show [--origin] | rollback | adopt --machine M [--write]   # the config generated from shared, machine and local layers (docs/config-sync.md)

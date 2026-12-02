@@ -1946,20 +1946,8 @@ impl<'b> Run<'_, 'b> {
     }
 
     fn tell_lead(&self, lead: &Task, text: &str) {
-        let surface = self
-            .store
-            .session_of(lead.id)
-            .ok()
-            .flatten()
-            .filter(super::park::session_alive)
-            .and_then(|session| session.host_surface)
-            .map(SurfaceId);
-        let Some(surface) = surface.filter(|_| self.report.host_up) else {
-            return;
-        };
-        let host = self.env().host;
-        if host.send_text(&surface, text).is_ok() {
-            drop(host.send_key(&surface, Key::Enter));
+        if self.report.host_up {
+            super::review_reopen::type_line(self.store, self.env(), lead, text);
         }
     }
 
