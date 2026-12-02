@@ -534,6 +534,40 @@ resolves both on every tick, whatever `[hooks] enforce` says, as it handles a de
 
 A review the stage cannot handle records the tick error `review-leftovers:<id>` and is tried again on the next tick.
 
+## 18. Finding history (2026-12-02, #292)
+
+Every change of a finding's resolution is one event `review-finding` on the review's lead task, written by
+`Store::resolve_finding` in the same transaction as the row update, so every caller logs the same way. Data:
+`{review, round, finding, from, to, note, by}`. `from` is the resolution stored before (null on first delivery), `to` the new
+one, `note` the note given with the move (null when none), `by` one of `lead`, `reviewer`, `tick`, `user`
+(`headwork_store::FindingBy`). A write that changes neither the resolution nor the note logs nothing. The callers: delivery
+(`null -> open`, by `reviewer`), the lead's `review_resolve` (by `lead`), the reviewer's verdicts (by `reviewer`) and the tick's
+settling of an old `asking` review (by `tick`); `user` is for the reopen of part 2. Findings older than the change have no
+events; `headwork review show <review> [--json]` says "history starts at <time>" for them.
+
+Disputes per review and round, and how they ended (the first move out of `disputed` after it):
+
+```sql
+SELECT d.review, d.round, count(*) AS disputes,
+       sum(o.to_res = 'dispute-accepted') AS accepted,
+       sum(o.to_res = 'reviewer-kept') AS reviewer_kept,
+       sum(o.to_res = 'cited-accepted') AS cited_accepted,
+       sum(o.to_res = 'open') AS argued_back,
+       sum(o.to_res IS NULL) AS undecided
+FROM (SELECT id, json_extract(data, '$.review') AS review, json_extract(data, '$.round') AS round,
+             json_extract(data, '$.finding') AS finding
+      FROM events WHERE type = 'review-finding' AND json_extract(data, '$.to') = 'disputed') d
+LEFT JOIN (SELECT id, json_extract(data, '$.finding') AS finding, json_extract(data, '$.to') AS to_res
+           FROM events WHERE type = 'review-finding' AND json_extract(data, '$.from') = 'disputed') o
+  ON o.finding = d.finding
+ AND o.id = (SELECT min(e.id) FROM events e WHERE e.type = 'review-finding'
+             AND json_extract(e.data, '$.finding') = d.finding AND json_extract(e.data, '$.from') = 'disputed' AND e.id > d.id)
+GROUP BY d.review, d.round;
+```
+
+The choice of an enum over a free word, and of a new `asks.header` column (migration 0044) instead of `asks.topic`, is in
+`docs/decisions/2026-12-02-finding-history.md`.
+
 ## Deferred
 
 `command` and `gate` nodes; reviews that a project requires before merge; reviews of another project's task; the Claude Code Workflow tool as the engine, set aside

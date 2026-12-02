@@ -102,6 +102,8 @@ pub struct NewAsk {
     pub question: String,
     /// The options, in order.
     pub options: Vec<String>,
+    /// The `AskUserQuestion` header of the first question, if the ask came from one.
+    pub header: Option<String>,
 }
 
 /// Which events to read.
@@ -544,6 +546,7 @@ impl Store {
                 batched: false,
                 question: format!("Allow Fable for {name}?"),
                 options: vec![FABLE_ALLOW.to_owned(), FABLE_DECLINE.to_owned()],
+                header: None,
             };
             let ask_id = insert_ask(&tx, &ask, AskState::Pending)?;
             tx.execute(
@@ -1441,8 +1444,8 @@ impl Store {
 fn insert_ask(tx: &Transaction<'_>, ask: &NewAsk, state: AskState) -> Result<AskId, StoreError> {
     tx.execute(
         &format!(
-            "INSERT INTO asks (task_id, session_id, kind, question, options, state, created_at, batched_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, {NOW}, CASE WHEN ?7 THEN {NOW} END)"
+            "INSERT INTO asks (task_id, session_id, kind, question, options, state, created_at, batched_at, header)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, {NOW}, CASE WHEN ?7 THEN {NOW} END, ?8)"
         ),
         params![
             ask.task_id.map(|id| id.0),
@@ -1452,6 +1455,7 @@ fn insert_ask(tx: &Transaction<'_>, ask: &NewAsk, state: AskState) -> Result<Ask
             serde_json::to_string(&ask.options)?,
             state.as_str(),
             ask.batched,
+            ask.header,
         ],
     )?;
     Ok(AskId(tx.last_insert_rowid()))

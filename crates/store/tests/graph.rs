@@ -344,6 +344,7 @@ fn populate(store: &mut Store, config: &Config) -> (Task, Task) {
                 batched: false,
                 question: "Which scope should the dashboard take?".to_owned(),
                 options: vec!["a".to_owned(), "b".to_owned()],
+                header: None,
             },
             Actor::Hook,
         )

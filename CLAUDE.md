@@ -75,6 +75,7 @@ cargo run -p headwork -- gate status [--json]   # each gate class: count, holder
 cargo run -p headwork -- wait (--pr N|URL --merged | --checks N|URL | --review N | --job N | --task <name> --merged) [--timeout 6h]   # block until the event, exit 0; 1 timeout, 2 cannot tell (docs/operations.md)
 cargo run -p headwork -- jobs              # the registered long-running jobs
 cargo run -p headwork -- job forget <id> --reason "..."   # mark a job over without touching any process
+cargo run -p headwork -- review show <review> [--json]   # a review's findings and the history of each resolution (docs/review-flows.md, section 18)
 cargo run -p headwork -- recap <name>      # a task's newest recap
 cargo run -p headwork -- doctor            # check the install; exit 1 on a problem
 cargo run -p headwork -- config sync [--no-pull] [--dry-run] | check | show [--origin] | rollback | adopt --machine M [--write]   # the config generated from shared, machine and local layers (docs/config-sync.md)

@@ -354,6 +354,7 @@ fn spawn_park_resume_round_trip() {
                 batched: false,
                 question: "Ship it?".to_owned(),
                 options: vec!["Ship (Recommended)".to_owned(), "Hold".to_owned()],
+                header: None,
             },
             Actor::Hook,
         )
@@ -1954,6 +1955,7 @@ fn the_orchestrators_mechanical_recap_says_none_for_an_empty_board_and_lists_eac
                 batched: false,
                 question: "Which video next?".to_owned(),
                 options: vec!["A".to_owned(), "B".to_owned()],
+                header: None,
             },
             Actor::Orchestrator,
         )
@@ -2608,6 +2610,7 @@ fn the_kanban_board_rolls_a_lead_with_an_asking_part_into_needs_you_and_shows_it
                 batched: false,
                 question: "Ship it?".to_owned(),
                 options: vec!["Ship".to_owned(), "Hold".to_owned()],
+                header: None,
             },
             Actor::Hook,
         )
@@ -2665,6 +2668,7 @@ fn the_kanban_board_marks_a_lead_whose_task_or_part_holds_a_batched_review_ask()
                     batched,
                     question: question.to_owned(),
                     options: vec!["Good".to_owned(), "Drop".to_owned()],
+                    header: None,
                 },
                 Actor::Hook,
             )

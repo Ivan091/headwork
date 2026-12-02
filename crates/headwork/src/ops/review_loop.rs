@@ -18,7 +18,9 @@ use headwork_core::review::{
 use headwork_core::{
     Actor, FindingVerdict, NodeState, Resolution, ReviewState, Severity, UnsettledFallback,
 };
-use headwork_store::{EVENT_REVIEW_UNSETTLED, FindingRow, NewFinding, ReviewRow, Store, Task};
+use headwork_store::{
+    EVENT_REVIEW_UNSETTLED, FindingBy, FindingRow, NewFinding, ReviewRow, Store, Task,
+};
 use serde::{Deserialize, Serialize};
 
 use super::flows::{LoadedFlow, load_flow};
@@ -661,7 +663,14 @@ pub fn deliver(store: &mut Store, env: &Env<'_>, part: &Task) -> Result<Step> {
     );
     let review = store.move_review(review.id, ReviewTrigger::Deliver, true, false, env.actor)?;
     for id in &selection.delivered {
-        store.resolve_finding(*id, Resolution::Open, None, false)?;
+        store.resolve_finding(
+            *id,
+            Resolution::Open,
+            None,
+            false,
+            FindingBy::Reviewer,
+            env.actor,
+        )?;
     }
     let lead_task = store.task(review.task_id)?;
     let late = lead_moved_on(env, &lead_task, &review);
@@ -801,7 +810,14 @@ pub fn resolve(store: &mut Store, env: &Env<'_>, lead: &Task, items: &[Resolve])
             LeadAction::Fixed => Resolution::Fixed,
             LeadAction::Disputed => Resolution::Disputed,
         };
-        store.resolve_finding(item.id, resolution, Some(&item.note), false)?;
+        store.resolve_finding(
+            item.id,
+            resolution,
+            Some(&item.note),
+            false,
+            FindingBy::Lead,
+            env.actor,
+        )?;
     }
     let review = store.move_review(review.id, ReviewTrigger::Resolve, true, false, env.actor)?;
     let reviewer = review
@@ -891,7 +907,14 @@ pub fn verdict(store: &mut Store, env: &Env<'_>, part: &Task, items: &[Verdict])
     }
     for (_, item, call) in calls {
         let note = call.note.as_deref().or(item.note.as_deref());
-        store.resolve_finding(item.id, call.resolution, note, call.argued)?;
+        store.resolve_finding(
+            item.id,
+            call.resolution,
+            note,
+            call.argued,
+            FindingBy::Reviewer,
+            env.actor,
+        )?;
     }
     let round_due = due(store, &loaded, &review)?;
     let review = store.move_review(

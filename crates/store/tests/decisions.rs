@@ -111,6 +111,7 @@ fn ask(
                 batched: false,
                 question: question.to_owned(),
                 options: vec!["Yes".to_owned(), "No".to_owned()],
+                header: None,
             },
             Actor::Hook,
         )
@@ -477,7 +478,14 @@ fn a_review_with_fixed_and_disputed_findings_ends_fixed_and_lists_each_finding()
         )
         .unwrap();
     store
-        .resolve_finding(ids[0], headwork_core::Resolution::FixAccepted, None, false)
+        .resolve_finding(
+            ids[0],
+            headwork_core::Resolution::FixAccepted,
+            None,
+            false,
+            headwork_store::FindingBy::Lead,
+            Actor::Hook,
+        )
         .unwrap();
     store
         .resolve_finding(
@@ -485,6 +493,8 @@ fn a_review_with_fixed_and_disputed_findings_ends_fixed_and_lists_each_finding()
             headwork_core::Resolution::DisputeAccepted,
             None,
             false,
+            headwork_store::FindingBy::Lead,
+            Actor::Hook,
         )
         .unwrap();
     finish(&mut store, review.id);

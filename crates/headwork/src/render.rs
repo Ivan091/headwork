@@ -1552,6 +1552,7 @@ mod tests {
             batched: false,
             question: "Ship it?".to_owned(),
             options: vec!["Good, ship it".to_owned(), "Drop it".to_owned()],
+            header: None,
         };
         store.open_ask(&ask, Actor::Hook).unwrap();
         let text = super::board(
