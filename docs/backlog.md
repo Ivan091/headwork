@@ -217,6 +217,8 @@ when nothing waits. In order:
 8. `refined for you #<id>: <what changed>`: the changes `backlog refine --apply` made in the last 24 h (section 20); undo one
    with `backlog unblock` or `backlog edit`. Lines 7 and 8 come last, so they never push a waiting line out, and count toward
    the cap like any other line.
+9. `backlog refine due (none in 7 days): headwork backlog refine --json`: open items exist and no refinement read was logged for
+   `[backlog] refine_days` days (default 7; section 20). Last of all.
 
 Items linked to a live task (any state but closed, dropped or failed), done or cancelled items, and items with a future
 `not_before` are left out; an item whose linked task is over waits again. When more than nine items
@@ -1392,4 +1394,19 @@ first the host cannot answer, saying `partial`.
 The tick runs the apply once a day, from the hour of `[digest] push_hour` on and before the digest push (stage `refine`;
 `[backlog] refine = true`, the default; `[backlog] stale_days`, default 14). `--json` is for the grooming skill (its step 0 is backlog #320), which puts the
 proposals into its one batched ask.
+
+### Judgement: grooming step 0 and the weekly explorer
+
+The unsafe kinds need judgement. A plain `backlog refine` (not `--apply`) logs `backlog-refine-reviewed`; that event is the
+record of a refinement, whoever read it. Two readers run it:
+
+- **Grooming step 0** (`plugin/skills/grooming/SKILL.md`) reads `backlog refine --json` first, checks each proposal against the
+  code, and batches the proposals, oldest first, into the one ask of grooming with its other decisions (at most four
+  questions). The answers are applied with `backlog done`, `cancel`, `edit --parent`, `edit --project`, `relate` and `edit`.
+- **The weekly explorer** runs the fixed brief `plugin/skills/grooming/refine-explorer-brief.md`: the same read, each finding
+  checked against the code and merged pull requests of every project read only, the proposals with evidence written to the
+  explorer's notes path, and one batched ask.
+
+When no refinement read was logged for `[backlog] refine_days` days (default 7) and open items exist, the digest shows
+`backlog refine due` (section 8, line 9), and the orchestrator spawns the explorer.
 

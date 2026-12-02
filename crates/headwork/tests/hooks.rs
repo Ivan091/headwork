@@ -3663,6 +3663,15 @@ merge = \"deliver\"
 fn a_leads_board_and_inbox_show_only_the_lead_and_its_parts() {
     let mut w = world(LEADS, false);
     w.start();
+    w.store
+        .append_event(
+            Actor::Hook,
+            None,
+            None,
+            "backlog-refine-reviewed",
+            &json!({}),
+        )
+        .unwrap();
     let (is_error, text) = part_spawn(&mut w, &json!({ "slug": "review", "brief": "Review it." }));
     assert!(!is_error, "{text}");
     let (is_error, text) = w.tool(

@@ -1132,6 +1132,9 @@ pub struct BacklogConfig {
     pub stale_days: u32,
     /// Whether the tick applies the safe findings of `backlog refine` once a day, at the digest hour.
     pub refine: bool,
+    /// Days without a logged refinement (a read of `backlog refine` that is not `--apply`) before the digest says
+    /// `backlog refine due`.
+    pub refine_days: u32,
 }
 
 impl Default for BacklogConfig {
@@ -1141,6 +1144,7 @@ impl Default for BacklogConfig {
             leave_pointer: false,
             stale_days: crate::backlog::DEFAULT_STALE_DAYS,
             refine: true,
+            refine_days: 7,
         }
     }
 }

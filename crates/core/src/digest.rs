@@ -203,6 +203,8 @@ pub struct Facts {
     pub merged: Vec<MergedFact>,
     /// The backlog changes `backlog refine --apply` made in the last day, one line each: `#<item>: <what changed>`.
     pub refined: Vec<String>,
+    /// The days without a logged refinement when none was logged within them (`[backlog] refine_days`); none when one was.
+    pub refine_due_days: Option<u32>,
     /// Hours a finding must stand before it is listed.
     pub finding_hours: u32,
 }
@@ -630,6 +632,9 @@ pub fn build(facts: &Facts) -> Digest {
             .iter()
             .map(|refined| format!("refined for you {refined}")),
     );
+    lines.extend(facts.refine_due_days.map(|days| {
+        format!("backlog refine due (none in {days} days): headwork backlog refine --json")
+    }));
     let mut morning: Vec<String> = facts
         .morning
         .iter()
@@ -802,6 +807,7 @@ mod tests {
             closed: Vec::new(),
             merged: Vec::new(),
             refined: Vec::new(),
+            refine_due_days: None,
             finding_hours: 3,
         }
     }

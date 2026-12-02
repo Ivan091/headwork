@@ -10,6 +10,26 @@ headwork's orchestrator rules own every tool call here (flags, the model ladder,
 this skill only orders the steps. Paths come from the machine profile: its notes folder (a repository in `[hooks]
 orchestrator_repos`) holds the audits and plan notes, and its newest `plan-*.md` is the worked example.
 
+## 0. Refine
+
+Before anything else, run `headwork backlog refine --json`; the read is logged, and the digest's `backlog refine due`
+line clears for `[backlog] refine_days` (7). The safe kinds are already applied by the tick; the rest are proposals. For
+each (oldest item first), check the evidence against the code and the merged pull requests of the item's project, read
+only, and drop a finding the code does not bear out. Put the rest into the one batched ask of step 5 with the other
+decisions, within its four questions (group findings of one kind in one question, one option per item):
+
+| Kind | Option | After the user's answer |
+|---|---|---|
+| `delivered-unlinked` | close as delivered, or keep | `backlog_done` with the evidence as note |
+| `superseded-by-text`, `stale-age` | cancel, or keep (stale: or give a date) | `backlog_cancel` with the reason; `backlog_edit` with `not_before` |
+| `dep-done-with-condition` | block as proposed, or keep | `backlog_block` `event` with the condition |
+| `shared-source-group` | group under an epic | `backlog_add` an epic, then `backlog_edit` with `parent` on each |
+| `project-mismatch` | move to the project | `backlog_edit` with `project` |
+| a duplicate or a rewrite of the scope | link or rewrite | `backlog_relate`; `backlog_edit` with the new text |
+
+Apply only what the user picked. The weekly judgement pass runs the same step as an explorer
+(`refine-explorer-brief.md`, next to this file).
+
 ## 1. Read
 
 - `backlog_list` (default: open items; `status: all` for the rest, `epic` for one epic's children), `board`, `status` and
@@ -31,7 +51,7 @@ The stored status and the owner already say who can act; read them, do not inven
 | `blocked` `task_lost` or `partial` | its task ended without finishing | respawn or re-plan with the user's word |
 | `in_progress` | a task or an epic runs | leave it alone |
 
-Propose a drop for each stale item: done by other work, superseded, or no longer wanted per the notes.
+Propose a drop for each stale item (step 0's findings first): done by other work, superseded, or no longer wanted per the notes.
 
 ### Ideas are analyzed first
 
