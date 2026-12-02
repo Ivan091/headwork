@@ -16,7 +16,9 @@ use headwork_core::{
     Actor, CloseMode, Config, MergeMode, NodeState, PermissionMode, ProjectName, Resolution,
     ReviewState, Severity, Slug, TaskRequest, TaskShape,
 };
-use headwork_store::{FindingBy, NewFinding, NewTask, PrSeen, Store};
+use headwork_store::{
+    DecidedFinding, FindingBy, ItemReview, NewFinding, NewTask, PrSeen, Reopen, Store,
+};
 
 fn fixture(name: &str) -> String {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -474,4 +476,105 @@ fn the_dashboard_route_reopens_a_finding_like_the_cli_and_refuses_what_the_op_re
             .any(|event| event.data["action"] == "reopen-finding"),
         "the write is logged"
     );
+}
+
+fn review_of(findings: &[i64], store: &Store) -> ItemReview {
+    ItemReview {
+        id: 1,
+        task: "me-sim-feature".to_owned(),
+        part: None,
+        flow: "code".to_owned(),
+        level: 2,
+        round: 1,
+        state: "delivered".to_owned(),
+        requested_at: String::new(),
+        finished_at: None,
+        outcome: None,
+        summary: String::new(),
+        findings: std::collections::BTreeMap::new(),
+        findings_total: 0,
+        decided: findings
+            .iter()
+            .map(|id| DecidedFinding {
+                finding: *id,
+                resolution: store
+                    .finding(*id)
+                    .unwrap()
+                    .unwrap()
+                    .resolution
+                    .unwrap()
+                    .as_str()
+                    .to_owned(),
+                summary: String::new(),
+                note: None,
+                citation: None,
+                reopen: None,
+            })
+            .collect(),
+    }
+}
+
+#[test]
+fn annotate_names_the_move_or_the_refusal_of_each_decided_finding() {
+    let w = world(
+        MergeMode::Ask,
+        &[
+            Resolution::ReviewerKept,
+            Resolution::DisputeAccepted,
+            Resolution::UserDropped,
+        ],
+        ReviewTrigger::Deliver,
+    );
+    let store = w.store();
+    let mut reviews = vec![review_of(&w.findings, &store)];
+    headwork::ops::review_reopen::annotate(&store, &mut reviews).unwrap();
+    let moves: Vec<_> = reviews[0]
+        .decided
+        .iter()
+        .map(|decided| decided.reopen.clone().unwrap())
+        .collect();
+    assert_eq!(
+        moves[0],
+        Reopen::To("user-dropped".to_owned()),
+        "kept is dropped"
+    );
+    assert_eq!(
+        moves[1],
+        Reopen::To("user-kept".to_owned()),
+        "accepted is kept"
+    );
+    let Reopen::Refused(why) = &moves[2] else {
+        unreachable!("a dropped finding offers a move: {:?}", moves[2]);
+    };
+    assert!(why.contains("already dropped"), "{why}");
+}
+
+#[test]
+fn the_dashboard_route_reopens_an_accepted_finding_of_a_done_review_through_the_backlog() {
+    let w = world(
+        MergeMode::Ask,
+        &[Resolution::CitedAccepted],
+        ReviewTrigger::Finish,
+    );
+    merged_pr(&w);
+    let token = Token::random();
+    let hex = token.hex();
+    let writes = Writes::new(token, w.home.path().to_path_buf());
+    let headers = WriteHeaders {
+        origin: None,
+        fetch_site: None,
+        content_type: Some("application/json"),
+        token: Some(&hex),
+    };
+    let answer = writes.answer(
+        WritePath::ReopenFinding { id: w.findings[0] },
+        &headers,
+        8740,
+        b"{}".as_slice(),
+    );
+    assert_eq!(answer.status, 200, "{}", answer.body);
+    assert_eq!(answer.body[0]["to"], "user-kept");
+    assert_eq!(answer.body[0]["route"], "backlog");
+    assert!(answer.body[0]["backlog_item"].is_i64(), "{}", answer.body);
+    assert_eq!(w.resolution(w.findings[0]), Some(Resolution::UserKept));
 }

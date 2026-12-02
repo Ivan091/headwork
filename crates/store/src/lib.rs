@@ -91,7 +91,7 @@ pub use tick::{
 };
 pub use ticket::{
     DecidedFinding, ItemAsk, ItemPr, ItemRecap, ItemRef, ItemReport, ItemReview, ItemTaskView,
-    ItemView,
+    ItemView, Reopen,
 };
 pub use usage::{
     ByModel, EVENT_HELPER_SESSION, EVENT_USAGE_ROLLED_UP, FileMark, RoleDelegation, RolledUp,

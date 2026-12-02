@@ -34,6 +34,7 @@
   const caps = {};
   const panels = new Map();
   const findingPanels = new Map();
+  const reopening = new Set();
   const notices = new Map();
   const planOpen = new Set();
   let groupByEpic = false;
@@ -457,6 +458,10 @@
 
   async function reopenFinding(itemId, decided) {
     const state = findingPanels.get(itemId);
+    if (reopening.has(decided.finding)) {
+      return;
+    }
+    reopening.add(decided.finding);
     state.notice = null;
     try {
       const reply = await window.headworkWrite("/api/findings/" + encodeURIComponent(String(decided.finding)) + "/reopen", {});
@@ -468,6 +473,8 @@
       state.notice = reply.body && reply.body.error ? reply.body.error : "refused (" + reply.status + ")";
     } catch (error) {
       state.notice = error.message;
+    } finally {
+      reopening.delete(decided.finding);
     }
     render();
   }
@@ -485,10 +492,11 @@
     if (!writable()) {
       move.disabled = true;
       move.title = "read only: open the page with `headwork dash --open`";
-    } else if (!decided.reopen_to) {
+    } else if (!decided.reopen || !decided.reopen.to) {
+      const why = decided.reopen && decided.reopen.refused ? decided.reopen.refused : "not checked";
       move.disabled = true;
-      move.title = decided.reopen_refusal || "not allowed now";
-      row.append(make("div", "kb-msg", decided.reopen_refusal || "not allowed now"));
+      move.title = why;
+      row.append(make("div", "kb-msg", why));
     }
     row.append(move);
     return row;
@@ -639,7 +647,7 @@
     if (reviewable(card)) {
       element.append(panelOf(card));
     }
-    if (card.task) {
+    if (card.task || item.status === "done") {
       element.append(findingsOf(card));
     }
     element.classList.toggle("open", expanded.has(key));
