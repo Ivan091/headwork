@@ -41,15 +41,12 @@
             [],
             []
         ],
-        "head": "Backlog 25 \u00c2\u00b7 15 hidden",
-        "headAfterMore": "Backlog 25 \u00c2\u00b7 5 hidden",
         "lanesEpicWithDoneHidden": 2,
         "legendWithDoneHidden": 1,
         "togglesWithDone": 2,
         "lanesEpicWithDoneShown": 3,
         "legendWithDoneShown": 2,
         "lanesAfterHidingAgain": 2,
-        "panelChildren": ["1. #21 item 21 \u00c2\u00b7 code sonnet review 1"],
         "headings": [
             "Backlog",
             "Analyzing",
