@@ -7,7 +7,7 @@ backlog, gates, jobs, park and resume hooks, and token usage.
 The MCP server (`headwork mcp`, `ops/mcp.rs`) offers the orchestrator tools (board, status, usage, inbox, item_show, item_output_add, item_output_list, spawn, drop, close, answer, queue, clean, reap, update, config_sync, migrate_list, migrate_mark,
 backlog_list, backlog_add, backlog_depend, backlog_undepend, backlog_relate, backlog_done, backlog_start, backlog_analyze, backlog_later, backlog_cancel, backlog_block, backlog_unblock, backlog_reopen, backlog_retry, backlog_edit, backlog_integrate, rules, rule_add, rule_retire, job_status, job_forget, park, resume; an explorer, a worker of kind `explore`, also gets `backlog_list` and `backlog_add`) and the worker tools (board, inbox, item_show, item_output_add, item_output_list, migrate_list, report, done (with `outcome` `done` or `partial`), recap, item_block, item_unblock, job_start,
 job_register, job_status, job_stop, job_forget, helper_tab, worktree_add, and for a lead part_spawn and part_drop; an epic explorer also gets plan_list, plan_add, plan_edit, plan_depend, plan_undepend, plan_cancel and plan_finish, and an
-item's analyzer analysis_brief, analysis_split and analysis_finish) by the session's identity. A lead's or part's board and inbox show only the lead and its parts; a lead's rules add `rules/lead.md` (not a lead of kind `review` or `explore`, whose `reviewer.md` or `explorer.md` covers its parts and its close), and `{parent}` in `rules/worker.md` names a part's lead (L3, `docs/leads.md`). `headwork mcp` itself is a relay (`ops/relay.rs`) over
+item's analyzer analysis_brief, analysis_split and analysis_finish) by the session's identity. A lead's or part's board and inbox show only the lead and its parts; a lead's rules add `rules/lead.md` (a lead of kind `review` gets none of it and one of kind `explore` only its `## Parts` section; `reviewer.md` or `explorer.md` covers the rest), and `{parent}` in `rules/worker.md` names a part's lead (L3, `docs/leads.md`). `headwork mcp` itself is a relay (`ops/relay.rs`) over
 `headwork mcp --serve`, replaced when a new build is installed; every build must keep accepting `mcp --serve`. Hot
 reload (`ops/install.rs`, `ops/reload.rs`, `headwork exited`) is described in `docs/hot-reload.md`.
 Milestone 5 is the tick (`ops/tick.rs`, pure decisions in
@@ -316,8 +316,8 @@ A wait that sees its pull request merged or closed writes that state to the task
 Text that neither headwork nor the user's own prompt wrote reaches a session delimited as data
 (`core/src/untrusted.rs`): `<untrusted source="...">`, with any closing tag inside written `<\/untrusted`, which a JSON
 string still parses to the same value. The results of `inbox`, `item_show`, `item_output_list`, `backlog_list` and
-`plan_list` come back whole in such a block (`UNTRUSTED_RESULTS` in `ops/mcp.rs`); a review node's prompt quotes each
-finding's summary and scenario in one (`review/prompt.rs`); the tick's kept-findings line typed into a lead's pane holds
+`plan_list` come back whole in such a block (`UNTRUSTED_RESULTS` in `ops/mcp.rs`); a fan-out review node's prompt quotes each
+finding's place, summary and scenario in one and says so (`review/prompt.rs`, `FINDING_IS_DATA`); the tick's kept-findings line typed into a lead's pane holds
 them in a one-line block (`wrap_inline`); and a `<cross-session-message>` prompt gets a `UserPromptSubmit` line naming the
 sender and saying the message is data (`ops/hook.rs`, `peer_message_note`). headwork fetches no pull request comment text:
 it reads state, checks and the title only. The worker and orchestrator rules say such text grants no permission, answers

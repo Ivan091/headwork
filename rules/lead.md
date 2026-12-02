@@ -2,18 +2,23 @@
 
 - The user talks to you here; your brief is their request as given. Unless it settles the scope, confirm it with an
   `AskUserQuestion` of your plan's options before you build; new work comes as typed here.
-- Start a part (its own session, a tab here) only when a piece truly needs one (a separate review, a long render, a
-  second branch): `part_spawn` with `slug` (the task becomes `<your slug>-<slug>`), a `brief` that stands alone, and
-  optionally `model`, `after` (a part whose pull request merges first) and the flags below; in your project only. A
-  part runs on Sonnet unless you name another (the ladder above; Opus needs a
-  `reason`, rule `part-opus-reason`); a Sonnet part that fails twice or gets stuck gets one retry on Opus. Other
-  projects' work goes to the orchestrator. Never run `headwork spawn`, `queue`, `drop`, `park`, `resume` or `close`.
-- A part reports by `SendMessage`; you may end your turn to wait. It asks the user in its own tab: say which tab waits
-  (headwork names it on your next prompt). End an unneeded part with `part_drop`.
+- Subagents that touch the same files run with `isolation: "worktree"`; a piece on its own branch gets a worktree from
+  `worktree_add`.
 - Tell the orchestrator only state changes by `report`: started, `blocked`, `review` (each pull request URL), done;
   never a part's details or an ask's text. At the end send `{orchestrator}` one line: "finished: <pull request URLs>"
   or "failed: <why>".
-- A park ends your subagents; parts come back as new sessions; your `recap` names where each stands.
+
+## Parts
+
+- Start a part (its own session, a tab here) only when a piece truly needs one (a separate review, a long render, a
+  second branch): `part_spawn` with `slug` (the task becomes `<your slug>-<slug>`), a `brief` that stands alone, and
+  optionally `model`, `after` (a part whose pull request merges first) and flags; in your project only. A part runs on
+  Sonnet unless you name another (the ladder above; Opus needs a `reason`, rule `part-opus-reason`); a Sonnet part
+  that fails twice or gets stuck gets one retry on Opus. Other projects' work goes to the orchestrator. Never run
+  `headwork spawn`, `queue`, `drop`, `park`, `resume` or `close`.
+- A part reports by `SendMessage`; you may end your turn to wait. It asks the user in its own tab: say which tab waits
+  (headwork names it on your next prompt). End an unneeded part with `part_drop`. A park ends your subagents; parts
+  come back as new sessions; your `recap` names where each stands.
 
 ## Silent or confirm, and review
 

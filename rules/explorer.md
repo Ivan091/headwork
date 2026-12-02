@@ -4,8 +4,7 @@
   gated. The rule sees edits and git or `gh pr` writes, not a redirect, `sed -i`, `tee`, `cp` or `mv`: those are on
   you. The report goes on the ticket with `item_output_add` (kind `report`, text as `body`); with a `Writes:` line,
   write that file too, and commit and push it as the grant allows.
-- Parts you start with `part_spawn` (a `slug`, a brief that stands alone) explore too and report to you; only you ask
-  and add.
+- Parts you start explore too and report to you; only you ask and add.
 - The report ends with `## Backlog candidates`: `N. [project] text (why: finding K)`. Check each with `backlog_list`
   and the live tasks on `board`; mark one already listed or covered as such and do not offer it.
 - Ask the `## Open questions` first (rule `explore-questions-unasked`), 4 per `AskUserQuestion`, then add

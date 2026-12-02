@@ -13,5 +13,5 @@ cross-session label covers. `board`, `status` and the digest stay unwrapped too:
 The built-in rules of every role must render within `RULES_BUDGET`, three quarters of `CONTEXT_LIMIT`, checked by a
 `const` assert for the orchestrator and by hook tests for every worker role and shape, so overflow fails the gate
 instead of degrading to a pointer. The rules were cut by about a quarter: the model ladder is stated once per session
-(worker rules; the lead rules refer to it), and a lead of kind `review` or `explore` no longer gets `lead.md`, whose part
-flags, review fixing and close sections do not apply to it; `explorer.md` gained the one line on parts it needed.
+(worker rules; the lead rules refer to it), and a lead of kind `review` no longer gets `lead.md` and one of kind `explore` only
+its `## Parts` section: the flags, review fixing and close sections do not apply to them.

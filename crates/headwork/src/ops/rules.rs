@@ -61,6 +61,10 @@ pub const CLOSING_HEADING: &str = "## Closing yourself";
 /// The heading of `worker.md`'s section for a plain worker that leads by convention; a lead and a part leave it out.
 pub const PLAIN_LEAD_HEADING: &str = "## When your brief makes you a lead";
 
+/// The heading of `lead.md`'s section on parts: the only part of it an explore lead gets, whose `explorer.md` covers
+/// the rest; a review lead gets none of `lead.md`.
+pub const PARTS_HEADING: &str = "## Parts";
+
 /// The heading of `lead.md`'s section that has a lead ask the user before it closes; left out when
 /// `[leads] ask_before_close` is off, for a `silent` task and for a keep task.
 pub const ASK_BEFORE_CLOSE_HEADING: &str = "## Ask before you close";
@@ -387,10 +391,11 @@ impl RuleFiles {
                     worker = without_section(&worker, MERGE_WHEN_CLEAN_HEADING);
                 }
                 parts.push(worker);
-                let own_rules = card.is_some_and(|card| {
-                    card.task.kind == REVIEW_KIND || card.task.kind == EXPLORE_KIND
-                });
-                if shape.is_lead() && !own_rules {
+                let kind = card.map(|card| card.task.kind.as_str());
+                if shape.is_lead() && kind == Some(EXPLORE_KIND) {
+                    parts.push(section(&self.lead, PARTS_HEADING));
+                }
+                if shape.is_lead() && kind != Some(REVIEW_KIND) && kind != Some(EXPLORE_KIND) {
                     let mut lead = self.lead.clone();
                     if keep || !clean {
                         lead = without_section(&lead, CLOSE_WHEN_CLEAN_HEADING);

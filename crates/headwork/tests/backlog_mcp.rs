@@ -99,8 +99,7 @@ impl World {
     fn ok(&mut self, name: &str, arguments: &Value) -> Value {
         let (is_error, text) = self.tool(name, arguments);
         assert!(!is_error, "{name}: {text}");
-        let body = headwork_core::untrusted::unwrap(&text).unwrap_or(&text);
-        serde_json::from_str(body).unwrap()
+        serde_json::from_str(result_body(name, &text)).unwrap()
     }
 
     fn listed(&mut self, arguments: &Value) -> Vec<String> {
@@ -1201,4 +1200,29 @@ fn a_null_meta_is_treated_as_absent() {
         json!({}),
         "no meta stored"
     );
+}
+
+/// The tools whose results headwork wraps as untrusted, as `ops/mcp.rs` lists them.
+const WRAPPED: &[&str] = &[
+    "inbox",
+    "item_show",
+    "item_output_list",
+    "backlog_list",
+    "todo_list",
+    "plan_list",
+];
+
+/// A tool's JSON result: a tool in [`WRAPPED`] must come back as an untrusted block, any other plain.
+fn result_body<'t>(name: &str, text: &'t str) -> &'t str {
+    let unwrapped = headwork_core::untrusted::unwrap(text);
+    if WRAPPED.contains(&name) {
+        assert!(
+            unwrapped.is_some(),
+            "{name} must come back as an untrusted block: {text}"
+        );
+        unwrapped.unwrap()
+    } else {
+        assert!(unwrapped.is_none(), "{name} must come back plain: {text}");
+        text
+    }
 }

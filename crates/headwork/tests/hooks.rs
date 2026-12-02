@@ -15,8 +15,8 @@ use headwork::ops::hook::{GitProbe, HookEnv, HookEvent, HookReply, run_hook};
 use headwork::ops::mcp::{Identity, Server};
 use headwork::ops::rules::{
     ASK_BEFORE_CLOSE_HEADING, CLOSE_WHEN_CLEAN_HEADING, CLOSING_HEADING, EXPLORER_PART_HEADING,
-    EXPLORER_RULES, MERGE_WHEN_CLEAN_HEADING, ORCHESTRATOR_RULES, PLAIN_LEAD_HEADING, RULES_BUDGET,
-    RuleFiles, WORKER_RULES, platform_words,
+    EXPLORER_RULES, MERGE_WHEN_CLEAN_HEADING, ORCHESTRATOR_RULES, PARTS_HEADING,
+    PLAIN_LEAD_HEADING, RULES_BUDGET, RuleFiles, WORKER_RULES, platform_words,
 };
 use headwork::ops::spawn::{SpawnRequest, spawn};
 use headwork::ops::update::{Notice, UpdateState};
@@ -1665,6 +1665,42 @@ fn every_built_in_worker_role_renders_whole_within_the_budget() {
             text.len() <= RULES_BUDGET,
             "{case}: {} chars over the budget of {RULES_BUDGET}",
             text.len()
+        );
+    }
+}
+
+#[test]
+fn only_task_leads_get_the_lead_rules_and_explore_leads_their_parts_section() {
+    let cases = [
+        ("task lead", LEADS, "task", true, true),
+        ("reviewer lead", REVIEWS, "review", false, false),
+        ("explorer lead", EXPLORE, "explore", false, true),
+    ];
+    for (case, hooks, kind, lead, parts) in cases {
+        let mut w = world_merging(
+            hooks,
+            "",
+            false,
+            kind,
+            CloseMode::default_for(kind),
+            None,
+            MergeMode::Ask,
+        );
+        assert_eq!(
+            w.task.shape,
+            headwork_core::TaskShape::Lead,
+            "{case}: a lead"
+        );
+        let text = context(&w.start());
+        assert_eq!(
+            text.contains("## You are the lead of this task"),
+            lead,
+            "{case}: lead.md's own section: {text}"
+        );
+        assert_eq!(
+            text.contains(PARTS_HEADING) && text.contains("`part_drop`"),
+            parts,
+            "{case}: the part guidance: {text}"
         );
     }
 }

@@ -3575,7 +3575,17 @@ fn detached_command(
 mod tests {
     #![expect(clippy::unwrap_used, reason = "tests")]
 
-    use super::{detached_command, parse_pr};
+    use super::{TOOLS, UNTRUSTED_RESULTS, detached_command, parse_pr};
+
+    #[test]
+    fn every_untrusted_result_names_a_tool() {
+        for name in UNTRUSTED_RESULTS {
+            assert!(
+                TOOLS.iter().any(|tool| tool.name == *name),
+                "{name} is in UNTRUSTED_RESULTS but no tool has that name"
+            );
+        }
+    }
 
     fn args_of(command: &std::process::Command) -> Vec<String> {
         command

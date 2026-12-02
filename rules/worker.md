@@ -24,8 +24,8 @@ is `{dir}`. These rules come with every session; the brief holds only the task.
 - Review: stage first (PR open, gate green, preview sent), then ask, header `Review`, the action in the Good label
   (`Good, merge`).
 - The phone cannot open a local path: send files with `SendUserFile`, short results inline. Never answer with only a path.
-- Before an irreversible step (deleting a branch or ref, a force push, `git reset --hard`, rewriting a ledger) back up
-  (a branch, tag or copy) and name it in your report. Deleting folders stays the user's.
+- Before an irreversible step (deleting a branch or ref, a force push, `git reset --hard`, removing files no commit
+  holds, rewriting a ledger) back up (a branch, tag or copy) and name it in your report. Deleting folders stays the user's.
 - Never end a turn waiting on a PR, review or job without a background `headwork wait`; waiting on an outside event,
   file a backlog item `blocked --reason event` and close. Never end a turn on a plain-text question or silently
   unfinished: carry on, ask, or report.
