@@ -141,6 +141,7 @@ All `GET`, JSON, read only (the writes are in section 8a):
 | `/api/gates` | the cpu and gpu slots, holders and waiters, read from the slot folders |
 | `/api/backlog?status=&project=&owner=` | the backlog items (status `open` by default: backlog, in progress and blocked; or one status, or `all`; the old `state` with `dropped` for cancelled is read for one release), each with `status`, `blocked_reason`, `blocked_note` and `status_before_block`, `waiting`: the ids of the open items that wait on the user by the "Needs you" digest's own rule (`core::digest::waiting_items`), and `today`; `analyzed`: the ids of the `backlog` items with an analysis logged (`Store::analysis_logged`), and `startable`: the ids of the `backlog` items a start accepts (`Store::item_analyzed`: analyzed, an epic's child or the user's own); the Backlog tab polls it every 30 s while open |
 | `/api/items/<id>/outputs/<output id>/file` | the file a `preview` or `render` output of that item points at, with its media type (`image/png`, `image/jpeg`, `image/gif`, `image/webp`, `video/mp4`, `video/webm`, `video/quicktime`); only an output the store records for that item and only of those two kinds, never a path from the request; 404 for no such output, `{"error":"missing","missing":true}` with 404 when the file is gone, 415 for an extension that is not an image or video, 413 above 256 MiB; `GET` only |
+| `/api/items/<id>` | the item's ticket (`Store::item_view`, `ItemView`): fields, links, tasks, pull requests, reviews, asks, recaps and outputs (a file output whose file is gone is marked `missing`); each review's `decided` findings carry `reopen`, `{"to": ...}` for the move a reopen would make or `{"refused": ...}` for its refusal (filled by `review_reopen::annotate`); 404 for no such item; `GET` only |
 | `/api/items/<id>/analysis` | what the Review panel shows for an item (section 7b): the item, its children with their plan rows, why it is blocked, its analyzer and the plan's text (the analyzer's stored `plan` output first, else its plan file; `plan.source` says which); 404 for no such item; `GET` only |
 | `/api/kanban?project=&recent_days=<n>` | the kanban board (section 7a): seven columns (`backlog`, `analyzing`, `review`, `up_next`, `working`, `pr_review`, `stuck`; done and cancelled items are no cards), each with its `key`, `count` and `cards`, those that need the user first; a card is the item as `/api/backlog` serialises it plus its `lane` (epic grouping), `project_lane`, `waiting`, `held`, `drift`, `analyzer`, `analysis_ready`, `analyzed`, `planned`, `stage_label` and `task` (id, state, status, model, effort, review, open pull requests, parts, tokens, estimate, findings, `waiting_for`, `silent`, `morning`: the `Review` asks batched for the morning that the task or one of its parts holds, oldest first, each `{ask, preview, waiting_s}`, from `Store::morning_marks`, empty when none); also `epics` (every epic with its `color`), `lanes` (one per project, and one per epic: `epic` holds the epic item, its children's `counts` by status, done and cancelled included, and their summed `tokens`; an epic is a lane, not a card, and a card's `lane` is `epic:<id>` while its epic exists), a card's `deps` (`id` and `status` of each item it waits on), `waiting` (the digest's ids), `unlinked` (live tasks no item links), `today`, and `recent`: the items finished within `recent_days` (default 2, 1 to 30, today counting as the first), newest first, at most 12, each `{item, finished}`, with `recent_total` counting all of them and `recent_error` set when the store could not read them, and `morning_error` likewise for the morning marks; `GET` only, no store write, no replay |
 | `/api/history?project=&epic=&outcome=&from=&to=&q=&after=&limit=` | the finished items, `done` and `cancelled`, newest finish first (section 7c): `{items, next, total}`, each item `{item, finished, children}` with `item` as `/api/backlog` serialises it; `outcome` is `done`, `cancelled` or `all`; `epic` keeps the children of that epic; `from` and `to` are `YYYY-MM-DD`; `q` is a case-insensitive text found in `#id`, text, done note or task name; `after` is the `next` of the page before; `limit` is 1 to 200 (default 50); `total` counts every match whatever the page; `GET` only, read only |
@@ -250,6 +251,17 @@ the board.
 | Review panel, another decision | Unblock | `POST /api/items/<id>/unblock` | no |
 | Blocked `task_lost`, `partial` | Retry, Re-analyze | `retry`, `reanalyze` | no |
 | Blocked `event` | Unblock | `POST /api/items/<id>/unblock` | no |
+| Card with a task or a finished card, Review findings | Have it fixed, Drop it | `POST /api/findings/<id>/reopen` | no |
+
+**Review findings.** A card that has a task shows `Review findings`, which reads the ticket, `GET /api/items/<id>`
+(`Store::item_view`; the citation comes from the finding's `review-unsettled` event, never parsed from the note), and lists each review's decided findings: the ones resolved `reviewer-kept`, `user-kept`,
+`cited-accepted`, `dispute-accepted` or `user-dropped`, with summary, note and, for `cited-accepted`, the citation. The
+ticket's reviews carry them as `decided: [{finding, resolution, summary, note, citation, reopen}]`. The
+server fills `reopen` (`{"to": "<resolution>"}`, the resolution a reopen would move the finding to, or `{"refused": "<why>"}`)
+from the reopen op's own check (`review_reopen::check`), so the page never offers a move the op refuses. The button is `Have it fixed` for an
+accepted finding (it becomes `user-kept`: the lead fixes it) and `Drop it` for a kept one (it becomes `user-dropped`); with
+a refusal, or on a page without a token, it is disabled and shows the reason. After a write the page reads the
+ticket again and reloads the board; a refusal shows its text under the findings.
 
 ## 7c. The History tab
 
@@ -331,6 +343,7 @@ The idea flow's buttons (`docs/backlog.md`, section 15; phase F3 of the proposal
 | `/api/items/<id>/retry` | `{}` | `ops::resume_backlog::retry`: the resume's respawn (brief, handoff, undo, respawn count) for an analyzed plain top-level item blocked `task_lost` or `partial`, admitted by the core guard `retry_refusal`; an item that lost its analyzer, an epic, an epic's child and an item never analyzed are refused with 409 (re-analyze it) |
 | `/api/items/<id>/unblock` | `{}` | `backlog unblock` |
 | `/api/items/<id>/reopen` | `{}` | `backlog reopen` |
+| `/api/findings/<id>/reopen` | `{note?}` | `ops::review_reopen::reopen`, the op of `headwork review reopen` (`docs/review-flows.md`, section 19), for one finding the review decided without the user; logged as a `dash-write` event of action `reopen-finding` with no items; the op's refusals (unknown finding, one that cannot move, a drop on a finished review) are 409 with its text |
 
 A write answers:
 
@@ -382,7 +395,7 @@ and no `GET` answer holds the token, so a page that can read the board cannot wr
 What the token adds beyond the origin checks: a request with no `Origin` (any non-browser client, another account on the
 machine) needs it. What it does not stop: the user's own processes, which can read the file, and could open the store
 anyway. That includes headwork's own worker sessions, which the guard keeps off `headwork backlog` writes
-(`worker-backlog-cli`) and, with `worker-dash-write`, off a loopback write to `/api/items` and off any command naming a
+(`worker-backlog-cli`) and, with `worker-dash-write`, off a loopback write to `/api/items` or to `/api/findings/<id>/reopen` and off any command naming a
 `dash-token-*` file (`core/src/guard/dash_write.rs`; shadow until `worker-dash-write` is in `[hooks] enforce_rules` or `[hooks] enforce` is on; the
 orchestrator and unmanaged sessions are not covered; a Read of a token file and PowerShell calls are guarded the same way). `dash/token.js` runs first: it
 moves the token into the tab's `sessionStorage`, takes it out of the address bar, and offers `headworkWrite(path, body)`

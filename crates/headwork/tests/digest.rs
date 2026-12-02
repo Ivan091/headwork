@@ -235,6 +235,7 @@ fn a_batched_review_shows_under_morning_review_above_the_plain_asks_and_in_the_j
             "Good, merge it (Recommended)".to_owned(),
             "Drop it".to_owned(),
         ],
+        header: None,
     };
     let plain = store
         .open_ask(

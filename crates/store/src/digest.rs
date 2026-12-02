@@ -322,14 +322,19 @@ impl Store {
     }
 
     /// The disputed findings the tick settled (`review-unsettled` events) within the last `hours`, oldest first. An event
-    /// this build cannot read is left out.
+    /// this build cannot read is left out, and so is a finding the user reopened since (a later `review-finding` event
+    /// by the user).
     ///
     /// # Errors
     ///
     /// Returns a read error.
     pub fn digest_decided(&self, hours: u32) -> Result<Vec<DecidedFact>, StoreError> {
         let mut statement = self.conn.prepare(
-            "SELECT data FROM events WHERE type = ?1 AND julianday('now') - julianday(at) <= ?2 / 24.0 ORDER BY id",
+            "SELECT data FROM events d WHERE type = ?1 AND julianday('now') - julianday(at) <= ?2 / 24.0
+             AND NOT EXISTS (SELECT 1 FROM events r WHERE r.type = 'review-finding' AND r.id > d.id
+                             AND json_extract(r.data, '$.finding') = json_extract(d.data, '$.finding')
+                             AND json_extract(r.data, '$.by') = 'user')
+             ORDER BY id",
         )?;
         let rows = statement.query_map(params![EVENT_REVIEW_UNSETTLED, hours], |row| {
             row.get::<_, String>(0)

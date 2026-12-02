@@ -1395,6 +1395,7 @@ fn open_ask(store: &mut Store, call: &Call<'_>, tool_input: &Value) -> Result<()
             batched,
             question: question.clone(),
             options: options.clone(),
+            header: Some(header.clone()),
         },
         Actor::Hook,
     )?;

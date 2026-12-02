@@ -255,7 +255,7 @@ its shape.
 `core/src/review/` holds the pure parts: the command parser, the flow model and its validation, which nodes are ready
 given the level and the finished ones, the review's state machine (`requested` → `running` → `delivered` →
 `rechecking` → `running` (round 2) or `delivered` or `done` (`asking` only for a review an older build left there); `cancelled` from any open state when the lead closes or the user
-drops the part; `failed` from any open state when the reviewer part died and its one respawn failed too, trigger `fail`, section 15), and the dispute decision by level. Table tests per transition and guard, `proptest` over random node
+drops the part; `failed` from any open state when the reviewer part died and its one respawn failed too, trigger `fail`, section 15; `done` back to `delivered` on trigger `reopen`, section 19), and the dispute decision by level. Table tests per transition and guard, `proptest` over random node
 completions (a plain node never runs before its inputs, an `each` instance never before the input its group comes
 from; a review never delivers with a ready node).
 
@@ -495,9 +495,10 @@ waited 9.3 hours overnight, and the user agreed with the reviewer in 10 of 11 an
 Each `keep` and `cited-accept` writes one `review-unsettled` event before the findings are resolved (a `DecidedFact`:
 review, lead, finding, summary, `fallback` keep or accept, `by` reviewer or cited, `citation`; `waited_min` is 0, and an
 event of an older build without `by` reads as `timeout`). The digest lists them under `Decided for you` for 48 hours:
-the reviewer keeps of one review on one line (`Review 12 of x: findings 30, 31 kept by the reviewer; x fixes them
-(undo: backlog #293)`; nothing undoes a keep until `headwork review reopen` lands), each cited accept on its own
-(`... accepted on x's citation <file:line>; to have it fixed anyway, tell x to fix it`); the older timeout lines read as before. At most four lines are listed, then a count; in the session-start
+the reviewer keeps of one review on one line (`Review 12 of x: findings 30, 31 kept by the reviewer; x fixes them; to
+reverse: headwork review reopen 30 31`), each cited accept on its own (`... accepted on x's citation <file:line>; to reverse:
+headwork review reopen 33`); the older timeout lines read as before. A finding the user reopened (section 19) drops out of
+the list. At most four lines are listed, then a count; in the session-start
 digest they shrink to one count line before any `Needs you` line is cut. Decisions alone make the digest non-empty.
 
 `[reviews] unsettled_timeout_min` and `unsettled_fallback` are still parsed, so old configs load, and ignored.
@@ -533,6 +534,76 @@ resolves both on every tick, whatever `[hooks] enforce` says, as it handles a de
   failing start cancels it.
 
 A review the stage cannot handle records the tick error `review-leftovers:<id>` and is tried again on the next tick.
+
+## 18. Finding history (2026-12-02, #292)
+
+Every change of a finding's resolution is one event `review-finding` on the review's lead task, written by
+`Store::resolve_finding` in the same transaction as the row update, so every caller logs the same way. Data:
+`{review, round, finding, from, to, note, by}`. `from` is the resolution stored before (null on first delivery), `to` the new
+one, `note` the note given with the move (null when none), `by` one of `lead`, `reviewer`, `tick`, `user`
+(`headwork_store::FindingBy`). A write that changes neither the resolution nor the note logs nothing. The callers: delivery
+(`null -> open`, by `reviewer`), the lead's `review_resolve` (by `lead`), the reviewer's verdicts (by `reviewer`) and the tick's
+settling of an old `asking` review (by `tick`); `user` is for the reopen of section 19. Findings older than the change have no
+events; `headwork review show <review> [--json]` says "history starts at <time>" for them.
+
+Disputes per review and round, and how they ended (the first move out of `disputed` after it):
+
+```sql
+SELECT d.review, d.round, count(*) AS disputes,
+       sum(o.to_res = 'dispute-accepted') AS accepted,
+       sum(o.to_res = 'reviewer-kept') AS reviewer_kept,
+       sum(o.to_res = 'cited-accepted') AS cited_accepted,
+       sum(o.to_res = 'open') AS argued_back,
+       sum(o.to_res IS NULL) AS undecided
+FROM (SELECT id, json_extract(data, '$.review') AS review, json_extract(data, '$.round') AS round,
+             json_extract(data, '$.finding') AS finding
+      FROM events WHERE type = 'review-finding' AND json_extract(data, '$.to') = 'disputed') d
+LEFT JOIN (SELECT id, json_extract(data, '$.finding') AS finding, json_extract(data, '$.to') AS to_res
+           FROM events WHERE type = 'review-finding' AND json_extract(data, '$.from') = 'disputed') o
+  ON o.finding = d.finding
+ AND o.id = (SELECT min(e.id) FROM events e WHERE e.type = 'review-finding'
+             AND json_extract(e.data, '$.finding') = d.finding AND json_extract(e.data, '$.from') = 'disputed' AND e.id > d.id)
+GROUP BY d.review, d.round;
+```
+
+The choice of an enum over a free word, and of a new `asks.header` column (migration 0044) instead of `asks.topic`, is in
+`docs/decisions/2026-12-02-finding-history.md`.
+
+## 19. Reopen (2026-12-02, #292)
+
+`headwork review reopen <finding>... [--note N] [--json]` reverses a finding the review decided without the user, in one step,
+for the user or the orchestrator (a lead or reviewer is refused). The moves reuse existing resolutions (no CHECK change):
+
+| From | To | Meaning |
+|---|---|---|
+| `reviewer-kept`, `user-kept` | `user-dropped` | the lead need not fix it |
+| `dispute-accepted`, `cited-accepted` | `user-kept` | the lead fixes it and cannot dispute it again |
+
+Anything else is refused with its reason: an open or fix-rejected finding has nothing to reopen, a fixed or fix-accepted one is
+fixed (a revert is not a reopen), a disputed one waits on a verdict, a user-dropped one is already dropped. Every finding is
+checked first, so one refusal changes nothing. Each move is a `review-finding` event by `user` with the `--note`.
+
+Where the review stands decides the rest:
+
+- **Open** (`requested`, `running`, `delivered`, `rechecking`, `asking`): the resolution changes in place through
+  `resolve_finding`. A delivered review with nothing left for the lead moves to `rechecking` (trigger `resolve`); a
+  `rechecking` review with nothing to verify and a finding for the lead moves to `delivered` (trigger `verdict`). One line is
+  typed into the lead's pane and the reviewer part's pane saying what was reopened or dropped.
+- **Done, the lead live, its pull request not merged, no merge under way**: trigger `reopen`, `done -> delivered`, guarded on
+  `awaiting_lead > 0` (the findings just kept); the review's `finished_at`, `outcome` and `summary` are cleared, so the next
+  finish records them again, and the lead and reviewer panes are told. A drop on a finished review is refused: the fix is in.
+  The lead is live unless it is closing, closed, dropped, merged or failed, and the reviewer part must still be live (a
+  gone reviewer cannot re-check the fix); a merge is under way when the task is on `merge auto` or the user answered one of
+  its asks with a merge (an answer naming `merge`, not `Drop...`) after the review finished; the task must have no other open
+  review, and of several finished reviews of one lead only one reopens (the findings of the others go to the backlog).
+  All findings are checked first; the writes then run in order, a refused move of a done review puts its findings back, and a
+  store failure part way leaves the findings before it reversed.
+- **Pull request merged, task over, merge under way, review cancelled or failed**: accepted to kept still records `user-kept`
+  and files an agent-owned backlog item in the task's project, `Fix review finding N of review R: <summary>`, noted with the
+  finding, the accepted note (the citation) and the lead's dispute note, linked after the reviewed item. A drop is refused.
+
+Table tests: `ReviewTrigger::Reopen` in `crates/core/tests/review.rs` (every state); CLI tests in
+`crates/headwork/tests/review_reopen.rs`. The choice is in `docs/decisions/2026-12-02-review-reopen.md`.
 
 ## Deferred
 

@@ -81,8 +81,9 @@ pub use records::{
 };
 pub use reports::{AddedRule, EVENT_REPORT, NewPr, RecordedPr};
 pub use reviews::{
-    EVENT_REVIEW_QUEUED, EVENT_REVIEW_REQUESTED, EVENT_REVIEW_RESPAWNED, FindingCounts, FindingRow,
-    NewFinding, ReviewError, ReviewRow, ReviewSummary,
+    EVENT_REVIEW_FINDING, EVENT_REVIEW_QUEUED, EVENT_REVIEW_REQUESTED, EVENT_REVIEW_RESPAWNED,
+    FindingBy, FindingCounts, FindingEvent, FindingRow, NewFinding, ReviewError, ReviewRow,
+    ReviewSummary,
 };
 pub use sessions::{EndedSession, Launched, LivePids, Place};
 pub use tick::{
@@ -90,7 +91,8 @@ pub use tick::{
     TopicAsk, WaitingAsk,
 };
 pub use ticket::{
-    ItemAsk, ItemPr, ItemRecap, ItemRef, ItemReport, ItemReview, ItemTaskView, ItemView,
+    DecidedFinding, ItemAsk, ItemPr, ItemRecap, ItemRef, ItemReport, ItemReview, ItemTaskView,
+    ItemView, Reopen,
 };
 pub use usage::{
     ByModel, EVENT_HELPER_SESSION, EVENT_USAGE_ROLLED_UP, FileMark, RoleDelegation, RolledUp,
