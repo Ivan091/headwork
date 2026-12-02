@@ -1372,16 +1372,18 @@ impl Store {
             .transpose()
     }
 
-    /// Whether the user answered one of the task's asks with a merge (`Good, merge...`): the merge may be under way.
+    /// Whether the user answered one of the task's asks with a merge (an answer that names a merge and does not drop it)
+    /// at or after `since`: the merge may be under way. An empty `since` looks at every answer.
     ///
     /// # Errors
     ///
     /// Returns a read error.
-    pub fn merge_answered(&self, task: TaskId) -> Result<bool, StoreError> {
+    pub fn merge_answered(&self, task: TaskId, since: &str) -> Result<bool, StoreError> {
         Ok(self.conn.query_row(
-            "SELECT EXISTS (SELECT 1 FROM events WHERE task_id = ?1 AND type = 'ask-answered'
-                            AND json_extract(data, '$.answer') LIKE 'Good, merge%')",
-            params![task.0],
+            "SELECT EXISTS (SELECT 1 FROM events WHERE task_id = ?1 AND type = 'ask-answered' AND at >= ?2
+                            AND json_extract(data, '$.answer') LIKE '%merge%'
+                            AND json_extract(data, '$.answer') NOT LIKE 'drop%')",
+            params![task.0, since],
             |row| row.get(0),
         )?)
     }
