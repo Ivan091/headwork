@@ -365,17 +365,24 @@ impl Store {
     /// Returns a read error.
     pub fn digest_closed(&self) -> Result<Vec<ClosedFact>, StoreError> {
         let mut statement = self.conn.prepare(
-            "SELECT t.project || '-' || t.slug, e.data FROM events e JOIN tasks t ON t.id = e.task_id
+            "SELECT t.project || '-' || t.slug, e.data, e.id, t.last_report FROM events e JOIN tasks t ON t.id = e.task_id
              WHERE e.type = ?1 AND CAST(strftime('%s', 'now') AS INTEGER) - CAST(strftime('%s', e.at) AS INTEGER) < ?2
              ORDER BY e.id",
         )?;
         let rows = statement.query_map(
             params![EVENT_AUTO_CLOSED, i64::from(CLOSED_FOR_YOU_HOURS) * 3600],
-            |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+            |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, i64>(2)?,
+                    row.get::<_, Option<String>>(3)?,
+                ))
+            },
         )?;
         let mut closed = Vec::new();
         for row in rows {
-            let (task, data) = row?;
+            let (task, data, seq, outcome) = row?;
             let value: serde_json::Value = serde_json::from_str(&data).unwrap_or_default();
             let urls = value
                 .get("prs")
@@ -387,7 +394,12 @@ impl Store {
                         .collect()
                 })
                 .unwrap_or_default();
-            closed.push(ClosedFact { task, urls });
+            closed.push(ClosedFact {
+                task,
+                urls,
+                seq,
+                outcome,
+            });
         }
         Ok(closed)
     }
@@ -401,7 +413,8 @@ impl Store {
     /// Returns a read error.
     pub fn digest_merged(&self) -> Result<Vec<MergedFact>, StoreError> {
         let mut statement = self.conn.prepare(
-            "SELECT t.project || '-' || t.slug, json_extract(e.data, '$.url') FROM events e JOIN tasks t ON t.id = e.task_id
+            "SELECT t.project || '-' || t.slug, json_extract(e.data, '$.url'), e.id, t.last_report
+             FROM events e JOIN tasks t ON t.id = e.task_id
              WHERE e.type = ?1 AND json_valid(e.data) AND json_extract(e.data, '$.merge') = 'auto'
                AND json_extract(e.data, '$.to') = 'merged' AND json_type(e.data, '$.url') = 'text'
                AND CAST(strftime('%s', 'now') AS INTEGER) - CAST(strftime('%s', e.at) AS INTEGER) < ?2
@@ -409,16 +422,28 @@ impl Store {
         )?;
         let rows = statement.query_map(
             params![EVENT_PR_STATE, i64::from(MERGED_FOR_YOU_HOURS) * 3600],
-            |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+            |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, i64>(2)?,
+                    row.get::<_, Option<String>>(3)?,
+                ))
+            },
         )?;
         let mut merged: Vec<MergedFact> = Vec::new();
         for row in rows {
-            let (task, url) = row?;
+            let (task, url, seq, outcome) = row?;
             match merged.iter_mut().find(|fact| fact.task == task) {
-                Some(fact) => fact.urls.push(url),
+                Some(fact) => {
+                    fact.urls.push(url);
+                    fact.seq = seq;
+                }
                 None => merged.push(MergedFact {
                     task,
                     urls: vec![url],
+                    seq,
+                    outcome,
                 }),
             }
         }

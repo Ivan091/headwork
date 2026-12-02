@@ -245,6 +245,7 @@ fn closed_for_you_lists_auto_closes_with_their_urls_and_survives_bad_data() {
         ["me-sim-one", "me-sim-two", "me-sim-three"],
         "oldest first"
     );
+    assert!(closed[0].seq < closed[1].seq, "the event ids order them");
     assert!(closed[1].urls.is_empty(), "a missing prs field");
     assert!(closed[2].urls.is_empty(), "a null payload");
 }

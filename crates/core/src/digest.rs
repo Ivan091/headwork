@@ -23,6 +23,9 @@ pub const DECIDED_HEADER: &str = "Decided for you";
 /// The most decisions the digest lists; the rest are counted.
 pub const MAX_DECIDED: usize = 4;
 
+/// The most tasks the `merged for you` headline lists before it counts the rest.
+pub const MAX_MERGED: usize = 8;
+
 /// The heading over the results staged overnight that wait for the user's review.
 pub const MORNING_HEADER: &str = "Morning review";
 
@@ -114,6 +117,10 @@ pub struct ClosedFact {
     pub task: String,
     /// Its pull requests.
     pub urls: Vec<String>,
+    /// The id of the event that recorded the close; a larger one is newer.
+    pub seq: i64,
+    /// The task's last report, the outcome the line shows.
+    pub outcome: Option<String>,
 }
 
 /// A task that merges its own pull requests (`merge: auto`) and had some merged.
@@ -123,6 +130,10 @@ pub struct MergedFact {
     pub task: String,
     /// Its merged pull requests, in the order they merged.
     pub urls: Vec<String>,
+    /// The id of the newest merge event; a larger one is newer.
+    pub seq: i64,
+    /// The task's last report, the outcome the line shows.
+    pub outcome: Option<String>,
 }
 
 /// A tick finding that stands.
@@ -609,13 +620,7 @@ pub fn build(facts: &Facts) -> Digest {
             ),
         )
     }));
-    lines.extend(
-        facts
-            .merged
-            .iter()
-            .map(|merged| format!("merged for you {}: {}", merged.task, merged.urls.join(" "))),
-    );
-    lines.extend(facts.closed.iter().map(closed_line));
+    lines.extend(merged_lines(&facts.merged, &facts.closed));
     lines.extend(
         facts
             .refined
@@ -649,13 +654,57 @@ pub fn build(facts: &Facts) -> Digest {
     digest
 }
 
-fn closed_line(closed: &ClosedFact) -> String {
-    let urls = if closed.urls.is_empty() {
-        "no pull request".to_owned()
-    } else {
-        closed.urls.join(" ")
-    };
-    format!("closed for you {}: {urls}", closed.task)
+/// The headline: one `merged for you <task>: <urls> - <outcome>` line per task that merged or closed without the user,
+/// newest first, at most [`MAX_MERGED`] and a count for the rest.
+fn merged_lines(merged: &[MergedFact], closed: &[ClosedFact]) -> Vec<String> {
+    let mut tasks: Vec<(i64, &str, Vec<&str>, Option<&str>)> = Vec::new();
+    let facts = merged
+        .iter()
+        .map(|fact| (&fact.task, &fact.urls, fact.seq, &fact.outcome))
+        .chain(
+            closed
+                .iter()
+                .map(|fact| (&fact.task, &fact.urls, fact.seq, &fact.outcome)),
+        );
+    for (task, urls, seq, outcome) in facts {
+        let at = tasks
+            .iter()
+            .position(|known| known.1 == task)
+            .unwrap_or_else(|| {
+                tasks.push((seq, task, Vec::new(), None));
+                tasks.len() - 1
+            });
+        let entry = &mut tasks[at];
+        entry.0 = entry.0.max(seq);
+        for url in urls {
+            if !entry.2.contains(&url.as_str()) {
+                entry.2.push(url);
+            }
+        }
+        entry.3 = entry.3.or(outcome.as_deref());
+    }
+    tasks.sort_by_key(|entry| std::cmp::Reverse(entry.0));
+    let rest = tasks.len().saturating_sub(MAX_MERGED);
+    let mut lines: Vec<String> = tasks
+        .into_iter()
+        .take(MAX_MERGED)
+        .map(|(_, task, urls, outcome)| {
+            let links = if urls.is_empty() {
+                "no pull request".to_owned()
+            } else {
+                urls.join(" ")
+            };
+            let outcome = outcome
+                .map(str::trim)
+                .filter(|text| !text.is_empty())
+                .map_or_else(|| "no report".to_owned(), |text| shorten(text, TEXT_LIMIT));
+            format!("merged for you {task}: {links} - {outcome}")
+        })
+        .collect();
+    if rest > 0 {
+        lines.push(format!("... and {rest} more merged for you: headwork log"));
+    }
+    lines
 }
 
 fn decided_lines(decided: &[DecidedFact]) -> Vec<String> {
@@ -1218,25 +1267,60 @@ mod tests {
         );
     }
 
+    fn closed(task: &str, urls: &[&str], seq: i64, outcome: Option<&str>) -> ClosedFact {
+        ClosedFact {
+            task: task.into(),
+            urls: urls.iter().map(|url| (*url).to_owned()).collect(),
+            seq,
+            outcome: outcome.map(str::to_owned),
+        }
+    }
+
+    fn merged(task: &str, urls: &[&str], seq: i64, outcome: Option<&str>) -> MergedFact {
+        MergedFact {
+            task: task.into(),
+            urls: urls.iter().map(|url| (*url).to_owned()).collect(),
+            seq,
+            outcome: outcome.map(str::to_owned),
+        }
+    }
+
     #[test]
-    fn refined_items_show_after_the_closed_tasks() {
+    fn refined_items_show_after_the_merged_for_you_lines() {
         let mut facts = facts();
-        facts.closed = vec![ClosedFact {
-            task: "demo-a".into(),
-            urls: Vec::new(),
-        }];
+        facts.closed = vec![closed("demo-a", &[], 1, None)];
         facts.refined = vec!["#152: not before 2026-11-30 (date in its text)".into()];
         assert_eq!(
             build(&facts).lines,
             [
-                "closed for you demo-a: no pull request",
+                "merged for you demo-a: no pull request - no report",
                 "refined for you #152: not before 2026-11-30 (date in its text)",
             ]
         );
     }
 
     #[test]
-    fn closed_tasks_and_a_merged_idle_finding_show_at_once() {
+    fn a_merged_for_you_line_has_the_pull_request_link_and_a_one_line_outcome() {
+        let mut facts = facts();
+        facts.merged = vec![merged(
+            "demo-m",
+            &["https://example.test/pull/2", "https://example.test/pull/3"],
+            5,
+            Some(
+                "added the digest headline
+second line",
+            ),
+        )];
+        assert_eq!(
+            build(&facts).lines,
+            [
+                "merged for you demo-m: https://example.test/pull/2 https://example.test/pull/3 - added the digest headline..."
+            ]
+        );
+    }
+
+    #[test]
+    fn merged_and_closed_tasks_share_one_list_newest_first_without_a_second_closed_line() {
         let mut facts = facts();
         facts.findings = vec![FindingFact {
             kind: "merged-idle".into(),
@@ -1244,49 +1328,70 @@ mod tests {
             open_s: 60,
             why: None,
         }];
+        facts.merged = vec![
+            merged(
+                "demo-m",
+                &["https://example.test/pull/2"],
+                3,
+                Some("fixed it"),
+            ),
+            merged("demo-both", &["https://example.test/pull/4"], 4, None),
+        ];
         facts.closed = vec![
-            ClosedFact {
-                task: "demo-a".into(),
-                urls: vec!["https://example.test/pull/1".into()],
-            },
-            ClosedFact {
-                task: "demo-b".into(),
-                urls: Vec::new(),
-            },
+            closed(
+                "demo-a",
+                &["https://example.test/pull/1"],
+                9,
+                Some("shipped"),
+            ),
+            closed(
+                "demo-both",
+                &["https://example.test/pull/4", "https://example.test/pull/5"],
+                8,
+                Some("both"),
+            ),
         ];
         facts.backlog_items = vec![item(1, "Review the draft", BacklogOwner::User)];
+        let lines = build(&facts).lines;
         assert_eq!(
-            build(&facts).lines,
+            lines,
             [
                 "finding merged-idle demo-fix (open 1m)",
                 "[Backlog] backlog #1: Review the draft",
-                "closed for you demo-a: https://example.test/pull/1",
-                "closed for you demo-b: no pull request",
+                "merged for you demo-a: https://example.test/pull/1 - shipped",
+                "merged for you demo-both: https://example.test/pull/4 https://example.test/pull/5 - both",
+                "merged for you demo-m: https://example.test/pull/2 - fixed it",
             ],
-            "closed lines come last"
+            "one line per task, newest first, no closed lines"
+        );
+        assert!(
+            lines.iter().all(|line| !line.contains("closed for you")),
+            "no closed for you"
         );
     }
 
     #[test]
-    fn merged_tasks_show_right_before_the_closed_ones() {
+    fn more_than_eight_merged_tasks_show_eight_and_a_count() {
         let mut facts = facts();
-        facts.merged = vec![MergedFact {
-            task: "demo-m".into(),
-            urls: vec![
-                "https://example.test/pull/2".into(),
-                "https://example.test/pull/3".into(),
-            ],
-        }];
-        facts.closed = vec![ClosedFact {
-            task: "demo-a".into(),
-            urls: Vec::new(),
-        }];
+        facts.merged = (1..=11)
+            .map(|id| merged(&format!("demo-{id}"), &[], id, Some("ok")))
+            .collect();
+        let lines = build(&facts).lines;
+        assert!(
+            lines[0].starts_with("merged for you demo-11:"),
+            "newest first: {lines:?}"
+        );
         assert_eq!(
-            build(&facts).lines,
-            [
-                "merged for you demo-m: https://example.test/pull/2 https://example.test/pull/3",
-                "closed for you demo-a: no pull request",
-            ]
+            lines
+                .iter()
+                .filter(|line| line.starts_with("merged for you"))
+                .count(),
+            MAX_MERGED,
+            "eight lines"
+        );
+        assert!(
+            lines.contains(&"... and 3 more merged for you: headwork log".to_owned()),
+            "{lines:?}"
         );
     }
 

@@ -10,7 +10,7 @@ weeks (18.5 h of them overnight) and me-sim tasks left alive for days after thei
   live part or open review. A `keep` task is never clean. Otherwise the go stays missing and `done` is refused with
   `lead-close-unasked`, so the lead asks as with `confirm`. A brief that wants a question anyway spawns with `close: confirm`.
 - Both closing paths take it: the lead's `done` and the tick's merged-grace close. Each logs `auto-closed` with the pull request
-  URLs (`ops::close::note_auto_close`), which the digest lists as `closed for you <task>: <urls>` for 24 h
+  URLs (`ops::close::note_auto_close`), which the digest lists in its `merged for you` headline for 24 h
   (`CLOSED_FOR_YOU_HOURS`).
 - The tick's `merged_idle` stage raises the standing finding `merged-idle:<task>` for a task still `merged` after `[watch]
   merged_idle_min` (60) minutes, with the reasons in its detail; the digest shows it at once.

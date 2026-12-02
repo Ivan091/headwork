@@ -2884,7 +2884,7 @@ fn a_clean_lead_closes_without_the_users_go_and_the_digest_says_so() {
         digest
             .lines
             .iter()
-            .any(|line| line.starts_with("closed for you demo-sand: ") && line.contains(PR_URL)),
+            .any(|line| line.starts_with("merged for you demo-sand: ") && line.contains(PR_URL)),
         "{digest:?}"
     );
 }

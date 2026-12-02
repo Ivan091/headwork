@@ -208,12 +208,13 @@ when nothing waits. In order:
 5. `finding <kind> <task> (open 5h)`: standing tick findings older than `[digest] finding_hours` (default 3), except
    pending notes. Gate findings and `merged-idle` show at once.
 6. `backlog #<id>: <text>`: the other open items of owner `user`.
-7. `merged for you <task>: <urls>`: pull requests that merged while their task was on `merge: auto`, for 24 h after the
-   merge (`docs/decisions/2026-12-01-merge-auto-flag.md`); the mode is the one the merged `pr-state` event recorded.
-8. `closed for you <task>: <urls>`: tasks that closed without the user's go because they were clean (close mode
-   `auto-when-clean`, `docs/leads.md`), for 24 h after the close; last, so they never push a waiting line out.
-7. `closed for you <task>: <urls>`: tasks that closed without the user's go because they were clean (close mode
-   `auto-when-clean`, `docs/leads.md`), for 24 h after the close.
+7. `merged for you <task>: <urls> - <outcome>`: the headline of what happened without the user. One line per task whose pull
+   requests merged while it was on `merge: auto`, or that closed without the user's go because it was clean (close mode
+   `auto-when-clean`, `docs/leads.md`), for 24 h after the merge or close, newest first; a task in both sources has one line
+   with all its pull requests. The outcome is the task's last report (its `done` summary), cut to its first line and 80
+   characters, or `no report`; a close without a pull request says `no pull request`. More than 8 tasks show 8 and
+   `... and N more merged for you: headwork log`. There is no separate `closed for you` line any more. The mode is the one
+   the merged `pr-state` event recorded (`docs/decisions/2026-12-01-merge-auto-flag.md`).
 8. `refined for you #<id>: <what changed>`: the changes `backlog refine --apply` made in the last 24 h (section 20); undo one
    with `backlog unblock` or `backlog edit`. Lines 7 and 8 come last, so they never push a waiting line out, and count toward
    the cap like any other line.
