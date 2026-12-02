@@ -61,6 +61,10 @@ pub const CLOSING_HEADING: &str = "## Closing yourself";
 /// The heading of `worker.md`'s section for a plain worker that leads by convention; a lead and a part leave it out.
 pub const PLAIN_LEAD_HEADING: &str = "## When your brief makes you a lead";
 
+/// The heading of `lead.md`'s section on parts: the only part of it an explore lead gets, whose `explorer.md` covers
+/// the rest; a review lead gets none of `lead.md`.
+pub const PARTS_HEADING: &str = "## Parts";
+
 /// The heading of `lead.md`'s section that has a lead ask the user before it closes; left out when
 /// `[leads] ask_before_close` is off, for a `silent` task and for a keep task.
 pub const ASK_BEFORE_CLOSE_HEADING: &str = "## Ask before you close";
@@ -80,6 +84,18 @@ pub const MANAGED_FILE: &str = ".managed";
 
 /// The most `additionalContext` a hook may return before Claude moves it to a file.
 pub const CONTEXT_LIMIT: usize = 10_000;
+
+/// The most the built-in rules of any role may render to: three quarters of [`CONTEXT_LIMIT`], leaving room for the
+/// digest, a project's file and the rules added with `rule_add`.
+///
+/// The hook tests render every built-in role and task shape against it, so built-in rules that outgrow it fail the
+/// gate instead of reaching a session as a pointer to the files.
+pub const RULES_BUDGET: usize = CONTEXT_LIMIT / 4 * 3;
+
+const _: () = assert!(
+    ORCHESTRATOR_RULES.len() <= RULES_BUDGET,
+    "the built-in orchestrator rules outgrew RULES_BUDGET"
+);
 
 /// The rules files as read, with a hash of all of them.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -375,7 +391,11 @@ impl RuleFiles {
                     worker = without_section(&worker, MERGE_WHEN_CLEAN_HEADING);
                 }
                 parts.push(worker);
-                if shape.is_lead() {
+                let kind = card.map(|card| card.task.kind.as_str());
+                if shape.is_lead() && kind == Some(EXPLORE_KIND) {
+                    parts.push(section(&self.lead, PARTS_HEADING));
+                }
+                if shape.is_lead() && kind != Some(REVIEW_KIND) && kind != Some(EXPLORE_KIND) {
                     let mut lead = self.lead.clone();
                     if keep || !clean {
                         lead = without_section(&lead, CLOSE_WHEN_CLEAN_HEADING);

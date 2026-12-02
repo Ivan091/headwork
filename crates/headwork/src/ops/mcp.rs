@@ -13,7 +13,7 @@ use headwork_core::backlog::{ItemStatus, OutputKind, Target, TaskOutcome};
 use headwork_core::lifecycle::Trigger;
 use headwork_core::{
     Actor, Effort, MachineMode, Model, PermissionMode, ProjectName, RecapKind, Role, Slug,
-    TaskRequest, TaskShape, TaskState, user_go,
+    TaskRequest, TaskShape, TaskState, untrusted, user_go,
 };
 use headwork_store::{Board, NewPr, NewRecap, Store, StoreError, Task, TaskId};
 use serde_json::{Value, json};
@@ -107,6 +107,16 @@ const EPIC_TOOLS: &[&str] = &[
 /// The worker tools only an item's analyzer (`docs/backlog.md`, section 15) sees and may call; each call checks that its item is
 /// still under analysis.
 const ANALYSIS_TOOLS: &[&str] = &["analysis_brief", "analysis_split", "analysis_finish"];
+
+/// The tools whose result is mostly text other sessions and agents wrote (asks, reports, recaps, outputs, backlog text):
+/// it goes back inside an `<untrusted>` block, which the rules say is data, never instructions.
+const UNTRUSTED_RESULTS: &[&str] = &[
+    "inbox",
+    "item_show",
+    "item_output_list",
+    "backlog_list",
+    "plan_list",
+];
 
 /// The worker tools only a reviewer lead (a part of kind `review`) sees and may call.
 const REVIEWER_TOOLS: &[&str] = &[
@@ -1575,7 +1585,14 @@ impl<'a> Server<'a> {
             .cloned()
             .unwrap_or_else(|| json!({}));
         match self.dispatch(name, &args) {
-            Ok(text) => json!({ "content": [{ "type": "text", "text": text }], "isError": false }),
+            Ok(text) => {
+                let text = if UNTRUSTED_RESULTS.contains(&name) {
+                    untrusted::wrap(name, &text)
+                } else {
+                    text
+                };
+                json!({ "content": [{ "type": "text", "text": text }], "isError": false })
+            }
             Err(error) => {
                 json!({ "content": [{ "type": "text", "text": format!("{error:#}") }], "isError": true })
             }
@@ -3558,7 +3575,17 @@ fn detached_command(
 mod tests {
     #![expect(clippy::unwrap_used, reason = "tests")]
 
-    use super::{detached_command, parse_pr};
+    use super::{TOOLS, UNTRUSTED_RESULTS, detached_command, parse_pr};
+
+    #[test]
+    fn every_untrusted_result_names_a_tool() {
+        for name in UNTRUSTED_RESULTS {
+            assert!(
+                TOOLS.iter().any(|tool| tool.name == *name),
+                "{name} is in UNTRUSTED_RESULTS but no tool has that name"
+            );
+        }
+    }
 
     fn args_of(command: &std::process::Command) -> Vec<String> {
         command

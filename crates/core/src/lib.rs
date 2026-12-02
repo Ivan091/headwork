@@ -28,6 +28,7 @@ pub mod removal;
 pub mod review;
 pub mod slots;
 pub mod stuck;
+pub mod untrusted;
 pub mod update;
 pub mod usage;
 pub mod user_go;

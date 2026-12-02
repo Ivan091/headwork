@@ -1937,7 +1937,7 @@ impl<'b> Run<'_, 'b> {
                             "on you: {}. Fix each (a kept one may not be disputed again) and answer with `review_resolve`."
                         ),
                         settled.review.id,
-                        list.join(", ")
+                        headwork_core::untrusted::wrap_inline("review findings", &list.join(", "))
                     ),
                 );
             }
