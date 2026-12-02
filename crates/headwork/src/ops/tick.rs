@@ -256,6 +256,7 @@ pub fn tick(store: &mut Store, tick_env: &TickEnv<'_>) -> Result<TickReport> {
     run.stage("epics", Run::epics)?;
     run.stage("night", Run::night)?;
     run.stage("store_backup", Run::store_backup)?;
+    run.stage("refine", Run::refine)?;
     run.stage("digest", Run::digest)?;
     run.stage("push_outbox", Run::push_outbox)?;
     run.stage("usage", Run::usage)?;
@@ -793,6 +794,13 @@ impl<'b> Run<'_, 'b> {
             super::store_backup::now_ms(),
         )?;
         Ok(())
+    }
+
+    /// Applies the safe findings of `backlog refine` once a day, from the digest hour on (`[backlog] refine`,
+    /// `docs/backlog.md`, section 20), so the digest that follows lists them as refined for the user.
+    fn refine(&mut self) -> Result<()> {
+        let env = self.env();
+        super::refine::daily(self.store, env).map(drop)
     }
 
     /// Pushes the "Needs you" digest once a day (`docs/backlog.md`) through the host notification the findings use. A host
