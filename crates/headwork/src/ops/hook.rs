@@ -442,8 +442,19 @@ fn pre_compact(store: &mut Store, call: &Call<'_>) -> Result<HookReply> {
     Ok(HookReply::default())
 }
 
-/// Appends the session's newest `compact` recap to the start context of a compacted session, cut at a line to stay
-/// within [`rules::CONTEXT_LIMIT`]. A store failure is noted and never fails the hook.
+/// The event that records a compacted session's start had no room for its `compact` recap, with the recap's id.
+pub const EVENT_COMPACTION_DEFERRED: &str = "compaction-deferred";
+
+/// The event that records a deferred `compact` recap was handed over with the next prompt, with the recap's id.
+pub const EVENT_COMPACTION_DELIVERED: &str = "compaction-delivered";
+
+/// The event a finished subagent logs when it broke a rule its start could not see; never counted as a deny.
+pub const EVENT_SUBAGENT_RULE: &str = "subagent-rule";
+
+/// Appends the session's newest `compact` recap to the start context of a compacted session when the whole of it fits
+/// within [`rules::CONTEXT_LIMIT`]. Otherwise, as for the orchestrator, whose rules and digest fill that limit, it logs
+/// [`EVENT_COMPACTION_DEFERRED`], says so in one line, and [`compaction_after_prompt`] hands the recap over with the
+/// next prompt. A store failure is noted and never fails the hook.
 fn compaction_section(store: &Store, call: &Call<'_>, text: &mut String) {
     let recap = match store.latest_session_recap_of_kind(&call.session.id, RecapKind::Compact) {
         Ok(Some(recap)) => recap,
@@ -457,23 +468,75 @@ fn compaction_section(store: &Store, call: &Call<'_>, text: &mut String) {
             return;
         }
     };
-    let head = format!(
-        "\n## Before the compaction\n\nheadwork stored these facts at {}, just before your context was compacted:\n\n",
-        recap.created_at
-    );
-    let room = rules::CONTEXT_LIMIT.saturating_sub(text.len() + head.len());
-    if room < COMPACTION_ROOM_MIN {
+    let whole = format!("{}{}", compaction_head(&recap.created_at), recap.body);
+    if text.len() + whole.len() <= rules::CONTEXT_LIMIT {
+        text.push_str(&whole);
         return;
     }
-    text.push_str(&head);
-    text.push_str(&cut_at_line(&recap.body, room));
+    let deferred = store.append_event(
+        Actor::Hook,
+        call.session.task_id,
+        Some(&call.session.id),
+        EVENT_COMPACTION_DEFERRED,
+        &json!({ "recap": recap.id, "room": rules::CONTEXT_LIMIT.saturating_sub(text.len()) }),
+    );
+    if let Err(error) = deferred {
+        drop(note(
+            store,
+            call,
+            &json!({ "compaction-section": error.to_string() }),
+        ));
+        return;
+    }
+    if text.len() + COMPACTION_LATER.len() <= rules::CONTEXT_LIMIT {
+        text.push_str(COMPACTION_LATER);
+    }
 }
 
-/// The fewest characters left under the context limit worth spending on the compaction facts.
-const COMPACTION_ROOM_MIN: usize = 200;
+/// The deferred `compact` recap for the first prompt after a compacted start that had no room for it, once, cut at a
+/// line to fit within [`rules::CONTEXT_LIMIT`] next to `room_used` characters; empty otherwise.
+fn compaction_after_prompt(store: &Store, call: &Call<'_>, room_used: usize) -> Result<String> {
+    let recap_of = |kind: &str| -> Result<Option<i64>> {
+        Ok(store
+            .session_event(&call.session.id, kind)?
+            .and_then(|data| data.get("recap").and_then(Value::as_i64)))
+    };
+    let Some(deferred) = recap_of(EVENT_COMPACTION_DEFERRED)? else {
+        return Ok(String::new());
+    };
+    if recap_of(EVENT_COMPACTION_DELIVERED)? == Some(deferred) {
+        return Ok(String::new());
+    }
+    let Some(recap) = store
+        .latest_session_recap_of_kind(&call.session.id, RecapKind::Compact)?
+        .filter(|recap| recap.id == deferred)
+    else {
+        return Ok(String::new());
+    };
+    store.append_event(
+        Actor::Hook,
+        call.session.task_id,
+        Some(&call.session.id),
+        EVENT_COMPACTION_DELIVERED,
+        &json!({ "recap": recap.id }),
+    )?;
+    let head = compaction_head(&recap.created_at);
+    let room = rules::CONTEXT_LIMIT.saturating_sub(room_used + head.len());
+    Ok(format!("{head}{}", cut_at_line(&recap.body, room)))
+}
 
-/// The marker that ends a text [`cut_at_line`] shortened.
-const CUT_MARK: &str = "- (cut to fit the start context)\n";
+fn compaction_head(created_at: &str) -> String {
+    format!(
+        "\n## Before the compaction\n\nheadwork stored these facts at {created_at}, just before your context was compacted:\n\n"
+    )
+}
+
+/// The line a compacted start gets in place of a recap it has no room for.
+const COMPACTION_LATER: &str =
+    "\nheadwork: the facts it stored just before the compaction come with your next prompt.\n";
+
+/// The marker that ends a compact recap cut to fit the context a hook may inject.
+pub const CUT_MARK: &str = "- (cut to fit the context a hook may inject)\n";
 
 /// `body` whole when it fits in `room` bytes, else its leading whole lines and [`CUT_MARK`] within `room`.
 fn cut_at_line(body: &str, room: usize) -> String {
@@ -492,19 +555,40 @@ fn cut_at_line(body: &str, room: usize) -> String {
     kept
 }
 
-/// Checks the subagent that finished against the rule its start could not see: the model it really ran on, read from
-/// its transcript, needs an `Opus because:` line in its prompt when it is Opus (`subagent-opus`), as when the `Agent`
-/// call named no model and the subagent took Opus from its definition or the session. The subagent is over, so the
-/// finding is always logged as `would-deny` with `after` set, never refused. A failure is noted and never fails the hook.
+/// Checks the subagent that finished against the rules its start could not see: the model it really ran on, read from
+/// its transcript, needs an `Opus because:` line in its prompt when it is Opus (`subagent-opus`), and Fable needs the
+/// user's approval (`worker-fable`), as when the `Agent` call named no model and the subagent took one from its
+/// definition or the session. A subagent of a workflow (its transcript sits under `subagents/workflows/`) keeps the
+/// `Workflow` exemption. The subagent is over, so a finding is logged as [`EVENT_SUBAGENT_RULE`], never refused and
+/// never counted with the denies of `shadow-report`. A failure is noted and never fails the hook.
 fn subagent_stop(store: &Store, call: &Call<'_>) -> Result<HookReply> {
+    if let Err(error) = check_subagent(store, call) {
+        note(
+            store,
+            call,
+            &json!({ "subagent-stop": format!("{error:#}") }),
+        )?;
+    }
+    Ok(HookReply::default())
+}
+
+fn check_subagent(store: &Store, call: &Call<'_>) -> Result<()> {
     let Some(path) = call.text("agent_transcript_path").map(PathBuf::from) else {
-        return Ok(HookReply::default());
+        return Ok(());
     };
     let Some(started) = subagent_start(&path) else {
-        return Ok(HookReply::default());
+        return Ok(());
     };
     let Some(model) = started.model.as_deref() else {
-        return Ok(HookReply::default());
+        return Ok(());
+    };
+    let tool = if path
+        .components()
+        .any(|part| part.as_os_str() == "workflows")
+    {
+        "Workflow"
+    } else {
+        "Agent"
     };
     let scope = scope_for(
         store,
@@ -517,47 +601,44 @@ fn subagent_stop(store: &Store, call: &Call<'_>) -> Result<HookReply> {
     let decision = check_tool(
         &scope,
         &ToolCall::Agent {
-            tool: "Agent",
+            tool,
             model: Some(model),
             reason: has_opus_reason(&started.prompt),
         },
     );
     let Some(verdict) = decision.verdict() else {
-        return Ok(HookReply::default());
+        return Ok(());
     };
     store.append_event(
         Actor::Hook,
         call.session.task_id,
         Some(&call.session.id),
-        EVENT_WOULD_DENY,
+        EVENT_SUBAGENT_RULE,
         &json!({
             "hook": HookEvent::SubagentStop.claude_name(),
-            "tool": "Agent",
+            "tool": tool,
             "rule": verdict.rule,
             "reason": verdict.reason,
-            "input": model,
-            "cwd": call.cwd(),
-            "after": true,
+            "model": model,
             "agent_id": call.text("agent_id"),
             "agent_type": call.text("agent_type"),
         }),
     )?;
-    Ok(HookReply::default())
+    Ok(())
 }
 
 /// How a subagent started, from the head of its transcript.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct SubagentStart {
+struct SubagentStart {
     /// The text of its first user message: the prompt it was given.
-    pub prompt: String,
-    /// The model of its first assistant message.
-    pub model: Option<String>,
+    prompt: String,
+    /// The model of its first assistant message that names a real one.
+    model: Option<String>,
 }
 
 /// Reads [`SubagentStart`] from the first lines of a subagent's transcript; `None` when the file cannot be read or holds
 /// no user message.
-#[must_use]
-pub fn subagent_start(path: &Path) -> Option<SubagentStart> {
+fn subagent_start(path: &Path) -> Option<SubagentStart> {
     const HEAD: usize = 200;
     let file = std::fs::File::open(path).ok()?;
     let mut prompt = None;
@@ -746,6 +827,8 @@ fn prompt(store: &mut Store, call: &Call<'_>) -> Result<HookReply> {
     } else if !text.starts_with("<cross-session-message") && !notification {
         waiting.push_str(&context_nudge(store, call)?);
     }
+    let compaction = compaction_after_prompt(store, call, waiting.len())?;
+    waiting.push_str(&compaction);
     let files = rules::current(store, call.env.home, call.env.config, call.env.host)?;
     let version = store.observe_rules(files.hash(), Actor::Hook)?;
     if call.session.rules_seen >= version {
