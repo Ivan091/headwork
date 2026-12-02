@@ -495,9 +495,10 @@ waited 9.3 hours overnight, and the user agreed with the reviewer in 10 of 11 an
 Each `keep` and `cited-accept` writes one `review-unsettled` event before the findings are resolved (a `DecidedFact`:
 review, lead, finding, summary, `fallback` keep or accept, `by` reviewer or cited, `citation`; `waited_min` is 0, and an
 event of an older build without `by` reads as `timeout`). The digest lists them under `Decided for you` for 48 hours:
-the reviewer keeps of one review on one line (`Review 12 of x: findings 30, 31 kept by the reviewer; x fixes them
-(undo: backlog #293)`; nothing undoes a keep until `headwork review reopen` lands), each cited accept on its own
-(`... accepted on x's citation <file:line>; to have it fixed anyway, tell x to fix it`); the older timeout lines read as before. At most four lines are listed, then a count; in the session-start
+the reviewer keeps of one review on one line (`Review 12 of x: findings 30, 31 kept by the reviewer; x fixes them; to
+reverse: headwork review reopen 30 31`), each cited accept on its own (`... accepted on x's citation <file:line>; to reverse:
+headwork review reopen 33`); the older timeout lines read as before. A finding the user reopened (section 19) drops out of
+the list. At most four lines are listed, then a count; in the session-start
 digest they shrink to one count line before any `Needs you` line is cut. Decisions alone make the digest non-empty.
 
 `[reviews] unsettled_timeout_min` and `unsettled_fallback` are still parsed, so old configs load, and ignored.
@@ -542,7 +543,7 @@ Every change of a finding's resolution is one event `review-finding` on the revi
 one, `note` the note given with the move (null when none), `by` one of `lead`, `reviewer`, `tick`, `user`
 (`headwork_store::FindingBy`). A write that changes neither the resolution nor the note logs nothing. The callers: delivery
 (`null -> open`, by `reviewer`), the lead's `review_resolve` (by `lead`), the reviewer's verdicts (by `reviewer`) and the tick's
-settling of an old `asking` review (by `tick`); `user` is for the reopen of part 2. Findings older than the change have no
+settling of an old `asking` review (by `tick`); `user` is for the reopen of section 19. Findings older than the change have no
 events; `headwork review show <review> [--json]` says "history starts at <time>" for them.
 
 Disputes per review and round, and how they ended (the first move out of `disputed` after it):
@@ -567,6 +568,38 @@ GROUP BY d.review, d.round;
 
 The choice of an enum over a free word, and of a new `asks.header` column (migration 0044) instead of `asks.topic`, is in
 `docs/decisions/2026-12-02-finding-history.md`.
+
+## 19. Reopen (2026-12-02, #292)
+
+`headwork review reopen <finding>... [--note N] [--json]` reverses a finding the review decided without the user, in one step,
+for the user or the orchestrator (a lead or reviewer is refused). The moves reuse existing resolutions (no CHECK change):
+
+| From | To | Meaning |
+|---|---|---|
+| `reviewer-kept`, `user-kept` | `user-dropped` | the lead need not fix it |
+| `dispute-accepted`, `cited-accepted` | `user-kept` | the lead fixes it and cannot dispute it again |
+
+Anything else is refused with its reason: an open or fix-rejected finding has nothing to reopen, a fixed or fix-accepted one is
+fixed (a revert is not a reopen), a disputed one waits on a verdict, a user-dropped one is already dropped. Every finding is
+checked first, so one refusal changes nothing. Each move is a `review-finding` event by `user` with the `--note`.
+
+Where the review stands decides the rest:
+
+- **Open** (`requested`, `running`, `delivered`, `rechecking`, `asking`): the resolution changes in place through
+  `resolve_finding`. A delivered review with nothing left for the lead moves to `rechecking` (trigger `resolve`); a
+  `rechecking` review with nothing to verify and a finding for the lead moves to `delivered` (trigger `verdict`). One line is
+  typed into the lead's pane and the reviewer part's pane saying what was reopened or dropped.
+- **Done, the lead live, its pull request not merged, no merge under way**: trigger `reopen`, `done -> delivered`, guarded on
+  `awaiting_lead > 0` (the findings just kept); the review's `finished_at`, `outcome` and `summary` are cleared, so the next
+  finish records them again, and the lead and reviewer panes are told. A drop on a finished review is refused: the fix is in.
+  The lead is live unless it is closing, closed, dropped, merged or failed; a merge is under way when the task is on
+  `merge auto` or the user answered one of its asks `Good, merge...`; the task must have no other open review.
+- **Pull request merged, task over, merge under way, review cancelled or failed**: accepted to kept still records `user-kept`
+  and files an agent-owned backlog item in the task's project, `Fix review finding N of review R: <summary>`, noted with the
+  finding, the accepted note (the citation) and the lead's dispute note, linked after the reviewed item. A drop is refused.
+
+Table tests: `ReviewTrigger::Reopen` in `crates/core/tests/review.rs` (every state); CLI tests in
+`crates/headwork/tests/review_reopen.rs`. The choice is in `docs/decisions/2026-12-02-review-reopen.md`.
 
 ## Deferred
 

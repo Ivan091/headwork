@@ -573,6 +573,18 @@ enum ReviewAction {
         #[arg(long)]
         json: bool,
     },
+    /// Reverse findings decided without you: a kept finding is dropped, an accepted dispute is kept and must be fixed.
+    Reopen {
+        /// The findings' numbers (see `review show`).
+        #[arg(required = true)]
+        findings: Vec<i64>,
+        /// Why; stored on the history of each finding.
+        #[arg(long)]
+        note: Option<String>,
+        /// Print as JSON.
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 /// What `leftovers` does besides listing.
@@ -1602,6 +1614,14 @@ fn run(cli: Cli, out: &mut impl Write) -> Result<ExitCode> {
             headwork::ops::review_show::show(&store, review, json, out)?;
             Ok(ExitCode::SUCCESS)
         }
+        Command::Review {
+            action:
+                ReviewAction::Reopen {
+                    findings,
+                    note,
+                    json,
+                },
+        } => reopen_command(&mut store, &ctx, &findings, note.as_deref(), json, out),
         Command::Recap { name } => recap_command(&store, ctx.config, &name, out),
         Command::Digest { json } => digest_command(&store, &ctx, json, out),
         Command::Night { mode, json } => night_command(&store, &ctx, mode.as_deref(), json, out),
@@ -2695,6 +2715,45 @@ fn answer_command(
             None => writeln!(out, "{} {}", close.name, close.state)?,
             Some(pending) => writeln!(out, "{} {}: {pending}", close.name, close.state)?,
         },
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn reopen_command(
+    store: &mut Store,
+    ctx: &Ctx<'_>,
+    findings: &[i64],
+    note: Option<&str>,
+    json: bool,
+    out: &mut impl Write,
+) -> Result<ExitCode> {
+    let actor = Identity::from_env().actor();
+    let reopened = ctx.with_actor(actor, |env| {
+        headwork::ops::review_reopen::reopen(store, env, findings, note)
+    })?;
+    if json {
+        json_out(out, &reopened)?;
+        return Ok(ExitCode::SUCCESS);
+    }
+    for item in &reopened {
+        write!(
+            out,
+            "finding {} of review {}: {} -> {} ({})",
+            item.finding,
+            item.review,
+            item.from,
+            item.to,
+            match item.route {
+                headwork::ops::review_reopen::Route::InPlace => "review open: the lead is told",
+                headwork::ops::review_reopen::Route::ReviewReopened =>
+                    "review reopened: the lead must resolve it",
+                headwork::ops::review_reopen::Route::Backlog => "pull request merged or task over",
+            }
+        )?;
+        match item.backlog_item {
+            Some(id) => writeln!(out, "; backlog item #{id} files the fix")?,
+            None => writeln!(out)?,
+        }
     }
     Ok(ExitCode::SUCCESS)
 }

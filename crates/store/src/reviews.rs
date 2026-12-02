@@ -1050,6 +1050,12 @@ impl Store {
             ),
             params![id, to.as_str(), i64::from(next_round)],
         )?;
+        if trigger == ReviewTrigger::Reopen {
+            tx.execute(
+                "UPDATE reviews SET finished_at = NULL, outcome = NULL, summary = '' WHERE id = ?1",
+                params![id],
+            )?;
+        }
         insert_event(
             &tx,
             actor,
@@ -1347,6 +1353,37 @@ impl Store {
                 })
             })
             .collect()
+    }
+
+    /// One finding, whatever its review.
+    ///
+    /// # Errors
+    ///
+    /// Returns a read error, or a stored word this build does not know.
+    pub fn finding(&self, id: i64) -> Result<Option<FindingRow>, StoreError> {
+        self.conn
+            .query_row(
+                &format!("SELECT {FINDING_COLUMNS} FROM review_findings WHERE id = ?1"),
+                params![id],
+                read_finding,
+            )
+            .optional()?
+            .map(into_finding)
+            .transpose()
+    }
+
+    /// Whether the user answered one of the task's asks with a merge (`Good, merge...`): the merge may be under way.
+    ///
+    /// # Errors
+    ///
+    /// Returns a read error.
+    pub fn merge_answered(&self, task: TaskId) -> Result<bool, StoreError> {
+        Ok(self.conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM events WHERE task_id = ?1 AND type = 'ask-answered'
+                            AND json_extract(data, '$.answer') LIKE 'Good, merge%')",
+            params![task.0],
+            |row| row.get(0),
+        )?)
     }
 
     /// Every finding of a review, oldest first.
