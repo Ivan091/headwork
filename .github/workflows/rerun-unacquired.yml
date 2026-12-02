@@ -1,0 +1,33 @@
+name: rerun-unacquired
+
+on:
+  workflow_run:
+    workflows: [gate, release]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: the gate or release run to inspect and re-run
+        required: true
+      dry_run:
+        description: only report what would be re-run
+        type: boolean
+        default: false
+
+permissions:
+  actions: write
+  contents: read
+
+jobs:
+  rerun:
+    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion != 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+      - name: rerun jobs no runner acquired
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ inputs.run_id || github.event.workflow_run.id }}
+          DRY_RUN: ${{ inputs.dry_run && '--dry-run' || '' }}
+        run: bash scripts/rerun-unacquired.sh "$RUN_ID" $DRY_RUN
