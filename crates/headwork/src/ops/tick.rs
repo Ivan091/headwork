@@ -18,7 +18,7 @@ use headwork_core::backlog::ItemStatus;
 use headwork_core::config::ResumeOccasion;
 use headwork_core::exit::ExitMode;
 use headwork_core::gate::{GateClass, Owner, lasted_minutes};
-use headwork_core::lifecycle::{CloseCause, CloseFacts, MergeSource, PrEnd};
+use headwork_core::lifecycle::{CloseCause, CloseFacts, MergeSource, PrEnd, WorktreeEnd};
 use headwork_core::slots::WaitFacts;
 use headwork_core::stuck::{ESCALATED_RETELL_S, ReviewView, StuckCause, StuckFacts, StuckVerdict};
 use headwork_core::watch::{self, DiskLevel, Limits, MergedSession, Runaway, Stuck};
@@ -1731,8 +1731,8 @@ impl<'b> Run<'_, 'b> {
         }
         carry_out_worktree_answer(self.store, self.env(), id)?;
         let report = finish(self.store, self.env(), id)?;
-        if report.pending.is_some() {
-            self.ask_about_worktree(id)?;
+        if report.pending.is_some() && self.settle_worktree(id)? {
+            finish(self.store, self.env(), id)?;
         }
         Ok(())
     }
@@ -1999,32 +1999,72 @@ impl<'b> Run<'_, 'b> {
         .map(drop)
     }
 
-    fn ask_about_worktree(&mut self, id: TaskId) -> Result<()> {
+    /// Decides the keep-or-delete question of a worktree whose removal needs a decision, without asking anyone: a branch
+    /// the main checkout (or its upstream) contains, with nothing uncommitted, is deleted; any other worktree is tagged
+    /// `backup/<slug>`, kept, and raised as a finding. Returns whether the worktree's fate is now settled.
+    fn settle_worktree(&mut self, id: TaskId) -> Result<bool> {
         let Some(status) = removal_status(self.store, id)? else {
-            return Ok(());
+            return Ok(false);
         };
         if status.decision != RemovalDecision::Ask
             || self.store.topic_ask(id, WORKTREE_TOPIC)?.is_some()
         {
-            return Ok(());
+            return Ok(false);
         }
-        let path = status.worktree.path;
-        let error = status.attempts.last_error.unwrap_or_default();
-        let question = if self.store.topic_ask(id, WORKTREE_DONE)?.is_some() {
-            format!("deleting worktree {path} was tried and failed: {error}; keep or delete?")
+        let task = self.store.task(id)?;
+        let path = PathBuf::from(&status.worktree.path);
+        let branch = status.worktree.branch.clone();
+        let error = status.attempts.last_error.clone().unwrap_or_default();
+        let worktrees = self.env().worktrees(&task)?;
+        let exists = path.is_dir();
+        let dirty = exists && worktrees.is_dirty(&path)?;
+        let merged = worktrees.is_merged(&branch)?;
+        if merged && !dirty {
+            let end = remove_worktree(self.store, self.env(), id, RemovalMode::Delete)?;
+            if matches!(end, WorktreeEnd::Removed | WorktreeEnd::NoWorktree) {
+                self.applied(
+                    FindingId::WorktreeRefused,
+                    Some(id),
+                    serde_json::json!({ "decided": "deleted", "branch": branch, "error": error }),
+                )?;
+                return Ok(true);
+            }
+        }
+        let tag = if exists {
+            let name = format!("backup/{}", task.slug().as_str());
+            worktrees.backup_tag(&name, &branch).ok()
         } else {
-            format!("worktree {path} could not be removed: {error}; keep or delete?")
+            None
         };
-        let options = [KEEP_WORKTREE.to_owned(), DELETE_WORKTREE.to_owned()];
+        let why = if dirty {
+            "it holds uncommitted changes"
+        } else if merged {
+            "it could not be deleted"
+        } else {
+            "its branch is not merged"
+        };
         let actor = self.actor();
+        self.store.set_worktree_state(id, "kept", actor)?;
+        let detail = serde_json::json!({
+            "decided": "kept",
+            "why": why,
+            "branch": branch,
+            "path": status.worktree.path,
+            "backup_tag": tag,
+            "error": error,
+        });
         self.store
-            .open_topic_ask(id, WORKTREE_TOPIC, &question, &options, actor)?;
-        self.notify(&question);
-        self.applied(
+            .append_event(actor, Some(id), None, "worktree-kept", &detail)?;
+        let name = self.name(id)?;
+        self.standing(
+            &format!("worktree-kept:{name}"),
             FindingId::WorktreeRefused,
             Some(id),
-            serde_json::json!({ "asked": true }),
-        )
+            Status::Applied,
+            &detail,
+            None,
+        )?;
+        Ok(true)
     }
 
     fn live_dirs(&self) -> Result<Vec<(PathBuf, Task)>> {

@@ -1217,27 +1217,132 @@ fn dirty_closing(w: &mut World, slug: &str) -> (Task, PathBuf) {
     (task, dir)
 }
 
+fn legacy_ask(w: &mut World, task: &Task) {
+    w.store
+        .open_topic_ask(
+            task.id,
+            "worktree",
+            "worktree could not be removed: boom; keep or delete?",
+            &[KEEP_WORKTREE.to_owned(), DELETE_WORKTREE.to_owned()],
+            Actor::Tick,
+        )
+        .unwrap();
+}
+
+fn dirty_closing_asked(w: &mut World, slug: &str) -> (Task, PathBuf) {
+    let (task, dir) = dirty_closing(w, slug);
+    legacy_ask(w, &task);
+    (task, dir)
+}
+
+fn dropped_dirty_asked(w: &mut World, slug: &str) -> (Task, PathBuf) {
+    let (task, dir) = dropped_dirty(w, slug);
+    legacy_ask(w, &task);
+    (task, dir)
+}
+
+fn git_ok(dir: &Path, args: &[&str]) -> String {
+    let out = Command::new("git")
+        .args([
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+            "-c",
+            "commit.gpgsign=false",
+        ])
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "git {args:?}: {out:?}");
+    String::from_utf8(out.stdout).unwrap().trim().to_owned()
+}
+
+fn tag_exists(w: &World, task: &Task, prefix: &str) -> bool {
+    let main = w.dir.path().join("demo");
+    let tags = git_ok(&main, &["tag", "--list", &format!("{prefix}*")]);
+    tags.lines().any(|t| t.contains(task.slug().as_str()))
+}
+
+fn seed_lasting_failures(w: &mut World, task: &Task) {
+    w.store
+        .record_removal_failure(task.id, "fatal: 'x' has changes: lasting", Actor::Tick)
+        .unwrap();
+}
+
 #[test]
-fn a_worktree_holding_work_asks_at_once_and_is_not_retried() {
+fn a_merged_clean_worktree_is_deleted_without_an_ask() {
+    let mut w = world();
+    let task = closing_with(&mut w, "sand", FAKE_PID_BASE);
+    let dir = PathBuf::from(w.store.worktree_of(task.id).unwrap().unwrap().path);
+    seed_lasting_failures(&mut w, &task);
+    run_tick(&mut w);
+    assert!(!dir.exists(), "deleted");
+    assert_eq!(state(&w, &task), TaskState::Closed, "closed");
+    assert!(
+        w.store.topic_ask(task.id, "worktree").unwrap().is_none(),
+        "no ask"
+    );
+    assert!(!tag_exists(&w, &task, "backup/"), "nothing to back up");
+}
+
+#[test]
+fn a_dirty_worktree_is_kept_with_a_backup_tag_and_a_finding() {
+    let mut w = world();
+    let (task, dir) = dirty_closing(&mut w, "sand");
+    run_tick(&mut w);
+    assert!(dir.exists(), "never deleted");
+    assert_eq!(state(&w, &task), TaskState::Closed, "closed");
+    assert!(
+        w.store.topic_ask(task.id, "worktree").unwrap().is_none(),
+        "no ask"
+    );
+    assert!(tag_exists(&w, &task, "backup/"), "backup tag");
+    assert_eq!(count(&w, "worktree-kept"), 1, "recorded once");
+    assert_eq!(
+        w.store.worktree_of(task.id).unwrap().unwrap().state,
+        "kept",
+        "kept"
+    );
+    run_tick(&mut w);
+    assert_eq!(count(&w, "worktree-kept"), 1, "not again");
+}
+
+#[test]
+fn an_unmerged_worktree_is_kept_with_a_backup_tag_and_a_finding() {
+    let mut w = world();
+    let task = closing_with(&mut w, "sand", FAKE_PID_BASE);
+    let dir = PathBuf::from(w.store.worktree_of(task.id).unwrap().unwrap().path);
+    std::fs::write(dir.join("work.txt"), "work").unwrap();
+    git_ok(&dir, &["add", "."]);
+    git_ok(&dir, &["commit", "-m", "work"]);
+    seed_lasting_failures(&mut w, &task);
+    run_tick(&mut w);
+    assert!(dir.exists(), "never deleted");
+    assert!(
+        w.store.topic_ask(task.id, "worktree").unwrap().is_none(),
+        "no ask"
+    );
+    assert!(tag_exists(&w, &task, "backup/"), "backup tag");
+    assert_eq!(count(&w, "worktree-kept"), 1, "finding recorded");
+}
+
+#[test]
+fn a_worktree_holding_work_is_kept_at_once_and_is_not_retried() {
     let mut w = world();
     let task = closing_with(&mut w, "sand", FAKE_PID_BASE);
     let dir = PathBuf::from(w.store.worktree_of(task.id).unwrap().unwrap().path);
     std::fs::write(dir.join("scratch.txt"), "unsaved").unwrap();
     run_tick(&mut w);
     assert_eq!(count(&w, "worktree-refused"), 1, "one refusal");
-    let refused = count(&w, "refused");
     run_tick(&mut w);
+    run_tick(&mut w);
+    assert_eq!(count(&w, "worktree-refused"), 1, "no second attempt");
     assert!(
-        w.store.topic_ask(task.id, "worktree").unwrap().is_some(),
-        "a lasting refusal asks without backing off"
+        w.store.topic_ask(task.id, "worktree").unwrap().is_none(),
+        "no ask"
     );
-    run_tick(&mut w);
-    assert_eq!(
-        count(&w, "worktree-refused"),
-        1,
-        "no second attempt while the ask waits"
-    );
-    assert_eq!(count(&w, "refused"), refused, "no transition refusal again");
     assert!(dir.exists(), "nothing deleted");
 }
 
@@ -1268,31 +1373,9 @@ fn a_transient_removal_failure_backs_off_without_asking() {
 }
 
 #[test]
-fn a_worktree_that_cannot_be_removed_becomes_one_ask() {
+fn answering_delete_to_an_older_ask_removes_the_dirty_worktree_and_closes() {
     let mut w = world();
-    let (task, dir) = dirty_closing(&mut w, "sand");
-    let report = run_tick(&mut w);
-    assert_eq!(
-        rules(&report),
-        [(FindingId::WorktreeRefused, Status::Applied)],
-        "asked"
-    );
-    let ask = w.store.topic_ask(task.id, "worktree").unwrap().unwrap();
-    assert_eq!(
-        ask.state,
-        headwork_core::AskState::Pending,
-        "waits for the orchestrator to put it"
-    );
-    run_tick(&mut w);
-    assert_eq!(count(&w, "ask-opened"), 1, "asked once");
-    assert!(dir.exists(), "nothing deleted");
-    assert_eq!(state(&w, &task), TaskState::Closing, "still closing");
-}
-
-#[test]
-fn answering_delete_removes_the_dirty_worktree_and_closes() {
-    let mut w = world();
-    let (task, dir) = dirty_closing(&mut w, "sand");
+    let (task, dir) = dirty_closing_asked(&mut w, "sand");
     run_tick(&mut w);
     let ask = w.store.topic_ask(task.id, "worktree").unwrap().unwrap();
     w.store
@@ -1309,10 +1392,9 @@ fn answering_delete_removes_the_dirty_worktree_and_closes() {
 }
 
 #[test]
-fn a_failed_delete_asks_once_more_and_says_delete_was_tried() {
+fn a_failed_delete_keeps_the_worktree_with_a_finding_instead_of_asking_again() {
     let mut w = world();
-    let (task, _) = dirty_closing(&mut w, "sand");
-    run_tick(&mut w);
+    let (task, dir) = dirty_closing_asked(&mut w, "sand");
     let ask = w.store.topic_ask(task.id, "worktree").unwrap().unwrap();
     w.store
         .answer_ask(ask.id, DELETE_WORKTREE, Actor::User)
@@ -1324,23 +1406,15 @@ fn a_failed_delete_asks_once_more_and_says_delete_was_tried() {
     let opened = count(&w, "ask-opened");
     run_tick(&mut w);
     run_tick(&mut w);
-    run_tick(&mut w);
-    assert_eq!(
-        count(&w, "ask-opened"),
-        opened + 1,
-        "one more ask, not one per tick"
-    );
-    assert!(
-        notified(&w, "was tried and failed: boom"),
-        "{:?}",
-        w.host.calls()
-    );
+    assert_eq!(count(&w, "ask-opened"), opened, "no new ask");
+    assert!(dir.exists(), "kept");
+    assert_eq!(count(&w, "worktree-kept"), 1, "one finding");
 }
 
 #[test]
-fn answering_keep_keeps_the_worktree_and_closes() {
+fn answering_keep_to_an_older_ask_keeps_the_worktree_and_closes() {
     let mut w = world();
-    let (task, dir) = dirty_closing(&mut w, "sand");
+    let (task, dir) = dirty_closing_asked(&mut w, "sand");
     run_tick(&mut w);
     let ask = w.store.topic_ask(task.id, "worktree").unwrap().unwrap();
     w.store
@@ -3149,7 +3223,7 @@ fn answered_by(w: &World) -> Vec<(Actor, String)> {
 #[test]
 fn a_closing_task_whose_session_ended_frees_its_slot_for_the_queue() {
     let mut w = world_with(false, 1);
-    let (stuck, _) = dropped_dirty(&mut w, "stuck");
+    let (stuck, _) = dropped_dirty_asked(&mut w, "stuck");
     run_tick(&mut w);
     assert_eq!(
         state(&w, &stuck),
@@ -3168,7 +3242,7 @@ fn a_closing_task_whose_session_ended_frees_its_slot_for_the_queue() {
 fn the_user_answers_keep_at_the_cli_and_the_dropped_task_closes() {
     use headwork::ops::answer::answer;
     let mut w = world();
-    let (task, dir) = dropped_dirty(&mut w, "sand");
+    let (task, dir) = dropped_dirty_asked(&mut w, "sand");
     run_tick(&mut w);
     let ask = worktree_ask(&w, &task);
     let env = env_as!(w, Actor::User);
@@ -3190,7 +3264,7 @@ fn the_user_answers_keep_at_the_cli_and_the_dropped_task_closes() {
 fn the_orchestrator_passes_on_delete_and_the_worktree_goes() {
     use headwork::ops::answer::answer;
     let mut w = world();
-    let (task, dir) = dropped_dirty(&mut w, "sand");
+    let (task, dir) = dropped_dirty_asked(&mut w, "sand");
     run_tick(&mut w);
     let ask = worktree_ask(&w, &task);
     let env = env_as!(w, Actor::Orchestrator);
@@ -3211,11 +3285,11 @@ fn an_answer_without_an_id_goes_to_the_only_waiting_ask_and_refuses_when_there_i
     let mut w = world();
     let none = only_waiting(&w.store).unwrap_err();
     assert!(none.to_string().contains("no ask"), "{none}");
-    let (task, _) = dropped_dirty(&mut w, "sand");
+    let (task, _) = dropped_dirty_asked(&mut w, "sand");
     run_tick(&mut w);
     let ask = worktree_ask(&w, &task);
     assert_eq!(only_waiting(&w.store).unwrap(), ask, "the one that waits");
-    let (other, _) = dropped_dirty(&mut w, "gravel");
+    let (other, _) = dropped_dirty_asked(&mut w, "gravel");
     run_tick(&mut w);
     let many = only_waiting(&w.store).unwrap_err();
     assert!(
@@ -3235,7 +3309,7 @@ fn an_answer_without_an_id_goes_to_the_only_waiting_ask_and_refuses_when_there_i
 fn an_answer_that_names_no_option_or_comes_from_a_worker_changes_nothing() {
     use headwork::ops::answer::answer;
     let mut w = world();
-    let (task, dir) = dropped_dirty(&mut w, "sand");
+    let (task, dir) = dropped_dirty_asked(&mut w, "sand");
     run_tick(&mut w);
     let ask = worktree_ask(&w, &task);
     let env = env_as!(w, Actor::User);
@@ -3287,7 +3361,7 @@ fn an_ask_of_a_sessions_own_dialog_is_not_answered_by_id() {
 fn force_keeps_the_worktree_of_a_dropped_task_with_no_pull_request() {
     use headwork::ops::close::close_forced;
     let mut w = world();
-    let (task, dir) = dropped_dirty(&mut w, "sand");
+    let (task, dir) = dropped_dirty_asked(&mut w, "sand");
     run_tick(&mut w);
     let env = env_as!(w, Actor::Orchestrator);
     let report = close_forced(&mut w.store, &env, &w.git, task.id).unwrap();
@@ -3305,7 +3379,7 @@ fn force_keeps_the_worktree_of_a_dropped_task_with_no_pull_request() {
 fn force_still_refuses_a_task_that_was_not_dropped_and_has_no_pull_request() {
     use headwork::ops::close::close_forced;
     let mut w = world();
-    let (task, dir) = dirty_closing(&mut w, "sand");
+    let (task, dir) = dirty_closing_asked(&mut w, "sand");
     run_tick(&mut w);
     let env = env_as!(w, Actor::Orchestrator);
     let refused = close_forced(&mut w.store, &env, &w.git, task.id).unwrap_err();
