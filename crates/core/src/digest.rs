@@ -657,8 +657,9 @@ fn decided_lines(decided: &[DecidedFact]) -> Vec<String> {
     lines
 }
 
-/// How a kept finding is undone: nothing undoes one yet, so the line names the backlog item that adds the command.
-const KEPT_UNDO: &str = "undo: backlog #293, `headwork review reopen`";
+fn reopen_command(findings: &[String]) -> String {
+    format!("headwork review reopen {}", findings.join(" "))
+}
 
 fn reviewer_kept_line(fact: &DecidedFact, findings: &[String]) -> String {
     let (noun, pronoun) = if findings.len() == 1 {
@@ -667,38 +668,40 @@ fn reviewer_kept_line(fact: &DecidedFact, findings: &[String]) -> String {
         ("findings", "them")
     };
     format!(
-        "Review {} of {}: {noun} {} kept by the reviewer; {} fixes {pronoun} ({KEPT_UNDO})",
+        "Review {} of {}: {noun} {} kept by the reviewer; {} fixes {pronoun}; to reverse: {}",
         fact.review,
         fact.lead,
         findings.join(", "),
-        fact.lead
+        fact.lead,
+        reopen_command(findings)
     )
 }
 
 fn decided_line(decided: &DecidedFact) -> String {
     if decided.by == DecidedBy::Cited {
         return format!(
-            "Review {} of {}: finding {} ({}) accepted on {}'s citation {}; to have it fixed anyway, tell {} to fix it",
+            "Review {} of {}: finding {} ({}) accepted on {}'s citation {}; to reverse: {}",
             decided.review,
             decided.lead,
             decided.finding,
             shorten(&decided.summary, TEXT_LIMIT),
             decided.lead,
             decided.citation.as_deref().unwrap_or("(none given)"),
-            decided.lead
+            reopen_command(&[decided.finding.to_string()])
         );
     }
-    let (what, undo) = match decided.fallback {
-        UnsettledFallback::Accept => ("dropped", "tell the lead to fix it anyway"),
-        UnsettledFallback::Keep => ("kept", KEPT_UNDO),
+    let what = match decided.fallback {
+        UnsettledFallback::Accept => "dropped",
+        UnsettledFallback::Keep => "kept",
     };
     format!(
-        "review {} of {}: {what} finding {} ({}) after {}m with no answer; to reverse: {undo}",
+        "review {} of {}: {what} finding {} ({}) after {}m with no answer; to reverse: {}",
         decided.review,
         decided.lead,
         decided.finding,
         shorten(&decided.summary, TEXT_LIMIT),
-        decided.waited_min
+        decided.waited_min,
+        reopen_command(&[decided.finding.to_string()])
     )
 }
 
@@ -952,11 +955,15 @@ mod tests {
             "{text}"
         );
         assert!(text.contains("after 60m with no answer"), "{text}");
-        assert!(text.contains("to reverse: undo: backlog #293"), "{text}");
+        assert!(
+            text.contains("to reverse: headwork review reopen 3"),
+            "{text}"
+        );
         given.decided[0].fallback = UnsettledFallback::Accept;
         let text = build(&given).render();
         assert!(
-            text.contains("dropped finding 3") && text.contains("fix it anyway"),
+            text.contains("dropped finding 3")
+                && text.contains("to reverse: headwork review reopen 3"),
             "{text}"
         );
     }
@@ -991,15 +998,15 @@ mod tests {
         assert_eq!(
             digest.decided[0],
             concat!(
-                "Review 12 of demo-lead: findings 30, 31 kept by the reviewer; demo-lead fixes them ",
-                "(undo: backlog #293, `headwork review reopen`)"
+                "Review 12 of demo-lead: findings 30, 31 kept by the reviewer; demo-lead fixes them; ",
+                "to reverse: headwork review reopen 30 31"
             )
         );
         assert_eq!(
             digest.decided[1],
             concat!(
                 "Review 12 of demo-lead: finding 33 (wrong layer) accepted on demo-lead's citation brief.md:4; ",
-                "to have it fixed anyway, tell demo-lead to fix it"
+                "to reverse: headwork review reopen 33"
             )
         );
     }

@@ -25,6 +25,8 @@ pub enum ReviewTrigger {
     Cancel,
     /// The reviewer part died and could not be brought back.
     Fail,
+    /// The user reversed a finding the review decided without them, after the review finished.
+    Reopen,
 }
 
 impl ReviewTrigger {
@@ -40,6 +42,7 @@ impl ReviewTrigger {
             Self::Finish => "finish",
             Self::Cancel => "cancel",
             Self::Fail => "fail",
+            Self::Reopen => "reopen",
         }
     }
 }
@@ -88,6 +91,9 @@ pub enum ReviewRefusal {
     /// Another round is due before the review may finish.
     #[error("another full round is due on the fixed commit")]
     RoundDue,
+    /// A finished review reopens only when something waits on the implementing lead.
+    #[error("nothing waits on the implementing lead: there is nothing to reopen")]
+    NothingAwaits,
 }
 
 /// The state a trigger takes a review to, or why not.
@@ -96,7 +102,8 @@ pub enum ReviewRefusal {
 /// `delivered` again while a finding waits on the lead (a rejected fix, a finding the user kept), `running` when another
 /// round is due, else it stays `rechecking` until `finish`. `asking` is left only for a review an older build put there:
 /// no verdict enters it any more, and `answer` takes it on. `finish` also ends a delivered round with nothing in it.
-/// `cancel` ends any open review, and so does `fail` when its reviewer part died for good.
+/// `cancel` ends any open review, and so does `fail` when its reviewer part died for good. `reopen` takes a `done` review
+/// back to `delivered` when a finding the user just kept waits on the implementing lead; no other state takes it.
 ///
 /// # Errors
 ///
@@ -111,6 +118,13 @@ pub const fn apply(
         trigger: trigger.name(),
     };
     match (from, trigger) {
+        (ReviewState::Done, ReviewTrigger::Reopen) => {
+            if facts.awaiting_lead > 0 {
+                Ok(ReviewState::Delivered)
+            } else {
+                Err(ReviewRefusal::NothingAwaits)
+            }
+        }
         (ReviewState::Done | ReviewState::Cancelled | ReviewState::Failed, _) => Err(wrong),
         (_, ReviewTrigger::Cancel) => Ok(ReviewState::Cancelled),
         (_, ReviewTrigger::Fail) => Ok(ReviewState::Failed),
