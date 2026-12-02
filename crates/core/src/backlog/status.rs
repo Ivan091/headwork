@@ -1168,6 +1168,12 @@ fn finish(
         (
             BacklogStatus::Backlog | BacklogStatus::InProgress | BacklogStatus::Blocked(_),
             A::User | A::Orchestrator,
+        ) if facts.is_epic && facts.open_children > 0 => {
+            Err(MoveRefusal::ChildrenOpen(facts.open_children))
+        }
+        (
+            BacklogStatus::Backlog | BacklogStatus::InProgress | BacklogStatus::Blocked(_),
+            A::User | A::Orchestrator,
         ) => facts.live_task.map_or(Ok(MoveKind::Finish), |task| {
             Err(MoveRefusal::FinishedByTask(task.to_owned()))
         }),

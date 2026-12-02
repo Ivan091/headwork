@@ -103,6 +103,39 @@ fn an_explorer_may_not_finish_its_epic_while_children_are_open() {
 }
 
 #[test]
+fn the_user_and_the_orchestrator_finish_an_epic_only_when_no_child_is_open() {
+    for actor in [A::User, A::Orchestrator] {
+        let epic = MoveFacts {
+            is_epic: true,
+            ..PLAIN
+        };
+        let open = MoveFacts {
+            open_children: 3,
+            ..epic
+        };
+        assert_eq!(
+            transition(Some(&BacklogStatus::Backlog), &Target::Done, actor, &open),
+            Err(MoveRefusal::ChildrenOpen(3)),
+            "{actor:?} with open children"
+        );
+        let step = transition(Some(&BacklogStatus::Backlog), &Target::Done, actor, &epic);
+        assert_eq!(
+            step.map(|step| step.to),
+            Ok(BacklogStatus::Done),
+            "{actor:?}: an epic whose children are all done or cancelled"
+        );
+        let plain = MoveFacts {
+            open_children: 3,
+            ..PLAIN
+        };
+        assert!(
+            transition(Some(&BacklogStatus::Backlog), &Target::Done, actor, &plain).is_ok(),
+            "a plain item has no children to wait for"
+        );
+    }
+}
+
+#[test]
 fn every_other_explorer_move_of_its_epic_itself_is_refused() {
     use BacklogStatus as S;
     let not = |from: &str, to| MoveRefusal::NotAllowed {

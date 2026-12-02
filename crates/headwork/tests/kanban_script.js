@@ -144,6 +144,23 @@ find((node) => node.className === "kb-lane").forEach((lane) => {
 });
 results.cardsOfLane = cardsOfLane;
 
+board.lanes.push({ key: "epic:200", title: "#200 old", epic: { item: { id: 200, status: "done" }, counts: [], tokens: 0 } });
+board.epics.push({ id: 200, name: "old", color: 1, done: true });
+probe.setBoard(board);
+probe.render();
+const legendNames = () => find((node) => node.className.includes("epic-chip") && node.className.includes("epic-c")).length;
+results.lanesEpicWithDoneHidden = lanesShown();
+results.legendWithDoneHidden = legendNames();
+const toggles = find((node) => node.tag === "input");
+results.togglesWithDone = toggles.length;
+toggles[1].checked = true;
+toggles[1].handlers.change();
+results.lanesEpicWithDoneShown = lanesShown();
+results.legendWithDoneShown = legendNames();
+find((node) => node.tag === "input")[1].checked = false;
+find((node) => node.tag === "input")[1].handlers.change();
+results.lanesAfterHidingAgain = lanesShown();
+
 const stageItem = (id, status, extra) => ({ id, status, owner: "agent", text: "item " + id, notes: [], deps: [], ...extra });
 const stageCard = (id, status, extra, flags) => ({
   item: stageItem(id, status, extra),
