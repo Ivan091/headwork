@@ -18,8 +18,8 @@ use headwork_core::backlog::{
 };
 use headwork_core::{Actor, Config, TaskShape};
 use headwork_store::{
-    BacklogFilter, EVENT_BACKLOG_REFINED, EVENT_REFINE_RAN, EventFilter, ItemShape, NewTask,
-    PrSeen, Store,
+    BacklogFilter, EVENT_BACKLOG_REFINED, EVENT_REFINE_RAN, EVENT_REFINE_REVIEWED, EventFilter,
+    ItemShape, NewTask, PrSeen, Store,
 };
 
 struct World {
@@ -313,4 +313,29 @@ fn a_merged_pull_request_that_names_an_item_is_found_and_an_unreadable_one_is_co
     assert_eq!((found.len(), unread), (0, 1));
     let report = refine::run(&mut w.store, &env, &git, false).unwrap();
     assert!(report.text().contains("partial"), "{}", report.text());
+}
+
+#[test]
+fn digest_says_refine_is_due_until_a_refinement_is_logged_for_seven_days() {
+    let mut w = world();
+    add(&mut w, "an open item");
+    let env = env!(w);
+    let due = |w: &World| {
+        headwork::ops::digest::digest(&w.store, &w.config)
+            .unwrap()
+            .render()
+    };
+    assert!(due(&w).contains("backlog refine due"), "{}", due(&w));
+    refine::run(&mut w.store, &env, &FakeGit::new(), true).unwrap();
+    assert!(due(&w).contains("backlog refine due"), "{}", due(&w));
+    refine::run(&mut w.store, &env, &FakeGit::new(), false).unwrap();
+    assert!(!due(&w).contains("backlog refine due"), "{}", due(&w));
+    rusqlite::Connection::open(w.home.root().join("state.db"))
+        .unwrap()
+        .execute(
+            "UPDATE events SET at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-8 days') WHERE type = ?1",
+            [EVENT_REFINE_REVIEWED],
+        )
+        .unwrap();
+    assert!(due(&w).contains("backlog refine due"), "{}", due(&w));
 }
