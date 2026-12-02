@@ -18,6 +18,7 @@ mod epic;
 mod integration;
 mod named;
 mod outputs;
+mod refine;
 mod relation;
 mod resume;
 mod status;
@@ -49,6 +50,10 @@ pub use named::named_items;
 pub use outputs::{
     MAX_OUTPUT_TITLE, OutputDraft, OutputKind, OutputRefusal, ReportExport, check_output,
     is_file_kind, media_type_of, report_export,
+};
+pub use refine::{
+    Change as RefineChange, DEFAULT_STALE_DAYS, Finding as RefineFinding, MergedPr, RefineFacts,
+    RefineKind, refine,
 };
 pub use relation::{Relation, with_relation_note};
 pub use resume::{

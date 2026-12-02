@@ -1839,3 +1839,57 @@ fn a_name_in_a_merged_pull_request_never_finishes_what_a_task_epic_or_someone_el
         );
     }
 }
+
+const REFINE: MoveFacts<'static> = MoveFacts {
+    via: MoveVia::Refine,
+    ..PLAIN
+};
+
+#[test]
+fn headwork_blocks_a_backlog_item_for_a_decision_or_an_event_only_through_refine() {
+    for reason in [R::Decision, R::Event] {
+        let target = Target::Blocked { reason, note: None };
+        let moved = transition(Some(&BacklogStatus::Backlog), &target, A::Headwork, &REFINE);
+        assert!(
+            matches!(&moved, Ok(m) if m.kind == MoveKind::Block),
+            "{reason:?}: {moved:?}"
+        );
+        assert!(
+            transition(Some(&BacklogStatus::Backlog), &target, A::Headwork, &PLAIN).is_err(),
+            "{reason:?} without the refine move"
+        );
+    }
+}
+
+#[test]
+fn a_refine_block_refuses_other_reasons_actors_and_statuses() {
+    let depends = Target::Blocked {
+        reason: R::Depends,
+        note: None,
+    };
+    assert!(
+        transition(
+            Some(&BacklogStatus::Backlog),
+            &depends,
+            A::Headwork,
+            &REFINE
+        )
+        .is_err()
+    );
+    let decision = Target::Blocked {
+        reason: R::Decision,
+        note: None,
+    };
+    for actor in [A::Worker, A::Explorer] {
+        assert!(
+            transition(Some(&BacklogStatus::Backlog), &decision, actor, &REFINE).is_err(),
+            "{actor:?}"
+        );
+    }
+    for from in [BacklogStatus::InProgress, BacklogStatus::Done] {
+        assert!(
+            transition(Some(&from), &decision, A::Headwork, &REFINE).is_err(),
+            "{from:?}"
+        );
+    }
+}
