@@ -11,5 +11,9 @@ them again. Where that does not hold, the finding is still marked `user-kept` an
 project carries the fix, linked after the reviewed item (the link is dropped, with a note, when the dependency guard
 refuses it). A drop on a finished review is refused: the fix is already in.
 
+An open review takes the change in place (no new transition); only the user and the orchestrator may reopen. Whether a merge
+is under way is read from the task's merge mode and from asks answered with a merge after the review finished: free text,
+so a structured approval fact would be firmer, and is left for later.
+
 The mover of the item is the actor of the call, so a worker session cannot reopen; the MCP tool for the orchestrator is left
 out, since the CLI serves it.

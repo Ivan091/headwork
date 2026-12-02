@@ -255,7 +255,7 @@ its shape.
 `core/src/review/` holds the pure parts: the command parser, the flow model and its validation, which nodes are ready
 given the level and the finished ones, the review's state machine (`requested` → `running` → `delivered` →
 `rechecking` → `running` (round 2) or `delivered` or `done` (`asking` only for a review an older build left there); `cancelled` from any open state when the lead closes or the user
-drops the part; `failed` from any open state when the reviewer part died and its one respawn failed too, trigger `fail`, section 15), and the dispute decision by level. Table tests per transition and guard, `proptest` over random node
+drops the part; `failed` from any open state when the reviewer part died and its one respawn failed too, trigger `fail`, section 15; `done` back to `delivered` on trigger `reopen`, section 19), and the dispute decision by level. Table tests per transition and guard, `proptest` over random node
 completions (a plain node never runs before its inputs, an `each` instance never before the input its group comes
 from; a review never delivers with a ready node).
 
@@ -592,8 +592,12 @@ Where the review stands decides the rest:
 - **Done, the lead live, its pull request not merged, no merge under way**: trigger `reopen`, `done -> delivered`, guarded on
   `awaiting_lead > 0` (the findings just kept); the review's `finished_at`, `outcome` and `summary` are cleared, so the next
   finish records them again, and the lead and reviewer panes are told. A drop on a finished review is refused: the fix is in.
-  The lead is live unless it is closing, closed, dropped, merged or failed; a merge is under way when the task is on
-  `merge auto` or the user answered one of its asks `Good, merge...`; the task must have no other open review.
+  The lead is live unless it is closing, closed, dropped, merged or failed, and the reviewer part must still be live (a
+  gone reviewer cannot re-check the fix); a merge is under way when the task is on `merge auto` or the user answered one of
+  its asks with a merge (an answer naming `merge`, not `Drop...`) after the review finished; the task must have no other open
+  review, and of several finished reviews of one lead only one reopens (the findings of the others go to the backlog).
+  All findings are checked first; the writes then run in order, a refused move of a done review puts its findings back, and a
+  store failure part way leaves the findings before it reversed.
 - **Pull request merged, task over, merge under way, review cancelled or failed**: accepted to kept still records `user-kept`
   and files an agent-owned backlog item in the task's project, `Fix review finding N of review R: <summary>`, noted with the
   finding, the accepted note (the citation) and the lead's dispute note, linked after the reviewed item. A drop is refused.
