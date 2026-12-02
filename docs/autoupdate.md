@@ -69,6 +69,9 @@ pending one, so a burst of merges yields one release of the newest commit. The w
 with write permissions (a public repository takes pull requests from anyone); a separate read-only `gate.yml` on
 pull requests may run `check.sh` on both systems, for free.
 
+A hosted macOS job that no runner acquires (cancelled after 15 minutes, no step run) is re-run by
+`.github/workflows/rerun-unacquired.yml` (`docs/decisions/2026-12-03-rerun-unacquired-jobs.md`), for `gate` and `release` alike.
+
 Repository settings the user sets once: public visibility, immutable releases (so a published asset cannot be
 swapped), and Actions allowed to create releases.
 
