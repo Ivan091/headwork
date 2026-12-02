@@ -221,7 +221,7 @@ pub(super) fn spawn_reviewer(
             effort: None,
             in_main: false,
             keep: false,
-            close: headwork_core::CloseMode::Confirm,
+            close: headwork_core::CloseMode::Silent,
             review: None,
             decision: None,
             merge: headwork_core::MergeMode::Ask,

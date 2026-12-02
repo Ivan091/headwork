@@ -4400,6 +4400,11 @@ stop_presence_secs = 0\n[leads]\nenabled = true\nmax_parts = 1\n\n[reviews]\nena
     let part = part_named(&w, "sand-review");
     assert_eq!(part.kind, "review", "a part of kind review");
     assert_eq!(review.part_id, Some(part.id), "the review knows its part");
+    assert_eq!(
+        part.close,
+        CloseMode::Silent,
+        "a reviewer part never asks to be closed"
+    );
     let head = String::from_utf8(
         Command::new("git")
             .args(["rev-parse", "HEAD"])
