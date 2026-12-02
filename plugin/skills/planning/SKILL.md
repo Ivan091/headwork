@@ -11,8 +11,6 @@ headwork's orchestrator rules own every tool call, flag table and the model ladd
 
 ## 1. Per step: the brief
 
-Read the code the step touches first: a subagent on Sonnet for anything more than a few files. Then write the brief:
-
 Read the code the step touches first: a subagent on Sonnet for anything more than a few files. Then fill this template
 around the user's request, quoted verbatim at the top:
 
