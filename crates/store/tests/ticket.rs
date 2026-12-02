@@ -511,6 +511,36 @@ fn item_view_gathers_what_every_linked_task_left_behind() {
     assert_eq!(decided[0].summary, "one");
     assert_eq!(decided[0].citation.as_deref(), Some("src/a.rs:12 (fn foo)"));
     assert_eq!(decided[0].reopen, None, "the binary fills the move in");
+    store
+        .resolve_finding(
+            found[1],
+            headwork_core::Resolution::CitedAccepted,
+            Some("no event"),
+            false,
+            headwork_store::FindingBy::Reviewer,
+            Actor::Hook,
+        )
+        .unwrap();
+    assert_eq!(
+        store.item_view(id).unwrap().reviews[0].decided[1].citation,
+        None,
+        "a cited-accepted finding with no unsettled event has no citation"
+    );
+    store
+        .resolve_finding(
+            found[0],
+            headwork_core::Resolution::UserKept,
+            Some("reopened"),
+            false,
+            headwork_store::FindingBy::User,
+            Actor::User,
+        )
+        .unwrap();
+    assert_eq!(
+        store.item_view(id).unwrap().reviews[0].decided[0].citation,
+        None,
+        "a reopened finding drops the old citation"
+    );
     assert_eq!(view.asks.len(), 1, "{:?}", view.asks);
     assert_eq!(view.asks[0].question, "Which way?");
     assert_eq!(view.asks[0].options, serde_json::json!(["left", "right"]));
