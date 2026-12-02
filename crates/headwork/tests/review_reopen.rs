@@ -17,7 +17,7 @@ use headwork_core::{
     ReviewState, Severity, Slug, TaskRequest, TaskShape,
 };
 use headwork_store::{
-    DecidedFinding, FindingBy, ItemReview, NewFinding, NewTask, PrSeen, Reopen, Store,
+    DecidedFinding, FindingBy, ItemReview, NewFinding, NewTask, PrSeen, Reopen, Store, TaskId,
 };
 
 fn fixture(name: &str) -> String {
@@ -51,6 +51,8 @@ struct World {
     home: tempfile::TempDir,
     review: i64,
     findings: Vec<i64>,
+    lead: TaskId,
+    part: TaskId,
 }
 
 impl World {
@@ -75,42 +77,18 @@ impl World {
     }
 }
 
-fn world(merge: MergeMode, resolutions: &[Resolution], end: ReviewTrigger) -> World {
-    let home = tempfile::tempdir().unwrap();
-    std::fs::write(home.path().join("config.toml"), fixture("config.toml")).unwrap();
-    assert!(
-        headwork(home.path(), &["board"]).status.success(),
-        "creates the store"
-    );
-    let config = Config::parse(&fixture("config.toml"), "config.toml").unwrap();
-    let mut store = Store::open(&home.path().join("state.db")).unwrap();
-    let request = NewTask {
-        request: TaskRequest {
-            project: ProjectName::new("me-sim").unwrap(),
-            slug: Slug::new("feature").unwrap(),
-            kind: "scene".to_owned(),
-            model: None,
-            effort: None,
-            in_main: false,
-            keep: false,
-            close: CloseMode::Confirm,
-            review: None,
-            decision: None,
-            merge,
-        },
-        brief_path: "briefs/me-sim-feature.md".to_owned(),
-        depends_on: None,
-        permission_mode: PermissionMode::Auto,
-        shape: TaskShape::Lead,
-    };
-    let task = store
-        .create_task(&config, &request, Actor::Orchestrator)
-        .unwrap();
+fn add_review(
+    store: &mut Store,
+    task: TaskId,
+    part: TaskId,
+    resolutions: &[Resolution],
+    end: ReviewTrigger,
+) -> (i64, Vec<i64>) {
     let review = store
-        .request_review(task.id, "code", Level::Strict, "", Actor::Hook)
+        .request_review(task, "code", Level::Strict, "", Actor::Hook)
         .unwrap();
     store
-        .set_review_target(review.id, Some(task.id), "base", "head1", Actor::Tick)
+        .set_review_target(review.id, Some(part), "base", "head1", Actor::Tick)
         .unwrap();
     store
         .move_review(review.id, ReviewTrigger::Start, false, false, Actor::Worker)
@@ -209,19 +187,68 @@ fn world(merge: MergeMode, resolutions: &[Resolution], end: ReviewTrigger) -> Wo
         | ReviewTrigger::Fail
         | ReviewTrigger::Reopen => {}
     }
+    (review.id, findings)
+}
+
+fn world(merge: MergeMode, resolutions: &[Resolution], end: ReviewTrigger) -> World {
+    let home = tempfile::tempdir().unwrap();
+    std::fs::write(home.path().join("config.toml"), fixture("config.toml")).unwrap();
+    assert!(
+        headwork(home.path(), &["board"]).status.success(),
+        "creates the store"
+    );
+    let config = Config::parse(&fixture("config.toml"), "config.toml").unwrap();
+    let mut store = Store::open(&home.path().join("state.db")).unwrap();
+    let request = NewTask {
+        request: TaskRequest {
+            project: ProjectName::new("me-sim").unwrap(),
+            slug: Slug::new("feature").unwrap(),
+            kind: "scene".to_owned(),
+            model: None,
+            effort: None,
+            in_main: false,
+            keep: false,
+            close: CloseMode::Confirm,
+            review: None,
+            decision: None,
+            merge,
+        },
+        brief_path: "briefs/me-sim-feature.md".to_owned(),
+        depends_on: None,
+        permission_mode: PermissionMode::Auto,
+        shape: TaskShape::Lead,
+    };
+    let task = store
+        .create_task(&config, &request, Actor::Orchestrator)
+        .unwrap();
+    let part_request = NewTask {
+        request: TaskRequest {
+            slug: Slug::new("feature-review").unwrap(),
+            ..request.request.clone()
+        },
+        brief_path: "briefs/me-sim-feature-review.md".to_owned(),
+        depends_on: None,
+        permission_mode: PermissionMode::Auto,
+        shape: TaskShape::Part { parent: task.id },
+    };
+    let part = store
+        .create_task(&config, &part_request, Actor::Orchestrator)
+        .unwrap();
+    let (review, findings) = add_review(&mut store, task.id, part.id, resolutions, end);
     World {
         home,
-        review: review.id,
+        review,
         findings,
+        lead: task.id,
+        part: part.id,
     }
 }
 
 fn merged_pr(world: &World) {
     let mut store = world.store();
-    let task = store.reviews_of_first_task();
     store
         .record_pr(
-            task,
+            world.lead,
             &PrSeen {
                 repo: "Ivan091/me-sim",
                 number: 5,
@@ -231,16 +258,6 @@ fn merged_pr(world: &World) {
             Actor::Tick,
         )
         .unwrap();
-}
-
-trait FirstTask {
-    fn reviews_of_first_task(&self) -> headwork_store::TaskId;
-}
-
-impl FirstTask for Store {
-    fn reviews_of_first_task(&self) -> headwork_store::TaskId {
-        self.review(1).unwrap().unwrap().task_id
-    }
 }
 
 #[test]
@@ -387,7 +404,7 @@ fn a_reopened_finding_leaves_the_decided_for_you_list() {
         ReviewTrigger::Start,
     );
     let store = w.store();
-    let task = store.reviews_of_first_task();
+    let task = w.lead;
     store
         .append_event(
             Actor::Tick,
@@ -405,6 +422,265 @@ fn a_reopened_finding_leaves_the_decided_for_you_list() {
     let output = w.reopen(&w.findings, &[]);
     assert!(output.status.success(), "{}", stderr(&output));
     assert_eq!(w.store().digest_decided(24).unwrap().len(), 0);
+}
+
+fn set_state(world: &World, task: TaskId, state: &str) {
+    let conn = rusqlite::Connection::open(world.home.path().join("state.db")).unwrap();
+    conn.execute(
+        "UPDATE tasks SET state = ?2 WHERE id = ?1",
+        rusqlite::params![task.0, state],
+    )
+    .unwrap();
+}
+
+fn backlog_text(world: &World) -> String {
+    stdout(&headwork(world.home.path(), &["backlog", "list", "--json"]))
+}
+
+#[test]
+fn a_repeated_finding_id_is_reopened_once() {
+    let w = world(
+        MergeMode::Auto,
+        &[Resolution::CitedAccepted, Resolution::DisputeAccepted],
+        ReviewTrigger::Finish,
+    );
+    let (a, b) = (w.findings[0], w.findings[1]);
+    let output = w.reopen(&[b, a, b, a], &[]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert_eq!(
+        backlog_text(&w).matches("Fix review finding").count(),
+        2,
+        "one item per finding"
+    );
+}
+
+#[test]
+fn a_worker_cannot_reopen_and_json_lists_the_route() {
+    let w = world(
+        MergeMode::Ask,
+        &[Resolution::CitedAccepted],
+        ReviewTrigger::Finish,
+    );
+    let id = w.findings[0].to_string();
+    let refused = Command::new(env!("CARGO_BIN_EXE_headwork"))
+        .args(["review", "reopen", &id])
+        .env("HEADWORK_HOME", w.home.path())
+        .env("HEADWORK_ROLE", "worker")
+        .env_remove("HEADWORK_SESSION")
+        .output()
+        .unwrap();
+    assert!(!refused.status.success(), "{}", stdout(&refused));
+    assert_eq!(w.resolution(w.findings[0]), Some(Resolution::CitedAccepted));
+    let output = w.reopen(&w.findings, &["--json"]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    let value: serde_json::Value = serde_json::from_str(&stdout(&output)).unwrap();
+    assert_eq!(value[0]["route"], "review-reopened", "{value}");
+    assert_eq!(value[0]["to"], "user-kept", "{value}");
+}
+
+#[test]
+fn a_lead_that_is_over_or_a_reviewer_that_is_gone_sends_the_finding_to_the_backlog() {
+    for state in ["closing", "closed", "dropped", "merged", "failed"] {
+        let w = world(
+            MergeMode::Ask,
+            &[Resolution::CitedAccepted],
+            ReviewTrigger::Finish,
+        );
+        set_state(&w, w.lead, state);
+        let output = w.reopen(&w.findings, &[]);
+        assert!(output.status.success(), "{state}: {}", stderr(&output));
+        assert!(
+            stdout(&output).contains("backlog item #"),
+            "{state}: {}",
+            stdout(&output)
+        );
+        assert_eq!(w.state(), ReviewState::Done, "{state}");
+    }
+    let w = world(
+        MergeMode::Ask,
+        &[Resolution::CitedAccepted],
+        ReviewTrigger::Finish,
+    );
+    set_state(&w, w.part, "closed");
+    let output = w.reopen(&w.findings, &[]);
+    assert!(
+        stdout(&output).contains("backlog item #"),
+        "{}",
+        stdout(&output)
+    );
+    assert_eq!(
+        w.state(),
+        ReviewState::Done,
+        "no reviewer to re-check the fix"
+    );
+}
+
+fn answer(world: &World, text: &str) {
+    world
+        .store()
+        .append_event(
+            Actor::User,
+            Some(world.lead),
+            None,
+            "ask-answered",
+            &serde_json::json!({ "ask": 1, "answer": text }),
+        )
+        .unwrap();
+}
+
+#[test]
+fn a_merge_the_user_approved_after_the_review_finished_holds_the_review_closed() {
+    for (text, reopened) in [
+        ("Merge it", false),
+        ("Good, merge (Recommended)", false),
+        ("Drop it", true),
+    ] {
+        let w = world(
+            MergeMode::Ask,
+            &[Resolution::CitedAccepted],
+            ReviewTrigger::Finish,
+        );
+        answer(&w, text);
+        let output = w.reopen(&w.findings, &[]);
+        assert!(output.status.success(), "{text}: {}", stderr(&output));
+        let state = if reopened {
+            ReviewState::Delivered
+        } else {
+            ReviewState::Done
+        };
+        assert_eq!(w.state(), state, "{text}");
+    }
+}
+
+#[test]
+fn two_finished_reviews_of_one_lead_do_not_both_reopen() {
+    let w = world(
+        MergeMode::Ask,
+        &[Resolution::CitedAccepted],
+        ReviewTrigger::Finish,
+    );
+    let second = {
+        let mut store = w.store();
+        add_review(
+            &mut store,
+            w.lead,
+            w.part,
+            &[Resolution::CitedAccepted],
+            ReviewTrigger::Finish,
+        )
+    };
+    let output = w.reopen(&[w.findings[0], second.1[0]], &[]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    let store = w.store();
+    let open = [w.review, second.0]
+        .iter()
+        .filter(|id| store.review(**id).unwrap().unwrap().state.is_open())
+        .count();
+    assert_eq!(open, 1, "the lead holds one open review");
+    assert_eq!(
+        backlog_text(&w).matches("Fix review finding").count(),
+        1,
+        "the other finding goes to the backlog"
+    );
+}
+
+fn backlog_rows(world: &World) -> Vec<(i64, String, Option<String>)> {
+    let conn = rusqlite::Connection::open(world.home.path().join("state.db")).unwrap();
+    let mut statement = conn
+        .prepare("SELECT id, text, notes FROM backlog_items ORDER BY id")
+        .unwrap();
+    statement
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect()
+}
+
+#[test]
+fn the_backlog_item_carries_the_finding_the_accepted_note_and_the_leads_dispute() {
+    let w = world(
+        MergeMode::Auto,
+        &[Resolution::CitedAccepted],
+        ReviewTrigger::Start,
+    );
+    let finding = w.findings[0];
+    w.store()
+        .resolve_finding(
+            finding,
+            Resolution::Disputed,
+            Some("the brief says single writer"),
+            false,
+            FindingBy::Lead,
+            Actor::Hook,
+        )
+        .unwrap();
+    w.store()
+        .resolve_finding(
+            finding,
+            Resolution::CitedAccepted,
+            Some("single writer (brief.md:4)"),
+            false,
+            FindingBy::Reviewer,
+            Actor::Hook,
+        )
+        .unwrap();
+    w.store()
+        .move_review(w.review, ReviewTrigger::Resolve, true, false, Actor::Worker)
+        .unwrap();
+    w.store()
+        .move_review(w.review, ReviewTrigger::Finish, true, false, Actor::Worker)
+        .unwrap();
+    let output = w.reopen(&w.findings, &[]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    let rows = backlog_rows(&w);
+    let (_, text, notes) = rows.last().unwrap();
+    assert_eq!(
+        text,
+        &format!(
+            "Fix review finding {finding} of review {}: race number 0",
+            w.review
+        )
+    );
+    let notes = notes.clone().unwrap();
+    for expected in [
+        "(important, src/lib.rs:7): two writers",
+        "Accepted with: single writer (brief.md:4)",
+        "dispute: the brief says single writer",
+    ] {
+        assert!(notes.contains(expected), "`{expected}` missing: {notes}");
+    }
+}
+
+#[test]
+fn a_refused_link_to_the_reviewed_item_files_the_item_unlinked_with_a_note() {
+    let w = world(
+        MergeMode::Auto,
+        &[Resolution::CitedAccepted],
+        ReviewTrigger::Finish,
+    );
+    let added = headwork(
+        w.home.path(),
+        &["backlog", "add", "me-sim", "The reviewed thing"],
+    );
+    assert!(added.status.success(), "{}", stderr(&added));
+    let reviewed = backlog_rows(&w)[0].0;
+    let conn = rusqlite::Connection::open(w.home.path().join("state.db")).unwrap();
+    conn.execute(
+        "UPDATE backlog_items SET task_id = ?1, status = 'cancelled' WHERE id = ?2",
+        rusqlite::params![w.lead.0, reviewed],
+    )
+    .unwrap();
+    drop(conn);
+    let output = w.reopen(&w.findings, &[]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    let rows = backlog_rows(&w);
+    let (_, text, notes) = rows.last().unwrap();
+    assert!(text.starts_with("Fix review finding"), "{text}");
+    let notes = notes.clone().unwrap();
+    assert!(
+        notes.contains(&format!("Reviewed item: #{reviewed}")),
+        "{notes}"
+    );
 }
 
 #[test]

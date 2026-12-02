@@ -1,6 +1,6 @@
 //! `headwork review reopen`: the user reverses a review finding decided without them (`docs/review-flows.md`, section 19).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
 use anyhow::{Result, bail};
@@ -8,7 +8,7 @@ use headwork_adapters::host::{Key, SurfaceId};
 use headwork_core::backlog::{BacklogActor, BacklogOwner};
 use headwork_core::review::ReviewTrigger;
 use headwork_core::{Actor, Resolution, ReviewState, TaskState};
-use headwork_store::{FindingBy, FindingRow, ItemShape, Reopen, ReviewRow, Store, Task};
+use headwork_store::{FindingBy, FindingRow, ItemShape, Reopen, ReviewRow, Store, Task, TaskId};
 use serde::Serialize;
 
 use super::backlog::{self, AddRequest};
@@ -108,6 +108,7 @@ fn route_of(
     review: &ReviewRow,
     lead: &Task,
     to: Resolution,
+    reopening: &BTreeMap<TaskId, i64>,
 ) -> Result<Route> {
     if review.state.is_open() {
         return Ok(Route::InPlace);
@@ -120,10 +121,22 @@ fn route_of(
             row.id
         );
     }
-    let merging = lead.merge == headwork_core::MergeMode::Auto || store.merge_answered(lead.id)?;
+    let since = review.finished_at.as_deref().unwrap_or_default();
+    let merging =
+        lead.merge == headwork_core::MergeMode::Auto || store.merge_answered(lead.id, since)?;
+    let reviewer_lives = review
+        .part_id
+        .map(|id| store.task(id))
+        .transpose()?
+        .is_some_and(|part| lead_is_live(&part));
+    let one_review = reopening
+        .get(&lead.id)
+        .is_none_or(|other| *other == review.id);
     if review.state == ReviewState::Done
         && lead_is_live(lead)
+        && reviewer_lives
         && !merging
+        && one_review
         && !pull_request_merged(store, lead)?
         && store.open_review(lead.id)?.is_none()
     {
@@ -133,7 +146,7 @@ fn route_of(
     }
 }
 
-fn plan_of(store: &Store, id: i64) -> Result<Plan> {
+fn plan_of(store: &Store, id: i64, reopening: &BTreeMap<TaskId, i64>) -> Result<Plan> {
     let Some(row) = store.finding(id)? else {
         return Err(Refusal::not_found(format!("no finding {id}")).into());
     };
@@ -142,7 +155,7 @@ fn plan_of(store: &Store, id: i64) -> Result<Plan> {
         refuse!("finding {id} belongs to no review");
     };
     let lead = store.task(review.task_id)?;
-    let route = route_of(store, &row, &review, &lead, to)?;
+    let route = route_of(store, &row, &review, &lead, to, reopening)?;
     Ok(Plan {
         row,
         review,
@@ -159,7 +172,7 @@ fn plan_of(store: &Store, id: i64) -> Result<Plan> {
 ///
 /// The refusal [`reopen`] would give.
 pub fn check(store: &Store, finding: i64) -> Result<Resolution> {
-    Ok(plan_of(store, finding)?.to)
+    Ok(plan_of(store, finding, &BTreeMap::new())?.to)
 }
 
 /// Fills each decided finding of the ticket's reviews with the move a reopen would make, or why it is refused.
@@ -184,9 +197,12 @@ pub fn annotate(store: &Store, reviews: &mut [headwork_store::ItemReview]) -> Re
 
 /// Reverses findings the review decided without the user: a kept finding is dropped, an accepted dispute is kept.
 ///
-/// All findings are checked first, so a refused one changes nothing. A finding of an open review changes in place; one of a
-/// done review whose lead lives and whose pull request is not merged takes the review back to `delivered`; one whose pull
-/// request is merged, or whose task is over, becomes `user-kept` and gets a backlog item. The lead's and the reviewer's
+/// All findings are checked first, so a refused finding changes nothing. The writes then run in order: a store failure part
+/// way leaves the findings before it reversed, and a refused move of a done review puts its findings back.
+///
+/// A finding of an open review changes in place; one of a done review whose lead lives and whose pull request is not
+/// merged takes the review back to `delivered`; one whose pull request is merged, or whose task is over, becomes
+/// `user-kept` and gets a backlog item. The lead's and the reviewer's
 /// panes get one line each.
 ///
 /// # Errors
@@ -202,11 +218,15 @@ pub fn reopen(
         bail!("reopening a review finding is for the user and the orchestrator");
     }
     let note = note.map(str::trim).filter(|note| !note.is_empty());
-    let mut ids = findings.to_vec();
-    ids.dedup();
+    let ids: BTreeSet<i64> = findings.iter().copied().collect();
+    let mut reopening: BTreeMap<TaskId, i64> = BTreeMap::new();
     let mut plans = Vec::new();
     for id in ids {
-        plans.push(plan_of(store, id)?);
+        let plan = plan_of(store, id, &reopening)?;
+        if plan.route == Route::ReviewReopened {
+            reopening.insert(plan.lead.id, plan.review.id);
+        }
+        plans.push(plan);
     }
     let mut done = Vec::new();
     for plan in &plans {
@@ -249,7 +269,23 @@ fn route_review(store: &mut Store, env: &Env<'_>, review: i64, group: &[&Plan]) 
     match first.route {
         Route::Backlog => return Ok(()),
         Route::ReviewReopened => {
-            store.move_review(review, ReviewTrigger::Reopen, true, false, env.actor)?;
+            if let Err(error) =
+                store.move_review(review, ReviewTrigger::Reopen, true, false, env.actor)
+            {
+                for plan in group {
+                    if let Some(before) = plan.row.resolution {
+                        store.resolve_finding(
+                            plan.row.id,
+                            before,
+                            None,
+                            false,
+                            FindingBy::User,
+                            env.actor,
+                        )?;
+                    }
+                }
+                return Err(error.into());
+            }
         }
         Route::InPlace => settle_open(store, env, review)?,
     }
@@ -306,6 +342,23 @@ fn tell(store: &Store, env: &Env<'_>, review: i64, group: &[&Plan]) {
             dropped.push(entry);
         }
     }
+    let lines = notice(review, &kept, &dropped);
+    type_line(store, env, &first.lead, &lines.lead);
+    let Some(part) = first.review.part_id.and_then(|id| store.task(id).ok()) else {
+        return;
+    };
+    type_line(store, env, &part, &lines.reviewer);
+}
+
+/// The two lines typed into the panes.
+#[derive(Debug, PartialEq, Eq)]
+struct Notice {
+    lead: String,
+    reviewer: String,
+}
+
+/// What the lead and the reviewer are told, from the `number (summary)` entries of the findings reopened and dropped.
+fn notice(review: i64, kept: &[String], dropped: &[String]) -> Notice {
     let mut what = String::new();
     if !kept.is_empty() {
         let _ = write!(
@@ -324,30 +377,23 @@ fn tell(store: &Store, env: &Env<'_>, review: i64, group: &[&Plan]) {
             dropped.join(", ")
         );
     }
-    let lead_to_do = match (kept.is_empty(), dropped.is_empty()) {
-        (false, _) => "fix what was reopened and answer with `review_resolve`; do not dispute it",
-        (true, _) => "skip what was dropped",
-    };
-    type_line(
-        store,
-        env,
-        &first.lead,
-        &format!("headwork: the user {what}: {lead_to_do}."),
-    );
-    let Some(part) = first.review.part_id.and_then(|id| store.task(id).ok()) else {
-        return;
-    };
+    let mut lead_to_do = Vec::new();
+    if !kept.is_empty() {
+        lead_to_do
+            .push("fix what was reopened and answer with `review_resolve`; do not dispute it");
+    }
+    if !dropped.is_empty() {
+        lead_to_do.push("skip what was dropped");
+    }
     let reviewer_to_do = if kept.is_empty() {
         "they need no re-check"
     } else {
         "the lead fixes them and you re-check the fix"
     };
-    type_line(
-        store,
-        env,
-        &part,
-        &format!("headwork: the user {what}: {reviewer_to_do}."),
-    );
+    Notice {
+        lead: format!("headwork: the user {what}: {}.", lead_to_do.join("; ")),
+        reviewer: format!("headwork: the user {what}: {reviewer_to_do}."),
+    }
 }
 
 /// Types one line into the task's live pane and presses Enter; nothing happens when it has no live pane.
@@ -433,4 +479,60 @@ fn file_backlog_item(store: &mut Store, env: &Env<'_>, plan: &Plan) -> Result<i6
     let id = item.id;
     backlog::changed(store, env, &[item]);
     Ok(id)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::notice;
+
+    #[test]
+    fn a_reopened_finding_tells_the_lead_to_fix_it_and_the_reviewer_to_recheck() {
+        let lines = notice(7, &["3 (race)".to_owned()], &[]);
+        assert_eq!(
+            lines.lead,
+            "headwork: the user reopened finding(s) 3 (race) of review 7: fix what was reopened and answer with \
+             `review_resolve`; do not dispute it."
+        );
+        assert_eq!(
+            lines.reviewer,
+            "headwork: the user reopened finding(s) 3 (race) of review 7: the lead fixes them and you re-check the fix."
+        );
+    }
+
+    #[test]
+    fn a_dropped_finding_tells_both_to_skip_it() {
+        let lines = notice(7, &[], &["4 (nit)".to_owned()]);
+        assert_eq!(
+            lines.lead,
+            "headwork: the user dropped finding(s) 4 (nit) of review 7: skip what was dropped."
+        );
+        assert_eq!(
+            lines.reviewer,
+            "headwork: the user dropped finding(s) 4 (nit) of review 7: they need no re-check."
+        );
+    }
+
+    #[test]
+    fn a_mixed_call_tells_the_lead_both_what_to_fix_and_what_to_skip() {
+        let lines = notice(7, &["3 (race)".to_owned()], &["4 (nit)".to_owned()]);
+        assert!(
+            lines.lead.contains(
+                "reopened finding(s) 3 (race) of review 7 and dropped finding(s) 4 (nit)"
+            ),
+            "{}",
+            lines.lead
+        );
+        assert!(
+            lines
+                .lead
+                .ends_with("do not dispute it; skip what was dropped."),
+            "{}",
+            lines.lead
+        );
+        assert!(
+            lines.reviewer.ends_with("you re-check the fix."),
+            "{}",
+            lines.reviewer
+        );
+    }
 }
