@@ -12,9 +12,16 @@ use headwork_store::{FindingBy, FindingRow, ItemShape, ReviewRow, Store, Task};
 use serde::Serialize;
 
 use super::backlog::{self, AddRequest};
+use super::refusal::Refusal;
 use super::{Env, park};
 
 const SUMMARY_LIMIT: usize = 80;
+
+macro_rules! refuse {
+    ($($arg:tt)*) => {
+        return Err(Refusal::wrong_state(format!($($arg)*)).into())
+    };
+}
 
 /// What reopening did to one finding.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -59,19 +66,21 @@ fn target(row: &FindingRow) -> Result<Resolution> {
     match row.resolution {
         Some(Resolution::ReviewerKept | Resolution::UserKept) => Ok(Resolution::UserDropped),
         Some(Resolution::DisputeAccepted | Resolution::CitedAccepted) => Ok(Resolution::UserKept),
-        None => bail!("finding {} was never delivered: nothing to reopen", row.id),
+        None => refuse!("finding {} was never delivered: nothing to reopen", row.id),
         Some(Resolution::Open | Resolution::FixRejected) => {
-            bail!("finding {} is open: nothing to reopen", row.id)
+            refuse!("finding {} is open: nothing to reopen", row.id)
         }
-        Some(Resolution::Fixed | Resolution::FixAccepted) => bail!(
+        Some(Resolution::Fixed | Resolution::FixAccepted) => refuse!(
             "finding {} is already fixed: a revert is not a reopen",
             row.id
         ),
-        Some(Resolution::Disputed | Resolution::Asked) => bail!(
+        Some(Resolution::Disputed | Resolution::Asked) => refuse!(
             "finding {} waits on a verdict: nothing is decided yet",
             row.id
         ),
-        Some(Resolution::UserDropped) => bail!("finding {} is already dropped by the user", row.id),
+        Some(Resolution::UserDropped) => {
+            refuse!("finding {} is already dropped by the user", row.id)
+        }
     }
 }
 
@@ -104,7 +113,7 @@ fn route_of(
         return Ok(Route::InPlace);
     }
     if to == Resolution::UserDropped {
-        bail!(
+        refuse!(
             "review {} is {}: finding {} was fixed or settled with it; kept to dropped needs an open review",
             review.id,
             review.state,
@@ -121,6 +130,47 @@ fn route_of(
         Ok(Route::ReviewReopened)
     } else {
         Ok(Route::Backlog)
+    }
+}
+
+fn plan_of(store: &Store, id: i64) -> Result<Plan> {
+    let Some(row) = store.finding(id)? else {
+        return Err(Refusal::not_found(format!("no finding {id}")).into());
+    };
+    let to = target(&row)?;
+    let Some(review) = store.review(row.review_id)? else {
+        refuse!("finding {id} belongs to no review");
+    };
+    let lead = store.task(review.task_id)?;
+    let route = route_of(store, &row, &review, &lead, to)?;
+    Ok(Plan {
+        row,
+        review,
+        lead,
+        to,
+        route,
+    })
+}
+
+/// The resolution reopening a finding would move it to, or why the op refuses it now: the page offers only what
+/// [`reopen`] accepts.
+///
+/// # Errors
+///
+/// The refusal [`reopen`] would give.
+pub fn check(store: &Store, finding: i64) -> Result<Resolution> {
+    Ok(plan_of(store, finding)?.to)
+}
+
+/// Fills each decided finding of the ticket's reviews with the move a reopen would make, or why it is refused.
+pub fn annotate(store: &Store, view: &mut headwork_store::ItemView) {
+    for review in &mut view.reviews {
+        for decided in &mut review.decided {
+            match check(store, decided.finding) {
+                Ok(to) => decided.reopen_to = Some(to.as_str().to_owned()),
+                Err(error) => decided.reopen_refusal = Some(error.to_string()),
+            }
+        }
     }
 }
 
@@ -148,22 +198,7 @@ pub fn reopen(
     ids.dedup();
     let mut plans = Vec::new();
     for id in ids {
-        let Some(row) = store.finding(id)? else {
-            bail!("no finding {id}");
-        };
-        let to = target(&row)?;
-        let Some(review) = store.review(row.review_id)? else {
-            bail!("finding {id} belongs to no review");
-        };
-        let lead = store.task(review.task_id)?;
-        let route = route_of(store, &row, &review, &lead, to)?;
-        plans.push(Plan {
-            row,
-            review,
-            lead,
-            to,
-            route,
-        });
+        plans.push(plan_of(store, id)?);
     }
     let mut done = Vec::new();
     for plan in &plans {

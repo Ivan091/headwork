@@ -1,10 +1,10 @@
 {
         "cardsAtFirst": 10,
-        "head": "Backlog 25 · 15 hidden",
+        "head": "Backlog 25 \u00c2\u00b7 15 hidden",
         "moreOffered": true,
         "lanesProject": 1,
         "cardsAfterMore": 20,
-        "headAfterMore": "Backlog 25 · 5 hidden",
+        "headAfterMore": "Backlog 25 \u00c2\u00b7 5 hidden",
         "cardsAfterRerender": 20,
         "cardsAfterAll": 25,
         "moreGone": true,
@@ -16,6 +16,31 @@
             "project": 4,
             "epic": 6
         },
+        "morningStrip": [
+            "review waiting",
+            "morning review",
+            "preview S:/out/preview.md",
+            "review waiting",
+            "morning review",
+            "morning review",
+            "preview S:/b.md"
+        ],
+        "morningStripCards": 3,
+        "morningColumn": [
+            [
+                "review waiting",
+                "morning review",
+                "preview S:/out/preview.md"
+            ],
+            [
+                "review waiting",
+                "morning review",
+                "morning review",
+                "preview S:/b.md"
+            ],
+            [],
+            []
+        ],
         "headings": [
             "Backlog",
             "Analyzing",
@@ -48,7 +73,7 @@
             "Summary Do it"
         ],
         "panelChildren": [
-            "1. #21 item 21 · code sonnet review 1"
+            "1. #21 item 21 \u00c2\u00b7 code sonnet review 1"
         ],
         "panelQuestions": [
             "1. Which?"
@@ -144,5 +169,53 @@
         ],
         "morningStrip": ["review waiting", "morning review", "preview S:/out/preview.md", "review waiting", "morning review", "morning review", "preview S:/b.md"],
         "morningStripCards": 3,
-        "morningColumn": [[], ["review waiting", "morning review", "morning review", "preview S:/b.md"], ["review waiting", "morning review", "preview S:/out/preview.md"], []]
+        "morningColumn": [[], ["review waiting", "morning review", "morning review", "preview S:/b.md"], ["review waiting", "morning review", "preview S:/out/preview.md"], []],
+        "findingCalls": [
+            [
+                "/api/items/30"
+            ]
+        ],
+        "findingRows": 3,
+        "findingMovesWritable": [
+            [
+                "Drop it",
+                false,
+                ""
+            ],
+            [
+                "Have it fixed",
+                false,
+                ""
+            ],
+            [
+                "Drop it",
+                true,
+                "finding 3 is already dropped by the user"
+            ]
+        ],
+        "findingReasons": [
+            "finding 3 is already dropped by the user"
+        ],
+        "findingNotes": [
+            "kept",
+            "citation a.rs:3",
+            "ok (a.rs:3)"
+        ],
+        "afterDrop": [
+            [
+                "/api/findings/1/reopen",
+                {}
+            ],
+            [
+                "/api/items/30"
+            ]
+        ],
+        "refusedNotice": [
+            "no longer allowed"
+        ],
+        "findingMovesReadOnly": [
+            true,
+            true,
+            true
+        ]
 }

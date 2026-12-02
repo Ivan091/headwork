@@ -867,6 +867,7 @@ fn item_answer(db: &Path, id: i64) -> Result<Option<headwork_store::ItemView>> {
     match store.item_view(id) {
         Ok(mut view) => {
             super::outputs::mark_missing(&mut view.outputs);
+            super::review_reopen::annotate(&store, &mut view);
             Ok(Some(view))
         }
         Err(headwork_store::StoreError::UnknownBacklogItem(_)) => Ok(None),

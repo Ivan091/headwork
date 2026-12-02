@@ -297,6 +297,58 @@ results.morningColumn = columnCards.map((node) => chipsOf(node));
   await press("Retry", 1);
   await press("Re-analyze");
   await press("Unblock");
-  results.calls = calls;
+  results.calls = calls.slice();
+  const decide = (finding, resolution, extra) => ({
+    finding, resolution, summary: "finding " + finding, note: null, citation: null, reopen_to: null, reopen_refusal: null, ...extra,
+  });
+  const ticket = {
+    id: 30,
+    reviews: [
+      {
+        id: 5,
+        flow: "standard",
+        state: "done",
+        decided: [
+          decide(1, "reviewer-kept", { note: "kept", reopen_to: "user-dropped" }),
+          decide(2, "cited-accepted", { note: "ok (a.rs:3)", citation: "a.rs:3", reopen_to: "user-kept" }),
+          decide(3, "user-dropped", { reopen_refusal: "finding 3 is already dropped by the user" }),
+        ],
+      },
+    ],
+  };
+  const taskBoard = {
+    ...staged,
+    columns: [
+      { key: "backlog", count: 0, cards: [], groups: [] },
+      { key: "in_progress", count: 1, cards: [], groups: [{ key: "working", cards: [{ ...morningCard(30, { ...morningTask(11, []), status: "working" }) }] }] },
+    ],
+  };
+  let refuse = false;
+  sandbox.window.headworkWrite = async (path, body) => {
+    calls.push([path, body]);
+    return refuse ? { status: 409, body: { error: "no longer allowed" } } : { status: 200, body: [] };
+  };
+  sandbox.fetch = async (url) => {
+    calls.push([url]);
+    return { ok: true, json: async () => (url.startsWith("/api/kanban") ? taskBoard : ticket) };
+  };
+  probe.setBoard(taskBoard);
+  probe.render();
+  const before = calls.length;
+  await press("Review findings");
+  results.findingCalls = calls.slice(before);
+  const findingMoves = () => find((node) => node.className === "kb-act").map((node) => [node.textContent, Boolean(node.disabled), node.title]);
+  results.findingRows = texts("kb-finding").length;
+  results.findingMovesWritable = findingMoves();
+  results.findingReasons = texts("kb-msg");
+  results.findingNotes = texts("kb-note");
+  await press("Drop it");
+  results.afterDrop = calls.slice(before + 1);
+  refuse = true;
+  await press("Have it fixed");
+  results.refusedNotice = texts("kb-msg failed");
+  sandbox.window.headworkCanWrite = () => false;
+  probe.render();
+  results.findingMovesReadOnly = findingMoves().map((move) => move[1]);
   process.stdout.write(JSON.stringify(results));
 })();

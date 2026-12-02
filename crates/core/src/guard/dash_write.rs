@@ -1,8 +1,9 @@
 //! The `worker-dash-write` rule: a worker or an explorer does not use the dashboard's loopback write API.
 //!
 //! `headwork dash` serves its writes (`POST /api/items`, `/api/items/analyze`, `/api/items/cancel` and
-//! `/api/items/<id>/<action>`) on 127.0.0.1, behind a per-run token kept in the `dash-token-<port>` file of the headwork
-//! home. Those writes are the user's, from the dashboard page; a worker changes the backlog only through its backlog
+//! `/api/items/<id>/<action>`, `/api/findings/<id>/reopen`) on 127.0.0.1, behind a per-run token kept in the
+//! `dash-token-<port>` file of the headwork home. Those writes are the user's, from the dashboard page; a worker changes
+//! the backlog only through its backlog
 //! tools. The rule refuses two things:
 //!
 //! - a command line with a word that is a token file's path (its last segment is [`TOKEN_FILE_PREFIX`] and a port, a
@@ -41,6 +42,12 @@ const LOOPBACK_HOSTS: &[&str] = &["127.0.0.1", "localhost", "[::1]", "0.0.0.0", 
 
 /// The folder of the write routes.
 const ITEMS_ROUTE: &str = "/api/items";
+
+/// The folder of the finding write route, `/api/findings/<id>/reopen`.
+const FINDINGS_ROUTE: &str = "/api/findings";
+
+/// The action of a finding route.
+const FINDING_ACTION: &str = "reopen";
 
 /// The routes under [`ITEMS_ROUTE`] that take no id.
 const BULK_ACTIONS: &[&str] = &["analyze", "cancel"];
@@ -128,6 +135,27 @@ fn loopback_paths(word: &str) -> Vec<String> {
 
 /// Whether a URL path is a route of the dashboard's write API.
 fn is_write_route(path: &str) -> bool {
+    is_item_route(path) || is_finding_route(path)
+}
+
+fn is_positive_id(id: &str) -> bool {
+    id.parse::<i64>().is_ok_and(|id| id > 0)
+        && id.len() <= 18
+        && id.bytes().all(|byte| byte.is_ascii_digit())
+}
+
+fn is_finding_route(path: &str) -> bool {
+    let Some(rest) = path.strip_prefix(FINDINGS_ROUTE) else {
+        return false;
+    };
+    let mut parts = rest.split('/');
+    matches!(
+        (parts.next(), parts.next(), parts.next(), parts.next()),
+        (Some(""), Some(id), Some(action), None) if is_positive_id(id) && action == FINDING_ACTION
+    )
+}
+
+fn is_item_route(path: &str) -> bool {
     let Some(rest) = path.strip_prefix(ITEMS_ROUTE) else {
         return false;
     };
@@ -136,10 +164,7 @@ fn is_write_route(path: &str) -> bool {
         (Some(""), None, ..) => true,
         (Some(""), Some(action), None, None) => BULK_ACTIONS.contains(&action),
         (Some(""), Some(id), Some(action), None) => {
-            id.parse::<i64>().is_ok_and(|id| id > 0)
-                && id.len() <= 18
-                && id.bytes().all(|byte| byte.is_ascii_digit())
-                && ITEM_ACTIONS.contains(&action)
+            is_positive_id(id) && ITEM_ACTIONS.contains(&action)
         }
         _ => false,
     }
@@ -159,6 +184,7 @@ pub fn write_route_samples() -> Vec<String> {
             .iter()
             .map(|action| format!("{ITEMS_ROUTE}/7/{action}")),
     );
+    paths.push(format!("{FINDINGS_ROUTE}/7/{FINDING_ACTION}"));
     paths
 }
 

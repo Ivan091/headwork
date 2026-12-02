@@ -10,6 +10,7 @@
 use std::path::Path;
 use std::process::{Command, Output};
 
+use headwork::ops::dash_write::{Token, WriteHeaders, WritePath, Writes};
 use headwork_core::review::{Instance, Level, NodeId, ReviewTrigger};
 use headwork_core::{
     Actor, CloseMode, Config, MergeMode, NodeState, PermissionMode, ProjectName, Resolution,
@@ -402,4 +403,75 @@ fn a_reopened_finding_leaves_the_decided_for_you_list() {
     let output = w.reopen(&w.findings, &[]);
     assert!(output.status.success(), "{}", stderr(&output));
     assert_eq!(w.store().digest_decided(24).unwrap().len(), 0);
+}
+
+#[test]
+fn the_dashboard_route_reopens_a_finding_like_the_cli_and_refuses_what_the_op_refuses() {
+    let w = world(
+        MergeMode::Ask,
+        &[Resolution::ReviewerKept, Resolution::Fixed],
+        ReviewTrigger::Deliver,
+    );
+    let token = Token::random();
+    let hex = token.hex();
+    let writes = Writes::new(token, w.home.path().to_path_buf());
+    let headers = WriteHeaders {
+        origin: Some("http://127.0.0.1:8740"),
+        fetch_site: Some("same-origin"),
+        content_type: Some("application/json"),
+        token: Some(&hex),
+    };
+    let post =
+        |id: i64, body: &[u8]| writes.answer(WritePath::ReopenFinding { id }, &headers, 8740, body);
+
+    assert_eq!(
+        headwork::ops::review_reopen::check(&w.store(), w.findings[0]).unwrap(),
+        Resolution::UserDropped,
+        "the page's check names the move"
+    );
+    assert!(
+        headwork::ops::review_reopen::check(&w.store(), w.findings[1]).is_err(),
+        "a fixed finding is not offered"
+    );
+
+    let refused = post(w.findings[1], b"{}");
+    assert_eq!(refused.status, 409, "{}", refused.body);
+    assert!(
+        refused.body["error"]
+            .as_str()
+            .unwrap()
+            .contains("already fixed"),
+        "{}",
+        refused.body
+    );
+    let missing = post(9999, b"{}");
+    assert_eq!(missing.status, 409, "{}", missing.body);
+    assert!(
+        missing.body["error"]
+            .as_str()
+            .unwrap()
+            .contains("no finding 9999"),
+        "{}",
+        missing.body
+    );
+    assert_eq!(w.resolution(w.findings[0]), Some(Resolution::ReviewerKept));
+
+    let ok = post(w.findings[0], br#"{"note":"not a problem"}"#);
+    assert_eq!(ok.status, 200, "{}", ok.body);
+    assert_eq!(ok.body[0]["finding"], w.findings[0]);
+    assert_eq!(ok.body[0]["to"], "user-dropped");
+    assert_eq!(w.resolution(w.findings[0]), Some(Resolution::UserDropped));
+    let events = w
+        .store()
+        .events(headwork_store::EventFilter {
+            task: None,
+            limit: 500,
+        })
+        .unwrap();
+    assert!(
+        events
+            .iter()
+            .any(|event| event.data["action"] == "reopen-finding"),
+        "the write is logged"
+    );
 }

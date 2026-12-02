@@ -26,6 +26,7 @@
   const CAP_STEP = 10;
   const caps = {};
   const panels = new Map();
+  const findingPanels = new Map();
   const notices = new Map();
   const planOpen = new Set();
   let groupByEpic = false;
@@ -439,6 +440,105 @@
     return box;
   }
 
+  function ticketUrl(id) {
+    return "/api/items/" + encodeURIComponent(String(id));
+  }
+
+  function reopenMove(decided) {
+    return decided.resolution === "cited-accepted" || decided.resolution === "dispute-accepted" ? "Have it fixed" : "Drop it";
+  }
+
+  async function reopenFinding(itemId, decided) {
+    const state = findingPanels.get(itemId);
+    state.notice = null;
+    try {
+      const reply = await window.headworkWrite("/api/findings/" + encodeURIComponent(String(decided.finding)) + "/reopen", {});
+      if (reply.status >= 200 && reply.status < 300) {
+        await openFindings(itemId);
+        load();
+        return;
+      }
+      state.notice = reply.body && reply.body.error ? reply.body.error : "refused (" + reply.status + ")";
+    } catch (error) {
+      state.notice = error.message;
+    }
+    render();
+  }
+
+  function findingRow(itemId, decided) {
+    const row = make("div", "kb-finding");
+    row.append(make("b", "", "#" + decided.finding + " " + decided.resolution + " "), make("span", "", decided.summary));
+    if (decided.citation) {
+      row.append(make("div", "kb-note", "citation " + decided.citation));
+    }
+    if (decided.note) {
+      row.append(make("div", "kb-note", decided.note));
+    }
+    const move = actButton(reopenMove(decided), "", () => reopenFinding(itemId, decided));
+    if (!writable()) {
+      move.disabled = true;
+      move.title = "read only: open the page with `headwork dash --open`";
+    } else if (!decided.reopen_to) {
+      move.disabled = true;
+      move.title = decided.reopen_refusal || "not allowed now";
+      row.append(make("div", "kb-msg", decided.reopen_refusal || "not allowed now"));
+    }
+    row.append(move);
+    return row;
+  }
+
+  function findingsOf(card) {
+    const id = card.item.id;
+    const box = make("div", "kb-panel kb-findings");
+    box.addEventListener("click", (event) => event.stopPropagation());
+    const state = findingPanels.get(id);
+    if (!state) {
+      box.append(actButton("Review findings", "the findings the reviews decided, to reopen", () => openFindings(id)));
+      return box;
+    }
+    if (state.error) {
+      box.append(make("div", "kb-msg failed", state.error));
+      return box;
+    }
+    if (!state.data) {
+      box.append(make("div", "note", "reading the reviews…"));
+      return box;
+    }
+    let any = false;
+    state.data.reviews.forEach((review) => {
+      if (!review.decided.length) {
+        return;
+      }
+      any = true;
+      box.append(make("h5", "", "Review " + review.id + " · " + review.flow + " · " + review.state));
+      review.decided.forEach((decided) => box.append(findingRow(id, decided)));
+    });
+    if (!any) {
+      box.append(make("div", "note", "no decided findings"));
+    }
+    if (state.notice) {
+      box.append(make("div", "kb-msg failed", state.notice));
+    }
+    return box;
+  }
+
+  async function openFindings(id) {
+    const state = { data: null, error: null, notice: null };
+    findingPanels.set(id, state);
+    render();
+    try {
+      const response = await fetch(ticketUrl(id), { cache: "no-store" });
+      const body = await response.json();
+      if (!response.ok) {
+        throw new Error(body.error || response.statusText);
+      }
+      state.data = body;
+    } catch (error) {
+      state.error = "cannot read the ticket: " + error.message;
+    }
+    render();
+  }
+
   async function openPanel(id) {
     const state = { data: null, error: null, answers: [], note: "" };
     panels.set(id, state);
@@ -537,6 +637,9 @@
     }
     if (reviewable(card)) {
       element.append(panelOf(card));
+    }
+    if (card.task) {
+      element.append(findingsOf(card));
     }
     element.classList.toggle("open", expanded.has(key));
     const flip = () => {

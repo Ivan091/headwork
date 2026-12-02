@@ -250,6 +250,17 @@ the board.
 | Review panel, another decision | Unblock | `POST /api/items/<id>/unblock` | no |
 | Blocked `task_lost`, `partial` | Retry, Re-analyze | `retry`, `reanalyze` | no |
 | Blocked `event` | Unblock | `POST /api/items/<id>/unblock` | no |
+| Card with a task, Review findings | Have it fixed, Drop it | `POST /api/findings/<id>/reopen` | no |
+
+**Review findings.** A card that has a task shows `Review findings`, which reads the ticket, `GET /api/items/<id>`
+(`Store::item_view`), and lists each review's decided findings: the ones resolved `reviewer-kept`, `user-kept`,
+`cited-accepted`, `dispute-accepted` or `user-dropped`, with summary, note and, for `cited-accepted`, the citation. The
+ticket's reviews carry them as `decided: [{finding, resolution, summary, note, citation, reopen_to, reopen_refusal}]`. The
+server fills `reopen_to` (the resolution a reopen would move the finding to) or `reopen_refusal` (why not) from the reopen
+op's own check (`review_reopen::check`), so the page never offers a move the op refuses. The button is `Have it fixed` for an
+accepted finding (it becomes `user-kept`: the lead fixes it) and `Drop it` for a kept one (it becomes `user-dropped`); with
+a `reopen_refusal`, or on a page without a token, it is disabled and shows the reason. After a write the page reads the
+ticket again and reloads the board; a refusal shows its text under the findings.
 
 ## 7c. The History tab
 
@@ -331,6 +342,7 @@ The idea flow's buttons (`docs/backlog.md`, section 15; phase F3 of the proposal
 | `/api/items/<id>/retry` | `{}` | `ops::resume_backlog::retry`: the resume's respawn (brief, handoff, undo, respawn count) for an analyzed plain top-level item blocked `task_lost` or `partial`, admitted by the core guard `retry_refusal`; an item that lost its analyzer, an epic, an epic's child and an item never analyzed are refused with 409 (re-analyze it) |
 | `/api/items/<id>/unblock` | `{}` | `backlog unblock` |
 | `/api/items/<id>/reopen` | `{}` | `backlog reopen` |
+| `/api/findings/<id>/reopen` | `{note?}` | `ops::review_reopen::reopen`, the op of `headwork review reopen` (`docs/review-flows.md`, section 19), for one finding the review decided without the user; logged as a `dash-write` event of action `reopen-finding` with no items; the op's refusals (unknown finding, one that cannot move, a drop on a finished review) are 409 with its text |
 
 A write answers:
 

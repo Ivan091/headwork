@@ -111,6 +111,27 @@ pub struct ItemReview {
     pub findings: BTreeMap<String, u32>,
     /// All findings.
     pub findings_total: u32,
+    /// The findings decided without a fix: kept, accepted or dropped.
+    pub decided: Vec<DecidedFinding>,
+}
+
+/// A finding a review decided without a fix, with what reopening it would do (filled in by the binary).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct DecidedFinding {
+    /// The finding's id.
+    pub finding: i64,
+    /// The resolution word.
+    pub resolution: String,
+    /// What is wrong.
+    pub summary: String,
+    /// The note on the resolution.
+    pub note: Option<String>,
+    /// The `file:line` a confirmed citation gave.
+    pub citation: Option<String>,
+    /// The resolution a reopen would move it to, when one is allowed now.
+    pub reopen_to: Option<String>,
+    /// Why a reopen is refused now.
+    pub reopen_refusal: Option<String>,
 }
 
 /// An ask of a task that worked on the ticket.
@@ -364,6 +385,7 @@ fn reviews_of(conn: &Connection, id: i64) -> Result<Vec<ItemReview>, StoreError>
                 summary: row.get(12)?,
                 findings: BTreeMap::new(),
                 findings_total: 0,
+                decided: Vec::new(),
             })
         })?
         .collect::<Result<Vec<_>, _>>()?;
@@ -379,8 +401,60 @@ fn reviews_of(conn: &Connection, id: i64) -> Result<Vec<ItemReview>, StoreError>
             review.findings_total += count;
             review.findings.insert(resolution, count);
         }
+        review.decided = decided_of(conn, review.id)?;
     }
     Ok(reviews)
+}
+
+const DECIDED_WORDS: [&str; 5] = [
+    "reviewer-kept",
+    "user-kept",
+    "cited-accepted",
+    "dispute-accepted",
+    "user-dropped",
+];
+
+fn citation_of(resolution: &str, note: Option<&str>) -> Option<String> {
+    if resolution != "cited-accepted" {
+        return None;
+    }
+    let note = note?.trim_end();
+    let inner = note
+        .rsplit_once(" (")
+        .and_then(|(_, tail)| tail.strip_suffix(')'))
+        .unwrap_or(note);
+    Some(inner.to_owned())
+}
+
+fn decided_of(conn: &Connection, review: i64) -> Result<Vec<DecidedFinding>, StoreError> {
+    let mut statement = conn.prepare(
+        "SELECT id, resolution, summary, note FROM review_findings WHERE review_id = ?1 AND resolution IS NOT NULL ORDER BY id",
+    )?;
+    let rows = statement.query_map(params![review], |row| {
+        Ok((
+            row.get::<_, i64>(0)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, String>(2)?,
+            row.get::<_, Option<String>>(3)?,
+        ))
+    })?;
+    let mut decided = Vec::new();
+    for row in rows {
+        let (finding, resolution, summary, note) = row?;
+        if !DECIDED_WORDS.contains(&resolution.as_str()) {
+            continue;
+        }
+        decided.push(DecidedFinding {
+            finding,
+            citation: citation_of(&resolution, note.as_deref()),
+            resolution,
+            summary,
+            note,
+            reopen_to: None,
+            reopen_refusal: None,
+        });
+    }
+    Ok(decided)
 }
 
 fn asks_of(conn: &Connection, id: i64) -> Result<Vec<ItemAsk>, StoreError> {
