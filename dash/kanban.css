@@ -458,6 +458,7 @@ body[data-view="board"] #board {
 }
 
 .kb-fact,
+.kb-finding,
 .kb-child,
 .kb-question {
   margin: 2px 0;

@@ -16,6 +16,31 @@
             "project": 4,
             "epic": 6
         },
+        "morningStrip": [
+            "review waiting",
+            "morning review",
+            "preview S:/out/preview.md",
+            "review waiting",
+            "morning review",
+            "morning review",
+            "preview S:/b.md"
+        ],
+        "morningStripCards": 3,
+        "morningColumn": [
+            [
+                "review waiting",
+                "morning review",
+                "preview S:/out/preview.md"
+            ],
+            [
+                "review waiting",
+                "morning review",
+                "morning review",
+                "preview S:/b.md"
+            ],
+            [],
+            []
+        ],
         "headings": [
             "Backlog",
             "Analyzing",
@@ -140,7 +165,54 @@
                 {}
             ]
         ],
-        "morningStrip": ["review waiting", "morning review", "preview S:/out/preview.md", "review waiting", "morning review", "morning review", "preview S:/b.md"],
-        "morningStripCards": 3,
-        "morningColumn": [["review waiting", "morning review", "preview S:/out/preview.md"], ["review waiting", "morning review", "morning review", "preview S:/b.md"], [], []]
+        "findingCalls": [
+            [
+                "/api/items/30"
+            ]
+        ],
+        "findingRows": 3,
+        "findingMovesWritable": [
+            [
+                "Drop it",
+                false,
+                ""
+            ],
+            [
+                "Have it fixed",
+                false,
+                ""
+            ],
+            [
+                "Drop it",
+                true,
+                "finding 3 is already dropped by the user"
+            ]
+        ],
+        "findingReasons": [
+            "finding 3 is already dropped by the user"
+        ],
+        "findingNotes": [
+            "kept",
+            "citation a.rs:3",
+            "ok (a.rs:3)"
+        ],
+        "afterDrop": [
+            [
+                "/api/findings/1/reopen",
+                {}
+            ],
+            [
+                "/api/items/30"
+            ]
+        ],
+        "refusedNotice": [
+            "no longer allowed"
+        ],
+        "findingMovesReadOnly": [
+            true,
+            true,
+            true
+        ],
+        "doubleClickWrites": 1,
+        "doneCardOffersFindings": 1
 }

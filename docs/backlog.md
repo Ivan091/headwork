@@ -1248,7 +1248,7 @@ and `backlog-respawned` events, the live links and the re-plans. The reviewer pa
 `item_tasks`: the page derives them from `reviews.part_id`.
 
 The page is read only and has four doors onto one value, `Store::item_view` (`ItemView`): the item's fields, its dependencies,
-dependants and children, every linked task, and their pull requests, reviews with finding counts by resolution, asks,
+dependants and children, every linked task, and their pull requests, reviews with finding counts by resolution and their `decided` findings (`reviews[].decided`: finding, resolution, summary, note, citation and `reopen`, `{to}` or `{refused}` from `review_reopen::check`, filled in by `review_reopen::annotate` on all three doors below), asks,
 newest recap per task and last reports.
 
 - `headwork backlog show <id> [--json]`: plain text with the sections Fields, Dependencies, Children, Tasks, Pull requests,
