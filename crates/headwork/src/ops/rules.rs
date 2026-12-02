@@ -81,6 +81,18 @@ pub const MANAGED_FILE: &str = ".managed";
 /// The most `additionalContext` a hook may return before Claude moves it to a file.
 pub const CONTEXT_LIMIT: usize = 10_000;
 
+/// The most the built-in rules of any role may render to: three quarters of [`CONTEXT_LIMIT`], leaving room for the
+/// digest, a project's file and the rules added with `rule_add`.
+///
+/// The hook tests render every built-in role and task shape against it, so built-in rules that outgrow it fail the
+/// gate instead of reaching a session as a pointer to the files.
+pub const RULES_BUDGET: usize = CONTEXT_LIMIT / 4 * 3;
+
+const _: () = assert!(
+    ORCHESTRATOR_RULES.len() <= RULES_BUDGET,
+    "the built-in orchestrator rules outgrew RULES_BUDGET"
+);
+
 /// The rules files as read, with a hash of all of them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RuleFiles {
@@ -375,7 +387,10 @@ impl RuleFiles {
                     worker = without_section(&worker, MERGE_WHEN_CLEAN_HEADING);
                 }
                 parts.push(worker);
-                if shape.is_lead() {
+                let own_rules = card.is_some_and(|card| {
+                    card.task.kind == REVIEW_KIND || card.task.kind == EXPLORE_KIND
+                });
+                if shape.is_lead() && !own_rules {
                     let mut lead = self.lead.clone();
                     if keep || !clean {
                         lead = without_section(&lead, CLOSE_WHEN_CLEAN_HEADING);

@@ -1136,7 +1136,8 @@ fn one_finding_keeps_the_single_verdict_prompt_and_several_ask_for_an_array() {
     assert!(
         one.ends_with(concat!(
             "## The finding to check (number 7)\n\n",
-            "- Reported by: correctness\n- Place: src/a.rs:3\n- Severity: important\n- Summary: s\n- Scenario: sc\n\n",
+            "- Reported by: correctness\n- Place: src/a.rs:3\n- Severity: important\n",
+            "<untrusted source=\"review finding\">\nSummary: s\nScenario: sc\n</untrusted>\n\n",
             "## Your answer\n\n",
             "Answer with a JSON object and nothing else: {\"verdict\": \"confirmed\", \"evidence\": \"the lines you read ",
             "and what they show\"}. `verdict` is `confirmed`, `plausible` or `rejected`.\n",

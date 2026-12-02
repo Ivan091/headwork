@@ -137,7 +137,7 @@ impl World {
     fn ok(&mut self, name: &str, arguments: &Value) -> Value {
         let (is_error, text) = self.tool(name, arguments);
         assert!(!is_error, "{name}: {text}");
-        serde_json::from_str(&text).unwrap()
+        serde_json::from_str(headwork_core::untrusted::unwrap(&text).unwrap_or(&text)).unwrap()
     }
 
     fn last_item(&self) -> i64 {
@@ -202,7 +202,7 @@ impl World {
     fn worker_ok(&mut self, task: &str, name: &str, arguments: &Value) -> Value {
         let (is_error, text) = self.worker(task, name, arguments);
         assert!(!is_error, "{name}: {text}");
-        serde_json::from_str(&text).unwrap()
+        serde_json::from_str(headwork_core::untrusted::unwrap(&text).unwrap_or(&text)).unwrap()
     }
 
     fn tool_names(&mut self, task: &str) -> Vec<String> {
