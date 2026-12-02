@@ -5,20 +5,13 @@
   const COLUMNS = {
     backlog: "Backlog",
     analyzing: "Analyzing",
-    review: "Review",
-    in_progress: "In progress",
-    blocked: "Blocked",
-  };
-  const GROUPS = {
-    "needs-you": "Needs you",
+    review: "Your review",
+    up_next: "Up next",
     working: "Working",
-    "in-review": "In review",
-    merged: "Merged",
-    queued: "Queued",
-    paused: "Paused",
-    planned: "Planned",
-    "no-task": "No task",
+    pr_review: "PR review",
+    stuck: "Stuck",
   };
+  const needsYou = (card) => Boolean(card.waiting || (card.task && card.task.status === "needs-you"));
   const byId = (id) => document.getElementById(id);
   const root = byId("board");
   const projectSelect = byId("project");
@@ -466,7 +459,7 @@
   function renderCard(card, today) {
     const item = card.item;
     const tag = item.parent ? epicTag(item.parent) : undefined;
-    const element = make("div", "kb-card kind-" + item.status + (tag ? " has-epic epic-c" + tag.color : "") + (card.waiting ? " waiting" : "") + (card.held ? " held" : "") + (card.drift ? " drift" : ""));
+    const element = make("div", "kb-card kind-" + item.status + (tag ? " has-epic epic-c" + tag.color : "") + (card.waiting ? " waiting" : "") + (needsYou(card) ? " asks" : "") + (card.held ? " held" : "") + (card.drift ? " drift" : ""));
     element.tabIndex = 0;
     const title = make("div", "kb-title");
     title.append(make("span", "kb-id", "#" + item.id + " "), make("span", "kb-text", item.text));
@@ -490,8 +483,17 @@
     if (item.status === "blocked") {
       chips.append(chip("blocked: " + item.blocked_reason, "status-blocked"));
     }
+    if (needsYou(card)) {
+      chips.append(chip("needs you", "status-needs-you badge", "this item or its task waits on you"));
+    }
+    if (card.stage_label) {
+      chips.append(chip(card.stage_label, "stage-label"));
+    }
     if (card.drift) {
       chips.append(chip("no live task", "overdue"));
+    }
+    if (item.status === "backlog") {
+      chips.append(chip(card.analyzed ? "analyzed" : "not analyzed", card.analyzed ? "analyzed" : ""));
     }
     if (card.analysis_ready) {
       chips.append(chip("analysis ready", "status-review"));
@@ -500,9 +502,6 @@
     }
     if (card.task && (card.task.morning || []).length) {
       chips.append(chip("review waiting", "status-review", "the task holds a Review ask batched for the morning"));
-    }
-    if (card.planned) {
-      chips.append(chip("planned", "status-planned"));
     }
     if (item.status === "done") {
       chips.append(chip("✓ done" + (item.done_on ? " " + item.done_on : ""), "kind-done"));
@@ -626,8 +625,7 @@
     const ids = new Set(board.waiting);
     const cards = [];
     for (const column of board.columns) {
-      const all = column.cards.concat(...column.groups.map((group) => group.cards));
-      for (const card of all) {
+      for (const card of column.cards) {
         if (ids.has(card.item.id) || (card.task && card.task.status === "needs-you")) {
           if (matches(card, text) && !cards.includes(card)) {
             cards.push(card);
@@ -647,12 +645,9 @@
   }
 
   function ordered(column) {
-    if (column.groups.length) {
-      return [].concat(...column.groups.map((group) => group.cards));
-    }
     return column.cards
       .slice()
-      .sort((a, b) => Number(b.waiting) - Number(a.waiting) || Number(a.held) - Number(b.held) || b.item.id - a.item.id);
+      .sort((a, b) => Number(needsYou(b)) - Number(needsYou(a)) || Number(a.held) - Number(b.held) || b.item.id - a.item.id);
   }
 
   function visibleSets(text) {
@@ -672,17 +667,6 @@
   function columnBody(column, lane, shown) {
     const body = make("div", "kb-col");
     const mine = (card) => card[laneField()] === lane && shown.has(card);
-    if (column.groups.length) {
-      for (const group of column.groups) {
-        const cards = group.cards.filter(mine);
-        if (!cards.length) {
-          continue;
-        }
-        body.append(make("h4", "kb-group group-" + group.key, GROUPS[group.key] + " (" + cards.length + ")"));
-        cards.forEach((card) => body.append(renderCard(card, board.today)));
-      }
-      return body;
-    }
     ordered(column).filter(mine).forEach((card) => body.append(renderCard(card, board.today)));
     return body;
   }

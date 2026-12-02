@@ -1,12 +1,12 @@
 //! The kanban board of the dashboard (`docs/dashboard.md`, section 7a): backlog items and the tasks that work on them in,
-//! columns, groups and lanes out.
+//! columns and lanes out.
 //!
 //! Columns are the open stages an item passes (`docs/dashboard.md`, section 7a): Backlog, Analyzing (in progress under its
-//! analyzer), Review (blocked on a decision, an analysis ready among them), In progress (with the Planned children of a
-//! started epic) and Blocked. Done and cancelled items are no cards: they leave the board for the History tab and, for
-//! two days, the Finished strip ([`Kanban::recent`]). [`stage_of`] puts a card in its column. The tasks' statuses nest
-//! inside Analyzing and In progress as groups, in the order the user should look at them. [`build`] is pure: facts in,
-//! board out.
+//! analyzer), Your review (blocked on a decision, an analysis ready among them), Up next (the planned children of a started
+//! epic and the queued tasks), Working, PR review and Stuck (paused, task-less and blocked). Done and cancelled items are no
+//! cards: they leave the board for the History tab and, for two days, the Finished strip ([`Kanban::recent`]).
+//! [`stage_of`] puts a card in its column; an ask of the user is a badge ([`needs_you`]), not a stage. [`build`] is pure:
+//! facts in, board out.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -17,12 +17,6 @@ use crate::TaskStatus;
 use crate::backlog::{BacklogDate, BacklogItem, BacklogStatus, BlockReason, ItemKind, ItemStatus};
 use crate::{ChecksState, Mergeable};
 
-/// The key of the group of In progress cards whose task is gone or never was.
-pub const NO_TASK: &str = "no-task";
-
-/// The key of the group of In progress cards a started epic has planned but not begun.
-pub const PLANNED: &str = "planned";
-
 /// The facts about items the board cannot read from the items alone (`docs/dashboard.md`, section 7a): which are under
 /// analysis, and which wait in Review because an analysis finished.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -31,6 +25,8 @@ pub struct Marks {
     pub analyzing: BTreeSet<i64>,
     /// The blocked items whose newest block is an analysis: the Review column's "analysis ready" cards.
     pub analysis_ready: BTreeSet<i64>,
+    /// The items whose analysis was logged: the Backlog column's `analyzed` mark.
+    pub analyzed: BTreeSet<i64>,
 }
 
 /// The review open on a task.
@@ -174,8 +170,12 @@ pub struct Card {
     pub analyzer: bool,
     /// Whether a finished analysis blocks it (a Review card told from the other decision blocks).
     pub analysis_ready: bool,
+    /// Whether an analysis of it was logged (the Backlog column's `analyzed` mark).
+    pub analyzed: bool,
     /// Whether it is a child of a started epic that has not begun (the In progress column's Planned group).
     pub planned: bool,
+    /// What its stage adds: what an Up next card waits for, why a Stuck card is stuck, a PR review card's state.
+    pub stage_label: Option<String>,
     /// The task working on it, when it is on the board.
     pub task: Option<TaskCard>,
     /// The items it waits on, `after #12, #14`, each with its status.
@@ -216,14 +216,6 @@ pub struct EpicTag {
     pub color: usize,
 }
 
-/// A run of In progress cards that share a task status.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct Group {
-    /// `needs-you`, `working`, `in-review`, `merged`, `queued`, `paused`, [`PLANNED`] or [`NO_TASK`].
-    pub key: &'static str,
-    /// Its cards.
-    pub cards: Vec<Card>,
-}
 /// One column of the board, told by `stage_of`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Column {
@@ -233,10 +225,8 @@ pub struct Column {
     pub status: ItemStatus,
     /// How many items it holds, shown or not.
     pub count: usize,
-    /// The cards, for every column but In progress.
+    /// The cards, those that need the user first.
     pub cards: Vec<Card>,
-    /// The groups, for In progress.
-    pub groups: Vec<Group>,
 }
 
 /// A swimlane: a project, or an epic holding its children.
@@ -255,7 +245,7 @@ pub struct Lane {
 pub struct Kanban {
     /// The store's date.
     pub today: String,
-    /// The five columns, in order ([`COLUMN_KEYS`]): Backlog, Analyzing, Review, In progress and Blocked.
+    /// The seven columns, in order ([`COLUMN_KEYS`]).
     pub columns: Vec<Column>,
     /// The items finished in the last days, newest first, filled by the caller from the store; [`build`] leaves it empty.
     pub recent: Vec<Finished>,
@@ -275,55 +265,176 @@ pub struct Kanban {
     pub unlinked: Vec<TaskCard>,
 }
 
-/// The In progress group a task's status puts its card in; `None` for the statuses an in progress item should not have.
+/// The column keys in the order the board shows them.
+pub const COLUMN_KEYS: [&str; 7] = [
+    "backlog",
+    "analyzing",
+    "review",
+    "up_next",
+    "working",
+    "pr_review",
+    "stuck",
+];
+
+/// The task status that places a card, with an open ask of the task or a part ignored: asking is a badge, not a stage.
 #[must_use]
-pub const fn group_of(status: TaskStatus) -> Option<&'static str> {
-    match status {
-        TaskStatus::NeedsYou => Some("needs-you"),
-        TaskStatus::Working => Some("working"),
-        TaskStatus::InReview => Some("in-review"),
-        TaskStatus::Finished => Some("merged"),
-        TaskStatus::Queued => Some("queued"),
-        TaskStatus::Parked | TaskStatus::Interrupted => Some("paused"),
-        TaskStatus::Failed | TaskStatus::Dropped => None,
+pub fn stage_status(task: &TaskCard) -> TaskStatus {
+    if task.status != TaskStatus::NeedsYou {
+        return task.status;
+    }
+    let open_pr = !task.prs.is_empty();
+    match task.state {
+        TaskState::Queued => TaskStatus::Queued,
+        TaskState::InReview => TaskStatus::InReview,
+        TaskState::Merged | TaskState::Closing if task.parts == 0 => TaskStatus::Finished,
+        _ if open_pr && task.parts == 0 => TaskStatus::InReview,
+        TaskState::Spawning
+        | TaskState::Working
+        | TaskState::NeedsUser
+        | TaskState::Merged
+        | TaskState::Closing
+        | TaskState::Closed
+        | TaskState::Dropped
+        | TaskState::Failed
+        | TaskState::Interrupted
+        | TaskState::Parking
+        | TaskState::Parked => TaskStatus::Working,
     }
 }
 
-/// The group keys in the order the board shows them.
-pub const GROUPS: [&str; 8] = [
-    "needs-you",
-    "working",
-    "in-review",
-    "merged",
-    "queued",
-    "paused",
-    PLANNED,
-    NO_TASK,
-];
-
-/// The column keys in the order the board shows them.
-pub const COLUMN_KEYS: [&str; 5] = ["backlog", "analyzing", "review", "in_progress", "blocked"];
+/// Whether the task or one of its parts waits on the user: the red badge on a card.
+#[must_use]
+pub fn needs_you(card: &Card) -> bool {
+    card.waiting
+        || card
+            .task
+            .as_ref()
+            .is_some_and(|task| task.status == TaskStatus::NeedsYou)
+}
 
 /// The column a card stands in.
 ///
-/// Analyzing holds the items in progress whose task is their analyzer; Review the blocked items that wait on a decision;
-/// In progress the other items in progress and the Planned children of a started epic; Blocked the other blocked items.
+/// Analyzing holds the items in progress whose task is their analyzer; Your review (`review`) the blocked items that wait
+/// on a decision; Up next the planned children of a started epic and the queued tasks; Working the tasks at work;
+/// PR review the tasks whose pull request is open or merged and closing; Stuck the parked, interrupted and task-less
+/// items in progress and the other blocked items. A task that asks the user stays in the column of its real stage.
 #[must_use]
 pub fn stage_of(card: &Card) -> &'static str {
     match &card.item.draft.status {
-        BacklogStatus::Backlog | BacklogStatus::Blocked(_) if card.planned => "in_progress",
+        BacklogStatus::Backlog | BacklogStatus::Blocked(_) if card.planned => "up_next",
         BacklogStatus::Backlog => "backlog",
         BacklogStatus::InProgress if card.analyzer => "analyzing",
-        BacklogStatus::InProgress => "in_progress",
+        BacklogStatus::InProgress => in_progress_stage(card),
         BacklogStatus::Blocked(block) if block.reason == BlockReason::Decision => "review",
-        BacklogStatus::Blocked(_) | BacklogStatus::Done | BacklogStatus::Cancelled => "blocked",
+        BacklogStatus::Blocked(_) | BacklogStatus::Done | BacklogStatus::Cancelled => "stuck",
+    }
+}
+
+fn in_progress_stage(card: &Card) -> &'static str {
+    card.task
+        .as_ref()
+        .filter(|_| !card.drift)
+        .map_or("stuck", task_stage)
+}
+
+/// The column key a task stands in by itself: Up next while queued, PR review with a pull request open or merged and
+/// closing, Working at work, Stuck when parked, interrupted, failed or dropped.
+#[must_use]
+pub fn task_stage(task: &TaskCard) -> &'static str {
+    match stage_status(task) {
+        TaskStatus::Queued => "up_next",
+        TaskStatus::InReview | TaskStatus::Finished => "pr_review",
+        TaskStatus::Working | TaskStatus::NeedsYou => "working",
+        TaskStatus::Parked | TaskStatus::Interrupted | TaskStatus::Failed | TaskStatus::Dropped => {
+            "stuck"
+        }
+    }
+}
+
+/// The column key an item stands in from its status alone, without its task: `None` for an item that is over or in
+/// progress (its column depends on the task).
+#[must_use]
+pub const fn item_stage(status: &BacklogStatus) -> Option<&'static str> {
+    match status {
+        BacklogStatus::Backlog => Some("backlog"),
+        BacklogStatus::Blocked(block) => Some(if matches!(block.reason, BlockReason::Decision) {
+            "review"
+        } else {
+            "stuck"
+        }),
+        BacklogStatus::InProgress | BacklogStatus::Done | BacklogStatus::Cancelled => None,
+    }
+}
+
+/// The name a column goes by on screen.
+#[must_use]
+pub fn stage_name(key: &str) -> &'static str {
+    match key {
+        "backlog" => "Backlog",
+        "analyzing" => "Analyzing",
+        "review" => "Your review",
+        "up_next" => "Up next",
+        "working" => "Working",
+        "pr_review" => "PR review",
+        _ => "Stuck",
+    }
+}
+
+fn stage_label(card: &Card, stage: &str) -> Option<String> {
+    let task = card.task.as_ref();
+    match stage {
+        "up_next" if card.planned => {
+            let open: Vec<String> = card
+                .deps
+                .iter()
+                .filter(|dep| dep.status.is_open())
+                .map(|dep| format!("#{}", dep.id))
+                .collect();
+            Some(if open.is_empty() {
+                "planned".to_owned()
+            } else {
+                format!("waits for {}", open.join(", "))
+            })
+        }
+        "up_next" => task.map(|task| {
+            task.dead_dependency.as_ref().map_or_else(
+                || {
+                    task.waiting_for.as_ref().map_or_else(
+                        || "waits for a slot".to_owned(),
+                        |gate| format!("waits for slot {gate}"),
+                    )
+                },
+                |gone| format!("waits for dependency {gone}"),
+            )
+        }),
+        "pr_review" => task.map(|task| {
+            if stage_status(task) == TaskStatus::Finished {
+                "merged, closing".to_owned()
+            } else {
+                "PR open".to_owned()
+            }
+        }),
+        "stuck" => match &card.item.draft.status {
+            BacklogStatus::InProgress => Some(
+                match task.filter(|_| !card.drift).map(|task| task.status) {
+                    Some(TaskStatus::Parked | TaskStatus::Interrupted) => "paused",
+                    _ => "no task",
+                }
+                .to_owned(),
+            ),
+            BacklogStatus::Backlog
+            | BacklogStatus::Blocked(_)
+            | BacklogStatus::Done
+            | BacklogStatus::Cancelled => None,
+        },
+        _ => None,
     }
 }
 
 const fn column_status(key: &str) -> ItemStatus {
     match key.as_bytes() {
         b"backlog" => ItemStatus::Backlog,
-        b"analyzing" | b"in_progress" => ItemStatus::InProgress,
+        b"analyzing" | b"up_next" | b"working" | b"pr_review" => ItemStatus::InProgress,
         _ => ItemStatus::Blocked,
     }
 }
@@ -546,7 +657,7 @@ fn card(
     let drift = in_progress
         && task
             .as_ref()
-            .is_none_or(|task| group_of(task.status).is_none());
+            .is_none_or(|task| matches!(task.status, TaskStatus::Failed | TaskStatus::Dropped));
     Card {
         lane: epic.map_or_else(|| lane_key(&item.draft.project), epic_lane_key),
         project_lane: lane_key(&item.draft.project),
@@ -569,58 +680,30 @@ fn card(
         analyzer,
         analysis_ready: marks.analysis_ready.contains(&item.id)
             && item.draft.status.kind() == ItemStatus::Blocked,
+        analyzed: marks.analyzed.contains(&item.id),
         planned,
+        stage_label: None,
         task,
         item: item.clone(),
     }
 }
 
 fn column(key: &'static str, cards: &[Card]) -> Column {
-    let status = column_status(key);
     let mut mine: Vec<Card> = cards
         .iter()
         .filter(|card| stage_of(card) == key)
         .cloned()
         .collect();
-    let count = mine.len();
-    let mut groups = Vec::new();
-    match status {
-        ItemStatus::InProgress => {
-            groups = GROUPS
-                .iter()
-                .map(|key| Group {
-                    key,
-                    cards: mine
-                        .iter()
-                        .filter(|card| group_key(card) == *key)
-                        .cloned()
-                        .collect(),
-                })
-                .collect();
-            mine.clear();
-        }
-        ItemStatus::Backlog | ItemStatus::Blocked | ItemStatus::Done | ItemStatus::Cancelled => {}
+    mine.sort_by_key(|card| !needs_you(card));
+    for card in &mut mine {
+        card.stage_label = stage_label(card, key);
     }
     Column {
         key,
-        status,
-        count,
+        status: column_status(key),
+        count: mine.len(),
         cards: mine,
-        groups,
     }
-}
-
-fn group_key(card: &Card) -> &'static str {
-    if card.planned {
-        return PLANNED;
-    }
-    if card.drift {
-        return NO_TASK;
-    }
-    card.task
-        .as_ref()
-        .and_then(|task| group_of(task.status))
-        .unwrap_or(NO_TASK)
 }
 
 #[cfg(test)]
@@ -704,55 +787,137 @@ mod tests {
         }
     }
 
-    fn group(board: &Kanban, key: &str) -> Vec<i64> {
-        board.columns[3]
-            .groups
+    fn stage(board: &Kanban, key: &str) -> Vec<i64> {
+        board
+            .columns
             .iter()
-            .find(|group| group.key == key)
-            .expect("group")
+            .find(|column| column.key == key)
+            .expect("column")
             .cards
             .iter()
             .map(|card| card.item.id)
             .collect()
     }
 
+    fn in_progress_board(status: TaskStatus, mutate: impl FnOnce(&mut TaskCard)) -> Kanban {
+        let items = [item(
+            1,
+            "headwork",
+            BacklogStatus::InProgress,
+            Some((7, TaskState::Working)),
+        )];
+        let mut card = task(7, status);
+        mutate(&mut card);
+        build(
+            &items,
+            &[card],
+            &[],
+            &BTreeMap::new(),
+            &date("2026-11-28"),
+            &Marks::default(),
+            &Options::default(),
+        )
+    }
+
     #[test]
-    fn every_task_status_lands_in_its_group() {
+    fn every_task_status_lands_in_its_column() {
         let table = [
-            (TaskStatus::NeedsYou, "needs-you"),
             (TaskStatus::Working, "working"),
-            (TaskStatus::InReview, "in-review"),
-            (TaskStatus::Finished, "merged"),
-            (TaskStatus::Queued, "queued"),
-            (TaskStatus::Parked, "paused"),
-            (TaskStatus::Interrupted, "paused"),
-            (TaskStatus::Failed, NO_TASK),
-            (TaskStatus::Dropped, NO_TASK),
+            (TaskStatus::InReview, "pr_review"),
+            (TaskStatus::Finished, "pr_review"),
+            (TaskStatus::Queued, "up_next"),
+            (TaskStatus::Parked, "stuck"),
+            (TaskStatus::Interrupted, "stuck"),
+            (TaskStatus::Failed, "stuck"),
+            (TaskStatus::Dropped, "stuck"),
         ];
         for (status, key) in table {
-            let items = [item(
+            let board = in_progress_board(status, |_| {});
+            assert_eq!(stage(&board, key), vec![1], "{status}");
+            let drift = board
+                .columns
+                .iter()
+                .flat_map(|column| &column.cards)
+                .any(|card| card.drift);
+            assert_eq!(
+                drift,
+                matches!(status, TaskStatus::Failed | TaskStatus::Dropped),
+                "drift mark for {status}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_task_that_asks_the_user_stays_in_the_column_of_its_real_stage() {
+        let table = [
+            (TaskState::Working, 0, false, "working"),
+            (TaskState::Queued, 0, false, "up_next"),
+            (TaskState::InReview, 0, true, "pr_review"),
+            (TaskState::Working, 0, true, "pr_review"),
+            (TaskState::Merged, 0, false, "pr_review"),
+            (TaskState::Working, 2, true, "working"),
+        ];
+        for (state, parts, pr, key) in table {
+            let board = in_progress_board(TaskStatus::NeedsYou, |card| {
+                card.state = state;
+                card.parts = parts;
+                if pr {
+                    card.prs = vec!["https://example.test/pr/1".to_owned()];
+                }
+            });
+            assert_eq!(stage(&board, key), vec![1], "{state:?} with {parts} parts");
+            assert!(
+                needs_you(
+                    &board
+                        .columns
+                        .iter()
+                        .flat_map(|column| &column.cards)
+                        .next()
+                        .expect("card")
+                        .clone()
+                ),
+                "the badge"
+            );
+        }
+    }
+
+    #[test]
+    fn cards_that_need_the_user_come_first_in_their_column() {
+        let items = [
+            item(
                 1,
                 "headwork",
                 BacklogStatus::InProgress,
                 Some((7, TaskState::Working)),
-            )];
-            let board = build(
-                &items,
-                &[task(7, status)],
-                &[],
-                &BTreeMap::new(),
-                &date("2026-11-28"),
-                &Marks::default(),
-                &Options::default(),
-            );
-            assert_eq!(group(&board, key), vec![1], "{status}");
-            let drift = board.columns[3]
-                .groups
-                .iter()
-                .flat_map(|group| &group.cards)
-                .any(|card| card.drift);
-            assert_eq!(drift, key == NO_TASK, "drift mark for {status}");
-        }
+            ),
+            item(
+                2,
+                "headwork",
+                BacklogStatus::InProgress,
+                Some((8, TaskState::Working)),
+            ),
+        ];
+        let mut asking = task(8, TaskStatus::NeedsYou);
+        asking.state = TaskState::Working;
+        let board = build(
+            &items,
+            &[task(7, TaskStatus::Working), asking],
+            &[],
+            &BTreeMap::new(),
+            &date("2026-11-28"),
+            &Marks::default(),
+            &Options::default(),
+        );
+        assert_eq!(stage(&board, "working"), vec![2, 1], "needs you first");
+    }
+
+    #[test]
+    fn up_next_cards_say_what_they_wait_for() {
+        let mut waiting = task(7, TaskStatus::Queued);
+        waiting.waiting_for = Some("cpu".to_owned());
+        let board = in_progress_board(TaskStatus::Queued, |card| *card = waiting.clone());
+        let label = board.columns[3].cards[0].stage_label.clone();
+        assert_eq!(label.as_deref(), Some("waits for slot cpu"), "slot wait");
     }
 
     #[test]
@@ -775,12 +940,9 @@ mod tests {
             &Marks::default(),
             &Options::default(),
         );
-        assert_eq!(group(&board, NO_TASK), vec![1, 2], "both under no task");
+        assert_eq!(stage(&board, "stuck"), vec![1, 2], "both stuck");
         assert!(
-            board.columns[3].groups[7]
-                .cards
-                .iter()
-                .all(|card| card.drift),
+            board.columns[6].cards.iter().all(|card| card.drift),
             "drift mark"
         );
     }
@@ -858,7 +1020,7 @@ mod tests {
             &Marks::default(),
             &Options::default(),
         );
-        assert_eq!(board.columns.len(), 5, "five columns");
+        assert_eq!(board.columns.len(), 7, "seven columns");
         let cards: usize = board.columns.iter().map(|column| column.cards.len()).sum();
         assert_eq!(cards, 1, "only the open item is a card");
         assert!(board.recent.is_empty(), "the caller fills the strip");
@@ -1034,12 +1196,7 @@ mod tests {
             board
                 .columns
                 .iter()
-                .flat_map(|column| {
-                    column
-                        .cards
-                        .iter()
-                        .chain(column.groups.iter().flat_map(|group| group.cards.iter()))
-                })
+                .flat_map(|column| column.cards.iter())
                 .find(|card| card.item.id == id)
                 .map(|card| card.lane.clone())
         };
@@ -1136,12 +1293,6 @@ mod tests {
             .find(|column| column.key == key)
             .expect("column");
         let mut found = ids(column);
-        found.extend(
-            column
-                .groups
-                .iter()
-                .flat_map(|group| group.cards.iter().map(|card| card.item.id)),
-        );
         found.sort_unstable();
         found
     }
@@ -1167,11 +1318,7 @@ mod tests {
 
     fn column_of_id(board: &Kanban, id: i64) -> Option<&'static str> {
         board.columns.iter().find_map(|column| {
-            let found = column.cards.iter().any(|card| card.item.id == id)
-                || column
-                    .groups
-                    .iter()
-                    .any(|group| group.cards.iter().any(|card| card.item.id == id));
+            let found = column.cards.iter().any(|card| card.item.id == id);
             found.then_some(column.key)
         })
     }
@@ -1189,17 +1336,77 @@ mod tests {
     }
 
     #[test]
-    fn the_columns_are_backlog_analyzing_review_in_progress_and_blocked_in_that_order() {
+    fn the_analyzed_mark_reaches_the_backlog_card_only_for_logged_analyses() {
+        let marks = Marks {
+            analyzed: BTreeSet::from([1]),
+            ..Marks::default()
+        };
+        let board = board_marked(
+            &[
+                item(1, "demo", BacklogStatus::Backlog, None),
+                item(2, "demo", BacklogStatus::Backlog, None),
+            ],
+            &marks,
+        );
+        let flags: Vec<(i64, bool)> = board.columns[0]
+            .cards
+            .iter()
+            .map(|card| (card.item.id, card.analyzed))
+            .collect();
+        assert_eq!(flags, [(1, true), (2, false)], "analyzed flags");
+    }
+
+    #[test]
+    fn every_column_key_has_its_screen_name_and_an_item_stage_follows_its_status() {
+        let names: Vec<&str> = COLUMN_KEYS.iter().map(|key| stage_name(key)).collect();
+        assert_eq!(
+            names,
+            [
+                "Backlog",
+                "Analyzing",
+                "Your review",
+                "Up next",
+                "Working",
+                "PR review",
+                "Stuck"
+            ],
+            "names"
+        );
+        assert_eq!(
+            item_stage(&BacklogStatus::Backlog),
+            Some("backlog"),
+            "backlog"
+        );
+        assert_eq!(item_stage(&blocked()), Some("review"), "decision");
+        let lost = BacklogStatus::Blocked(Block {
+            reason: BlockReason::TaskLost,
+            note: None,
+            before: ReturnTo::Backlog,
+        });
+        assert_eq!(item_stage(&lost), Some("stuck"), "task lost");
+        assert_eq!(item_stage(&BacklogStatus::InProgress), None, "in progress");
+    }
+
+    #[test]
+    fn the_columns_are_the_seven_stages_in_order() {
         let board = board_marked(&[], &Marks::default());
         let keys: Vec<&str> = board.columns.iter().map(|column| column.key).collect();
         assert_eq!(
             keys,
-            ["backlog", "analyzing", "review", "in_progress", "blocked"]
+            [
+                "backlog",
+                "analyzing",
+                "review",
+                "up_next",
+                "working",
+                "pr_review",
+                "stuck"
+            ]
         );
     }
 
     #[test]
-    fn an_item_in_progress_under_its_analyzer_is_analyzing_and_the_others_are_in_progress() {
+    fn an_item_in_progress_under_its_analyzer_is_analyzing_and_one_without_a_task_is_stuck() {
         let analyzed = item(
             1,
             "headwork",
@@ -1215,17 +1422,11 @@ mod tests {
         let marks = Marks {
             analyzing: BTreeSet::from([1]),
             analysis_ready: BTreeSet::new(),
+            ..Marks::default()
         };
         let board = board_marked(&[analyzed, worked], &marks);
         assert_eq!(column_ids(&board, "analyzing"), vec![1], "analyzing");
-        assert_eq!(column_ids(&board, "in_progress"), vec![2], "in progress");
-        assert!(
-            board.columns[1]
-                .groups
-                .iter()
-                .any(|group| group.key == "no-task"),
-            "the analyzing column has the task groups"
-        );
+        assert_eq!(column_ids(&board, "stuck"), vec![2], "no task");
     }
 
     #[test]
@@ -1247,10 +1448,11 @@ mod tests {
         let marks = Marks {
             analyzing: BTreeSet::new(),
             analysis_ready: BTreeSet::from([1]),
+            ..Marks::default()
         };
         let board = board_marked(&[ready, churn, lost, event], &marks);
         assert_eq!(column_ids(&board, "review"), vec![1, 2], "review");
-        assert_eq!(column_ids(&board, "blocked"), vec![3, 4], "blocked");
+        assert_eq!(column_ids(&board, "stuck"), vec![3, 4], "stuck");
         let review = &board.columns[2].cards;
         let flags: Vec<(i64, bool)> = review
             .iter()
@@ -1261,7 +1463,7 @@ mod tests {
     }
 
     #[test]
-    fn the_children_of_a_started_epic_that_have_not_begun_are_planned_in_progress() {
+    fn the_children_of_a_started_epic_that_have_not_begun_are_planned_up_next() {
         let started = epic_with(9, BacklogStatus::InProgress);
         let waiting = with_parent(item(1, "headwork", BacklogStatus::Backlog, None), 9);
         let after = with_parent(
@@ -1288,9 +1490,9 @@ mod tests {
             &[started, waiting, after, cancelled_dep, idle, held],
             &Marks::default(),
         );
-        assert_eq!(group(&board, PLANNED), vec![1, 2], "planned");
+        assert_eq!(column_ids(&board, "up_next"), vec![1, 2], "planned");
         assert_eq!(
-            column_ids(&board, "blocked"),
+            column_ids(&board, "stuck"),
             vec![3],
             "a cancelled dependency blocks"
         );
@@ -1344,9 +1546,6 @@ mod tests {
                 let mut seen: Vec<i64> = Vec::new();
                 for column in &board.columns {
                     seen.extend(column.cards.iter().map(|card| card.item.id));
-                    for group in &column.groups {
-                        seen.extend(group.cards.iter().map(|card| card.item.id));
-                    }
                 }
                 seen.sort_unstable();
                 let want: Vec<i64> = items
@@ -1374,6 +1573,7 @@ mod tests {
         let marks = Marks {
             analyzing: BTreeSet::from([9]),
             analysis_ready: BTreeSet::new(),
+            ..Marks::default()
         };
         let board = board_marked(&[analyzing, child], &marks);
         assert_eq!(
@@ -1390,6 +1590,7 @@ mod tests {
         let ready = Marks {
             analyzing: BTreeSet::new(),
             analysis_ready: BTreeSet::from([9]),
+            ..Marks::default()
         };
         let board = board_marked(&[reviewed], &ready);
         assert_eq!(
@@ -1400,7 +1601,7 @@ mod tests {
         let started = epic_with(9, BacklogStatus::InProgress);
         let board = board_marked(&[started], &Marks::default());
         assert!(
-            column_ids(&board, "in_progress").is_empty(),
+            column_ids(&board, "up_next").is_empty(),
             "a started epic is a lane only"
         );
     }
@@ -1419,7 +1620,7 @@ mod tests {
                     ),
                     9,
                 ),
-                "in_progress",
+                "up_next",
             ),
             (
                 item(
@@ -1428,7 +1629,7 @@ mod tests {
                     block_of(BlockReason::Partial, ReturnTo::InProgress),
                     None,
                 ),
-                "blocked",
+                "stuck",
             ),
             (
                 item(
@@ -1437,7 +1638,7 @@ mod tests {
                     block_of(BlockReason::Depends, ReturnTo::Backlog),
                     None,
                 ),
-                "blocked",
+                "stuck",
             ),
             (
                 item(
@@ -1446,7 +1647,7 @@ mod tests {
                     block_of(BlockReason::DepCancelled, ReturnTo::Backlog),
                     None,
                 ),
-                "blocked",
+                "stuck",
             ),
             (item(6, "headwork", BacklogStatus::Backlog, None), "backlog"),
         ];
@@ -1455,6 +1656,7 @@ mod tests {
             let marks = Marks {
                 analyzing: BTreeSet::from([6]),
                 analysis_ready: BTreeSet::new(),
+                ..Marks::default()
             };
             let board = board_marked(&[started.clone(), card_item], &marks);
             assert_eq!(column_of_id(&board, id), Some(key), "item {id}");

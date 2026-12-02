@@ -19,18 +19,15 @@
         "headings": [
             "Backlog",
             "Analyzing",
-            "Review",
-            "In progress",
-            "Blocked"
+            "Your review",
+            "Up next",
+            "Working",
+            "PR review",
+            "Stuck"
         ],
         "readOnlyButtons": [
             "Open the review",
             "Open the review"
-        ],
-        "groupTitles": [
-            "Working (1)",
-            "Working (1)",
-            "Planned (2)"
         ],
         "readyChip": [
             "decision",
@@ -78,6 +75,11 @@
             "Retry",
             "Re-analyze"
         ],
+    "analyzedChips": [
+        "not analyzed",
+        "analyzed",
+        "not analyzed"
+    ],
         "blockedButtons": [
             "Open the review",
             "Open the review",
@@ -142,5 +144,5 @@
         ],
         "morningStrip": ["review waiting", "morning review", "preview S:/out/preview.md", "review waiting", "morning review", "morning review", "preview S:/b.md"],
         "morningStripCards": 3,
-        "morningColumn": [["review waiting", "morning review", "preview S:/out/preview.md"], ["review waiting", "morning review", "morning review", "preview S:/b.md"], [], []]
+        "morningColumn": [[], ["review waiting", "morning review", "morning review", "preview S:/b.md"], ["review waiting", "morning review", "preview S:/out/preview.md"], []]
 }

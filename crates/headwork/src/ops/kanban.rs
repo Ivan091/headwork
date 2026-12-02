@@ -110,7 +110,12 @@ fn marks(store: &Store, open: &[BacklogItem]) -> Result<Marks> {
                     marks.analysis_ready.insert(item.id);
                 }
             }
-            ItemStatus::Backlog | ItemStatus::Done | ItemStatus::Cancelled => {}
+            ItemStatus::Backlog => {
+                if store.analysis_logged(item.id)? {
+                    marks.analyzed.insert(item.id);
+                }
+            }
+            ItemStatus::Done | ItemStatus::Cancelled => {}
         }
     }
     Ok(marks)

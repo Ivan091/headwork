@@ -118,15 +118,16 @@ fn due_and_user_items_show_on_the_digest_the_board_and_the_status() {
     ]);
     let digest = m.ok(&["digest"]);
     assert!(
-        digest
-            .starts_with("Needs you\n- backlog #1: Renew the invented licence (due 2020-01-02)\n"),
+        digest.starts_with(
+            "Needs you\n- [Backlog] backlog #1: Renew the invented licence (due 2020-01-02)\n"
+        ),
         "{digest}"
     );
     assert!(!digest.contains("shelf"), "agent items stay out: {digest}");
     for command in ["board", "status"] {
         let text = m.ok(&[command]);
         assert!(
-            text.starts_with("Needs you\n- backlog #1"),
+            text.starts_with("Needs you\n- [Backlog] backlog #1"),
             "{command}: {text}"
         );
     }

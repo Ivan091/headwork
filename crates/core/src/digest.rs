@@ -11,6 +11,7 @@ use crate::FindingId;
 use crate::backlog::{BacklogDate, BacklogItem, BacklogOwner, BlockReason, LinkedTask};
 use crate::config::UnsettledFallback;
 use crate::guard::ask::plain_label;
+use crate::kanban::{item_stage, stage_name};
 use crate::names::kept_text;
 
 /// The header of a digest that holds lines.
@@ -429,17 +430,27 @@ fn blocked_for_user(backlog_items: &[BacklogItem]) -> Vec<&BacklogItem> {
     blocked
 }
 
+fn staged(item: &BacklogItem, line: String) -> String {
+    match item_stage(&item.draft.status) {
+        Some(stage) => format!("[{}] {line}", stage_name(stage)),
+        None => line,
+    }
+}
+
 fn blocked_line(item: &BacklogItem) -> String {
     let text = shorten(&item.draft.text, TEXT_LIMIT);
     let Some(block) = item.draft.status.block() else {
-        return format!("backlog #{}: {text}", item.id);
+        return staged(item, format!("backlog #{}: {text}", item.id));
     };
     let note = block
         .note
         .as_deref()
         .map(|note| format!(" - {}", shorten(note, TEXT_LIMIT)))
         .unwrap_or_default();
-    format!("blocked #{} ({}): {text}{note}", item.id, block.reason)
+    staged(
+        item,
+        format!("blocked #{} ({}): {text}{note}", item.id, block.reason),
+    )
 }
 
 fn dated_backlog_items(
@@ -460,12 +471,12 @@ fn dated_backlog_items(
                 (Some(due), _) if due <= today => Some((
                     due.clone(),
                     item.id,
-                    format!("backlog #{}: {text} (due {due})", item.id),
+                    staged(item, format!("backlog #{}: {text} (due {due})", item.id)),
                 )),
                 (_, Some(from)) if from <= today => Some((
                     from.clone(),
                     item.id,
-                    format!("backlog #{}: {text} (from {from})", item.id),
+                    staged(item, format!("backlog #{}: {text} (from {from})", item.id)),
                 )),
                 _ => None,
             }
@@ -585,10 +596,13 @@ pub fn build(facts: &Facts) -> Digest {
     }));
     let rest = user_items(&facts.backlog_items, &facts.today, &listed);
     lines.extend(rest.into_iter().map(|item| {
-        format!(
-            "backlog #{}: {}",
-            item.id,
-            shorten(&item.draft.text, TEXT_LIMIT)
+        staged(
+            item,
+            format!(
+                "backlog #{}: {}",
+                item.id,
+                shorten(&item.draft.text, TEXT_LIMIT)
+            ),
         )
     }));
     lines.extend(
@@ -1101,12 +1115,12 @@ mod tests {
             [
                 "ask 3 orchestrator: Pick one (waiting 3h)",
                 "ask 8 demo-new: Close? (waiting 10m)",
-                "backlog #1: Pay the invoice (due 2026-11-20)",
-                "backlog #2: Start the survey (from 2026-11-26)",
+                "[Backlog] backlog #1: Pay the invoice (due 2026-11-20)",
+                "[Backlog] backlog #2: Start the survey (from 2026-11-26)",
                 "migration note demo/2026-11-26-x: Set a key",
                 "pr demo-fix: https://example.test/pull/1",
                 "finding stuck demo-fix (open 5h)",
-                "backlog #4: Review the draft",
+                "[Backlog] backlog #4: Review the draft",
             ],
             "order and shapes"
         );
@@ -1214,7 +1228,7 @@ mod tests {
             build(&facts).lines,
             [
                 "finding merged-idle demo-fix (open 1m)",
-                "backlog #1: Review the draft",
+                "[Backlog] backlog #1: Review the draft",
                 "closed for you demo-a: https://example.test/pull/1",
                 "closed for you demo-b: no pull request",
             ],
@@ -1371,8 +1385,8 @@ mod tests {
         assert_eq!(
             digest.lines,
             [
-                "blocked #1 (decision): Blocked thing - which engine",
-                "blocked #3 (task_lost): Blocked thing",
+                "[Your review] blocked #1 (decision): Blocked thing - which engine",
+                "[Stuck] blocked #3 (task_lost): Blocked thing",
             ],
             "{digest:?}"
         );
