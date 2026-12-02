@@ -1,10 +1,10 @@
 {
         "cardsAtFirst": 10,
-        "head": "Backlog 25 \u00c2\u00b7 15 hidden",
+        "head": "Backlog 25 · 15 hidden",
         "moreOffered": true,
         "lanesProject": 1,
         "cardsAfterMore": 20,
-        "headAfterMore": "Backlog 25 \u00c2\u00b7 5 hidden",
+        "headAfterMore": "Backlog 25 · 5 hidden",
         "cardsAfterRerender": 20,
         "cardsAfterAll": 25,
         "moreGone": true,
@@ -73,7 +73,7 @@
             "Summary Do it"
         ],
         "panelChildren": [
-            "1. #21 item 21 \u00c2\u00b7 code sonnet review 1"
+            "1. #21 item 21 · code sonnet review 1"
         ],
         "panelQuestions": [
             "1. Which?"
