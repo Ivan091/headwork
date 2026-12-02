@@ -8713,6 +8713,10 @@ fn orchestrator_world() -> World {
 #[test]
 fn the_orchestrators_compact_recap_waits_for_its_next_prompt_when_the_start_has_no_room() {
     let mut w = orchestrator_world();
+    let filler = "keep the night list short; ".repeat(90);
+    w.store
+        .add_rule("orchestrator", filler.trim(), Actor::User)
+        .unwrap();
     w.hook(HookEvent::PreCompact, &json!({ "trigger": "auto" }));
     let recap = w
         .store
