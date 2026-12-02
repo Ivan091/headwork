@@ -38,6 +38,9 @@ pub const EVENT_BACKLOG_REFINED: &str = "backlog-refined";
 /// The event of one `backlog refine --apply` run, with or without changes; the tick runs it once a day.
 pub const EVENT_REFINE_RAN: &str = "backlog-refine-ran";
 
+/// The event of a refinement read (`backlog refine` without `--apply`, by grooming step 0 or the refinement explorer).
+pub const EVENT_REFINE_REVIEWED: &str = "backlog-refine-reviewed";
+
 /// Hours an item refined for the user stays in the digest.
 pub const REFINED_FOR_YOU_HOURS: u32 = 24;
 
@@ -479,6 +482,20 @@ impl Store {
                 AND NOT EXISTS (SELECT 1 FROM events WHERE type = ?2
                                 AND date(at, 'localtime') = date('now', 'localtime'))",
             params![hour, EVENT_REFINE_RAN],
+            |row| row.get(0),
+        )?)
+    }
+
+    /// Whether no refinement read was logged in the last `days` days.
+    ///
+    /// # Errors
+    ///
+    /// Returns a read error.
+    pub fn refine_review_due(&self, days: u32) -> Result<bool, StoreError> {
+        Ok(self.conn.query_row(
+            "SELECT NOT EXISTS (SELECT 1 FROM events WHERE type = ?1
+                                AND CAST(strftime('%s', 'now') AS INTEGER) - CAST(strftime('%s', at) AS INTEGER) < ?2)",
+            params![EVENT_REFINE_REVIEWED, i64::from(days) * 86_400],
             |row| row.get(0),
         )?)
     }

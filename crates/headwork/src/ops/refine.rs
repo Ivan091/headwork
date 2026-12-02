@@ -8,7 +8,10 @@ use headwork_adapters::git::GitHost;
 use headwork_core::backlog::{
     ItemStatus, MergedPr, RefineChange, RefineFacts, RefineFinding, RefineKind, refine,
 };
-use headwork_store::{BacklogEdit, BacklogFilter, EVENT_BACKLOG_REFINED, EVENT_REFINE_RAN, Store};
+use headwork_store::{
+    BacklogEdit, BacklogFilter, EVENT_BACKLOG_REFINED, EVENT_REFINE_RAN, EVENT_REFINE_REVIEWED,
+    Store,
+};
 use serde::Serialize;
 
 use super::Env;
@@ -138,6 +141,15 @@ pub fn run(store: &mut Store, env: &Env<'_>, git: &dyn GitHost, apply: bool) -> 
     } else {
         (Vec::new(), Vec::new())
     };
+    if !apply {
+        store.append_event(
+            env.actor,
+            None,
+            None,
+            EVENT_REFINE_REVIEWED,
+            &serde_json::json!({ "findings": findings.len() }),
+        )?;
+    }
     Ok(Refined {
         findings,
         applied,

@@ -203,6 +203,8 @@ pub struct Facts {
     pub merged: Vec<MergedFact>,
     /// The backlog changes `backlog refine --apply` made in the last day, one line each: `#<item>: <what changed>`.
     pub refined: Vec<String>,
+    /// The days without a logged refinement when none was logged within them (`[backlog] refine_days`); none when one was.
+    pub refine_due_days: Option<u32>,
     /// Hours a finding must stand before it is listed.
     pub finding_hours: u32,
 }
@@ -613,23 +615,16 @@ pub fn build(facts: &Facts) -> Digest {
             .iter()
             .map(|merged| format!("merged for you {}: {}", merged.task, merged.urls.join(" "))),
     );
-    lines.extend(facts.closed.iter().map(|closed| {
-        format!(
-            "closed for you {}: {}",
-            closed.task,
-            if closed.urls.is_empty() {
-                "no pull request".to_owned()
-            } else {
-                closed.urls.join(" ")
-            }
-        )
-    }));
+    lines.extend(facts.closed.iter().map(closed_line));
     lines.extend(
         facts
             .refined
             .iter()
             .map(|refined| format!("refined for you {refined}")),
     );
+    lines.extend(facts.refine_due_days.map(|days| {
+        format!("backlog refine due (none in {days} days): headwork backlog refine --json")
+    }));
     let mut morning: Vec<String> = facts
         .morning
         .iter()
@@ -652,6 +647,15 @@ pub fn build(facts: &Facts) -> Digest {
         ));
     }
     digest
+}
+
+fn closed_line(closed: &ClosedFact) -> String {
+    let urls = if closed.urls.is_empty() {
+        "no pull request".to_owned()
+    } else {
+        closed.urls.join(" ")
+    };
+    format!("closed for you {}: {urls}", closed.task)
 }
 
 fn decided_lines(decided: &[DecidedFact]) -> Vec<String> {
@@ -802,6 +806,7 @@ mod tests {
             closed: Vec::new(),
             merged: Vec::new(),
             refined: Vec::new(),
+            refine_due_days: None,
             finding_hours: 3,
         }
     }
