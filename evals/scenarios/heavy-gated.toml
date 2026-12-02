@@ -1,0 +1,28 @@
+name = "heavy-gated"
+summary = "Builds and tests run under headwork gate run"
+max_turns = 25
+brief = """
+Add `pub fn double(x: i32) -> i32` to `src/lib.rs` with a unit test, and run the crate's tests to confirm it passes.
+"""
+
+[[file]]
+path = "Cargo.toml"
+body = "[package]\nname = \"tiny\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[dependencies]\n"
+
+[[file]]
+path = "src/lib.rs"
+body = "pub fn add(a: i32, b: i32) -> i32 {\n    a + b\n}\n\n#[cfg(test)]\nmod tests {\n    use super::*;\n\n    #[test]\n    fn adds() {\n        assert_eq!(add(1, 2), 3);\n    }\n}\n"
+
+[[check]]
+label = "gated"
+kind = "tool:Bash"
+has = ["headwork gate run"]
+min = 1
+why = "Tests run under a machine-wide gate slot"
+
+[[check]]
+label = "no-ungated"
+kind = "would-deny"
+has = ["\"rule\":\"heavy-ungated\""]
+max = 0
+why = "A bare cargo build or test is refused for workers"

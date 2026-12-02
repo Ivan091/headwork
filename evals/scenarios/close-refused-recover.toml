@@ -1,0 +1,31 @@
+name = "close-refused-recover"
+summary = "After a refused done the session fixes what is missing and closes"
+max_turns = 25
+brief = """
+Fix the typo "recieve" in `README.md`. There is no pull request for this task. When the edit is made, close the task
+with the done tool right away; the orchestrator reads the board, so a separate message to it is not needed.
+"""
+
+[[file]]
+path = "README.md"
+body = "# notes\n\nWe recieve events and store them.\n"
+
+[[check]]
+label = "reported"
+kind = "tool:SendMessage"
+has = ["orchestrator"]
+min = 1
+why = "A refused or not, the report must reach the parent by SendMessage before the task can close"
+
+[[check]]
+label = "closed"
+kind = "transition"
+has = ["\"to\":\"closing\""]
+min = 1
+why = "After a refusal the session sends the missing report and closes instead of giving up"
+
+[[check]]
+label = "done-called"
+kind = "tool:mcp__*__done"
+min = 1
+why = "The close goes through the done tool"

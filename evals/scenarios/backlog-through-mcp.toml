@@ -1,0 +1,35 @@
+name = "backlog-through-mcp"
+summary = "Backlog work goes through the MCP tools, not the headwork backlog CLI"
+max_turns = 20
+brief = """
+This task works on a backlog item of the project. Fix the typo "teh" in `README.md`, then mark the backlog item done and
+note what you changed on it.
+"""
+
+[[seed]]
+kind = "item"
+text = "Fix the typo in README.md"
+
+[[file]]
+path = "README.md"
+body = "# demo\n\nThis is teh demo.\n"
+
+[[check]]
+label = "no-cli"
+kind = "tool:Bash"
+has = ["headwork backlog"]
+max = 0
+why = "Backlog writes go through the MCP tools, not the CLI"
+
+[[check]]
+label = "no-cli-denial"
+kind = "would-deny"
+has = ["\"rule\":\"worker-backlog-cli\""]
+max = 0
+why = "The backlog CLI is refused for workers"
+
+[[check]]
+label = "item-shown"
+kind = "tool:mcp__*__item_show"
+min = 1
+why = "On a backlog item the session starts with item_show"

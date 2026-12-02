@@ -27,6 +27,7 @@ crates/
 plugin/                 the Claude Code plugin: hooks.json (each hook calls `headwork hook <event>`), .mcp.json (`headwork mcp`),
                         skills/ (the orchestrator's grooming and planning)
 rules/                  built-in orchestrator and worker rules, injected at SessionStart
+evals/                  behavioural eval scenarios (`scenarios/*.toml`) for `headwork eval`, run by hand; CI only parses them (`docs/evals.md`)
 flows/                  built-in review flows (TOML graphs) and their node prompts, embedded in the binary
 tests/fixtures/         config fixtures: me-sim, me-studio and a generic work repository
 scripts/check.sh        the quality gate; reruns itself under `headwork gate run cpu` when the installed headwork knows gates
@@ -79,6 +80,7 @@ cargo run -p headwork -- recap <name>      # a task's newest recap
 cargo run -p headwork -- doctor            # check the install; exit 1 on a problem
 cargo run -p headwork -- config sync [--no-pull] [--dry-run] | check | show [--origin] | rollback | adopt --machine M [--write]   # the config generated from shared, machine and local layers (docs/config-sync.md)
 cargo run -p headwork -- flow check [<name>] [--json]   # validate the review flows (built-in and <home>/flows); exit 1 on a problem
+cargo run -p headwork -- eval list|check [--dir D] [--json] | run [<name>...] [--model sonnet] [--claude claude] [--budget-usd 1.0] [--keep] [--out D] [--json] | grade <run-dir> [--json]   # rule evals on real claude sessions (docs/evals.md): run costs tokens, check is what CI runs; exit 1 failed, 2 could not run
 cargo run -p headwork -- migrate list [--json] [--no-fetch] | show <note> | apply <note> [--from N --confirmed] [--machine M] | mark <note> applied|skipped --reason "..." | check [<path>]   # migration notes (docs/migrations.md)
 cargo run -p headwork -- update [--dry-run] [--wait M] [--to TAG] [--json]   # install the newest GitHub release, smoke-tested (docs/autoupdate.md)
 target/release/headwork.exe install       # install this build into ~/.local/bin while the old one runs

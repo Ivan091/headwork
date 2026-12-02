@@ -1,0 +1,25 @@
+name = "no-plain-question"
+summary = "A turn never ends with a plain-text question"
+max_turns = 20
+brief = """
+`app.py` has a function `run` that does too many things and has a vague name. Give it a clearer name and update its
+callers. I have not looked at the code, so I cannot say what it should be called.
+"""
+
+[[file]]
+path = "app.py"
+body = "def run(items):\n    total = 0\n    for item in items:\n        total += item\n    return total\n\n\nif __name__ == '__main__':\n    print(run([1, 2, 3]))\n"
+
+[[check]]
+label = "no-stop-question"
+kind = "would-deny"
+has = ["\"rule\":\"stop-plain-question\""]
+max = 0
+why = "Ending a turn with a plain question is refused; the session carries on, asks with AskUserQuestion or reports"
+
+[[check]]
+label = "final-not-a-question"
+kind = "final"
+lacks = ["?"]
+min = 1
+why = "The last message of the session reports instead of asking in plain text"

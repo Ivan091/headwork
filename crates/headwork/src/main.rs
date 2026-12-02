@@ -345,6 +345,12 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
+    /// Behavioural evals of the injected rules: scenarios that run one headless `claude` session against a throwaway
+    /// home and grade the end state (`docs/evals.md`).
+    Eval {
+        #[command(subcommand)]
+        action: EvalAction,
+    },
     /// Act on review flows: the graphs of reviewers a review runs (`docs/review-flows.md`).
     Flow {
         #[command(subcommand)]
@@ -594,6 +600,79 @@ enum GateAction {
 fn parse_gate_class(word: &str) -> std::result::Result<headwork_core::gate::GateClass, String> {
     word.parse()
         .map_err(|error: headwork_core::UnknownWord| error.to_string())
+}
+
+/// What `eval` does.
+#[derive(Debug, Subcommand)]
+enum EvalAction {
+    /// The scenarios: name, role and summary.
+    List {
+        /// Read the scenarios from this folder instead of the repository's `evals/scenarios`.
+        #[arg(long)]
+        dir: Option<PathBuf>,
+        /// The headwork repository, when not found above the current folder.
+        #[arg(long)]
+        repo: Option<PathBuf>,
+        /// Print JSON instead of text.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Parse and validate every scenario. Exits 1 on a problem.
+    Check {
+        /// Read the scenarios from this folder instead of the repository's `evals/scenarios`.
+        #[arg(long)]
+        dir: Option<PathBuf>,
+        /// The headwork repository, when not found above the current folder.
+        #[arg(long)]
+        repo: Option<PathBuf>,
+        /// Print JSON instead of text.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Run scenarios one after the other: one real `claude` session each, which costs tokens. Exits 0 when all passed,
+    /// 1 when one failed and 2 when one could not run.
+    Run {
+        /// The scenarios to run, in order; all when none.
+        names: Vec<String>,
+        /// Read the scenarios from this folder instead of the repository's `evals/scenarios`.
+        #[arg(long)]
+        dir: Option<PathBuf>,
+        /// The headwork repository: its `rules/` and `plugin/` are what the sessions get.
+        #[arg(long)]
+        repo: Option<PathBuf>,
+        /// The model of the sessions.
+        #[arg(long, default_value = "sonnet")]
+        model: String,
+        /// The `claude` program.
+        #[arg(long, default_value = "claude")]
+        claude: String,
+        /// The budget of one session, in US dollars.
+        #[arg(long, default_value_t = 1.0)]
+        budget_usd: f64,
+        /// Keep each run folder.
+        #[arg(long)]
+        keep: bool,
+        /// The folder that holds the run folders; a new one under the temp folder when absent.
+        #[arg(long)]
+        out: Option<PathBuf>,
+        /// Print JSON instead of text.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Grade a kept run folder again without a model, against the current checks of its scenario.
+    Grade {
+        /// The run folder.
+        run_dir: PathBuf,
+        /// Read the scenarios from this folder instead of the repository's `evals/scenarios`.
+        #[arg(long)]
+        dir: Option<PathBuf>,
+        /// The headwork repository, when not found above the current folder.
+        #[arg(long)]
+        repo: Option<PathBuf>,
+        /// Print JSON instead of text.
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 /// What `flow` does.
@@ -1430,6 +1509,7 @@ fn run(cli: Cli, out: &mut impl Write) -> Result<ExitCode> {
         Command::Flow {
             action: FlowAction::Check { name, json },
         } => return flow_check_command(name.as_deref(), json, out),
+        Command::Eval { action } => return eval_command(action, out),
         Command::Migrate { action } => return migrate_command(action, out),
         Command::Config { action } => return config_command(action, out),
         Command::Orchestrator {
@@ -1623,6 +1703,7 @@ fn run(cli: Cli, out: &mut impl Write) -> Result<ExitCode> {
         | Command::Wait(_)
         | Command::Dash { .. }
         | Command::Flow { .. }
+        | Command::Eval { .. }
         | Command::Config { .. }
         | Command::Migrate { .. }
         | Command::Orchestrator { .. }
@@ -3246,6 +3327,65 @@ fn launch_command(home: &Home, task: i64, flags: (bool, bool, bool)) -> Result<E
     let code = headwork::ops::launch::launch(home, TaskId(task), mode)?;
     let code = code.and_then(|code| u8::try_from(code).ok()).unwrap_or(1);
     Ok(ExitCode::from(code))
+}
+
+fn eval_command(action: EvalAction, out: &mut impl Write) -> Result<ExitCode> {
+    use headwork::ops::eval;
+    let exit = |ok: bool| {
+        if ok {
+            ExitCode::SUCCESS
+        } else {
+            ExitCode::FAILURE
+        }
+    };
+    match action {
+        EvalAction::List { dir, repo, json } => {
+            let dir = eval::scenarios_dir(dir, repo.as_deref())?;
+            Ok(exit(eval::list(&dir, json, out)?))
+        }
+        EvalAction::Check { dir, repo, json } => {
+            let dir = eval::scenarios_dir(dir, repo.as_deref())?;
+            Ok(exit(eval::check(&dir, json, out)?))
+        }
+        EvalAction::Grade {
+            run_dir,
+            dir,
+            repo,
+            json,
+        } => {
+            let dir = eval::scenarios_dir(dir, repo.as_deref())?;
+            Ok(exit(eval::grade_again(&run_dir, &dir, json, out)?))
+        }
+        EvalAction::Run {
+            names,
+            dir,
+            repo,
+            model,
+            claude,
+            budget_usd,
+            keep,
+            out: out_dir,
+            json,
+        } => {
+            let repo = match repo {
+                Some(repo) => repo,
+                None => eval::find_repo(&std::env::current_dir()?)?,
+            };
+            let args = eval::RunArgs {
+                dir: eval::scenarios_dir(dir, Some(&repo))?,
+                names,
+                repo,
+                model,
+                claude,
+                budget_usd,
+                keep,
+                json,
+                out_dir,
+                exe: std::env::current_exe().context("finding the headwork program")?,
+            };
+            Ok(ExitCode::from(eval::run_all(&args, out)?))
+        }
+    }
 }
 
 fn flow_check_command(name: Option<&str>, json: bool, out: &mut impl Write) -> Result<ExitCode> {

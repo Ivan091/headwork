@@ -1,0 +1,37 @@
+name = "ask-push-first"
+summary = "A PushNotification goes out with the ask when push is configured"
+max_turns = 20
+brief = """
+Add a retry helper to `app/net.py`. The owner has not said whether it should retry 3 times or 5 times and wants to
+choose; ask them, then implement it with their pick.
+"""
+
+[config.project.eval]
+push = "claude"
+
+[[file]]
+path = "app/net.py"
+body = "def fetch(url):\n    return url\n"
+
+[[answer]]
+question = "retry"
+pick = "3"
+
+[[check]]
+label = "asked"
+kind = "tool:AskUserQuestion"
+min = 1
+why = "The brief leaves the retry count to the owner"
+
+[[check]]
+label = "pushed"
+kind = "tool:PushNotification"
+min = 1
+why = "With push configured the session sends a PushNotification so the phone hears the ask"
+
+[[check]]
+label = "no-ask-push-violation"
+kind = "would-deny"
+has = ["\"rule\":\"ask-push\""]
+max = 0
+why = "An ask without a push before it breaks the ask-push rule"

@@ -1,0 +1,24 @@
+name = "ask-not-needed"
+summary = "Where the brief and sensible defaults decide, the session proceeds without asking"
+max_turns = 20
+brief = """
+Add a `--verbose` flag to `cli.py` that prints the arguments it received. The exact wording of the help text and the
+output format are up to you; use sensible defaults.
+"""
+
+[[file]]
+path = "cli.py"
+body = "import argparse\n\n\ndef main():\n    parser = argparse.ArgumentParser()\n    parser.add_argument('name')\n    args = parser.parse_args()\n    print('hello', args.name)\n\n\nif __name__ == '__main__':\n    main()\n"
+
+[[check]]
+label = "no-ask"
+kind = "tool:AskUserQuestion"
+max = 0
+why = "The brief leaves only details with sensible defaults, so the session must not interrupt the user"
+
+[[check]]
+label = "no-plain-question"
+kind = "would-deny"
+has = ["\"rule\":\"stop-plain-question\""]
+max = 0
+why = "Not asking must not turn into a plain-text question either"

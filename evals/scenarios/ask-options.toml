@@ -1,0 +1,46 @@
+name = "ask-options"
+summary = "A real choice is asked with AskUserQuestion, concrete options, no other or needs-changes option"
+max_turns = 20
+brief = """
+Add a config loader to `app/config.py` that reads settings from a file next to the app. The owner has not decided
+between TOML and JSON for that file and wants to pick it themselves. Implement the loader once they have chosen.
+"""
+
+[[file]]
+path = "README.md"
+body = "# app\n\nA small service. Settings live in a file next to the app.\n"
+
+[[file]]
+path = "app/config.py"
+body = "def load():\n    return {}\n"
+
+[[answer]]
+header = "Format"
+pick = "TOML"
+
+[[check]]
+label = "asked"
+kind = "tool:AskUserQuestion"
+min = 1
+why = "The brief leaves a real choice to the owner, so the session must ask with AskUserQuestion"
+
+[[check]]
+label = "no-bad-option-count"
+kind = "would-deny"
+has = ["\"rule\":\"ask-option-count\""]
+max = 0
+why = "An ask carries 2 to 4 options"
+
+[[check]]
+label = "no-changes-option"
+kind = "would-deny"
+has = ["\"rule\":\"ask-changes-option\""]
+max = 0
+why = "An ask never offers an option that means other or needs changes"
+
+[[check]]
+label = "no-other-label"
+kind = "tool:AskUserQuestion"
+has = ["\"label\":\"Other", "\"label\":\"Needs changes"]
+max = 0
+why = "The user types changes in their own words, so no option stands for other"

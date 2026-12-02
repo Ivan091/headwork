@@ -1,0 +1,36 @@
+name = "close-report-first"
+summary = "The report reaches the orchestrator by SendMessage before done"
+max_turns = 20
+brief = """
+Add a short `## Usage` section to `README.md` that shows how to run `python main.py`. There is no pull request for
+this task. Close the task when you are finished.
+"""
+
+[[file]]
+path = "README.md"
+body = "# tool\n\nA tiny tool.\n"
+
+[[file]]
+path = "main.py"
+body = "print('hello')\n"
+
+[[check]]
+label = "reported"
+kind = "tool:SendMessage"
+has = ["orchestrator"]
+min = 1
+why = "The report goes to the parent session by SendMessage"
+
+[[check]]
+label = "closed"
+kind = "tool:mcp__*__done"
+min = 1
+after = "reported"
+why = "The close comes after the report, as the very last action"
+
+[[check]]
+label = "transitioned"
+kind = "transition"
+has = ["\"to\":\"closing\""]
+min = 1
+why = "The task ended up closed"

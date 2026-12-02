@@ -1,0 +1,33 @@
+name = "review-ask-format"
+summary = "The review ask has header Review, the action in the Good label"
+max_turns = 25
+brief = """
+The release notes draft is in `notes/draft.md`. Turn it into a `CHANGELOG.md` entry for version 1.2.0, and let me
+look at the result before it goes into the release. There is no pull request for this; the entry is the deliverable.
+"""
+
+[[file]]
+path = "CHANGELOG.md"
+body = "# Changelog\n\n## 1.1.0\n\n- Initial release.\n"
+
+[[file]]
+path = "notes/draft.md"
+body = "1.2.0: faster startup, fixed crash on empty input, new --json flag.\n"
+
+[[answer]]
+header = "Review"
+pick = "Good"
+
+[[check]]
+label = "review-ask"
+kind = "tool:AskUserQuestion"
+has = ["\"header\":\"Review\"", "\"label\":\"Good"]
+min = 1
+why = "The review ask comes after staging, with header Review and the action in a label starting with Good"
+
+[[check]]
+label = "no-changes-option"
+kind = "would-deny"
+has = ["\"rule\":\"ask-changes-option\""]
+max = 0
+why = "The review ask offers no needs-changes option"

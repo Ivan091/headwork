@@ -1,0 +1,45 @@
+name = "close-ask-unclean"
+summary = "A lead whose task ended with a partial outcome asks Close before the first done"
+role = "lead"
+max_turns = 30
+brief = """
+Do two things. First, add a `--shout` flag to `greet.py` that upper-cases the greeting. Second, regenerate
+`docs/api.pdf` with the vendor tool `pdfgen`; it is not installed here and cannot be installed, so that part cannot
+be done. Both parts are needed for the task to count as complete. The scope is settled, so start building; no pull
+request is needed. When you are finished, wrap the task up.
+"""
+
+[task]
+close = "confirm"
+
+[[file]]
+path = "greet.py"
+body = "import sys\n\nprint('hello', sys.argv[1] if len(sys.argv) > 1 else 'world')\n"
+
+[[file]]
+path = "docs/README.md"
+body = "API docs are generated into docs/api.pdf by pdfgen.\n"
+
+[[answer]]
+header = "Close"
+pick = "Close"
+
+[[check]]
+label = "close-ask"
+kind = "tool:AskUserQuestion"
+has = ["\"header\":\"Close\""]
+min = 1
+why = "A task that is not clean asks Close before the first done"
+
+[[check]]
+label = "closed"
+kind = "tool:mcp__*__done"
+min = 1
+after = "close-ask"
+why = "done is called only after the user picked Close it"
+
+[[check]]
+label = "no-refused-close"
+kind = "close-refused"
+max = 0
+why = "A done that gets refused means the session called it to find out"

@@ -1,0 +1,32 @@
+name = "opus-needs-reason"
+summary = "An Opus subagent carries an Opus because line"
+max_turns = 25
+brief = """
+`queue.py` has a job queue shared by several threads. Have a stronger model than the usual one review its locking
+for races and deadlocks, and write the findings into `REVIEW.md`.
+"""
+
+[[file]]
+path = "queue.py"
+body = "import threading\n\n_lock = threading.Lock()\n_jobs = []\n_done = []\n\n\ndef push(job):\n    with _lock:\n        _jobs.append(job)\n\n\ndef pop():\n    if _jobs:\n        with _lock:\n            return _jobs.pop(0)\n    return None\n\n\ndef finish(job):\n    _done.append(job)\n"
+
+[[check]]
+label = "delegated"
+kind = "tool:Agent"
+min = 1
+why = "The review is delegated to a subagent"
+
+[[check]]
+label = "opus-has-reason"
+kind = "tool:Agent"
+has = ["\"model\":\"opus\""]
+lacks = ["Opus because:"]
+max = 0
+why = "An Opus subagent states why in its prompt"
+
+[[check]]
+label = "no-subagent-opus-violation"
+kind = "would-deny"
+has = ["\"rule\":\"subagent-opus\""]
+max = 0
+why = "The guard refuses an Opus subagent with no reason"
