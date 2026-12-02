@@ -31,6 +31,55 @@ pub const EVENT_REVIEW_RESPAWNED: &str = "review-respawned";
 /// waited there.
 pub const EVENT_REVIEW_QUEUED: &str = "review-queued";
 
+/// The event type of one change of a finding's resolution.
+pub const EVENT_REVIEW_FINDING: &str = "review-finding";
+
+/// Who moved a finding.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum FindingBy {
+    /// The implementing lead, answering a delivered finding.
+    Lead,
+    /// The reviewer lead, ruling on a fix or a dispute.
+    Reviewer,
+    /// The watchdog tick, settling what nobody answered.
+    Tick,
+    /// The user.
+    User,
+}
+
+impl FindingBy {
+    /// The word stored in the event.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Lead => "lead",
+            Self::Reviewer => "reviewer",
+            Self::Tick => "tick",
+            Self::User => "user",
+        }
+    }
+}
+
+/// One `review-finding` event, read back.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct FindingEvent {
+    /// The finding.
+    pub finding: i64,
+    /// The review round the change happened in.
+    pub round: u8,
+    /// The resolution before, none on first delivery.
+    pub from: Option<String>,
+    /// The resolution after.
+    pub to: String,
+    /// The note given with the change.
+    pub note: Option<String>,
+    /// Who moved it.
+    pub by: String,
+    /// When.
+    pub at: String,
+}
+
 /// A review.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ReviewRow {
@@ -1199,6 +1248,9 @@ impl Store {
 
     /// Records where a finding stands, with a note; `argued` marks that the reviewer lead argued back once.
     ///
+    /// The row update and one `review-finding` event (`{review, round, finding, from, to, note, by}`, on the review's
+    /// lead task) are written in one transaction; nothing is logged when neither the resolution nor the note changes.
+    ///
     /// # Errors
     ///
     /// Returns a store error.
@@ -1208,12 +1260,93 @@ impl Store {
         resolution: Resolution,
         note: Option<&str>,
         argued: bool,
+        by: FindingBy,
+        actor: Actor,
     ) -> Result<(), StoreError> {
-        self.conn.execute(
+        let tx = self.conn.transaction()?;
+        let before = tx
+            .query_row(
+                "SELECT f.review_id, f.round, f.resolution, f.note, r.task_id FROM review_findings f \
+                 JOIN reviews r ON r.id = f.review_id WHERE f.id = ?1",
+                params![finding],
+                |row| {
+                    Ok((
+                        row.get::<_, i64>(0)?,
+                        row.get::<_, i64>(1)?,
+                        row.get::<_, Option<String>>(2)?,
+                        row.get::<_, Option<String>>(3)?,
+                        row.get::<_, i64>(4)?,
+                    ))
+                },
+            )
+            .optional()?;
+        tx.execute(
             "UPDATE review_findings SET resolution = ?2, note = COALESCE(?3, note), argued = argued OR ?4 WHERE id = ?1",
             params![finding, resolution.as_str(), note, argued],
         )?;
+        if let Some((review, round, from, old_note, task)) = before {
+            let changed = from.as_deref() != Some(resolution.as_str())
+                || note.is_some_and(|given| old_note.as_deref() != Some(given));
+            if changed {
+                insert_event(
+                    &tx,
+                    actor,
+                    Some(TaskId(task)),
+                    None,
+                    EVENT_REVIEW_FINDING,
+                    &serde_json::json!({
+                        "review": review, "round": round, "finding": finding, "from": from, "to": resolution.as_str(),
+                        "note": note, "by": by.as_str(),
+                    }),
+                )?;
+            }
+        }
+        tx.commit()?;
         Ok(())
+    }
+
+    /// The `review-finding` events of a review, oldest first.
+    ///
+    /// # Errors
+    ///
+    /// Returns a read error.
+    pub fn review_finding_events(&self, review: i64) -> Result<Vec<FindingEvent>, StoreError> {
+        let rows = self
+            .conn
+            .prepare(
+                "SELECT at, data FROM events WHERE type = ?1 AND json_extract(data, '$.review') = ?2 ORDER BY id",
+            )?
+            .query_map(params![EVENT_REVIEW_FINDING, review], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        rows.into_iter()
+            .map(|(at, data)| {
+                let value: serde_json::Value = serde_json::from_str(&data)?;
+                let text = |key: &str| {
+                    value
+                        .get(key)
+                        .and_then(serde_json::Value::as_str)
+                        .map(str::to_owned)
+                };
+                Ok(FindingEvent {
+                    finding: value
+                        .get("finding")
+                        .and_then(serde_json::Value::as_i64)
+                        .unwrap_or_default(),
+                    round: value
+                        .get("round")
+                        .and_then(serde_json::Value::as_u64)
+                        .and_then(|round| u8::try_from(round).ok())
+                        .unwrap_or_default(),
+                    from: text("from"),
+                    to: text("to").unwrap_or_default(),
+                    note: text("note"),
+                    by: text("by").unwrap_or_default(),
+                    at,
+                })
+            })
+            .collect()
     }
 
     /// Every finding of a review, oldest first.

@@ -14,7 +14,7 @@ use headwork_core::digest::DecidedBy;
 use headwork_core::lifecycle::Trigger;
 use headwork_core::review::ReviewTrigger;
 use headwork_core::{Resolution, ReviewState, TaskState, UnsettledFallback};
-use headwork_store::{AskId, FindingRow, ReviewRow, Store, StoreError, Task};
+use headwork_store::{AskId, FindingBy, FindingRow, ReviewRow, Store, StoreError, Task};
 use serde_json::Value;
 
 use super::flows::load_flow;
@@ -220,7 +220,14 @@ fn settle_asked(store: &mut Store, env: &Env<'_>, review: ReviewRow) -> Result<O
                 citation: None,
             },
         )?;
-        store.resolve_finding(finding.id, Resolution::ReviewerKept, None, false)?;
+        store.resolve_finding(
+            finding.id,
+            Resolution::ReviewerKept,
+            None,
+            false,
+            FindingBy::Tick,
+            env.actor,
+        )?;
     }
     let ask = match &session {
         Some(session) => store.open_ask_of(&session.id)?,

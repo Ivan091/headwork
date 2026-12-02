@@ -244,6 +244,11 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
+    /// Inspect a review.
+    Review {
+        #[command(subcommand)]
+        action: ReviewAction,
+    },
     /// Show a task's newest recap.
     Recap {
         /// A task, as `<project>-<slug>` or `<project>/<slug>`.
@@ -557,6 +562,19 @@ enum JobAction {
         /// Why it is over; recorded in the job's note and the event log.
         #[arg(long)]
         reason: String,
+    },
+}
+
+/// What `review` does.
+#[derive(Debug, Subcommand)]
+enum ReviewAction {
+    /// List a review's findings with the history of each resolution.
+    Show {
+        /// The review's id.
+        review: i64,
+        /// Print as JSON.
+        #[arg(long)]
+        json: bool,
     },
 }
 
@@ -1536,6 +1554,7 @@ fn run(cli: Cli, out: &mut impl Write) -> Result<ExitCode> {
         | Command::Job { .. }
         | Command::Retitle { .. }
         | Command::Recap { .. }
+        | Command::Review { .. }
         | Command::Digest { .. }
         | Command::Night { .. }
         | Command::ShadowReport { .. }
@@ -1589,6 +1608,12 @@ fn run(cli: Cli, out: &mut impl Write) -> Result<ExitCode> {
         } => {
             let job = headwork::ops::jobs::forget(&mut store, id, &reason, Actor::User)?;
             writeln!(out, "job {} (`{}`) is over: {reason}", job.id, job.label)?;
+            Ok(ExitCode::SUCCESS)
+        }
+        Command::Review {
+            action: ReviewAction::Show { review, json },
+        } => {
+            headwork::ops::review_show::show(&store, review, json, out)?;
             Ok(ExitCode::SUCCESS)
         }
         Command::Recap { name } => recap_command(&store, ctx.config, &name, out),

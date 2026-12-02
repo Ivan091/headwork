@@ -866,6 +866,22 @@ fn plain_ask() -> Value {
 }
 
 #[test]
+fn an_ask_keeps_the_header_of_its_first_question() {
+    let mut w = world("", false);
+    w.start();
+    w.pre(
+        "AskUserQuestion",
+        &ask_input(&["Good (Recommended)", "Drop it"], "Approach"),
+    );
+    let ask = w.store.open_ask_of(&w.session).unwrap().unwrap();
+    assert_eq!(
+        w.store.ask_header(ask).unwrap().as_deref(),
+        Some("Approach"),
+        "the header is stored on the ask row"
+    );
+}
+
+#[test]
 fn a_push_recorded_at_pre_tool_use_just_before_the_ask_counts() {
     let mut w = world(
         "enforce = true\npush_window_secs = 0
@@ -3708,6 +3724,7 @@ fn a_leads_board_and_inbox_show_only_the_lead_and_its_parts() {
                 batched: false,
                 question: "Other?".to_owned(),
                 options: vec!["1".to_owned(), "2".to_owned()],
+                header: None,
             },
             Actor::Hook,
         )
@@ -3852,6 +3869,7 @@ fn a_lead_hears_on_its_next_prompt_which_part_waits_for_the_user() {
         batched: false,
         question: "Ship it?".to_owned(),
         options: vec!["Ship it".to_owned(), "Drop it".to_owned()],
+        header: None,
     };
     w.store.open_ask(&ask, Actor::Hook).unwrap();
     let text = context(&w.hook(HookEvent::UserPromptSubmit, &prompt));
@@ -7164,7 +7182,14 @@ fn the_integration_child_is_held_while_another_child_or_an_important_finding_is_
         )
         .unwrap();
     w.store
-        .resolve_finding(ids[0], Resolution::Open, None, false)
+        .resolve_finding(
+            ids[0],
+            Resolution::Open,
+            None,
+            false,
+            headwork_store::FindingBy::Lead,
+            Actor::Hook,
+        )
         .unwrap();
     assert!(merge_is_held(&mut w), "an important finding is open");
 }

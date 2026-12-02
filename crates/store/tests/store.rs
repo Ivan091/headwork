@@ -650,6 +650,7 @@ fn board_shows_sessions_asks_and_states() {
         batched: false,
         question: "Ship the sand render?".to_owned(),
         options: vec!["Good, ship it".to_owned(), "Drop it".to_owned()],
+        header: None,
     };
     store.open_ask(&ask, Actor::Hook).unwrap();
     store
@@ -1133,6 +1134,7 @@ fn recent_tool_calls_and_open_asks() {
                 batched: false,
                 question: "Ship?".to_owned(),
                 options: vec!["Ship it".to_owned(), "Drop it".to_owned()],
+                header: None,
             },
             Actor::Hook,
         )
@@ -2907,6 +2909,7 @@ fn a_batched_ask_is_marked_kept_out_of_the_plain_asks_and_listed_with_its_previe
         batched: false,
         question: "Ship it?".to_owned(),
         options: vec!["Good, merge".to_owned(), "Drop".to_owned()],
+        header: None,
     };
     let plain = store
         .open_ask(&new_ask(AskKind::Question), Actor::Hook)
@@ -2962,6 +2965,7 @@ fn a_review_ask_superseded_unanswered_is_lost_with_its_reason_but_a_close_or_an_
         batched: true,
         question: question.to_owned(),
         options: vec!["Good, merge".to_owned(), "Drop".to_owned()],
+        header: None,
     };
     let answered = store.open_ask(&review("Answered?"), Actor::Hook).unwrap();
     store.answer_ask(answered, "Drop", Actor::User).unwrap();
@@ -3002,6 +3006,7 @@ fn the_morning_list_holds_only_open_batched_asks_of_live_tasks_with_open_prs_and
         batched: true,
         question: question.to_owned(),
         options: vec!["Good, merge".to_owned(), "Drop".to_owned()],
+        header: None,
     };
     let pause = || std::thread::sleep(std::time::Duration::from_millis(20));
     let open = new_pr("o/r", 1);

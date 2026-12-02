@@ -261,7 +261,14 @@ fn a_level_two_review_runs_its_nodes_verifies_and_finishes() {
         .collect();
     assert_eq!(passed, [ids[0]], "only the confirmed finding goes on");
     store
-        .resolve_finding(passed[0], Resolution::Open, None, false)
+        .resolve_finding(
+            passed[0],
+            Resolution::Open,
+            None,
+            false,
+            headwork_store::FindingBy::Lead,
+            Actor::Hook,
+        )
         .unwrap();
     assert_eq!(
         store.delivered_findings(task).unwrap(),
@@ -287,7 +294,14 @@ fn a_level_two_review_runs_its_nodes_verifies_and_finishes() {
     );
 
     store
-        .resolve_finding(passed[0], Resolution::Fixed, Some("fixed in abc"), false)
+        .resolve_finding(
+            passed[0],
+            Resolution::Fixed,
+            Some("fixed in abc"),
+            false,
+            headwork_store::FindingBy::Lead,
+            Actor::Hook,
+        )
         .unwrap();
     let review = store
         .move_review(
@@ -309,7 +323,14 @@ fn a_level_two_review_runs_its_nodes_verifies_and_finishes() {
         "one fix to re-check"
     );
     store
-        .resolve_finding(passed[0], Resolution::FixAccepted, None, false)
+        .resolve_finding(
+            passed[0],
+            Resolution::FixAccepted,
+            None,
+            false,
+            headwork_store::FindingBy::Lead,
+            Actor::Hook,
+        )
         .unwrap();
     let counts = store.finding_counts(&review).unwrap();
     assert_eq!(
@@ -400,7 +421,14 @@ fn a_due_round_starts_round_two_with_fresh_nodes() {
         )
         .unwrap();
     store
-        .resolve_finding(ids[0], Resolution::Fixed, None, false)
+        .resolve_finding(
+            ids[0],
+            Resolution::Fixed,
+            None,
+            false,
+            headwork_store::FindingBy::Lead,
+            Actor::Hook,
+        )
         .unwrap();
     let resolved = store
         .set_review_target(review.id, None, "base", "head2", Actor::Tick)
@@ -423,7 +451,14 @@ fn a_due_round_starts_round_two_with_fresh_nodes() {
         )
         .unwrap();
     store
-        .resolve_finding(ids[0], Resolution::FixAccepted, None, false)
+        .resolve_finding(
+            ids[0],
+            Resolution::FixAccepted,
+            None,
+            false,
+            headwork_store::FindingBy::Lead,
+            Actor::Hook,
+        )
         .unwrap();
     let review = store
         .move_review(review.id, ReviewTrigger::Verdict, true, true, Actor::Worker)
@@ -680,5 +715,176 @@ fn a_respawn_forgets_running_nodes_and_keeps_done_nodes_and_findings() {
         store.review_findings(review.id).unwrap().len(),
         ids.len(),
         "findings stay"
+    );
+}
+
+fn review_with_one_finding() -> (Store, TaskId, i64, i64) {
+    let (mut store, task) = store_with_task();
+    let review = store
+        .request_review(task, "code", Level::Strict, "", Actor::Hook)
+        .unwrap();
+    store
+        .set_review_target(review.id, Some(task), "base", "head1", Actor::Tick)
+        .unwrap();
+    store
+        .move_review(review.id, ReviewTrigger::Start, false, false, Actor::Worker)
+        .unwrap();
+    let review = store.review(review.id).unwrap().unwrap();
+    let instance = Instance {
+        node: NodeId::new("correctness").unwrap(),
+        item: 0,
+    };
+    let ids = store
+        .finish_review_node(
+            &review,
+            &instance,
+            NodeState::Done,
+            &[finding("race")],
+            &[],
+            Actor::Worker,
+        )
+        .unwrap();
+    (store, task, review.id, ids[0])
+}
+
+#[test]
+fn every_move_of_a_finding_is_one_event_and_an_unchanged_write_is_none() {
+    use headwork_store::FindingBy;
+    let (mut store, task, review, finding) = review_with_one_finding();
+    let moves = [
+        (Resolution::Open, None, FindingBy::Reviewer),
+        (Resolution::Disputed, Some("not a race"), FindingBy::Lead),
+        (Resolution::ReviewerKept, None, FindingBy::Reviewer),
+        (Resolution::Fixed, Some("fixed in abc"), FindingBy::Lead),
+        (Resolution::FixAccepted, None, FindingBy::Reviewer),
+    ];
+    for (resolution, note, by) in moves {
+        store
+            .resolve_finding(finding, resolution, note, false, by, Actor::Hook)
+            .unwrap();
+    }
+    store
+        .resolve_finding(
+            finding,
+            Resolution::FixAccepted,
+            None,
+            false,
+            FindingBy::Tick,
+            Actor::Tick,
+        )
+        .unwrap();
+    store
+        .resolve_finding(
+            finding,
+            Resolution::FixAccepted,
+            Some("fixed in abc"),
+            false,
+            FindingBy::Tick,
+            Actor::Tick,
+        )
+        .unwrap();
+    let events = store.review_finding_events(review).unwrap();
+    let path: Vec<(Option<&str>, &str, Option<&str>, &str)> = events
+        .iter()
+        .map(|e| {
+            (
+                e.from.as_deref(),
+                e.to.as_str(),
+                e.note.as_deref(),
+                e.by.as_str(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        path,
+        [
+            (None, "open", None, "reviewer"),
+            (Some("open"), "disputed", Some("not a race"), "lead"),
+            (Some("disputed"), "reviewer-kept", None, "reviewer"),
+            (Some("reviewer-kept"), "fixed", Some("fixed in abc"), "lead"),
+            (Some("fixed"), "fix-accepted", None, "reviewer"),
+        ],
+        "the repeated write logs nothing; a note alone that equals the stored one logs nothing"
+    );
+    let logged = store
+        .events(EventFilter {
+            task: Some(task),
+            limit: 200,
+        })
+        .unwrap()
+        .into_iter()
+        .filter(|event| event.kind == "review-finding")
+        .count();
+    assert_eq!(logged, 5, "the events belong to the review's lead task");
+}
+
+#[test]
+fn a_changed_note_alone_is_an_event() {
+    use headwork_store::FindingBy;
+    let (mut store, _, review, finding) = review_with_one_finding();
+    store
+        .resolve_finding(
+            finding,
+            Resolution::Disputed,
+            Some("first"),
+            false,
+            FindingBy::Lead,
+            Actor::Hook,
+        )
+        .unwrap();
+    store
+        .resolve_finding(
+            finding,
+            Resolution::Disputed,
+            Some("second"),
+            false,
+            FindingBy::Lead,
+            Actor::Hook,
+        )
+        .unwrap();
+    assert_eq!(
+        store.review_finding_events(review).unwrap().len(),
+        2,
+        "the new note is kept"
+    );
+}
+
+#[test]
+fn the_ask_header_column_exists_and_holds_the_header() {
+    use headwork_core::AskKind;
+    use headwork_store::NewAsk;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("state.db");
+    let mut store = Store::open(&path).unwrap();
+    let ask = store
+        .open_ask(
+            &NewAsk {
+                task_id: None,
+                session_id: None,
+                kind: AskKind::Question,
+                batched: false,
+                question: "Which?".to_owned(),
+                options: vec!["a".to_owned(), "b".to_owned()],
+                header: Some("Approach".to_owned()),
+            },
+            Actor::Hook,
+        )
+        .unwrap();
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    let columns: Vec<String> = conn
+        .prepare("SELECT name FROM pragma_table_info('asks')")
+        .unwrap()
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert!(
+        columns.contains(&"header".to_owned()),
+        "migration 0044 added the column: {columns:?}"
+    );
+    assert_eq!(
+        store.ask_header(ask).unwrap().as_deref(),
+        Some("Approach"),
+        "the header is stored"
     );
 }

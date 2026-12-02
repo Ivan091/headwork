@@ -1297,3 +1297,123 @@ mod wait {
         }
     }
 }
+
+#[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one finding walked through five moves"
+)]
+fn review_show_prints_a_findings_history_from_open_to_fix_accepted() {
+    use headwork_core::review::{Instance, Level, NodeId, ReviewTrigger};
+    use headwork_core::{
+        Actor, CloseMode, Config, MergeMode, NodeState, PermissionMode, ProjectName, Resolution,
+        Severity, Slug, TaskRequest, TaskShape,
+    };
+    use headwork_store::{FindingBy, NewFinding, NewTask};
+
+    let home = home_with_fixture();
+    assert!(
+        headwork(home.path(), &["board"]).status.success(),
+        "creates the store"
+    );
+    let config = Config::parse(&fixture("config.toml"), "config.toml").unwrap();
+    let review_id = {
+        let mut store = headwork_store::Store::open(&home.path().join("state.db")).unwrap();
+        let request = NewTask {
+            request: TaskRequest {
+                project: ProjectName::new("me-sim").unwrap(),
+                slug: Slug::new("feature").unwrap(),
+                kind: "scene".to_owned(),
+                model: None,
+                effort: None,
+                in_main: false,
+                keep: false,
+                close: CloseMode::Confirm,
+                review: None,
+                decision: None,
+                merge: MergeMode::Ask,
+            },
+            brief_path: "briefs/me-sim-feature.md".to_owned(),
+            depends_on: None,
+            permission_mode: PermissionMode::Auto,
+            shape: TaskShape::Lead,
+        };
+        let task = store
+            .create_task(&config, &request, Actor::Orchestrator)
+            .unwrap();
+        let review = store
+            .request_review(task.id, "code", Level::Strict, "", Actor::Hook)
+            .unwrap();
+        store
+            .set_review_target(review.id, Some(task.id), "base", "head1", Actor::Tick)
+            .unwrap();
+        store
+            .move_review(review.id, ReviewTrigger::Start, false, false, Actor::Worker)
+            .unwrap();
+        let review = store.review(review.id).unwrap().unwrap();
+        let instance = Instance {
+            node: NodeId::new("correctness").unwrap(),
+            item: 0,
+        };
+        let finding = NewFinding {
+            file: Some("src/lib.rs"),
+            line: Some(7),
+            severity: Severity::Important,
+            summary: "race on the counter",
+            scenario: "two writers",
+        };
+        let ids = store
+            .finish_review_node(
+                &review,
+                &instance,
+                NodeState::Done,
+                &[finding],
+                &[],
+                Actor::Worker,
+            )
+            .unwrap();
+        for (resolution, note, by) in [
+            (Resolution::Open, None, FindingBy::Reviewer),
+            (Resolution::Disputed, Some("single writer"), FindingBy::Lead),
+            (Resolution::ReviewerKept, None, FindingBy::Reviewer),
+            (Resolution::Fixed, Some("locked in abc"), FindingBy::Lead),
+            (Resolution::FixAccepted, None, FindingBy::Reviewer),
+        ] {
+            store
+                .resolve_finding(ids[0], resolution, note, false, by, Actor::Hook)
+                .unwrap();
+        }
+        review.id
+    };
+    let output = headwork(home.path(), &["review", "show", &review_id.to_string()]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    let text = stdout(&output);
+    for expected in [
+        "src/lib.rs:7",
+        "fix-accepted",
+        "none -> open  by reviewer",
+        "open -> disputed  by lead",
+        "(single writer)",
+        "disputed -> reviewer-kept  by reviewer",
+        "reviewer-kept -> fixed  by lead",
+        "fixed -> fix-accepted  by reviewer",
+    ] {
+        assert!(text.contains(expected), "`{expected}` missing: {text}");
+    }
+    let json = headwork(
+        home.path(),
+        &["review", "show", &review_id.to_string(), "--json"],
+    );
+    let value: serde_json::Value = serde_json::from_str(&stdout(&json)).unwrap();
+    assert_eq!(
+        value["findings"][0]["history"].as_array().unwrap().len(),
+        5,
+        "{value}"
+    );
+    assert!(
+        !headwork(home.path(), &["review", "show", "999"])
+            .status
+            .success(),
+        "unknown review"
+    );
+}
