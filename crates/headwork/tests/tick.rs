@@ -2837,6 +2837,7 @@ fn open_ask(w: &mut World, task: &Task, session: &str) {
                 batched: false,
                 question: "Which one?".to_owned(),
                 options: vec!["A".to_owned(), "B".to_owned()],
+                header: None,
             },
             Actor::Hook,
         )
@@ -3274,6 +3275,7 @@ fn an_ask_of_a_sessions_own_dialog_is_not_answered_by_id() {
                 batched: false,
                 question: "Ship it?".to_owned(),
                 options: vec!["Yes".to_owned(), "No".to_owned()],
+                header: None,
             },
             Actor::Hook,
         )

@@ -575,18 +575,39 @@ fn the_open_important_findings_of_every_task_of_the_epic_are_counted() {
         (Resolution::Fixed, 0),
         (Resolution::UserDropped, 0),
     ] {
-        db.resolve_finding(finding, resolution, None, false)
-            .unwrap();
-        db.resolve_finding(foreign, Resolution::Open, None, false)
-            .unwrap();
+        db.resolve_finding(
+            finding,
+            resolution,
+            None,
+            false,
+            headwork_store::FindingBy::Lead,
+            Actor::Hook,
+        )
+        .unwrap();
+        db.resolve_finding(
+            foreign,
+            Resolution::Open,
+            None,
+            false,
+            headwork_store::FindingBy::Lead,
+            Actor::Hook,
+        )
+        .unwrap();
         assert_eq!(
             db.epic_tasks_open_important_findings(ep).unwrap(),
             counted,
             "{resolution:?}"
         );
     }
-    db.resolve_finding(finding, Resolution::Open, None, false)
-        .unwrap();
+    db.resolve_finding(
+        finding,
+        Resolution::Open,
+        None,
+        false,
+        headwork_store::FindingBy::Lead,
+        Actor::Hook,
+    )
+    .unwrap();
     db.drop_task(t.id, Actor::User).unwrap();
     assert_eq!(
         db.backlog_item(a).unwrap().task,

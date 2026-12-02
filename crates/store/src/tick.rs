@@ -147,6 +147,23 @@ impl Store {
         )?)
     }
 
+    /// The `AskUserQuestion` header stored with an ask, if it came from a dialog that had one.
+    ///
+    /// # Errors
+    ///
+    /// Returns a read error.
+    pub fn ask_header(&self, id: AskId) -> Result<Option<String>, StoreError> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT header FROM asks WHERE id = ?1",
+                params![id.0],
+                |row| row.get(0),
+            )
+            .optional()?
+            .flatten())
+    }
+
     /// The ask with this id.
     ///
     /// # Errors
