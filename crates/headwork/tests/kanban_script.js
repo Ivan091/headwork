@@ -319,8 +319,8 @@ results.morningColumn = columnCards.map((node) => chipsOf(node));
   const taskBoard = {
     ...staged,
     columns: [
-      { key: "backlog", count: 0, cards: [], groups: [] },
-      { key: "in_progress", count: 1, cards: [], groups: [{ key: "working", cards: [{ ...morningCard(30, { ...morningTask(11, []), status: "working" }) }] }] },
+      { key: "backlog", count: 0, cards: [] },
+      { key: "working", count: 1, cards: [morningCard(30, { ...morningTask(11, []), status: "working" })] },
     ],
   };
   let refuse = false;
@@ -359,7 +359,7 @@ results.morningColumn = columnCards.map((node) => chipsOf(node));
   results.doubleClickWrites = calls.slice(sent).filter((call) => call[0].startsWith("/api/findings/")).length;
   const doneBoard = {
     ...staged,
-    columns: [{ key: "backlog", count: 0, cards: [], groups: [] }],
+    columns: [{ key: "backlog", count: 0, cards: [] }],
     recent: [{ item: stageItem(31, "done", {}), finished: "2026-12-02" }],
     recent_total: 1,
   };
