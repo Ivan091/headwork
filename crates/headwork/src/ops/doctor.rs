@@ -33,8 +33,6 @@ const HOOK_EVENTS: &[(&str, &str)] = &[
     ("PreToolUse", "pre-tool-use"),
     ("PostToolUse", "post-tool-use"),
     ("Stop", "stop"),
-    ("SubagentStop", "subagent-stop"),
-    ("PreCompact", "pre-compact"),
     ("SessionEnd", "session-end"),
 ];
 
@@ -893,7 +891,6 @@ fn plugin_checks(d: &Doctor<'_>, config: Option<&Config>) -> Vec<Check> {
     };
     if let Some(plugin) = plugin_dir {
         checks.push(hooks_check(&plugin));
-        checks.push(fail_closed_check(d, &plugin));
     }
     if installed.is_some_and(|installed| installed.enabled) {
         checks.push(loaded_check(d));
@@ -938,95 +935,6 @@ fn hooks_check(plugin: &Path) -> Check {
             "restore plugin/hooks/hooks.json from git",
         )
     }
-}
-
-/// The oldest Claude Code that honours a hook's `onFailure`; an older one lets a failed guard through.
-const ON_FAILURE_SINCE: [u32; 3] = [2, 1, 295];
-
-/// Whether the `PreToolUse` guard fails closed: every `headwork hook pre-tool-use` handler sets `onFailure: "block"`,
-/// and refuses with exit 2 when `HEADWORK_EXE` is unset in a session headwork started, instead of running `true`.
-/// A Claude Code older than [`ON_FAILURE_SINCE`] ignores `onFailure`, which is a warning.
-fn fail_closed_check(d: &Doctor<'_>, plugin: &Path) -> Check {
-    let path = plugin.join("hooks/hooks.json");
-    let Some(json) = std::fs::read_to_string(&path)
-        .ok()
-        .and_then(|text| serde_json::from_str::<Value>(&text).ok())
-    else {
-        return Check::fail(
-            "fail-closed",
-            format!("{} is missing or not JSON", slashed(&path)),
-            "restore plugin/hooks/hooks.json from git",
-        );
-    };
-    let guards: Vec<&Value> = json["hooks"]["PreToolUse"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|group| group["hooks"].as_array())
-        .flatten()
-        .filter(|hook| {
-            hook["command"]
-                .as_str()
-                .is_some_and(|command| command.contains("hook pre-tool-use"))
-        })
-        .collect();
-    let open: Vec<&str> = guards
-        .iter()
-        .filter_map(|hook| {
-            let command = hook["command"].as_str().unwrap_or_default();
-            if hook["onFailure"].as_str() != Some("block") {
-                Some("a PreToolUse guard without `onFailure: \"block\"`")
-            } else if command.contains(":-true}") || !command.contains("exit 2") {
-                Some("a PreToolUse guard that runs `true` when HEADWORK_EXE is unset")
-            } else {
-                None
-            }
-        })
-        .collect();
-    if guards.is_empty() || !open.is_empty() {
-        return Check::fail(
-            "fail-closed",
-            open.first()
-                .map_or(
-                    "no PreToolUse guard calls `headwork hook pre-tool-use`",
-                    |what| *what,
-                )
-                .to_owned(),
-            "restore plugin/hooks/hooks.json from git: its PreToolUse guard sets `onFailure: \"block\"` and exits 2 when \
-             HEADWORK_EXE is unset in a managed session",
-        );
-    }
-    match d
-        .probe
-        .run("claude", &["--version"])
-        .and_then(|text| claude_version(&text))
-    {
-        Some(version) if version < ON_FAILURE_SINCE => Check::warn(
-            "fail-closed",
-            format!(
-                "Claude Code {}.{}.{} ignores `onFailure`, so a guard that fails or times out lets the call through",
-                version[0], version[1], version[2]
-            ),
-            "update Claude Code to 2.1.295 or later",
-        ),
-        Some(_) => Check::ok(
-            "fail-closed",
-            "the PreToolUse guard blocks the call when it fails, times out or cannot find headwork",
-        ),
-        None => Check::warn(
-            "fail-closed",
-            "the PreToolUse guard sets `onFailure: \"block\"`, but the Claude Code version is unknown",
-            "check that `claude --version` is 2.1.295 or later",
-        ),
-    }
-}
-
-/// The `major.minor.patch` that `claude --version` prints first.
-fn claude_version(text: &str) -> Option<[u32; 3]> {
-    let word = text.split_whitespace().next()?;
-    let mut parts = word.split('.').map(|part| part.parse::<u32>().ok());
-    let version = [parts.next()??, parts.next()??, parts.next()??];
-    Some(version)
 }
 
 fn loaded_check(d: &Doctor<'_>) -> Check {

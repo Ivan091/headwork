@@ -1121,28 +1121,13 @@ pub fn fold_todo(table: &mut toml::Table, origin: &str) -> Result<(), ConfigErro
 }
 
 /// `[backlog]`: the file the backlog list is exported to (`docs/backlog.md`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct BacklogConfig {
     /// The `backlog.md` to export to after every change; no export while this is unset. `~` is expanded.
     pub file: Option<String>,
     /// Write a one-line pointer into the previously imported file when the export moves to a new file.
     pub leave_pointer: bool,
-    /// Days after which an item with no task, notes or dates counts as stale in `backlog refine`.
-    pub stale_days: u32,
-    /// Whether the tick applies the safe findings of `backlog refine` once a day, at the digest hour.
-    pub refine: bool,
-}
-
-impl Default for BacklogConfig {
-    fn default() -> Self {
-        Self {
-            file: None,
-            leave_pointer: false,
-            stale_days: crate::backlog::DEFAULT_STALE_DAYS,
-            refine: true,
-        }
-    }
 }
 
 /// `[digest]`: the "Needs you" digest (`docs/backlog.md`).

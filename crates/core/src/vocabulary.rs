@@ -322,9 +322,6 @@ text_enum!(
         Mechanical => "mechanical",
         /// Written as a task closed.
         Close => "close",
-        /// Written by the `PreCompact` hook from the store, the facts as the session's context was compacted; the
-        /// lookups of a task's or session's recap pass over it, so it never hides one the session wrote.
-        Compact => "compact",
         /// Written when the tick found the session gone.
         Interrupted => "interrupted",
     }

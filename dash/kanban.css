@@ -38,7 +38,7 @@ body[data-view="board"] #board {
 
 .kb-grid {
   display: grid;
-  grid-template-columns: repeat(7, minmax(200px, 1fr));
+  grid-template-columns: repeat(5, minmax(220px, 1fr));
   gap: 10px;
   align-items: start;
 }
@@ -100,19 +100,11 @@ body[data-view="board"] #board {
   border-color: var(--amber);
 }
 
-.kb-head.status-up_next {
-  border-color: var(--grey);
-}
-
-.kb-head.status-working {
+.kb-head.status-in_progress {
   border-color: var(--green);
 }
 
-.kb-head.status-pr_review {
-  border-color: var(--amber);
-}
-
-.kb-head.status-stuck {
+.kb-head.status-blocked {
   border-color: var(--red);
 }
 
@@ -141,10 +133,6 @@ body[data-view="board"] #board {
 }
 
 .kb-strip-cards .kb-card {
-  width: 260px;
-}
-
-.kb-card {
   width: 260px;
 }
 
@@ -261,15 +249,6 @@ body[data-view="board"] #board {
 
 #board .chip.status-needs-you {
   border-color: var(--red);
-}
-
-#board .chip.badge {
-  color: var(--red);
-  font-weight: 600;
-}
-
-.kb-card.asks {
-  border-left: 3px solid var(--red);
 }
 
 #board .chip.status-in-review {

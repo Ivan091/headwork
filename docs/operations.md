@@ -199,15 +199,8 @@ What changed in the live setup:
 | The plugin, as a local marketplace pointing at `S:/Code/headwork/headwork` | `extraKnownMarketplaces.headwork` and `enabledPlugins."headwork@headwork"` in `~/.claude/settings.json` |
 
 The plugin does nothing in a session headwork did not start: its hooks run `${HEADWORK_EXE:-true}`, and only the
-launcher sets `HEADWORK_EXE`. Its MCP server connects with no tools in such a session. A hook takes about 30 ms.
-
-The `PreToolUse` guard fails closed in a session headwork started (`HEADWORK_SESSION` set): it sets
-`onFailure: "block"` (Claude Code 2.1.295 and later), so a guard that fails (missing binary: exit 127, broken config or
-store: exit 1) or runs past its 15 s timeout refuses the call, and with `HEADWORK_EXE` unset it exits 2 with the reason
-instead of running `true`. The other hooks still fail open: they inject, record and nudge, and gate nothing. `doctor`
-reports both as the `fail-closed` check, a warning on an older Claude Code, which ignores `onFailure`. A broken config
-therefore stops every tool call of every managed session until it is fixed; fix it from a terminal headwork did not
-start (`headwork doctor`, `headwork config check`).
+launcher sets `HEADWORK_EXE`. Its MCP server connects with no tools in such a session. A hook that fails (missing
+binary: exit 127, broken config: exit 1) never blocks a call, and a hook takes about 30 ms.
 
 Every merge is released by Actions (`release.yml`) and installed by `headwork update` (`ops/update.rs`,
 `docs/autoupdate.md`), safely while sessions run the old build (docs/hot-reload.md). With `[update] enabled`, three
@@ -280,10 +273,6 @@ Moving the running root (a store session named `root`, launched by a hot-reload 
    is sent on to `orchestrator` by its hook. A worker started before this build has no such hook: a `SendMessage` to
    `root` it sends before its next prompt fails, and it reaches `orchestrator` after that prompt. Restart the root when
    few workers run, or tell those workers the new name.
-
-**Enforcement date.** On 2026-12-02 the rules that logged no false positive in `shadow-report --since 14d` joined
-`enforce_rules` (`docs/decisions/2026-12-02-enforce-low-false-positive-rules.md`); `[hooks] enforce = true` is proposed
-for 2026-12-16, after a further fortnight of `shadow-report` on the rules still in shadow.
 
 **The shadow week** runs from 2026-11-14 to 2026-11-21. Managed sessions (workers spawned through the wrappers, and
 the orchestrator once it starts with `headwork orchestrator`) log every would-deny in the store. On 2026-11-21 read

@@ -5,8 +5,6 @@ doc-valid-idents = [
     "SendMessage",
     "SessionStart",
     "SessionEnd",
-    "SubagentStop",
-    "PreCompact",
     "PreToolUse",
     "PostToolUse",
     "UserPromptSubmit",

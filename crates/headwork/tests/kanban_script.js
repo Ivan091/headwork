@@ -82,8 +82,8 @@ backlog[0].waiting = true;
 const board = {
   today: "2026-11-28",
   columns: [
-    { key: "backlog", count: 25, cards: backlog },
-    { key: "working", count: 0, cards: [] },
+    { key: "backlog", count: 25, cards: backlog, groups: [] },
+    { key: "in_progress", count: 0, cards: [], groups: [{ key: "working", cards: [] }] },
   ],
   lanes: [
     { key: "project:demo", title: "demo", epic: null },
@@ -154,6 +154,10 @@ const stageCard = (id, status, extra, flags) => ({
   deps: [],
   ...flags,
 });
+const groups = (cards) => [
+  { key: "working", cards: cards.filter((card) => !card.planned) },
+  { key: "planned", cards: cards.filter((card) => card.planned) },
+];
 const analyzing = [stageCard(11, "in_progress", {}, { analyzer: true })];
 const progress = [
   stageCard(12, "in_progress", {}, {}),
@@ -172,13 +176,11 @@ const blocked = [
 const staged = {
   today: "2026-11-28",
   columns: [
-    { key: "backlog", count: 0, cards: [] },
-    { key: "analyzing", count: 1, cards: analyzing },
-    { key: "review", count: 2, cards: review },
-    { key: "up_next", count: 2, cards: progress.filter((card) => card.planned) },
-    { key: "working", count: 1, cards: progress.filter((card) => !card.planned) },
-    { key: "pr_review", count: 0, cards: [] },
-    { key: "stuck", count: 3, cards: blocked },
+    { key: "backlog", count: 0, cards: [], groups: [] },
+    { key: "analyzing", count: 1, cards: [], groups: groups(analyzing) },
+    { key: "review", count: 2, cards: review, groups: [] },
+    { key: "in_progress", count: 3, cards: [], groups: groups(progress) },
+    { key: "blocked", count: 3, cards: blocked, groups: [] },
   ],
   lanes: [{ key: "project:demo", title: "demo", epic: null }],
   epics: [],
@@ -205,15 +207,21 @@ const morningCard = (id, task, extra) => ({ ...stageCard(id, "in_progress", {}, 
 const morningBoard = {
   today: "2026-11-28",
   columns: [
-    { key: "backlog", count: 0, cards: [] },
+    { key: "backlog", count: 0, cards: [], groups: [] },
     {
-      key: "working",
+      key: "in_progress",
       count: 4,
-      cards: [
-        morningCard(9, morningTask(7, [{ ask: 3, preview: "S:/out/preview.md", waiting_s: 7200 }])),
-        morningCard(10, morningTask(8, [{ ask: 4, preview: null, waiting_s: 300 }, { ask: 5, preview: "S:/b.md", waiting_s: 60 }])),
-        morningCard(11, morningTask(9, [])),
-        morningCard(12, { ...morningTask(10, []), status: "working" }),
+      cards: [],
+      groups: [
+        {
+          key: "needs-you",
+          cards: [
+            morningCard(9, morningTask(7, [{ ask: 3, preview: "S:/out/preview.md", waiting_s: 7200 }])),
+            morningCard(10, morningTask(8, [{ ask: 4, preview: null, waiting_s: 300 }, { ask: 5, preview: "S:/b.md", waiting_s: 60 }])),
+            morningCard(11, morningTask(9, [])),
+          ],
+        },
+        { key: "working", cards: [morningCard(12, { ...morningTask(10, []), status: "working" })] },
       ],
     },
   ],
@@ -247,6 +255,7 @@ results.morningColumn = columnCards.map((node) => chipsOf(node));
   probe.render();
   results.headings = heading();
   results.readOnlyButtons = labels();
+  results.groupTitles = find((node) => node.className.startsWith("kb-group ")).map((node) => node.textContent);
   results.readyChip = find((node) => node.className === "chip status-review").map((node) => node.textContent);
 
   sandbox.window.headworkCanWrite = () => true;

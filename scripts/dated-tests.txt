@@ -12,7 +12,6 @@ crates/headwork/tests/graph.rs 6
 crates/headwork/tests/history_script.rs 1
 crates/headwork/tests/hooks.rs 10
 crates/headwork/tests/park_resume.rs 3
-crates/headwork/tests/refine.rs 3
 crates/headwork/tests/relay.rs 1
 crates/headwork/tests/tick.rs 1
 crates/headwork/tests/update.rs 26

@@ -30,7 +30,7 @@ pub fn named_items(text: &str) -> BTreeSet<i64> {
     found
 }
 
-pub(super) fn ids_after(tail: &str) -> Vec<i64> {
+fn ids_after(tail: &str) -> Vec<i64> {
     let mut rest = tail.trim_start_matches([' ', '\t']);
     for noise in ["items", "item"] {
         if let Some(after) = rest.strip_prefix(noise) {

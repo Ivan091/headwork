@@ -1345,30 +1345,6 @@ pub fn block(
     )
 }
 
-/// Blocks an item in the backlog for `reason` (`decision` or `event`) because its own text says it waits: the move of
-/// `backlog refine --apply` ([`MoveVia::Refine`]), headwork's only.
-///
-/// # Errors
-///
-/// As [`move_item`].
-pub fn block_by_text(
-    store: &mut Store,
-    env: &Env<'_>,
-    id: i64,
-    reason: BlockReason,
-    note: &str,
-) -> Result<Change> {
-    let has_project = project_known(env.config, &store.backlog_item(id)?.draft.project);
-    let target = Target::Blocked {
-        reason,
-        note: Some(note.trim().to_owned()),
-    };
-    let request = BacklogMove::new(target, BacklogActor::Headwork, env.actor, has_project)
-        .with_via(MoveVia::Refine);
-    let item = store.move_backlog_item(id, &request)?;
-    Ok(changed(store, env, &[item]))
-}
-
 /// Takes a blocked item back to the status it had before its block.
 ///
 /// It is [`approve_item`], then for an epic blocked by its analysis the queue pump (the epic runner starts its ready
