@@ -201,6 +201,8 @@ pub struct Facts {
     pub closed: Vec<ClosedFact>,
     /// The pull requests merged for the user by tasks with `merge: auto`, told once and dropped after a day.
     pub merged: Vec<MergedFact>,
+    /// The backlog changes `backlog refine --apply` made in the last day, one line each: `#<item>: <what changed>`.
+    pub refined: Vec<String>,
     /// Hours a finding must stand before it is listed.
     pub finding_hours: u32,
 }
@@ -622,6 +624,12 @@ pub fn build(facts: &Facts) -> Digest {
             }
         )
     }));
+    lines.extend(
+        facts
+            .refined
+            .iter()
+            .map(|refined| format!("refined for you {refined}")),
+    );
     let mut morning: Vec<String> = facts
         .morning
         .iter()
@@ -793,6 +801,7 @@ mod tests {
             decided: Vec::new(),
             closed: Vec::new(),
             merged: Vec::new(),
+            refined: Vec::new(),
             finding_hours: 3,
         }
     }
@@ -1201,6 +1210,23 @@ mod tests {
             build(&facts).lines,
             ["lost review 45 me-sim-render: Ship it? (waited 8d, ended: the session asked again)"],
             "the lost ask"
+        );
+    }
+
+    #[test]
+    fn refined_items_show_after_the_closed_tasks() {
+        let mut facts = facts();
+        facts.closed = vec![ClosedFact {
+            task: "demo-a".into(),
+            urls: Vec::new(),
+        }];
+        facts.refined = vec!["#152: not before 2026-11-30 (date in its text)".into()];
+        assert_eq!(
+            build(&facts).lines,
+            [
+                "closed for you demo-a: no pull request",
+                "refined for you #152: not before 2026-11-30 (date in its text)",
+            ]
         );
     }
 
