@@ -411,7 +411,7 @@ fn recaps_of(conn: &Connection, id: i64) -> Result<Vec<ItemRecap>, StoreError> {
         "SELECT t.project, t.slug, r.kind, r.body, r.created_at
          FROM recaps r JOIN tasks t ON t.id = r.task_id
          WHERE r.task_id IN ({LINKED_IDS})
-           AND r.id = (SELECT max(n.id) FROM recaps n WHERE n.task_id = r.task_id)
+           AND r.id = (SELECT max(n.id) FROM recaps n WHERE n.task_id = r.task_id AND n.kind <> 'compact')
          ORDER BY r.id"
     ))?;
     let rows = statement.query_map(params![id], |row| {

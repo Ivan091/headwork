@@ -27,8 +27,9 @@ use headwork_core::digest::DecidedBy;
 use headwork_core::review::{Level, ReviewTrigger};
 use headwork_core::usage::{Tokens, UsageLine};
 use headwork_core::{
-    Actor, CloseMode, Config, MergeMode, Model, PermissionMode, Platform, ProjectName, Resolution,
-    ReviewState, Role, SILENT_KIND, SessionState, Slug, TaskRequest, TaskState, Trigger,
+    Actor, CloseMode, Config, MergeMode, Model, PermissionMode, Platform, ProjectName, RecapKind,
+    Resolution, ReviewState, Role, SILENT_KIND, SessionState, Slug, TaskRequest, TaskState,
+    Trigger,
 };
 use headwork_store::{
     EventFilter, EventRecord, FileMark, NewSession, Store, Task, UsageBatch, UsageTag,
@@ -8323,5 +8324,402 @@ fn a_file_sent_before_the_file_window_is_not_attached() {
         w.store.item_outputs(item).unwrap().current.len(),
         0,
         "a file sent outside the window attaches nothing"
+    );
+}
+
+#[test]
+fn pre_compact_stores_the_facts_and_the_compacted_start_hands_them_back_with_the_rules() {
+    let mut w = world("", false);
+    w.start();
+    let reply = w.hook(HookEvent::PreCompact, &json!({ "trigger": "manual" }));
+    assert_eq!(
+        reply,
+        HookReply::default(),
+        "nothing to say before the compaction"
+    );
+    let recap = w
+        .store
+        .latest_session_recap_of_kind(&w.session, RecapKind::Compact)
+        .unwrap()
+        .unwrap();
+    assert!(
+        recap
+            .body
+            .starts_with("# Recap of demo-sand (before the manual compaction)"),
+        "{}",
+        recap.body
+    );
+    assert!(recap.body.contains("- branch: sand"), "{}", recap.body);
+    assert_eq!(recap.task_id, Some(w.task.id), "on the task");
+    let input = json!({ "session_id": w.session, "source": "compact" });
+    let text = context(&w.hook(HookEvent::SessionStart, &input));
+    assert!(
+        text.contains("worker session `demo-sand`"),
+        "rules again: {text}"
+    );
+    assert!(text.contains("## Before the compaction"), "{text}");
+    assert!(
+        text.contains("# Recap of demo-sand (before the manual compaction)"),
+        "{text}"
+    );
+    assert!(
+        text.len() <= headwork::ops::rules::CONTEXT_LIMIT,
+        "within the limit"
+    );
+    let text = context(&w.start());
+    assert!(
+        !text.contains("## Before the compaction"),
+        "only after a compaction: {text}"
+    );
+}
+
+#[test]
+fn a_compact_recap_never_hides_the_recap_the_session_wrote() {
+    let mut w = world("", false);
+    w.start();
+    w.store
+        .add_recap(
+            &headwork_store::NewRecap {
+                task_id: Some(w.task.id),
+                session_id: Some(&w.session),
+                kind: RecapKind::Session,
+                body: "my own recap",
+            },
+            Actor::Worker,
+        )
+        .unwrap();
+    w.hook(HookEvent::PreCompact, &json!({ "trigger": "auto" }));
+    let latest = w.store.latest_recap(w.task.id).unwrap().unwrap();
+    assert_eq!(latest.body, "my own recap", "the task's recap");
+    let latest = w.store.latest_session_recap(&w.session).unwrap().unwrap();
+    assert_eq!(latest.body, "my own recap", "the session's recap");
+}
+
+fn subagent_transcript(w: &World, name: &str, lines: &[Value]) -> String {
+    let dir = w.dir.path().join("subagents").join(name);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("agent.jsonl");
+    let text: Vec<String> = lines.iter().map(Value::to_string).collect();
+    std::fs::write(&path, text.join("\n")).unwrap();
+    path.display().to_string()
+}
+
+fn user_line(content: &Value) -> Value {
+    json!({ "type": "user", "message": { "role": "user", "content": content } })
+}
+
+fn model_line(model: &str) -> Value {
+    json!({ "type": "assistant", "message": { "role": "assistant", "model": model, "content": [] } })
+}
+
+fn subagent_rules(w: &World) -> Vec<Value> {
+    w.store
+        .events(EventFilter {
+            task: None,
+            limit: 500,
+        })
+        .unwrap()
+        .into_iter()
+        .filter(|event| event.kind == headwork::ops::hook::EVENT_SUBAGENT_RULE)
+        .map(|event| event.data)
+        .collect()
+}
+
+#[test]
+fn subagent_stop_logs_the_rule_a_subagent_broke_with_the_model_it_really_ran() {
+    let mut w = world("", false);
+    w.start();
+    let cwd = w.worktree().display().to_string();
+    let opus = "us.anthropic.claude-opus-5-5";
+    let reasoned = json!([{ "type": "text", "text": "Audit it." }, { "type": "text", "text": "Opus because: an audit" }]);
+    let cases: [(&str, Vec<Value>, Option<&str>); 7] = [
+        (
+            "sonnet",
+            vec![
+                user_line(&json!("Read it.")),
+                model_line("claude-sonnet-5-5"),
+            ],
+            None,
+        ),
+        (
+            "reasoned",
+            vec![user_line(&reasoned), model_line(opus)],
+            None,
+        ),
+        (
+            "bare",
+            vec![user_line(&json!("Read it.")), model_line(opus)],
+            Some("subagent-opus"),
+        ),
+        (
+            "synthetic first",
+            vec![
+                user_line(&json!("Read it.")),
+                model_line("<synthetic>"),
+                model_line(opus),
+            ],
+            Some("subagent-opus"),
+        ),
+        (
+            "summary first",
+            vec![
+                json!({ "type": "summary", "summary": "s" }),
+                user_line(&json!("Read it.")),
+                model_line(opus),
+            ],
+            Some("subagent-opus"),
+        ),
+        (
+            "fable",
+            vec![
+                user_line(&json!("Draw it.")),
+                model_line("claude-fable-5-2"),
+            ],
+            Some("worker-fable"),
+        ),
+        ("no model", vec![user_line(&json!("Read it."))], None),
+    ];
+    for (name, lines, rule) in &cases {
+        let before = subagent_rules(&w).len();
+        let path = subagent_transcript(&w, name, lines);
+        let input = json!({
+            "agent_id": name, "agent_type": "general-purpose", "agent_transcript_path": path, "cwd": cwd,
+        });
+        assert_eq!(
+            w.hook(HookEvent::SubagentStop, &input),
+            HookReply::default(),
+            "{name}: never refused"
+        );
+        let found = subagent_rules(&w);
+        match rule {
+            Some(rule) => {
+                assert_eq!(found.len(), before + 1, "{name}: {found:?}");
+                let last = found.last().unwrap();
+                assert_eq!(last["rule"], json!(rule), "{name}: {last:?}");
+                assert_eq!(last["agent_id"], json!(name), "{name}: {last:?}");
+                assert_eq!(last["tool"], json!("Agent"), "{name}: {last:?}");
+            }
+            None => assert_eq!(found.len(), before, "{name}: {found:?}"),
+        }
+    }
+    assert!(
+        w.denies().is_empty(),
+        "never a deny or a would-deny: {:?}",
+        w.denies()
+    );
+}
+
+#[test]
+fn subagent_stop_keeps_the_workflow_exemption_for_a_workflows_subagent() {
+    let mut w = world("", false);
+    w.start();
+    let cwd = w.worktree().display().to_string();
+    let opus = "us.anthropic.claude-opus-5-5";
+    let workflow = w
+        .dir
+        .path()
+        .join("subagents")
+        .join("workflows")
+        .join("wf_1");
+    std::fs::create_dir_all(&workflow).unwrap();
+    let path = workflow.join("agent-a1.jsonl");
+    std::fs::write(
+        &path,
+        format!("{}\n{}", user_line(&json!("Do it.")), model_line(opus)),
+    )
+    .unwrap();
+    let before = subagent_rules(&w).len();
+    let input = json!({ "agent_id": "a1", "agent_transcript_path": path.display().to_string(), "cwd": cwd });
+    w.hook(HookEvent::SubagentStop, &input);
+    assert_eq!(
+        subagent_rules(&w).len(),
+        before,
+        "a workflow's subagent keeps the Workflow exemption"
+    );
+}
+
+#[test]
+fn subagent_stop_leaves_the_orchestrators_subagents_alone() {
+    let mut w = world("", false);
+    w.store
+        .record_session(
+            &NewSession {
+                id: "orch".to_owned(),
+                task_id: None,
+                role: Role::Orchestrator,
+                rc_name: "orchestrator".to_owned(),
+                host: "wmux".to_owned(),
+                host_workspace: None,
+                host_surface: None,
+            },
+            Actor::User,
+        )
+        .unwrap();
+    "orch".clone_into(&mut w.session);
+    let path = subagent_transcript(
+        &w,
+        "orch",
+        &[user_line(&json!("Plan it.")), model_line("claude-opus-5-5")],
+    );
+    w.hook(
+        HookEvent::SubagentStop,
+        &json!({ "agent_id": "o", "agent_transcript_path": path }),
+    );
+    assert!(subagent_rules(&w).is_empty(), "{:?}", subagent_rules(&w));
+}
+
+#[test]
+fn subagent_stop_without_a_readable_transcript_does_nothing() {
+    let mut w = world("", false);
+    w.start();
+    let input = json!({ "agent_id": "a", "agent_transcript_path": "S:/does/not/exist.jsonl" });
+    assert_eq!(
+        w.hook(HookEvent::SubagentStop, &input),
+        HookReply::default(),
+        "allowed"
+    );
+    assert!(w.denies().is_empty(), "{:?}", w.denies());
+}
+
+fn orchestrator_world() -> World {
+    let mut w = world("", false);
+    w.store
+        .record_session(
+            &NewSession {
+                id: "orch".to_owned(),
+                task_id: None,
+                role: Role::Orchestrator,
+                rc_name: "orchestrator".to_owned(),
+                host: "wmux".to_owned(),
+                host_workspace: None,
+                host_surface: None,
+            },
+            Actor::User,
+        )
+        .unwrap();
+    "orch".clone_into(&mut w.session);
+    w
+}
+
+#[test]
+fn the_orchestrators_compact_recap_waits_for_its_next_prompt_when_the_start_has_no_room() {
+    let mut w = orchestrator_world();
+    w.hook(HookEvent::PreCompact, &json!({ "trigger": "auto" }));
+    let recap = w
+        .store
+        .latest_session_recap_of_kind("orch", RecapKind::Compact)
+        .unwrap()
+        .unwrap();
+    assert_eq!(recap.task_id, None, "the orchestrator has no task");
+    assert!(
+        recap
+            .body
+            .starts_with("# Recap of the orchestrator (before the auto compaction)"),
+        "{}",
+        recap.body
+    );
+    let input = json!({ "session_id": "orch", "source": "compact" });
+    let text = context(&w.hook(HookEvent::SessionStart, &input));
+    assert!(
+        text.len() <= headwork::ops::rules::CONTEXT_LIMIT,
+        "within the limit: {}",
+        text.len()
+    );
+    assert!(
+        !text.contains("## Before the compaction"),
+        "the rules and digest leave no room: {text}"
+    );
+    {
+        assert!(text.contains("come with your next prompt"), "{text}");
+        let deferred = w
+            .store
+            .session_event("orch", headwork::ops::hook::EVENT_COMPACTION_DEFERRED)
+            .unwrap()
+            .unwrap();
+        assert_eq!(deferred["recap"], json!(recap.id), "{deferred:?}");
+        let text = context(&w.hook(HookEvent::UserPromptSubmit, &json!({ "prompt": "go on" })));
+        assert!(text.contains("## Before the compaction"), "{text}");
+        assert!(text.contains("# Recap of the orchestrator"), "{text}");
+        let again = w.hook(HookEvent::UserPromptSubmit, &json!({ "prompt": "and on" }));
+        assert!(
+            again
+                .stdout
+                .as_deref()
+                .is_none_or(|out| !out.contains("Before the compaction")),
+            "once"
+        );
+    }
+}
+
+#[test]
+fn a_compact_recap_too_long_for_the_start_comes_cut_with_the_next_prompt() {
+    let mut w = world("", false);
+    w.start();
+    let lines: Vec<String> = (0..2000).map(|n| format!("- fact {n}\n")).collect();
+    let body = lines.concat();
+    let id = w
+        .store
+        .add_recap(
+            &headwork_store::NewRecap {
+                task_id: Some(w.task.id),
+                session_id: Some(&w.session),
+                kind: RecapKind::Compact,
+                body: &body,
+            },
+            Actor::Hook,
+        )
+        .unwrap();
+    let input = json!({ "session_id": w.session, "source": "compact" });
+    let text = context(&w.hook(HookEvent::SessionStart, &input));
+    assert!(!text.contains("- fact 0"), "no room at the start: {text}");
+    assert!(text.contains("come with your next prompt"), "{text}");
+    let text = context(&w.hook(HookEvent::UserPromptSubmit, &json!({ "prompt": "go on" })));
+    assert!(text.contains("- fact 0\n"), "{text}");
+    assert!(
+        text.ends_with(headwork::ops::hook::CUT_MARK),
+        "cut at a line"
+    );
+    assert!(
+        text.len() <= headwork::ops::rules::CONTEXT_LIMIT,
+        "within the limit: {}",
+        text.len()
+    );
+    let delivered = w
+        .store
+        .session_event(&w.session, headwork::ops::hook::EVENT_COMPACTION_DELIVERED)
+        .unwrap()
+        .unwrap();
+    assert_eq!(delivered["recap"], json!(id), "{delivered:?}");
+}
+
+#[test]
+fn pre_compact_of_a_session_without_a_task_stores_nothing() {
+    let mut w = world("", false);
+    w.store
+        .record_session(
+            &NewSession {
+                id: "loose".to_owned(),
+                task_id: None,
+                role: Role::Worker,
+                rc_name: "loose".to_owned(),
+                host: "wmux".to_owned(),
+                host_workspace: None,
+                host_surface: None,
+            },
+            Actor::User,
+        )
+        .unwrap();
+    "loose".clone_into(&mut w.session);
+    assert_eq!(
+        w.hook(HookEvent::PreCompact, &json!({ "trigger": "auto" })),
+        HookReply::default(),
+        "nothing to say"
+    );
+    assert!(
+        w.store
+            .latest_session_recap_of_kind("loose", RecapKind::Compact)
+            .unwrap()
+            .is_none(),
+        "no recap"
     );
 }

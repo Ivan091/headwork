@@ -284,6 +284,7 @@ The video flow (`docs/video-flow.md`, `core/src/video_flow.rs`, `ops/done_check.
 push outbox (`[machine] push_outbox`, cursor = the event `push-outbox-sent`), and a project's `done_check` runs me-studio's `pipeline-ack` on the
 `scenes` a worker's `done` names for the listed kinds (exit 1 refuses with the waiting scenes, exit 2 does not block).
 Milestone 6 is park and resume (`ops/park.rs`, `ops/resume.rs`), recaps (`ops/recap.rs`) and the jobs registry (`ops/jobs.rs`), stored by migration 0005.
+The `PreCompact` hook stores a `compact` recap (migration 0044) that the `SessionStart` after the compaction hands back under the rules; the recap lookups pass over that kind. `SubagentStop` reads usage and logs a `subagent-rule` event (`subagent-opus`, `worker-fable`) after the fact from the model the subagent's transcript shows (`docs/decisions/2026-12-02-compact-and-subagent-hooks.md`).
 Resume settles the backlog after `finish_resume` (`docs/backlog.md`, section 14; `ops/resume_backlog.rs`, pure decisions in
 `core/src/backlog/resume.rs`): items whose task is gone are blocked `task_lost`, those lost since the park are respawned once
 (`respawns`, event `backlog-respawned`), a parked task whose items all ended is dropped and closed instead of restored,
@@ -293,7 +294,7 @@ Workers open in split panes (`ops/place.rs`, pure choice in `core/src/layout.rs`
 0007); see "Panes" below.
 Token usage (`docs/usage.md`) is read from Claude Code's transcripts by `ops/usage.rs` (pure parsing in
 `core/src/usage.rs`, rows in migration 0018): one row per API response keyed by its id, tagged with the session's task
-and role when written, sessions headwork did not start as `unmanaged`. The `Stop` and `SessionEnd` hooks and the tick's
+and role when written, sessions headwork did not start as `unmanaged`. The `Stop`, `SubagentStop`, `PreCompact` and `SessionEnd` hooks and the tick's
 last stage read new lines; `board` and `status` show each task's tokens, a close logs `usage-total`, and the
 orchestrator has a `usage` tool. `[usage.prices."<model or prefix>"]` (dollars per million tokens) turns them into an
 estimate at API list prices, never a bill. The tick sums rows older than `[usage] keep_days` (90) per day into

@@ -1150,7 +1150,7 @@ fn check_agent(
     model: Option<&str>,
     reason: bool,
 ) -> Decision {
-    let fable = model.is_some_and(|model| model.eq_ignore_ascii_case("fable"));
+    let fable = model.is_some_and(|model| model.to_ascii_lowercase().contains("fable"));
     if role == Role::Worker && fable && !scope.fable_allowed {
         return Decision::deny(
             RuleId::WorkerFable,
@@ -1159,10 +1159,7 @@ fn check_agent(
             ),
         );
     }
-    let opus = model.is_some_and(|model| {
-        let model = model.to_ascii_lowercase();
-        model == "opus" || model.starts_with("claude-opus")
-    });
+    let opus = model.is_some_and(|model| model.to_ascii_lowercase().contains("opus"));
     if role == Role::Worker && opus && !reason && !scope.reviewer && tool != "Workflow" {
         return Decision::deny(
             RuleId::SubagentOpus,
