@@ -5454,9 +5454,10 @@ mod review_part_failure {
         assert_eq!(ask_state(&w), "answered", "the ask is answered");
         assert_eq!(count(&w, "review-unsettled"), 0, "nothing was decided now");
         assert!(
-            w.host.calls().iter().any(|call| call.contains(
-                "wait on you: <untrusted source=\"review findings\"> 1 (wrong layer 1) </untrusted>"
-            )),
+            w.host
+                .calls()
+                .iter()
+                .any(|call| call.contains("wait on you: 1 (wrong layer 1)")),
             "the lead is told which finding to fix: {:?}",
             w.host.calls()
         );

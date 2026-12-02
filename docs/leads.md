@@ -187,8 +187,7 @@ whose it is, and the live-name uniqueness check stays as it is. Its tab shows on
 
 - `rules/lead.md` (new, added to a lead's worker rules): you are the user's counterpart for this task; confirm scope
   with the user, start parts with `part_spawn`, take your parts' reports, tell the orchestrator only state changes,
-  close only after every part has closed. A lead of kind `review` gets `reviewer.md` instead and one of kind `explore`
-  gets `explorer.md` plus only `lead.md`'s `## Parts` section (`docs/decisions/2026-12-02-untrusted-blocks-and-rules-budget.md`).
+  close only after every part has closed.
 - `rules/worker.md` gets `{parent}`: a part's report goes to its lead; a lead's and a plain worker's to the
   orchestrator.
 - `rules/orchestrator.md`: "Briefing a lead" becomes "Dispatching": the brief is the user's request; status in one line;

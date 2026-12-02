@@ -2759,10 +2759,10 @@ fn the_kanban_board_joins_an_item_to_its_linked_lead_by_task_id() {
         &Options::default(),
     )
     .unwrap();
-    let working = board
-        .columns
+    let working = board.columns[3]
+        .groups
         .iter()
-        .find(|column| column.key == "working")
+        .find(|group| group.key == "working")
         .unwrap();
     let card = working
         .cards
@@ -2911,7 +2911,12 @@ fn the_kanban_epic_lane_sums_the_tokens_of_its_children_tasks() {
     let cards: Vec<_> = board
         .columns
         .iter()
-        .flat_map(|column| column.cards.iter())
+        .flat_map(|column| {
+            column
+                .cards
+                .iter()
+                .chain(column.groups.iter().flat_map(|group| group.cards.iter()))
+        })
         .collect();
     for (id, _) in &children {
         let card = cards.iter().find(|card| card.item.id == *id).unwrap();

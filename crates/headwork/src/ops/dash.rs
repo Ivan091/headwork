@@ -2434,11 +2434,7 @@ mod tests {
             String::from_utf8_lossy(&reply.body)
         );
         let body: serde_json::Value = serde_json::from_slice(&reply.body).unwrap();
-        assert_eq!(
-            body["columns"].as_array().unwrap().len(),
-            7,
-            "seven columns"
-        );
+        assert_eq!(body["columns"].as_array().unwrap().len(), 5, "five columns");
         assert_eq!(
             body["recent"].as_array().unwrap().len(),
             0,
@@ -2498,7 +2494,7 @@ mod tests {
             ".kb-card.kind-cancelled .kb-text {\n  text-decoration: line-through;",
             "#board .chip.kind-done {\n  color: var(--blue);",
             "#board .chip.kind-cancelled {\n  color: var(--violet);",
-            "grid-template-columns: repeat(7, minmax(200px, 1fr));",
+            "grid-template-columns: repeat(5, minmax(220px, 1fr));",
         ] {
             assert!(
                 css.replace("\r\n", "\n").contains(rule),

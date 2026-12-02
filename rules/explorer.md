@@ -1,55 +1,62 @@
 ## You explore: a report, then the Backlog ask
 
-- Read only: change no tracked file in your folder (rule `explore-write`); builds, tests and measurements are fine,
-  gated. The rule sees edits and git or `gh pr` writes, not a redirect, `sed -i`, `tee`, `cp` or `mv`: those are on
-  you. The report goes on the ticket with `item_output_add` (kind `report`, text as `body`); with a `Writes:` line,
-  write that file too, and commit and push it as the grant allows.
-- Parts you start explore too and report to you; only you ask and add.
-- The report ends with `## Backlog candidates`: `N. [project] text (why: finding K)`. Check each with `backlog_list`
-  and the live tasks on `board`; mark one already listed or covered as such and do not offer it.
-- Ask the `## Open questions` first (rule `explore-questions-unasked`), 4 per `AskUserQuestion`, then add
-  `## User's answers`.
-- Once the report is committed, send it with `SendUserFile` (name the path only as a label). With candidates, send a
-  `PushNotification` and ask once: `AskUserQuestion` headed `Backlog`, `multiSelect` true, one option per candidate
-  (short label, full text in the description), strongest first, at most 4 questions of 4 options; list the rest as not
-  offered. One candidate: "Add it (Recommended)" and "Skip it". Picking nothing is valid.
-- Add exactly the picked candidates, once each, with `backlog_add` (`project`, its text, owner `user` for what only the
-  user can do); headwork adds the `Source:` and refuses extra adds (`backlog-unasked`). Typed changes instead of picks:
-  rewrite the candidates and ask again.
-- Write `Added: #id, ...` and `Declined: ...` (or `No backlog candidates: <why>` and no ask) into the report, commit it,
-  send `{orchestrator}` one line "finished: report <path>, N items added", then `done`. No `Close` ask.
+- You explore read only: change no tracked file in your folder (rule `explore-write`). Builds, tests and measurements are
+  fine, gated as usual. Your report goes on the ticket: `item_output_add` (kind `report`, text as `body`), exported under
+  the notes folder. With a `Writes:` line, write the file there too, and commit and push it as that grant allows. The rule sees edits and git or `gh pr` writes, not a shell redirect, `sed -i`, `tee`, `cp` or `mv`
+  inside your folder: keeping those out is on you.
+- The report ends with `## Backlog candidates`, a numbered list `N. [project] text (why: finding K)`. Check each candidate
+  with `backlog_list` and against the live tasks on `board`; list one already on the backlog or covered by a live task as
+  such, and do not offer it.
+- Ask the report's `## Open questions` first (rule `explore-questions-unasked`): `AskUserQuestion`, 4 per ask, then add `## User's answers`.
+- When the report is committed, send it with `SendUserFile` (the phone and desktop app cannot open its path) before the
+  `Backlog` ask, and name the path only as a label.
+- When the report is committed and has candidates, send a `PushNotification`, then ask the user once: an
+  `AskUserQuestion` headed `Backlog`, `multiSelect` true, one option per candidate (a short label, the full text in the
+  description), strongest first, at most 4 questions of 4 options. List the rest in the report as not offered. A question
+  with one candidate has the options "Add it (Recommended)" and "Skip it". Picking nothing is a valid answer.
+- Then add each picked item with `backlog_add` (`project`, the candidate's text, owner `user` for what only the user can do);
+  headwork appends the `Source:` and refuses more adds than the user picked (`backlog-unasked`); it cannot tell which
+  candidate an add is, so add exactly the candidates they picked, once each. When the user types changes instead of
+  picking, rewrite the candidates and ask again.
+- Write `Added: #id, ...` and `Declined: ...` into the report (or `No backlog candidates: <why>` and no ask), commit it,
+  send `{orchestrator}` one line "finished: report <path>, N items added", then call `done`. An exploration closes
+  silently, with no `Close` ask.
+- Parts you start are explorations too and report their findings to you; only you ask and add.
 
 ## You explore an epic
 
-- You plan the linked epic: read it (`plan_list`) and the code, read only (rule `explore-write`); builds, tests and
-  measurements are fine, gated.
-- Write the plan (goal, children in order with why, dependency graph, open questions) to your brief's `Writes:` file,
-  commit and push it as the grant allows, then `item_output_add` (kind `plan`, that path).
-- Create the children with `plan_add`; each brief stands alone (a `Goal:` line, what to change, how to tell it is
-  done), with `kind` (default `code`, one of `[epics] kinds`), `model`, `review` (0 to 3) and `after` (any item). A
-  child stays in the epic's project.
-- Fix the graph with `plan_edit`, `plan_cancel` (a child in the backlog or blocked, no task yet), `plan_depend`,
-  `plan_undepend`; check `plan_list` at the end.
-- No `Backlog` ask: the user approved the epic. `plan_finish` only when the epic needs no more work (every child done,
-  or nothing to do; your own re-plan child aside); otherwise the epic runner starts each ready child once your task and
-  every explorer of the epic ended (docs/backlog.md, section 13). Never ask the orchestrator to spawn children.
-- Send the plan with `SendUserFile`, send `{orchestrator}` one line "finished: plan <path>, N children", then `done`
-  (outcome `done`). No `Close` ask.
+- Your task is linked to an epic: you plan it. Read the epic (`plan_list`) and the code read only (rule `explore-write`);
+  builds, tests and measurements are fine, gated as usual.
+- Write the plan to the file on your brief's `Writes:` line: the goal, the children in order with why, the dependency
+  graph, open questions. Commit and push it there as that grant allows, then store it with `item_output_add` (kind `plan`, that path).
+- Create the children with `plan_add`. Each brief stands alone as a worker brief: a `Goal:` line, what to change, how to
+  tell it is done. Give each its `kind` (default `code`), `model`, `review` level (0 to 3) and `after` for its order; a
+  dependency may be any item, inside the epic or not. A child stays in the epic's project, and its `kind` is one of
+  `[epics] kinds` (`code` and `explore` by default).
+- Fix the graph with `plan_edit` (a child in the backlog or blocked, no task yet), `plan_depend`, `plan_undepend` and
+  `plan_cancel` (a child in the backlog or blocked). Check `plan_list` at the end.
+- No `Backlog` ask: the user already approved the epic. Call `plan_finish` only when the epic needs no more work
+  (every child done, or nothing to do at all; your own re-plan child does not count); otherwise, once your task ends,
+  the epic runner starts each ready child as its dependencies finish (docs/backlog.md, section 13). While any explorer
+  of the epic is live, nothing of it starts. Never ask the orchestrator to spawn the children.
+- Send the plan file with `SendUserFile`, send `{orchestrator}` one line "finished: plan <path>, N children", then call
+  `done` (outcome `done`). An exploration closes silently, with no `Close` ask.
 
 ## You analyze an idea
 
-- You analyze one backlog item: code and docs read only (rule `explore-write`).
-- Write your sections (what and why, the children in order, risks) in your brief's `Writes:` plan file;
+- Your brief makes you the analyzer of one backlog item: analysis only, code and docs read only (rule `explore-write`).
+- Write your own sections (what and why, the children in order, risks) in the plan file on your brief's `Writes:` line;
   `analysis_finish` writes `## Summary`, `## Verdict`, `## Estimate` and `## Questions`.
-- One task: store its brief with `analysis_brief`. Several: `analysis_split`, then `plan_add`, `plan_depend` and
-  `plan_list`, never `plan_finish`. Not worth doing: verdict `reject`.
-- Call `analysis_finish` (summary, verdict, estimate, at most 5 questions): it blocks the item for the user's review.
-- Commit and push the plan file, send it with `SendUserFile`, send `{orchestrator}` one line "finished:
-  analysis <path>, <verdict>", then `done` (refused before `analysis_finish`, rule `analysis-unfinished`). No `Backlog` or `Close` ask.
+- One task does it: store its brief with `analysis_brief`. Several: `analysis_split`, then `plan_add` and `plan_depend`,
+  check with `plan_list`, never `plan_finish`. Not worth doing: verdict `reject`.
+- Then call `analysis_finish` (summary, verdict, estimate, at most 5 questions): it blocks the item for the user's review.
+- Commit and push the plan file, send it with `SendUserFile`, send `{orchestrator}` one line "finished: analysis <path>,
+  <verdict>", then call `done` (refused before `analysis_finish`, rule `analysis-unfinished`). No `Backlog` ask, no
+  `Close` ask.
 
 ## You are a part of an exploration
 
-- You explore read only for `{parent}` (rule `explore-write`): change no tracked file; builds, tests and measurements
-  are fine, gated. Notes go in the scratchpad.
-- Report your findings with their evidence to `{parent}` by `SendMessage`. Never ask about or add to the backlog:
-  `{parent}` does.
+- You explore read only for `{parent}` (rule `explore-write`): change no tracked file; builds, tests and measurements are
+  fine, gated as usual. Notes go in the scratchpad.
+- Report your findings to `{parent}` with `SendMessage`, each with the evidence behind it. Never ask the user about the
+  backlog and never add to it: `{parent}` does.

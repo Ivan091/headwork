@@ -130,7 +130,6 @@ headwork backlog done <id> [--note N]
 headwork backlog reopen <id>
 headwork backlog retry <id>          # the dashboard's Retry: respawn an item blocked task_lost or partial (section 15)
 headwork backlog relate <id> --see-also <id> | --duplicate-of <id>   # a note line on each item (section 18)
-headwork backlog refine [--apply] [--json]   # open items that need cleanup, by kind; --apply makes the safe kinds (section 20)
 headwork backlog edit <id> [--text T] [--project P] [--section S|none] [--owner O] [--not-before D|none] [--due D|none] [--append T] [--night on|off] [--parent EPIC | --no-parent]
 headwork backlog integrate <epic>   # ship the finished stages of an integration epic, the rest to a follow-up epic (section 16)
 headwork backlog import [--file P] [--dry-run] [--json]
@@ -212,11 +211,6 @@ when nothing waits. In order:
    merge (`docs/decisions/2026-12-01-merge-auto-flag.md`); the mode is the one the merged `pr-state` event recorded.
 8. `closed for you <task>: <urls>`: tasks that closed without the user's go because they were clean (close mode
    `auto-when-clean`, `docs/leads.md`), for 24 h after the close; last, so they never push a waiting line out.
-7. `closed for you <task>: <urls>`: tasks that closed without the user's go because they were clean (close mode
-   `auto-when-clean`, `docs/leads.md`), for 24 h after the close.
-8. `refined for you #<id>: <what changed>`: the changes `backlog refine --apply` made in the last 24 h (section 20); undo one
-   with `backlog unblock` or `backlog edit`. Lines 7 and 8 come last, so they never push a waiting line out, and count toward
-   the cap like any other line.
 
 Items linked to a live task (any state but closed, dropped or failed), done or cancelled items, and items with a future
 `not_before` are left out; an item whose linked task is over waits again. When more than nine items
@@ -1361,35 +1355,3 @@ Phase P6 of the epic makes the ticket the place agents collaborate; a file under
 - **Guard.** `explore-no-report` no longer applies to an exploration spawned `--backlog <id>` or by the epic runner (the
   ticket holds the report); an exploration with no explicit item still needs a `Writes:` path. `done` still stores a
   `Writes:` report file as before.
-## 20. Refinement: `backlog refine`
-
-Backlog #319, epic #315 (`S:/Code/notes/ideas/315-backlog-refinement-task.md`). On 2026-11-30, 24 of the 50 open items needed
-cleanup, and most of it could be found by reading the items. `headwork backlog refine [--json] [--apply]` lists them by kind.
-The detector is pure (`core::backlog::refine`); `ops::refine` gathers the open items, the done items, the newest 30 merged pull
-requests (title, body, commit messages, read through the git host; one the host cannot answer is skipped) and the project names.
-
-| Kind | Found when | Proposed change | Safe |
-|---|---|---|---|
-| `delivered-unlinked` | a merged pull request names the item as `backlog #N`, or a done item's text, notes or done note says `ends`, `supersedes`, `replaces`, `delivers`, `closes` or `resolves #N`; no live task holds it | done, with the evidence as note | no |
-| `superseded-by-text` | its text says `until #N`, `superseded by #N`, `replaced by #N`, `obsolete once #N`, or (with `interim`) names `#N`, and #N is done | cancel, superseded by #N | no |
-| `date-in-text` | a `YYYY-MM-DD` in the text (standing alone: not inside a file name, and not after `before`, `by`, `until`, `due` or `deadline`), status `backlog`, no `not_before` and no `due` | set `not_before` to the first date | yes |
-| `waits-in-text` | status `backlog`, owner `agent`, no live task, and the text says (whole words) `needs the user's`, `needs your`, `waits for|on the user`, `waiting for|on`, `waits for|on`, `when ... exists`, or `late|early|mid <month>` | block `decision` when it waits on the user's goal, budget, choice or approval, else `event`, with the clause as note | yes |
-| `dep-done-with-condition` | status `backlog`, every dependency done, and the text adds `only if`, `only when` or `unless` | block `event` with the condition | no |
-| `stale-age` | status `backlog`, `added` more than `[backlog] stale_days` (14) ago, no task, notes, dates, parent or dependency | ask: date, cancel or keep | no |
-| `shared-source-group` | three or more open items with no epic cite the same `Source:` note | group under one epic (one finding, on the lowest id) | no |
-| `project-mismatch` | the text names exactly one other project and never its own | move to that project | no |
-
-Epics, done items and cancelled items never get a finding. Only the two kinds the item's own words decide are safe. `--apply`
-makes only those, through the existing verbs (`backlog edit --not-before`, and a block by `MoveVia::Refine`, which the guard
-lets headwork use only on an item in the backlog for `decision` or `event`), logs one `backlog-refined` event per change
-(`item`, `kind`, `summary`, `evidence`), and a `backlog-refine-ran` event for the run. The digest lists the changes for 24 h
-(section 8, line 8). Every change is undone with one verb (`backlog edit`, `backlog unblock`), and stays undone: an item is
-refined at most once per kind (the `backlog-refined` event is the memory), so an `unblock` is not blocked again the next day.
-`--apply` reads no pull request (only the proposals need them), and the manual `--apply` runs as headwork whoever types it, but
-only the tick's daily run logs `backlog-refine-ran`; the plain `refine` reads the newest 30 merged pull requests and stops at the
-first the host cannot answer, saying `partial`.
-
-The tick runs the apply once a day, from the hour of `[digest] push_hour` on and before the digest push (stage `refine`;
-`[backlog] refine = true`, the default; `[backlog] stale_days`, default 14). `--json` is for the grooming skill (its step 0 is backlog #320), which puts the
-proposals into its one batched ask.
-

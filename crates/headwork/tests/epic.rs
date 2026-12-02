@@ -137,7 +137,7 @@ impl World {
     fn ok(&mut self, name: &str, arguments: &Value) -> Value {
         let (is_error, text) = self.tool(name, arguments);
         assert!(!is_error, "{name}: {text}");
-        serde_json::from_str(result_body(name, &text)).unwrap()
+        serde_json::from_str(&text).unwrap()
     }
 
     fn last_item(&self) -> i64 {
@@ -202,7 +202,7 @@ impl World {
     fn worker_ok(&mut self, task: &str, name: &str, arguments: &Value) -> Value {
         let (is_error, text) = self.worker(task, name, arguments);
         assert!(!is_error, "{name}: {text}");
-        serde_json::from_str(result_body(name, &text)).unwrap()
+        serde_json::from_str(&text).unwrap()
     }
 
     fn tool_names(&mut self, task: &str) -> Vec<String> {
@@ -2463,28 +2463,4 @@ fn an_orchestrators_body_only_report_gets_no_default_path_and_no_file() {
     );
     assert!(stored["output"]["path"].is_null(), "{stored}");
     assert!(!Path::new(&format!("{}/reports", w.notes())).exists());
-}
-
-/// The tools whose results headwork wraps as untrusted, as `ops/mcp.rs` lists them.
-const WRAPPED: &[&str] = &[
-    "inbox",
-    "item_show",
-    "item_output_list",
-    "backlog_list",
-    "plan_list",
-];
-
-/// A tool's JSON result: a tool in [`WRAPPED`] must come back as an untrusted block, any other plain.
-fn result_body<'t>(name: &str, text: &'t str) -> &'t str {
-    let unwrapped = headwork_core::untrusted::unwrap(text);
-    if WRAPPED.contains(&name) {
-        assert!(
-            unwrapped.is_some(),
-            "{name} must come back as an untrusted block: {text}"
-        );
-        unwrapped.unwrap()
-    } else {
-        assert!(unwrapped.is_none(), "{name} must come back plain: {text}");
-        text
-    }
 }

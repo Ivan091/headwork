@@ -66,7 +66,6 @@ cargo run -p headwork -- backlog output add <id> --kind K --title T [--body B | 
 cargo run -p headwork -- backlog [list] [--project P] [--owner user|agent] [--status open|backlog|in_progress|blocked|done|cancelled|all] [--epic ID] [--night] [--json]   # the backlog kept in the store (docs/backlog.md)
 cargo run -p headwork -- backlog add <project> <text> [--section S] [--owner O] [--not-before D] [--due D] [--note N]... [--after ID]... [--epic | --parent ID] | depend <id> --on <id>... | undepend <id> --on <id> | analyze <id>... [--note N] | start | unblock | later | reopen <id> | block <id> --reason decision|event --note N | cancel <id> [--reason R] | done <id> [--note N] | edit <id> [...] [--night on|off] [--parent EPIC | --no-parent] | integrate <epic>
 cargo run -p headwork -- night [on|off] [--json]   # is night on, and why; hold it on or off until [night] until_hour (docs/backlog.md, section 17)
-cargo run -p headwork -- backlog refine [--apply] [--json]   # open items that need cleanup by kind; --apply makes the safe kinds (docs/backlog.md, section 20)
 cargo run -p headwork -- backlog import [--file P] [--dry-run] | export [--file P]   # backlog.md into the store (never deletes) and back out (backs up a hand-edited file)
 cargo run -p headwork -- digest [--json]   # "Needs you": asks, backlog items due, migration notes, waiting pull requests, old findings (docs/backlog.md, section 8)
 cargo run -p headwork -- park [--deadline S] [--keep-orchestrator]   # recaps, jobs stopped at checkpoints, panes closed, the orchestrator last: safe to restart

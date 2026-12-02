@@ -28,7 +28,6 @@ struct FakeProbe {
     claude: Vec<u32>,
     agent_loaded: bool,
     task_runs: Option<&'static str>,
-    version: Option<&'static str>,
 }
 
 impl Probe for FakeProbe {
@@ -43,7 +42,7 @@ impl Probe for FakeProbe {
             ("launchctl", _) if !self.agent_loaded => return None,
             ("launchctl", _) => format!("{} = {{\n\tstate = not running\n}}", args[1]),
             ("claude", Some("plugin")) => "headwork@headwork enabled".to_owned(),
-            _ => self.version.unwrap_or("2.1.325 (Claude Code)").to_owned(),
+            _ => "2.1.325 (Claude Code)".to_owned(),
         })
     }
 
@@ -76,18 +75,13 @@ fn write(path: &Path, text: &str) {
 fn hooks_json(events: &[(&str, &str)]) -> String {
     let mut hooks = serde_json::Map::new();
     for (claude, word) in events {
-        let hook = if *word == "pre-tool-use" {
-            json!({ "type": "command", "command": GUARD_COMMAND, "onFailure": "block" })
-        } else {
-            json!({ "type": "command", "command": format!("\"${{HEADWORK_EXE:-true}}\" hook {word}") })
-        };
-        hooks.insert((*claude).to_owned(), json!([{ "hooks": [hook] }]));
+        hooks.insert(
+            (*claude).to_owned(),
+            json!([{ "hooks": [{ "type": "command", "command": format!("\"${{HEADWORK_EXE:-true}}\" hook {word}") }] }]),
+        );
     }
     json!({ "hooks": hooks }).to_string()
 }
-
-const GUARD_COMMAND: &str = "if [ -n \"$HEADWORK_EXE\" ]; then exec \"$HEADWORK_EXE\" hook pre-tool-use; \
-    elif [ -n \"$HEADWORK_SESSION\" ]; then echo refused >&2; exit 2; fi";
 
 const ALL_EVENTS: &[(&str, &str)] = &[
     ("SessionStart", "session-start"),
@@ -95,8 +89,6 @@ const ALL_EVENTS: &[(&str, &str)] = &[
     ("PreToolUse", "pre-tool-use"),
     ("PostToolUse", "post-tool-use"),
     ("Stop", "stop"),
-    ("SubagentStop", "subagent-stop"),
-    ("PreCompact", "pre-compact"),
     ("SessionEnd", "session-end"),
 ];
 
@@ -205,64 +197,6 @@ fn a_hooks_file_that_lacks_an_event_fails() {
     let check = report.checks.iter().find(|c| c.id == "hooks").unwrap();
     assert_eq!(check.status, Status::Fail, "hooks");
     assert!(check.detail.contains("SessionEnd"), "{}", check.detail);
-}
-
-#[test]
-fn the_shipped_hooks_file_fails_closed() {
-    let install = install();
-    let shipped = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugin/hooks/hooks.json");
-    write(
-        &install.repo.join("plugin/hooks/hooks.json"),
-        &std::fs::read_to_string(shipped).unwrap(),
-    );
-    let report = run(&install, &FakeProbe::default());
-    assert_eq!(status(&report, "hooks"), Status::Ok, "hooks");
-    assert_eq!(status(&report, "fail-closed"), Status::Ok, "fail-closed");
-}
-
-#[test]
-fn a_guard_that_fails_open_fails() {
-    let open = json!({ "hooks": { "PreToolUse": [{ "hooks": [{
-        "type": "command",
-        "command": "\"${HEADWORK_EXE:-true}\" hook pre-tool-use",
-        "onFailure": "block"
-    }] }] } });
-    let unset = json!({ "hooks": { "PreToolUse": [{ "hooks": [{
-        "type": "command",
-        "command": GUARD_COMMAND
-    }] }] } });
-    for (hooks, expected) in [(open, "runs `true`"), (unset, "onFailure")] {
-        let install = install();
-        write(
-            &install.repo.join("plugin/hooks/hooks.json"),
-            &hooks.to_string(),
-        );
-        let report = run(&install, &FakeProbe::default());
-        let check = report
-            .checks
-            .iter()
-            .find(|c| c.id == "fail-closed")
-            .unwrap();
-        assert_eq!(check.status, Status::Fail, "{check:?}");
-        assert!(check.detail.contains(expected), "{}", check.detail);
-    }
-}
-
-#[test]
-fn a_claude_that_ignores_on_failure_warns() {
-    let install = install();
-    let probe = FakeProbe {
-        version: Some("2.1.200 (Claude Code)"),
-        ..FakeProbe::default()
-    };
-    let report = run(&install, &probe);
-    let check = report
-        .checks
-        .iter()
-        .find(|c| c.id == "fail-closed")
-        .unwrap();
-    assert_eq!(check.status, Status::Warn, "{check:?}");
-    assert!(check.detail.contains("2.1.200"), "{}", check.detail);
 }
 
 #[test]

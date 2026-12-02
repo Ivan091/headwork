@@ -279,8 +279,7 @@ enum Command {
     /// Answer a Claude Code hook: the plugin's hooks run this with the event's JSON on stdin.
     #[command(hide = true)]
     Hook {
-        /// The event: session-start, user-prompt-submit, pre-tool-use, post-tool-use, stop, subagent-stop, pre-compact or
-        /// session-end.
+        /// The event: session-start, user-prompt-submit, pre-tool-use, post-tool-use, stop or session-end.
         event: HookEvent,
     },
     /// Tell headwork that this session's headwork tools are missing: logs an `mcp-probe` event with `ok` false for the
@@ -897,17 +896,6 @@ enum BacklogAction {
     Retry {
         /// The item's id.
         id: i64,
-        /// Print JSON instead of text.
-        #[arg(long)]
-        json: bool,
-    },
-    /// List the open items that need cleanup, by kind: delivered but open, superseded, a date or a wait only in the text, a done
-    /// dependency with its own condition, stale, one source with no epic, wrong project. `--apply` makes the safe kinds alone (a
-    /// date in the text into `not_before`, a wait in the text into a block) and logs each as `backlog-refined`.
-    Refine {
-        /// Make the safe changes.
-        #[arg(long)]
-        apply: bool,
         /// Print JSON instead of text.
         #[arg(long)]
         json: bool,
@@ -2139,7 +2127,6 @@ fn spawn_command(
     Ok(exit_for(&spawned.pumped))
 }
 
-#[expect(clippy::too_many_lines, reason = "one arm per backlog action")]
 fn backlog_command(
     store: &mut Store,
     ctx: &Ctx<'_>,
@@ -2210,9 +2197,6 @@ fn backlog_command(
         | BacklogAction::Undepend { .. }
         | BacklogAction::Relate { .. }) => {
             backlog_order_command(store, ctx, ordering, out)?;
-        }
-        BacklogAction::Refine { apply, json } => {
-            backlog_refine_command(store, ctx, apply, json, out)?;
         }
         BacklogAction::Retry { id, json } => {
             let actor = Identity::from_env().actor();
@@ -2324,24 +2308,6 @@ fn backlog_output_command(
         }
     }
     Ok(())
-}
-
-fn backlog_refine_command(
-    store: &mut Store,
-    ctx: &Ctx<'_>,
-    apply: bool,
-    json: bool,
-    out: &mut impl Write,
-) -> Result<()> {
-    let actor = Identity::from_env().actor();
-    let refined = ctx.with_actor(actor, |env| {
-        headwork::ops::refine::run(store, env, &Gh::default(), apply)
-    })?;
-    if json {
-        json_out(out, &refined)
-    } else {
-        Ok(out.write_all(refined.text().as_bytes())?)
-    }
 }
 
 fn backlog_list_command(
@@ -2487,7 +2453,6 @@ fn backlog_change_command(
         BacklogAction::List(_)
         | BacklogAction::Show { .. }
         | BacklogAction::Output { .. }
-        | BacklogAction::Refine { .. }
         | BacklogAction::Depend { .. }
         | BacklogAction::Undepend { .. }
         | BacklogAction::Relate { .. }
@@ -2540,7 +2505,6 @@ fn backlog_order_command(
         BacklogAction::List(_)
         | BacklogAction::Show { .. }
         | BacklogAction::Output { .. }
-        | BacklogAction::Refine { .. }
         | BacklogAction::Add { .. }
         | BacklogAction::Done { .. }
         | BacklogAction::Start { .. }

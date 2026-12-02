@@ -695,10 +695,7 @@ fn check_admin(scope: &Scope, command: &SimpleCommand) -> Option<Decision> {
     if sub == "install" && scope.may_install {
         return None;
     }
-    if sub == "update"
-        && plain_update(args)
-        && (scope.may_install || args.iter().any(|arg| arg == "--dry-run"))
-    {
+    if sub == "update" && scope.may_install && plain_update(args) {
         return None;
     }
     if sub == "reap" && args.iter().any(|arg| arg == "--dry-run") {
@@ -956,9 +953,7 @@ fn check_push(scope: &Scope, args: &[String], on_default: bool) -> Decision {
 }
 
 /// A push that rewrites a remote branch: a plain force or a `+refspec` is refused; `--force-with-lease` and
-/// `--force-if-includes` are allowed only to the task's own branch or to the branch checked out in the task's own folder
-/// (a task that opens several pull requests from one worktree), never to a default branch and never with `--all`,
-/// `--mirror`, `--tags` or `--prune`.
+/// `--force-if-includes` are allowed only to the task's own branch, never with `--all`, `--mirror`, `--tags` or `--prune`.
 fn check_forced_push(scope: &Scope, form: &PushForm<'_>) -> Option<Decision> {
     match form.force {
         ForceKind::None => return None,
@@ -971,11 +966,7 @@ fn check_forced_push(scope: &Scope, form: &PushForm<'_>) -> Option<Decision> {
         ForceKind::Lease => {}
     }
     let own = scope.task_branch.as_deref().or(scope.branch.as_deref());
-    let checked_out = scope
-        .branch
-        .as_deref()
-        .filter(|branch| *branch != "HEAD" && !is_default(scope, branch));
-    let checked_out_is_own = checked_out.is_some();
+    let checked_out_is_own = own.is_some() && scope.branch.as_deref() == own;
     let refspecs = form.positional.get(1..).unwrap_or_default();
     let only_own = !form.wide
         && form.plain_lease_options()
@@ -987,9 +978,7 @@ fn check_forced_push(scope: &Scope, form: &PushForm<'_>) -> Option<Decision> {
                 let target = spec.rsplit(':').next().unwrap_or(spec);
                 let target = target.trim_start_matches("refs/heads/");
                 (target == "HEAD" && checked_out_is_own)
-                    || (target != "HEAD"
-                        && !is_default(scope, target)
-                        && (Some(target) == own || Some(target) == checked_out))
+                    || (target != "HEAD" && Some(target) == own)
             })
         };
     if only_own {
@@ -1150,7 +1139,7 @@ fn check_agent(
     model: Option<&str>,
     reason: bool,
 ) -> Decision {
-    let fable = model.is_some_and(|model| model.to_ascii_lowercase().contains("fable"));
+    let fable = model.is_some_and(|model| model.eq_ignore_ascii_case("fable"));
     if role == Role::Worker && fable && !scope.fable_allowed {
         return Decision::deny(
             RuleId::WorkerFable,
@@ -1159,7 +1148,10 @@ fn check_agent(
             ),
         );
     }
-    let opus = model.is_some_and(|model| model.to_ascii_lowercase().contains("opus"));
+    let opus = model.is_some_and(|model| {
+        let model = model.to_ascii_lowercase();
+        model == "opus" || model.starts_with("claude-opus")
+    });
     if role == Role::Worker && opus && !reason && !scope.reviewer && tool != "Workflow" {
         return Decision::deny(
             RuleId::SubagentOpus,

@@ -40,7 +40,6 @@ pub fn digest(store: &Store, config: &Config) -> Result<Digest> {
         decided: store.digest_decided(DECIDED_HOURS)?,
         merged: store.digest_merged()?,
         closed: store.digest_closed()?,
-        refined: store.digest_refined()?,
         finding_hours: config.digest.finding_hours,
     }))
 }

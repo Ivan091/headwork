@@ -70,36 +70,6 @@ pub fn git_text(dir: &Path, args: &[&str]) -> Option<String> {
 ///
 /// Fails when the task's folder cannot be worked out or the store fails.
 pub fn mechanical(store: &Store, env: &Env<'_>, task: &Task, reason: &str) -> Result<String> {
-    let mut text = facts(store, env, task, reason)?;
-    text.push_str(
-        "- this is a mechanical recap: the session wrote none of its own, so its decisions and reasons are not here; \
-         read the brief, the branch's commits and its pull requests, and ask the user when something is unclear\n",
-    );
-    Ok(text)
-}
-
-/// The recap the `PreCompact` hook stores for a task's session: the facts of [`mechanical`], with `trigger` (`auto` or
-/// `manual`) in its first line, for the session to read again once its context was compacted.
-///
-/// # Errors
-///
-/// Fails when the task's folder cannot be worked out or the store fails.
-pub fn compaction(store: &Store, env: &Env<'_>, task: &Task, trigger: &str) -> Result<String> {
-    let mut text = facts(
-        store,
-        env,
-        task,
-        &format!("before the {trigger} compaction"),
-    )?;
-    text.push_str(COMPACTION_FOOTER);
-    Ok(text)
-}
-
-/// The last line of a compaction recap.
-pub const COMPACTION_FOOTER: &str = "- headwork took these facts from the store as the context was compacted; the \
-    summary holds the conversation, and your rules came again with this start\n";
-
-fn facts(store: &Store, env: &Env<'_>, task: &Task, reason: &str) -> Result<String> {
     let dir = env.task_dir(task)?;
     let mut text = format!("# Recap of {} ({reason})\n\n", task.name);
     let _ = writeln!(
@@ -184,6 +154,10 @@ fn facts(store: &Store, env: &Env<'_>, task: &Task, reason: &str) -> Result<Stri
         text.push_str("- recent log of this task, oldest first:\n");
         text.push_str(&lines);
     }
+    text.push_str(
+        "- this is a mechanical recap: the session wrote none of its own, so its decisions and reasons are not here; \
+         read the brief, the branch's commits and its pull requests, and ask the user when something is unclear\n",
+    );
     Ok(text)
 }
 

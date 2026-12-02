@@ -358,9 +358,6 @@ pub enum MoveVia {
     /// A merged pull request names the item as `backlog #N` and no task works on it: headwork finishes it
     /// (`docs/backlog.md`, section 10).
     NamedByPr,
-    /// `backlog refine --apply` blocks an item in the backlog for a decision or an event because its own text says it
-    /// waits (`docs/backlog.md`, section 20).
-    Refine,
 }
 
 /// What kind of move the guard allowed.
@@ -697,9 +694,6 @@ fn decide(
         Target::Blocked { reason, note } if facts.via == MoveVia::EpicSync => {
             epic_sync_block(from, *reason, note.as_ref(), actor)
         }
-        Target::Blocked { reason, note } if facts.via == MoveVia::Refine => {
-            refine_block(from, *reason, note.as_ref(), actor)
-        }
         Target::Blocked { reason, note } => {
             block(from, *reason, note.as_ref(), actor, facts.is_epic)
         }
@@ -914,35 +908,6 @@ fn epic_sync_block(
     if actor != BacklogActor::Headwork
         || *from != BacklogStatus::Backlog
         || reason != BlockReason::Decision
-    {
-        return Err(not_allowed(
-            actor,
-            Some(from.kind()),
-            &Target::Blocked { reason, note: None },
-        ));
-    }
-    Ok(moved(
-        Some(ItemStatus::Backlog),
-        BacklogStatus::Blocked(Block {
-            reason,
-            note: note.cloned(),
-            before: ReturnTo::Backlog,
-        }),
-        MoveKind::Block,
-    ))
-}
-
-/// An item in the backlog is blocked for a decision or an event because its own text says it waits ([`MoveVia::Refine`]),
-/// headwork's only.
-fn refine_block(
-    from: &BacklogStatus,
-    reason: BlockReason,
-    note: Option<&String>,
-    actor: BacklogActor,
-) -> Result<ItemMove, MoveRefusal> {
-    if actor != BacklogActor::Headwork
-        || *from != BacklogStatus::Backlog
-        || !matches!(reason, BlockReason::Decision | BlockReason::Event)
     {
         return Err(not_allowed(
             actor,

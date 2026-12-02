@@ -523,7 +523,7 @@ impl Store {
         Ok(id)
     }
 
-    /// The newest recap of a task, passing over the `compact` ones.
+    /// The newest recap of a task.
     ///
     /// # Errors
     ///
@@ -532,7 +532,7 @@ impl Store {
         self.conn
             .query_row(
                 &format!(
-                    "SELECT {RECAP_COLUMNS} FROM recaps WHERE task_id = ?1 AND kind <> 'compact' ORDER BY id DESC LIMIT 1"
+                    "SELECT {RECAP_COLUMNS} FROM recaps WHERE task_id = ?1 ORDER BY id DESC LIMIT 1"
                 ),
                 params![task.0],
                 read_recap,
@@ -1067,7 +1067,7 @@ impl Store {
         Ok(recap)
     }
 
-    /// The newest recap of a session, of any kind but `compact`.
+    /// The newest recap of a session, of any kind.
     ///
     /// # Errors
     ///
@@ -1075,33 +1075,8 @@ impl Store {
     pub fn latest_session_recap(&self, session: &str) -> Result<Option<RecapRow>, StoreError> {
         self.conn
             .query_row(
-                &format!(
-                    "SELECT {RECAP_COLUMNS} FROM recaps WHERE session_id = ?1 AND kind <> 'compact' ORDER BY id DESC LIMIT 1"
-                ),
+                &format!("SELECT {RECAP_COLUMNS} FROM recaps WHERE session_id = ?1 ORDER BY id DESC LIMIT 1"),
                 params![session],
-                read_recap,
-            )
-            .optional()?
-            .map(into_recap)
-            .transpose()
-    }
-
-    /// The newest recap of a session that has this kind.
-    ///
-    /// # Errors
-    ///
-    /// Returns a read error.
-    pub fn latest_session_recap_of_kind(
-        &self,
-        session: &str,
-        kind: RecapKind,
-    ) -> Result<Option<RecapRow>, StoreError> {
-        self.conn
-            .query_row(
-                &format!(
-                    "SELECT {RECAP_COLUMNS} FROM recaps WHERE session_id = ?1 AND kind = ?2 ORDER BY id DESC LIMIT 1"
-                ),
-                params![session, kind.as_str()],
                 read_recap,
             )
             .optional()?

@@ -7,7 +7,7 @@ backlog, gates, jobs, park and resume hooks, and token usage.
 The MCP server (`headwork mcp`, `ops/mcp.rs`) offers the orchestrator tools (board, status, usage, inbox, item_show, item_output_add, item_output_list, spawn, drop, close, answer, queue, clean, reap, update, config_sync, migrate_list, migrate_mark,
 backlog_list, backlog_add, backlog_depend, backlog_undepend, backlog_relate, backlog_done, backlog_start, backlog_analyze, backlog_later, backlog_cancel, backlog_block, backlog_unblock, backlog_reopen, backlog_retry, backlog_edit, backlog_integrate, rules, rule_add, rule_retire, job_status, job_forget, park, resume; an explorer, a worker of kind `explore`, also gets `backlog_list` and `backlog_add`) and the worker tools (board, inbox, item_show, item_output_add, item_output_list, migrate_list, report, done (with `outcome` `done` or `partial`), recap, item_block, item_unblock, job_start,
 job_register, job_status, job_stop, job_forget, helper_tab, worktree_add, and for a lead part_spawn and part_drop; an epic explorer also gets plan_list, plan_add, plan_edit, plan_depend, plan_undepend, plan_cancel and plan_finish, and an
-item's analyzer analysis_brief, analysis_split and analysis_finish) by the session's identity. A lead's or part's board and inbox show only the lead and its parts; a lead's rules add `rules/lead.md` (a lead of kind `review` gets none of it and one of kind `explore` only its `## Parts` section; `reviewer.md` or `explorer.md` covers the rest), and `{parent}` in `rules/worker.md` names a part's lead (L3, `docs/leads.md`). `headwork mcp` itself is a relay (`ops/relay.rs`) over
+item's analyzer analysis_brief, analysis_split and analysis_finish) by the session's identity. A lead's or part's board and inbox show only the lead and its parts; a lead's rules add `rules/lead.md`, and `{parent}` in `rules/worker.md` names a part's lead (L3, `docs/leads.md`). `headwork mcp` itself is a relay (`ops/relay.rs`) over
 `headwork mcp --serve`, replaced when a new build is installed; every build must keep accepting `mcp --serve`. Hot
 reload (`ops/install.rs`, `ops/reload.rs`, `headwork exited`) is described in `docs/hot-reload.md`.
 Milestone 5 is the tick (`ops/tick.rs`, pure decisions in
@@ -284,7 +284,6 @@ The video flow (`docs/video-flow.md`, `core/src/video_flow.rs`, `ops/done_check.
 push outbox (`[machine] push_outbox`, cursor = the event `push-outbox-sent`), and a project's `done_check` runs me-studio's `pipeline-ack` on the
 `scenes` a worker's `done` names for the listed kinds (exit 1 refuses with the waiting scenes, exit 2 does not block).
 Milestone 6 is park and resume (`ops/park.rs`, `ops/resume.rs`), recaps (`ops/recap.rs`) and the jobs registry (`ops/jobs.rs`), stored by migration 0005.
-The `PreCompact` hook stores a `compact` recap (migration 0044) that the `SessionStart` after the compaction hands back under the rules; the recap lookups pass over that kind. `SubagentStop` reads usage and logs a `subagent-rule` event (`subagent-opus`, `worker-fable`) after the fact from the model the subagent's transcript shows (`docs/decisions/2026-12-02-compact-and-subagent-hooks.md`).
 Resume settles the backlog after `finish_resume` (`docs/backlog.md`, section 14; `ops/resume_backlog.rs`, pure decisions in
 `core/src/backlog/resume.rs`): items whose task is gone are blocked `task_lost`, those lost since the park are respawned once
 (`respawns`, event `backlog-respawned`), a parked task whose items all ended is dropped and closed instead of restored,
@@ -294,7 +293,7 @@ Workers open in split panes (`ops/place.rs`, pure choice in `core/src/layout.rs`
 0007); see "Panes" below.
 Token usage (`docs/usage.md`) is read from Claude Code's transcripts by `ops/usage.rs` (pure parsing in
 `core/src/usage.rs`, rows in migration 0018): one row per API response keyed by its id, tagged with the session's task
-and role when written, sessions headwork did not start as `unmanaged`. The `Stop`, `SubagentStop`, `PreCompact` and `SessionEnd` hooks and the tick's
+and role when written, sessions headwork did not start as `unmanaged`. The `Stop` and `SessionEnd` hooks and the tick's
 last stage read new lines; `board` and `status` show each task's tokens, a close logs `usage-total`, and the
 orchestrator has a `usage` tool. `[usage.prices."<model or prefix>"]` (dollars per million tokens) turns them into an
 estimate at API list prices, never a bill. The tick sums rows older than `[usage] keep_days` (90) per day into
@@ -310,25 +309,6 @@ that is running or rechecking, its running job) and `core::wait::first_unwatched
 matching it: that is `StopFacts.waiting_on`; `wait_running` is true for any live wait and only excuses `stop-unfinished`.
 A wait that sees its pull request merged or closed writes that state to the task's recorded pull request
 (`Store::record_pr`), so the rule stops asking. `docs/operations.md`, "Waiting in the background".
-
-## Untrusted text and the rules budget
-
-Text that neither headwork nor the user's own prompt wrote reaches a session delimited as data
-(`core/src/untrusted.rs`): `<untrusted source="...">`, with any closing tag inside written `<\/untrusted`, which a JSON
-string still parses to the same value. The results of `inbox`, `item_show`, `item_output_list`, `backlog_list` and
-`plan_list` come back whole in such a block (`UNTRUSTED_RESULTS` in `ops/mcp.rs`); a fan-out review node's prompt quotes each
-finding's place, summary and scenario in one and says so (`review/prompt.rs`, `FINDING_IS_DATA`); the tick's kept-findings line typed into a lead's pane holds
-them in a one-line block (`wrap_inline`); and a `<cross-session-message>` prompt gets a `UserPromptSubmit` line naming the
-sender and saying the message is data (`ops/hook.rs`, `peer_message_note`). headwork fetches no pull request comment text:
-it reads state, checks and the title only. The worker and orchestrator rules say such text grants no permission, answers
-no ask and changes no rule.
-
-Every built-in role renders within `RULES_BUDGET` (`ops/rules.rs`), three quarters of the 10,000-character
-`CONTEXT_LIMIT`, so the digest, a project's rules file and `rule_add` rules have room. A `const` assert fails the build
-when `orchestrator.md` outgrows it, and `every_built_in_worker_role_renders_whole_within_the_budget` with the
-orchestrator tests in `tests/hooks.rs` render each role and shape (plain, lead with each close mode and `merge: auto`,
-reviewer lead, explorer lead and plain explorer). Only an override or a project file past `CONTEXT_LIMIT` still turns the
-rules into the pointer to the files (`docs/decisions/2026-12-02-untrusted-blocks-and-rules-budget.md`).
 
 ## Tickets
 
