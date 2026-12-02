@@ -30,11 +30,6 @@ cargo fmt --all --check
 step "cargo clippy"
 cargo clippy --workspace --all-targets --locked -- -D warnings
 
-if [[ "$quick" == false ]]; then
-  step "cargo test"
-  cargo test --workspace --locked
-fi
-
 step "cargo doc"
 RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked
 
@@ -102,6 +97,23 @@ elif [[ -n "${CI:-}" ]]; then
 else
   printf 'the no-comments checker is missing at %s\n' "$checker"
   exit 1
+fi
+
+if [[ "$quick" == false ]]; then
+  if cargo nextest --version > /dev/null 2>&1; then
+    profile=default
+    if [[ -n "${CI:-}" ]]; then
+      profile=ci
+    fi
+    step "cargo nextest ($profile)"
+    cargo nextest run --workspace --locked --profile "$profile"
+  else
+    printf 'cargo-nextest is not installed: running the tests with cargo test\n' >&2
+    step "cargo test"
+    cargo test --workspace --locked --lib --bins --tests
+  fi
+  step "cargo test --doc"
+  cargo test --workspace --locked --doc
 fi
 
 if [[ "$quick" == true ]]; then
