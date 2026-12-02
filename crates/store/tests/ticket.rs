@@ -462,6 +462,17 @@ fn item_view_gathers_what_every_linked_task_left_behind() {
             Actor::Hook,
         )
         .unwrap();
+    store
+        .append_event(
+            Actor::Hook,
+            None,
+            None,
+            headwork_store::EVENT_REVIEW_UNSETTLED,
+            &serde_json::json!({
+                "review": review.id, "finding": found[0], "citation": "src/a.rs:12 (fn foo)"
+            }),
+        )
+        .unwrap();
     let view = store.item_view(id).unwrap();
     assert_eq!(
         view.tasks
@@ -498,8 +509,8 @@ fn item_view_gathers_what_every_linked_task_left_behind() {
     assert_eq!(decided[0].finding, found[0]);
     assert_eq!(decided[0].resolution, "cited-accepted");
     assert_eq!(decided[0].summary, "one");
-    assert_eq!(decided[0].citation.as_deref(), Some("a.rs:3"));
-    assert_eq!(decided[0].reopen_to, None, "the binary fills the move in");
+    assert_eq!(decided[0].citation.as_deref(), Some("src/a.rs:12 (fn foo)"));
+    assert_eq!(decided[0].reopen, None, "the binary fills the move in");
     assert_eq!(view.asks.len(), 1, "{:?}", view.asks);
     assert_eq!(view.asks[0].question, "Which way?");
     assert_eq!(view.asks[0].options, serde_json::json!(["left", "right"]));

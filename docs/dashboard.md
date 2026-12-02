@@ -250,16 +250,16 @@ the board.
 | Review panel, another decision | Unblock | `POST /api/items/<id>/unblock` | no |
 | Blocked `task_lost`, `partial` | Retry, Re-analyze | `retry`, `reanalyze` | no |
 | Blocked `event` | Unblock | `POST /api/items/<id>/unblock` | no |
-| Card with a task, Review findings | Have it fixed, Drop it | `POST /api/findings/<id>/reopen` | no |
+| Card with a task or a finished card, Review findings | Have it fixed, Drop it | `POST /api/findings/<id>/reopen` | no |
 
 **Review findings.** A card that has a task shows `Review findings`, which reads the ticket, `GET /api/items/<id>`
-(`Store::item_view`), and lists each review's decided findings: the ones resolved `reviewer-kept`, `user-kept`,
+(`Store::item_view`; the citation comes from the finding's `review-unsettled` event, never parsed from the note), and lists each review's decided findings: the ones resolved `reviewer-kept`, `user-kept`,
 `cited-accepted`, `dispute-accepted` or `user-dropped`, with summary, note and, for `cited-accepted`, the citation. The
-ticket's reviews carry them as `decided: [{finding, resolution, summary, note, citation, reopen_to, reopen_refusal}]`. The
-server fills `reopen_to` (the resolution a reopen would move the finding to) or `reopen_refusal` (why not) from the reopen
-op's own check (`review_reopen::check`), so the page never offers a move the op refuses. The button is `Have it fixed` for an
+ticket's reviews carry them as `decided: [{finding, resolution, summary, note, citation, reopen}]`. The
+server fills `reopen` (`{"to": "<resolution>"}`, the resolution a reopen would move the finding to, or `{"refused": "<why>"}`)
+from the reopen op's own check (`review_reopen::check`), so the page never offers a move the op refuses. The button is `Have it fixed` for an
 accepted finding (it becomes `user-kept`: the lead fixes it) and `Drop it` for a kept one (it becomes `user-dropped`); with
-a `reopen_refusal`, or on a page without a token, it is disabled and shows the reason. After a write the page reads the
+a refusal, or on a page without a token, it is disabled and shows the reason. After a write the page reads the
 ticket again and reloads the board; a refusal shows its text under the findings.
 
 ## 7c. The History tab

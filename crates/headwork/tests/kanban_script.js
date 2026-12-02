@@ -299,7 +299,7 @@ results.morningColumn = columnCards.map((node) => chipsOf(node));
   await press("Unblock");
   results.calls = calls.slice();
   const decide = (finding, resolution, extra) => ({
-    finding, resolution, summary: "finding " + finding, note: null, citation: null, reopen_to: null, reopen_refusal: null, ...extra,
+    finding, resolution, summary: "finding " + finding, note: null, citation: null, reopen: null, ...extra,
   });
   const ticket = {
     id: 30,
@@ -309,9 +309,9 @@ results.morningColumn = columnCards.map((node) => chipsOf(node));
         flow: "standard",
         state: "done",
         decided: [
-          decide(1, "reviewer-kept", { note: "kept", reopen_to: "user-dropped" }),
-          decide(2, "cited-accepted", { note: "ok (a.rs:3)", citation: "a.rs:3", reopen_to: "user-kept" }),
-          decide(3, "user-dropped", { reopen_refusal: "finding 3 is already dropped by the user" }),
+          decide(1, "reviewer-kept", { note: "kept", reopen: { to: "user-dropped" } }),
+          decide(2, "cited-accepted", { note: "ok (a.rs:3)", citation: "a.rs:3", reopen: { to: "user-kept" } }),
+          decide(3, "user-dropped", { reopen: { refused: "finding 3 is already dropped by the user" } }),
         ],
       },
     ],
@@ -347,7 +347,27 @@ results.morningColumn = columnCards.map((node) => chipsOf(node));
   refuse = true;
   await press("Have it fixed");
   results.refusedNotice = texts("kb-msg failed");
+  sandbox.window.headworkCanWrite = () => true;
+  refuse = false;
+  probe.setBoard(taskBoard);
+  probe.render();
+  const sent = calls.length;
+  const dropIt = find((node) => node.className === "kb-act" && node.textContent === "Drop it")[0];
+  dropIt.click();
+  dropIt.click();
+  await settle();
+  results.doubleClickWrites = calls.slice(sent).filter((call) => call[0].startsWith("/api/findings/")).length;
+  const doneBoard = {
+    ...staged,
+    columns: [{ key: "backlog", count: 0, cards: [], groups: [] }],
+    recent: [{ item: stageItem(31, "done", {}), finished: "2026-12-02" }],
+    recent_total: 1,
+  };
+  probe.setBoard(doneBoard);
+  probe.render();
+  results.doneCardOffersFindings = find((node) => node.className === "kb-act" && node.textContent === "Review findings").length;
   sandbox.window.headworkCanWrite = () => false;
+  probe.setBoard(taskBoard);
   probe.render();
   results.findingMovesReadOnly = findingMoves().map((move) => move[1]);
   process.stdout.write(JSON.stringify(results));

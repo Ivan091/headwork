@@ -217,5 +217,7 @@
             true,
             true,
             true
-        ]
+        ],
+        "doubleClickWrites": 1,
+        "doneCardOffersFindings": 1
 }

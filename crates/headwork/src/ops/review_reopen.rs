@@ -8,7 +8,7 @@ use headwork_adapters::host::{Key, SurfaceId};
 use headwork_core::backlog::{BacklogActor, BacklogOwner};
 use headwork_core::review::ReviewTrigger;
 use headwork_core::{Actor, Resolution, ReviewState, TaskState};
-use headwork_store::{FindingBy, FindingRow, ItemShape, ReviewRow, Store, Task};
+use headwork_store::{FindingBy, FindingRow, ItemShape, Reopen, ReviewRow, Store, Task};
 use serde::Serialize;
 
 use super::backlog::{self, AddRequest};
@@ -163,15 +163,23 @@ pub fn check(store: &Store, finding: i64) -> Result<Resolution> {
 }
 
 /// Fills each decided finding of the ticket's reviews with the move a reopen would make, or why it is refused.
-pub fn annotate(store: &Store, view: &mut headwork_store::ItemView) {
-    for review in &mut view.reviews {
+///
+/// # Errors
+///
+/// A store failure; the op's own refusals are the answer, not an error.
+pub fn annotate(store: &Store, reviews: &mut [headwork_store::ItemReview]) -> Result<()> {
+    for review in reviews {
         for decided in &mut review.decided {
-            match check(store, decided.finding) {
-                Ok(to) => decided.reopen_to = Some(to.as_str().to_owned()),
-                Err(error) => decided.reopen_refusal = Some(error.to_string()),
-            }
+            decided.reopen = Some(match check(store, decided.finding) {
+                Ok(to) => Reopen::To(to.as_str().to_owned()),
+                Err(error) => match error.downcast_ref::<Refusal>() {
+                    Some(refusal) => Reopen::Refused(refusal.to_string()),
+                    None => return Err(error),
+                },
+            });
         }
     }
+    Ok(())
 }
 
 /// Reverses findings the review decided without the user: a kept finding is dropped, an accepted dispute is kept.

@@ -128,10 +128,18 @@ pub struct DecidedFinding {
     pub note: Option<String>,
     /// The `file:line` a confirmed citation gave.
     pub citation: Option<String>,
-    /// The resolution a reopen would move it to, when one is allowed now.
-    pub reopen_to: Option<String>,
-    /// Why a reopen is refused now.
-    pub reopen_refusal: Option<String>,
+    /// What reopening it would do now; none until the binary has checked.
+    pub reopen: Option<Reopen>,
+}
+
+/// Whether a reopen of a decided finding is allowed now.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Reopen {
+    /// Allowed: the resolution it would move the finding to.
+    To(String),
+    /// Refused: why.
+    Refused(String),
 }
 
 /// An ask of a task that worked on the ticket.
@@ -414,16 +422,19 @@ const DECIDED_WORDS: [&str; 5] = [
     "user-dropped",
 ];
 
-fn citation_of(resolution: &str, note: Option<&str>) -> Option<String> {
-    if resolution != "cited-accepted" {
-        return None;
-    }
-    let note = note?.trim_end();
-    let inner = note
-        .rsplit_once(" (")
-        .and_then(|(_, tail)| tail.strip_suffix(')'))
-        .unwrap_or(note);
-    Some(inner.to_owned())
+fn citation_of(conn: &Connection, review: i64, finding: i64) -> Result<Option<String>, StoreError> {
+    let found = conn
+        .query_row(
+            concat!(
+                "SELECT json_extract(data, '$.citation') FROM events WHERE type = ?1 ",
+                "AND json_extract(data, '$.review') = ?2 AND json_extract(data, '$.finding') = ?3 ",
+                "ORDER BY id DESC LIMIT 1"
+            ),
+            params![crate::digest::EVENT_REVIEW_UNSETTLED, review, finding],
+            |row| row.get::<_, Option<String>>(0),
+        )
+        .optional()?;
+    Ok(found.flatten())
 }
 
 fn decided_of(conn: &Connection, review: i64) -> Result<Vec<DecidedFinding>, StoreError> {
@@ -446,12 +457,11 @@ fn decided_of(conn: &Connection, review: i64) -> Result<Vec<DecidedFinding>, Sto
         }
         decided.push(DecidedFinding {
             finding,
-            citation: citation_of(&resolution, note.as_deref()),
+            citation: citation_of(conn, review, finding)?,
             resolution,
             summary,
             note,
-            reopen_to: None,
-            reopen_refusal: None,
+            reopen: None,
         });
     }
     Ok(decided)
