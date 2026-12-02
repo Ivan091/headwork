@@ -1239,6 +1239,15 @@ fn the_guards_write_routes_are_the_servers() {
         "/api/graph",
         "/api/backlog",
         "/api/itemsx",
+        "/api/findings",
+        "/api/findings/4",
+        "/api/findings/4/reopen/x",
+        "/api/findings/4/drop",
+        "/api/findings/0/reopen",
+        "/api/findings/x/reopen",
+        "/api/findings/-3/reopen",
+        "/api/findingsx/4/reopen",
+        "/api/findings/99999999999999999999/reopen",
     ] {
         assert_eq!(is_write_path(path), WritePath::of(path).is_some(), "{path}");
     }

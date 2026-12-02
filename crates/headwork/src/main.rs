@@ -2201,6 +2201,7 @@ fn backlog_command(
         BacklogAction::Show { id, json } => {
             let mut view = store.item_view(id)?;
             headwork::ops::outputs::mark_missing(&mut view.outputs);
+            headwork::ops::review_reopen::annotate(store, &mut view);
             if json {
                 json_out(out, &view)?;
             } else {

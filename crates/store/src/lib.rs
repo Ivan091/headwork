@@ -90,7 +90,8 @@ pub use tick::{
     TopicAsk, WaitingAsk,
 };
 pub use ticket::{
-    ItemAsk, ItemPr, ItemRecap, ItemRef, ItemReport, ItemReview, ItemTaskView, ItemView,
+    DecidedFinding, ItemAsk, ItemPr, ItemRecap, ItemRef, ItemReport, ItemReview, ItemTaskView,
+    ItemView,
 };
 pub use usage::{
     ByModel, EVENT_HELPER_SESSION, EVENT_USAGE_ROLLED_UP, FileMark, RoleDelegation, RolledUp,

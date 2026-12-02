@@ -39,6 +39,7 @@ use super::Env;
 use super::backlog::{self, AddRequest, AnalyzeResult, Change};
 use super::refusal::Refusal;
 use super::resume_backlog::{self, Retried};
+use super::review_reopen;
 use super::spawn::{Outcome, Pumped};
 use crate::home::Home;
 
@@ -298,6 +299,11 @@ pub enum WritePath {
         /// The item.
         id: i64,
     },
+    /// `POST /api/findings/<id>/reopen`: reverse a review finding decided without the user.
+    ReopenFinding {
+        /// The finding.
+        id: i64,
+    },
     /// `POST /api/items/<id>/<verb>`, a verb without a body.
     Item {
         /// The item.
@@ -347,6 +353,13 @@ impl ItemVerb {
     }
 }
 
+fn positive_id(id: &str) -> Option<i64> {
+    if id.is_empty() || id.len() > 18 || !id.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    id.parse().ok().filter(|id| *id > 0)
+}
+
 impl WritePath {
     /// The write a URL path names, or `None` when it names none. A query string names none.
     #[must_use]
@@ -357,11 +370,15 @@ impl WritePath {
             "/api/items/cancel" => return Some(Self::Cancel),
             _ => {}
         }
-        let (id, verb) = path.strip_prefix("/api/items/")?.split_once('/')?;
-        if id.is_empty() || id.len() > 18 || !id.bytes().all(|byte| byte.is_ascii_digit()) {
-            return None;
+        if let Some(rest) = path.strip_prefix("/api/findings/") {
+            let (id, verb) = rest.split_once('/')?;
+            return (verb == "reopen")
+                .then(|| positive_id(id))
+                .flatten()
+                .map(|id| Self::ReopenFinding { id });
         }
-        let id: i64 = id.parse().ok().filter(|id| *id > 0)?;
+        let (id, verb) = path.strip_prefix("/api/items/")?.split_once('/')?;
+        let id = positive_id(id)?;
         if verb == "reanalyze" {
             return Some(Self::Reanalyze { id });
         }
@@ -517,6 +534,13 @@ struct AnswerBody {
 #[serde(deny_unknown_fields)]
 struct EmptyBody {}
 
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReopenBody {
+    #[serde(default)]
+    note: Option<String>,
+}
+
 /// A write, its body read and checked.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WriteAction {
@@ -550,6 +574,13 @@ pub enum WriteAction {
         /// The item.
         id: i64,
         /// The note and answers.
+        note: Option<String>,
+    },
+    /// Reopen one review finding; `note` is the user's optional note.
+    ReopenFinding {
+        /// The finding.
+        id: i64,
+        /// The user's note.
         note: Option<String>,
     },
     /// One item, no body.
@@ -625,6 +656,13 @@ impl WriteAction {
                     note: (!parts.is_empty()).then(|| parts.join("; ")),
                 })
             }
+            WritePath::ReopenFinding { id } => {
+                let reopen: ReopenBody = serde_json::from_slice(body).map_err(bad)?;
+                Ok(Self::ReopenFinding {
+                    id,
+                    note: words(reopen.note)?,
+                })
+            }
             WritePath::Item { id, verb } => {
                 let _empty: EmptyBody = serde_json::from_slice(body).map_err(bad)?;
                 Ok(Self::Item { id, verb })
@@ -640,13 +678,14 @@ impl WriteAction {
             Self::Analyze { .. } => "analyze",
             Self::Cancel { .. } => "cancel",
             Self::Reanalyze { .. } => "reanalyze",
+            Self::ReopenFinding { .. } => "reopen-finding",
             Self::Item { verb, .. } => verb.word(),
         }
     }
 
     fn items(&self) -> Vec<i64> {
         match self {
-            Self::Add { .. } => Vec::new(),
+            Self::Add { .. } | Self::ReopenFinding { .. } => Vec::new(),
             Self::Analyze { ids, .. } | Self::Cancel { ids, .. } => ids.clone(),
             Self::Reanalyze { id, .. } | Self::Item { id, .. } => vec![*id],
         }
@@ -890,6 +929,10 @@ fn act(
                 )
                 .collect();
             cancelled(&outcomes)
+        }
+        WriteAction::ReopenFinding { id, note } => {
+            let reopened = review_reopen::reopen(store, env, &[*id], note.as_deref())?;
+            done(&reopened)
         }
         WriteAction::Item { id, verb } => {
             let id = *id;
@@ -1265,6 +1308,14 @@ mod tests {
                     verb: ItemVerb::Reopen,
                 }),
             ),
+            (
+                "/api/findings/9/reopen",
+                Some(WritePath::ReopenFinding { id: 9 }),
+            ),
+            ("/api/findings/0/reopen", None),
+            ("/api/findings/x/reopen", None),
+            ("/api/findings/9/drop", None),
+            ("/api/findings/9", None),
             ("/api/items/0/start", None),
             ("/api/items/-1/start", None),
             ("/api/items/+1/start", None),
@@ -1278,6 +1329,45 @@ mod tests {
         for (path, expected) in table {
             assert_eq!(WritePath::of(path), expected, "{path}");
         }
+    }
+
+    #[test]
+    fn a_finding_reopen_takes_an_optional_note_and_nothing_else() {
+        let path = WritePath::ReopenFinding { id: 4 };
+        assert_eq!(
+            WriteAction::parse(path, b""),
+            Ok(WriteAction::ReopenFinding { id: 4, note: None }),
+            "no body"
+        );
+        assert_eq!(
+            WriteAction::parse(path, br#"{"note":"  not\n so  "}"#),
+            Ok(WriteAction::ReopenFinding {
+                id: 4,
+                note: Some("not so".to_owned())
+            }),
+            "a note is one line"
+        );
+        for bad in [
+            br#"{"force":true}"#.as_slice(),
+            br#"{"note":1}"#,
+            b"[1]",
+            b"note",
+        ] {
+            let refused = WriteAction::parse(path, bad).unwrap_err();
+            assert_eq!(refused.status, 400, "{bad:?}");
+        }
+        let long = format!(r#"{{"note":"{}"}}"#, "x".repeat(NOTE_MAX + 1));
+        assert_eq!(
+            WriteAction::parse(path, long.as_bytes())
+                .unwrap_err()
+                .status,
+            400,
+            "a long note"
+        );
+        assert_eq!(
+            WriteAction::ReopenFinding { id: 4, note: None }.name(),
+            "reopen-finding"
+        );
     }
 
     #[test]
