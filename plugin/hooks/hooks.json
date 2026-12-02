@@ -9,7 +9,14 @@
     "PreToolUse": [
       {
         "matcher": "Edit|Write|MultiEdit|NotebookEdit|Bash|PowerShell|Read|Skill|Agent|Task|Workflow|AskUserQuestion|PushNotification|SendMessage",
-        "hooks": [{ "type": "command", "command": "\"${HEADWORK_EXE:-true}\" hook pre-tool-use", "timeout": 15 }]
+        "hooks": [
+          {
+            "type": "command",
+            "command": "if [ -n \"$HEADWORK_EXE\" ]; then exec \"$HEADWORK_EXE\" hook pre-tool-use; elif [ -n \"$HEADWORK_SESSION\" ]; then echo 'headwork: HEADWORK_EXE is unset in a session headwork started, so the guard cannot run and the call is refused' >&2; exit 2; fi",
+            "timeout": 15,
+            "onFailure": "block"
+          }
+        ]
       }
     ],
     "PostToolUse": [
