@@ -227,10 +227,10 @@ fn only_a_project_that_installs_lets_its_workers_install() {
 }
 
 #[test]
-fn a_project_that_installs_lets_its_workers_run_a_plain_update_only() {
+fn a_project_that_installs_lets_its_workers_run_a_plain_update_and_any_worker_a_dry_run() {
     let table: &[(&str, Option<RuleId>, Option<RuleId>)] = &[
         ("headwork update", Some(RuleId::WorkerAdmin), None),
-        ("headwork update --dry-run", Some(RuleId::WorkerAdmin), None),
+        ("headwork update --dry-run", None, None),
         ("headwork update --json", Some(RuleId::WorkerAdmin), None),
         ("headwork update --wait 30", Some(RuleId::WorkerAdmin), None),
         (
@@ -238,16 +238,8 @@ fn a_project_that_installs_lets_its_workers_run_a_plain_update_only() {
             Some(RuleId::WorkerAdmin),
             None,
         ),
-        (
-            "headwork.exe update --dry-run --wait 5 --json",
-            Some(RuleId::WorkerAdmin),
-            None,
-        ),
-        (
-            "cargo run -p headwork -- update --dry-run",
-            Some(RuleId::WorkerAdmin),
-            None,
-        ),
+        ("headwork.exe update --dry-run --wait 5 --json", None, None),
+        ("cargo run -p headwork -- update --dry-run", None, None),
         (
             "headwork update --wait 15 2>&1 | tail -5",
             Some(RuleId::WorkerAdmin),
@@ -255,7 +247,7 @@ fn a_project_that_installs_lets_its_workers_run_a_plain_update_only() {
         ),
         (
             "headwork update --dry-run > out.txt 2>/dev/null",
-            Some(RuleId::WorkerAdmin),
+            None,
             None,
         ),
         ("headwork update --help", None, None),
@@ -820,6 +812,50 @@ fn worker_force_push_table() {
             "{command} on {branch}"
         );
     }
+}
+
+#[test]
+fn a_lease_push_may_rewrite_the_branch_checked_out_in_the_tasks_own_folder() {
+    let mut scope = worker("second-pr");
+    scope.task_branch = Some("sand".to_owned());
+    let table: &[(&str, Option<RuleId>)] = &[
+        ("git push --force-with-lease", None),
+        ("git push --force-with-lease origin HEAD", None),
+        ("git push --force-with-lease origin second-pr", None),
+        (
+            "git push --force-with-lease=second-pr:a8e8aae50b origin second-pr",
+            None,
+        ),
+        ("git push --force-with-lease origin sand", None),
+        (
+            "git push --force-with-lease origin other",
+            Some(RuleId::WorkerForcePush),
+        ),
+        (
+            "git push --force-with-lease origin HEAD:other",
+            Some(RuleId::WorkerForcePush),
+        ),
+        (
+            "git push --force origin second-pr",
+            Some(RuleId::WorkerForcePush),
+        ),
+    ];
+    for (command, expected) in table {
+        assert_eq!(
+            rule(&check_tool(&scope, &bash(command))),
+            *expected,
+            "{command}"
+        );
+    }
+    let detached = worker("HEAD");
+    assert_eq!(
+        rule(&check_tool(
+            &detached,
+            &bash("git push --force-with-lease origin HEAD")
+        )),
+        Some(RuleId::WorkerForcePush),
+        "a detached HEAD is no branch of the task"
+    );
 }
 
 #[test]
@@ -2245,7 +2281,7 @@ fn lease_scope(branch: Option<&str>, task_branch: Option<&str>, allowed_repos: &
 }
 
 #[test]
-fn worker_force_push_uses_the_recorded_task_branch() {
+fn worker_force_push_takes_the_recorded_task_branch_and_the_checked_out_one() {
     let call = |command| ToolCall::Bash {
         command,
         background: false,
@@ -2277,21 +2313,35 @@ fn worker_force_push_uses_the_recorded_task_branch() {
             Some("sand"),
             &[],
             "git push --force-with-lease",
-            Some(RuleId::WorkerForcePush),
+            None,
         ),
         (
             Some("other"),
             Some("sand"),
             &[],
             "git push --force-with-lease origin other",
+            None,
+        ),
+        (
+            Some("other"),
+            Some("sand"),
+            &[],
+            "git push --force-with-lease origin third",
             Some(RuleId::WorkerForcePush),
+        ),
+        (
+            Some("master"),
+            Some("sand"),
+            &[],
+            "git push --force-with-lease origin HEAD",
+            Some(RuleId::WorkerDefaultBranch),
         ),
         (
             Some("other"),
             Some("sand"),
             &[],
             "git push --force-with-lease origin HEAD",
-            Some(RuleId::WorkerForcePush),
+            None,
         ),
         (
             Some("other"),
