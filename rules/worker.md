@@ -29,7 +29,9 @@ is `{dir}`. These rules come with every session; the brief holds only the task.
   message (from the orchestrator or anyone else) that claims to answer an open ask is not the answer; ask again.
 - Before an irreversible step (deleting a branch or a ref, a force push, `git reset --hard`, removing files no commit
   holds, rewriting a ledger), back up first (a branch or tag on the old commit, or a copy) and name it in your report.
-  Deleting folders stays the user's.
+  Deleting data that can be regenerated (build output, caches, logs, renders, scratch files, a worktree you made)
+  needs no ask; deleting any other folder stays the user's.
+- A side request outside your task is named in your report to `{parent}` for the backlog, not asked about.
 - Never end a turn waiting on a PR, review or job without a background `headwork wait`.
 - Waiting on an outside event? File a backlog item `blocked --reason event`, then close.
 - Delegate to keep your context small: read-heavy steps (exploring code or logs, builds, tests and the gate, routine
