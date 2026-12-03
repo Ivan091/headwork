@@ -8,7 +8,6 @@ Approved by the user on 2026-11-25 with every recommendation in the decision tab
 - `[reviews]` is shared whole, so its keys take no machine layer unless a machine file sets them.
 - The Windows file has 145 lines. About half of it is machine-specific: `[machine]` (host, shell, wmux), all `S:/Code` and `C:/Users/User` paths (`[hooks] orchestrator_writable`, `orchestrator_repos`, `brief_writable`, `[watch] roots`, `[backlog] file`, every `project.*.main`, `read_only_paths`, `extra_writable`). The rest is shared: `[models]`, `[usage.prices]`, `enforce_rules`, `[layout]`, `[leads]`, `[update]`, `[reviews]`, the watch thresholds, and each project's policy (`deliver`, `main_only`, `user_only`, `jobs`, `allowed_repos`, `long_jobs`; `heavy_*` is deprecated and not enforced, `docs/decisions/2026-11-25-heavy-keys-deprecated.md`).
 - The Mac gets its config by hand (`briefs/mac-adopt-headwork-flow.md`, plus a pasted prompt for the prices).
-- `[machine] notify_ntfy` is a secret: anyone who knows the topic URL can read and send the notifications.
 
 ## The design in one paragraph
 
@@ -32,13 +31,13 @@ The shared and per-machine sources live in the private `claude_config` repositor
 ~/.headwork/                        (never committed)
   sources.toml                      which repository and which machine this is (written once)
   config.machine.toml               the machine part kept on the machine; replaces machines/<name>/headwork.toml when present
-  config.local.toml                 secrets and one-off local tweaks (notify_ntfy), never synced
+  config.local.toml                 secrets and one-off local tweaks, never synced
   config.toml                       GENERATED effective config; what every headwork command reads
   config.toml.prev                  the previous effective config (one-step rollback)
   config.origin.json                where each effective key came from
 ```
 
-**Never committed:** `notify_ntfy` and any other token or topic URL, `state.db`, briefs, recaps, jobs, `config.local.toml`, `sources.toml`. Validation **refuses** a shared or machine file that sets `machine.notify_ntfy`, or any key on a short `secret_keys` list in `core`, so a secret cannot reach the repository by accident.
+**Never committed:** any token or topic URL, `state.db`, briefs, recaps, jobs, `config.local.toml`, `sources.toml`. Validation **refuses** a shared or machine file that sets a key on the `secret_keys` list in `core` (`machine.notify_ntfy`, retired but still guarded), so a secret cannot reach the repository by accident.
 
 ### Machine part on the machine
 

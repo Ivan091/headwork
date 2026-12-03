@@ -36,14 +36,6 @@ pub enum ConfigError {
         #[source]
         source: Box<toml::de::Error>,
     },
-    /// `[todo]`, the deprecated name of `[backlog]`, and `[backlog]` give one key different values.
-    #[error("{origin}: todo.{key} and backlog.{key} differ; keep only [backlog]")]
-    TodoConflict {
-        /// Which file or text.
-        origin: String,
-        /// The key.
-        key: String,
-    },
     /// The model's default is not in its allowed set.
     #[error("models.default `{0}` is not in models.allowed")]
     DefaultModelNotAllowed(Model),
@@ -376,7 +368,7 @@ pub struct Config {
     /// Reviews on the user's word (`docs/review-flows.md`).
     #[serde(default)]
     pub reviews: ReviewsConfig,
-    /// The backlog list (`docs/backlog.md`); a `[todo]` section is folded into it first ([`fold_todo`]).
+    /// The backlog list (`docs/backlog.md`);.
     #[serde(default)]
     pub backlog: BacklogConfig,
     /// The "Needs you" digest (`docs/backlog.md`).
@@ -405,23 +397,12 @@ pub struct Config {
 pub struct MachineConfig {
     /// The terminal host.
     pub host: HostKind,
-    /// At most this many worker sessions at once; absent means sessions are not capped.
-    #[serde(default)]
-    pub max_workers: Option<NonZeroU32>,
-    /// How many sessions past `max_workers` may stay open while sessions that wait on the user, running nothing else,
-    /// give up their slot (`core::slots`); 0 keeps every waiting session in its slot. Only read when `max_workers` is
-    /// set; absent then means [`DEFAULT_IDLE_OVERFLOW`].
-    #[serde(default)]
-    pub idle_overflow: Option<u32>,
     /// Sessions start with Remote Control.
     #[serde(default = "yes")]
     pub remote_control: bool,
     /// Who pushes notifications.
     #[serde(default = "default_push")]
     pub push: PushMode,
-    /// An ntfy topic URL, empty for none.
-    #[serde(default)]
-    pub notify_ntfy: String,
     /// Where the soft rules live; `~/.headwork/rules` when absent.
     #[serde(default)]
     pub rules_dir: Option<String>,
@@ -720,9 +701,6 @@ pub struct RetiredKey {
     pub replacement: Option<&'static str>,
 }
 
-/// The section [`fold_todo`] folds into `[backlog]`; its keys are reported and left to that fold.
-const FOLDED_SECTION: &str = "todo";
-
 /// Every key the config accepts with a warning and no effect, or as an old spelling of a current key.
 pub const RETIRED_KEYS: &[RetiredKey] = &[
     RetiredKey {
@@ -736,24 +714,59 @@ pub const RETIRED_KEYS: &[RetiredKey] = &[
         replacement: None,
     },
     RetiredKey {
-        path: "machine.max_children",
-        since: "2026-11-25",
-        replacement: Some("machine.max_workers"),
-    },
-    RetiredKey {
-        path: "project.*.max_children",
-        since: "2026-11-25",
-        replacement: Some("project.*.max_workers"),
-    },
-    RetiredKey {
         path: "hooks.root_writable",
         since: "2026-11-25",
         replacement: Some("hooks.orchestrator_writable"),
     },
     RetiredKey {
-        path: "todo.*",
+        path: "machine.max_workers",
+        since: "2026-12-03",
+        replacement: None,
+    },
+    RetiredKey {
+        path: "machine.max_children",
         since: "2026-11-25",
-        replacement: Some("backlog.*"),
+        replacement: None,
+    },
+    RetiredKey {
+        path: "machine.idle_overflow",
+        since: "2026-12-03",
+        replacement: None,
+    },
+    RetiredKey {
+        path: "machine.notify_ntfy",
+        since: "2026-12-03",
+        replacement: None,
+    },
+    RetiredKey {
+        path: "project.*.max_workers",
+        since: "2026-12-03",
+        replacement: None,
+    },
+    RetiredKey {
+        path: "project.*.max_children",
+        since: "2026-11-25",
+        replacement: None,
+    },
+    RetiredKey {
+        path: "leads.max_parts",
+        since: "2026-12-03",
+        replacement: None,
+    },
+    RetiredKey {
+        path: "reviews.unsettled_timeout_min",
+        since: "2026-12-03",
+        replacement: None,
+    },
+    RetiredKey {
+        path: "reviews.unsettled_fallback",
+        since: "2026-12-03",
+        replacement: None,
+    },
+    RetiredKey {
+        path: "todo",
+        since: "2026-11-25",
+        replacement: Some("backlog"),
     },
 ];
 
@@ -849,9 +862,6 @@ fn retire_key(
         since: entry.since,
         replacement,
     });
-    if entry.path.split('.').next() == Some(FOLDED_SECTION) {
-        return;
-    }
     let Some(value) = table.remove(name) else {
         return;
     };
@@ -884,9 +894,6 @@ pub struct ProjectConfig {
     pub deliver: Delivery,
     /// Who merges.
     pub merge: MergePolicy,
-    /// At most this many live tasks of the project.
-    #[serde(default)]
-    pub max_workers: Option<NonZeroU32>,
     /// Task kinds that run in the main checkout, one at a time.
     #[serde(default)]
     pub main_only: Vec<String>,
@@ -1026,9 +1033,6 @@ pub struct ProjectOverlay {
     pub epic_integration: Option<bool>,
 }
 
-/// The overflow used when `[machine] max_workers` is set and `idle_overflow` is not.
-pub const DEFAULT_IDLE_OVERFLOW: u32 = 4;
-
 /// The placeholders `[leads] part_title` may use.
 pub const PART_TITLE_PLACEHOLDERS: &[&str] = &["part", "name", "role", "model", "effort"];
 
@@ -1042,14 +1046,6 @@ pub struct LeadsConfig {
     /// New top-level tasks are leads. Off by default until the lead's placement and `part_spawn` are built
     /// (`docs/decisions.md`, 2026-11-21).
     pub enabled: bool,
-    /// At most this many live parts per lead at once; an ordinary part beyond it waits in the queue behind its lead, a review
-    /// part starts past it (`docs/decisions/2026-11-29-review-parts-skip-queue.md`). Absent or 0
-    /// means no limit: a part then waits only for the machine and project slots.
-    #[serde(
-        deserialize_with = "deserialize_max_parts",
-        skip_serializing_if = "Option::is_none"
-    )]
-    pub max_parts: Option<NonZeroU32>,
     /// The title of a part's tab. `{part}` is the part's own slug after its lead's, `{name}` the full task name,
     /// `{role}`, `{model}` and `{effort}` as in `[layout] title`.
     pub part_title: String,
@@ -1092,21 +1088,15 @@ pub struct ReviewsConfig {
     /// A running review whose reviewer part has a live session for this many minutes and never called `review_next` gets
     /// its reviewer respawned once, then fails (`docs/review-flows.md`, section 15). 0 never times out.
     pub connect_within_min: u32,
-    /// Ignored since disputes stopped asking the user (#290); still parsed so old configs load.
-    pub unsettled_timeout_min: u32,
-    /// Ignored since disputes stopped asking the user (#290); still parsed so old configs load.
-    pub unsettled_fallback: UnsettledFallback,
 }
 
-/// What `[reviews] unsettled_fallback` names, and what a decided finding's outcome is: ignored as a setting since disputes
-/// stopped asking the user (#290).
+/// What a decided finding's outcome is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum UnsettledFallback {
     /// The reviewer's finding stands and the implementing lead fixes it: the answer `Keep the finding`.
     Keep,
-    /// The dispute is accepted and the finding dropped: the answer `Drop it`. `drop` is read as the same word.
-    #[serde(alias = "drop")]
+    /// The dispute is accepted and the finding dropped: the answer `Drop it`.
     Accept,
 }
 
@@ -1141,8 +1131,6 @@ impl Default for ReviewsConfig {
             max_task_findings: 40,
             stall_after_min: 30,
             connect_within_min: 10,
-            unsettled_timeout_min: 60,
-            unsettled_fallback: UnsettledFallback::Keep,
         }
     }
 }
@@ -1189,19 +1177,10 @@ impl LeadsConfig {
     }
 }
 
-fn deserialize_max_parts<'de, D>(deserializer: D) -> Result<Option<NonZeroU32>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    let value = Option::<u32>::deserialize(deserializer)?;
-    Ok(value.and_then(NonZeroU32::new))
-}
-
 impl Default for LeadsConfig {
     fn default() -> Self {
         Self {
             enabled: false,
-            max_parts: None,
             part_title: DEFAULT_PART_TITLE.to_owned(),
             ask_before_close: true,
         }
@@ -1229,43 +1208,6 @@ impl Default for UpdateConfig {
             poll_min: 15,
         }
     }
-}
-
-/// Moves the deprecated `[todo]` section into `[backlog]`.
-///
-/// A configuration that still has `[todo]` in one layer and `[backlog]` in another loads: a key in only one of them is
-/// kept, the same value in both is kept once, and different values are refused with [`ConfigError::TodoConflict`]. A
-/// `[todo]` that is not a table becomes `[backlog]` as it is when there is no `[backlog]`, so deserializing reports it.
-///
-/// # Errors
-///
-/// Returns [`ConfigError::TodoConflict`] for a key the two sections set differently, or for a `[todo]` beside a
-/// `[backlog]` when either is not a table.
-pub fn fold_todo(table: &mut toml::Table, origin: &str) -> Result<(), ConfigError> {
-    let Some(old) = table.remove("todo") else {
-        return Ok(());
-    };
-    let Some(current) = table.get_mut("backlog") else {
-        table.insert("backlog".to_owned(), old);
-        return Ok(());
-    };
-    let conflict = |key: &str| ConfigError::TodoConflict {
-        origin: origin.to_owned(),
-        key: key.to_owned(),
-    };
-    let (toml::Value::Table(old), Some(current)) = (old, current.as_table_mut()) else {
-        return Err(conflict("*"));
-    };
-    for (key, value) in old {
-        match current.get(&key) {
-            Some(present) if *present != value => return Err(conflict(&key)),
-            Some(_) => {}
-            None => {
-                current.insert(key, value);
-            }
-        }
-    }
-    Ok(())
 }
 
 /// `[backlog]`: the file the backlog list is exported to (`docs/backlog.md`).
@@ -1545,7 +1487,6 @@ impl Config {
         };
         let mut table: toml::Table = toml::from_str(text).map_err(parse_error)?;
         let retired = strip_retired_keys(&mut table);
-        fold_todo(&mut table, origin)?;
         let config: Self = toml::Value::Table(table).try_into().map_err(parse_error)?;
         config.validate()?;
         Ok((config, retired))

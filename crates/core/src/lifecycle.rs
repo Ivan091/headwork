@@ -4,7 +4,7 @@
 //! the guard needs, and returns the [`Step`] to record or the [`Refusal`] that explains why not. It has no I/O; the
 //! store gathers the facts and writes the result.
 
-use crate::lead::{PartSlots, TaskShape};
+use crate::lead::TaskShape;
 use crate::vocabulary::{MachineMode, TaskState};
 
 /// The parts of a task the lifecycle reads.
@@ -47,9 +47,7 @@ pub enum FableGate {
 pub enum SlotClaim {
     /// An ordinary task that waits for a worker slot.
     Worker,
-    /// A review part, let in past the machine's `max_workers` and `idle_overflow`, the project cap and the lead's
-    /// `max_parts`, because its lead holds a slot while it waits on it, so making it queue can deadlock, and it runs
-    /// no builds.
+    /// A review part, which its lead waits on and which runs no builds.
     Review,
 }
 
@@ -71,24 +69,8 @@ impl SlotClaim {
 pub struct StartFacts {
     /// How the task claims its place among the sessions.
     pub slot: SlotClaim,
-    /// Tasks on the machine that take a worker slot now: sessions starting, working or closing, not those that wait on
-    /// the user and run nothing else (`crate::slots`).
-    pub live_workers: u32,
-    /// Sessions that wait on the user, run nothing else and so gave up their slot.
-    pub waiting_workers: u32,
-    /// The machine's `max_workers`; none means sessions are not capped.
-    pub max_workers: Option<u32>,
-    /// The machine's `idle_overflow`: how many sessions past `max_workers` waiting ones may leave open. Unused
-    /// without `max_workers`.
-    pub idle_overflow: u32,
-    /// Tasks of the same project that take a slot now.
-    pub project_live: u32,
-    /// The project's own cap, if it has one.
-    pub project_cap: Option<u32>,
     /// The task's kind is main-only and another live task of the project already runs that kind.
     pub main_only_kind_busy: bool,
-    /// For a part, its lead's part slots; none for a lead or a plain task.
-    pub part_slots: Option<PartSlots>,
     /// The dependency's state.
     pub dependency: Dependency,
     /// The Fable approval.
@@ -350,37 +332,6 @@ pub enum Refusal {
         /// The task's state.
         state: TaskState,
     },
-    /// All worker slots are taken.
-    #[error("all {max} worker slots are taken")]
-    NoFreeSlot {
-        /// The machine's cap.
-        max: u32,
-    },
-    /// Slots are free only because sessions wait on the user, and all sessions together reach `max_workers` plus
-    /// `idle_overflow`.
-    #[error(
-        "{waiting} waiting session(s) gave up their slots, but all sessions already reach {max} plus the overflow of {overflow}"
-    )]
-    OverflowFull {
-        /// The machine's cap.
-        max: u32,
-        /// `[machine] idle_overflow`.
-        overflow: u32,
-        /// The sessions that wait on the user.
-        waiting: u32,
-    },
-    /// The project's slots are taken.
-    #[error("the project's {cap} slots are taken")]
-    ProjectCapReached {
-        /// The project's cap.
-        cap: u32,
-    },
-    /// The part's lead already runs `max_parts` parts.
-    #[error("its lead already runs {max} parts, the most `[leads] max_parts` allows")]
-    PartCapReached {
-        /// `[leads] max_parts`.
-        max: u32,
-    },
     /// A lead may not finish while a part of it is not closed (`lead-parts-live`).
     #[error("lead-parts-live: {live} part(s) of this lead are not closed yet; close them first")]
     LeadPartsLive {
@@ -462,16 +413,12 @@ pub enum Refusal {
 }
 
 impl Refusal {
-    /// Whether the refusal only says there is no room to start the task now: a worker slot, the overflow, the project or part
-    /// cap, or a main-only kind in use. Every other refusal is a fact about the task itself.
+    /// Whether the refusal only says there is no room to start the task now: a main-only kind in use. Every other refusal
+    /// is a fact about the task itself.
     #[must_use]
     pub const fn is_room(&self) -> bool {
         match self {
-            Self::NoFreeSlot { .. }
-            | Self::OverflowFull { .. }
-            | Self::ProjectCapReached { .. }
-            | Self::PartCapReached { .. }
-            | Self::MainOnlyKindBusy => true,
+            Self::MainOnlyKindBusy => true,
             Self::WrongState { .. }
             | Self::LeadPartsLive { .. }
             | Self::LeadCloseUnasked
@@ -673,38 +620,6 @@ pub const fn resume_target(before: Option<TaskState>) -> TaskState {
 pub const fn check_start(facts: &StartFacts) -> Result<(), Refusal> {
     if !matches!(facts.machine, MachineMode::Normal | MachineMode::Resuming) {
         return Err(Refusal::MachineMode(facts.machine));
-    }
-    let capped = matches!(facts.slot, SlotClaim::Worker);
-    if capped && let Some(max) = facts.max_workers {
-        if facts.live_workers >= max {
-            return Err(Refusal::NoFreeSlot { max });
-        }
-        if !crate::slots::has_room(
-            facts.live_workers,
-            facts.waiting_workers,
-            max,
-            facts.idle_overflow,
-        ) {
-            return Err(Refusal::OverflowFull {
-                max,
-                overflow: facts.idle_overflow,
-                waiting: facts.waiting_workers,
-            });
-        }
-    }
-    if capped
-        && let Some(cap) = facts.project_cap
-        && facts.project_live >= cap
-    {
-        return Err(Refusal::ProjectCapReached { cap });
-    }
-    if capped
-        && let Some(slots) = facts.part_slots
-        && !slots.has_room()
-    {
-        return Err(Refusal::PartCapReached {
-            max: slots.max_parts,
-        });
     }
     if facts.main_only_kind_busy {
         return Err(Refusal::MainOnlyKindBusy);

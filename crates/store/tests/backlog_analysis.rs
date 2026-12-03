@@ -136,8 +136,8 @@ fn close(store: &mut Store, task: &Task, first: &[Trigger]) {
         .unwrap();
 }
 
-fn to_merged(store: &mut Store, config: &Config, worker: &Task) {
-    store.start_task(config, worker.id, Actor::Tick).unwrap();
+fn to_merged(store: &mut Store, worker: &Task) {
+    store.start_task(worker.id, Actor::Tick).unwrap();
     for trigger in [
         Trigger::SessionStarted(SessionFacts {
             session_matches: true,
@@ -268,7 +268,7 @@ fn a_merged_analyzer_blocks_its_epic_for_review_and_never_releases_it() {
     let id = epic(&mut store, "Epic to weigh");
     let analyzer = analyze(&mut store, &config, id, "idea-2");
     assert!(store.analysis_unfinished(analyzer.id).unwrap());
-    to_merged(&mut store, &config, &analyzer);
+    to_merged(&mut store, &analyzer);
     assert!(
         !store.analysis_unfinished(analyzer.id).unwrap(),
         "the merge blocked the item, so the merged-grace close is never held"

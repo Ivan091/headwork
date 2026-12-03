@@ -290,11 +290,10 @@ still takes the old names:
 
 | Old | New | The old one |
 |---|---|---|
-| `headwork root` | `headwork orchestrator` | a hidden alias |
 | session name `root` | `orchestrator` | an address: a worker's `SendMessage` to `root` or `orchestrator` goes to the live orchestrator's name (`PreToolUse` hook) |
 | `HEADWORK_ROLE=root`, `child` | `orchestrator`, `worker` | still parses: running sessions keep their environment |
 | roles, actors, rule ids (`root-git`, `child-edit-outside`, ...) in the store | `orchestrator-git`, `worker-edit-outside`, ... | migration 0009 rewrites them; the old spellings still parse |
-| `machine.max_children`, `project.<name>.max_children`, `hooks.root_writable` | `max_workers`, `orchestrator_writable` | still read; `headwork doctor` warns (check `config-keys`) |
+| `hooks.root_writable` | `orchestrator_writable` | a retired key, still read; `headwork doctor` warns (check `config-keys`) |
 | rules files `root.md`, `child.md` in the rules folder | `orchestrator.md`, `worker.md` | read when the new file is missing |
 | rule scopes `root`, `child` (`rule_add`) | `orchestrator`, `worker` | accepted and stored as the new word |
 
@@ -359,13 +358,14 @@ event) and never fails the hook.
 ## Retired config keys
 
 `RETIRED_KEYS` in `crates/core/src/config.rs` lists every config key that is no longer read (`project.*.heavy_slots`,
-`project.*.heavy_gate`) or has a new spelling (`machine.max_children`, `project.*.max_children`, `hooks.root_writable`,
-the `[todo]` section), each with the date it was retired. `Config::parse` strips them from the merged table before
+`project.*.heavy_gate`, the session caps `machine.max_workers`, `machine.max_children`, `machine.idle_overflow`,
+`project.*.max_workers`, `project.*.max_children` and `leads.max_parts`, `machine.notify_ntfy`, `reviews.unsettled_timeout_min`
+and `reviews.unsettled_fallback`) or has a new spelling (`hooks.root_writable`, the `[todo]` section), each with the date it
+was retired. `Config::parse` strips them from the merged table before
 checking it, so a shared layer that still holds one keeps loading, and `config sync` does the same through that parse; a
 renamed key moves its value to the new key unless that is set. A list entry stays for one release window, then goes
 (backlog B15), after which the key is a plain unknown-key error.
 
 Each use is reported once per config hash: one `config-retired-key` event per key, one line on stderr for the command
 that loaded the config (the hash is kept in `config-retired.seen` in the headwork home), and `headwork doctor` under
-`config-keys` every time. The session caps (`max_workers`, `idle_overflow`, `leads.max_parts`) are live keys and are not
-retired.
+`config-keys` every time. The session caps are retired too: sessions are not capped, and the many-sessions finding is the only limit.

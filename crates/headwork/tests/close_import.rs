@@ -58,21 +58,21 @@ fn git(dir: &Path, args: &[&str]) {
     assert!(status.success(), "git {args:?}");
 }
 
-fn world(max_workers: u32) -> World {
-    world_removing(max_workers, "builtin")
+fn world() -> World {
+    world_removing("builtin")
 }
 
-fn world_removing(max_workers: u32, remove: &str) -> World {
-    world_of(max_workers, remove, "")
+fn world_removing(remove: &str) -> World {
+    world_of(remove, "")
 }
 
 /// A world as [`world_removing`] whose config ends with these lines.
-fn world_of(max_workers: u32, remove: &str, extra: &str) -> World {
-    world_graced(max_workers, remove, extra, 2)
+fn world_of(remove: &str, extra: &str) -> World {
+    world_graced(remove, extra, 2)
 }
 
 /// A world as [`world_of`] whose processes get `exit_grace_s` seconds to leave after each exit step.
-fn world_graced(max_workers: u32, remove: &str, extra: &str, exit_grace_s: u32) -> World {
+fn world_graced(remove: &str, extra: &str, exit_grace_s: u32) -> World {
     let dir = tempfile::tempdir().unwrap();
     let main = dir.path().join("demo");
     std::fs::create_dir(&main).unwrap();
@@ -80,7 +80,7 @@ fn world_graced(max_workers: u32, remove: &str, extra: &str, exit_grace_s: u32) 
     git(&main, &["commit", "-q", "--allow-empty", "-m", "init"]);
     let main_text = main.display().to_string().replace('\\', "/");
     let text = format!(
-        "[machine]\nhost = \"wmux\"\nmax_workers = {max_workers}\n\n[project.demo]\nmain = \"{main_text}\"\n\
+        "[machine]\nhost = \"wmux\"\n\n[project.demo]\nmain = \"{main_text}\"\n\
          worktree_new = \"builtin\"\nworktree_remove = \"{remove}\"\nworktree_path = \"{{main}}-{{slug}}\"\n\
          deliver = \"pr\"\nmerge = \"deliver\"\nmain_only = [\"probe\"]\nallowed_repos = [\"acme/demo\"]\n\n\
          [watch]\nexit_grace_s = {exit_grace_s}\n{extra}"
@@ -157,7 +157,7 @@ fn event_kinds(store: &Store, task: &Task) -> Vec<String> {
 
 #[test]
 fn briefs_end_with_how_to_close_except_for_keep_tasks() {
-    let mut w = world(10);
+    let mut w = world();
     let (task, _) = spawn_task(&mut w, "sand", false, false);
     let brief = std::fs::read_to_string(w.home.brief_path(&task.name)).unwrap();
     assert!(
@@ -171,7 +171,7 @@ fn briefs_end_with_how_to_close_except_for_keep_tasks() {
 
 #[test]
 fn close_removes_brief_pane_and_worktree_then_marks_closed() {
-    let mut w = world(10);
+    let mut w = world();
     let (task, _) = spawn_task(&mut w, "sand", false, false);
     let worktree = w.dir.path().join("demo-sand");
     assert!(worktree.is_dir(), "made");
@@ -210,7 +210,6 @@ fn update_triggers(store: &Store) -> Vec<serde_json::Value> {
 fn closing_a_task_of_the_update_project_starts_an_update_and_a_failed_start_never_fails_the_close()
 {
     let mut w = world_of(
-        10,
         "builtin",
         "\n[update]\nenabled = true\nproject = \"demo\"\n",
     );
@@ -235,7 +234,6 @@ fn closing_a_task_of_the_update_project_starts_an_update_and_a_failed_start_neve
 #[test]
 fn dropping_a_queued_task_that_never_ran_starts_no_update() {
     let mut w = world_of(
-        1,
         "builtin",
         "
 [update]
@@ -243,8 +241,8 @@ enabled = true
 project = \"demo\"
 ",
     );
-    let (_running, _) = spawn_task(&mut w, "one", false, false);
-    let (queued, _) = spawn_task(&mut w, "two", false, false);
+    let (_running, _) = spawn_task(&mut w, "one", true, false);
+    let (queued, _) = spawn_task(&mut w, "two", true, false);
     assert_eq!(queued.state, TaskState::Queued, "waits");
     let env = env!(w);
     let report = close(&mut w.store, &env, queued.id, None).unwrap();
@@ -263,7 +261,7 @@ fn closing_starts_no_update_while_updates_are_off_or_for_another_project() {
          worktree_new = \"builtin\"\nworktree_remove = \"builtin\"\nworktree_path = \"{main}-{slug}\"\n\
          deliver = \"pr\"\nmerge = \"deliver\"\nallowed_repos = [\"acme/other\"]\n",
     ] {
-        let mut w = world_of(10, "builtin", extra);
+        let mut w = world_of("builtin", extra);
         let (task, _) = spawn_task(&mut w, "sand", false, false);
         let env = env!(w);
         let report = close(&mut w.store, &env, task.id, None).unwrap();
@@ -274,7 +272,7 @@ fn closing_starts_no_update_while_updates_are_off_or_for_another_project() {
 
 #[test]
 fn a_remove_script_that_keeps_a_fresh_worktree_is_overruled_only_when_it_holds_no_work() {
-    let mut w = world_removing(10, "echo not merged into master >&2; exit 1");
+    let mut w = world_removing("echo not merged into master >&2; exit 1");
     let (fresh, _) = spawn_task(&mut w, "fresh", false, false);
     let (worked, _) = spawn_task(&mut w, "worked", false, false);
     let worked_dir = w.dir.path().join("demo-worked");
@@ -303,7 +301,7 @@ fn a_remove_script_that_keeps_a_fresh_worktree_is_overruled_only_when_it_holds_n
 
 #[test]
 fn close_ends_the_sessions_and_jobs_of_the_task() {
-    let mut w = world(10);
+    let mut w = world();
     let (task, _) = spawn_task(&mut w, "sand", false, false);
     let session = w.store.session_of(task.id).unwrap().unwrap();
     w.store
@@ -361,7 +359,7 @@ fn branch_exists(main: &Path, branch: &str) -> bool {
 
 #[test]
 fn close_deletes_an_empty_branch_so_the_slug_can_be_spawned_again() {
-    let mut w = world(10);
+    let mut w = world();
     let (task, _) = spawn_task(&mut w, "sand", false, false);
     assert!(branch_exists(&w.main, "sand"), "spawn made the branch");
     let env = env!(w);
@@ -385,7 +383,7 @@ fn close_deletes_an_empty_branch_so_the_slug_can_be_spawned_again() {
 
 #[test]
 fn close_keeps_a_branch_with_commits_of_its_own() {
-    let mut w = world(10);
+    let mut w = world();
     let (task, _) = spawn_task(&mut w, "sand", false, false);
     let worktree = w.dir.path().join("demo-sand");
     git(&worktree, &["commit", "-q", "--allow-empty", "-m", "work"]);
@@ -437,7 +435,7 @@ fn merge_on_forge(forge: &Path, branch: &str) {
 
 #[test]
 fn close_deletes_a_branch_its_upstream_merged_once_it_has_fetched() {
-    let mut w = world(10);
+    let mut w = world();
     let forge = with_origin(&w);
     let (task, _) = spawn_task(&mut w, "sand", false, false);
     let worktree = w.dir.path().join("demo-sand");
@@ -458,7 +456,7 @@ fn close_deletes_a_branch_its_upstream_merged_once_it_has_fetched() {
 
 #[test]
 fn clean_deletes_a_kept_branch_once_it_landed_and_leaves_one_that_did_not() {
-    let mut w = world(10);
+    let mut w = world();
     let forge = with_origin(&w);
     let mut tasks = Vec::new();
     for slug in ["sand", "clay"] {
@@ -514,7 +512,7 @@ fn clean_deletes_a_kept_branch_once_it_landed_and_leaves_one_that_did_not() {
 
 #[test]
 fn a_close_from_outside_waits_for_the_finisher_that_holds_the_claim() {
-    let mut w = world(10);
+    let mut w = world();
     let (task, _) = spawn_task(&mut w, "sand", false, false);
     let folder = w.home.root().join("closing");
     std::fs::create_dir_all(&folder).unwrap();
@@ -544,7 +542,7 @@ fn a_close_from_outside_waits_for_the_finisher_that_holds_the_claim() {
 
 #[test]
 fn close_also_deletes_the_empty_branch_a_worker_renamed_to() {
-    let mut w = world(10);
+    let mut w = world();
     let (task, _) = spawn_task(&mut w, "sand", false, false);
     let worktree = w.dir.path().join("demo-sand");
     git(&worktree, &["checkout", "-q", "-b", "portal-pistons"]);
@@ -560,7 +558,7 @@ fn close_also_deletes_the_empty_branch_a_worker_renamed_to() {
 
 #[test]
 fn helper_worktrees_are_made_beside_the_task_and_removed_with_it() {
-    let mut w = world(10);
+    let mut w = world();
     let (task, _) = spawn_task(&mut w, "sand", false, false);
     let env = env!(w);
     let made = add_helper(&mut w.store, &env, &task, "sand-part").unwrap();
@@ -606,7 +604,7 @@ fn helper_worktrees_are_made_beside_the_task_and_removed_with_it() {
 
 #[test]
 fn a_worktree_the_worker_made_with_a_new_branch_goes_and_leaves_its_branch_at_close() {
-    let mut w = world(10);
+    let mut w = world();
     let (task, _) = spawn_task(&mut w, "sand", false, false);
     let dir = w.dir.path().join("demo-by-hand");
     git(
@@ -636,7 +634,7 @@ fn a_worktree_the_worker_made_with_a_new_branch_goes_and_leaves_its_branch_at_cl
 
 #[test]
 fn a_detached_worktree_the_worker_made_leaves_every_branch_alone_at_close() {
-    let mut w = world(10);
+    let mut w = world();
     let (task, _) = spawn_task(&mut w, "sand", false, false);
     let dir = w.dir.path().join("demo-probe");
     git(&w.main, &["branch", "bystander"]);
@@ -657,7 +655,7 @@ fn a_detached_worktree_the_worker_made_leaves_every_branch_alone_at_close() {
 
 #[test]
 fn a_self_made_worktree_with_work_stays_at_close() {
-    let mut w = world(10);
+    let mut w = world();
     let (task, _) = spawn_task(&mut w, "sand", false, false);
     let dir = w.dir.path().join("demo-busy");
     git(
@@ -677,7 +675,7 @@ fn a_self_made_worktree_with_work_stays_at_close() {
 
 #[test]
 fn a_helper_worktree_with_work_stays_and_never_holds_up_the_close() {
-    let mut w = world(10);
+    let mut w = world();
     let (task, _) = spawn_task(&mut w, "sand", false, false);
     let env = env!(w);
     add_helper(&mut w.store, &env, &task, "sand-part").unwrap();
@@ -696,7 +694,7 @@ fn a_helper_worktree_with_work_stays_and_never_holds_up_the_close() {
 
 #[test]
 fn spawn_reuses_a_leftover_empty_branch_but_not_one_with_work() {
-    let mut w = world(10);
+    let mut w = world();
     git(&w.main, &["branch", "sand"]);
     git(&w.main, &["commit", "-q", "--allow-empty", "-m", "later"]);
     let (task, _) = spawn_task(&mut w, "sand", false, false);
@@ -739,7 +737,7 @@ fn spawn_reuses_a_leftover_empty_branch_but_not_one_with_work() {
 
 #[test]
 fn closing_one_of_two_panes_keeps_the_workspace() {
-    let mut w = world(10);
+    let mut w = world();
     let (first, _) = spawn_task(&mut w, "one", false, false);
     spawn_task(&mut w, "two", false, false);
     let env = env!(w);
@@ -757,7 +755,7 @@ fn closing_one_of_two_panes_keeps_the_workspace() {
 
 #[test]
 fn a_dirty_worktree_keeps_the_task_closing_until_its_failures_are_cleared() {
-    let mut w = world(10);
+    let mut w = world();
     let (task, _) = spawn_task(&mut w, "sand", false, false);
     let worktree = w.dir.path().join("demo-sand");
     std::fs::write(worktree.join("work.txt"), "unsaved").unwrap();
@@ -806,7 +804,7 @@ fn a_dirty_worktree_keeps_the_task_closing_until_its_failures_are_cleared() {
 
 #[test]
 fn a_transient_removal_failure_backs_off_through_close() {
-    let mut w = world(10);
+    let mut w = world();
     let (task, _) = spawn_task(&mut w, "sand", false, false);
     let worktree = w.dir.path().join("demo-sand");
     w.store
@@ -835,7 +833,7 @@ fn a_transient_removal_failure_backs_off_through_close() {
 
 #[test]
 fn a_remove_command_that_says_not_a_working_tree_is_not_retried_as_a_refusal() {
-    let mut w = world_removing(10, "echo fatal: x is not a working tree >&2; exit 1");
+    let mut w = world_removing("echo fatal: x is not a working tree >&2; exit 1");
     let (task, _) = spawn_task(&mut w, "sand", false, false);
     let worktree = w.dir.path().join("demo-sand");
     let env = env!(w);
@@ -856,7 +854,7 @@ fn a_remove_command_that_says_not_a_working_tree_is_not_retried_as_a_refusal() {
 
 #[test]
 fn an_empty_folder_git_no_longer_counts_as_a_worktree_closes() {
-    let mut w = world(10);
+    let mut w = world();
     let (task, _) = spawn_task(&mut w, "stale", false, false);
     let worktree = w.dir.path().join("demo-stale");
     git(
@@ -872,7 +870,7 @@ fn an_empty_folder_git_no_longer_counts_as_a_worktree_closes() {
 
 #[test]
 fn a_stray_folder_with_files_is_refused_and_kept() {
-    let mut w = world(10);
+    let mut w = world();
     let (task, _) = spawn_task(&mut w, "stray", false, false);
     let worktree = w.dir.path().join("demo-stray");
     git(
@@ -895,15 +893,19 @@ fn a_stray_folder_with_files_is_refused_and_kept() {
 
 #[test]
 fn closing_a_queued_task_closes_it_at_once_and_the_queue_moves() {
-    let mut w = world(1);
-    let (running, _) = spawn_task(&mut w, "one", false, false);
-    let (queued, _) = spawn_task(&mut w, "two", false, false);
+    let mut w = world();
+    let (running, _) = spawn_task(&mut w, "one", true, false);
+    let (queued, _) = spawn_task(&mut w, "two", true, false);
     assert_eq!(queued.state, TaskState::Queued, "waits");
     let env = env!(w);
     let report = close(&mut w.store, &env, queued.id, None).unwrap();
     assert_eq!(report.state, TaskState::Closed, "queued closes at once");
-    let (third, _) = spawn_task(&mut w, "three", false, false);
-    assert_eq!(third.state, TaskState::Queued, "still one slot");
+    let (third, _) = spawn_task(&mut w, "three", true, false);
+    assert_eq!(
+        third.state,
+        TaskState::Queued,
+        "the main checkout is still taken"
+    );
     let env = env!(w);
     close(&mut w.store, &env, running.id, None).unwrap();
     let pumped = pump(&mut w.store, &env, &headwork_adapters::git::FakeGit::new()).unwrap();
@@ -923,11 +925,11 @@ fn closing_a_queued_task_closes_it_at_once_and_the_queue_moves() {
 
 #[test]
 fn queue_order_puts_named_tasks_first() {
-    let mut w = world(1);
-    spawn_task(&mut w, "one", false, false);
-    let (a, _) = spawn_task(&mut w, "a", false, false);
-    let (b, _) = spawn_task(&mut w, "b", false, false);
-    let (c, _) = spawn_task(&mut w, "c", false, false);
+    let mut w = world();
+    spawn_task(&mut w, "one", true, false);
+    let (a, _) = spawn_task(&mut w, "a", true, false);
+    let (b, _) = spawn_task(&mut w, "b", true, false);
+    let (c, _) = spawn_task(&mut w, "c", true, false);
     assert_eq!(
         w.store.queued().unwrap(),
         [a.id, b.id, c.id],
@@ -1035,7 +1037,7 @@ fn import_world(w: &World) -> Imported {
 
 #[test]
 fn import_adopts_labelled_agents_and_restored_panes() {
-    let mut w = world(10);
+    let mut w = world();
     let Imported {
         claude_dir,
         briefs,
@@ -1159,7 +1161,7 @@ fn sleeper() -> std::process::Child {
 
 #[test]
 fn a_self_close_of_a_session_from_before_hot_reload_starts_a_backup_finisher() {
-    let mut w = world(10);
+    let mut w = world();
     let mut launchers = Vec::new();
     for (slug, recorded) in [("old", false), ("new", true)] {
         let (task, _) = spawn_task(&mut w, slug, false, false);
@@ -1228,7 +1230,7 @@ fn short_lived(seconds: u32) -> std::process::Child {
 #[test]
 fn close_types_exit_and_kills_only_a_claude_that_stays() {
     for (slug, stays) in [("stays", true), ("leaves", false)] {
-        let mut w = world_graced(10, "builtin", "", if stays { 2 } else { 20 });
+        let mut w = world_graced("builtin", "", if stays { 2 } else { 20 });
         let (task, _) = spawn_task(&mut w, slug, false, false);
         let session = w.store.session_of(task.id).unwrap().unwrap();
         let surface = session.host_surface.clone().unwrap();
@@ -1279,7 +1281,7 @@ fn close_types_exit_and_kills_only_a_claude_that_stays() {
 
 #[test]
 fn close_types_nothing_into_a_pane_whose_claude_is_already_gone() {
-    let mut w = world(10);
+    let mut w = world();
     let (task, _) = spawn_task(&mut w, "gone", false, false);
     let session = w.store.session_of(task.id).unwrap().unwrap();
     let mut launcher = short_lived(4);
@@ -1347,7 +1349,7 @@ fn assert_left_alone(w: &World, job: i64, other: &mut std::process::Child) {
 
 #[test]
 fn a_job_whose_pid_another_program_took_is_never_stopped() {
-    let mut w = world(10);
+    let mut w = world();
     let (task, _) = spawn_task(&mut w, "sand", false, false);
     let mut other = sleeper();
     let job = stale_job(&mut w, &task, other.id(), ParkPolicy::Checkpoint);
@@ -1362,7 +1364,7 @@ fn a_job_whose_pid_another_program_took_is_never_stopped() {
 
 #[test]
 fn refreshing_the_jobs_marks_a_taken_over_pid_over() {
-    let mut w = world(10);
+    let mut w = world();
     let (task, _) = spawn_task(&mut w, "sand", false, false);
     let mut other = sleeper();
     let job = stale_job(&mut w, &task, other.id(), ParkPolicy::Checkpoint);
@@ -1373,7 +1375,7 @@ fn refreshing_the_jobs_marks_a_taken_over_pid_over() {
 
 #[test]
 fn closing_a_task_leaves_a_program_that_took_its_job_pid() {
-    let mut w = world(10);
+    let mut w = world();
     let (task, _) = spawn_task(&mut w, "sand", false, false);
     let mut other = sleeper();
     let job = stale_job(&mut w, &task, other.id(), ParkPolicy::Rerun);
@@ -1384,7 +1386,7 @@ fn closing_a_task_leaves_a_program_that_took_its_job_pid() {
 
 #[test]
 fn a_job_from_before_identities_under_an_unrelated_program_is_left_alone() {
-    let mut w = world(10);
+    let mut w = world();
     let (task, _) = spawn_task(&mut w, "sand", false, false);
     let mut other = sleeper();
     let argv = vec!["bash".to_owned(), "scripts/rl-run.sh".to_owned()];
@@ -1416,7 +1418,7 @@ fn a_job_from_before_identities_under_an_unrelated_program_is_left_alone() {
 
 #[test]
 fn forgetting_a_job_touches_no_process() {
-    let mut w = world(10);
+    let mut w = world();
     let (task, _) = spawn_task(&mut w, "sand", false, false);
     let mut other = sleeper();
     let argv = vec!["ping".to_owned()];
@@ -1484,7 +1486,7 @@ fn merged_pr(state: headwork_adapters::git::PrState) -> headwork_adapters::git::
 fn force_finishes_a_stuck_close_by_keeping_the_refused_worktree() {
     use headwork::ops::close::close_forced;
     use headwork_adapters::git::{FakeGit, PrState};
-    let mut w = world_removing(10, "echo not merged into master >&2; exit 1");
+    let mut w = world_removing("echo not merged into master >&2; exit 1");
     let (task, _) = spawn_task(&mut w, "worked", false, false);
     let dir = w.dir.path().join("demo-worked");
     git(&dir, &["commit", "-q", "--allow-empty", "-m", "work"]);
@@ -1523,7 +1525,7 @@ fn force_finishes_a_stuck_close_by_keeping_the_refused_worktree() {
 fn force_is_refused_while_a_job_runs_or_for_a_worker() {
     use headwork::ops::close::close_forced;
     use headwork_adapters::git::{FakeGit, PrState};
-    let mut w = world_removing(10, "echo not merged into master >&2; exit 1");
+    let mut w = world_removing("echo not merged into master >&2; exit 1");
     let (task, _) = spawn_task(&mut w, "worked", false, false);
     let dir = w.dir.path().join("demo-worked");
     git(&dir, &["commit", "-q", "--allow-empty", "-m", "work"]);
@@ -1593,7 +1595,7 @@ fn record_reused(store: &mut Store, session: &str, launcher: u32, claude: u32) {
 
 #[test]
 fn close_leaves_programs_that_took_a_sessions_pids_over_alone() {
-    let mut w = world(10);
+    let mut w = world();
     let (task, _) = spawn_task(&mut w, "reused", false, false);
     let session = w.store.session_of(task.id).unwrap().unwrap();
     let (mut launcher, mut claude) = (sleeper(), sleeper());
@@ -1624,7 +1626,7 @@ fn close_leaves_programs_that_took_a_sessions_pids_over_alone() {
 
 #[test]
 fn close_logs_the_tasks_token_total() {
-    let mut w = world(10);
+    let mut w = world();
     let (task, _) = spawn_task(&mut w, "sand", false, false);
     let session = w.store.session_of(task.id).unwrap().unwrap().id;
     let folder = w.dir.path().join(".claude/projects/S--demo");
@@ -1707,7 +1709,7 @@ fn own_ladder() -> Vec<&'static str> {
 
 #[test]
 fn the_exit_ladder_types_each_modes_steps_and_ends_on_ctrl_c_twice() {
-    let w = world(10);
+    let w = world();
     let env = env!(w);
     let host = &w.host;
     let stays = exit_target("surf-outside", || false);
@@ -1755,7 +1757,7 @@ fn the_exit_ladder_types_each_modes_steps_and_ends_on_ctrl_c_twice() {
 
 #[test]
 fn the_exit_ladder_asks_several_sessions_in_one_pass_and_stops_for_those_that_left() {
-    let w = world(10);
+    let w = world();
     let env = env!(w);
     let host = &w.host;
     let quick = exit_target("surf-quick", || {
@@ -1795,7 +1797,7 @@ fn the_exit_ladder_asks_several_sessions_in_one_pass_and_stops_for_those_that_le
 
 #[test]
 fn a_grace_of_zero_asks_nothing() {
-    let mut w = world(10);
+    let mut w = world();
     w.config.watch.exit_grace_s = 0;
     let env = env!(w);
     let outcome = ask(
@@ -1817,7 +1819,7 @@ fn harmless_exe() -> PathBuf {
 
 #[test]
 fn a_self_close_from_the_cli_hands_the_exit_to_a_detached_closer() {
-    let mut w = world(10);
+    let mut w = world();
     let (task, _) = spawn_task(&mut w, "self", false, false);
     let session = w.store.session_of(task.id).unwrap().unwrap();
     let surface = session.host_surface.clone().unwrap();
@@ -1882,7 +1884,7 @@ fn dead_pid() -> u32 {
 
 #[test]
 fn the_detached_closer_climbs_the_own_ladder_and_ends_claude_only_after_it() {
-    let mut w = world(10);
+    let mut w = world();
     let (task, _) = spawn_task(&mut w, "stay", false, false);
     let session = w.store.session_of(task.id).unwrap().unwrap();
     let surface = session.host_surface.clone().unwrap();
@@ -1917,7 +1919,7 @@ fn the_detached_closer_climbs_the_own_ladder_and_ends_claude_only_after_it() {
 
 #[test]
 fn a_closer_that_does_not_start_ends_claude_at_once_and_leaves_the_close_to_the_launcher() {
-    let mut w = world(10);
+    let mut w = world();
     let (task, _) = spawn_task(&mut w, "nocloser", false, false);
     let session = w.store.session_of(task.id).unwrap().unwrap();
     let surface = session.host_surface.clone().unwrap();

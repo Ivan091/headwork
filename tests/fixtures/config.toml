@@ -1,9 +1,7 @@
 [machine]
 host = "wmux"
-max_workers = 10
 remote_control = true
 push = "claude"
-notify_ntfy = ""
 rules_dir = "~/.headwork/rules"
 
 [watch]
@@ -59,7 +57,6 @@ worktree_remove = "builtin"
 worktree_path = "~/work/service-wt/{slug}"
 deliver = "pr"
 merge = "human"
-max_workers = 3
 allowed_repos = ["acme/service"]
 remote_control = false
 push = "none"

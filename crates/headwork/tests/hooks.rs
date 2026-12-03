@@ -2773,7 +2773,7 @@ fn extra_writable_paths_follow_the_project_the_kind_and_the_brief() {
     );
 }
 
-const LEADS: &str = "\n[leads]\nenabled = true\nmax_parts = 1\n";
+const LEADS: &str = "\n[leads]\nenabled = true\n";
 
 impl World {
     fn part(&mut self, part: &str) -> Task {
@@ -3402,7 +3402,7 @@ fn dropping_a_lead_drops_and_closes_its_parts_first() {
     let mut w = world(LEADS, false);
     w.start();
     let running = w.part("review");
-    let waiting = w.part("render");
+    let second = w.part("render");
     let env = Env {
         home: &w.home,
         config: &w.config,
@@ -3420,8 +3420,11 @@ fn dropping_a_lead_drops_and_closes_its_parts_first() {
         "the first part starts: {pumped:?}"
     );
     assert!(
-        matches!(&pumped[1].outcome, headwork::ops::spawn::Outcome::Waiting { reason } if reason.contains("max_parts")),
-        "the second waits for max_parts = 1: {pumped:?}"
+        matches!(
+            pumped[1].outcome,
+            headwork::ops::spawn::Outcome::Started { .. }
+        ),
+        "the second part starts too: {pumped:?}"
     );
     let (is_error, text) = w.tool(
         orchestrator_identity(),
@@ -3431,7 +3434,7 @@ fn dropping_a_lead_drops_and_closes_its_parts_first() {
     assert!(!is_error, "{text}");
     for (id, what) in [
         (running.id, "running part"),
-        (waiting.id, "waiting part"),
+        (second.id, "second part"),
         (w.task.id, "lead"),
     ] {
         assert_eq!(w.store.task(id).unwrap().state, TaskState::Closed, "{what}");
@@ -3510,10 +3513,9 @@ fn part_spawn_names_the_part_after_its_lead_in_the_leads_project() {
     assert!(!is_error, "{text}");
     assert_eq!(
         part_named(&w, "sand-render").state,
-        TaskState::Queued,
-        "an already prefixed slug is kept, and the second part waits for max_parts = 1"
+        TaskState::Spawning,
+        "an already prefixed slug is kept, and the second part starts too"
     );
-    assert!(text.contains("max_parts"), "{text}");
     let (is_error, text) = part_spawn(
         &mut w,
         &json!({ "slug": "port", "brief": "Port it.", "project": "other" }),
@@ -3523,10 +3525,7 @@ fn part_spawn_names_the_part_after_its_lead_in_the_leads_project() {
 
 #[test]
 fn a_part_of_a_worktree_lead_carries_no_user_only_command() {
-    let mut w = world(
-        "enforce = true\n[leads]\nenabled = true\nmax_parts = 2\n",
-        false,
-    );
+    let mut w = world("enforce = true\n[leads]\nenabled = true\n", false);
     w.start();
     answer_allow(
         &mut w,
@@ -4211,63 +4210,6 @@ fn the_tick_frees_the_slot_once_the_shell_ends() {
     );
 }
 
-#[test]
-fn a_freed_slot_runs_the_queue_when_a_task_waits() {
-    let mut w = world_in("", "max_workers = 1", false);
-    w.start();
-    let brief = w.dir.path().join("brief.md");
-    let request = SpawnRequest {
-        base: None,
-        request: TaskRequest {
-            project: ProjectName::new("demo").unwrap(),
-            slug: Slug::new("next").unwrap(),
-            kind: "task".to_owned(),
-            model: Some(Model::Haiku),
-            effort: None,
-            in_main: false,
-            keep: false,
-            close: CloseMode::Confirm,
-            review: None,
-            decision: None,
-            merge: MergeMode::Ask,
-        },
-        brief: &brief,
-        depends_on: None,
-        permission_mode: PermissionMode::Auto,
-        allow_ask: &[],
-        epic: None,
-    };
-    let env = Env {
-        home: &w.home,
-        config: &w.config,
-        host: &w.host,
-        exe: Path::new(EXE),
-        actor: Actor::User,
-    };
-    let (next, _) = spawn(&mut w.store, &env, &request).unwrap();
-    assert_eq!(
-        w.store.task(next.id).unwrap().state,
-        TaskState::Queued,
-        "the project is full"
-    );
-    assert_eq!(ask_and_board(&mut w), (0, 1), "waiting");
-    assert_eq!(w.slots.pumps(), 1, "the queue runs");
-    let env = Env {
-        home: &w.home,
-        config: &w.config,
-        host: &w.host,
-        exe: Path::new(EXE),
-        actor: Actor::User,
-    };
-    let started = headwork::ops::spawn::pump(&mut w.store, &env, &FakeGit::new()).unwrap();
-    assert_eq!(started.len(), 1, "one queued task tried");
-    assert_eq!(
-        w.store.task(next.id).unwrap().state,
-        TaskState::Spawning,
-        "it takes the freed slot"
-    );
-}
-
 fn response(id: &str, input: u64) -> String {
     json!({
         "type": "assistant",
@@ -4372,7 +4314,8 @@ fn a_helper_claude_gets_a_session_id_and_counts_under_the_task() {
     assert_eq!(helpers, 1, "a resumed claude keeps its own session");
 }
 
-const REVIEWS: &str = "\n[leads]\nenabled = true\nmax_parts = 1\n\n[reviews]\nenabled = true\nlead_model = \"haiku\"\n";
+const REVIEWS: &str =
+    "\n[leads]\nenabled = true\n\n[reviews]\nenabled = true\nlead_model = \"haiku\"\n";
 
 #[test]
 fn the_user_s_review_command_in_a_lead_s_tab_requests_a_review() {
@@ -4454,7 +4397,7 @@ fn a_review_command_from_another_session_or_with_reviews_off_does_nothing() {
 fn review_start_needs_the_user_s_request_and_a_clean_tree_then_starts_the_reviewer_lead() {
     let mut w = world(
         "push_window_secs = 0
-stop_presence_secs = 0\n[leads]\nenabled = true\nmax_parts = 1\n\n[reviews]\nenabled = true\nlead_model = \"haiku\"\n",
+stop_presence_secs = 0\n[leads]\nenabled = true\n\n[reviews]\nenabled = true\nlead_model = \"haiku\"\n",
         false,
     );
     w.start();
@@ -4607,7 +4550,6 @@ fn node_done(node: &str, extra: &Value) -> Value {
 const REVIEWS_TWO_AT_ONCE: &str = "
 [leads]
 enabled = true
-max_parts = 1
 
 [reviews]
 enabled = true
@@ -7467,7 +7409,6 @@ fn review_base_of_an_epic_task(integration: bool) -> (String, String, String) {
 stop_presence_secs = 0
 [leads]
 enabled = true
-max_parts = 1
 
 [reviews]
 enabled = true

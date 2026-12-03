@@ -281,7 +281,7 @@ fn migration_0020_seeds_agents_from_the_usage_rows_already_read() {
 /// A lead with a part, the orchestrator, a message, a report with a pull request, an ask and a subagent.
 fn populate(store: &mut Store, config: &Config) -> (Task, Task) {
     let lead = task(store, config, "big", TaskShape::Lead);
-    store.start_task(config, lead.id, Actor::Tick).unwrap();
+    store.start_task(lead.id, Actor::Tick).unwrap();
     store
         .transition(
             lead.id,

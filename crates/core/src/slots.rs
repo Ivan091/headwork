@@ -1,11 +1,8 @@
 //! When a worker session gives up its slot: it waits on the user and runs nothing else.
 //!
 //! A session that waits in a dialog (an `AskUserQuestion`, a permission prompt, a lead's `Close` question) and runs no
-//! background shell, job, background subagent or part does no work, so it stops counting against `[machine]
-//! max_workers` and a queued task may start in its place. All sessions together, waiting ones included, stay within
-//! `max_workers` plus `[machine] idle_overflow`; past that, a waiting session keeps its slot. When the user answers, the
-//! session counts again at once, even over the cap, and the queue starts nothing until the count is back under it
-//! (`docs/decisions.md`, 2026-11-22, waiting sessions free their slot).
+//! background shell, job, background subagent or part does no work, so it stops counting as a working session on the
+//! board (`docs/decisions.md`, 2026-11-22, waiting sessions free their slot).
 
 use std::collections::HashSet;
 
@@ -90,15 +87,6 @@ pub fn claude_of(procs: &[Proc], own: u32) -> Option<u32> {
         at = process.parent;
     }
     None
-}
-
-/// Whether a queued task may take a slot: fewer than `max_workers` sessions work, and all sessions, waiting ones too,
-/// are fewer than `max_workers` plus `idle_overflow`.
-#[must_use]
-pub const fn has_room(working: u32, waiting: u32, max_workers: u32, idle_overflow: u32) -> bool {
-    let open = working.saturating_add(waiting);
-    let limit = max_workers.saturating_add(idle_overflow);
-    working < max_workers && open < limit
 }
 
 #[cfg(test)]
@@ -188,18 +176,5 @@ mod tests {
             "claude itself has none above it"
         );
         assert_eq!(claude_of(&procs, 99), None, "an unknown process has none");
-    }
-
-    #[test]
-    fn room_counts_working_under_the_cap_and_all_under_the_overflow() {
-        assert!(has_room(7, 0, 8, 4), "a free slot");
-        assert!(!has_room(8, 0, 8, 4), "every slot works");
-        assert!(has_room(5, 6, 8, 4), "waiting sessions gave up their slots");
-        assert!(!has_room(5, 7, 8, 4), "the overflow is full");
-        assert!(
-            !has_room(5, 3, 8, 0),
-            "no overflow: waiting sessions keep their slots"
-        );
-        assert!(!has_room(9, 0, 8, 4), "answered sessions run over the cap");
     }
 }

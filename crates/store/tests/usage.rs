@@ -176,7 +176,7 @@ fn inserts_are_idempotent_and_marks_kept() {
 fn roles_come_from_the_session_and_task_shape() {
     let (mut store, config) = store();
     let lead = task(&mut store, &config, "big", TaskShape::Lead);
-    store.start_task(&config, lead.id, Actor::Tick).unwrap();
+    store.start_task(lead.id, Actor::Tick).unwrap();
     store
         .transition(
             lead.id,
@@ -332,7 +332,7 @@ fn unmanaged_rows_are_one_line_unless_asked_and_retagged_once_known() {
 fn a_leads_tokens_roll_up_its_parts() {
     let (mut store, config) = store();
     let lead = task(&mut store, &config, "big", TaskShape::Lead);
-    store.start_task(&config, lead.id, Actor::Tick).unwrap();
+    store.start_task(lead.id, Actor::Tick).unwrap();
     store
         .transition(
             lead.id,

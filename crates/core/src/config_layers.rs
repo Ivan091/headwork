@@ -28,6 +28,8 @@ pub const MACHINE_ONLY: &[&str] = &[
 ];
 
 /// Key patterns only the local file may set. An empty string value is refused too: the key must not appear at all.
+///
+/// `machine.notify_ntfy` is a retired key, but a tracked layer may still not hold a topic URL.
 pub const SECRET_KEYS: &[&str] = &["machine.notify_ntfy"];
 
 const UNSET: &str = "unset";
@@ -1049,7 +1051,6 @@ deliver = "scripts/ship.sh"
         let machine = r#"
 [machine]
 host = "wmux"
-max_workers = 10
 rules_dir = "~/.headwork/rules"
 
 [watch]

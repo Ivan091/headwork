@@ -4,8 +4,8 @@ use headwork_core::lifecycle::{Dependency, FableGate, SlotClaim, StartFacts, dro
 use headwork_core::review::Level;
 use headwork_core::{
     Actor, AskKind, AskState, CloseMode, Config, DecidedBy, Effort, MachineMode, MergeMode,
-    PartSlots, PermissionMode, ProjectConfig, ProjectName, Refusal, Role, SessionState, Slug, Step,
-    TaskName, TaskRequest, TaskShape, TaskState, Trigger, admit, apply,
+    PermissionMode, ProjectConfig, ProjectName, Refusal, Role, SessionState, Slug, Step, TaskName,
+    TaskRequest, TaskShape, TaskState, Trigger, admit, apply,
 };
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
 
@@ -335,8 +335,6 @@ pub(crate) fn upsert_project(
 }
 
 struct LiveTask {
-    id: i64,
-    parent_id: Option<i64>,
     project: String,
     kind: String,
     state: TaskState,
@@ -365,7 +363,7 @@ impl LiveTask {
 fn live_tasks(conn: &Connection) -> Result<Vec<LiveTask>, StoreError> {
     let mut statement = conn.prepare(
         &format!(
-            "SELECT t.id, t.parent_id, t.project, t.kind, t.state, t.in_main,
+            "SELECT t.project, t.kind, t.state, t.in_main,
                     COALESCE((SELECT s.state IN ('ended', 'gone') FROM sessions s WHERE s.task_id = t.id
                               ORDER BY s.started_at DESC, s.rowid DESC LIMIT 1), 1),
                     COALESCE((SELECT s.waiting_since IS NOT NULL AND EXISTS (SELECT 1 FROM asks a
@@ -382,30 +380,25 @@ fn live_tasks(conn: &Connection) -> Result<Vec<LiveTask>, StoreError> {
     let rows = statement
         .query_map([], |row| {
             Ok((
-                (row.get(0)?, row.get(1)?),
+                row.get::<_, String>(0)?,
+                row.get(1)?,
                 row.get::<_, String>(2)?,
                 row.get(3)?,
-                row.get::<_, String>(4)?,
-                row.get(5)?,
-                (row.get(6)?, row.get(7)?),
+                (row.get(4)?, row.get(5)?),
             ))
         })?
         .collect::<Result<Vec<_>, _>>()?;
     rows.into_iter()
-        .map(
-            |((id, parent_id), project, kind, state, in_main, (session_over, waiting))| {
-                Ok(LiveTask {
-                    id,
-                    parent_id,
-                    project,
-                    kind,
-                    state: state.parse()?,
-                    in_main,
-                    session_over,
-                    waiting,
-                })
-            },
-        )
+        .map(|(project, kind, state, in_main, (session_over, waiting))| {
+            Ok(LiveTask {
+                project,
+                kind,
+                state: state.parse()?,
+                in_main,
+                session_over,
+                waiting,
+            })
+        })
         .collect()
 }
 
@@ -715,13 +708,8 @@ impl Store {
     /// # Errors
     ///
     /// Returns [`StoreError::Refused`] when the guard refuses, or a read or write error.
-    pub fn start_task(
-        &mut self,
-        config: &Config,
-        id: TaskId,
-        actor: Actor,
-    ) -> Result<Step, StoreError> {
-        let facts = self.start_facts(config, id)?;
+    pub fn start_task(&mut self, id: TaskId, actor: Actor) -> Result<Step, StoreError> {
+        let facts = self.start_facts(id)?;
         let trigger = Trigger::Start(facts);
         let tx = self.conn.transaction()?;
         match apply_in(&tx, id, &trigger, actor)? {
@@ -747,35 +735,22 @@ impl Store {
     /// # Errors
     ///
     /// Returns a read error.
-    pub fn slot_refusal(&self, config: &Config, id: TaskId) -> Result<Option<Refusal>, StoreError> {
+    pub fn slot_refusal(&self, id: TaskId) -> Result<Option<Refusal>, StoreError> {
         Ok(
-            headwork_core::lifecycle::check_start(&self.start_facts(config, id)?)
+            headwork_core::lifecycle::check_start(&self.start_facts(id)?)
                 .err()
                 .filter(Refusal::is_room),
         )
     }
 
-    fn start_facts(&self, config: &Config, id: TaskId) -> Result<StartFacts, StoreError> {
+    fn start_facts(&self, id: TaskId) -> Result<StartFacts, StoreError> {
         let task = load_task(&self.conn, id)?;
         let live = live_tasks(&self.conn)?;
         let slots = live.iter().filter(|other| other.holds_slot());
-        let working = live.iter().filter(|other| other.works());
         let project = task.project().as_str();
-        let project_config = config.project(task.project());
         let slot = SlotClaim::for_task(&task.kind, task.shape);
         Ok(StartFacts {
             slot,
-            live_workers: count(working.clone().count())?,
-            waiting_workers: count(live.iter().filter(|other| other.waits()).count())?,
-            max_workers: config.machine.max_workers.map(std::num::NonZeroU32::get),
-            idle_overflow: config
-                .machine
-                .idle_overflow
-                .unwrap_or(headwork_core::config::DEFAULT_IDLE_OVERFLOW),
-            project_live: count(working.filter(|other| other.project == project).count())?,
-            project_cap: project_config
-                .and_then(|p| p.max_workers)
-                .map(std::num::NonZeroU32::get),
             main_only_kind_busy: task.in_main
                 && slots
                     .filter(|other| {
@@ -783,21 +758,6 @@ impl Store {
                     })
                     .count()
                     > 0,
-            part_slots: match (task.shape, config.leads.max_parts) {
-                (TaskShape::Part { parent }, Some(max_parts)) => Some(PartSlots {
-                    live: count(
-                        live.iter()
-                            .filter(|other| {
-                                other.parent_id == Some(parent.0)
-                                    && other.id != id.0
-                                    && other.holds_slot()
-                            })
-                            .count(),
-                    )?,
-                    max_parts: max_parts.get(),
-                }),
-                _ => None,
-            },
             dependency: self.dependency(task.depends_on)?,
             fable: self.fable_gate(&task)?,
             machine: machine_mode(&self.conn)?,

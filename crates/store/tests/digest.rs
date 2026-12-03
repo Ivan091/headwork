@@ -54,7 +54,7 @@ fn task(store: &mut Store, config: &Config, slug: &str) -> Task {
 
 fn in_review(store: &mut Store, config: &Config, slug: &str) -> Task {
     let task = task(store, config, slug);
-    store.start_task(config, task.id, Actor::Tick).unwrap();
+    store.start_task(task.id, Actor::Tick).unwrap();
     for trigger in [
         Trigger::SessionStarted(SessionFacts {
             session_matches: true,

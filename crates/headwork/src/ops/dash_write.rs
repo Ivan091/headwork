@@ -1846,10 +1846,9 @@ mod tests {
         })
         .context("spawning");
         assert_eq!(failure_status(&host), 500, "host");
-        let config = anyhow::Error::from(ConfigError::TodoConflict {
-            origin: "config.toml".to_owned(),
-            key: "file".to_owned(),
-        })
+        let config = anyhow::Error::from(ConfigError::DefaultModelNotAllowed(
+            headwork_core::Model::Sonnet,
+        ))
         .context("loading");
         assert_eq!(failure_status(&config), 500, "config");
     }

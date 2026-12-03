@@ -128,8 +128,8 @@ pub(crate) fn pumped(pumped: &[Pumped]) -> String {
 /// The board as text without the gates line.
 #[cfg(test)]
 #[must_use]
-pub(crate) fn board(board: &Board, max_workers: Option<u32>, prices: &UsageConfig) -> String {
-    board_with(board, max_workers, prices, None, 0, &BTreeMap::new())
+pub(crate) fn board(board: &Board, prices: &UsageConfig) -> String {
+    board_with(board, prices, None, 0, &BTreeMap::new())
 }
 
 /// The board as text: a header line, the `Gates:` line when there is one, then each project with its tasks, sessions and
@@ -137,7 +137,6 @@ pub(crate) fn board(board: &Board, max_workers: Option<u32>, prices: &UsageConfi
 #[must_use]
 pub(crate) fn board_with(
     board: &Board,
-    max_workers: Option<u32>,
     prices: &UsageConfig,
     gates: Option<&str>,
     leftovers: usize,
@@ -157,10 +156,7 @@ pub(crate) fn board_with(
             board.waiting_workers
         )
     };
-    let slots = max_workers.map_or_else(
-        || format!("{} live", board.live_workers),
-        |max| format!("{} of {max} slots", board.live_workers),
-    );
+    let slots = format!("{} live", board.live_workers);
     let mut text = format!(
         "machine {} · {slots}{idle} · {asks} {} waiting\n",
         board.machine,
@@ -1376,13 +1372,11 @@ mod tests {
             .unwrap();
         let text = super::board(
             &store.board(false).unwrap(),
-            Some(10),
             &headwork_core::usage::UsageConfig::default(),
         );
         assert!(text.contains("opus   xhigh  "), "{text}");
         let uncapped = super::board(
             &store.board(false).unwrap(),
-            None,
             &headwork_core::usage::UsageConfig::default(),
         );
         assert!(uncapped.contains(" live"), "{uncapped}");
@@ -1437,7 +1431,6 @@ mod tests {
         shaped(&mut store, &config, "big-review", part);
         let text = super::board(
             &store.board(false).unwrap(),
-            Some(10),
             &headwork_core::usage::UsageConfig::default(),
         );
         let rows: Vec<&str> = text.lines().filter(|line| line.contains(" #")).collect();
@@ -1504,7 +1497,6 @@ mod tests {
         place("tabbed", None, Some(PlaceKind::Tab));
         let text = super::board(
             &store.board(false).unwrap(),
-            Some(10),
             &headwork_core::usage::UsageConfig::default(),
         );
         assert!(text.contains("surf-own in its own pane pane-1"), "{text}");
@@ -1545,7 +1537,6 @@ mod tests {
             .unwrap();
         let text = super::board(
             &store.board(false).unwrap(),
-            Some(10),
             &headwork_core::usage::UsageConfig::default(),
         );
         assert!(
@@ -1562,9 +1553,9 @@ mod tests {
         let board = store.board(false).unwrap();
         let stages = BTreeMap::from([(sand.id.0, "Working")]);
         let prices = headwork_core::usage::UsageConfig::default();
-        let text = super::board_with(&board, Some(10), &prices, None, 0, &stages);
+        let text = super::board_with(&board, &prices, None, 0, &stages);
         assert!(text.contains("[Working]"), "{text}");
-        let plain = super::board_with(&board, Some(10), &prices, None, 0, &BTreeMap::new());
+        let plain = super::board_with(&board, &prices, None, 0, &BTreeMap::new());
         assert!(!plain.contains("[Working]"), "{plain}");
     }
 
@@ -1604,7 +1595,6 @@ mod tests {
         let (store, _) = store();
         let text = super::board_with(
             &store.board(false).unwrap(),
-            Some(10),
             &headwork_core::usage::UsageConfig::default(),
             Some("Gates: cpu 0/3 \u{b7} gpu 0/2\n"),
             0,
@@ -1620,9 +1610,9 @@ mod tests {
         let (store, _) = store();
         let board = store.board(false).unwrap();
         let prices = headwork_core::usage::UsageConfig::default();
-        let quiet = super::board_with(&board, Some(10), &prices, None, 0, &BTreeMap::new());
+        let quiet = super::board_with(&board, &prices, None, 0, &BTreeMap::new());
         assert!(!quiet.contains("leftovers"), "{quiet}");
-        let loud = super::board_with(&board, Some(10), &prices, None, 3, &BTreeMap::new());
+        let loud = super::board_with(&board, &prices, None, 3, &BTreeMap::new());
         assert_eq!(
             loud.lines().nth(1),
             Some("Remote Control leftovers: 3 (headwork leftovers)"),
@@ -1678,7 +1668,6 @@ mod tests {
         let show = |store: &Store| {
             super::board(
                 &store.board(true).unwrap(),
-                Some(10),
                 &headwork_core::usage::UsageConfig::default(),
             )
         };
@@ -1717,13 +1706,12 @@ mod tests {
         store.open_ask(&ask, Actor::Hook).unwrap();
         let text = super::board(
             &store.board(false).unwrap(),
-            Some(10),
             &headwork_core::usage::UsageConfig::default(),
         );
         let lines: Vec<&str> = text.lines().collect();
         assert_eq!(
             lines.first().copied(),
-            Some("machine normal · 0 of 10 slots · 1 ask waiting"),
+            Some("machine normal · 0 live · 1 ask waiting"),
             "{text}"
         );
         assert!(text.contains("me-sim (S:/Code/me-sim/me-sim)"), "{text}");
@@ -1751,7 +1739,7 @@ mod tests {
                 .is_err(),
             "queued cannot park"
         );
-        store.start_task(&config, sand.id, Actor::Tick).unwrap();
+        store.start_task(sand.id, Actor::Tick).unwrap();
         let text = super::events(
             &store
                 .events(EventFilter {

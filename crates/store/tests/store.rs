@@ -442,36 +442,6 @@ fn a_closed_task_frees_its_name() {
 }
 
 #[test]
-fn start_reads_slots_from_the_store() {
-    let (mut store, config) = store();
-    let first = create(&mut store, &config, "work-service", "a");
-    for slug in ["b", "c"] {
-        let task = create(&mut store, &config, "work-service", slug);
-        store.start_task(&config, task.id, Actor::Tick).unwrap();
-    }
-    store.start_task(&config, first.id, Actor::Tick).unwrap();
-    let fourth = create(&mut store, &config, "work-service", "d");
-    let refused = store
-        .start_task(&config, fourth.id, Actor::Tick)
-        .unwrap_err();
-    assert!(
-        matches!(
-            refused,
-            StoreError::Refused {
-                refusal: Refusal::ProjectCapReached { cap: 3 },
-                ..
-            }
-        ),
-        "work-service caps at 3: {refused}"
-    );
-    let other = create(&mut store, &config, "me-sim", "e");
-    assert!(
-        store.start_task(&config, other.id, Actor::Tick).is_ok(),
-        "other projects still start"
-    );
-}
-
-#[test]
 fn main_only_kinds_run_one_at_a_time() {
     let (mut store, config) = store();
     let mut training = request("me-sim", "train-a", "car-training");
@@ -483,10 +453,8 @@ fn main_only_kinds_run_one_at_a_time() {
     let second = store
         .create_task(&config, &training, Actor::Orchestrator)
         .unwrap();
-    store.start_task(&config, first.id, Actor::Tick).unwrap();
-    let refused = store
-        .start_task(&config, second.id, Actor::Tick)
-        .unwrap_err();
+    store.start_task(first.id, Actor::Tick).unwrap();
+    let refused = store.start_task(second.id, Actor::Tick).unwrap_err();
     assert!(
         matches!(
             refused,
@@ -508,9 +476,7 @@ fn dependencies_wait_for_the_merge() {
     let scene = store
         .create_task(&config, &scene, Actor::Orchestrator)
         .unwrap();
-    let refused = store
-        .start_task(&config, scene.id, Actor::Tick)
-        .unwrap_err();
+    let refused = store.start_task(scene.id, Actor::Tick).unwrap_err();
     assert!(
         matches!(
             refused,
@@ -522,7 +488,7 @@ fn dependencies_wait_for_the_merge() {
         "{refused}"
     );
 
-    store.start_task(&config, engine.id, Actor::Tick).unwrap();
+    store.start_task(engine.id, Actor::Tick).unwrap();
     let merged = Trigger::Merged {
         source: MergeSource::GitHost,
         policy: MergePolicy::Deliver,
@@ -535,7 +501,7 @@ fn dependencies_wait_for_the_merge() {
         store.transition(engine.id, &trigger, Actor::Tick).unwrap();
     }
     assert!(
-        store.start_task(&config, scene.id, Actor::Tick).is_ok(),
+        store.start_task(scene.id, Actor::Tick).is_ok(),
         "starts after the merge"
     );
 }
@@ -558,7 +524,7 @@ fn fable_waits_for_the_users_approval() {
         "pending until put to the user"
     );
 
-    let refused = store.start_task(&config, task.id, Actor::Tick).unwrap_err();
+    let refused = store.start_task(task.id, Actor::Tick).unwrap_err();
     assert!(
         matches!(
             refused,
@@ -571,7 +537,7 @@ fn fable_waits_for_the_users_approval() {
     );
     store.answer_ask(ask, FABLE_ALLOW, Actor::Hook).unwrap();
     assert!(
-        store.start_task(&config, task.id, Actor::Tick).is_ok(),
+        store.start_task(task.id, Actor::Tick).is_ok(),
         "starts once allowed"
     );
 }
@@ -586,7 +552,7 @@ fn refusals_and_transitions_are_logged() {
             .is_err(),
         "queued cannot ask"
     );
-    store.start_task(&config, task.id, Actor::Tick).unwrap();
+    store.start_task(task.id, Actor::Tick).unwrap();
     let events = store
         .events(EventFilter {
             task: Some(task.id),
@@ -626,7 +592,7 @@ fn board_shows_sessions_asks_and_states() {
     let (mut store, config) = store();
     let task = create(&mut store, &config, "me-sim", "sand");
     create(&mut store, &config, "me-studio", "charts");
-    store.start_task(&config, task.id, Actor::Tick).unwrap();
+    store.start_task(task.id, Actor::Tick).unwrap();
     let session = NewSession {
         id: "0b6c1d2e-0000-4000-8000-000000000001".to_owned(),
         task_id: Some(task.id),
@@ -684,7 +650,7 @@ fn board_shows_sessions_asks_and_states() {
 fn a_closing_task_whose_session_ended_frees_its_slot() {
     let (mut store, config) = store();
     let task = create(&mut store, &config, "me-sim", "sand");
-    store.start_task(&config, task.id, Actor::Tick).unwrap();
+    store.start_task(task.id, Actor::Tick).unwrap();
     let session = NewSession {
         id: "0b6c1d2e-0000-4000-8000-0000000000f1".to_owned(),
         task_id: Some(task.id),
@@ -748,7 +714,7 @@ fn parking_blocks_new_tasks() {
 fn launcher_records_place_pids_exit_and_worktree() {
     let (mut store, config) = store();
     let task = create(&mut store, &config, "me-sim", "sand");
-    store.start_task(&config, task.id, Actor::Tick).unwrap();
+    store.start_task(task.id, Actor::Tick).unwrap();
     let id = "0b6c1d2e-0000-4000-8000-000000000002";
     let session = NewSession {
         id: id.to_owned(),
@@ -852,7 +818,7 @@ fn launcher_records_place_pids_exit_and_worktree() {
 fn an_ended_session_carries_its_tasks_folders() {
     let (mut store, config) = store();
     let task = create(&mut store, &config, "me-sim", "sand");
-    store.start_task(&config, task.id, Actor::Tick).unwrap();
+    store.start_task(task.id, Actor::Tick).unwrap();
     let id = "0b6c1d2e-0000-4000-8000-000000000003";
     let session = NewSession {
         id: id.to_owned(),
@@ -1502,7 +1468,7 @@ fn a_task_keeps_its_effort_and_none_shows_a_question_mark() {
 fn a_placed_session_records_its_pane_and_holds_its_surface_while_live() {
     let (mut store, config) = store();
     let task = create(&mut store, &config, "me-sim", "sand");
-    store.start_task(&config, task.id, Actor::Tick).unwrap();
+    store.start_task(task.id, Actor::Tick).unwrap();
     let id = "0b6c1d2e-0000-4000-8000-000000000003";
     let session = NewSession {
         id: id.to_owned(),
@@ -1600,41 +1566,6 @@ fn shaped(
     store.create_task(config, &new, Actor::Orchestrator)
 }
 
-fn config_with_leads(leads: &str) -> Config {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/config.toml");
-    let text = std::fs::read_to_string(path).unwrap();
-    Config::parse(
-        &format!(
-            "{text}
-[leads]
-enabled = true
-{leads}"
-        ),
-        "config.toml",
-    )
-    .unwrap()
-}
-
-fn lead_in(store: &mut Store, config: &Config, project: &str, slug: &str) -> Task {
-    let lead = shaped(store, config, project, slug, headwork_core::TaskShape::Lead).unwrap();
-    store.start_task(config, lead.id, Actor::Tick).unwrap();
-    store
-        .transition(lead.id, &Trigger::SessionStarted(LIVE), Actor::Hook)
-        .unwrap();
-    lead
-}
-
-fn part_in(store: &mut Store, config: &Config, project: &str, lead: &Task, slug: &str) -> Task {
-    shaped(
-        store,
-        config,
-        project,
-        slug,
-        headwork_core::TaskShape::Part { parent: lead.id },
-    )
-    .unwrap()
-}
-
 fn lead_with_parts(store: &mut Store, config: &Config, parts: &[&str]) -> (Task, Vec<Task>) {
     let lead = shaped(
         store,
@@ -1644,7 +1575,7 @@ fn lead_with_parts(store: &mut Store, config: &Config, parts: &[&str]) -> (Task,
         headwork_core::TaskShape::Lead,
     )
     .unwrap();
-    store.start_task(config, lead.id, Actor::Tick).unwrap();
+    store.start_task(lead.id, Actor::Tick).unwrap();
     store
         .transition(lead.id, &Trigger::SessionStarted(LIVE), Actor::Hook)
         .unwrap();
@@ -1776,38 +1707,6 @@ fn a_part_goes_only_under_a_live_lead_of_its_own_project() {
         matches!(error, StoreError::NotALead { .. }),
         "a dropped lead: {error}"
     );
-}
-
-#[test]
-fn a_part_beyond_max_parts_waits_and_starts_when_a_sibling_closes() {
-    let (mut store, _) = store();
-    let config = config_with_leads(
-        "max_parts = 2
-",
-    );
-    store.sync_projects(&config).unwrap();
-    let (_, parts) = lead_with_parts(&mut store, &config, &["a", "b", "c"]);
-    store.start_task(&config, parts[0].id, Actor::Tick).unwrap();
-    store.start_task(&config, parts[1].id, Actor::Tick).unwrap();
-    let error = store
-        .start_task(&config, parts[2].id, Actor::Tick)
-        .unwrap_err();
-    assert!(
-        matches!(
-            error,
-            StoreError::Refused {
-                refusal: Refusal::PartCapReached { max: 2 },
-                ..
-            }
-        ),
-        "{error}"
-    );
-    let plain = create(&mut store, &config, "me-sim", "other");
-    store.start_task(&config, plain.id, Actor::Tick).unwrap();
-    store
-        .transition(parts[0].id, &Trigger::LaunchFailed, Actor::Tick)
-        .unwrap();
-    store.start_task(&config, parts[2].id, Actor::Tick).unwrap();
 }
 
 #[test]
@@ -2387,9 +2286,7 @@ fn a_dropped_dependency_is_gone_and_its_refusal_is_logged_once() {
     );
     store.drop_task(engine.id, Actor::Orchestrator).unwrap();
     for _ in 0..3 {
-        let refused = store
-            .start_task(&config, scene.id, Actor::Tick)
-            .unwrap_err();
+        let refused = store.start_task(scene.id, Actor::Tick).unwrap_err();
         assert!(
             matches!(
                 refused,
@@ -2417,7 +2314,7 @@ fn a_dropped_dependency_is_gone_and_its_refusal_is_logged_once() {
 
 fn live_session(store: &mut Store, config: &Config, slug: &str, number: u32) -> (Task, String) {
     let task = create(store, config, "me-sim", slug);
-    store.start_task(config, task.id, Actor::Tick).unwrap();
+    store.start_task(task.id, Actor::Tick).unwrap();
     let session = NewSession {
         id: format!("0b6c1d2e-0000-4000-8000-0000000000{number:02}"),
         task_id: Some(task.id),
@@ -2533,46 +2430,6 @@ fn an_idle_mark_on_a_working_task_frees_its_slot() {
     );
     store.set_session_idle(&session, true, Actor::Tick).unwrap();
     assert_eq!(workers(&store), (0, 1), "a parked working task waits");
-}
-
-#[test]
-fn without_max_parts_or_with_zero_a_lead_runs_any_number_of_parts() {
-    for leads in [
-        "",
-        "max_parts = 0
-",
-    ] {
-        let mut store = Store::open_in_memory().unwrap();
-        let config = config_with_leads(leads);
-        store.sync_projects(&config).unwrap();
-        let (_, parts) = lead_with_parts(&mut store, &config, &["a", "b", "c", "d"]);
-        for part in &parts {
-            store.start_task(&config, part.id, Actor::Tick).unwrap();
-        }
-    }
-}
-
-#[test]
-fn two_leads_share_the_project_slots_without_a_part_limit() {
-    let mut store = Store::open_in_memory().unwrap();
-    let config = config_with_leads("");
-    store.sync_projects(&config).unwrap();
-    let first = lead_in(&mut store, &config, "work-service", "one");
-    let second = lead_in(&mut store, &config, "work-service", "two");
-    let a = part_in(&mut store, &config, "work-service", &first, "one-a");
-    let b = part_in(&mut store, &config, "work-service", &second, "two-a");
-    store.start_task(&config, a.id, Actor::Tick).unwrap();
-    let error = store.start_task(&config, b.id, Actor::Tick).unwrap_err();
-    assert!(
-        matches!(
-            error,
-            StoreError::Refused {
-                refusal: Refusal::ProjectCapReached { cap: 3 },
-                ..
-            }
-        ),
-        "the other lead's part waits for the project's slots: {error}"
-    );
 }
 
 #[test]
