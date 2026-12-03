@@ -405,9 +405,8 @@ pub struct Config {
 pub struct MachineConfig {
     /// The terminal host.
     pub host: HostKind,
-    /// At most this many worker sessions at once; absent means sessions are not capped. `max_children` is its
-    /// deprecated spelling.
-    #[serde(default, alias = "max_children")]
+    /// At most this many worker sessions at once; absent means sessions are not capped.
+    #[serde(default)]
     pub max_workers: Option<NonZeroU32>,
     /// How many sessions past `max_workers` may stay open while sessions that wait on the user, running nothing else,
     /// give up their slot (`core::slots`); 0 keeps every waiting session in its slot. Only read when `max_workers` is
@@ -587,9 +586,7 @@ pub struct HooksConfig {
     pub plugin_dir: Option<String>,
     /// Folders every managed session may write besides its own (Claude's memory and plans).
     pub writable: Vec<String>,
-    /// Folders the orchestrator may also write, such as the orchestrate skill's brief cache. `root_writable` is its
-    /// deprecated spelling.
-    #[serde(alias = "root_writable")]
+    /// Folders the orchestrator may also write, such as the orchestrate skill's brief cache.
     pub orchestrator_writable: Vec<String>,
     /// Notes repositories the orchestrator may commit and push in, such as the folder it runs in when that holds only
     /// briefs and notes; give it write access with `orchestrator_writable` too.
@@ -710,9 +707,163 @@ impl LayoutConfig {
     }
 }
 
-/// The `[project.<name>]` keys that are still accepted and no longer enforced; each must stay a field of
-/// [`ProjectConfig`].
-pub const RETIRED_PROJECT_KEYS: &[&str] = &["heavy_slots", "heavy_gate"];
+/// A config key that is no longer read: it is stripped from the merged table before [`Config::parse`] checks it, and
+/// every use is reported once per config hash.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RetiredKey {
+    /// The dotted key path; a `*` segment matches any table name or key, such as the project in `project.*.heavy_slots`.
+    pub path: &'static str,
+    /// When the key was retired, so the entry can be dropped after a release window.
+    pub since: &'static str,
+    /// The key that replaces it, with `*` standing for what the retired path's `*` matched. A rename moves the value
+    /// there unless that key is set. `None` means the key is only ignored.
+    pub replacement: Option<&'static str>,
+}
+
+/// The section [`fold_todo`] folds into `[backlog]`; its keys are reported and left to that fold.
+const FOLDED_SECTION: &str = "todo";
+
+/// Every key the config accepts with a warning and no effect, or as an old spelling of a current key.
+pub const RETIRED_KEYS: &[RetiredKey] = &[
+    RetiredKey {
+        path: "project.*.heavy_slots",
+        since: "2026-11-25",
+        replacement: None,
+    },
+    RetiredKey {
+        path: "project.*.heavy_gate",
+        since: "2026-11-25",
+        replacement: None,
+    },
+    RetiredKey {
+        path: "machine.max_children",
+        since: "2026-11-25",
+        replacement: Some("machine.max_workers"),
+    },
+    RetiredKey {
+        path: "project.*.max_children",
+        since: "2026-11-25",
+        replacement: Some("project.*.max_workers"),
+    },
+    RetiredKey {
+        path: "hooks.root_writable",
+        since: "2026-11-25",
+        replacement: Some("hooks.orchestrator_writable"),
+    },
+    RetiredKey {
+        path: "todo.*",
+        since: "2026-11-25",
+        replacement: Some("backlog.*"),
+    },
+];
+
+/// A retired key a configuration set.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RetiredHit {
+    /// The key as the configuration spelled it, such as `project.me-sim.heavy_slots`.
+    pub key: String,
+    /// When it was retired.
+    pub since: &'static str,
+    /// The key that replaces it, if any.
+    pub replacement: Option<String>,
+}
+
+impl RetiredHit {
+    /// One line naming the key and what to do about it.
+    #[must_use]
+    pub fn describe(&self) -> String {
+        self.replacement.as_ref().map_or_else(
+            || format!("{} (retired {}; ignored, remove it)", self.key, self.since),
+            |new| format!("{} (retired {}; now {new})", self.key, self.since),
+        )
+    }
+}
+
+/// Removes every [`RETIRED_KEYS`] entry from a merged config table, moving renamed values to their new key, and
+/// returns what it found, in table order per entry.
+pub fn strip_retired_keys(table: &mut toml::Table) -> Vec<RetiredHit> {
+    let mut hits = Vec::new();
+    for entry in RETIRED_KEYS {
+        let segments: Vec<&str> = entry.path.split('.').collect();
+        strip_at(table, &segments, &mut Vec::new(), entry, &mut hits);
+    }
+    hits
+}
+
+fn strip_at(
+    table: &mut toml::Table,
+    segments: &[&str],
+    names: &mut Vec<String>,
+    entry: &RetiredKey,
+    hits: &mut Vec<RetiredHit>,
+) {
+    let Some((head, rest)) = segments.split_first() else {
+        return;
+    };
+    let matched: Vec<String> = if *head == "*" {
+        table.keys().cloned().collect()
+    } else if table.contains_key(*head) {
+        vec![(*head).to_owned()]
+    } else {
+        Vec::new()
+    };
+    for name in matched {
+        names.push(name.clone());
+        if rest.is_empty() {
+            retire_key(table, &name, names, entry, hits);
+        } else if let Some(child) = table.get_mut(&name).and_then(toml::Value::as_table_mut) {
+            strip_at(child, rest, names, entry, hits);
+        }
+        names.pop();
+    }
+}
+
+fn retire_key(
+    table: &mut toml::Table,
+    name: &str,
+    names: &[String],
+    entry: &RetiredKey,
+    hits: &mut Vec<RetiredHit>,
+) {
+    let wildcards = entry
+        .path
+        .split('.')
+        .zip(names)
+        .filter(|(segment, _)| *segment == "*")
+        .map(|(_, name)| name.as_str());
+    let mut wildcards = wildcards;
+    let replacement = entry.replacement.map(|path| {
+        path.split('.')
+            .map(|segment| {
+                if segment == "*" {
+                    wildcards.next().unwrap_or(segment).to_owned()
+                } else {
+                    segment.to_owned()
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(".")
+    });
+    hits.push(RetiredHit {
+        key: names.join("."),
+        since: entry.since,
+        replacement,
+    });
+    if entry.path.split('.').next() == Some(FOLDED_SECTION) {
+        return;
+    }
+    let Some(value) = table.remove(name) else {
+        return;
+    };
+    if let Some(new) = entry
+        .replacement
+        .and_then(|path| path.rsplit('.').next())
+        .filter(|new| *new != "*")
+        && !table.contains_key(new)
+    {
+        table.insert(new.to_owned(), value);
+    }
+}
 
 /// `[project.<name>]`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -733,8 +884,8 @@ pub struct ProjectConfig {
     pub deliver: Delivery,
     /// Who merges.
     pub merge: MergePolicy,
-    /// At most this many live tasks of the project. `max_children` is its deprecated spelling.
-    #[serde(default, alias = "max_children")]
+    /// At most this many live tasks of the project.
+    #[serde(default)]
     pub max_workers: Option<NonZeroU32>,
     /// Task kinds that run in the main checkout, one at a time.
     #[serde(default)]
@@ -745,12 +896,6 @@ pub struct ProjectConfig {
     /// Repositories a worker may push to.
     #[serde(default)]
     pub allowed_repos: Vec<Repo>,
-    /// Deprecated and not enforced: `[gates]` replaces it with machine-wide `cpu` and `gpu` slots.
-    #[serde(default)]
-    pub heavy_slots: Option<u32>,
-    /// Deprecated and not enforced: `[gates]` replaces it; heavy commands run under `headwork gate run <class> --`.
-    #[serde(default)]
-    pub heavy_gate: Option<String>,
     /// Paths a worker may read and never write.
     #[serde(default)]
     pub read_only_paths: Vec<String>,
@@ -1382,15 +1527,28 @@ impl Config {
     /// the default model outside the allowed set, a project allowing a model the machine does not, disk thresholds
     /// out of order, an unknown template placeholder, or a malformed repository.
     pub fn parse(text: &str, origin: &str) -> Result<Self, ConfigError> {
+        Self::parse_reporting(text, origin).map(|(config, _)| config)
+    }
+
+    /// Like [`Config::parse`], and also returns the [`RETIRED_KEYS`] the text set, which the parse stripped.
+    ///
+    /// # Errors
+    ///
+    /// The same as [`Config::parse`].
+    pub fn parse_reporting(
+        text: &str,
+        origin: &str,
+    ) -> Result<(Self, Vec<RetiredHit>), ConfigError> {
         let parse_error = |source| ConfigError::Parse {
             origin: origin.to_owned(),
             source: Box::new(source),
         };
         let mut table: toml::Table = toml::from_str(text).map_err(parse_error)?;
+        let retired = strip_retired_keys(&mut table);
         fold_todo(&mut table, origin)?;
         let config: Self = toml::Value::Table(table).try_into().map_err(parse_error)?;
         config.validate()?;
-        Ok(config)
+        Ok((config, retired))
     }
 
     fn validate(&self) -> Result<(), ConfigError> {
@@ -1444,114 +1602,12 @@ impl Config {
             .try_for_each(|(name, project)| project.validate(name, &self.models))
     }
 
-    /// The deprecated keys a machine configuration still uses, each with the key that replaces it, such as
-    /// `machine.max_children` and `machine.max_workers`. They load as their new spelling; text that does not parse has
-    /// none.
+    /// The [`RETIRED_KEYS`] a configuration text sets. Text that does not parse has none.
     #[must_use]
-    pub fn deprecated_keys(text: &str) -> Vec<(String, String)> {
-        const RENAMED: &[(&str, &str, &str)] = &[
-            ("machine", "max_children", "max_workers"),
-            ("hooks", "root_writable", "orchestrator_writable"),
-        ];
-        let Ok(table) = toml::from_str::<toml::Table>(text) else {
-            return Vec::new();
-        };
-        let mut found: Vec<(String, String)> = RENAMED
-            .iter()
-            .filter(|(section, old, _)| {
-                table
-                    .get(*section)
-                    .and_then(toml::Value::as_table)
-                    .is_some_and(|keys| keys.contains_key(*old))
-            })
-            .map(|(section, old, new)| (format!("{section}.{old}"), format!("{section}.{new}")))
-            .collect();
-        if let Some(keys) = table.get("todo").and_then(toml::Value::as_table) {
-            found.extend(
-                keys.keys()
-                    .map(|key| (format!("todo.{key}"), format!("backlog.{key}"))),
-            );
-        }
-        if let Some(projects) = table.get("project").and_then(toml::Value::as_table) {
-            found.extend(
-                projects
-                    .iter()
-                    .filter(|(_, project)| {
-                        project
-                            .as_table()
-                            .is_some_and(|keys| keys.contains_key("max_children"))
-                    })
-                    .map(|(name, _)| {
-                        (
-                            format!("project.{name}.max_children"),
-                            format!("project.{name}.max_workers"),
-                        )
-                    }),
-            );
-        }
-        found
-    }
-
-    /// The keys that cap sessions and that a configuration still sets (`machine.max_workers`, `machine.idle_overflow`,
-    /// `project.<name>.max_workers`, `leads.max_parts`; the `max_children` spellings count). Sessions are no longer
-    /// capped, so each can be removed. Text that does not parse has none.
-    #[must_use]
-    pub fn cap_keys(text: &str) -> Vec<String> {
-        let Ok(table) = toml::from_str::<toml::Table>(text) else {
-            return Vec::new();
-        };
-        let keys_of = |section: &str| {
-            table
-                .get(section)
-                .and_then(toml::Value::as_table)
-                .cloned()
-                .unwrap_or_default()
-        };
-        let mut found = Vec::new();
-        let machine = keys_of("machine");
-        for key in ["max_workers", "max_children", "idle_overflow"] {
-            if machine.contains_key(key) {
-                found.push(format!("machine.{key}"));
-            }
-        }
-        if let Some(projects) = table.get("project").and_then(toml::Value::as_table) {
-            for (name, project) in projects {
-                let Some(keys) = project.as_table() else {
-                    continue;
-                };
-                for key in ["max_workers", "max_children"] {
-                    if keys.contains_key(key) {
-                        found.push(format!("project.{name}.{key}"));
-                    }
-                }
-            }
-        }
-        if keys_of("leads").contains_key("max_parts") {
-            found.push("leads.max_parts".to_owned());
-        }
-        found
-    }
-
-    /// The project keys a configuration still sets that headwork reads and never enforces, as `project.<name>.<key>`
-    /// (`heavy_slots`, `heavy_gate`). Text that does not parse has none.
-    #[must_use]
-    pub fn retired_keys(text: &str) -> Vec<String> {
-        let Ok(table) = toml::from_str::<toml::Table>(text) else {
-            return Vec::new();
-        };
-        let Some(projects) = table.get("project").and_then(toml::Value::as_table) else {
-            return Vec::new();
-        };
-        projects
-            .iter()
-            .filter_map(|(name, project)| project.as_table().map(|keys| (name, keys)))
-            .flat_map(|(name, keys)| {
-                RETIRED_PROJECT_KEYS
-                    .iter()
-                    .filter(|key| keys.contains_key(**key))
-                    .map(move |key| format!("project.{name}.{key}"))
-            })
-            .collect()
+    pub fn retired_keys(text: &str) -> Vec<RetiredHit> {
+        toml::from_str::<toml::Table>(text)
+            .map(|mut table| strip_retired_keys(&mut table))
+            .unwrap_or_default()
     }
 
     /// The project with this name.
@@ -1655,9 +1711,6 @@ impl ProjectConfig {
             command("worktree_remove", &self.worktree_remove),
             Some(("worktree_path".to_owned(), self.worktree_path.as_str())),
             deliver,
-            self.heavy_gate
-                .as_deref()
-                .map(|text| ("heavy_gate".to_owned(), text)),
         ]
         .into_iter()
         .flatten()
