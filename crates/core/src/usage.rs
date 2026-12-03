@@ -386,6 +386,54 @@ impl ModelPrices {
     }
 }
 
+/// The list prices built into the binary, by model name prefix. A release updates them; `[usage.prices]` overrides them.
+const BUILTIN_PRICES: [(&str, ModelPrices); 4] = [
+    (
+        "claude-fable-5-2",
+        ModelPrices {
+            input: Price::from_micros(8_000_000),
+            cache_write_5m: Price::from_micros(10_000_000),
+            cache_write_1h: Price::from_micros(16_000_000),
+            cache_read: Price::from_micros(200_000),
+            output: Price::from_micros(40_000_000),
+            web_search_per_1000: Price::from_micros(0),
+        },
+    ),
+    (
+        "claude-haiku-5-5",
+        ModelPrices {
+            input: Price::from_micros(100_000),
+            cache_write_5m: Price::from_micros(125_000),
+            cache_write_1h: Price::from_micros(200_000),
+            cache_read: Price::from_micros(10_000),
+            output: Price::from_micros(500_000),
+            web_search_per_1000: Price::from_micros(0),
+        },
+    ),
+    (
+        "claude-opus-5-5",
+        ModelPrices {
+            input: Price::from_micros(4_000_000),
+            cache_write_5m: Price::from_micros(5_000_000),
+            cache_write_1h: Price::from_micros(8_000_000),
+            cache_read: Price::from_micros(200_000),
+            output: Price::from_micros(20_000_000),
+            web_search_per_1000: Price::from_micros(0),
+        },
+    ),
+    (
+        "claude-sonnet-5-5",
+        ModelPrices {
+            input: Price::from_micros(2_000_000),
+            cache_write_5m: Price::from_micros(2_500_000),
+            cache_write_1h: Price::from_micros(4_000_000),
+            cache_read: Price::from_micros(100_000),
+            output: Price::from_micros(10_000_000),
+            web_search_per_1000: Price::from_micros(0),
+        },
+    ),
+];
+
 /// `[usage]`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]
@@ -394,7 +442,7 @@ pub struct UsageConfig {
     pub keep_days: u32,
     /// Thousands of context tokens at which a long session is nudged to delegate, and again at each multiple; `0` turns it off.
     pub nudge_context_k: u32,
-    /// Prices by model name or model name prefix.
+    /// Prices by model name or model name prefix, overriding the built-in table.
     pub prices: BTreeMap<String, ModelPrices>,
 }
 
@@ -419,17 +467,22 @@ impl UsageConfig {
         (step > 0 && last.is_none_or(|last| step > last)).then_some(step)
     }
 
-    /// The prices of `model`: its own entry, else the longest configured prefix of its name (`claude-opus` covers every
-    /// Opus).
+    /// The prices of `model`: the longest configured name or prefix that matches it (`claude-opus` covers every Opus),
+    /// else the longest built-in one.
     #[must_use]
     pub fn price_for(&self, model: &str) -> Option<&ModelPrices> {
-        self.prices.get(model).or_else(|| {
-            self.prices
-                .iter()
-                .filter(|(name, _)| model.starts_with(name.as_str()))
-                .max_by_key(|(name, _)| name.len())
-                .map(|(_, prices)| prices)
-        })
+        self.prices
+            .iter()
+            .filter(|(name, _)| model.starts_with(name.as_str()))
+            .max_by_key(|(name, _)| name.len())
+            .map(|(_, prices)| prices)
+            .or_else(|| {
+                BUILTIN_PRICES
+                    .iter()
+                    .filter(|(name, _)| model.starts_with(name))
+                    .max_by_key(|(name, _)| name.len())
+                    .map(|(_, prices)| prices)
+            })
     }
 
     /// The estimate for tokens spent by several models.
@@ -981,38 +1034,71 @@ mod tests {
             keep_days: 90,
             nudge_context_k: 200,
             prices: [
-                ("claude".to_owned(), prices(1.0, 1.0)),
                 ("claude-opus".to_owned(), prices(15.0, 75.0)),
-                ("claude-opus-5-5".to_owned(), prices(5.0, 25.0)),
+                ("claude-haiku-5-5".to_owned(), prices(9.0, 9.0)),
             ]
             .into(),
         };
         let input = |model: &str| config.price_for(model).map(|prices| prices.input.micros());
-        assert_eq!(input("claude-opus-5-5"), Some(5_000_000), "exact");
-        assert_eq!(input("claude-opus-4-1"), Some(15_000_000), "longest prefix");
-        assert_eq!(input("claude-haiku-5-5"), Some(1_000_000), "shorter prefix");
+        assert_eq!(
+            input("claude-opus-5-5"),
+            Some(15_000_000),
+            "an override covers a built-in model"
+        );
+        assert_eq!(
+            input("claude-opus-4-1"),
+            Some(15_000_000),
+            "longest override prefix"
+        );
+        assert_eq!(input("claude-haiku-5-5"), Some(9_000_000), "exact override");
+        assert_eq!(input("claude-sonnet-5-5"), Some(2_000_000), "built in");
+        assert_eq!(
+            input("claude-sonnet-5-5-20261101"),
+            Some(2_000_000),
+            "dated id by prefix"
+        );
         assert_eq!(input("gpt"), None, "none");
     }
 
     #[test]
+    fn built_in_prices_cover_every_current_model_without_config() {
+        let config = UsageConfig::default();
+        assert!(config.prices.is_empty(), "no override by default");
+        for model in [
+            "claude-fable-5-2",
+            "claude-opus-5-5",
+            "claude-sonnet-5-5",
+            "claude-haiku-5-5",
+        ] {
+            assert!(config.price_for(model).is_some(), "{model}");
+        }
+        let opus = config
+            .price_for("claude-opus-5-5")
+            .cloned()
+            .unwrap_or_default();
+        assert_eq!(opus.output.micros(), 20_000_000, "opus output per million");
+        assert_eq!(
+            opus.cache_read.micros(),
+            200_000,
+            "opus cache read per million"
+        );
+    }
+
+    #[test]
     fn estimates_list_unpriced_models_and_print_dollars() {
-        let config = UsageConfig {
-            keep_days: 90,
-            nudge_context_k: 200,
-            prices: [("claude-opus".to_owned(), prices(15.0, 75.0))].into(),
-        };
+        let config = UsageConfig::default();
         let spent = Tokens {
             input: 100_000,
             ..Tokens::default()
         };
         let priced = config.estimate([("claude-opus-5-5", &spent)]);
-        assert_eq!(priced.to_string(), "$1.50", "priced");
-        let mixed = config.estimate([("claude-opus-5-5", &spent), ("claude-haiku-5-5", &spent)]);
-        assert_eq!(mixed.to_string(), "$1.50+?", "part priced");
-        assert_eq!(mixed.unpriced, ["claude-haiku-5-5"], "listed");
-        let none = config.estimate([("claude-haiku-5-5", &spent)]);
+        assert_eq!(priced.to_string(), "$0.40", "priced");
+        let mixed = config.estimate([("claude-opus-5-5", &spent), ("gpt-x", &spent)]);
+        assert_eq!(mixed.to_string(), "$0.40+?", "part priced");
+        assert_eq!(mixed.unpriced, ["gpt-x"], "listed");
+        let none = config.estimate([("gpt-x", &spent)]);
         assert_eq!(none.to_string(), "?", "nothing priced");
-        let idle = config.estimate([("claude-haiku-5-5", &Tokens::default())]);
+        let idle = config.estimate([("gpt-x", &Tokens::default())]);
         assert_eq!(
             idle.to_string(),
             "$0.00",

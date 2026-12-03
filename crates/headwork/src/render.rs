@@ -1008,7 +1008,7 @@ pub(crate) fn usage(report: &UsageReport) -> String {
     if !report.unpriced.is_empty() {
         let _ = writeln!(
             text,
-            "no price in [usage.prices] for: {} (estimates at API list prices, never a bill)",
+            "no price for: {} (estimates at API list prices, never a bill)",
             report.unpriced.join(", ")
         );
     }
@@ -1057,7 +1057,7 @@ fn delegation_table(text: &mut String, report: &UsageReport) {
     if !report.unpriced.is_empty() {
         let _ = writeln!(
             text,
-            "no price in [usage.prices] for: {} (estimates at API list prices, never a bill)",
+            "no price for: {} (estimates at API list prices, never a bill)",
             report.unpriced.join(", ")
         );
     }

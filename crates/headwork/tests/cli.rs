@@ -575,7 +575,7 @@ fn usage_estimates_priced_models_and_lists_the_rest() {
         )
         .unwrap();
     let haiku = assistant_line("m2", 1, 1000, 0)
-        .replace("claude-opus-5-5", "claude-haiku-5-5")
+        .replace("claude-opus-5-5", "claude-mystery-1")
         .replace("2026-11-22T10:00:00.000Z", &an_hour_ago);
     let lines = [assistant_line("m1", 1, 1_000_000, 100_000), haiku];
     std::fs::write(folder.join("0a.jsonl"), lines.join("\n") + "\n").unwrap();
@@ -601,7 +601,7 @@ fn usage_estimates_priced_models_and_lists_the_rest() {
     );
     assert_eq!(
         json["unpriced"],
-        serde_json::json!(["claude-haiku-5-5"]),
+        serde_json::json!(["claude-mystery-1"]),
         "{json}"
     );
 
@@ -611,13 +611,13 @@ fn usage_estimates_priced_models_and_lists_the_rest() {
     ));
     assert!(text.contains("$22.50"), "opus priced: {text}");
     assert!(
-        text.contains("no price in [usage.prices] for: claude-haiku-5-5"),
+        text.contains("no price for: claude-mystery-1"),
         "listed: {text}"
     );
 
     let doctor = stdout(&headwork(home.path(), &["doctor", "--json"]));
     assert!(
-        doctor.contains("claude-haiku-5-5"),
+        doctor.contains("claude-mystery-1"),
         "doctor warns about the unpriced model: {doctor}"
     );
 }

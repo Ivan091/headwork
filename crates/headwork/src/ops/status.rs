@@ -46,7 +46,7 @@ pub struct StatusLine {
     pub line: String,
     /// The tokens the task and its parts spent (`docs/usage.md`).
     pub tokens: u64,
-    /// Their estimate at API list prices, when `[usage.prices]` holds any.
+    /// Their estimate at API list prices.
     pub estimate: Option<String>,
     /// The tick findings that stand on the task and its parts, as `rule (open age)`.
     pub findings: Vec<String>,
@@ -312,10 +312,10 @@ fn facts(store: &Store, entry: &BoardTask) -> Result<StatusFacts> {
     })
 }
 
-/// A task's estimate as printed, when `[usage.prices]` holds any price and the task spent tokens.
+/// A task's estimate as printed, when the task spent tokens.
 #[must_use]
 pub fn estimate(prices: &UsageConfig, models: &ByModel) -> Option<String> {
-    if prices.prices.is_empty() || models.is_empty() {
+    if models.is_empty() {
         return None;
     }
     Some(
