@@ -115,6 +115,32 @@ fn delete_args() -> Vec<String> {
         .to_vec()
 }
 
+fn end_args() -> Vec<String> {
+    ["/End", "/TN", TASK_NAME].map(str::to_owned).to_vec()
+}
+
+fn run_args() -> Vec<String> {
+    ["/Run", "/TN", TASK_NAME].map(str::to_owned).to_vec()
+}
+
+/// Stops a run of the task that is going on; `false` when none was running or the task does not exist.
+///
+/// # Errors
+///
+/// Fails when `schtasks` cannot run.
+pub fn stop_run(scheduler: &dyn Scheduler) -> Result<bool> {
+    Ok(scheduler.schtasks(&end_args())?.0)
+}
+
+/// Starts the task now, so the tick does not wait for its next turn; `false` when the task does not exist.
+///
+/// # Errors
+///
+/// Fails when `schtasks` cannot run.
+pub fn start_run(scheduler: &dyn Scheduler) -> Result<bool> {
+    Ok(scheduler.schtasks(&run_args())?.0)
+}
+
 /// Creates the task, or replaces it when it exists.
 ///
 /// # Errors

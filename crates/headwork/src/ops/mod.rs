@@ -45,6 +45,7 @@ pub mod refine;
 pub mod refusal;
 pub mod relay;
 pub mod reload;
+pub mod restart;
 pub mod resume;
 pub mod resume_backlog;
 pub mod review;
