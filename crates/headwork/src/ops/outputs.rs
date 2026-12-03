@@ -451,6 +451,124 @@ pub fn explorer_report_path(
     }))
 }
 
+/// The extensions of the files stored as outputs when a task or the backfill finds them.
+pub const STORED_EXTENSIONS: [&str; 2] = ["md", "txt"];
+
+/// The item a brief names in its first line: the number after a leading `Backlog #` (any case), when the item exists.
+#[must_use]
+pub fn brief_item(store: &Store, brief: &str) -> Option<i64> {
+    const MARK: &str = "backlog #";
+    let first = brief.lines().map(str::trim).find(|line| !line.is_empty())?;
+    let head = first.get(..MARK.len())?;
+    if !head.eq_ignore_ascii_case(MARK) {
+        return None;
+    }
+    let digits: String = first
+        .get(MARK.len()..)?
+        .chars()
+        .take_while(char::is_ascii_digit)
+        .collect();
+    let id: i64 = digits.parse().ok()?;
+    store.backlog_item(id).ok().map(|item| item.id)
+}
+
+/// The text files under `[hooks] brief_writable` that `brief` lists on its `Writes:` lines, as stored paths, existing ones only.
+#[must_use]
+pub fn written_files(env: &Env<'_>, brief: &str) -> Vec<String> {
+    let (roots, places) = super::explore::report_scope(env);
+    let mut files: Vec<String> = Vec::new();
+    for word in headwork_core::guard::grants::brief_writes(brief) {
+        let Some(path) = normal_path(env.home, word) else {
+            continue;
+        };
+        let granted = headwork_core::guard::grants::brief_grants(
+            &format!("{} {path}", headwork_core::guard::grants::WRITES_MARK),
+            &roots,
+            &places,
+        );
+        if !granted.is_empty() && stored_text_file(&path) && !files.contains(&path) {
+            files.push(path);
+        }
+    }
+    files
+}
+
+/// Whether `path` is an existing `.md` or `.txt` file.
+#[must_use]
+pub fn stored_text_file(path: &str) -> bool {
+    let file = Path::new(path);
+    file.is_file()
+        && file
+            .extension()
+            .and_then(|extension| extension.to_str())
+            .is_some_and(|extension| {
+                STORED_EXTENSIONS
+                    .iter()
+                    .any(|known| known.eq_ignore_ascii_case(extension))
+            })
+}
+
+/// The kind and title a stored file gets: a `plan` when its name says plan, else a `report` named after the file.
+#[must_use]
+pub fn file_output_label(path: &str) -> (OutputKind, String) {
+    let stem = Path::new(path)
+        .file_stem()
+        .map_or_else(String::new, |stem| stem.to_string_lossy().into_owned());
+    let kind = if stem.to_ascii_lowercase().contains("plan") {
+        OutputKind::Plan
+    } else {
+        OutputKind::Report
+    };
+    (kind, stem)
+}
+
+/// Stores the text of `path` on `item` as `kind` with `title`, unless the item already holds that kind at that path with that text.
+///
+/// # Errors
+///
+/// Fails when the file cannot be read (or is larger than [`MAX_OUTPUT_FILE_BYTES`]) or the store refuses the output.
+pub fn store_file_output(
+    store: &mut Store,
+    env: &Env<'_>,
+    item: i64,
+    task: Option<&Task>,
+    path: &str,
+    kind: OutputKind,
+    title: &str,
+) -> Result<Option<Added>> {
+    let body = read_text(path)?;
+    if body.trim().is_empty() {
+        return Ok(None);
+    }
+    let unchanged = store.item_outputs(item)?.current.iter().any(|output| {
+        output.kind == kind.as_str() && output.path.as_deref() == Some(path) && output.body == body
+    });
+    if unchanged {
+        return Ok(None);
+    }
+    let created_by = task.map_or_else(|| "backfill".to_owned(), |task| task.name.to_string());
+    let report_env = Env {
+        actor: Actor::Worker,
+        ..*env
+    };
+    let added = add(
+        store,
+        &report_env,
+        &OutputRequest {
+            item_id: item,
+            task_id: task.map(|task| task.id.0),
+            kind,
+            title,
+            body: Some(&body),
+            path: Some(path),
+            url: None,
+            meta: None,
+            created_by: &created_by,
+        },
+    )?;
+    Ok(Some(added))
+}
+
 /// Stores an exploration's report at its `done`.
 ///
 /// The text of the `Writes:` file of its brief, as a `report` output on
@@ -481,38 +599,50 @@ pub fn store_exploration_report(
     if !Path::new(&path).exists() {
         return Ok(None);
     }
-    let body = read_text(&path)?;
-    if body.trim().is_empty() {
-        return Ok(None);
-    }
-    let unchanged = store.item_outputs(item)?.current.iter().any(|output| {
-        output.kind == OutputKind::Report.as_str()
-            && output.path.as_deref() == Some(path.as_str())
-            && output.body == body
-    });
-    if unchanged {
-        return Ok(None);
-    }
-    let report_env = Env {
-        actor: Actor::Worker,
-        ..*env
-    };
-    let added = add(
+    store_file_output(
         store,
-        &report_env,
-        &OutputRequest {
-            item_id: item,
-            task_id: Some(task.id.0),
-            kind: OutputKind::Report,
-            title: EXPLORATION_REPORT_TITLE,
-            body: Some(&body),
-            path: Some(&path),
-            url: None,
-            meta: None,
-            created_by: &task.name.to_string(),
-        },
-    )?;
-    Ok(Some(added))
+        env,
+        item,
+        Some(task),
+        &path,
+        OutputKind::Report,
+        EXPLORATION_REPORT_TITLE,
+    )
+}
+
+/// Stores what a task wrote at its `done`, on the item its brief names in its first line as `Backlog #<id>`, else the one item it works on.
+///
+/// An exploration stores its report as [`store_exploration_report`] says. A task of any other kind stores every text file
+/// its `Writes:` lines list under `[hooks] brief_writable` (a `plan` when the name says plan, else a `report`). Nothing for a
+/// part, an analyzer, or a task with no single item. `done` treats a failure as a warning, never as a refusal.
+///
+/// # Errors
+///
+/// Fails when a file cannot be read or the store fails.
+pub fn store_done_outputs(store: &mut Store, env: &Env<'_>, task: &Task) -> Result<Vec<Added>> {
+    if task.kind == EXPLORE_KIND {
+        return Ok(store_exploration_report(store, env, task)?
+            .into_iter()
+            .collect());
+    }
+    if matches!(task.shape, headwork_core::TaskShape::Part { .. }) {
+        return Ok(Vec::new());
+    }
+    let brief = std::fs::read_to_string(&task.brief_path).unwrap_or_default();
+    let Some(item) = brief_item(store, &brief).or(store.task_items(task.id.0)?.single()) else {
+        return Ok(Vec::new());
+    };
+    if store.is_analyzer(item, task.id)? {
+        return Ok(Vec::new());
+    }
+    let mut stored = Vec::new();
+    for path in written_files(env, &brief) {
+        let (kind, title) = file_output_label(&path);
+        if let Some(added) = store_file_output(store, env, item, Some(task), &path, kind, &title)? {
+            stored.push(added);
+        }
+    }
+    Ok(stored)
 }
 
 /// Attaches the file a `Review` ask shows to the item the task works on, as a `preview` output, and returns it.
@@ -570,4 +700,157 @@ pub fn attach_review_preview(
         },
     )?;
     Ok(Some(added.output))
+}
+
+/// One file the backfill found for an item.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct BackfillCandidate {
+    /// The item.
+    pub item: i64,
+    /// The file.
+    pub path: String,
+    /// Where the link came from: `item-text` or `brief`.
+    pub source: &'static str,
+    /// The task whose brief named it, for `brief`.
+    pub task: Option<String>,
+    /// What it becomes: `report` or `plan`.
+    pub kind: String,
+    /// Its title.
+    pub title: String,
+    /// What happened: `would-store`, `stored`, `already-stored`, or why it was skipped.
+    pub outcome: String,
+}
+
+/// What the backfill found and did.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct BackfillReport {
+    /// Whether outputs were stored (`--apply`) or only listed.
+    pub applied: bool,
+    /// Every file found, once per item.
+    pub candidates: Vec<BackfillCandidate>,
+}
+
+impl BackfillReport {
+    /// The report as lines of text with a closing count.
+    #[must_use]
+    pub fn text(&self) -> String {
+        let mut text = String::new();
+        for candidate in &self.candidates {
+            let _infallible = writeln!(
+                text,
+                "#{} {} {} ({}): {}",
+                candidate.item, candidate.kind, candidate.path, candidate.source, candidate.outcome
+            );
+        }
+        let pending = self
+            .candidates
+            .iter()
+            .filter(|candidate| candidate.outcome == "would-store")
+            .count();
+        let stored = self
+            .candidates
+            .iter()
+            .filter(|candidate| candidate.outcome == "stored")
+            .count();
+        let _infallible = if self.applied {
+            writeln!(text, "{stored} stored")
+        } else {
+            writeln!(
+                text,
+                "{pending} would be stored; run again with --apply to store them"
+            )
+        };
+        text
+    }
+}
+
+fn text_paths(env: &Env<'_>, text: &str) -> Vec<String> {
+    const WRAPPERS: &[char] = &[
+        '(', ')', '[', ']', '"', '\'', '`', ',', ';', ':', '<', '>', '*',
+    ];
+    let mut paths: Vec<String> = Vec::new();
+    for word in text.split_whitespace() {
+        let word = word.trim_matches(WRAPPERS).trim_end_matches('.');
+        let Some(path) = normal_path(env.home, word) else {
+            continue;
+        };
+        if exportable(env, &path) && stored_text_file(&path) && !paths.contains(&path) {
+            paths.push(path);
+        }
+    }
+    paths
+}
+
+/// Links the files the old tickets name to them as outputs: the notes paths in every item's text and notes, and the
+/// `Writes:` files of the briefs of explorations linked to an item.
+///
+/// A file an item already holds as an output (current or replaced) is left alone. With `apply` false nothing is stored.
+///
+/// # Errors
+///
+/// Fails when the store cannot be read.
+pub fn backfill(store: &mut Store, env: &Env<'_>, apply: bool) -> Result<BackfillReport> {
+    let mut found: Vec<(i64, String, &'static str, Option<Task>)> = Vec::new();
+    for item in store.backlog_items(&headwork_store::BacklogFilter::default())? {
+        let mut text = item.draft.text.clone();
+        for note in &item.draft.notes {
+            text.push(' ');
+            text.push_str(note);
+        }
+        for path in text_paths(env, &text) {
+            found.push((item.id, path, "item-text", None));
+        }
+    }
+    for (item, task_id) in store.task_item_links()? {
+        let task = store.task(headwork_store::TaskId(task_id))?;
+        if task.kind != EXPLORE_KIND || matches!(task.shape, headwork_core::TaskShape::Part { .. })
+        {
+            continue;
+        }
+        let brief = std::fs::read_to_string(&task.brief_path).unwrap_or_default();
+        for path in written_files(env, &brief) {
+            found.push((item, path, "brief", Some(task.clone())));
+        }
+    }
+    let mut seen: Vec<(i64, String)> = Vec::new();
+    let mut candidates = Vec::new();
+    for (item, path, source, task) in found {
+        if seen.contains(&(item, path.clone())) {
+            continue;
+        }
+        seen.push((item, path.clone()));
+        let (kind, title) = file_output_label(&path);
+        let held = {
+            let outputs = store.item_outputs(item)?;
+            outputs
+                .current
+                .iter()
+                .chain(&outputs.history)
+                .any(|output| output.path.as_deref() == Some(path.as_str()))
+        };
+        let outcome = if held {
+            "already-stored".to_owned()
+        } else if !apply {
+            "would-store".to_owned()
+        } else {
+            match store_file_output(store, env, item, task.as_ref(), &path, kind, &title) {
+                Ok(Some(_)) => "stored".to_owned(),
+                Ok(None) => "skipped: the file is empty".to_owned(),
+                Err(error) => format!("skipped: {error:#}"),
+            }
+        };
+        candidates.push(BackfillCandidate {
+            item,
+            path,
+            source,
+            task: task.map(|task| task.name.to_string()),
+            kind: kind.as_str().to_owned(),
+            title,
+            outcome,
+        });
+    }
+    Ok(BackfillReport {
+        applied: apply,
+        candidates,
+    })
 }

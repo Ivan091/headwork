@@ -1290,6 +1290,13 @@ Who stores what:
   file. A missing or empty file, an unchanged report or a task with several items stores nothing; an analyzer's file is its
   plan and is not stored twice. A failure never refuses `done`: it is logged as `report-store-failed` and `done`'s reply
   carries it as a warning.
+- A task of any other kind (not a part, not an analyzer) stores every `.md` or `.txt` file its brief lists on `Writes:` lines
+  under `[hooks] brief_writable` at `done`, on the item its brief names in its first line as `Backlog #<id>`, else on its single
+  item: a `plan` when the file name contains `plan`, else a `report` titled after the file. This is how the orchestrator's plan
+  and audit files reach their ticket.
+- `headwork backlog output backfill [--apply] [--json]` links, once, the notes files that item texts and notes name, and the
+  `Writes:` files of the briefs of explorations linked to an item. It lists what it would store; `--apply` stores it. A file the
+  item already holds as an output is left alone, so it can run again.
 - `item_output_add {kind, title, body | path, url, meta}` stores any output. A worker stores on the item its own task works on
   (the single item linked to it now, else the single one `item_tasks` linked it to; with several it names one of them
   as `id`, and an item it never worked on is refused); the orchestrator names any `id`. An export that fails after the row

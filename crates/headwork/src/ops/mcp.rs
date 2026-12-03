@@ -2530,11 +2530,15 @@ impl<'a> Server<'a> {
     }
 
     fn store_report(&mut self, task: &Task) -> Option<String> {
-        let warning = match super::outputs::store_exploration_report(self.store, &self.env, task) {
-            Ok(Some(added)) => added.export_error.map(|error| {
-                format!("the report was stored on its item, but its file was not written: {error}")
-            }),
-            Ok(None) => None,
+        let warning = match super::outputs::store_done_outputs(self.store, &self.env, task) {
+            Ok(stored) => stored
+                .into_iter()
+                .find_map(|added| added.export_error)
+                .map(|error| {
+                    format!(
+                        "the report was stored on its item, but its file was not written: {error}"
+                    )
+                }),
             Err(error) => Some(format!("the report was not stored on its item: {error:#}")),
         };
         if let Some(text) = &warning {
