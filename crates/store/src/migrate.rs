@@ -50,6 +50,7 @@ pub const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0042_decisions_reviews.sql"),
     include_str!("../migrations/0043_task_merge_mode.sql"),
     include_str!("../migrations/0044_ask_header.sql"),
+    include_str!("../migrations/0045_item_title.sql"),
 ];
 
 /// Applies the migrations the database lacks, each in its own immediate transaction.

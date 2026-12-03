@@ -893,6 +893,7 @@ fn act(
             let request = AddRequest {
                 project: project.clone(),
                 text: text.clone(),
+                title: None,
                 section: section.clone(),
                 owner: None,
                 not_before: None,

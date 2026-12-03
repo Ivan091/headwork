@@ -76,6 +76,7 @@ fn add(w: &mut World, text: &str) -> i64 {
     let request = AddRequest {
         project: "demo".to_owned(),
         text: text.to_owned(),
+        title: None,
         section: None,
         owner: None,
         not_before: None,

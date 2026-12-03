@@ -448,7 +448,7 @@ fn a_repeated_finding_id_is_reopened_once() {
     let output = w.reopen(&[b, a, b, a], &[]);
     assert!(output.status.success(), "{}", stderr(&output));
     assert_eq!(
-        backlog_text(&w).matches("Fix review finding").count(),
+        backlog_text(&w).matches("\"text\": \"Fix review finding").count(),
         2,
         "one item per finding"
     );
@@ -578,7 +578,7 @@ fn two_finished_reviews_of_one_lead_do_not_both_reopen() {
         .count();
     assert_eq!(open, 1, "the lead holds one open review");
     assert_eq!(
-        backlog_text(&w).matches("Fix review finding").count(),
+        backlog_text(&w).matches("\"text\": \"Fix review finding").count(),
         1,
         "the other finding goes to the backlog"
     );

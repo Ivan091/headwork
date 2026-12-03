@@ -91,6 +91,11 @@ const DEPRECATED_TOOL_NAMES: &[(&str, &str)] = &[
 const LEAD_TOOLS: &[&str] = &["part_spawn", "part_drop", "review_start", "review_resolve"];
 
 /// The orchestrator tools an explorer (a task of kind `explore`, not a part) also sees and may call.
+const TITLE_HELP: &str = concat!(
+    "A short title, at most 70 characters, for a card and a list; `text` stays the description. ",
+    "Set it: absent, it is cut from the first clause of the text.",
+);
+
 const EXPLORER_TOOLS: &[&str] = &["backlog_list", "backlog_add"];
 
 /// The worker tools only an epic explorer (an explorer linked to an epic, `docs/backlog.md`, section 12) sees and may call.
@@ -512,6 +517,7 @@ const TOOLS: &[ToolDef] = &[
                 json!({
                     "project": { "type": "string", "description": "The area heading: me-sim, headwork, me-studio, Setup, ..." },
                     "text": { "type": "string" },
+                    "title": { "type": "string", "maxLength": 70, "description": TITLE_HELP },
                     "section": { "type": "string", "description": "A subheading under the project." },
                     "owner": { "type": "string", "enum": ["user", "agent"], "description": "The user for `For you` text." },
                     "not_before": { "type": "string", "description": "YYYY-MM-DD: do not start before." },
@@ -754,6 +760,7 @@ const TOOLS: &[ToolDef] = &[
             object(
                 json!({
                     "text": { "type": "string", "description": "The child's one-line text." },
+                    "title": { "type": "string", "maxLength": 70, "description": TITLE_HELP },
                     "brief": { "type": "string", "description": "The full task brief." },
                     "kind": { "type": "string", "description": "The task kind, one the runner starts; `code` when absent." },
                     "model": { "type": "string", "description": "The model; the kind's default when absent." },
@@ -920,13 +927,14 @@ const TOOLS: &[ToolDef] = &[
     },
     ToolDef {
         name: "backlog_edit",
-        description: "Change a backlog item (text, project, section, owner, dates, a note to append) and export `backlog.md`.",
+        description: "Change a backlog item (text, title, project, section, owner, dates, a note to append) and export `backlog.md`.",
         roles: ORCHESTRATOR,
         schema: || {
             object(
                 json!({
                     "id": { "type": "integer" },
                     "text": { "type": "string" },
+                    "title": { "type": "string", "maxLength": 70, "description": TITLE_HELP },
                     "project": { "type": "string" },
                     "section": { "type": "string", "description": "`none` takes the item out of its section." },
                     "owner": { "type": "string", "enum": ["user", "agent"] },
@@ -1878,6 +1886,7 @@ impl<'a> Server<'a> {
             "plan_add" => {
                 let request = PlanAdd {
                     text: text(args, "text")?,
+                    title: optional("title"),
                     plan: PlanFields {
                         brief: Some(text(args, "brief")?),
                         ..fields()?
@@ -2137,6 +2146,7 @@ impl<'a> Server<'a> {
         let request = super::backlog::AddRequest {
             project: text(args, "project")?,
             text: text(args, "text")?,
+            title: optional("title").map(str::to_owned),
             section: optional("section").map(str::to_owned),
             owner: optional("owner").map(str::parse).transpose()?,
             not_before: optional("not_before").map(str::parse).transpose()?,
@@ -2407,6 +2417,7 @@ impl<'a> Server<'a> {
         };
         let edit = headwork_store::BacklogEdit {
             text: optional("text").map(str::to_owned),
+            title: optional("title").map(str::to_owned),
             project: optional("project").map(str::to_owned),
             section: optional("section").map(|word| (word != "none").then(|| word.to_owned())),
             owner: optional("owner").map(str::parse).transpose()?,

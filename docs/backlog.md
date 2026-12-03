@@ -119,7 +119,7 @@ quiet there, since setting `[backlog] file` is followed by the import step of th
 
 ```bash
 headwork backlog [list] [--project P] [--owner user|agent] [--status open|backlog|in_progress|blocked|done|cancelled|all] [--epic ID] [--night] [--json]
-headwork backlog add <project> <text> [--section S] [--owner user|agent] [--not-before D] [--due D] [--note N]...
+headwork backlog add <project> <text> [--title T] [--section S] [--owner user|agent] [--not-before D] [--due D] [--note N]...
 headwork backlog analyze <id>... [--note N]   # spawn an analyzer per item (section 15)
 headwork backlog later <id>          # an item in Review back to the backlog (section 15)
 headwork backlog start <id>          # an analyzed item: spawn its task from the plan, or run an epic (section 15)
@@ -131,7 +131,7 @@ headwork backlog reopen <id>
 headwork backlog retry <id>          # the dashboard's Retry: respawn an item blocked task_lost or partial (section 15)
 headwork backlog relate <id> --see-also <id> | --duplicate-of <id>   # a note line on each item (section 18)
 headwork backlog refine [--apply] [--json]   # open items that need cleanup, by kind; --apply makes the safe kinds (section 20)
-headwork backlog edit <id> [--text T] [--project P] [--section S|none] [--owner O] [--not-before D|none] [--due D|none] [--append T] [--night on|off] [--parent EPIC | --no-parent]
+headwork backlog edit <id> [--text T] [--title T] [--project P] [--section S|none] [--owner O] [--not-before D|none] [--due D|none] [--append T] [--night on|off] [--parent EPIC | --no-parent]
 headwork backlog integrate <epic>   # ship the finished stages of an integration epic, the rest to a follow-up epic (section 16)
 headwork backlog import [--file P] [--dry-run] [--json]
 headwork backlog export [--file P] [--json]
@@ -1236,6 +1236,10 @@ for the Retry. A move that clears a set flag says so with `night_cleared: true` 
 Three edits a backlog refinement needs (backlog #318, epic #315), none of which needs a store migration.
 
 - **Parent.** `backlog edit <id> --parent <epic>` and `--no-parent` (section 16).
+- **Title.** Every item has a `title` of at most 70 characters; `text` stays the description. `backlog add --title`, `backlog edit
+  --title` and the `title` argument of `backlog_add`, `backlog_edit` and `plan_add` set it. An item added without one gets the
+  first clause of its text (up to an em dash, an en dash, `. `, `; ` or ` (`), cut to 70 characters with an ellipsis; migration
+  0045 backfilled the existing items the same way. The title is not written to `backlog.md`.
 - **Project.** `backlog edit <id> --project P` (`backlog_edit` with `project`) moves an item to another project. It is refused
   for an item whose live task runs in the old project and for an epic that has an epic branch (the branch belongs to its
   project). An epic's children may be in other projects, so moving a child or an epic does not touch the rest.

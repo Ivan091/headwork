@@ -506,6 +506,7 @@ fn a_task_spawned_for_an_item_finishes_it_when_the_task_closes_and_the_file_foll
         &AddRequest {
             project: "demo".to_owned(),
             text: "Build the thing".to_owned(),
+            title: None,
             section: None,
             owner: None,
             not_before: None,
@@ -609,6 +610,7 @@ fn add_item(store: &mut Store, env: &Env<'_>, text: &str) -> i64 {
     let item = AddRequest {
         project: "demo".to_owned(),
         text: text.to_owned(),
+        title: None,
         section: None,
         owner: None,
         not_before: None,
@@ -735,6 +737,7 @@ fn an_export_that_keeps_failing_to_commit_makes_one_copy_and_one_event() {
     let second = AddRequest {
         project: "demo".to_owned(),
         text: "second".to_owned(),
+        title: None,
         section: None,
         owner: None,
         not_before: None,
@@ -1169,6 +1172,7 @@ fn add_in(w: &mut World, project: &str, text: &str, parent: Option<i64>, epic: b
         &AddRequest {
             project: project.to_owned(),
             text: text.to_owned(),
+            title: None,
             section: None,
             owner: None,
             not_before: None,
@@ -1600,4 +1604,63 @@ fn the_cli_stores_lists_and_shows_an_items_outputs() {
         "backlog", "output", "add", "999", "--kind", "note", "--title", "x", "--body", "y",
     ]);
     assert!(!refused.status.success(), "an unknown item is refused");
+}
+
+fn titled_request(text: &str, title: Option<&str>) -> AddRequest {
+    AddRequest {
+        project: "demo".to_owned(),
+        text: text.to_owned(),
+        title: title.map(str::to_owned),
+        section: None,
+        owner: None,
+        not_before: None,
+        due: None,
+        notes: Vec::new(),
+        shape: ItemShape::default(),
+    }
+}
+
+#[test]
+fn an_added_item_takes_the_given_title_or_one_cut_from_its_text() {
+    let mut w = world();
+    let env = env!(w);
+    backlog::add(
+        &mut w.store,
+        &env,
+        &titled_request("Long text. With a second sentence", Some("Chosen title")),
+    )
+    .unwrap();
+    backlog::add(
+        &mut w.store,
+        &env,
+        &titled_request("Cut from here. Rest is the description", None),
+    )
+    .unwrap();
+    let titles: Vec<String> = w
+        .store
+        .backlog_items(&BacklogFilter::default())
+        .unwrap()
+        .into_iter()
+        .map(|item| item.title)
+        .collect();
+    assert_eq!(titles, ["Chosen title", "Cut from here"]);
+}
+
+#[test]
+fn a_title_over_seventy_characters_adds_nothing() {
+    let mut w = world();
+    let env = env!(w);
+    let refused = backlog::add(
+        &mut w.store,
+        &env,
+        &titled_request("Text", Some(&"x".repeat(71))),
+    );
+    assert!(refused.is_err(), "a 71-character title is refused");
+    assert!(
+        w.store
+            .backlog_items(&BacklogFilter::default())
+            .unwrap()
+            .is_empty(),
+        "nothing was added"
+    );
 }

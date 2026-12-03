@@ -794,6 +794,9 @@ enum BacklogAction {
         project: String,
         /// The item text; starting with `For you` makes it the user's.
         text: String,
+        /// A short title, at most 70 characters; taken from the first clause of the text when absent.
+        #[arg(long)]
+        title: Option<String>,
         /// A subheading under the project.
         #[arg(long)]
         section: Option<String>,
@@ -989,6 +992,9 @@ enum BacklogAction {
         /// The new text.
         #[arg(long)]
         text: Option<String>,
+        /// The new title, at most 70 characters.
+        #[arg(long)]
+        title: Option<String>,
         /// The new project.
         #[arg(long)]
         project: Option<String>,
@@ -2552,6 +2558,7 @@ fn backlog_change_command(
         BacklogAction::Add {
             project,
             text,
+            title,
             section,
             owner,
             not_before,
@@ -2565,6 +2572,7 @@ fn backlog_change_command(
             let request = AddRequest {
                 project,
                 text,
+                title,
                 section,
                 owner,
                 not_before,
@@ -2622,6 +2630,7 @@ fn backlog_change_command(
         BacklogAction::Edit {
             id,
             text,
+            title,
             project,
             section,
             owner,
@@ -2635,6 +2644,7 @@ fn backlog_change_command(
         } => {
             let edit = headwork_store::BacklogEdit {
                 text,
+                title,
                 project,
                 section: section.map(|section| (section != "none").then_some(section)),
                 owner,

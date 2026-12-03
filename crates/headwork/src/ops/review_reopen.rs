@@ -454,6 +454,7 @@ fn file_backlog_item(store: &mut Store, env: &Env<'_>, plan: &Plan) -> Result<i6
             plan.review.id,
             one_line(&finding.summary)
         ),
+        title: None,
         section: None,
         owner: Some(BacklogOwner::Agent),
         not_before: None,
