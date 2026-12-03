@@ -49,11 +49,11 @@ const EXIT_GRACE: Duration = Duration::from_secs(1);
 /// # Errors
 ///
 /// Returns the error of the last try.
-pub fn probe_with(
+pub fn probe_with<T>(
     budget: Duration,
     reserve: Duration,
-    mut once: impl FnMut(Duration) -> Result<usize, String>,
-) -> Result<usize, String> {
+    mut once: impl FnMut(Duration) -> Result<T, String>,
+) -> Result<T, String> {
     let start = Instant::now();
     let first = once(budget.saturating_sub(reserve));
     if first.is_ok() || start.elapsed() * 2 >= budget {
@@ -74,11 +74,11 @@ pub fn probe_with(
 /// # Errors
 ///
 /// Returns a short reason: the command did not start, it did not answer in time, it listed no tools or it answered badly.
-pub fn probe(command: &mut Command, budget: Duration) -> Result<usize, String> {
+pub fn probe(command: &mut Command, budget: Duration) -> Result<Vec<String>, String> {
     probe_with(budget, EXIT_GRACE, |timeout| probe_once(command, timeout))
 }
 
-fn probe_once(command: &mut Command, timeout: Duration) -> Result<usize, String> {
+fn probe_once(command: &mut Command, timeout: Duration) -> Result<Vec<String>, String> {
     let mut child = command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -104,7 +104,7 @@ fn end(child: &mut std::process::Child) {
     drop(child.wait());
 }
 
-fn converse(child: &mut std::process::Child, timeout: Duration) -> Result<usize, String> {
+fn converse(child: &mut std::process::Child, timeout: Duration) -> Result<Vec<String>, String> {
     let stdin = child.stdin.as_mut().ok_or("no stdin to the server")?;
     let stdout = child.stdout.take().ok_or("no stdout from the server")?;
     let requests = [
@@ -161,7 +161,11 @@ fn converse(child: &mut std::process::Child, timeout: Duration) -> Result<usize,
     if tools.is_empty() {
         return Err("the server lists no tools".to_owned());
     }
-    Ok(tools.len())
+    Ok(tools
+        .iter()
+        .filter_map(|tool| tool.get("name").and_then(Value::as_str))
+        .map(str::to_owned)
+        .collect())
 }
 
 /// Records one probe, or a session's report, on its task and session.
@@ -182,10 +186,22 @@ pub fn record(
     store.append_event(actor, session.task_id, Some(&session.id), EVENT, &data)
 }
 
-/// The line the session's context carries for a reachable server.
+/// The prefix Claude Code gives the tools of the plugin's server.
+const TOOL_PREFIX: &str = "mcp__plugin_headwork_headwork__";
+
+/// The line the session's context carries for a reachable server: the tool count and the exact `ToolSearch` query that
+/// loads the session's tools, so its first headwork call needs no exploratory search.
 #[must_use]
-pub fn reachable_line(tools: usize) -> String {
-    format!("headwork MCP server: reachable ({tools} tools).")
+pub fn reachable_line(tools: &[String]) -> String {
+    let query = tools
+        .iter()
+        .map(|name| format!("{TOOL_PREFIX}{name}"))
+        .collect::<Vec<_>>()
+        .join(",");
+    format!(
+        "headwork MCP server: reachable ({} tools). Load them with one `ToolSearch` query `select:{query}`; do not search first.",
+        tools.len()
+    )
 }
 
 /// What a session does when its headwork tools are missing at any time: tell headwork through the CLI, then its lead (when
