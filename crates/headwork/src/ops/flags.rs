@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use anyhow::{Result, anyhow, bail};
+use anyhow::{Result, anyhow};
 use headwork_core::config::DEFAULT_FLOW;
 use headwork_core::config::Delivery;
 use headwork_core::flags::{
@@ -184,10 +184,10 @@ pub fn resolve(
         None => None,
     };
     let decided_by = match decided_by {
-        Some(word) => match DecidedBy::parse(word) {
-            Some(by) => Some(by),
-            None => bail!("`decided_by` must be `user` or `judged`, not `{word}`"),
-        },
+        Some(word) => Some(
+            word.parse::<DecidedBy>()
+                .map_err(|error| anyhow!("`decided_by`: {error}"))?,
+        ),
         None => None,
     };
     let decision = check_decision(

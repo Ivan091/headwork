@@ -166,6 +166,7 @@ impl BacklogStatus {
                 let missing = |kind| UnknownWord {
                     kind,
                     word: String::new(),
+                    expected: &[],
                 };
                 Self::Blocked(Block {
                     reason: reason.ok_or_else(|| missing("block reason"))?.parse()?,
@@ -1224,6 +1225,10 @@ impl TaskOutcome {
     }
 }
 
+impl crate::Words for TaskOutcome {
+    const WORDS: &'static [&'static str] = &["done", "partial"];
+}
+
 impl FromStr for TaskOutcome {
     type Err = UnknownWord;
 
@@ -1234,6 +1239,7 @@ impl FromStr for TaskOutcome {
             other => Err(UnknownWord {
                 kind: "task outcome",
                 word: other.to_owned(),
+                expected: <Self as crate::Words>::WORDS,
             }),
         }
     }

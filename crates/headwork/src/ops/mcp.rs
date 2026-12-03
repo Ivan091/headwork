@@ -9,11 +9,14 @@ use std::io::{BufRead, Write};
 
 use anyhow::{Context, Result, anyhow, bail};
 use headwork_adapters::git::GitHost;
+use headwork_core::backlog::BacklogOwner;
 use headwork_core::backlog::{ItemStatus, OutputKind, Target, TaskOutcome};
+use headwork_core::config::ParkPolicy;
+use headwork_core::gate::GateClass;
 use headwork_core::lifecycle::Trigger;
 use headwork_core::{
-    Actor, Effort, MachineMode, Model, PermissionMode, ProjectName, RecapKind, Role, Slug,
-    TaskRequest, TaskShape, TaskState, user_go,
+    Actor, CloseMode, DecidedBy, Effort, MachineMode, MergeMode, Model, PermissionMode,
+    ProjectName, RecapKind, Role, Slug, TaskRequest, TaskShape, TaskState, Words, user_go,
 };
 use headwork_store::{Board, NewPr, NewRecap, Store, StoreError, Task, TaskId};
 use serde_json::{Value, json};
@@ -252,15 +255,15 @@ const TOOLS: &[ToolDef] = &[
                     "project": { "type": "string" },
                     "slug": { "type": "string", "description": "kebab-case, unique among live tasks" },
                     "brief": { "type": "string", "description": "The brief's text; it must stand alone." },
-                    "model": { "type": "string", "enum": ["haiku", "sonnet", "opus", "fable"] },
-                    "effort": { "type": "string", "enum": ["low", "medium", "high", "xhigh", "max"] },
+                    "model": { "type": "string", "enum": Model::WORDS },
+                    "effort": { "type": "string", "enum": Effort::WORDS },
                     "kind": {
                         "type": "string",
                         "description": "The task kind: it picks flow, grants, main-only. Kind `silent` still means `close: silent`."
                     },
                     "close": {
                         "type": "string",
-                        "enum": ["auto-when-clean", "confirm", "silent"],
+                        "enum": CloseMode::WORDS,
                         "description": "Asks before closing: if not clean (auto-when-clean, default), always (confirm), never (silent)."
                     },
                     "review": {
@@ -271,12 +274,12 @@ const TOOLS: &[ToolDef] = &[
                     },
                     "merge": {
                         "type": "string",
-                        "enum": ["ask", "auto"],
+                        "enum": MergeMode::WORDS,
                         "description": SPAWN_MERGE_HELP
                     },
                     "decided_by": {
                         "type": "string",
-                        "enum": ["user", "judged"],
+                        "enum": DecidedBy::WORDS,
                         "description": "`user`: the user's words set it; `judged`: the table did. Needed with any of them."
                     },
                     "reason": {
@@ -492,7 +495,7 @@ const TOOLS: &[ToolDef] = &[
             object(
                 json!({
                     "project": { "type": "string" },
-                    "owner": { "type": "string", "enum": ["user", "agent"] },
+                    "owner": { "type": "string", "enum": BacklogOwner::WORDS },
                     "epic": { "type": "integer", "description": "Only the children of this epic." },
                     "night": { "type": "boolean", "description": "Only the items on the night list." },
                     "status": {
@@ -519,7 +522,7 @@ const TOOLS: &[ToolDef] = &[
                     "text": { "type": "string" },
                     "title": { "type": "string", "maxLength": 70, "description": TITLE_HELP },
                     "section": { "type": "string", "description": "A subheading under the project." },
-                    "owner": { "type": "string", "enum": ["user", "agent"], "description": "The user for `For you` text." },
+                    "owner": { "type": "string", "enum": BacklogOwner::WORDS, "description": "The user for `For you` text." },
                     "not_before": { "type": "string", "description": "YYYY-MM-DD: do not start before." },
                     "due": { "type": "string", "description": "YYYY-MM-DD." },
                     "notes": { "type": "array", "items": { "type": "string" }, "description": "Sub-bullets." },
@@ -764,11 +767,11 @@ const TOOLS: &[ToolDef] = &[
                     "kind": { "type": "string", "description": "The task kind, one the runner starts; `code` when absent." },
                     "model": { "type": "string", "description": "The model; the kind's default when absent." },
                     "review": { "type": "integer", "minimum": 0, "maximum": 3, "description": "The planned review level." },
-                    "merge": { "type": "string", "enum": ["ask", "auto"], "description": MERGE_HELP },
+                    "merge": { "type": "string", "enum": MergeMode::WORDS, "description": MERGE_HELP },
                     "after": { "type": "array", "items": { "type": "integer" }, "description": "Item ids it depends on." },
                     "project": { "type": "string", "description": "The epic's project, the only one allowed; the epic's when absent." },
                     "section": { "type": "string", "description": "The epic's section when absent." },
-                    "owner": { "type": "string", "enum": ["user", "agent"] },
+                    "owner": { "type": "string", "enum": BacklogOwner::WORDS },
                 }),
                 &["text", "brief"],
             )
@@ -791,7 +794,7 @@ const TOOLS: &[ToolDef] = &[
                     "kind": { "type": "string" },
                     "model": { "type": "string" },
                     "review": { "type": "integer", "minimum": 0, "maximum": 3 },
-                    "merge": { "type": "string", "enum": ["ask", "auto"], "description": MERGE_HELP },
+                    "merge": { "type": "string", "enum": MergeMode::WORDS, "description": MERGE_HELP },
                 }),
                 &["id"],
             )
@@ -875,7 +878,7 @@ const TOOLS: &[ToolDef] = &[
                     "kind": { "type": "string", "description": "The task kind; `code` when absent." },
                     "model": { "type": "string", "description": "The model; the kind's default when absent." },
                     "review": { "type": "integer", "minimum": 0, "maximum": 3, "description": "The planned review level." },
-                    "merge": { "type": "string", "enum": ["ask", "auto"], "description": MERGE_HELP },
+                    "merge": { "type": "string", "enum": MergeMode::WORDS, "description": MERGE_HELP },
                 }),
                 &["brief"],
             )
@@ -940,7 +943,7 @@ const TOOLS: &[ToolDef] = &[
                     "title": { "type": "string", "maxLength": 70, "description": TITLE_HELP },
                     "project": { "type": "string" },
                     "section": { "type": "string", "description": "`none` takes the item out of its section." },
-                    "owner": { "type": "string", "enum": ["user", "agent"] },
+                    "owner": { "type": "string", "enum": BacklogOwner::WORDS },
                     "not_before": { "type": "string", "description": "YYYY-MM-DD, or `none` to clear it." },
                     "due": { "type": "string", "description": "YYYY-MM-DD, or `none` to clear it." },
                     "append": { "type": "string", "description": "A note line to add." },
@@ -1010,7 +1013,7 @@ const TOOLS: &[ToolDef] = &[
                     "summary": { "type": "string", "description": "What was built, test results, pull request links." },
                     "outcome": {
                         "type": "string",
-                        "enum": ["done", "partial"],
+                        "enum": TaskOutcome::WORDS,
                         "description": concat!(
                             "`done` (default), or `partial` when the work is not finished: the backlog item your task works on ",
                             "becomes blocked (`partial`) instead of done; say what is left in `summary`.",
@@ -1059,12 +1062,12 @@ const TOOLS: &[ToolDef] = &[
                     "argv": { "type": "array", "items": { "type": "string" }, "description": "The command line that starts it again." },
                     "pid": { "type": "integer", "description": "The process id it runs as now." },
                     "cwd": { "type": "string", "description": "The folder it runs in; your folder when absent." },
-                    "park_policy": { "type": "string", "enum": ["checkpoint", "rerun", "finish"] },
+                    "park_policy": { "type": "string", "enum": ParkPolicy::WORDS },
                     "checkpoint_path": { "type": "string", "description": "The file a checkpoint job rewrites." },
                     "restart": { "type": "boolean", "description": "Start it again after a restart; true when absent." },
                     "gate": {
                         "type": "string",
-                        "enum": ["cpu", "gpu"],
+                        "enum": GateClass::WORDS,
                         "description": "The machine-wide gate the job holds a slot of: cpu (builds, renders, scans) or gpu (training)."
                     },
                 }),
@@ -1085,12 +1088,12 @@ const TOOLS: &[ToolDef] = &[
                     "label": { "type": "string", "description": "A few words naming the job." },
                     "argv": { "type": "array", "items": { "type": "string" }, "description": "The command line, program first." },
                     "cwd": { "type": "string", "description": "The folder to run in; your folder when absent." },
-                    "park_policy": { "type": "string", "enum": ["checkpoint", "rerun", "finish"] },
+                    "park_policy": { "type": "string", "enum": ParkPolicy::WORDS },
                     "checkpoint_path": { "type": "string", "description": "The file a checkpoint job rewrites." },
                     "restart": { "type": "boolean", "description": "Start it again after a restart; true when absent." },
                     "gate": {
                         "type": "string",
-                        "enum": ["cpu", "gpu"],
+                        "enum": GateClass::WORDS,
                         "description": "The machine-wide gate the job holds a slot of: cpu (builds, renders, scans) or gpu (training)."
                     },
                 }),
@@ -1145,7 +1148,7 @@ const TOOLS: &[ToolDef] = &[
                     "brief": { "type": "string", "description": "The part's brief; it must stand alone." },
                     "model": {
                         "type": "string",
-                        "enum": ["haiku", "sonnet", "opus", "fable"],
+                        "enum": Model::WORDS,
                         "description": "Omit for Sonnet; your own model is never passed down. Opus needs `reason`.",
                     },
                     "reason": {
@@ -1165,7 +1168,7 @@ const TOOLS: &[ToolDef] = &[
                     },
                     "close": {
                         "type": "string",
-                        "enum": ["auto-when-clean", "confirm", "silent"],
+                        "enum": CloseMode::WORDS,
                         "description": "Asks before closing: if not clean (auto-when-clean, default), always (confirm), never (silent)."
                     },
                     "review": {
@@ -1176,12 +1179,12 @@ const TOOLS: &[ToolDef] = &[
                     },
                     "merge": {
                         "type": "string",
-                        "enum": ["ask", "auto"],
+                        "enum": MergeMode::WORDS,
                         "description": SPAWN_MERGE_HELP
                     },
                     "decided_by": {
                         "type": "string",
-                        "enum": ["user", "judged"],
+                        "enum": DecidedBy::WORDS,
                         "description": "`user`: the user's words set it; `judged`: the table did. Needed with any of them."
                     },
                     "flag_reason": {
@@ -3331,12 +3334,12 @@ fn spawn_flags(
     carries_go: bool,
     config: &headwork_core::Config,
 ) -> Result<super::flags::SpawnFlags> {
-    let merge: Option<headwork_core::MergeMode> = args
+    let merge: Option<MergeMode> = args
         .get("merge")
         .and_then(Value::as_str)
         .map(str::parse)
         .transpose()?;
-    let close: Option<headwork_core::CloseMode> = args
+    let close: Option<CloseMode> = args
         .get("close")
         .and_then(Value::as_str)
         .map(str::parse)
@@ -3564,7 +3567,61 @@ fn detached_command(
 mod tests {
     #![expect(clippy::unwrap_used, reason = "tests")]
 
-    use super::{detached_command, parse_pr};
+    use super::{
+        BacklogOwner, CloseMode, DecidedBy, Effort, GateClass, MergeMode, Model, ParkPolicy, TOOLS,
+        TaskOutcome, Value, Words, detached_command, parse_pr,
+    };
+
+    fn enum_sets(value: &Value, found: &mut Vec<(String, Vec<String>)>) {
+        if let Value::Object(map) = value {
+            for (key, inner) in map {
+                if let Some(words) = inner.get("enum").and_then(Value::as_array) {
+                    let words = words
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .map(str::to_owned)
+                        .collect();
+                    found.push((key.clone(), words));
+                }
+                enum_sets(inner, found);
+            }
+        }
+    }
+
+    #[test]
+    fn tool_enums_match_the_words_of_their_types() {
+        let expected: [(&str, &[&str]); 8] = [
+            ("model", Model::WORDS),
+            ("effort", Effort::WORDS),
+            ("close", CloseMode::WORDS),
+            ("merge", MergeMode::WORDS),
+            ("decided_by", DecidedBy::WORDS),
+            ("gate", GateClass::WORDS),
+            ("outcome", TaskOutcome::WORDS),
+            ("park_policy", ParkPolicy::WORDS),
+        ];
+        let mut checked = 0;
+        for tool in TOOLS {
+            let mut found = Vec::new();
+            enum_sets(&(tool.schema)(), &mut found);
+            for (key, words) in found {
+                let owner_ok = key != "owner" || words == BacklogOwner::WORDS;
+                assert!(owner_ok, "{}: owner enum drifted", tool.name);
+                if let Some((_, want)) = expected.iter().find(|(name, _)| *name == key) {
+                    assert_eq!(
+                        &words, want,
+                        "{}: `{key}` enum drifted from its type",
+                        tool.name
+                    );
+                    checked += 1;
+                }
+            }
+        }
+        assert!(
+            checked >= 8,
+            "the schemas name at least one enum per type, saw {checked}"
+        );
+    }
 
     fn args_of(command: &std::process::Command) -> Vec<String> {
         command
