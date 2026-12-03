@@ -53,7 +53,7 @@ a linked worktree no row holds), so edits and git there pass `worker-edit-outsid
 (`docs/decisions/2026-11-27-self-made-worktrees.md`). Workers may also write `<main>/.claude/worktrees` (subagent
 worktrees), fast-forward the main checkout with `git pull --ff-only` or `git merge --ff-only origin/<branch>` and run `git worktree add` and `git worktree prune`
 there; the guard rule `worker-force-push` refuses a plain force, `-f` or `+refspec`
-and allows `--force-with-lease` only to the task's own recorded branch, one branch at a time (`--all`, `--branches`,
+and allows `--force-with-lease` only to the task's own recorded branch or the branch checked out in its folder (never a default branch or a detached `HEAD`), one branch at a time (`--all`, `--branches`,
 `--mirror`, `--tags`, `--prune`, `--delete` are refused); `install = true` on a project lets its workers run
 `headwork install` and a plain `headwork update` (`--dry-run`, `--wait`, `--json`, never `--to`). The project keys
 `heavy_slots` and `heavy_gate` are retired: still read, not enforced, and `doctor` warns under `config-keys`, since
