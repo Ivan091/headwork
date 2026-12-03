@@ -806,6 +806,17 @@ fn runs_inside(env: &Env<'_>, session: &SessionRow) -> bool {
     headwork_core::reap::descends_from(&procs, std::process::id(), &roots)
 }
 
+/// Whether this process runs inside the live orchestrator, so a park that ends it would end this process too.
+///
+/// # Errors
+///
+/// Fails when the store fails.
+pub fn inside_orchestrator(store: &Store, env: &Env<'_>) -> Result<bool> {
+    Ok(store
+        .live_orchestrator_session()?
+        .is_some_and(|session| runs_inside(env, &session)))
+}
+
 /// `headwork park --close-orchestrator <session> --after <this pid>`, to run detached and outside any surface.
 fn closer_command(env: &Env<'_>, session: &str) -> std::process::Command {
     let mut process = std::process::Command::new(env.exe);

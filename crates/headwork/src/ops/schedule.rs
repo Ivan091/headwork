@@ -123,6 +123,15 @@ fn run_args() -> Vec<String> {
     ["/Run", "/TN", TASK_NAME].map(str::to_owned).to_vec()
 }
 
+/// Whether the task exists.
+///
+/// # Errors
+///
+/// Fails when `schtasks` cannot run.
+pub fn is_installed(scheduler: &dyn Scheduler) -> Result<bool> {
+    Ok(scheduler.schtasks(&query_args())?.0)
+}
+
 /// Stops a run of the task that is going on; `false` when none was running or the task does not exist.
 ///
 /// # Errors

@@ -3915,3 +3915,220 @@ fn a_logon_resume_acts_when_the_machine_is_parked_even_with_no_park_row_and_no_t
     assert!(!report.is_nothing_parked(), "{report:?}");
     assert_eq!(w.store.machine_mode().unwrap(), MachineMode::Normal);
 }
+
+struct FakeScheduler {
+    calls: std::cell::RefCell<Vec<String>>,
+}
+
+impl headwork::ops::schedule::Scheduler for FakeScheduler {
+    fn schtasks(&self, args: &[String]) -> anyhow::Result<(bool, String)> {
+        self.calls.borrow_mut().push(args.join(" "));
+        Ok((true, String::new()))
+    }
+}
+
+struct FakeProcesses {
+    seen: Vec<headwork_core::restart::Seen>,
+    stubborn: Vec<u32>,
+    killed: std::cell::RefCell<Vec<u32>>,
+}
+
+impl headwork::ops::restart::Processes for FakeProcesses {
+    fn seen(&self) -> Vec<headwork_core::restart::Seen> {
+        self.seen.clone()
+    }
+
+    fn kill(&self, pid: u32) -> Result<bool, String> {
+        self.killed.borrow_mut().push(pid);
+        if self.stubborn.contains(&pid) {
+            Err("access denied".to_owned())
+        } else {
+            Ok(true)
+        }
+    }
+
+    fn alive(&self, pid: u32) -> Result<bool, String> {
+        Ok(self.stubborn.contains(&pid) || !self.killed.borrow().contains(&pid))
+    }
+}
+
+fn process(
+    pid: u32,
+    image: &str,
+    args: &[&str],
+    cwd: Option<&Path>,
+) -> headwork_core::restart::Seen {
+    headwork_core::restart::Seen {
+        pid,
+        parent: None,
+        image: image.to_owned(),
+        args: args.iter().map(|a| (*a).to_owned()).collect(),
+        cwd: cwd.map(|c| c.display().to_string()),
+    }
+}
+
+const fn restart_options() -> headwork::ops::restart::RestartOptions {
+    let mut options =
+        headwork::ops::restart::RestartOptions::new(Duration::from_millis(300), Duration::ZERO);
+    options.settle = Duration::from_millis(200);
+    options.poll = Duration::from_millis(20);
+    options
+}
+
+#[test]
+fn restart_parks_ends_the_daemons_names_holders_starts_the_tick_and_resumes() {
+    let mut w = world("ask");
+    let (sand, _, _) = w.working("sand");
+    let folder = w.dir.path().join("demo-sand");
+    let processes = FakeProcesses {
+        seen: vec![
+            process(9001, "headwork.exe", &["headwork", "tick"], None),
+            process(9002, "headwork.exe", &["headwork", "dash"], None),
+            process(9003, "bash.exe", &["bash"], Some(&folder.join("crates"))),
+            process(9004, "headwork.exe", &["headwork", "mcp"], None),
+        ],
+        stubborn: vec![9002],
+        killed: std::cell::RefCell::new(Vec::new()),
+    };
+    let scheduler = FakeScheduler {
+        calls: std::cell::RefCell::new(Vec::new()),
+    };
+    let git = headwork_adapters::git::FakeGit::new();
+    let env = env!(w);
+    let tools = headwork::ops::restart::Tools {
+        git: &git,
+        scheduler: &scheduler,
+        processes: &processes,
+    };
+    let report =
+        headwork::ops::restart::restart(&mut w.store, &env, tools, &restart_options()).unwrap();
+
+    assert!(report.park.safe_to_restart, "{report:?}");
+    assert_eq!(*processes.killed.borrow(), vec![9001, 9002], "{report:?}");
+    let stopped: Vec<(u32, bool)> = report
+        .stopped
+        .iter()
+        .map(|s| (s.daemon.pid, s.gone))
+        .collect();
+    assert_eq!(stopped, vec![(9001, true), (9002, false)], "{report:?}");
+    assert!(report.stopped[1].error.is_some(), "the failed kill is kept");
+    assert!(
+        report.problems.iter().any(|p| p.contains("dash 9002")),
+        "{report:?}"
+    );
+    let holders: Vec<u32> = report.holders.iter().map(|h| h.pid).collect();
+    assert_eq!(holders, vec![9003], "{report:?}");
+    assert!(report.resume.is_some(), "resumed despite the problem");
+    assert!(!report.succeeded(), "a daemon is still running");
+    assert_ne!(w.state(&sand), TaskState::Parked, "brought back");
+    if cfg!(windows) {
+        let calls = scheduler.calls.borrow().clone();
+        let verbs: Vec<&str> = calls.iter().map(|c| c.split(' ').next().unwrap()).collect();
+        assert_eq!(verbs, vec!["/End", "/Query", "/Run"], "{calls:?}");
+        assert!(
+            report.tick_started && report.scheduler_run_ended,
+            "{report:?}"
+        );
+    }
+}
+
+#[test]
+fn restart_stops_before_ending_anything_when_the_park_is_not_safe() {
+    let mut w = world("ask");
+    let (sand, session, _) = w.working("sand");
+    let publish_pid = w.sleeper();
+    let env = env!(w);
+    register(
+        &mut w.store,
+        &env,
+        &sand,
+        &session,
+        &job("publish", ParkPolicy::Finish, publish_pid, None),
+    )
+    .unwrap();
+    let processes = FakeProcesses {
+        seen: vec![process(9001, "headwork.exe", &["headwork", "tick"], None)],
+        stubborn: Vec::new(),
+        killed: std::cell::RefCell::new(Vec::new()),
+    };
+    let scheduler = FakeScheduler {
+        calls: std::cell::RefCell::new(Vec::new()),
+    };
+    let git = headwork_adapters::git::FakeGit::new();
+    let tools = headwork::ops::restart::Tools {
+        git: &git,
+        scheduler: &scheduler,
+        processes: &processes,
+    };
+    let report =
+        headwork::ops::restart::restart(&mut w.store, &env, tools, &restart_options()).unwrap();
+
+    assert!(!report.park.safe_to_restart, "{report:?}");
+    assert!(report.resume.is_none() && !report.succeeded(), "{report:?}");
+    assert!(processes.killed.borrow().is_empty(), "nothing ended");
+    assert!(scheduler.calls.borrow().is_empty(), "scheduler untouched");
+    assert_eq!(
+        w.store.machine_mode().unwrap(),
+        MachineMode::Parked,
+        "left parked for `headwork resume`"
+    );
+}
+
+#[test]
+fn the_detached_restart_has_no_surface_variables_and_runs_here() {
+    let w = world("ask");
+    let env = env!(w);
+    let command = headwork::ops::restart::detached_command(&env, &restart_options());
+    let args: Vec<String> = command
+        .get_args()
+        .map(|a| a.to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(&args[..2], ["restart", "--here"], "{args:?}");
+    assert!(args.contains(&"--home".to_owned()), "{args:?}");
+    for var in headwork::ops::resume::SURFACE_VARS {
+        assert!(
+            command
+                .get_envs()
+                .any(|(key, value)| key == var && value.is_none()),
+            "{var} is removed"
+        );
+    }
+}
+
+#[test]
+fn a_restart_detaches_from_a_pane_but_runs_inline_elsewhere() {
+    let w = world("ask");
+    let env = env!(w);
+    assert!(
+        headwork::ops::restart::would_end_itself(&w.store, &env, true).unwrap(),
+        "in a pane"
+    );
+    assert!(
+        !headwork::ops::restart::would_end_itself(&w.store, &env, false).unwrap(),
+        "no pane and no orchestrator above it"
+    );
+}
+
+#[test]
+fn a_detached_restart_appends_to_the_log_and_records_the_event() {
+    let w = world("ask");
+    let exe = std::env::current_exe().unwrap();
+    let log = w.home.root().join("restart.log");
+    std::fs::write(&log, "earlier run\n").unwrap();
+    let env = Env {
+        home: &w.home,
+        config: &w.config,
+        host: &w.host,
+        exe: &exe,
+        actor: Actor::User,
+    };
+    let pid = headwork::ops::restart::start_detached(&w.store, &env, &restart_options()).unwrap();
+    assert!(pid > 0);
+    assert!(
+        std::fs::read_to_string(&log)
+            .unwrap()
+            .starts_with("earlier run"),
+        "the log is appended to"
+    );
+    assert_eq!(w.events_of("detached"), 1, "the detached event");
+}

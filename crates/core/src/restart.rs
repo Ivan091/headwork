@@ -84,10 +84,33 @@ fn inside(path: &str, folder: &str) -> bool {
             .is_some_and(|rest| rest.starts_with('/'))
 }
 
-/// The headwork tick and dashboard processes to end: never `own` or any of its ancestors, and never an MCP server or
-/// a session's launcher, which the park already ended.
+fn names_folder(arg: &str, folder: &str) -> bool {
+    let text = normalized(arg);
+    text.match_indices(folder).any(|(at, _)| {
+        let before = text.get(..at).and_then(|head| head.chars().next_back());
+        let after = text.get(at + folder.len()..).unwrap_or_default();
+        before.is_none_or(|c| !(c.is_alphanumeric() || matches!(c, '-' | '_' | '.')))
+            && (after.is_empty() || after.starts_with('/'))
+    })
+}
+
+fn home_of(args: &[String]) -> Option<String> {
+    args.iter().enumerate().find_map(|(at, arg)| {
+        arg.strip_prefix("--home=").map(str::to_owned).or_else(|| {
+            (arg == "--home")
+                .then(|| args.get(at + 1).cloned())
+                .flatten()
+        })
+    })
+}
+
+/// The headwork tick and dashboard processes to end.
+///
+/// Never `own` or any of its ancestors, never an MCP server or a session's launcher (the park already ended them), and
+/// never one that names another headwork home than `home`.
 #[must_use]
-pub fn daemons(seen: &[Seen], own: u32) -> Vec<Daemon> {
+pub fn daemons(seen: &[Seen], own: u32, home: &str) -> Vec<Daemon> {
+    let home = normalized(home);
     let mut protected = vec![own];
     let mut next = seen.iter().find(|s| s.pid == own).and_then(|s| s.parent);
     while let Some(pid) = next {
@@ -99,6 +122,7 @@ pub fn daemons(seen: &[Seen], own: u32) -> Vec<Daemon> {
     }
     seen.iter()
         .filter(|s| !protected.contains(&s.pid) && stem(&s.image) == "headwork")
+        .filter(|s| home_of(&s.args).is_none_or(|other| normalized(&other) == home))
         .filter_map(|s| {
             let kind = match s
                 .args
@@ -131,10 +155,7 @@ pub fn holders(folders: &[(String, String)], seen: &[Seen], except: &[u32]) -> V
                 .cwd
                 .as_deref()
                 .is_some_and(|cwd| inside(&normalized(cwd), &wanted));
-            let in_args = process
-                .args
-                .iter()
-                .any(|arg| normalized(arg).contains(&wanted));
+            let in_args = process.args.iter().any(|arg| names_folder(arg, &wanted));
             if in_cwd || in_args {
                 found.push(Holder {
                     task: task.clone(),
@@ -163,10 +184,10 @@ mod tests {
     }
 
     #[test]
-    fn ticks_and_dashboards_are_daemons_but_not_the_restart_or_its_ancestors() {
+    fn ticks_and_dashboards_are_daemons() {
         let all = [
             seen(1, None, "headwork.exe", &["headwork", "restart"], None),
-            seen(2, Some(1), "headwork.exe", &["headwork", "tick"], None),
+            seen(2, None, "headwork.exe", &["headwork", "tick"], None),
             seen(
                 3,
                 None,
@@ -176,23 +197,46 @@ mod tests {
             ),
             seen(4, None, "headwork.exe", &["headwork", "mcp"], None),
             seen(5, None, "claude.exe", &["claude", "tick"], None),
-            seen(6, Some(7), "headwork.exe", &["headwork", "tick"], None),
+            seen(
+                6,
+                None,
+                "HEADWORK",
+                &["headwork", "tick", "--home", "S:\\h"],
+                None,
+            ),
             seen(
                 7,
-                Some(1),
+                None,
                 "headwork.exe",
-                &["headwork", "dash", "--home", "x"],
+                &["headwork", "tick", "--home=D:/other"],
+                None,
+            ),
+            seen(
+                8,
+                None,
+                "headwork.exe",
+                &["headwork", "tick", "--home", "D:/other"],
                 None,
             ),
         ];
-        let found = daemons(&all, 1);
+        let found = daemons(&all, 1, "s:/h/");
         let pids: Vec<u32> = found.iter().map(|d| d.pid).collect();
-        assert_eq!(pids, vec![2, 3, 6, 7], "{found:?}");
-        let under_tick = daemons(&all, 2);
-        assert!(
-            under_tick.iter().all(|d| d.pid != 2 && d.pid != 1),
-            "{under_tick:?}"
-        );
+        assert_eq!(pids, vec![2, 3, 6], "{found:?}");
+        assert_eq!(found[1].kind, DaemonKind::Dash);
+    }
+
+    #[test]
+    fn the_restart_and_every_ancestor_are_never_ended_and_a_cycle_ends_the_walk() {
+        let all = [
+            seen(1, Some(2), "headwork.exe", &["headwork", "dash"], None),
+            seen(2, Some(3), "headwork.exe", &["headwork", "tick"], None),
+            seen(3, Some(2), "headwork.exe", &["headwork", "tick"], None),
+            seen(4, Some(1), "headwork.exe", &["headwork", "restart"], None),
+            seen(5, Some(4), "headwork.exe", &["headwork", "tick"], None),
+        ];
+        let found = daemons(&all, 4, "x");
+        let pids: Vec<u32> = found.iter().map(|d| d.pid).collect();
+        assert_eq!(pids, vec![5], "{found:?}");
     }
 
     #[test]
@@ -210,19 +254,88 @@ mod tests {
                 11,
                 None,
                 "cargo.exe",
-                &[
-                    "cargo",
-                    "build",
-                    "--manifest-path",
-                    "s:\\code\\p\\p-a\\Cargo.toml",
-                ],
+                &["cargo", "--manifest-path", "s:\\code\\p\\p-a\\Cargo.toml"],
                 None,
             ),
             seen(12, None, "bash.exe", &["bash"], Some("S:/Code/p/p-ab")),
             seen(13, None, "bash.exe", &["bash"], Some("S:/Code/p/p-a")),
+            seen(
+                14,
+                None,
+                "cargo.exe",
+                &["cargo", "--manifest-path=S:/Code/p/p-a/Cargo.toml"],
+                None,
+            ),
+            seen(
+                15,
+                None,
+                "cargo.exe",
+                &["cargo", "--manifest-path", "S:/Code/p/p-ab/Cargo.toml"],
+                None,
+            ),
+            seen(
+                16,
+                None,
+                "git.exe",
+                &["git", "-C", "//?/S:/Code/p/p-a/"],
+                None,
+            ),
+            seen(
+                17,
+                None,
+                "git.exe",
+                &["git", "-C", "S:/Code/p/x-p/p-a"],
+                None,
+            ),
+            seen(
+                18,
+                None,
+                "git.exe",
+                &["git", "-C", "S:/Code/p/p-a-old"],
+                None,
+            ),
         ];
         let found = holders(&folders, &all, &[13]);
         let pids: Vec<u32> = found.iter().map(|h| h.pid).collect();
-        assert_eq!(pids, vec![10, 11], "{found:?}");
+        assert_eq!(pids, vec![10, 11, 14, 16], "{found:?}");
+    }
+
+    #[test]
+    fn a_main_checkout_does_not_hold_its_sibling_worktrees() {
+        let folders = [("m".to_owned(), "S:/Code/headwork/headwork".to_owned())];
+        let all = [
+            seen(
+                1,
+                None,
+                "cargo.exe",
+                &[
+                    "cargo",
+                    "--manifest-path",
+                    "S:/Code/headwork/headwork-foo/Cargo.toml",
+                ],
+                None,
+            ),
+            seen(
+                2,
+                None,
+                "cargo.exe",
+                &[
+                    "cargo",
+                    "--manifest-path",
+                    "S:/Code/headwork/headwork/Cargo.toml",
+                ],
+                None,
+            ),
+        ];
+        let pids: Vec<u32> = holders(&folders, &all, &[]).iter().map(|h| h.pid).collect();
+        assert_eq!(pids, vec![2]);
+    }
+
+    #[test]
+    fn an_empty_folder_holds_nothing() {
+        let folders = [("t".to_owned(), String::new())];
+        let all = [seen(1, None, "bash.exe", &["bash"], Some("S:/x"))];
+        let found = holders(&folders, &all, &[]);
+        assert_eq!(found.len(), 0, "{found:?}");
     }
 }

@@ -101,7 +101,7 @@ See `docs/decisions.md` (2026-11-18, folder trust).
 
 ## Restart: park, then resume
 
-Before restarting the computer, tell the orchestrator "park" (its MCP tool starts it), or run `headwork park` by hand: it waits
+`headwork restart` (below) does all of this in one go. Before restarting the computer, tell the orchestrator "park" (its MCP tool starts it), or run `headwork park` by hand: it waits
 up to `--deadline` seconds (default 300) for each session's recap and each `checkpoint` job's next checkpoint, asks
 every worker to exit in one pass of the outside exit ladder (so the park takes one ladder however many workers run),
 then closes the panes, ends what stayed and prints "safe to restart". After the restart start wmux and run `headwork resume`; the panes come
@@ -149,17 +149,24 @@ parks and resumes; 2026-11-21, an orchestrator running outside headwork) and `do
 
 ## Restart in one command
 
-`headwork restart [--deadline 300] [--wait 120]` is park, stop, resume in one run. It parks every session and job
-(the orchestrator last, from its recap), ends the `headwork tick` and `headwork dash` processes (never itself or its
-ancestors; MCP servers and launchers went with the park) and a running scheduled tick (`schtasks /End`), so no
-`headwork.exe` and no tick lock stays held, names what still holds a parked task's folder, starts the tick again
-(`schtasks /Run`; the macOS launch agent comes back on its own interval) and resumes what was parked. Started in a
-terminal pane it goes on detached, because the park closes that pane; its JSON report is `<home>/restart.log`.
+`headwork restart [--deadline 300] [--wait 120]` is park, stop, resume in one run (decision
+`docs/decisions/2026-12-03-restart-command.md`). It parks every session and job (the orchestrator last, from its recap),
+ends the `headwork tick` and `headwork dash` processes of this home (never itself or its ancestors; MCP servers and
+launchers went with the park) and a running scheduled tick (`schtasks /End`), so no `headwork.exe` and no tick lock stays
+held, names what still holds the folder of a parked or interrupted task, starts the tick again (`schtasks /Run`, only when
+the task exists; the macOS launch agent comes back on its own interval) and resumes what was parked. The dashboard is
+ended and not started again: it runs in a terminal. Ending the scheduled tick can cut it mid-action; the next tick
+reconciles the store with the panes, and the event `restart-stopped-processes` records what was ended.
 
-A park that is not safe stops the restart before anything is ended: the machine stays parked, the report says what
-failed, and `headwork resume` undoes it. A program found holding a task folder (os error 32 on a worktree removal) is
-reported with its pid, image and the folder, and left running: it runs in the folder or has it in its command line
-(`headwork_core::restart::holders`). Events: `restart-stopped`, `restart-stopped-processes`.
+Run in a terminal pane, or under the orchestrator's `claude`, it goes on detached, because the park closes that pane:
+the command returns at once and the report is appended to `<home>/restart.log` (as JSON of the report). A park that is
+not safe stops the restart before anything is ended: the machine stays parked and `headwork resume` undoes it. After the
+first process is ended every step runs whatever the one before came to: a daemon that would not end, a failed `schtasks`
+or a failed resume is a line under `problems`, never a silent skip. The exit code is 0 only when the park was safe,
+`problems` is empty and no task failed to come back. A program found holding a task folder (os error 32 on a worktree
+removal) is reported with its pid, image and folder and left running: it runs in the folder or has it in its command line
+(a whole path component, so a main checkout does not hold its sibling worktrees). Events: `restart-stopped`,
+`restart-stopped-processes`, `detached`.
 
 ## Waiting in the background
 
