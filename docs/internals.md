@@ -56,8 +56,9 @@ there; the guard rule `worker-force-push` refuses a plain force, `-f` or `+refsp
 and allows `--force-with-lease` only to the task's own recorded branch or the branch checked out in its folder (never a default branch or a detached `HEAD`), one branch at a time (`--all`, `--branches`,
 `--mirror`, `--tags`, `--prune`, `--delete` are refused); `install = true` on a project lets its workers run
 `headwork install` and a plain `headwork update` (`--dry-run`, `--wait`, `--json`, never `--to`). The project keys
-`heavy_slots` and `heavy_gate` are retired: still read, not enforced, and `doctor` warns under `config-keys`, since
-`[gates]` sets the machine-wide slots;
+`heavy_slots` and `heavy_gate` are retired: the `RETIRED_KEYS` table in `core/src/config.rs` strips them before the
+parse, `[gates]` sets the machine-wide slots, and the key is reported once per config hash (see "Retired config keys"
+in `docs/operations.md`);
 `[hooks] orchestrator_repos` names notes repositories the orchestrator may commit and push in (project checkouts inside
 them excluded); `orchestrator_writable` gives it the edits there. A worker may write paths outside its folder only
 when granted (`core/src/guard/grants.rs`): its project's `extra_writable = [{ path, kinds }]` for its task kind, and

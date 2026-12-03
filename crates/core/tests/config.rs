@@ -5,8 +5,8 @@
 use std::path::Path;
 
 use headwork_core::config::{
-    ConfigError, Delivery, HostKind, ParkPolicy, PushMode, RETIRED_PROJECT_KEYS, TaskVars,
-    TemplateProblem, WorktreeCommand, check_template, expand_home, takes_integration,
+    ConfigError, Delivery, HostKind, ParkPolicy, PushMode, TaskVars, TemplateProblem,
+    WorktreeCommand, check_template, expand_home, takes_integration,
 };
 use headwork_core::gate::GateClass;
 use headwork_core::lifecycle::MergePolicy;
@@ -119,11 +119,24 @@ fn defaults_fill_a_minimal_config() {
 }
 
 #[test]
-fn deprecated_keys_load_and_are_named() {
+fn retired_paths(text: &str) -> Vec<String> {
+    Config::retired_keys(text)
+        .into_iter()
+        .map(|hit| hit.key)
+        .collect()
+}
+
+#[test]
+fn renamed_keys_load_as_their_new_spelling_and_are_named() {
     let text = fixture("config.toml")
         .replacen("max_workers = 10", "max_children = 7", 1)
         .replacen("max_workers = 3", "max_children = 2", 1);
-    let text = format!("{text}\n[hooks]\nroot_writable = [\"~/old\"]\n");
+    let text = format!(
+        "{text}
+[hooks]
+root_writable = [\"~/old\"]
+"
+    );
     let config = Config::parse(&text, "old keys").unwrap();
     assert_eq!(
         config.machine.max_workers.map(std::num::NonZeroU32::get),
@@ -141,47 +154,114 @@ fn deprecated_keys_load_and_are_named() {
         Some(2),
         "project max_children"
     );
-    let deprecated = Config::deprecated_keys(&text);
-    let old: Vec<&str> = deprecated.iter().map(|(old, _)| old.as_str()).collect();
     assert_eq!(
-        old,
+        retired_paths(&text),
         [
             "machine.max_children",
+            "project.work-service.max_children",
             "hooks.root_writable",
-            "project.work-service.max_children"
         ],
         "every old key"
     );
     assert!(
-        Config::deprecated_keys(&fixture("config.toml")).is_empty(),
+        retired_paths(&fixture("config.toml")).is_empty(),
         "the fixture is current"
     );
 }
 
 #[test]
-fn heavy_keys_still_load_and_are_named_as_retired() {
+fn a_renamed_key_never_overrides_the_current_one() {
+    let text = "[machine]
+host = \"wmux\"
+max_workers = 3
+max_children = 9
+";
+    let config = Config::parse(text, "both").unwrap();
+    assert_eq!(
+        config.machine.max_workers.map(std::num::NonZeroU32::get),
+        Some(3)
+    );
+}
+
+#[test]
+fn every_retired_key_path_is_stripped_before_parsing_and_reported() {
+    let base = fixture("config.toml");
+    assert!(retired_paths(&base).is_empty(), "the fixture is current");
+    for entry in headwork_core::config::RETIRED_KEYS {
+        let concrete = entry.path.replace('*', "me-sim");
+        let (section, key) = concrete.rsplit_once('.').unwrap();
+        let header = if section.starts_with("project.") {
+            "[project.me-sim]".to_owned()
+        } else {
+            format!("[{section}]")
+        };
+        let key = if key == "me-sim" { "file" } else { key };
+        let value = if key.ends_with("writable") {
+            "[]"
+        } else if key == "heavy_gate" || key == "file" {
+            "\"x\""
+        } else {
+            "1"
+        };
+        let text = if base.contains(&header) {
+            base.replacen(
+                &header,
+                &format!(
+                    "{header}
+{key} = {value}"
+                ),
+                1,
+            )
+        } else {
+            format!(
+                "{base}
+{header}
+{key} = {value}
+"
+            )
+        };
+        let (_, hits) = Config::parse_reporting(&text, "test")
+            .map_err(|error| format!("{}: {error}", entry.path))
+            .unwrap();
+        assert_eq!(hits.len(), 1, "{}: {hits:?}", entry.path);
+        assert_eq!(hits[0].since, entry.since, "{}", entry.path);
+        assert_eq!(hits[0].replacement.is_some(), entry.replacement.is_some());
+    }
+}
+
+#[test]
+fn heavy_keys_are_ignored_and_named_as_retired() {
     let text = format!(
-        "{}\n[project.extra]\nmain = \"S:/x\"\nheavy_slots = 2\nheavy_gate = \"scripts/heavy.sh\"\n",
-        fixture("config.toml").replace("[project.me-sim]", "[project.me-sim]\nheavy_slots = 1")
+        "{}
+[project.extra]
+main = \"S:/x\"
+heavy_slots = 2
+heavy_gate = \"scripts/heavy.sh\"
+",
+        fixture("config.toml").replace(
+            "[project.me-sim]",
+            "[project.me-sim]
+heavy_slots = 1"
+        )
     );
-    assert!(
-        Config::retired_keys(&fixture("config.toml")).is_empty(),
-        "the fixture is current"
-    );
-    let retired = Config::retired_keys(&text);
-    assert!(
-        retired.contains(&"project.me-sim.heavy_slots".to_owned()),
-        "{retired:?}"
-    );
-    assert!(
-        retired.contains(&"project.extra.heavy_slots".to_owned())
-            && retired.contains(&"project.extra.heavy_gate".to_owned()),
-        "{retired:?}"
-    );
-    assert!(
-        Config::retired_keys("not [toml").is_empty(),
-        "unparsable text"
-    );
+    Config::parse(
+        &fixture("config.toml").replace(
+            "[project.me-sim]",
+            "[project.me-sim]
+heavy_slots = 1",
+        ),
+        "test",
+    )
+    .unwrap();
+    let retired = retired_paths(&text);
+    for key in [
+        "project.me-sim.heavy_slots",
+        "project.extra.heavy_slots",
+        "project.extra.heavy_gate",
+    ] {
+        assert!(retired.contains(&key.to_owned()), "{key}: {retired:?}");
+    }
+    assert!(retired_paths("not [toml").is_empty(), "unparsable text");
 }
 
 #[test]
@@ -838,28 +918,6 @@ fn a_kind_takes_its_own_default_model() {
 }
 
 #[test]
-fn every_retired_key_is_still_a_project_field() {
-    let base = fixture("config.toml");
-    for key in RETIRED_PROJECT_KEYS {
-        let accepted = ["1", "\"x\""].iter().any(|value| {
-            let text = base.replace(
-                "[project.me-sim]",
-                &format!(
-                    "[project.me-sim]
-{key} = {value}"
-                ),
-            );
-            Config::parse(&text, "test").is_ok()
-                && Config::retired_keys(&text).contains(&format!("project.me-sim.{key}"))
-        });
-        assert!(
-            accepted,
-            "{key} is listed as retired but the parser no longer accepts it"
-        );
-    }
-}
-
-#[test]
 fn digest_defaults_parse_and_a_bad_hour_is_refused() {
     let base = "[machine]\nhost = \"wmux\"\n";
     let config = Config::parse(base, "minimal").unwrap();
@@ -972,7 +1030,11 @@ host = \"wmux\"
             .into_iter()
             .map(|(old, new)| (old.to_owned(), new.to_owned()))
             .collect();
-        assert_eq!(Config::deprecated_keys(text), named, "{text}");
+        let hits: Vec<(String, String)> = Config::retired_keys(text)
+            .into_iter()
+            .map(|hit| (hit.key, hit.replacement.unwrap()))
+            .collect();
+        assert_eq!(hits, named, "{text}");
     }
     let config = Config::parse(
         "[machine]
@@ -1026,43 +1088,6 @@ fn todo_beside_backlog_folds_into_backlog_and_only_different_values_are_refused(
             );
         }
     }
-}
-
-#[test]
-fn cap_keys_lists_every_key_that_still_caps_sessions() {
-    let text = "[machine]
-host = \"wmux\"
-max_children = 3
-idle_overflow = 2
-
-[project.a]
-max_workers = 1
-
-                [project.b]
-main = \"x\"
-
-[leads]
-max_parts = 4
-";
-    assert_eq!(
-        Config::cap_keys(text),
-        vec![
-            "machine.max_children",
-            "machine.idle_overflow",
-            "project.a.max_workers",
-            "leads.max_parts"
-        ],
-        "cap keys"
-    );
-    assert!(
-        Config::cap_keys(
-            "[machine]
-host = \"wmux\"
-"
-        )
-        .is_empty(),
-        "none set"
-    );
 }
 
 #[test]

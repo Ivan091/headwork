@@ -13,6 +13,7 @@ use headwork_adapters::disk::Disks;
 use headwork_adapters::host::TerminalHost;
 use headwork_adapters::trust::Trust;
 use headwork_adapters::{proc, shell};
+use headwork_core::config::RetiredHit;
 use headwork_core::{Actor, Config, Platform};
 use headwork_store::{EVENT_WOULD_DENY, EventFilter, MIGRATIONS, Store};
 use serde::Serialize;
@@ -565,27 +566,14 @@ fn rules_folder_check(d: &Doctor<'_>, config: &Config, store: Option<&Store>) ->
 
 fn deprecated_keys_check(d: &Doctor<'_>) -> Check {
     let text = std::fs::read_to_string(d.home.config_path()).unwrap_or_default();
-    let renamed = Config::deprecated_keys(&text);
     let retired = Config::retired_keys(&text);
-    let caps = Config::cap_keys(&text);
-    if renamed.is_empty() && retired.is_empty() && caps.is_empty() {
-        return Check::ok("config-keys", "no deprecated keys");
+    if retired.is_empty() {
+        return Check::ok("config-keys", "no retired keys");
     }
-    let mut list: Vec<String> = renamed
-        .iter()
-        .map(|(old, new)| format!("{old} (now {new})"))
-        .collect();
-    list.extend(retired.iter().map(|key| {
-        format!(
-            "{key} (not enforced; gates take machine-wide slots from %LOCALAPPDATA%/heavy-slots)"
-        )
-    }));
-    list.extend(caps.iter().map(|key| {
-        format!("{key} (sessions are no longer capped; the key still works and can be removed)")
-    }));
+    let list: Vec<String> = retired.iter().map(RetiredHit::describe).collect();
     Check::warn(
         "config-keys",
-        format!("deprecated keys, still read: {}", list.join(", ")),
+        format!("retired keys, still accepted: {}", list.join(", ")),
         "rename or remove them in config.toml",
     )
 }

@@ -1,11 +1,15 @@
 //! The headwork home folder: `config.toml`, `state.db`, briefs and the project-local overlays.
 
+use std::fmt::Write as _;
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
+use headwork_core::config::RetiredHit;
 use headwork_core::config::expand_home;
-use headwork_core::{Config, ProjectOverlay, TaskName};
+use headwork_core::{Actor, Config, ProjectOverlay, TaskName};
 use headwork_store::Store;
+use sha2::{Digest, Sha256};
 
 /// The environment variable that overrides the home folder.
 pub const HOME_VAR: &str = headwork_adapters::runtime::ENV_HOME;
@@ -152,8 +156,53 @@ impl Home {
                 path.display()
             )
         })?;
-        let config = Config::parse(&text, &path.display().to_string())?;
+        let (config, retired) = Config::parse_reporting(&text, &path.display().to_string())?;
+        self.report_retired(&text, &retired);
         self.with_overlays(config)
+    }
+
+    /// Reports the retired keys of a config once per config hash: one `config-retired-key` event per key and one line
+    /// on stderr. A marker file beside `config.toml` holds the last hash reported. Best effort: a failure here never
+    /// fails the command.
+    fn report_retired(&self, text: &str, retired: &[RetiredHit]) {
+        if retired.is_empty() {
+            return;
+        }
+        let mut digest = Sha256::new();
+        digest.update(text.as_bytes());
+        let mut hash = String::new();
+        for byte in digest.finalize() {
+            let _infallible: std::fmt::Result = write!(hash, "{byte:02x}");
+        }
+        let marker = self.root.join("config-retired.seen");
+        if std::fs::read_to_string(&marker).is_ok_and(|seen| seen.trim() == hash) {
+            return;
+        }
+        if let Ok(store) = self.open_store() {
+            for hit in retired {
+                let data = serde_json::json!({
+                    "key": hit.key,
+                    "since": hit.since,
+                    "replacement": hit.replacement,
+                    "config_hash": hash,
+                });
+                let _ignored =
+                    store.append_event(Actor::Tick, None, None, "config-retired-key", &data);
+            }
+        }
+        let keys: Vec<String> = retired.iter().map(RetiredHit::describe).collect();
+        let _ignored = writeln!(
+            std::io::stderr(),
+            "headwork: config.toml sets retired keys, still accepted: {}",
+            keys.join(", ")
+        );
+        let _ignored = std::fs::write(
+            &marker,
+            format!(
+                "{hash}
+"
+            ),
+        );
     }
 
     /// Where the repository and machine a synced config comes from are named (`docs/config-sync.md`).

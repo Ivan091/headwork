@@ -482,18 +482,21 @@ idle_free_review_min = 0",
 }
 
 #[test]
-fn heavy_keys_are_flagged_as_not_enforced_under_config_keys() {
+fn retired_keys_are_flagged_under_config_keys_and_live_caps_are_not() {
     let install = install();
     let clean = run(&install, &FakeProbe::default());
-    assert!(
-        !detail(&clean, "config-keys").contains("heavy_slots"),
-        "no heavy keys"
-    );
+    assert_eq!(status(&clean, "config-keys"), Status::Ok, "no retired keys");
     let path = install.home.config_path();
     let text = std::fs::read_to_string(&path).unwrap();
     std::fs::write(
         &path,
-        text.replacen("[project.me-sim]", "[project.me-sim]\nheavy_slots = 2", 1),
+        text.replacen(
+            "[project.me-sim]",
+            "[project.me-sim]
+heavy_slots = 2
+max_workers = 2",
+            1,
+        ),
     )
     .unwrap();
     let report = run(&install, &FakeProbe::default());
@@ -502,70 +505,47 @@ fn heavy_keys_are_flagged_as_not_enforced_under_config_keys() {
         Status::Warn,
         "heavy_slots set"
     );
+    let found = detail(&report, "config-keys");
     assert!(
-        detail(&report, "config-keys").contains(
-            "project.me-sim.heavy_slots (not enforced; gates take machine-wide slots from %LOCALAPPDATA%/heavy-slots)"
-        ),
-        "{}",
-        detail(&report, "config-keys")
+        found.contains("project.me-sim.heavy_slots (retired 2026-11-25; ignored, remove it)"),
+        "{found}"
     );
+    assert!(!found.contains("max_workers"), "{found}");
 }
 
 #[test]
-fn session_cap_keys_are_flagged_under_config_keys_and_absent_ones_are_not() {
+fn loading_a_config_with_retired_keys_logs_one_event_per_key_per_config_hash() {
     let install = install();
     let path = install.home.config_path();
-    let base = std::fs::read_to_string(&path)
-        .unwrap()
-        .lines()
-        .filter(|line| !line.starts_with("max_workers"))
-        .collect::<Vec<_>>()
-        .join(
-            "
-",
-        );
-    std::fs::write(&path, &base).unwrap();
-    let clean = run(&install, &FakeProbe::default());
-    assert_eq!(status(&clean, "config-keys"), Status::Ok, "no cap keys");
-    std::fs::write(
-        &path,
-        format!(
-            "{base}
-[leads]
-max_parts = 3
-"
-        )
-        .replacen(
-            "[machine]",
-            "[machine]
-max_workers = 5
-idle_overflow = 2",
-            1,
-        )
-        .replacen(
-            "[project.me-sim]",
-            "[project.me-sim]
-max_workers = 2",
-            1,
-        ),
-    )
-    .unwrap();
-    let report = run(&install, &FakeProbe::default());
-    assert_eq!(status(&report, "config-keys"), Status::Warn, "cap keys set");
-    let text = detail(&report, "config-keys");
-    for key in [
-        "machine.max_workers",
-        "machine.idle_overflow",
-        "project.me-sim.max_workers",
-        "leads.max_parts",
-    ] {
-        assert!(
-            text.contains(&format!(
-                "{key} (sessions are no longer capped; the key still works and can be removed)"
-            )),
-            "{key}: {text}"
-        );
-    }
+    let text = std::fs::read_to_string(&path).unwrap();
+    let retired = text.replacen(
+        "[project.me-sim]",
+        "[project.me-sim]
+heavy_slots = 2
+heavy_gate = \"x\"",
+        1,
+    );
+    std::fs::write(&path, &retired).unwrap();
+    let count = |install: &Install| {
+        install
+            .home
+            .open_store()
+            .unwrap()
+            .events(headwork_store::EventFilter {
+                task: None,
+                limit: 100,
+            })
+            .unwrap()
+            .iter()
+            .filter(|event| event.kind == "config-retired-key")
+            .count()
+    };
+    install.home.load_config().unwrap();
+    install.home.load_config().unwrap();
+    assert_eq!(count(&install), 2, "two keys, once each");
+    std::fs::write(&path, retired.replace("heavy_slots = 2", "heavy_slots = 3")).unwrap();
+    install.home.load_config().unwrap();
+    assert_eq!(count(&install), 4, "a new config hash reports again");
 }
 
 #[test]
