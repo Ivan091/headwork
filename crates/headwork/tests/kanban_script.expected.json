@@ -41,6 +41,12 @@
             [],
             []
         ],
+        "lanesEpicWithDoneHidden": 2,
+        "legendWithDoneHidden": 1,
+        "togglesWithDone": 2,
+        "lanesEpicWithDoneShown": 3,
+        "legendWithDoneShown": 2,
+        "lanesAfterHidingAgain": 2,
         "headings": [
             "Backlog",
             "Analyzing",

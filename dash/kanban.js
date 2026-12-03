@@ -31,6 +31,7 @@
   const notices = new Map();
   const planOpen = new Set();
   let groupByEpic = false;
+  let showDoneEpics = false;
   let board = null;
   let timer = null;
   let loading = false;
@@ -788,7 +789,7 @@
     }
     const used = new Set();
     board.columns.forEach((column) => ordered(column).forEach((card) => used.add(card.lane)));
-    return board.lanes.filter((lane) => lane.epic || used.has(lane.key));
+    return board.lanes.filter((lane) => (lane.epic ? showDoneEpics || lane.epic.item.status !== "done" : used.has(lane.key)));
   }
 
   function toolbar() {
@@ -803,8 +804,20 @@
     });
     label.append(box, make("span", "", " group by epic"));
     bar.append(label);
+    if (board.epics.some((tag) => tag.done)) {
+      const doneLabel = make("label", "kb-switch");
+      const doneBox = make("input");
+      doneBox.type = "checkbox";
+      doneBox.checked = showDoneEpics;
+      doneBox.addEventListener("change", () => {
+        showDoneEpics = doneBox.checked;
+        render();
+      });
+      doneLabel.append(doneBox, make("span", "", " show done epics"));
+      bar.append(doneLabel);
+    }
     const legend = make("span", "kb-legend");
-    board.epics.forEach((tag) => legend.append(epicChip(tag)));
+    board.epics.filter((tag) => showDoneEpics || !tag.done).forEach((tag) => legend.append(epicChip(tag)));
     bar.append(legend);
     return bar;
   }

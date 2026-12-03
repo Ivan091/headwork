@@ -214,6 +214,8 @@ pub struct EpicTag {
     pub name: String,
     /// Its colour, below [`EPIC_COLORS`]: the epic's rank by id among every epic, round the palette.
     pub color: usize,
+    /// Whether the epic is done: the page hides its lane and its legend chip unless it shows done epics.
+    pub done: bool,
 }
 
 /// One column of the board, told by `stage_of`.
@@ -606,6 +608,7 @@ fn epic_tags(epics: &BTreeMap<i64, &BacklogItem>) -> Vec<EpicTag> {
             id: epic.id,
             name: epic.draft.text.clone(),
             color: rank % EPIC_COLORS,
+            done: epic.draft.status.kind() == ItemStatus::Done,
         })
         .collect()
 }
@@ -1682,6 +1685,32 @@ mod tests {
             colors[..EPIC_COLORS].iter().collect::<BTreeSet<_>>().len(),
             EPIC_COLORS,
             "unique within one palette"
+        );
+    }
+
+    #[test]
+    fn an_epic_tag_says_whether_the_epic_is_done() {
+        let mut finished = epic(2, "p");
+        finished.draft.status = BacklogStatus::Done;
+        let board = build(
+            &[epic(1, "p"), finished],
+            &[],
+            &[],
+            &BTreeMap::new(),
+            &BacklogDate::parse("2026-11-28").expect("date"),
+            &Marks::default(),
+            &Options::default(),
+        );
+        let done: Vec<(i64, bool)> = board.epics.iter().map(|tag| (tag.id, tag.done)).collect();
+        assert_eq!(
+            done,
+            [(1, false), (2, true)],
+            "only the finished epic is done"
+        );
+        assert_eq!(
+            board.lanes.len(),
+            2,
+            "the lane stays in the payload; the page hides it"
         );
     }
 }
