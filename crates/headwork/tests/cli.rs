@@ -771,7 +771,7 @@ fn mcp_missing_needs_a_known_session_and_records_a_failed_probe_on_its_task() {
     assert!(!unknown.status.success(), "unknown session");
     assert!(stderr(&unknown).contains("nobody"), "{}", stderr(&unknown));
 
-    let config = Config::parse(&fixture("config.toml"), "test").unwrap();
+    let config = Config::parse_tuned(&fixture("config.toml"), "test").unwrap();
     let mut store = Store::open(&home.path().join("state.db")).unwrap();
     store.sync_projects(&config).unwrap();
     let task = store
@@ -872,7 +872,7 @@ mod wait {
     }
 
     fn open(home: &Path) -> (Store, Config) {
-        let config = Config::parse(&fixture("config.toml"), "config.toml").unwrap();
+        let config = Config::parse_tuned(&fixture("config.toml"), "config.toml").unwrap();
         let mut store = Home::at(Some(home.to_path_buf()))
             .unwrap()
             .open_store()
@@ -1276,7 +1276,7 @@ fn review_show_prints_a_findings_history_from_open_to_fix_accepted() {
         headwork(home.path(), &["board"]).status.success(),
         "creates the store"
     );
-    let config = Config::parse(&fixture("config.toml"), "config.toml").unwrap();
+    let config = Config::parse_tuned(&fixture("config.toml"), "config.toml").unwrap();
     let review_id = {
         let mut store = headwork_store::Store::open(&home.path().join("state.db")).unwrap();
         let request = NewTask {

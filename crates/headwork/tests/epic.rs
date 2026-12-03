@@ -69,7 +69,7 @@ fn world_with(writable: bool) -> World {
          [project.beta]\nmain = \"{main_text}-beta\"\nworktree_new = \"builtin\"\nworktree_remove = \"builtin\"\n\
          worktree_path = \"{{main}}-{{slug}}\"\ndeliver = \"pr\"\nmerge = \"deliver\"\nallowed_repos = [\"acme/beta\"]\n"
     );
-    let config = Config::parse(&text, "test").unwrap();
+    let config = Config::parse_tuned(&text, "test").unwrap();
     let home = Home::at(Some(dir.path().join("home")))
         .unwrap()
         .with_claude_json(dir.path().join(".claude.json"))

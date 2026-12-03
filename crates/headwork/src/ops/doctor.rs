@@ -203,7 +203,6 @@ pub fn doctor(d: &Doctor<'_>) -> DoctorReport {
     if config.is_ok() {
         checks.push(deprecated_keys_check(d));
         if let Ok(config) = &config {
-            checks.push(idle_slots_check(config));
             checks.push(flows_check(d, config));
         }
     }
@@ -425,36 +424,6 @@ fn leftovers_check(config: &Config, store: &Store) -> Check {
         }
         Err(error) => Check::warn("rc-leftovers", format!("{error}"), "check the store"),
     }
-}
-
-fn idle_slots_check(config: &Config) -> Check {
-    let merged = config.watch.idle_free_merged_min;
-    let review = config.watch.idle_free_review_min;
-    if merged > 0 && review > 0 {
-        return Check::ok(
-            "idle-slots",
-            format!(
-                "idle sessions free their slot after {merged} min in merged, {review} min in review"
-            ),
-        );
-    }
-    let off: Vec<&str> = [
-        (merged, "merged", "idle_free_merged_min"),
-        (review, "review", "idle_free_review_min"),
-    ]
-    .into_iter()
-    .filter(|(minutes, _, _)| *minutes == 0)
-    .map(|(_, _, key)| key)
-    .collect();
-    Check::warn(
-        "idle-slots",
-        format!(
-            "{} is 0: such a session never frees its slot and gets only the stuck finding after stuck_after_min ({} min)",
-            off.join(" and "),
-            config.watch.stuck_after_min
-        ),
-        "set [watch] idle_free_merged_min / idle_free_review_min above 0",
-    )
 }
 
 /// Every review flow, built-in and the home's, validated as `headwork flow check` does; a broken one fails while

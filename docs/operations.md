@@ -72,15 +72,15 @@ push = "failures"
   disk stop, runaway file, dead dependency, trust prompt, failed review, tick error or hang, failed update, starved gate,
   and epic or night runner trouble. Every other finding (`stuck`, `idle-slot`, `merged-idle`, `rules-stale`,
   `config-stale`, ...) is digest-only: it still stands, still shows on the board and in the "Needs you" digest after
-  `[digest] finding_hours`, but pushes nothing.
-- Under both, asks and their reminders, the daily digest push (`[digest] push`), the night stall push for a chain, the
+  `finding_hours`, but pushes nothing.
+- Under both, asks and their reminders, the daily digest push (`push`), the night stall push for a chain, the
   push outbox and the update-failed notice are unchanged. A stuck session that needs action still wakes the orchestrator.
 
 The policy comes from the flow audit of 2026-12-02 (section 5, backlog #393).
 
 ## Pane titles
 
-Each worker's pane or tab is titled `<task name>`, from `[layout] title` (default `{name}`; `{role}` (`lead`, `part`, `reviewer` or `worker`), `{model}` and `{effort}` also work), set
+Each worker's pane or tab is titled `<task name>`, from `title` (default `{name}`; `{role}` (`lead`, `part`, `reviewer` or `worker`), `{model}` and `{effort}` also work), set
 when the pane opens, re-asserted by every tick, and by `headwork retitle [<name>]` on demand. The effort is the stored
 one, else the level Claude's settings give the model (`ops/effort.rs`), else `medium`; spawn stores it. `?` shows only when
 it cannot be told. See `docs/decisions.md` (2026-11-14, pane titles).
@@ -134,7 +134,7 @@ later tick. Launch retry: a task that failed at its first start on a host timeou
 The orchestrator (started with `headwork orchestrator`, which records the pane it runs in) is parked and resumed too:
 park takes the recap it wrote in the turn that started the park, else asks it for one in its pane and waits (event
 `orchestrator-asked`, or `orchestrator-unasked` with the reason), and closes it as its very last step, after every worker:
-the own exit ladder in its pane (plainly, then after Escape, then Ctrl+C twice), up to `[watch] exit_grace_s` each, then
+the own exit ladder in its pane (plainly, then after Escape, then Ctrl+C twice), up to `exit_grace_s` each, then
 its processes ended and its pane closed, so Claude Code archives its Remote Control session (`ParkedOrchestrator.end`, events `exit-asked`,
 `orchestrator-closed`). A park that runs inside the orchestrator (in its pane, or under its `claude`, as the `park` tool's
 run does) hands that step to a detached `headwork park --close-orchestrator <id> --after <pid>` that waits for the park to
@@ -246,9 +246,9 @@ binary: exit 127, broken config: exit 1) never blocks a call, and a hook takes a
 A release is made by hand (`gh workflow run release.yml --ref master`, then `gh run watch`; no merge starts it,
 `docs/decisions/2026-12-03-release-by-hand.md`), built by Actions (`release.yml`) and installed by `headwork update` (`ops/update.rs`,
 `docs/autoupdate.md`), safely while sessions run the old build (docs/hot-reload.md). With `[update] enabled`, three
-things start it, each as a detached process logged `update-triggered`: the close of any task of `[update] project`
+things start it, each as a detached process logged `update-triggered`: the close of any task of `project`
 (`finish` starts `headwork update --wait 30`, which waits for that merge's release), the tick when its poll is due
-(every `[update] poll_min` minutes, when the tick is scheduled; the decision is `poll_due` in `core/src/update.rs`),
+(every `poll_min` minutes, when the tick is scheduled; the decision is `poll_due` in `core/src/update.rs`),
 and by hand: `headwork update`, or the orchestrator's MCP tool `update`. `--to <tag>` installs a given release, newer
 or older (a rollback), and is the orchestrator's and the user's only. Workers no longer build or install after a merge.
 A failure worth telling (deterministic at once, transient from its third attempt) raises the standing finding
@@ -346,7 +346,7 @@ event) and never fails the hook.
   of the injected context: "headwork MCP server: reachable (N tools)." or, when not, the error, a warning that the headwork
   tools will be missing, the order to `SendMessage` the lead (for a part) and `orchestrator` one line, "<task>: the headwork
   MCP server is unreachable at start (<error>)", and then end its turn.
-- The switch is `[hooks] mcp_probe` (default true); `[hooks] mcp_probe_command` names the program instead of `$HEADWORK_EXE`.
+- The switch is `mcp_probe` (default true); `mcp_probe_command` names the program instead of `$HEADWORK_EXE`.
   The test harnesses of the hook and epic tests set `mcp_probe = false` so no test starts a real `headwork`.
 - The hidden CLI fallback `headwork mcp-missing` is for a session whose headwork tools are missing at any time: it reads
   `HEADWORK_SESSION`, as the hooks and the MCP server do, and logs the same `mcp-probe` event with `ok` false and the error

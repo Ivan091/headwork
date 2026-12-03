@@ -439,7 +439,7 @@ fn world_at(backlog_file: &str) -> World {
          deliver = \"pr\"\nmerge = \"deliver\"\nallowed_repos = [\"acme/demo\"]\n\n[watch]\nexit_grace_s = 2\n",
         forward(&main)
     );
-    let config = Config::parse(&text, "test").unwrap();
+    let config = Config::parse_tuned(&text, "test").unwrap();
     let home = Home::at(Some(dir.path().join("home")))
         .unwrap()
         .with_claude_json(dir.path().join(".claude.json"))
@@ -1125,7 +1125,7 @@ fn analysis_world() -> World {
         forward(&w.dir.path().join("demo"))
     );
     std::fs::write(w.dir.path().join("home").join("config.toml"), &text).unwrap();
-    w.config = Config::parse(&text, "test").unwrap();
+    w.config = Config::parse_tuned(&text, "test").unwrap();
     w
 }
 
@@ -1375,7 +1375,8 @@ fn ticket_store(m: &Machine) -> (Store, i64) {
     use headwork_core::{NodeState, Severity, Trigger};
     use headwork_store::{BacklogMove, NewFinding, NewTask, PrSeen};
     let path = Path::new(std::env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/config.toml");
-    let config = Config::parse(&std::fs::read_to_string(path).unwrap(), "config.toml").unwrap();
+    let config =
+        Config::parse_tuned(&std::fs::read_to_string(path).unwrap(), "config.toml").unwrap();
     let mut store = Store::open(&m.home().join("state.db")).unwrap();
     store.sync_projects(&config).unwrap();
     let mut draft = parse("## me-sim\n\n- [ ] Ticket under test\n")

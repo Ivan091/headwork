@@ -149,8 +149,8 @@ first after a swap, and the update alike, and replaces the hand-made `state.db.p
 
 | Trigger | When | Needs |
 |---|---|---|
-| The tick | every `[update] poll_min` minutes (default 15) it asks GitHub; when a newer release is there and the decision says go, it starts `headwork update` detached and returns | the tick scheduled (`tick --install` after the user's `Allow`); not scheduled on this machine today |
-| A task of the project closes | after the `Cleaned` transition in `finish` of any task of `[update] project`, `finish` starts `headwork update --wait 30` detached (`spawn_detached`) | nothing new; works without the tick |
+| The tick | every `poll_min` minutes (default 15) it asks GitHub; when a newer release is there and the decision says go, it starts `headwork update` detached and returns | the tick scheduled (`tick --install` after the user's `Allow`); not scheduled on this machine today |
+| A task of the project closes | after the `Cleaned` transition in `finish` of any task of `project`, `finish` starts `headwork update --wait 30` detached (`spawn_detached`) | nothing new; works without the tick |
 | By hand | `headwork update`, or the orchestrator's MCP tool `update` | nothing |
 
 With releases the tick is the natural trigger, and every machine, the Mac too, updates by it. A merged fix reaches the
@@ -164,8 +164,6 @@ enabled` alone, whatever `[hooks] enforce` says.
 ```toml
 [update]
 enabled = false
-project = "headwork"
-poll_min = 15
 ```
 
 `enabled` is off until the user turns it on. `project` names the configured project whose main checkout carries the

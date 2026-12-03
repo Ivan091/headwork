@@ -161,7 +161,7 @@ fn world_flagged(
          deliver = \"scripts/ship.sh\"\nmerge = \"deliver\"\nallowed_repos = [\"Ivan091/demo\"]\n\
          user_only = [\"scripts/publish.sh\"]\n{project}\n"
     );
-    let config = Config::parse(&text, "test").unwrap();
+    let config = Config::parse_tuned(&text, "test").unwrap();
     let home = Home::at(Some(dir.path().join("home")))
         .unwrap()
         .with_claude_json(dir.path().join(".claude.json"))
@@ -6983,7 +6983,7 @@ fn done_check_refusal_is_logged_and_an_empty_check_is_a_config_error() {
     let bad = "[machine]\nhost = \"wmux\"\n[project.demo]\nmain = \"S:/x\"\nworktree_new = \"builtin\"\n\
                worktree_remove = \"builtin\"\nworktree_path = \"{main}-{slug}\"\ndeliver = \"pr\"\nmerge = \"deliver\"\n\
                done_check = { kinds = [], command = [\"x\"] }\n";
-    assert!(Config::parse(bad, "test").is_err(), "empty kinds");
+    assert!(Config::parse_tuned(bad, "test").is_err(), "empty kinds");
 }
 
 #[test]

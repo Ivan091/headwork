@@ -16,13 +16,10 @@ use crate::vocabulary::{CloseMode, FindingId, Model, RuleId, Severity};
 pub const PLACEHOLDERS: &[&str] = &["slug", "branch", "main", "worktree", "base", "out", "temp"];
 
 /// Keys a project-local file may set.
-pub const OVERLAY_KEYS: &[&str] = &[
-    "long_jobs",
-    "user_only",
-    "migrations",
-    "epic_max_parallel",
-    "epic_integration",
-];
+pub const OVERLAY_KEYS: &[&str] = &["long_jobs", "user_only", "migrations"];
+
+/// Keys a project-local file may still hold: they are ignored, as retired config keys are.
+pub const RETIRED_OVERLAY_KEYS: &[&str] = &["epic_max_parallel", "epic_integration"];
 
 /// Why a configuration is not valid.
 #[derive(Debug, thiserror::Error)]
@@ -53,19 +50,6 @@ pub enum ConfigError {
         /// The model.
         model: Model,
     },
-    /// `[epics] kinds` leaves out `explore`, the kind of the runner's re-plans: every epic would stall at its first one.
-    #[error("epics.kinds must hold `explore`: the epic runner's re-plans are explore tasks")]
-    EpicsWithoutExplore,
-    /// `[epics] integration_review` is not 1 or 2: the integration child's review is never skipped, and a level 3 review
-    /// of a whole epic's diff is not offered.
-    #[error("epics.integration_review ({0}) must be 1 or 2")]
-    IntegrationReview(u8),
-    /// `hooks.push_settle_ms` would keep the `PreToolUse` hook past its timeout.
-    #[error("hooks.push_settle_ms ({0}) must be at most {PUSH_SETTLE_MS_MAX}")]
-    PushSettle(u32),
-    /// `digest.push_hour` is not an hour of the day.
-    #[error("digest.push_hour ({0}) must be from 0 to 23")]
-    DigestHour(u8),
     /// `night.from_hour` or `night.until_hour` is not an hour of the day.
     #[error("night.{key} ({hour}) must be from 0 to 23")]
     NightHour {
@@ -73,14 +57,6 @@ pub enum ConfigError {
         key: &'static str,
         /// The value.
         hour: u8,
-    },
-    /// The stop threshold is not below the warning threshold.
-    #[error("watch.disk_stop_gb ({stop}) must be below watch.disk_warn_gb ({warn})")]
-    DiskThresholds {
-        /// `disk_stop_gb`.
-        stop: u32,
-        /// `disk_warn_gb`.
-        warn: u32,
     },
     /// A template names an unknown placeholder or leaves a brace open.
     #[error("project `{project}`, {field}: {problem}")]
@@ -92,9 +68,6 @@ pub enum ConfigError {
         /// What is wrong.
         problem: TemplateProblem,
     },
-    /// `[leads] part_title` names an unknown placeholder or leaves a brace open.
-    #[error("leads.part_title: {0}")]
-    PartTitle(TemplateProblem),
     /// A repository is not `owner/name`.
     #[error("project `{project}`: `{repo}` in allowed_repos is not `owner/name`")]
     BadRepo {
@@ -428,48 +401,66 @@ pub struct MachineConfig {
 #[serde(deny_unknown_fields, default)]
 pub struct WatchConfig {
     /// Free space that raises a warning.
+    #[serde(skip_serializing)]
     pub disk_warn_gb: u32,
     /// Free space that pauses the queue.
+    #[serde(skip_serializing)]
     pub disk_stop_gb: u32,
     /// Growth per minute that counts as runaway output.
+    #[serde(skip_serializing)]
     pub growth_limit_gb_per_min: u32,
     /// A single file this large counts as runaway output.
+    #[serde(skip_serializing)]
     pub file_limit_gb: u32,
     /// Minutes without a hook event before a session counts as stuck.
+    #[serde(skip_serializing)]
     pub stuck_after_min: u32,
     /// Minutes a `merged` session may sit idle at its prompt (no hook event, no tool in flight, unchanged screen,
     /// nothing running) before it gives up its worker slot; 0 never frees it.
+    #[serde(skip_serializing)]
     pub idle_free_merged_min: u32,
     /// Minutes an `in_review` session may sit idle at its prompt (no hook event, no tool in flight, unchanged screen,
     /// nothing running) before it gives up its worker slot; 0 never frees it.
+    #[serde(skip_serializing)]
     pub idle_free_review_min: u32,
     /// Minutes a `working` session may sit quiet with nothing pending (no ask, job, part, background work, shell or open
     /// pull request) before the tick frees its worker slot and tells the orchestrator to park the task as a backlog
     /// item; 0 turns it off. A session is judged quiet only after `stuck_after_min`, so the effective wait is the larger of
     /// the two.
+    #[serde(skip_serializing)]
     pub idle_park_working_min: u32,
     /// More live sessions than this raise the standing finding `many-sessions`; 0 turns it off. It refuses nothing.
+    #[serde(skip_serializing)]
     pub many_sessions: u32,
     /// Seconds a spawning task may take to report `SessionStart` before it counts as failed.
+    #[serde(skip_serializing)]
     pub spawn_timeout_s: u32,
     /// Minutes an ask may wait on the user before the next reminder.
+    #[serde(skip_serializing)]
     pub ask_remind_min: u32,
     /// Minutes a merged task lingers before it starts closing.
+    #[serde(skip_serializing)]
     pub merged_grace_min: u32,
     /// Minutes a task may stay open after its pull request merged before the standing finding `merged-idle` names it.
+    #[serde(skip_serializing)]
     pub merged_idle_min: u32,
     /// Seconds a closing task may keep processes alive before the tick ends them.
+    #[serde(skip_serializing)]
     pub closing_grace_s: u32,
     /// Seconds `close` gives a session's `claude` to leave after it typed `/exit` into its pane, before it ends the
     /// process tree; 0 skips `/exit`. Claude Code archives its Remote Control session at claude.ai as it exits, which a
     /// killed process never does, so a killed session stays listed in the Claude app.
+    #[serde(skip_serializing)]
     pub exit_grace_s: u32,
     /// Days back that `headwork leftovers`, `doctor` and `board` look for Remote Control leftovers: sessions that ended
     /// without `/exit` and may still be listed in the Claude app. 0 looks at all time.
+    #[serde(skip_serializing)]
     pub leftover_days: u32,
     /// Hours a standing tick finding stays silent before the user is told of it again; 0 tells each finding once.
+    #[serde(skip_serializing)]
     pub retell_after_h: u32,
     /// Per finding kind, hours before it is told again, replacing `retell_after_h` (0 tells that kind once).
+    #[serde(skip_serializing)]
     pub retell_after_h_by_rule: BTreeMap<FindingId, u32>,
     /// Folders the runaway check watches; `{temp}` stands for the temp folder, and folders of live tasks are always watched.
     pub roots: Vec<String>,
@@ -578,22 +569,28 @@ pub struct HooksConfig {
     /// A prompt the user typed this recently means they are at the pane: an ask needs no push and a plain reply is no
     /// silent stop. `0` never presumes them there. A push for an ask counts by its own window: sent since the turn's
     /// prompt, at most ten minutes ago.
+    #[serde(skip_serializing)]
     pub push_window_secs: u32,
     /// How long an ask with no push yet waits for one, in milliseconds, before `ask-push` refuses it. Claude Code runs the
     /// `PreToolUse` hooks of one tool batch at once, so the record of a push sent in the same batch can land just after the
     /// ask's hook first looks. `0` does not wait, nor does a machine that keeps `ask-push` in shadow mode; at most
     /// [`PUSH_SETTLE_MS_MAX`].
+    #[serde(skip_serializing)]
     pub push_settle_ms: u32,
     /// The stop gate presumes the user in a live chat for this long after their last prompt (or `push_window_secs` if
     /// that is longer), so a turn another session's message started during the chat is no silent stop. `0` leaves
     /// the stop gate on `push_window_secs` alone.
+    #[serde(skip_serializing)]
     pub stop_presence_secs: u32,
     /// A sent file counts for a review ask within this many seconds.
+    #[serde(skip_serializing)]
     pub file_window_secs: u32,
     /// The `SessionStart` hook of a task's session starts the plugin's MCP server once, asks it for its tools and tells the
     /// session when it cannot be reached (`docs/operations.md`). Off skips the probe.
+    #[serde(skip_serializing)]
     pub mcp_probe: bool,
     /// The program the probe runs instead of `$HEADWORK_EXE`, else `headwork`.
+    #[serde(skip_serializing)]
     pub mcp_probe_command: Option<String>,
 }
 
@@ -656,6 +653,7 @@ pub struct LayoutConfig {
     pub panes: NonZeroU32,
     /// The title of a worker's pane or tab. `{name}` is `<project>-<slug>`, `{role}` the kind of session (`lead`, `part`,
     /// `reviewer` or `worker`), `{model}` the model, `{effort}` the effort word, or `?` when it is unknown.
+    #[serde(skip_serializing)]
     pub title: String,
 }
 
@@ -770,6 +768,256 @@ pub const RETIRED_KEYS: &[RetiredKey] = &[
     },
 ];
 
+/// The tuning knobs that became constants in code (`docs/decisions/2026-12-03-tuning-knobs-are-constants.md`): stripped like
+/// [`RETIRED_KEYS`], but kept apart because [`Config::parse_tuned`] lets tests set them.
+pub const TUNING_KEYS: &[RetiredKey] = &[
+    RetiredKey {
+        path: "watch.disk_warn_gb",
+        since: "2026-12-03",
+        replacement: None,
+    },
+    RetiredKey {
+        path: "watch.disk_stop_gb",
+        since: "2026-12-03",
+        replacement: None,
+    },
+    RetiredKey {
+        path: "watch.growth_limit_gb_per_min",
+        since: "2026-12-03",
+        replacement: None,
+    },
+    RetiredKey {
+        path: "watch.file_limit_gb",
+        since: "2026-12-03",
+        replacement: None,
+    },
+    RetiredKey {
+        path: "watch.stuck_after_min",
+        since: "2026-12-03",
+        replacement: None,
+    },
+    RetiredKey {
+        path: "watch.idle_free_merged_min",
+        since: "2026-12-03",
+        replacement: None,
+    },
+    RetiredKey {
+        path: "watch.idle_free_review_min",
+        since: "2026-12-03",
+        replacement: None,
+    },
+    RetiredKey {
+        path: "watch.idle_park_working_min",
+        since: "2026-12-03",
+        replacement: None,
+    },
+    RetiredKey {
+        path: "watch.many_sessions",
+        since: "2026-12-03",
+        replacement: None,
+    },
+    RetiredKey {
+        path: "watch.spawn_timeout_s",
+        since: "2026-12-03",
+        replacement: None,
+    },
+    RetiredKey {
+        path: "watch.ask_remind_min",
+        since: "2026-12-03",
+        replacement: None,
+    },
+    RetiredKey {
+        path: "watch.merged_grace_min",
+        since: "2026-12-03",
+        replacement: None,
+    },
+    RetiredKey {
+        path: "watch.merged_idle_min",
+        since: "2026-12-03",
+        replacement: None,
+    },
+    RetiredKey {
+        path: "watch.closing_grace_s",
+        since: "2026-12-03",
+        replacement: None,
+    },
+    RetiredKey {
+        path: "watch.exit_grace_s",
+        since: "2026-12-03",
+        replacement: None,
+    },
+    RetiredKey {
+        path: "watch.leftover_days",
+        since: "2026-12-03",
+        replacement: None,
+    },
+    RetiredKey {
+        path: "watch.retell_after_h",
+        since: "2026-12-03",
+        replacement: None,
+    },
+    RetiredKey {
+        path: "watch.retell_after_h_by_rule",
+        since: "2026-12-03",
+        replacement: None,
+    },
+    RetiredKey {
+        path: "hooks.push_window_secs",
+        since: "2026-12-03",
+        replacement: None,
+    },
+    RetiredKey {
+        path: "hooks.push_settle_ms",
+        since: "2026-12-03",
+        replacement: None,
+    },
+    RetiredKey {
+        path: "hooks.stop_presence_secs",
+        since: "2026-12-03",
+        replacement: None,
+    },
+    RetiredKey {
+        path: "hooks.file_window_secs",
+        since: "2026-12-03",
+        replacement: None,
+    },
+    RetiredKey {
+        path: "hooks.mcp_probe",
+        since: "2026-12-03",
+        replacement: None,
+    },
+    RetiredKey {
+        path: "hooks.mcp_probe_command",
+        since: "2026-12-03",
+        replacement: None,
+    },
+    RetiredKey {
+        path: "reviews.lead_model",
+        since: "2026-12-03",
+        replacement: None,
+    },
+    RetiredKey {
+        path: "reviews.flows",
+        since: "2026-12-03",
+        replacement: None,
+    },
+    RetiredKey {
+        path: "reviews.parallel",
+        since: "2026-12-03",
+        replacement: None,
+    },
+    RetiredKey {
+        path: "reviews.floor",
+        since: "2026-12-03",
+        replacement: None,
+    },
+    RetiredKey {
+        path: "reviews.max_round_findings",
+        since: "2026-12-03",
+        replacement: None,
+    },
+    RetiredKey {
+        path: "reviews.max_task_findings",
+        since: "2026-12-03",
+        replacement: None,
+    },
+    RetiredKey {
+        path: "reviews.stall_after_min",
+        since: "2026-12-03",
+        replacement: None,
+    },
+    RetiredKey {
+        path: "reviews.connect_within_min",
+        since: "2026-12-03",
+        replacement: None,
+    },
+    RetiredKey {
+        path: "epics",
+        since: "2026-12-03",
+        replacement: None,
+    },
+    RetiredKey {
+        path: "digest",
+        since: "2026-12-03",
+        replacement: None,
+    },
+    RetiredKey {
+        path: "dash",
+        since: "2026-12-03",
+        replacement: None,
+    },
+    RetiredKey {
+        path: "backlog.stale_days",
+        since: "2026-12-03",
+        replacement: None,
+    },
+    RetiredKey {
+        path: "backlog.refine",
+        since: "2026-12-03",
+        replacement: None,
+    },
+    RetiredKey {
+        path: "backlog.refine_days",
+        since: "2026-12-03",
+        replacement: None,
+    },
+    RetiredKey {
+        path: "gates.held_long_min",
+        since: "2026-12-03",
+        replacement: None,
+    },
+    RetiredKey {
+        path: "gates.starved_min",
+        since: "2026-12-03",
+        replacement: None,
+    },
+    RetiredKey {
+        path: "update.project",
+        since: "2026-12-03",
+        replacement: None,
+    },
+    RetiredKey {
+        path: "update.poll_min",
+        since: "2026-12-03",
+        replacement: None,
+    },
+    RetiredKey {
+        path: "usage.keep_days",
+        since: "2026-12-03",
+        replacement: None,
+    },
+    RetiredKey {
+        path: "usage.nudge_context_k",
+        since: "2026-12-03",
+        replacement: None,
+    },
+    RetiredKey {
+        path: "night.max_running",
+        since: "2026-12-03",
+        replacement: None,
+    },
+    RetiredKey {
+        path: "layout.title",
+        since: "2026-12-03",
+        replacement: None,
+    },
+    RetiredKey {
+        path: "leads.part_title",
+        since: "2026-12-03",
+        replacement: None,
+    },
+    RetiredKey {
+        path: "project.*.epic_max_parallel",
+        since: "2026-12-03",
+        replacement: None,
+    },
+    RetiredKey {
+        path: "project.*.epic_integration",
+        since: "2026-12-03",
+        replacement: None,
+    },
+];
+
 /// A retired key a configuration set.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RetiredHit {
@@ -795,11 +1043,17 @@ impl RetiredHit {
 /// Removes every [`RETIRED_KEYS`] entry from a merged config table, moving renamed values to their new key, and
 /// returns what it found, in table order per entry.
 pub fn strip_retired_keys(table: &mut toml::Table) -> Vec<RetiredHit> {
+    RETIRED_KEYS
+        .iter()
+        .chain(TUNING_KEYS)
+        .flat_map(|entry| strip_entry(table, entry))
+        .collect()
+}
+
+fn strip_entry(table: &mut toml::Table, entry: &RetiredKey) -> Vec<RetiredHit> {
+    let segments: Vec<&str> = entry.path.split('.').collect();
     let mut hits = Vec::new();
-    for entry in RETIRED_KEYS {
-        let segments: Vec<&str> = entry.path.split('.').collect();
-        strip_at(table, &segments, &mut Vec::new(), entry, &mut hits);
-    }
+    strip_at(table, &segments, &mut Vec::new(), entry, &mut hits);
     hits
 }
 
@@ -940,11 +1194,10 @@ pub struct ProjectConfig {
     pub migrations: Option<String>,
     /// Overrides `[epics] max_parallel` for the epics of this project; 1 runs one stage of an epic at a time
     /// (`docs/backlog.md`, section 16). A project-local file may set it when the machine config does not.
-    #[serde(default)]
+    #[serde(default, skip_serializing)]
     pub epic_max_parallel: Option<u32>,
-    /// Overrides `[epics] integration` for the epics of this project. A project-local file may set it when the machine
-    /// config does not.
-    #[serde(default)]
+    /// Overrides `[epics] integration` for the epics of this project. Not a config key.
+    #[serde(default, skip_serializing)]
     pub epic_integration: Option<bool>,
 }
 
@@ -1025,16 +1278,7 @@ pub struct ProjectOverlay {
     /// hold, so it narrows what a worker may do and never widens it.
     #[serde(default)]
     pub migrations: Option<String>,
-    /// Overrides `[epics] max_parallel` for this project's epics, when the machine config sets none.
-    #[serde(default)]
-    pub epic_max_parallel: Option<u32>,
-    /// Overrides `[epics] integration` for this project's epics, when the machine config sets none.
-    #[serde(default)]
-    pub epic_integration: Option<bool>,
 }
-
-/// The placeholders `[leads] part_title` may use.
-pub const PART_TITLE_PLACEHOLDERS: &[&str] = &["part", "name", "role", "model", "effort"];
 
 /// The default `[leads] part_title`.
 pub const DEFAULT_PART_TITLE: &str = "{part}";
@@ -1048,6 +1292,7 @@ pub struct LeadsConfig {
     pub enabled: bool,
     /// The title of a part's tab. `{part}` is the part's own slug after its lead's, `{name}` the full task name,
     /// `{role}`, `{model}` and `{effort}` as in `[layout] title`.
+    #[serde(skip_serializing)]
     pub part_title: String,
     /// A lead asks the user before its task closes: its own close and the tick's merged-grace close wait for the
     /// user's go on an ask headed `Close` (`docs/decisions.md`, 2026-11-21, leads ask before closing).
@@ -1070,23 +1315,31 @@ pub struct ReviewsConfig {
     /// The trigger works and the review tools are offered. Off until the review loop is built.
     pub enabled: bool,
     /// The model the reviewer lead runs: it coordinates; the flow's nodes carry the judgement.
+    #[serde(skip_serializing)]
     pub lead_model: Model,
     /// The default flow by task kind; a kind not listed takes [`DEFAULT_FLOW`].
+    #[serde(skip_serializing)]
     pub flows: BTreeMap<String, String>,
     /// At most this many nodes running at once per review.
+    #[serde(skip_serializing)]
     pub parallel: NonZeroU32,
     /// The lightest severity delivered to the implementing lead (important > doubt > nit); lighter findings are listed
     /// for information and get no verify subagent. `nit` delivers everything.
+    #[serde(skip_serializing)]
     pub floor: Severity,
     /// At most this many findings delivered per round; the rest are listed. 0 is no cap.
+    #[serde(skip_serializing)]
     pub max_round_findings: u32,
     /// At most this many findings delivered over every review of one task; the rest are listed. 0 is no cap.
+    #[serde(skip_serializing)]
     pub max_task_findings: u32,
     /// A running or rechecking review whose reviewer part is interrupted or has no live session, and which made no node
     /// progress for this many minutes, gets its reviewer respawned once, then fails. 0 never times out.
+    #[serde(skip_serializing)]
     pub stall_after_min: u32,
     /// A running review whose reviewer part has a live session for this many minutes and never called `review_next` gets
     /// its reviewer respawned once, then fails (`docs/review-flows.md`, section 15). 0 never times out.
+    #[serde(skip_serializing)]
     pub connect_within_min: u32,
 }
 
@@ -1195,8 +1448,10 @@ pub struct UpdateConfig {
     pub enabled: bool,
     /// The configured project whose main checkout carries the plugin and whose first `allowed_repos` entry is the
     /// repository releases come from. It must be configured, with a repository, while `enabled` is on.
+    #[serde(skip_serializing)]
     pub project: ProjectName,
     /// How often the tick asks GitHub for a new release, in minutes; `0` turns the tick trigger off.
+    #[serde(skip_serializing)]
     pub poll_min: u32,
 }
 
@@ -1219,11 +1474,14 @@ pub struct BacklogConfig {
     /// Write a one-line pointer into the previously imported file when the export moves to a new file.
     pub leave_pointer: bool,
     /// Days after which an item with no task, notes or dates counts as stale in `backlog refine`.
+    #[serde(skip_serializing)]
     pub stale_days: u32,
     /// Whether the tick applies the safe findings of `backlog refine` once a day, at the digest hour.
+    #[serde(skip_serializing)]
     pub refine: bool,
     /// Days without a logged refinement (a read of `backlog refine` that is not `--apply`) before the digest says
     /// `backlog refine due`.
+    #[serde(skip_serializing)]
     pub refine_days: u32,
 }
 
@@ -1244,10 +1502,13 @@ impl Default for BacklogConfig {
 #[serde(deny_unknown_fields, default)]
 pub struct DigestConfig {
     /// Hours a tick finding stays open before the digest lists it.
+    #[serde(skip_serializing)]
     pub finding_hours: u32,
     /// Whether the tick pushes the digest to the user once a day.
+    #[serde(skip_serializing)]
     pub push: bool,
     /// The local hour (0 to 23) from which the daily push may go out.
+    #[serde(skip_serializing)]
     pub push_hour: u8,
 }
 
@@ -1300,6 +1561,7 @@ pub struct NightConfig {
     /// The local hour (0 to 23) at which night ends; equal to `from_hour` turns the window off.
     pub until_hour: u8,
     /// Items with the night flag in progress at once; 0 is no limit.
+    #[serde(skip_serializing)]
     pub max_running: u32,
 }
 
@@ -1318,19 +1580,24 @@ impl Default for NightConfig {
 #[serde(deny_unknown_fields, default)]
 pub struct EpicsConfig {
     /// Children of one epic in progress at once, explore children aside; 0 is no limit.
+    #[serde(skip_serializing)]
     pub max_parallel: u32,
     /// Re-plans of one epic before the runner blocks it for the user's decision (`epic-churn`); 0 is no limit.
+    #[serde(skip_serializing)]
     pub max_replans: u32,
     /// The task kinds the runner starts and an explorer may plan; must hold `explore` (the runner's re-plans). `review`,
     /// `silent`, a kind main-only in the child's project and a kind an entry of that project's `extra_writable` applies
     /// to are never started, even when listed; an entry with no `kinds` applies to every kind, so the runner starts
     /// nothing in such a project.
+    #[serde(skip_serializing)]
     pub kinds: Vec<String>,
     /// Whether an epic whose project [`takes_integration`] runs on an epic integration branch: its parts merge into the
     /// epic branch, a dependent may start before its predecessor's review ends, and one integration child merges the
     /// whole epic into the default branch (`docs/decisions/2026-11-29-epic-integration-branch.md`).
+    #[serde(skip_serializing)]
     pub integration: bool,
     /// The review level of the integration child: 1 or 2.
+    #[serde(skip_serializing)]
     pub integration_review: u8,
 }
 
@@ -1393,8 +1660,10 @@ pub struct GatesConfig {
     /// The slot root; `%LOCALAPPDATA%/heavy-slots` when absent, else `~/.heavy-slots`. `~` is expanded.
     pub dir: Option<String>,
     /// Minutes after which a `cpu` holder counts as held long.
+    #[serde(skip_serializing)]
     pub held_long_min: u32,
     /// Minutes after which a waiter counts as starved.
+    #[serde(skip_serializing)]
     pub starved_min: u32,
 }
 
@@ -1426,10 +1695,13 @@ impl Default for GatesConfig {
 #[serde(deny_unknown_fields, default)]
 pub struct DashConfig {
     /// Whether starting the orchestrator also starts `headwork dash` when nothing listens on `port`.
+    #[serde(skip_serializing)]
     pub enabled: bool,
     /// Whether starting the orchestrator opens the page in the default browser.
+    #[serde(skip_serializing)]
     pub open: bool,
     /// The loopback port the page is served on.
+    #[serde(skip_serializing)]
     pub port: u16,
 }
 
@@ -1481,12 +1753,36 @@ impl Config {
         text: &str,
         origin: &str,
     ) -> Result<(Self, Vec<RetiredHit>), ConfigError> {
+        Self::parse_with(text, origin, true)
+    }
+
+    /// Like [`Config::parse`], but a [`TUNING_KEYS`] entry in the text sets its constant instead of being stripped. For
+    /// tests that need a short timer or a small limit; no config layer is read this way.
+    ///
+    /// # Errors
+    ///
+    /// The same as [`Config::parse`].
+    pub fn parse_tuned(text: &str, origin: &str) -> Result<Self, ConfigError> {
+        Self::parse_with(text, origin, false).map(|(config, _)| config)
+    }
+
+    fn parse_with(
+        text: &str,
+        origin: &str,
+        strip_tuning: bool,
+    ) -> Result<(Self, Vec<RetiredHit>), ConfigError> {
         let parse_error = |source| ConfigError::Parse {
             origin: origin.to_owned(),
             source: Box::new(source),
         };
         let mut table: toml::Table = toml::from_str(text).map_err(parse_error)?;
-        let retired = strip_retired_keys(&mut table);
+        let mut retired = Vec::new();
+        for entry in RETIRED_KEYS
+            .iter()
+            .chain(TUNING_KEYS.iter().filter(|_| strip_tuning))
+        {
+            retired.extend(strip_entry(&mut table, entry));
+        }
         let config: Self = toml::Value::Table(table).try_into().map_err(parse_error)?;
         config.validate()?;
         Ok((config, retired))
@@ -1498,28 +1794,6 @@ impl Config {
         }
         if !self.models.allowed.contains(&self.models.default) {
             return Err(ConfigError::DefaultModelNotAllowed(self.models.default));
-        }
-        check_template_with(&self.leads.part_title, PART_TITLE_PLACEHOLDERS)
-            .map_err(ConfigError::PartTitle)?;
-        if self.watch.disk_stop_gb >= self.watch.disk_warn_gb {
-            return Err(ConfigError::DiskThresholds {
-                stop: self.watch.disk_stop_gb,
-                warn: self.watch.disk_warn_gb,
-            });
-        }
-        if !self.epics.kinds.iter().any(|kind| kind == EXPLORE_KIND) {
-            return Err(ConfigError::EpicsWithoutExplore);
-        }
-        if !matches!(self.epics.integration_review, 1 | 2) {
-            return Err(ConfigError::IntegrationReview(
-                self.epics.integration_review,
-            ));
-        }
-        if self.hooks.push_settle_ms > PUSH_SETTLE_MS_MAX {
-            return Err(ConfigError::PushSettle(self.hooks.push_settle_ms));
-        }
-        if self.digest.push_hour > 23 {
-            return Err(ConfigError::DigestHour(self.digest.push_hour));
         }
         for (key, hour) in [
             ("from_hour", self.night.from_hour),
@@ -1672,12 +1946,6 @@ impl ProjectConfig {
         if self.migrations.is_none() {
             self.migrations = overlay.migrations;
         }
-        if self.epic_max_parallel.is_none() {
-            self.epic_max_parallel = overlay.epic_max_parallel;
-        }
-        if self.epic_integration.is_none() {
-            self.epic_integration = overlay.epic_integration;
-        }
         self
     }
 }
@@ -1694,7 +1962,10 @@ impl ProjectOverlay {
             origin: origin.to_owned(),
             source: Box::new(source),
         };
-        let table: toml::Table = toml::from_str(text).map_err(parse_error)?;
+        let mut table: toml::Table = toml::from_str(text).map_err(parse_error)?;
+        for key in RETIRED_OVERLAY_KEYS {
+            table.remove(*key);
+        }
         if let Some(key) = table
             .keys()
             .find(|key| !OVERLAY_KEYS.contains(&key.as_str()))
@@ -1704,7 +1975,7 @@ impl ProjectOverlay {
                 key: key.clone(),
             });
         }
-        toml::from_str(text).map_err(parse_error)
+        table.try_into().map_err(parse_error)
     }
 }
 

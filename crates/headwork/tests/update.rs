@@ -215,7 +215,7 @@ impl Rig {
             .unwrap()
             .with_claude_json(dir.path().join(".claude.json"))
             .with_claude_dir(dir.path().join(".claude"));
-        let config = Config::parse(&text, "test").unwrap();
+        let config = Config::parse_tuned(&text, "test").unwrap();
         let disks = FakeDisks::new();
         disks.set(home.root(), 100 * GIB);
         Self {

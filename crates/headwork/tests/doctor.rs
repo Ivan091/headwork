@@ -418,51 +418,6 @@ fn the_shadow_report_groups_would_denies_by_rule() {
     assert_eq!(report.sessions, 1, "sessions");
 }
 
-fn idle_slots_report(install: &Install, edit: &str) -> (Status, String) {
-    let path = install.home.config_path();
-    let text = std::fs::read_to_string(&path).unwrap();
-    std::fs::write(
-        &path,
-        text.replacen(
-            "stuck_after_min = 30",
-            &format!(
-                "stuck_after_min = 30
-{edit}"
-            ),
-            1,
-        ),
-    )
-    .unwrap();
-    let report = run(install, &FakeProbe::default());
-    (status(&report, "idle-slots"), detail(&report, "idle-slots"))
-}
-
-#[test]
-fn idle_slots_are_ok_by_default_and_warn_when_a_limit_is_off() {
-    let base = install();
-    let clean = run(&base, &FakeProbe::default());
-    assert_eq!(status(&clean, "idle-slots"), Status::Ok, "defaults");
-    assert_eq!(
-        detail(&clean, "idle-slots"),
-        "idle sessions free their slot after 30 min in merged, 60 min in review"
-    );
-    for (edit, keys) in [
-        ("idle_free_merged_min = 0", "idle_free_merged_min is 0"),
-        ("idle_free_review_min = 0", "idle_free_review_min is 0"),
-        (
-            "idle_free_merged_min = 0
-idle_free_review_min = 0",
-            "idle_free_merged_min and idle_free_review_min is 0",
-        ),
-    ] {
-        let fresh = install();
-        let (status, detail) = idle_slots_report(&fresh, edit);
-        assert_eq!(status, Status::Warn, "{edit}");
-        assert!(detail.contains(keys), "{detail}");
-        assert!(detail.contains("stuck_after_min"), "{detail}");
-    }
-}
-
 #[test]
 fn retired_keys_are_flagged_under_config_keys() {
     let install = install();
@@ -637,7 +592,7 @@ fn the_shadow_report_marks_the_rules_that_enforce() {
     let store = install.home.open_store().unwrap();
     log_would_deny(&store, "stop-unfinished");
     log_would_deny(&store, "child-edit-outside");
-    let hooks = Config::parse(
+    let hooks = Config::parse_tuned(
         "[machine]\nhost = \"wmux\"\n[hooks]\nenforce_rules = [\"worker-edit-outside\"]\n",
         "t",
     )

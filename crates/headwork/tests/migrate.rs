@@ -441,7 +441,7 @@ fn repository_keys_never_name_two_checkouts() {
     use headwork::ops::migrate::sources;
     let dir = tempfile::tempdir().unwrap();
     let home = Home::at(Some(dir.path().join("home"))).unwrap();
-    let config = headwork_core::Config::parse(
+    let config = headwork_core::Config::parse_tuned(
         &format!(
             "[machine]\nhost = \"wmux\"\n\n[hooks]\norchestrator_repos = [\"{0}/a/Notes\", \"{0}/b/notes\", \"{0}/c/demo\"]\n\n\
              [project.notes]\nmain = \"{0}/p/notes\"\nworktree_new = \"builtin\"\nworktree_remove = \"builtin\"\n\
