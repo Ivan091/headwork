@@ -109,6 +109,12 @@ const EPIC_TOOLS: &[&str] = &[
     "plan_finish",
 ];
 
+/// The `merge` property's description in the plan tools.
+const MERGE_HELP: &str = concat!(
+    "The planned merge mode: `auto` lets the task merge its own pull request after a review of level 1 or 2, ",
+    "`ask` keeps the `Review` ask; the configured default when absent. `auto` is refused with review 0 or 3.",
+);
+
 /// The worker tools only an item's analyzer (`docs/backlog.md`, section 15) sees and may call; each call checks that its item is
 /// still under analysis.
 const ANALYSIS_TOOLS: &[&str] = &["analysis_brief", "analysis_split", "analysis_finish"];
@@ -751,7 +757,7 @@ const TOOLS: &[ToolDef] = &[
             "Add a child to your epic with the brief its worker starts from (it stands alone: a `Goal:` line, what to change, ",
             "how to tell it is done; no `Writes:` line, the epic runner chooses what a child may write), its task kind ",
             "(default `code`, one the runner starts: in `[epics] kinds`, never `review`, `silent`, main-only or an ",
-            "`extra_writable` kind), model and review level. It stays in the epic's project. `after` names the items it ",
+            "`extra_writable` kind), model, review level and merge mode. It stays in the epic's project. `after` names the items it ",
             "waits for (any item); with one not done it starts blocked (`depends`). Refused with the runner's own reason ",
             "for a child it would never start. Exports `backlog.md`.",
         ),
@@ -765,6 +771,7 @@ const TOOLS: &[ToolDef] = &[
                     "kind": { "type": "string", "description": "The task kind, one the runner starts; `code` when absent." },
                     "model": { "type": "string", "description": "The model; the kind's default when absent." },
                     "review": { "type": "integer", "minimum": 0, "maximum": 3, "description": "The planned review level." },
+                    "merge": { "type": "string", "enum": ["ask", "auto"], "description": MERGE_HELP },
                     "after": { "type": "array", "items": { "type": "integer" }, "description": "Item ids it depends on." },
                     "project": { "type": "string", "description": "The epic's project, the only one allowed; the epic's when absent." },
                     "section": { "type": "string", "description": "The epic's section when absent." },
@@ -778,7 +785,8 @@ const TOOLS: &[ToolDef] = &[
         name: "plan_edit",
         description: concat!(
             "Change a child of your epic that is in the backlog or blocked and has no task yet: its text, brief, task kind, ",
-            "model or review level, under `plan_add`'s rules (a kind the runner starts, no `Writes:` line). Exports `backlog.md`.",
+            "model, review level or merge mode, under `plan_add`'s rules (a kind the runner starts, no `Writes:` line). ",
+            "Exports `backlog.md`.",
         ),
         roles: WORKER,
         schema: || {
@@ -790,6 +798,7 @@ const TOOLS: &[ToolDef] = &[
                     "kind": { "type": "string" },
                     "model": { "type": "string" },
                     "review": { "type": "integer", "minimum": 0, "maximum": 3 },
+                    "merge": { "type": "string", "enum": ["ask", "auto"], "description": MERGE_HELP },
                 }),
                 &["id"],
             )
@@ -862,7 +871,7 @@ const TOOLS: &[ToolDef] = &[
         description: concat!(
             "Store the plan of the item you analyze when one task does it: the brief its task starts from (it stands alone: ",
             "a `Goal:` line, what to change, how to tell it is done; no `Writes:` line), its task kind (default `code`), ",
-            "model and review level, under `plan_add`'s rules. Refused for an epic. Then `analysis_finish` with verdict ",
+            "model, review level and merge mode, under `plan_add`'s rules. Refused for an epic. Then `analysis_finish` with verdict ",
             "`single`.",
         ),
         roles: WORKER,
@@ -873,6 +882,7 @@ const TOOLS: &[ToolDef] = &[
                     "kind": { "type": "string", "description": "The task kind; `code` when absent." },
                     "model": { "type": "string", "description": "The model; the kind's default when absent." },
                     "review": { "type": "integer", "minimum": 0, "maximum": 3, "description": "The planned review level." },
+                    "merge": { "type": "string", "enum": ["ask", "auto"], "description": MERGE_HELP },
                 }),
                 &["brief"],
             )
@@ -1871,6 +1881,7 @@ impl<'a> Server<'a> {
                 brief: optional("brief"),
                 kind: optional("kind"),
                 model: optional("model"),
+                merge: optional("merge"),
                 review: match args.get("review") {
                     None | Some(Value::Null) => None,
                     Some(value) => Some(
@@ -3389,13 +3400,14 @@ fn strings(args: &Value, key: &str) -> Result<Vec<String>> {
     }
 }
 
-/// The plan fields of a tool call: `brief`, `kind`, `model` and `review`.
+/// The plan fields of a tool call: `brief`, `kind`, `model`, `review` and `merge`.
 fn plan_fields(args: &Value) -> Result<super::epic::PlanFields> {
     let optional = |key| args.get(key).and_then(Value::as_str).map(str::to_owned);
     Ok(super::epic::PlanFields {
         brief: optional("brief"),
         kind: optional("kind"),
         model: optional("model"),
+        merge: optional("merge"),
         review: match args.get("review") {
             None | Some(Value::Null) => None,
             Some(value) => Some(

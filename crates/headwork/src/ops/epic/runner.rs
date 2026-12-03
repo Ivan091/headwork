@@ -489,6 +489,7 @@ fn add_replan(
             task_kind: Some(EXPLORE_KIND.to_owned()),
             model: None,
             review: None,
+            merge: None,
         },
     };
     let causes: Vec<ReplanRow> = trigger
@@ -1110,7 +1111,7 @@ pub(crate) fn planned_request(
     if let Some(kept) = defaults.merge {
         facts.default_merge = kept;
     }
-    let merge = facts.unnamed_mode(review);
+    let merge = facts.named_or_default(plan.merge, review);
     Ok(TaskRequest {
         project,
         slug,

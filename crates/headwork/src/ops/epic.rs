@@ -17,7 +17,9 @@ use headwork_core::backlog::{
     LinkedTask, MoveVia, Target, child_refusal, holds_writes_line, integration_brief,
     integration_text, plan_file_name,
 };
-use headwork_core::{Model, PermissionMode, ProjectName, Slug, TaskRequest};
+use headwork_core::flags::{check_merge, review_from_number};
+use headwork_core::lifecycle::MergePolicy;
+use headwork_core::{MergeMode, Model, PermissionMode, ProjectName, Slug, TaskRequest};
 use headwork_store::{
     BacklogEdit, BacklogFilter, BacklogMove, EpicBranch, ItemPlan, ItemShape, Store, Task,
 };
@@ -387,6 +389,8 @@ pub struct PlanFields {
     pub model: Option<String>,
     /// The review level.
     pub review: Option<u64>,
+    /// The merge mode, `ask` or `auto`.
+    pub merge: Option<String>,
 }
 
 impl PlanFields {
@@ -442,11 +446,28 @@ impl PlanFields {
                     .ok_or_else(|| anyhow!("`review` must be 0, 1, 2 or 3, not {level}"))
             })
             .transpose()?;
+        let merge = self
+            .merge
+            .as_deref()
+            .map(|merge| {
+                merge
+                    .trim()
+                    .parse::<MergeMode>()
+                    .map_err(|error| anyhow!("`merge` must be `ask` or `auto`: {error}"))
+            })
+            .transpose()?;
+        if let (Some(mode), Some(level)) = (merge, review) {
+            let level = review_from_number(level).ok().flatten();
+            check_merge(mode, MergePolicy::Deliver, level, false).map_err(|refusal| {
+                anyhow!("`merge: auto` does not fit the planned `review`: {refusal}")
+            })?;
+        }
         Ok(ItemPlan {
             brief,
             task_kind,
             model,
             review,
+            merge,
         })
     }
 }
@@ -794,6 +815,7 @@ pub(crate) fn integration_spec(
         task_kind: Some(DEFAULT_CHILD_KIND.to_owned()),
         model: None,
         review: Some(env.config.epics.integration_review),
+        merge: None,
     };
     Ok(IntegrationSpec {
         draft,

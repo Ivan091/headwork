@@ -354,6 +354,7 @@ fn a_child_s_plan_is_stored_at_add_and_changed_field_by_field() {
                 task_kind: Some("code".to_owned()),
                 model: Some("sonnet".to_owned()),
                 review: Some(2),
+                merge: None,
             },
             ..ItemShape::default()
         },
@@ -365,6 +366,7 @@ fn a_child_s_plan_is_stored_at_add_and_changed_field_by_field() {
             task_kind: Some("code".to_owned()),
             model: Some("sonnet".to_owned()),
             review: Some(2),
+            merge: None,
         }
     );
     store
@@ -374,6 +376,7 @@ fn a_child_s_plan_is_stored_at_add_and_changed_field_by_field() {
                 plan: ItemPlan {
                     model: Some("opus".to_owned()),
                     review: Some(0),
+                    merge: None,
                     ..ItemPlan::default()
                 },
                 ..BacklogEdit::default()
