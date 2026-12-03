@@ -382,6 +382,9 @@ pub struct Config {
     /// The "Needs you" digest (`docs/backlog.md`).
     #[serde(default)]
     pub digest: DigestConfig,
+    /// Which tick findings push to the phone.
+    #[serde(default)]
+    pub notify: NotifyConfig,
     /// The night list (`docs/decisions/2026-11-29-night-list.md`).
     #[serde(default)]
     pub night: NightConfig,
@@ -1159,6 +1162,36 @@ pub struct DigestConfig {
     pub push: bool,
     /// The local hour (0 to 23) from which the daily push may go out.
     pub push_hour: u8,
+}
+
+/// Which tick findings reach the phone as a host notification.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum NotifyPush {
+    /// Every finding that carries a notice.
+    #[default]
+    All,
+    /// Failures only ([`FindingId::is_failure`]); asks and the digest still push, other findings are digest-only.
+    Failures,
+}
+
+/// `[notify]`: the notification policy (`docs/operations.md`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct NotifyConfig {
+    /// Which tick findings push.
+    pub push: NotifyPush,
+}
+
+impl NotifyConfig {
+    /// Whether a finding of this kind may push under the policy.
+    #[must_use]
+    pub const fn pushes(self, rule: FindingId) -> bool {
+        match self.push {
+            NotifyPush::All => true,
+            NotifyPush::Failures => rule.is_failure(),
+        }
+    }
 }
 
 impl Default for DigestConfig {

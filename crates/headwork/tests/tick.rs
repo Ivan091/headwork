@@ -1808,6 +1808,23 @@ fn a_held_stuck_finding_is_told_again_on_schedule() {
 }
 
 #[test]
+fn the_failures_policy_keeps_a_stuck_finding_digest_only() {
+    let mut w = world();
+    w.config.notify.push = headwork_core::config::NotifyPush::Failures;
+    w.limits.stuck_after = 0;
+    let (_, session) = working(&mut w, "sand");
+    let surface = stuck_surface(&w, &session);
+    run_tick(&mut w);
+    run_tick(&mut w);
+    assert_eq!(told(&w, "looks stuck"), 0, "{:?}", w.host.calls());
+    assert_eq!(count(&w, "finding"), 1, "the finding still stands");
+    age_findings(&w, 7);
+    w.host.set_screen(&surface, "a timer line changed");
+    run_tick(&mut w);
+    assert!(!notified(&w, "looks stuck"), "{:?}", w.host.calls());
+}
+
+#[test]
 fn a_held_stuck_finding_takes_a_new_cause_under_the_same_key() {
     let mut w = world();
     w.limits.stuck_after = 0;

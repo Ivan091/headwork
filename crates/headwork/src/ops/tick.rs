@@ -332,9 +332,9 @@ impl<'b> Run<'_, 'b> {
         let is_new = self.store.raise_finding(key, rule, task, detail, actor)?;
         if let Some(text) = notice {
             if is_new {
-                self.notify(text);
+                self.notify_finding(rule, text);
             } else if self.report.host_up && self.retell_due(key, rule)? {
-                self.notify(&format!("Still open: {text}"));
+                self.notify_finding(rule, &format!("Still open: {text}"));
                 self.store.note_finding_told(key, rule, task, actor)?;
             }
         }
@@ -376,6 +376,13 @@ impl<'b> Run<'_, 'b> {
         let actor = self.actor();
         self.store.resolve_findings(rule, &still, actor)?;
         Ok(())
+    }
+
+    /// Pushes a finding's notice unless `[notify] push` keeps that kind digest-only.
+    fn notify_finding(&self, rule: FindingId, text: &str) {
+        if self.env().config.notify.pushes(rule) {
+            self.notify(text);
+        }
     }
 
     fn notify(&self, text: &str) {
@@ -2717,7 +2724,7 @@ impl<'b> Run<'_, 'b> {
                 if verdict.needs_action {
                     self.wake_orchestrator(id, &notice, true)?;
                 } else {
-                    self.notify(&notice);
+                    self.notify_finding(FindingId::Stuck, &notice);
                 }
                 self.store
                     .note_finding_told(&key, FindingId::Stuck, Some(id), actor)?;
@@ -2755,7 +2762,7 @@ impl<'b> Run<'_, 'b> {
             && self.report.host_up
             && self.retell_due(&key, FindingId::Stuck)?
         {
-            self.notify(&format!("Still open: {notice}"));
+            self.notify_finding(FindingId::Stuck, &format!("Still open: {notice}"));
             self.store
                 .note_finding_told(&key, FindingId::Stuck, Some(id), actor)?;
         }
@@ -2781,7 +2788,7 @@ impl<'b> Run<'_, 'b> {
     /// orchestrator wakes; without a live pane it is left as a notice for its next prompt. At night, a stall that blocks a
     /// dependency chain asks for one phone push, told once when the stall is first raised or changes cause (`first`).
     fn wake_orchestrator(&mut self, id: TaskId, text: &str, first: bool) -> Result<()> {
-        self.notify(text);
+        self.notify_finding(FindingId::Stuck, text);
         let push = first && self.stall_pushes(id);
         let text = if push {
             format!("Push to the user's phone: {text}")
@@ -2968,12 +2975,15 @@ impl<'b> Run<'_, 'b> {
             )?;
             let since = self.store.seconds_since_event(id, DEAD_DEPENDENCY_TOLD)?;
             if is_new || since.is_none_or(|age| age >= DEAD_DEPENDENCY_RENOTIFY_S) {
-                self.notify(&format!(
-                    "{} waits on {} ({}), which will never merge: drop it or re-point it",
-                    task.name,
-                    gone.name,
-                    gone.state.as_str()
-                ));
+                self.notify_finding(
+                    FindingId::DeadDependency,
+                    &format!(
+                        "{} waits on {} ({}), which will never merge: drop it or re-point it",
+                        task.name,
+                        gone.name,
+                        gone.state.as_str()
+                    ),
+                );
                 let actor = self.actor();
                 self.store
                     .append_event(actor, Some(id), None, DEAD_DEPENDENCY_TOLD, &detail)?;
