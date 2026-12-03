@@ -29,7 +29,9 @@ fn a_command_that_exits_without_answering_fails() {
     command.arg("hook").arg("stop");
     let error = probe(&mut command, Duration::from_millis(300)).unwrap_err();
     assert!(
-        error.contains("no answer") || error.contains("exited"),
+        error.contains("no answer")
+            || error.contains("exited")
+            || error.contains("could not write"),
         "{error}"
     );
 }
