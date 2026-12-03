@@ -632,3 +632,111 @@ fn a_reread_refuses_another_item_a_file_kind_no_path_and_a_file_outside_the_note
         "{refused:#}"
     );
 }
+
+fn link_dir(target: &Path, link: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(target, link).is_ok()
+    }
+    #[cfg(windows)]
+    {
+        std::os::windows::fs::symlink_dir(target, link).is_ok()
+    }
+}
+
+fn link_file(target: &Path, link: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(target, link).is_ok()
+    }
+    #[cfg(windows)]
+    {
+        std::os::windows::fs::symlink_file(target, link).is_ok()
+    }
+}
+
+#[test]
+fn a_symlinked_output_file_is_not_exportable_and_not_read() {
+    let mut w = world();
+    let id = item(&mut w);
+    let notes = w.dir.path().join("notes");
+    std::fs::create_dir_all(&notes).unwrap();
+    let target = w.dir.path().join("secret.md");
+    std::fs::write(
+        &target, "secret
+",
+    )
+    .unwrap();
+    let link = notes.join("link.md");
+    if !link_file(&target, &link) {
+        return;
+    }
+    let path = forward(&link);
+    let refused = add(&mut w, id, OutputKind::Report, None, &path).unwrap_err();
+    assert!(refused.to_string().contains("brief_writable"), "{refused}");
+    assert!(
+        w.store.item_outputs(id).unwrap().current.is_empty(),
+        "nothing was stored"
+    );
+    let stored = add(
+        &mut w,
+        id,
+        OutputKind::Report,
+        Some(
+            "text
+",
+        ),
+        &path,
+    )
+    .unwrap();
+    assert_eq!(stored.exported, None, "a symlink is not written through");
+    assert_eq!(
+        std::fs::read_to_string(&target).unwrap(),
+        "secret
+",
+        "the target is untouched"
+    );
+}
+
+#[test]
+fn a_file_under_a_symlinked_folder_is_not_exportable_and_not_read() {
+    let mut w = world();
+    let id = item(&mut w);
+    let notes = w.dir.path().join("notes");
+    std::fs::create_dir_all(&notes).unwrap();
+    let outside = w.dir.path().join("outside");
+    std::fs::create_dir_all(&outside).unwrap();
+    std::fs::write(
+        outside.join("secret.md"),
+        "secret
+",
+    )
+    .unwrap();
+    if !link_dir(&outside, &notes.join("linked")) {
+        return;
+    }
+    let path = forward(&notes.join("linked/secret.md"));
+    let refused = add(&mut w, id, OutputKind::Report, None, &path).unwrap_err();
+    assert!(refused.to_string().contains("brief_writable"), "{refused}");
+    let stored = add(
+        &mut w,
+        id,
+        OutputKind::Report,
+        Some(
+            "text
+",
+        ),
+        &path,
+    )
+    .unwrap();
+    assert_eq!(
+        stored.exported, None,
+        "nothing is written through the folder link"
+    );
+    assert_eq!(
+        std::fs::read_to_string(outside.join("secret.md")).unwrap(),
+        "secret
+",
+        "the target is untouched"
+    );
+}

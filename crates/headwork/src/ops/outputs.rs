@@ -242,7 +242,14 @@ pub fn file_missing(output: &ItemOutput) -> Option<bool> {
     Some(!Path::new(path).is_file())
 }
 
+fn is_symlink(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok_and(|metadata| metadata.file_type().is_symlink())
+}
+
 fn read_text(path: &str) -> Result<String> {
+    if is_symlink(Path::new(path)) {
+        bail!("{path} is a symbolic link; an output file must be a regular file");
+    }
     let size = std::fs::metadata(path)
         .with_context(|| format!("reading {path}"))?
         .len();
@@ -265,9 +272,17 @@ pub fn exportable(env: &Env<'_>, path: &str) -> bool {
 #[must_use]
 pub fn within_roots(roots: &[GuardPath], path: &str) -> bool {
     GuardPath::absolute(&slashed(Path::new(path))).is_some_and(|file| {
-        roots
-            .iter()
-            .any(|root| file != *root && file.is_within(root))
+        roots.iter().any(|root| {
+            file != *root
+                && file.is_within(root)
+                && !Path::new(path)
+                    .ancestors()
+                    .take_while(|ancestor| {
+                        GuardPath::absolute(&slashed(ancestor))
+                            .is_some_and(|inner| inner != *root && inner.is_within(root))
+                    })
+                    .any(is_symlink)
+        })
     })
 }
 
