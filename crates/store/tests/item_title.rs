@@ -29,7 +29,10 @@ fn draft(text: &str) -> BacklogDraft {
     draft
 }
 
-const LONG: &str = "Cars: SQLite run history \u{2014} runs, updates, validations, validation_circuits, drivers, and everything else the trainer writes";
+const LONG: &str = concat!(
+    "Cars: SQLite run history \u{2014} runs, updates, validations, ",
+    "validation_circuits, drivers, and everything else the trainer writes",
+);
 
 #[test]
 fn derive_title_takes_the_first_clause_and_cuts_it_at_the_limit() {
