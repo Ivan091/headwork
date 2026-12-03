@@ -486,9 +486,51 @@ fn mcp_section(store: &Store, call: &Call<'_>) -> String {
     }
 }
 
+/// A prompt Claude sends on its own: it starts no turn and is no word of the user.
+enum Notice {
+    /// A background task finished (`<task-notification>`), naming its task id.
+    Task(Option<String>),
+    /// A subagent's final report relayed as a message (`<agent-message from="...">`), naming the subagent.
+    Handback(Option<String>),
+    /// A bare `<system-reminder>` block, such as the tools used before a summary.
+    Reminder,
+}
+
+impl Notice {
+    fn of(text: &str) -> Option<Self> {
+        let trimmed = text.trim_start();
+        if trimmed.starts_with("<task-notification") {
+            return Some(Self::Task(tag_between(trimmed, "<task-id>", "</task-id>")));
+        }
+        let relayed = trimmed
+            .strip_prefix("Another Claude session sent a message:")
+            .map(str::trim_start);
+        if let Some(rest) = relayed.filter(|rest| rest.starts_with("<agent-message")) {
+            return Some(Self::Handback(tag_between(rest, "from=\"", "\"")));
+        }
+        (trimmed.starts_with("<system-reminder>")
+            && trimmed.trim_end().ends_with("</system-reminder>"))
+        .then_some(Self::Reminder)
+    }
+
+    fn agent(&self) -> Option<&str> {
+        match self {
+            Self::Task(id) | Self::Handback(id) => id.as_deref(),
+            Self::Reminder => None,
+        }
+    }
+}
+
+fn tag_between(text: &str, open: &str, close: &str) -> Option<String> {
+    let (_, rest) = text.split_once(open)?;
+    let (inner, _) = rest.split_once(close)?;
+    Some(inner.trim().to_owned())
+}
+
 fn prompt(store: &mut Store, call: &Call<'_>) -> Result<HookReply> {
     let text = call.text("prompt").unwrap_or_default();
-    let notification = text.trim_start().starts_with("<task-notification");
+    let kind = Notice::of(text);
+    let notification = kind.is_some();
     let from = text
         .strip_prefix("<cross-session-message")
         .and_then(|rest| rest.split_once("from-name=\""))
@@ -503,6 +545,8 @@ fn prompt(store: &mut Store, call: &Call<'_>) -> Result<HookReply> {
             "cross_session": text.starts_with("<cross-session-message"),
             "from": from,
             "notification": notification,
+            "agent": kind.as_ref().and_then(Notice::agent),
+            "neutral": matches!(kind, Some(Notice::Reminder)),
         }),
     )?;
     if !text.starts_with("<cross-session-message")

@@ -169,7 +169,8 @@ findings a verify stage rejected stay back), `review_verdict` (fix accepted or r
 worktree there). Disputes never ask the user (`docs/review-flows.md`, section 16); the tick settles a review an older build left in `asking`. A lead's `done` is refused while its review is open
 (`review-open`), a reviewer's while its review is not finished (`review-unfinished`), and the stop rule
 `review-unfinished` holds a reviewer lead with ready nodes (and a free `parallel` slot) or answers to re-check, unless it
-waits on its own background subagents; closing either task cancels the
+waits on its own background subagents (their hand-back messages and task notices are notices, not new turns:
+`docs/decisions/2026-12-03-subagent-hand-backs-are-notices.md`); closing either task cancels the
 review.
 R4 surfaces them: `board` prints a lead's open review under it (`Store::review_summary`), `status` ends its line with
 `in review (level N)` (`review requested (level N)` before it starts), `doctor` validates every flow (check `flows`: a broken one fails while reviews are on, warns while

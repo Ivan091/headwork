@@ -481,8 +481,10 @@ impl Store {
             |row| row.get(0),
         )?;
         let finished: i64 = self.conn.query_row(
-            "SELECT COUNT(*) FROM events WHERE session_id = ?1 AND id > ?2 AND type = ?3
-                 AND json_extract(data, '$.notification') = 1",
+            "SELECT COUNT(DISTINCT COALESCE(json_extract(data, '$.agent'), id)) FROM events
+                 WHERE session_id = ?1 AND id > ?2 AND type = ?3
+                 AND json_extract(data, '$.notification') = 1
+                 AND NOT COALESCE(json_extract(data, '$.neutral'), 0)",
             params![session, since, EVENT_PROMPT],
             |row| row.get(0),
         )?;

@@ -1072,6 +1072,41 @@ fn background_work_stays_open_until_each_notification_arrives() {
 }
 
 #[test]
+fn a_subagent_reported_twice_closes_one_background_start() {
+    let (store, task, id) = hook_world();
+    let event = |kind: &str, data: serde_json::Value| {
+        store
+            .append_event(Actor::Hook, Some(task.id), Some(&id), kind, &data)
+            .unwrap();
+    };
+    event("prompt", serde_json::json!({ "notification": false }));
+    let started = serde_json::json!({ "tool": "Agent", "background": true });
+    event("tool-used", started.clone());
+    event("tool-used", started);
+    event(
+        "prompt",
+        serde_json::json!({ "notification": true, "neutral": true }),
+    );
+    event(
+        "prompt",
+        serde_json::json!({ "notification": true, "agent": "a1" }),
+    );
+    event(
+        "prompt",
+        serde_json::json!({ "notification": true, "agent": "a1" }),
+    );
+    assert!(
+        store.turn_so_far(&id).unwrap().background,
+        "a report and a notice of one subagent, and a reminder, leave the other running"
+    );
+    event(
+        "prompt",
+        serde_json::json!({ "notification": true, "agent": "a2" }),
+    );
+    assert!(!store.turn_so_far(&id).unwrap().background, "both reported");
+}
+
+#[test]
 fn a_notification_is_no_user_prompt() {
     let (store, task, id) = hook_world();
     store
