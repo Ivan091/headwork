@@ -885,18 +885,21 @@ fn output_file(db: &Path, item: i64, output: i64) -> Answer {
 
 /// Serves the text of a text output through [`super::output_view::view`]: the stored body, or its file inside the notes folders
 /// when the body is empty, as plain text. `X-Headwork-Source` says `store` or `disk`; `X-Headwork-Disk` says how the file the
-/// output names compares with the text (`none`, `same`, `changed`, `missing`, `not-served`). A missing file is answered 404
-/// with `{"missing": true}`.
+/// output names compares with the text (`none`, `same`, `changed`, `missing`, `unreadable`, `not-served`). A missing file is
+/// answered 404 with `{"missing": true}`.
 fn output_view(db: &Path, item: i64, output: i64) -> Answer {
     let store = match Store::open_read_only(db) {
         Ok(store) => store,
         Err(error) => return Answer::error(500, &error.to_string()),
     };
-    let roots = db
+    let roots = match db
         .parent()
-        .and_then(|root| crate::home::Home::at(Some(root.to_path_buf())).ok())
-        .map(|home| super::output_view::notes_roots(&home))
-        .unwrap_or_default();
+        .map(|root| crate::home::Home::at(Some(root.to_path_buf())))
+    {
+        Some(Ok(home)) => super::output_view::NotesRoots::of(&home),
+        Some(Err(error)) => super::output_view::NotesRoots::failed(format!("{error:#}")),
+        None => super::output_view::NotesRoots::failed("the store has no home folder".to_owned()),
+    };
     match super::output_view::view(&store, &roots, item, output) {
         Ok(text) => Answer {
             status: 200,
@@ -2878,7 +2881,58 @@ brief_writable = [\"{}\"]
         let away = record(&mut store, item, OutputKind::Report, &slashed(&outside));
         let reply = answer(&db, &Route::OutputView { item, output: away });
         assert_eq!(reply.status, 403);
-        assert!(!String::from_utf8_lossy(&reply.body).contains("secret\""));
+        assert!(!String::from_utf8_lossy(&reply.body).contains("secret"));
+    }
+
+    #[test]
+    fn a_viewed_text_goes_out_as_plain_text_with_nosniff_the_csp_and_its_own_headers() {
+        let response = response_of(Answer {
+            status: 200,
+            content_type: PLAIN_TEXT,
+            body: b"<script>alert(1)</script>".to_vec(),
+            headers: vec![
+                ("X-Headwork-Source", "store".to_owned()),
+                ("X-Headwork-Disk", "same".to_owned()),
+            ],
+        });
+        let sent = |field: &'static str| {
+            response
+                .headers()
+                .iter()
+                .find(|header| header.field.equiv(field))
+                .map(|header| header.value.as_str().to_owned())
+        };
+        assert_eq!(sent("Content-Type").as_deref(), Some(PLAIN_TEXT));
+        assert_eq!(sent("X-Content-Type-Options").as_deref(), Some("nosniff"));
+        assert!(
+            sent("Content-Security-Policy").is_some_and(|csp| csp.contains("default-src 'self'")),
+            "{:?}",
+            sent("Content-Security-Policy")
+        );
+        assert_eq!(sent("X-Headwork-Source").as_deref(), Some("store"));
+        assert_eq!(sent("X-Headwork-Disk").as_deref(), Some("same"));
+    }
+
+    #[test]
+    fn a_config_that_does_not_load_is_named_when_a_file_would_be_read() {
+        use headwork_core::backlog::OutputKind;
+        let (dir, db, mut store, item, notes) = view_world();
+        std::fs::write(
+            dir.path().join("config.toml"),
+            "[hooks
+",
+        )
+        .unwrap();
+        let old = notes.join("old.md");
+        std::fs::write(&old, "from disk").unwrap();
+        let output = record(&mut store, item, OutputKind::Report, &slashed(&old));
+        let reply = answer(&db, &Route::OutputView { item, output });
+        assert_eq!(reply.status, 500);
+        assert!(
+            String::from_utf8_lossy(&reply.body).contains("the config did not load"),
+            "{}",
+            String::from_utf8_lossy(&reply.body)
+        );
     }
 
     #[test]
