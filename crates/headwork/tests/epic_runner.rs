@@ -731,6 +731,7 @@ fn two_epics_start_in_one_pass_and_a_planned_review_model_and_flag_decision_reac
                 task_kind: Some("code".to_owned()),
                 model: Some("sonnet".to_owned()),
                 review: Some(2),
+                merge: None,
             },
             ..ItemShape::default()
         },
@@ -798,6 +799,7 @@ scene = \"ask\"
             task_kind: Some(kind.to_owned()),
             model: None,
             review,
+            merge: None,
         },
         ..ItemShape::default()
     };
@@ -812,6 +814,42 @@ scene = \"ask\"
     assert_eq!(mode(&rig, strict), headwork_core::MergeMode::Ask);
     assert_eq!(mode(&rig, unreviewed), headwork_core::MergeMode::Ask);
     assert_eq!(mode(&rig, scene), headwork_core::MergeMode::Ask);
+}
+
+#[test]
+fn a_planned_merge_mode_beats_the_configured_default_where_it_may_stand() {
+    let mut rig = world_with(
+        "max_parallel = 4
+kinds = [\"code\", \"explore\"]
+",
+        "[merge]
+default = \"ask\"
+",
+    );
+    let epic = rig.epic("Epic");
+    let planned = |review, merge| ItemShape {
+        parent: Some(epic),
+        plan: ItemPlan {
+            brief: Some("Goal: planned".to_owned()),
+            task_kind: Some("code".to_owned()),
+            model: None,
+            review,
+            merge,
+        },
+        ..ItemShape::default()
+    };
+    let auto = headwork_core::MergeMode::Auto;
+    let reviewed = rig.add("Reviewed", &planned(Some(2), Some(auto)));
+    let strict = rig.add("Strict", &planned(Some(3), Some(auto)));
+    let unreviewed = rig.add("Unreviewed", &planned(None, Some(auto)));
+    let plain = rig.add("Plain", &planned(Some(2), None));
+    let pumped = rig.pump();
+    assert_eq!(started(&pumped).len(), 4, "{pumped:?}");
+    let mode = |rig: &World, id| rig.task_of(id).unwrap().merge;
+    assert_eq!(mode(&rig, reviewed), auto);
+    assert_eq!(mode(&rig, strict), headwork_core::MergeMode::Ask);
+    assert_eq!(mode(&rig, unreviewed), headwork_core::MergeMode::Ask);
+    assert_eq!(mode(&rig, plain), headwork_core::MergeMode::Ask);
 }
 
 const OTHER_PROJECTS: &str = "[project.broken]\nmain = \"@DIR@/missing\"\nworktree_new = \"builtin\"\n\

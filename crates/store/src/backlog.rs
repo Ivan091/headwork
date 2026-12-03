@@ -15,7 +15,7 @@ use headwork_core::backlog::{
     check_parent, check_title, dependency_block, derive_title, identity, on_analyzer_end,
     on_linked_end, on_task_end, transition, with_relation_note,
 };
-use headwork_core::{Actor, TaskState};
+use headwork_core::{Actor, MergeMode, TaskState};
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehavior, params};
 use serde::Serialize;
 
@@ -131,6 +131,8 @@ pub struct ItemPlan {
     pub model: Option<String>,
     /// The planned review level, 0 to 3.
     pub review: Option<u8>,
+    /// The planned merge mode; the configured default when absent.
+    pub merge: Option<MergeMode>,
 }
 
 /// A move of an item's status, checked by [`transition`].
@@ -501,8 +503,9 @@ fn insert(
         &format!(
             "INSERT INTO backlog_items (project, section, text, notes, status, owner, added, not_before, due, done_on, done_note,
                                 position, blocked_reason, blocked_note, status_before_block, kind, parent_id, brief, task_kind,
-                                model, review, title, created_at, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, {NOW}, {NOW})"
+                                model, review, title, merge, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22,
+                     ?23, {NOW}, {NOW})"
         ),
         params![
             draft.project,
@@ -527,6 +530,7 @@ fn insert(
             plan.model,
             plan.review,
             derive_title(&draft.text),
+            plan.merge.map(MergeMode::as_str),
         ],
     )?;
     Ok(tx.last_insert_rowid())
@@ -1864,10 +1868,18 @@ impl Store {
         tx.execute(
             &format!(
                 "UPDATE backlog_items SET brief = coalesce(?2, brief), task_kind = coalesce(?3, task_kind),
-                                          model = coalesce(?4, model), review = coalesce(?5, review), updated_at = {NOW}
+                                          model = coalesce(?4, model), review = coalesce(?5, review),
+                                          merge = coalesce(?6, merge), updated_at = {NOW}
                  WHERE id = ?1"
             ),
-            params![id, plan.brief, plan.task_kind, plan.model, plan.review],
+            params![
+                id,
+                plan.brief,
+                plan.task_kind,
+                plan.model,
+                plan.review,
+                plan.merge.map(MergeMode::as_str)
+            ],
         )?;
         if let Some(night_ok) = edit.night_ok {
             tx.execute(
@@ -1883,7 +1895,7 @@ impl Store {
         Ok(item)
     }
 
-    /// The brief, task kind, model and review level stored for an item.
+    /// The brief, task kind, model, review level and merge mode stored for an item.
     ///
     /// # Errors
     ///
@@ -1891,7 +1903,7 @@ impl Store {
     pub fn backlog_plan(&self, id: i64) -> Result<ItemPlan, StoreError> {
         self.conn
             .query_row(
-                "SELECT brief, task_kind, model, review FROM backlog_items WHERE id = ?1",
+                "SELECT brief, task_kind, model, review, merge FROM backlog_items WHERE id = ?1",
                 params![id],
                 |row| {
                     Ok(ItemPlan {
@@ -1899,6 +1911,18 @@ impl Store {
                         task_kind: row.get(1)?,
                         model: row.get(2)?,
                         review: row.get(3)?,
+                        merge: row
+                            .get::<_, Option<String>>(4)?
+                            .map(|text| {
+                                text.parse().map_err(|error| {
+                                    rusqlite::Error::FromSqlConversionFailure(
+                                        4,
+                                        rusqlite::types::Type::Text,
+                                        Box::new(error),
+                                    )
+                                })
+                            })
+                            .transpose()?,
                     })
                 },
             )

@@ -36,6 +36,19 @@ impl MergeFacts {
         }
     }
 
+    /// The planned mode `named` when `check_merge` lets it stand for `review`, else [`Self::unnamed_mode`].
+    #[must_use]
+    pub const fn named_or_default(
+        self,
+        named: Option<MergeMode>,
+        review: Option<Level>,
+    ) -> MergeMode {
+        match named {
+            Some(mode) if check_merge(mode, self.policy, review, self.allow_asks).is_ok() => mode,
+            Some(_) | None => self.unnamed_mode(review),
+        }
+    }
+
     /// The merge mode of a spawn that names none: the configured default when `check_merge` lets it stand for `review`,
     /// else `ask`, so a default never refuses a spawn.
     #[must_use]

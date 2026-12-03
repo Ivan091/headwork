@@ -634,6 +634,7 @@ fn the_integration_child_depends_on_every_open_child_but_the_explorer_s_own() {
         brief: Some("Goal: integrate".to_owned()),
         task_kind: Some("code".to_owned()),
         review: Some(1),
+        merge: None,
         ..ItemPlan::default()
     };
     let integrate = draft("Integrate epic");
@@ -1021,6 +1022,7 @@ fn integrating_an_epic_now_moves_its_open_children_to_a_follow_up_epic() {
         brief: Some("Goal: integrate".to_owned()),
         task_kind: Some("code".to_owned()),
         review: Some(1),
+        merge: None,
         ..ItemPlan::default()
     };
     let integrate = draft("Integrate epic");
@@ -1235,6 +1237,7 @@ fn integrate_plan() -> ItemPlan {
         brief: Some("Goal: integrate".to_owned()),
         task_kind: Some("code".to_owned()),
         review: Some(1),
+        merge: None,
         ..ItemPlan::default()
     }
 }
