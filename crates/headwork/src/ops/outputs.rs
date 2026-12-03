@@ -242,7 +242,14 @@ pub fn file_missing(output: &ItemOutput) -> Option<bool> {
     Some(!Path::new(path).is_file())
 }
 
+fn is_symlink(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok_and(|metadata| metadata.file_type().is_symlink())
+}
+
 fn read_text(path: &str) -> Result<String> {
+    if is_symlink(Path::new(path)) {
+        bail!("{path} is a symbolic link; an output file must be a regular file");
+    }
     let size = std::fs::metadata(path)
         .with_context(|| format!("reading {path}"))?
         .len();
@@ -255,7 +262,21 @@ fn read_text(path: &str) -> Result<String> {
 /// Whether `path` lies under one of the `[hooks] brief_writable` roots, the only places an export writes to.
 #[must_use]
 pub fn exportable(env: &Env<'_>, path: &str) -> bool {
-    within_roots(&brief_roots(env), path)
+    let roots = brief_roots(env);
+    within_roots(&roots, path) && !crosses_symlink(&roots, path)
+}
+
+fn crosses_symlink(roots: &[GuardPath], path: &str) -> bool {
+    Path::new(path)
+        .ancestors()
+        .take_while(|ancestor| {
+            GuardPath::absolute(&slashed(ancestor)).is_some_and(|inner| {
+                roots
+                    .iter()
+                    .any(|root| inner != *root && inner.is_within(root))
+            })
+        })
+        .any(is_symlink)
 }
 
 /// Whether `path` lies strictly below one of `roots`, compared lexically.
