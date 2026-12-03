@@ -138,8 +138,8 @@ crates you changed; the guard rule `heavy-ungated` refuses the bare forms in wor
 also gates itself. The required gate is GitHub Actions: `.github/workflows/gate.yml` runs the full
 `scripts/check.sh` on Windows and macOS for every pull request (read-only), and a ruleset on `master` refuses a merge
 until both `gate` jobs pass. Before merging, wait for them with `gh pr checks <url> --watch --fail-fast`; on a failure,
-read `gh run view <id> --log-failed`, fix, push and wait again. Every push to `master` is gated, built and published
-as release `v0.1.<run>` with both binaries and `SHA256SUMS` (`.github/workflows/release.yml`, `docs/autoupdate.md`). `check.sh` reruns itself under `headwork gate run cpu` when the installed headwork knows `gate` (one of `[gates] cpu`, 3,
+read `gh run view <id> --log-failed`, fix, push and wait again. A push to `master` publishes nothing; a release is made only by hand (`gh workflow run release.yml --ref master`, then `gh run watch`), which gates, builds and publishes
+release `v0.1.<run>` with both binaries and `SHA256SUMS` (`.github/workflows/release.yml`, `docs/autoupdate.md`). `check.sh` reruns itself under `headwork gate run cpu` when the installed headwork knows `gate` (one of `[gates] cpu`, 3,
 slots in `%LOCALAPPDATA%/heavy-slots`) and says who holds them while it waits; CI and `HEADWORK_GATE_OFF=1` run it
 directly, and so does a machine whose headwork predates gates, with a note (`docs/decisions/2026-11-26-gates-in-headwork.md`). CI `check.sh` skips the comment ban, whose checker lives in the user config, so `--quick` runs it locally. The repository is public (MIT); the history before 2026-11-22 is in the private `Ivan091/headwork-archive`,
 and commits use the GitHub noreply address. Use the global `contribute` and `ship` skills; this repository has no ship

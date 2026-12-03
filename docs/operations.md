@@ -202,7 +202,8 @@ The plugin does nothing in a session headwork did not start: its hooks run `${HE
 launcher sets `HEADWORK_EXE`. Its MCP server connects with no tools in such a session. A hook that fails (missing
 binary: exit 127, broken config: exit 1) never blocks a call, and a hook takes about 30 ms.
 
-Every merge is released by Actions (`release.yml`) and installed by `headwork update` (`ops/update.rs`,
+A release is made by hand (`gh workflow run release.yml --ref master`, then `gh run watch`; no merge starts it,
+`docs/decisions/2026-12-03-release-by-hand.md`), built by Actions (`release.yml`) and installed by `headwork update` (`ops/update.rs`,
 `docs/autoupdate.md`), safely while sessions run the old build (docs/hot-reload.md). With `[update] enabled`, three
 things start it, each as a detached process logged `update-triggered`: the close of any task of `[update] project`
 (`finish` starts `headwork update --wait 30`, which waits for that merge's release), the tick when its poll is due
