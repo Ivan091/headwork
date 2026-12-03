@@ -185,8 +185,9 @@ pub fn view(store: &Store, roots: &[PathBuf], item: i64, output: i64) -> Result<
 
 /// Reads the text file at `path`, only when every check holds.
 ///
-/// The path is absolute, ends in `.md` or `.txt`, is no symlink, and canonicalizes (resolving every link and junction on the way) strictly inside one of the canonicalized `roots`,
-/// still with a text extension; the file is at most [`MAX_OUTPUT_FILE_BYTES`] and UTF-8.
+/// The path is absolute, ends in `.md` or `.txt`, is no symlink, and canonicalizes (resolving every link and junction on
+/// the way) strictly inside one of the canonicalized `roots`, still with a text extension; the file is at most
+/// [`MAX_OUTPUT_FILE_BYTES`] and UTF-8.
 ///
 /// # Errors
 ///
