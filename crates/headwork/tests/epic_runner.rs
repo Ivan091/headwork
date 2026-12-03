@@ -778,6 +778,42 @@ fn two_epics_start_in_one_pass_and_a_planned_review_model_and_flag_decision_reac
     );
 }
 
+#[test]
+fn a_configured_default_merge_mode_reaches_planned_children_where_it_may_stand() {
+    let mut rig = world_with(
+        "max_parallel = 4
+kinds = [\"code\", \"explore\", \"scene\"]
+",
+        "[merge]
+default = \"auto\"
+[merge.kinds]
+scene = \"ask\"
+",
+    );
+    let epic = rig.epic("Epic");
+    let planned = |kind: &str, review| ItemShape {
+        parent: Some(epic),
+        plan: ItemPlan {
+            brief: Some("Goal: planned".to_owned()),
+            task_kind: Some(kind.to_owned()),
+            model: None,
+            review,
+        },
+        ..ItemShape::default()
+    };
+    let reviewed = rig.add("Reviewed", &planned("code", Some(2)));
+    let strict = rig.add("Strict", &planned("code", Some(3)));
+    let unreviewed = rig.add("Unreviewed", &planned("code", None));
+    let scene = rig.add("Scene", &planned("scene", Some(2)));
+    let pumped = rig.pump();
+    assert_eq!(started(&pumped).len(), 4, "{pumped:?}");
+    let mode = |rig: &World, id| rig.task_of(id).unwrap().merge;
+    assert_eq!(mode(&rig, reviewed), headwork_core::MergeMode::Auto);
+    assert_eq!(mode(&rig, strict), headwork_core::MergeMode::Ask);
+    assert_eq!(mode(&rig, unreviewed), headwork_core::MergeMode::Ask);
+    assert_eq!(mode(&rig, scene), headwork_core::MergeMode::Ask);
+}
+
 const OTHER_PROJECTS: &str = "[project.broken]\nmain = \"@DIR@/missing\"\nworktree_new = \"builtin\"\n\
     worktree_remove = \"builtin\"\nworktree_path = \"{main}-{slug}\"\ndeliver = \"pr\"\nmerge = \"deliver\"\n\
     allowed_repos = [\"acme/broken\"]\n\n[project.solo]\nmain = \"@DIR@/demo\"\nworktree_new = \"builtin\"\n\

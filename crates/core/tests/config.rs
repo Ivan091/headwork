@@ -119,6 +119,91 @@ fn defaults_fill_a_minimal_config() {
 }
 
 #[test]
+fn the_merge_default_goes_from_the_most_specific_kind_out() {
+    use headwork_core::MergeMode::{Ask, Auto};
+    let base = fixture("config.toml");
+    let none = Config::parse(&base, "fixture").unwrap();
+    let me_sim = project("me-sim");
+    assert_eq!(
+        none.merge.mode_for(none.project(&me_sim), "video"),
+        Ask,
+        "ask when nothing is set"
+    );
+    let machine_text = format!(
+        "[merge]
+default = \"auto\"
+[merge.kinds]
+video = \"ask\"
+scene = \"ask\"
+{base}"
+    );
+    let machine = Config::parse(&machine_text, "machine").unwrap();
+    let mode = |kind| machine.merge.mode_for(machine.project(&me_sim), kind);
+    assert_eq!(
+        (mode("code"), mode("video")),
+        (Auto, Ask),
+        "machine default, machine kind"
+    );
+    let project_text = machine_text.replace(
+        "[project.me-sim]
+",
+        "[project.me-sim]
+merge_default = \"ask\"
+merge_kinds = { scene = \"auto\" }
+",
+    );
+    let config = Config::parse(&project_text, "project").unwrap();
+    let mode = |kind| config.merge.mode_for(config.project(&me_sim), kind);
+    assert_eq!(
+        mode("scene"),
+        Auto,
+        "the project kind beats the machine kind"
+    );
+    assert_eq!(
+        mode("code"),
+        Ask,
+        "the project default beats the machine default"
+    );
+    assert_eq!(
+        mode("video"),
+        Ask,
+        "a machine kind beats the project default"
+    );
+    assert_eq!(
+        config.merge.mode_for(None, "code"),
+        Auto,
+        "no project: the machine default"
+    );
+}
+
+#[test]
+fn a_bad_merge_value_or_key_is_refused() {
+    let base = fixture("config.toml");
+    assert!(
+        Config::parse(
+            &format!(
+                "[merge]
+default = \"maybe\"
+{base}"
+            ),
+            "bad"
+        )
+        .is_err()
+    );
+    assert!(
+        Config::parse(
+            &format!(
+                "[merge]
+mode = \"auto\"
+{base}"
+            ),
+            "bad"
+        )
+        .is_err()
+    );
+}
+
+#[test]
 fn deprecated_keys_load_and_are_named() {
     let text = fixture("config.toml")
         .replacen("max_workers = 10", "max_children = 7", 1)

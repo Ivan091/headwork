@@ -267,7 +267,7 @@ const TOOLS: &[ToolDef] = &[
                     "merge": {
                         "type": "string",
                         "enum": ["ask", "auto"],
-                        "description": "ask (default): the user merges; auto: the worker merges when clean. Needs review 1-2, no allow_ask."
+                        "description": "ask: user merges; auto: worker merges when clean (needs review 1-2); else [merge] default"
                     },
                     "decided_by": {
                         "type": "string",
@@ -1176,7 +1176,7 @@ const TOOLS: &[ToolDef] = &[
                     "merge": {
                         "type": "string",
                         "enum": ["ask", "auto"],
-                        "description": "ask (default): the user merges; auto: the worker merges when clean. Needs review 1-2, no allow_ask."
+                        "description": "ask: user merges; auto: worker merges when clean (needs review 1-2); else [merge] default"
                     },
                     "decided_by": {
                         "type": "string",
@@ -3367,7 +3367,7 @@ fn spawn_flags(
         close,
         review,
         merge,
-        super::flags::MergeFacts::of_spawn(config, project, carries_go),
+        super::flags::MergeFacts::of_spawn(config, project, kind, carries_go),
         args.get("decided_by").and_then(Value::as_str),
         args.get(reason_key).and_then(Value::as_str),
     )

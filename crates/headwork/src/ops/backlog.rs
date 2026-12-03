@@ -1130,6 +1130,7 @@ pub(crate) fn planned_item_request(
         kind: DEFAULT_CHILD_KIND,
         model: None,
         in_main,
+        merge: None,
     };
     planned_request(
         store,

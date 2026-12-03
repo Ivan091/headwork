@@ -10,6 +10,7 @@ use std::path::Path;
 use anyhow::{Context, Result, anyhow, bail};
 use headwork_adapters::branches::SyncedBranch;
 use headwork_adapters::git::{GitHost, PrState};
+use headwork_core::MergeMode;
 use headwork_core::backlog::{
     BacklogActor, BacklogDraft, BacklogItem, BacklogOwner, BacklogStatus, BlockReason,
     BranchProgress, ChildBrief, ChildDep, EpicFacts, EpicLimits, EpicStep,
@@ -1057,6 +1058,8 @@ pub(crate) struct PlannedDefaults<'a> {
     pub(crate) model: Option<Model>,
     /// Whether the task runs in the main checkout.
     pub(crate) in_main: bool,
+    /// The merge mode a replaced task had, kept over the configured default.
+    pub(crate) merge: Option<MergeMode>,
 }
 
 /// The request for a task of a backlog item from its stored plan: the planned kind, model and review level over
@@ -1099,6 +1102,15 @@ pub(crate) fn planned_request(
         reason: PLANNED_REVIEW.to_owned(),
     });
     let slug = free_slug(store, &project, slug_base)?;
+    let allow_asks = plan.brief.as_deref().is_some_and(|brief| {
+        !headwork_core::user_go::named_user_only(brief, &env.config.all_user_only()).is_empty()
+    });
+    let mut facts =
+        super::super::flags::MergeFacts::of_spawn(env.config, &project, &kind, allow_asks);
+    if let Some(kept) = defaults.merge {
+        facts.default_merge = kept;
+    }
+    let merge = facts.unnamed_mode(review);
     Ok(TaskRequest {
         project,
         slug,
@@ -1110,7 +1122,7 @@ pub(crate) fn planned_request(
         keep: false,
         review,
         decision,
-        merge: headwork_core::MergeMode::Ask,
+        merge,
     })
 }
 
@@ -1138,6 +1150,7 @@ fn prepare(
         kind: DEFAULT_CHILD_KIND,
         model: None,
         in_main: false,
+        merge: None,
     };
     let slug_base = child_slug(epic.id, child.id, &child.draft.text);
     let request = planned_request(
@@ -1199,6 +1212,13 @@ pub(crate) fn set_integration_review(env: &Env<'_>, request: &mut TaskRequest) -
         decided_by: DecidedBy::Judged,
         reason: INTEGRATION_REVIEW_REASON.to_owned(),
     });
+    request.merge = super::super::flags::MergeFacts::of_spawn(
+        env.config,
+        &request.project,
+        &request.kind,
+        false,
+    )
+    .unnamed_mode(request.review);
     Ok(())
 }
 
