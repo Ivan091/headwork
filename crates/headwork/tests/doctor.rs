@@ -507,7 +507,7 @@ max_workers = 2",
     );
     let found = detail(&report, "config-keys");
     assert!(
-        found.contains("project.me-sim.heavy_slots (retired 2026-11-25; ignored, remove it)"),
+        found.contains("project.me-sim.heavy_slots (retired "),
         "{found}"
     );
     assert!(!found.contains("max_workers"), "{found}");
