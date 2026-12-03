@@ -3356,7 +3356,7 @@ fn spawn_flags(
         close,
         review,
         merge,
-        super::flags::MergeFacts::of_spawn(config, project, carries_go),
+        super::flags::MergeFacts::of_spawn(config, project, kind, carries_go),
         args.get("decided_by").and_then(Value::as_str),
         args.get(reason_key).and_then(Value::as_str),
     )

@@ -1099,6 +1099,8 @@ pub(crate) fn planned_request(
         reason: PLANNED_REVIEW.to_owned(),
     });
     let slug = free_slug(store, &project, slug_base)?;
+    let merge = super::super::flags::MergeFacts::of_spawn(env.config, &project, &kind, false)
+        .unnamed_mode(review);
     Ok(TaskRequest {
         project,
         slug,
@@ -1110,7 +1112,7 @@ pub(crate) fn planned_request(
         keep: false,
         review,
         decision,
-        merge: headwork_core::MergeMode::Ask,
+        merge,
     })
 }
 

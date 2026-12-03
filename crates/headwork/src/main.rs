@@ -2238,6 +2238,7 @@ fn spawn_command(
         headwork::ops::flags::MergeFacts::of_spawn(
             ctx.config,
             &ProjectName::new(args.project.clone())?,
+            &kind,
             !args.allow_ask.is_empty(),
         ),
         args.decided_by.as_deref(),

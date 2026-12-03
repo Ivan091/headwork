@@ -20,15 +20,30 @@ pub struct MergeFacts {
     pub policy: MergePolicy,
     /// Whether the task has `allow_ask` commands.
     pub allow_asks: bool,
+    /// The mode the configuration gives a spawn that names none (`[merge]`).
+    pub default_merge: MergeMode,
 }
 
 impl MergeFacts {
-    /// The facts of a spawn in `project` with or without allow-asks; a project the config does not know delivers.
+    /// The facts of a spawn of `kind` in `project` with or without allow-asks; a project the config does not know
+    /// delivers.
     #[must_use]
-    pub fn of_spawn(config: &Config, project: &ProjectName, allow_asks: bool) -> Self {
+    pub fn of_spawn(config: &Config, project: &ProjectName, kind: &str, allow_asks: bool) -> Self {
         Self {
             policy: project_policy(config, project),
             allow_asks,
+            default_merge: config.merge.mode_for(config.project(project), kind),
+        }
+    }
+
+    /// The merge mode of a spawn that names none: the configured default when `check_merge` lets it stand for `review`,
+    /// else `ask`, so a default never refuses a spawn.
+    #[must_use]
+    pub const fn unnamed_mode(self, review: Option<Level>) -> MergeMode {
+        if check_merge(self.default_merge, self.policy, review, self.allow_asks).is_ok() {
+            self.default_merge
+        } else {
+            MergeMode::Ask
         }
     }
 }
@@ -62,6 +77,7 @@ pub fn merge_refusal(
         allow_asks: store
             .seconds_since_event(task.id, EVENT_ALLOW_ASK)?
             .is_some(),
+        default_merge: MergeMode::Ask,
     };
     Ok(check_merge(mode, facts.policy, review, facts.allow_asks).err())
 }
@@ -75,7 +91,7 @@ pub struct SpawnFlags {
     pub review: Option<Level>,
     /// How the flags were chosen, when the spawn named `close`, `review` or `merge`.
     pub decision: Option<FlagDecision>,
-    /// The merge mode: the one named, else `ask`.
+    /// The merge mode: the one named, else the configured default when it may stand, else `ask`.
     pub merge: MergeMode,
 }
 
@@ -111,7 +127,7 @@ pub fn resolve(
         decided_by,
         reason,
     )?;
-    let merge = merge.unwrap_or_default();
+    let merge = merge.unwrap_or_else(|| facts.unnamed_mode(planned));
     check_merge(merge, facts.policy, planned, facts.allow_asks)?;
     Ok(SpawnFlags {
         merge,
@@ -252,14 +268,17 @@ mod tests {
     const PLAIN: MergeFacts = MergeFacts {
         policy: MergePolicy::Deliver,
         allow_asks: false,
+        default_merge: MergeMode::Ask,
     };
     const WITH_ASKS: MergeFacts = MergeFacts {
         policy: MergePolicy::Deliver,
         allow_asks: true,
+        default_merge: MergeMode::Ask,
     };
     const HUMAN: MergeFacts = MergeFacts {
         policy: MergePolicy::Human,
         allow_asks: false,
+        default_merge: MergeMode::Ask,
     };
 
     #[test]
@@ -349,6 +368,43 @@ mod tests {
             resolve("task", None, None, None, PLAIN, None, None)
                 .unwrap()
                 .merge,
+            MergeMode::Ask
+        );
+    }
+
+    #[test]
+    fn an_unnamed_merge_takes_the_configured_default_only_where_it_may_stand() {
+        let auto = MergeFacts {
+            default_merge: MergeMode::Auto,
+            ..PLAIN
+        };
+        let merge = |facts, review| {
+            resolve("task", None, review, None, facts, Some("user"), None)
+                .unwrap()
+                .merge
+        };
+        assert_eq!(merge(auto, Some(2)), MergeMode::Auto);
+        assert_eq!(merge(auto, Some(1)), MergeMode::Auto);
+        assert_eq!(merge(auto, None), MergeMode::Ask);
+        assert_eq!(merge(auto, Some(3)), MergeMode::Ask);
+        assert_eq!(
+            merge(
+                MergeFacts {
+                    allow_asks: true,
+                    ..auto
+                },
+                Some(2)
+            ),
+            MergeMode::Ask
+        );
+        assert_eq!(
+            merge(
+                MergeFacts {
+                    policy: MergePolicy::Human,
+                    ..auto
+                },
+                Some(2)
+            ),
             MergeMode::Ask
         );
     }

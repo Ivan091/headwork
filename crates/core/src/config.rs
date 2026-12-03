@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::lifecycle::MergePolicy;
 use crate::names::ProjectName;
-use crate::vocabulary::{CloseMode, FindingId, Model, RuleId, Severity};
+use crate::vocabulary::{CloseMode, FindingId, MergeMode, Model, RuleId, Severity};
 
 /// Placeholders a command template may use.
 pub const PLACEHOLDERS: &[&str] = &["slug", "branch", "main", "worktree", "base", "out", "temp"];
@@ -394,9 +394,35 @@ pub struct Config {
     /// The epic runner (`docs/backlog.md`, section 13).
     #[serde(default)]
     pub epics: EpicsConfig,
+    /// The merge mode a spawn gets when it names none.
+    #[serde(default)]
+    pub merge: MergeConfig,
     /// Projects by name.
     #[serde(default, rename = "project")]
     pub projects: BTreeMap<ProjectName, ProjectConfig>,
+}
+
+/// `[merge]`: the merge mode of a task whose spawn names none (`docs/decisions/2026-12-03-default-merge-mode.md`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct MergeConfig {
+    /// The mode of every task without a more specific one; `ask` when absent.
+    pub default: MergeMode,
+    /// The mode by task kind, beating `default`.
+    pub kinds: BTreeMap<String, MergeMode>,
+}
+
+impl MergeConfig {
+    /// The mode a spawn of `kind` in `project` gets when it names none: the project's kind entry, its `merge_default`,
+    /// this section's kind entry, then its `default`.
+    #[must_use]
+    pub fn mode_for(&self, project: Option<&ProjectConfig>, kind: &str) -> MergeMode {
+        project
+            .and_then(|project| project.merge_kinds.get(kind).copied())
+            .or_else(|| project.and_then(|project| project.merge_default))
+            .or_else(|| self.kinds.get(kind).copied())
+            .unwrap_or(self.default)
+    }
 }
 
 /// `[machine]`.
@@ -794,6 +820,12 @@ pub struct ProjectConfig {
     /// config does not.
     #[serde(default)]
     pub epic_integration: Option<bool>,
+    /// The merge mode of this project's tasks when a spawn names none; overrides `[merge] default`.
+    #[serde(default)]
+    pub merge_default: Option<MergeMode>,
+    /// The merge mode of this project's tasks of a kind when a spawn names none, by kind; beats `merge_default`.
+    #[serde(default)]
+    pub merge_kinds: BTreeMap<String, MergeMode>,
 }
 
 /// One entry of a project's `extra_writable`: a file or folder outside the task's own folder that its workers may write,

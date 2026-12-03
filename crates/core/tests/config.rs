@@ -119,6 +119,55 @@ fn defaults_fill_a_minimal_config() {
 }
 
 #[test]
+fn the_merge_default_goes_from_the_most_specific_entry_out() {
+    use headwork_core::MergeMode;
+    let base = fixture("config.toml");
+    let none = Config::parse(&base, "fixture").unwrap();
+    let me_sim = project("me-sim");
+    assert_eq!(
+        none.merge.mode_for(none.project(&me_sim), "video"),
+        MergeMode::Ask,
+        "ask when nothing is set"
+    );
+    let text = format!(
+        "[merge]
+default = \"auto\"
+[merge.kinds]
+scene = \"ask\"
+{base}"
+    );
+    let machine = Config::parse(&text, "machine").unwrap();
+    let mode = |kind| machine.merge.mode_for(machine.project(&me_sim), kind);
+    assert_eq!(mode("code"), MergeMode::Auto, "the machine default");
+    assert_eq!(mode("scene"), MergeMode::Ask, "the machine kind");
+    let text = text.replace(
+        "[project.me-sim]
+",
+        "[project.me-sim]
+merge_default = \"ask\"
+merge_kinds = { code = \"auto\" }
+",
+    );
+    let project_config = Config::parse(&text, "project").unwrap();
+    let mode = |kind| {
+        project_config
+            .merge
+            .mode_for(project_config.project(&me_sim), kind)
+    };
+    assert_eq!(mode("code"), MergeMode::Auto, "the project kind");
+    assert_eq!(
+        mode("scene"),
+        MergeMode::Ask,
+        "the project default beats the machine kind"
+    );
+    assert_eq!(
+        project_config.merge.mode_for(None, "code"),
+        MergeMode::Auto,
+        "no project"
+    );
+}
+
+#[test]
 fn deprecated_keys_load_and_are_named() {
     let text = fixture("config.toml")
         .replacen("max_workers = 10", "max_children = 7", 1)

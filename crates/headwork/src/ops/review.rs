@@ -224,7 +224,13 @@ pub(super) fn spawn_reviewer(
             close: headwork_core::CloseMode::Silent,
             review: None,
             decision: None,
-            merge: headwork_core::MergeMode::Ask,
+            merge: super::flags::MergeFacts::of_spawn(
+                env.config,
+                lead.project(),
+                REVIEW_KIND,
+                false,
+            )
+            .unnamed_mode(None),
         },
         brief: &file,
         depends_on: None,
