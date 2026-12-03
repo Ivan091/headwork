@@ -255,8 +255,17 @@ fn read_text(path: &str) -> Result<String> {
 /// Whether `path` lies under one of the `[hooks] brief_writable` roots, the only places an export writes to.
 #[must_use]
 pub fn exportable(env: &Env<'_>, path: &str) -> bool {
+    within_roots(&brief_roots(env), path)
+}
+
+/// Whether `path` lies strictly below one of `roots`, compared lexically.
+///
+/// `GuardPath` folds case and resolves `.` and `..` as text. This is the one rule for "inside the notes folders" that the
+/// exports and the dashboard's viewer share.
+#[must_use]
+pub fn within_roots(roots: &[GuardPath], path: &str) -> bool {
     GuardPath::absolute(&slashed(Path::new(path))).is_some_and(|file| {
-        brief_roots(env)
+        roots
             .iter()
             .any(|root| file != *root && file.is_within(root))
     })
