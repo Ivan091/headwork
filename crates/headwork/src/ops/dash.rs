@@ -884,9 +884,9 @@ fn output_file(db: &Path, item: i64, output: i64) -> Answer {
 }
 
 /// Serves the text of a text output through [`super::output_view::view`]: the stored body, or its file inside the notes folders
-/// when the body is empty, as plain text. `X-Headwork-Source` says `store` or `disk`; `X-Headwork-Disk` says how the file the
-/// output names compares with the text (`none`, `same`, `changed`, `missing`, `unreadable`, `not-served`). A missing file is
-/// answered 404 with `{"missing": true}`.
+/// when the body is blank, as plain text. `X-Headwork-Source` says `store` or `disk`; `X-Headwork-Disk` says how the file the
+/// output names compares with the text (`none`, `same`, `changed`, `missing`, `unreadable`, `unknown`, `not-served`). A
+/// missing file is answered 404 with `{"missing": true}`.
 fn output_view(db: &Path, item: i64, output: i64) -> Answer {
     let store = match Store::open_read_only(db) {
         Ok(store) => store,
