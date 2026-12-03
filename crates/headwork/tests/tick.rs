@@ -903,6 +903,53 @@ fn an_auto_when_clean_lead_closes_after_the_grace_without_a_go_and_is_recorded()
 }
 
 #[test]
+fn an_auto_when_clean_lead_with_a_planned_review_that_never_started_closes_after_the_grace() {
+    let mut w = world_extra(
+        true,
+        10,
+        "
+[leads]
+enabled = true
+",
+    );
+    let task = merged(&mut w, "sand");
+    w.store
+        .set_task_close(
+            task.id,
+            headwork_core::CloseMode::AutoWhenClean,
+            headwork_core::DecidedBy::Judged,
+            Actor::User,
+        )
+        .unwrap();
+    w.store
+        .set_review_plan(
+            task.id,
+            Some(headwork_core::review::Level::Standard),
+            headwork_core::DecidedBy::Judged,
+            Actor::User,
+        )
+        .unwrap();
+    let session = w.store.session_of(task.id).unwrap().unwrap();
+    reported(&w, &task, &session.id);
+    w.limits.merged_grace = 0;
+    w.limits.merged_idle = 0;
+    let report = run_tick(&mut w);
+    assert_eq!(
+        rules(&report)[0],
+        (FindingId::MergedGrace, Status::Applied),
+        "closing without a go"
+    );
+    assert_ne!(state(&w, &task), TaskState::Merged, "left merged");
+    assert!(
+        w.store
+            .open_finding_keys(FindingId::MergedIdle)
+            .unwrap()
+            .is_empty(),
+        "nothing left to name"
+    );
+}
+
+#[test]
 fn an_auto_when_clean_lead_with_an_open_ask_waits_and_surfaces_as_merged_idle() {
     let mut w = world_extra(true, 10, "\n[leads]\nenabled = true\n");
     let task = merged(&mut w, "sand");
