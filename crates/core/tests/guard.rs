@@ -3,7 +3,7 @@
 use headwork_core::guard::ask::{AskFacts, Precondition, Question, check_ask};
 use headwork_core::guard::stop::{MAX_BLOCKS, StopFacts, check_stop};
 use headwork_core::guard::{
-    DEFAULT_BRANCHES, Decision, EpicPr, GuardPath, Places, Scope, ToolCall, check_tool,
+    DEFAULT_BRANCHES, Decision, EpicPr, GuardPath, MergeAsk, Places, Scope, ToolCall, check_tool,
     repo_from_url,
 };
 use headwork_core::wait::WaitTarget;
@@ -65,6 +65,7 @@ fn worker(branch: &str) -> Scope {
         reviewer: false,
         explorer: false,
         epic_pr: EpicPr::NotEpic,
+        merge_ask: MergeAsk::Clear,
     }
 }
 
@@ -2870,4 +2871,31 @@ fn a_held_part_may_not_merge_and_must_open_its_pull_request_against_the_epic_bra
     let free = worker("sand");
     assert_eq!(rule_of(&free, "gh pr merge 5 --squash"), None);
     assert_eq!(rule_of(&free, "gh pr create --title t"), None);
+}
+
+#[test]
+fn a_merge_ask_task_may_not_merge_before_the_review_answer() {
+    let rule_of = |scope: &Scope, command: &str| match check_tool(scope, &bash(command)) {
+        Decision::Allow => None,
+        Decision::Deny(verdict) => Some(verdict.rule),
+    };
+    let refused = Some(RuleId::MergeAskUnanswered);
+    let mut waiting = worker("sand");
+    waiting.merge_ask = MergeAsk::Unanswered;
+    let table = [
+        ("gh pr merge 5 --squash", refused),
+        ("gh -R o/r pr merge", refused),
+        ("cd x && gh pr merge 5", refused),
+        ("gh pr view 5", None),
+        ("gh pr create --title t", None),
+        ("echo gh pr merge 5", None),
+    ];
+    for (command, expected) in table {
+        assert_eq!(rule_of(&waiting, command), expected, "{command}");
+    }
+    let mut unread = worker("sand");
+    unread.merge_ask = MergeAsk::Unread("database is locked".to_owned());
+    assert_eq!(rule_of(&unread, "gh pr merge 5"), refused);
+    assert_eq!(rule_of(&unread, "gh pr view 5"), None);
+    assert_eq!(rule_of(&worker("sand"), "gh pr merge 5"), None);
 }

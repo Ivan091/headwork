@@ -7002,6 +7002,14 @@ fn a_part_may_not_merge_while_its_dependency_is_not_done() {
     };
     use headwork_store::{BacklogMove, ItemShape};
     let mut w = world("", false);
+    w.store
+        .set_task_merge(
+            w.task.id,
+            MergeMode::Auto,
+            headwork_core::DecidedBy::User,
+            Actor::User,
+        )
+        .unwrap();
     w.start();
     let draft = |text: &str| BacklogDraft {
         project: "demo".to_owned(),
@@ -7125,6 +7133,14 @@ fn epic_world_with(hooks: &str) -> (World, i64) {
     use headwork_store::{BacklogMove, ItemShape};
     let mut w = world(hooks, false);
     w.start();
+    w.store
+        .set_task_merge(
+            w.task.id,
+            MergeMode::Auto,
+            headwork_core::DecidedBy::User,
+            Actor::User,
+        )
+        .unwrap();
     let epic = epic_item(
         &mut w,
         "The epic",
@@ -8415,4 +8431,27 @@ fn a_file_sent_before_the_file_window_is_not_attached() {
         0,
         "a file sent outside the window attaches nothing"
     );
+}
+
+#[test]
+fn a_merge_ask_task_may_not_merge_without_a_review_answer_and_an_auto_task_may() {
+    let mut w = world("", false);
+    w.start();
+    w.pre("Bash", &json!({ "command": "gh pr merge 5 --squash" }));
+    assert_eq!(
+        w.denies(),
+        [("would-deny".to_owned(), "merge-ask-unanswered".to_owned())]
+    );
+    w.pre("Bash", &json!({ "command": "gh pr view 5" }));
+    assert_eq!(w.denies().len(), 1, "reading a pull request is allowed");
+    w.store
+        .set_task_merge(
+            w.task.id,
+            MergeMode::Auto,
+            headwork_core::DecidedBy::User,
+            Actor::User,
+        )
+        .unwrap();
+    w.pre("Bash", &json!({ "command": "gh pr merge 5 --squash" }));
+    assert_eq!(w.denies().len(), 1, "an auto task merges");
 }

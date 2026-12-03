@@ -513,6 +513,20 @@ impl Store {
             .map(AskId))
     }
 
+    /// Whether the user answered a `Review` ask of `task` (an answer headwork itself wrote does not count).
+    ///
+    /// # Errors
+    ///
+    /// Returns a read error.
+    pub fn review_answered(&self, task: TaskId) -> Result<bool, StoreError> {
+        let count: i64 = self.conn.query_row(
+            "SELECT count(*) FROM asks WHERE task_id = ?1 AND kind = 'review' AND answer IS NOT NULL AND answer NOT LIKE 'headwork:%'",
+            params![task.0],
+            |row| row.get(0),
+        )?;
+        Ok(count > 0)
+    }
+
     /// Whether an ask was batched for the morning.
     ///
     /// # Errors
