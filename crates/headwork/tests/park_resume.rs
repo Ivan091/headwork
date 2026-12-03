@@ -4094,3 +4094,41 @@ fn the_detached_restart_has_no_surface_variables_and_runs_here() {
         );
     }
 }
+
+#[test]
+fn a_restart_detaches_from_a_pane_but_runs_inline_elsewhere() {
+    let w = world("ask");
+    let env = env!(w);
+    assert!(
+        headwork::ops::restart::would_end_itself(&w.store, &env, true).unwrap(),
+        "in a pane"
+    );
+    assert!(
+        !headwork::ops::restart::would_end_itself(&w.store, &env, false).unwrap(),
+        "no pane and no orchestrator above it"
+    );
+}
+
+#[test]
+fn a_detached_restart_appends_to_the_log_and_records_the_event() {
+    let w = world("ask");
+    let exe = std::env::current_exe().unwrap();
+    let log = w.home.root().join("restart.log");
+    std::fs::write(&log, "earlier run\n").unwrap();
+    let env = Env {
+        home: &w.home,
+        config: &w.config,
+        host: &w.host,
+        exe: &exe,
+        actor: Actor::User,
+    };
+    let pid = headwork::ops::restart::start_detached(&w.store, &env, &restart_options()).unwrap();
+    assert!(pid > 0);
+    assert!(
+        std::fs::read_to_string(&log)
+            .unwrap()
+            .starts_with("earlier run"),
+        "the log is appended to"
+    );
+    assert_eq!(w.events_of("detached"), 1, "the detached event");
+}

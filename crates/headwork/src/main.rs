@@ -1806,7 +1806,11 @@ fn restart_command(
     );
     if !here {
         let detached = standalone(home, Actor::User, |store, env| {
-            if headwork::ops::restart::would_end_itself(store, env)? {
+            if headwork::ops::restart::would_end_itself(
+                store,
+                env,
+                headwork::ops::restart::in_surface(),
+            )? {
                 headwork::ops::restart::start_detached(store, env, &options).map(Some)
             } else {
                 Ok(None)

@@ -344,17 +344,22 @@ pub fn detached_command(env: &Env<'_>, options: &RestartOptions) -> std::process
     process
 }
 
-/// Whether a restart run here would end its own process: it runs in the orchestrator's pane or under its `claude`, or
-/// in a pane of a session the park closes.
+/// Whether a restart run here would end its own process: `in_surface` (it runs in a terminal pane) or it runs under
+/// the orchestrator's `claude`, which the park closes.
 ///
 /// # Errors
 ///
 /// Fails when the store fails.
-pub fn would_end_itself(store: &Store, env: &Env<'_>) -> Result<bool> {
-    let in_surface = SURFACE_VARS
-        .iter()
-        .any(|var| std::env::var(var).is_ok_and(|value| !value.is_empty()));
+pub fn would_end_itself(store: &Store, env: &Env<'_>, in_surface: bool) -> Result<bool> {
     Ok(in_surface || super::park::inside_orchestrator(store, env)?)
+}
+
+/// Whether a surface variable of the terminal host is set: this process runs in a pane.
+#[must_use]
+pub fn in_surface() -> bool {
+    SURFACE_VARS
+        .iter()
+        .any(|var| std::env::var(var).is_ok_and(|value| !value.is_empty()))
 }
 
 /// Starts the restart detached, appending its output to `<home>/restart.log`, and records the `detached` event.
