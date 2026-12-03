@@ -121,7 +121,8 @@ fn world_extra(enforce: bool, max_workers: u32, extra: &str) -> World {
          worktree_path = \"{{main}}-{{slug}}\"\ndeliver = \"pr\"\nmerge = \"deliver\"\n\
          allowed_repos = [\"acme/demo\"]\n{extra}"
     );
-    let config = Config::parse(&text, "test").unwrap();
+    let mut config = Config::parse(&text, "test").unwrap();
+    config.watch.exit_grace_s = 1;
     let config_text = text;
     let home = Home::at(Some(dir.path().join("home")))
         .unwrap()
