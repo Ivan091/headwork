@@ -387,7 +387,6 @@ enum Command {
     },
     /// The backlog list kept in the store and exported to `backlog.md` (`docs/backlog.md`): list, add, done, reopen, edit, import,
     /// export.
-    #[command(alias = "todo")]
     Backlog(BacklogArgs),
     /// The effective config generated from the shared, machine and local layers (`docs/config-sync.md`).
     Config {
@@ -510,8 +509,7 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
-    /// Run the orchestrator session here, recorded in the store. `headwork root` is its old name and still works.
-    #[command(alias = "root")]
+    /// Run the orchestrator session here, recorded in the store.
     Orchestrator {
         /// The session and Remote Control name; workers message it. A session brought back keeps its own name.
         #[arg(long, default_value = headwork_core::ORCHESTRATOR_ADDRESS)]
@@ -704,9 +702,6 @@ struct BacklogListArgs {
     /// `all`.
     #[arg(long)]
     status: Option<String>,
-    /// The old filter, read for one release: `open`, `done`, `dropped` (cancelled) or `all`.
-    #[arg(long, conflicts_with = "status")]
-    state: Option<String>,
     /// Only the children of this epic (its id).
     #[arg(long, value_name = "ID")]
     epic: Option<i64>,
@@ -873,12 +868,9 @@ enum BacklogAction {
     Done {
         /// The item's id.
         id: i64,
-        /// What was done; with `--drop`, why it is cancelled.
+        /// What was done.
         #[arg(long)]
         note: Option<String>,
-        /// The old name of `backlog cancel`, read for one release.
-        #[arg(long)]
-        drop: bool,
         /// Print JSON instead of text.
         #[arg(long)]
         json: bool,
@@ -1308,7 +1300,7 @@ struct SpawnArgs {
     /// The backlog item (its id from `headwork backlog`) this task comes from: it moves to in progress, linked to the task,
     /// and is done when the task merges or closes. Taken from the backlog, from in progress with no live task, or blocked as
     /// `task_lost` or `partial` (a respawn).
-    #[arg(long, value_name = "ID", alias = "todo")]
+    #[arg(long, value_name = "ID")]
     backlog: Option<i64>,
     /// Print JSON instead of text.
     #[arg(long)]
@@ -1331,15 +1323,6 @@ fn main() -> ExitCode {
         .version(headwork::version::text())
         .get_matches_from(with_default_command(std::env::args_os().collect()));
     let cli = Cli::from_arg_matches(&matches).unwrap_or_else(|error| error.exit());
-    if std::env::args_os()
-        .nth(1)
-        .is_some_and(|word| word == "todo")
-    {
-        let mut err = io::stderr().lock();
-        if writeln!(err, "headwork todo is deprecated; use headwork backlog").is_err() {
-            return ExitCode::from(2);
-        }
-    }
     let mut out = io::stdout().lock();
     match run(cli, &mut out) {
         Ok(code) => code,
@@ -2092,10 +2075,6 @@ fn board(
         out.write_all(
             render::board_with(
                 &board,
-                ctx.config
-                    .machine
-                    .max_workers
-                    .map(std::num::NonZeroU32::get),
                 &ctx.config.usage,
                 headwork::ops::gate::board_line(ctx.home, &ctx.config.gates).as_deref(),
                 headwork::ops::leftovers::count(store, ctx.config).unwrap_or(0),
@@ -2289,7 +2268,6 @@ fn spawn_command(
                 "task": spawned.task,
                 "queue": spawned.pumped,
                 "backlog_unlinked": spawned.unlinked,
-                "todo_unlinked": spawned.unlinked,
             }),
         )?;
     } else {
@@ -2527,7 +2505,6 @@ fn backlog_list_command(
         filter.project.as_deref(),
         filter.owner,
         filter.status.as_deref(),
-        filter.state.as_deref(),
         filter.epic,
         filter.night,
     )?;
@@ -2586,19 +2563,10 @@ fn backlog_change_command(
             };
             (act(&mut |env| list::add(store, env, &request))?, json)
         }
-        BacklogAction::Done {
-            id,
-            note,
-            drop,
+        BacklogAction::Done { id, note, json } => (
+            act(&mut |env| list::finish(store, env, id, note.as_deref()))?,
             json,
-        } => {
-            let done = if drop {
-                act(&mut |env| list::cancel(store, env, id, note.as_deref()))?
-            } else {
-                act(&mut |env| list::finish(store, env, id, note.as_deref()))?
-            };
-            (done, json)
-        }
+        ),
         BacklogAction::Start { id, json } => (
             act(&mut |env| list::start(store, env, &Gh::default(), id))?,
             json,

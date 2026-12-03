@@ -22,8 +22,11 @@ fn fixture() -> String {
         .unwrap()
         .replace("host = \"wmux\"", &format!("host = \"{host}\""))
         .replace(
-            "notify_ntfy = \"\"",
-            "notify_ntfy = \"https://ntfy.example/secret-topic\"",
+            "[machine]
+",
+            "[machine]
+notify_ntfy = \"https://ntfy.example/secret-topic\"
+",
         )
 }
 
@@ -219,14 +222,17 @@ fn sync_writes_the_config_its_previous_copy_and_the_origins() {
     let machine = std::fs::read_to_string(synced.machine_file()).unwrap();
     std::fs::write(
         synced.machine_file(),
-        machine.replace("max_workers = 10", "max_workers = 7"),
+        machine.replace(
+            "rules_dir = \"~/.headwork/rules\"",
+            "rules_dir = \"~/rules-7\"",
+        ),
     )
     .unwrap();
     synced.commit_repo("fewer workers");
     let dry = synced.run(&["config", "sync", "--no-pull", "--dry-run"]);
     assert!(dry.status.success(), "{}{}", stdout(&dry), stderr(&dry));
     assert!(
-        stdout(&dry).contains("+ max_workers = 7"),
+        stdout(&dry).contains("+ rules_dir = \"~/rules-7\""),
         "{}",
         stdout(&dry)
     );
@@ -244,11 +250,12 @@ fn sync_writes_the_config_its_previous_copy_and_the_origins() {
     );
     let text = stdout(&output);
     assert!(
-        text.contains("- max_workers = 10") && text.contains("+ max_workers = 7"),
+        text.contains("- rules_dir = \"~/.headwork/rules\"")
+            && text.contains("+ rules_dir = \"~/rules-7\""),
         "{text}"
     );
     let after = std::fs::read_to_string(synced.config()).unwrap();
-    assert!(after.contains("max_workers = 7"), "{after}");
+    assert!(after.contains("rules_dir = \"~/rules-7\""), "{after}");
     let prev = std::fs::read_to_string(synced.home.path().join("config.toml.prev")).unwrap();
     assert_eq!(prev, before, "the previous file is kept");
     let origin: serde_json::Value = serde_json::from_str(
@@ -257,7 +264,7 @@ fn sync_writes_the_config_its_previous_copy_and_the_origins() {
     .unwrap();
     assert_eq!(origin["machine"], "test", "{origin}");
     assert_eq!(
-        origin["origins"]["machine.max_workers"], "machine",
+        origin["origins"]["machine.rules_dir"], "machine",
         "{origin}"
     );
     assert_eq!(origin["origins"]["models.default"], "shared", "{origin}");
@@ -330,7 +337,10 @@ fn rollback_puts_the_previous_config_back() {
     let machine = std::fs::read_to_string(synced.machine_file()).unwrap();
     std::fs::write(
         synced.machine_file(),
-        machine.replace("max_workers = 10", "max_workers = 7"),
+        machine.replace(
+            "rules_dir = \"~/.headwork/rules\"",
+            "rules_dir = \"~/rules-7\"",
+        ),
     )
     .unwrap();
     synced.commit_repo("fewer workers");
@@ -348,7 +358,7 @@ fn rollback_puts_the_previous_config_back() {
         "restored"
     );
     let kept = std::fs::read_to_string(synced.home.path().join("config.toml.rolled-back")).unwrap();
-    assert!(kept.contains("max_workers = 7"), "{kept}");
+    assert!(kept.contains("rules_dir = \"~/rules-7\""), "{kept}");
     let log = stdout(&synced.run(&["log"]));
     assert!(log.contains("config-rolled-back"), "{log}");
 }
@@ -374,7 +384,7 @@ fn show_origin_lists_each_key_with_its_layer() {
             .collect::<Vec<_>>()
     };
     assert_eq!(line("models.default")[1], "shared", "{text}");
-    assert_eq!(line("machine.max_workers")[1], "machine", "{text}");
+    assert_eq!(line("machine.rules_dir")[1], "machine", "{text}");
     assert_eq!(line("machine.notify_ntfy")[1], "local", "{text}");
     assert_eq!(line("models.default")[2], "\"sonnet\"", "{text}");
     let plain = stdout(&synced.run(&["config", "show"]));
@@ -411,7 +421,10 @@ fn doctor_reports_stale_sources_and_a_hand_edited_config() {
     let text = std::fs::read_to_string(synced.config()).unwrap();
     std::fs::write(
         synced.config(),
-        text.replace("max_workers = 10", "max_workers = 9"),
+        text.replace(
+            "rules_dir = \"~/.headwork/rules\"",
+            "rules_dir = \"~/rules-9\"",
+        ),
     )
     .unwrap();
     let drifted = synced.run(&["doctor", "--json"]);
@@ -419,7 +432,10 @@ fn doctor_reports_stale_sources_and_a_hand_edited_config() {
     let machine = std::fs::read_to_string(synced.machine_file()).unwrap();
     std::fs::write(
         synced.machine_file(),
-        machine.replace("max_workers = 10", "max_workers = 8"),
+        machine.replace(
+            "rules_dir = \"~/.headwork/rules\"",
+            "rules_dir = \"~/rules-8\"",
+        ),
     )
     .unwrap();
     synced.commit_repo("more");
@@ -477,7 +493,10 @@ fn the_tick_raises_config_drift_and_clears_it_after_a_sync() {
     let text = std::fs::read_to_string(synced.config()).unwrap();
     std::fs::write(
         synced.config(),
-        text.replace("max_workers = 10", "max_workers = 9"),
+        text.replace(
+            "rules_dir = \"~/.headwork/rules\"",
+            "rules_dir = \"~/rules-9\"",
+        ),
     )
     .unwrap();
     let drifted = synced.run(&["tick", "--json"]);
@@ -530,7 +549,10 @@ fn sync_pulls_into_a_dirty_repository() {
         std::fs::read_to_string(other.path().join("machines/test/headwork.toml")).unwrap();
     std::fs::write(
         other.path().join("machines/test/headwork.toml"),
-        machine.replace("max_workers = 10", "max_workers = 7"),
+        machine.replace(
+            "rules_dir = \"~/.headwork/rules\"",
+            "rules_dir = \"~/rules-7\"",
+        ),
     )
     .unwrap();
     git(other.path(), &["commit", "-q", "-a", "-m", "raise workers"]);
@@ -550,7 +572,7 @@ fn sync_pulls_into_a_dirty_repository() {
     assert!(
         std::fs::read_to_string(synced.config())
             .unwrap()
-            .contains("max_workers = 7")
+            .contains("rules_dir = \"~/rules-7\"")
     );
 }
 

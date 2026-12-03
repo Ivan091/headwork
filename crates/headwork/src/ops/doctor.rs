@@ -203,7 +203,6 @@ pub fn doctor(d: &Doctor<'_>) -> DoctorReport {
     if config.is_ok() {
         checks.push(deprecated_keys_check(d));
         if let Ok(config) = &config {
-            checks.push(unenforced_keys_check(config));
             checks.push(idle_slots_check(config));
             checks.push(flows_check(d, config));
         }
@@ -497,24 +496,6 @@ fn flows_check(d: &Doctor<'_>, config: &Config) -> Check {
     } else {
         Check::warn("flows", detail, fix)
     }
-}
-
-fn unenforced_keys_check(config: &Config) -> Check {
-    let mut keys = Vec::new();
-    if !config.machine.notify_ntfy.is_empty() {
-        keys.push("machine.notify_ntfy".to_owned());
-    }
-    if keys.is_empty() {
-        return Check::ok("unenforced-keys", "no configured key is ignored");
-    }
-    Check::warn(
-        "unenforced-keys",
-        format!(
-            "set but not enforced yet (recorded and informational only): {}",
-            keys.join(", ")
-        ),
-        "nothing to do; remove them or leave them as documentation (docs/decisions.md, 2026-11-16)",
-    )
 }
 
 fn rules_folder_check(d: &Doctor<'_>, config: &Config, store: Option<&Store>) -> Check {

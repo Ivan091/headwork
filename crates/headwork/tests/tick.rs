@@ -104,11 +104,11 @@ const fn roomy_limits() -> Limits {
     }
 }
 
-fn world_with(enforce: bool, max_workers: u32) -> World {
-    world_extra(enforce, max_workers, "")
+fn world_with(enforce: bool) -> World {
+    world_extra(enforce, "")
 }
 
-fn world_extra(enforce: bool, max_workers: u32, extra: &str) -> World {
+fn world_extra(enforce: bool, extra: &str) -> World {
     let dir = tempfile::tempdir().unwrap();
     let main = dir.path().join("demo");
     std::fs::create_dir(&main).unwrap();
@@ -116,10 +116,10 @@ fn world_extra(enforce: bool, max_workers: u32, extra: &str) -> World {
     git_in(&main, &["commit", "-q", "--allow-empty", "-m", "init"]);
     let main_text = main.display().to_string().replace('\\', "/");
     let text = format!(
-        "[machine]\nhost = \"wmux\"\nmax_workers = {max_workers}\n\n[epics]\nintegration = false\n\n[hooks]\nenforce = {enforce}\n\n\
+        "[machine]\nhost = \"wmux\"\n\n[epics]\nintegration = false\n\n[hooks]\nenforce = {enforce}\n\n\
          [project.demo]\nmain = \"{main_text}\"\nworktree_new = \"builtin\"\nworktree_remove = \"builtin\"\n\
          worktree_path = \"{{main}}-{{slug}}\"\ndeliver = \"pr\"\nmerge = \"deliver\"\n\
-         allowed_repos = [\"acme/demo\"]\n{extra}"
+         main_only = [\"probe\"]\nallowed_repos = [\"acme/demo\"]\n{extra}"
     );
     let mut config = Config::parse(&text, "test").unwrap();
     config.watch.exit_grace_s = 1;
@@ -163,19 +163,27 @@ fn home_dir() -> PathBuf {
 }
 
 fn world() -> World {
-    world_with(false, 10)
+    world_with(false)
 }
 
 fn spawn_task(w: &mut World, slug: &str) -> Task {
+    spawn_kind(w, slug, "task", false)
+}
+
+fn spawn_in_main(w: &mut World, slug: &str) -> Task {
+    spawn_kind(w, slug, "probe", true)
+}
+
+fn spawn_kind(w: &mut World, slug: &str, kind: &str, in_main: bool) -> Task {
     let request = SpawnRequest {
         base: None,
         request: TaskRequest {
             project: ProjectName::new("demo").unwrap(),
             slug: Slug::new(slug).unwrap(),
-            kind: "task".to_owned(),
+            kind: kind.to_owned(),
             model: Some(Model::Haiku),
             effort: None,
-            in_main: false,
+            in_main,
             keep: false,
             close: headwork_core::CloseMode::Confirm,
             review: None,
@@ -360,7 +368,7 @@ fn a_session_that_never_starts_fails_after_the_spawn_timeout() {
 
 #[test]
 fn enforcing_the_spawn_timeout_closes_the_pane() {
-    let mut w = world_with(true, 10);
+    let mut w = world_with(true);
     let task = spawn_task(&mut w, "sand");
     w.limits.spawn_timeout = 0;
     run_tick(&mut w);
@@ -781,7 +789,7 @@ fn shadow_mode_only_reports_a_merged_task_past_its_grace() {
 
 #[test]
 fn enforcing_starts_closing_a_merged_task_that_reported() {
-    let mut w = world_with(true, 10);
+    let mut w = world_with(true);
     let task = merged(&mut w, "sand");
     let session = w.store.session_of(task.id).unwrap().unwrap();
     w.limits.merged_grace = 0;
@@ -806,7 +814,7 @@ fn enforcing_starts_closing_a_merged_task_that_reported() {
 
 #[test]
 fn a_merged_grace_waits_for_a_running_job() {
-    let mut w = world_with(true, 10);
+    let mut w = world_with(true);
     let task = merged(&mut w, "sand");
     let session = w.store.session_of(task.id).unwrap().unwrap();
     reported(&w, &task, &session.id);
@@ -843,7 +851,7 @@ fn a_merged_grace_waits_for_a_running_job() {
 
 #[test]
 fn a_merged_grace_waits_for_a_leads_close_go() {
-    let mut w = world_extra(true, 10, "\n[leads]\nenabled = true\n");
+    let mut w = world_extra(true, "\n[leads]\nenabled = true\n");
     let task = merged(&mut w, "sand");
     assert!(task.shape.is_lead(), "a lead");
     let session = w.store.session_of(task.id).unwrap().unwrap();
@@ -875,7 +883,7 @@ fn a_merged_grace_waits_for_a_leads_close_go() {
 
 #[test]
 fn an_auto_when_clean_lead_closes_after_the_grace_without_a_go_and_is_recorded() {
-    let mut w = world_extra(true, 10, "\n[leads]\nenabled = true\n");
+    let mut w = world_extra(true, "\n[leads]\nenabled = true\n");
     let task = merged(&mut w, "sand");
     w.store
         .set_task_close(
@@ -906,7 +914,6 @@ fn an_auto_when_clean_lead_closes_after_the_grace_without_a_go_and_is_recorded()
 fn an_auto_when_clean_lead_with_a_planned_review_that_never_started_closes_after_the_grace() {
     let mut w = world_extra(
         true,
-        10,
         "
 [leads]
 enabled = true
@@ -951,7 +958,7 @@ enabled = true
 
 #[test]
 fn an_auto_when_clean_lead_with_an_open_ask_waits_and_surfaces_as_merged_idle() {
-    let mut w = world_extra(true, 10, "\n[leads]\nenabled = true\n");
+    let mut w = world_extra(true, "\n[leads]\nenabled = true\n");
     let task = merged(&mut w, "sand");
     w.store
         .set_task_close(
@@ -977,7 +984,7 @@ fn an_auto_when_clean_lead_with_an_open_ask_waits_and_surfaces_as_merged_idle() 
 
 #[test]
 fn merged_idle_names_the_refusal_and_is_swept_when_the_task_closes() {
-    let mut w = world_extra(true, 10, "\n[leads]\nenabled = true\n");
+    let mut w = world_extra(true, "\n[leads]\nenabled = true\n");
     let task = merged(&mut w, "sand");
     let session = w.store.session_of(task.id).unwrap().unwrap();
     w.limits.merged_grace = 0;
@@ -1027,7 +1034,6 @@ fn age_merge(w: &World, hours: u32) {
 fn merged_idle_fires_only_after_the_hour_from_the_merge_and_names_the_refusal() {
     let mut w = world_extra(
         true,
-        10,
         "
 [leads]
 enabled = true
@@ -1072,7 +1078,6 @@ enabled = true
 fn a_running_job_makes_a_merged_task_unclean() {
     let mut w = world_extra(
         true,
-        10,
         "
 [leads]
 enabled = true
@@ -1114,7 +1119,7 @@ enabled = true
 
 #[test]
 fn a_merged_task_is_not_idle_before_its_hour() {
-    let mut w = world_with(true, 10);
+    let mut w = world_with(true);
     let task = merged(&mut w, "sand");
     let session = w.store.session_of(task.id).unwrap().unwrap();
     reported(&w, &task, &session.id);
@@ -1130,7 +1135,7 @@ fn a_merged_task_is_not_idle_before_its_hour() {
 
 #[test]
 fn a_merged_grace_waits_for_its_time() {
-    let mut w = world_with(true, 10);
+    let mut w = world_with(true);
     let task = merged(&mut w, "sand");
     let session = w.store.session_of(task.id).unwrap().unwrap();
     reported(&w, &task, &session.id);
@@ -1206,7 +1211,7 @@ fn shadow_mode_leaves_a_lingering_process_of_a_closing_task() {
 
 #[test]
 fn enforcing_ends_a_lingering_process_of_a_closing_task_then_closes_it() {
-    let mut w = world_with(true, 10);
+    let mut w = world_with(true);
     w.limits.closing_grace = 0;
     let mut child = sleeper();
     let pid = child.id();
@@ -1229,7 +1234,7 @@ fn enforcing_ends_a_lingering_process_of_a_closing_task_then_closes_it() {
 
 #[test]
 fn a_young_closing_task_keeps_its_launcher_a_moment() {
-    let mut w = world_with(true, 10);
+    let mut w = world_with(true);
     let mut child = sleeper();
     closing_with(&mut w, "sand", child.id());
     run_tick(&mut w);
@@ -1241,7 +1246,7 @@ fn a_young_closing_task_keeps_its_launcher_a_moment() {
 #[test]
 fn only_enforcement_starts_closing_dropped_tasks() {
     for enforce in [false, true] {
-        let mut w = world_with(enforce, 10);
+        let mut w = world_with(enforce);
         let task = spawn_task(&mut w, "sand");
         w.store
             .transition(task.id, &Trigger::Drop, Actor::User)
@@ -1502,10 +1507,14 @@ fn low_disk_space_warns_once_and_clears_when_space_returns() {
 
 #[test]
 fn a_nearly_full_disk_pauses_the_queue() {
-    let mut w = world_with(false, 1);
-    let first = spawn_task(&mut w, "first");
-    let second = spawn_task(&mut w, "second");
-    assert_eq!(second.state, TaskState::Queued, "no free slot");
+    let mut w = world_with(false);
+    let first = spawn_in_main(&mut w, "first");
+    let second = spawn_in_main(&mut w, "second");
+    assert_eq!(
+        second.state,
+        TaskState::Queued,
+        "the main checkout is taken"
+    );
     w.store
         .transition(first.id, &Trigger::LaunchFailed, Actor::User)
         .unwrap();
@@ -1555,7 +1564,7 @@ fn write_file(path: &Path, len: usize) {
 
 #[test]
 fn a_huge_file_in_a_live_worktree_is_reported_and_its_session_left_alone() {
-    let mut w = world_with(true, 10);
+    let mut w = world_with(true);
     w.limits = runaway_limits();
     let (task, _) = working(&mut w, "sand");
     let dir = PathBuf::from(w.store.worktree_of(task.id).unwrap().unwrap().path);
@@ -1596,7 +1605,7 @@ fn told(w: &World, needle: &str) -> usize {
 }
 
 fn huge_file_world(extra: &str) -> World {
-    let mut w = world_extra(true, 10, extra);
+    let mut w = world_extra(true, extra);
     w.limits = runaway_limits();
     let (task, _) = working(&mut w, "sand");
     let dir = PathBuf::from(w.store.worktree_of(task.id).unwrap().unwrap().path);
@@ -1710,7 +1719,7 @@ fn a_file_seen_for_the_first_time_gets_no_growth_verdict() {
 #[test]
 fn a_runaway_file_of_a_closing_task_ends_its_processes_only_when_enforcing() {
     for enforce in [false, true] {
-        let mut w = world_with(enforce, 10);
+        let mut w = world_with(enforce);
         w.limits = runaway_limits();
         w.limits.closing_grace = 3600;
         let mut child = sleeper();
@@ -1951,7 +1960,7 @@ fn a_stuck_finding_of_another_session_is_not_held_by_this_one() {
 
 #[test]
 fn a_session_that_frees_its_idle_slot_is_not_held_as_stuck() {
-    let mut w = world_with(false, 1);
+    let mut w = world_with(false);
     let task = merged(&mut w, "sand");
     let session = w.store.session_of(task.id).unwrap().unwrap().id;
     w.limits.idle_free_merged = Some(0);
@@ -1981,7 +1990,6 @@ fn live_and_waiting(w: &World) -> (u32, u32) {
 fn many_live_sessions_raise_a_standing_finding_that_clears_and_refuses_nothing() {
     let mut w = world_extra(
         false,
-        10,
         "
 [watch]
 many_sessions = 1
@@ -2010,17 +2018,15 @@ many_sessions = 1
 }
 
 #[test]
-fn a_merged_session_idle_at_its_prompt_frees_its_slot_for_a_queued_task() {
-    let mut w = world_with(false, 1);
+fn a_merged_session_idle_at_its_prompt_frees_its_slot() {
+    let mut w = world_with(false);
     let task = merged(&mut w, "sand");
     let session = w.store.session_of(task.id).unwrap().unwrap().id;
     w.limits.idle_free_merged = Some(0);
-    let queued = spawn_task(&mut w, "snow");
-    assert_eq!(state(&w, &queued), TaskState::Queued, "the project is full");
     assert_eq!(
         live_and_waiting(&w),
         (1, 0),
-        "working as far as the slots go"
+        "working as far as the board goes"
     );
     let first = run_tick(&mut w);
     assert!(
@@ -2036,12 +2042,7 @@ fn a_merged_session_idle_at_its_prompt_frees_its_slot_for_a_queued_task() {
     );
     assert!(idle_marked(&w, &session), "marked idle");
     assert!(notified(&w, "worker slot is freed"), "{:?}", w.host.calls());
-    assert_ne!(
-        state(&w, &queued),
-        TaskState::Queued,
-        "the queued task took the slot"
-    );
-    assert_eq!(live_and_waiting(&w), (1, 1), "one waiting, one working");
+    assert_eq!(live_and_waiting(&w), (0, 1), "one waiting");
     assert_eq!(state(&w, &task), TaskState::Merged, "nothing was closed");
     let findings = count(&w, "finding");
     run_tick(&mut w);
@@ -2051,7 +2052,7 @@ fn a_merged_session_idle_at_its_prompt_frees_its_slot_for_a_queued_task() {
 
 #[test]
 fn a_session_that_runs_a_job_or_a_shell_keeps_its_slot() {
-    let mut w = world_with(false, 1);
+    let mut w = world_with(false);
     let task = merged(&mut w, "sand");
     let session = w.store.session_of(task.id).unwrap().unwrap().id;
     w.limits.idle_free_merged = Some(0);
@@ -2107,7 +2108,7 @@ fn a_session_that_runs_a_job_or_a_shell_keeps_its_slot() {
 
 #[test]
 fn a_review_session_waits_for_its_own_idle_limit() {
-    let mut w = world_with(false, 1);
+    let mut w = world_with(false);
     let (task, session) = working(&mut w, "sand");
     w.git.set("sand", pr(PrState::Open));
     run_tick(&mut w);
@@ -2263,7 +2264,7 @@ fn an_informational_stuck_finding_is_told_after_the_retell_hours() {
 
 #[test]
 fn a_lead_with_a_live_part_is_waiting_not_stalled() {
-    let mut w = world_extra(false, 10, LEADS);
+    let mut w = world_extra(false, LEADS);
     w.limits.stuck_after = 0;
     let (lead, _) = working(&mut w, "sand");
     working_part(&mut w, &lead, "part");
@@ -2439,7 +2440,7 @@ fn a_session_with_a_running_shell_and_a_known_claude_is_a_background_wait() {
 
 #[test]
 fn a_lead_and_its_reviewer_part_name_their_own_side_of_a_delivered_review() {
-    let mut w = world_extra(false, 10, LEADS);
+    let mut w = world_extra(false, LEADS);
     w.limits.stuck_after = 0;
     let (lead, _) = working(&mut w, "sand");
     let (part, _) = working_part(&mut w, &lead, "part");
@@ -2536,7 +2537,7 @@ fn a_task_whose_dependency_has_not_merged_names_the_pull_request_it_waits_on() {
 }
 
 fn park_world(park: Option<u64>) -> World {
-    let mut w = world_with(false, 1);
+    let mut w = world_with(false);
     w.limits.stuck_after = 0;
     w.limits.idle_park_working = park;
     w
@@ -2554,19 +2555,12 @@ fn idle_slot_standing(report: &TickReport) -> bool {
 fn a_quiet_working_task_with_nothing_pending_is_parked_as_backlog_and_frees_its_slot() {
     let mut w = park_world(Some(0));
     let (task, session) = working(&mut w, "sand");
-    let queued = spawn_task(&mut w, "snow");
-    assert_eq!(state(&w, &queued), TaskState::Queued, "the project is full");
     run_tick(&mut w);
     let report = run_tick(&mut w);
     assert!(idle_slot_standing(&report), "{:?}", report.lines);
     assert!(!stuck_standing(&report), "idle-slot takes over");
     assert!(idle_marked(&w, &session), "its slot is freed");
     assert_eq!(state(&w, &task), TaskState::Working, "nothing was closed");
-    assert_ne!(
-        state(&w, &queued),
-        TaskState::Queued,
-        "the queued task took the slot"
-    );
     assert!(
         notified(
             &w,
@@ -3063,9 +3057,9 @@ fn a_session_on_old_rules_is_reported_until_it_catches_up() {
 
 #[test]
 fn the_tick_starts_queued_tasks_that_fit() {
-    let mut w = world_with(false, 1);
-    let first = spawn_task(&mut w, "first");
-    let second = spawn_task(&mut w, "second");
+    let mut w = world_with(false);
+    let first = spawn_in_main(&mut w, "first");
+    let second = spawn_in_main(&mut w, "second");
     assert_eq!(second.state, TaskState::Queued, "waiting");
     w.store
         .transition(first.id, &Trigger::LaunchFailed, Actor::User)
@@ -3287,7 +3281,7 @@ fn answered_by(w: &World) -> Vec<(Actor, String)> {
 
 #[test]
 fn a_closing_task_whose_session_ended_frees_its_slot_for_the_queue() {
-    let mut w = world_with(false, 1);
+    let mut w = world_with(false);
     let (stuck, _) = dropped_dirty_asked(&mut w, "stuck");
     run_tick(&mut w);
     assert_eq!(
@@ -3582,7 +3576,7 @@ fn surface(w: &World, task: &Task) -> SurfaceId {
 
 #[test]
 fn a_part_whose_lead_failed_is_reported_orphaned_once() {
-    let mut w = world_extra(false, 10, LEADS);
+    let mut w = world_extra(false, LEADS);
     let lead = spawn_task(&mut w, "plan");
     assert!(lead.shape.is_lead(), "a lead");
     let (part, _) = working_part(&mut w, &lead, "review");
@@ -3613,7 +3607,7 @@ fn a_part_whose_lead_failed_is_reported_orphaned_once() {
 
 #[test]
 fn a_part_tab_moved_out_of_its_leads_workspace_is_a_stray_tab_not_a_lost_pane() {
-    let mut w = world_extra(false, 10, LEADS);
+    let mut w = world_extra(false, LEADS);
     let lead = spawn_task(&mut w, "plan");
     let child = sleeper();
     let pid = child.id();
@@ -3642,7 +3636,7 @@ const UPDATES_ON: &str = "\n[update]\nenabled = true\nproject = \"demo\"\npoll_m
 
 #[test]
 fn the_tick_starts_an_update_when_a_poll_is_due_even_in_shadow_mode() {
-    let mut w = world_extra(false, 10, UPDATES_ON);
+    let mut w = world_extra(false, UPDATES_ON);
     let report = run_tick(&mut w);
     let update = report.update.as_ref().unwrap();
     assert_eq!(update.args, ["update"], "a plain update");
@@ -3664,7 +3658,7 @@ fn the_tick_starts_an_update_when_a_poll_is_due_even_in_shadow_mode() {
 
 #[test]
 fn the_tick_starts_no_update_while_one_runs_or_the_trigger_is_off() {
-    let mut w = world_extra(false, 10, UPDATES_ON);
+    let mut w = world_extra(false, UPDATES_ON);
     let held = UpdateLock::try_take(&w.home).unwrap().unwrap();
     assert!(run_tick(&mut w).update.is_none(), "an update runs");
     drop(held);
@@ -3673,7 +3667,7 @@ fn the_tick_starts_no_update_while_one_runs_or_the_trigger_is_off() {
         "\n[update]\nenabled = false\nproject = \"demo\"\n",
         "\n[update]\nenabled = true\nproject = \"demo\"\npoll_min = 0\n",
     ] {
-        let mut w = world_extra(false, 10, extra);
+        let mut w = world_extra(false, extra);
         assert!(run_tick(&mut w).update.is_none(), "{extra}");
         assert!(w.updates.started.borrow().is_empty(), "{extra}");
         assert_eq!(count(&w, "update-triggered"), 0, "{extra}");
@@ -3710,7 +3704,7 @@ fn record_reused(store: &mut Store, session: &str, launcher: u32, claude: u32) {
 
 #[test]
 fn enforcing_leaves_a_closing_tasks_reused_pids_alone_and_closes_it() {
-    let mut w = world_with(true, 10);
+    let mut w = world_with(true);
     w.limits.closing_grace = 0;
     let mut child = sleeper();
     let task = closing_with(&mut w, "sand", child.id());
@@ -3734,7 +3728,7 @@ fn enforcing_leaves_a_closing_tasks_reused_pids_alone_and_closes_it() {
 
 #[test]
 fn a_merged_grace_close_leaves_a_reused_pid_alone() {
-    let mut w = world_with(true, 10);
+    let mut w = world_with(true);
     let task = merged(&mut w, "sand");
     let session = w.store.session_of(task.id).unwrap().unwrap();
     let pid = session.claude_pid.unwrap();
@@ -3948,7 +3942,7 @@ fn a_queued_task_on_a_gone_dependency_is_told_once_and_logged_once() {
 
 fn backlog_world(file: &str) -> World {
     let text = format!("\n[backlog]\nfile = \"{file}\"\n");
-    world_extra(false, 10, &text)
+    world_extra(false, &text)
 }
 
 #[test]
@@ -4008,7 +4002,7 @@ fn a_failing_export_is_a_tick_error_and_the_later_stages_still_run() {
 
 #[test]
 fn the_tick_pushes_the_digest_once_a_day_when_something_waits_on_the_user() {
-    let mut w = world_extra(false, 10, "\n[digest]\npush_hour = 0\n");
+    let mut w = world_extra(false, "\n[digest]\npush_hour = 0\n");
     run_tick(&mut w);
     assert!(!notified(&w, "Needs you"), "nothing waits");
     let mut draft =
@@ -4073,7 +4067,7 @@ fn gate_slot(
 }
 
 fn gated_world(extra: &str) -> World {
-    let mut w = world_extra(false, 4, extra);
+    let mut w = world_extra(false, extra);
     w.config.gates.dir = Some(
         w.dir
             .path()
@@ -4348,7 +4342,7 @@ fn leftover_detail(report: &TickReport) -> String {
 
 #[test]
 fn a_closing_tasks_claude_that_stays_gets_the_whole_ladder_before_its_leftovers_end() {
-    let mut w = world_with(true, 10);
+    let mut w = world_with(true);
     w.config.watch.exit_grace_s = 1;
     w.limits.closing_grace = 0;
     let (mut launcher, mut claude) = (sleeper(), sleeper());
@@ -4372,7 +4366,7 @@ fn a_closing_tasks_claude_that_stays_gets_the_whole_ladder_before_its_leftovers_
 
 #[test]
 fn a_closing_tasks_claude_that_leaves_is_recorded_exited_and_its_leftovers_still_end() {
-    let mut w = world_with(true, 10);
+    let mut w = world_with(true);
     w.config.watch.exit_grace_s = 8;
     w.limits.closing_grace = 0;
     let (mut launcher, mut claude) = (sleeper(), leaving(4));
@@ -4400,7 +4394,7 @@ fn a_closing_tasks_claude_that_leaves_is_recorded_exited_and_its_leftovers_still
 
 #[test]
 fn a_spawn_timeout_climbs_the_ladder_before_it_closes_the_pane() {
-    let mut w = world_with(true, 10);
+    let mut w = world_with(true);
     w.config.watch.exit_grace_s = 1;
     let task = spawn_task(&mut w, "slow");
     let (mut launcher, mut claude) = (sleeper(), sleeper());
@@ -4434,7 +4428,7 @@ fn a_spawn_timeout_climbs_the_ladder_before_it_closes_the_pane() {
 
 #[test]
 fn a_merged_grace_climbs_the_ladder_before_it_ends_claude() {
-    let mut w = world_with(true, 10);
+    let mut w = world_with(true);
     w.config.watch.exit_grace_s = 1;
     let task = merged(&mut w, "done");
     let session = w.store.session_of(task.id).unwrap().unwrap();
@@ -4473,7 +4467,7 @@ fn pushed(w: &World) -> usize {
 
 #[test]
 fn the_tick_pushes_each_outbox_line_once_and_waits_for_a_partial_one() {
-    let mut w = world_with(false, 4);
+    let mut w = world_with(false);
     let outbox = w.dir.path().join("studio-push-outbox.jsonl");
     w.config.machine.push_outbox = Some(outbox.display().to_string());
     run_tick(&mut w);
@@ -4511,7 +4505,7 @@ fn the_tick_pushes_each_outbox_line_once_and_waits_for_a_partial_one() {
 
 #[test]
 fn outbox_push_skips_in_none_mode_sends_the_newest_on_an_unknown_cursor_and_leaves_a_notice() {
-    let mut w = world_with(false, 4);
+    let mut w = world_with(false);
     let outbox = w.dir.path().join("studio-push-outbox.jsonl");
     w.config.machine.push_outbox = Some(outbox.display().to_string());
     std::fs::write(
@@ -5009,7 +5003,7 @@ mod integration_epics {
 
     #[test]
     fn a_second_part_adding_a_store_migration_is_a_standing_finding_until_it_stops() {
-        let mut w = world_extra(false, 10, "migrations = \"db/migrations\"\n");
+        let mut w = world_extra(false, "migrations = \"db/migrations\"\n");
         let epic = epic(&mut w);
         let dep = child(&mut w, epic, "dependency");
         let (first, _) = part(&mut w, epic, "first", dep);
@@ -5061,7 +5055,7 @@ mod integration_epics {
 
     #[test]
     fn origin_is_fetched_once_per_project_and_a_failed_fetch_is_recorded_once() {
-        let mut w = world_extra(false, 10, "migrations = \"db/migrations\"\n");
+        let mut w = world_extra(false, "migrations = \"db/migrations\"\n");
         let epic = epic(&mut w);
         let dep = child(&mut w, epic, "dependency");
         let (first, _) = part(&mut w, epic, "first", dep);
@@ -5090,7 +5084,7 @@ mod integration_epics {
 
     #[test]
     fn a_failed_migration_read_is_its_own_error_and_leaves_the_merged_early_finding_standing() {
-        let mut w = world_extra(false, 10, "migrations = \"db/migrations\"\n");
+        let mut w = world_extra(false, "migrations = \"db/migrations\"\n");
         let epic = epic(&mut w);
         let dep = child(&mut w, epic, "dependency");
         let (task, _) = part(&mut w, epic, "sand", dep);
@@ -5135,7 +5129,7 @@ mod integration_epics {
 
     #[test]
     fn the_integration_child_is_never_checked_for_migrations() {
-        let mut w = world_extra(false, 10, "migrations = \"db/migrations\"\n");
+        let mut w = world_extra(false, "migrations = \"db/migrations\"\n");
         let epic = epic(&mut w);
         let dep = child(&mut w, epic, "dependency");
         let (first, _) = part(&mut w, epic, "first", dep);
@@ -5163,7 +5157,7 @@ mod integration_epics {
     }
 
     fn two_parts_adding_migrations() -> (World, i64, (Task, i64), (Task, i64)) {
-        let mut w = world_extra(false, 10, "migrations = \"db/migrations\"\n");
+        let mut w = world_extra(false, "migrations = \"db/migrations\"\n");
         let epic = epic(&mut w);
         let dep = child(&mut w, epic, "dependency");
         let first = part(&mut w, epic, "first", dep);
@@ -5506,7 +5500,7 @@ mod review_part_failure {
 
     #[test]
     fn a_review_left_asking_is_settled_by_one_tick_with_enforcement_off() {
-        let mut w = world_extra(false, 10, REVIEWS);
+        let mut w = world_extra(false, REVIEWS);
         let (lead, review) = asking_review(&mut w);
         let report = run_tick(&mut w);
         assert_eq!(
@@ -5557,7 +5551,7 @@ mod review_part_failure {
 
     #[test]
     fn every_asked_finding_gets_its_own_decision_and_the_digest_groups_them() {
-        let mut w = world_extra(true, 10, REVIEWS);
+        let mut w = world_extra(true, REVIEWS);
         let (_, review) = asking_review_with(&mut w, 3);
         run_tick(&mut w);
         let resolutions: Vec<_> = w
@@ -5582,7 +5576,7 @@ mod review_part_failure {
 
     #[test]
     fn a_review_left_asking_with_decided_findings_is_moved_on_and_its_ask_answered() {
-        let mut w = world_extra(false, 10, REVIEWS);
+        let mut w = world_extra(false, REVIEWS);
         let (lead, _) = asking_review(&mut w);
         sql(&w, "UPDATE review_findings SET resolution = 'user-kept'");
         run_tick(&mut w);
@@ -5605,7 +5599,7 @@ mod review_part_failure {
 
     #[test]
     fn a_retried_settle_of_a_mixed_review_logs_each_finding_once_and_tells_every_waiting_one() {
-        let mut w = world_extra(false, 10, REVIEWS);
+        let mut w = world_extra(false, REVIEWS);
         let (lead, review) = asking_review_with(&mut w, 3);
         let ids: Vec<i64> = w
             .store
@@ -5685,7 +5679,7 @@ mod review_part_failure {
 unsettled_timeout_min = 0
 "
         );
-        let mut w = world_extra(true, 10, &extra);
+        let mut w = world_extra(true, &extra);
         let (_, review) = asking_review(&mut w);
         run_tick(&mut w);
         assert_eq!(
@@ -5696,7 +5690,7 @@ unsettled_timeout_min = 0
 
     #[test]
     fn a_part_that_failed_at_launch_is_respawned_once_then_the_review_fails() {
-        let mut w = world_extra(false, 10, REVIEWS);
+        let mut w = world_extra(false, REVIEWS);
         let (lead, review, part) = running_review(&mut w);
         assert_eq!(review.state, ReviewState::Running, "started");
         fail_launch(&mut w, &part);
@@ -5800,7 +5794,7 @@ unsettled_timeout_min = 0
     #[test]
     fn a_part_that_could_not_reach_the_mcp_server_is_respawned_once_then_the_review_fails_whatever_enforce_says()
      {
-        let mut w = world_extra(false, 10, REVIEWS);
+        let mut w = world_extra(false, REVIEWS);
         let (lead, _, part) = running_review(&mut w);
         started_part(&mut w, &part);
         run_tick(&mut w);
@@ -5835,7 +5829,7 @@ unsettled_timeout_min = 0
 
     #[test]
     fn a_part_whose_probe_succeeded_is_left_alone() {
-        let mut w = world_extra(true, 10, REVIEWS);
+        let mut w = world_extra(true, REVIEWS);
         let (lead, _, part) = running_review(&mut w);
         started_part(&mut w, &part);
         probe_event(&w, &part, true);
@@ -5845,7 +5839,7 @@ unsettled_timeout_min = 0
 
     #[test]
     fn a_part_that_never_called_review_next_is_respawned_under_enforce_and_stalled_without() {
-        let mut w = world_extra(false, 10, REVIEWS);
+        let mut w = world_extra(false, REVIEWS);
         let (lead, _, part) = running_review(&mut w);
         started_part(&mut w, &part);
         run_tick(&mut w);
@@ -5864,7 +5858,7 @@ unsettled_timeout_min = 0
             report.lines
         );
 
-        let mut w = world_extra(true, 10, REVIEWS);
+        let mut w = world_extra(true, REVIEWS);
         let (lead, _, part) = running_review(&mut w);
         started_part(&mut w, &part);
         age_session(&w, &part, 11);
@@ -5876,7 +5870,7 @@ unsettled_timeout_min = 0
 
     #[test]
     fn a_part_that_connected_is_left_alone() {
-        let mut w = world_extra(true, 10, REVIEWS);
+        let mut w = world_extra(true, REVIEWS);
         let (lead, _, part) = running_review(&mut w);
         started_part(&mut w, &part);
         connect_event(&w, &part);
@@ -5887,7 +5881,7 @@ unsettled_timeout_min = 0
 
     #[test]
     fn a_part_that_answered_the_probe_late_is_not_replaced_for_it() {
-        let mut w = world_extra(true, 10, REVIEWS);
+        let mut w = world_extra(true, REVIEWS);
         let (lead, _, part) = running_review(&mut w);
         started_part(&mut w, &part);
         probe_event(&w, &part, false);
@@ -5902,7 +5896,7 @@ unsettled_timeout_min = 0
 
     #[test]
     fn a_part_waiting_on_the_user_never_counts_as_unconnected() {
-        let mut w = world_extra(true, 10, REVIEWS);
+        let mut w = world_extra(true, REVIEWS);
         let (lead, _, part) = running_review(&mut w);
         started_part(&mut w, &part);
         age_session(&w, &part, 120);
@@ -5919,7 +5913,7 @@ unsettled_timeout_min = 0
 
     #[test]
     fn a_connection_of_an_earlier_session_does_not_count() {
-        let mut w = world_extra(true, 10, REVIEWS);
+        let mut w = world_extra(true, REVIEWS);
         let (lead, _, part) = running_review(&mut w);
         started_part(&mut w, &part);
         w.store
@@ -5942,7 +5936,7 @@ unsettled_timeout_min = 0
 
     #[test]
     fn node_activity_since_the_session_started_proves_a_session_without_the_event() {
-        let mut w = world_extra(true, 10, REVIEWS);
+        let mut w = world_extra(true, REVIEWS);
         let (lead, review, part) = running_review(&mut w);
         started_part(&mut w, &part);
         age_session(&w, &part, 11);
@@ -5964,7 +5958,7 @@ unsettled_timeout_min = 0
 
     #[test]
     fn a_zero_connect_window_never_times_out() {
-        let mut w = world_extra(true, 10, &format!("{REVIEWS}connect_within_min = 0\n"));
+        let mut w = world_extra(true, &format!("{REVIEWS}connect_within_min = 0\n"));
         let (lead, _, part) = running_review(&mut w);
         started_part(&mut w, &part);
         age_session(&w, &part, 600);
@@ -5974,7 +5968,7 @@ unsettled_timeout_min = 0
 
     #[test]
     fn a_review_failed_finding_clears_when_the_lead_is_gone() {
-        let mut w = world_extra(false, 10, REVIEWS);
+        let mut w = world_extra(false, REVIEWS);
         let (lead, _, part) = running_review(&mut w);
         fail_launch(&mut w, &part);
         run_tick(&mut w);
@@ -6003,7 +5997,7 @@ unsettled_timeout_min = 0
 
     #[test]
     fn a_silent_part_is_respawned_after_the_stall_window_only() {
-        let mut w = world_extra(true, 10, REVIEWS);
+        let mut w = world_extra(true, REVIEWS);
         let (lead, _, part) = running_review(&mut w);
         started_part(&mut w, &part);
         lose_pane(&w, &part);
@@ -6033,7 +6027,7 @@ unsettled_timeout_min = 0
 
     #[test]
     fn a_stall_is_only_reported_in_shadow_mode() {
-        let mut w = world_extra(false, 10, REVIEWS);
+        let mut w = world_extra(false, REVIEWS);
         let (lead, _, part) = running_review(&mut w);
         started_part(&mut w, &part);
         lose_pane(&w, &part);
@@ -6053,7 +6047,7 @@ unsettled_timeout_min = 0
 
     #[test]
     fn a_starting_part_never_stalls() {
-        let mut w = world_extra(true, 10, REVIEWS);
+        let mut w = world_extra(true, REVIEWS);
         let (lead, _, part) = running_review(&mut w);
         assert_eq!(state(&w, &part), TaskState::Spawning, "starting");
         age_review(&w, 120);
@@ -6065,7 +6059,7 @@ unsettled_timeout_min = 0
 
     #[test]
     fn a_zero_stall_window_never_times_out() {
-        let mut w = world_extra(true, 10, &format!("{REVIEWS}stall_after_min = 0\n"));
+        let mut w = world_extra(true, &format!("{REVIEWS}stall_after_min = 0\n"));
         let (lead, _, part) = running_review(&mut w);
         started_part(&mut w, &part);
         lose_pane(&w, &part);
@@ -6083,7 +6077,7 @@ unsettled_timeout_min = 0
 
     #[test]
     fn a_zero_stall_window_still_handles_a_dead_part() {
-        let mut w = world_extra(true, 10, &format!("{REVIEWS}stall_after_min = 0\n"));
+        let mut w = world_extra(true, &format!("{REVIEWS}stall_after_min = 0\n"));
         let (lead, _, part) = running_review(&mut w);
         fail_launch(&mut w, &part);
         run_tick(&mut w);
@@ -6092,7 +6086,7 @@ unsettled_timeout_min = 0
 
     #[test]
     fn a_dropped_part_is_left_to_the_close_path() {
-        let mut w = world_extra(true, 10, REVIEWS);
+        let mut w = world_extra(true, REVIEWS);
         let (lead, _, part) = running_review(&mut w);
         started_part(&mut w, &part);
         w.store.drop_task(part.id, Actor::User).unwrap();
@@ -6108,7 +6102,7 @@ unsettled_timeout_min = 0
 
     #[test]
     fn a_part_interrupted_for_a_moment_is_not_silent() {
-        let mut w = world_extra(true, 10, REVIEWS);
+        let mut w = world_extra(true, REVIEWS);
         let (lead, _, part) = running_review(&mut w);
         started_part(&mut w, &part);
         lose_pane(&w, &part);
@@ -6124,7 +6118,7 @@ unsettled_timeout_min = 0
 
     #[test]
     fn only_a_running_or_rechecking_review_stalls() {
-        let mut w = world_extra(true, 10, REVIEWS);
+        let mut w = world_extra(true, REVIEWS);
         let (lead, _, part) = running_review(&mut w);
         started_part(&mut w, &part);
         lose_pane(&w, &part);
@@ -6151,7 +6145,7 @@ unsettled_timeout_min = 0
 
     #[test]
     fn a_live_part_is_not_silent_however_old_its_review() {
-        let mut w = world_extra(true, 10, REVIEWS);
+        let mut w = world_extra(true, REVIEWS);
         let (lead, _, part) = running_review(&mut w);
         started_part(&mut w, &part);
         age_review(&w, 120);
@@ -6167,7 +6161,7 @@ unsettled_timeout_min = 0
 
     #[test]
     fn node_activity_resets_the_stall_clock() {
-        let mut w = world_extra(true, 10, REVIEWS);
+        let mut w = world_extra(true, REVIEWS);
         let (lead, review, part) = running_review(&mut w);
         started_part(&mut w, &part);
         lose_pane(&w, &part);
@@ -6207,7 +6201,7 @@ unsettled_timeout_min = 0
 
     #[test]
     fn a_respawn_in_a_narrowed_round_reviews_only_the_fix_commits() {
-        let mut w = world_extra(false, 10, REVIEWS);
+        let mut w = world_extra(false, REVIEWS);
         let (lead, review, part) = running_review(&mut w);
         let main = w.dir.path().join("demo");
         let rev = |dir: &Path| {
@@ -6246,7 +6240,7 @@ unsettled_timeout_min = 0
 
     #[test]
     fn a_respawn_that_cannot_start_fails_the_review_and_cleans_its_checkout() {
-        let mut w = world_extra(false, 10, REVIEWS);
+        let mut w = world_extra(false, REVIEWS);
         let (lead, _, part) = running_review(&mut w);
         let incoming = w.home.root().join("incoming");
         std::fs::remove_dir_all(&incoming).ok();
@@ -6268,7 +6262,7 @@ unsettled_timeout_min = 0
 
     #[test]
     fn a_stale_checkout_in_the_way_fails_the_review() {
-        let mut w = world_extra(false, 10, REVIEWS);
+        let mut w = world_extra(false, REVIEWS);
         let (lead, _, part) = running_review(&mut w);
         let stale = w.dir.path().join("demo-plan-review-2");
         std::fs::create_dir(&stale).unwrap();
@@ -6285,7 +6279,7 @@ unsettled_timeout_min = 0
 
     #[test]
     fn the_failure_notice_is_typed_into_the_leads_live_pane() {
-        let mut w = world_extra(false, 10, REVIEWS);
+        let mut w = world_extra(false, REVIEWS);
         let (lead, _, part) = running_review(&mut w);
         fail_launch(&mut w, &part);
         run_tick(&mut w);
@@ -6312,7 +6306,7 @@ unsettled_timeout_min = 0
 
     #[test]
     fn a_review_that_fails_ends_an_interrupted_reviewer_part() {
-        let mut w = world_extra(true, 10, REVIEWS);
+        let mut w = world_extra(true, REVIEWS);
         let (lead, _, part) = running_review(&mut w);
         started_part(&mut w, &part);
         lose_pane(&w, &part);
@@ -6374,7 +6368,7 @@ unsettled_timeout_min = 0
 
     #[test]
     fn a_finished_review_whose_part_stays_open_has_it_closed() {
-        let mut w = world_extra(false, 10, REVIEWS);
+        let mut w = world_extra(false, REVIEWS);
         let (lead, review, part) = running_review(&mut w);
         started_part(&mut w, &part);
         finish_review(&w, 11);
@@ -6405,7 +6399,7 @@ unsettled_timeout_min = 0
 
     #[test]
     fn a_review_finished_two_minutes_ago_keeps_its_part() {
-        let mut w = world_extra(false, 10, REVIEWS);
+        let mut w = world_extra(false, REVIEWS);
         let (lead, _, part) = running_review(&mut w);
         started_part(&mut w, &part);
         finish_review(&w, 2);
@@ -6424,7 +6418,7 @@ unsettled_timeout_min = 0
 
     #[test]
     fn a_review_requested_long_ago_is_cancelled_when_the_work_merged() {
-        let mut w = world_extra(false, 10, REVIEWS);
+        let mut w = world_extra(false, REVIEWS);
         let lead = working_lead(&mut w);
         record_lead_pr(&mut w, &lead, "merged");
         requested_review(&mut w, &lead, 31);
@@ -6448,7 +6442,7 @@ unsettled_timeout_min = 0
 
     #[test]
     fn a_review_requested_long_ago_is_started_when_the_lead_is_in_review() {
-        let mut w = world_extra(false, 10, REVIEWS);
+        let mut w = world_extra(false, REVIEWS);
         let lead = in_review_lead(&mut w);
         requested_review(&mut w, &lead, 31);
         let report = run_tick(&mut w);
@@ -6468,7 +6462,7 @@ unsettled_timeout_min = 0
 
     #[test]
     fn a_working_lead_with_an_open_recorded_pull_request_waits() {
-        let mut w = world_extra(false, 10, REVIEWS);
+        let mut w = world_extra(false, REVIEWS);
         let lead = working_lead(&mut w);
         record_lead_pr(&mut w, &lead, "open");
         requested_review(&mut w, &lead, 31);
@@ -6500,7 +6494,7 @@ unsettled_timeout_min = 0
 
     #[test]
     fn a_failing_start_is_tried_again_before_the_give_up_time() {
-        let mut w = world_extra(false, 10, REVIEWS_OFF);
+        let mut w = world_extra(false, REVIEWS_OFF);
         let lead = in_review_lead(&mut w);
         requested_review(&mut w, &lead, 31);
         let report = run_tick(&mut w);
@@ -6524,7 +6518,7 @@ unsettled_timeout_min = 0
 
     #[test]
     fn a_failing_start_is_given_up_after_an_hour() {
-        let mut w = world_extra(false, 10, REVIEWS_OFF);
+        let mut w = world_extra(false, REVIEWS_OFF);
         let lead = in_review_lead(&mut w);
         requested_review(&mut w, &lead, 61);
         let report = run_tick(&mut w);
@@ -6548,7 +6542,7 @@ unsettled_timeout_min = 0
 
     #[test]
     fn a_review_is_cancelled_when_the_lead_itself_is_merged() {
-        let mut w = world_extra(false, 10, REVIEWS);
+        let mut w = world_extra(false, REVIEWS);
         let lead = working_lead(&mut w);
         requested_review(&mut w, &lead, 31);
         sql(
@@ -6566,7 +6560,7 @@ unsettled_timeout_min = 0
 
     #[test]
     fn a_review_of_a_dropped_lead_is_left_alone() {
-        let mut w = world_extra(false, 10, REVIEWS);
+        let mut w = world_extra(false, REVIEWS);
         let lead = working_lead(&mut w);
         requested_review(&mut w, &lead, 31);
         w.store.drop_task(lead.id, Actor::User).unwrap();
@@ -6589,7 +6583,7 @@ unsettled_timeout_min = 0
 
     #[test]
     fn a_dropped_part_of_a_finished_review_is_closed_without_dropping_it_again() {
-        let mut w = world_extra(false, 10, REVIEWS);
+        let mut w = world_extra(false, REVIEWS);
         let (lead, _, part) = running_review(&mut w);
         started_part(&mut w, &part);
         w.store.drop_task(part.id, Actor::User).unwrap();
@@ -6609,7 +6603,7 @@ unsettled_timeout_min = 0
 
     #[test]
     fn a_failed_part_of_a_finished_review_is_closed() {
-        let mut w = world_extra(false, 10, REVIEWS);
+        let mut w = world_extra(false, REVIEWS);
         let (lead, _, part) = running_review(&mut w);
         fail_launch(&mut w, &part);
         assert_eq!(state(&w, &part), TaskState::Failed, "failed first");
@@ -6621,7 +6615,7 @@ unsettled_timeout_min = 0
 
     #[test]
     fn closing_a_finished_reviews_part_happens_once() {
-        let mut w = world_extra(false, 10, REVIEWS);
+        let mut w = world_extra(false, REVIEWS);
         let (_, _, part) = running_review(&mut w);
         started_part(&mut w, &part);
         finish_review(&w, 11);
@@ -6640,7 +6634,7 @@ unsettled_timeout_min = 0
 
     #[test]
     fn a_review_requested_long_ago_is_left_while_the_lead_has_no_pull_request() {
-        let mut w = world_extra(false, 10, REVIEWS);
+        let mut w = world_extra(false, REVIEWS);
         let lead = working_lead(&mut w);
         requested_review(&mut w, &lead, 31);
         let report = run_tick(&mut w);
@@ -6654,7 +6648,7 @@ unsettled_timeout_min = 0
 
     #[test]
     fn a_review_requested_five_minutes_ago_is_left_even_with_an_open_pull_request() {
-        let mut w = world_extra(false, 10, REVIEWS);
+        let mut w = world_extra(false, REVIEWS);
         let lead = working_lead(&mut w);
         record_lead_pr(&mut w, &lead, "open");
         requested_review(&mut w, &lead, 5);
@@ -6708,7 +6702,7 @@ fn a_failing_night_runner_stands_as_a_finding_until_a_pass_goes_through() {
 const NIGHT_OVER: &str = "\n[night]\nfrom_hour = 0\nuntil_hour = 0\n";
 
 fn batched_world(extra: &str) -> World {
-    let mut w = world_extra(false, 10, extra);
+    let mut w = world_extra(false, extra);
     let (task, session) = working(&mut w, "sand");
     open_ask(&mut w, &task, &session);
     w.limits.ask_remind = 0;
@@ -6852,7 +6846,7 @@ mod nudges {
     const BUSY_SCREEN: &str = "✻ Thinking… (esc to interrupt)\n────\n> \n────";
 
     fn quiet_world(enforce: bool, extra: &str) -> World {
-        let mut w = world_extra(enforce, 10, extra);
+        let mut w = world_extra(enforce, extra);
         w.limits.stuck_after = 0;
         w.limits.idle_free_merged = None;
         w
@@ -7252,7 +7246,7 @@ mod nudges {
 
     #[test]
     fn a_finished_review_nudges_an_in_review_lead_instead_of_freeing_its_slot() {
-        let mut w = world_extra(true, 10, LEADS);
+        let mut w = world_extra(true, LEADS);
         let (lead, session, surface) = idle_working(&mut w, "sand");
         w.store
             .request_review(
@@ -7628,7 +7622,6 @@ fn at_night_only_a_stall_that_blocks_a_chain_asks_for_a_push() {
 fn a_project_with_push_none_gets_no_push_line_for_a_stall() {
     let mut w = world_extra(
         false,
-        10,
         "push = \"none\"
 ",
     );
@@ -8218,26 +8211,6 @@ fn a_retried_launch_takes_its_backlog_item_back_linked_to_the_task() {
     assert_eq!(item.task.map(|t| t.id), Some(task.id.0), "linked again");
 }
 
-#[test]
-fn a_lost_task_waits_at_night_while_every_slot_is_taken() {
-    let mut w = world_with(false, 1);
-    night_on(&w);
-    let task = lost_task(&mut w, "sand");
-    interrupted_for(&w, &task, 700);
-    let (other, _) = working(&mut w, "other");
-    run_tick(&mut w);
-    assert_eq!(state(&w, &task), TaskState::Interrupted, "no free slot");
-    assert_eq!(count(&w, "night-resume"), 0, "and nothing is logged");
-    w.store.drop_task(other.id, Actor::User).unwrap();
-    run_tick(&mut w);
-    assert_eq!(
-        state(&w, &task),
-        TaskState::Spawning,
-        "resumed once a slot is free"
-    );
-    assert_eq!(count(&w, "night-resume"), 1);
-}
-
 fn events_named(w: &World, kind: &str) -> Vec<headwork_store::EventRecord> {
     w.store
         .events(EventFilter {
@@ -8307,7 +8280,7 @@ fn a_pane_found_by_its_label_alone_stops_the_retry() {
 
 #[test]
 fn the_pane_of_a_part_is_found_whatever_workspace_its_session_names() {
-    let mut w = world_extra(false, 10, LEADS);
+    let mut w = world_extra(false, LEADS);
     let (lead, _) = working(&mut w, "plan");
     let new = headwork_store::NewTask {
         request: TaskRequest {
@@ -8418,7 +8391,7 @@ fn a_session_the_user_ended_is_not_resumed_at_night() {
 
 #[test]
 fn a_lead_is_resumed_before_its_part_and_a_part_waits_for_a_lead_that_is_not_back() {
-    let mut w = world_extra(false, 10, LEADS);
+    let mut w = world_extra(false, LEADS);
     night_on(&w);
     let (lead, _) = working(&mut w, "plan");
     let (part, _) = working_part(&mut w, &lead, "part");

@@ -1825,7 +1825,7 @@ pub fn old_state(word: &str) -> Result<Vec<ItemStatus>> {
 }
 
 /// The items that match, in export order. `status` is a status, `open` (the default when absent: backlog, in progress
-/// and blocked) or `all`; `state` is the old word, read by [`old_state`] when `status` is absent.
+/// and blocked) or `all`.
 ///
 /// # Errors
 ///
@@ -1835,14 +1835,12 @@ pub fn list(
     project: Option<&str>,
     owner: Option<BacklogOwner>,
     status: Option<&str>,
-    state: Option<&str>,
     epic: Option<i64>,
     night: bool,
 ) -> Result<Vec<BacklogItem>> {
-    let statuses = match (status, state) {
-        (Some(word), _) => statuses(word)?,
-        (None, Some(word)) => old_state(word)?,
-        (None, None) => ItemStatus::OPEN.to_vec(),
+    let statuses = match status {
+        Some(word) => statuses(word)?,
+        None => ItemStatus::OPEN.to_vec(),
     };
     Ok(store.backlog_items(&BacklogFilter {
         project: project.map(str::to_owned),

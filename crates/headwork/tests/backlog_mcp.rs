@@ -50,7 +50,7 @@ fn world() -> World {
     git(&main, &["commit", "-q", "--allow-empty", "-m", "init"]);
     let main_text = main.display().to_string().replace('\\', "/");
     let text = format!(
-        "[machine]\nhost = \"wmux\"\nmax_workers = 4\n\n[project.demo]\nmain = \"{main_text}\"\n\
+        "[machine]\nhost = \"wmux\"\n\n[project.demo]\nmain = \"{main_text}\"\n\
          worktree_new = \"builtin\"\nworktree_remove = \"builtin\"\nworktree_path = \"{{main}}-{{slug}}\"\n\
          deliver = \"pr\"\nmerge = \"deliver\"\nallowed_repos = [\"acme/demo\"]\n"
     );
@@ -118,39 +118,39 @@ impl World {
 }
 
 #[test]
-fn the_list_shows_open_items_by_default_and_filters_by_project_owner_and_state() {
+fn the_list_shows_open_items_by_default_and_filters_by_project_owner_and_status() {
     let mut w = world();
     let first = w.add("alpha", "First item");
     w.add("beta", "For you: Second item");
     let third = w.add("alpha", "Third item");
     w.ok("backlog_done", &json!({ "id": first, "note": "finished" }));
     w.ok(
-        "backlog_done",
-        &json!({ "id": third, "drop": true, "note": "the user said no" }),
+        "backlog_cancel",
+        &json!({ "id": third, "reason": "the user said no" }),
     );
     let open = w.listed(&json!({}));
     assert_eq!(open.len(), 1, "{open:?}");
     assert!(open[0].contains("Second item"), "{open:?}");
-    assert_eq!(w.listed(&json!({ "state": "open" })), open);
-    assert_eq!(w.listed(&json!({ "state": "all" })).len(), 3);
-    let done = w.listed(&json!({ "state": "done" }));
+    assert_eq!(w.listed(&json!({ "status": "open" })), open);
+    assert_eq!(w.listed(&json!({ "status": "all" })).len(), 3);
+    let done = w.listed(&json!({ "status": "done" }));
     assert!(
         done.len() == 1 && done[0].contains("First item"),
         "{done:?}"
     );
-    let dropped = w.listed(&json!({ "state": "dropped" }));
+    let dropped = w.listed(&json!({ "status": "cancelled" }));
     assert!(
         dropped.len() == 1 && dropped[0].contains("Third item"),
         "{dropped:?}"
     );
-    let alpha = w.listed(&json!({ "state": "all", "project": "alpha" }));
+    let alpha = w.listed(&json!({ "status": "all", "project": "alpha" }));
     assert_eq!(alpha.len(), 2, "{alpha:?}");
-    let user = w.listed(&json!({ "state": "all", "owner": "user" }));
+    let user = w.listed(&json!({ "status": "all", "owner": "user" }));
     assert!(
         user.len() == 1 && user[0].contains("Second item"),
         "{user:?}"
     );
-    let (is_error, _) = w.tool("backlog_list", &json!({ "state": "nonsense" }));
+    let (is_error, _) = w.tool("backlog_list", &json!({ "status": "nonsense" }));
     assert!(is_error);
 }
 
@@ -193,7 +193,7 @@ fn an_added_item_goes_last_with_its_fields_and_says_what_the_export_did() {
 }
 
 #[test]
-fn done_finishes_an_item_and_drop_cancels_it() {
+fn done_finishes_an_item_and_cancel_cancels_it() {
     let mut w = world();
     let finished = w.add("alpha", "Finish me");
     let given_up = w.add("alpha", "Drop me");
@@ -202,8 +202,8 @@ fn done_finishes_an_item_and_drop_cancels_it() {
         &json!({ "id": finished, "note": "all good" }),
     );
     w.ok(
-        "backlog_done",
-        &json!({ "id": given_up, "drop": true, "note": "not needed" }),
+        "backlog_cancel",
+        &json!({ "id": given_up, "reason": "not needed" }),
     );
     let finished = w.store.backlog_item(finished).unwrap().draft;
     assert_eq!(finished.status, BacklogStatus::Done);
@@ -215,19 +215,6 @@ fn done_finishes_an_item_and_drop_cancels_it() {
     assert!(is_error, "an unknown id is refused");
     let (is_error, _) = w.tool("backlog_done", &json!({ "id": "1" }));
     assert!(is_error, "an id must be an integer");
-}
-
-#[test]
-fn a_drop_that_is_not_a_boolean_is_refused_and_the_item_stays() {
-    let mut w = world();
-    let id = w.add("alpha", "Keep me");
-    let (is_error, text) = w.tool("backlog_done", &json!({ "id": id, "drop": "true" }));
-    assert!(
-        is_error && text.contains("`drop` must be a boolean"),
-        "{text}"
-    );
-    let item = w.store.backlog_item(id).unwrap().draft;
-    assert_eq!(item.status, BacklogStatus::Backlog);
 }
 
 #[test]
@@ -289,54 +276,10 @@ fn spawn_takes_an_integer_item_id_and_refuses_a_string_or_an_unknown_id() {
     assert_eq!(spawned["task"]["name"], "demo-linked");
     assert_eq!(spawned["backlog_unlinked"], Value::Null);
     assert_eq!(
-        spawned["todo_unlinked"],
-        Value::Null,
-        "the old key for one release"
-    );
-    assert_eq!(
         w.store.backlog_item(id).unwrap().task.map(|task| task.name),
         Some("demo-linked".to_owned())
     );
     assert!(w.dir.path().exists());
-}
-
-#[test]
-fn the_old_todo_tool_names_and_spawn_argument_still_work() {
-    let mut w = world();
-    let added = w.add("demo", "Do the old way");
-    let listed: Vec<String> = serde_json::from_value(w.ok("todo_list", &json!({}))).unwrap();
-    assert!(
-        listed.len() == 1 && listed[0].contains("Do the old way"),
-        "{listed:?}"
-    );
-    w.ok(
-        "todo_add",
-        &json!({ "project": "demo", "text": "Added by the old name" }),
-    );
-    w.ok(
-        "todo_edit",
-        &json!({ "id": added, "text": "Edited by the old name" }),
-    );
-    let spawned = w.ok(
-        "spawn",
-        &json!({ "project": "demo", "slug": "old", "brief": "# Task\n", "backlog": null, "todo": added }),
-    );
-    assert_eq!(spawned["task"]["name"], "demo-old");
-    assert_eq!(
-        w.store
-            .backlog_item(added)
-            .unwrap()
-            .task
-            .map(|task| task.name),
-        Some("demo-old".to_owned())
-    );
-    let (is_error, text) = w.tool("todo_done", &json!({ "id": added }));
-    assert!(
-        is_error && text.contains("only headwork finishes it"),
-        "the old name reaches the guard: {text}"
-    );
-    let items = w.store.backlog_items(&BacklogFilter::default()).unwrap();
-    assert_eq!(items.len(), 2, "{items:?}");
 }
 
 #[test]

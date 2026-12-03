@@ -247,7 +247,7 @@ fn launch_error(store: &Store, task: &Task, error: &str, host_timeout: bool) {
 fn a_launch_failure_is_the_error_right_before_the_failed_transition() {
     let (mut store, config) = store();
     let worker = task(&mut store, &config, "failing");
-    store.start_task(&config, worker.id, Actor::Tick).unwrap();
+    store.start_task(worker.id, Actor::Tick).unwrap();
     assert_eq!(
         store.launch_failure(worker.id).unwrap(),
         None,
@@ -266,7 +266,7 @@ fn a_launch_failure_is_the_error_right_before_the_failed_transition() {
 fn a_transition_between_the_launch_error_and_the_failure_leaves_no_launch_failure() {
     let (mut store, config) = store();
     let worker = task(&mut store, &config, "restarted");
-    store.start_task(&config, worker.id, Actor::Tick).unwrap();
+    store.start_task(worker.id, Actor::Tick).unwrap();
     launch_error(&store, &worker, "stale error", true);
     store
         .transition(
@@ -310,7 +310,7 @@ fn a_transition_between_the_launch_error_and_the_failure_leaves_no_launch_failur
 fn with_two_launch_failures_the_newest_one_is_used() {
     let (mut store, config) = store();
     let worker = task(&mut store, &config, "twice");
-    store.start_task(&config, worker.id, Actor::Tick).unwrap();
+    store.start_task(worker.id, Actor::Tick).unwrap();
     launch_error(&store, &worker, "first", true);
     store
         .transition(worker.id, &Trigger::LaunchFailed, Actor::Tick)
@@ -318,7 +318,7 @@ fn with_two_launch_failures_the_newest_one_is_used() {
     store
         .transition(worker.id, &Trigger::RetryLaunch, Actor::Tick)
         .unwrap();
-    store.start_task(&config, worker.id, Actor::Tick).unwrap();
+    store.start_task(worker.id, Actor::Tick).unwrap();
     launch_error(&store, &worker, "second", false);
     store
         .transition(worker.id, &Trigger::LaunchFailed, Actor::Tick)

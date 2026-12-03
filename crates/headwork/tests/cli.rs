@@ -46,7 +46,7 @@ fn board_shows_the_configured_projects() {
     assert!(output.status.success(), "{}", stderr(&output));
     let text = stdout(&output);
     assert!(
-        text.starts_with("machine normal · 0 of 10 slots · 0 asks waiting"),
+        text.starts_with("machine normal · 0 live · 0 asks waiting"),
         "{text}"
     );
     for project in ["me-sim", "me-studio", "work-service"] {
@@ -369,24 +369,6 @@ Do it.
 }
 
 #[test]
-fn root_is_a_hidden_alias_of_orchestrator() {
-    let home = tempfile::tempdir().unwrap();
-    let help = stdout(&headwork(home.path(), &["--help"]));
-    assert!(help.contains("orchestrator"), "{help}");
-    assert!(
-        !help
-            .lines()
-            .any(|line| line.trim_start().starts_with("root ")),
-        "{help}"
-    );
-    let new = headwork(home.path(), &["orchestrator", "--help"]);
-    let old = headwork(home.path(), &["root", "--help"]);
-    assert!(old.status.success(), "{}", stderr(&old));
-    assert!(stdout(&old).contains("--name <NAME>"), "{}", stdout(&old));
-    assert_eq!(stdout(&old), stdout(&new), "the same command");
-}
-
-#[test]
 fn reap_dry_run_ends_nothing_and_reports_its_plan() {
     let home = home_with_fixture();
     let output = headwork(home.path(), &["reap", "--dry-run", "--json"]);
@@ -674,28 +656,6 @@ fn usage_by_delegation_splits_main_session_from_subagents() {
     assert!(text.contains("unmanaged"), "{text}");
     assert!(text.contains("50%") && text.contains("25%"), "{text}");
     assert!(text.contains("2000k"), "{text}");
-}
-
-#[test]
-fn todo_is_a_hidden_deprecated_alias_of_backlog() {
-    let home = home_with_fixture();
-    let help = stdout(&headwork(home.path(), &["--help"]));
-    assert!(
-        !help
-            .lines()
-            .any(|line| line.trim_start().starts_with("todo ")),
-        "{help}"
-    );
-    let new = headwork(home.path(), &["backlog", "list", "--json"]);
-    let old = headwork(home.path(), &["todo", "list", "--json"]);
-    assert!(new.status.success(), "{}", stderr(&new));
-    assert!(old.status.success(), "{}", stderr(&old));
-    assert_eq!(stdout(&old), stdout(&new), "the same command");
-    assert_eq!(stderr(&new), "", "no notice for the new name");
-    assert_eq!(
-        stderr(&old).lines().collect::<Vec<_>>(),
-        ["headwork todo is deprecated; use headwork backlog"]
-    );
 }
 
 #[test]

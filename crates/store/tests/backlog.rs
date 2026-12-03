@@ -555,8 +555,8 @@ const MERGED: Trigger = Trigger::Merged {
     policy: MergePolicy::Deliver,
 };
 
-fn to_merged(store: &mut Store, config: &Config, worker: &Task) {
-    store.start_task(config, worker.id, Actor::Tick).unwrap();
+fn to_merged(store: &mut Store, worker: &Task) {
+    store.start_task(worker.id, Actor::Tick).unwrap();
     for trigger in [
         Trigger::SessionStarted(SessionFacts {
             session_matches: true,
@@ -579,7 +579,7 @@ fn a_merged_task_finishes_its_item_and_keeps_the_link_until_it_closes() {
     let (mut store, config) = store();
     let (worker, id) = linked(&mut store, &config, "merge", "Do it");
     merged_pr(&mut store, &worker, 3, "merged");
-    to_merged(&mut store, &config, &worker);
+    to_merged(&mut store, &worker);
     let done = store.backlog_item(id).unwrap();
     assert_eq!(
         (
@@ -609,7 +609,7 @@ fn a_merged_task_that_opens_another_pull_request_takes_its_item_back_and_the_clo
     let (mut store, config) = store();
     let (worker, id) = linked(&mut store, &config, "twice", "Do it in two");
     merged_pr(&mut store, &worker, 3, "merged");
-    to_merged(&mut store, &config, &worker);
+    to_merged(&mut store, &worker);
     store
         .transition(
             worker.id,
@@ -764,7 +764,7 @@ fn linked(store: &mut Store, config: &Config, slug: &str, text: &str) -> (Task, 
 fn a_failed_task_blocks_its_item_as_task_lost() {
     let (mut store, config) = store();
     let (worker, id) = linked(&mut store, &config, "broken", "Do it");
-    store.start_task(&config, worker.id, Actor::Tick).unwrap();
+    store.start_task(worker.id, Actor::Tick).unwrap();
     store
         .transition(worker.id, &Trigger::LaunchFailed, Actor::Tick)
         .unwrap();
@@ -1006,7 +1006,7 @@ fn a_merged_item_stays_done_when_its_task_is_dropped_and_loses_the_link() {
     let (mut store, config) = store();
     let (worker, id) = linked(&mut store, &config, "dropped", "Merged then dropped");
     merged_pr(&mut store, &worker, 3, "merged");
-    to_merged(&mut store, &config, &worker);
+    to_merged(&mut store, &worker);
     store.drop_task(worker.id, Actor::Orchestrator).unwrap();
     let item = store.backlog_item(id).unwrap();
     assert_eq!(
@@ -1029,7 +1029,7 @@ fn a_reopen_of_a_done_item_still_linked_to_its_merged_task_ends_the_link() {
     let (mut store, config) = store();
     let (worker, id) = linked(&mut store, &config, "again", "Do it again");
     merged_pr(&mut store, &worker, 3, "merged");
-    to_merged(&mut store, &config, &worker);
+    to_merged(&mut store, &worker);
     assert!(
         store.backlog_item(id).unwrap().task.is_some(),
         "linked at the merge"
@@ -1046,7 +1046,7 @@ fn a_task_dropped_after_it_took_its_merged_item_back_finishes_the_item() {
     let (mut store, config) = store();
     let (worker, id) = linked(&mut store, &config, "back", "Merged, back, dropped");
     merged_pr(&mut store, &worker, 3, "merged");
-    to_merged(&mut store, &config, &worker);
+    to_merged(&mut store, &worker);
     store
         .transition(
             worker.id,
@@ -1081,7 +1081,7 @@ fn an_unlink_at_a_task_end_is_a_logged_move() {
     let (mut store, config) = store();
     let (worker, id) = linked(&mut store, &config, "logged", "Merged then closed");
     merged_pr(&mut store, &worker, 3, "merged");
-    to_merged(&mut store, &config, &worker);
+    to_merged(&mut store, &worker);
     close(&mut store, &worker, &[Trigger::ForceClose]);
     let last = moves(&store).into_iter().last().unwrap();
     assert_eq!(
@@ -1608,7 +1608,7 @@ fn a_merged_task_frees_the_dependants_of_its_item_and_a_dropped_one_leaves_them_
     let after_dropped = add(&mut store, "after dropped");
     depend(&mut store, after_merged, merged_item).unwrap();
     depend(&mut store, after_dropped, dropped_item).unwrap();
-    to_merged(&mut store, &config, &worker);
+    to_merged(&mut store, &worker);
     assert_eq!(status_of(&store, merged_item), BacklogStatus::Done);
     assert_eq!(status_of(&store, after_merged), BacklogStatus::Backlog);
     store.drop_task(dropped.id, Actor::Orchestrator).unwrap();
@@ -1927,7 +1927,7 @@ fn failure() -> headwork_store::LaunchFailure {
 
 fn failed_with_item(store: &mut Store, config: &Config, slug: &str) -> (Task, i64) {
     let (worker, id) = linked(store, config, slug, "Launch me");
-    store.start_task(config, worker.id, Actor::Tick).unwrap();
+    store.start_task(worker.id, Actor::Tick).unwrap();
     store
         .transition(worker.id, &Trigger::LaunchFailed, Actor::Tick)
         .unwrap();
@@ -1972,7 +1972,7 @@ fn a_retried_launch_requeues_the_task_and_relinks_its_item_in_one_step() {
 fn a_refused_retry_changes_nothing_and_logs_no_retry() {
     let (mut store, config) = store();
     let (worker, id) = linked(&mut store, &config, "working", "Running");
-    store.start_task(&config, worker.id, Actor::Tick).unwrap();
+    store.start_task(worker.id, Actor::Tick).unwrap();
     let error = store
         .retry_launch(worker.id, Actor::Tick, &failure())
         .unwrap_err();
@@ -1996,7 +1996,7 @@ fn an_item_blocked_with_no_task_in_the_event_is_found_by_the_move_logged_for_the
         .unwrap()
         .id;
     let worker = task(&mut store, &config, "runner");
-    store.start_task(&config, worker.id, Actor::Tick).unwrap();
+    store.start_task(worker.id, Actor::Tick).unwrap();
     store
         .move_backlog_item(
             item,

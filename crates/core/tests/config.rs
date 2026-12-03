@@ -10,9 +10,7 @@ use headwork_core::config::{
 };
 use headwork_core::gate::GateClass;
 use headwork_core::lifecycle::MergePolicy;
-use headwork_core::{
-    Config, LayoutMode, Model, ProjectName, ProjectOverlay, Severity, UnsettledFallback,
-};
+use headwork_core::{Config, LayoutMode, Model, ProjectName, ProjectOverlay, Severity};
 
 fn fixture(name: &str) -> String {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -43,11 +41,6 @@ fn each_host_names_the_variable_that_tells_a_program_its_surface() {
 fn fixture_parses_with_all_three_projects() {
     let config = machine();
     assert_eq!(config.machine.host, HostKind::Wmux, "host");
-    assert_eq!(
-        config.machine.max_workers.map(std::num::NonZeroU32::get),
-        Some(10),
-        "max_workers"
-    );
     let names: Vec<_> = config.projects.keys().map(ProjectName::as_str).collect();
     assert_eq!(
         names,
@@ -95,11 +88,6 @@ fn work_repository_is_narrower() {
     assert_eq!(work.deliver, Delivery::Pr, "global PR flow");
     assert_eq!(work.merge, MergePolicy::Human, "human merge");
     assert_eq!(work.push, Some(PushMode::None), "no push");
-    assert_eq!(
-        work.max_workers.map(std::num::NonZeroU32::get),
-        Some(3),
-        "project cap"
-    );
     assert!(
         !config.allowed_models(work).contains(&Model::Fable),
         "no Fable at work"
@@ -109,7 +97,6 @@ fn work_repository_is_narrower() {
 #[test]
 fn defaults_fill_a_minimal_config() {
     let config = Config::parse("[machine]\nhost = \"cmux\"\n", "minimal").unwrap();
-    assert_eq!(config.machine.max_workers, None, "no default cap");
     assert_eq!(config.machine.push, PushMode::Claude, "default push");
     assert_eq!(config.models.default, Model::Sonnet, "default model");
     assert_eq!(config.watch.disk_warn_gb, 15, "default disk warning");
@@ -127,39 +114,29 @@ fn retired_paths(text: &str) -> Vec<String> {
 
 #[test]
 fn renamed_keys_load_as_their_new_spelling_and_are_named() {
-    let text = fixture("config.toml")
-        .replacen("max_workers = 10", "max_children = 7", 1)
-        .replacen("max_workers = 3", "max_children = 2", 1);
     let text = format!(
-        "{text}
+        "{}
 [hooks]
 root_writable = [\"~/old\"]
-"
+[todo]
+file = \"S:/x/backlog.md\"
+",
+        fixture("config.toml")
     );
     let config = Config::parse(&text, "old keys").unwrap();
-    assert_eq!(
-        config.machine.max_workers.map(std::num::NonZeroU32::get),
-        Some(7),
-        "machine.max_children"
-    );
     assert_eq!(
         config.hooks.orchestrator_writable,
         ["~/old"],
         "hooks.root_writable"
     );
-    let work = config.project(&project("work-service")).unwrap();
     assert_eq!(
-        work.max_workers.map(std::num::NonZeroU32::get),
-        Some(2),
-        "project max_children"
+        config.backlog.file.as_deref(),
+        Some("S:/x/backlog.md"),
+        "todo.file"
     );
     assert_eq!(
         retired_paths(&text),
-        [
-            "machine.max_children",
-            "project.work-service.max_children",
-            "hooks.root_writable",
-        ],
+        ["hooks.root_writable", "todo"],
         "every old key"
     );
     assert!(
@@ -172,14 +149,58 @@ root_writable = [\"~/old\"]
 fn a_renamed_key_never_overrides_the_current_one() {
     let text = "[machine]
 host = \"wmux\"
-max_workers = 3
-max_children = 9
+[todo]
+file = \"S:/x/todo.md\"
+[backlog]
+file = \"S:/x/backlog.md\"
 ";
     let config = Config::parse(text, "both").unwrap();
-    assert_eq!(
-        config.machine.max_workers.map(std::num::NonZeroU32::get),
-        Some(3)
+    assert_eq!(config.backlog.file.as_deref(), Some("S:/x/backlog.md"));
+}
+
+#[test]
+fn removed_settings_load_and_are_named_as_retired() {
+    let text = format!(
+        "{}
+[leads]
+max_parts = 3
+[reviews]
+unsettled_timeout_min = 0
+unsettled_fallback = \"accept\"
+",
+        fixture("config.toml")
+            .replacen(
+                "[machine]",
+                "[machine]
+max_workers = 10
+max_children = 7
+idle_overflow = 2
+notify_ntfy = \"https://ntfy.sh/x\"",
+                1,
+            )
+            .replacen(
+                "[project.work-service]",
+                "[project.work-service]
+max_workers = 3
+max_children = 2",
+                1,
+            )
     );
+    Config::parse(&text, "dead keys").unwrap();
+    let retired = retired_paths(&text);
+    for key in [
+        "machine.max_workers",
+        "machine.max_children",
+        "machine.idle_overflow",
+        "machine.notify_ntfy",
+        "project.work-service.max_workers",
+        "project.work-service.max_children",
+        "leads.max_parts",
+        "reviews.unsettled_timeout_min",
+        "reviews.unsettled_fallback",
+    ] {
+        assert!(retired.contains(&key.to_owned()), "{key}: {retired:?}");
+    }
 }
 
 #[test]
@@ -188,7 +209,7 @@ fn every_retired_key_path_is_stripped_before_parsing_and_reported() {
     assert!(retired_paths(&base).is_empty(), "the fixture is current");
     for entry in headwork_core::config::RETIRED_KEYS {
         let concrete = entry.path.replace('*', "me-sim");
-        let (section, key) = concrete.rsplit_once('.').unwrap();
+        let (section, key) = concrete.rsplit_once('.').unwrap_or((entry.path, "file"));
         let header = if section.starts_with("project.") {
             "[project.me-sim]".to_owned()
         } else {
@@ -661,7 +682,6 @@ fn leads_are_off_by_default_with_two_parts_titled_by_the_part() {
         !config.leads.enabled,
         "off until placement and part_spawn exist"
     );
-    assert_eq!(config.leads.max_parts, None, "no limit without the key");
     assert_eq!(config.leads.part_title, "{part}", "the part's own slug");
     let config = Config::parse(
         "[machine]\nhost = \"cmux\"\n\n[leads]\nenabled = true\nmax_parts = 3\npart_title = \"{part} {model}\"\n",
@@ -669,33 +689,12 @@ fn leads_are_off_by_default_with_two_parts_titled_by_the_part() {
     )
     .unwrap();
     assert!(config.leads.enabled, "enabled");
-    assert_eq!(
-        config.leads.max_parts.map(std::num::NonZeroU32::get),
-        Some(3),
-        "three parts"
-    );
-    let zero = Config::parse(
-        "[machine]
-host = \"cmux\"
-
-[leads]
-max_parts = 0
-",
-        "zero",
-    )
-    .unwrap();
-    assert_eq!(zero.leads.max_parts, None, "0 means no limit");
     assert_eq!(config.leads.part_title, "{part} {model}", "title");
 }
 
 #[test]
 fn leads_refuse_unknown_keys_zero_parts_and_bad_titles() {
-    for bad in [
-        "max_parts = -1",
-        "max_parts = \"two\"",
-        "parts = 2",
-        "enabled = \"yes\"",
-    ] {
+    for bad in ["parts = 2", "enabled = \"yes\""] {
         let text = format!("[machine]\nhost = \"cmux\"\n\n[leads]\n{bad}\n");
         let error = Config::parse(&text, "leads").unwrap_err();
         assert!(matches!(error, ConfigError::Parse { .. }), "{bad}: {error}");
@@ -995,101 +994,6 @@ max_task_findings = 5
 }
 
 #[test]
-fn the_todo_section_loads_as_backlog_and_is_named_as_deprecated() {
-    let cases = [
-        (
-            "[todo]\nfile = \"S:/x/backlog.md\"\n",
-            vec![("todo.file", "backlog.file")],
-        ),
-        (
-            "[todo]\nfile = \"S:/x/backlog.md\"\nleave_pointer = true\n",
-            vec![
-                ("todo.file", "backlog.file"),
-                ("todo.leave_pointer", "backlog.leave_pointer"),
-            ],
-        ),
-        ("[backlog]\nfile = \"S:/x/backlog.md\"\n", Vec::new()),
-    ];
-    for (text, expected) in cases {
-        let config = Config::parse(
-            &format!(
-                "[machine]
-host = \"wmux\"
-{text}"
-            ),
-            "todo",
-        )
-        .unwrap();
-        assert_eq!(
-            config.backlog.file.as_deref(),
-            Some("S:/x/backlog.md"),
-            "{text}"
-        );
-        let named: Vec<(String, String)> = expected
-            .into_iter()
-            .map(|(old, new)| (old.to_owned(), new.to_owned()))
-            .collect();
-        let hits: Vec<(String, String)> = Config::retired_keys(text)
-            .into_iter()
-            .map(|hit| (hit.key, hit.replacement.unwrap()))
-            .collect();
-        assert_eq!(hits, named, "{text}");
-    }
-    let config = Config::parse(
-        "[machine]
-host = \"wmux\"
-[backlog]\nleave_pointer = true\n",
-        "pointer",
-    )
-    .unwrap();
-    assert!(config.backlog.leave_pointer);
-    assert!(
-        !Config::parse(
-            "[machine]
-host = \"wmux\"
-",
-            "empty"
-        )
-        .unwrap()
-        .backlog
-        .leave_pointer
-    );
-}
-
-#[test]
-fn todo_beside_backlog_folds_into_backlog_and_only_different_values_are_refused() {
-    let base = "[machine]\nhost = \"wmux\"\n";
-    let cases = [
-        (
-            "[todo]\nleave_pointer = true\n[backlog]\nfile = \"S:/x/backlog.md\"\n",
-            Some((Some("S:/x/backlog.md"), true)),
-        ),
-        (
-            "[todo]\nfile = \"S:/x/backlog.md\"\n[backlog]\nfile = \"S:/x/backlog.md\"\n",
-            Some((Some("S:/x/backlog.md"), false)),
-        ),
-        (
-            "[todo]\nfile = \"S:/x/todo.md\"\n[backlog]\nfile = \"S:/x/backlog.md\"\n",
-            None,
-        ),
-    ];
-    for (text, expected) in cases {
-        let parsed = Config::parse(&format!("{base}{text}"), "both");
-        if let Some((file, pointer)) = expected {
-            let config = parsed.unwrap();
-            assert_eq!(config.backlog.file.as_deref(), file, "{text}");
-            assert_eq!(config.backlog.leave_pointer, pointer, "{text}");
-        } else {
-            let error = parsed.unwrap_err();
-            assert!(
-                matches!(&error, ConfigError::TodoConflict { key, .. } if key == "file"),
-                "{text}: {error}"
-            );
-        }
-    }
-}
-
-#[test]
 fn epics_defaults_parse_and_any_value_is_taken() {
     let base = "[machine]\nhost = \"wmux\"\n";
     let config = Config::parse(base, "minimal").unwrap();
@@ -1222,40 +1126,6 @@ fn the_review_stall_window_defaults_to_thirty_minutes_and_zero_never_times_out()
         let error = Config::parse(&text, "bad").unwrap_err();
         assert!(matches!(error, ConfigError::Parse { .. }), "{bad}: {error}");
     }
-}
-
-#[test]
-fn the_unsettled_dispute_fallback_defaults_to_keep_after_an_hour_and_parses_accept() {
-    let base = "[machine]
-host = \"wmux\"
-";
-    let config = Config::parse(base, "base").unwrap();
-    assert_eq!(config.reviews.unsettled_timeout_min, 60, "default");
-    assert_eq!(
-        config.reviews.unsettled_fallback,
-        UnsettledFallback::Keep,
-        "default"
-    );
-    let set = format!(
-        "{base}
-[reviews]
-unsettled_timeout_min = 0
-unsettled_fallback = \"accept\"
-"
-    );
-    let config = Config::parse(&set, "set").unwrap();
-    assert_eq!(config.reviews.unsettled_timeout_min, 0);
-    assert_eq!(config.reviews.unsettled_fallback, UnsettledFallback::Accept);
-    let bad = format!(
-        "{base}
-[reviews]
-unsettled_fallback = \"discard\"
-"
-    );
-    assert!(
-        Config::parse(&bad, "bad").is_err(),
-        "only keep and accept (drop)"
-    );
 }
 
 #[test]

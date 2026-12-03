@@ -254,24 +254,19 @@ push_hour = 9
 
 ## 9. Renamed from todo
 
-The feature was called "todo" until migration 0027. Each old name below is accepted for one release wherever its new
-name is (the old tools, like the new ones, by the orchestrator only), and is then removed. None of them appears in
-`--help` or `tools/list`.
+The feature was called "todo" until migration 0027. The old command alias `headwork todo`, the `todo_*` tools, `spawn --todo`
+and the `todo` argument and `todo_unlinked` result key of the MCP `spawn`, `backlog --state` and `backlog done --drop` are removed;
+what remains is listed below.
 
 | Was | Is | Until removed |
 |---|---|---|
 | Tables `todos`, `todo_files`, index `todos_by_task` | `backlog_items`, `backlog_files` (with the new `configured_at`), `backlog_items_by_task` | nothing to keep: migration 0027 moves the rows and rewrites the event types `todo-*` to `backlog-*` |
-| `headwork todo ...` | `headwork backlog ...` | a hidden alias that prints `headwork todo is deprecated; use headwork backlog` on stderr |
-| MCP `todo_list`, `todo_add`, `todo_done`, `todo_edit` | `backlog_list`, `backlog_add`, `backlog_done`, `backlog_edit` | accepted by `tools/call` |
-| `headwork spawn --todo <id>`, the `todo` argument of the MCP `spawn` | `--backlog <id>`, `backlog` | accepted; the first of `backlog` and `todo` that is not null counts |
-| Config `[todo]` | `[backlog]` | folded into `[backlog]` before the config is read, so one layer may still say `[todo]` while another says `[backlog]`; a key the two give different values is refused (`todo.<key> and backlog.<key> differ`). `headwork doctor` (check `config-keys`) names each `todo.<key>`; `todo.file` and `todo.leave_pointer` stay machine-only |
+| Config `[todo]` | `[backlog]` | a retired key (`RETIRED_KEYS`): the section is ignored with one warning, its keys move to `[backlog]` when that is not set. `headwork doctor` (check `config-keys`) names it |
 | The folder `<home>/todo-backups` | `<home>/backlog-backups` | left in place: never listed, pruned, moved or deleted; new copies go to the new folder |
-| Item state `open`, `done`, `dropped` (migration 0031) | status `backlog`, `in_progress`, `blocked`, `done`, `cancelled` | `--state` and the `state` argument of `backlog_list` and `/api/backlog` still read `open` (backlog, in progress, blocked), `done`, `dropped` (cancelled) and `all`; the parser reads `dropped` as `cancelled` |
-| `backlog done --drop`, `backlog_done` with `drop` | `backlog cancel`, `backlog_cancel` | accepted; the note is the reason |
+| Item state `open`, `done`, `dropped` (migration 0031) | status `backlog`, `in_progress`, `blocked`, `done`, `cancelled` | `/api/backlog` still reads `state` with `open` (backlog, in progress, blocked), `done`, `dropped` (cancelled) and `all`; the CLI `--state` and the `state` argument of `backlog_list` are gone |
 | Event `backlog-moved` for a move of the generated file | `backlog-file-moved` | events written before keep the old name |
 
-The spawn result carries `backlog_unlinked` and, for the same release, the same value as `todo_unlinked`; events are
-`backlog-*` with no alias. The earlier migration note `2026-11-26-todo-in-store` now uses the backlog names and points
+The spawn result carries `backlog_unlinked`; events are `backlog-*` with no alias. The earlier migration note `2026-11-26-todo-in-store` now uses the backlog names and points
 to `2026-11-26-todo-to-backlog`.
 
 ### Moving the file

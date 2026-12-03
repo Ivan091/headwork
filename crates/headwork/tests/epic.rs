@@ -63,7 +63,7 @@ fn world_with(writable: bool) -> World {
         "[hooks]\nmcp_probe = false\n\n".to_owned()
     };
     let text = format!(
-        "[machine]\nhost = \"wmux\"\nmax_workers = 8\n\n[epics]\nintegration = false\n\n{hooks}[project.demo]\nmain = \"{main_text}\"\n\
+        "[machine]\nhost = \"wmux\"\n\n[epics]\nintegration = false\n\n{hooks}[project.demo]\nmain = \"{main_text}\"\n\
          worktree_new = \"builtin\"\nworktree_remove = \"builtin\"\nworktree_path = \"{{main}}-{{slug}}\"\n\
          deliver = \"pr\"\nmerge = \"deliver\"\nallowed_repos = [\"acme/demo\"]\nmain_only = [\"release\"]\n\n\
          [project.beta]\nmain = \"{main_text}-beta\"\nworktree_new = \"builtin\"\nworktree_remove = \"builtin\"\n\
@@ -2191,14 +2191,7 @@ fn an_explorers_done_with_no_backlog_item_stores_nothing_and_logs_no_failure() {
     );
     let free = headwork_core::lifecycle::StartFacts {
         slot: headwork_core::SlotClaim::Worker,
-        live_workers: 0,
-        waiting_workers: 0,
-        max_workers: Some(10),
-        idle_overflow: 4,
-        project_live: 0,
-        project_cap: Some(3),
         main_only_kind_busy: false,
-        part_slots: None,
         dependency: headwork_core::lifecycle::Dependency::Merged,
         fable: headwork_core::lifecycle::FableGate::NotNeeded,
         machine: headwork_core::MachineMode::Normal,

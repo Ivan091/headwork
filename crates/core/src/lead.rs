@@ -76,23 +76,6 @@ pub const fn part_keeps_lead_open(state: TaskState) -> bool {
     state.holds_name()
 }
 
-/// Facts for a part's start: how many of its lead's parts take a slot now, and how many may.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct PartSlots {
-    /// The lead's other parts that take a worker slot now.
-    pub live: u32,
-    /// `[leads] max_parts`.
-    pub max_parts: u32,
-}
-
-impl PartSlots {
-    /// Whether one more part fits.
-    #[must_use]
-    pub const fn has_room(self) -> bool {
-        self.live < self.max_parts
-    }
-}
-
 /// Where a task stands in the queue. A part queues under its lead's place: `lead` carries the lead's own entry key.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct QueueEntry<P> {

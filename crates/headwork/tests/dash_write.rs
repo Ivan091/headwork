@@ -66,7 +66,7 @@ fn analysis_world() -> World {
     git(&main, &["commit", "-q", "--allow-empty", "-m", "init"]);
     let notes = forward(&dir.path().join("notes"));
     let text = format!(
-        "[machine]\nhost = \"wmux\"\nmax_workers = 4\n\n[hooks]\nbrief_writable = [\"{notes}\"]\n\n[project.demo]\nmain = \"{}\"\n\
+        "[machine]\nhost = \"wmux\"\n\n[hooks]\nbrief_writable = [\"{notes}\"]\n\n[project.demo]\nmain = \"{}\"\n\
          worktree_new = \"builtin\"\nworktree_remove = \"builtin\"\nworktree_path = \"{{main}}-{{slug}}\"\n\
          deliver = \"pr\"\nmerge = \"deliver\"\nallowed_repos = [\"acme/demo\"]\n\n[watch]\nexit_grace_s = 2\n",
         forward(&main)

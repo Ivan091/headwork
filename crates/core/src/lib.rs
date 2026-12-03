@@ -49,8 +49,7 @@ pub use flags::{
 };
 pub use guard::{Decision, Verdict};
 pub use lead::{
-    PartSlots, QueueEntry, QueueKey, ShapeError, StatusFacts, TaskShape, TaskStatus, queue_order,
-    status,
+    QueueEntry, QueueKey, ShapeError, StatusFacts, TaskShape, TaskStatus, queue_order, status,
 };
 pub use lifecycle::{Refusal, SlotClaim, Step, TaskSnapshot, Trigger, apply};
 pub use names::{

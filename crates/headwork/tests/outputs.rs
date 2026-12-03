@@ -35,7 +35,7 @@ fn world() -> World {
     let dir = tempfile::tempdir().unwrap();
     let notes = forward(&dir.path().join("notes"));
     let text = format!(
-        "[machine]\nhost = \"wmux\"\nmax_workers = 4\n\n[hooks]\nbrief_writable = [\"{notes}\"]\n\n[project.demo]\nmain = \"{}\"\n\
+        "[machine]\nhost = \"wmux\"\n\n[hooks]\nbrief_writable = [\"{notes}\"]\n\n[project.demo]\nmain = \"{}\"\n\
          worktree_new = \"builtin\"\nworktree_remove = \"builtin\"\nworktree_path = \"{{main}}-{{slug}}\"\n\
          deliver = \"pr\"\nmerge = \"deliver\"\nallowed_repos = [\"acme/demo\"]\n",
         forward(&dir.path().join("demo"))

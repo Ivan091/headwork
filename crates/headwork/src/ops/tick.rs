@@ -1167,7 +1167,7 @@ impl<'b> Run<'_, 'b> {
             if !settled || capped {
                 continue;
             }
-            if self.store.slot_refusal(self.env().config, id)?.is_some() {
+            if self.store.slot_refusal(id)?.is_some() {
                 continue;
             }
             let resumed =

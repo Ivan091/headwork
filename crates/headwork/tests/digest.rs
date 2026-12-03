@@ -24,7 +24,7 @@ impl Machine {
         std::fs::create_dir(&home).unwrap();
         std::fs::write(
             home.join("config.toml"),
-            format!("[machine]\nhost = \"wmux\"\nmax_workers = 4\n{extra}"),
+            format!("[machine]\nhost = \"wmux\"\n{extra}"),
         )
         .unwrap();
         Self { dir }

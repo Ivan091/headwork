@@ -418,24 +418,6 @@ fn the_shadow_report_groups_would_denies_by_rule() {
     assert_eq!(report.sessions, 1, "sessions");
 }
 
-#[test]
-fn an_ignored_config_key_is_flagged() {
-    let install = install();
-    let path = install.home.config_path();
-    let text = std::fs::read_to_string(&path).unwrap();
-    std::fs::write(
-        &path,
-        text.replacen(
-            "notify_ntfy = \"\"",
-            "notify_ntfy = \"https://ntfy.sh/x\"",
-            1,
-        ),
-    )
-    .unwrap();
-    let report = run(&install, &FakeProbe::default());
-    assert_eq!(status(&report, "unenforced-keys"), Status::Warn, "ntfy set");
-}
-
 fn idle_slots_report(install: &Install, edit: &str) -> (Status, String) {
     let path = install.home.config_path();
     let text = std::fs::read_to_string(&path).unwrap();
@@ -482,7 +464,7 @@ idle_free_review_min = 0",
 }
 
 #[test]
-fn retired_keys_are_flagged_under_config_keys_and_live_caps_are_not() {
+fn retired_keys_are_flagged_under_config_keys() {
     let install = install();
     let clean = run(&install, &FakeProbe::default());
     assert_eq!(status(&clean, "config-keys"), Status::Ok, "no retired keys");
@@ -493,8 +475,7 @@ fn retired_keys_are_flagged_under_config_keys_and_live_caps_are_not() {
         text.replacen(
             "[project.me-sim]",
             "[project.me-sim]
-heavy_slots = 2
-max_workers = 2",
+heavy_slots = 2",
             1,
         ),
     )
@@ -510,7 +491,6 @@ max_workers = 2",
         found.contains("project.me-sim.heavy_slots (retired "),
         "{found}"
     );
-    assert!(!found.contains("max_workers"), "{found}");
 }
 
 #[test]
@@ -693,7 +673,7 @@ fn doctor_names_the_rules_that_enforce() {
 }
 
 #[test]
-fn an_unknown_leads_key_fails_the_config_check_and_enabled_leads_warn() {
+fn an_unknown_leads_key_fails_the_config_check() {
     let install = install();
     let path = install.home.config_path();
     let text = std::fs::read_to_string(&path).unwrap();
@@ -708,23 +688,9 @@ fn an_unknown_leads_key_fails_the_config_check_and_enabled_leads_warn() {
         detail(&report, "config").contains("max_part"),
         "names the key"
     );
-    std::fs::write(
-        &path,
-        format!("{text}\n[leads]\nenabled = true\nmax_parts = 3\n"),
-    )
-    .unwrap();
+    std::fs::write(&path, format!("{text}\n[leads]\nenabled = true\n")).unwrap();
     let report = run(&install, &FakeProbe::default());
     assert_eq!(status(&report, "config"), Status::Ok, "known keys");
-    assert!(
-        !detail(&report, "unenforced-keys").contains("leads.enabled"),
-        "leads.enabled is enforced since L2 to L4"
-    );
-    std::fs::write(&path, format!("{text}\n[leads]\nmax_parts = 3\n")).unwrap();
-    let report = run(&install, &FakeProbe::default());
-    assert!(
-        !detail(&report, "unenforced-keys").contains("leads.enabled"),
-        "leads off"
-    );
 }
 
 #[test]

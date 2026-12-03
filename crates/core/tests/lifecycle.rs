@@ -9,21 +9,14 @@ use headwork_core::lifecycle::{
     CleanupFacts, CloseCause, CloseFacts, CloseGo, Dependency, FableGate, FinishFacts, MergePolicy,
     MergeSource, ParkedFacts, PrEnd, SessionFacts, SlotClaim, StartFacts, WorktreeEnd,
 };
-use headwork_core::{MachineMode, PartSlots, Refusal, TaskSnapshot, TaskState, Trigger, apply};
+use headwork_core::{MachineMode, Refusal, TaskSnapshot, TaskState, Trigger, apply};
 use proptest::prelude::*;
 
 use TaskState as S;
 
 const FREE: StartFacts = StartFacts {
     slot: SlotClaim::Worker,
-    live_workers: 2,
-    waiting_workers: 0,
-    max_workers: Some(10),
-    idle_overflow: 4,
-    project_live: 1,
-    project_cap: Some(3),
     main_only_kind_busy: false,
-    part_slots: None,
     dependency: Dependency::Merged,
     fable: FableGate::NotNeeded,
     machine: MachineMode::Normal,
@@ -206,35 +199,6 @@ fn refused_start(facts: StartFacts) -> Refusal {
 }
 
 #[test]
-fn waiting_sessions_free_slots_up_to_the_overflow() {
-    assert_eq!(
-        refused_start(StartFacts {
-            live_workers: 7,
-            waiting_workers: 7,
-            ..FREE
-        }),
-        Refusal::OverflowFull {
-            max: 10,
-            overflow: 4,
-            waiting: 7
-        },
-        "waiting sessions free slots only up to the overflow"
-    );
-    assert!(
-        apply(
-            &task(S::Queued),
-            &Trigger::Start(StartFacts {
-                live_workers: 7,
-                waiting_workers: 6,
-                ..FREE
-            })
-        )
-        .is_ok(),
-        "a waiting session's slot goes to a queued task"
-    );
-}
-
-#[test]
 fn a_gone_dependency_has_its_own_refusal() {
     assert_eq!(
         refused_start(StartFacts {
@@ -247,39 +211,7 @@ fn a_gone_dependency_has_its_own_refusal() {
 }
 
 #[test]
-fn start_without_a_machine_cap_never_runs_out_of_slots() {
-    let facts = StartFacts {
-        live_workers: 500,
-        waiting_workers: 500,
-        max_workers: None,
-        idle_overflow: 0,
-        ..FREE
-    };
-    assert_eq!(
-        headwork_core::lifecycle::check_start(&facts),
-        Ok(()),
-        "no cap, no refusal"
-    );
-}
-
-#[test]
 fn start_guards() {
-    assert_eq!(
-        refused_start(StartFacts {
-            live_workers: 10,
-            ..FREE
-        }),
-        Refusal::NoFreeSlot { max: 10 },
-        "slots"
-    );
-    assert_eq!(
-        refused_start(StartFacts {
-            project_live: 3,
-            ..FREE
-        }),
-        Refusal::ProjectCapReached { cap: 3 },
-        "project cap"
-    );
     assert_eq!(
         refused_start(StartFacts {
             main_only_kind_busy: true,
@@ -311,50 +243,6 @@ fn start_guards() {
         }),
         Refusal::MachineMode(MachineMode::Parking),
         "parking"
-    );
-    assert_eq!(
-        refused_start(StartFacts {
-            part_slots: Some(PartSlots {
-                live: 2,
-                max_parts: 2,
-            }),
-            ..FREE
-        }),
-        Refusal::PartCapReached { max: 2 },
-        "a part beyond its lead's max_parts waits"
-    );
-    let part_fits = StartFacts {
-        part_slots: Some(PartSlots {
-            live: 1,
-            max_parts: 2,
-        }),
-        ..FREE
-    };
-    assert!(
-        apply(&task(S::Queued), &Trigger::Start(part_fits)).is_ok(),
-        "a part within max_parts starts"
-    );
-    assert_eq!(
-        refused_start(StartFacts {
-            live_workers: 10,
-            part_slots: Some(PartSlots {
-                live: 0,
-                max_parts: 2,
-            }),
-            ..FREE
-        }),
-        Refusal::NoFreeSlot { max: 10 },
-        "a part still takes a machine slot"
-    );
-    let uncapped = StartFacts {
-        project_cap: None,
-        project_live: 50,
-        dependency: Dependency::None,
-        ..FREE
-    };
-    assert!(
-        apply(&task(S::Queued), &Trigger::Start(uncapped)).is_ok(),
-        "no project cap"
     );
     let allowed = StartFacts {
         fable: FableGate::Allowed,
@@ -779,43 +667,15 @@ fn start_facts() -> impl Strategy<Value = StartFacts> {
         Just(FableGate::Allowed),
         Just(FableGate::Waiting)
     ];
-    (
-        (0..12_u32, 0..8_u32, 0..4_u32),
-        proptest::option::of(Just(10_u32)),
-        0..5_u32,
-        proptest::option::of(1..4_u32),
-        any::<bool>(),
-        proptest::option::of((0..4_u32, 1..4_u32)),
-        dependency,
-        fable,
-        machine_mode(),
+    (any::<bool>(), dependency, fable, machine_mode()).prop_map(
+        |(main_only_kind_busy, dependency, fable, machine)| StartFacts {
+            slot: SlotClaim::Worker,
+            main_only_kind_busy,
+            dependency,
+            fable,
+            machine,
+        },
     )
-        .prop_map(
-            |(
-                (live_workers, waiting_workers, idle_overflow),
-                max_workers,
-                project_live,
-                project_cap,
-                main_only_kind_busy,
-                part_slots,
-                dependency,
-                fable,
-                machine,
-            )| StartFacts {
-                slot: SlotClaim::Worker,
-                live_workers,
-                waiting_workers,
-                max_workers,
-                idle_overflow,
-                project_live,
-                project_cap,
-                main_only_kind_busy,
-                part_slots: part_slots.map(|(live, max_parts)| PartSlots { live, max_parts }),
-                dependency,
-                fable,
-                machine,
-            },
-        )
 }
 
 fn worktree_end() -> impl Strategy<Value = WorktreeEnd> {
@@ -942,14 +802,7 @@ fn guard_held(task: TaskSnapshot, trigger: &Trigger) -> bool {
     match *trigger {
         Trigger::Start(f) => {
             matches!(f.machine, MachineMode::Normal | MachineMode::Resuming)
-                && f.max_workers.is_none_or(|max| {
-                    f.live_workers < max
-                        && f.live_workers + f.waiting_workers < max + f.idle_overflow
-                })
-                && f.project_cap.is_none_or(|cap| f.project_live < cap)
                 && !f.main_only_kind_busy
-                && f.part_slots
-                    .is_none_or(|slots| slots.live < slots.max_parts)
                 && !matches!(f.dependency, Dependency::Waiting | Dependency::Gone)
                 && f.fable != FableGate::Waiting
         }
@@ -1053,57 +906,6 @@ const REVIEW: StartFacts = StartFacts {
 };
 
 #[test]
-fn a_review_claim_skips_every_slot_cap() {
-    let crowded = StartFacts {
-        live_workers: 10,
-        waiting_workers: 4,
-        project_live: 3,
-        part_slots: Some(PartSlots {
-            live: 2,
-            max_parts: 2,
-        }),
-        ..REVIEW
-    };
-    assert_eq!(
-        headwork_core::lifecycle::check_start(&crowded),
-        Ok(()),
-        "a review part starts past every cap"
-    );
-    assert!(
-        apply(&task(S::Queued), &Trigger::Start(crowded)).is_ok(),
-        "the transition passes"
-    );
-    for facts in [
-        StartFacts {
-            live_workers: 10,
-            ..REVIEW
-        },
-        StartFacts {
-            live_workers: 7,
-            waiting_workers: 7,
-            ..REVIEW
-        },
-        StartFacts {
-            project_live: 3,
-            ..REVIEW
-        },
-        StartFacts {
-            part_slots: Some(PartSlots {
-                live: 2,
-                max_parts: 2,
-            }),
-            ..REVIEW
-        },
-    ] {
-        assert_eq!(
-            headwork_core::lifecycle::check_start(&facts),
-            Ok(()),
-            "{facts:?}"
-        );
-    }
-}
-
-#[test]
 fn a_review_claim_still_obeys_the_other_guards() {
     assert_eq!(
         refused_start(StartFacts {
@@ -1182,17 +984,7 @@ fn a_failed_launch_goes_back_to_the_queue_keeping_its_park_marker() {
 
 #[test]
 fn only_a_lack_of_room_is_a_room_refusal() {
-    let room = [
-        Refusal::NoFreeSlot { max: 3 },
-        Refusal::OverflowFull {
-            max: 3,
-            overflow: 1,
-            waiting: 1,
-        },
-        Refusal::ProjectCapReached { cap: 1 },
-        Refusal::PartCapReached { max: 2 },
-        Refusal::MainOnlyKindBusy,
-    ];
+    let room = [Refusal::MainOnlyKindBusy];
     for refusal in room {
         assert!(refusal.is_room(), "{refusal}");
     }

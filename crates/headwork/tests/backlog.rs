@@ -47,7 +47,7 @@ impl Machine {
         };
         std::fs::write(
             home.join("config.toml"),
-            format!("[machine]\nhost = \"wmux\"\nmax_workers = 4\n{item}"),
+            format!("[machine]\nhost = \"wmux\"\n{item}"),
         )
         .unwrap();
         Self { dir }
@@ -132,7 +132,7 @@ fn the_fixture_imports_idempotently_and_the_dry_run_writes_nothing() {
         "{dry}"
     );
     assert!(
-        m.ok(&["backlog", "list", "--state", "all"])
+        m.ok(&["backlog", "list", "--status", "all"])
             .contains("no matching")
     );
     let real = m.ok(&["backlog", "import"]);
@@ -143,7 +143,7 @@ fn the_fixture_imports_idempotently_and_the_dry_run_writes_nothing() {
         "{again}"
     );
     assert_eq!(
-        m.ok(&["backlog", "list", "--state", "all", "--json"])
+        m.ok(&["backlog", "list", "--status", "all", "--json"])
             .matches("\"project\"")
             .count(),
         18
@@ -434,7 +434,7 @@ fn world_at(backlog_file: &str) -> World {
     git(&main, &["commit", "-q", "--allow-empty", "-m", "init"]);
     let file = forward(&dir.path().join(backlog_file));
     let text = format!(
-        "[machine]\nhost = \"wmux\"\nmax_workers = 4\n\n[backlog]\nfile = \"{file}\"\n\n[project.demo]\nmain = \"{}\"\n\
+        "[machine]\nhost = \"wmux\"\n\n[backlog]\nfile = \"{file}\"\n\n[project.demo]\nmain = \"{}\"\n\
          worktree_new = \"builtin\"\nworktree_remove = \"builtin\"\nworktree_path = \"{{main}}-{{slug}}\"\n\
          deliver = \"pr\"\nmerge = \"deliver\"\nallowed_repos = [\"acme/demo\"]\n\n[watch]\nexit_grace_s = 2\n",
         forward(&main)
@@ -775,7 +775,7 @@ fn moved_machine(leave_pointer: bool) -> (Machine, PathBuf) {
     let old = m.dir.path().join("todo.md");
     std::fs::write(&old, fixture()).unwrap();
     let config = m.home().join("config.toml");
-    let base = "[machine]\nhost = \"wmux\"\nmax_workers = 4\n";
+    let base = "[machine]\nhost = \"wmux\"\n";
     std::fs::write(
         &config,
         format!("{base}\n[todo]\nfile = \"{}\"\n", forward(&old)),
@@ -933,7 +933,7 @@ fn pointing_back_at_the_old_file_overwrites_the_pointer_without_a_copy() {
     std::fs::write(
         &config,
         format!(
-            "[machine]\nhost = \"wmux\"\nmax_workers = 4\n\n[backlog]\nfile = \"{}\"\n",
+            "[machine]\nhost = \"wmux\"\n\n[backlog]\nfile = \"{}\"\n",
             forward(&old)
         ),
     )
@@ -1022,23 +1022,11 @@ fn the_status_commands_move_an_item_through_the_guard() {
         "cancelled"
     );
     assert!(
-        m.ok(&["backlog", "list", "--state", "dropped"])
-            .contains("Move me"),
-        "the old word dropped lists cancelled items"
-    );
-    assert!(
         !m.ok(&["backlog", "list"]).contains("Move me"),
         "the default lists open items"
     );
     let done_cancel = m.run(&["backlog", "cancel", &id]);
     assert!(!done_cancel.status.success(), "already cancelled");
-    m.ok(&["backlog", "reopen", &id]);
-    m.ok(&["backlog", "done", &id, "--drop", "--note", "old spelling"]);
-    assert!(
-        m.ok(&["backlog", "list", "--status", "cancelled", "--json"])
-            .contains("old spelling"),
-        "done --drop cancels"
-    );
     m.ok(&["backlog", "reopen", &id]);
     m.ok(&["backlog", "done", &id, "--note", "by hand"]);
     let cancel_done = m.run(&["backlog", "cancel", &id]);
@@ -1131,7 +1119,7 @@ fn analysis_world() -> World {
     let mut w = world();
     let notes = forward(&w.dir.path().join("notes"));
     let text = format!(
-        "[machine]\nhost = \"wmux\"\nmax_workers = 4\n\n[hooks]\nbrief_writable = [\"{notes}\"]\n\n[project.demo]\nmain = \"{}\"\n\
+        "[machine]\nhost = \"wmux\"\n\n[hooks]\nbrief_writable = [\"{notes}\"]\n\n[project.demo]\nmain = \"{}\"\n\
          worktree_new = \"builtin\"\nworktree_remove = \"builtin\"\nworktree_path = \"{{main}}-{{slug}}\"\n\
          deliver = \"pr\"\nmerge = \"deliver\"\nallowed_repos = [\"acme/demo\"]\n",
         forward(&w.dir.path().join("demo"))

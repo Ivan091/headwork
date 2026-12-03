@@ -296,8 +296,8 @@ Rules:
   the project's `worktree_new` (no branch, no build setup needed for reading), and moves it to the new `head_sha` at
   each round (`git checkout --detach`, by headwork, not the reviewer). It is removed when the part closes; `clean`
   learns the shape.
-- The part opens as a tab of the task's workspace titled by `[leads] part_title` (`review`). It starts past
-  `max_workers`, `idle_overflow`, the project cap and `max_parts`, so it never waits in the queue, but it still counts as a slot holder
+- The part opens as a tab of the task's workspace titled by `[leads] part_title` (`review`). It never waits for a slot
+  (sessions are not capped), and it counts as a slot holder
   for every other task (`docs/decisions/2026-11-29-review-parts-skip-queue.md`).
 - The reviewer lead runs on `[reviews] lead_model` (default Sonnet: it coordinates, the nodes carry the judgement).
 
@@ -314,8 +314,6 @@ max_round_findings = 20                 # at most this many delivered per round;
 max_task_findings = 40                  # at most this many delivered over every review of one task; 0 is no cap
 stall_after_min = 30                    # a silent reviewer part is replaced after this many minutes without progress; 0 never
 connect_within_min = 10                 # a reviewer part that never called review_next this long after its session started is replaced; 0 never
-unsettled_timeout_min = 60              # ignored since disputes stopped asking the user (#290)
-unsettled_fallback = "keep"             # ignored since disputes stopped asking the user (#290)
 ```
 
 Section 13 explains the three caps, section 15 the stall key, section 16 the last two.
@@ -503,7 +501,7 @@ headwork review reopen 33`); the older timeout lines read as before. A finding t
 the list. At most four lines are listed, then a count; in the session-start
 digest they shrink to one count line before any `Needs you` line is cut. Decisions alone make the digest non-empty.
 
-`[reviews] unsettled_timeout_min` and `unsettled_fallback` are still parsed, so old configs load, and ignored.
+`[reviews] unsettled_timeout_min` and `unsettled_fallback` are retired keys: an old config loads, with one warning, and they are ignored.
 The TOML value `unsettled = "ask"` still parses, as `keep` (deprecated for one release).
 
 A review an older build left in `asking`: on every tick, whatever `[hooks] enforce` says and with no timeout, the tick stage

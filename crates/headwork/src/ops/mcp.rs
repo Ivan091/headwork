@@ -79,14 +79,6 @@ const BOTH: &[Role] = &[Role::Orchestrator, Role::Worker];
 const ORCHESTRATOR: &[Role] = &[Role::Orchestrator];
 const WORKER: &[Role] = &[Role::Worker];
 
-/// Tool names accepted for one more release and no longer listed, each with the tool that replaced it.
-const DEPRECATED_TOOL_NAMES: &[(&str, &str)] = &[
-    ("todo_list", "backlog_list"),
-    ("todo_add", "backlog_add"),
-    ("todo_done", "backlog_done"),
-    ("todo_edit", "backlog_edit"),
-];
-
 /// The worker tools only a lead's session sees and may call.
 const LEAD_TOOLS: &[&str] = &["part_spawn", "part_drop", "review_start", "review_resolve"];
 
@@ -508,11 +500,6 @@ const TOOLS: &[ToolDef] = &[
                         "enum": ["open", "backlog", "in_progress", "blocked", "done", "cancelled", "all"],
                         "description": "open (backlog, in progress and blocked) by default.",
                     },
-                    "state": {
-                        "type": "string",
-                        "enum": ["open", "done", "dropped", "all"],
-                        "description": "The old filter, read for one release: dropped is cancelled. Use status.",
-                    },
                 }),
                 &[],
             )
@@ -607,15 +594,14 @@ const TOOLS: &[ToolDef] = &[
         name: "backlog_done",
         description: concat!(
             "Mark a backlog item no live task works on done today, with a note, and export `backlog.md`. An item a task works on ",
-            "is finished by headwork when the task merges or closes. `drop` is the old name of `backlog_cancel`.",
+            "is finished by headwork when the task merges or closes.",
         ),
         roles: ORCHESTRATOR,
         schema: || {
             object(
                 json!({
                     "id": { "type": "integer" },
-                    "note": { "type": "string", "description": "What was done; with `drop`, the user's reason to cancel." },
-                    "drop": { "type": "boolean", "description": "Old name for `backlog_cancel`, read for one release." },
+                    "note": { "type": "string", "description": "What was done." },
                 }),
                 &["id"],
             )
@@ -1081,7 +1067,6 @@ const TOOLS: &[ToolDef] = &[
                         "enum": ["cpu", "gpu"],
                         "description": "The machine-wide gate the job holds a slot of: cpu (builds, renders, scans) or gpu (training)."
                     },
-                    "heavy": { "type": "boolean", "description": "Older spelling of gate cpu; gate wins when both are given." },
                 }),
                 &["label", "argv"],
             )
@@ -1108,7 +1093,6 @@ const TOOLS: &[ToolDef] = &[
                         "enum": ["cpu", "gpu"],
                         "description": "The machine-wide gate the job holds a slot of: cpu (builds, renders, scans) or gpu (training)."
                     },
-                    "heavy": { "type": "boolean", "description": "Older spelling of gate cpu; gate wins when both are given." },
                 }),
                 &["label", "argv"],
             )
@@ -1591,10 +1575,6 @@ impl<'a> Server<'a> {
             .get("name")
             .and_then(Value::as_str)
             .unwrap_or_default();
-        let name = DEPRECATED_TOOL_NAMES
-            .iter()
-            .find(|(old, _)| *old == name)
-            .map_or(name, |(_, current)| *current);
         let args = params
             .get("arguments")
             .cloned()
@@ -2135,7 +2115,6 @@ impl<'a> Server<'a> {
             word("project"),
             word("owner").map(str::parse).transpose()?,
             word("status"),
-            word("state"),
             optional_integer(args, "epic")?,
             flag(args, "night"),
         )?;
@@ -2194,12 +2173,7 @@ impl<'a> Server<'a> {
 
     fn backlog_done(&mut self, args: &Value) -> Result<String> {
         let note = args.get("note").and_then(Value::as_str);
-        let target = if optional_bool(args, "drop")? {
-            Target::Cancelled
-        } else {
-            Target::Done
-        };
-        self.backlog_move(args, target, note)
+        self.backlog_move(args, Target::Done, note)
     }
 
     fn backlog_tool(&mut self, name: &str, args: &Value) -> Result<String> {
@@ -2808,10 +2782,7 @@ impl<'a> Server<'a> {
             allow_ask: &allow_ask,
             epic: None,
         };
-        let item = match ["backlog", "todo"]
-            .iter()
-            .find_map(|key| args.get(*key).filter(|value| !value.is_null()))
-        {
+        let item = match args.get("backlog").filter(|value| !value.is_null()) {
             None => None,
             Some(value) => Some(
                 value
@@ -2834,7 +2805,6 @@ impl<'a> Server<'a> {
             "task": spawned.task,
             "queue": spawned.pumped,
             "backlog_unlinked": spawned.unlinked,
-            "todo_unlinked": spawned.unlinked,
         }))
     }
 
@@ -3561,8 +3531,7 @@ fn registration(args: &Value) -> Result<Registration> {
             .get("gate")
             .and_then(Value::as_str)
             .map(str::parse)
-            .transpose()?
-            .or_else(|| flag(args, "heavy").then_some(headwork_core::gate::GateClass::Cpu)),
+            .transpose()?,
     })
 }
 
