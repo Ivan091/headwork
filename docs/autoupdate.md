@@ -60,7 +60,8 @@ public doc linking a private item fails before the push; that added about 8 seco
 gate inside it must pass:
 
 1. **Gate and build**, a matrix of `windows-latest` (x86_64) and `macos-latest` (arm64): the toolchain from
-   `rust-toolchain.toml`, a cargo cache (`Swatinem/rust-cache`), `bash scripts/check.sh`, then `cargo build --release
+   `rust-toolchain.toml`, a cargo cache (`Swatinem/rust-cache`), `bash scripts/check.sh --quick` (fmt, clippy, line length,
+   scripts, migration notes; no tests, which every pull request already passed in `gate.yml`), then `cargo build --release
    --locked -p headwork` with `HEADWORK_VERSION` and `HEADWORK_COMMIT` in the environment. The gate runs on both
    systems, so the `cfg(unix)` code is checked too, which the Windows-only local gate never does. `check.sh` takes the
    comment checker from `NO_COMMENTS_CHECK`; the workflow fetches or vendors it, or that step is skipped in CI with a
