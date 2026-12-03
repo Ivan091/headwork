@@ -1281,8 +1281,8 @@ struct SpawnArgs {
     /// The review planned for the task, started at its first pull request or `done`: 0 none, 1 light, 2 standard, 3 strict.
     #[arg(long, value_name = "N", value_parser = clap::value_parser!(u8).range(0..=3))]
     review: Option<u8>,
-    /// Whether the worker merges its own pull request once the review passed and the gate is green: `ask` (the default) or
-    /// `auto` (needs `--review 1` or `2` and no `--allow-ask`).
+    /// Whether the worker merges its own pull request once the review passed and the gate is green: `ask` or
+    /// `auto` (needs `--review 1` or `2` and no `--allow-ask`); absent, the configured `[merge] default`, else `ask`.
     #[arg(long)]
     merge: Option<MergeMode>,
     /// Who chose `--close`, `--review` and `--merge`: `user` when the user's own words did, `judged` when the rules' table did.

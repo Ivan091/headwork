@@ -408,4 +408,34 @@ mod tests {
             MergeMode::Ask
         );
     }
+
+    #[test]
+    fn of_spawn_reads_the_default_by_project_and_kind() {
+        let fixture =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/config.toml");
+        let base = std::fs::read_to_string(fixture).unwrap();
+        let text = format!(
+            "[merge]
+default = \"auto\"
+[merge.kinds]
+video = \"ask\"
+{base}"
+        );
+        let config = Config::parse(&text, "test").unwrap();
+        let project = ProjectName::new("me-sim").unwrap();
+        let mode = |kind: &str, asks| {
+            MergeFacts::of_spawn(&config, &project, kind, asks).unnamed_mode(Some(Level::Standard))
+        };
+        assert_eq!(mode("code", false), MergeMode::Auto);
+        assert_eq!(mode("video", false), MergeMode::Ask);
+        assert_eq!(mode("code", true), MergeMode::Ask);
+        let unknown = ProjectName::new("nowhere").unwrap();
+        let facts = MergeFacts::of_spawn(&config, &unknown, "code", false);
+        assert_eq!(facts.unnamed_mode(None), MergeMode::Ask, "no review");
+        assert_eq!(
+            facts.unnamed_mode(Some(Level::Strict)),
+            MergeMode::Ask,
+            "level 3"
+        );
+    }
 }

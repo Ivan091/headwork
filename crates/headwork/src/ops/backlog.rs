@@ -1115,6 +1115,7 @@ pub(crate) fn planned_item_request(
         kind: DEFAULT_CHILD_KIND,
         model: None,
         in_main,
+        merge: None,
     };
     planned_request(
         store,
@@ -1274,8 +1275,6 @@ fn analyze_one(
         .project(&project)
         .is_some_and(|config| config.is_main_only(EXPLORE_KIND));
     let slug = free_slug(store, &project, &analysis_slug(id, &item.draft.text))?;
-    let merge = super::flags::MergeFacts::of_spawn(env.config, &project, EXPLORE_KIND, false)
-        .unnamed_mode(None);
     let request = TaskRequest {
         project,
         slug,
@@ -1287,7 +1286,7 @@ fn analyze_one(
         close: CloseMode::default_for(EXPLORE_KIND),
         review: None,
         decision: None,
-        merge,
+        merge: headwork_core::MergeMode::Ask,
     };
     let spawned = spawn_with_brief(
         store,

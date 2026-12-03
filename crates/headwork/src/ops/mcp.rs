@@ -262,7 +262,7 @@ const TOOLS: &[ToolDef] = &[
                     "merge": {
                         "type": "string",
                         "enum": ["ask", "auto"],
-                        "description": "ask (default): the user merges; auto: the worker merges when clean. Needs review 1-2, no allow_ask."
+                        "description": "ask: user merges; auto: worker merges when clean (needs review 1-2); else [merge] default"
                     },
                     "decided_by": {
                         "type": "string",
@@ -1168,7 +1168,7 @@ const TOOLS: &[ToolDef] = &[
                     "merge": {
                         "type": "string",
                         "enum": ["ask", "auto"],
-                        "description": "ask (default): the user merges; auto: the worker merges when clean. Needs review 1-2, no allow_ask."
+                        "description": "ask: user merges; auto: worker merges when clean (needs review 1-2); else [merge] default"
                     },
                     "decided_by": {
                         "type": "string",

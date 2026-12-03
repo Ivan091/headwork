@@ -413,14 +413,15 @@ pub struct MergeConfig {
 }
 
 impl MergeConfig {
-    /// The mode a spawn of `kind` in `project` gets when it names none: the project's kind entry, its `merge_default`,
-    /// this section's kind entry, then its `default`.
+    /// The mode a spawn of `kind` in `project` gets when it names none: the project's kind entry, this section's kind
+    /// entry, the project's `merge_default`, then this section's `default`. A kind entry, at either level, beats any
+    /// default, so a machine-wide exception such as `video = "ask"` holds in a project that defaults to `auto`.
     #[must_use]
     pub fn mode_for(&self, project: Option<&ProjectConfig>, kind: &str) -> MergeMode {
         project
             .and_then(|project| project.merge_kinds.get(kind).copied())
-            .or_else(|| project.and_then(|project| project.merge_default))
             .or_else(|| self.kinds.get(kind).copied())
+            .or_else(|| project.and_then(|project| project.merge_default))
             .unwrap_or(self.default)
     }
 }

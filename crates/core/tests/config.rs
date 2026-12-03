@@ -119,51 +119,87 @@ fn defaults_fill_a_minimal_config() {
 }
 
 #[test]
-fn the_merge_default_goes_from_the_most_specific_entry_out() {
-    use headwork_core::MergeMode;
+fn the_merge_default_goes_from_the_most_specific_kind_out() {
+    use headwork_core::MergeMode::{Ask, Auto};
     let base = fixture("config.toml");
     let none = Config::parse(&base, "fixture").unwrap();
     let me_sim = project("me-sim");
     assert_eq!(
         none.merge.mode_for(none.project(&me_sim), "video"),
-        MergeMode::Ask,
+        Ask,
         "ask when nothing is set"
     );
-    let text = format!(
+    let machine_text = format!(
         "[merge]
 default = \"auto\"
 [merge.kinds]
+video = \"ask\"
 scene = \"ask\"
 {base}"
     );
-    let machine = Config::parse(&text, "machine").unwrap();
+    let machine = Config::parse(&machine_text, "machine").unwrap();
     let mode = |kind| machine.merge.mode_for(machine.project(&me_sim), kind);
-    assert_eq!(mode("code"), MergeMode::Auto, "the machine default");
-    assert_eq!(mode("scene"), MergeMode::Ask, "the machine kind");
-    let text = text.replace(
+    assert_eq!(
+        (mode("code"), mode("video")),
+        (Auto, Ask),
+        "machine default, machine kind"
+    );
+    let project_text = machine_text.replace(
         "[project.me-sim]
 ",
         "[project.me-sim]
 merge_default = \"ask\"
-merge_kinds = { code = \"auto\" }
+merge_kinds = { scene = \"auto\" }
 ",
     );
-    let project_config = Config::parse(&text, "project").unwrap();
-    let mode = |kind| {
-        project_config
-            .merge
-            .mode_for(project_config.project(&me_sim), kind)
-    };
-    assert_eq!(mode("code"), MergeMode::Auto, "the project kind");
+    let config = Config::parse(&project_text, "project").unwrap();
+    let mode = |kind| config.merge.mode_for(config.project(&me_sim), kind);
     assert_eq!(
         mode("scene"),
-        MergeMode::Ask,
-        "the project default beats the machine kind"
+        Auto,
+        "the project kind beats the machine kind"
     );
     assert_eq!(
-        project_config.merge.mode_for(None, "code"),
-        MergeMode::Auto,
-        "no project"
+        mode("code"),
+        Ask,
+        "the project default beats the machine default"
+    );
+    assert_eq!(
+        mode("video"),
+        Ask,
+        "a machine kind beats the project default"
+    );
+    assert_eq!(
+        config.merge.mode_for(None, "code"),
+        Auto,
+        "no project: the machine default"
+    );
+}
+
+#[test]
+fn a_bad_merge_value_or_key_is_refused() {
+    let base = fixture("config.toml");
+    assert!(
+        Config::parse(
+            &format!(
+                "[merge]
+default = \"maybe\"
+{base}"
+            ),
+            "bad"
+        )
+        .is_err()
+    );
+    assert!(
+        Config::parse(
+            &format!(
+                "[merge]
+mode = \"auto\"
+{base}"
+            ),
+            "bad"
+        )
+        .is_err()
     );
 }
 
