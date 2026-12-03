@@ -305,7 +305,8 @@ pub struct MoveFacts<'a> {
     /// The name of the live task linked to it (any state but closed, dropped and failed).
     pub live_task: Option<&'a str>,
     /// Whether the acting worker's own task is the one linked to it; for headwork at a task's end, whether the ending task
-    /// is.
+    /// is; for a move [`MoveVia::Grill`], whether the acting worker's task made its analysis block (the block ended the
+    /// link, so the analyzer is no longer linked).
     pub linked_to_actor: bool,
     /// Whether it is a child of the acting explorer's epic.
     pub in_actor_epic: bool,
@@ -362,6 +363,9 @@ pub enum MoveVia {
     /// `backlog refine --apply` blocks an item in the backlog for a decision or an event because its own text says it
     /// waits (`docs/backlog.md`, section 20).
     Refine,
+    /// The analyzer carries out the user's recorded Park or Drop of its grill right after its own analysis block
+    /// (`analysis_finish`, `docs/backlog.md`, section 15, "The grill"): a later or a cancel.
+    Grill,
 }
 
 /// What kind of move the guard allowed.
@@ -683,6 +687,9 @@ fn decide(
         return Err(MoveRefusal::OutsideEpic);
     }
     let kind = Some(from.kind());
+    if facts.via == MoveVia::Grill {
+        return grill(from, to, actor, facts);
+    }
     match to {
         Target::Backlog => to_backlog(from, actor, facts),
         Target::InProgress if facts.via == MoveVia::Analyze => analyze(from, actor, facts)
@@ -774,6 +781,50 @@ fn to_backlog(
         | BacklogStatus::InProgress
         | BacklogStatus::Blocked(_) => Err(refuse()),
     }
+}
+
+/// The analyzer acts on the user's pick at its grill ([`MoveVia::Grill`]): from its own analysis block (a decision block
+/// whose newest move in is of kind `analysis`, made by the acting worker's task) with no live task, Park goes back to the
+/// backlog as a later and Drop is a cancel with a reason. Everything else is refused, and so is any other actor.
+fn grill(
+    from: &BacklogStatus,
+    to: &Target,
+    actor: BacklogActor,
+    facts: &MoveFacts<'_>,
+) -> Result<ItemMove, MoveRefusal> {
+    let refuse = || not_allowed(actor, Some(from.kind()), to);
+    let own_analysis_block = matches!(
+        from,
+        BacklogStatus::Blocked(Block {
+            reason: BlockReason::Decision,
+            ..
+        })
+    ) && facts.analysis_block
+        && facts.linked_to_actor;
+    if actor != BacklogActor::Worker || !own_analysis_block {
+        return Err(refuse());
+    }
+    let kind = match to {
+        Target::Backlog => MoveKind::Later,
+        Target::Cancelled if facts.reason.is_none_or(|reason| reason.trim().is_empty()) => {
+            return Err(MoveRefusal::ReasonRequired);
+        }
+        Target::Cancelled => MoveKind::Cancel,
+        Target::InProgress
+        | Target::Blocked { .. }
+        | Target::Unblock
+        | Target::Done
+        | Target::Unlink => return Err(refuse()),
+    };
+    if let Some(task) = facts.live_task {
+        return Err(MoveRefusal::TaskWorks(task.to_owned()));
+    }
+    let to = if kind == MoveKind::Later {
+        BacklogStatus::Backlog
+    } else {
+        BacklogStatus::Cancelled
+    };
+    Ok(moved(Some(from.kind()), to, kind))
 }
 
 /// The one move an explorer makes on its epic itself: in progress to done once no child is open (`plan_finish`). The link

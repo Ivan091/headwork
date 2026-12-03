@@ -321,7 +321,8 @@ the MCP tool `item_show` and the dashboard route `GET /api/items/<id>`. `docs/ba
 
 Outputs on a ticket (`item_outputs` and `output_exports`, both in migration 0040; `crates/store/src/outputs.rs`,
 `ops/outputs.rs`, `core::backlog::OutputKind`): immutable rows, a new version supersedes the current one of the same item,
-kind and path (or title). `analysis_finish` stores the plan file as a `plan` output, an exploration's `done` stores its
+kind and path (or title); a `decision` never supersedes, except the analyzer's grill answers
+(`ANSWERS_OUTPUT_TITLE`, rewritten by the `AskUserQuestion` hook). `analysis_finish` stores the plan file as a `plan` output, an exploration's `done` stores its
 `Writes:` file as a `report` output and exports it back, and `item_output_add`, `item_output_list` and
 `headwork backlog output add|list` reach them. A `preview` or `render` records the size, SHA-256 and media type of its file
 in `meta` when it is added and is marked `missing` by the readers when the file is gone (`ops::outputs::file_facts`,

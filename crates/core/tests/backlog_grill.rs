@@ -1,0 +1,251 @@
+//! The analyzer's grill (`docs/backlog.md`, section 15, "The grill"): the pick a `Go` option names and the guard rows of
+//! the analyzer's Park and Drop.
+
+use headwork_core::backlog::{
+    BacklogActor as A, BacklogStatus, Block, BlockReason as R, DateEffect, GRILL_HEADER, GrillPick,
+    LinkEffect, MoveFacts, MoveKind, MoveRefusal, MoveVia, ReturnTo, Target, transition,
+};
+use proptest::prelude::*;
+
+const GRILL: MoveFacts<'static> = MoveFacts {
+    live_task: None,
+    linked_to_actor: true,
+    in_actor_epic: false,
+    is_actor_epic: false,
+    open_children: 0,
+    is_epic: false,
+    has_project: true,
+    links_another_task: false,
+    open_dependencies: 0,
+    cancelled_dependencies: 0,
+    reason: None,
+    via: MoveVia::Grill,
+    analyzed: true,
+    analysis_block: true,
+};
+
+const DROPPED: MoveFacts<'static> = MoveFacts {
+    reason: Some("dropped at the grill"),
+    ..GRILL
+};
+
+fn review() -> BacklogStatus {
+    BacklogStatus::Blocked(Block {
+        reason: R::Decision,
+        note: Some("analysis ready: single, park".to_owned()),
+        before: ReturnTo::InProgress,
+    })
+}
+
+#[test]
+fn a_pick_is_the_first_word_of_its_label() {
+    let table: &[(&str, Option<GrillPick>)] = &[
+        ("Go", Some(GrillPick::Go)),
+        ("Go (Recommended)", Some(GrillPick::Go)),
+        ("go", Some(GrillPick::Go)),
+        ("  PARK it for later", Some(GrillPick::Park)),
+        ("Park", Some(GrillPick::Park)),
+        ("Drop", Some(GrillPick::Drop)),
+        ("drop: not worth it", Some(GrillPick::Drop)),
+        ("Going", None),
+        ("Let's go", None),
+        ("", None),
+        ("(Recommended)", None),
+    ];
+    for (label, want) in table {
+        assert_eq!(GrillPick::from_label(label), *want, "{label:?}");
+    }
+    assert_eq!(GRILL_HEADER, "Go");
+}
+
+#[test]
+fn a_pick_has_its_word_both_ways() {
+    for pick in GrillPick::ALL {
+        assert_eq!(pick.as_str().parse::<GrillPick>(), Ok(pick));
+        assert_eq!(pick.to_string(), pick.as_str());
+        assert_eq!(
+            serde_json::to_value(pick).ok(),
+            Some(serde_json::json!(pick.as_str()))
+        );
+    }
+    assert!("Go".parse::<GrillPick>().is_err());
+    assert_eq!(
+        serde_json::to_value(MoveVia::Grill).ok(),
+        Some(serde_json::json!("grill"))
+    );
+}
+
+#[test]
+fn the_analyzer_parks_or_drops_its_own_analysis_block() {
+    let park = transition(Some(&review()), &Target::Backlog, A::Worker, &GRILL);
+    assert_eq!(
+        park.as_ref()
+            .map(|step| (step.to.clone(), step.kind, step.link, step.dates)),
+        Ok((
+            BacklogStatus::Backlog,
+            MoveKind::Later,
+            LinkEffect::Clear,
+            DateEffect::Keep
+        ))
+    );
+    let drop = transition(Some(&review()), &Target::Cancelled, A::Worker, &DROPPED);
+    assert_eq!(
+        drop.as_ref()
+            .map(|step| (step.to.clone(), step.kind, step.link, step.dates)),
+        Ok((
+            BacklogStatus::Cancelled,
+            MoveKind::Cancel,
+            LinkEffect::Clear,
+            DateEffect::Stamp
+        ))
+    );
+}
+
+#[test]
+fn every_other_grill_move_is_refused() {
+    let not_mine = MoveFacts {
+        linked_to_actor: false,
+        ..DROPPED
+    };
+    let no_analysis = MoveFacts {
+        analysis_block: false,
+        ..DROPPED
+    };
+    let live = MoveFacts {
+        live_task: Some("t"),
+        ..DROPPED
+    };
+    let blank = MoveFacts {
+        reason: Some("  "),
+        ..GRILL
+    };
+    let event = BacklogStatus::Blocked(Block {
+        reason: R::Event,
+        note: None,
+        before: ReturnTo::InProgress,
+    });
+    let cases: Vec<(BacklogStatus, Target, A, MoveFacts<'static>)> = vec![
+        (review(), Target::Backlog, A::Worker, not_mine),
+        (review(), Target::Cancelled, A::Worker, not_mine),
+        (review(), Target::Backlog, A::Worker, no_analysis),
+        (review(), Target::Cancelled, A::Worker, no_analysis),
+        (review(), Target::Backlog, A::Worker, live),
+        (review(), Target::Cancelled, A::Worker, live),
+        (review(), Target::Cancelled, A::Worker, GRILL),
+        (review(), Target::Cancelled, A::Worker, blank),
+        (review(), Target::Done, A::Worker, DROPPED),
+        (review(), Target::Unblock, A::Worker, DROPPED),
+        (review(), Target::InProgress, A::Worker, DROPPED),
+        (event, Target::Backlog, A::Worker, DROPPED),
+        (
+            BacklogStatus::InProgress,
+            Target::Backlog,
+            A::Worker,
+            DROPPED,
+        ),
+        (
+            BacklogStatus::InProgress,
+            Target::Cancelled,
+            A::Worker,
+            DROPPED,
+        ),
+        (
+            BacklogStatus::Backlog,
+            Target::Cancelled,
+            A::Worker,
+            DROPPED,
+        ),
+        (BacklogStatus::Done, Target::Cancelled, A::Worker, DROPPED),
+        (review(), Target::Backlog, A::User, DROPPED),
+        (review(), Target::Cancelled, A::User, DROPPED),
+        (review(), Target::Backlog, A::Orchestrator, DROPPED),
+        (review(), Target::Cancelled, A::Orchestrator, DROPPED),
+        (review(), Target::Backlog, A::Headwork, DROPPED),
+        (review(), Target::Cancelled, A::Explorer, DROPPED),
+    ];
+    for (from, to, actor, facts) in cases {
+        let found = transition(Some(&from), &to, actor, &facts);
+        assert!(
+            found.is_err(),
+            "{from:?} -> {to:?} by {actor} with {facts:?}: {found:?}"
+        );
+    }
+    assert_eq!(
+        transition(Some(&review()), &Target::Backlog, A::Worker, &not_mine),
+        Err(MoveRefusal::NotLinked)
+    );
+    assert_eq!(
+        transition(Some(&review()), &Target::Backlog, A::Worker, &live),
+        Err(MoveRefusal::TaskWorks("t".to_owned()))
+    );
+    assert_eq!(
+        transition(Some(&review()), &Target::Cancelled, A::Worker, &GRILL),
+        Err(MoveRefusal::ReasonRequired)
+    );
+}
+
+#[test]
+fn without_the_grill_the_analyzer_never_parks_or_drops() {
+    for via in [MoveVia::Plain, MoveVia::Analysis, MoveVia::Spawn] {
+        let facts = MoveFacts { via, ..DROPPED };
+        for to in [Target::Backlog, Target::Cancelled] {
+            assert!(
+                transition(Some(&review()), &to, A::Worker, &facts).is_err(),
+                "{via:?} {to:?}"
+            );
+        }
+    }
+}
+
+fn any_actor() -> impl Strategy<Value = A> {
+    prop_oneof![
+        Just(A::User),
+        Just(A::Orchestrator),
+        Just(A::Explorer),
+        Just(A::Worker),
+        Just(A::Headwork),
+    ]
+}
+
+fn any_target() -> impl Strategy<Value = Target> {
+    prop_oneof![
+        Just(Target::Backlog),
+        Just(Target::InProgress),
+        Just(Target::Unblock),
+        Just(Target::Done),
+        Just(Target::Cancelled),
+        Just(Target::Unlink),
+        Just(Target::Blocked {
+            reason: R::Decision,
+            note: None
+        }),
+    ]
+}
+
+proptest! {
+    #[test]
+    fn a_grill_move_is_only_the_analyzer_s_later_or_cancel_of_its_own_analysis_block(
+        actor in any_actor(),
+        to in any_target(),
+        linked in any::<bool>(),
+        block in any::<bool>(),
+        live in any::<bool>(),
+        reason in any::<bool>(),
+        from_review in any::<bool>(),
+    ) {
+        let facts = MoveFacts {
+            linked_to_actor: linked,
+            analysis_block: block,
+            live_task: live.then_some("t"),
+            reason: reason.then_some("dropped at the grill"),
+            ..GRILL
+        };
+        let from = if from_review { review() } else { BacklogStatus::InProgress };
+        if let Ok(step) = transition(Some(&from), &to, actor, &facts) {
+            prop_assert_eq!(actor, A::Worker);
+            prop_assert!(linked && block && !live && from_review);
+            prop_assert!(matches!(step.kind, MoveKind::Later | MoveKind::Cancel), "{:?}", step.kind);
+            prop_assert!(step.kind != MoveKind::Cancel || reason);
+        }
+    }
+}

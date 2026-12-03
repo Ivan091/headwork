@@ -345,9 +345,26 @@ fn output_by_id(conn: &Connection, id: i64) -> Result<ItemOutput, StoreError> {
         .ok_or(StoreError::UnknownOutput(id))
 }
 
-/// Whether outputs of `kind` without a path replace an earlier one of the same title: logs of what happened never do.
-const fn supersedes_by_title(kind: OutputKind) -> bool {
-    !matches!(kind, OutputKind::Decision | OutputKind::ReviewSummary)
+/// The title of the `decision` output that holds every answer of an analyzer's grill.
+///
+/// The hook rewrites it after each answered ask, so a newer one replaces the older one of the same item
+/// (`docs/backlog.md`, section 15, "The grill").
+pub const ANSWERS_OUTPUT_TITLE: &str = "The user's answers";
+
+/// Whether outputs of `kind` titled `title` without a path replace an earlier one of the same title: logs of what happened
+/// never do, except the grill's answers ([`ANSWERS_OUTPUT_TITLE`]), which grow with each ask.
+fn supersedes_by_title(kind: OutputKind, title: &str) -> bool {
+    match kind {
+        OutputKind::Decision => title == ANSWERS_OUTPUT_TITLE,
+        OutputKind::ReviewSummary => false,
+        OutputKind::Report
+        | OutputKind::Plan
+        | OutputKind::Preview
+        | OutputKind::Render
+        | OutputKind::Note
+        | OutputKind::PrSummary
+        | OutputKind::Link => true,
+    }
 }
 
 pub(crate) fn add_output_in(
@@ -377,7 +394,7 @@ pub(crate) fn add_output_in(
             params![new.item_id, new.kind.as_str(), path],
             |row| row.get(0),
         )?,
-        None if !supersedes_by_title(new.kind) => None,
+        None if !supersedes_by_title(new.kind, title) => None,
         None => tx.query_row(
             "SELECT max(id) FROM item_outputs
              WHERE item_id = ?1 AND kind = ?2 AND path IS NULL AND title = ?3 AND superseded_by IS NULL",

@@ -619,6 +619,7 @@ fn any_via() -> impl Strategy<Value = MoveVia> {
         Just(MoveVia::Spawn),
         Just(MoveVia::Analyze),
         Just(MoveVia::Analysis),
+        Just(MoveVia::Grill),
     ]
 }
 

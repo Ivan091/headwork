@@ -568,6 +568,12 @@
       });
       box.append(section("Children", list));
     }
+    const grilled = plan && plan.answers ? plan.answers : [];
+    if (grilled.length) {
+      const list = make("div");
+      grilled.forEach((answer, index) => list.append(make("div", "tk-ref", index + 1 + ". " + answer)));
+      box.append(section("Answers", list));
+    }
     const typed = answers.get(data.id) || { list: [], note: "" };
     answers.set(data.id, typed);
     const questions = plan ? plan.questions : [];

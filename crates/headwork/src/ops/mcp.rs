@@ -880,10 +880,10 @@ const TOOLS: &[ToolDef] = &[
     ToolDef {
         name: "analysis_finish",
         description: concat!(
-            "Finish your analysis: writes `## Summary`, `## Verdict`, `## Estimate` and `## Questions` into the plan file ",
-            "(your own sections stay) and blocks the item for the user's review (\"analysis ready\"). Verdict `single` needs ",
-            "`analysis_brief` first, `epic` needs `analysis_split` and children, `reject` always fits. Then commit and push ",
-            "the plan file, send it with SendUserFile, and call `done`.",
+            "Finish your analysis after the grill (your questions, then one ask headed `Go`: Go / Park / Drop): writes the ",
+            "fixed headings and the user's answers into the plan file (your own sections stay), blocks the item for review, ",
+            "then Park moves it to the backlog and Drop cancels it. Verdict `single` needs `analysis_brief` first, `epic` ",
+            "needs `analysis_split` and children, `reject` always fits.",
         ),
         roles: WORKER,
         schema: || {
@@ -896,7 +896,7 @@ const TOOLS: &[ToolDef] = &[
                         "type": "array",
                         "items": { "type": "string" },
                         "maxItems": 5,
-                        "description": "At most 5 questions the user must answer before the work starts.",
+                        "description": "Questions left open for later; normally none after the grill.",
                     },
                 }),
                 &["summary", "verdict", "estimate"],

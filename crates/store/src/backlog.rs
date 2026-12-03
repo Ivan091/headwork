@@ -585,7 +585,7 @@ fn facts<'a>(
     item: &'a BacklogItem,
     request: &BacklogMove<'a>,
     waiting: &WaitingDependencies,
-    (open_children, analyzed, analysis_block): (usize, bool, bool),
+    (open_children, analyzed, analysis_block, block_by_actor): (usize, bool, bool, bool),
 ) -> MoveFacts<'a> {
     let live_task = item
         .task
@@ -594,9 +594,13 @@ fn facts<'a>(
         .map(|task| task.name.as_str());
     MoveFacts {
         live_task,
-        linked_to_actor: request
-            .actor_task
-            .is_some_and(|own| item.task.as_ref().is_some_and(|task| task.id == own.0)),
+        linked_to_actor: if request.via == MoveVia::Grill {
+            block_by_actor
+        } else {
+            request
+                .actor_task
+                .is_some_and(|own| item.task.as_ref().is_some_and(|task| task.id == own.0))
+        },
         in_actor_epic: request
             .actor_epic
             .is_some_and(|epic| item.parent == Some(epic)),
@@ -672,8 +676,32 @@ pub(crate) fn analysis_block(conn: &Connection, item: &BacklogItem) -> Result<bo
     Ok(kind.as_deref() == Some(kind_word(MoveKind::Analysis).as_str()))
 }
 
+/// Whether the newest `backlog-moved` event into the block of `item` names `task`: the task whose analysis block it is,
+/// which the block no longer links. False when the item is not blocked or no task is given.
+fn block_made_by(
+    conn: &Connection,
+    item: &BacklogItem,
+    task: Option<TaskId>,
+) -> Result<bool, StoreError> {
+    let Some(task) = task else {
+        return Ok(false);
+    };
+    if item.draft.status.block().is_none() {
+        return Ok(false);
+    }
+    let Some(event) = crate::epics::latest_block_event(conn, item.id)? else {
+        return Ok(false);
+    };
+    let named: Option<i64> = conn.query_row(
+        "SELECT json_extract(data, '$.task') FROM events WHERE id = ?1",
+        params![event],
+        |row| row.get(0),
+    )?;
+    Ok(named == Some(task.0))
+}
+
 /// The word a `backlog-moved` event's `kind` holds for `kind`.
-fn kind_word(kind: MoveKind) -> String {
+pub(crate) fn kind_word(kind: MoveKind) -> String {
     serde_json::to_value(kind)
         .ok()
         .and_then(|value| value.as_str().map(str::to_owned))
@@ -696,6 +724,8 @@ pub(crate) fn check(
     };
     let analyzed = item_analyzed(conn, item)?;
     let in_analysis_block = analysis_block(conn, item)?;
+    let block_by_actor =
+        request.via == MoveVia::Grill && block_made_by(conn, item, request.actor_task)?;
     let step = transition(
         Some(&item.draft.status),
         &request.target,
@@ -704,7 +734,7 @@ pub(crate) fn check(
             item,
             request,
             &waiting,
-            (children, analyzed, in_analysis_block),
+            (children, analyzed, in_analysis_block, block_by_actor),
         ),
     )
     .map_err(|refusal| {
@@ -1622,6 +1652,30 @@ impl Store {
         let item = write_move(&tx, &before, &step, request)?;
         tx.commit()?;
         Ok(item)
+    }
+
+    /// Moves item `id` through `requests` in order, each through the guard, in one transaction: nothing moves when one is
+    /// refused. Returns the item after each move.
+    ///
+    /// # Errors
+    ///
+    /// As [`Store::move_backlog_item`].
+    pub fn move_backlog_item_steps(
+        &mut self,
+        id: i64,
+        requests: &[BacklogMove<'_>],
+    ) -> Result<Vec<BacklogItem>, StoreError> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let mut moved = Vec::with_capacity(requests.len());
+        for request in requests {
+            let before = load(&tx, id)?;
+            let step = check(&tx, &before, request)?;
+            moved.push(write_move(&tx, &before, &step, request)?);
+        }
+        tx.commit()?;
+        Ok(moved)
     }
 
     /// Finishes epic `epic` for its explorer (`request`, a move to done by the explorer with `actor_task`), and in the same
