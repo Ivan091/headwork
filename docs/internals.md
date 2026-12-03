@@ -65,7 +65,9 @@ under `[hooks] brief_writable` the files its brief lists on a `Writes:` line; in
 `rm`, `commit`, `push` (no force) and `pull` those paths only, whatever the branch.
 A worktree removal that failed transiently (a file lock) backs off 1, 2, 4, 8 and 16
 minutes (`core/src/removal.rs`, counts in `worktrees`, migration 0024); any other refusal, and the sixth transient
-failure, make the tick ask keep or delete, and nothing is retried until it is answered (the answer clears the counts);
+failure, make the tick decide keep or delete itself, never asking (`docs/decisions/2026-12-03-tick-decides-worktree-keep-delete.md`): a branch the
+main checkout or its upstream contains, with nothing uncommitted, is deleted; any other worktree is tagged `backup/<slug>`, kept (`worktree-kept`) and raised as
+a finding; an ask an older build left is still carried out when answered;
 `close --force` and a user's `headwork clean` try at once (`RemovalMode::Now`), and a close still backing off skips
 its transition (`docs/decisions/2026-11-25-worktree-removal-backoff.md`).
 The `ask-push` rule counts a `PushNotification` recorded at `PreToolUse` (event `tool-pre`) only for a short grace

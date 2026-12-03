@@ -191,6 +191,45 @@ impl Worktrees {
         self.succeeds(&["rev-parse", "--verify", "--quiet", &reference])
     }
 
+    /// Tags `revision` as `name` so work a kept worktree holds stays reachable. A tag of that name on another commit is
+    /// never moved: the new one gets the first seven characters of the commit appended. Returns the tag it made or
+    /// found.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`WorktreeError`] when git cannot run or refuses the tag.
+    pub fn backup_tag(&self, name: &str, revision: &str) -> Result<String, WorktreeError> {
+        let commit = self.output(
+            Command::new("git").args(["rev-parse", "--verify", &format!("{revision}^{{commit}}")]),
+            "git rev-parse",
+        )?;
+        let commit = commit.trim();
+        let existing = self.output(
+            Command::new("git").args([
+                "rev-parse",
+                "--verify",
+                "--quiet",
+                &format!("refs/tags/{name}^{{commit}}"),
+            ]),
+            "git rev-parse tag",
+        );
+        let tag = match existing {
+            Ok(found) if found.trim() == commit => return Ok(name.to_owned()),
+            Ok(_) => format!("{name}-{}", commit.chars().take(7).collect::<String>()),
+            Err(_) => name.to_owned(),
+        };
+        if self.succeeds(&[
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            &format!("refs/tags/{tag}"),
+        ])? {
+            return Ok(tag);
+        }
+        self.git(&["tag", &tag, commit])?;
+        Ok(tag)
+    }
+
     fn branch_is_empty(&self, branch: &str) -> Result<bool, WorktreeError> {
         self.contains(branch)
     }
