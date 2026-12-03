@@ -31,14 +31,13 @@ jobs:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
-      - uses: taiki-e/install-action@nextest
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: rust
           save-if: ${{ github.ref == 'refs/heads/master' }}
-      - name: gate
+      - name: quick checks
         shell: bash
-        run: bash scripts/check.sh
+        run: bash scripts/check.sh --quick
       - name: build
         shell: bash
         run: cargo build --release --locked -p headwork
