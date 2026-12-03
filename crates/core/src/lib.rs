@@ -25,6 +25,7 @@ pub mod platform;
 pub mod process;
 pub mod reap;
 pub mod removal;
+pub mod restart;
 pub mod review;
 pub mod slots;
 pub mod stuck;

@@ -11,6 +11,7 @@ use headwork::ops::install::InstallReport;
 use headwork::ops::park::{OrchestratorEnd, ParkReport, RecapSource};
 use headwork::ops::reap::{Outcome as ReapOutcome, ReapReport};
 use headwork::ops::reload::{self, Freshness, SessionBuild};
+use headwork::ops::restart::RestartReport;
 use headwork::ops::resume::{ResumeReport, TaskOutcome};
 use headwork::ops::schedule::{Change, ScheduleReport};
 use headwork::ops::shadow::ShadowReport;
@@ -648,6 +649,44 @@ pub(crate) fn orchestrator_end(end: &OrchestratorEnd) -> String {
         OrchestratorEnd::Detached { pid } => format!("closing once the park exits (pid {pid})"),
         OrchestratorEnd::Failed { problem } => format!("not closed: {problem}"),
     }
+}
+
+/// What a restart did.
+#[must_use]
+pub(crate) fn restarted(report: &RestartReport) -> String {
+    let mut text = parked(&report.park);
+    for item in &report.stopped {
+        let state = if item.gone {
+            "ended"
+        } else {
+            "still running after the kill"
+        };
+        let _ = writeln!(
+            text,
+            "  {} {}: {state}",
+            item.daemon.kind.word(),
+            item.daemon.pid
+        );
+    }
+    if report.scheduler_run_ended {
+        text.push_str("  the running scheduled tick was ended\n");
+    }
+    for holder in &report.holders {
+        let _ = writeln!(
+            text,
+            "  {} holds {} (task {}), pid {}; left running",
+            holder.image, holder.folder, holder.task, holder.pid
+        );
+    }
+    if report.tick_started {
+        text.push_str("  the scheduled tick was started again\n");
+    }
+    match &report.resume {
+        Some(resumed_report) => text.push_str(&resumed(resumed_report)),
+        None => text
+            .push_str("not resumed: the park was not safe; fix it, then run `headwork resume`\n"),
+    }
+    text
 }
 
 /// What a resume did.

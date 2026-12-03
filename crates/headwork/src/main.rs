@@ -32,7 +32,9 @@ use headwork::ops::prs::refresh_dependencies;
 use headwork::ops::reap::{ReapOptions, reap as reap_processes};
 use headwork::ops::relay::Relay;
 use headwork::ops::reload;
+use headwork::ops::restart::RestartOptions;
 use headwork::ops::resume::{self, ResumeOptions, TaskOutcome, resume};
+use headwork::ops::schedule::Schtasks;
 use headwork::ops::shadow::shadow_report;
 use headwork::ops::spawn::{Outcome, Pumped, SpawnRequest, pump};
 use headwork::ops::tick::{TickEnv, tick};
@@ -190,6 +192,25 @@ enum Command {
         /// Internal: the park process the closer waits for.
         #[arg(long, hide = true)]
         after: Option<u32>,
+        /// The headwork home.
+        #[arg(long)]
+        home: Option<PathBuf>,
+        /// Print JSON instead of text.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Restart headwork in full: park every session and job, stop the tick and dashboard processes, name what holds a
+    /// task folder, start the tick again and resume what was parked.
+    Restart {
+        /// Seconds the park waits for recaps and checkpoints before forcing what is left.
+        #[arg(long, default_value_t = 300)]
+        deadline: u64,
+        /// Seconds the resume waits for the terminal host to answer.
+        #[arg(long, default_value_t = 120)]
+        wait: u64,
+        /// Run in this process even inside a terminal pane, which the restart then closes under itself.
+        #[arg(long, hide = true)]
+        here: bool,
         /// The headwork home.
         #[arg(long)]
         home: Option<PathBuf>,
@@ -1529,6 +1550,13 @@ fn run(cli: Cli, out: &mut impl Write) -> Result<ExitCode> {
             }
             return park_command(&home, deadline, keep_orchestrator, json, out);
         }
+        Command::Restart {
+            deadline,
+            wait,
+            here,
+            home,
+            json,
+        } => return restart_command(&Home::at(home)?, (deadline, wait), here, json, out),
         Command::Resume {
             logon,
             wait,
@@ -1673,6 +1701,7 @@ fn run(cli: Cli, out: &mut impl Write) -> Result<ExitCode> {
         }
         Command::Launch { .. }
         | Command::Park { .. }
+        | Command::Restart { .. }
         | Command::Resume { .. }
         | Command::Finish { .. }
         | Command::SelfExit { .. }
@@ -1761,6 +1790,66 @@ fn park_command(
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE
+    })
+}
+
+fn restart_command(
+    home: &Home,
+    (deadline, wait): (u64, u64),
+    here: bool,
+    json: bool,
+    out: &mut impl Write,
+) -> Result<ExitCode> {
+    let own_surface = resume::SURFACE_VARS
+        .iter()
+        .any(|var| std::env::var(var).is_ok_and(|value| !value.is_empty()));
+    if own_surface && !here {
+        let exe = std::env::current_exe().context("finding the headwork program")?;
+        let mut process = std::process::Command::new(exe);
+        process
+            .args(["restart", "--here", "--deadline", &deadline.to_string()])
+            .args(["--wait", &wait.to_string(), "--json", "--home"])
+            .arg(home.root())
+            .current_dir(home.root());
+        for var in resume::SURFACE_VARS {
+            process.env_remove(var);
+        }
+        let log = std::fs::File::create(home.root().join("restart.log"))
+            .context("creating restart.log")?;
+        let (pid, _) = headwork_adapters::proc::spawn_detached_to(
+            &mut process,
+            log.try_clone()?.into(),
+            log.into(),
+        )?;
+        writeln!(
+            out,
+            "restart goes on detached (pid {pid}) because it closes this pane too; its report is in {}",
+            home.root().join("restart.log").display()
+        )?;
+        return Ok(ExitCode::SUCCESS);
+    }
+    let options = RestartOptions {
+        deadline: std::time::Duration::from_secs(deadline),
+        wait_for_host: std::time::Duration::from_secs(wait),
+    };
+    let report = standalone(home, Actor::User, |store, env| {
+        headwork::ops::restart::restart(store, env, &Gh::default(), &Schtasks, &options)
+    })?;
+    if json {
+        json_out(out, &report)?;
+    } else {
+        out.write_all(render::restarted(&report).as_bytes())?;
+    }
+    let failed = report.resume.as_ref().is_none_or(|resumed| {
+        resumed
+            .tasks
+            .iter()
+            .any(|task| matches!(task.outcome, TaskOutcome::Failed { .. }))
+    });
+    Ok(if failed {
+        ExitCode::FAILURE
+    } else {
+        ExitCode::SUCCESS
     })
 }
 

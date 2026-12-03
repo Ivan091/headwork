@@ -70,6 +70,7 @@ cargo run -p headwork -- backlog refine [--apply] [--json]   # open items that n
 cargo run -p headwork -- backlog import [--file P] [--dry-run] | export [--file P]   # backlog.md into the store (never deletes) and back out (backs up a hand-edited file)
 cargo run -p headwork -- digest [--json]   # "Needs you": asks, backlog items due, migration notes, waiting pull requests, old findings (docs/backlog.md, section 8)
 cargo run -p headwork -- park [--deadline S] [--keep-orchestrator]   # recaps, jobs stopped at checkpoints, panes closed, the orchestrator last: safe to restart
+cargo run -p headwork -- restart [--deadline S] [--wait S]   # park, end the tick and dash processes, name what holds a task folder, start the tick, resume (docs/operations.md)
 cargo run -p headwork -- resume [--logon] [--wait S]   # after the restart: panes back with their recaps, jobs restarted
 cargo run -p headwork -- gate run cpu|gpu -- <cmd...>   # wait for a machine-wide slot, run the command holding it, exit with its code
 cargo run -p headwork -- gate status [--json]   # each gate class: count, holders (task, command, age, stale), waiters

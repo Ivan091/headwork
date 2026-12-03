@@ -127,6 +127,20 @@ and opens a new session under headwork from the mechanical recap. A `headwork re
 orchestrator running it through Bash) goes on as a detached process. See `docs/decisions.md` (2026-11-14, the root
 parks and resumes; 2026-11-21, an orchestrator running outside headwork) and `docs/decisions/2026-11-27-park-closes-orchestrator.md`.
 
+## Restart in one command
+
+`headwork restart [--deadline 300] [--wait 120]` is park, stop, resume in one run. It parks every session and job
+(the orchestrator last, from its recap), ends the `headwork tick` and `headwork dash` processes (never itself or its
+ancestors; MCP servers and launchers went with the park) and a running scheduled tick (`schtasks /End`), so no
+`headwork.exe` and no tick lock stays held, names what still holds a parked task's folder, starts the tick again
+(`schtasks /Run`; the macOS launch agent comes back on its own interval) and resumes what was parked. Started in a
+terminal pane it goes on detached, because the park closes that pane; its JSON report is `<home>/restart.log`.
+
+A park that is not safe stops the restart before anything is ended: the machine stays parked, the report says what
+failed, and `headwork resume` undoes it. A program found holding a task folder (os error 32 on a worktree removal) is
+reported with its pid, image and the folder, and left running: it runs in the folder or has it in its command line
+(`headwork_core::restart::holders`). Events: `restart-stopped`, `restart-stopped-processes`.
+
 ## Waiting in the background
 
 A lead that ends its turn while it waits for CI, a merge, a review or a job is not woken by anything. `headwork wait`

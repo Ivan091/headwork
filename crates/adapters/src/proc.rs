@@ -251,6 +251,32 @@ pub fn snapshot() -> (Vec<headwork_core::reap::Proc>, bool) {
     (procs, shells.is_some())
 }
 
+/// Every running process with its arguments and working folder, as `headwork restart` judges them.
+#[must_use]
+pub fn seen_snapshot() -> Vec<headwork_core::restart::Seen> {
+    use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
+    let mut system = System::new();
+    let kind = ProcessRefreshKind::nothing()
+        .with_cmd(UpdateKind::Always)
+        .with_cwd(UpdateKind::Always);
+    system.refresh_processes_specifics(ProcessesToUpdate::All, true, kind);
+    system
+        .processes()
+        .values()
+        .map(|process| headwork_core::restart::Seen {
+            pid: process.pid().as_u32(),
+            parent: process.parent().map(sysinfo::Pid::as_u32),
+            image: process.name().to_string_lossy().into_owned(),
+            args: process
+                .cmd()
+                .iter()
+                .map(|arg| arg.to_string_lossy().into_owned())
+                .collect(),
+            cwd: process.cwd().map(|cwd| cwd.to_string_lossy().into_owned()),
+        })
+        .collect()
+}
+
 /// Where Git Bash's `ps` may be when it is not on `PATH`, as for a scheduled task.
 const GIT_BASH_PS: [&str; 3] = [
     "ps",
