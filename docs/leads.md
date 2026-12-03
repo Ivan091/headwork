@@ -124,7 +124,7 @@ recorded pull request and has sent a message to some session, whose newest revie
 planned), with no waiting ask, running job, live part or open review,
 and no `keep` flag, closes with `done` (or the tick's merged-grace close) without a `Close` ask, logs `auto-closed`, and
 the digest says `merged for you <task>: <pull requests> - <outcome>` for a day. Any other lead is refused with `lead-close-unasked`
-and asks as with `confirm`; a `Close` ask the user answered "Keep it open" is logged as `close-kept` and also makes the task unclean until a go. A planned review whose flow failed to load never ran, so that task is unclean too. `ask_before_close = false` turns the whole gate, auto-close included, off. The user switches a lead's mode by typing `silent`, `confirm` or `auto` in its tab. Its rules carry "Close when clean" in place of "Ask before you close". `silent` never asks.
+and asks as with `confirm`; a `Close` ask the user answered "Keep it open" is logged as `close-kept` and also makes the task unclean until a go. A planned review whose flow failed to load leaves that task unclean; a planned review that never started on a merged task does not. `ask_before_close = false` turns the whole gate, auto-close included, off. The user switches a lead's mode by typing `silent`, `confirm` or `auto` in its tab. Its rules carry "Close when clean" in place of "Ask before you close". `silent` never asks.
 A merged task still open after `[watch] merged_idle_min` (60) minutes raises the standing finding `merged-idle`, which names
 why the close did not run and shows in the digest at once.
 A task of kind `silent` (`spawn --kind silent`, or `kind` in the `spawn` tool) never asks, whatever the setting says:
