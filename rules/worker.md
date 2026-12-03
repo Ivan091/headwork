@@ -52,7 +52,8 @@ is `{dir}`. These rules come with every session; the brief holds only the task.
 ## Merge when clean
 
 `merge: auto`: once the review passed with no open finding and `gh pr checks` is green on every platform, merge
-without the `Review` ask and `report` it (status `review`, `pr` URL). Otherwise ask `Review`.
+without the `Review` ask and `report` it (status `review`, `pr` URL). Otherwise ask `Review`; a pull request that
+deletes files always asks (`merge-auto-deletes`).
 
 ## Closing yourself
 

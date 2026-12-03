@@ -90,12 +90,18 @@ const DEPRECATED_TOOL_NAMES: &[(&str, &str)] = &[
 /// The worker tools only a lead's session sees and may call.
 const LEAD_TOOLS: &[&str] = &["part_spawn", "part_drop", "review_start", "review_resolve"];
 
-/// The orchestrator tools an explorer (a task of kind `explore`, not a part) also sees and may call.
+/// The `merge` parameter of `spawn` and `part_spawn`.
+const SPAWN_MERGE_HELP: &str = concat!(
+    "ask: user merges; auto: worker merges when clean (needs a review, no allow_ask; at level 3 also ",
+    "merge-auto-deletes enforced and deliver = pr); else ask"
+);
+
 const TITLE_HELP: &str = concat!(
     "A short title, at most 70 characters, for a card and a list; `text` stays the description. ",
     "Set it: absent, it is cut from the first clause of the text.",
 );
 
+/// The orchestrator tools an explorer (a task of kind `explore`, not a part) also sees and may call.
 const EXPLORER_TOOLS: &[&str] = &["backlog_list", "backlog_add"];
 
 /// The worker tools only an epic explorer (an explorer linked to an epic, `docs/backlog.md`, section 12) sees and may call.
@@ -111,8 +117,9 @@ const EPIC_TOOLS: &[&str] = &[
 
 /// The `merge` property's description in the plan tools.
 const MERGE_HELP: &str = concat!(
-    "The planned merge mode: `auto` lets the task merge its own pull request after a review of level 1 or 2, ",
-    "`ask` keeps the `Review` ask; the configured default when absent. `auto` is refused with review 0 or 3.",
+    "The planned merge mode: `auto` lets the task merge its own pull request after its review, `ask` keeps the ",
+    "`Review` ask; `ask` when absent. `auto` is refused with review 0; at review 3 the spawn keeps it ",
+    "only where `merge-auto-deletes` is enforced and the project has deliver = pr, else `ask`.",
 );
 
 /// The worker tools only an item's analyzer (`docs/backlog.md`, section 15) sees and may call; each call checks that its item is
@@ -273,7 +280,7 @@ const TOOLS: &[ToolDef] = &[
                     "merge": {
                         "type": "string",
                         "enum": ["ask", "auto"],
-                        "description": "ask: user merges; auto: worker merges when clean (needs review 1-2); else ask"
+                        "description": SPAWN_MERGE_HELP
                     },
                     "decided_by": {
                         "type": "string",
@@ -1186,7 +1193,7 @@ const TOOLS: &[ToolDef] = &[
                     "merge": {
                         "type": "string",
                         "enum": ["ask", "auto"],
-                        "description": "ask: user merges; auto: worker merges when clean (needs review 1-2); else ask"
+                        "description": SPAWN_MERGE_HELP
                     },
                     "decided_by": {
                         "type": "string",

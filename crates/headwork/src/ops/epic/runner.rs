@@ -1059,8 +1059,10 @@ pub(crate) struct PlannedDefaults<'a> {
     pub(crate) model: Option<Model>,
     /// Whether the task runs in the main checkout.
     pub(crate) in_main: bool,
-    /// The merge mode a replaced task had, kept over the configured default.
+    /// The merge mode a replaced task had, kept over the plan's and the configured default.
     pub(crate) merge: Option<MergeMode>,
+    /// The backlog item the task starts from, named in a `flags-refused` event.
+    pub(crate) item: i64,
 }
 
 /// The request for a task of a backlog item from its stored plan: the planned kind, model and review level over
@@ -1106,11 +1108,22 @@ pub(crate) fn planned_request(
     let allow_asks = plan.brief.as_deref().is_some_and(|brief| {
         !headwork_core::user_go::named_user_only(brief, &env.config.all_user_only()).is_empty()
     });
-    let mut facts = super::super::flags::MergeFacts::of_spawn(env.config, &project, allow_asks);
-    if let Some(kept) = defaults.merge {
-        facts.default_merge = kept;
+    let facts = super::super::flags::MergeFacts::of_spawn(env.config, &project, allow_asks);
+    let (merge, refused) = facts.planned_merge(defaults.merge, plan.merge, review);
+    if let Some(refusal) = refused {
+        store.append_event(
+            env.actor,
+            None,
+            None,
+            headwork_store::EVENT_FLAGS_REFUSED,
+            &serde_json::json!({
+                "item": defaults.item,
+                "words": "merge auto",
+                "from": if defaults.merge.is_some() { "kept" } else { "plan" },
+                "reason": refusal.to_string(),
+            }),
+        )?;
     }
-    let merge = facts.named_or_default(plan.merge, review);
     Ok(TaskRequest {
         project,
         slug,
@@ -1151,6 +1164,7 @@ fn prepare(
         model: None,
         in_main: false,
         merge: None,
+        item: child.id,
     };
     let slug_base = child_slug(epic.id, child.id, &child.draft.text);
     let request = planned_request(

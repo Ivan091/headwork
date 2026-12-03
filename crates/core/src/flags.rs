@@ -93,10 +93,13 @@ pub fn check_decision(
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum MergeRefusal {
     /// No review is planned, so nothing vets the merge.
-    #[error("`merge: auto` needs a planned review of level 1 or 2")]
+    #[error("`merge: auto` needs a planned review")]
     NoReview,
-    /// Level-3 work keeps the `Review` ask.
-    #[error("level-3 work (security, concurrency, publishing, ledger) keeps the `Review` ask")]
+    /// Level-3 work merges unasked only where the deletion guard sees and blocks its merge.
+    #[error(
+        "level-3 work keeps the `Review` ask unless the guard rule `merge-auto-deletes` is enforced and the project \
+         merges with `gh pr merge` (`deliver = \"pr\"`)"
+    )]
     LevelThree,
     /// A task with allowed asks keeps the `Review` ask.
     #[error(
@@ -108,8 +111,14 @@ pub enum MergeRefusal {
     HumanPolicy,
 }
 
-/// Checks that a task may merge its own pull request: `auto` needs a project that lets the delivery command merge, a
-/// review of level 1 or 2 (planned, or the newest not cancelled) and no allowed asks.
+/// Checks that a task may merge its own pull request.
+///
+/// `auto` needs a project that lets the delivery command merge, a review (planned, or the newest not cancelled), no
+/// allowed asks and, at level 3, `strict_guarded`.
+///
+/// Publishing, uploads and releases are user-only commands, so a task that runs them has allowed asks. Deletion work is
+/// caught when the pull request merges, by the guard rule `merge-auto-deletes`; level 3 relies on that rule, so it needs
+/// `strict_guarded`: the rule is enforced and the project merges with a `gh pr merge` the guard sees.
 ///
 /// # Errors
 ///
@@ -119,6 +128,7 @@ pub const fn check_merge(
     policy: MergePolicy,
     review: Option<Level>,
     allow_asks: bool,
+    strict_guarded: bool,
 ) -> Result<(), MergeRefusal> {
     if matches!(merge, MergeMode::Ask) {
         return Ok(());
@@ -128,10 +138,17 @@ pub const fn check_merge(
     }
     match review {
         None => Err(MergeRefusal::NoReview),
-        Some(Level::Strict) => Err(MergeRefusal::LevelThree),
         Some(_) if allow_asks => Err(MergeRefusal::AllowAsks),
+        Some(Level::Strict) if !strict_guarded => Err(MergeRefusal::LevelThree),
         Some(_) => Ok(()),
     }
+}
+
+/// Whether level-3 work may merge unasked: the guard rule `merge-auto-deletes` blocks a deleting merge and the project's
+/// merge is a `gh pr merge` the guard sees, not one inside a delivery script.
+#[must_use]
+pub const fn strict_guarded(deletions_enforced: bool, merges_with_gh: bool) -> bool {
+    deletions_enforced && merges_with_gh
 }
 
 /// A review level as a spawn argument: `0` is none.
@@ -404,49 +421,56 @@ mod tests {
     fn merge_auto_needs_a_vetted_plain_task() {
         use MergeMode::{Ask, Auto};
         use MergePolicy::{Deliver, Human};
+        use MergeRefusal::{AllowAsks, HumanPolicy, LevelThree, NoReview};
+        let strict = Some(Level::Strict);
         let table = [
-            (Ask, Deliver, None, true, Ok(())),
-            (Ask, Human, Some(Level::Strict), true, Ok(())),
-            (Auto, Deliver, None, false, Err(MergeRefusal::NoReview)),
-            (
-                Auto,
-                Deliver,
-                Some(Level::Strict),
-                false,
-                Err(MergeRefusal::LevelThree),
-            ),
+            (Ask, Deliver, None, true, false, Ok(())),
+            (Ask, Human, strict, true, false, Ok(())),
+            (Auto, Deliver, None, false, true, Err(NoReview)),
+            (Auto, Deliver, strict, false, false, Err(LevelThree)),
+            (Auto, Deliver, strict, false, true, Ok(())),
+            (Auto, Deliver, strict, true, true, Err(AllowAsks)),
             (
                 Auto,
                 Deliver,
                 Some(Level::Light),
                 true,
-                Err(MergeRefusal::AllowAsks),
+                true,
+                Err(AllowAsks),
             ),
             (
                 Auto,
                 Deliver,
                 Some(Level::Standard),
                 true,
-                Err(MergeRefusal::AllowAsks),
+                false,
+                Err(AllowAsks),
             ),
-            (Auto, Deliver, Some(Level::Light), false, Ok(())),
-            (Auto, Deliver, Some(Level::Standard), false, Ok(())),
+            (Auto, Deliver, Some(Level::Light), false, false, Ok(())),
+            (Auto, Deliver, Some(Level::Standard), false, false, Ok(())),
             (
                 Auto,
                 Human,
                 Some(Level::Standard),
                 false,
-                Err(MergeRefusal::HumanPolicy),
+                true,
+                Err(HumanPolicy),
             ),
-            (Auto, Human, None, true, Err(MergeRefusal::HumanPolicy)),
+            (Auto, Human, None, true, true, Err(HumanPolicy)),
         ];
-        for (merge, policy, review, allow_asks, want) in table {
+        for (merge, policy, review, allow_asks, guarded, want) in table {
             assert_eq!(
-                check_merge(merge, policy, review, allow_asks),
+                check_merge(merge, policy, review, allow_asks, guarded),
                 want,
-                "{merge} {policy:?} {review:?} {allow_asks}"
+                "{merge} {policy:?} {review:?} {allow_asks} {guarded}"
             );
         }
+        assert!(strict_guarded(true, true), "enforced and seen");
+        assert!(
+            !strict_guarded(true, false),
+            "a delivery script hides the merge"
+        );
+        assert!(!strict_guarded(false, true), "a shadow rule blocks nothing");
         assert_eq!(MergeMode::default(), Ask);
         assert_eq!("auto".parse(), Ok(Auto));
         assert!("maybe".parse::<MergeMode>().is_err());

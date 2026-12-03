@@ -681,6 +681,9 @@ text_enum!(
         EpicMergeHold => "epic-merge-hold",
         /// A task whose merge mode is `ask` runs `gh pr merge` before the user answered its `Review` ask.
         MergeAskUnanswered => "merge-ask-unanswered",
+        /// A task on `merge: auto` runs `gh pr merge` on a pull request that deletes files before the user answered its
+        /// `Review` ask.
+        MergeAutoDeletes => "merge-auto-deletes",
     }
 );
 

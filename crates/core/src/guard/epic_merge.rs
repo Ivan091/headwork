@@ -55,6 +55,20 @@ const MERGE_VALUE_FLAGS: &[&str] = &[
 pub struct MergeTarget {
     /// The number, URL or branch given, or `None` for the pull request of the current branch.
     pub pr: Option<String>,
+    /// The repository a `-R`/`--repo` option names (`owner/name` or a URL), or `None` for the one checked out.
+    pub repo: Option<String>,
+}
+
+/// The value of a `-R`/`--repo` option starting at `args[0]`, and how many arguments it took.
+fn repo_option<'a>(args: &[&'a str]) -> Option<(&'a str, usize)> {
+    match args {
+        ["-R" | "--repo", value, ..] => Some((value, 2)),
+        [flag, ..] => flag
+            .strip_prefix("--repo=")
+            .or_else(|| flag.strip_prefix("-R="))
+            .map(|value| (value, 1)),
+        [] => None,
+    }
 }
 
 /// The arguments of a `gh` command after its global `-R/--repo` option.
@@ -73,20 +87,38 @@ fn after_globals<'a, 'b>(args: &'b [&'a str]) -> &'b [&'a str] {
 /// skipping flags and the values of the flags that take one.
 #[must_use]
 pub fn merge_pr_arg(args: &[&str]) -> Option<MergeTarget> {
-    let ["pr", "merge", rest @ ..] = after_globals(args) else {
+    let rest = after_globals(args);
+    let ["pr", "merge", rest @ ..] = rest else {
         return None;
     };
-    let mut iter = rest.iter();
-    while let Some(arg) = iter.next() {
-        if MERGE_VALUE_FLAGS.contains(arg) {
-            iter.next();
-        } else if !arg.starts_with('-') {
-            return Some(MergeTarget {
-                pr: Some((*arg).to_owned()),
-            });
+    let mut repo = global_repo(args);
+    let mut pr = None;
+    let mut index = 0;
+    while let Some(arg) = rest.get(index) {
+        if let Some((value, taken)) = repo_option(rest.get(index..).unwrap_or_default()) {
+            repo = Some(value.to_owned());
+            index += taken;
+        } else if MERGE_VALUE_FLAGS.contains(arg) {
+            index += 2;
+        } else {
+            if pr.is_none() && !arg.starts_with('-') {
+                pr = Some((*arg).to_owned());
+            }
+            index += 1;
         }
     }
-    Some(MergeTarget { pr: None })
+    Some(MergeTarget { pr, repo })
+}
+
+/// The repository the global `-R`/`--repo` options before the subcommand name, the last one winning.
+fn global_repo(args: &[&str]) -> Option<String> {
+    let mut rest = args;
+    let mut repo = None;
+    while let Some((value, taken)) = repo_option(rest) {
+        repo = Some(value.to_owned());
+        rest = rest.get(taken..).unwrap_or_default();
+    }
+    repo
 }
 
 /// The `gh pr merge` a Bash command line runs, if any simple command of it is one.
@@ -124,10 +156,21 @@ mod tests {
     fn arg(pr: &str) -> MergeTarget {
         MergeTarget {
             pr: Some(pr.to_owned()),
+            repo: None,
         }
     }
 
-    const CURRENT: Option<MergeTarget> = Some(MergeTarget { pr: None });
+    fn in_repo(pr: Option<&str>, repo: &str) -> MergeTarget {
+        MergeTarget {
+            pr: pr.map(str::to_owned),
+            repo: Some(repo.to_owned()),
+        }
+    }
+
+    const CURRENT: Option<MergeTarget> = Some(MergeTarget {
+        pr: None,
+        repo: None,
+    });
 
     #[test]
     fn the_pull_request_argument_skips_flags_and_their_values() {
@@ -145,9 +188,14 @@ mod tests {
             ("gh pr merge", CURRENT),
             ("gh pr merge --auto --squash", CURRENT),
             ("gh pr merge -b", CURRENT),
-            ("gh -R o/r pr merge 12", Some(arg("12"))),
-            ("gh --repo o/r pr merge", CURRENT),
-            ("gh --repo=o/r pr merge 7", Some(arg("7"))),
+            ("gh -R o/r pr merge 12", Some(in_repo(Some("12"), "o/r"))),
+            ("gh --repo o/r pr merge", Some(in_repo(None, "o/r"))),
+            ("gh --repo=o/r pr merge 7", Some(in_repo(Some("7"), "o/r"))),
+            (
+                "gh pr merge 7 -R o/r --squash",
+                Some(in_repo(Some("7"), "o/r")),
+            ),
+            ("gh pr merge --repo=o/r", Some(in_repo(None, "o/r"))),
             (
                 "gh pr merge https://github.com/o/r/pull/9",
                 Some(arg("https://github.com/o/r/pull/9")),
@@ -169,9 +217,7 @@ mod tests {
     fn merge_pr_arg_reads_bare_arguments() {
         assert_eq!(
             merge_pr_arg(&["pr", "merge", "-R", "o/r", "5"]),
-            Some(MergeTarget {
-                pr: Some("5".to_owned())
-            })
+            Some(in_repo(Some("5"), "o/r"))
         );
         assert_eq!(merge_pr_arg(&["pr", "list"]), None);
     }

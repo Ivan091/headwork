@@ -394,13 +394,15 @@ pub struct PlanFields {
 }
 
 impl PlanFields {
-    pub(crate) fn checked(&self) -> Result<ItemPlan> {
-        self.checked_as(BriefOf::Child)
+    pub(crate) fn checked(&self, strict_guarded: bool) -> Result<ItemPlan> {
+        self.checked_as(BriefOf::Child, strict_guarded)
     }
 
     /// The fields checked as the plan of `of`: the brief stands alone and holds no `Writes:` line, the kind is a slug,
-    /// the model one headwork knows and the review level 0 to 3.
-    pub(crate) fn checked_as(&self, of: BriefOf) -> Result<ItemPlan> {
+    /// the model one headwork knows and the review level 0 to 3. A planned `merge: auto` needs a review, and at level 3
+    /// `strict_guarded` (the item's project, `flags::named_project_strict_guarded`), so a plan never names a mode its
+    /// spawn would drop.
+    pub(crate) fn checked_as(&self, of: BriefOf, strict_guarded: bool) -> Result<ItemPlan> {
         let brief = self
             .brief
             .as_deref()
@@ -458,9 +460,9 @@ impl PlanFields {
             .transpose()?;
         if let (Some(mode), Some(level)) = (merge, review) {
             let level = review_from_number(level).ok().flatten();
-            check_merge(mode, MergePolicy::Deliver, level, false).map_err(|refusal| {
-                anyhow!("`merge: auto` does not fit the planned `review`: {refusal}")
-            })?;
+            check_merge(mode, MergePolicy::Deliver, level, false, strict_guarded).map_err(
+                |refusal| anyhow!("`merge: auto` does not fit the planned `review`: {refusal}"),
+            )?;
         }
         Ok(ItemPlan {
             brief,
@@ -542,14 +544,19 @@ pub fn add(
         bail!("`brief` is required: a child carries everything its spawn needs");
     }
     explorer.not_on_itself(&request.after)?;
-    let mut plan = request.plan.checked()?;
-    plan.task_kind = plan
-        .task_kind
-        .or_else(|| Some(DEFAULT_CHILD_KIND.to_owned()));
     let epic = store.backlog_item(explorer.epic)?;
     let project = request
         .project
+        .clone()
         .unwrap_or_else(|| epic.draft.project.clone());
+    let mut plan = request
+        .plan
+        .checked(super::flags::named_project_strict_guarded(
+            env.config, &project,
+        ))?;
+    plan.task_kind = plan
+        .task_kind
+        .or_else(|| Some(DEFAULT_CHILD_KIND.to_owned()));
     plannable(
         env,
         &epic.draft.project,
@@ -622,7 +629,10 @@ pub fn edit(
             task.name
         );
     }
-    let plan = fields.checked()?;
+    let plan = fields.checked(super::flags::named_project_strict_guarded(
+        env.config,
+        &item.draft.project,
+    ))?;
     let epic = store.backlog_item(explorer.epic)?;
     let kind = match plan.task_kind.clone() {
         Some(kind) => Some(kind),
@@ -921,4 +931,47 @@ pub fn integrate_now(store: &mut Store, env: &Env<'_>, epic_id: i64) -> Result<C
         ),
     });
     Ok(change)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn plan(review: Option<u64>, merge: &str) -> PlanFields {
+        PlanFields {
+            review,
+            merge: Some(merge.to_owned()),
+            ..PlanFields::default()
+        }
+    }
+
+    #[test]
+    fn a_planned_merge_is_checked_against_the_planned_review() {
+        assert!(
+            plan(Some(0), "auto").checked(true).is_err(),
+            "auto needs a review"
+        );
+        assert!(
+            plan(None, "maybe").checked(true).is_err(),
+            "a word it knows"
+        );
+        assert!(
+            plan(Some(3), "auto").checked(false).is_err(),
+            "level 3 plans auto only where the project is strict_guarded"
+        );
+        let strict = plan(Some(3), "auto").checked(true);
+        assert_eq!(
+            strict.ok().and_then(|plan| plan.merge),
+            Some(MergeMode::Auto),
+            "a guarded project may plan auto at level 3"
+        );
+        let light = plan(Some(1), " ask ").checked(false);
+        assert_eq!(light.ok().and_then(|plan| plan.merge), Some(MergeMode::Ask));
+        let plain = plan(Some(2), "auto").checked(false);
+        assert_eq!(
+            plain.ok().and_then(|plan| plan.merge),
+            Some(MergeMode::Auto),
+            "levels 1-2 need no guard"
+        );
+    }
 }

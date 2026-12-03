@@ -494,6 +494,7 @@ fn item_plan(store: &Store, env: &Env<'_>, item: &BacklogItem, old: Option<&Task
         model: old.map(|task| task.model),
         in_main: old.is_some_and(|task| task.in_main),
         merge: old.map(|task| task.merge),
+        item: item.id,
     };
     let base = old.map_or_else(
         || format!("backlog-{}", item.id),
