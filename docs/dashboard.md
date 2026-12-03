@@ -198,10 +198,9 @@ status lines of `ops/status.rs`) and the page files `dash/kanban.js` and `dash/k
   - **Backlog**: the open items nobody sent onward.
   - **Analyzing**: in progress, and its linked task is its analyzer (`Store::is_analyzer`).
   - **Your review**: blocked with the reason `decision`. A card whose newest block event is of kind `analysis`
-    (`Store::analysis_blocked`) has `analysis_ready` and the chip `analysis ready`; the other decision blocks have the chip
-    `decision`. Each waits on the user.
+    (`Store::analysis_blocked`) has `analysis_ready` (the ticket panel's header says it); the other decision blocks wait for a decision. Each waits on the user.
   - **Up next**: nothing runs yet. The children of a started epic that have not begun (`planned`: `backlog` or blocked
-    `depends`) and the items whose task is queued. The card's `stage_label` says what it waits for: `waits for #12`,
+    `depends`) and the items whose task is queued. The ticket panel's stage line (`stage_label`) says what it waits for: `waits for #12`,
     `waits for slot cpu`, `waits for dependency <task>`, or `planned`.
   - **Working**: the task works (`working`, spawning), parts included.
   - **PR review**: the task's pull request is open (`PR open`) or it merged and is closing (`merged, closing`).
@@ -210,18 +209,24 @@ status lines of `ops/status.rs`) and the page files `dash/kanban.js` and `dash/k
 - **Needs you is a badge, not a stage.** A task or part that asks the user stays in the column of its real stage
   (`core::kanban::stage_status` ignores the ask); the card gets a red `needs you` chip and edge (`core::kanban::needs_you`),
   and cards that need the user sort first in their column.
-- **Lanes** are projects by default: a card sits in its project's lane (`project_lane`). The toolbar switch "group by epic" (off by default, kept in the page only) swaps them for the epic lanes: an epic's lane (`lane`, `epic:<id>`) holds its children (whatever their project) in the column of their own status, under a header with the epic's status, its children's count per status and the tokens their tasks spent. An epic is no card. The header's project filter narrows the board to one project, keeping the epic lane of a child it shows. When a card has dependencies it shows `after #12 done, #14 backlog` (highlighted while one is open). The search box filters cards by id, text or task name. The graph's task panel lists the item (`#id · status`) the task works on.
+- **Lanes** are projects by default: a card sits in its project's lane (`project_lane`). The toolbar switch "group by epic" (off by default, kept in the page only) swaps them for the epic lanes: an epic's lane (`lane`, `epic:<id>`) holds its children (whatever their project) in the column of their own status, under a header with the epic's status, its children's count per status and the tokens their tasks spent. An epic is no card. The header's project filter narrows the board to one project, keeping the epic lane of a child it shows. The dependencies of a card are in its ticket panel. The search box filters cards by id, text or task name. The graph's task panel lists the item (`#id · status`) the task works on.
 - **Epic colours**: `epics` lists every epic with a `color` (0 to 11): its rank by id among all epics, round a twelve-colour palette (`--epic-N` in `kanban.css`, a lighter set in dark mode, apart from the done blue, the cancelled violet and the status colours), so a colour never changes while no earlier epic appears (`docs/decisions/2026-11-28-kanban-epic-colors.md`). Each child card carries a chip `#id name` with a coloured dot (tooltip: the epic) and a coloured top edge; the epic's lane header takes the same colour; cards with no epic have none. A legend of the chips sits in the toolbar. A done epic is hidden: no epic lane under "group by epic" and no legend chip, until the toolbar checkbox "show done epics" (shown only when a done epic exists, kept in the page only) brings them back; each `epics` entry carries `done` for this. Colour is never the only cue: the chip names the epic.
 - **Cap**: each column shows at most 10 cards (`DEFAULT_CAP`), whatever the lanes or the grouping: the cards waiting on you first, held last, then newest id first. The header stays one line (`Backlog 25 · 15 hidden`, the full text in its tooltip) and a row under it offers `show 10 more`, `show all` and, once raised, `show 10`. The choice is per column, kept in the page and gone on reload.
 - **Needs you strip** at the top: the cards whose task holds a batched morning `Review` ask
-  and the items the digest says wait on the user (`core::digest::waiting_items`), each card once. A batched ask shows a
-  `morning review` chip (one per ask) and a `preview <path>` chip, after the task's other chips (the file the session sent before
-  the ask); the card itself carries a `review waiting` badge, in the strip and in its column. A part's ask counts for its lead's card. When the store cannot read the marks the board still loads and `morning_error` says why. Read side only: no route
+  and the items the digest says wait on the user (`core::digest::waiting_items`), each card once. The card carries the
+  `needs you` badge, in the strip and in its column; the batched asks are listed in the ticket panel. A part's ask counts for its lead's card. When the store cannot read the marks the board still loads and `morning_error` says why. Read side only: no route
   answers the ask (a dialog ask cannot be answered from outside).
-- **Cards** show the id, text, owner, dates, the block reason and, for a linked task, a task chip (opens the shared side
-  panel), a `graph` chip (switches to the graph and selects the task), model and effort, review, open pull requests,
-  parts, tokens, findings, `waiting for cpu` and `silent`. A click opens the ticket panel (section 7e). Live tasks no item
-  links are listed under "No item".
+- **Cards** show seven fields and at most two badges, the rest is in the ticket panel (section 7e): the key (project and
+  id), the type (`epic`, or the task kind), the title (the item's `title`, else its text clipped to 70 characters), the
+  assignee (the live task's name and model, or `you` when the user owns the item), one date (`due`, else `not before`), one
+  warning badge and one `needs you` badge. The warning is the worst of: the block reason in words (`its task was lost`,
+  `waits for a dependency`, ...; never the stored code), a dead dependency, failing checks, a conflicting pull request,
+  `no live task`; its tooltip is the same text. The `needs you` tooltip says whether a batched morning review or the
+  task waits. A finished card also shows `✓ done` or `✕ cancelled`. The epic stays a coloured left edge (tooltip: the
+  epic). Dropped from the card: the owner chip, the added date, dependencies, the stage label, the analyzed and
+  analysis-ready chips, the task and graph chips, model and effort, review, pull requests, parts, tokens, findings,
+  `waiting for`, `silent`, the morning review and preview chips, and the notes block. A click opens the ticket panel.
+  Live tasks no item links are listed under "No item", still with their task chips.
 - **Live:** the board reloads `/api/kanban` on the stream's `change` line, at most once a second, and only while shown.
 
 Zoom check (manual; the kanban script tests have no layout engine): open the board with `headwork dash --open`, then at

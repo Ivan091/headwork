@@ -250,7 +250,7 @@ const chipsOf = (root) => {
       out.push(node.textContent);
     }
   });
-  return out.filter((text) => /^(morning|review waiting|preview)/.test(text));
+  return out.filter((text) => /^needs you/.test(text));
 };
 const stripNode = find((node) => node.className === "kb-strip")[0];
 results.morningStrip = chipsOf(stripNode);
@@ -267,6 +267,33 @@ results.morningColumn = columnCards.map((node) => chipsOf(node));
   results.readOnlyButtons = labels();
   results.analyzedChips = find((node) => node.className.startsWith("chip")).map((node) => node.textContent).filter((text) => text.includes("analyzed"));
   results.readyChip = find((node) => node.className === "chip status-review").map((node) => node.textContent);
+  const dietBoard = {
+    ...staged,
+    columns: [
+      {
+        key: "stuck",
+        count: 1,
+        cards: [
+          {
+            ...stageCard(40, "blocked", { blocked_reason: "task_lost", project: "demo", due: "2026-01-01", parent: 100, title: "Short title", added: "2026-11-01", notes: ["a note"], owner: "user", task_kind: "code" }, { drift: true }),
+            task: { id: 1, name: "worker-a", model: "opus", effort: "high", status: "working", prs: ["https://x/pull/7"], pr_badges: [{ url: "https://x/pull/7", checks: "failing", mergeable: "conflicting" }], parts: 2, asking_parts: [], tokens: 500, findings: 3, morning: [{ ask: 1, preview: "S:/p.md", waiting_s: 60 }], silent: true },
+          },
+        ],
+      },
+    ],
+  };
+  probe.setBoard(dietBoard);
+  probe.render();
+  const dietCard = find((node) => node.className.startsWith("kb-card"))[0];
+  const dietNodes = [];
+  dietCard.walk((node) => {
+    if (node !== dietCard && node.textContent !== "" && node.children.length === 0) {
+      dietNodes.push(node.textContent);
+    }
+  });
+  results.dietCard = dietNodes;
+  probe.setBoard(staged);
+  probe.render();
 
   sandbox.window.headworkCanWrite = () => true;
   sandbox.window.headworkWrite = async (path, body) => {

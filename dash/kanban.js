@@ -199,6 +199,53 @@
     }
   }
 
+  const TITLE_MAX = 70;
+  const BLOCKED_WORDS = {
+    depends: "waits for a dependency",
+    decision: "waits for your decision",
+    event: "waits for an event",
+    task_lost: "its task was lost",
+    partial: "its task ended partial",
+    dep_cancelled: "a dependency was cancelled",
+  };
+
+  function titleOf(item) {
+    return item.title && item.title.trim() !== "" ? item.title : clip(item.text, TITLE_MAX);
+  }
+
+  function assigneeOf(card) {
+    if (card.task) {
+      return card.task.name + " · " + card.task.model;
+    }
+    return card.item.owner === "user" ? "you" : "";
+  }
+
+  function warningOf(card) {
+    const item = card.item;
+    const task = card.task;
+    if (item.status === "blocked" && item.blocked_reason) {
+      return BLOCKED_WORDS[item.blocked_reason] || item.blocked_reason.replace("_", " ");
+    }
+    if (task && task.dead_dependency) {
+      return "waits on " + task.dead_dependency;
+    }
+    const badges = task && task.pr_badges ? task.pr_badges : [];
+    if (badges.some((badge) => badge.checks === "failing")) {
+      return "checks failing";
+    }
+    if (badges.some((badge) => badge.mergeable === "conflicting")) {
+      return "pull request conflicts";
+    }
+    return card.drift ? "no live task" : "";
+  }
+
+  function needsYouReason(card) {
+    if (card.task && (card.task.morning || []).length) {
+      return "the task holds a Review ask batched for the morning";
+    }
+    return "this item or its task waits on you";
+  }
+
   function writable() {
     return typeof window.headworkCanWrite === "function" && window.headworkCanWrite();
   }
@@ -266,63 +313,41 @@
     const tag = item.parent ? epicTag(item.parent) : undefined;
     const element = make("div", "kb-card kind-" + item.status + (tag ? " has-epic epic-c" + tag.color : "") + (card.waiting ? " waiting" : "") + (needsYou(card) ? " asks" : "") + (card.held ? " held" : "") + (card.drift ? " drift" : ""));
     element.tabIndex = 0;
-    const title = make("div", "kb-title");
-    title.append(make("span", "kb-id", "#" + item.id + " "), make("span", "kb-text", item.text));
-    element.append(title);
-    const chips = make("div", "kb-chips");
-    chips.append(chip(item.owner === "user" ? "you" : "agent", "owner-" + item.owner));
-    if (item.parent) {
-      chips.append(tag ? epicChip(tag) : chip("in epic #" + item.parent));
-    }
-    if (card.deps && card.deps.length) {
-      const labels = card.deps.map((dep) => "#" + dep.id + " " + dep.status.replace("_", " "));
-      const open = card.deps.some((dep) => dep.status !== "done" && dep.status !== "cancelled");
-      chips.append(chip("after " + labels.join(", "), open ? "held" : "", open ? "waits for these items" : "every dependency is over"));
-    }
-    if (item.not_before) {
-      chips.append(chip("not before " + item.not_before, item.not_before > today ? "held" : ""));
-    }
-    if (item.due) {
-      chips.append(chip("due " + item.due, item.due < today && item.status !== "done" ? "overdue" : ""));
-    }
-    if (item.status === "blocked") {
-      chips.append(chip("blocked: " + item.blocked_reason, "status-blocked"));
-    }
-    if (needsYou(card)) {
-      chips.append(chip("needs you", "status-needs-you badge", "this item or its task waits on you"));
-    }
-    if (card.stage_label) {
-      chips.append(chip(card.stage_label, "stage-label"));
-    }
-    if (card.drift) {
-      chips.append(chip("no live task", "overdue"));
-    }
-    if (item.status === "backlog") {
-      chips.append(chip(card.analyzed ? "analyzed" : "not analyzed", card.analyzed ? "analyzed" : ""));
-    }
-    if (card.analysis_ready) {
-      chips.append(chip("analysis ready", "status-review"));
-    } else if (item.status === "blocked" && item.blocked_reason === "decision") {
-      chips.append(chip("decision", "status-review"));
-    }
-    if (card.task && (card.task.morning || []).length) {
-      chips.append(chip("review waiting", "status-review", "the task holds a Review ask batched for the morning"));
+    element.title = tag ? "epic #" + tag.id + ": " + tag.name : "";
+    const head = make("div", "kb-head");
+    head.append(make("span", "kb-id", item.project ? item.project + " #" + item.id : "#" + item.id));
+    const type = item.kind === "epic" ? "epic" : item.task_kind || "";
+    if (type) {
+      head.append(make("span", "kb-type", type));
     }
     if (item.status === "done") {
-      chips.append(chip("✓ done" + (item.done_on ? " " + item.done_on : ""), "kind-done"));
+      head.append(chip("✓ done" + (item.done_on ? " " + item.done_on : ""), "kind-done"));
     }
     if (item.status === "cancelled") {
-      chips.append(chip("✕ cancelled", "kind-cancelled"));
+      head.append(chip("✕ cancelled", "kind-cancelled"));
     }
-    if (item.status === "backlog" && item.added) {
-      chips.append(chip("added " + item.added));
+    element.append(head, make("div", "kb-text", titleOf(item)));
+    const chips = make("div", "kb-chips");
+    const assignee = assigneeOf(card);
+    if (assignee) {
+      chips.append(chip(assignee, "assignee" + (item.owner === "user" ? " owner-user" : "")));
     }
-    if (card.task) {
-      taskChips(card, chips);
-    } else if (item.task) {
-      chips.append(chip(item.task.name + " · " + item.task.state));
+    const date = item.due || item.not_before;
+    if (date) {
+      const label = item.due ? "due " + date : "not before " + date;
+      const late = item.due && item.due < today && item.status !== "done";
+      chips.append(chip(label, late ? "overdue" : card.held ? "held" : ""));
     }
-    element.append(chips);
+    const warning = warningOf(card);
+    if (warning) {
+      chips.append(chip("⚠ " + warning, "warning", warning));
+    }
+    if (needsYou(card)) {
+      chips.append(chip("needs you", "status-needs-you badge", needsYouReason(card)));
+    }
+    if (chips.children.length) {
+      element.append(chips);
+    }
     const acts = actionsOf(card);
     if (acts !== null) {
       element.append(acts);
