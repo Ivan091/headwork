@@ -1820,6 +1820,31 @@ fn mcp_tools_follow_the_role() {
     assert!(w.tool_names(Identity::default()).is_empty(), "unmanaged");
 }
 
+const WORKER_TOOLS_BUDGET: usize = 7_500;
+const ORCHESTRATOR_TOOLS_BUDGET: usize = 23_500;
+
+fn listed_bytes(w: &mut World, identity: Identity) -> usize {
+    let message = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" });
+    let reply = w.rpc(identity, &message);
+    reply["result"]["tools"].to_string().len()
+}
+
+#[test]
+fn mcp_tool_list_stays_within_its_byte_budget() {
+    let mut w = world("", false);
+    let identity = worker_identity(&w);
+    let worker = listed_bytes(&mut w, identity);
+    assert!(
+        worker <= WORKER_TOOLS_BUDGET,
+        "worker tools/list is {worker} bytes, budget {WORKER_TOOLS_BUDGET}"
+    );
+    let orchestrator = listed_bytes(&mut w, orchestrator_identity());
+    assert!(
+        orchestrator <= ORCHESTRATOR_TOOLS_BUDGET,
+        "orchestrator tools/list is {orchestrator} bytes, budget {ORCHESTRATOR_TOOLS_BUDGET}"
+    );
+}
+
 #[test]
 fn mcp_report_schema_is_golden() {
     let mut w = world("", false);
@@ -1843,8 +1868,7 @@ fn mcp_report_schema_is_golden() {
                 "links": { "type": "array", "items": { "type": "string" } },
                 "pr": {
                     "type": "string",
-                    "description": "The pull request URL, https://<host>/<owner>/<repo>/pull/<n> on github.com or a GitHub \
-                                    Enterprise host; for status review.",
+                    "description": "Pull request URL; for status review.",
                 },
             },
             "required": ["status", "summary"],
