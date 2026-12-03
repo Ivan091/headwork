@@ -21,15 +21,10 @@
   const boardButton = byId("view-board");
   const historyButton = byId("view-history");
   const backlogButton = byId("view-backlog");
-  const expanded = new Set();
   const DEFAULT_CAP = 10;
   const CAP_STEP = 10;
   const caps = {};
-  const panels = new Map();
-  const findingPanels = new Map();
-  const reopening = new Set();
   const notices = new Map();
-  const planOpen = new Set();
   let groupByEpic = false;
   let showDoneEpics = false;
   let board = null;
@@ -49,6 +44,10 @@
     return element;
   }
 
+  function itemHash() {
+    return /^#item=\d+$/.test(location.hash);
+  }
+
   function shown() {
     return document.body.dataset.view === "board";
   }
@@ -64,7 +63,7 @@
     } catch (error) {
       status.title = String(error);
     }
-    if (view !== "history") {
+    if (view !== "history" && !(view === "board" && itemHash())) {
       history.replaceState(null, "", view === "graph" ? location.pathname + location.search : "#" + view);
     }
     window.dispatchEvent(new Event("resize"));
@@ -75,6 +74,9 @@
   }
 
   function initialView() {
+    if (itemHash()) {
+      return "board";
+    }
     if (location.hash === "#board" || location.hash === "#backlog") {
       return location.hash.slice(1);
     }
@@ -197,29 +199,12 @@
     }
   }
 
-  function editing() {
-    const active = document.activeElement;
-    return Boolean(active) && typeof active.className === "string" && active.className.split(" ").includes("kb-answer");
-  }
-
-  function keepFocusFree(input) {
-    input.addEventListener("blur", () => render());
-  }
-
   function writable() {
     return typeof window.headworkCanWrite === "function" && window.headworkCanWrite();
   }
 
-  function reviewable(card) {
-    return card.item.status === "blocked" && card.item.blocked_reason === "decision";
-  }
-
   function itemPath(id, verb) {
     return "/api/items/" + encodeURIComponent(String(id)) + "/" + verb;
-  }
-
-  function analysisUrl(id) {
-    return "/api/items/" + encodeURIComponent(String(id)) + "/analysis";
   }
 
   function say(id, text, failed) {
@@ -232,7 +217,6 @@
     try {
       const reply = await window.headworkWrite(itemPath(id, verb), body);
       if (reply.status >= 200 && reply.status < 300) {
-        panels.delete(id);
         say(id, done, false);
         load();
       } else {
@@ -275,294 +259,6 @@
       row.append(make("span", "kb-msg" + (note.failed ? " failed" : ""), note.text));
     }
     return row.children.length ? row : null;
-  }
-
-  function plural(count, word) {
-    return count + " " + word + (count === 1 ? "" : "s");
-  }
-
-  function startQuestion(card, data) {
-    const plan = data.plan;
-    const parts = ["Start #" + card.item.id + "?"];
-    if (data.children.length) {
-      parts.push(plural(data.children.length, "child") + " will run");
-    }
-    if (plan && plan.verdict) {
-      parts.push("verdict: " + plan.verdict);
-    }
-    if (plan && plan.estimate) {
-      parts.push("estimate: " + plan.estimate);
-    }
-    return parts.join("\n");
-  }
-
-  function panelOf(card) {
-    const id = card.item.id;
-    const box = make("div", "kb-panel");
-    box.addEventListener("click", (event) => event.stopPropagation());
-    const state = panels.get(id);
-    if (!state) {
-      box.append(actButton("Open the review", "summary, children, questions and the plan", () => openPanel(id)));
-      return box;
-    }
-    if (state.error) {
-      box.append(make("div", "kb-msg failed", state.error));
-      return box;
-    }
-    if (!state.data) {
-      box.append(make("div", "note", "reading the analysis…"));
-      return box;
-    }
-    const data = state.data;
-    const plan = data.plan;
-    const field = (name, text) => {
-      if (text) {
-        const row = make("div", "kb-fact");
-        row.append(make("b", "", name + " "), make("span", "", text));
-        box.append(row);
-      }
-    };
-    field("Verdict", plan ? plan.verdict : "");
-    field("Estimate", plan ? plan.estimate : "");
-    field("Summary", plan ? plan.summary : "");
-    if (!plan) {
-      box.append(make("div", "note", "no plan file to read"));
-    }
-    field("Brief", data.brief || "");
-    (data.files || []).forEach((file) => {
-      const row = make("div", "kb-file");
-      const url = "/api/items/" + encodeURIComponent(String(id)) + "/outputs/" + encodeURIComponent(String(file.output)) + "/file";
-      row.append(make("b", "", file.kind + " " + file.title + " "));
-      if (file.missing) {
-        row.append(make("span", "kb-msg failed", "missing: " + file.path));
-      } else if (file.media_type && file.media_type.startsWith("image/")) {
-        const image = make("img", "kb-thumb");
-        image.src = url;
-        image.alt = file.title;
-        image.loading = "lazy";
-        row.append(image);
-      } else if (file.media_type && file.media_type.startsWith("video/")) {
-        const video = make("video", "kb-thumb");
-        video.src = url;
-        video.controls = true;
-        video.preload = "metadata";
-        row.append(video);
-      } else {
-        row.append(make("span", "", file.path));
-      }
-      box.append(row);
-    });
-    if (data.children.length) {
-      box.append(make("h5", "", "Children"));
-      data.children.forEach((child, index) => {
-        const bits = [index + 1 + ".", "#" + child.item.id, child.item.text];
-        const tags = [child.task_kind, child.model, child.review ? "review " + child.review : null].filter(Boolean);
-        if (tags.length) {
-          bits.push("· " + tags.join(" "));
-        }
-        if (child.item.deps && child.item.deps.length) {
-          bits.push("· after " + child.item.deps.map((dep) => "#" + dep).join(", "));
-        }
-        box.append(make("div", "kb-child", bits.join(" ")));
-      });
-    }
-    const questions = plan ? plan.questions : [];
-    if (questions.length) {
-      box.append(make("h5", "", "Questions"));
-      questions.forEach((question, index) => {
-        box.append(make("div", "kb-question", index + 1 + ". " + question));
-        if (writable()) {
-          const input = make("input", "kb-answer");
-          input.placeholder = "your answer";
-          input.value = state.answers[index] || "";
-          input.addEventListener("input", () => {
-            state.answers[index] = input.value;
-          });
-          keepFocusFree(input);
-          box.append(input);
-        }
-      });
-    }
-    if (plan) {
-      const details = make("details", "kb-plan");
-      details.open = planOpen.has(id);
-      details.addEventListener("toggle", () => {
-        if (details.open) {
-          planOpen.add(id);
-        } else {
-          planOpen.delete(id);
-        }
-      });
-      details.append(make("summary", "", "the plan" + (plan.truncated ? " (cut)" : "")));
-      details.append(make("pre", "", plan.text));
-      box.append(details);
-    }
-    if (writable()) {
-      const note = make("input", "kb-answer");
-      note.placeholder = "a note for the next analysis (optional)";
-      note.value = state.note || "";
-      note.addEventListener("input", () => {
-        state.note = note.value;
-      });
-      keepFocusFree(note);
-      box.append(note);
-      const row = make("div", "kb-acts");
-      if (data.review === "analysis") {
-        row.append(
-          actButton("Start", "start it as the analysis says", () => {
-            if (window.confirm(startQuestion(card, data))) {
-              act(id, "start", {}, "started");
-            }
-          }),
-        );
-      }
-      if (data.review === "decision") {
-        row.append(actButton("Unblock", "put it back where it was", () => act(id, "unblock", {}, "unblocked")));
-      }
-      row.append(
-        actButton("Re-analyze", "analyze again with the note and answers", () => {
-          const answers = state.answers
-            .map((answer, index) => ({ n: index + 1, answer: (answer || "").trim() }))
-            .filter((entry) => entry.answer !== "");
-          const body = {};
-          if ((state.note || "").trim() !== "") {
-            body.note = state.note.trim();
-          }
-          if (answers.length) {
-            body.answers = answers;
-          }
-          act(id, "reanalyze", body, "analyzing again");
-        }),
-      );
-      if (data.review === "analysis") {
-        row.append(actButton("Later", "back to the backlog, analyzed", () => act(id, "later", {}, "back in the backlog")));
-      }
-      box.append(row);
-    }
-    return box;
-  }
-
-  function ticketUrl(id) {
-    return "/api/items/" + encodeURIComponent(String(id));
-  }
-
-  function reopenMove(decided) {
-    return decided.resolution === "cited-accepted" || decided.resolution === "dispute-accepted" ? "Have it fixed" : "Drop it";
-  }
-
-  async function reopenFinding(itemId, decided) {
-    const state = findingPanels.get(itemId);
-    if (reopening.has(decided.finding)) {
-      return;
-    }
-    reopening.add(decided.finding);
-    state.notice = null;
-    try {
-      const reply = await window.headworkWrite("/api/findings/" + encodeURIComponent(String(decided.finding)) + "/reopen", {});
-      if (reply.status >= 200 && reply.status < 300) {
-        await openFindings(itemId);
-        load();
-        return;
-      }
-      state.notice = reply.body && reply.body.error ? reply.body.error : "refused (" + reply.status + ")";
-    } catch (error) {
-      state.notice = error.message;
-    } finally {
-      reopening.delete(decided.finding);
-    }
-    render();
-  }
-
-  function findingRow(itemId, decided) {
-    const row = make("div", "kb-finding");
-    row.append(make("b", "", "#" + decided.finding + " " + decided.resolution + " "), make("span", "", decided.summary));
-    if (decided.citation) {
-      row.append(make("div", "kb-note", "citation " + decided.citation));
-    }
-    if (decided.note) {
-      row.append(make("div", "kb-note", decided.note));
-    }
-    const move = actButton(reopenMove(decided), "", () => reopenFinding(itemId, decided));
-    if (!writable()) {
-      move.disabled = true;
-      move.title = "read only: open the page with `headwork dash --open`";
-    } else if (!decided.reopen || !decided.reopen.to) {
-      const why = decided.reopen && decided.reopen.refused ? decided.reopen.refused : "not checked";
-      move.disabled = true;
-      move.title = why;
-      row.append(make("div", "kb-msg", why));
-    }
-    row.append(move);
-    return row;
-  }
-
-  function findingsOf(card) {
-    const id = card.item.id;
-    const box = make("div", "kb-panel kb-findings");
-    box.addEventListener("click", (event) => event.stopPropagation());
-    const state = findingPanels.get(id);
-    if (!state) {
-      box.append(actButton("Review findings", "the findings the reviews decided, to reopen", () => openFindings(id)));
-      return box;
-    }
-    if (state.error) {
-      box.append(make("div", "kb-msg failed", state.error));
-      return box;
-    }
-    if (!state.data) {
-      box.append(make("div", "note", "reading the reviews…"));
-      return box;
-    }
-    let any = false;
-    state.data.reviews.forEach((review) => {
-      if (!review.decided.length) {
-        return;
-      }
-      any = true;
-      box.append(make("h5", "", "Review " + review.id + " · " + review.flow + " · " + review.state));
-      review.decided.forEach((decided) => box.append(findingRow(id, decided)));
-    });
-    if (!any) {
-      box.append(make("div", "note", "no decided findings"));
-    }
-    if (state.notice) {
-      box.append(make("div", "kb-msg failed", state.notice));
-    }
-    return box;
-  }
-
-  async function openFindings(id) {
-    const state = { data: null, error: null, notice: null };
-    findingPanels.set(id, state);
-    render();
-    try {
-      const response = await fetch(ticketUrl(id), { cache: "no-store" });
-      const body = await response.json();
-      if (!response.ok) {
-        throw new Error(body.error || response.statusText);
-      }
-      state.data = body;
-    } catch (error) {
-      state.error = "cannot read the ticket: " + error.message;
-    }
-    render();
-  }
-
-  async function openPanel(id) {
-    const state = { data: null, error: null, answers: [], note: "" };
-    panels.set(id, state);
-    render();
-    try {
-      const response = await fetch(analysisUrl(id), { cache: "no-store" });
-      const body = await response.json();
-      if (!response.ok) {
-        throw new Error(body.error || response.statusText);
-      }
-      state.data = body;
-    } catch (error) {
-      state.error = "cannot read the analysis: " + error.message;
-    }
-    render();
   }
 
   function renderCard(card, today) {
@@ -627,43 +323,16 @@
       chips.append(chip(item.task.name + " · " + item.task.state));
     }
     element.append(chips);
-    const more = make("div", "kb-more");
-    if (item.blocked_note) {
-      more.append(make("div", "kb-note", item.blocked_note));
-    }
-    (item.notes || []).forEach((note) => more.append(make("div", "kb-note", note)));
-    if (item.done_note) {
-      more.append(make("div", "kb-note", item.done_note));
-    }
-    if (card.task && card.task.updated_at) {
-      more.append(make("div", "kb-note", "task changed " + card.task.updated_at));
-    }
-    element.append(more);
-    const key = String(item.id);
     const acts = actionsOf(card);
     if (acts !== null) {
       element.append(acts);
     }
-    if (reviewable(card)) {
-      element.append(panelOf(card));
-    }
-    if (card.task || item.status === "done") {
-      element.append(findingsOf(card));
-    }
-    element.classList.toggle("open", expanded.has(key));
-    const flip = () => {
-      if (expanded.has(key)) {
-        expanded.delete(key);
-      } else {
-        expanded.add(key);
-      }
-      element.classList.toggle("open");
-    };
-    element.addEventListener("click", flip);
+    const open = () => window.ticketOpen(item.id);
+    element.addEventListener("click", open);
     element.addEventListener("keydown", (event) => {
       if (event.key === "Enter" || event.key === " ") {
         event.preventDefault();
-        flip();
+        open();
       }
     });
     return element;
@@ -925,9 +594,7 @@
       }
       board = body;
       lastLoad = Date.now();
-      if (!editing()) {
-        render();
-      }
+      render();
     } catch (error) {
       root.replaceChildren(make("p", "note", "cannot read the board: " + error.message));
     } finally {
@@ -949,6 +616,19 @@
       load();
     }, wait);
   }
+
+  window.kanbanCardOf = (id) => {
+    if (!board) {
+      return null;
+    }
+    for (const column of board.columns) {
+      const found = column.cards.find((card) => card.item.id === id);
+      if (found) {
+        return found;
+      }
+    }
+    return null;
+  };
 
   window.kanbanProbe = {
     setBoard: (value) => {

@@ -10,6 +10,7 @@ use std::path::Path;
 
 use headwork::home::Home;
 use headwork::ops::Env;
+use headwork::ops::output_view;
 use headwork::ops::outputs::{self, Exported, MAX_OUTPUT_FILE_BYTES, OutputRequest};
 use headwork_adapters::host::fake::FakeHost;
 use headwork_core::backlog::{
@@ -520,4 +521,114 @@ fn the_backfill_links_notes_paths_named_in_an_item_text_and_stores_only_with_app
     assert_eq!(w.store.item_outputs(id).unwrap().current.len(), 1);
     let again = outputs::backfill(&mut w.store, &env, true).unwrap();
     assert_eq!(again.candidates[0].outcome, "already-stored", "idempotent");
+}
+
+fn reread(w: &mut World, item_id: i64, output: i64) -> anyhow::Result<output_view::Reread> {
+    let notes = w.dir.path().join("notes");
+    let roots = output_view::NotesRoots::new(&[notes]);
+    let env = Env {
+        home: &w.home,
+        config: &w.config,
+        host: &w.host,
+        exe: Path::new("S:/bin/headwork.exe"),
+        actor: Actor::User,
+    };
+    output_view::reread(&mut w.store, &env, &roots, item_id, output)
+}
+
+#[test]
+fn a_reread_stores_a_changed_file_as_the_newer_output_and_leaves_an_unchanged_one() {
+    let mut w = world();
+    let item_id = item(&mut w);
+    let notes = w.dir.path().join("notes");
+    std::fs::create_dir_all(&notes).unwrap();
+    let file = notes.join("report.md");
+    let path = forward(&file);
+    let first = add(&mut w, item_id, OutputKind::Report, Some("# One\n"), &path)
+        .unwrap()
+        .output
+        .id;
+    let same = reread(&mut w, item_id, first).unwrap();
+    assert_eq!(
+        (same.output, same.changed),
+        (first, false),
+        "the file holds the body"
+    );
+    std::fs::write(&file, "# Two\n").unwrap();
+    let again = reread(&mut w, item_id, first).unwrap();
+    assert!(again.changed, "the file changed");
+    assert_ne!(again.output, first, "a new row");
+    let stored = w.store.output(again.output).unwrap();
+    assert_eq!(stored.body, "# Two\n");
+    assert_eq!(stored.title, "Report");
+    assert_eq!(
+        w.store.output(first).unwrap().superseded_by,
+        Some(again.output)
+    );
+    let stale = reread(&mut w, item_id, first).unwrap_err();
+    assert!(format!("{stale:#}").contains("replaced"), "{stale:#}");
+}
+
+#[test]
+fn a_reread_refuses_another_item_a_file_kind_no_path_and_a_file_outside_the_notes_folders() {
+    let mut w = world();
+    let item_id = item(&mut w);
+    let other = item(&mut w);
+    let notes = w.dir.path().join("notes");
+    std::fs::create_dir_all(&notes).unwrap();
+    let path = forward(&notes.join("a.md"));
+    std::fs::write(notes.join("a.md"), "a").unwrap();
+    let report = add(&mut w, item_id, OutputKind::Report, Some("a"), &path)
+        .unwrap()
+        .output
+        .id;
+    assert!(
+        reread(&mut w, other, report).is_err(),
+        "another item's output"
+    );
+    assert!(reread(&mut w, item_id, 9999).is_err(), "no such output");
+    let plain = w
+        .store
+        .add_output(
+            &headwork_store::NewOutput {
+                item_id,
+                task_id: None,
+                kind: OutputKind::Note,
+                title: "Pathless",
+                body: "text",
+                url: None,
+                path: None,
+                meta: None,
+                created_by: "user",
+            },
+            Actor::User,
+        )
+        .unwrap()
+        .id;
+    assert!(reread(&mut w, item_id, plain).is_err(), "no path");
+    let outside = w.dir.path().join("elsewhere.md");
+    std::fs::write(&outside, "x").unwrap();
+    let away = w
+        .store
+        .add_output(
+            &headwork_store::NewOutput {
+                item_id,
+                task_id: None,
+                kind: OutputKind::Report,
+                title: "Away",
+                body: "x",
+                url: None,
+                path: Some(&forward(&outside)),
+                meta: None,
+                created_by: "user",
+            },
+            Actor::User,
+        )
+        .unwrap()
+        .id;
+    let refused = reread(&mut w, item_id, away).unwrap_err();
+    assert!(
+        format!("{refused:#}").contains("outside the notes folders"),
+        "{refused:#}"
+    );
 }

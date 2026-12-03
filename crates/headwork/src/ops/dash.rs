@@ -111,6 +111,21 @@ pub const ASSETS: &[Asset] = &[
         body: include_str!("../../../../dash/kanban.css"),
     },
     Asset {
+        path: "/markdown.js",
+        content_type: "text/javascript; charset=utf-8",
+        body: include_str!("../../../../dash/markdown.js"),
+    },
+    Asset {
+        path: "/ticket.js",
+        content_type: "text/javascript; charset=utf-8",
+        body: include_str!("../../../../dash/ticket.js"),
+    },
+    Asset {
+        path: "/ticket.css",
+        content_type: "text/css; charset=utf-8",
+        body: include_str!("../../../../dash/ticket.css"),
+    },
+    Asset {
         path: "/history.js",
         content_type: "text/javascript; charset=utf-8",
         body: include_str!("../../../../dash/history.js"),
@@ -2622,6 +2637,47 @@ mod tests {
         assert!(
             page.find("/app.js").unwrap() < page.find("/kanban.js").unwrap(),
             "kanban.js loads after app.js"
+        );
+    }
+
+    #[test]
+    fn the_ticket_panel_writes_text_only_fetches_by_encoded_helpers_and_loads_before_the_board() {
+        let find = |path: &str| ASSETS.iter().find(|asset| asset.path == path).unwrap().body;
+        for file in ["/ticket.js", "/markdown.js"] {
+            let script = find(file);
+            for banned in [
+                "innerHTML",
+                "outerHTML",
+                "insertAdjacentHTML",
+                "document.write",
+                "eval(",
+            ] {
+                assert!(!script.contains(banned), "{file} uses {banned}");
+            }
+        }
+        let script = find("/ticket.js");
+        assert!(
+            !script.contains("method:"),
+            "the panel writes through token.js only"
+        );
+        for (at, _) in script.match_indices("fetch(") {
+            let rest = script.get(at + "fetch(".len()..).unwrap_or_default();
+            let argument = rest.split([',', ')']).next().unwrap_or_default();
+            assert!(
+                !argument.contains('+'),
+                "a fetch builds its path inline: {argument}"
+            );
+        }
+        assert!(script.contains("encodeURIComponent"), "ids are encoded");
+        let page = ASSETS[0].body;
+        for file in ["/ticket.css", "/ticket.js", "/markdown.js"] {
+            assert!(page.contains(file), "the page loads {file}");
+        }
+        assert!(page.contains(r#"id="ticket""#), "the panel's element");
+        assert!(
+            page.find("/markdown.js").unwrap() < page.find("/ticket.js").unwrap()
+                && page.find("/ticket.js").unwrap() < page.find("/kanban.js").unwrap(),
+            "markdown.js, then ticket.js, then kanban.js"
         );
     }
 

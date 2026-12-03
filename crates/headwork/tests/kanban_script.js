@@ -269,7 +269,6 @@ results.morningColumn = columnCards.map((node) => chipsOf(node));
   results.readyChip = find((node) => node.className === "chip status-review").map((node) => node.textContent);
 
   sandbox.window.headworkCanWrite = () => true;
-  sandbox.window.confirm = () => true;
   sandbox.window.headworkWrite = async (path, body) => {
     calls.push([path, body]);
     return { status: 200, body: {} };
@@ -279,7 +278,7 @@ results.morningColumn = columnCards.map((node) => chipsOf(node));
       return { ok: true, json: async () => staged };
     }
     calls.push([url]);
-    return { ok: true, json: async () => (url.includes("/20/") ? { ...analysisReply, review: "decision" } : analysisReply) };
+    return { ok: true, json: async () => ({}) };
   };
   probe.render();
   results.writableButtons = labels();
@@ -288,26 +287,7 @@ results.morningColumn = columnCards.map((node) => chipsOf(node));
     find((node) => node.className === "kb-act" && node.textContent === text)[index || 0].click();
     await settle();
   };
-  const open = async (index) => press("Open the review", index);
-  await open(1);
-  results.panelFacts = find((node) => node.className === "kb-fact").map((node) => node.children.map((part) => part.textContent).join(""));
-  results.panelChildren = texts("kb-child");
-  results.panelQuestions = texts("kb-question");
-  results.panelButtons = labels();
-  sandbox.window.confirm = () => false;
-  await press("Start");
-  results.callsAfterDeclinedStart = calls.length;
-  sandbox.window.confirm = () => true;
-  await press("Start");
-  await open(1);
-  await press("Later");
-  await open(1);
-  const answer = find((node) => node.className === "kb-answer")[0];
-  answer.value = "the second";
-  answer.handlers.input();
-  await press("Re-analyze");
-  await open(0);
-  results.decisionPanelButtons = labels();
+  results.cardsHaveNoReviewPanel = find((node) => node.className === "kb-panel" || node.className.startsWith("kb-panel ")).length;
   await press("Unblock");
   results.blockedButtons = labels();
   await press("Retry");
@@ -315,77 +295,10 @@ results.morningColumn = columnCards.map((node) => chipsOf(node));
   await press("Re-analyze");
   await press("Unblock");
   results.calls = calls.slice();
-  const decide = (finding, resolution, extra) => ({
-    finding, resolution, summary: "finding " + finding, note: null, citation: null, reopen: null, ...extra,
-  });
-  const ticket = {
-    id: 30,
-    reviews: [
-      {
-        id: 5,
-        flow: "standard",
-        state: "done",
-        decided: [
-          decide(1, "reviewer-kept", { note: "kept", reopen: { to: "user-dropped" } }),
-          decide(2, "cited-accepted", { note: "ok (a.rs:3)", citation: "a.rs:3", reopen: { to: "user-kept" } }),
-          decide(3, "user-dropped", { reopen: { refused: "finding 3 is already dropped by the user" } }),
-        ],
-      },
-    ],
-  };
-  const taskBoard = {
-    ...staged,
-    columns: [
-      { key: "backlog", count: 0, cards: [] },
-      { key: "working", count: 1, cards: [morningCard(30, { ...morningTask(11, []), status: "working" })] },
-    ],
-  };
-  let refuse = false;
-  sandbox.window.headworkWrite = async (path, body) => {
-    calls.push([path, body]);
-    return refuse ? { status: 409, body: { error: "no longer allowed" } } : { status: 200, body: [] };
-  };
-  sandbox.fetch = async (url) => {
-    calls.push([url]);
-    return { ok: true, json: async () => (url.startsWith("/api/kanban") ? taskBoard : ticket) };
-  };
-  probe.setBoard(taskBoard);
+  const opened = [];
+  sandbox.window.ticketOpen = (id) => opened.push(id);
   probe.render();
-  const before = calls.length;
-  await press("Review findings");
-  results.findingCalls = calls.slice(before);
-  const findingMoves = () => find((node) => node.className === "kb-act").map((node) => [node.textContent, Boolean(node.disabled), node.title]);
-  results.findingRows = texts("kb-finding").length;
-  results.findingMovesWritable = findingMoves();
-  results.findingReasons = texts("kb-msg");
-  results.findingNotes = texts("kb-note");
-  await press("Drop it");
-  results.afterDrop = calls.slice(before + 1);
-  refuse = true;
-  await press("Have it fixed");
-  results.refusedNotice = texts("kb-msg failed");
-  sandbox.window.headworkCanWrite = () => true;
-  refuse = false;
-  probe.setBoard(taskBoard);
-  probe.render();
-  const sent = calls.length;
-  const dropIt = find((node) => node.className === "kb-act" && node.textContent === "Drop it")[0];
-  dropIt.click();
-  dropIt.click();
-  await settle();
-  results.doubleClickWrites = calls.slice(sent).filter((call) => call[0].startsWith("/api/findings/")).length;
-  const doneBoard = {
-    ...staged,
-    columns: [{ key: "backlog", count: 0, cards: [] }],
-    recent: [{ item: stageItem(31, "done", {}), finished: "2026-12-02" }],
-    recent_total: 1,
-  };
-  probe.setBoard(doneBoard);
-  probe.render();
-  results.doneCardOffersFindings = find((node) => node.className === "kb-act" && node.textContent === "Review findings").length;
-  sandbox.window.headworkCanWrite = () => false;
-  probe.setBoard(taskBoard);
-  probe.render();
-  results.findingMovesReadOnly = findingMoves().map((move) => move[1]);
+  find((node) => node.className.startsWith("kb-card"))[0].click();
+  results.cardClickOpensTheTicket = opened;
   process.stdout.write(JSON.stringify(results));
 })();

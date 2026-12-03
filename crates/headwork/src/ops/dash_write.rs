@@ -37,6 +37,7 @@ use serde::{Deserialize, Serialize};
 
 use super::Env;
 use super::backlog::{self, AddRequest, AnalyzeResult, Change};
+use super::output_view;
 use super::refusal::Refusal;
 use super::resume_backlog::{self, Retried};
 use super::review_reopen;
@@ -304,6 +305,13 @@ pub enum WritePath {
         /// The finding.
         id: i64,
     },
+    /// `POST /api/items/<id>/outputs/<output id>/reread`: store the text of the file an output names again.
+    RereadOutput {
+        /// The item.
+        item: i64,
+        /// The output.
+        output: i64,
+    },
     /// `POST /api/items/<id>/<verb>`, a verb without a body.
     Item {
         /// The item.
@@ -381,6 +389,13 @@ impl WritePath {
         let id = positive_id(id)?;
         if verb == "reanalyze" {
             return Some(Self::Reanalyze { id });
+        }
+        if let Some(rest) = verb.strip_prefix("outputs/") {
+            let (output, action) = rest.split_once('/')?;
+            return (action == "reread")
+                .then(|| positive_id(output))
+                .flatten()
+                .map(|output| Self::RereadOutput { item: id, output });
         }
         Some(Self::Item {
             id,
@@ -583,6 +598,13 @@ pub enum WriteAction {
         /// The user's note.
         note: Option<String>,
     },
+    /// Store the text of the file an output of an item names again.
+    RereadOutput {
+        /// The item.
+        item: i64,
+        /// The output.
+        output: i64,
+    },
     /// One item, no body.
     Item {
         /// The item.
@@ -663,6 +685,10 @@ impl WriteAction {
                     note: words(reopen.note)?,
                 })
             }
+            WritePath::RereadOutput { item, output } => {
+                let _empty: EmptyBody = serde_json::from_slice(body).map_err(bad)?;
+                Ok(Self::RereadOutput { item, output })
+            }
             WritePath::Item { id, verb } => {
                 let _empty: EmptyBody = serde_json::from_slice(body).map_err(bad)?;
                 Ok(Self::Item { id, verb })
@@ -679,6 +705,7 @@ impl WriteAction {
             Self::Cancel { .. } => "cancel",
             Self::Reanalyze { .. } => "reanalyze",
             Self::ReopenFinding { .. } => "reopen-finding",
+            Self::RereadOutput { .. } => "reread-output",
             Self::Item { verb, .. } => verb.word(),
         }
     }
@@ -688,6 +715,7 @@ impl WriteAction {
             Self::Add { .. } | Self::ReopenFinding { .. } => Vec::new(),
             Self::Analyze { ids, .. } | Self::Cancel { ids, .. } => ids.clone(),
             Self::Reanalyze { id, .. } | Self::Item { id, .. } => vec![*id],
+            Self::RereadOutput { item, .. } => vec![*item],
         }
     }
 }
@@ -935,6 +963,13 @@ fn act(
             let reopened = review_reopen::reopen(store, env, &[*id], note.as_deref())?;
             done(&reopened)
         }
+        WriteAction::RereadOutput { item, output } => done(&output_view::reread(
+            store,
+            env,
+            &output_view::NotesRoots::of(env.home),
+            *item,
+            *output,
+        )?),
         WriteAction::Item { id, verb } => {
             let id = *id;
             let change = match verb {
@@ -1313,6 +1348,15 @@ mod tests {
                 "/api/findings/9/reopen",
                 Some(WritePath::ReopenFinding { id: 9 }),
             ),
+            (
+                "/api/items/4/outputs/9/reread",
+                Some(WritePath::RereadOutput { item: 4, output: 9 }),
+            ),
+            ("/api/items/4/outputs/0/reread", None),
+            ("/api/items/4/outputs/x/reread", None),
+            ("/api/items/4/outputs/9/view", None),
+            ("/api/items/4/outputs/9/reread/x", None),
+            ("/api/items/0/outputs/9/reread", None),
             ("/api/findings/0/reopen", None),
             ("/api/findings/x/reopen", None),
             ("/api/findings/9/drop", None),
