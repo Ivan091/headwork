@@ -750,6 +750,15 @@ enum OutputAction {
         #[arg(long)]
         json: bool,
     },
+    /// Link the notes files that item texts name, and the `Writes:` files of old explorations, to their items as outputs.
+    Backfill {
+        /// Store them; without it only list what would be stored.
+        #[arg(long)]
+        apply: bool,
+        /// Print JSON instead of text.
+        #[arg(long)]
+        json: bool,
+    },
     /// List an item's outputs: current, replaced, and an epic's children's.
     List {
         /// The item's id.
@@ -2415,6 +2424,15 @@ fn backlog_output_command(
                 json_out(out, &found)?;
             } else {
                 out.write_all(headwork::ops::ticket::render_outputs(&found).as_bytes())?;
+            }
+        }
+        OutputAction::Backfill { apply, json } => {
+            let actor = Identity::from_env().actor();
+            let report = ctx.with_actor(actor, |env| outputs::backfill(store, env, apply))?;
+            if json {
+                json_out(out, &report)?;
+            } else {
+                out.write_all(report.text().as_bytes())?;
             }
         }
         OutputAction::Add {

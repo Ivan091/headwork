@@ -245,6 +245,21 @@ impl Store {
         task_items_in(&self.conn, task_id)
     }
 
+    /// Every link of a task to an item as `(item id, task id)`, oldest link first.
+    ///
+    /// # Errors
+    ///
+    /// Returns a read error.
+    pub fn task_item_links(&self) -> Result<Vec<(i64, i64)>, StoreError> {
+        Ok(self
+            .conn
+            .prepare(
+                "SELECT item_id, task_id FROM item_tasks ORDER BY linked_at, item_id, task_id",
+            )?
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect::<Result<_, _>>()?)
+    }
+
     /// The path of the newest file session `session` sent with `SendUserFile` within the last `seconds`.
     ///
     /// # Errors

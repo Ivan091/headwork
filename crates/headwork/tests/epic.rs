@@ -2006,7 +2006,7 @@ fn a_report_that_is_not_utf8_is_a_warning_on_done_and_a_logged_event() {
 }
 
 #[test]
-fn a_non_explore_task_stores_no_report_at_done() {
+fn a_non_explore_task_stores_its_writes_file_as_a_report_at_done() {
     let mut w = world();
     let (path, item, name) = spawn_writer(&mut w, "plain", "work");
     std::fs::write(
@@ -2015,11 +2015,52 @@ fn a_non_explore_task_stores_no_report_at_done() {
 ",
     )
     .unwrap();
-    assert!(!stored_a_report(&mut w, &name), "nothing for a work task");
+    assert!(
+        !stored_a_report(&mut w, &name),
+        "the exploration report is for explorers"
+    );
     w.reported(&name);
     let (is_error, text) = w.worker(&name, "done", &json!({ "summary": "worked" }));
     assert!(!is_error, "{text}");
-    assert_eq!(reports(&w, item), 0, "no report row");
+    assert_eq!(reports(&w, item), 1, "the Writes: file is a report row");
+    let outputs = w.store.item_outputs(item).unwrap();
+    let report = outputs
+        .newest(headwork_core::backlog::OutputKind::Report)
+        .unwrap();
+    assert_eq!(
+        report.path.as_deref(),
+        Some(path.as_str()),
+        "stored at its path"
+    );
+    assert_eq!(report.title, "plain", "titled after the file");
+}
+
+#[test]
+fn a_task_stores_its_file_on_the_item_its_brief_names_in_its_first_line() {
+    let mut w = world();
+    w.ok(
+        "backlog_add",
+        &json!({ "project": "demo", "text": "Audit the cache" }),
+    );
+    let item = w.last_item();
+    let notes = w.notes();
+    let path = format!("{notes}/cache-audit.md");
+    w.ok(
+        "spawn",
+        &json!({ "project": "demo", "slug": "named", "kind": "work", "brief": format!("Backlog #{item}: audit
+Writes: {path}
+") }),
+    );
+    std::fs::create_dir_all(&notes).unwrap();
+    std::fs::write(
+        &path, "# Audit
+",
+    )
+    .unwrap();
+    w.reported("demo-named");
+    let (is_error, text) = w.worker("demo-named", "done", &json!({ "summary": "audited" }));
+    assert!(!is_error, "{text}");
+    assert_eq!(reports(&w, item), 1, "stored on the named item");
 }
 
 #[test]

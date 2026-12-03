@@ -477,3 +477,47 @@ fn a_note_output_is_never_marked_missing() {
     outputs::mark_missing(&mut found);
     assert_eq!(found.current[0].missing, None);
 }
+
+#[test]
+fn the_backfill_links_notes_paths_named_in_an_item_text_and_stores_only_with_apply() {
+    let mut w = world();
+    let id = item(&mut w);
+    let path = forward(&w.dir.path().join("notes/old-plan.md"));
+    std::fs::create_dir_all(w.dir.path().join("notes")).unwrap();
+    std::fs::write(
+        &path,
+        "# Old plan
+",
+    )
+    .unwrap();
+    w.store
+        .edit_backlog_item(
+            id,
+            &headwork_store::BacklogEdit {
+                text: Some(format!("Item, see {path}.")),
+                ..Default::default()
+            },
+            Actor::User,
+        )
+        .unwrap();
+    let env = Env {
+        home: &w.home,
+        config: &w.config,
+        host: &w.host,
+        exe: Path::new("S:/bin/headwork.exe"),
+        actor: Actor::User,
+    };
+    let dry = outputs::backfill(&mut w.store, &env, false).unwrap();
+    assert_eq!(dry.candidates.len(), 1, "{dry:?}");
+    assert_eq!(dry.candidates[0].outcome, "would-store");
+    assert_eq!(dry.candidates[0].kind, "plan", "a plan by its name");
+    assert!(
+        w.store.item_outputs(id).unwrap().current.is_empty(),
+        "dry run stores nothing"
+    );
+    let applied = outputs::backfill(&mut w.store, &env, true).unwrap();
+    assert_eq!(applied.candidates[0].outcome, "stored");
+    assert_eq!(w.store.item_outputs(id).unwrap().current.len(), 1);
+    let again = outputs::backfill(&mut w.store, &env, true).unwrap();
+    assert_eq!(again.candidates[0].outcome, "already-stored", "idempotent");
+}
