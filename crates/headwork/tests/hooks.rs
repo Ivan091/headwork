@@ -2606,6 +2606,42 @@ stop_presence_secs = 0",
 }
 
 #[test]
+fn subagent_hand_backs_close_background_work_one_by_one() {
+    let mut w = world(
+        "push_window_secs = 0
+stop_presence_secs = 0",
+        false,
+    );
+    w.start();
+    let stop = json!({ "last_assistant_message": "Waiting for the agents." });
+    let handback = |agent: &str| {
+        json!({ "prompt": format!(
+            "Another Claude session sent a message:
+<agent-message from=\"{agent}\">
+[Subagent hand-back] report
+</agent-message>"
+        ) })
+    };
+    let reminder = json!({ "prompt": "<system-reminder>
+<tools-used-before-summary>Bash</tools-used-before-summary>
+</system-reminder>" });
+    w.hook(HookEvent::UserPromptSubmit, &json!({ "prompt": "go" }));
+    for _ in 0..2 {
+        w.hook(
+            HookEvent::PostToolUse,
+            &json!({ "tool_name": "Agent", "tool_input": { "run_in_background": true }, "tool_response": {} }),
+        );
+    }
+    w.hook(HookEvent::UserPromptSubmit, &reminder);
+    w.hook(HookEvent::UserPromptSubmit, &handback("a1"));
+    w.hook(HookEvent::Stop, &stop);
+    assert_eq!(w.denies().len(), 0, "one agent still runs");
+    w.hook(HookEvent::UserPromptSubmit, &handback("a2"));
+    w.hook(HookEvent::Stop, &stop);
+    assert_eq!(w.denies().len(), 1, "both reported, nothing else done");
+}
+
+#[test]
 fn enforce_rules_block_only_the_listed_rule_in_shadow_mode() {
     let mut w = world(
         "enforce_rules = [\"stop-unfinished\"]\npush_window_secs = 0
