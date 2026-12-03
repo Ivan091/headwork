@@ -3,6 +3,10 @@
 Status: built (steps 1 to 6, 2026-11-22); on since <date> once enabled: nothing installs by itself until the user sets
 `[update] enabled = true` in the live config, and the tick trigger also waits for the tick to be scheduled.
 
+Since 2026-12-03 a release is made by hand (`docs/decisions/2026-12-03-release-by-hand.md`): a merge to master publishes
+nothing, and the user releases with `gh workflow run release.yml --ref master`, then `gh run watch`. Read "every merge"
+below as the plan as first written.
+
 Goal: every merge to master becomes a release on GitHub, and each machine (Windows here, the Mac through cmux) installs
 it by itself, with no Rust toolchain, no login and no hand steps, while a broken build never replaces a working one.
 
@@ -51,7 +55,9 @@ public doc linking a private item fails before the push; that added about 8 seco
 
 ## Producing releases: GitHub Actions
 
-`.github/workflows/release.yml`, on `push` to `master` and on `workflow_dispatch`:
+`.github/workflows/release.yml`, on `workflow_dispatch` only (no `push` trigger since 2026-12-03; the user starts it with
+`gh workflow run release.yml --ref master` and follows it with `gh run watch`). It builds the dispatched commit, and the
+gate inside it must pass:
 
 1. **Gate and build**, a matrix of `windows-latest` (x86_64) and `macos-latest` (arm64): the toolchain from
    `rust-toolchain.toml`, a cargo cache (`Swatinem/rust-cache`), `bash scripts/check.sh`, then `cargo build --release
@@ -65,7 +71,7 @@ public doc linking a private item fails before the push; that added about 8 seco
    broken master never becomes a release.
 
 `concurrency: release` with `cancel-in-progress: false`: one run at a time, and a newer pending run replaces an older
-pending one, so a burst of merges yields one release of the newest commit. The workflow never runs on `pull_request`
+pending one, so a burst of dispatches yields one release of the newest commit. The workflow never runs on `pull_request`
 with write permissions (a public repository takes pull requests from anyone); a separate read-only `gate.yml` on
 pull requests may run `check.sh` on both systems, for free.
 
@@ -146,8 +152,9 @@ first after a swap, and the update alike, and replaces the hand-made `state.db.p
 | A task of the project closes | after the `Cleaned` transition in `finish` of any task of `[update] project`, `finish` starts `headwork update --wait 30` detached (`spawn_detached`) | nothing new; works without the tick |
 | By hand | `headwork update`, or the orchestrator's MCP tool `update` | nothing |
 
-With releases the tick is the natural trigger, and every machine, the Mac too, updates by it. Until the user schedules
-it, the close trigger covers merges made by headwork's own workers. The tick never downloads in its own process. The
+With releases the tick is the natural trigger, and every machine, the Mac too, updates by it. A merged fix reaches the
+machines only after a manual release. The close trigger's `--wait 30` waits for a release a merge no longer produces, so
+it installs only one the user dispatched in that window; the tick finds later ones. The tick never downloads in its own process. The
 worker no longer builds or installs after `ship`. Autoupdate is not an enforcement action, so it runs under `[update]
 enabled` alone, whatever `[hooks] enforce` says.
 

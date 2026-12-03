@@ -990,7 +990,7 @@ and the reason. This log is closed: new decisions go into `docs/decisions/`, one
   ourselves was rejected: it is undocumented and needs the user's OAuth token. Park still ends sessions without `/exit`,
   so resume brings them back unarchived. Sessions closed before this change are archived by hand (⋯ → Archive in
   claude.ai/code or Desktop).
-- 2026-11-22 Autoupdate (`docs/autoupdate.md`, a plan): every merge to master is released by GitHub Actions (Windows
+- 2026-11-22 Autoupdate (`docs/autoupdate.md`, a plan; releases by hand since 2026-12-03, `docs/decisions/2026-12-03-release-by-hand.md`): every merge to master was to be released by GitHub Actions (Windows
   x86_64 and macOS arm64, gated by `check.sh` on both) and each machine installs the newest release with `headwork
   update`, smoke-tested against a copy of the store first, rather than building origin/master locally. The user chose a
   public repository so the runners are free (a release per merge on a private one would need about 11,000 to 13,000
