@@ -118,7 +118,6 @@ fn defaults_fill_a_minimal_config() {
     assert_eq!(config.layout.panes.get(), 4, "four panes by default");
 }
 
-#[test]
 fn retired_paths(text: &str) -> Vec<String> {
     Config::retired_keys(text)
         .into_iter()
