@@ -678,6 +678,9 @@ pub(crate) fn restarted(report: &RestartReport) -> String {
             holder.image, holder.folder, holder.task, holder.pid
         );
     }
+    for problem in &report.problems {
+        let _ = writeln!(text, "  PROBLEM: {problem}");
+    }
     if report.tick_started {
         text.push_str("  the scheduled tick was started again\n");
     }

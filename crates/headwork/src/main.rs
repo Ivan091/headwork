@@ -208,7 +208,7 @@ enum Command {
         /// Seconds the resume waits for the terminal host to answer.
         #[arg(long, default_value_t = 120)]
         wait: u64,
-        /// Run in this process even inside a terminal pane, which the restart then closes under itself.
+        /// Run in this process, never detached: the detached run itself.
         #[arg(long, hide = true)]
         here: bool,
         /// The headwork home.
@@ -1800,56 +1800,50 @@ fn restart_command(
     json: bool,
     out: &mut impl Write,
 ) -> Result<ExitCode> {
-    let own_surface = resume::SURFACE_VARS
-        .iter()
-        .any(|var| std::env::var(var).is_ok_and(|value| !value.is_empty()));
-    if own_surface && !here {
-        let exe = std::env::current_exe().context("finding the headwork program")?;
-        let mut process = std::process::Command::new(exe);
-        process
-            .args(["restart", "--here", "--deadline", &deadline.to_string()])
-            .args(["--wait", &wait.to_string(), "--json", "--home"])
-            .arg(home.root())
-            .current_dir(home.root());
-        for var in resume::SURFACE_VARS {
-            process.env_remove(var);
+    let options = RestartOptions::new(
+        std::time::Duration::from_secs(deadline),
+        std::time::Duration::from_secs(wait),
+    );
+    if !here {
+        let detached = standalone(home, Actor::User, |store, env| {
+            if headwork::ops::restart::would_end_itself(store, env)? {
+                headwork::ops::restart::start_detached(store, env, &options).map(Some)
+            } else {
+                Ok(None)
+            }
+        })?;
+        if let Some(pid) = detached {
+            let log = home.root().join("restart.log");
+            if json {
+                json_out(out, &serde_json::json!({ "detached": pid, "log": log }))?;
+            } else {
+                writeln!(
+                    out,
+                    "restart closes this pane too, so it goes on detached (pid {pid}); its report is in {}",
+                    log.display()
+                )?;
+            }
+            return Ok(ExitCode::SUCCESS);
         }
-        let log = std::fs::File::create(home.root().join("restart.log"))
-            .context("creating restart.log")?;
-        let (pid, _) = headwork_adapters::proc::spawn_detached_to(
-            &mut process,
-            log.try_clone()?.into(),
-            log.into(),
-        )?;
-        writeln!(
-            out,
-            "restart goes on detached (pid {pid}) because it closes this pane too; its report is in {}",
-            home.root().join("restart.log").display()
-        )?;
-        return Ok(ExitCode::SUCCESS);
     }
-    let options = RestartOptions {
-        deadline: std::time::Duration::from_secs(deadline),
-        wait_for_host: std::time::Duration::from_secs(wait),
-    };
     let report = standalone(home, Actor::User, |store, env| {
-        headwork::ops::restart::restart(store, env, &Gh::default(), &Schtasks, &options)
+        let git = Gh::default();
+        let tools = headwork::ops::restart::Tools {
+            git: &git,
+            scheduler: &Schtasks,
+            processes: &headwork::ops::restart::SystemProcesses,
+        };
+        headwork::ops::restart::restart(store, env, tools, &options)
     })?;
     if json {
         json_out(out, &report)?;
     } else {
         out.write_all(render::restarted(&report).as_bytes())?;
     }
-    let failed = report.resume.as_ref().is_none_or(|resumed| {
-        resumed
-            .tasks
-            .iter()
-            .any(|task| matches!(task.outcome, TaskOutcome::Failed { .. }))
-    });
-    Ok(if failed {
-        ExitCode::FAILURE
-    } else {
+    Ok(if report.succeeded() {
         ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
     })
 }
 
