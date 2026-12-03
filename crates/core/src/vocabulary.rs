@@ -679,6 +679,8 @@ text_enum!(
         /// A part of an integration epic runs `gh pr merge` while its dependencies are not done or a second store migration
         /// of the epic is in it, or opens its pull request against another branch than the epic's.
         EpicMergeHold => "epic-merge-hold",
+        /// A task whose merge mode is `ask` runs `gh pr merge` before the user answered its `Review` ask.
+        MergeAskUnanswered => "merge-ask-unanswered",
     }
 );
 

@@ -10,6 +10,7 @@ pub mod dash_write;
 mod epic_merge;
 pub mod grants;
 mod heavy;
+mod merge_ask;
 pub mod paths;
 pub mod shell;
 pub mod stop;
@@ -276,6 +277,20 @@ pub struct Scope {
     pub explorer: bool,
     /// What the epic integration branch asks of this task's pull requests (`epic-merge-hold`).
     pub epic_pr: EpicPr,
+    /// Whether the task's own merge waits on the user's `Review` answer (`merge-ask-unanswered`).
+    pub merge_ask: MergeAsk,
+}
+
+/// Whether a task's `gh pr merge` waits on the user's answer to its `Review` ask (rule `merge-ask-unanswered`).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum MergeAsk {
+    /// The task merges without asking, or its `Review` ask is answered, or the facts were not asked for.
+    #[default]
+    Clear,
+    /// The task's merge mode is `ask` and the user has not answered a `Review` ask of it.
+    Unanswered,
+    /// The facts could not be read: `gh pr merge` is refused, with this error.
+    Unread(String),
 }
 
 /// What the epic integration branch asks of a task's pull requests (rule `epic-merge-hold`).
@@ -563,6 +578,9 @@ fn check_worker_command(
         return decision;
     }
     if let Some(decision) = epic_merge::check_epic_pr(scope, command) {
+        return decision;
+    }
+    if let Some(decision) = merge_ask::check_merge_ask(scope, command) {
         return decision;
     }
     if !scope.reviewer

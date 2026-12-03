@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result};
 use headwork_adapters::git::Gh;
 use headwork_adapters::host::{Choice, SurfaceId, TerminalHost};
+use headwork_core::MergeMode;
 use headwork_core::backlog::MergeChecks;
 use headwork_core::config::{
     Delivery, EXPLORE_KIND, PUSH_SETTLE_MS_MAX, ProjectConfig, PushMode, REVIEW_KIND,
@@ -24,8 +25,8 @@ use headwork_core::guard::ask::{AskFacts, Precondition, Question, check_ask};
 use headwork_core::guard::grants::brief_grants;
 use headwork_core::guard::stop::{StopFacts, check_stop};
 use headwork_core::guard::{
-    ALLOW_HEADER, CLOSE_HEADER, DEFAULT_BRANCHES, Decision, EpicPr, GuardPath, Places, Scope,
-    SimpleCommand, ToolCall, check_tool, commands, repo_from_url,
+    ALLOW_HEADER, CLOSE_HEADER, DEFAULT_BRANCHES, Decision, EpicPr, GuardPath, MergeAsk, Places,
+    Scope, SimpleCommand, ToolCall, check_tool, commands, repo_from_url,
 };
 use headwork_core::lifecycle::{SessionFacts, Trigger};
 use headwork_core::names::kept_text;
@@ -679,7 +680,7 @@ fn merge_prompt(
     call: &Call<'_>,
     task: &Task,
     words: &str,
-    mode: headwork_core::MergeMode,
+    mode: MergeMode,
 ) -> Result<String> {
     let task = store.task(task.id)?;
     if let Some(refusal) = super::flags::merge_refusal(store, call.env.config, &task, mode)? {
@@ -704,11 +705,11 @@ headwork: the user set this task to {words}.
 "
     );
     match mode {
-        headwork_core::MergeMode::Auto => {
+        MergeMode::Auto => {
             let files = rules::current(store, call.env.home, call.env.config, call.env.host)?;
             reply.push_str(&files.worker_section(rules::MERGE_WHEN_CLEAN_HEADING));
         }
-        headwork_core::MergeMode::Ask => reply.push_str(
+        MergeMode::Ask => reply.push_str(
             "The `Merge when clean` rules no longer apply: raise the `Review` ask and let the user merge.
 ",
         ),
@@ -720,21 +721,17 @@ headwork: the user set this task to {words}.
 /// `check_merge` now refuses it, sets it back to `ask` and says why.
 fn merge_back_to_ask(store: &mut Store, call: &Call<'_>, task: &Task) -> Result<String> {
     let task = store.task(task.id)?;
-    if task.merge != headwork_core::MergeMode::Auto {
+    if task.merge != MergeMode::Auto {
         return Ok(String::new());
     }
-    let Some(refusal) = super::flags::merge_refusal(
-        store,
-        call.env.config,
-        &task,
-        headwork_core::MergeMode::Auto,
-    )?
+    let Some(refusal) =
+        super::flags::merge_refusal(store, call.env.config, &task, MergeMode::Auto)?
     else {
         return Ok(String::new());
     };
     store.set_task_merge(
         task.id,
-        headwork_core::MergeMode::Ask,
+        MergeMode::Ask,
         headwork_core::DecidedBy::User,
         Actor::Hook,
     )?;
@@ -911,6 +908,15 @@ fn task_facts(
     scope.reviewer = task.kind == REVIEW_KIND;
     scope.explorer = task.kind == EXPLORE_KIND;
     if command.is_some_and(|command| command.contains("gh")) {
+        scope.merge_ask = if task.merge == MergeMode::Ask {
+            match store.review_answered(task.id) {
+                Ok(true) => MergeAsk::Clear,
+                Ok(false) => MergeAsk::Unanswered,
+                Err(error) => MergeAsk::Unread(error.to_string()),
+            }
+        } else {
+            MergeAsk::Clear
+        };
         let merging = command.and_then(headwork_core::guard::merge_target);
         scope.epic_pr = epic_merge_facts(
             store,
