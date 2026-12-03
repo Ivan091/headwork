@@ -451,7 +451,8 @@ fn mcp_section(store: &Store, call: &Call<'_>) -> String {
     }
     let mut command = super::mcp_probe::plugin_command(hooks.mcp_probe_command.as_deref());
     let outcome = super::mcp_probe::probe(&mut command, super::mcp_probe::BUDGET);
-    if let Err(error) = super::mcp_probe::record(store, Actor::Hook, call.session, &outcome) {
+    let counted = outcome.as_ref().map(Vec::len).map_err(Clone::clone);
+    if let Err(error) = super::mcp_probe::record(store, Actor::Hook, call.session, &counted) {
         drop(note(
             store,
             call,
@@ -463,7 +464,7 @@ fn mcp_section(store: &Store, call: &Call<'_>) -> String {
             "
 {}
 ",
-            super::mcp_probe::reachable_line(tools)
+            super::mcp_probe::reachable_line(&tools)
         ),
         Err(error) => {
             let lead = task

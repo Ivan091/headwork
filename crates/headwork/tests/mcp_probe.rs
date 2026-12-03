@@ -9,7 +9,7 @@ use std::path::Path;
 use std::process::Command;
 use std::time::Duration;
 
-use headwork::ops::mcp_probe::{probe, probe_with};
+use headwork::ops::mcp_probe::{probe, probe_with, reachable_line};
 
 #[test]
 fn a_missing_command_fails_fast_with_an_error() {
@@ -55,7 +55,21 @@ fn the_built_binary_lists_its_tools() {
         .env("HEADWORK_ROLE", "worker")
         .env_remove("HEADWORK_EXE");
     let tools = probe(&mut command, Duration::from_secs(30)).unwrap();
-    assert!(tools > 0, "{tools}");
+    assert!(!tools.is_empty(), "{tools:?}");
+    assert!(tools.iter().any(|name| name == "report"), "{tools:?}");
+}
+
+#[test]
+fn the_reachable_line_carries_the_exact_select_query() {
+    let tools = vec!["report".to_owned(), "done".to_owned()];
+    let line = reachable_line(&tools);
+    assert!(line.contains("(2 tools)"), "{line}");
+    assert!(
+        line.contains(
+            "`select:mcp__plugin_headwork_headwork__report,mcp__plugin_headwork_headwork__done`"
+        ),
+        "{line}"
+    );
 }
 
 #[test]
@@ -74,7 +88,7 @@ fn a_fast_failure_is_retried_once_within_the_budget() {
     assert_eq!(found, Ok(3), "second try wins");
     assert_eq!(calls, 2, "two tries");
     let mut calls = 0;
-    let found = probe_with(budget, none, |_| {
+    let found: Result<usize, String> = probe_with(budget, none, |_| {
         calls += 1;
         Err(format!("failure {calls}"))
     });
@@ -97,7 +111,7 @@ fn a_slow_failure_is_not_retried_and_the_first_try_leaves_the_reserve() {
     let budget = Duration::from_millis(200);
     let reserve = Duration::from_millis(50);
     let mut timeouts = Vec::new();
-    let found = probe_with(budget, reserve, |timeout| {
+    let found: Result<usize, String> = probe_with(budget, reserve, |timeout| {
         timeouts.push(timeout);
         std::thread::sleep(Duration::from_millis(120));
         Err("no answer".to_owned())
