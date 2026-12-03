@@ -224,6 +224,11 @@ status lines of `ops/status.rs`) and the page files `dash/kanban.js` and `dash/k
   links are listed under "No item".
 - **Live:** the board reloads `/api/kanban` on the stream's `change` line, at most once a second, and only while shown.
 
+Zoom check (manual; the kanban script tests have no layout engine): open the board with `headwork dash --open`, then at
+125, 150, 200 and 300 percent browser zoom and at a viewport under 600 px wide confirm that no card overlaps another or
+spills out of its column. Cards in a column take the column's width (`.kb-col .kb-card { width: auto }`); only the
+needs-you strip uses a fixed 260 px card, and it wraps. The board scrolls sideways when the seven columns no longer fit.
+
 ## 7b. The analysis block and the board's buttons
 
 The Review panel moved into the ticket panel (section 7e): a card in Review no longer opens a panel of its own; its click opens
