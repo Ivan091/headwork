@@ -324,11 +324,22 @@ pub fn report_scope(env: &Env<'_>) -> (Vec<GuardPath>, Places) {
 }
 
 pub(crate) fn brief_roots(env: &Env<'_>) -> Vec<GuardPath> {
-    env.config
+    brief_root_dirs(env.home, env.config)
+        .iter()
+        .map(|dir| GuardPath::new(&slashed(dir)))
+        .collect()
+}
+
+/// The `[hooks] brief_writable` folders of `config`, each expanded against `home`.
+pub(crate) fn brief_root_dirs(
+    home: &crate::home::Home,
+    config: &headwork_core::config::Config,
+) -> Vec<std::path::PathBuf> {
+    config
         .hooks
         .brief_writable
         .iter()
-        .map(|dir| GuardPath::new(&slashed(&env.home.expand(dir))))
+        .map(|dir| home.expand(dir))
         .collect()
 }
 

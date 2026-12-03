@@ -2,19 +2,21 @@
 //! `GET /api/items/<id>/outputs/<output id>/view` serves.
 //!
 //! The stored body is served from the store; when the row also records a path, that file is read through the same checks
-//! only to tell whether it still holds the body. A text output whose body is empty falls back to its file, and only when
-//! every check of [`read_inside`] holds: an absolute `.md` or `.txt` path lexically inside a `[hooks] brief_writable` root
-//! before anything touches the disk, no symlink, canonicalized strictly inside a canonicalized root, at most
-//! [`MAX_OUTPUT_FILE_BYTES`], and UTF-8. The path always comes from the store row of that item, never from the request.
+//! only to tell whether it still holds the body. A text output whose body is blank falls back to its file, and only when
+//! every check of [`read_inside`] holds: an absolute `.md` or `.txt` path with no `..`, no UNC or device prefix, lexically
+//! inside a `[hooks] brief_writable` root before anything touches the disk; then a regular file, no symlink, canonicalized
+//! strictly inside a canonicalized root, at most [`MAX_OUTPUT_FILE_BYTES`], and UTF-8. The path always comes from the store
+//! row of that item, never from the request.
 
 use std::io::Read as _;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf, Prefix};
 
 use headwork_core::backlog::{OutputKind, is_file_kind};
 use headwork_core::guard::GuardPath;
 use headwork_store::{Store, StoreError};
 
-use super::outputs::{MAX_OUTPUT_FILE_BYTES, carries_text, content_hash};
+use super::explore::brief_root_dirs;
+use super::outputs::{MAX_OUTPUT_FILE_BYTES, carries_text, content_hash, within_roots};
 use super::slashed;
 use crate::home::Home;
 
@@ -26,7 +28,7 @@ pub const TEXT_EXTENSIONS: [&str; 2] = ["md", "txt"];
 pub enum Source {
     /// The output's stored body.
     Store,
-    /// The file its stored path names, read because the body is empty.
+    /// The file its stored path names, read because the body is blank.
     Disk,
 }
 
@@ -48,14 +50,16 @@ pub enum DiskState {
     NoPath,
     /// The file holds the served text (CRLF read as LF).
     Same,
-    /// The file changed since the body was stored: its hash differs from the stored body's.
+    /// The file's hash differs from the stored body's: edited since, or rewritten by a newer output.
     Changed,
-    /// The file is gone.
+    /// The file is not found.
     Missing,
-    /// The file is there but cannot be read now (locked, denied).
+    /// The file is there but cannot be read now (locked, denied, another I/O error).
     Unreadable,
-    /// The file is one the viewer does not read (outside the notes folders, a symlink, another extension, too large or
-    /// not UTF-8), so it was not compared.
+    /// The notes folders are unknown because the config did not load, so the file was not compared.
+    Unknown,
+    /// The file is one the checks refuse (outside the notes folders, a symlink, not a regular file, another extension,
+    /// too large or not UTF-8), so it was not compared.
     NotServed,
 }
 
@@ -69,7 +73,19 @@ impl DiskState {
             Self::Changed => "changed",
             Self::Missing => "missing",
             Self::Unreadable => "unreadable",
+            Self::Unknown => "unknown",
             Self::NotServed => "not-served",
+        }
+    }
+
+    fn of_compare(read: Result<String, Refusal>, body: &str) -> Self {
+        match read {
+            Ok(text) if content_hash(&text) == content_hash(body) => Self::Same,
+            Ok(_) => Self::Changed,
+            Err(Refusal::Missing) => Self::Missing,
+            Err(Refusal::Unreadable(_)) => Self::Unreadable,
+            Err(Refusal::Config(_)) => Self::Unknown,
+            Err(_) => Self::NotServed,
         }
     }
 }
@@ -90,12 +106,12 @@ pub struct TextView {
 pub enum Refusal {
     /// No output of that id belongs to that item, or it is a preview or render (served by the `file` route).
     NoSuchOutput,
-    /// The output has no body and names no file.
+    /// The output's body is blank and it names no file the viewer may read for it.
     NoText,
-    /// The file the output names is gone.
+    /// The file the output names is not found.
     Missing,
-    /// The file is there but cannot be read now: locked by another program or denied.
-    Unreadable,
+    /// The file is there but cannot be read now; the I/O error says why.
+    Unreadable(String),
     /// The config did not load, so the notes folders are unknown and no file is read.
     Config(String),
     /// The file is one the viewer never reads; the reason says which check refused it.
@@ -117,7 +133,7 @@ impl Refusal {
             Self::NotAllowed(_) => 403,
             Self::TooLarge => 413,
             Self::NotText => 415,
-            Self::Unreadable | Self::Config(_) | Self::Store(_) => 500,
+            Self::Unreadable(_) | Self::Config(_) | Self::Store(_) => 500,
         }
     }
 
@@ -126,36 +142,43 @@ impl Refusal {
     pub fn message(&self) -> String {
         match self {
             Self::NoSuchOutput => "no such text output on this item".to_owned(),
-            Self::NoText => "this output has no text and names no file".to_owned(),
+            Self::NoText => {
+                "this output has no text and no file the viewer reads for it".to_owned()
+            }
             Self::Missing => "missing".to_owned(),
+            Self::Unreadable(error) => format!("the file is there but cannot be read now: {error}"),
+            Self::Config(error) => format!("the config did not load, so no file is read: {error}"),
             Self::NotAllowed(why) => format!("not served: {why}"),
             Self::TooLarge => {
                 format!("the file is larger than {MAX_OUTPUT_FILE_BYTES} bytes; open it from disk")
             }
             Self::NotText => "the file is not UTF-8 text".to_owned(),
-            Self::Unreadable => {
-                "the file is there but cannot be read now (locked or denied)".to_owned()
-            }
-            Self::Config(error) => format!("the config did not load, so no file is read: {error}"),
             Self::Store(error) => error.clone(),
         }
     }
 }
 
-/// The `[hooks] brief_writable` roots a file must lie inside, in both forms the checks need.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct NotesRoots {
-    lexical: Vec<GuardPath>,
-    canonical: Vec<PathBuf>,
-    error: Option<String>,
+/// The `[hooks] brief_writable` roots a file must lie inside, or why they are unknown.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NotesRoots {
+    /// The roots, in both forms the checks need: as configured (compared lexically, the way `outputs::exportable` does,
+    /// before anything touches the disk) and canonicalized (a root that does not exist has none, so nothing under it is
+    /// read).
+    Known {
+        /// The roots as configured, expanded.
+        lexical: Vec<GuardPath>,
+        /// The roots that exist, canonicalized.
+        canonical: Vec<PathBuf>,
+    },
+    /// The config did not load: the error.
+    Unknown(String),
 }
 
 impl NotesRoots {
-    /// The roots `dirs`, compared lexically before anything touches the disk, then canonicalized (a root that does not
-    /// exist has no canonical form, so nothing under it is read).
+    /// The roots `dirs`.
     #[must_use]
     pub fn new(dirs: &[PathBuf]) -> Self {
-        Self {
+        Self::Known {
             lexical: dirs
                 .iter()
                 .map(|dir| GuardPath::new(&slashed(dir)))
@@ -164,53 +187,20 @@ impl NotesRoots {
                 .iter()
                 .filter_map(|dir| std::fs::canonicalize(dir).ok())
                 .collect(),
-            error: None,
         }
     }
 
-    /// The roots of the home's config; a config that does not load gives none and keeps its error, which a disk read then
-    /// reports as [`Refusal::Config`].
+    /// The roots of the home's config, expanded as every other reader of `[hooks] brief_writable` expands them.
     #[must_use]
     pub fn of(home: &Home) -> Self {
         match home.load_config() {
-            Ok(config) => {
-                let dirs: Vec<PathBuf> = config
-                    .hooks
-                    .brief_writable
-                    .iter()
-                    .map(|dir| home.expand(dir))
-                    .collect();
-                Self::new(&dirs)
-            }
-            Err(error) => Self::failed(format!("{error:#}")),
+            Ok(config) => Self::new(&brief_root_dirs(home, &config)),
+            Err(error) => Self::Unknown(format!("{error:#}")),
         }
-    }
-
-    /// No roots, because finding them failed with `error`.
-    #[must_use]
-    pub fn failed(error: String) -> Self {
-        Self {
-            error: Some(error),
-            ..Self::default()
-        }
-    }
-
-    fn holds_lexically(&self, path: &str) -> bool {
-        GuardPath::absolute(path).is_some_and(|file| {
-            self.lexical
-                .iter()
-                .any(|root| file != *root && file.is_within(root))
-        })
-    }
-
-    fn holds_canonical(&self, path: &Path) -> bool {
-        self.canonical
-            .iter()
-            .any(|root| path != root && path.starts_with(root))
     }
 }
 
-/// The text of output `output` of item `item`: its stored body, or, when that is empty and its kind carries text read from
+/// The text of output `output` of item `item`: its stored body, or, when that is blank and its kind carries text read from
 /// a file, the file its stored path names, read through [`read_inside`] the `roots`.
 ///
 /// # Errors
@@ -238,12 +228,8 @@ pub fn view(
     };
     let path = found.path.as_deref().filter(|path| !path.trim().is_empty());
     if !found.body.trim().is_empty() {
-        let disk = path.map_or(DiskState::NoPath, |path| match read_inside(path, roots) {
-            Ok(text) if content_hash(&text) == content_hash(&found.body) => DiskState::Same,
-            Ok(_) => DiskState::Changed,
-            Err(Refusal::Missing) => DiskState::Missing,
-            Err(Refusal::Unreadable) => DiskState::Unreadable,
-            Err(_) => DiskState::NotServed,
+        let disk = path.map_or(DiskState::NoPath, |path| {
+            DiskState::of_compare(read_inside(path, roots), &found.body)
         });
         return Ok(TextView {
             body: found.body,
@@ -261,10 +247,10 @@ pub fn view(
 
 /// Reads the text file at `path`, only when every check holds.
 ///
-/// Before anything touches the disk: the path is absolute, no UNC or device path, ends in `.md` or `.txt`, and lies
-/// lexically inside one of the roots. Then it is no symlink, canonicalizes (resolving every link and junction on the way)
-/// strictly inside one of the canonicalized roots, still with a text extension, and still canonicalizes to the same file
-/// once read; the file is at most [`MAX_OUTPUT_FILE_BYTES`] and UTF-8.
+/// Before anything touches the disk: the path is absolute, has no `..` and no UNC or device prefix, ends in `.md` or
+/// `.txt`, and lies lexically inside one of the roots. Then it is a regular file and no symlink, and canonicalizes
+/// (resolving every link and junction on the way) strictly inside one of the canonicalized roots, still with a text
+/// extension; the file is at most [`MAX_OUTPUT_FILE_BYTES`] and UTF-8.
 ///
 /// # Errors
 ///
@@ -274,56 +260,72 @@ pub fn view(
 pub fn read_inside(path: &str, roots: &NotesRoots) -> Result<String, Refusal> {
     const OUTSIDE: &str = "the file is outside the notes folders (`[hooks] brief_writable`)";
     let given = Path::new(path);
-    if path.starts_with("//") || path.starts_with("\\\\") {
+    if path.starts_with("//") || path.starts_with("\\\\") || has_remote_prefix(given) {
         return Err(Refusal::NotAllowed("a UNC or device path is not served"));
     }
     if !given.is_absolute() {
         return Err(Refusal::NotAllowed("the stored path is not absolute"));
     }
+    if given
+        .components()
+        .any(|part| matches!(part, Component::ParentDir))
+    {
+        return Err(Refusal::NotAllowed("a path with `..` is not served"));
+    }
     if !has_text_extension(given) {
         return Err(Refusal::NotAllowed("only .md and .txt files are served"));
     }
-    if let Some(error) = &roots.error {
-        return Err(Refusal::Config(error.clone()));
-    }
-    if !roots.holds_lexically(path) {
+    let (lexical, canonical_roots) = match roots {
+        NotesRoots::Known { lexical, canonical } => (lexical, canonical),
+        NotesRoots::Unknown(error) => return Err(Refusal::Config(error.clone())),
+    };
+    if !within_roots(lexical, path) {
         return Err(Refusal::NotAllowed(OUTSIDE));
     }
     let link = std::fs::symlink_metadata(given).map_err(|error| io_refusal(&error))?;
     if link.file_type().is_symlink() {
         return Err(Refusal::NotAllowed("a symlink is not served"));
     }
+    if !link.is_file() {
+        return Err(Refusal::NotAllowed("not a regular file"));
+    }
     let canonical = std::fs::canonicalize(given).map_err(|error| io_refusal(&error))?;
-    if !roots.holds_canonical(&canonical) {
+    if !canonical_roots
+        .iter()
+        .any(|root| canonical != *root && canonical.starts_with(root))
+    {
         return Err(Refusal::NotAllowed(OUTSIDE));
     }
     if !has_text_extension(&canonical) {
         return Err(Refusal::NotAllowed("only .md and .txt files are served"));
     }
     let file = std::fs::File::open(&canonical).map_err(|error| io_refusal(&error))?;
-    if !file.metadata().is_ok_and(|metadata| metadata.is_file()) {
-        return Err(Refusal::NotAllowed("not a file"));
-    }
     let limit = usize::try_from(MAX_OUTPUT_FILE_BYTES).unwrap_or(usize::MAX);
     let mut bytes = Vec::new();
     file.take(MAX_OUTPUT_FILE_BYTES.saturating_add(1))
         .read_to_end(&mut bytes)
         .map_err(|error| io_refusal(&error))?;
-    if std::fs::canonicalize(given).map_err(|error| io_refusal(&error))? != canonical {
-        return Err(Refusal::NotAllowed("the file moved while it was read"));
-    }
     if bytes.len() > limit {
         return Err(Refusal::TooLarge);
     }
     String::from_utf8(bytes).map_err(|_| Refusal::NotText)
 }
 
+#[must_use]
 fn io_refusal(error: &std::io::Error) -> Refusal {
     if error.kind() == std::io::ErrorKind::NotFound {
         Refusal::Missing
     } else {
-        Refusal::Unreadable
+        Refusal::Unreadable(error.to_string())
     }
+}
+
+#[must_use]
+fn has_remote_prefix(path: &Path) -> bool {
+    matches!(
+        path.components().next(),
+        Some(Component::Prefix(prefix)) if !matches!(prefix.kind(), Prefix::Disk(_))
+    )
 }
 
 #[must_use]
@@ -338,7 +340,11 @@ fn has_text_extension(path: &Path) -> bool {
 }
 
 #[cfg(test)]
-#[expect(clippy::unwrap_used, reason = "tests fail loudly on a bad fixture")]
+#[expect(
+    clippy::unwrap_used,
+    clippy::panic,
+    reason = "tests fail loudly on a bad fixture"
+)]
 mod tests {
     use super::*;
     use headwork_core::backlog::{BacklogDraft, BacklogOwner, BacklogStatus};
@@ -536,7 +542,7 @@ mod tests {
         );
         let inside = file(&w.notes, "inside.md", "inside");
         assert_eq!(
-            read_inside(&inside.to_string_lossy(), &NotesRoots::default()),
+            read_inside(&inside.to_string_lossy(), &NotesRoots::new(&[])),
             Err(Refusal::NotAllowed(
                 "the file is outside the notes folders (`[hooks] brief_writable`)"
             )),
@@ -560,7 +566,7 @@ mod tests {
                 "{unc}"
             );
         }
-        let broken = NotesRoots::failed("config.toml: bad".to_owned());
+        let broken = NotesRoots::Unknown("config.toml: bad".to_owned());
         assert_eq!(
             read_inside(&inside.to_string_lossy(), &broken),
             Err(Refusal::Config("config.toml: bad".to_owned())),
@@ -580,9 +586,8 @@ mod tests {
             ErrorKind::WouldBlock,
             ErrorKind::Other,
         ] {
-            assert_eq!(
-                io_refusal(&Error::from(kind)),
-                Refusal::Unreadable,
+            assert!(
+                matches!(io_refusal(&Error::from(kind)), Refusal::Unreadable(_)),
                 "{kind:?}"
             );
         }
@@ -729,7 +734,24 @@ mod tests {
         );
     }
 
-    #[cfg(unix)]
+    /// Makes a symlink at `at` to `target`; `false` only on Windows when the account lacks the symlink privilege
+    /// (error 1314), which the caller treats as a skip. Any other failure fails the test.
+    fn link(target: &Path, at: &Path) -> bool {
+        #[cfg(unix)]
+        let made = std::os::unix::fs::symlink(target, at);
+        #[cfg(windows)]
+        let made = if target.is_dir() {
+            std::os::windows::fs::symlink_dir(target, at)
+        } else {
+            std::os::windows::fs::symlink_file(target, at)
+        };
+        match made {
+            Ok(()) => true,
+            Err(error) if cfg!(windows) && error.raw_os_error() == Some(1314) => false,
+            Err(error) => panic!("making a symlink at {}: {error}", at.display()),
+        }
+    }
+
     #[test]
     fn a_symlink_and_a_linked_folder_leading_out_are_refused() {
         let mut w = world();
@@ -738,9 +760,17 @@ mod tests {
         let to_secret = w.notes.join("to-secret.md");
         let to_inner = w.notes.join("to-inner.md");
         let folder = w.notes.join("linked");
-        std::os::unix::fs::symlink(&secret, &to_secret).unwrap();
-        std::os::unix::fs::symlink(&inner, &to_inner).unwrap();
-        std::os::unix::fs::symlink(&w.outside, &folder).unwrap();
+        if !link(&secret, &to_secret) {
+            return;
+        }
+        assert!(
+            link(&inner, &to_inner),
+            "a second link where the first was made"
+        );
+        assert!(
+            link(&w.outside, &folder),
+            "a folder link where a file link was made"
+        );
         for path in [to_secret, to_inner] {
             let output = add(&mut w.store, w.item, OutputKind::Report, "", Some(&path));
             assert_eq!(
@@ -757,6 +787,91 @@ mod tests {
                 Err(Refusal::NotAllowed(_))
             ),
             "a linked folder resolving outside the root"
+        );
+    }
+
+    #[test]
+    fn a_folder_named_like_a_note_is_refused_as_not_a_regular_file() {
+        let mut w = world();
+        let folder = w.notes.join("folder.md");
+        std::fs::create_dir_all(&folder).unwrap();
+        let output = add(&mut w.store, w.item, OutputKind::Report, "", Some(&folder));
+        assert_eq!(
+            view(&w.store, &w.roots, w.item, output),
+            Err(Refusal::NotAllowed("not a regular file"))
+        );
+    }
+
+    #[test]
+    fn a_config_that_did_not_load_leaves_the_disk_state_unknown() {
+        let mut w = world();
+        let path = file(&w.notes, "stored.md", "as stored");
+        let output = add(
+            &mut w.store,
+            w.item,
+            OutputKind::Report,
+            "as stored",
+            Some(&path),
+        );
+        let broken = NotesRoots::Unknown("config.toml: bad".to_owned());
+        assert_eq!(
+            view(&w.store, &broken, w.item, output).map(|shown| shown.disk),
+            Ok(DiskState::Unknown)
+        );
+    }
+
+    /// Holds `path` open with no sharing, so no other open can read it while the returned handle lives.
+    #[cfg(windows)]
+    fn lock(path: &Path) -> std::fs::File {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(path)
+            .unwrap()
+    }
+
+    /// Takes every permission off `path`, so an account other than root cannot read it.
+    #[cfg(unix)]
+    fn lock(path: &Path) {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o000)).unwrap();
+    }
+
+    #[test]
+    fn a_locked_file_is_unreadable_both_as_fallback_and_when_compared() {
+        let mut w = world();
+        let fallback = file(&w.notes, "fallback.md", "text");
+        let compared = file(&w.notes, "compared.md", "text");
+        let from_disk = add(
+            &mut w.store,
+            w.item,
+            OutputKind::Report,
+            "",
+            Some(&fallback),
+        );
+        let with_body = add(
+            &mut w.store,
+            w.item,
+            OutputKind::Report,
+            "text",
+            Some(&compared),
+        );
+        let _held = (lock(&fallback), lock(&compared));
+        if std::fs::read(&fallback).is_ok() {
+            return;
+        }
+        assert!(
+            matches!(
+                view(&w.store, &w.roots, w.item, from_disk),
+                Err(Refusal::Unreadable(_))
+            ),
+            "the fallback"
+        );
+        assert_eq!(
+            view(&w.store, &w.roots, w.item, with_body).map(|shown| shown.disk),
+            Ok(DiskState::Unreadable),
+            "the comparison"
         );
     }
 }

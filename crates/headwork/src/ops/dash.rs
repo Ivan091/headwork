@@ -897,8 +897,8 @@ fn output_view(db: &Path, item: i64, output: i64) -> Answer {
         .map(|root| crate::home::Home::at(Some(root.to_path_buf())))
     {
         Some(Ok(home)) => super::output_view::NotesRoots::of(&home),
-        Some(Err(error)) => super::output_view::NotesRoots::failed(format!("{error:#}")),
-        None => super::output_view::NotesRoots::failed("the store has no home folder".to_owned()),
+        Some(Err(error)) => super::output_view::NotesRoots::Unknown(format!("{error:#}")),
+        None => super::output_view::NotesRoots::Unknown("the store has no home folder".to_owned()),
     };
     match super::output_view::view(&store, &roots, item, output) {
         Ok(text) => Answer {
@@ -2882,6 +2882,94 @@ brief_writable = [\"{}\"]
         let reply = answer(&db, &Route::OutputView { item, output: away });
         assert_eq!(reply.status, 403);
         assert!(!String::from_utf8_lossy(&reply.body).contains("secret"));
+    }
+
+    #[test]
+    fn the_output_view_answers_404_for_a_link_without_text_and_500_with_its_header_for_a_locked_file()
+     {
+        use headwork_core::backlog::OutputKind;
+        let (_dir, db, mut store, item, notes) = view_world();
+        let note = notes.join("note.md");
+        std::fs::write(&note, "text").unwrap();
+        let link = store
+            .add_output(
+                &headwork_store::NewOutput {
+                    item_id: item,
+                    task_id: None,
+                    kind: OutputKind::Link,
+                    title: "Link",
+                    body: "",
+                    url: Some("https://example.com"),
+                    path: Some(&slashed(&note)),
+                    meta: None,
+                    created_by: "user",
+                },
+                headwork_core::Actor::User,
+            )
+            .unwrap()
+            .id;
+        assert_eq!(
+            answer(&db, &Route::OutputView { item, output: link }).status,
+            404,
+            "a link is not read"
+        );
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt as _;
+            let locked = notes.join("locked.md");
+            std::fs::write(&locked, "text").unwrap();
+            let fallback = record(&mut store, item, OutputKind::Report, &slashed(&locked));
+            let with_body = store
+                .add_output(
+                    &headwork_store::NewOutput {
+                        item_id: item,
+                        task_id: None,
+                        kind: OutputKind::Report,
+                        title: "Stored",
+                        body: "text",
+                        url: None,
+                        path: Some(&slashed(&locked)),
+                        meta: None,
+                        created_by: "user",
+                    },
+                    headwork_core::Actor::User,
+                )
+                .unwrap()
+                .id;
+            let _held = std::fs::OpenOptions::new()
+                .read(true)
+                .share_mode(0)
+                .open(&locked)
+                .unwrap();
+            let reply = answer(
+                &db,
+                &Route::OutputView {
+                    item,
+                    output: fallback,
+                },
+            );
+            assert_eq!(
+                reply.status,
+                500,
+                "{}",
+                String::from_utf8_lossy(&reply.body)
+            );
+            let reply = answer(
+                &db,
+                &Route::OutputView {
+                    item,
+                    output: with_body,
+                },
+            );
+            assert_eq!(reply.status, 200);
+            assert!(
+                reply
+                    .headers
+                    .contains(&("X-Headwork-Disk", "unreadable".to_owned())),
+                "{:?}",
+                reply.headers
+            );
+        }
     }
 
     #[test]
