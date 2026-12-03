@@ -3235,11 +3235,9 @@ impl<'a> Server<'a> {
                      then call `review_start`"
                 ),
             },
-            super::flags::PlannedOutcome::FlowBroken(problem) => bail!(
-                "a review was planned for this task, but {problem}; the plan is cleared and no review started: tell the \
-                 user, then call `done` again"
-            ),
-            super::flags::PlannedOutcome::None | super::flags::PlannedOutcome::AlreadyOpen => {}
+            super::flags::PlannedOutcome::FlowBroken(_)
+            | super::flags::PlannedOutcome::None
+            | super::flags::PlannedOutcome::AlreadyOpen => {}
         }
         let said = args.get("summary").and_then(Value::as_str);
         let summary = said.unwrap_or("done").to_owned();

@@ -65,6 +65,8 @@ review [<flow>] <level> [<focus>]        level: 1, 2 or 3, optionally in bracket
 park path` match; `review the docs`, `please review 2 things`, `reviewer`, `review 4` do not (a near miss gets a hint
 in the hook's context, no review). The flow defaults through `[reviews] flows` by the task's kind, then `code`.
 
+A planned review whose flow does not load falls back to the default flow `code`; when that fails too the review is skipped, the task goes on without asking and a `merge: auto` task that needs a review goes back to `ask`.
+
 On a match the hook stores a review in state `requested` (event `review-requested`, with flow, level, focus) and adds
 to the lead's context: "The user asked for a level-N review with the flow F. Call `review_start` now." Hooks do not
 start sessions (a spawn takes about 20 seconds); the lead's tool call does. The stop rule `review-unstarted` refuses a

@@ -88,7 +88,7 @@ impl UnstartedAction {
             ),
             Unstarted::Cancelled { why } => format!(
                 "headwork: review {} never started and was cancelled ({why}); your `done` \
- no longer waits on it. Ask the user whether a new review is wanted.",
+ no longer waits on it. No answer is needed; say in your final line that the review did not run.",
                 self.review.id
             ),
         }
