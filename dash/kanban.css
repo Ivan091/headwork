@@ -477,3 +477,20 @@ body[data-view="board"] #board {
   font-weight: 600;
 }
 
+
+.kb-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.kb-type {
+  color: var(--muted);
+  font-size: 11px;
+  text-transform: uppercase;
+}
+
+#board .chip.warning {
+  color: var(--amber);
+  border-color: var(--amber);
+}
