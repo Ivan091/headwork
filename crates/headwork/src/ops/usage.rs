@@ -315,7 +315,7 @@ pub struct UsageReport {
     pub rows: Vec<UsageRow>,
     /// Every row summed.
     pub total: UsageRow,
-    /// Models that spent tokens and have no price in `[usage.prices]`.
+    /// Models that spent tokens and have no price, built in or in `[usage.prices]`.
     pub unpriced: Vec<String>,
     /// One line per role, for the `delegation` grouping only.
     #[serde(skip_serializing_if = "Vec::is_empty")]

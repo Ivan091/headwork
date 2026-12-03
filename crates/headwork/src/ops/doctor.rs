@@ -1028,7 +1028,7 @@ fn disk_check(d: &Doctor<'_>, config: &Config) -> Check {
 /// How far back `usage-prices` looks for models that spent tokens.
 const USAGE_PRICES_WINDOW_S: u64 = 7 * 86_400;
 
-/// A warning for models that spent tokens in the last 7 days and have no price in `[usage.prices]`, so their
+/// A warning for models that spent tokens in the last 7 days and have no price, built in or in `[usage.prices]`, so their
 /// estimates show `?` (`docs/usage.md`, section 6).
 fn usage_prices_check(config: &Config, store: &Store) -> Check {
     let models = store.instant_ago(USAGE_PRICES_WINDOW_S).and_then(|since| {
@@ -1047,13 +1047,7 @@ fn usage_prices_check(config: &Config, store: &Store) -> Check {
                 .map(|row| row.key)
                 .collect();
             if unpriced.is_empty() {
-                Check::ok(
-                    "usage-prices",
-                    format!(
-                        "{} priced models; every model of the last 7 days has a price",
-                        config.usage.prices.len()
-                    ),
-                )
+                Check::ok("usage-prices", "every model of the last 7 days has a price")
             } else {
                 Check::warn(
                     "usage-prices",

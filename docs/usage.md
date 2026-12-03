@@ -170,7 +170,9 @@ per merged pull request for a task.
 ## 6. Money: an estimate from a price table
 
 Prices change and the account may pay by subscription, so dollars are an estimate at API list prices, never a bill.
-They live in `config.toml`, not in code:
+The table is built into the binary (`BUILTIN_PRICES` in `crates/core/src/usage.rs`) for the current models
+(`claude-fable-5-2`, `claude-opus-5-5`, `claude-sonnet-5-5`, `claude-haiku-5-5`), so a machine needs no price in its
+config. A release updates it. `[usage.prices]` in `config.toml` is an optional override:
 
 ```toml
 [usage]
@@ -178,11 +180,11 @@ keep_days = 90
 nudge_context_k = 200
 
 [usage.prices."claude-opus-5-5"]
-input = 0.0
-cache_write_5m = 0.0
-cache_write_1h = 0.0
-cache_read = 0.0
-output = 0.0
+input = 4.0
+cache_write_5m = 5.0
+cache_write_1h = 8.0
+cache_read = 0.2
+output = 20.0
 web_search_per_1000 = 0.0
 ```
 
@@ -191,11 +193,12 @@ web_search_per_1000 = 0.0
   context (input, cache writes and cache reads), adds one line telling it to hand the next read-heavy step to a
   `general-purpose` subagent on Sonnet or to run `/compact`. It repeats at 2x, 3x and so on, once per step, recorded as
   the `context-nudge` event (`step`, `context`).
-- Dollars per million tokens per type (the zeros are placeholders; the user fills in the list prices). A model name
-  matches exactly, else the longest configured prefix (`claude-opus` covers every Opus).
+- Dollars per million tokens per type. A model name matches the longest name or prefix among the built-in table and
+  the overrides (`claude-opus` covers every Opus); an override wins a tie with a built-in entry of the same name.
 - The estimate is worked out when a report is made, never stored, so a corrected price re-prices the past.
-- A model with no price shows `?` in the dollar column and is listed under the table; `headwork doctor` gains a check
-  `usage-prices` that warns about models seen in the last 7 days with no price.
+- A model with no price, built in or overridden, shows `?` in the dollar column and is listed under the table; `headwork
+  doctor` has a check `usage-prices` that warns about models seen in the last 7 days with no price. A new model needs
+  a release or an override in `[usage.prices]`.
 - `service_tier` and `speed` multipliers are left out until a priced tier is used here; `--gaps` says so.
 
 ## 7. Where it shows
