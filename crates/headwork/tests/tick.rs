@@ -1032,10 +1032,9 @@ enabled = true
     );
     let task = merged(&mut w, "sand");
     let session = w.store.session_of(task.id).unwrap().unwrap();
-    let env_config = w.config.clone();
     let clean = |w: &World| {
         let task = w.store.task(task.id).unwrap();
-        headwork::ops::close::is_clean(&w.store, &env_config, &task, true).unwrap()
+        headwork::ops::close::is_clean(&w.store, &task, true).unwrap()
     };
     assert!(clean(&w), "no job");
     let mut child = sleeper();

@@ -340,7 +340,7 @@ pub fn close_go(store: &Store, config: &Config, task: &Task, merged: bool) -> Re
     if config.leads.asks_before_close(task.close) {
         return Ok(CloseGo::Awaiting);
     }
-    if config.leads.closes_when_clean(task.close) && !is_clean(store, config, task, merged)? {
+    if config.leads.closes_when_clean(task.close) && !is_clean(store, task, merged)? {
         return Ok(CloseGo::Awaiting);
     }
     Ok(CloseGo::Clear)
@@ -348,14 +348,14 @@ pub fn close_go(store: &Store, config: &Config, task: &Task, merged: bool) -> Re
 
 /// Whether a task may close without the user's go.
 ///
-/// Its pull request is merged (which the gate passed), its newest review is done or was cancelled (a planned review has
-/// run), and no ask, job, part or open review is left. A task with no recorded pull request is clean when its report
-/// went to some session and the same holds. A `keep` task is never clean.
+/// Its pull request is merged (which the gate passed), its newest review, if one ever ran, is done or was cancelled (a planned
+/// review that never started is moot once the merge happened), and no ask, job, part or open review is left. A task with no
+/// recorded pull request is clean when its report went to some session and the same holds. A `keep` task is never clean.
 ///
 /// # Errors
 ///
 /// Fails when the store fails.
-pub fn is_clean(store: &Store, config: &Config, task: &Task, merged: bool) -> Result<bool> {
+pub fn is_clean(store: &Store, task: &Task, merged: bool) -> Result<bool> {
     let id = task.id;
     if task.keep
         || store.close_kept(id)?
@@ -372,8 +372,7 @@ pub fn is_clean(store: &Store, config: &Config, task: &Task, merged: bool) -> Re
         return Ok(false);
     }
     let reviews = store.reviews_of(id)?;
-    let planned = merged && config.reviews.enabled && task.review_plan.is_some();
-    Ok(reviews.last().map_or(!planned, |newest| {
+    Ok(reviews.last().is_none_or(|newest| {
         matches!(
             newest.state,
             headwork_core::ReviewState::Done | headwork_core::ReviewState::Cancelled

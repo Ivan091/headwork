@@ -3201,14 +3201,18 @@ impl<'a> Server<'a> {
                 return Err(refusal);
             }
         };
-        let outcome = super::flags::start_planned(
-            self.store,
-            self.env.config,
-            self.env.home.root(),
-            &task,
-            headwork_core::PlanMoment::Done,
-            self.env.actor,
-        )?;
+        let outcome = if task.state == TaskState::Merged {
+            super::flags::PlannedOutcome::None
+        } else {
+            super::flags::start_planned(
+                self.store,
+                self.env.config,
+                self.env.home.root(),
+                &task,
+                headwork_core::PlanMoment::Done,
+                self.env.actor,
+            )?
+        };
         let started = self.auto_start(&task, &outcome);
         match outcome {
             super::flags::PlannedOutcome::Requested { review, level, .. } => match started {

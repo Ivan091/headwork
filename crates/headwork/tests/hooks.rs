@@ -2934,7 +2934,7 @@ fn an_unclean_auto_lead_still_waits_for_the_users_go() {
 
 fn clean_now(w: &World) -> bool {
     let task = w.store.task(w.task.id).unwrap();
-    headwork::ops::close::is_clean(&w.store, &w.config, &task, true).unwrap()
+    headwork::ops::close::is_clean(&w.store, &task, true).unwrap()
 }
 
 #[test]
@@ -2984,7 +2984,7 @@ fn a_merged_auto_lead_is_clean_until_something_is_left_open() {
 
 fn clean_unmerged(w: &World) -> bool {
     let task = w.store.task(w.task.id).unwrap();
-    headwork::ops::close::is_clean(&w.store, &w.config, &task, false).unwrap()
+    headwork::ops::close::is_clean(&w.store, &task, false).unwrap()
 }
 
 fn record_pr(w: &mut World) {
@@ -3126,7 +3126,7 @@ fn a_merged_task_whose_newest_review_was_cancelled_is_clean_but_a_failed_one_is_
 }
 
 #[test]
-fn a_planned_review_that_has_not_run_keeps_the_task_unclean() {
+fn a_merged_task_whose_planned_review_never_started_is_clean() {
     let w = world_flagged(
         REVIEWS,
         "",
@@ -3135,7 +3135,46 @@ fn a_planned_review_that_has_not_run_keeps_the_task_unclean() {
         CloseMode::AutoWhenClean,
         Some(Level::Standard),
     );
-    assert!(!clean_now(&w), "planned, no review row");
+    assert!(clean_now(&w), "planned, no review row, merged");
+    let task = w.store.task(w.task.id).unwrap();
+    let go = headwork::ops::close::close_go(&w.store, &w.config, &task, true).unwrap();
+    assert_eq!(go, headwork_core::lifecycle::CloseGo::Clear, "no go needed");
+}
+
+#[test]
+fn a_merged_task_with_an_open_review_is_not_clean() {
+    let mut w = world_flagged(
+        REVIEWS,
+        "",
+        false,
+        "task",
+        CloseMode::AutoWhenClean,
+        Some(Level::Standard),
+    );
+    w.start();
+    w.store
+        .request_review(w.task.id, "code", Level::Light, "", Actor::User)
+        .unwrap();
+    assert!(!clean_now(&w), "open review");
+}
+
+#[test]
+fn confirm_mode_still_awaits_the_go_for_a_merged_task() {
+    let w = world_flagged(
+        REVIEWS,
+        "",
+        false,
+        "task",
+        CloseMode::Confirm,
+        Some(Level::Standard),
+    );
+    let task = w.store.task(w.task.id).unwrap();
+    let go = headwork::ops::close::close_go(&w.store, &w.config, &task, true).unwrap();
+    assert_eq!(
+        go,
+        headwork_core::lifecycle::CloseGo::Awaiting,
+        "confirm asks"
+    );
 }
 
 #[test]
@@ -3265,7 +3304,7 @@ fn note_auto_close_skips_a_dropped_task() {
 fn a_kept_auto_lead_is_never_clean() {
     let w = world(LEADS, true);
     let task = w.store.task(w.task.id).unwrap();
-    let clean = headwork::ops::close::is_clean(&w.store, &w.config, &task, true).unwrap();
+    let clean = headwork::ops::close::is_clean(&w.store, &task, true).unwrap();
     assert!(!clean, "a keep task asks");
 }
 
