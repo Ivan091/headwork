@@ -58,6 +58,26 @@ earlier in a project workspace stay where they are. A worker opens a short-lived
 program in wmux, not an `Agent` subagent) with the `helper_tab` MCP tool: always a new tab in its own workspace, labelled
 `headwork:helper`, which does not keep the workspace open when the worker closes. See `docs/decisions.md` (2026-11-19, one workspace per worker).
 
+## Notification policy
+
+`[notify] push` says which tick findings reach the phone as a host notification:
+
+```toml
+[notify]
+push = "failures"
+```
+
+- `all` (the default): every finding that carries a notice pushes, as before.
+- `failures`: only failures push (`FindingId::is_failure`): spawn timeout, pane lost, a worktree that cannot be removed,
+  disk stop, runaway file, dead dependency, trust prompt, failed review, tick error or hang, failed update, starved gate,
+  and epic or night runner trouble. Every other finding (`stuck`, `idle-slot`, `merged-idle`, `rules-stale`,
+  `config-stale`, ...) is digest-only: it still stands, still shows on the board and in the "Needs you" digest after
+  `[digest] finding_hours`, but pushes nothing.
+- Under both, asks and their reminders, the daily digest push (`[digest] push`), the night stall push for a chain, the
+  push outbox and the update-failed notice are unchanged. A stuck session that needs action still wakes the orchestrator.
+
+The policy comes from the flow audit of 2026-12-02 (section 5, backlog #393).
+
 ## Pane titles
 
 Each worker's pane or tab is titled `<task name>`, from `[layout] title` (default `{name}`; `{role}` (`lead`, `part`, `reviewer` or `worker`), `{model}` and `{effort}` also work), set

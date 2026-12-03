@@ -783,6 +783,32 @@ text_enum!(
     }
 );
 
+impl FindingId {
+    /// Whether the finding is a failure or a stop that needs the user: the ones `[notify] push = "failures"` still pushes.
+    /// Everything else is digest-only under that policy.
+    #[must_use]
+    pub const fn is_failure(self) -> bool {
+        matches!(
+            self,
+            Self::SpawnTimeout
+                | Self::PaneLost
+                | Self::WorktreeRefused
+                | Self::DiskStop
+                | Self::Runaway
+                | Self::DeadDependency
+                | Self::TrustPrompt
+                | Self::ReviewFailed
+                | Self::TickError
+                | Self::TickHung
+                | Self::UpdateFailed
+                | Self::GateStarved
+                | Self::EpicChurn
+                | Self::EpicRunnerError
+                | Self::NightError
+        )
+    }
+}
+
 text_enum!(
     /// How a session sits in its workspace: alone in a pane, or as one tab among others.
     PlaceKind, "place kind" {
@@ -842,6 +868,32 @@ text_enum!(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_failures_push_under_the_failures_policy() {
+        use crate::config::{NotifyConfig, NotifyPush};
+        let failures = NotifyConfig {
+            push: NotifyPush::Failures,
+        };
+        let all = NotifyConfig::default();
+        for rule in [
+            FindingId::TickError,
+            FindingId::DeadDependency,
+            FindingId::TrustPrompt,
+        ] {
+            assert!(failures.pushes(rule), "{rule} is a failure");
+        }
+        for rule in [
+            FindingId::Stuck,
+            FindingId::IdleSlot,
+            FindingId::RulesStale,
+            FindingId::MergedIdle,
+            FindingId::ConfigStale,
+        ] {
+            assert!(!failures.pushes(rule), "{rule} is digest-only");
+            assert!(all.pushes(rule), "{rule} pushes by default");
+        }
+    }
 
     #[test]
     fn a_review_outcome_follows_the_end_state_then_the_strongest_resolution() {
