@@ -192,8 +192,8 @@ const TOOLS: &[ToolDef] = &[
     ToolDef {
         name: "item_show",
         description: concat!(
-            "One backlog item of any project with its fields, dependencies, children, every task that worked on it, and their ",
-            "pull requests, reviews, asks, recaps, reports and stored outputs. Read only."
+            "One backlog item with its fields, dependencies, children, tasks, pull requests, reviews, asks, recaps, reports ",
+            "and outputs. Read only."
         ),
         roles: BOTH,
         schema: || {
@@ -206,26 +206,23 @@ const TOOLS: &[ToolDef] = &[
     ToolDef {
         name: "item_output_add",
         description: concat!(
-            "Store an output on a backlog item: a report, plan, decision, preview, render, note, pr_summary, review_summary ",
-            "or link. A worker stores on the item its own task works on and passes no `id`; the orchestrator names the `id`. ",
-            "Give `body` (Markdown), or `path` alone to store the text of that file. A preview or render needs a `path` to an ",
-            "existing file (a screenshot, thumbnail, clip or video): it is referenced, never copied, and its size, sha256 and ",
-            "media type are recorded in `meta`; the ticket marks it `missing` when the file is gone. ",
-            "A body with a `path` under the writable notes folders is exported to that file. A new output with the same ",
-            "kind and path (or title, without a path) replaces the older one, which stays in the history."
+            "Store an output on a backlog item. A worker's goes on its own task's item (no `id`); the orchestrator names `id`. ",
+            "Give `body`, or `path` alone to store that file's text. A preview or render needs an existing `path`: it is ",
+            "referenced, not copied. A body with a `path` under the writable notes folders is exported to that file. The same ",
+            "kind and path (or title) replaces the older output, which stays in the history."
         ),
         roles: BOTH,
         schema: || {
             object(
                 json!({
-                    "id": { "type": "integer", "description": "The item; the orchestrator only." },
+                    "id": { "type": "integer", "description": "Orchestrator only." },
                     "kind": { "type": "string", "enum": ["report", "plan", "decision", "preview", "render", "note",
                         "pr_summary", "review_summary", "link"] },
-                    "title": { "type": "string", "description": "One line." },
-                    "body": { "type": "string", "description": "The full text, Markdown." },
-                    "path": { "type": "string", "description": "The file it points at or is exported to." },
+                    "title": { "type": "string" },
+                    "body": { "type": "string", "description": "Markdown." },
+                    "path": { "type": "string" },
                     "url": { "type": "string" },
-                    "meta": { "type": "object", "description": "Free facts." }
+                    "meta": { "type": "object" }
                 }),
                 &["kind", "title"],
             )
@@ -233,14 +230,11 @@ const TOOLS: &[ToolDef] = &[
     },
     ToolDef {
         name: "item_output_list",
-        description: concat!(
-            "The outputs stored on a backlog item: the current ones and the replaced ones, newest first, and for an epic its ",
-            "children's current ones. Read only."
-        ),
+        description: "The outputs stored on a backlog item, current and replaced, newest first; an epic adds its children's. Read only.",
         roles: BOTH,
         schema: || {
             object(
-                json!({ "id": { "type": "integer", "description": "The backlog item's id." } }),
+                json!({ "id": { "type": "integer", "description": "Item id." } }),
                 &["id"],
             )
         },
@@ -456,18 +450,11 @@ const TOOLS: &[ToolDef] = &[
     ToolDef {
         name: "migrate_list",
         description: concat!(
-            "The migration notes of this machine's repositories (`headwork migrate list`): pending, applied, skipped and not ",
-            "applicable, read from each repository's default branch. `fetch` (default false) fetches first. A pending note is ",
-            "run with `headwork migrate apply <repo>/<id>` in a main-folder task; the orchestrator asks the user for its ",
-            "confirm and user steps.",
+            "The migration notes of this machine's repositories (`headwork migrate list`): pending, applied, skipped, not ",
+            "applicable. Apply a pending one with `headwork migrate apply <repo>/<id>` in a main-folder task.",
         ),
         roles: BOTH,
-        schema: || {
-            object(
-                json!({ "fetch": { "type": "boolean", "description": "Fetch each repository first; default false." } }),
-                &[],
-            )
-        },
+        schema: || object(json!({ "fetch": { "type": "boolean" } }), &[]),
     },
     ToolDef {
         name: "migrate_mark",
@@ -710,18 +697,15 @@ const TOOLS: &[ToolDef] = &[
     },
     ToolDef {
         name: "item_block",
-        description: concat!(
-            "Block the backlog item your task works on until something happens outside it: `decision` (it needs the user's ",
-            "call) or `event` (it waits for a release, an account, a person), with a note. Use it when the work must wait, ",
-            "then finish with `done`: the task ending does not mark the item lost. `item_unblock` takes it back.",
-        ),
+        description: "Block the backlog item your task works on until something outside it happens: `decision` (the \
+                      user's call) or `event`, with a note; then finish with `done`. `item_unblock` takes it back.",
         roles: WORKER,
         schema: || {
             object(
                 json!({
                     "reason": { "type": "string", "enum": ["decision", "event"] },
-                    "note": { "type": "string", "description": "The decision or the event it waits for." },
-                    "id": { "type": "integer", "description": "The item; optional when your task works on one." },
+                    "note": { "type": "string" },
+                    "id": { "type": "integer", "description": "Optional." },
                 }),
                 &["reason", "note"],
             )
@@ -729,11 +713,11 @@ const TOOLS: &[ToolDef] = &[
     },
     ToolDef {
         name: "item_unblock",
-        description: "Take the blocked backlog item your task works on back to the status it had before its block.",
+        description: "Undo `item_block` on your task's item.",
         roles: WORKER,
         schema: || {
             object(
-                json!({ "id": { "type": "integer", "description": "The item; optional when your task works on one blocked item." } }),
+                json!({ "id": { "type": "integer", "description": "Optional." } }),
                 &[],
             )
         },
@@ -979,8 +963,8 @@ const TOOLS: &[ToolDef] = &[
     },
     ToolDef {
         name: "report",
-        description: "Report progress. `blocked` and `done` let you end a turn with the task unfinished; `review` with a \
-                      pull request moves the task to in_review.",
+        description: "Report progress. `blocked` and `done` let you end a turn unfinished; `review` with `pr` moves the \
+                      task to in_review.",
         roles: WORKER,
         schema: || {
             object(
@@ -990,8 +974,7 @@ const TOOLS: &[ToolDef] = &[
                     "links": { "type": "array", "items": { "type": "string" } },
                     "pr": {
                         "type": "string",
-                        "description": "The pull request URL, https://<host>/<owner>/<repo>/pull/<n> on github.com or a GitHub \
-                                        Enterprise host; for status review.",
+                        "description": "Pull request URL; for status review.",
                     },
                 }),
                 &["status", "summary"],
@@ -1000,12 +983,9 @@ const TOOLS: &[ToolDef] = &[
     },
     ToolDef {
         name: "done",
-        description: "Finish the task through the checked close: a merged pull request moves it through in_review and \
-                      merged, then this session, its pane and its worktree close. Refused, with the task left as it \
-                      was, while a pull request of the task is open, a question waits on the user, a job runs, or \
-                      your report has not reached the orchestrator by SendMessage. A lead whose task is not clean \
-                      (outcome partial, an open ask, job or part) asks the user an `AskUserQuestion` headed `Close` \
-                      before the first call.",
+        description: "Finish the task through the checked close: merge, then this session, pane and worktree close. Refused \
+                      while a pull request is open, a question waits on the user, a job runs, or your report has not \
+                      reached the orchestrator. A lead whose task is not clean asks the user a `Close` AskUserQuestion first.",
         roles: WORKER,
         schema: || {
             object(
@@ -1014,15 +994,12 @@ const TOOLS: &[ToolDef] = &[
                     "outcome": {
                         "type": "string",
                         "enum": TaskOutcome::WORDS,
-                        "description": concat!(
-                            "`done` (default), or `partial` when the work is not finished: the backlog item your task works on ",
-                            "becomes blocked (`partial`) instead of done; say what is left in `summary`.",
-                        ),
+                        "description": "`partial` blocks the backlog item instead of finishing it; say what is left in `summary`.",
                     },
                     "scenes": {
                         "type": "array",
                         "items": { "type": "string" },
-                        "description": "The scene ids the task made; required when the project's `done_check` applies to its kind."
+                        "description": "Scene ids made; required when the project's `done_check` applies."
                     }
                 }),
                 &[],
@@ -1031,45 +1008,28 @@ const TOOLS: &[ToolDef] = &[
     },
     ToolDef {
         name: "recap",
-        description: "Write down everything a new session needs to carry on without this conversation: what was done \
-                      and what is left, the decisions you took and why, open questions and what waits on the user, the \
-                      exact next step, files, branches and pull requests, what runs and how to start it again, and the \
-                      user's standing constraints. A park asks for it before a restart; also write one when you stop \
-                      for the day. After a restart a resume opens a new session with an empty context that starts from \
-                      this recap.",
+        description: "Write what a new session needs to carry on without this conversation: done and left, decisions and \
+                      why, open questions, the next step, files, branches, pull requests, what runs, standing constraints. \
+                      A park asks for it; a resume starts from it.",
         roles: BOTH,
-        schema: || {
-            object(
-                json!({ "text": {
-                    "type": "string",
-                    "description": "Done, decisions and why, open questions, next step, files, what runs, standing wishes."
-                } }),
-                &["text"],
-            )
-        },
+        schema: || object(json!({ "text": { "type": "string" } }), &["text"]),
     },
     ToolDef {
         name: "job_register",
-        description: "Register a long-running process you started (a training run, a render) so a park can stop it \
-                      cleanly and a resume can start it again. Policy `checkpoint` waits for a fresh checkpoint file \
-                      before stopping, `rerun` stops it at once and runs it again, `finish` is left to run. With a \
-                      `gate` the result warns when the pid holds no slot and none was free.",
+        description: "Register a long process you started so a park can stop it and a resume restart it. Policies and \
+                      `gate` as for job_start; a `gate` job warns when the pid holds no slot.",
         roles: WORKER,
         schema: || {
             object(
                 json!({
-                    "label": { "type": "string", "description": "A few words naming the job." },
-                    "argv": { "type": "array", "items": { "type": "string" }, "description": "The command line that starts it again." },
-                    "pid": { "type": "integer", "description": "The process id it runs as now." },
-                    "cwd": { "type": "string", "description": "The folder it runs in; your folder when absent." },
+                    "label": { "type": "string" },
+                    "argv": { "type": "array", "items": { "type": "string" }, "description": "The command that restarts it." },
+                    "pid": { "type": "integer" },
+                    "cwd": { "type": "string", "description": "Your folder when absent." },
                     "park_policy": { "type": "string", "enum": ParkPolicy::WORDS },
-                    "checkpoint_path": { "type": "string", "description": "The file a checkpoint job rewrites." },
-                    "restart": { "type": "boolean", "description": "Start it again after a restart; true when absent." },
-                    "gate": {
-                        "type": "string",
-                        "enum": GateClass::WORDS,
-                        "description": "The machine-wide gate the job holds a slot of: cpu (builds, renders, scans) or gpu (training)."
-                    },
+                    "checkpoint_path": { "type": "string" },
+                    "restart": { "type": "boolean", "description": "Default true." },
+                    "gate": { "type": "string", "enum": GateClass::WORDS },
                 }),
                 &["label", "argv"],
             )
@@ -1077,25 +1037,20 @@ const TOOLS: &[ToolDef] = &[
     },
     ToolDef {
         name: "job_start",
-        description: "Start a long-running process (a training run, a render) detached from this session and register \
-                      it, so it survives your turn and a park can stop it cleanly and a resume can start it again. \
-                      Use this instead of a background shell. Policies as for job_register. With a `gate` it runs as \
-                      `headwork gate run <class> --`, so it waits for a slot first and job_status says `waiting_for`.",
+        description: "Start a long process (training run, render) detached and registered, so it survives your turn; use \
+                      this, not a background shell. Park policy: `checkpoint` waits for a fresh `checkpoint_path` file, \
+                      `rerun` stops now and restarts, `finish` runs on. A `gate` (cpu, gpu) waits for a slot first.",
         roles: WORKER,
         schema: || {
             object(
                 json!({
-                    "label": { "type": "string", "description": "A few words naming the job." },
-                    "argv": { "type": "array", "items": { "type": "string" }, "description": "The command line, program first." },
-                    "cwd": { "type": "string", "description": "The folder to run in; your folder when absent." },
+                    "label": { "type": "string" },
+                    "argv": { "type": "array", "items": { "type": "string" }, "description": "Program first." },
+                    "cwd": { "type": "string", "description": "Your folder when absent." },
                     "park_policy": { "type": "string", "enum": ParkPolicy::WORDS },
-                    "checkpoint_path": { "type": "string", "description": "The file a checkpoint job rewrites." },
-                    "restart": { "type": "boolean", "description": "Start it again after a restart; true when absent." },
-                    "gate": {
-                        "type": "string",
-                        "enum": GateClass::WORDS,
-                        "description": "The machine-wide gate the job holds a slot of: cpu (builds, renders, scans) or gpu (training)."
-                    },
+                    "checkpoint_path": { "type": "string" },
+                    "restart": { "type": "boolean", "description": "Default true." },
+                    "gate": { "type": "string", "enum": GateClass::WORDS },
                 }),
                 &["label", "argv"],
             )
@@ -1103,15 +1058,14 @@ const TOOLS: &[ToolDef] = &[
     },
     ToolDef {
         name: "helper_tab",
-        description: "Open a short-lived helper agent session (a separate program shown in wmux, such as `claude -p ...`) as a 
-                      new tab in your own workspace, never a new workspace or a split. It closes with your workspace. 
-                      In-process subagents (the Agent tool) need no tab.",
+        description: "Open a short-lived helper agent (such as `claude -p ...`) as a tab in your workspace. In-process \
+                      subagents need no tab.",
         roles: WORKER,
         schema: || {
             object(
                 json!({
-                    "argv": { "type": "array", "items": { "type": "string" }, "description": "The command line, program first." },
-                    "cwd": { "type": "string", "description": "The folder to run in; your folder when absent." },
+                    "argv": { "type": "array", "items": { "type": "string" }, "description": "Program first." },
+                    "cwd": { "type": "string" },
                 }),
                 &["argv"],
             )
@@ -1119,17 +1073,12 @@ const TOOLS: &[ToolDef] = &[
     },
     ToolDef {
         name: "worktree_add",
-        description: "Make a helper worktree for one part of your task, beside your own, with the project's worktree \
-                      command: its slug is also its branch. It is writable for you, and headwork removes it when your \
-                      task closes (one that still holds work stays for the user). Use it for parts you or your \
-                      subagents build separately; never make worktrees by hand. Calling it again with the same slug \
-                      returns the same one.",
+        description: "Make a helper worktree beside your own; the slug is also its branch. Removed when your task closes. \
+                      Never make worktrees by hand.",
         roles: WORKER,
         schema: || {
             object(
-                json!({
-                    "slug": { "type": "string", "description": "A kebab-case name for the part, such as `press-shapes`." },
-                }),
+                json!({ "slug": { "type": "string", "description": "kebab-case, such as `press-shapes`." } }),
                 &["slug"],
             )
         },
@@ -1366,8 +1315,7 @@ const TOOLS: &[ToolDef] = &[
     },
     ToolDef {
         name: "job_forget",
-        description: "Mark a registered job over without touching any process: for a job whose process ended unseen or \
-                      whose pid another program now holds. A worker forgets its own jobs, the orchestrator any.",
+        description: "Mark a job over without touching any process (it ended unseen, or its pid is reused). Workers: own jobs.",
         roles: BOTH,
         schema: || {
             object(
