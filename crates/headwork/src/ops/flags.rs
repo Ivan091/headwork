@@ -3,6 +3,7 @@
 use std::path::Path;
 
 use anyhow::{Result, anyhow, bail};
+use headwork_core::config::DEFAULT_FLOW;
 use headwork_core::flags::{check_decision, check_merge, planned_review, review_from_number};
 use headwork_core::lifecycle::MergePolicy;
 use headwork_core::review::Level;
@@ -139,7 +140,7 @@ pub enum PlannedOutcome {
     },
     /// A review of the task was already open; the plan was cleared.
     AlreadyOpen,
-    /// The flow did not load; the plan was cleared and the user must be told.
+    /// Neither the kind's flow nor the default flow loaded; the plan was cleared and the task goes on without a review.
     FlowBroken(String),
 }
 
@@ -157,7 +158,8 @@ impl PlannedOutcome {
                  work, then call the headwork `review_start` tool now."
             )),
             Self::FlowBroken(problem) => Some(format!(
-                "headwork: a review was planned for this task, but {problem}; no review started. Tell the user."
+                "headwork: a review was planned for this task, but {problem}; the plan is cleared and the task goes on \
+                 without a review. Mention it in your final line; no answer is needed."
             )),
             Self::None | Self::AlreadyOpen => None,
         }
@@ -189,13 +191,27 @@ pub fn start_planned(
     ) else {
         return Ok(PlannedOutcome::None);
     };
-    let flow = config.reviews.flow_for(&task.kind).to_owned();
+    let mut flow = config.reviews.flow_for(&task.kind).to_owned();
     let allowed = config.project(task.project()).map_or_else(
         || config.models.allowed.clone(),
         |project| config.allowed_models(project),
     );
-    if let Err(problem) = super::flows::load_flow(home, &flow, &allowed) {
+    let mut loaded = super::flows::load_flow(home, &flow, &allowed).map(drop);
+    if loaded.is_err()
+        && flow != DEFAULT_FLOW
+        && super::flows::load_flow(home, DEFAULT_FLOW, &allowed).is_ok()
+    {
+        DEFAULT_FLOW.clone_into(&mut flow);
+        loaded = Ok(());
+    }
+    if let Err(problem) = loaded {
         store.clear_review_plan(task.id)?;
+        let task = &store.task(task.id)?;
+        if task.merge == MergeMode::Auto
+            && merge_refusal(store, config, task, MergeMode::Auto)?.is_some()
+        {
+            store.set_task_merge(task.id, MergeMode::Ask, DecidedBy::Judged, actor)?;
+        }
         store.append_event(
             actor,
             Some(task.id),

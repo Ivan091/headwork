@@ -5078,6 +5078,19 @@ fn done_with_a_planned_review_that_cannot_start_asks_for_review_start() {
 }
 
 #[test]
+fn done_with_a_planned_review_whose_flow_is_broken_goes_on_without_a_review() {
+    let mut w = planned_world(Level::Standard);
+    let flows = w.home.root().join("flows");
+    std::fs::create_dir_all(&flows).unwrap();
+    std::fs::write(flows.join("code.toml"), "not a flow = [").unwrap();
+    w.post("SendMessage", &json!({}));
+    let (is_error, text) = w.tool(worker_identity(&w), "done", &json!({ "summary": "built" }));
+    assert!(!is_error, "no user answer is needed: {text}");
+    assert_eq!(w.store.task(w.task.id).unwrap().review_plan, None);
+    assert!(w.store.open_review(w.task.id).unwrap().is_none());
+}
+
+#[test]
 fn a_review_report_starts_a_planned_review_on_the_committed_head_even_with_a_dirty_tree() {
     let mut w = planned_world(Level::Light);
     let tree = w.worktree();
