@@ -12,8 +12,8 @@ use headwork_core::backlog::{
     BlockReason, DateEffect, DepNode, ItemKind, ItemMove, ItemStatus, LinkEffect, LinkedEnd,
     LinkedTask, MakeEpicFacts, MoveFacts, MoveKind, MoveRefusal, MoveVia, ParentFacts, Relation,
     Target, TaskEndEffect, TaskOutcome, WaitingDependencies, check_dependency, check_make_epic,
-    check_parent, dependency_block, identity, on_analyzer_end, on_linked_end, on_task_end,
-    transition, with_relation_note,
+    check_parent, check_title, dependency_block, derive_title, identity, on_analyzer_end,
+    on_linked_end, on_task_end, transition, with_relation_note,
 };
 use headwork_core::{Actor, TaskState};
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehavior, params};
@@ -80,7 +80,7 @@ const TODAY: &str = "date('now', 'localtime')";
 
 pub(crate) const COLUMNS: &str = "t.id, t.project, t.section, t.text, t.notes, t.status, t.owner, t.added, t.not_before, t.due, \
                        t.done_on, t.done_note, t.task_id, k.project, k.slug, k.state, t.position, t.blocked_reason, \
-                       t.blocked_note, t.status_before_block, t.kind, t.parent_id, t.night_ok";
+                       t.blocked_note, t.status_before_block, t.kind, t.parent_id, t.night_ok, t.title";
 
 /// Which items to list; an absent field matches everything.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -206,6 +206,8 @@ impl<'a> BacklogMove<'a> {
 pub struct BacklogEdit {
     /// The new text.
     pub text: Option<String>,
+    /// The new title, at most 70 characters.
+    pub title: Option<String>,
     /// The new project.
     pub project: Option<String>,
     /// The new section; `Some(None)` takes it out of its section.
@@ -270,6 +272,7 @@ pub(crate) struct RawBacklogItem {
     kind: String,
     parent: Option<i64>,
     night_ok: bool,
+    title: String,
 }
 
 impl RawBacklogItem {
@@ -295,6 +298,7 @@ impl RawBacklogItem {
             kind: row.get(20)?,
             parent: row.get(21)?,
             night_ok: row.get(22)?,
+            title: row.get(23)?,
         })
     }
 
@@ -328,6 +332,11 @@ impl RawBacklogItem {
             kind: self.kind.parse()?,
             parent: self.parent,
             deps: Vec::new(),
+            title: if self.title.trim().is_empty() {
+                derive_title(&self.text)
+            } else {
+                self.title
+            },
             night_ok: self.night_ok,
             draft: BacklogDraft {
                 project: self.project,
@@ -492,8 +501,8 @@ fn insert(
         &format!(
             "INSERT INTO backlog_items (project, section, text, notes, status, owner, added, not_before, due, done_on, done_note,
                                 position, blocked_reason, blocked_note, status_before_block, kind, parent_id, brief, task_kind,
-                                model, review, created_at, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, {NOW}, {NOW})"
+                                model, review, title, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, {NOW}, {NOW})"
         ),
         params![
             draft.project,
@@ -517,6 +526,7 @@ fn insert(
             plan.task_kind,
             plan.model,
             plan.review,
+            derive_title(&draft.text),
         ],
     )?;
     Ok(tx.last_insert_rowid())
@@ -1843,6 +1853,13 @@ impl Store {
                 item.added.as_ref().map(BacklogDate::as_str),
             ],
         )?;
+        if let Some(title) = &edit.title {
+            let title = check_title(title).map_err(StoreError::InvalidBacklogItem)?;
+            tx.execute(
+                &format!("UPDATE backlog_items SET title = ?2, updated_at = {NOW} WHERE id = ?1"),
+                params![id, title],
+            )?;
+        }
         let plan = &edit.plan;
         tx.execute(
             &format!(

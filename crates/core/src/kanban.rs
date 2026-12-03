@@ -740,6 +740,7 @@ mod tests {
             parent: None,
             deps: Vec::new(),
             night_ok: false,
+            title: String::new(),
             draft: BacklogDraft {
                 project: project.to_owned(),
                 section: None,

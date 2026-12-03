@@ -487,6 +487,8 @@ impl BriefOf {
 pub struct PlanAdd {
     /// The child's text.
     pub text: String,
+    /// Its short title, at most 70 characters; taken from the text when absent.
+    pub title: Option<String>,
     /// Its brief, kind, model and review level; the brief is required, the kind defaults to `code`.
     pub plan: PlanFields,
     /// The items it depends on, inside the epic or not.
@@ -536,6 +538,7 @@ pub fn add(
     let add = AddRequest {
         project,
         text: request.text,
+        title: request.title,
         section: request.section.or(epic.draft.section),
         owner: request.owner,
         not_before: None,

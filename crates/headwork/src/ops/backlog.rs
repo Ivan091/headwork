@@ -202,6 +202,8 @@ pub struct AddRequest {
     pub project: String,
     /// The item text; date groups in it become the fields and a `For you:` prefix the owner, as in an import.
     pub text: String,
+    /// The short title, at most 70 characters; taken from the first clause of the text when absent.
+    pub title: Option<String>,
     /// A `###` subheading.
     pub section: Option<String>,
     /// Who acts; the user when the text starts with `For you:`, an agent otherwise, when absent.
@@ -777,6 +779,11 @@ pub fn add_item_for(
     task: Option<TaskId>,
 ) -> Result<BacklogItem> {
     let found = backlog::normalize(request.text.trim());
+    let title = request
+        .title
+        .as_deref()
+        .map(backlog::check_title)
+        .transpose()?;
     let today = store.backlog_today()?;
     let draft = BacklogDraft {
         project: request.project.trim().to_owned(),
@@ -794,7 +801,15 @@ pub fn add_item_for(
         done_on: None,
         done_note: None,
     };
-    Ok(store.add_backlog_item_shaped(&draft, env.actor, mover, task, &request.shape)?)
+    let item = store.add_backlog_item_shaped(&draft, env.actor, mover, task, &request.shape)?;
+    let Some(title) = title else {
+        return Ok(item);
+    };
+    let titled = BacklogEdit {
+        title: Some(title),
+        ..BacklogEdit::default()
+    };
+    Ok(store.edit_backlog_item(item.id, &titled, env.actor)?)
 }
 
 /// Makes `id` depend on each of `deps`, in one transaction (all or nothing), and exports. An item in the backlog is blocked for

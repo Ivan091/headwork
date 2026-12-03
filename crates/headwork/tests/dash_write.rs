@@ -113,6 +113,7 @@ fn add_shaped(w: &mut World, text: &str, shape: ItemShape) -> i64 {
         &AddRequest {
             project: "demo".to_owned(),
             text: text.to_owned(),
+            title: None,
             section: None,
             owner: None,
             not_before: None,

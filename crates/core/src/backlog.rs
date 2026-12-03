@@ -277,6 +277,53 @@ fn check_heading(field: &'static str, name: &str) -> Result<(), BacklogError> {
     }
 }
 
+/// The longest title an item takes, in characters.
+pub const MAX_TITLE: usize = 70;
+
+const CLAUSE_ENDS: [&str; 5] = [" \u{2014} ", " \u{2013} ", ". ", "; ", " ("];
+
+/// The title of an item from its `text`: the first clause (up to the first em dash, en dash, `. `, `; ` or ` (`), cut to
+/// [`MAX_TITLE`] characters with a trailing ellipsis when it is longer.
+#[must_use]
+pub fn derive_title(text: &str) -> String {
+    let text = text.trim();
+    let end = CLAUSE_ENDS
+        .iter()
+        .filter_map(|mark| text.find(mark))
+        .filter(|end| *end > 0)
+        .min()
+        .unwrap_or(text.len());
+    let clause = text
+        .get(..end)
+        .unwrap_or(text)
+        .trim_end_matches(['.', ';', ',', ' ']);
+    if clause.chars().count() <= MAX_TITLE {
+        clause.to_owned()
+    } else {
+        let kept: String = clause.chars().take(MAX_TITLE - 1).collect();
+        format!("{}\u{2026}", kept.trim_end())
+    }
+}
+
+/// Checks a title the user or an agent gave and returns it trimmed.
+///
+/// # Errors
+///
+/// Returns [`BacklogError::Invalid`] for a title that is empty, runs over several lines or is longer than [`MAX_TITLE`]
+/// characters.
+pub fn check_title(title: &str) -> Result<String, BacklogError> {
+    let title = title.trim();
+    if title.is_empty() {
+        Err(invalid("title", "is empty"))
+    } else if title.contains('\n') {
+        Err(invalid("title", "must be one line"))
+    } else if title.chars().count() > MAX_TITLE {
+        Err(invalid("title", "is longer than 70 characters"))
+    } else {
+        Ok(title.to_owned())
+    }
+}
+
 /// The longest text an automatic item takes from a brief.
 const GOAL_CHARS: usize = 160;
 
@@ -348,6 +395,8 @@ pub struct BacklogItem {
     pub parent: Option<i64>,
     /// The ids of the items it depends on, in ascending order.
     pub deps: Vec<i64>,
+    /// The short title, at most [`MAX_TITLE`] characters; `text` stays the description.
+    pub title: String,
     /// Whether the user approved starting it on the night list (`docs/decisions/2026-11-29-night-list.md`); not exported.
     pub night_ok: bool,
     /// What the row holds besides those.
@@ -1505,6 +1554,7 @@ mod tests {
             kind: ItemKind::Item,
             parent: None,
             deps: Vec::new(),
+            title: derive_title(&draft.text),
             night_ok: false,
             draft: draft.clone(),
         }
