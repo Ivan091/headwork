@@ -262,7 +262,21 @@ fn read_text(path: &str) -> Result<String> {
 /// Whether `path` lies under one of the `[hooks] brief_writable` roots, the only places an export writes to.
 #[must_use]
 pub fn exportable(env: &Env<'_>, path: &str) -> bool {
-    within_roots(&brief_roots(env), path)
+    let roots = brief_roots(env);
+    within_roots(&roots, path) && !crosses_symlink(&roots, path)
+}
+
+fn crosses_symlink(roots: &[GuardPath], path: &str) -> bool {
+    Path::new(path)
+        .ancestors()
+        .take_while(|ancestor| {
+            GuardPath::absolute(&slashed(ancestor)).is_some_and(|inner| {
+                roots
+                    .iter()
+                    .any(|root| inner != *root && inner.is_within(root))
+            })
+        })
+        .any(is_symlink)
 }
 
 /// Whether `path` lies strictly below one of `roots`, compared lexically.
@@ -272,17 +286,9 @@ pub fn exportable(env: &Env<'_>, path: &str) -> bool {
 #[must_use]
 pub fn within_roots(roots: &[GuardPath], path: &str) -> bool {
     GuardPath::absolute(&slashed(Path::new(path))).is_some_and(|file| {
-        roots.iter().any(|root| {
-            file != *root
-                && file.is_within(root)
-                && !Path::new(path)
-                    .ancestors()
-                    .take_while(|ancestor| {
-                        GuardPath::absolute(&slashed(ancestor))
-                            .is_some_and(|inner| inner != *root && inner.is_within(root))
-                    })
-                    .any(is_symlink)
-        })
+        roots
+            .iter()
+            .any(|root| file != *root && file.is_within(root))
     })
 }
 
