@@ -140,8 +140,19 @@ body[data-view="board"] #board {
   gap: 8px;
 }
 
-.kb-strip-cards .kb-card {
-  width: 260px;
+.kb-strip-cards .kb-col {
+  min-width: 0;
+}
+
+.kb-col .kb-card {
+  width: auto;
+  max-width: 100%;
+  box-sizing: border-box;
+}
+
+.kb-card {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .kb-card {
