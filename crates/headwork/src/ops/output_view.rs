@@ -622,6 +622,29 @@ mod tests {
             )
             .unwrap()
             .id;
+        let url_only = w
+            .store
+            .add_output(
+                &headwork_store::NewOutput {
+                    item_id: w.item,
+                    task_id: None,
+                    kind: OutputKind::Link,
+                    title: "Plain link",
+                    body: "",
+                    url: Some("https://example.com"),
+                    path: None,
+                    meta: None,
+                    created_by: "user",
+                },
+                headwork_core::Actor::User,
+            )
+            .unwrap()
+            .id;
+        assert_eq!(
+            view(&w.store, &w.roots, w.item, url_only),
+            Err(Refusal::NoText),
+            "an empty body and no path: nothing to show"
+        );
         assert_eq!(
             view(&w.store, &w.roots, w.item, link),
             Err(Refusal::NoText),

@@ -13,8 +13,10 @@ call, so a stored path outside the notes folders, a UNC share included, is never
 missing; any other I/O error is `unreadable`. A config that does not load is named in the refusal instead of looking like a
 path outside the roots. Symlinks are refused even when they point inside a notes folder, and links and junctions on the way
 are resolved by `canonicalize`, checked again after the read. Left open, because the notes folders are the user's own and
-their writers could paste any text as a body anyway: hard links, and a junction swapped in between the second
-canonicalization and the read. The writer side (`outputs::exportable`, `read_text`) is still lexical and follows symlinks when
+their writers could paste any text as a body anyway: hard links, and a writer that swaps a folder on the path for a junction
+right after the first canonicalization and back before the second, so the open and the read follow it outside while both
+checks match; the second check only narrows that window, and std has no safe query for an open handle's final path.
+The writer side (`outputs::exportable`, `read_text`) is still lexical and follows symlinks when
 it stores a file's text at `item_output_add`; the viewer then serves that stored body. Aligning the writer is left to the
 outputs code, not done here. Every non-file kind is served from its body; only kinds that carry text read from a file
 (`outputs::carries_text`, so not `link`) fall back to the disk.
