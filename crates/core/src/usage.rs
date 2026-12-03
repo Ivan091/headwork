@@ -439,8 +439,10 @@ const BUILTIN_PRICES: [(&str, ModelPrices); 4] = [
 #[serde(deny_unknown_fields, default)]
 pub struct UsageConfig {
     /// Days the per-response rows stay before the tick sums them per day.
+    #[serde(skip_serializing)]
     pub keep_days: u32,
     /// Thousands of context tokens at which a long session is nudged to delegate, and again at each multiple; `0` turns it off.
+    #[serde(skip_serializing)]
     pub nudge_context_k: u32,
     /// Prices by model name or model name prefix, overriding the built-in table.
     pub prices: BTreeMap<String, ModelPrices>,

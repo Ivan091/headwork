@@ -76,7 +76,7 @@ fn world_with(epics: &str, extra: &str) -> World {
          worktree_new = \"builtin\"\nworktree_remove = \"builtin\"\nworktree_path = \"{{main}}-{{slug}}\"\n\
          deliver = \"pr\"\nmerge = \"deliver\"\nallowed_repos = [\"acme/demo\"]\n\n{extra}"
     );
-    let config = Config::parse(&text.replace("@DIR@", &dir_text), "test").unwrap();
+    let config = Config::parse_tuned(&text.replace("@DIR@", &dir_text), "test").unwrap();
     let home = Home::at(Some(dir.path().join("home")))
         .unwrap()
         .with_claude_json(dir.path().join(".claude.json"))
@@ -2198,37 +2198,6 @@ integration = true
     );
     assert_eq!(rig.status(other), BacklogStatus::Backlog);
     assert_eq!(rig.pump().len(), 0, "a later pump starts no second stage");
-}
-
-#[test]
-fn a_project_overlay_sets_the_epic_keys_only_when_the_machine_config_does_not() {
-    let rig = world_with(
-        "max_parallel = 3
-",
-        "epic_max_parallel = 2
-",
-    );
-    let project = rig
-        .config
-        .project(&headwork_core::ProjectName::new("demo").unwrap())
-        .cloned()
-        .unwrap();
-    let overlay = headwork_core::config::ProjectOverlay::parse(
-        "epic_max_parallel = 1
-epic_integration = true
-",
-        ".headwork.toml",
-    )
-    .unwrap();
-    let merged = project.with_overlay(overlay);
-    assert_eq!(merged.epic_max_parallel, Some(2), "the machine config wins");
-    assert_eq!(
-        merged.epic_integration,
-        Some(true),
-        "the overlay fills the gap"
-    );
-    assert_eq!(rig.config.epics.max_parallel_for(Some(&merged)), 2);
-    assert_eq!(rig.config.epics.max_parallel_for(None), 3);
 }
 
 fn cli(rig: &World, args: &[&str]) -> std::process::Output {

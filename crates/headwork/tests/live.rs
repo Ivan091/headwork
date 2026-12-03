@@ -43,7 +43,7 @@ fn the_tick_sees_a_pane_no_task_owns_in_the_real_host() {
          worktree_remove = \"builtin\"\nworktree_path = \"{{main}}-{{slug}}\"\ndeliver = \"pr\"\nmerge = \"deliver\"\n",
         main.display().to_string().replace('\\', "/")
     );
-    let config = Config::parse(&text, "live").unwrap();
+    let config = Config::parse_tuned(&text, "live").unwrap();
     let home = Home::at(Some(dir.path().join("home")))
         .unwrap()
         .with_claude_json(dir.path().join(".claude.json"))
@@ -153,7 +153,7 @@ fn workers_split_panes_and_take_them_away_in_the_real_host() {
          worktree_remove = \"builtin\"\nworktree_path = \"{{main}}-{{slug}}\"\ndeliver = \"pr\"\nmerge = \"deliver\"\n",
         main.display().to_string().replace('\\', "/")
     );
-    let config = Config::parse(&text, "live").unwrap();
+    let config = Config::parse_tuned(&text, "live").unwrap();
     let home = Home::at(Some(dir.path().join("home")))
         .unwrap()
         .with_claude_json(dir.path().join(".claude.json"))
@@ -307,7 +307,7 @@ fn open_two(layout: &str) -> Vec<(String, Shape)> {
         main = main.display().to_string().replace('\\', "/"),
         layout = layout
     );
-    let config = Config::parse(&text, "live").unwrap();
+    let config = Config::parse_tuned(&text, "live").unwrap();
     let home = Home::at(Some(dir.path().join("home")))
         .unwrap()
         .with_claude_json(dir.path().join(".claude.json"))
@@ -462,7 +462,7 @@ fn a_lead_gets_a_workspace_and_its_part_a_tab_in_the_real_cmux() {
          deliver = \"pr\"\nmerge = \"deliver\"\n",
         main = main.display()
     );
-    let config = Config::parse(&text, "live").unwrap();
+    let config = Config::parse_tuned(&text, "live").unwrap();
     let home = Home::at(Some(dir.path().join("home")))
         .unwrap()
         .with_claude_json(dir.path().join(".claude.json"))

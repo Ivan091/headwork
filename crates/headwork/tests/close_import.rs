@@ -85,7 +85,7 @@ fn world_graced(remove: &str, extra: &str, exit_grace_s: u32) -> World {
          deliver = \"pr\"\nmerge = \"deliver\"\nmain_only = [\"probe\"]\nallowed_repos = [\"acme/demo\"]\n\n\
          [watch]\nexit_grace_s = {exit_grace_s}\n{extra}"
     );
-    let config = Config::parse(&text, "test").unwrap();
+    let config = Config::parse_tuned(&text, "test").unwrap();
     let home = Home::at(Some(dir.path().join("home")))
         .unwrap()
         .with_claude_json(dir.path().join(".claude.json"))
@@ -1120,7 +1120,7 @@ fn import_helpers() {
         Some("acme/service".to_owned()),
         "https"
     );
-    let config = Config::parse(
+    let config = Config::parse_tuned(
         "[machine]\nhost = \"wmux\"\n[project.demo]\nmain = \"x\"\nworktree_new = \"builtin\"\n\
          worktree_remove = \"builtin\"\nworktree_path = \"{main}-{slug}\"\ndeliver = \"pr\"\nmerge = \"deliver\"\n",
         "t",
@@ -1137,7 +1137,7 @@ fn import_helpers() {
     );
     let section = config_section("tool", "Z:/none", Some("git@github.com:o/tool.git"));
     let merged = format!("[machine]\nhost = \"wmux\"\n{section}");
-    let parsed = Config::parse(&merged, "merged").unwrap();
+    let parsed = Config::parse_tuned(&merged, "merged").unwrap();
     let tool = parsed.project(&ProjectName::new("tool").unwrap()).unwrap();
     assert_eq!(
         tool.allowed_repos.first().unwrap().as_str(),

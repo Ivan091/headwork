@@ -123,7 +123,7 @@ CREATE TABLE usage_files (
 - `message_id` as the key makes every read idempotent: copies of one response, a reread after a crash, or a backfill
   over rows already there change nothing (`INSERT ... ON CONFLICT DO NOTHING`).
 - Size: a busy day here is some 30 sessions of a few hundred responses each, about 10 000 rows, under 2 MB.
-- Retention: `usage` keeps one row per response for `[usage] keep_days` (default 90). Once a day the tick moves older
+- Retention: `usage` keeps one row per response for `keep_days` (default 90). Once a day the tick moves older
   rows into `usage_daily`, summed per day, session, subagent type, model and effort, in one transaction (insert the
   sums, delete the rows), and records `usage-rolled-up` with the cut-off time and the counts. Every query reads both
   tables, so totals never change when rows roll up; only per-response figures (output per response, speed, service
@@ -175,10 +175,6 @@ The table is built into the binary (`BUILTIN_PRICES` in `crates/core/src/usage.r
 config. A release updates it. `[usage.prices]` in `config.toml` is an optional override:
 
 ```toml
-[usage]
-keep_days = 90
-nudge_context_k = 200
-
 [usage.prices."claude-opus-5-5"]
 input = 4.0
 cache_write_5m = 5.0

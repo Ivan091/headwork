@@ -197,7 +197,7 @@ fn world(merge: MergeMode, resolutions: &[Resolution], end: ReviewTrigger) -> Wo
         headwork(home.path(), &["board"]).status.success(),
         "creates the store"
     );
-    let config = Config::parse(&fixture("config.toml"), "config.toml").unwrap();
+    let config = Config::parse_tuned(&fixture("config.toml"), "config.toml").unwrap();
     let mut store = Store::open(&home.path().join("state.db")).unwrap();
     let request = NewTask {
         request: TaskRequest {

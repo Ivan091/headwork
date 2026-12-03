@@ -52,8 +52,8 @@ The user chose tabs in one workspace over workspace groups (2026-11-21, `docs/de
 workspace of its own titled with the task name (`<project>-<slug>`). The lead opens in it full-screen, replacing the
 fresh workspace's shell, as `mode = "workspaces"` does today. Every part and every helper opens as a new tab of that
 workspace (`Target::Tab`), with no splits. The workspace and the lead's tab carry the task name; a part's tab shows only
-the part (`review`), since the workspace title already names the task: `[leads] part_title`, default `{part}`, with
-`{name}`, `{role}`, `{model}` and `{effort}` as in `[layout] title`. So the workspace `headwork-lead-groups-plan` holds the tabs
+the part (`review`), since the workspace title already names the task: `part_title`, default `{part}`, with
+`{name}`, `{role}`, `{model}` and `{effort}` as in `title`. So the workspace `headwork-lead-groups-plan` holds the tabs
 `headwork-lead-groups-plan`, `review`, `render`.
 
 This placement holds for lead tasks whatever `[layout] mode` says, because a task's sessions must stay together. The
@@ -124,7 +124,7 @@ planned), with no waiting ask, running job, live part or open review,
 and no `keep` flag, closes with `done` (or the tick's merged-grace close) without a `Close` ask, logs `auto-closed`, and
 the digest says `merged for you <task>: <pull requests> - <outcome>` for a day. Any other lead is refused with `lead-close-unasked`
 and asks as with `confirm`; a `Close` ask the user answered "Keep it open" is logged as `close-kept` and also makes the task unclean until a go. A planned review whose flow failed to load leaves that task unclean; a planned review that never started on a merged task does not. `ask_before_close = false` turns the whole gate, auto-close included, off. The user switches a lead's mode by typing `silent`, `confirm` or `auto` in its tab. Its rules carry "Close when clean" in place of "Ask before you close". `silent` never asks.
-A merged task still open after `[watch] merged_idle_min` (60) minutes raises the standing finding `merged-idle`, which names
+A merged task still open after `merged_idle_min` (60) minutes raises the standing finding `merged-idle`, which names
 why the close did not run and shows in the digest at once.
 A task of kind `silent` (`spawn --kind silent`, or `kind` in the `spawn` tool) never asks, whatever the setting says:
 its close needs no go and its rules leave the section out; every other kind follows its close mode (below).

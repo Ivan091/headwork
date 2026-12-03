@@ -11,7 +11,7 @@ use headwork_core::Config;
 use headwork_store::AddedRule;
 
 fn config() -> Config {
-    Config::parse(include_str!("../../../tests/fixtures/config.toml"), "test").unwrap()
+    Config::parse_tuned(include_str!("../../../tests/fixtures/config.toml"), "test").unwrap()
 }
 
 #[test]

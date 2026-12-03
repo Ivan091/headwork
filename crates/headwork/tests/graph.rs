@@ -18,7 +18,7 @@ use headwork_store::{NewJob, NewPr, NewSession, NewTask, PrSeen, Store, TaskId};
 
 fn config() -> Config {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/config.toml");
-    Config::parse(&std::fs::read_to_string(path).unwrap(), "config.toml").unwrap()
+    Config::parse_tuned(&std::fs::read_to_string(path).unwrap(), "config.toml").unwrap()
 }
 
 fn store_with_task() -> (Store, TaskId) {

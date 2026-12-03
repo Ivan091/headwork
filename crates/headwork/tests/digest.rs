@@ -61,7 +61,7 @@ impl Machine {
     }
 
     fn config(&self) -> Config {
-        Config::parse(
+        Config::parse_tuned(
             &std::fs::read_to_string(self.home().join("config.toml")).unwrap(),
             "config.toml",
         )

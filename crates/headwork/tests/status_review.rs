@@ -16,7 +16,8 @@ use headwork_store::{NewTask, Store};
 #[test]
 fn an_open_review_shows_level_flow_and_round_and_none_shows_null() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/config.toml");
-    let config = Config::parse(&std::fs::read_to_string(path).unwrap(), "config.toml").unwrap();
+    let config =
+        Config::parse_tuned(&std::fs::read_to_string(path).unwrap(), "config.toml").unwrap();
     let mut store = Store::open_in_memory().unwrap();
     store.sync_projects(&config).unwrap();
     let request = NewTask {

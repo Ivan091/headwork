@@ -63,7 +63,7 @@ review [<flow>] <level> [<focus>]        level: 1, 2 or 3, optionally in bracket
 
 `core/src/review/command.rs` parses it (pure, table-tested): `review 2`, `review [3]`, `review plan 1`, `review 2 focus on the
 park path` match; `review the docs`, `please review 2 things`, `reviewer`, `review 4` do not (a near miss gets a hint
-in the hook's context, no review). The flow defaults through `[reviews] flows` by the task's kind, then `code`.
+in the hook's context, no review). The flow defaults through `flows` by the task's kind, then `code`.
 
 A planned review whose flow does not load falls back to the default flow `code`; when that fails too the review is skipped, the task goes on without asking and a `merge: auto` task that needs a review goes back to `ask`.
 
@@ -286,7 +286,7 @@ Rules:
 - Guard: a `review` task's session writes nowhere but the scratchpad and runs no `git commit`, `push`, `checkout` or
   builds (rule `reviewer-write`); its worktree is read-only to it. The implementing lead's `done` is refused while a
   review is open (`review-open`). The stop rule refuses a reviewer lead's stop while `review_next` would return nodes
-  (a node is ready and a `[reviews] parallel` slot is free) or a resolution waits on its verdict
+  (a node is ready and a `parallel` slot is free) or a resolution waits on its verdict
   (`review-unfinished`), unless the lead started background work this turn (its node or re-check subagents) and waits
   for its notification.
 
@@ -296,27 +296,22 @@ Rules:
   the project's `worktree_new` (no branch, no build setup needed for reading), and moves it to the new `head_sha` at
   each round (`git checkout --detach`, by headwork, not the reviewer). It is removed when the part closes; `clean`
   learns the shape.
-- The part opens as a tab of the task's workspace titled by `[leads] part_title` (`review`). It never waits for a slot
+- The part opens as a tab of the task's workspace titled by `part_title` (`review`). It never waits for a slot
   (sessions are not capped), and it counts as a slot holder
   for every other task (`docs/decisions/2026-11-29-review-parts-skip-queue.md`).
-- The reviewer lead runs on `[reviews] lead_model` (default Sonnet: it coordinates, the nodes carry the judgement).
+- The reviewer lead runs on `lead_model` (default Sonnet: it coordinates, the nodes carry the judgement).
 
 ## 10. Config
 
 ```toml
 [reviews]
-enabled = false                         # until R3 is in
-lead_model = "sonnet"
-flows = { task = "code", plan = "plan" } # default flow by task kind; else "code"
-parallel = 6                            # at most this many nodes running at once per review
-floor = "doubt"                         # lightest severity delivered (important > doubt > nit); "nit" delivers all
-max_round_findings = 20                 # at most this many delivered per round; 0 is no cap
-max_task_findings = 40                  # at most this many delivered over every review of one task; 0 is no cap
-stall_after_min = 30                    # a silent reviewer part is replaced after this many minutes without progress; 0 never
-connect_within_min = 10                 # a reviewer part that never called review_next this long after its session started is replaced; 0 never
+enabled = false
 ```
 
-Section 13 explains the three caps, section 15 the stall key, section 16 the last two.
+Everything else is a constant in code (`ReviewsConfig::default`): the reviewer lead's model (`sonnet`), the default flow
+(`code`), 6 nodes at once per review, the `doubt` severity floor, at most 20 findings per round and 40 per task, 30 minutes
+before a silent reviewer part is replaced and 10 before one that never called `review_next` is. Section 13 explains the
+three caps, section 15 the stall limit, section 16 the last two.
 
 ## 11. Board, status, log
 
@@ -361,12 +356,12 @@ the same at every level; the waste is the nits, each verified by its own subagen
 level table (section 4) and chose these mechanics (`docs/decisions/2026-11-26-review-policy.md`); the pure parts are
 `core/src/review/policy.rs`:
 
-- **Severity floor.** `[reviews] floor` (default `doubt`; order important > doubt > nit) is the lightest severity
+- **Severity floor.** `floor` (default `doubt`; order important > doubt > nit) is the lightest severity
   delivered. A finding below it gets no verify instance (`each = "finding"` skips it) and is not delivered: its
   resolution stays empty, so it never waits on the implementing lead and never enters a fix round. `review_deliver`
   returns it under `listed` with the reason `below-floor`, and the reviewer lead passes the list on for information,
   needing no answer. `floor = "nit"` delivers everything, as before.
-- **Caps.** `[reviews] max_round_findings` (default 20) and `max_task_findings` (default 40, counted over every review
+- **Caps.** `max_round_findings` (default 20) and `max_task_findings` (default 40, counted over every review
   of the task: the findings ever delivered) bound what one delivery hands over; 0 is no cap. Over a cap, findings go by
   severity (important, doubt, nit), then verdict (confirmed, plausible, none), then number; the rest are listed with
   the reason `over-round-cap` or `over-task-cap` (the tighter cap names it).
@@ -429,7 +424,7 @@ part:
 - The part is silent when the review is `running` or `rechecking`, the part is `interrupted` for at least
   `stall_after_min` minutes (so a reboot without a park does not spend the only respawn before resume brings the original
   back) or `working` or `needs_user` with no live session, and the review made no progress (the latest node start or
-  finish, review event or, failing those, its request) for `[reviews] stall_after_min` minutes (30; 0 never times out). A
+  finish, review event or, failing those, its request) for `stall_after_min` minutes (30; 0 never times out). A
   part that is `queued`, `spawning`, `parking` or `parked` is never silent: queue waits and parks are legitimate.
 
 The first time a part is dead or silent, the review is respawned: the old part is dropped and closed (a silent one;
@@ -463,7 +458,7 @@ hours. Two more causes feed the same respawn-once, fail-the-second-time path:
   `reviewer-connected` after that probe (a later connection shows the tools came back). A hard fact, so it is handled
   whatever `[hooks] enforce` says, like a dead part.
 - `NeverConnected` ("never called `review_next` within the connect window"): the review is `running`, the part is `working`
-  (not `needs_user`) with a live session that started at least `[reviews] connect_within_min` minutes ago (10; 0 never
+  (not `needs_user`) with a live session that started at least `connect_within_min` minutes ago (10; 0 never
   times out), and that session has not connected: it logged no `reviewer-connected` event and no node of the review
   started or finished at or after the session's start (the node check covers reviewers already running when the event
   was introduced). The MCP server logs `reviewer-connected` on the part's

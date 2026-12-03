@@ -205,7 +205,7 @@ when nothing waits. In order:
 3. `migration note <source>/<id>: <title>`: the notes the tick last found pending (its standing `migration-pending`
    findings; nothing is fetched, so a machine whose tick never ran lists none).
 4. `pr <task>: <urls>`: open pull requests waiting for the user (definition below).
-5. `finding <kind> <task> (open 5h)`: standing tick findings older than `[digest] finding_hours` (default 3), except
+5. `finding <kind> <task> (open 5h)`: standing tick findings older than `finding_hours` (default 3), except
    pending notes. Gate findings and `merged-idle` show at once.
 6. `backlog #<id>: <text>`: the other open items of owner `user`.
 7. `merged for you <task>: <urls> - <outcome>`: the headline of what happened without the user. One line per task whose pull
@@ -219,7 +219,7 @@ when nothing waits. In order:
    with `backlog unblock` or `backlog edit`. Lines 7 and 8 come last, so they never push a waiting line out, and count toward
    the cap like any other line.
 9. `backlog refine due (none in 7 days): headwork backlog refine --json`: open items exist and no refinement read was logged for
-   `[backlog] refine_days` days (default 7; section 20). Last of all.
+   `refine_days` days (default 7; section 20). Last of all.
 
 Items linked to a live task (any state but closed, dropped or failed), done or cancelled items, and items with a future
 `not_before` are left out; an item whose linked task is over waits again. When more than nine items
@@ -241,16 +241,11 @@ Where it shows:
 - On top of `board` and `status` (the commands, not `--json`, and the orchestrator's tools of the same names), above
   `headwork recap <name>`, in the orchestrator's mechanical recap a park stores, and at the top of the summary
   `resume` writes (`recaps/park-<id>.md`).
-- Once a day, as a host notification: the tick's `digest` stage, when `[digest] push` is on (default), the local hour
-  is `[digest] push_hour` (default 9) or later, the digest is not empty and no `digest-pushed` event carries today's
+- Once a day, as a host notification: the tick's `digest` stage, when `push` is on (default), the local hour
+  is `push_hour` (default 9) or later, the digest is not empty and no `digest-pushed` event carries today's
   local date. A host that is down sends nothing and logs nothing, so the next tick tries again.
 
-```toml
-[digest]
-finding_hours = 3
-push = true
-push_hour = 9
-```
+These three numbers are constants in code (`DigestConfig`), not config keys.
 
 ## 9. Renamed from todo
 
@@ -519,7 +514,7 @@ explorer's task as the acting task and `actor_epic` its epic, logs its events wi
 | `plan_cancel` | a child in `backlog` or `blocked` with no live task, through the guard; never drops a task |
 | `plan_finish` | the epic to `done`, its link ended; refused while a child is open, naming each (`#4 (backlog), #5 (in_progress)`), except the child linked to the explorer's own task (a re-plan's), which moves to `done` (note `finished the epic`) in the same transaction |
 
-A `kind` is a kebab-case word that the runner starts (one of `[epics] kinds`, never `review`, `silent`, a kind main-only
+A `kind` is a kebab-case word that the runner starts (one of `kinds`, never `review`, `silent`, a kind main-only
 in the project or one an `extra_writable` entry applies to) and a `model` a known model name. `plan_add` refuses a `project`
 headwork does not run or other than the epic's, `plan_add` and `plan_edit` refuse a brief holding a `Writes:` line, and
 `plan_add` and `plan_depend` refuse the epic itself as a dependency of its child.
@@ -582,25 +577,25 @@ gathers the facts and the pure `core::backlog::epic_step` decides:
 | Facts | Step |
 |---|---|
 | a live explorer of the epic (a live task whose `epic_id` is the epic: its spun-up explorer or a re-plan child; or the live task linked to the epic), or an `explore` child `in_progress` (claimed, its task perhaps not created yet) | hold: nothing starts, no re-plan fires; running children keep running |
-| a re-plan trigger (below) and `[epics] max_replans` re-plans already counted | churn: the epic is blocked `decision` |
+| a re-plan trigger (below) and `max_replans` re-plans already counted | churn: the epic is blocked `decision` |
 | a re-plan trigger, and a re-plan child could never start (`child_refusal` refuses kind `explore` in the epic's project: main-only there, or an `extra_writable` entry covers it) | the epic is blocked `decision` with the note `re-plan cannot start: <reason>` and `epic-replan-refused` is logged; no child is added, and the digest shows the block |
 | a re-plan trigger | a re-plan child is added and started in the same pass |
-| a ready `explore` child not yet counted toward the churn cap, with `[epics] max_replans` re-plans counted | churn: the epic is blocked `decision`, so a chain of planned explorers is capped too |
+| a ready `explore` child not yet counted toward the churn cap, with `max_replans` re-plans counted | churn: the epic is blocked `decision`, so a chain of planned explorers is capped too |
 | a ready `explore` child | it starts alone |
-| otherwise | ready children start in export order while fewer than the project's cap (`epic_max_parallel`, else `[epics] max_parallel`) non-`explore` children are `in_progress` |
+| otherwise | ready children start in export order while fewer than the project's cap (`epic_max_parallel`, else `max_parallel`) non-`explore` children are `in_progress` |
 
 In an integration epic (section 16) a child blocked `depends` may also start early, on its one code-done dependency's branch.
 
 A child is ready when it is in `backlog` (so every dependency is done: one open or cancelled blocks it `depends` or
 `dep_cancelled`), owned by an agent (a child the user owns is theirs to do) and past its `not_before` (that day counts).
 The runner starts a ready child only in the epic's own project, which headwork runs, and of a task kind it starts: one of
-`[epics] kinds` (default `["code", "explore"]`, any layer; the config is refused without `explore`, the kind of every
+`kinds` (default `["code", "explore"]`, any layer; the config is refused without `explore`, the kind of every
 re-plan), and never `review` or `silent`, a kind main-only in that project, or one an entry of its `extra_writable` applies
 to, even when listed: an entry with no `kinds` applies to every kind, so the runner starts nothing in such a project. An
 explorer's plan alone is no go for widening what a worker may do. One pure rule, `core::backlog::child_refusal`, decides it
 for the runner and for `plan_add` and `plan_edit`, which refuse such a child with the same reason. Any other ready child is
 skipped and logged once per child as `epic-child-skipped` with the reason. `max_parallel` (default 3, 0 for no limit) counts children of every task kind but `explore`, including a child whose
-task waits in `queued`. With `[watch] many_sessions` set, a pass starts at most `many_sessions` minus the sessions live at
+task waits in `queued`. With `many_sessions` set, a pass starts at most `many_sessions` minus the sessions live at
 its start: the room is shared by every epic of the pass and lowered only by a start that leaves a task holding its child;
 when it leaves no room for a ready child the pass logs `epic-held` (reason `many-sessions`) once. Worker caps and gates
 apply as for any spawn.
@@ -665,7 +660,7 @@ done.
 ### The churn cap
 
 `epic_replans` rows count (one per re-plan child, and one per planned `explore` child the runner started) until they are
-cleared. When a trigger fires while the epic already has `[epics] max_replans` (default 5, 0 for no limit) counted
+cleared. When a trigger fires while the epic already has `max_replans` (default 5, 0 for no limit) counted
 re-plans, `Store::block_epic_churn` blocks the epic `decision` with the note `epic-churn: <n> re-plans` (a guard row:
 headwork may block an `in_progress` epic, and only an epic, for `decision`), records the id of that move's own
 `backlog-moved` event in `epic_churn_blocks` (always, in the same transaction), clears its rows (`cleared_at`; they still record which blocks caused a re-plan) and logs
@@ -828,7 +823,7 @@ analyzer's tool").
 |---|---|
 | `analysis_brief` `{brief, kind?, model?, review?, merge?}` | stores a plain item's plan for a single-task verdict through the same edit as `plan_edit` (`edit_for`, the analyzer's task on the event), under `plan_add`'s field checks (`PlanFields::checked_as`: no `Writes:` line, the kind a slug), but not the epic runner's
 kind policy: any kind the item's start spawns passes (`ops::backlog::planned_item_project`, shared with `spawn_planned`; a
-main-only kind runs in the main checkout, `[epics] kinds` does not apply); kind `code` when absent. Refused for an epic ("plan its children with `plan_add`") |
+main-only kind runs in the main checkout, `kinds` does not apply); kind `code` when absent. Refused for an epic ("plan its children with `plan_add`") |
 | `analysis_split` `{}` | `Store::make_epic`: the item becomes an epic once and never back; a stored brief stays. The `plan_*` tools reach the analyzer from then on |
 | `analysis_finish` `{summary, verdict, estimate, questions?}` | checks the report (`core::backlog::AnalysisReport`: summary and estimate not empty, at most 5 questions, none empty, no `## ` line) and the verdict (`check_verdict`), writes the plan file, then blocks the item `decision` with the note `analysis ready: <verdict line>` by a `Worker` move `via analysis`, and exports. Returns the item, the verdict line, the plan file, the new status and `next` ("commit and push the plan file, send it with SendUserFile, then call `done`") |
 
@@ -953,12 +948,12 @@ epic, and an epic that cannot take it, behave as in sections 11 and 13.
 
 ### Which epics
 
-`[epics] integration` (default `true`) turns it on. `ProjectConfig::takes_integration` says whether a project can: it creates its
+`integration` (default `true`) turns it on. `ProjectConfig::takes_integration` says whether a project can: it creates its
 worktrees with the built-in command, or with a `worktree_new` template that uses `{base}`, the ref a new branch starts from
 (`TaskVars.base`; without a base of its own it expands to the main checkout's `HEAD`). Any other project runs its epics as before,
 so a template that cannot start a branch from a given ref never puts a part on the wrong base. An epic is an integration epic from
 the first start of one of its children that is not `explore`: that start creates the epic branch. Once it has its branch it stays
-one, even when `[epics] integration` is turned off later, so its parts keep targeting the epic branch. An epic that started a part before it had a branch (one already running when this
+one, even when `integration` is turned off later, so its parts keep targeting the epic branch. An epic that started a part before it had a branch (one already running when this
 arrived) keeps running as before; a part counts as started when a task is linked to it or ever was (a `backlog-moved` event names one), so a cancelled or lost one still counts; a child the user marked done with no task does not.
 
 ### The epic branch
@@ -1072,7 +1067,7 @@ integration child waits on it, and the re-plan child is the newest child when it
 already merges through the integration child (an epic with no integration child yet gets one then, as before). The runner starts
 the integration child like any child once its dependencies are done. Its task branches from the epic branch, renumbers a
 colliding migration, runs the full gate, opens one pull request into the default branch, waits for the full CI and merges. Its
-review level is `[epics] integration_review` (default 1; 1 or 2, never skipped), decided by `judged` with the reason `the epic's
+review level is `integration_review` (default 1; 1 or 2, never skipped), decided by `judged` with the reason `the epic's
 integration review` (`INTEGRATION_REVIEW_REASON`). When its item is `done`, `EpicStep::Finish` finishes the epic (`done`, note
 `merged into master`) instead of firing a "plan complete?" re-plan. One release ships, at that merge.
 
@@ -1114,9 +1109,9 @@ them (`backlog depend`). The epic branch is not synced with the default branch b
 ### Per-project epic mode and "integrate now"
 
 `[projects.<p>] epic_max_parallel` and `epic_integration` (also readable from the project's `.headwork.toml`, where the machine
-config wins) override `[epics] max_parallel` and `integration` for that project's epics. `epic_max_parallel = 1` is model B: one
+config wins) override `max_parallel` and `integration` for that project's epics. `epic_max_parallel = 1` is model B: one
 live stage per epic, no early start, and, unless `epic_integration` says otherwise, no integration branch, so stages merge
-straight to the default branch. Only the project's own key means model B: a machine-wide `[epics] max_parallel = 1` caps
+straight to the default branch. Only the project's own key means model B: a machine-wide `max_parallel = 1` caps
 stages but keeps the integration branch. The runner and the hand path read the same values (`EpicsConfig::max_parallel_for`,
 `integration_for`); `spawn --backlog` of a second stage of an epic that runs one at a time is refused, naming the live stage.
 
@@ -1173,7 +1168,7 @@ the same way. Each start is a claim, then the start:
 
 - The claim (`Store::claim_night_item`) is one immediate transaction: it reads the item again and moves it to
   `in_progress` with no task, as headwork, from `backlog`, or out of Review by an unblock, only if it still has the flag,
-  is still ready, and fewer than `[night] max_running` (default 3, 0 for no limit) flagged items are `in_progress`.
+  is still ready, and fewer than `max_running` (default 3, 0 for no limit) flagged items are `in_progress`.
   A second pump at the same time finds the item `in_progress` and skips it, so one item never gets two tasks. The
   claim's `backlog-moved` event carries the reason `night claim` (`NIGHT_CLAIM_REASON`), which tells it from headwork's
   other moves into `in_progress`.
@@ -1185,7 +1180,7 @@ the same way. Each start is a claim, then the start:
   that link is refused too, the item stays `in_progress` with no task and the stale-claim reconcile links it later; it is
   never blocked `task_lost` while its task runs, so a Retry cannot spawn a duplicate.
 
-The starts of one pass are also bounded by `[watch] many_sessions` minus the live sessions, as in the epic runner's pass
+The starts of one pass are also bounded by `many_sessions` minus the live sessions, as in the epic runner's pass
 (0 for no limit); worker caps and gates apply as to any spawn. The pass stops once `max_running` flagged items are
 `in_progress` instead of trying a claim for every remaining candidate. A store error on one candidate before its claim
 is logged as `night-error` and the pass goes on with the next.
@@ -1218,7 +1213,7 @@ for the Retry. A move that clears a set flag says so with `night_cleared: true` 
 - `night-switch` (`mode`, `until`) for `headwork night on|off`;
 - A `Review` ask raised while night is on is batched (section 8, `docs/decisions/2026-11-29-morning-review-batch.md`): its
   `ask-stale` reminder is held while night is on, and once night is not on it is released when night was switched off by hand,
-  when `[digest] push` is off, when a `digest-pushed` event exists at or after its `batched_at`, or when the morning push is
+  when `push` is off, when a `digest-pushed` event exists at or after its `batched_at`, or when the morning push is
   no longer due (`push_hour` is a daytime hour and the local hour is from `until_hour` up to and including `push_hour`);
 - `night-error` (`error`) when the pass, or a store write inside it, fails, the same error once until the next error-free pass;
 - `night-ok` after a full pass (the machine `normal`, night on, every candidate tried) with no error that follows a
@@ -1315,7 +1310,7 @@ outputs that reference the file by path; nothing is copied into a folder headwor
   does not serve) in `meta`, next to any `meta` the caller gave. A missing path is refused. Re-adding the same path replaces
   the current row as for any output.
 - A `Review` ask opened by a task that works on exactly one item attaches the file the session last sent with
-  `SendUserFile` (within `[hooks] file_window_secs`) as a `preview` output titled `Review preview`, made by the hook, and the
+  `SendUserFile` (within `file_window_secs`) as a `preview` output titled `Review preview`, made by the hook, and the
   stored question ends with `(preview: output #<id> on item #<item>)`. An item that already holds a current preview with the
   same `sha256` gets no second row, so asking again about an unchanged file adds nothing. A task with no or several items, a
   file that is gone and a failure (logged as a `review-preview` note on the task) attach nothing and never block the ask.
@@ -1387,7 +1382,7 @@ requests (title, body, commit messages, read through the git host; one the host 
 | `date-in-text` | a `YYYY-MM-DD` in the text (standing alone: not inside a file name, and not after `before`, `by`, `until`, `due` or `deadline`), status `backlog`, no `not_before` and no `due` | set `not_before` to the first date | yes |
 | `waits-in-text` | status `backlog`, owner `agent`, no live task, and the text says (whole words) `needs the user's`, `needs your`, `waits for|on the user`, `waiting for|on`, `waits for|on`, `when ... exists`, or `late|early|mid <month>` | block `decision` when it waits on the user's goal, budget, choice or approval, else `event`, with the clause as note | yes |
 | `dep-done-with-condition` | status `backlog`, every dependency done, and the text adds `only if`, `only when` or `unless` | block `event` with the condition | no |
-| `stale-age` | status `backlog`, `added` more than `[backlog] stale_days` (14) ago, no task, notes, dates, parent or dependency | ask: date, cancel or keep | no |
+| `stale-age` | status `backlog`, `added` more than `stale_days` (14) ago, no task, notes, dates, parent or dependency | ask: date, cancel or keep | no |
 | `shared-source-group` | three or more open items with no epic cite the same `Source:` note | group under one epic (one finding, on the lowest id) | no |
 | `project-mismatch` | the text names exactly one other project and never its own | move to that project | no |
 
@@ -1401,8 +1396,8 @@ refined at most once per kind (the `backlog-refined` event is the memory), so an
 only the tick's daily run logs `backlog-refine-ran`; the plain `refine` reads the newest 30 merged pull requests and stops at the
 first the host cannot answer, saying `partial`.
 
-The tick runs the apply once a day, from the hour of `[digest] push_hour` on and before the digest push (stage `refine`;
-`[backlog] refine = true`, the default; `[backlog] stale_days`, default 14). `--json` is for the grooming skill (its step 0 is backlog #320), which puts the
+The tick runs the apply once a day, from the hour of `push_hour` on and before the digest push (stage `refine`;
+`refine = true`, the default; `stale_days`, default 14). `--json` is for the grooming skill (its step 0 is backlog #320), which puts the
 proposals into its one batched ask.
 
 ### Judgement: grooming step 0 and the weekly explorer
@@ -1417,6 +1412,6 @@ record of a refinement, whoever read it. Two readers run it:
   checked against the code and merged pull requests of every project read only, the proposals with evidence written to the
   explorer's notes path, and one batched ask.
 
-When no refinement read was logged for `[backlog] refine_days` days (default 7) and open items exist, the digest shows
+When no refinement read was logged for `refine_days` days (default 7) and open items exist, the digest shows
 `backlog refine due` (section 8, line 9), and the orchestrator spawns the explorer.
 

@@ -94,7 +94,7 @@ Risks:
    like the other rules) when a worker, lead or part (not a review part) starts an `Agent` subagent on Opus without a
    line `Opus because: <why>` in its prompt, mirroring `part-opus-reason`. Enforceable later through `enforce_rules`.
 3. **Context nudge** (code): the usage reader already knows each main session's context size. When a lead's or
-   worker's last response passed `[usage] nudge_context_k` (say 200k), the `UserPromptSubmit` or `PostToolUse` hook adds
+   worker's last response passed `nudge_context_k` (say 200k), the `UserPromptSubmit` or `PostToolUse` hook adds
    one line: hand the next read-heavy step to a subagent, or `/compact`. Once per threshold crossed, not every turn.
 4. **Review flow models** (`flows/code.toml`): `verify` on Sonnet at level 2, Opus at 3; it runs once per finding, so it
    is the most repeated node.
@@ -108,7 +108,7 @@ the ladder (#50) already governs that.
 
 ## Status
 
-All five steps were built on 2026-11-23 (`subagent-opus`, `[usage] nudge_context_k = 200`, `usage --by delegation`).
+All five steps were built on 2026-11-23 (`subagent-opus`, `nudge_context_k = 200`, `usage --by delegation`).
 Baseline from `headwork usage --by delegation --since 14d` on that day:
 
 | Role | Subagent share of cost | Subagent cost on Opus | Median main context |

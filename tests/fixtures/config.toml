@@ -5,11 +5,6 @@ push = "claude"
 rules_dir = "~/.headwork/rules"
 
 [watch]
-disk_warn_gb = 15
-disk_stop_gb = 5
-growth_limit_gb_per_min = 1
-file_limit_gb = 20
-stuck_after_min = 30
 roots = ["~/.claude/projects", "{temp}", "S:/Code"]
 
 [models]

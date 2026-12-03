@@ -23,8 +23,8 @@ user's answers are in section 11 and are worked into the sections above.
 connection with `query_only`; the only writes are the backlog's `POST` routes of section 8a, each behind the per-run token. No Node, no build step, no extra service; the page
 ships inside the binary.
 
-Open by default: starting the orchestrator (`headwork orchestrator`, `resume`) runs `ops::dash::ensure`. With `[dash] enabled`
-(default on) and nothing listening on `[dash] port` (8740) it starts a detached `headwork dash` and, with `[dash] open`
+Open by default: starting the orchestrator (`headwork orchestrator`, `resume`) runs `ops::dash::ensure`. With `enabled`
+(default on) and nothing listening on `port` (8740) it starts a detached `headwork dash` and, with `open`
 (default on), opens the page in the browser with the token in its fragment (section 8a). A server already running is left
 alone and the page is not opened again; `headwork dash --open` while one runs opens its page with the token it saved.
 
@@ -433,7 +433,7 @@ The token is 32 bytes from the system's random source (two version-4 UUIDs, 244 
 server itself. `headwork dash` prints `http://127.0.0.1:<port>/#t=<token>`; with `--open` the server opens that address
 itself, after it has bound the port and saved its token, so the page never races a server that is not up yet and is
 writable even when the save failed. The caller that starts the server for the orchestrator (`ops::dash::ensure`) makes
-and saves nothing: it starts `headwork dash --port <port>`, with `--open` when `[dash] open` is set. `--keep-token` is
+and saves nothing: it starts `headwork dash --port <port>`, with `--open` when `open` is set. `--keep-token` is
 only for the replacement an update starts (with `--takeover`), and only when the old server's save succeeded, so open
 pages keep writing across the update exactly when the saved token is the one they hold. The token never travels in an
 environment variable, which children would inherit. Each server saves its token in `<home>/dash-token-<port>` (written
