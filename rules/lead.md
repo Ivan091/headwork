@@ -27,8 +27,8 @@
 
 - `part_spawn` takes `close` (`auto-when-clean`, `confirm` or `silent`), `review` (0 to 3) and `decided_by` (`user` for the user's words,
   else `judged` with `flag_reason`). Review 0: no code; 1: ordinary; 2: schema, hooks, MCP; 3: security, concurrency,
-  ledger; unsure: lower. `merge: auto` (review 1-2; not publishing, ledger, release or deletion work) merges
-  a reviewed, green PR unasked. A planned review starts by itself at your first `report` with status `review` or at `done`.
+  ledger; unsure: lower. `merge: auto` (review 1-2, or 3 where headwork allows it; not publishing, ledger or release
+  work; a PR that deletes files keeps the ask) merges a reviewed, green PR unasked. A planned review starts by itself at your first `report` with status `review` or at `done`.
 
 ## Fixing review findings
 

@@ -9,5 +9,7 @@ Backlog #388, point 4 of the flow audit (`S:/Code/notes/flow-audit-2026-12-02.md
 - A planned mode beats the configured default (`MergeFacts::named_or_default`) where `check_merge` lets it stand for the
   task's review, its allow-asks and its project's policy; otherwise the task gets the default or `ask`, so a plan never
   stops a spawn.
-- `plan_add`, `plan_edit` and `analysis_brief` refuse `merge: auto` together with a `review` of 0 or 3 in the same call.
+- `plan_add`, `plan_edit` and `analysis_brief` refuse `merge: auto` together with a `review` of 0 in the same call. A
+  `review` of 3 is accepted: at spawn the task keeps `auto` only where `flags::strict_guarded` holds, else it gets
+  `ask` (`docs/decisions/2026-12-03-merge-auto-level-3.md`).
 - A planned `merge` is not a flag decision: no `decided_by`.

@@ -45,7 +45,7 @@ pub use config::{
 };
 pub use flags::{
     DecidedBy, DecisionError, FlagDecision, FlagPrompt, MergeRefusal, PlanMoment, PlannedReview,
-    check_merge,
+    check_merge, strict_guarded,
 };
 pub use guard::{Decision, Verdict};
 pub use lead::{

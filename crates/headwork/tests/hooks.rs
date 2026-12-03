@@ -42,6 +42,8 @@ struct FixedGit {
     branch: &'static str,
     checks: Result<Vec<headwork_core::wait::CheckFact>, String>,
     asked: std::cell::RefCell<Vec<Option<String>>>,
+    deleted: Result<Vec<String>, String>,
+    diffs: std::cell::RefCell<Vec<headwork_core::guard::MergeTarget>>,
 }
 
 impl FixedGit {
@@ -50,6 +52,8 @@ impl FixedGit {
             branch,
             checks: Ok(Vec::new()),
             asked: std::cell::RefCell::new(Vec::new()),
+            deleted: Ok(Vec::new()),
+            diffs: std::cell::RefCell::new(Vec::new()),
         }
     }
 }
@@ -70,6 +74,15 @@ impl GitProbe for FixedGit {
     ) -> Result<Vec<headwork_core::wait::CheckFact>, String> {
         self.asked.borrow_mut().push(pr.map(str::to_owned));
         self.checks.clone()
+    }
+
+    fn pr_deleted_files(
+        &self,
+        _dir: &str,
+        merge: &headwork_core::guard::MergeTarget,
+    ) -> Result<Vec<String>, String> {
+        self.diffs.borrow_mut().push(merge.clone());
+        self.deleted.clone()
     }
 }
 
@@ -8490,4 +8503,87 @@ fn a_merge_ask_task_may_not_merge_without_a_review_answer_and_an_auto_task_may()
         .unwrap();
     w.pre("Bash", &json!({ "command": "gh pr merge 5 --squash" }));
     assert_eq!(w.denies().len(), 1, "an auto task merges");
+}
+
+#[test]
+fn an_auto_task_may_not_merge_a_deleting_pull_request_without_a_review_answer() {
+    let mut w = world("", false);
+    w.start();
+    w.pre("Bash", &json!({ "command": "gh pr merge 5 --squash" }));
+    assert!(
+        w.git.diffs.borrow().is_empty(),
+        "an ask task never reads the diff"
+    );
+    w.store
+        .set_task_merge(
+            w.task.id,
+            MergeMode::Auto,
+            headwork_core::DecidedBy::User,
+            Actor::User,
+        )
+        .unwrap();
+    let before = w.denies().len();
+    w.git.deleted = Ok(vec!["src/old.rs".to_owned()]);
+    w.pre("Bash", &json!({ "command": "gh pr view 5" }));
+    assert_eq!(
+        w.denies().len(),
+        before,
+        "reading a pull request is allowed"
+    );
+    assert!(w.git.diffs.borrow().is_empty(), "nor is its diff read");
+    w.pre(
+        "Bash",
+        &json!({ "command": "gh pr merge 5 -R Ivan091/other --squash" }),
+    );
+    assert_eq!(
+        w.denies().last().unwrap(),
+        &("would-deny".to_owned(), "merge-auto-deletes".to_owned())
+    );
+    assert_eq!(
+        w.git.diffs.borrow().last(),
+        Some(&headwork_core::guard::MergeTarget {
+            pr: Some("5".to_owned()),
+            repo: Some("Ivan091/other".to_owned()),
+        }),
+        "the diff of the merged pull request in the named repository"
+    );
+    w.git.deleted = Err("HTTP 406".to_owned());
+    w.pre("Bash", &json!({ "command": "gh pr merge 5 --squash" }));
+    assert_eq!(
+        w.denies().last().unwrap().1,
+        "merge-auto-deletes",
+        "an unread diff refuses under the deletion rule"
+    );
+    w.git.deleted = Ok(Vec::new());
+    let held = w.denies().len();
+    w.pre("Bash", &json!({ "command": "gh pr merge 5 --squash" }));
+    assert_eq!(
+        w.denies().len(),
+        held,
+        "a pull request that deletes nothing merges"
+    );
+    w.git.deleted = Err("HTTP 406".to_owned());
+    let ask = headwork_store::NewAsk {
+        task_id: Some(w.task.id),
+        session_id: None,
+        kind: headwork_core::AskKind::Review,
+        batched: false,
+        question: "Merge it?".to_owned(),
+        options: vec!["Good, merge".to_owned(), "Drop it".to_owned()],
+        header: Some("Review".to_owned()),
+    };
+    let id = w.store.open_ask(&ask, Actor::Hook).unwrap();
+    w.store.answer_ask(id, "Good, merge", Actor::User).unwrap();
+    let reads = w.git.diffs.borrow().len();
+    w.pre("Bash", &json!({ "command": "gh pr merge 5 --squash" }));
+    assert_eq!(
+        w.denies().len(),
+        held,
+        "the user's answer releases the merge"
+    );
+    assert_eq!(
+        w.git.diffs.borrow().len(),
+        reads,
+        "an answered ask needs no diff, so a failing read cannot hold it"
+    );
 }

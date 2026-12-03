@@ -21,6 +21,7 @@ use serde::Serialize;
 use crate::{ORCHESTRATOR_ADDRESS, Role, RuleId};
 pub use epic_merge::{MergeTarget, merge_pr_arg, merge_target};
 use grants::{ForceKind, GrantedGit, PushForm, classify_push, granted_git};
+pub use merge_ask::{DeletedFiles, merge_ask};
 pub use paths::{GuardPath, Places};
 pub use shell::{SimpleCommand, commands};
 pub use worktree_add::{WorktreeAdd, worktree_adds};
@@ -277,11 +278,15 @@ pub struct Scope {
     pub explorer: bool,
     /// What the epic integration branch asks of this task's pull requests (`epic-merge-hold`).
     pub epic_pr: EpicPr,
-    /// Whether the task's own merge waits on the user's `Review` answer (`merge-ask-unanswered`).
+    /// Whether the task's own merge waits on the user's `Review` answer (`merge-ask-unanswered`, `merge-auto-deletes`).
     pub merge_ask: MergeAsk,
+    /// The rules whose denies block (`[hooks] enforce` or `enforce_rules`). Where two rules refuse one command, the
+    /// blocking one is reported, so a shadow rule never hides an enforced one.
+    pub enforced: Vec<RuleId>,
 }
 
-/// Whether a task's `gh pr merge` waits on the user's answer to its `Review` ask (rule `merge-ask-unanswered`).
+/// Whether a task's `gh pr merge` waits on the user's answer to its `Review` ask (rules `merge-ask-unanswered` and
+/// `merge-auto-deletes`).
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum MergeAsk {
     /// The task merges without asking, or its `Review` ask is answered, or the facts were not asked for.
@@ -289,8 +294,15 @@ pub enum MergeAsk {
     Clear,
     /// The task's merge mode is `ask` and the user has not answered a `Review` ask of it.
     Unanswered,
-    /// The facts could not be read: `gh pr merge` is refused, with this error.
+    /// The task is on `merge: auto`, but the pull request it merges deletes these files and the user has not answered a
+    /// `Review` ask of it: deletion work keeps the ask.
+    Deletes(Vec<String>),
+    /// The facts of a task's merge could not be read: `gh pr merge` is refused under `merge-ask-unanswered`, with this
+    /// error.
     Unread(String),
+    /// The task is on `merge: auto` and the files its pull request deletes could not be read: `gh pr merge` is refused
+    /// under `merge-auto-deletes`, with this error, until the user answers a `Review` ask.
+    DeletionsUnread(String),
 }
 
 /// What the epic integration branch asks of a task's pull requests (rule `epic-merge-hold`).
@@ -321,6 +333,26 @@ impl Scope {
                 .iter()
                 .any(|excluded| folder.is_within(excluded))
     }
+}
+
+/// The first refusal among `denies` whose rule blocks, else the first refusal.
+fn enforced_first<const N: usize>(
+    scope: &Scope,
+    denies: [Option<Decision>; N],
+) -> Option<Decision> {
+    let blocks = |decision: &Decision| {
+        decision
+            .verdict()
+            .is_some_and(|verdict| scope.enforced.contains(&verdict.rule))
+    };
+    let mut first = None;
+    for decision in denies.into_iter().flatten() {
+        if blocks(&decision) {
+            return Some(decision);
+        }
+        first = first.or(Some(decision));
+    }
+    first
 }
 
 /// Decides a tool call by the session's role.
@@ -577,10 +609,13 @@ fn check_worker_command(
     {
         return decision;
     }
-    if let Some(decision) = epic_merge::check_epic_pr(scope, command) {
-        return decision;
-    }
-    if let Some(decision) = merge_ask::check_merge_ask(scope, command) {
+    if let Some(decision) = enforced_first(
+        scope,
+        [
+            epic_merge::check_epic_pr(scope, command),
+            merge_ask::check_merge_ask(scope, command),
+        ],
+    ) {
         return decision;
     }
     if !scope.reviewer

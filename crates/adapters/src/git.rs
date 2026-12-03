@@ -214,6 +214,13 @@ fn checks_state_of(rollup: &[RollupEntry]) -> ChecksState {
 /// tick or a close.
 pub const GH_TIMEOUT: Duration = Duration::from_secs(60);
 
+/// How long one `gh` call made inside a Claude Code hook may take.
+///
+/// A `gh pr merge` hook makes at most two such calls (the epic part's `gh pr checks` and the deletion rule's
+/// `gh pr diff`), and both together stay under the 15 seconds `plugin/hooks/hooks.json` gives the hook, so a slow `gh`
+/// ends as an error the guard refuses on, not as a killed hook that lets the call run.
+pub const HOOK_GH_TIMEOUT: Duration = Duration::from_secs(6);
+
 /// Turns what `gh pr view` left into the answer: the pull request, none when `gh` says there is none, or an error.
 ///
 /// # Errors
@@ -285,6 +292,20 @@ impl Gh {
         dir: Option<&Path>,
         pr: Option<&str>,
     ) -> Result<Vec<CheckInfo>, GitHostError> {
+        self.checks_within(dir, pr, GH_TIMEOUT)
+    }
+
+    /// [`Self::checks`], waiting at most `timeout`; a hook passes [`HOOK_GH_TIMEOUT`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GitHostError`] when `gh` cannot answer in time.
+    pub fn checks_within(
+        &self,
+        dir: Option<&Path>,
+        pr: Option<&str>,
+        timeout: Duration,
+    ) -> Result<Vec<CheckInfo>, GitHostError> {
         let mut args = vec!["pr", "checks"];
         args.extend(pr);
         args.extend(["--json", "name,bucket"]);
@@ -294,7 +315,7 @@ impl Gh {
         if let Some(dir) = dir {
             command.current_dir(dir);
         }
-        let ran = timed::run(&mut command, GH_TIMEOUT).map_err(|error| match error {
+        let ran = timed::run(&mut command, timeout).map_err(|error| match error {
             TimedError::Start { source, .. } => GitHostError::Run(source),
             TimedError::TimedOut { .. } => GitHostError::Failed {
                 command: shown.clone(),
@@ -303,6 +324,81 @@ impl Gh {
         })?;
         interpret_checks(&shown, &ran.stdout, &ran.stderr)
     }
+}
+
+impl Gh {
+    /// The files pull request `pr` (a number, URL or branch) deletes, or the pull request of the branch checked out in
+    /// `dir` when `pr` is `None`, read from its diff; `repo` names another repository than the one in `dir`. It runs in
+    /// a hook, so it waits at most [`HOOK_GH_TIMEOUT`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GitHostError`] when `gh` cannot answer.
+    pub fn deleted_files(
+        &self,
+        dir: Option<&Path>,
+        pr: Option<&str>,
+        repo: Option<&str>,
+    ) -> Result<Vec<String>, GitHostError> {
+        let mut args = vec!["pr", "diff"];
+        args.extend(pr);
+        if let Some(repo) = repo {
+            args.extend(["--repo", repo]);
+        }
+        args.extend(["--color", "never"]);
+        let shown = args.join(" ");
+        let mut command = Command::new(&self.program);
+        command.args(args);
+        if let Some(dir) = dir {
+            command.current_dir(dir);
+        }
+        let ran = timed::run(&mut command, HOOK_GH_TIMEOUT).map_err(|error| match error {
+            TimedError::Start { source, .. } => GitHostError::Run(source),
+            TimedError::TimedOut { .. } => GitHostError::Failed {
+                command: shown.clone(),
+                message: error.to_string(),
+            },
+        })?;
+        if !ran.success() {
+            return Err(GitHostError::Failed {
+                command: shown,
+                message: ran.stderr.trim().to_owned(),
+            });
+        }
+        Ok(deleted_in_diff(&ran.stdout))
+    }
+}
+
+/// The files a unified git diff deletes.
+///
+/// Each `diff --git` header followed by `deleted file mode` before the next header names one. A deleted file's two
+/// paths are the same, so `a/<path> b/<path>` gives `<path>` even when it holds ` b/`; a header git quoted (a path with
+/// non-ASCII bytes, a tab, a quote or a backslash) is named as git wrote it, so a deletion is never missed for its name.
+#[must_use]
+pub fn deleted_in_diff(diff: &str) -> Vec<String> {
+    let mut deleted = Vec::new();
+    let mut current: Option<&str> = None;
+    for line in diff.lines() {
+        if let Some(header) = line.strip_prefix("diff --git ") {
+            current = Some(header);
+        } else if line.starts_with("deleted file mode")
+            && let Some(header) = current.take()
+        {
+            deleted.push(deleted_path(header));
+        } else if line.starts_with("@@") {
+            current = None;
+        }
+    }
+    deleted
+}
+
+fn deleted_path(header: &str) -> String {
+    let same = header.strip_prefix("a/").and_then(|rest| {
+        let half = rest.len().checked_sub(3)? / 2;
+        let (path, other) = (rest.get(..half)?, rest.get(half..)?);
+        (other.strip_prefix(" b/")? == path).then_some(path)
+    });
+    same.unwrap_or(header).to_owned()
 }
 
 impl GitHost for Gh {
@@ -603,6 +699,53 @@ mod tests {
     #![expect(clippy::unwrap_used, reason = "tests")]
 
     use super::*;
+
+    #[test]
+    fn deleted_in_diff_names_only_deleted_files() {
+        let diff = "diff --git a/src/old.rs b/src/old.rs
+deleted file mode 100644
+index 1234567..0000000
+--- a/src/old.rs
++++ /dev/null
+@@ -1,2 +0,0 @@
+-deleted file mode in text
+diff --git a/src/kept.rs b/src/kept.rs
+index 1..2 100644
+@@ -1 +1 @@
+-deleted file mode 100644
++x
+diff --git a/new.rs b/new.rs
+new file mode 100644
+diff --git a/dir with space/gone.md b/dir with space/gone.md
+deleted file mode 100755
+diff --git a/x b/y b/x b/y
+deleted file mode 100644
+diff --git \"a/docs/caf\\303\\251.md\" \"b/docs/caf\\303\\251.md\"
+deleted file mode 100644
+diff --git a/bin.png b/bin.png
+deleted file mode 100644
+Binary files a/bin.png and /dev/null differ
+diff --git a/old/name.rs b/new/name.rs
+similarity index 100%
+rename from old/name.rs
+rename to new/name.rs
+";
+        assert_eq!(
+            deleted_in_diff(diff),
+            [
+                "src/old.rs",
+                "dir with space/gone.md",
+                "x b/y",
+                "\"a/docs/caf\\303\\251.md\" \"b/docs/caf\\303\\251.md\"",
+                "bin.png",
+            ],
+            "only headers followed by a deletion count"
+        );
+        assert!(
+            deleted_in_diff("").is_empty(),
+            "an empty diff deletes nothing"
+        );
+    }
 
     const URL: &str = "https://github.com/owner/name/pull/7";
 

@@ -12,7 +12,7 @@ use std::str::FromStr;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
-use headwork_adapters::git::Gh;
+use headwork_adapters::git::{Gh, HOOK_GH_TIMEOUT};
 use headwork_adapters::host::{Choice, SurfaceId, TerminalHost};
 use headwork_core::MergeMode;
 use headwork_core::backlog::MergeChecks;
@@ -25,8 +25,8 @@ use headwork_core::guard::ask::{AskFacts, Precondition, Question, check_ask};
 use headwork_core::guard::grants::brief_grants;
 use headwork_core::guard::stop::{StopFacts, check_stop};
 use headwork_core::guard::{
-    ALLOW_HEADER, CLOSE_HEADER, DEFAULT_BRANCHES, Decision, EpicPr, GuardPath, MergeAsk, Places,
-    Scope, SimpleCommand, ToolCall, check_tool, commands, repo_from_url,
+    ALLOW_HEADER, CLOSE_HEADER, DEFAULT_BRANCHES, Decision, EpicPr, GuardPath, MergeAsk,
+    MergeTarget, Places, Scope, SimpleCommand, ToolCall, check_tool, commands, repo_from_url,
 };
 use headwork_core::lifecycle::{SessionFacts, Trigger};
 use headwork_core::names::kept_text;
@@ -139,6 +139,12 @@ pub trait GitProbe: std::fmt::Debug {
     ///
     /// Returns why the checks could not be read.
     fn pr_checks(&self, dir: &str, pr: Option<&str>) -> Result<Vec<CheckFact>, String>;
+    /// The files the pull request `merge` names deletes, seen from `dir`.
+    ///
+    /// # Errors
+    ///
+    /// Returns why the pull request could not be read.
+    fn pr_deleted_files(&self, dir: &str, merge: &MergeTarget) -> Result<Vec<String>, String>;
 }
 
 /// The real git.
@@ -180,7 +186,17 @@ impl GitProbe for Git {
 
     fn pr_checks(&self, dir: &str, pr: Option<&str>) -> Result<Vec<CheckFact>, String> {
         Gh::default()
-            .checks(Some(Path::new(dir)), pr)
+            .checks_within(Some(Path::new(dir)), pr, HOOK_GH_TIMEOUT)
+            .map_err(|error| error.to_string())
+    }
+
+    fn pr_deleted_files(&self, dir: &str, merge: &MergeTarget) -> Result<Vec<String>, String> {
+        Gh::default()
+            .deleted_files(
+                Some(Path::new(dir)),
+                merge.pr.as_deref(),
+                merge.repo.as_deref(),
+            )
             .map_err(|error| error.to_string())
     }
 }
@@ -932,8 +948,18 @@ pub fn scope_for(
         }
     }
     scope.user_only = config.all_user_only();
+    scope.enforced = enforced_rules(config);
     scope.writable = writable;
     Ok(scope)
+}
+
+/// The rules whose denies block under `config`.
+fn enforced_rules(config: &Config) -> Vec<RuleId> {
+    RuleId::ALL
+        .iter()
+        .copied()
+        .filter(|rule| config.hooks.enforces(*rule))
+        .collect()
 }
 
 /// The facts of a worker's task: its Fable allowance, allowed user-only commands, name, kind flags and, for a part of an
@@ -952,16 +978,12 @@ fn task_facts(
     scope.reviewer = task.kind == REVIEW_KIND;
     scope.explorer = task.kind == EXPLORE_KIND;
     if command.is_some_and(|command| command.contains("gh")) {
-        scope.merge_ask = if task.merge == MergeMode::Ask {
-            match store.review_answered(task.id) {
-                Ok(true) => MergeAsk::Clear,
-                Ok(false) => MergeAsk::Unanswered,
-                Err(error) => MergeAsk::Unread(error.to_string()),
-            }
-        } else {
-            MergeAsk::Clear
-        };
         let merging = command.and_then(headwork_core::guard::merge_target);
+        scope.merge_ask = merge_ask_facts(
+            store,
+            task,
+            merging.as_ref().map(|merge| (env.git, dir, merge)),
+        );
         scope.epic_pr = epic_merge_facts(
             store,
             task,
@@ -972,6 +994,21 @@ fn task_facts(
         .unwrap_or_else(|error| EpicPr::Unread(error.to_string()));
     }
     Ok(())
+}
+
+/// The facts of the rules `merge-ask-unanswered` and `merge-auto-deletes`, decided by `guard::merge_ask`: whether a
+/// `Review` ask of the task is answered and, read only when that can matter, the files the merged pull request deletes.
+fn merge_ask_facts(
+    store: &Store,
+    task: &Task,
+    merging: Option<(&dyn GitProbe, &str, &MergeTarget)>,
+) -> MergeAsk {
+    let answered = store
+        .review_answered(task.id)
+        .map_err(|error| error.to_string());
+    headwork_core::guard::merge_ask(task.merge, answered, || {
+        merging.map(|(git, dir, merge)| git.pr_deleted_files(dir, merge))
+    })
 }
 
 /// The pull request base and the merge hold of a task of an integration epic (rule `epic-merge-hold`), or [`EpicPr::NotEpic`] for a

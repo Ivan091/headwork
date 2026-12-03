@@ -811,6 +811,21 @@ kinds = [\"code\", \"explore\"]
     assert_eq!(mode(&rig, strict), headwork_core::MergeMode::Ask);
     assert_eq!(mode(&rig, unreviewed), headwork_core::MergeMode::Ask);
     assert_eq!(mode(&rig, plain), headwork_core::MergeMode::Ask);
+    let refused = rig.events("flags-refused");
+    let of = |item: i64| {
+        refused
+            .iter()
+            .find(|event| event["item"] == item)
+            .cloned()
+            .unwrap_or_default()
+    };
+    let level_three = headwork_core::MergeRefusal::LevelThree.to_string();
+    assert_eq!(of(strict)["reason"], level_three.as_str(), "{refused:?}");
+    assert_eq!(of(strict)["from"], "plan", "{refused:?}");
+    assert_eq!(of(strict)["words"], "merge auto", "{refused:?}");
+    let no_review = headwork_core::MergeRefusal::NoReview.to_string();
+    assert_eq!(of(unreviewed)["reason"], no_review.as_str(), "{refused:?}");
+    assert_eq!(refused.len(), 2, "the kept plans log nothing: {refused:?}");
 }
 
 const OTHER_PROJECTS: &str = "[project.broken]\nmain = \"@DIR@/missing\"\nworktree_new = \"builtin\"\n\

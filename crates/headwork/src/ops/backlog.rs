@@ -1131,6 +1131,7 @@ pub(crate) fn planned_item_request(
         model: None,
         in_main,
         merge: None,
+        item: item.id,
     };
     planned_request(
         store,
