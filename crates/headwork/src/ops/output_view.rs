@@ -14,9 +14,13 @@ use std::path::{Component, Path, PathBuf, Prefix};
 use headwork_core::backlog::{OutputKind, is_file_kind};
 use headwork_core::guard::GuardPath;
 use headwork_store::{Store, StoreError};
+use serde::Serialize;
 
+use super::Env;
 use super::explore::brief_root_dirs;
+use super::outputs::{self, OutputRequest};
 use super::outputs::{MAX_OUTPUT_FILE_BYTES, carries_text, content_hash, within_roots};
+use super::refusal::Refusal as Refused;
 use super::slashed;
 use crate::home::Home;
 
@@ -243,6 +247,94 @@ pub fn view(
         source: Source::Disk,
         disk: DiskState::Same,
     })
+}
+
+/// What a re-read did.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Reread {
+    /// The output the file's text was stored as, or the one asked for when the file still holds its body.
+    pub output: i64,
+    /// Whether a new output replaced the old one.
+    pub changed: bool,
+}
+
+/// Stores the text of the file output `output` of item `item` names as a new output that replaces it, when the file differs.
+///
+/// Only a current output of a text kind that records a path is read again, and the path comes from that row, through
+/// [`read_inside`] against the notes folders. The new output keeps the kind, title, task, URL and facts; the user stores it.
+///
+/// # Errors
+///
+/// A [`super::refusal::Refusal`] for an output that is not the item's, replaced, not text, or without a file; for a file
+/// [`read_inside`] refuses against `roots`; and the store's own errors.
+pub fn reread(
+    store: &mut Store,
+    env: &Env<'_>,
+    roots: &NotesRoots,
+    item: i64,
+    output: i64,
+) -> anyhow::Result<Reread> {
+    let found = match store.output(output) {
+        Ok(found) if found.item_id == item => found,
+        Ok(_) | Err(StoreError::UnknownOutput(_)) => {
+            return Err(Refused::not_found(Refusal::NoSuchOutput.message()).into());
+        }
+        Err(error) => return Err(error.into()),
+    };
+    let kind = found
+        .kind
+        .parse::<OutputKind>()
+        .ok()
+        .filter(|kind| !is_file_kind(*kind) && carries_text(*kind))
+        .ok_or_else(|| Refused::bad_input("only a text output is read again"))?;
+    if found.superseded_by.is_some() {
+        return Err(
+            Refused::wrong_state("this output was replaced: read the newer one again").into(),
+        );
+    }
+    let path = found
+        .path
+        .as_deref()
+        .filter(|path| !path.trim().is_empty())
+        .ok_or_else(|| Refused::bad_input("this output names no file"))?;
+    let text = read_inside(path, roots).map_err(|refusal| reread_error(&refusal))?;
+    if content_hash(&text) == content_hash(&found.body) {
+        return Ok(Reread {
+            output,
+            changed: false,
+        });
+    }
+    let added = outputs::add(
+        store,
+        env,
+        &OutputRequest {
+            item_id: item,
+            task_id: found.task_id,
+            kind,
+            title: &found.title,
+            body: Some(&text),
+            path: Some(path),
+            url: found.url.as_deref(),
+            meta: Some(&found.meta),
+            created_by: "user",
+        },
+    )?;
+    Ok(Reread {
+        output: added.output.id,
+        changed: true,
+    })
+}
+
+fn reread_error(refusal: &Refusal) -> anyhow::Error {
+    let message = refusal.message();
+    match refusal {
+        Refusal::NoSuchOutput | Refusal::NoText | Refusal::Missing => {
+            Refused::not_found(message).into()
+        }
+        Refusal::NotAllowed(_) => Refused::guard(message).into(),
+        Refusal::TooLarge | Refusal::NotText => Refused::bad_input(message).into(),
+        Refusal::Unreadable(_) | Refusal::Config(_) | Refusal::Store(_) => anyhow::anyhow!(message),
+    }
 }
 
 /// Reads the text file at `path`, only when every check holds.

@@ -142,7 +142,7 @@ All `GET`, JSON (except the page, its scripts, an output's file and an output's 
 | `/api/backlog?status=&project=&owner=` | the backlog items (status `open` by default: backlog, in progress and blocked; or one status, or `all`; the old `state` with `dropped` for cancelled is read for one release), each with `status`, `blocked_reason`, `blocked_note` and `status_before_block`, `waiting`: the ids of the open items that wait on the user by the "Needs you" digest's own rule (`core::digest::waiting_items`), and `today`; `analyzed`: the ids of the `backlog` items with an analysis logged (`Store::analysis_logged`), and `startable`: the ids of the `backlog` items a start accepts (`Store::item_analyzed`: analyzed, an epic's child or the user's own); the Backlog tab polls it every 30 s while open |
 | `/api/items/<id>/outputs/<output id>/file` | the file a `preview` or `render` output of that item points at, with its media type (`image/png`, `image/jpeg`, `image/gif`, `image/webp`, `video/mp4`, `video/webm`, `video/quicktime`); only an output the store records for that item and only of those two kinds, never a path from the request; 404 for no such output, `{"error":"missing","missing":true}` with 404 when the file is gone, 415 for an extension that is not an image or video, 413 above 256 MiB; `GET` only |
 | `/api/items/<id>/outputs/<output id>/view` | the text of an output of that item (every kind but `preview` and `render`), read only, as `text/plain; charset=utf-8`: its stored body; only when the body is blank and the kind carries text read from a file (not `link`), the file its stored path names. A file is read, for the fallback or to compare it, only when the path is absolute, has no `..` and no UNC or device prefix, ends in `.md` or `.txt` and lies lexically inside a `[hooks] brief_writable` root (`outputs::within_roots`, the exports' own rule) before anything touches the disk, then is a regular file and no symlink, canonicalizes (links and junctions resolved) strictly inside a canonicalized root, and is at most 512 KiB of UTF-8. `X-Headwork-Source` is `store` or `disk`; `X-Headwork-Disk` says how the named file compares with this output's text by SHA-256 (CRLF read as LF): `none` (no path), `same`, `changed` (edited since, or rewritten by a newer output), `missing`, `unreadable` (locked, denied or another I/O error), `unknown` (the config did not load), `not-served` (a file the checks refuse). Never a path from the request; 404 for no such text output on that item (another item's, a preview or render) or one with no text to show, `{"error":"missing","missing":true}` with 404 when the file is not found, 403 for a file a check refuses, 413 above 512 KiB, 415 for a file that is not UTF-8, 500 for an unreadable file (with the I/O error) or a config that did not load; `GET` only (`ops/output_view.rs`) |
-| `/api/items/<id>` | the item's ticket (`Store::item_view`, `ItemView`): fields, links, tasks, pull requests, reviews, asks, recaps and outputs (a file output whose file is gone is marked `missing`); each review's `decided` findings carry `reopen`, `{"to": ...}` for the move a reopen would make or `{"refused": ...}` for its refusal (filled by `review_reopen::annotate`); 404 for no such item; `GET` only |
+| `/api/items/<id>` | the item's ticket (`Store::item_view`, `ItemView`): fields (with the short `title` and the day it was `added`), links, tasks, pull requests, reviews, asks, recaps and outputs (a file output whose file is gone is marked `missing`); each review's `decided` findings carry `reopen`, `{"to": ...}` for the move a reopen would make or `{"refused": ...}` for its refusal (filled by `review_reopen::annotate`); 404 for no such item; `GET` only |
 | `/api/items/<id>/analysis` | what the Review panel shows for an item (section 7b): the item, its children with their plan rows, why it is blocked, its analyzer and the plan's text (the analyzer's stored `plan` output first, else its plan file; `plan.source` says which); 404 for no such item; `GET` only |
 | `/api/kanban?project=&recent_days=<n>` | the kanban board (section 7a): seven columns (`backlog`, `analyzing`, `review`, `up_next`, `working`, `pr_review`, `stuck`; done and cancelled items are no cards), each with its `key`, `count` and `cards`, those that need the user first; a card is the item as `/api/backlog` serialises it plus its `lane` (epic grouping), `project_lane`, `waiting`, `held`, `drift`, `analyzer`, `analysis_ready`, `analyzed`, `planned`, `stage_label` and `task` (id, state, status, model, effort, review, open pull requests, parts, tokens, estimate, findings, `waiting_for`, `silent`, `morning`: the `Review` asks batched for the morning that the task or one of its parts holds, oldest first, each `{ask, preview, waiting_s}`, from `Store::morning_marks`, empty when none); also `epics` (every epic with its `color`), `lanes` (one per project, and one per epic: `epic` holds the epic item, its children's `counts` by status, done and cancelled included, and their summed `tokens`; an epic is a lane, not a card, and a card's `lane` is `epic:<id>` while its epic exists), a card's `deps` (`id` and `status` of each item it waits on), `waiting` (the digest's ids), `unlinked` (live tasks no item links), `today`, and `recent`: the items finished within `recent_days` (default 2, 1 to 30, today counting as the first), newest first, at most 12, each `{item, finished}`, with `recent_total` counting all of them and `recent_error` set when the store could not read them, and `morning_error` likewise for the morning marks; `GET` only, no store write, no replay |
 | `/api/history?project=&epic=&outcome=&from=&to=&q=&after=&limit=` | the finished items, `done` and `cancelled`, newest finish first (section 7c): `{items, next, total}`, each item `{item, finished, children}` with `item` as `/api/backlog` serialises it; `outcome` is `done`, `cancelled` or `all`; `epic` keeps the children of that epic; `from` and `to` are `YYYY-MM-DD`; `q` is a case-insensitive text found in `#id`, text, done note or task name; `after` is the `next` of the page before; `limit` is 1 to 200 (default 50); `total` counts every match whatever the page; `GET` only, read only |
@@ -220,15 +220,16 @@ status lines of `ops/status.rs`) and the page files `dash/kanban.js` and `dash/k
   answers the ask (a dialog ask cannot be answered from outside).
 - **Cards** show the id, text, owner, dates, the block reason and, for a linked task, a task chip (opens the shared side
   panel), a `graph` chip (switches to the graph and selects the task), model and effort, review, open pull requests,
-  parts, tokens, findings, `waiting for cpu` and `silent`. A click expands the notes. Live tasks no item links are listed
-  under "No item".
+  parts, tokens, findings, `waiting for cpu` and `silent`. A click opens the ticket panel (section 7e). Live tasks no item
+  links are listed under "No item".
 - **Live:** the board reloads `/api/kanban` on the stream's `change` line, at most once a second, and only while shown.
 
-## 7b. The Review panel and the board's buttons
+## 7b. The analysis block and the board's buttons
 
-A card in Review shows `Open the review`, which reads `GET /api/items/<id>/analysis` (`ops/dash_analysis.rs`) and opens a panel
-in the card: the plan's Verdict, Estimate and Summary, the single-task brief of a plain item, the children in order with
-their kind, model, review level and dependencies, the Questions (one answer box each) and the plan file as text. The answer
+The Review panel moved into the ticket panel (section 7e): a card in Review no longer opens a panel of its own; its click opens
+the ticket, whose Description tab shows the analysis block. The block reads `GET /api/items/<id>/analysis`
+(`ops/dash_analysis.rs`): the plan's Verdict, Estimate and Summary, the single-task brief of a plain item, the children in order with
+their kind, model, review level and dependencies, the Questions (one answer box each) and the plan file as Markdown. The answer
 holds `item`, `review` (`analysis`, `decision` or `none`), `brief`, `children` (`item`, `task_kind`, `model`, `review`),
 `analyzer` (`id`, `name`, `state`) and `plan` (`file`, `text`, `truncated`, `source`, `output`, `summary`, `verdict`,
 `estimate`, `questions`; null when there is no plan) and `files`: the item's current previews and renders, each `{output, kind,
@@ -241,28 +242,30 @@ own plan, never an older analyzer's row or another task's report; no path comes 
 256 KiB either way. The route is `GET` only, with the read-only store, like every other read.
 
 The buttons appear only when the page holds a write token (`headworkCanWrite()`, `dash/token.js`), and post through
-`headworkWrite` with the token header (section 8a); a refusal (409) or failure shows its text on the card, a success reloads
-the board.
+`headworkWrite` with the token header (section 8a); a refusal (409) or failure shows its text in the panel (on the card for a
+card button), a success reloads the board and the panel.
 
 | Where | Button | Route | Confirm |
 |---|---|---|---|
-| Review panel, `analysis ready` | Start | `POST /api/items/<id>/start` | yes: the children, verdict and estimate |
-| Review panel, `analysis ready` | Later | `POST /api/items/<id>/later` | no |
-| Review panel | Re-analyze | `POST /api/items/<id>/reanalyze` with the note and the non-empty answers | no |
-| Review panel, another decision | Unblock | `POST /api/items/<id>/unblock` | no |
-| Blocked `task_lost`, `partial` | Retry, Re-analyze | `retry`, `reanalyze` | no |
-| Blocked `event` | Unblock | `POST /api/items/<id>/unblock` | no |
-| Card with a task or a finished card, Review findings | Have it fixed, Drop it | `POST /api/findings/<id>/reopen` | no |
+| Ticket header, `analysis ready` | Start | `POST /api/items/<id>/start` | yes: the children, verdict and estimate |
+| Ticket header, `analysis ready` | Later | `POST /api/items/<id>/later` | no |
+| Analysis block | Re-analyze | `POST /api/items/<id>/reanalyze` with the note and the non-empty answers | no |
+| Ticket header, another decision | Unblock | `POST /api/items/<id>/unblock` | no |
+| Ticket header, a done or cancelled item | Reopen | `POST /api/items/<id>/reopen` | no |
+| Card and ticket header, blocked `task_lost`, `partial` | Retry (the card also Re-analyze) | `retry`, `reanalyze` | no |
+| Card and ticket header, blocked `event` | Unblock | `POST /api/items/<id>/unblock` | no |
+| Ticket Activity, a decided finding | Have it fixed, Drop it | `POST /api/findings/<id>/reopen` | no |
+| Ticket Reports, a text output whose file changed | re-read | `POST /api/items/<id>/outputs/<output id>/reread` | no |
 
-**Review findings.** A card that has a task shows `Review findings`, which reads the ticket, `GET /api/items/<id>`
-(`Store::item_view`; the citation comes from the finding's `review-unsettled` event, never parsed from the note), and lists each review's decided findings: the ones resolved `reviewer-kept`, `user-kept`,
-`cited-accepted`, `dispute-accepted` or `user-dropped`, with summary, note and, for `cited-accepted`, the citation. The
+**Review findings.** A review in the ticket's Activity tab lists its decided findings: the ones resolved `reviewer-kept`,
+`user-kept`, `cited-accepted`, `dispute-accepted` or `user-dropped`, with summary, note and, for `cited-accepted`, the
+citation (from the finding's `review-unsettled` event, never parsed from the note). The
 ticket's reviews carry them as `decided: [{finding, resolution, summary, note, citation, reopen}]`. The
 server fills `reopen` (`{"to": "<resolution>"}`, the resolution a reopen would move the finding to, or `{"refused": "<why>"}`)
 from the reopen op's own check (`review_reopen::check`), so the page never offers a move the op refuses. The button is `Have it fixed` for an
 accepted finding (it becomes `user-kept`: the lead fixes it) and `Drop it` for a kept one (it becomes `user-dropped`); with
-a refusal, or on a page without a token, it is disabled and shows the reason. After a write the page reads the
-ticket again and reloads the board; a refusal shows its text under the findings.
+a refusal, or on a page without a token, it is disabled and shows the reason. A second click while a write runs is ignored.
+After a write the panel reads the ticket again and the board reloads; a refusal shows its text under the header.
 
 ## 7c. The History tab
 
@@ -315,6 +318,47 @@ input has focus).
   to analysis leaves it for the board's Analyzing column. The 30 s reload waits while a text box has focus, and a failed
   reload keeps the list and says so.
 
+## 7e. The ticket panel
+
+A click on a board card (or Enter on it), or a URL `#item=<id>`, opens the ticket panel: an `aside#ticket` on the right of the
+page (520 px; the `⤢` button widens it, `Esc` or `✕` closes it, the URL goes back to `#board`). It is one view of one source,
+`GET /api/items/<id>` (`Store::item_view`), read again on the stream's `change` line at most once a second, and while no input
+of the panel has the focus. The files are `dash/ticket.js`, `dash/ticket.css` and `dash/markdown.js` (loaded before
+`kanban.js`, which calls `window.ticketOpen` and exposes `window.kanbanCardOf(id)` for the stage label and the task's
+effort and tokens). It writes text only, like the other pages.
+
+- **Header**: `#id`, the short `title` (else the first 70 characters of `text`), the stage label and the buttons the item's state
+  allows (the table of section 7b; none without a token). A card shows no review panel or findings of its own any more, and no
+  expanding notes.
+- **Sidebar**: up to 15 fields, each hidden when empty: Project, Type, Stage, Status (a block reason in words), Assignee (the
+  live task, a link to it in the graph), Owner, Model (with the effort when the board has the task), Review (planned level and
+  the running round), Epic, Depends (each with its stage mark, a link to that ticket), Dates (due, not before, done), Created,
+  Tokens, Pull requests (checks, conflicts, review state) and Tasks. `more` holds respawns, section, task kind, task and item
+  ids and a link to the JSON.
+- **Tabs**, a tab with nothing in it is not shown:
+  - **Description**: the analysis block (section 7b) while the item waits for a decision, then the long `text` when it says more
+    than the title, the `brief`, `notes`, block note and done note, all as Markdown.
+  - **Reports**: every current output but the `decision` and `review_summary` ones (the Activity tab holds those); a click opens
+    the output below its row. A text output shows its stored body as Markdown, read from `/view` for `X-Headwork-Disk`: when the
+    file `changed` the row says so and, with a token, offers **re-read**; `missing`, `unreadable`, `unknown` and `not-served` are
+    named. A `preview` or `render` shows its image or video from the `file` route; a `link` its URL when it is `http(s)` or
+    relative. The outputs it replaced are behind `replaced (n)`, and an epic lists its children's reports under their own heading.
+  - **Activity**, newest first, filterable (everything, asks, reviews, recaps and reports): an **ask** with its answer, once (the
+    `decision` output copied from it is not listed); a **review** with outcome, findings by resolution and the decided findings
+    with their reopen buttons (its `review_summary` output is not listed); a **recap** merged with the report of the same task
+    within ten minutes of it, a report alone otherwise.
+  - **Children & deps**: the epic's children, what the item waits for and what waits for it, each a link to that ticket.
+
+**Markdown** (`dash/markdown.js`) builds DOM nodes with `textContent` only, so a raw `<script>` or `<img onerror>` in a report is
+shown as text and never parsed. It reads headings, paragraphs, bullet and numbered lists (nested), tables, block quotes, fenced
+code, rules, and inline code, bold, italics, links and images. A link is an anchor only when it is `http(s)` or relative: no
+other scheme (`javascript:`, `data:`, `file:`), no blank or control character inside it (a browser drops a tab in `java\tscript:`),
+no `//host`, `\` or `#` start; anything else is shown as its text. An anchor opens in a new tab with
+`rel="noopener noreferrer"`. An image is drawn only when its source names the path (or the end of the path) of one of the item's
+`preview` or `render` outputs, and then from that output's `file` route; any other image, a remote one included, is replaced by
+its alt text, so a report never makes the browser fetch from elsewhere. A paragraph over 20,000 characters and a nesting over
+eight levels are shown as plain text.
+
 ## 8. Security
 
 - Binds `127.0.0.1` only; a `--bind` other than loopback is refused.
@@ -326,6 +370,7 @@ input has focus).
   file and an extension of an image or video, so the route reads nothing the request names and never serves HTML, SVG or
   text.
 - An output's text is served only by output id on `/view`, always as `text/plain` with `nosniff` and the page's CSP, so a stored `<script>` is shown as text and never runs. The body comes from the store; a file is read only through the checks of section 6, whose lexical root check comes before any file system call, so a stored path outside the notes folders (a UNC share included) is never touched, not even to compare it. What stays open, accepted because the notes folders are the user's own and their writers could paste any text as a body anyway: a hard link inside a notes folder, and a writer there that swaps a folder on the path for a junction between the canonicalization and the open, so the open follows it outside (std offers no safe way to ask an open handle for its final path or a stable file id on Windows).
+- The ticket panel renders Markdown from the store through `dash/markdown.js` (section 7e): text nodes only, `http(s)` and relative links, images only through the `file` route of the item's own outputs.
 - `Host` header checked against `127.0.0.1:<port>` and `localhost:<port>` (blocks DNS rebinding).
 
 ## 8a. Backlog writes
@@ -339,6 +384,7 @@ The idea flow's buttons (`docs/backlog.md`, section 15; phase F3 of the proposal
 | `/api/items` | `{project, text, notes?, section?}` | `backlog add` |
 | `/api/items/analyze` | `{ids: [..], note?}` | `backlog analyze` |
 | `/api/items/cancel` | `{ids: [..], reason?}` | `backlog cancel`, each id on its own |
+| `/api/items/<id>/outputs/<output id>/reread` | `{}` | `output_view::reread`: reads the file the output's stored path names through the viewer's checks (inside a `[hooks] brief_writable` root, `.md` or `.txt`, no symlink, at most 512 KiB, UTF-8) and, when its text differs from the output's body, stores it as a newer output of the same kind, title, task, URL and facts that replaces it (created by `user`); `{output, changed}` answers with the id of the current output; 409 for an output of another item, a replaced one, a kind that points at a file or carries no text, no path, a missing file or one a check refuses |
 | `/api/items/<id>/start` | `{}` | `ops::backlog::start_or_approve`: `backlog unblock` of an analysis under review, else `backlog start` (refused for an idea never analyzed) |
 | `/api/items/<id>/reanalyze` | `{note?, answers?: [{n, answer}]}` | `backlog analyze` with the note and answers as one note line (its guard takes an idea or a blocked item) |
 | `/api/items/<id>/later` | `{}` | `backlog later` |

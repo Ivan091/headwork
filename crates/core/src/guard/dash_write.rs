@@ -1,10 +1,9 @@
 //! The `worker-dash-write` rule: a worker or an explorer does not use the dashboard's loopback write API.
 //!
 //! `headwork dash` serves its writes (`POST /api/items`, `/api/items/analyze`, `/api/items/cancel` and
-//! `/api/items/<id>/<action>`, `/api/findings/<id>/reopen`) on 127.0.0.1, behind a per-run token kept in the
-//! `dash-token-<port>` file of the headwork home. Those writes are the user's, from the dashboard page; a worker changes
-//! the backlog only through its backlog
-//! tools. The rule refuses two things:
+//! `/api/items/<id>/<action>`, `/api/items/<id>/outputs/<output id>/reread`, `/api/findings/<id>/reopen`) on 127.0.0.1, behind a
+//! per-run token kept in the `dash-token-<port>` file of the headwork home. Those writes are the user's, from the dashboard
+//! page; a worker changes the backlog only through its backlog tools. The rule refuses two things:
 //!
 //! - a command line with a word that is a token file's path (its last segment is [`TOKEN_FILE_PREFIX`] and a port, a
 //!   glob or a variable), whichever program reads it and however it does: an argument, a redirect, a substitution;
@@ -51,6 +50,12 @@ const FINDING_ACTION: &str = "reopen";
 
 /// The routes under [`ITEMS_ROUTE`] that take no id.
 const BULK_ACTIONS: &[&str] = &["analyze", "cancel"];
+
+/// The folder and action of an output's write route, `/api/items/<id>/outputs/<output id>/reread`.
+const OUTPUTS_FOLDER: &str = "outputs";
+
+/// The action of an output route.
+const OUTPUT_ACTION: &str = "reread";
 
 /// The actions of a route with an id, `/api/items/<id>/<action>`.
 const ITEM_ACTIONS: &[&str] = &["start", "later", "retry", "unblock", "reopen", "reanalyze"];
@@ -159,12 +164,13 @@ fn is_item_route(path: &str) -> bool {
     let Some(rest) = path.strip_prefix(ITEMS_ROUTE) else {
         return false;
     };
-    let mut parts = rest.split('/');
-    match (parts.next(), parts.next(), parts.next(), parts.next()) {
-        (Some(""), None, ..) => true,
-        (Some(""), Some(action), None, None) => BULK_ACTIONS.contains(&action),
-        (Some(""), Some(id), Some(action), None) => {
-            is_positive_id(id) && ITEM_ACTIONS.contains(&action)
+    let parts: Vec<&str> = rest.split('/').collect();
+    match parts.as_slice() {
+        [""] => true,
+        ["", action] => BULK_ACTIONS.contains(action),
+        ["", id, action] => is_positive_id(id) && ITEM_ACTIONS.contains(action),
+        ["", id, OUTPUTS_FOLDER, output, OUTPUT_ACTION] => {
+            is_positive_id(id) && is_positive_id(output)
         }
         _ => false,
     }
@@ -185,6 +191,9 @@ pub fn write_route_samples() -> Vec<String> {
             .map(|action| format!("{ITEMS_ROUTE}/7/{action}")),
     );
     paths.push(format!("{FINDINGS_ROUTE}/7/{FINDING_ACTION}"));
+    paths.push(format!(
+        "{ITEMS_ROUTE}/7/{OUTPUTS_FOLDER}/9/{OUTPUT_ACTION}"
+    ));
     paths
 }
 

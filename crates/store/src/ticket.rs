@@ -206,10 +206,14 @@ pub struct ItemView {
     pub project: String,
     /// Its section.
     pub section: Option<String>,
+    /// Its short title.
+    pub title: String,
     /// Its text.
     pub text: String,
     /// Its notes.
     pub notes: Option<String>,
+    /// The day it was added.
+    pub added: Option<String>,
     /// The status word.
     pub status: String,
     /// The block reason word of a blocked item.
@@ -571,7 +575,7 @@ impl Store {
             .query_row(
                 "SELECT i.id, i.project, i.section, i.text, i.notes, i.status, i.blocked_reason, i.blocked_note, i.owner,
                         i.not_before, i.due, i.done_on, i.done_note, i.kind, i.parent_id, i.brief, i.task_kind, i.model,
-                        i.review, i.respawns, i.task_id, k.project, k.slug
+                        i.review, i.respawns, i.task_id, k.project, k.slug, COALESCE(i.title, ''), i.added
                  FROM backlog_items i LEFT JOIN tasks k ON k.id = i.task_id WHERE i.id = ?1",
                 params![id],
                 |row| {
@@ -579,8 +583,10 @@ impl Store {
                         id: row.get(0)?,
                         project: row.get(1)?,
                         section: row.get(2)?,
+                        title: row.get(23)?,
                         text: row.get(3)?,
                         notes: row.get(4)?,
+                        added: row.get(24)?,
                         status: row.get(5)?,
                         blocked_reason: row.get(6)?,
                         blocked_note: row.get(7)?,
