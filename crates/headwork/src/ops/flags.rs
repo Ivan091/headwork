@@ -20,19 +20,19 @@ pub struct MergeFacts {
     pub policy: MergePolicy,
     /// Whether the task has `allow_ask` commands.
     pub allow_asks: bool,
-    /// The mode the configuration gives a spawn that names none (`[merge]`).
+    /// The mode the configuration gives a spawn that names none (`ask` until the flag table replaces it).
     pub default_merge: MergeMode,
 }
 
 impl MergeFacts {
-    /// The facts of a spawn of `kind` in `project` with or without allow-asks; a project the config does not know
+    /// The facts of a spawn in `project` with or without allow-asks; a project the config does not know
     /// delivers.
     #[must_use]
-    pub fn of_spawn(config: &Config, project: &ProjectName, kind: &str, allow_asks: bool) -> Self {
+    pub fn of_spawn(config: &Config, project: &ProjectName, allow_asks: bool) -> Self {
         Self {
             policy: project_policy(config, project),
             allow_asks,
-            default_merge: config.merge.mode_for(config.project(project), kind),
+            default_merge: MergeMode::Ask,
         }
     }
 
@@ -419,36 +419,6 @@ mod tests {
                 Some(2)
             ),
             MergeMode::Ask
-        );
-    }
-
-    #[test]
-    fn of_spawn_reads_the_default_by_project_and_kind() {
-        let fixture =
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/config.toml");
-        let base = std::fs::read_to_string(fixture).unwrap();
-        let text = format!(
-            "[merge]
-default = \"auto\"
-[merge.kinds]
-video = \"ask\"
-{base}"
-        );
-        let config = Config::parse(&text, "test").unwrap();
-        let project = ProjectName::new("me-sim").unwrap();
-        let mode = |kind: &str, asks| {
-            MergeFacts::of_spawn(&config, &project, kind, asks).unnamed_mode(Some(Level::Standard))
-        };
-        assert_eq!(mode("code", false), MergeMode::Auto);
-        assert_eq!(mode("video", false), MergeMode::Ask);
-        assert_eq!(mode("code", true), MergeMode::Ask);
-        let unknown = ProjectName::new("nowhere").unwrap();
-        let facts = MergeFacts::of_spawn(&config, &unknown, "code", false);
-        assert_eq!(facts.unnamed_mode(None), MergeMode::Ask, "no review");
-        assert_eq!(
-            facts.unnamed_mode(Some(Level::Strict)),
-            MergeMode::Ask,
-            "level 3"
         );
     }
 }

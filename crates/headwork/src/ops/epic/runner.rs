@@ -1106,8 +1106,7 @@ pub(crate) fn planned_request(
     let allow_asks = plan.brief.as_deref().is_some_and(|brief| {
         !headwork_core::user_go::named_user_only(brief, &env.config.all_user_only()).is_empty()
     });
-    let mut facts =
-        super::super::flags::MergeFacts::of_spawn(env.config, &project, &kind, allow_asks);
+    let mut facts = super::super::flags::MergeFacts::of_spawn(env.config, &project, allow_asks);
     if let Some(kept) = defaults.merge {
         facts.default_merge = kept;
     }
@@ -1213,13 +1212,8 @@ pub(crate) fn set_integration_review(env: &Env<'_>, request: &mut TaskRequest) -
         decided_by: DecidedBy::Judged,
         reason: INTEGRATION_REVIEW_REASON.to_owned(),
     });
-    request.merge = super::super::flags::MergeFacts::of_spawn(
-        env.config,
-        &request.project,
-        &request.kind,
-        false,
-    )
-    .unnamed_mode(request.review);
+    request.merge = super::super::flags::MergeFacts::of_spawn(env.config, &request.project, false)
+        .unnamed_mode(request.review);
     Ok(())
 }
 
