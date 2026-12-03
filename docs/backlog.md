@@ -1324,6 +1324,8 @@ outputs that reference the file by path; nothing is copied into a folder headwor
   `backlog show --json` and `GET /api/items/<id>` set `missing: true` on a preview or render whose file is gone (`false` while
   it is there; absent for other kinds), and the text forms print `[missing]`. The stored row, its hash and its history stay.
 - The dashboard serves a recorded file on `GET /api/items/<id>/outputs/<output id>/file` (`docs/dashboard.md`).
+- The dashboard serves a text output's body, read only and as plain text, on `GET /api/items/<id>/outputs/<output id>/view`;
+  only an output with an empty body falls back to its file, inside the notes folders (`docs/dashboard.md`, sections 6 and 8).
 
 Reading them: `item_output_list {id}` and `headwork backlog output list <id> [--json]` return the current outputs, the
 replaced ones (both newest first) and, for an epic, its children's current outputs. `ItemView` carries the same value as

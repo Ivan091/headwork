@@ -167,6 +167,13 @@ pub enum Route {
         /// The output, which must belong to the item and record a path.
         output: i64,
     },
+    /// The text of a text output of an item, read only: `/api/items/<id>/outputs/<output id>/view` ([`super::output_view`]).
+    OutputView {
+        /// The item.
+        item: i64,
+        /// The output, which must belong to the item and be of a text kind.
+        output: i64,
+    },
     /// The finished items, newest first, in pages: `/api/history?project=&epic=&outcome=&from=&to=&q=&after=&limit=`.
     History(HistoryQuery),
     /// Server-sent events: a `change` naming the newest event id whenever the log grows: `/api/stream`.
@@ -366,10 +373,11 @@ pub fn route(method: &str, url: &str, host: Option<&str>, port: u16) -> Route {
             Ok(_) | Err(_) => Route::BadRequest("an item id and no parameters".to_owned()),
         };
     }
-    if let Some(rest) = path
-        .strip_prefix("/api/items/")
-        .and_then(|rest| rest.strip_suffix("/file"))
-    {
+    if let Some((rest, view)) = path.strip_prefix("/api/items/").and_then(|rest| {
+        rest.strip_suffix("/file")
+            .map(|rest| (rest, false))
+            .or_else(|| rest.strip_suffix("/view").map(|rest| (rest, true)))
+    }) {
         let ids = rest.split('/').collect::<Vec<_>>();
         if let [item, "outputs", output] = ids.as_slice()
             && query.is_empty()
@@ -377,7 +385,11 @@ pub fn route(method: &str, url: &str, host: Option<&str>, port: u16) -> Route {
             && item > 0
             && output > 0
         {
-            return Route::OutputFile { item, output };
+            return if view {
+                Route::OutputView { item, output }
+            } else {
+                Route::OutputFile { item, output }
+            };
         }
         return Route::BadRequest("an item id, an output id and no parameters".to_owned());
     }
@@ -684,7 +696,7 @@ pub fn decode(text: &str) -> Option<String> {
     String::from_utf8(bytes).ok()
 }
 
-/// A response: its status, media type and body.
+/// A response: its status, media type, body and any headers beyond the security headers every answer carries.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Answer {
     /// The HTTP status.
@@ -693,7 +705,12 @@ pub struct Answer {
     pub content_type: &'static str,
     /// The body.
     pub body: Vec<u8>,
+    /// Further headers, as `(field, value)`.
+    pub headers: Vec<(&'static str, String)>,
 }
+
+/// The media type of an output's text on the `view` route: always plain text, never a type a browser runs.
+pub const PLAIN_TEXT: &str = "text/plain; charset=utf-8";
 
 const JSON: &str = "application/json; charset=utf-8";
 
@@ -705,6 +722,7 @@ impl Answer {
             status,
             content_type: JSON,
             body,
+            headers: Vec::new(),
         }
     }
 
@@ -742,6 +760,7 @@ pub fn answer(db: &Path, route: &Route) -> Answer {
             status: 200,
             content_type: asset.content_type,
             body: asset.body.as_bytes().to_vec(),
+            headers: Vec::new(),
         },
         Route::NotFound => Answer::error(404, "not found"),
         Route::MethodNotAllowed => {
@@ -794,6 +813,7 @@ pub fn answer(db: &Path, route: &Route) -> Answer {
             Err(error) => Answer::error(500, &format!("{error:#}")),
         },
         Route::OutputFile { item, output } => output_file(db, *item, *output),
+        Route::OutputView { item, output } => output_view(db, *item, *output),
         Route::History(query) => match history_answer(db, query) {
             Ok(page) => Answer::json(200, &page),
             Err(error) => Answer::error(500, &format!("{error:#}")),
@@ -857,8 +877,41 @@ fn output_file(db: &Path, item: i64, output: i64) -> Answer {
                 status: 200,
                 content_type,
                 body,
+                headers: Vec::new(),
             },
         ),
+    }
+}
+
+/// Serves the text of a text output through [`super::output_view::view`]: the stored body, or its file inside the notes folders
+/// when the body is empty, as plain text. `X-Headwork-Source` says `store` or `disk`; `X-Headwork-Disk` says how the file the
+/// output names compares with the text (`none`, `same`, `changed`, `missing`, `not-served`). A missing file is answered 404
+/// with `{"missing": true}`.
+fn output_view(db: &Path, item: i64, output: i64) -> Answer {
+    let store = match Store::open_read_only(db) {
+        Ok(store) => store,
+        Err(error) => return Answer::error(500, &error.to_string()),
+    };
+    let roots = db
+        .parent()
+        .and_then(|root| crate::home::Home::at(Some(root.to_path_buf())).ok())
+        .map(|home| super::output_view::notes_roots(&home))
+        .unwrap_or_default();
+    match super::output_view::view(&store, &roots, item, output) {
+        Ok(text) => Answer {
+            status: 200,
+            content_type: PLAIN_TEXT,
+            body: text.body.into_bytes(),
+            headers: vec![
+                ("X-Headwork-Source", text.source.as_str().to_owned()),
+                ("X-Headwork-Disk", text.disk.as_str().to_owned()),
+            ],
+        },
+        Err(super::output_view::Refusal::Missing) => Answer::json(
+            404,
+            &serde_json::json!({ "error": "missing", "missing": true }),
+        ),
+        Err(refusal) => Answer::error(refusal.status(), &refusal.message()),
     }
 }
 
@@ -1114,6 +1167,20 @@ pub fn serve(options: &DashOptions, out: &mut impl Write) -> Result<()> {
     Ok(())
 }
 
+/// The response for an answer: its status and body, the security headers, then the answer's own headers.
+fn response_of(reply: Answer) -> tiny_http::Response<std::io::Cursor<Vec<u8>>> {
+    let mut response = tiny_http::Response::from_data(reply.body).with_status_code(reply.status);
+    for header in security_headers(reply.content_type) {
+        response.add_header(header);
+    }
+    for (field, value) in &reply.headers {
+        if let Ok(header) = tiny_http::Header::from_bytes(field.as_bytes(), value.as_bytes()) {
+            response.add_header(header);
+        }
+    }
+    response
+}
+
 fn security_headers(content_type: &str) -> Vec<tiny_http::Header> {
     [
         ("Content-Type", content_type),
@@ -1189,11 +1256,7 @@ fn open_stream(request: tiny_http::Request, db: &Path, streams: &Arc<AtomicUsize
     if streams.fetch_add(1, Ordering::SeqCst) >= STREAMS_MAX {
         streams.fetch_sub(1, Ordering::SeqCst);
         let reply = Answer::error(503, "too many live views are open");
-        let mut response =
-            tiny_http::Response::from_data(reply.body).with_status_code(reply.status);
-        for header in security_headers(reply.content_type) {
-            response.add_header(header);
-        }
+        let response = response_of(reply);
         drop(request.respond(response));
         return;
     }
@@ -1255,11 +1318,7 @@ impl Exchange for tiny_http::Request {
     }
 
     fn respond(self, reply: Answer) {
-        let mut response =
-            tiny_http::Response::from_data(reply.body).with_status_code(reply.status);
-        for header in security_headers(reply.content_type) {
-            response.add_header(header);
-        }
+        let response = response_of(reply);
         drop(Self::respond(self, response));
     }
 }
@@ -2646,6 +2705,180 @@ mod tests {
             route("POST", "/api/items/4/outputs/9/file", host, 8740),
             Route::MethodNotAllowed
         );
+    }
+
+    #[test]
+    fn the_output_view_route_takes_two_ids_and_is_get_only_behind_the_host_check() {
+        let host = Some("127.0.0.1:8740");
+        assert_eq!(
+            route("GET", "/api/items/4/outputs/9/view", host, 8740),
+            Route::OutputView { item: 4, output: 9 }
+        );
+        for bad in [
+            "/api/items/4/outputs/x/view",
+            "/api/items/0/outputs/9/view",
+            "/api/items/4/outputs/9/view?path=C:/Windows/win.ini",
+            "/api/items/4/outputs/../9/view",
+            "/api/items/outputs/9/view",
+        ] {
+            assert!(
+                matches!(route("GET", bad, host, 8740), Route::BadRequest(_)),
+                "{bad}"
+            );
+        }
+        assert_eq!(
+            route(
+                "GET",
+                "/api/items/4/outputs/9/view",
+                Some("evil.example:8740"),
+                8740
+            ),
+            Route::BadHost
+        );
+        assert_eq!(
+            route("POST", "/api/items/4/outputs/9/view", host, 8740),
+            Route::MethodNotAllowed
+        );
+    }
+
+    fn view_world() -> (tempfile::TempDir, PathBuf, Store, i64, PathBuf) {
+        let dir = tempfile::tempdir().unwrap();
+        let notes = dir.path().join("notes");
+        std::fs::create_dir_all(&notes).unwrap();
+        std::fs::write(
+            dir.path().join("config.toml"),
+            format!(
+                "[machine]
+host = \"wmux\"
+
+[hooks]
+brief_writable = [\"{}\"]
+",
+                slashed(&notes)
+            ),
+        )
+        .unwrap();
+        let (db, store, item) = file_store(dir.path());
+        (dir, db, store, item, notes)
+    }
+
+    #[test]
+    fn a_text_output_is_viewed_as_plain_text_with_its_source_and_disk_state() {
+        use headwork_core::backlog::OutputKind;
+        let (_dir, db, mut store, item, notes) = view_world();
+        let old = notes.join("old.md");
+        std::fs::write(&old, "<script>alert(1)</script> from disk").unwrap();
+        let from_disk = record(&mut store, item, OutputKind::Report, &slashed(&old));
+        let reply = answer(
+            &db,
+            &Route::OutputView {
+                item,
+                output: from_disk,
+            },
+        );
+        assert_eq!(
+            reply.status,
+            200,
+            "{}",
+            String::from_utf8_lossy(&reply.body)
+        );
+        assert_eq!(reply.content_type, PLAIN_TEXT);
+        assert_eq!(reply.body, b"<script>alert(1)</script> from disk");
+        assert!(
+            reply
+                .headers
+                .contains(&("X-Headwork-Source", "disk".to_owned())),
+            "{:?}",
+            reply.headers
+        );
+        let edited = notes.join("edited.md");
+        std::fs::write(&edited, "edited by hand").unwrap();
+        let stored = store
+            .add_output(
+                &headwork_store::NewOutput {
+                    item_id: item,
+                    task_id: None,
+                    kind: OutputKind::Report,
+                    title: "Report",
+                    body: "as stored",
+                    url: None,
+                    path: Some(&slashed(&edited)),
+                    meta: None,
+                    created_by: "user",
+                },
+                headwork_core::Actor::User,
+            )
+            .unwrap()
+            .id;
+        let reply = answer(
+            &db,
+            &Route::OutputView {
+                item,
+                output: stored,
+            },
+        );
+        assert_eq!(reply.body, b"as stored");
+        assert_eq!(
+            reply.headers,
+            vec![
+                ("X-Headwork-Source", "store".to_owned()),
+                ("X-Headwork-Disk", "changed".to_owned()),
+            ]
+        );
+    }
+
+    #[test]
+    fn the_output_view_refuses_a_missing_file_a_file_kind_another_item_and_a_file_outside() {
+        use headwork_core::backlog::OutputKind;
+        let (dir, db, mut store, item, notes) = view_world();
+        let stored = record(
+            &mut store,
+            item,
+            OutputKind::Report,
+            &slashed(&notes.join("gone-too.md")),
+        );
+        let gone = record(
+            &mut store,
+            item,
+            OutputKind::Note,
+            &slashed(&notes.join("gone.md")),
+        );
+        let reply = answer(&db, &Route::OutputView { item, output: gone });
+        assert_eq!(reply.status, 404);
+        assert!(String::from_utf8_lossy(&reply.body).contains("\"missing\":true"));
+        let shot = notes.join("shot.png");
+        std::fs::write(&shot, b"png").unwrap();
+        let preview = record(&mut store, item, OutputKind::Preview, &slashed(&shot));
+        assert_eq!(
+            answer(
+                &db,
+                &Route::OutputView {
+                    item,
+                    output: preview
+                }
+            )
+            .status,
+            404,
+            "a preview"
+        );
+        assert_eq!(
+            answer(
+                &db,
+                &Route::OutputView {
+                    item: item + 1,
+                    output: stored
+                }
+            )
+            .status,
+            404,
+            "another item"
+        );
+        let outside = dir.path().join("secret.md");
+        std::fs::write(&outside, "secret").unwrap();
+        let away = record(&mut store, item, OutputKind::Report, &slashed(&outside));
+        let reply = answer(&db, &Route::OutputView { item, output: away });
+        assert_eq!(reply.status, 403);
+        assert!(!String::from_utf8_lossy(&reply.body).contains("secret\""));
     }
 
     #[test]
