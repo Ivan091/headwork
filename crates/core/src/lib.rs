@@ -61,5 +61,5 @@ pub use vocabulary::{
     Actor, AskKind, AskState, ChecksState, CloseMode, Effort, FindingId, FindingVerdict, JobState,
     MachineMode, MergeMode, Mergeable, Model, NodeState, PermissionMode, PlaceKind, PrFacts,
     PullState, RecapKind, Resolution, ReviewDecision, ReviewOutcome, ReviewState, Role, RuleId,
-    SessionState, Severity, TaskState, UnknownWord, UsageGroup, UsageRole,
+    SessionState, Severity, TaskState, UnknownWord, UsageGroup, UsageRole, Words, join_words,
 };

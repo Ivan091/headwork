@@ -2,47 +2,24 @@
 //! (`docs/decisions.md`, 2026-11-23, silent and review chosen per task).
 
 use std::fmt;
+use std::str::FromStr;
 
+use serde::{Deserialize, Serialize};
+
+use crate::UnknownWord;
 use crate::lifecycle::MergePolicy;
 use crate::review::Level;
-use crate::vocabulary::{CloseMode, MergeMode};
+use crate::vocabulary::{CloseMode, MergeMode, text_enum};
 
-/// Who set a task's flags.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
-#[serde(rename_all = "lowercase")]
-pub enum DecidedBy {
-    /// The user's own words named the values.
-    User,
-    /// The caller picked them with the rules' decision table.
-    Judged,
-}
-
-impl DecidedBy {
-    /// The stored spelling.
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::User => "user",
-            Self::Judged => "judged",
-        }
+text_enum!(
+    /// Who set a task's flags.
+    DecidedBy, "decider" {
+        /// The user's own words named the values.
+        User => "user",
+        /// The caller picked them with the rules' decision table.
+        Judged => "judged",
     }
-
-    /// The value a word names.
-    #[must_use]
-    pub fn parse(word: &str) -> Option<Self> {
-        match word {
-            "user" => Some(Self::User),
-            "judged" => Some(Self::Judged),
-            _ => None,
-        }
-    }
-}
-
-impl fmt::Display for DecidedBy {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.pad(self.as_str())
-    }
-}
+);
 
 /// How the flags of a new task were chosen, kept in its spawn event.
 #[derive(Debug, Clone, PartialEq, Eq)]

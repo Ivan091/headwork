@@ -11,12 +11,38 @@ use serde::{Deserialize, Serialize};
 
 /// A word that is not one of an enum's known spellings.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-#[error("unknown {kind} `{word}`")]
+#[error("unknown {kind} `{word}`{}", expected_list(.expected))]
 pub struct UnknownWord {
     /// What was being parsed, such as "task state".
     pub kind: &'static str,
     /// The word that did not match.
     pub word: String,
+    /// The spellings that would have parsed; empty when the set is open or not listed.
+    pub expected: &'static [&'static str],
+}
+
+/// The words a closed set of text accepts, for error messages, `--help` and tool schemas.
+pub trait Words {
+    /// Every canonical spelling, in declaration order.
+    const WORDS: &'static [&'static str];
+}
+
+/// Joins words as `a, b or c`.
+#[must_use]
+pub fn join_words(words: &[&str]) -> String {
+    match words {
+        [] => String::new(),
+        [only] => (*only).to_owned(),
+        [init @ .., last] => format!("{} or {last}", init.join(", ")),
+    }
+}
+
+fn expected_list(words: &[&str]) -> String {
+    if words.is_empty() {
+        String::new()
+    } else {
+        format!("; expected {}", join_words(words))
+    }
 }
 
 macro_rules! text_enum {
@@ -49,6 +75,10 @@ macro_rules! text_enum {
             }
         }
 
+        impl $crate::vocabulary::Words for $name {
+            const WORDS: &'static [&'static str] = &[$($text),+];
+        }
+
         impl fmt::Display for $name {
             fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
                 f.pad(self.as_str())
@@ -61,7 +91,11 @@ macro_rules! text_enum {
             fn from_str(word: &str) -> Result<Self, Self::Err> {
                 match word {
                     $($text $(| $alias)* => Ok(Self::$variant),)+
-                    other => Err(UnknownWord { kind: $kind, word: other.to_owned() }),
+                    other => Err($crate::vocabulary::UnknownWord {
+                        kind: $kind,
+                        word: other.to_owned(),
+                        expected: <Self as $crate::vocabulary::Words>::WORDS,
+                    }),
                 }
             }
         }
@@ -985,13 +1019,30 @@ mod tests {
     }
 
     #[test]
+    fn unknown_word_errors_list_the_valid_values() {
+        let error = "gpt".parse::<Model>().err().map(|e| e.to_string());
+        assert_eq!(
+            error.as_deref(),
+            Some("unknown model `gpt`; expected haiku, sonnet, opus or fable"),
+            "model error"
+        );
+        let error = "x".parse::<MergeMode>().err().map(|e| e.to_string());
+        assert_eq!(
+            error.as_deref(),
+            Some("unknown merge mode `x`; expected ask or auto"),
+            "two words"
+        );
+    }
+
+    #[test]
     fn unknown_words_are_refused() {
         let error = "asleep".parse::<TaskState>();
         assert_eq!(
             error,
             Err(UnknownWord {
                 kind: "task state",
-                word: "asleep".to_owned()
+                word: "asleep".to_owned(),
+                expected: <TaskState as Words>::WORDS,
             }),
             "unknown state"
         );

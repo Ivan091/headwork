@@ -28,13 +28,12 @@ pub const OVERLAY_KEYS: &[&str] = &[
 #[derive(Debug, thiserror::Error)]
 pub enum ConfigError {
     /// The TOML does not parse or does not match the model.
-    #[error("{origin}: {source}")]
+    #[error("{origin}: {detail}")]
     Parse {
         /// Which file or text.
         origin: String,
-        /// The parser's error.
-        #[source]
-        source: Box<toml::de::Error>,
+        /// The parser's error, shown once here and not repeated as a source.
+        detail: Box<toml::de::Error>,
     },
     /// The model's default is not in its allowed set.
     #[error("models.default `{0}` is not in models.allowed")]
@@ -236,6 +235,10 @@ impl fmt::Display for ParkPolicy {
     }
 }
 
+impl crate::Words for ParkPolicy {
+    const WORDS: &'static [&'static str] = &["checkpoint", "rerun", "finish"];
+}
+
 impl std::str::FromStr for ParkPolicy {
     type Err = crate::vocabulary::UnknownWord;
 
@@ -247,6 +250,7 @@ impl std::str::FromStr for ParkPolicy {
             other => Err(crate::vocabulary::UnknownWord {
                 kind: "park policy",
                 word: other.to_owned(),
+                expected: <Self as crate::Words>::WORDS,
             }),
         }
     }
@@ -1483,7 +1487,7 @@ impl Config {
     ) -> Result<(Self, Vec<RetiredHit>), ConfigError> {
         let parse_error = |source| ConfigError::Parse {
             origin: origin.to_owned(),
-            source: Box::new(source),
+            detail: Box::new(source),
         };
         let mut table: toml::Table = toml::from_str(text).map_err(parse_error)?;
         let retired = strip_retired_keys(&mut table);
@@ -1692,7 +1696,7 @@ impl ProjectOverlay {
     pub fn parse(text: &str, origin: &str) -> Result<Self, ConfigError> {
         let parse_error = |source| ConfigError::Parse {
             origin: origin.to_owned(),
-            source: Box::new(source),
+            detail: Box::new(source),
         };
         let table: toml::Table = toml::from_str(text).map_err(parse_error)?;
         if let Some(key) = table

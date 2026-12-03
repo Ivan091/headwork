@@ -196,7 +196,7 @@ pub fn doctor(d: &Doctor<'_>) -> DoctorReport {
         Err(error) => checks.push(Check::fail(
             "config",
             format!("{error:#}"),
-            "run `headwork import` to write config.toml from the orchestrate projects.conf, or write one as in docs/design.md section 5",
+            "fix the key named above; docs/design.md section 5 lists the keys, `headwork config show` prints those set",
         )),
     }
     checks.extend(config_sync_checks(d));

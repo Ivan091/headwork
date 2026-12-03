@@ -518,13 +518,13 @@ enum Command {
         #[arg(long)]
         agent: Option<String>,
         /// The model; claude's own default (the user's settings) when absent.
-        #[arg(long)]
+        #[arg(long, value_parser = one_of::<Model>())]
         model: Option<Model>,
         /// The effort; claude's default when absent.
-        #[arg(long)]
+        #[arg(long, value_parser = one_of::<Effort>())]
         effort: Option<Effort>,
         /// The permission mode.
-        #[arg(long, default_value = "default")]
+        #[arg(long, default_value = "default", value_parser = one_of::<PermissionMode>())]
         mode: PermissionMode,
         /// The first prompt.
         #[arg(
@@ -629,7 +629,7 @@ enum GateAction {
     /// Wait for a slot of the class, run the command holding it, give it back, and exit with the command's code.
     Run {
         /// `cpu` or `gpu`.
-        #[arg(value_parser = parse_gate_class)]
+        #[arg(value_parser = one_of::<headwork_core::gate::GateClass>())]
         class: headwork_core::gate::GateClass,
         /// The command and its arguments, after `--`.
         #[arg(last = true, required = true, num_args = 1..)]
@@ -643,9 +643,24 @@ enum GateAction {
     },
 }
 
-fn parse_gate_class(word: &str) -> std::result::Result<headwork_core::gate::GateClass, String> {
-    word.parse()
-        .map_err(|error: headwork_core::UnknownWord| error.to_string())
+fn decided_by_words() -> clap::builder::PossibleValuesParser {
+    clap::builder::PossibleValuesParser::new(
+        <headwork_core::DecidedBy as headwork_core::Words>::WORDS,
+    )
+}
+
+/// A value parser that lists the spellings of a closed set in `--help` and in the error for a bad word.
+fn one_of<T>() -> impl clap::builder::TypedValueParser<Value = T>
+where
+    T: headwork_core::Words
+        + std::str::FromStr<Err = headwork_core::UnknownWord>
+        + Clone
+        + Send
+        + Sync
+        + 'static,
+{
+    use clap::builder::TypedValueParser;
+    clap::builder::PossibleValuesParser::new(T::WORDS).try_map(|word| word.parse::<T>())
 }
 
 /// What `flow` does.
@@ -696,11 +711,11 @@ struct BacklogListArgs {
     #[arg(long)]
     project: Option<String>,
     /// Only items for this owner: `user` or `agent`.
-    #[arg(long)]
+    #[arg(long, value_parser = one_of::<headwork_core::backlog::BacklogOwner>())]
     owner: Option<headwork_core::backlog::BacklogOwner>,
     /// `open` (the default: `backlog`, `in_progress` and `blocked`), `backlog`, `in_progress`, `blocked`, `done`, `cancelled` or
     /// `all`.
-    #[arg(long)]
+    #[arg(long, value_parser = ["open", "backlog", "in_progress", "blocked", "done", "cancelled", "all"])]
     status: Option<String>,
     /// Only the children of this epic (its id).
     #[arg(long, value_name = "ID")]
@@ -796,7 +811,7 @@ enum BacklogAction {
         #[arg(long)]
         section: Option<String>,
         /// Who acts: `user` or `agent`; the user when the text starts with `For you`.
-        #[arg(long)]
+        #[arg(long, value_parser = one_of::<headwork_core::backlog::BacklogOwner>())]
         owner: Option<headwork_core::backlog::BacklogOwner>,
         /// The first day it may start, `YYYY-MM-DD`.
         #[arg(long, value_name = "DATE")]
@@ -994,7 +1009,7 @@ enum BacklogAction {
         #[arg(long)]
         section: Option<String>,
         /// The new owner: `user` or `agent`.
-        #[arg(long)]
+        #[arg(long, value_parser = one_of::<headwork_core::backlog::BacklogOwner>())]
         owner: Option<headwork_core::backlog::BacklogOwner>,
         /// The new first day, `YYYY-MM-DD`, or `none` to clear it.
         #[arg(long, value_name = "DATE|none")]
@@ -1261,20 +1276,20 @@ struct SpawnArgs {
     #[arg(long)]
     keep: bool,
     /// The model; the machine default when absent.
-    #[arg(long)]
+    #[arg(long, value_parser = one_of::<Model>())]
     model: Option<Model>,
     /// The effort; the machine default when absent.
-    #[arg(long)]
+    #[arg(long, value_parser = one_of::<Effort>())]
     effort: Option<Effort>,
     /// The permission mode.
-    #[arg(long, default_value = "auto")]
+    #[arg(long, default_value = "auto", value_parser = one_of::<PermissionMode>())]
     mode: PermissionMode,
     /// The task kind; the slug for a main-checkout task, `task` otherwise. Kind `silent` still means `--close silent`.
     #[arg(long)]
     kind: Option<String>,
     /// Whether the lead asks the user before it closes: `auto-when-clean` (the default: only when the task is not clean),
     /// `confirm` (always) or `silent` (never). Follow the decision table in your rules.
-    #[arg(long)]
+    #[arg(long, value_parser = one_of::<CloseMode>())]
     close: Option<CloseMode>,
     /// The review planned for the task, started at its first pull request or `done`: 0 none, 1 light, 2 standard, 3 strict.
     #[arg(long, value_name = "N", value_parser = clap::value_parser!(u8).range(0..=3))]
@@ -1282,10 +1297,10 @@ struct SpawnArgs {
     /// Whether the worker merges its own pull request once the review passed and the gate is green: `ask` or
     /// `auto` (needs a `--review` and no `--allow-ask`; at 3 also an enforced `merge-auto-deletes` and `deliver = "pr"`);
     /// absent, `ask`.
-    #[arg(long)]
+    #[arg(long, value_parser = one_of::<MergeMode>())]
     merge: Option<MergeMode>,
     /// Who chose `--close`, `--review` and `--merge`: `user` when the user's own words did, `judged` when the rules' table did.
-    #[arg(long, value_name = "WHO")]
+    #[arg(long, value_name = "WHO", value_parser = decided_by_words())]
     decided_by: Option<String>,
     /// A one-line reason; required when `--close`, `--review` or `--merge` was judged.
     #[arg(long)]
