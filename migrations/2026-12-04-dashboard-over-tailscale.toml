@@ -22,4 +22,5 @@ tailnet access rule."""
 [[step]]
 kind = "user"
 say = """With the dashboard running, run headwork dash --tailnet <machine>.<tailnet>.ts.net (the name tailscale serve status \
-shows) and open the printed address on the phone. Repeat after the dashboard restarts with a new token."""
+shows) and open the printed address on the phone. The token is kept across dashboard restarts, so the address stays valid \
+until you run headwork dash --rotate-token."""

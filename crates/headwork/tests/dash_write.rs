@@ -896,11 +896,16 @@ fn dash_tailnet_prints_the_phone_address_only_with_a_token_the_server_accepts() 
     );
     assert!(!idle.status.success(), "nothing serves the port");
     assert!(String::from_utf8_lossy(&idle.stderr).contains("nothing serves port"));
-    std::fs::write(dash_write::token_file(&home, port), "0".repeat(64)).unwrap();
-    let stale = dash_cli(&home, &["dash", "--port", &port_text, "--tailnet", name]);
+    let other = tempfile::tempdir().unwrap();
+    let other_home = other.path().to_path_buf();
+    std::fs::write(dash_write::token_file(&other_home, port), "0".repeat(64)).unwrap();
+    let stale = dash_cli(
+        &other_home,
+        &["dash", "--port", &port_text, "--tailnet", name],
+    );
     assert!(
         !stale.status.success(),
-        "a stale saved token is never printed"
+        "a token the server does not hold is never printed"
     );
     assert!(
         String::from_utf8_lossy(&stale.stderr).contains("does not accept the token"),
@@ -908,8 +913,11 @@ fn dash_tailnet_prints_the_phone_address_only_with_a_token_the_server_accepts() 
         String::from_utf8_lossy(&stale.stderr)
     );
     assert!(stale.stdout.is_empty(), "nothing printed");
-    std::fs::remove_file(dash_write::token_file(&home, port)).unwrap();
-    let unsaved = dash_cli(&home, &["dash", "--port", &port_text, "--tailnet", name]);
+    std::fs::remove_file(dash_write::token_file(&other_home, port)).unwrap();
+    let unsaved = dash_cli(
+        &other_home,
+        &["dash", "--port", &port_text, "--tailnet", name],
+    );
     assert!(!unsaved.status.success(), "no saved token");
     assert!(
         String::from_utf8_lossy(&unsaved.stderr).contains("no readable token is saved"),
@@ -1616,4 +1624,101 @@ A plan from nobody.
         "a report or a foreign plan is not the plan: {body}"
     );
     assert_eq!(body["plan"]["summary"], "From the file.", "{body}");
+}
+
+#[test]
+fn the_live_server_follows_a_rotated_token_and_saves_its_own_again_when_the_file_is_lost() {
+    let (w, port, token, _db) = serve_world();
+    assert!(dash_write::token_accepted(port, &token), "the first token");
+    let rotated = dash_write::rotate_token(w.home.root(), port).unwrap();
+    let deadline = Instant::now() + dash::TOKEN_POLL * 5;
+    while !dash_write::token_accepted(port, &rotated) {
+        assert!(
+            Instant::now() < deadline,
+            "the server did not adopt the rotated token"
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert!(
+        !dash_write::token_accepted(port, &token),
+        "the old token is refused"
+    );
+    std::fs::remove_file(dash_write::token_file(w.home.root(), port)).unwrap();
+    let deadline = Instant::now() + dash::TOKEN_POLL * 5;
+    while dash_write::saved_token(w.home.root(), port).is_none() {
+        assert!(
+            Instant::now() < deadline,
+            "the server did not save its token again"
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert_eq!(
+        dash_write::saved_token(w.home.root(), port),
+        Some(rotated),
+        "the held token, saved again"
+    );
+    drop(w);
+}
+
+#[test]
+fn dash_rotate_token_replaces_the_saved_token_and_the_running_server_takes_it() {
+    let (w, port, token, _db) = serve_world();
+    let home = w.home.root().to_path_buf();
+    let rotated = dash_cli(
+        &home,
+        &["dash", "--port", &port.to_string(), "--rotate-token"],
+    );
+    let stdout = String::from_utf8_lossy(&rotated.stdout);
+    assert!(
+        rotated.status.success(),
+        "{}",
+        String::from_utf8_lossy(&rotated.stderr)
+    );
+    assert!(stdout.contains("took it"), "{stdout}");
+    let saved = dash_write::saved_token(&home, port).unwrap();
+    assert_ne!(saved, token, "a fresh token");
+    assert!(!stdout.contains(&saved.hex()), "no token printed");
+    assert!(
+        dash_write::token_accepted(port, &saved),
+        "the server holds the new one"
+    );
+    assert!(
+        !dash_write::token_accepted(port, &token),
+        "the old one is refused"
+    );
+    let with_open = dash_cli(
+        &home,
+        &[
+            "dash",
+            "--port",
+            &port.to_string(),
+            "--rotate-token",
+            "--open",
+        ],
+    );
+    assert!(!with_open.status.success(), "--rotate-token opens nothing");
+    let idle_home = tempfile::tempdir().unwrap();
+    let free = {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.local_addr().unwrap().port()
+    };
+    let idle = dash_cli(
+        idle_home.path(),
+        &["dash", "--port", &free.to_string(), "--rotate-token"],
+    );
+    assert!(
+        idle.status.success(),
+        "{}",
+        String::from_utf8_lossy(&idle.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&idle.stdout).contains("the next `headwork dash` takes it"),
+        "{}",
+        String::from_utf8_lossy(&idle.stdout)
+    );
+    assert!(
+        dash_write::saved_token(idle_home.path(), free).is_some(),
+        "saved for the next start"
+    );
+    drop(w);
 }

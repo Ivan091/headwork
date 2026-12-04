@@ -4,7 +4,7 @@
 //! A hostile page in the user's browser can reach `127.0.0.1`, by a plain form post or through DNS rebinding, so every
 //! write must pass, in order: the `Host` check of [`super::dash::reach`]; an `Origin`, when sent, that is this server's
 //! own (`https://<name>` for a request `tailscale serve` forwarded from the tailnet name `<name>`); a `Sec-Fetch-Site`,
-//! when sent, of `same-origin` or `none`; `Content-Type: application/json`; and the per-run [`Token`]
+//! when sent, of `same-origin` or `none`; `Content-Type: application/json`; and the dashboard's [`Token`]
 //! in the `X-Headwork-Token` header, compared in constant time. The JSON type and the custom header make a cross-site
 //! request need a preflight, and the server answers no `OPTIONS` and sends no CORS header, so the preflight fails. The
 //! token reaches the page only in the URL fragment `headwork dash` prints or opens, which no request carries,
@@ -19,7 +19,7 @@
 
 use std::io::{Read, Write as _};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock, TryLockError};
 use std::time::Duration;
 
 use anyhow::{Context, Result};
@@ -66,7 +66,7 @@ pub const ANSWERS_MAX: usize = 20;
 /// The most note lines one added item takes.
 pub const NOTES_MAX: usize = 20;
 
-/// The per-run secret a write must carry: 32 bytes from the system's random source.
+/// The secret a write must carry: 32 bytes from the system's random source, kept across server runs ([`starting_token`]).
 #[derive(Clone, PartialEq, Eq)]
 pub struct Token([u8; 32]);
 
@@ -205,13 +205,27 @@ pub fn saved_token(home: &Path, port: u16) -> Option<Token> {
         .and_then(|text| Token::parse(text.trim()))
 }
 
-/// The token a starting server uses: the saved one with `keep`, else a fresh one.
+/// The token a starting server uses: the one saved for its port, else a fresh one.
 ///
-/// headwork passes `keep` only to the server that replaces one an update outdated, and only when the old server saved
-/// its token, so the pages it opened keep writing; a fresh token is made when none is saved.
+/// The token outlives the server, so a page or a phone link opened once keeps writing across restarts, updates and
+/// resumes; only [`rotate_token`] (or a lost file) changes it.
 #[must_use]
-pub fn starting_token(saved: Option<Token>, keep: bool) -> Token {
-    saved.filter(|_| keep).unwrap_or_else(Token::random)
+pub fn starting_token(saved: Option<Token>) -> Token {
+    saved.unwrap_or_else(Token::random)
+}
+
+/// Replaces the token saved for the server on `port` with a fresh one ([`save_token`]).
+///
+/// A server running there adopts it within a few seconds ([`Writes::follow_saved`]), and every page or link that holds the
+/// old token is read only from then.
+///
+/// # Errors
+///
+/// Fails when the folder or the file cannot be written.
+pub fn rotate_token(home: &Path, port: u16) -> Result<Token> {
+    let token = Token::random();
+    save_token(home, port, &token)?;
+    Ok(token)
 }
 
 /// The page `headwork dash --open` opens for a server already running on a port.
@@ -507,7 +521,7 @@ pub fn admit(headers: &WriteHeaders<'_>, port: u16, token: &Token) -> Result<(),
                     format!(" --port {port}")
                 };
                 format!(
-                    "a write needs this dashboard run's token (X-Headwork-Token); the dashboard may have restarted with a new one: \
+                    "a write needs the dashboard's token (X-Headwork-Token); it may have been rotated or its file lost: \
                      on the PC run `headwork dash{port_flag} --tailnet {name}` and open the address it prints"
                 )
             },
@@ -1147,9 +1161,20 @@ fn done(value: &impl Serialize) -> Result<WriteAnswer> {
 /// that runs one write at a time.
 #[derive(Debug, Clone)]
 pub struct Writes {
-    token: Token,
+    token: Arc<RwLock<Token>>,
     home: PathBuf,
     lock: Arc<Mutex<()>>,
+}
+
+/// What [`Writes::follow_saved`] did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Followed {
+    /// The file holds the token already held.
+    Same,
+    /// The file held another token, which the server now holds.
+    Adopted,
+    /// The file was gone or unreadable and holds the held token again.
+    Restored,
 }
 
 /// A write's answer and the write lock it ran under, when it was admitted and ran.
@@ -1188,16 +1213,38 @@ impl Writes {
     #[must_use]
     pub fn new(token: Token, home: PathBuf) -> Self {
         Self {
-            token,
+            token: Arc::new(RwLock::new(token)),
             home,
             lock: Arc::new(Mutex::new(())),
         }
     }
 
-    /// The per-run token.
+    /// The token writes need now.
     #[must_use]
-    pub const fn token(&self) -> &Token {
-        &self.token
+    pub fn token(&self) -> Token {
+        self.token
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    /// Follows the token file of `port`: adopts the token saved there when it differs from the one held (a
+    /// [`rotate_token`]), and saves the held one again when the file is gone or unreadable, so `headwork dash --open`,
+    /// `--tailnet` and the next start find it. Returns what it did.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the file is gone and cannot be written again.
+    pub fn follow_saved(&self, port: u16) -> Result<Followed> {
+        let held = self.token();
+        match saved_token(&self.home, port) {
+            Some(saved) if saved == held => Ok(Followed::Same),
+            Some(saved) => {
+                *self.token.write().unwrap_or_else(PoisonError::into_inner) = saved;
+                Ok(Followed::Adopted)
+            }
+            None => save_token(&self.home, port, &held).map(|()| Followed::Restored),
+        }
     }
 
     /// The home folder.
@@ -1248,7 +1295,7 @@ impl Writes {
             body: serde_json::json!({ "error": refused.message }),
         };
         let unheld = |answer| HeldAnswer { answer, held: None };
-        let action = match admit(headers, port, &self.token)
+        let action = match admit(headers, port, &self.token())
             .and_then(|()| read_body(body))
             .and_then(|body| WriteAction::parse(path, &body))
         {
@@ -1832,18 +1879,93 @@ mod tests {
     }
 
     #[test]
-    fn a_server_keeps_the_saved_token_only_when_told_to() {
+    fn a_server_starts_with_the_saved_token_and_makes_one_only_when_none_is_saved() {
         let saved = Token::random();
-        assert_eq!(starting_token(Some(saved.clone()), true), saved, "kept");
-        assert_ne!(
-            starting_token(Some(saved.clone()), false),
-            saved,
-            "a plain start makes its own"
+        assert_eq!(starting_token(Some(saved.clone())), saved, "kept");
+        assert_ne!(starting_token(None), saved, "nothing saved: a fresh one");
+    }
+
+    #[test]
+    fn a_rotation_saves_a_fresh_token_that_a_running_server_adopts() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = Token::random();
+        save_token(dir.path(), 8740, &first).unwrap();
+        let writes = Writes::new(
+            starting_token(saved_token(dir.path(), 8740)),
+            dir.path().to_path_buf(),
         );
-        assert_ne!(
-            starting_token(None, true),
-            saved,
-            "nothing saved: a fresh one"
+        assert_eq!(
+            writes.token(),
+            first,
+            "the restarted server keeps the saved token"
+        );
+        assert_eq!(
+            writes.follow_saved(8740).unwrap(),
+            Followed::Same,
+            "nothing to follow"
+        );
+        let rotated = rotate_token(dir.path(), 8740).unwrap();
+        assert_ne!(rotated, first, "a rotation makes a fresh token");
+        assert_eq!(
+            saved_token(dir.path(), 8740),
+            Some(rotated.clone()),
+            "and saves it"
+        );
+        assert_eq!(
+            writes.token(),
+            first,
+            "the server holds the old one until it follows the file"
+        );
+        assert_eq!(
+            writes.follow_saved(8740).unwrap(),
+            Followed::Adopted,
+            "adopted"
+        );
+        assert_eq!(
+            writes.token(),
+            rotated,
+            "the server holds the rotated token"
+        );
+        let clone = writes.clone();
+        assert_eq!(clone.token(), rotated, "every handle of the server sees it");
+        assert_eq!(
+            admit(&good(&first.hex()), PORT, &writes.token())
+                .unwrap_err()
+                .status,
+            403,
+            "the old token no longer writes"
+        );
+        assert_eq!(
+            admit(&good(&rotated.hex()), PORT, &writes.token()),
+            Ok(()),
+            "the new one does"
+        );
+    }
+
+    #[test]
+    fn a_lost_token_file_is_saved_again_with_the_held_token() {
+        let dir = tempfile::tempdir().unwrap();
+        let writes = Writes::new(Token::random(), dir.path().to_path_buf());
+        assert_eq!(
+            writes.follow_saved(8740).unwrap(),
+            Followed::Restored,
+            "no file: saved"
+        );
+        assert_eq!(
+            saved_token(dir.path(), 8740),
+            Some(writes.token()),
+            "the held token"
+        );
+        std::fs::write(token_file(dir.path(), 8740), "not a token").unwrap();
+        assert_eq!(
+            writes.follow_saved(8740).unwrap(),
+            Followed::Restored,
+            "garbled: saved again"
+        );
+        assert_eq!(
+            saved_token(dir.path(), 8740),
+            Some(writes.token()),
+            "the held token again"
         );
     }
 
