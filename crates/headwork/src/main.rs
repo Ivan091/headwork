@@ -2036,6 +2036,12 @@ struct Ctx<'a> {
     exe: &'a Path,
 }
 
+const fn viewer_of(ctx: &Ctx<'_>) -> headwork::ops::ticket::Viewer {
+    headwork::ops::ticket::Viewer {
+        port: ctx.config.dash.port,
+    }
+}
+
 impl Ctx<'_> {
     fn with_env<T>(&self, act: impl FnOnce(&Env<'_>) -> Result<T>) -> Result<T> {
         self.with_actor(Actor::User, act)
@@ -2329,7 +2335,7 @@ fn backlog_command(
             if json {
                 json_out(out, &view)?;
             } else {
-                out.write_all(headwork::ops::ticket::render(&view).as_bytes())?;
+                out.write_all(headwork::ops::ticket::render(&view, viewer_of(ctx)).as_bytes())?;
             }
         }
         BacklogAction::Output { action } => backlog_output_command(store, ctx, action, out)?,
@@ -2421,7 +2427,12 @@ fn backlog_output_command(
             if json {
                 json_out(out, &found)?;
             } else {
-                out.write_all(headwork::ops::ticket::render_outputs(&found).as_bytes())?;
+                let page = headwork::ops::ticket::render_outputs(&found, viewer_of(ctx));
+                if page.is_empty() {
+                    writeln!(out, "no outputs")?;
+                } else {
+                    out.write_all(page.as_bytes())?;
+                }
             }
         }
         OutputAction::Backfill { apply, json } => {

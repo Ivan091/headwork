@@ -1516,8 +1516,7 @@ fn the_cli_shows_an_items_ticket_page_as_text_and_json() {
     for wanted in [
         "Ticket under test",
         "Fields",
-        "Dependencies",
-        "Children",
+        "Activity",
         "me-sim-weigh role=analyzer",
         "me-sim-work role=worker",
         "live",
@@ -1525,11 +1524,20 @@ fn the_cli_shows_an_items_ticket_page_as_text_and_json() {
         "me-sim-review-part role=reviewer",
         "Ivan091/headwork#7 merged",
         "findings: 1 open",
-        "Asks\n  none",
-        "Recaps\n  none",
-        "Reports\n  none",
+        "panel: http://127.0.0.1:",
     ] {
         assert!(text.contains(wanted), "{wanted}: {text}");
+    }
+    for absent in [
+        "none",
+        "Dependencies",
+        "Children",
+        "Asks",
+        "Recaps",
+        "Reports",
+        "Replaced outputs",
+    ] {
+        assert!(!text.contains(absent), "{absent}: {text}");
     }
     let json: serde_json::Value =
         serde_json::from_str(&m.ok(&["backlog", "show", &id.to_string(), "--json"])).unwrap();
@@ -1565,12 +1573,14 @@ fn the_cli_stores_lists_and_shows_an_items_outputs() {
     assert!(stored.contains("stored output 1 (note)"), "{stored}");
     let listed = m.ok(&["backlog", "output", "list", &id]);
     assert!(
-        listed.contains("Outputs") && listed.contains("Remember"),
+        listed.contains("Reports")
+            && listed.contains("Remember")
+            && listed.contains("/outputs/1/view"),
         "{listed}"
     );
     let shown = m.ok(&["backlog", "show", &id]);
     assert!(
-        shown.contains("Outputs") && shown.contains("Remember"),
+        shown.contains("Reports") && shown.contains("Remember"),
         "{shown}"
     );
     m.ok(&[

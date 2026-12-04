@@ -438,7 +438,8 @@ fn a_preview_records_its_size_hash_and_media_type_and_is_marked_missing_when_the
     std::fs::remove_file(&shot).unwrap();
     outputs::mark_missing(&mut found);
     assert_eq!(found.current[0].missing, Some(true), "the file is gone");
-    let shown = headwork::ops::ticket::render_outputs(&found);
+    let shown =
+        headwork::ops::ticket::render_outputs(&found, headwork::ops::ticket::Viewer { port: 8740 });
     assert!(shown.contains("[missing]"), "{shown}");
 }
 
