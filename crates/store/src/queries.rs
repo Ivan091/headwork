@@ -559,6 +559,37 @@ impl Store {
         load_task(&self.conn, id)
     }
 
+    /// Changes the model of a task, so its next session starts on it. Logs [`EVENT_FLAGS_SET`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError::UnknownTask`] or the SQLite error.
+    pub fn set_task_model(
+        &mut self,
+        task: TaskId,
+        model: headwork_core::Model,
+        actor: Actor,
+    ) -> Result<(), StoreError> {
+        let tx = self.conn.transaction()?;
+        let changed = tx.execute(
+            "UPDATE tasks SET model = ?1 WHERE id = ?2",
+            params![model.as_str(), task.0],
+        )?;
+        if changed == 0 {
+            return Err(StoreError::UnknownTask(task.0));
+        }
+        insert_event(
+            &tx,
+            actor,
+            Some(task),
+            None,
+            EVENT_FLAGS_SET,
+            &serde_json::json!({ "model": model }),
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
     /// Sets a task's merge mode, logging `flags-set` with who decided.
     ///
     /// # Errors

@@ -1305,8 +1305,8 @@ impl World {
                 Actor::Hook,
                 Some(id),
                 None,
-                "tool-used",
-                &json!({ "tool": "SendMessage" }),
+                "report",
+                &json!({ "status": "done" }),
             )
             .unwrap();
     }

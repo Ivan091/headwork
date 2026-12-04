@@ -567,8 +567,8 @@ fn the_done_tool_with_outcome_partial_blocks_the_item_and_a_bad_outcome_is_refus
             Actor::Hook,
             Some(task.id),
             None,
-            "tool-used",
-            &json!({ "tool": "SendMessage" }),
+            "report",
+            &json!({ "status": "done" }),
         )
         .unwrap();
     let (is_error, text) = w.worker_tool(

@@ -97,17 +97,12 @@ pub struct RulesVersion {
 }
 
 /// What a session did since its last prompt.
-#[expect(
-    clippy::struct_excessive_bools,
-    reason = "each flag is one independent fact the stop gate reads"
-)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
 pub struct TurnSoFar {
     /// It asked with `AskUserQuestion`.
     pub asked: bool,
-    /// It sent a message to another session.
-    pub messaged: bool,
-    /// It reported `done` or `blocked` through the MCP `report` tool.
+    /// It reported: `done` or `blocked` through the MCP `report` tool, or a `report` output on its ticket. A message
+    /// to another session is no report.
     pub reported: bool,
     /// It started background work (a background `Bash`, `Monitor`, `Agent` or `Workflow`) and awaits its notification.
     pub background: bool,
@@ -470,8 +465,16 @@ impl Store {
         )?;
         let reported: bool = self.conn.query_row(
             "SELECT EXISTS (SELECT 1 FROM events WHERE session_id = ?1 AND id > ?2 AND type = ?3
-                 AND json_extract(data, '$.status') IN ('done', 'blocked'))",
-            params![session, since, crate::EVENT_REPORT],
+                 AND json_extract(data, '$.status') IN ('done', 'blocked'))
+                OR EXISTS (SELECT 1 FROM events WHERE id > ?2 AND type = ?4
+                 AND json_extract(data, '$.kind') = 'report'
+                 AND json_extract(data, '$.task') = (SELECT task_id FROM sessions WHERE id = ?1))",
+            params![
+                session,
+                since,
+                crate::EVENT_REPORT,
+                crate::EVENT_OUTPUT_ADDED
+            ],
             |row| row.get(0),
         )?;
         let started: i64 = self.conn.query_row(
@@ -493,7 +496,6 @@ impl Store {
             background,
             reported,
             asked: used("AskUserQuestion")?,
-            messaged: used("SendMessage")?,
             stops_denied: u32::try_from(stops).map_err(|_| StoreError::OutOfRange(stops))?,
         })
     }

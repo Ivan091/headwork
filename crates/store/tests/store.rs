@@ -991,6 +991,18 @@ fn the_turn_counts_from_the_last_prompt() {
         "a new turn"
     );
     event("tool-used", serde_json::json!({ "tool": "SendMessage" }));
+    assert!(
+        !store.turn_so_far(&id).unwrap().reported,
+        "a session message is no report"
+    );
+    event(
+        "item-output-added",
+        serde_json::json!({ "kind": "report", "task": task.id.0 }),
+    );
+    assert!(
+        store.turn_so_far(&id).unwrap().reported,
+        "a report output on the ticket is the report"
+    );
     event(
         "deny",
         serde_json::json!({ "hook": "Stop", "rule": "stop-unfinished" }),
@@ -1000,7 +1012,7 @@ fn the_turn_counts_from_the_last_prompt() {
         serde_json::json!({ "hook": "PreToolUse", "rule": "root-git" }),
     );
     let turn = store.turn_so_far(&id).unwrap();
-    assert!(turn.messaged && !turn.asked, "{turn:?}");
+    assert!(turn.reported && !turn.asked, "{turn:?}");
     assert_eq!(turn.stops_denied, 1, "only Stop denies count");
 }
 
