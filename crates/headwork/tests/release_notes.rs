@@ -72,7 +72,31 @@ fn items_group_by_epic_and_the_rest_comes_last() {
         notes: Vec::new(),
     };
     let text = render(&facts);
-    let expected = "## Delivered\n\n### Epic one\n\n- #10 Do a (PR #1)\n\n### Other items\n\n- #11 Do b (PR #2)\n- #12 fix: c (PR #3)\n\n## Migrations\n\n- store: 0047 x\n\n## Pull requests without an item\n\n- chore: no item (PR #4)\n";
+    let expected = [
+        "## Delivered
+
+### Epic one
+
+- #10 Do a (PR #1)
+
+",
+        "### Other items
+
+- #11 Do b (PR #2)
+- #12 fix: c (PR #3)
+
+",
+        "## Migrations
+
+- store: 0047 x
+
+",
+        "## Pull requests without an item
+
+- chore: no item (PR #4)
+",
+    ]
+    .concat();
     assert_eq!(text, expected, "rendered notes");
 }
 
