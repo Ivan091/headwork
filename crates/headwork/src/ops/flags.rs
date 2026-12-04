@@ -17,8 +17,10 @@ use headwork_store::{EVENT_ALLOW_ASK, ReviewError, Store, Task};
 
 pub use headwork_core::flags::MergeFacts;
 
-/// The merge facts of a start of `kind` in `project` with or without allow-asks; a project the config does not know
-/// delivers, is not guarded and has no `done_check`.
+/// The merge facts of a start of `kind` in `project` with or without allow-asks.
+///
+/// A project the config does not know delivers, is not guarded and has no `done_check`. Reviews run where leads and
+/// reviews are enabled; a part's caller clears `reviews_run`, since a part's planned review never starts.
 #[must_use]
 pub fn merge_facts(
     config: &Config,
@@ -36,6 +38,7 @@ pub fn merge_facts(
                 .as_ref()
                 .is_some_and(|check| check.kinds.iter().any(|checked| checked == kind))
         }),
+        reviews_run: config.leads.enabled && config.reviews.enabled,
     }
 }
 
@@ -301,18 +304,21 @@ mod tests {
         policy: MergePolicy::Deliver,
         allow_asks: false,
         done_check: false,
+        reviews_run: true,
         strict_guarded: false,
     };
     const WITH_ASKS: MergeFacts = MergeFacts {
         policy: MergePolicy::Deliver,
         allow_asks: true,
         done_check: false,
+        reviews_run: true,
         strict_guarded: false,
     };
     const HUMAN: MergeFacts = MergeFacts {
         policy: MergePolicy::Human,
         allow_asks: false,
         done_check: false,
+        reviews_run: true,
         strict_guarded: false,
     };
     const GUARDED: MergeFacts = MergeFacts {
@@ -510,6 +516,45 @@ mod tests {
             PLAIN.planned_merge(None, None, standard),
             (Auto, None),
             "nothing named: the flag table's auto at level 2, nothing refused"
+        );
+    }
+
+    #[test]
+    fn merge_facts_read_the_done_check_kinds_and_whether_reviews_run() {
+        let fixture =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/config.toml");
+        let text = std::fs::read_to_string(fixture).unwrap();
+        let checked = Config::parse(
+            &format!(
+                "{text}
+[project.me-sim.done_check]
+kinds = [\"video\"]
+command = [\"check\"]
+"
+            ),
+            "test",
+        )
+        .unwrap();
+        let project = ProjectName::new("me-sim").unwrap();
+        let video = merge_facts(&checked, &project, "video", false);
+        assert!(video.done_check, "a done_check kind");
+        assert_eq!(
+            video.unnamed_mode(Some(Level::Light)),
+            MergeMode::Ask,
+            "a done_check kind keeps the ask"
+        );
+        assert!(
+            !merge_facts(&checked, &project, "scene", false).done_check,
+            "a kind the check does not list"
+        );
+        let mut off = checked;
+        off.reviews.enabled = false;
+        let scene = merge_facts(&off, &project, "scene", false);
+        assert!(!scene.reviews_run, "reviews disabled");
+        assert_eq!(
+            scene.unnamed_mode(Some(Level::Light)),
+            MergeMode::Ask,
+            "a review that cannot start vets nothing"
         );
     }
 

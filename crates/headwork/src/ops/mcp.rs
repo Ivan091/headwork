@@ -2717,7 +2717,14 @@ impl<'a> Server<'a> {
             str::to_owned,
         );
         let carries_go = brief_carries_go(args, &brief, self.env.config)?;
-        let flags = spawn_flags(args, &kind, "reason", &project, carries_go, self.env.config)?;
+        let flags = spawn_flags(
+            args,
+            &kind,
+            SpawnOf::Task,
+            &project,
+            carries_go,
+            self.env.config,
+        )?;
         let model: Option<Model> = args
             .get("model")
             .and_then(Value::as_str)
@@ -2837,7 +2844,7 @@ impl<'a> Server<'a> {
             );
         }
         let (kind, in_main, model) = part_kind(lead, carries_go, model, &self.env.config.models);
-        let flags = spawn_flags(args, &kind, "flag_reason", &project, carries_go, config)?;
+        let flags = spawn_flags(args, &kind, SpawnOf::Part, &project, carries_go, config)?;
         let incoming = self.env.home.root().join("incoming");
         std::fs::create_dir_all(&incoming).context("creating the incoming briefs folder")?;
         let file = incoming.join(format!("{project}-{slug}.md"));
@@ -3304,14 +3311,31 @@ fn brief_carries_go(args: &Value, brief: &str, config: &headwork_core::Config) -
         || !user_go::named_user_only(brief, &config.all_user_only()).is_empty())
 }
 
+/// What a spawn tool starts: a task of its own (`spawn`) or a part of the calling lead (`part_spawn`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SpawnOf {
+    Task,
+    Part,
+}
+
+impl SpawnOf {
+    const fn reason_key(self) -> &'static str {
+        match self {
+            Self::Task => "reason",
+            Self::Part => "flag_reason",
+        }
+    }
+}
+
 fn spawn_flags(
     args: &Value,
     kind: &str,
-    reason_key: &str,
+    of: SpawnOf,
     project: &ProjectName,
     carries_go: bool,
     config: &headwork_core::Config,
 ) -> Result<super::flags::SpawnFlags> {
+    let reason_key = of.reason_key();
     let merge: Option<MergeMode> = args
         .get("merge")
         .and_then(Value::as_str)
@@ -3336,7 +3360,13 @@ fn spawn_flags(
         close,
         review,
         merge,
-        super::flags::merge_facts(config, project, kind, carries_go),
+        {
+            let facts = super::flags::merge_facts(config, project, kind, carries_go);
+            super::flags::MergeFacts {
+                reviews_run: facts.reviews_run && of == SpawnOf::Task,
+                ..facts
+            }
+        },
         args.get("decided_by").and_then(Value::as_str),
         args.get(reason_key).and_then(Value::as_str),
     )

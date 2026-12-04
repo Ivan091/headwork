@@ -10,6 +10,9 @@ use crate::lifecycle::MergePolicy;
 use crate::review::Level;
 use crate::vocabulary::{CloseMode, Effort, MergeMode, Model};
 
+/// The reason a flag decision records when the table, not a plan or the user, planned the review.
+pub const TABLE_REASON: &str = "the flag table's default";
+
 /// What the table reads about the project and the start, besides the task kind and the planned review.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TableFacts<'a> {
@@ -25,6 +28,10 @@ pub struct TableFacts<'a> {
 
 /// The facts about a start, besides its review, that decide its merge mode and whether a named `merge: auto` may stand.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "four independent facts check_merge and the table read, not a state machine"
+)]
 pub struct MergeFacts {
     /// Who merges the project's pull requests.
     pub policy: MergePolicy,
@@ -34,6 +41,9 @@ pub struct MergeFacts {
     pub strict_guarded: bool,
     /// The kind is one of the project's `done_check` kinds, whose result the user judges before it merges.
     pub done_check: bool,
+    /// A planned review can start: reviews and leads are enabled and the task is not a part. Without it a planned
+    /// review is never requested, so nothing vets a merge the table would make `auto`.
+    pub reviews_run: bool,
 }
 
 impl MergeFacts {
@@ -100,7 +110,7 @@ pub struct Flags {
 
 /// The flags of a start of `kind` whose plan names `review` (`Some(None)` for level 0) or no review at all (`None`).
 ///
-/// - review: the planned level, else [`default_review`];
+/// - review: the planned level, else [`default_review`] where reviews run, else none;
 /// - model: the kind's configured model, else Opus for `explore` and level-3 work when it is allowed, else the default
 ///   model; Haiku is never picked unless configured;
 /// - effort: high at level 3, else the session's own;
@@ -108,7 +118,13 @@ pub struct Flags {
 /// - merge: [`default_merge`].
 #[must_use]
 pub fn defaults(kind: &str, review: Option<Option<Level>>, facts: &TableFacts<'_>) -> Flags {
-    let review = review.unwrap_or_else(|| default_review(kind, facts.main_only));
+    let review = review.unwrap_or_else(|| {
+        if facts.merge.reviews_run {
+            default_review(kind, facts.main_only)
+        } else {
+            None
+        }
+    });
     Flags {
         model: default_model(kind, review, facts.models, facts.allowed),
         effort: default_effort(review),
@@ -129,7 +145,11 @@ pub fn default_review(kind: &str, main_only: bool) -> Option<Level> {
     }
 }
 
-/// The model of a start of `kind` at `review` that names none, Opus at level 3 only where the project `allowed` it.
+/// The model of a start of `kind` at `review` that names none.
+///
+/// The kind's configured model, else Opus for `explore` and level-3 work, else the default; a pick the project does not
+/// allow falls back to the default model, else the first model the project allows, so the table never names a model
+/// admission refuses. An empty `allowed` allows every model.
 #[must_use]
 pub fn default_model(
     kind: &str,
@@ -137,11 +157,18 @@ pub fn default_model(
     models: &ModelsConfig,
     allowed: &[Model],
 ) -> Model {
-    let opus_allowed = allowed.is_empty() || allowed.contains(&Model::Opus);
-    if !models.by_kind.contains_key(kind) && review == Some(Level::Strict) && opus_allowed {
+    let allows = |model: Model| allowed.is_empty() || allowed.contains(&model);
+    let pick = if !models.by_kind.contains_key(kind) && review == Some(Level::Strict) {
         Model::Opus
     } else {
         models.for_kind(kind)
+    };
+    if allows(pick) {
+        pick
+    } else if allows(models.default) {
+        models.default
+    } else {
+        allowed.first().copied().unwrap_or(models.default)
     }
 }
 
@@ -165,12 +192,18 @@ pub fn default_close(kind: &str) -> CloseMode {
     }
 }
 
-/// The merge mode of a start at `review` that names none: `auto` at level 1 or 2 when `check_merge` lets it stand and the
-/// kind is not a `done_check` kind, else `ask`. Level-3 work never takes `auto` from the table.
+/// The merge mode of a start at `review` that names none.
+///
+/// `auto` at level 1 or 2 when `check_merge` lets it stand and the kind is not a `done_check` kind, else `ask`. A review
+/// that cannot start (`reviews_run` false) counts as none. Level-3 work never takes `auto` from the table.
 #[must_use]
 pub const fn default_merge(review: Option<Level>, facts: MergeFacts) -> MergeMode {
     let light = matches!(review, Some(Level::Light | Level::Standard));
-    if light && !facts.done_check && facts.refusal(MergeMode::Auto, review).is_none() {
+    if light
+        && facts.reviews_run
+        && !facts.done_check
+        && facts.refusal(MergeMode::Auto, review).is_none()
+    {
         MergeMode::Auto
     } else {
         MergeMode::Ask
@@ -190,6 +223,7 @@ mod tests {
         allow_asks: false,
         strict_guarded: false,
         done_check: false,
+        reviews_run: true,
     };
 
     fn facts(models: &ModelsConfig) -> TableFacts<'_> {
@@ -280,6 +314,71 @@ mod tests {
             Model::Sonnet,
             "Opus not allowed"
         );
+        assert_eq!(
+            default_model("explore", None, &models, &[Model::Sonnet]),
+            Model::Sonnet,
+            "explore falls back where the project allows no Opus"
+        );
+        assert_eq!(
+            default_model("code", None, &models, &[Model::Haiku]),
+            Model::Haiku,
+            "the first allowed model when the default is not allowed"
+        );
+    }
+
+    #[test]
+    fn rows_combine_and_reviews_that_cannot_start_plan_none() {
+        let mut models = ModelsConfig::default();
+        let plain = facts(&models);
+        let explore = defaults("explore", Some(Some(Level::Strict)), &plain);
+        assert_eq!(
+            (explore.model, explore.effort, explore.close, explore.merge),
+            (
+                Model::Opus,
+                Some(Effort::High),
+                CloseMode::Silent,
+                MergeMode::Ask
+            ),
+            "explore at level 3"
+        );
+        let main_only = defaults(
+            "release",
+            Some(Some(Level::Standard)),
+            &TableFacts {
+                main_only: true,
+                ..plain
+            },
+        );
+        assert_eq!(
+            (main_only.review, main_only.merge),
+            (Some(Level::Standard), MergeMode::Auto),
+            "a planned review beats the main-only row"
+        );
+        let off = TableFacts {
+            merge: MergeFacts {
+                reviews_run: false,
+                ..PLAIN
+            },
+            ..plain
+        };
+        let unplanned = defaults("code", None, &off);
+        assert_eq!(
+            (unplanned.review, unplanned.merge),
+            (None, MergeMode::Ask),
+            "no review is planned where none can start"
+        );
+        assert_eq!(
+            defaults("code", Some(Some(Level::Light)), &off).merge,
+            MergeMode::Ask,
+            "a planned review that cannot start does not vet a merge"
+        );
+        models.by_kind.insert("render".to_owned(), Model::Haiku);
+        let render = defaults("render", Some(Some(Level::Strict)), &facts(&models));
+        assert_eq!(
+            (render.model, render.effort),
+            (Model::Haiku, Some(Effort::High)),
+            "a configured kind model with level 3"
+        );
     }
 
     #[test]
@@ -322,6 +421,14 @@ mod tests {
                 Some(Level::Light),
                 MergeFacts {
                     done_check: true,
+                    ..plain
+                },
+                MergeMode::Ask,
+            ),
+            (
+                Some(Level::Light),
+                MergeFacts {
+                    reviews_run: false,
                     ..plain
                 },
                 MergeMode::Ask,

@@ -872,6 +872,47 @@ fn a_spawn_without_an_effort_stores_the_level_the_settings_give_its_model() {
 }
 
 #[test]
+fn a_spawn_naming_no_model_or_effort_takes_the_flag_table_s() {
+    let mut w = world("builtin");
+    let settings = w.dir.path().join("demo").join(".claude");
+    std::fs::create_dir(&settings).unwrap();
+    std::fs::write(settings.join("settings.json"), r#"{"effortLevel": "low"}"#).unwrap();
+    let env = Env {
+        home: &w.home,
+        config: &w.config,
+        host: &w.host,
+        exe: Path::new(EXE),
+        actor: Actor::User,
+    };
+    let decision = Some(headwork_core::FlagDecision {
+        decided_by: headwork_core::DecidedBy::User,
+        reason: String::new(),
+    });
+    let mut strict = request(&w.brief, "strict", false);
+    strict.request.model = None;
+    strict.request.effort = None;
+    strict.request.review = Some(headwork_core::review::Level::Strict);
+    strict.request.decision.clone_from(&decision);
+    let (task, _) = spawn(&mut w.store, &env, &strict).unwrap();
+    assert_eq!(
+        (task.model, task.effort),
+        (Model::Opus, Some(Effort::High)),
+        "level 3: Opus at high effort, over the settings"
+    );
+    let mut light = request(&w.brief, "light", false);
+    light.request.model = None;
+    light.request.effort = None;
+    light.request.review = Some(headwork_core::review::Level::Light);
+    light.request.decision = decision;
+    let (task, _) = spawn(&mut w.store, &env, &light).unwrap();
+    assert_eq!(
+        (task.model, task.effort),
+        (w.config.models.default, Some(Effort::Low)),
+        "level 1: the default model at the effort the settings give"
+    );
+}
+
+#[test]
 fn the_orchestrator_agent_is_orchestrator_unless_only_root_exists() {
     let claude = tempfile::tempdir().unwrap();
     let dir = tempfile::tempdir().unwrap();

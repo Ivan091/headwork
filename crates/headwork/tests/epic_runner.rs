@@ -798,10 +798,72 @@ fn two_epics_start_in_one_pass_and_a_planned_review_model_and_flag_decision_reac
         .into_iter()
         .find(|event| event.kind == "task-created")
         .unwrap();
+    assert_eq!(created.data["decided_by"], serde_json::json!("judged"));
     assert_eq!(
-        created.data["decided_by"],
-        serde_json::Value::Null,
-        "no review planned, no decision"
+        created.data["reason"],
+        serde_json::json!(headwork_core::flags::TABLE_REASON),
+        "the table planned the review"
+    );
+}
+
+#[test]
+fn the_flag_table_fills_what_a_child_s_plan_leaves_out() {
+    let mut rig = world_with(
+        "max_parallel = 4
+kinds = [\"code\", \"explore\"]
+",
+        "",
+    );
+    let epic = rig.epic("Epic");
+    let other = rig.epic("Exploring epic");
+    let planned = |kind: &str, model: Option<&str>, review| ItemShape {
+        parent: Some(if kind == "explore" { other } else { epic }),
+        plan: ItemPlan {
+            brief: Some("Goal: planned".to_owned()),
+            task_kind: Some(kind.to_owned()),
+            model: model.map(str::to_owned),
+            review,
+            ..ItemPlan::default()
+        },
+        ..ItemShape::default()
+    };
+    let strict = rig.add("Strict", &planned("code", None, Some(3)));
+    let named = rig.add("Named", &planned("code", Some("haiku"), Some(3)));
+    let quiet = rig.add("Quiet", &planned("code", None, Some(0)));
+    let explore = rig.add("Explore", &planned("explore", None, None));
+    let pumped = rig.pump();
+    assert_eq!(started(&pumped).len(), 4, "{pumped:?}");
+    let strict = rig.task_of(strict).unwrap();
+    assert_eq!(
+        (strict.model, strict.effort),
+        (
+            headwork_core::Model::Opus,
+            Some(headwork_core::Effort::High)
+        ),
+        "level 3: Opus at high effort"
+    );
+    assert_eq!(strict.merge, headwork_core::MergeMode::Ask, "level 3 asks");
+    let named = rig.task_of(named).unwrap();
+    assert_eq!(
+        named.model,
+        headwork_core::Model::Haiku,
+        "a planned model wins"
+    );
+    let quiet = rig.task_of(quiet).unwrap();
+    assert_eq!(
+        (quiet.review_plan, quiet.merge),
+        (None, headwork_core::MergeMode::Ask),
+        "a planned review of 0 stands and asks"
+    );
+    let explore = rig.task_of(explore).unwrap();
+    assert_eq!(
+        (explore.model, explore.close, explore.review_plan),
+        (
+            headwork_core::Model::Opus,
+            headwork_core::CloseMode::Silent,
+            None
+        ),
+        "explore: Opus, silent, no review"
     );
 }
 

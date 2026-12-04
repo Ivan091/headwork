@@ -1103,16 +1103,21 @@ pub(crate) fn planned_request(
         .map(review_from_number)
         .transpose()
         .map_err(|level| anyhow!("the planned review level {level} is not 0 to 3"))?;
-    let decision = plan.review.map(|_| FlagDecision {
-        decided_by: DecidedBy::Judged,
-        reason: PLANNED_REVIEW.to_owned(),
-    });
     let slug = free_slug(store, &project, slug_base)?;
     let allow_asks = plan.brief.as_deref().is_some_and(|brief| {
         !headwork_core::user_go::named_user_only(brief, &env.config.all_user_only()).is_empty()
     });
     let facts = super::super::flags::table_facts(env.config, &project, &kind, allow_asks);
     let table = headwork_core::flags::defaults(&kind, planned_review, &facts);
+    let decision = match (plan.review, table.review) {
+        (Some(_), _) => Some(PLANNED_REVIEW),
+        (None, Some(_)) => Some(headwork_core::flags::TABLE_REASON),
+        (None, None) => None,
+    }
+    .map(|reason| FlagDecision {
+        decided_by: DecidedBy::Judged,
+        reason: reason.to_owned(),
+    });
     let (merge, refused) = facts
         .merge
         .planned_merge(defaults.merge, plan.merge, table.review);

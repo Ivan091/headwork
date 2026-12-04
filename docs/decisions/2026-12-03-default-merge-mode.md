@@ -15,4 +15,4 @@ Every spawn path hardcoded `merge: ask`, so no task was ever `auto` unless the o
 - A defaulted mode records no flag decision; only a named flag needs `decided_by`.
 - me-sim keeps video takes on `ask` with `merge_kinds = { video = "ask" }` under a `merge_default = "auto"`.
 
-Superseded: backlog #445 removed `[merge]`, `[merge.kinds]`, `merge_default` and `merge_kinds` before any config set them; the hardcoded `ask` stays until the flag table (#223) replaces it.
+Superseded: backlog #445 removed `[merge]`, `[merge.kinds]`, `merge_default` and `merge_kinds` before any config set them; the hardcoded `ask` stayed until the flag table replaced it (`docs/decisions/2026-12-04-flag-table.md`).
