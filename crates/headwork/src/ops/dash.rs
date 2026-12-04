@@ -352,16 +352,11 @@ pub fn server_args(port: u16, start: ServerStart) -> Vec<String> {
 /// client sends, and sets none for Funnel (public) traffic or a tagged device.
 pub const TAILSCALE_LOGIN: &str = "Tailscale-User-Login";
 
-/// The header a reverse proxy sets to the `Host` the browser asked for, when it rewrote `Host` to the loopback target.
-pub const FORWARDED_HOST: &str = "X-Forwarded-Host";
-
 /// The headers that say how a request reached the server.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Arrival<'a> {
     /// `Host`.
     pub host: Option<&'a str>,
-    /// [`FORWARDED_HOST`].
-    pub forwarded_host: Option<&'a str>,
     /// [`TAILSCALE_LOGIN`].
     pub login: Option<&'a str>,
 }
@@ -369,19 +364,26 @@ pub struct Arrival<'a> {
 /// How a request reached the server (`docs/dashboard.md`, section 8b).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Reach<'a> {
-    /// Straight to loopback: `Host` is `127.0.0.1:<port>` or `localhost:<port>`, and no tailnet user sent it.
+    /// Straight to loopback: `Host` is `127.0.0.1:<port>` or `localhost:<port>`, whatever other headers it carries.
     Loopback,
     /// Through `tailscale serve` from a tailnet user: the tailnet name the browser asked for (`<machine>.<tailnet>.ts.net`,
     /// with the HTTPS port when it is not 443), so the page's origin is `https://<name>`.
     Tailnet(&'a str),
 }
 
-/// Whether `host` is a tailnet name `tailscale serve` answers on: `<machine>.<tailnet>.ts.net`, lowercase letters, digits
-/// and hyphens, optionally followed by `:<port>`. Pure.
+/// Whether `host` is a tailnet name `tailscale serve` answers on. Pure.
+///
+/// That is `<machine>.<tailnet>.ts.net` in lowercase letters, digits and hyphens, optionally followed by `:<port>` for an
+/// HTTPS port other than 443 (browsers leave the default port out of `Host` and `Origin`, so `:443` is refused).
 #[must_use]
 pub fn is_tailnet_host(host: &str) -> bool {
-    let (name, port) = host.split_once(':').unwrap_or((host, "443"));
-    let port_ok = !port.is_empty() && port.len() <= 5 && port.bytes().all(|b| b.is_ascii_digit());
+    let (name, port_ok) = host.split_once(':').map_or((host, true), |(name, port)| {
+        let port_ok = port.bytes().all(|b| b.is_ascii_digit())
+            && port
+                .parse::<u16>()
+                .is_ok_and(|port| port != 0 && port != 443);
+        (name, port_ok)
+    });
     let Some(machine_and_tailnet) = name.strip_suffix(".ts.net") else {
         return false;
     };
@@ -403,21 +405,15 @@ pub fn is_tailnet_host(host: &str) -> bool {
 /// port nor a tailnet name. Pure.
 ///
 /// A tailnet name counts only with a non-empty [`TAILSCALE_LOGIN`]: only `tailscale serve` sets it for a tailnet user, so
-/// Funnel traffic and a page that rebinds a name of its own are refused. A loopback `Host` with that login and a tailnet
-/// [`FORWARDED_HOST`] is a request `tailscale serve` forwarded after rewriting `Host`; only a process on this machine can
-/// send a loopback `Host`, so the forwarded name is taken as the page's.
+/// Funnel traffic and a page that rebinds a name of its own are refused. `tailscale serve` forwards the `Host` the browser
+/// sent, so that is the one rule.
 #[must_use]
 pub fn reach<'a>(arrival: &Arrival<'a>, port: u16) -> Option<Reach<'a>> {
     let host = arrival.host?;
-    let from_tailnet_user = arrival.login.is_some_and(|login| !login.trim().is_empty());
     if host == format!("127.0.0.1:{port}") || host == format!("localhost:{port}") {
-        return Some(match arrival.forwarded_host {
-            Some(forwarded) if from_tailnet_user && is_tailnet_host(forwarded) => {
-                Reach::Tailnet(forwarded)
-            }
-            _ => Reach::Loopback,
-        });
+        return Some(Reach::Loopback);
     }
+    let from_tailnet_user = arrival.login.is_some_and(|login| !login.trim().is_empty());
     (from_tailnet_user && is_tailnet_host(host)).then_some(Reach::Tailnet(host))
 }
 
@@ -1403,7 +1399,6 @@ fn open_stream(request: tiny_http::Request, db: &Path, streams: &Arc<AtomicUsize
 /// The owned values of a request's [`Arrival`] headers.
 struct ArrivalHeaders {
     host: Option<String>,
-    forwarded_host: Option<String>,
     login: Option<String>,
 }
 
@@ -1411,7 +1406,6 @@ impl ArrivalHeaders {
     fn of(request: &impl Exchange) -> Self {
         Self {
             host: request.header("Host"),
-            forwarded_host: request.header(FORWARDED_HOST),
             login: request.header(TAILSCALE_LOGIN),
         }
     }
@@ -1419,7 +1413,6 @@ impl ArrivalHeaders {
     fn arrival(&self) -> Arrival<'_> {
         Arrival {
             host: self.host.as_deref(),
-            forwarded_host: self.forwarded_host.as_deref(),
             login: self.login.as_deref(),
         }
     }
@@ -1462,29 +1455,34 @@ fn handle(
     writes: &Writes,
 ) {
     let headers = ArrivalHeaders::of(&request);
-    let found = route_reached(
-        request.method().as_str(),
-        request.url(),
-        reach(&headers.arrival(), port),
-    );
+    let arrival = headers.arrival();
+    let reached = reach(&arrival, port);
+    let found = route_reached(request.method().as_str(), request.url(), reached);
     if found == Route::Stream {
         open_stream(request, db, streams, build);
         return;
     }
-    dispatch(request, &found, db, port, writes);
+    let tailnet = match reached {
+        Some(Reach::Tailnet(host)) => Some(host),
+        Some(Reach::Loopback) | None => None,
+    };
+    dispatch(request, &found, tailnet, db, port, writes);
 }
 
 /// Answers a routed request other than the live stream: a write through [`Writes::answer_held`], whose response is sent
-/// before its write lock is released ([`dash_write::HeldAnswer::respond`]), anything else through [`answer`].
-fn dispatch(mut request: impl Exchange, found: &Route, db: &Path, port: u16, writes: &Writes) {
+/// before its write lock is released ([`dash_write::HeldAnswer::respond`]), anything else through [`answer`]. `tailnet` is
+/// the tailnet name the request came through ([`Reach::Tailnet`]), from the one [`reach`] that routed it.
+fn dispatch(
+    mut request: impl Exchange,
+    found: &Route,
+    tailnet: Option<&str>,
+    db: &Path,
+    port: u16,
+    writes: &Writes,
+) {
     let Route::Write(path) = *found else {
         request.respond(answer(db, found));
         return;
-    };
-    let arrived = ArrivalHeaders::of(&request);
-    let tailnet = match reach(&arrived.arrival(), port) {
-        Some(Reach::Tailnet(host)) => Some(host),
-        Some(Reach::Loopback) | None => None,
     };
     let origin = request.header("Origin");
     let fetch_site = request.header("Sec-Fetch-Site");
@@ -1751,8 +1749,13 @@ mod tests {
             ("ts.net", false),
             ("PC.tail1234.ts.net", false),
             ("pc.tail1234.ts.net:", false),
-            ("pc.tail1234.ts.net:84430", true),
+            ("pc.tail1234.ts.net:65535", true),
+            ("pc.tail1234.ts.net:65536", false),
+            ("pc.tail1234.ts.net:99999", false),
             ("pc.tail1234.ts.net:844301", false),
+            ("pc.tail1234.ts.net:0", false),
+            ("pc.tail1234.ts.net:443", false),
+            ("pc.tail1234.ts.net:+8443", false),
             ("pc.tail1234.ts.net:x", false),
             ("-pc.tail1234.ts.net", false),
             ("pc..ts.net", false),
@@ -1770,38 +1773,24 @@ mod tests {
     fn a_request_reaches_by_loopback_or_by_a_tailnet_name_with_the_login() {
         let name = "pc.tail1234.ts.net";
         let login = Some("user@example.com");
-        let arrival = |host, forwarded_host, login| Arrival {
-            host,
-            forwarded_host,
-            login,
-        };
+        let arrival = |host, login| Arrival { host, login };
         let table = [
+            (arrival(Some("127.0.0.1:8740"), None), Some(Reach::Loopback)),
             (
-                arrival(Some("127.0.0.1:8740"), None, None),
+                arrival(Some("localhost:8740"), login),
                 Some(Reach::Loopback),
             ),
+            (arrival(Some(name), login), Some(Reach::Tailnet(name))),
             (
-                arrival(Some("localhost:8740"), None, login),
-                Some(Reach::Loopback),
+                arrival(Some("pc.tail1234.ts.net:8443"), login),
+                Some(Reach::Tailnet("pc.tail1234.ts.net:8443")),
             ),
-            (arrival(Some(name), None, login), Some(Reach::Tailnet(name))),
-            (arrival(Some(name), None, None), None),
-            (arrival(Some(name), None, Some("  ")), None),
-            (arrival(Some("pc.evil.example"), None, login), None),
-            (
-                arrival(Some("127.0.0.1:8740"), Some(name), login),
-                Some(Reach::Tailnet(name)),
-            ),
-            (
-                arrival(Some("127.0.0.1:8740"), Some(name), None),
-                Some(Reach::Loopback),
-            ),
-            (
-                arrival(Some("127.0.0.1:8740"), Some("evil.example"), login),
-                Some(Reach::Loopback),
-            ),
-            (arrival(Some("127.0.0.1:9999"), Some(name), login), None),
-            (arrival(None, Some(name), login), None),
+            (arrival(Some(name), None), None),
+            (arrival(Some(name), Some("  ")), None),
+            (arrival(Some("PC.tail1234.ts.net"), login), None),
+            (arrival(Some("pc.evil.example"), login), None),
+            (arrival(Some("127.0.0.1:9999"), login), None),
+            (arrival(None, login), None),
         ];
         for (arrival, expected) in table {
             assert_eq!(reach(&arrival, PORT), expected, "{arrival:?}");
@@ -1874,6 +1863,7 @@ mod tests {
         dispatch(
             probe(Some(writes.token().hex())),
             &found,
+            None,
             Path::new("x.db"),
             8740,
             &writes,
@@ -1884,7 +1874,7 @@ mod tests {
             "admitted (an empty home has no config): answered while the write lock is held"
         );
         assert!(!writes.busy(), "released after the response");
-        dispatch(probe(None), &found, Path::new("x.db"), 8740, &writes);
+        dispatch(probe(None), &found, None, Path::new("x.db"), 8740, &writes);
         assert_eq!(
             seen.take(),
             Some((403, false)),
@@ -1913,6 +1903,7 @@ mod tests {
         dispatch(
             probe("https://pc.tail1234.ts.net"),
             &found,
+            Some("pc.tail1234.ts.net"),
             Path::new("x.db"),
             8740,
             &writes,
@@ -1925,6 +1916,7 @@ mod tests {
         dispatch(
             probe("http://127.0.0.1:8740"),
             &found,
+            Some("pc.tail1234.ts.net"),
             Path::new("x.db"),
             8740,
             &writes,

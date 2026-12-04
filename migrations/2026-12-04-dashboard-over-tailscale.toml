@@ -6,7 +6,7 @@ why = """headwork dash now also answers requests that tailscale serve forwards f
 (docs/dashboard.md, section 8b), so every dashboard action works from the phone. headwork never runs tailscale and \
 needs no config key; the dashboard still binds loopback only. Only the machine whose dashboard the phone should reach \
 needs this; mark the note skipped on the others."""
-check = "tailscale serve status | grep -q 8740"
+check = 'tailscale serve status | grep -qE "(127\.0\.0\.1|localhost):8740$"'
 
 [[step]]
 kind = "user"

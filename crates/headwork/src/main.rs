@@ -394,7 +394,7 @@ enum Command {
         action: ConfigAction,
     },
     /// Serve the agent graph as a web page on loopback until stopped; backlog writes need the page's per-run token
-    /// (docs/dashboard.md, section 8a).
+    /// (docs/dashboard.md, section 8a). With --tailnet, print the running page's address for the phone instead.
     Dash {
         /// The port to listen on.
         #[arg(long, default_value_t = headwork::ops::dash::DEFAULT_PORT)]
@@ -415,7 +415,7 @@ enum Command {
         /// Print the page's address on this tailnet name (`<machine>.<tailnet>.ts.net`, where `tailscale serve` forwards to
         /// the port) with the token the running server saved, to open on the phone, and start nothing (docs/dashboard.md,
         /// section 8b).
-        #[arg(long, value_name = "NAME")]
+        #[arg(long, value_name = "NAME", conflicts_with_all = ["bind", "open", "takeover", "keep_token"])]
         tailnet: Option<String>,
     },
     /// Machine-wide CPU and GPU gates: run a heavy command holding a slot, or list the slots
@@ -2149,7 +2149,7 @@ fn status_command(
 }
 
 fn dash_tailnet_command(port: u16, name: &str, out: &mut impl Write) -> Result<ExitCode> {
-    use headwork::ops::dash_write::{saved_token, tailnet_url};
+    use headwork::ops::dash_write::{accepted_token, tailnet_url};
     if !headwork::ops::dash::is_tailnet_host(name) {
         bail!(
             "{name} is not a tailnet name: give <machine>.<tailnet>.ts.net, as `tailscale serve status` shows it"
@@ -2161,9 +2161,10 @@ fn dash_tailnet_command(port: u16, name: &str, out: &mut impl Write) -> Result<E
         );
     }
     let home = Home::locate()?;
-    let Some(token) = saved_token(home.root(), port) else {
+    let Some(token) = accepted_token(home.root(), port) else {
         bail!(
-            "no server on port {port} saved a token: start it with `headwork dash` (or the orchestrator) first"
+            "the server on port {port} does not accept the token saved for it (none saved, or it has not saved its own yet): \
+             try again in a moment, or stop that server and start `headwork dash` again"
         );
     };
     writeln!(out, "{}", tailnet_url(name, &token))?;

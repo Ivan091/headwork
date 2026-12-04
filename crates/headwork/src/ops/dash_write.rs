@@ -249,12 +249,19 @@ impl OpenTarget {
 /// when the server accepts it ([`token_accepted`]), else the read-only page.
 #[must_use]
 pub fn open_target(home: &Path, port: u16) -> OpenTarget {
-    saved_token(home, port)
-        .filter(|token| token_accepted(port, token))
-        .map_or_else(
-            || OpenTarget::ReadOnly(format!("http://127.0.0.1:{port}/")),
-            |token| OpenTarget::Writable(page_url(port, &token)),
-        )
+    accepted_token(home, port).map_or_else(
+        || OpenTarget::ReadOnly(format!("http://127.0.0.1:{port}/")),
+        |token| OpenTarget::Writable(page_url(port, &token)),
+    )
+}
+
+/// The token saved for `port`, when the server running there accepts it ([`token_accepted`]).
+///
+/// `None` when none is saved, nothing serves the port, or the server holds another token (a stale file, or a new server
+/// that has not saved yet).
+#[must_use]
+pub fn accepted_token(home: &Path, port: u16) -> Option<Token> {
+    saved_token(home, port).filter(|token| token_accepted(port, token))
 }
 
 /// Whether the server running on `port` accepts `token`, asked without any side effect.
@@ -463,7 +470,7 @@ pub fn admit(headers: &WriteHeaders<'_>, port: u16, token: &Token) -> Result<(),
             },
             |host| vec![format!("https://{host}")],
         );
-        if !own.iter().any(|own| own.eq_ignore_ascii_case(origin)) {
+        if !own.iter().any(|own| own == origin) {
             return Err(Refused::new(
                 403,
                 "the Origin is not the address this request came to: writes come only from the dashboard page",
@@ -491,10 +498,17 @@ pub fn admit(headers: &WriteHeaders<'_>, port: u16, token: &Token) -> Result<(),
         ));
     }
     if !headers.token.is_some_and(|sent| token.matches(sent)) {
-        return Err(Refused::new(
-            403,
-            "a write needs the page's token (X-Headwork-Token): open the page with `headwork dash --open`",
-        ));
+        let message = headers.tailnet.map_or_else(
+            || "a write needs the page's token (X-Headwork-Token): open the page with `headwork dash --open`".to_owned(),
+            |host| {
+                let name = host.split_once(':').map_or(host, |(name, _)| name);
+                format!(
+                    "a write needs this dashboard run's token (X-Headwork-Token); the dashboard may have restarted with a new one: \
+                     on the PC run `headwork dash --tailnet {name}` and open the address it prints"
+                )
+            },
+        );
+        return Err(Refused::new(403, message));
     }
     Ok(())
 }

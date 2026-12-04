@@ -429,8 +429,9 @@ Admission, in order, against a hostile page in the user's browser (a plain form 
 
 1. The `Host` header names this loopback server, or a tailnet name `tailscale serve` forwarded (sections 8 and 8b), so a
    rebound name never reaches a route.
-2. An `Origin`, when sent, is `http://127.0.0.1:<port>` or `http://localhost:<port>`, or exactly `https://<name>` for a
-   request that came through the tailnet name `<name>`; `null` and every other origin are refused. A `Sec-Fetch-Site`, when sent, is `same-origin` or `none`.
+2. An `Origin`, when sent, is exactly `http://127.0.0.1:<port>` or `http://localhost:<port>`, or exactly
+   `https://<name>` for a request that came through the tailnet name `<name>`; `null` and every other origin are
+   refused. A `Sec-Fetch-Site`, when sent, is `same-origin` or `none`.
 3. `Content-Type` is `application/json`: a form post (urlencoded, multipart, text/plain) is refused with 415.
 4. `X-Headwork-Token` holds the per-run token, compared in constant time.
 
@@ -487,17 +488,20 @@ How it is wired:
 - `ops::dash::reach` admits a request that names a tailnet name only with a non-empty `Tailscale-User-Login`: `tailscale
   serve` sets it to the login of the tailnet user who sent the request and strips any copy a client sends. Funnel
   (public) traffic and tagged devices never get it, so a `tailscale funnel` by mistake still serves nothing. A tailnet
-  name is `<machine>.<tailnet>.ts.net` in lowercase letters, digits and hyphens, optionally with `:<port>`
-  (`is_tailnet_host`); no config key lists it.
-- When the proxy rewrote `Host` to the loopback target, a loopback `Host` with that login and a tailnet
-  `X-Forwarded-Host` counts as coming through that name: only a process on the PC can send a loopback `Host`, and those
-  are trusted as much as before (they can read the token file).
+  name is `<machine>.<tailnet>.ts.net` in lowercase letters, digits and hyphens, optionally with `:<port>` for an HTTPS
+  port other than 443 (`is_tailnet_host`); no config key lists it. `tailscale serve` forwards the `Host` the browser sent,
+  so that is the one rule: a loopback `Host` is always a straight loopback request.
 - Writes admit exactly the origin `https://<name>` for a request that came through `<name>` (section 8a, step 2); the
   loopback origins are not accepted there, and a tailnet origin is not accepted on a straight loopback request. The
   fetch site, JSON type and token rules are the same.
 - The token is unchanged: per run, in the URL fragment, never in a `GET` answer. `headwork dash --tailnet <name>` prints
-  `https://<name>/#t=<token>` with the token the running server saved, to copy to the phone; open it there once per
-  server run (the orchestrator's start and an update's replacement without a saved token make a new one).
+  `https://<name>/#t=<token>` with the token the running server saved, after the same side-effect-free probe as
+  `dash --open` confirms the server accepts it (a stale file or a server that has not saved yet is refused, nothing
+  printed); open it on the phone once per server run. Every server that starts without `--keep-token` (the orchestrator's
+  start, a hand-started `headwork dash`, a restart or resume) makes a new one; a phone write with the old one is refused
+  with a message naming `headwork dash --tailnet <name>`, which the page shows. A stable token is not part of this.
+- The worker guard `worker-dash-write` matches loopback write URLs only; a worker reaching the tailnet name would still
+  need the token, which it is kept from reading. This gap is accepted.
 
 What it adds and what stays open:
 
