@@ -1028,11 +1028,6 @@ file = \"S:/x/backlog.md\"
     #[test]
     fn a_shared_and_machine_pair_yields_a_valid_config() {
         let shared = r#"
-[models]
-default = "sonnet"
-allowed = ["haiku", "sonnet", "opus", "fable"]
-fable_needs_user = true
-
 [watch]
 disk_warn_gb = 15
 disk_stop_gb = 5
@@ -1051,7 +1046,7 @@ deliver = "scripts/ship.sh"
         let machine = r#"
 [machine]
 host = "wmux"
-rules_dir = "~/.headwork/rules"
+backup_dir = "~/.headwork/backups"
 
 [watch]
 roots = ["S:/Code"]

@@ -117,15 +117,15 @@ its summary. Run once, it resumes at every logon:
 schtasks /Create /SC ONLOGON /DELAY 0001:00 /RU "%USERNAME%" /TN "headwork resume" /TR "\"<path to headwork.exe>\" resume --logon --wait 180" /F
 ```
 
-`resume --logon` acts only when a park is left unresumed, a task is parked or interrupted (crash-interrupted ones follow `machine.resume_after_crash`) or an orchestrator needs to come back: with nothing parked, or after a
+`resume --logon` acts only when a park is left unresumed, a task is parked or interrupted (crash-interrupted ones are left to the orchestrator, which asks) or an orchestrator needs to come back: with nothing parked, or after a
 resume has run, it exits at once without waiting for the host, so the task is safe at every logon and safe to run twice. Closed
 and cancelled tasks are never parked, so it never brings them back.
 
-`--logon` leaves sessions a crash interrupted to `machine.resume_after_crash`; by hand they are resumed too.
+`--logon` leaves sessions a crash interrupted to the orchestrator; by hand they are resumed too.
 
 Night resume: while night is active and the machine mode is normal (checked again before each task, so a park stops it), the tick resumes an
 `interrupted` task whose newest interrupt came from `process-lost`, not from a session the user ended, 10 minutes after it became
-interrupted and at most once per 12 h (event `night-resume`). `machine.resume_after_crash = "never"` stops it. `always` and `ask` both
+interrupted and at most once per 12 h (event `night-resume`). The retired `machine.resume_after_crash` no longer changes it: it always
 allow it: `ask` does not stop the night resume, because the user asked for unattended overnight recovery and nobody is there to answer
 at night. A task with no free room (no slot, full overflow, project or part cap, busy main-only kind) is left silently and tried on a
 later tick. Launch retry: a task that failed at its first start on a host timeout is requeued once, 60 s to 1 h later

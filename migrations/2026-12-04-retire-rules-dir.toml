@@ -1,0 +1,14 @@
+id = "2026-12-04-retire-rules-dir"
+title = "Retire machine.rules_dir; the rules folder is always ~/.headwork/rules"
+since = "2026-12-04"
+requires = ["headwork"]
+why = """The rules come from the binary and from the store (rule_add). ~/.headwork/rules only holds the files a person \
+edits on purpose, and headwork no longer reads a folder named by machine.rules_dir. Old frozen copies of the built-in \
+role files in that folder would shadow a rules change, so this step backs the whole folder up to \
+~/.headwork/rules.bak-<date>, then removes the role files that equal an older built-in and names the hand-edited ones \
+it keeps. machine.remote_control, machine.resume_after_crash, [models] and project models are retired too: they \
+are ignored with one warning and need no step."""
+
+[[step]]
+kind = "agent"
+run = "bash scripts/retire-rules-dir.sh"

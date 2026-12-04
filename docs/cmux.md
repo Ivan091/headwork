@@ -1,7 +1,7 @@
 # cmux, the macOS terminal host
 
 `crates/adapters/src/host/cmux.rs` drives [cmux](https://github.com/manaflow-ai/cmux) (checked against 0.65.2, build
-113, on macOS 26) through its command line. Choose it with `[machine] host = "cmux"`; `host_bin` overrides the
+113, on macOS 26) through its command line. It is the host on macOS without any key (`[machine] host = "cmux"` only overrides the OS pick); `host_bin` overrides the
 program, else `CMUX_BUNDLED_CLI_PATH` (set in cmux terminals), else
 `/Applications/cmux.app/Contents/Resources/bin/cmux`, else `cmux` on `PATH`.
 

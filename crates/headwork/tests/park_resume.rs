@@ -74,11 +74,11 @@ fn git_in(dir: &Path, args: &[&str]) {
     assert!(status.success(), "git {args:?}");
 }
 
-fn world(resume_after_crash: &str) -> World {
-    world_with(resume_after_crash, "")
+fn world() -> World {
+    world_with("")
 }
 
-fn world_with(resume_after_crash: &str, extra: &str) -> World {
+fn world_with(extra: &str) -> World {
     let dir = tempfile::tempdir().unwrap();
     let main = dir.path().join("demo");
     std::fs::create_dir(&main).unwrap();
@@ -90,7 +90,7 @@ fn world_with(resume_after_crash: &str, extra: &str) -> World {
     git_in(&main, &["commit", "-q", "-m", "init"]);
     let main_text = main.display().to_string().replace('\\', "/");
     let text = format!(
-        "[machine]\nhost = \"wmux\"\nresume_after_crash = \"{resume_after_crash}\"\n\n[project.demo]\nmain = \"{main_text}\"\n\
+        "[machine]\nhost = \"wmux\"\n\n[project.demo]\nmain = \"{main_text}\"\n\
          worktree_new = \"builtin\"\nworktree_remove = \"builtin\"\nworktree_path = \"{{main}}-{{slug}}\"\n\
          deliver = \"pr\"\nmerge = \"deliver\"\n\n[watch]\nexit_grace_s = 1\n{extra}"
     );
@@ -337,7 +337,7 @@ fn helper_sleeper() {
     reason = "one scenario from spawn to resume reads best in one piece"
 )]
 fn spawn_park_resume_round_trip() {
-    let mut w = world("ask");
+    let mut w = world();
     let (sand, sand_session, sand_pid) = w.working("sand");
     let (mist, mist_session, mist_pid) = w.working("mist");
     std::fs::write(
@@ -651,7 +651,7 @@ fn spawn_park_resume_round_trip() {
 
 #[test]
 fn the_deadline_forces_a_mechanical_recap_and_a_job_left_running_is_reported() {
-    let mut w = world("ask");
+    let mut w = world();
     let (sand, session, _) = w.working("sand");
     let checkpoint = w.dir.path().join("checkpoint.json");
     std::fs::write(&checkpoint, "{}").unwrap();
@@ -706,7 +706,7 @@ fn the_deadline_forces_a_mechanical_recap_and_a_job_left_running_is_reported() {
 
 #[test]
 fn a_crash_resumes_by_hand_but_waits_for_the_root_at_logon() {
-    let mut w = world("ask");
+    let mut w = world();
     let (sand, session, pid) = w.working("sand");
     w.store
         .transition(
@@ -805,7 +805,7 @@ fn panes_of(w: &World) -> Vec<String> {
 
 #[test]
 fn resume_refuses_while_a_park_runs() {
-    let mut w = world("ask");
+    let mut w = world();
     w.working("sand");
     w.store
         .set_machine_mode(MachineMode::Parking, Actor::User)
@@ -916,7 +916,7 @@ impl World {
 
 #[test]
 fn park_asks_the_root_for_a_recap_closes_it_last_and_resume_brings_exactly_one_back() {
-    let mut w = world("ask");
+    let mut w = world();
     let (sand, sand_session, _) = w.working("sand");
     let (orchestrator, root_pid, root_dir) = w.orchestrator();
     let surface = w.seen_in("Workspace 1", &orchestrator);
@@ -1004,7 +1004,7 @@ fn park_asks_the_root_for_a_recap_closes_it_last_and_resume_brings_exactly_one_b
 
 #[test]
 fn an_orchestrator_whose_transcript_is_gone_starts_fresh_and_a_running_one_is_left_alone() {
-    let mut w = world("never");
+    let mut w = world();
     let (orchestrator, root_pid, _) = w.orchestrator();
     let env = env!(w);
     let report = park(&mut w.store, &env, keeping(200)).unwrap();
@@ -1066,7 +1066,7 @@ fn an_orchestrator_whose_transcript_is_gone_starts_fresh_and_a_running_one_is_le
     .unwrap();
     assert!(
         matches!(report.orchestrator, Some(TaskOutcome::Fresh { .. })),
-        "a crashed orchestrator comes back at logon even with resume_after_crash = never: {report:?}"
+        "a crashed orchestrator comes back at logon: {report:?}"
     );
     let line = panes_of(&w)
         .into_iter()
@@ -1108,7 +1108,7 @@ impl World {
 
 #[test]
 fn park_takes_the_recap_the_orchestrator_wrote_in_the_turn_that_started_it() {
-    let mut w = world("ask");
+    let mut w = world();
     let (orchestrator, _, _) = w.orchestrator();
     let surface = w.seen_in("Workspace 1", &orchestrator);
     w.prompted(&orchestrator);
@@ -1146,7 +1146,7 @@ fn park_takes_the_recap_the_orchestrator_wrote_in_the_turn_that_started_it() {
 
 #[test]
 fn a_recap_from_before_the_orchestrators_latest_turn_does_not_count_and_it_is_asked() {
-    let mut w = world("ask");
+    let mut w = world();
     let (orchestrator, _, _) = w.orchestrator();
     let surface = w.seen_in("Workspace 1", &orchestrator);
     w.orchestrator_recap(&orchestrator, "an old recap");
@@ -1205,7 +1205,7 @@ impl World {
 #[test]
 fn park_records_an_orchestrator_running_outside_headwork_and_resume_brings_it_back_under_headwork()
 {
-    let mut w = world("ask");
+    let mut w = world();
     let (_, sand_session, _) = w.working("sand");
     let (orchestrator, surface) = w.unmanaged_orchestrator();
     let env = env!(w);
@@ -1298,7 +1298,7 @@ fn park_records_an_orchestrator_running_outside_headwork_and_resume_brings_it_ba
 
 #[test]
 fn a_resume_without_a_park_brings_an_orchestrator_the_host_restored_back_under_headwork() {
-    let mut w = world("never");
+    let mut w = world();
     let (orchestrator, surface) = w.unmanaged_orchestrator();
     let other = w.seen_in("Workspace 2", "someone-else");
     let claude_dir = claude_dir_with(&w, &[&orchestrator]);
@@ -1359,7 +1359,7 @@ fn workspace_of(w: &World, task: &Task) -> String {
 
 #[test]
 fn resume_brings_each_lead_back_before_its_parts_and_the_parts_become_tabs_again() {
-    let mut w = world_with("ask", LEADS);
+    let mut w = world_with(LEADS);
     let (lead, lead_session, lead_pid) = w.working("plan");
     let (review, review_session, review_pid) = w.part(&lead, "review");
     let (render, render_session, render_pid) = w.part(&lead, "render");
@@ -1416,7 +1416,7 @@ fn resume_brings_each_lead_back_before_its_parts_and_the_parts_become_tabs_again
 
 #[test]
 fn a_part_whose_lead_does_not_come_back_waits_for_it() {
-    let mut w = world_with("ask", LEADS);
+    let mut w = world_with(LEADS);
     let (lead, lead_session, lead_pid) = w.working("plan");
     let (review, review_session, review_pid) = w.part(&lead, "review");
     w.crash(&review, review_pid);
@@ -1541,7 +1541,7 @@ fn the_last_top_level_mode_of_a_transcript_counts() {
 
 #[test]
 fn a_resumed_worker_starts_in_the_mode_its_transcript_last_records() {
-    let mut w = world("ask");
+    let mut w = world();
     let (sand, session, pid) = w.working("sand");
     w.crash(&sand, pid);
     assert_eq!(
@@ -1581,7 +1581,7 @@ fn a_resumed_worker_starts_in_the_mode_its_transcript_last_records() {
 
 #[test]
 fn a_worker_whose_transcript_is_gone_comes_back_in_the_mode_its_hooks_reported() {
-    let mut w = world("ask");
+    let mut w = world();
     let (sand, session, pid) = w.working("sand");
     w.store
         .set_session_mode(&session, PermissionMode::AcceptEdits, Actor::Hook)
@@ -1615,7 +1615,7 @@ fn a_worker_whose_transcript_is_gone_comes_back_in_the_mode_its_hooks_reported()
 
 #[test]
 fn an_orchestrator_comes_back_in_the_mode_its_transcript_last_records() {
-    let mut w = world("never");
+    let mut w = world();
     let (orchestrator, _) = w.unmanaged_orchestrator();
     let claude_dir = claude_dir_with(&w, &[&orchestrator]);
     transcript(
@@ -1653,7 +1653,7 @@ fn an_orchestrator_comes_back_in_the_mode_its_transcript_last_records() {
 
 #[test]
 fn an_orchestrator_whose_transcript_is_gone_comes_back_in_the_mode_its_hooks_reported() {
-    let mut w = world("never");
+    let mut w = world();
     let (orchestrator, _) = w.unmanaged_orchestrator();
     w.store
         .set_session_mode(&orchestrator, PermissionMode::Auto, Actor::Hook)
@@ -1708,7 +1708,7 @@ fn record_reused(store: &mut Store, session: &str, launcher: u32, claude: u32) {
 
 #[test]
 fn park_leaves_a_program_that_took_a_sessions_pid_over_alone() {
-    let mut w = world("ask");
+    let mut w = world();
     let (sand, session, pid) = w.working("sand");
     record_reused(&mut w.store, &session, pid, pid);
     let env = env!(w);
@@ -1786,7 +1786,7 @@ fn resume_by_hand(w: &mut World, sessions: &[&str]) {
 
 #[test]
 fn a_resume_keeps_a_handoff_a_park_wrote() {
-    let mut w = world("ask");
+    let mut w = world();
     let (sand, session, _) = w.working("sand");
     let env = env!(w);
     park(&mut w.store, &env, quick(200)).unwrap();
@@ -1798,7 +1798,7 @@ fn a_resume_keeps_a_handoff_a_park_wrote() {
 
 #[test]
 fn a_resume_builds_a_missing_handoff_from_the_sessions_own_recap_and_the_facts() {
-    let mut w = world("ask");
+    let mut w = world();
     let (sand, session, _) = w.working("sand");
     let env = env!(w);
     park(&mut w.store, &env, quick(200)).unwrap();
@@ -1824,7 +1824,7 @@ fn a_resume_builds_a_missing_handoff_from_the_sessions_own_recap_and_the_facts()
 
 #[test]
 fn after_a_crash_the_handoff_holds_the_session_recap_even_when_an_interrupted_one_is_newer() {
-    let mut w = world("ask");
+    let mut w = world();
     let (sand, session, pid) = w.working("sand");
     add_recap(
         &mut w,
@@ -1851,7 +1851,7 @@ fn after_a_crash_the_handoff_holds_the_session_recap_even_when_an_interrupted_on
 
 #[test]
 fn the_mechanical_recap_lists_prs_parts_and_jobs_and_leaves_tool_events_out_of_the_log() {
-    let mut w = world_with("ask", LEADS);
+    let mut w = world_with(LEADS);
     let (lead, session, _) = w.working("lead");
     let (part, _, _) = w.part(&lead, "p");
     w.store
@@ -1931,7 +1931,7 @@ fn the_mechanical_recap_lists_prs_parts_and_jobs_and_leaves_tool_events_out_of_t
 
 #[test]
 fn the_orchestrators_mechanical_recap_says_none_for_an_empty_board_and_lists_each_section() {
-    let mut w = world("ask");
+    let mut w = world();
     let empty = orchestrator_mechanical(&w.store, "r").unwrap();
     assert!(empty.contains("## Tasks\n\nnone\n"), "{empty}");
     assert!(
@@ -2000,7 +2000,7 @@ fn the_orchestrators_mechanical_recap_says_none_for_an_empty_board_and_lists_eac
 
 #[test]
 fn fresh_prompts_tell_the_session_to_ask_its_open_question_again() {
-    let mut w = world("ask");
+    let mut w = world();
     let task = plain_task(&mut w, "sand");
     for crash in [false, true] {
         let prompt = first_prompt(&w.home, &task, StartMode::Fresh { crash });
@@ -2053,7 +2053,7 @@ fn fresh_prompts_tell_the_session_to_ask_its_open_question_again() {
 
 #[test]
 fn an_orchestrator_resume_ends_the_old_session_and_the_new_one_starts_in_its_mode() {
-    let mut w = world("never");
+    let mut w = world();
     let (old, _) = w.unmanaged_orchestrator();
     w.store
         .set_session_mode(&old, PermissionMode::Plan, Actor::Hook)
@@ -2091,7 +2091,7 @@ fn a_gated_job_takes_a_free_slot_for_its_pid_and_reads_as_waiting_while_its_wait
     use headwork::ops::jobs::{claim_gate, statuses};
     use headwork_core::gate::{GateClass, Owner};
 
-    let mut w = world("ask");
+    let mut w = world();
     let slots = w.dir.path().join("slots");
     w.config.gates.dir = Some(slots.display().to_string().replace('\\', "/"));
     let (sand, session, _) = w.working("sand");
@@ -2144,7 +2144,7 @@ fn a_job_over_a_full_gate_gets_a_warning() {
     use headwork::ops::jobs::claim_gate;
     use headwork_core::gate::GateClass;
 
-    let mut w = world("ask");
+    let mut w = world();
     let slots = w.dir.path().join("slots");
     w.config.gates.dir = Some(slots.display().to_string().replace('\\', "/"));
     let (sand, session, _) = w.working("sand");
@@ -2169,7 +2169,7 @@ fn the_board_line_and_status_show_gate_holders_and_waiting_tasks() {
     use headwork::ops::status::status_waiting;
     use headwork_core::gate::{GateClass, Owner};
 
-    let mut w = world_with("ask", LEADS);
+    let mut w = world_with(LEADS);
     let slots = w.dir.path().join("slots");
     w.config.gates.dir = Some(slots.display().to_string().replace('\\', "/"));
     assert_eq!(
@@ -2246,7 +2246,7 @@ fn a_gated_job_whose_pid_already_waits_takes_no_slot() {
     use headwork::ops::jobs::claim_gate;
     use headwork_core::gate::{GateClass, Owner};
 
-    let mut w = world("ask");
+    let mut w = world();
     let slots = w.dir.path().join("slots");
     w.config.gates.dir = Some(slots.display().to_string().replace('\\', "/"));
     let (sand, session, _) = w.working("sand");
@@ -2296,7 +2296,7 @@ fn detached_argv(w: &World) -> Vec<String> {
 
 #[test]
 fn a_park_running_under_the_orchestrator_hands_its_close_to_a_detached_closer() {
-    let mut w = world("ask");
+    let mut w = world();
     let own = std::process::id();
     let (orchestrator, _) = w.orchestrator_as(own);
     let surface = w.seen_in("Workspace 1", &orchestrator);
@@ -2342,7 +2342,7 @@ fn a_park_running_under_the_orchestrator_hands_its_close_to_a_detached_closer() 
 
 #[test]
 fn a_closer_that_does_not_start_is_reported_and_the_orchestrator_is_left() {
-    let mut w = world("ask");
+    let mut w = world();
     let (orchestrator, _) = w.orchestrator_as(std::process::id());
     let env = env!(w);
     let report = park(&mut w.store, &env, quick(200)).unwrap();
@@ -2365,7 +2365,7 @@ fn a_closer_that_does_not_start_is_reported_and_the_orchestrator_is_left() {
 
 #[test]
 fn the_closer_waits_for_the_park_to_exit_before_it_closes_the_orchestrator() {
-    let mut w = world("ask");
+    let mut w = world();
     let (orchestrator, root_pid, _) = w.orchestrator();
     let surface = w.seen_in("Workspace 1", &orchestrator);
     let park_pid = w.sleeper();
@@ -2418,7 +2418,7 @@ impl World {
 
 #[test]
 fn park_climbs_the_exit_ladder_for_every_worker_in_one_pass_before_it_closes_their_panes() {
-    let mut w = world("ask");
+    let mut w = world();
     w.config.watch.exit_grace_s = 3;
     let (sand, sand_session, sand_pid) = w.working("sand");
     let (mist, mist_session, mist_pid) = w.working("mist");
@@ -2531,7 +2531,7 @@ fn resume_restored(w: &mut World, orchestrator: &str) {
 
 #[test]
 fn a_restored_pane_whose_session_leaves_on_exit_is_closed_after_one_step() {
-    let mut w = world("never");
+    let mut w = world();
     let (orchestrator, surface) = w.unmanaged_orchestrator();
     w.host
         .leave_on_exit(&headwork_adapters::host::SurfaceId(surface.clone()));
@@ -2553,7 +2553,7 @@ fn a_restored_pane_whose_session_leaves_on_exit_is_closed_after_one_step() {
 
 #[test]
 fn a_restored_pane_whose_host_stops_answering_gets_the_whole_ladder_then_closes() {
-    let mut w = world("never");
+    let mut w = world();
     let (orchestrator, surface) = w.unmanaged_orchestrator();
     w.host.fail_states_once_typed();
     resume_restored(&mut w, &orchestrator);
@@ -2598,7 +2598,7 @@ fn the_kanban_board_rolls_a_lead_with_an_asking_part_into_needs_you_and_shows_it
     use headwork_core::gate::GateClass;
     use headwork_core::kanban::Options;
 
-    let mut w = world_with("ask", LEADS);
+    let mut w = world_with(LEADS);
     let (lead, _, _) = w.working("plan");
     let (part, part_session, _) = w.part(&lead, "render");
     w.store
@@ -2653,7 +2653,7 @@ fn the_kanban_board_marks_a_lead_whose_task_or_part_holds_a_batched_review_ask()
     use headwork::ops::kanban::kanban;
     use headwork_core::kanban::Options;
 
-    let mut w = world_with("ask", LEADS);
+    let mut w = world_with(LEADS);
     let (lead, session, _) = w.working("plan");
     let (part, part_session, _) = w.part(&lead, "render");
     let (plain, plain_session, _) = w.working("plain");
@@ -2729,7 +2729,7 @@ fn the_kanban_board_joins_an_item_to_its_linked_lead_by_task_id() {
     use headwork_core::kanban::Options;
     use headwork_store::BacklogMove;
 
-    let mut w = world_with("ask", LEADS);
+    let mut w = world_with(LEADS);
     let (lead, _, _) = w.working("plan");
     let (other, _, _) = w.working("other");
     let draft = BacklogDraft {
@@ -2880,7 +2880,7 @@ fn the_kanban_epic_lane_sums_the_tokens_of_its_children_tasks() {
     use headwork_core::kanban::{Options, epic_lane_key};
     use headwork_store::ItemShape;
 
-    let mut w = world("never");
+    let mut w = world();
     let epic = w
         .store
         .add_backlog_item_shaped(
@@ -3007,7 +3007,7 @@ fn event_data(w: &World, kind: &str) -> Vec<serde_json::Value> {
 
 #[test]
 fn a_lost_item_with_a_brief_is_respawned_once_with_the_old_handoff() {
-    let mut w = world("ask");
+    let mut w = world();
     let item = backlog_item(&mut w, "Sand the floor", Some("Goal: sand the floor."));
     let (sand, session, _) = w.working("sand");
     link_item(&mut w, item, &sand);
@@ -3053,7 +3053,7 @@ fn a_lost_item_with_a_brief_is_respawned_once_with_the_old_handoff() {
 #[test]
 fn a_respawn_keeps_the_old_task_s_model_over_the_flag_table_s() {
     use headwork_store::{BacklogEdit, ItemPlan};
-    let mut w = world("ask");
+    let mut w = world();
     let item = backlog_item(&mut w, "Sand the floor", Some("Goal: sand the floor."));
     w.store
         .edit_backlog_item_for(
@@ -3095,7 +3095,7 @@ fn a_respawn_keeps_the_old_task_s_model_over_the_flag_table_s() {
 fn an_item_whose_lost_task_was_its_analyzer_stays_blocked_and_is_listed_to_re_analyze() {
     use headwork_core::backlog::{BacklogActor, Target};
     use headwork_store::BacklogMove;
-    let mut w = world("ask");
+    let mut w = world();
     let item = backlog_item(&mut w, "Weigh the idea", Some("Goal: weigh the idea."));
     let (analyzer, session, _) = w.working("idea");
     w.store
@@ -3129,7 +3129,7 @@ fn an_item_whose_lost_task_was_its_analyzer_stays_blocked_and_is_listed_to_re_an
 
 #[test]
 fn a_plain_item_without_a_brief_stays_blocked_and_is_listed_as_needing_a_respawn() {
-    let mut w = world("ask");
+    let mut w = world();
     let item = backlog_item(&mut w, "Paint the wall", None);
     let (task, session, _) = w.working("paint");
     link_item(&mut w, item, &task);
@@ -3155,7 +3155,7 @@ fn a_plain_item_without_a_brief_stays_blocked_and_is_listed_as_needing_a_respawn
 
 #[test]
 fn an_item_already_respawned_once_is_listed_as_spent_and_not_respawned_again() {
-    let mut w = world("ask");
+    let mut w = world();
     let item = backlog_item(&mut w, "Plane the door", Some("Goal: plane."));
     let (task, session, _) = w.working("plane");
     link_item(&mut w, item, &task);
@@ -3178,7 +3178,7 @@ fn an_item_already_respawned_once_is_listed_as_spent_and_not_respawned_again() {
 fn a_parked_task_whose_item_ended_while_parked_is_dropped_not_restored() {
     use headwork_core::backlog::{BacklogActor, Target};
     use headwork_store::BacklogMove;
-    let mut w = world("ask");
+    let mut w = world();
     let item = backlog_item(&mut w, "Wax the car", None);
     let (task, session, _) = w.working("wax");
     link_item(&mut w, item, &task);
@@ -3219,7 +3219,7 @@ fn a_parked_task_whose_item_ended_while_parked_is_dropped_not_restored() {
 
 #[test]
 fn an_item_whose_task_comes_back_is_listed_as_back_in_progress() {
-    let mut w = world("ask");
+    let mut w = world();
     let item = backlog_item(&mut w, "Oil the hinge", None);
     let (task, session, _) = w.working("oil");
     link_item(&mut w, item, &task);
@@ -3242,7 +3242,7 @@ fn an_item_whose_task_comes_back_is_listed_as_back_in_progress() {
 
 #[test]
 fn the_park_notice_and_the_mechanical_recap_name_the_items_in_progress_and_their_tasks() {
-    let mut w = world("ask");
+    let mut w = world();
     let item = backlog_item(&mut w, "Buff the\nbrass", None);
     let (task, _, _) = w.working("buff");
     link_item(&mut w, item, &task);
@@ -3259,7 +3259,7 @@ fn the_park_notice_and_the_mechanical_recap_name_the_items_in_progress_and_their
     let recap = orchestrator_mechanical(&w.store, "test").unwrap();
     assert!(recap.contains("## Backlog in progress"), "{recap}");
     assert!(recap.contains("task demo-buff"), "{recap}");
-    let other = world("ask");
+    let other = world();
     assert_eq!(
         headwork::ops::park::orchestrator_park_prompt(&other.store),
         headwork::ops::park::ORCHESTRATOR_PARK_PROMPT
@@ -3270,7 +3270,7 @@ fn the_park_notice_and_the_mechanical_recap_name_the_items_in_progress_and_their
 fn a_child_whose_dependency_finished_during_the_park_is_started_by_the_runner_at_resume() {
     use headwork_core::backlog::{BacklogActor, ItemKind, Target};
     use headwork_store::{BacklogMove, ItemPlan, ItemShape};
-    let mut w = world_with("ask", "\n[epics]\nintegration = false\nmax_parallel = 2\n");
+    let mut w = world_with("\n[epics]\nintegration = false\nmax_parallel = 2\n");
     let epic = w
         .store
         .add_backlog_item_shaped(
@@ -3455,7 +3455,7 @@ fn event_ids(w: &World, kind: &str, item: i64, to: &str) -> Vec<i64> {
 fn a_respawn_refused_before_any_task_exists_is_listed_as_failed_and_counts_nothing() {
     use headwork_core::backlog::BacklogActor;
     use headwork_store::{ItemPlan, ItemShape};
-    let mut w = world("ask");
+    let mut w = world();
     let item = w
         .store
         .add_backlog_item_shaped(
@@ -3498,7 +3498,7 @@ fn a_respawn_refused_before_any_task_exists_is_listed_as_failed_and_counts_nothi
 
 #[test]
 fn a_respawn_whose_task_fails_to_start_is_counted_and_not_respawned_again() {
-    let mut w = world("ask");
+    let mut w = world();
     let item = backlog_item(&mut w, "Tar the roof", Some("Goal: tar."));
     let (task, session, _) = w.working("tar");
     link_item(&mut w, item, &task);
@@ -3538,7 +3538,7 @@ fn a_respawn_whose_task_fails_to_start_is_counted_and_not_respawned_again() {
 
 #[test]
 fn a_lost_epic_child_is_respawned_once_under_the_runners_name_and_linked() {
-    let mut w = world("ask");
+    let mut w = world();
     let epic = epic_in_progress(&mut w, "Fence epic");
     let child = epic_child(&mut w, epic, "Kid board");
     let (task, session, _) = w.working("kid");
@@ -3564,7 +3564,7 @@ fn a_lost_epic_child_is_respawned_once_under_the_runners_name_and_linked() {
 fn an_item_linked_to_a_task_that_is_over_is_blocked_then_respawned_and_an_unlinked_one_is_left() {
     use headwork_core::backlog::{BacklogActor, Target};
     use headwork_store::BacklogMove;
-    let mut w = world("ask");
+    let mut w = world();
     let item = backlog_item(&mut w, "Grout the tiles", Some("Goal: grout."));
     let over = failed_task(&mut w, "grout");
     link_item(&mut w, item, &over);
@@ -3592,7 +3592,7 @@ fn an_item_linked_to_a_task_that_is_over_is_blocked_then_respawned_and_an_unlink
 
 #[test]
 fn a_child_the_epic_runner_already_re_planned_is_not_respawned_and_is_listed_as_re_planned() {
-    let mut w = world("ask");
+    let mut w = world();
     let epic = epic_in_progress(&mut w, "Roof epic");
     let child = epic_child(&mut w, epic, "Shingle row");
     let replan = epic_child(&mut w, epic, "Re-plan the roof");
@@ -3638,7 +3638,7 @@ fn a_child_the_epic_runner_already_re_planned_is_not_respawned_and_is_listed_as_
 
 #[test]
 fn a_resume_that_found_the_machine_already_resuming_still_respawns_an_item_lost_during_the_park() {
-    let mut w = world("ask");
+    let mut w = world();
     let item = backlog_item(&mut w, "Hang the door", Some("Goal: hang."));
     let (task, session, _) = w.working("hang");
     link_item(&mut w, item, &task);
@@ -3655,7 +3655,7 @@ fn a_resume_that_found_the_machine_already_resuming_still_respawns_an_item_lost_
 
 #[test]
 fn an_item_whose_task_was_dropped_while_parked_is_not_respawned_and_is_listed_so() {
-    let mut w = world("ask");
+    let mut w = world();
     let item = backlog_item(&mut w, "Sweep the yard", Some("Goal: sweep."));
     let (task, session, _) = w.working("sweep");
     link_item(&mut w, item, &task);
@@ -3682,7 +3682,7 @@ fn an_item_whose_task_was_dropped_while_parked_is_not_respawned_and_is_listed_so
 
 #[test]
 fn a_spawn_that_fails_after_its_task_row_exists_is_undone_counted_and_listed_as_failed() {
-    let mut w = world("ask");
+    let mut w = world();
     let item = backlog_item(&mut w, "Nail the board", Some("Goal: nail."));
     let (task, session, _) = w.working("nail");
     link_item(&mut w, item, &task);
@@ -3710,7 +3710,7 @@ fn a_spawn_that_fails_after_its_task_row_exists_is_undone_counted_and_listed_as_
 #[test]
 fn an_item_whose_task_was_dropped_and_closed_while_parked_is_not_respawned_either() {
     use headwork_core::lifecycle::{CleanupFacts, WorktreeEnd};
-    let mut w = world("ask");
+    let mut w = world();
     let item = backlog_item(&mut w, "Rake the leaves", Some("Goal: rake."));
     let (task, session, _) = w.working("rake");
     link_item(&mut w, item, &task);
@@ -3749,7 +3749,7 @@ fn an_item_whose_task_was_dropped_and_closed_while_parked_is_not_respawned_eithe
 
 #[test]
 fn a_logon_resume_with_nothing_parked_does_nothing_and_a_second_one_too() {
-    let mut w = world("never");
+    let mut w = world();
     let env = env!(w);
     let opts = ResumeOptions {
         logon: true,
@@ -3781,7 +3781,7 @@ fn a_logon_resume_with_nothing_parked_does_nothing_and_a_second_one_too() {
 
 #[test]
 fn a_park_with_no_tasks_is_resumed_once_at_logon_and_the_second_logon_does_nothing() {
-    let mut w = world("never");
+    let mut w = world();
     let env = env!(w);
     park(&mut w.store, &env, quick(1_000)).unwrap();
     let opts = ResumeOptions {
@@ -3813,7 +3813,7 @@ fn a_park_with_no_tasks_is_resumed_once_at_logon_and_the_second_logon_does_nothi
 
 #[test]
 fn a_logon_resume_brings_a_parked_task_back_once() {
-    let mut w = world("never");
+    let mut w = world();
     let (sand, sand_session, _pid) = w.working("sand");
     w.store
         .add_recap(
@@ -3867,7 +3867,7 @@ fn logon_options(w: &World, sessions: &[&str]) -> ResumeOptions {
 
 #[test]
 fn a_logon_resume_acts_on_an_unresumed_park_even_when_the_machine_mode_is_normal() {
-    let mut w = world("never");
+    let mut w = world();
     let env = env!(w);
     park(&mut w.store, &env, quick(1_000)).unwrap();
     w.store
@@ -3892,7 +3892,7 @@ fn a_logon_resume_acts_on_an_unresumed_park_even_when_the_machine_mode_is_normal
 
 #[test]
 fn a_logon_resume_acts_on_an_interrupted_task_with_no_park_and_a_normal_machine() {
-    let mut w = world("never");
+    let mut w = world();
     let (sand, session, pid) = w.working("sand");
     w.store
         .transition(
@@ -3920,7 +3920,7 @@ fn a_logon_resume_acts_on_an_interrupted_task_with_no_park_and_a_normal_machine(
 
 #[test]
 fn a_logon_resume_acts_on_a_crashed_orchestrator_with_no_park_and_a_normal_machine() {
-    let mut w = world("never");
+    let mut w = world();
     let (orchestrator, root_pid, _) = w.orchestrator();
     assert!(headwork_adapters::proc::kill_tree(root_pid).unwrap());
     assert!(w.store.current_park().unwrap().is_none());
@@ -3939,7 +3939,7 @@ fn a_logon_resume_acts_on_a_crashed_orchestrator_with_no_park_and_a_normal_machi
 
 #[test]
 fn a_logon_resume_acts_when_the_machine_is_parked_even_with_no_park_row_and_no_tasks() {
-    let mut w = world("never");
+    let mut w = world();
     w.store
         .set_machine_mode(MachineMode::Parked, Actor::User)
         .unwrap();
@@ -4018,7 +4018,7 @@ const fn restart_options() -> headwork::ops::restart::RestartOptions {
 
 #[test]
 fn restart_parks_ends_the_daemons_names_holders_starts_the_tick_and_resumes() {
-    let mut w = world("ask");
+    let mut w = world();
     let (sand, _, _) = w.working("sand");
     let folder = w.dir.path().join("demo-sand");
     let processes = FakeProcesses {
@@ -4075,7 +4075,7 @@ fn restart_parks_ends_the_daemons_names_holders_starts_the_tick_and_resumes() {
 
 #[test]
 fn restart_stops_before_ending_anything_when_the_park_is_not_safe() {
-    let mut w = world("ask");
+    let mut w = world();
     let (sand, session, _) = w.working("sand");
     let publish_pid = w.sleeper();
     let env = env!(w);
@@ -4117,7 +4117,7 @@ fn restart_stops_before_ending_anything_when_the_park_is_not_safe() {
 
 #[test]
 fn the_detached_restart_has_no_surface_variables_and_runs_here() {
-    let w = world("ask");
+    let w = world();
     let env = env!(w);
     let command = headwork::ops::restart::detached_command(&env, &restart_options());
     let args: Vec<String> = command
@@ -4138,7 +4138,7 @@ fn the_detached_restart_has_no_surface_variables_and_runs_here() {
 
 #[test]
 fn a_restart_detaches_from_a_pane_but_runs_inline_elsewhere() {
-    let w = world("ask");
+    let w = world();
     let env = env!(w);
     assert!(
         headwork::ops::restart::would_end_itself(&w.store, &env, true).unwrap(),
@@ -4152,7 +4152,7 @@ fn a_restart_detaches_from_a_pane_but_runs_inline_elsewhere() {
 
 #[test]
 fn a_detached_restart_appends_to_the_log_and_records_the_event() {
-    let w = world("ask");
+    let w = world();
     let exe = std::env::current_exe().unwrap();
     let log = w.home.root().join("restart.log");
     std::fs::write(&log, "earlier run\n").unwrap();

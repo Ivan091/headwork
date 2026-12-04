@@ -1,16 +1,9 @@
 [machine]
 host = "wmux"
-remote_control = true
 push = "claude"
-rules_dir = "~/.headwork/rules"
 
 [watch]
 roots = ["~/.claude/projects", "{temp}", "S:/Code"]
-
-[models]
-default = "sonnet"
-allowed = ["haiku", "sonnet", "opus", "fable"]
-fable_needs_user = true
 
 [project.me-sim]
 main = "S:/Code/me-sim/me-sim"
@@ -53,7 +46,5 @@ worktree_path = "~/work/service-wt/{slug}"
 deliver = "pr"
 merge = "human"
 allowed_repos = ["acme/service"]
-remote_control = false
 push = "none"
-models.allowed = ["haiku", "sonnet", "opus"]
 review = { send_file = false }

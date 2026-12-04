@@ -88,10 +88,6 @@ fn work_repository_is_narrower() {
     assert_eq!(work.deliver, Delivery::Pr, "global PR flow");
     assert_eq!(work.merge, MergePolicy::Human, "human merge");
     assert_eq!(work.push, Some(PushMode::None), "no push");
-    assert!(
-        !config.allowed_models(work).contains(&Model::Fable),
-        "no Fable at work"
-    );
 }
 
 #[test]
@@ -302,40 +298,6 @@ fn bad_project_names_are_refused() {
     assert!(
         matches!(Config::parse(&text, "name"), Err(ConfigError::Parse { .. })),
         "uppercase project name"
-    );
-}
-
-#[test]
-fn project_may_not_widen_models() {
-    let text = fixture("config.toml").replace(
-        "allowed = [\"haiku\", \"sonnet\", \"opus\", \"fable\"]",
-        "allowed = [\"haiku\", \"sonnet\", \"opus\"]",
-    );
-    let text = text.replace(
-        "models.allowed = [\"haiku\", \"sonnet\", \"opus\"]",
-        "models.allowed = [\"fable\"]",
-    );
-    let error = Config::parse(&text, "widen").unwrap_err();
-    assert!(
-        matches!(
-            error,
-            ConfigError::ProjectWidensModels {
-                model: Model::Fable,
-                ..
-            }
-        ),
-        "project widens to Fable: {error}"
-    );
-}
-
-#[test]
-fn default_model_must_be_allowed() {
-    let text =
-        "[machine]\nhost = \"wmux\"\n[models]\ndefault = \"fable\"\nallowed = [\"sonnet\"]\n";
-    let error = Config::parse(text, "default").unwrap_err();
-    assert!(
-        matches!(error, ConfigError::DefaultModelNotAllowed(Model::Fable)),
-        "{error}"
     );
 }
 
@@ -609,7 +571,7 @@ fn extra_writable_paths_name_their_task_kinds() {
 }
 
 #[test]
-fn an_exploration_runs_opus_unless_the_config_says_otherwise() {
+fn an_exploration_runs_opus_and_other_kinds_sonnet() {
     let plain = Config::parse(
         "[machine]
 host = \"cmux\"
@@ -619,48 +581,64 @@ host = \"cmux\"
     .unwrap();
     assert_eq!(plain.models.for_kind("explore"), Model::Opus, "built-in");
     assert_eq!(plain.models.for_kind("task"), Model::Sonnet);
-    let text = "[machine]
-host = \"cmux\"
-[models.by_kind]
-explore = \"sonnet\"
-";
-    let config = Config::parse(text, "explore").unwrap();
-    assert_eq!(
-        config.models.for_kind("explore"),
-        Model::Sonnet,
-        "configured wins"
-    );
 }
 
 #[test]
-fn an_exploration_falls_back_to_the_default_when_opus_is_not_allowed() {
+fn the_machine_keys_that_are_gone_are_stripped_with_a_warning() {
     let text = "[machine]
 host = \"cmux\"
+remote_control = false
+rules_dir = \"~/rules\"
+resume_after_crash = \"never\"
 [models]
 default = \"haiku\"
-allowed = [\"haiku\", \"sonnet\"]
+allowed = [\"haiku\"]
+[project.demo]
+main = \"/x\"
+worktree_new = \"builtin\"
+worktree_remove = \"builtin\"
+worktree_path = \"/x-{slug}\"
+deliver = \"pr\"
+merge = \"human\"
+remote_control = true
+models.allowed = [\"haiku\"]
 ";
-    let config = Config::parse(text, "restricted").unwrap();
+    let mut paths = retired_paths(text);
+    paths.sort();
     assert_eq!(
-        config.models.for_kind("explore"),
-        Model::Haiku,
-        "Opus is not allowed"
+        paths,
+        [
+            "machine.remote_control",
+            "machine.resume_after_crash",
+            "machine.rules_dir",
+            "models",
+            "project.demo.models",
+            "project.demo.remote_control"
+        ],
+        "retired keys"
     );
-    let with_kind = format!(
-        "{text}[models.by_kind]
-explore = \"sonnet\"
-"
-    );
-    let config = Config::parse(&with_kind, "restricted").unwrap();
+    let config = Config::parse(text, "gone").unwrap();
     assert_eq!(
-        config.models.for_kind("explore"),
+        config.models.default,
         Model::Sonnet,
-        "configured wins"
+        "the model default is fixed"
     );
+    assert_eq!(config.models.allowed, Model::ALL, "every model is allowed");
 }
 
 #[test]
-fn the_parts_of_an_exploration_take_sonnet_only_when_it_is_allowed() {
+fn the_host_is_detected_when_the_config_names_none() {
+    let config = Config::parse(
+        "[machine]
+",
+        "detected",
+    )
+    .unwrap();
+    assert_eq!(config.machine.host, HostKind::detected(), "detected host");
+}
+
+#[test]
+fn the_parts_of_an_exploration_take_sonnet() {
     let plain = Config::parse(
         "[machine]
 host = \"cmux\"
@@ -673,34 +651,6 @@ host = \"cmux\"
         plain.models.for_part("task"),
         None,
         "other leads keep the default"
-    );
-    let text = "[machine]
-host = \"cmux\"
-[models]
-default = \"haiku\"
-allowed = [\"haiku\", \"opus\"]
-";
-    let restricted = Config::parse(text, "parts").unwrap();
-    assert_eq!(
-        restricted.models.for_part("explore"),
-        None,
-        "Sonnet is not allowed"
-    );
-}
-
-#[test]
-fn a_kind_takes_its_own_default_model() {
-    let text = "[machine]\nhost = \"cmux\"\n[models]\ndefault = \"sonnet\"\n[models.by_kind]\ncar-training = \"haiku\"\n";
-    let config = Config::parse(text, "kinds").unwrap();
-    assert_eq!(
-        config.models.for_kind("car-training"),
-        Model::Haiku,
-        "listed kind"
-    );
-    assert_eq!(
-        config.models.for_kind("task"),
-        Model::Sonnet,
-        "unlisted kind"
     );
 }
 

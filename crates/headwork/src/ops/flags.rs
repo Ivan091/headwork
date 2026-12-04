@@ -52,12 +52,7 @@ pub fn table_facts<'c>(
 ) -> TableFacts<'c> {
     TableFacts {
         models: &config.models,
-        allowed: config
-            .project(project)
-            .and_then(|project| project.models.as_ref())
-            .map_or(config.models.allowed.as_slice(), |models| {
-                models.allowed.as_slice()
-            }),
+        allowed: config.models.allowed.as_slice(),
         main_only: config
             .project(project)
             .is_some_and(|project| project.is_main_only(kind)),

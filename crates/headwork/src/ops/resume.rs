@@ -13,8 +13,8 @@
 //! A lead comes back before its parts (`docs/leads.md`, section 4), so its workspace is open again when each part
 //! becomes a tab in it, in the order the parts were made; a part whose lead did not come back waits for it.
 //!
-//! Resume is run by hand, or by whatever the user schedules at logon (`--logon`, which honours
-//! `machine.resume_after_crash`); headwork installs nothing itself.
+//! Resume is run by hand, or by whatever the user schedules at logon (`--logon`, which leaves a crashed
+//! session to the orchestrator's question); headwork installs nothing itself.
 
 use headwork_adapters::git::GitHost;
 use std::fmt::Write as _;
@@ -38,7 +38,7 @@ use super::{Env, jobs, park, resume_backlog, spawn};
 /// How a resume runs.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResumeOptions {
-    /// Started by a logon task: interrupted sessions come back only as `machine.resume_after_crash` allows.
+    /// Started by a logon task: interrupted sessions are left to the orchestrator, which asks whether to resume them.
     pub logon: bool,
     /// How long to wait for the terminal host to answer.
     pub wait_for_host: Duration,
@@ -425,26 +425,12 @@ fn restore_one(
             open_question: None,
         });
     }
-    if crash
-        && opts.logon
-        && !env
-            .config
-            .machine
-            .resume_after_crash
-            .allows(ResumeOccasion::Logon)
-    {
+    if crash && opts.logon && !CrashResume::Ask.allows(ResumeOccasion::Logon) {
         return Ok(ResumedTask {
             name: task.name.to_string(),
             outcome: TaskOutcome::Skipped {
-                reason: match env.config.machine.resume_after_crash {
-                    CrashResume::Ask => {
-                        "interrupted by a crash; the orchestrator asks whether to resume it"
-                            .to_owned()
-                    }
-                    CrashResume::Never | CrashResume::Always => {
-                        "interrupted by a crash; resume_after_crash is never".to_owned()
-                    }
-                },
+                reason: "interrupted by a crash; the orchestrator asks whether to resume it"
+                    .to_owned(),
             },
             open_question: None,
         });
@@ -801,7 +787,7 @@ impl OrchestratorPlan {
 /// The orchestrator session to bring back. After a park it is the one the park recorded; otherwise an orchestrator the store still
 /// counts as running whose processes are gone, else one the store knows that the host shows running outside headwork (wmux
 /// reopens Claude panes after a reboot with a plain `claude --resume <id>`), which comes back under headwork. The
-/// orchestrator comes back at logon too, whatever `resume_after_crash` says: it is the session that asks about the rest.
+/// orchestrator comes back at logon too, always: it is the session that asks about the rest.
 fn orchestrator_to_resume(
     store: &Store,
     env: &Env<'_>,

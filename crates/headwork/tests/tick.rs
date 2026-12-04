@@ -8163,18 +8163,6 @@ fn a_lost_task_is_not_resumed_while_the_machine_parks_or_is_parked() {
 }
 
 #[test]
-fn a_lost_task_is_not_resumed_when_resume_after_crash_is_never() {
-    let mut w = world();
-    w.config.machine.resume_after_crash = headwork_core::config::CrashResume::Never;
-    night_on(&w);
-    let task = lost_task(&mut w, "sand");
-    interrupted_for(&w, &task, 700);
-    run_tick(&mut w);
-    assert_eq!(state(&w, &task), TaskState::Interrupted, "never");
-    assert_eq!(count(&w, "night-resume"), 0);
-}
-
-#[test]
 fn a_retried_launch_takes_its_backlog_item_back_linked_to_the_task() {
     let mut w = world();
     let ids = add_demo_items(&mut w, &["Sand"]);
