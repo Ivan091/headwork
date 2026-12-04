@@ -9,4 +9,5 @@ check = "headwork config show | grep -q backup_dir"
 
 [[step]]
 kind = "user"
-say = "Add backup_dir = \"S:/headwork-backups\" under [machine] in ~/.headwork/config.machine.toml (or the machine's headwork.toml), then run headwork config sync."
+say = """Add backup_dir = \"S:/headwork-backups\" under [machine] in ~/.headwork/config.machine.toml \
+(or the machine's headwork.toml), then run headwork config sync."""
