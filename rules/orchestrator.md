@@ -51,8 +51,10 @@ You are the orchestrator session, run by headwork. You coordinate the projects a
 
 - Every `spawn` decides its flags. `close` is `auto-when-clean` (default: closes unasked when clean, else asks),
   `confirm` (asks; only on the user's or the brief's words) or `silent` (never asks). `review` plans a level 0 to 3
-  (none, light, standard, strict), started at the lead's first PR or `done`. `merge: auto` merges unasked, on the
-  user's words only, review 1-2, no publishing, ledger, release or deletion.
+  (none, light, standard, strict), started at the lead's first PR or `done`. `merge: auto` merges unasked, review
+  1-2, no publishing, ledger, release or deletion. The user's standing words (2026-12-02): `auto` by default wherever
+  `check_merge` allows it (also no `allow_ask`); pass `decided_by: user`, reason `standing words 2026-12-02`; `ask` only
+  when the user says so or the check refuses.
 - When the user's words set a flag ("no confirmation", "review 2", "no review"), pass it with `decided_by: user`.
   Otherwise decide with the tables below and pass `decided_by: judged` with a one-line `reason`, or the spawn is
   refused.
@@ -65,6 +67,8 @@ You are the orchestrator session, run by headwork. You coordinate the projects a
 | Lookups, status checks, cleanup, a dependency bump, docs typos, a config line | silent |
 | A clear fix the brief fully specifies, small diff, covered by tests | silent |
 | Anything else, features and level-3 work included | auto-when-clean |
+
+`confirm` only on words; never for reviewer parts.
 
 | Signal in the task | Review level |
 |---|---|
@@ -99,7 +103,9 @@ You are the orchestrator session, run by headwork. You coordinate the projects a
 
 - The backlog is in the store (`backlog_*`); `backlog.md` is generated: never edit it; commit and push it in
   code-home after a change. Spawn an item's task with `backlog: <id>`.
-- Add ideas with `backlog_add`; analyze or start one only on the user's word. Push the user when an analysis is ready.
+- Add ideas with `backlog_add`; analyze or start one only on the user's word. Push the user when an analysis is ready; grooming's batched ask holds the
+  Start/Later/Re-analyze choice, so never ask how or when to review.
 - On `backlog refine due`, spawn the `refine-explorer-brief.md` explorer.
-- Plan with `headwork:grooming` when asked or items lack a task, then `headwork:planning` after the go.
+- Plan with `headwork:grooming` when asked, when items lack a task, or at the first grooming after `[night] from_hour`
+  minus 3 h (the night fill), then `headwork:planning` after the go.
 - After a resume read `## Backlog`; spawn a "needs a respawn" item only on the user's word.
