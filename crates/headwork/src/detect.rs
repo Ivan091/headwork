@@ -76,9 +76,16 @@ mod tests {
 
     #[test]
     fn origin_comes_from_the_git_config() {
-        let dir = checkout(
-            "[core]\n\turl = nope\n[remote \"upstream\"]\n\turl = git@github.com:a/up.git\n[remote \"origin\"]\n\turl = git@github.com:Ivan091/demo.git\n",
-        );
+        let dir = checkout(concat!(
+            "[core]
+	url = nope
+[remote \"upstream\"]
+	url = git@github.com:a/up.git
+",
+            "[remote \"origin\"]
+	url = git@github.com:Ivan091/demo.git
+",
+        ));
         let found = detect(dir.path());
         assert_eq!(
             found.origin.map(|repo| repo.as_str().to_owned()).as_deref(),
