@@ -576,7 +576,7 @@ fn fill(text: &str, config: &Config, exe: &Path, card: Option<&Card<'_>>) -> Str
     let mode = if config.hooks.enforce {
         "enforced"
     } else {
-        "in shadow mode"
+        "enforced or only logged, rule by rule"
     };
     let mut out = text
         .replace(&slot("exe"), &exe_text)

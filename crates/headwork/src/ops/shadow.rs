@@ -33,7 +33,7 @@ pub struct Sample {
 pub struct RuleHits {
     /// The rule id.
     pub rule: String,
-    /// Whether a deny by this rule blocks now: `hooks.enforce`, or the rule is in `hooks.enforce_rules`.
+    /// Whether a deny by this rule blocks now: its mode in code, or the retired `hooks.enforce` and `hooks.enforce_rules`.
     pub enforced: bool,
     /// How many times.
     pub count: usize,
@@ -52,7 +52,7 @@ pub struct RuleHits {
 pub struct ShadowReport {
     /// Whether the hooks enforce every rule now.
     pub enforcing: bool,
-    /// The rules that block while `enforcing` is off.
+    /// The rules that block while `enforcing` is off: those whose mode in code enforces, and the retired list's.
     pub enforce_rules: Vec<String>,
     /// The start of the window, as an instant in UTC; none when the whole log is read.
     pub since: Option<String>,
@@ -149,9 +149,9 @@ pub fn shadow_report(
     rules.sort_by(|a, b| b.count.cmp(&a.count).then_with(|| a.rule.cmp(&b.rule)));
     Ok(ShadowReport {
         enforcing: hooks.enforce,
-        enforce_rules: hooks
-            .enforce_rules
+        enforce_rules: RuleId::ALL
             .iter()
+            .filter(|rule| hooks.enforces(**rule))
             .map(|rule| rule.as_str().to_owned())
             .collect(),
         since,

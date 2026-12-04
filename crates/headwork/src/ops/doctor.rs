@@ -14,7 +14,8 @@ use headwork_adapters::host::TerminalHost;
 use headwork_adapters::trust::Trust;
 use headwork_adapters::{proc, shell};
 use headwork_core::config::RetiredHit;
-use headwork_core::{Actor, Config, Platform};
+use headwork_core::vocabulary::RuleMode;
+use headwork_core::{Actor, Config, Platform, RuleId};
 use headwork_store::{EVENT_WOULD_DENY, EventFilter, MIGRATIONS, Store};
 use serde::Serialize;
 use serde_json::Value;
@@ -189,7 +190,7 @@ pub fn doctor(d: &Doctor<'_>) -> DoctorReport {
                 if config.hooks.enforce {
                     "enforcing"
                 } else {
-                    "shadow mode"
+                    "rule modes in code"
                 }
             ),
         )),
@@ -894,29 +895,36 @@ fn loaded_check(d: &Doctor<'_>) -> Check {
 }
 
 fn enforce_check(config: &Config) -> Check {
-    if !config.hooks.enforce && !config.hooks.enforce_rules.is_empty() {
-        let rules: Vec<&str> = config
-            .hooks
-            .enforce_rules
-            .iter()
-            .map(|rule| rule.as_str())
-            .collect();
+    let enforced = RuleId::ALL
+        .iter()
+        .filter(|rule| rule.mode() == RuleMode::Enforce)
+        .count();
+    let extra: Vec<&str> = config
+        .hooks
+        .enforce_rules
+        .iter()
+        .filter(|rule| rule.mode() == RuleMode::Log)
+        .map(|rule| rule.as_str())
+        .collect();
+    if config.hooks.enforce {
+        Check::ok(
+            "enforce",
+            "hooks.enforce = true (retired key): every rule blocks the call; the tick closes and removes",
+        )
+    } else if extra.is_empty() {
         Check::ok(
             "enforce",
             format!(
-                "hooks.enforce = false with enforce_rules: denies by {} block the call, every other rule only logs would-deny events",
-                rules.join(", ")
+                "{enforced} rules block the call by their mode in code, the rest only log would-deny events (`headwork shadow-report`)"
             ),
-        )
-    } else if config.hooks.enforce {
-        Check::ok(
-            "enforce",
-            "hooks.enforce = true: denies block the call; the tick closes and removes",
         )
     } else {
         Check::ok(
             "enforce",
-            "hooks.enforce = false: shadow mode, hooks only log would-deny events (`headwork shadow-report`)",
+            format!(
+                "{enforced} rules block by their mode in code; hooks.enforce_rules (retired key) also blocks {}",
+                extra.join(", ")
+            ),
         )
     }
 }

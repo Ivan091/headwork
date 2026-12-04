@@ -30,8 +30,7 @@
 //! `HEADWORK_HOME` value that leads to the user's home by another path (a symlink, a variable holding it), an assignment
 //! elsewhere on the line that does not reach the `headwork dash` (`HEADWORK_HOME=x true; headwork dash`), and launchers the
 //! Bash reader does not unwrap (`xargs`, `timeout`, `cmd /c`, `start`).
-//! The rule is shadow (it logs, never
-//! blocks) unless `worker-dash-write` is listed in `[hooks] enforce_rules` or `[hooks] enforce` is on. The routes are
+//! The rule's mode in `RuleId::mode` is `Log` (it logs, never blocks). The routes are
 //! mirrored here from the server's own table (`WritePath::of` in the binary); a test there keeps the two equal.
 
 use super::shell::SimpleCommand;

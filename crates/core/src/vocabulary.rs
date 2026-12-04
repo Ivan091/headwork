@@ -723,6 +723,62 @@ text_enum!(
     }
 );
 
+/// Whether a deny by a rule blocks the call or is only logged as a would-deny event.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum RuleMode {
+    /// The deny is logged and the call goes ahead (`headwork shadow-report` lists these).
+    Log,
+    /// The deny blocks the call.
+    Enforce,
+}
+
+impl RuleId {
+    /// The rule's mode, set here and promoted by a reviewed change once `headwork shadow-report` shows it fires only on real
+    /// breaches. `merge-auto-deletes`, `ask-push`, `worker-git-outside` and `heavy-ungated` stay `Log` until the user decides
+    /// (backlog #243, #178, #354).
+    #[must_use]
+    pub const fn mode(self) -> RuleMode {
+        match self {
+            Self::AskOptionCount
+            | Self::AskRecommendedFirst
+            | Self::AskChangesOption
+            | Self::AskReviewFile
+            | Self::WorkerGlobalSkill
+            | Self::WorkerPushRepo
+            | Self::WorkerReadOnly
+            | Self::StopPlainQuestion
+            | Self::UserOnly
+            | Self::StopUnfinished => RuleMode::Enforce,
+            Self::OrchestratorEdit
+            | Self::OrchestratorGit
+            | Self::OrchestratorBuild
+            | Self::OrchestratorDelivery
+            | Self::WorkerEditOutside
+            | Self::WorkerDefaultBranch
+            | Self::WorkerForcePush
+            | Self::WorkerFable
+            | Self::SubagentOpus
+            | Self::WorkerLongJob
+            | Self::HeavyUngated
+            | Self::WorkerBacklogCli
+            | Self::WorkerHookCli
+            | Self::WorkerDashWrite
+            | Self::WorkerAdmin
+            | Self::WorkerGitOutside
+            | Self::AskPush
+            | Self::StopWaitUnwatched
+            | Self::ReviewerWrite
+            | Self::ExploreWrite
+            | Self::ExploreQuestionsUnasked
+            | Self::ReviewUnstarted
+            | Self::ReviewUnfinished
+            | Self::EpicMergeHold
+            | Self::MergeAskUnanswered
+            | Self::MergeAutoDeletes => RuleMode::Log,
+        }
+    }
+}
+
 text_enum!(
     /// A reconciliation the tick makes or a condition it reports; every tick finding in the event log names one.
     FindingId, "finding" {

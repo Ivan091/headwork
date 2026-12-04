@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::lifecycle::MergePolicy;
 use crate::names::ProjectName;
-use crate::vocabulary::{CloseMode, FindingId, Model, RuleId, Severity};
+use crate::vocabulary::{CloseMode, FindingId, Model, RuleId, RuleMode, Severity};
 
 /// Placeholders a command template may use.
 pub const PLACEHOLDERS: &[&str] = &["slug", "branch", "main", "worktree", "base", "out", "temp"];
@@ -558,10 +558,10 @@ impl Default for ModelsConfig {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct HooksConfig {
-    /// Denies block the call. Off is shadow mode: every hook decides and logs what it would deny, and allows.
+    /// Retired: each rule's mode is [`RuleId::mode`]. Still read, so a machine that sets it keeps its behaviour: on, every
+    /// rule blocks.
     pub enforce: bool,
-    /// Rules whose denies block the call even while `enforce` is off; every other rule stays in shadow mode. With
-    /// `enforce` on every rule blocks and this list changes nothing.
+    /// Retired: still read, so a rule listed here blocks even where its [`RuleId::mode`] only logs.
     pub enforce_rules: Vec<RuleId>,
     /// The plugin folder the launcher passes to `claude --plugin-dir`; none starts sessions without the plugin, and
     /// the launcher then reports the session as started itself.
@@ -609,10 +609,10 @@ pub struct HooksConfig {
 pub const PUSH_SETTLE_MS_MAX: u32 = 5000;
 
 impl HooksConfig {
-    /// Whether a deny by this rule blocks the call: everything with `enforce`, else only the listed rules.
+    /// Whether a deny by this rule blocks the call: its mode in code, or the retired `enforce` and `enforce_rules` keys.
     #[must_use]
     pub fn enforces(&self, rule: RuleId) -> bool {
-        self.enforce || self.enforce_rules.contains(&rule)
+        rule.mode() == RuleMode::Enforce || self.enforce || self.enforce_rules.contains(&rule)
     }
 }
 

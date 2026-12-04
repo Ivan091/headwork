@@ -281,8 +281,8 @@ pub struct Scope {
     pub epic_pr: EpicPr,
     /// Whether the task's own merge waits on the user's `Review` answer (`merge-ask-unanswered`, `merge-auto-deletes`).
     pub merge_ask: MergeAsk,
-    /// The rules whose denies block (`[hooks] enforce` or `enforce_rules`). Where two rules refuse one command, the
-    /// blocking one is reported, so a shadow rule never hides an enforced one.
+    /// The rules whose denies block (their `RuleId::mode`, or the retired `[hooks] enforce` and `enforce_rules`). Where two
+    /// rules refuse one command, the blocking one is reported, so a shadow rule never hides an enforced one.
     pub enforced: Vec<RuleId>,
 }
 
