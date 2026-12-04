@@ -14,9 +14,9 @@ use headwork::ops::Env;
 use headwork::ops::hook::{GitProbe, HookEnv, HookEvent, HookReply, run_hook};
 use headwork::ops::mcp::{Identity, Server};
 use headwork::ops::rules::{
-    ASK_BEFORE_CLOSE_HEADING, CLOSE_WHEN_CLEAN_HEADING, CLOSING_HEADING, EXPLORER_PART_HEADING,
-    EXPLORER_RULES, MERGE_WHEN_CLEAN_HEADING, ORCHESTRATOR_RULES, PLAIN_LEAD_HEADING, RuleFiles,
-    WORKER_RULES, platform_words,
+    ASK_BEFORE_CLOSE_HEADING, CLOSE_WHEN_CLEAN_HEADING, CLOSING_HEADING, CONTEXT_LIMIT,
+    EXPLORER_PART_HEADING, EXPLORER_RULES, MERGE_WHEN_CLEAN_HEADING, ORCHESTRATOR_RULES,
+    PLAIN_LEAD_HEADING, RuleFiles, WORKER_RULES, platform_words,
 };
 use headwork::ops::spawn::{SpawnRequest, spawn};
 use headwork::ops::update::{Notice, UpdateState};
@@ -1673,6 +1673,70 @@ fn orchestrator_rules_keep_a_margin_under_the_hook_limit_with_long_paths() {
     let text = files.render(Role::Orchestrator, &w.config, Path::new(&long_exe), None);
     assert!(text.contains(&format!("\"{long_exe}\" spawn")), "{text}");
     assert!(text.len() < 9_400, "{}", text.len());
+}
+
+const SIZE_MARGIN_PERCENT: usize = 2;
+
+const EXPLORE_HOOKS: &str = "brief_writable = [\"C:/\", \"/\", \"\\\\\"]";
+
+#[test]
+fn every_role_text_stays_two_percent_under_the_hook_limit() {
+    let mut sizes: Vec<(String, usize)> = Vec::new();
+    let orchestrator = world("", false);
+    let files = RuleFiles::load(
+        &orchestrator.home,
+        &orchestrator.config,
+        &[],
+        "orchestrator",
+    )
+    .unwrap();
+    let long_exe = format!("S:/{}/headwork.exe", "d".repeat(80));
+    for (label, exe) in [
+        ("orchestrator", EXE),
+        ("orchestrator with long paths", long_exe.as_str()),
+    ] {
+        let text = files.render(
+            Role::Orchestrator,
+            &orchestrator.config,
+            Path::new(exe),
+            None,
+        );
+        sizes.push((label.to_owned(), text.len()));
+    }
+    for (label, hooks, kind, part) in [
+        ("worker", "", "task", false),
+        ("lead", LEADS, "task", false),
+        ("review", "", "review", false),
+        ("explore", EXPLORE_HOOKS, "explore", false),
+        ("part of a lead", LEADS, "task", true),
+    ] {
+        let mut w = world_of(hooks, "", false, kind);
+        let files = RuleFiles::load(&w.home, &w.config, &[], "orchestrator").unwrap();
+        let task = if part {
+            part_session(&mut w, "part-sizes")
+        } else {
+            w.task.clone()
+        };
+        let card = headwork::ops::rules::Card {
+            task: &task,
+            dir: Path::new("S:/x"),
+            parent: part.then_some("demo-sand"),
+            epic: false,
+            analyzer: false,
+        };
+        let text = files.render(Role::Worker, &w.config, Path::new(EXE), Some(&card));
+        sizes.push((label.to_owned(), text.len()));
+    }
+    let limit = CONTEXT_LIMIT * (100 - SIZE_MARGIN_PERCENT) / 100;
+    let report = sizes
+        .iter()
+        .map(|(label, len)| format!("{label} {len}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    assert!(
+        sizes.iter().all(|(_, len)| *len <= limit),
+        "a role's rules text is within {SIZE_MARGIN_PERCENT}% of the {CONTEXT_LIMIT}-byte hook limit (limit {limit}): {report}"
+    );
 }
 
 fn worker_identity(w: &World) -> Identity {
