@@ -424,6 +424,15 @@ enum Command {
     /// merged. Exits 0 when it happened, 1 on timeout, 2 when it cannot tell
     /// (`docs/operations.md`, "Waiting in the background").
     Wait(WaitArgs),
+    /// Put a daily copy of the store back as `state.db` (`docs/store-backup.md`); with no copy named, list the copies.
+    /// Stop headwork sessions and the tick first. The replaced store is kept beside it as `state.db.before-restore-*`.
+    Restore {
+        /// A copy to restore: a file name from the list, or a path.
+        copy: Option<PathBuf>,
+        /// Print JSON instead of text.
+        #[arg(long)]
+        json: bool,
+    },
     /// Check the install: binary, config, store, host, gh, claude, plugin, hooks, disk. Exits 1 on a problem.
     Doctor {
         /// The Claude config folder.
@@ -1497,6 +1506,7 @@ fn run(cli: Cli, out: &mut impl Write) -> Result<ExitCode> {
             return rule_test(&probe, json, out);
         }
         Command::Doctor { claude_dir, json } => return doctor_command(claude_dir, json, out),
+        Command::Restore { copy, json } => return restore_command(copy, json, out),
         Command::Gate { action } => return gate_command(action, out),
         Command::Wait(args) => return wait_command(&args, out),
         Command::Dash {
@@ -1721,6 +1731,7 @@ fn run(cli: Cli, out: &mut impl Write) -> Result<ExitCode> {
         | Command::SelfExit { .. }
         | Command::Import { .. }
         | Command::Doctor { .. }
+        | Command::Restore { .. }
         | Command::Gate { .. }
         | Command::Wait(_)
         | Command::Dash { .. }
@@ -3652,6 +3663,40 @@ fn require_synced(home: &Home) -> Result<()> {
             home.sources_path().display()
         )
     }
+}
+
+fn restore_command(copy: Option<PathBuf>, json: bool, out: &mut impl Write) -> Result<ExitCode> {
+    use headwork::ops::store_backup::{folder, list, now_ms, restore};
+    let home = Home::locate()?;
+    let folder = folder(&home, &home.load_config()?);
+    let Some(copy) = copy else {
+        let found = list(&folder);
+        if json {
+            json_out(out, &found)?;
+        } else if found.is_empty() {
+            writeln!(out, "no copies in {}", folder.display())?;
+        } else {
+            for (name, _) in &found {
+                writeln!(out, "{}", folder.join(name).display())?;
+            }
+        }
+        return Ok(ExitCode::SUCCESS);
+    };
+    let path = if copy.components().count() == 1 {
+        folder.join(copy)
+    } else {
+        copy
+    };
+    let restored = restore(&path, &home.store_path(), now_ms())?;
+    if json {
+        json_out(out, &restored)?;
+    } else {
+        writeln!(out, "restored {}", restored.from.display())?;
+        if let Some(kept) = &restored.kept_as {
+            writeln!(out, "the replaced store is {}", kept.display())?;
+        }
+    }
+    Ok(ExitCode::SUCCESS)
 }
 
 fn doctor_command(

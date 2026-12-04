@@ -793,10 +793,11 @@ impl<'b> Run<'_, 'b> {
 
     /// Copies the store once a day (`docs/store-backup.md`); quiet unless a copy is made or fails.
     fn store_backup(&mut self) -> Result<()> {
-        let root = self.env().home.root();
+        let env = self.env();
+        let folder = super::store_backup::folder(env.home, env.config);
         super::store_backup::daily(
             self.store,
-            root,
+            &folder,
             self.actor(),
             super::store_backup::now_ms(),
         )?;

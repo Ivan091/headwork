@@ -9,8 +9,10 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result};
-use headwork_core::Actor;
+use headwork_core::{Actor, Config};
 use headwork_store::{BACKUP_DIR, Store};
+
+use crate::home::Home;
 
 /// How many daily copies are kept.
 pub const DAILY_KEPT: usize = 7;
@@ -31,10 +33,83 @@ const PREFIX: &str = "daily-";
 const SUFFIX: &str = ".db";
 const PARTIAL: &str = ".part";
 
-/// The folder of the copies under the headwork home.
+/// The default folder of the copies under the headwork home.
 #[must_use]
 pub fn dir(root: &Path) -> PathBuf {
     root.join(BACKUP_DIR)
+}
+
+/// The folder of the daily copies: `[machine] backup_dir`, else [`dir`] of the home.
+#[must_use]
+pub fn folder(home: &Home, config: &Config) -> PathBuf {
+    config
+        .machine
+        .backup_dir
+        .as_deref()
+        .map_or_else(|| dir(home.root()), |dir| home.expand(dir))
+}
+
+/// The daily copies in `dir`, newest first, as the file name and the milliseconds the copy was made.
+#[must_use]
+pub fn list(dir: &Path) -> Vec<(String, u128)> {
+    copies(dir)
+        .into_iter()
+        .filter_map(|(at, path)| Some((path.file_name()?.to_string_lossy().into_owned(), at)))
+        .collect()
+}
+
+/// What a restore did.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct Restored {
+    /// The copy that is now the store.
+    pub from: PathBuf,
+    /// Where the replaced store was moved, when there was one.
+    pub kept_as: Option<PathBuf>,
+}
+
+/// Replaces the store file `live` with the copy `from`.
+///
+/// The copy must open and have a schema this build knows. The replaced store, with its `-wal` and `-shm` files, is moved
+/// to `<live>.before-restore-<millis>` rather than deleted, and the copy is put in place through a temporary file and a
+/// rename. Nothing else touches `live`: stop headwork sessions and the tick first.
+///
+/// # Errors
+///
+/// Fails, leaving `live` as it was, when the copy is not a usable store or a file cannot be moved or written.
+pub fn restore(from: &Path, live: &Path, now_ms: u128) -> Result<Restored> {
+    Store::open_read_only(from)
+        .with_context(|| format!("{} is not a usable copy of the store", from.display()))?;
+    anyhow::ensure!(
+        from != live,
+        "{} is the store itself, not a copy",
+        from.display()
+    );
+    let staged = sibling(live, ".restoring");
+    let _ignored: std::io::Result<()> = std::fs::remove_file(&staged);
+    std::fs::copy(from, &staged).with_context(|| format!("copying {}", from.display()))?;
+    let aside = sibling(live, &format!(".before-restore-{now_ms}"));
+    let kept = live.exists();
+    if kept {
+        for suffix in ["", "-wal", "-shm"] {
+            let old = sibling(live, suffix);
+            if old.exists() {
+                let to = sibling(&aside, suffix);
+                std::fs::rename(&old, &to)
+                    .with_context(|| format!("moving {} aside", old.display()))?;
+            }
+        }
+    }
+    std::fs::rename(&staged, live).with_context(|| format!("writing {}", live.display()))?;
+    Ok(Restored {
+        from: from.to_path_buf(),
+        kept_as: kept.then_some(aside),
+    })
+}
+
+fn sibling(path: &Path, suffix: &str) -> PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(suffix);
+    PathBuf::from(name)
 }
 
 /// The milliseconds since the Unix epoch now.
@@ -82,14 +157,13 @@ pub fn newest_age_s(dir: &Path, now_ms: u128) -> Option<u64> {
 /// # Errors
 ///
 /// Fails when the copy cannot be made, after logging `store-backup-failed`.
-pub fn daily(store: &Store, root: &Path, actor: Actor, now_ms: u128) -> Result<Option<PathBuf>> {
-    let dir = dir(root);
-    if newest_age_s(&dir, now_ms).is_some_and(|age| age < DUE_AFTER_S) {
+pub fn daily(store: &Store, dir: &Path, actor: Actor, now_ms: u128) -> Result<Option<PathBuf>> {
+    if newest_age_s(dir, now_ms).is_some_and(|age| age < DUE_AFTER_S) {
         return Ok(None);
     }
-    match make(store, &dir, now_ms) {
+    match make(store, dir, now_ms) {
         Ok(path) => {
-            prune(&dir);
+            prune(dir);
             store.append_event(
                 actor,
                 None,
@@ -187,7 +261,7 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let store = Store::open_in_memory().unwrap();
         let start = 10 * DAY_MS;
-        let first = daily(&store, home.path(), Actor::Tick, start)
+        let first = daily(&store, &dir(home.path()), Actor::Tick, start)
             .unwrap()
             .unwrap();
         assert!(first.exists(), "the first copy");
@@ -198,13 +272,13 @@ mod tests {
             "same schema"
         );
         assert!(
-            daily(&store, home.path(), Actor::Tick, start + DAY_MS / 2)
+            daily(&store, &dir(home.path()), Actor::Tick, start + DAY_MS / 2)
                 .unwrap()
                 .is_none(),
             "not due"
         );
         assert!(
-            daily(&store, home.path(), Actor::Tick, start + DAY_MS)
+            daily(&store, &dir(home.path()), Actor::Tick, start + DAY_MS)
                 .unwrap()
                 .is_some(),
             "due"
@@ -219,7 +293,7 @@ mod tests {
         std::fs::create_dir_all(&backups).unwrap();
         std::fs::write(backups.join("state-1-to-2-5-7.db"), "").unwrap();
         for day in 1..=9 {
-            daily(&store, home.path(), Actor::Tick, day * DAY_MS).unwrap();
+            daily(&store, &dir(home.path()), Actor::Tick, day * DAY_MS).unwrap();
         }
         let left = names(&backups);
         assert_eq!(
@@ -271,6 +345,45 @@ mod tests {
         let schema = store.schema_version().unwrap();
         assert!(verify(&copy, schema).is_ok(), "the same schema");
         assert!(verify(&copy, schema + 1).is_err(), "another schema");
+    }
+
+    #[test]
+    fn a_restore_puts_the_copy_in_place_and_keeps_the_replaced_store() {
+        let home = tempfile::tempdir().unwrap();
+        let live = home.path().join("state.db");
+        let store = Store::open(&live).unwrap();
+        let copy = daily(&store, &dir(home.path()), Actor::Tick, DAY_MS)
+            .unwrap()
+            .unwrap();
+        drop(store);
+        std::fs::write(sibling(&live, "-wal"), "wal").unwrap();
+        let restored = restore(&copy, &live, 77).unwrap();
+        let kept = restored.kept_as.unwrap();
+        assert!(kept.ends_with("state.db.before-restore-77"), "{kept:?}");
+        assert!(kept.exists(), "the replaced store is kept");
+        assert_eq!(
+            std::fs::read_to_string(sibling(&kept, "-wal")).unwrap(),
+            "wal",
+            "its wal moves with it"
+        );
+        assert!(
+            !sibling(&live, "-wal").exists(),
+            "no stale wal beside the restored store"
+        );
+        assert!(Store::open(&live).is_ok(), "the restored store opens");
+    }
+
+    #[test]
+    fn a_restore_of_a_bad_file_leaves_the_store_alone() {
+        let home = tempfile::tempdir().unwrap();
+        let live = home.path().join("state.db");
+        std::fs::write(&live, "live").unwrap();
+        let bad = home.path().join("daily-1.db");
+        std::fs::write(&bad, "not sqlite at all, not sqlite at all").unwrap();
+        assert!(restore(&bad, &live, 1).is_err(), "not a store");
+        assert!(restore(&live, &live, 1).is_err(), "the store itself");
+        assert_eq!(std::fs::read_to_string(&live).unwrap(), "live", "untouched");
+        assert_eq!(names(home.path()).len(), 2, "nothing else was left behind");
     }
 
     #[test]

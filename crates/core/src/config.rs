@@ -398,6 +398,10 @@ pub struct MachineConfig {
     /// Absent means no outbox is read.
     #[serde(default)]
     pub push_outbox: Option<String>,
+    /// The folder of the daily store copies, on the S: drive by design (`docs/store-backup.md`); `<home>/backups` when
+    /// absent.
+    #[serde(default)]
+    pub backup_dir: Option<String>,
 }
 
 /// `[watch]`.
