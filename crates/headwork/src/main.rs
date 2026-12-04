@@ -413,8 +413,8 @@ enum Command {
         #[arg(long, hide = true)]
         keep_token: bool,
         /// Print the page's address on this tailnet name (`<machine>.<tailnet>.ts.net`, where `tailscale serve` forwards to
-        /// the port) with the token the running server saved, to open on the phone, and start nothing (docs/dashboard.md,
-        /// section 8b).
+        /// the port) with the saved token, once the running server accepts it, to open on the phone; starts and opens
+        /// nothing, so it does not go with --bind, --open, --takeover or --keep-token (docs/dashboard.md, section 8b).
         #[arg(long, value_name = "NAME", conflicts_with_all = ["bind", "open", "takeover", "keep_token"])]
         tailnet: Option<String>,
     },
@@ -2149,10 +2149,10 @@ fn status_command(
 }
 
 fn dash_tailnet_command(port: u16, name: &str, out: &mut impl Write) -> Result<ExitCode> {
-    use headwork::ops::dash_write::{accepted_token, tailnet_url};
+    use headwork::ops::dash_write::{saved_token, tailnet_url, token_accepted, token_file};
     if !headwork::ops::dash::is_tailnet_host(name) {
         bail!(
-            "{name} is not a tailnet name: give <machine>.<tailnet>.ts.net, as `tailscale serve status` shows it"
+            "{name} is not a tailnet name: give <machine>.<tailnet>.ts.net (leave out :443), as `tailscale serve status` shows it"
         );
     }
     if !headwork::ops::dash::is_serving(port) {
@@ -2161,12 +2161,21 @@ fn dash_tailnet_command(port: u16, name: &str, out: &mut impl Write) -> Result<E
         );
     }
     let home = Home::locate()?;
-    let Some(token) = accepted_token(home.root(), port) else {
+    let file = token_file(home.root(), port);
+    let Some(token) = saved_token(home.root(), port) else {
         bail!(
-            "the server on port {port} does not accept the token saved for it (none saved, or it has not saved its own yet): \
-             try again in a moment, or stop that server and start `headwork dash` again"
+            "no readable token is saved in {}: the server on port {port} has not saved one (its save failed, or it is still \
+             starting); try again in a moment, else stop that server and start `headwork dash` again",
+            file.display()
         );
     };
+    if !token_accepted(port, &token) {
+        bail!(
+            "the server on port {port} does not accept the token in {} (a token from an earlier server, or no answer to \
+             the probe within a second): try again in a moment, else stop that server and start `headwork dash` again",
+            file.display()
+        );
+    }
     writeln!(out, "{}", tailnet_url(name, &token))?;
     Ok(ExitCode::SUCCESS)
 }
