@@ -1466,7 +1466,7 @@ fn analysis_split_makes_the_item_an_epic_and_the_plan_tools_reach_it() {
 }
 
 #[test]
-fn analysis_finish_checks_the_verdict_writes_the_fixed_headings_and_puts_the_item_in_review() {
+fn analysis_finish_checks_the_verdict_writes_the_fixed_headings_and_starts_the_item_after_a_go() {
     let mut w = world();
     let (id, analyzer) = w.analyze_plain("Voice ideas");
     let report = |verdict: &str| {
@@ -1524,9 +1524,13 @@ fn analysis_finish_checks_the_verdict_writes_the_fixed_headings_and_puts_the_ite
     assert_eq!(finished["pick"], json!("go"));
     assert_eq!(finished["verdict"], json!("single"));
     assert_eq!(finished["plan_file"], json!(path));
-    assert_eq!(finished["status"], json!("blocked"));
+    assert_eq!(finished["status"], json!("in_progress"));
+    assert!(finished.get("spawn_failed").is_none(), "{finished}");
     assert!(
-        finished["next"].as_str().unwrap().contains("Review"),
+        finished["next"]
+            .as_str()
+            .unwrap()
+            .contains("the item is started"),
         "{finished}"
     );
     let text = std::fs::read_to_string(&path).unwrap();
@@ -1538,29 +1542,71 @@ fn analysis_finish_checks_the_verdict_writes_the_fixed_headings_and_puts_the_ite
          Pick: go\n\n## What and why\n\nThe phone dictates.\n"
     );
     assert_one_answers_output(&w, id);
-    assert_eq!(
-        w.status(id),
-        BacklogStatus::Blocked(headwork_core::backlog::Block {
-            reason: BlockReason::Decision,
-            note: Some("analysis ready: single, go".to_owned()),
-            before: headwork_core::backlog::ReturnTo::InProgress,
-        })
-    );
-    assert!(
-        w.store.analysis_blocked(id).unwrap(),
-        "a move of kind analysis"
-    );
-    assert!(w.store.item_analyzed(id).unwrap());
+    let spawned = assert_started(&w, id, &finished, &analyzer);
     let (is_error, text) = w.worker(&analyzer, "analysis_finish", &report("single"));
-    assert!(is_error && text.contains("already finished"), "{text}");
+    assert!(is_error && text.contains("not under analysis"), "{text}");
     let (is_error, text) = w.worker(&analyzer, "done", &json!({ "summary": "analyzed" }));
     assert!(!is_error, "done passes after analysis_finish: {text}");
-    let later = w.ok("backlog_later", &json!({ "id": id }));
-    assert!(
-        later["items"][0].as_str().unwrap().contains("Voice ideas"),
-        "{later}"
+    assert_eq!(
+        w.store.backlog_item(id).unwrap().task.unwrap().name,
+        spawned,
+        "the analyzer's end leaves the started item alone"
     );
-    assert_eq!(w.status(id), BacklogStatus::Backlog);
+}
+
+/// Item `id` was started by the Go `finished` reports: in progress, analyzed, out of Review, linked to the task spawned
+/// from its stored brief, which is not `analyzer`, through an unblock right after the analysis block. Returns the task.
+fn assert_started(w: &World, id: i64, finished: &Value, analyzer: &str) -> String {
+    assert_eq!(w.status(id), BacklogStatus::InProgress, "started");
+    assert!(
+        !w.store.analysis_blocked(id).unwrap(),
+        "the Go took it out of Review"
+    );
+    assert!(
+        w.store.item_analyzed(id).unwrap(),
+        "the analysis block is still logged"
+    );
+    let spawned = finished["spawned"]["task"].as_str().unwrap().to_owned();
+    assert_ne!(spawned, analyzer, "a new task, not the analyzer");
+    let linked = w.store.backlog_item(id).unwrap().task.unwrap();
+    assert_eq!(linked.name, spawned, "the spawned task works on it");
+    let task = w.store.find_task(&spawned).unwrap().unwrap();
+    let brief = std::fs::read_to_string(&task.brief_path).unwrap();
+    assert!(
+        brief.starts_with("Goal: add `headwork idea <text>`"),
+        "{brief}"
+    );
+    let kinds = moves_of(w, id);
+    let tail: Vec<&str> = kinds
+        .iter()
+        .rev()
+        .take(3)
+        .rev()
+        .map(String::as_str)
+        .collect();
+    assert!(
+        matches!(tail.as_slice(), ["analysis", "unblock", "start" | "relink"]),
+        "{kinds:?}"
+    );
+    spawned
+}
+
+/// The kinds of every `backlog-moved` event of item `id`, oldest first.
+fn moves_of(w: &World, id: i64) -> Vec<String> {
+    let events = w
+        .store
+        .events(headwork_store::EventFilter {
+            task: None,
+            limit: 5000,
+        })
+        .unwrap();
+    events
+        .into_iter()
+        .filter(|event| {
+            event.kind == headwork_store::EVENT_BACKLOG_MOVED && event.data["item"] == json!(id)
+        })
+        .map(|event| event.data["kind"].as_str().unwrap_or_default().to_owned())
+        .collect()
 }
 
 fn assert_one_answers_output(w: &World, id: i64) {
@@ -1626,11 +1672,42 @@ fn an_analyzer_s_item_block_is_refused_and_an_epic_verdict_needs_children() {
     w.go(&analyzer);
     let finished = w.worker_ok(&analyzer, "analysis_finish", &finish);
     assert_eq!(finished["verdict"], json!("epic: 2 children"));
-    assert_eq!(
-        finished["blocked_note"],
-        json!("analysis ready: epic: 2 children, go")
+    assert_eq!(finished["status"], json!("in_progress"), "{finished}");
+    assert!(
+        finished["next"]
+            .as_str()
+            .unwrap()
+            .contains("the epic is started"),
+        "{finished}"
     );
-    assert!(w.store.analysis_blocked(epic).unwrap());
+    assert!(!w.store.analysis_blocked(epic).unwrap());
+    assert!(w.store.item_analyzed(epic).unwrap());
+    assert_eq!(w.status(epic), BacklogStatus::InProgress);
+    let open = |w: &World| {
+        w.store
+            .backlog_items(&headwork_store::BacklogFilter {
+                epic: Some(epic),
+                ..headwork_store::BacklogFilter::default()
+            })
+            .unwrap()
+            .iter()
+            .filter(|child| child.draft.status == BacklogStatus::InProgress && child.task.is_some())
+            .count()
+    };
+    assert_eq!(open(&w), 0, "the runner holds while the analyzer lives");
+    close_task(&mut w, &analyzer);
+    let env = Env {
+        home: &w.home,
+        config: &w.config,
+        host: &w.host,
+        exe: Path::new(EXE),
+        actor: Actor::Tick,
+    };
+    headwork::ops::spawn::pump(&mut w.store, &env, &w.prs).unwrap();
+    assert!(
+        open(&w) > 0,
+        "the pump after the analyzer's close starts a ready child"
+    );
 }
 
 #[test]
@@ -2936,4 +3013,58 @@ fn a_re_analysis_needs_a_new_pick_and_answers_after_the_finish_are_not_recorded(
     let finished = w.worker_ok(&second, "analysis_finish", &small_reject());
     assert_eq!(finished["pick"], json!("drop"));
     assert_eq!(w.status(id), BacklogStatus::Cancelled);
+}
+
+#[test]
+fn a_go_whose_spawn_fails_still_finishes_the_analysis_and_says_so() {
+    let mut w = world();
+    let (id, analyzer) = w.analyze_plain("Broken plan");
+    w.worker_ok(
+        &analyzer,
+        "analysis_brief",
+        &json!({ "brief": "Goal: fix the broken plan\n" }),
+    );
+    w.store
+        .edit_backlog_item(
+            id,
+            &headwork_store::BacklogEdit {
+                plan: headwork_store::ItemPlan {
+                    model: Some("no-such-model".to_owned()),
+                    ..headwork_store::ItemPlan::default()
+                },
+                ..headwork_store::BacklogEdit::default()
+            },
+            Actor::Worker,
+        )
+        .unwrap();
+    w.go(&analyzer);
+    let finish = json!({ "summary": "One task.", "verdict": "single", "estimate": "S" });
+    let finished = w.worker_ok(&analyzer, "analysis_finish", &finish);
+    assert_eq!(finished["pick"], json!("go"), "{finished}");
+    assert!(
+        finished["spawn_failed"]
+            .as_str()
+            .is_some_and(|why| why.contains("the planned model")),
+        "{finished}"
+    );
+    assert!(finished.get("spawned").is_none(), "{finished}");
+    assert!(
+        finished["next"]
+            .as_str()
+            .unwrap()
+            .contains("its task was not spawned"),
+        "{finished}"
+    );
+    assert_eq!(
+        w.status(id),
+        BacklogStatus::InProgress,
+        "the item moved anyway"
+    );
+    assert!(
+        w.store.backlog_item(id).unwrap().task.is_none(),
+        "no task works on it"
+    );
+    w.reported(&analyzer);
+    let (is_error, text) = w.worker(&analyzer, "done", &json!({ "summary": "analyzed" }));
+    assert!(!is_error, "the analyzer may close: {text}");
 }

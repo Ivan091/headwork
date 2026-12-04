@@ -339,6 +339,10 @@ pub struct MoveFacts<'a> {
     /// Whether it is a child of an epic in an analysis block that the acting worker's own task made: a Drop of that epic
     /// at the grill cancels it with a move [`MoveVia::Grill`] ([`drop_cancels_child`]).
     pub in_grilled_epic: bool,
+    /// Whether the acting worker's own task recorded the user's Go at its grill on it (the newest `analysis-picked` since
+    /// the task's analyze move picks Go): only then does the analyzer start it from its own analysis block
+    /// ([`MoveVia::Grill`], backlog #387).
+    pub grill_go: bool,
 }
 
 /// Whether a Drop of its epic at the grill cancels a child in `status`, `live` when a live task is linked to it.
@@ -377,8 +381,8 @@ pub enum MoveVia {
     /// `backlog refine --apply` blocks an item in the backlog for a decision or an event because its own text says it
     /// waits (`docs/backlog.md`, section 20).
     Refine,
-    /// The analyzer carries out the user's recorded Park or Drop of its grill right after its own analysis block
-    /// (`analysis_finish`, `docs/backlog.md`, section 15, "The grill"): a later or a cancel.
+    /// The analyzer carries out the user's recorded Go, Park or Drop of its grill right after its own analysis block
+    /// (`analysis_finish`, `docs/backlog.md`, section 15, "The grill"): an unblock (the start), a later or a cancel.
     Grill,
 }
 
@@ -524,6 +528,9 @@ pub enum MoveRefusal {
         "it was never analyzed: run `backlog analyze` first, or spawn a task for it with `spawn --backlog`"
     )]
     NotAnalyzed,
+    /// The analyzer starting its item from its analysis block without the user's recorded Go at the grill.
+    #[error("the user did not pick Go at your grill: only a recorded Go starts the item")]
+    GoNotPicked,
     /// A move the table has no row for, for this actor.
     #[error("the {actor} may not move an item from {from} to {to}")]
     NotAllowed {
@@ -799,8 +806,9 @@ fn to_backlog(
 
 /// The analyzer acts on the user's pick at its grill ([`MoveVia::Grill`]): from its own analysis block (a decision block
 /// whose newest move in is of kind `analysis`, made by the acting worker's task: [`MoveFacts::made_analysis_block`], since
-/// the block ended the link and the generic `NotLinked` check is skipped for these rows) with no live task, Park goes back
-/// to the backlog as a later and Drop is a cancel with a reason. A Drop of an epic first cancels, with a reason, each child
+/// the block ended the link and the generic `NotLinked` check is skipped for these rows) with no live task, Go unblocks it
+/// back to the status it had before (the start, only with the recorded Go: [`MoveFacts::grill_go`]), Park goes back to
+/// the backlog as a later and Drop is a cancel with a reason. A Drop of an epic first cancels, with a reason, each child
 /// of it that [`drop_cancels_child`] takes ([`MoveFacts::in_grilled_epic`]). A worker that made neither block is
 /// `NotLinked`; everything else is refused, and so is any other actor.
 fn grill(
@@ -829,26 +837,30 @@ fn grill(
     if !analysis_block {
         return Err(refuse());
     }
-    let kind = match to {
-        Target::Backlog => MoveKind::Later,
-        Target::Cancelled if facts.reason.is_none_or(|reason| reason.trim().is_empty()) => {
+    let (to, kind) = match (to, from) {
+        (Target::Unblock, _) if !facts.grill_go => return Err(MoveRefusal::GoNotPicked),
+        (Target::Unblock, BacklogStatus::Blocked(block)) => {
+            (block.before.backlog_status(), MoveKind::Unblock)
+        }
+        (Target::Backlog, _) => (BacklogStatus::Backlog, MoveKind::Later),
+        (Target::Cancelled, _) if facts.reason.is_none_or(|reason| reason.trim().is_empty()) => {
             return Err(MoveRefusal::ReasonRequired);
         }
-        Target::Cancelled => MoveKind::Cancel,
-        Target::InProgress
-        | Target::Blocked { .. }
-        | Target::Unblock
-        | Target::Done
-        | Target::Unlink => return Err(refuse()),
+        (Target::Cancelled, _) => (BacklogStatus::Cancelled, MoveKind::Cancel),
+        (
+            Target::Unblock,
+            BacklogStatus::Backlog
+            | BacklogStatus::InProgress
+            | BacklogStatus::Done
+            | BacklogStatus::Cancelled,
+        )
+        | (Target::InProgress | Target::Blocked { .. } | Target::Done | Target::Unlink, _) => {
+            return Err(refuse());
+        }
     };
     if let Some(task) = facts.live_task {
         return Err(MoveRefusal::TaskWorks(task.to_owned()));
     }
-    let to = if kind == MoveKind::Later {
-        BacklogStatus::Backlog
-    } else {
-        BacklogStatus::Cancelled
-    };
     Ok(moved(Some(from.kind()), to, kind))
 }
 

@@ -9,11 +9,11 @@ use std::collections::HashSet;
 
 use headwork_core::backlog::{
     BacklogActor, BacklogDate, BacklogDraft, BacklogItem, BacklogOwner, BacklogStatus, Block,
-    BlockReason, DateEffect, DepNode, ItemKind, ItemMove, ItemStatus, LinkEffect, LinkedEnd,
-    LinkedTask, MakeEpicFacts, MoveFacts, MoveKind, MoveRefusal, MoveVia, ParentFacts, Relation,
-    Target, TaskEndEffect, TaskOutcome, WaitingDependencies, check_dependency, check_make_epic,
-    check_parent, check_title, dependency_block, derive_title, drop_cancels_child, identity,
-    on_analyzer_end, on_linked_end, on_task_end, transition, with_relation_note,
+    BlockReason, DateEffect, DepNode, GrillPick, ItemKind, ItemMove, ItemStatus, LinkEffect,
+    LinkedEnd, LinkedTask, MakeEpicFacts, MoveFacts, MoveKind, MoveRefusal, MoveVia, ParentFacts,
+    Relation, Target, TaskEndEffect, TaskOutcome, WaitingDependencies, check_dependency,
+    check_make_epic, check_parent, check_title, dependency_block, derive_title, drop_cancels_child,
+    identity, on_analyzer_end, on_linked_end, on_task_end, transition, with_relation_note,
 };
 use headwork_core::{Actor, CloseMode, Effort, MergeMode, TaskState};
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehavior, params};
@@ -633,8 +633,9 @@ fn facts<'a>(
     item: &'a BacklogItem,
     request: &BacklogMove<'a>,
     waiting: &WaitingDependencies,
-    (open_children, analyzed, analysis_block, block_by_actor, in_grilled_epic): (
+    (open_children, analyzed, analysis_block, block_by_actor, in_grilled_epic, grill_go): (
         usize,
+        bool,
         bool,
         bool,
         bool,
@@ -671,6 +672,7 @@ fn facts<'a>(
         analysis_block,
         made_analysis_block: analysis_block && block_by_actor,
         in_grilled_epic,
+        grill_go,
     }
 }
 
@@ -786,6 +788,16 @@ pub(crate) fn check(
         }
         Some(_) | None => false,
     };
+    let grill_go = match request.actor_task {
+        Some(task)
+            if block_by_actor
+                && request.via == MoveVia::Grill
+                && request.target == Target::Unblock =>
+        {
+            crate::grill::picked(conn, task, item.id)? == Some(GrillPick::Go)
+        }
+        Some(_) | None => false,
+    };
     let step = transition(
         Some(&item.draft.status),
         &request.target,
@@ -800,6 +812,7 @@ pub(crate) fn check(
                 in_analysis_block,
                 block_by_actor,
                 in_grilled_epic,
+                grill_go,
             ),
         ),
     )

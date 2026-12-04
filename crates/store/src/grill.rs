@@ -145,11 +145,18 @@ impl Store {
     ///
     /// Returns a read error.
     pub fn grill_pick(&self, task: TaskId, item: i64) -> Result<Option<GrillPick>, StoreError> {
-        Ok(
-            since_analysis(&self.conn, task, item, EVENT_ANALYSIS_PICKED)?
-                .last()
-                .and_then(|data| data.get("pick").cloned())
-                .and_then(|pick| serde_json::from_value::<GrillPick>(pick).ok()),
-        )
+        picked(&self.conn, task, item)
     }
+}
+
+/// [`Store::grill_pick`] on `conn`, so a move's guard reads it inside its own transaction.
+pub(crate) fn picked(
+    conn: &Connection,
+    task: TaskId,
+    item: i64,
+) -> Result<Option<GrillPick>, StoreError> {
+    Ok(since_analysis(conn, task, item, EVENT_ANALYSIS_PICKED)?
+        .last()
+        .and_then(|data| data.get("pick").cloned())
+        .and_then(|pick| serde_json::from_value::<GrillPick>(pick).ok()))
 }

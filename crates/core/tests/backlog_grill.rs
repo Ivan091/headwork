@@ -1,5 +1,5 @@
 //! The analyzer's grill (`docs/backlog.md`, section 15, "The grill"): the pick a `Go` option names and the guard rows of
-//! the analyzer's Park and Drop.
+//! the analyzer's Go, Park and Drop.
 
 use headwork_core::backlog::{
     BacklogActor as A, BacklogStatus, Block, BlockReason as R, DateEffect, GRILL_HEADER,
@@ -25,6 +25,7 @@ const GRILL: MoveFacts<'static> = MoveFacts {
     analysis_block: true,
     made_analysis_block: true,
     in_grilled_epic: false,
+    grill_go: false,
 };
 
 const DROPPED: MoveFacts<'static> = MoveFacts {
@@ -155,11 +156,103 @@ fn the_analyzer_parks_or_drops_its_own_analysis_block() {
     );
 }
 
+const GO: MoveFacts<'static> = MoveFacts {
+    grill_go: true,
+    ..GRILL
+};
+
+#[test]
+fn the_analyzer_starts_its_own_analysis_block_only_after_the_user_s_go() {
+    let go = transition(Some(&review()), &Target::Unblock, A::Worker, &GO);
+    assert_eq!(
+        go.as_ref().map(|step| (step.to.clone(), step.kind)),
+        Ok((BacklogStatus::InProgress, MoveKind::Unblock)),
+        "back to the status it had before the block"
+    );
+    let from_backlog = BacklogStatus::Blocked(Block {
+        reason: R::Decision,
+        note: None,
+        before: ReturnTo::Backlog,
+    });
+    assert_eq!(
+        transition(Some(&from_backlog), &Target::Unblock, A::Worker, &GO).map(|step| step.to),
+        Ok(BacklogStatus::Backlog)
+    );
+    assert_eq!(
+        transition(Some(&review()), &Target::Unblock, A::Worker, &GRILL),
+        Err(MoveRefusal::GoNotPicked)
+    );
+    assert_eq!(
+        transition(Some(&review()), &Target::Unblock, A::Worker, &DROPPED),
+        Err(MoveRefusal::GoNotPicked),
+        "a Park or Drop fact is no Go"
+    );
+    let not_mine = MoveFacts {
+        made_analysis_block: false,
+        ..GO
+    };
+    assert_eq!(
+        transition(Some(&review()), &Target::Unblock, A::Worker, &not_mine),
+        Err(MoveRefusal::NotLinked)
+    );
+    let live = MoveFacts {
+        live_task: Some("t"),
+        ..GO
+    };
+    assert_eq!(
+        transition(Some(&review()), &Target::Unblock, A::Worker, &live),
+        Err(MoveRefusal::TaskWorks("t".to_owned()))
+    );
+    let no_analysis = MoveFacts {
+        analysis_block: false,
+        ..GO
+    };
+    let event = BacklogStatus::Blocked(Block {
+        reason: R::Event,
+        note: None,
+        before: ReturnTo::InProgress,
+    });
+    let refused: Vec<(BacklogStatus, Target, A, MoveFacts<'static>)> = vec![
+        (review(), Target::Unblock, A::Worker, no_analysis),
+        (event, Target::Unblock, A::Worker, GO),
+        (BacklogStatus::InProgress, Target::Unblock, A::Worker, GO),
+        (BacklogStatus::Backlog, Target::Unblock, A::Worker, GO),
+        (review(), Target::InProgress, A::Worker, GO),
+        (review(), Target::Done, A::Worker, GO),
+        (review(), Target::Unblock, A::User, GO),
+        (review(), Target::Unblock, A::Orchestrator, GO),
+        (review(), Target::Unblock, A::Headwork, GO),
+        (review(), Target::Unblock, A::Explorer, GO),
+    ];
+    for (from, to, actor, facts) in refused {
+        let found = transition(Some(&from), &to, actor, &facts);
+        assert!(
+            found.is_err(),
+            "{from:?} -> {to:?} by {actor} with {facts:?}: {found:?}"
+        );
+    }
+}
+
+#[test]
+fn without_the_grill_the_analyzer_never_starts_its_analysis_block() {
+    for via in [MoveVia::Plain, MoveVia::Analysis, MoveVia::Spawn] {
+        let facts = MoveFacts { via, ..GO };
+        for to in [Target::Unblock, Target::InProgress] {
+            assert_eq!(
+                transition(Some(&review()), &to, A::Worker, &facts),
+                Err(MoveRefusal::NotLinked),
+                "{via:?} {to:?}"
+            );
+        }
+    }
+}
+
 #[test]
 fn every_other_grill_move_is_refused() {
     let not_mine = MoveFacts {
         made_analysis_block: false,
         in_grilled_epic: false,
+        grill_go: false,
         ..DROPPED
     };
     let no_analysis = MoveFacts {
@@ -279,7 +372,7 @@ fn any_target() -> impl Strategy<Value = Target> {
 
 proptest! {
     #[test]
-    fn a_grill_move_is_only_the_analyzer_s_later_or_cancel_of_its_own_analysis_block(
+    fn a_grill_move_is_only_the_analyzer_s_start_later_or_cancel_of_its_own_analysis_block(
         actor in any_actor(),
         to in any_target(),
         linked in any::<bool>(),
@@ -287,10 +380,12 @@ proptest! {
         live in any::<bool>(),
         reason in any::<bool>(),
         from_review in any::<bool>(),
+        go in any::<bool>(),
     ) {
         let facts = MoveFacts {
             made_analysis_block: linked,
             in_grilled_epic: false,
+            grill_go: go,
             analysis_block: block,
             live_task: live.then_some("t"),
             reason: reason.then_some("dropped at the grill"),
@@ -300,8 +395,9 @@ proptest! {
         if let Ok(step) = transition(Some(&from), &to, actor, &facts) {
             prop_assert_eq!(actor, A::Worker);
             prop_assert!(linked && block && !live && from_review);
-            prop_assert!(matches!(step.kind, MoveKind::Later | MoveKind::Cancel), "{:?}", step.kind);
+            prop_assert!(matches!(step.kind, MoveKind::Later | MoveKind::Cancel | MoveKind::Unblock), "{:?}", step.kind);
             prop_assert!(step.kind != MoveKind::Cancel || reason);
+            prop_assert!(step.kind != MoveKind::Unblock || go);
         }
     }
 }
@@ -310,6 +406,7 @@ const CHILD: MoveFacts<'static> = MoveFacts {
     made_analysis_block: false,
     analysis_block: false,
     in_grilled_epic: true,
+    grill_go: false,
     ..DROPPED
 };
 
@@ -383,6 +480,7 @@ fn a_dropped_epic_s_child_is_cancelled_only_by_the_analyzer_with_a_reason() {
     );
     let elsewhere = MoveFacts {
         in_grilled_epic: false,
+        grill_go: false,
         ..CHILD
     };
     assert_eq!(

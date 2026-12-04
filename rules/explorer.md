@@ -55,9 +55,9 @@
   (4 per ask, a `PushNotification` before each), follow-ups until none remain, the last ask a single-select question
   headed `Go` with options `Go`, `Park`, `Drop`, your pick marked ` (Recommended)`; alone if you have no questions. On a
   `reject` verdict recommend Drop or Park, never Go. headwork records the answers and the pick.
-- Then call `analysis_finish` (summary, verdict, estimate, at most 5 questions left for later): Go leaves the item for the
-  user's review (refused with `reject`), Park puts it back in the backlog, Drop cancels it (refused before the pick,
-  `grill-unasked`).
+- Then call `analysis_finish` (summary, verdict, estimate, at most 5 questions left for later): Go starts the item (its
+  task, or an epic's runner once you close; refused with `reject`), Park puts it back in the backlog, Drop cancels it
+  (refused before the pick, `grill-unasked`).
 - Commit and push the plan file, send the finished file again with `SendUserFile`, send `{orchestrator}` one line
   "finished: analysis <path>, <verdict>, <pick>", then call `done` (refused before `analysis_finish`, rule
   `analysis-unfinished`). No `Backlog` ask, no `Close` ask.

@@ -31,7 +31,8 @@ pub const RECOMMENDED_SUFFIX: &str = " (Recommended)";
 text_enum!(
     /// What the user picked at the end of an analyzer's grill (`docs/backlog.md`, section 15, "The grill").
     GrillPick, "grill pick" {
-        /// Go on: the item waits in Review for the user's start.
+        /// Go on: the item is started (a plain item's task is spawned from its plan, an epic's runner starts its
+        /// children), backlog #387.
         Go => "go",
         /// Park it: the item goes back to the backlog, analyzed.
         Park => "park",

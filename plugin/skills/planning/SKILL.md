@@ -50,8 +50,9 @@ stages first (`backlog_edit` with `parent`) and order them with `backlog_depend`
   wave holds only items the user already started or approved as plan steps; the user's pick of `Go wave N` in grooming's
   ask is that approval, so do not ask again before spawning.
 - Analysis ready: the analyzer already asked the user at its grill (`Go`, `Park` or `Drop`) and pushed them, and
-  `analysis_finish` carried out the pick: a Go item waits blocked `decision` (Review; the digest and `board` show it) for
-  the user's start, re-analysis or later; grooming's batched ask holds that choice. Push nothing more.
+  `analysis_finish` carried out the pick: a Go item is started (its task spawned from the plan, an epic's runner once the
+  analyzer closes). Only an item a forced close left in Review (blocked `decision`) waits for the user's start, re-analysis
+  or later; grooming's batched ask holds that choice. Push nothing more.
 - Spawn the wave's steps in plan order; a step held by `after` queues and starts by itself.
 - Watch through the orchestrator rules (`status`, findings, the digest); a stuck or failed task gets the rules' retry
   or goes back to grooming. After a resume, read `## Backlog`: headwork respawns a `task_lost` item once where it can;

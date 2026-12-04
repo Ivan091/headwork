@@ -1,5 +1,5 @@
 //! The analyzer's grill in the store (`docs/backlog.md`, section 15, "The grill"): the answers and pick read back since the
-//! newest analyze move, the analyzer's Park and Drop of its own analysis block in one transaction, and the answers output
+//! newest analyze move, the analyzer's Go, Park and Drop of its own analysis block in one transaction, and the answers output
 //! that replaces its older copy.
 
 #![expect(
@@ -353,6 +353,111 @@ fn a_refused_grill_move_leaves_the_item_under_analysis() {
     assert_eq!(
         store.backlog_item(id).unwrap().draft.status,
         BacklogStatus::InProgress
+    );
+}
+
+#[test]
+fn the_analyzer_starts_its_item_only_on_the_user_s_recorded_go() {
+    let (mut store, config) = store();
+    let id = item(&mut store, "Started");
+    let analyzer = analyze(&mut store, &config, id, "idea-1-started");
+    let start = || {
+        finish(
+            analyzer.id,
+            Some(grill_move(analyzer.id, Target::Unblock, None)),
+        )
+    };
+    let unpicked = store.finish_analysis(id, &start());
+    assert!(
+        unpicked
+            .unwrap_err()
+            .to_string()
+            .contains("did not pick Go"),
+        "no pick, no start"
+    );
+    assert_eq!(
+        store.backlog_item(id).unwrap().draft.status,
+        BacklogStatus::InProgress,
+        "nothing moved"
+    );
+    for pick in [GrillPick::Park, GrillPick::Drop] {
+        store
+            .record_grill_ask(
+                analyzer.id,
+                Some("s"),
+                id,
+                &[reply("Go on?", pick.as_str())],
+                GoAnswer::Answered(Some(pick)),
+            )
+            .unwrap();
+        assert!(
+            store.finish_analysis(id, &start()).is_err(),
+            "{pick} is no Go"
+        );
+    }
+    let stranger = task(&mut store, &config, "stranger");
+    store
+        .record_grill_ask(
+            stranger.id,
+            Some("s"),
+            id,
+            &[reply("Go on?", "Go")],
+            GoAnswer::Answered(Some(GrillPick::Go)),
+        )
+        .unwrap();
+    assert!(
+        store.finish_analysis(id, &start()).is_err(),
+        "another task's Go is not this analyzer's"
+    );
+    store
+        .record_grill_ask(
+            analyzer.id,
+            Some("s"),
+            id,
+            &[reply("Go on?", "Go")],
+            GoAnswer::Answered(Some(GrillPick::Go)),
+        )
+        .unwrap();
+    let started = store.finish_analysis(id, &start()).unwrap();
+    assert_eq!(started.item.draft.status, BacklogStatus::InProgress);
+    assert!(
+        started.item.task.is_none(),
+        "the block ended the analyzer's link"
+    );
+    assert!(
+        store.item_analyzed(id).unwrap(),
+        "the analysis block stays logged"
+    );
+    assert!(!store.analysis_blocked(id).unwrap());
+    assert!(
+        !store.analysis_unfinished(analyzer.id).unwrap(),
+        "the analyzer may close"
+    );
+}
+
+#[test]
+fn a_newer_park_takes_back_the_go() {
+    let (mut store, config) = store();
+    let id = item(&mut store, "Changed mind");
+    let analyzer = analyze(&mut store, &config, id, "idea-1-changed");
+    for pick in [GrillPick::Go, GrillPick::Park] {
+        store
+            .record_grill_ask(
+                analyzer.id,
+                Some("s"),
+                id,
+                &[reply("Go on?", pick.as_str())],
+                GoAnswer::Answered(Some(pick)),
+            )
+            .unwrap();
+    }
+    let start = finish(
+        analyzer.id,
+        Some(grill_move(analyzer.id, Target::Unblock, None)),
+    );
+    assert!(
+        store.finish_analysis(id, &start).is_err(),
+        "the newest pick decides"
     );
 }
 
