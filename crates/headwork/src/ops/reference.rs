@@ -9,6 +9,14 @@ use toml::Table;
 
 const SAMPLE: &str = "[machine]\nhost = \"wmux\"\n\n[project.example]\nmain = \"<main>\"\n";
 
+const PLATFORM_INSTALL_HELP: &str = concat!(
+    "Create or replace the scheduled task (Windows) or launchd agent (macOS) that runs the tick every 5 minutes, ",
+    "and run no tick. Only after the user's `Allow` tap."
+);
+
+const PLATFORM_UNINSTALL_HELP: &str =
+    "Remove that scheduled task or launchd agent, and run no tick.";
+
 const ENUM_KEYS: &[(&str, &[&str])] = &[
     ("machine.host", &["wmux", "cmux"]),
     ("machine.push", &["claude", "none"]),
@@ -130,7 +138,11 @@ fn command_section(
             } else {
                 format!(" ({})", values.join("|"))
             };
-            let help = arg.get_help().map(ToString::to_string).unwrap_or_default();
+            let help = match (path.join(" ").as_str(), arg.get_id().as_str()) {
+                ("tick", "install") => PLATFORM_INSTALL_HELP.to_owned(),
+                ("tick", "uninstall") => PLATFORM_UNINSTALL_HELP.to_owned(),
+                _ => arg.get_help().map(ToString::to_string).unwrap_or_default(),
+            };
             writeln!(text, "- `{name}`{allowed}: {help}")?;
         }
         command_section(sub, path, text)?;

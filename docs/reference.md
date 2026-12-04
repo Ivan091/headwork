@@ -133,8 +133,8 @@ Adopt the workers, projects and worktrees of the orchestrate scripts
 
 Reconcile the store with reality: panes, processes, pull requests, worktrees, disks, runaway files, stuck sessions and asks. Meant to run every few minutes from a scheduler
 
-- `--install`: Create (or replace) the Windows scheduled task "headwork tick", every 5 minutes for the current user, and run no tick. Only after the user's `Allow` tap.
-- `--uninstall`: Remove the Windows scheduled task "headwork tick", and run no tick.
+- `--install`: Create or replace the scheduled task (Windows) or launchd agent (macOS) that runs the tick every 5 minutes, and run no tick. Only after the user's `Allow` tap.
+- `--uninstall`: Remove that scheduled task or launchd agent, and run no tick.
 - `--json`: Print JSON instead of text
 
 ### `headwork park`
