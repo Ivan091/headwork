@@ -950,6 +950,38 @@ pub fn show_origins(home: &Home) -> Result<Vec<ShownKey>> {
         .collect())
 }
 
+/// Every key the config accepts: the value in effect, with `set` when this machine's config sets it and `default` when not.
+///
+/// A key under `[project.<name>]` is listed once for each configured project.
+///
+/// # Errors
+///
+/// Fails when `config.toml` is missing or not TOML.
+pub fn show_defaults(home: &Home) -> Result<Vec<ShownKey>> {
+    let mut shown: BTreeMap<String, ShownKey> = super::reference::defaults()?
+        .into_iter()
+        .filter(|(key, _)| !key.starts_with("project."))
+        .map(|(key, value)| {
+            let entry = ShownKey {
+                key: key.clone(),
+                layer: "default".to_owned(),
+                value,
+            };
+            (key, entry)
+        })
+        .collect();
+    for key in show_origins(home)? {
+        shown.insert(
+            key.key.clone(),
+            ShownKey {
+                layer: "set".to_owned(),
+                ..key
+            },
+        );
+    }
+    Ok(shown.into_values().collect())
+}
+
 /// What `config rollback` did.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct RollbackReport {
