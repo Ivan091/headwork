@@ -180,9 +180,6 @@ pub struct Finished {
     pub plan_file: String,
     /// The user's pick at the grill, carried out.
     pub pick: GrillPick,
-    /// Why the start after a Go did not finish once the item moved: a plain item's spawn or an epic's queue pump failed.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub start_failed: Option<String>,
     /// Where the item stands now.
     #[serde(flatten)]
     pub status: BacklogStatus,
@@ -206,12 +203,13 @@ pub struct Finished {
 /// [`drop_cancels_child`](headwork_core::backlog::drop_cancels_child) takes (open, in the backlog, in progress or
 /// blocked, and no live task works on it) with the reason [`DROP_REASON`]; and for Park it moves the item back to the
 /// backlog (a later) or for Drop cancels it with that reason, all `via grill`. Then it exports, and after a Go starts the
-/// item as the user's start from Review does (`start_after_go`): a plain item spawns its task from its stored plan, an
-/// epic runs the queue pump, whose epic runner starts its ready children once the analyzer closed.
+/// item as the user's start from Review does (`backlog::start_analyzed`), acting as headwork
+/// ([`Actor::Hook`]) on the Go the hook recorded, since a worker links no task but its own: a plain item spawns its task
+/// from its stored plan. An epic is only moved: the epic runner holds it while the analyzer lives (a live task records
+/// it), and the queue pump after the analyzer's close starts its children.
 ///
 /// The file and the outputs are written before the moves, which are all or nothing, so a retry after a failure writes the
-/// same text again. Nothing after the commit fails the call: the result is built from what the transaction returned, and
-/// a start that fails after a Go is said in `start_failed`.
+/// same text again. A spawn that fails after the commit is said in `spawn_failed`, never returned.
 ///
 /// # Errors
 ///
@@ -305,80 +303,54 @@ pub fn finish(
     let mut items = vec![finished.item];
     items.extend(finished.cancelled);
     let mut change = changed(store, env, &items);
-    let start_failed = if pick == GrillPick::Go {
-        start_after_go(store, env, git, item.id, &mut change)
-    } else {
-        None
-    };
+    if pick == GrillPick::Go {
+        start_on_go(store, env, git, item.id, &mut change)?;
+    }
     let next = next_after(
         pick,
         item.kind,
         (cancelled, left_open),
-        start_failed.is_some(),
+        change.spawn_failed.is_some(),
     );
     Ok(Finished {
         item: item.id,
         verdict: line,
         plan_file: path,
         pick,
-        start_failed,
         status,
         change,
         next,
     })
 }
 
-/// The start after the user's Go, once the item is back in progress: what [`super::backlog::unblock`] does after the
-/// user's start from Review. A plain item spawns its task from its stored plan (`spawn_planned`, flags from the plan
-/// over the flag table), an epic runs the queue pump, whose epic runner holds while the analyzer lives (a live task
-/// records the epic) and starts the children at the pump after the analyzer's close. headwork acts here
-/// ([`Actor::Hook`]), on the user's Go the hook recorded, not the analyzer: a worker links no task but its own. A failure
-/// is returned as text, never as an error: the item already moved, so a retry of `analysis_finish` would be refused.
-fn start_after_go(
+/// The start after a Go, as headwork ([`Actor::Hook`]) on the Go the hook recorded: [`super::backlog::start_analyzed`].
+fn start_on_go(
     store: &mut Store,
     env: &Env<'_>,
     git: &dyn GitHost,
     id: i64,
     change: &mut Change,
-) -> Option<String> {
-    let env = &Env {
+) -> Result<()> {
+    let headwork = Env {
         actor: Actor::Hook,
         ..*env
     };
-    let started = store
-        .backlog_item(id)
-        .map_err(anyhow::Error::from)
-        .and_then(|item| {
-            if item.kind == ItemKind::Epic {
-                change.queue = super::spawn::pump(store, env, git)?;
-            } else {
-                let started = super::backlog::spawn_item(store, env, git, &item)?;
-                change.items = started.items;
-                change.spawned = started.spawned;
-                change.export = started.export;
-            }
-            Ok(())
-        });
-    started.err().map(|error| format!("{error:#}"))
+    super::backlog::start_analyzed(store, &headwork, git, id, change)
 }
 
 /// What the analyzer does after `analysis_finish` carried out `pick`, saying where the item went; `children` counts an
-/// epic's children a Drop cancelled and left open, `start_failed` says the start after a Go failed.
+/// epic's children a Drop cancelled and left open, `spawn_failed` says the spawn after a Go failed.
 fn next_after(
     pick: GrillPick,
     kind: ItemKind,
     children: (usize, usize),
-    start_failed: bool,
+    spawn_failed: bool,
 ) -> String {
     let (cancelled, left_open) = children;
     let done = match pick {
-        GrillPick::Go if start_failed && kind == ItemKind::Epic => {
-            "the epic is started, but its runner did not run (`start_failed`): the next tick's pump starts its children"
-                .to_owned()
-        }
-        GrillPick::Go if start_failed => {
-            "the item is started, but its task was not spawned (`start_failed`): tell the orchestrator, who spawns it with \
-             `backlog start`"
+        GrillPick::Go if spawn_failed => {
+            "the item is started, but its task was not spawned (`spawn_failed`): tell the orchestrator; `backlog start` \
+             spawns its task from the plan"
                 .to_owned()
         }
         GrillPick::Go if kind == ItemKind::Epic => {

@@ -1525,7 +1525,7 @@ fn analysis_finish_checks_the_verdict_writes_the_fixed_headings_and_starts_the_i
     assert_eq!(finished["verdict"], json!("single"));
     assert_eq!(finished["plan_file"], json!(path));
     assert_eq!(finished["status"], json!("in_progress"));
-    assert!(finished.get("start_failed").is_none(), "{finished}");
+    assert!(finished.get("spawn_failed").is_none(), "{finished}");
     assert!(
         finished["next"]
             .as_str()
@@ -3013,4 +3013,58 @@ fn a_re_analysis_needs_a_new_pick_and_answers_after_the_finish_are_not_recorded(
     let finished = w.worker_ok(&second, "analysis_finish", &small_reject());
     assert_eq!(finished["pick"], json!("drop"));
     assert_eq!(w.status(id), BacklogStatus::Cancelled);
+}
+
+#[test]
+fn a_go_whose_spawn_fails_still_finishes_the_analysis_and_says_so() {
+    let mut w = world();
+    let (id, analyzer) = w.analyze_plain("Broken plan");
+    w.worker_ok(
+        &analyzer,
+        "analysis_brief",
+        &json!({ "brief": "Goal: fix the broken plan\n" }),
+    );
+    w.store
+        .edit_backlog_item(
+            id,
+            &headwork_store::BacklogEdit {
+                plan: headwork_store::ItemPlan {
+                    model: Some("no-such-model".to_owned()),
+                    ..headwork_store::ItemPlan::default()
+                },
+                ..headwork_store::BacklogEdit::default()
+            },
+            Actor::Worker,
+        )
+        .unwrap();
+    w.go(&analyzer);
+    let finish = json!({ "summary": "One task.", "verdict": "single", "estimate": "S" });
+    let finished = w.worker_ok(&analyzer, "analysis_finish", &finish);
+    assert_eq!(finished["pick"], json!("go"), "{finished}");
+    assert!(
+        finished["spawn_failed"]
+            .as_str()
+            .is_some_and(|why| why.contains("the planned model")),
+        "{finished}"
+    );
+    assert!(finished.get("spawned").is_none(), "{finished}");
+    assert!(
+        finished["next"]
+            .as_str()
+            .unwrap()
+            .contains("its task was not spawned"),
+        "{finished}"
+    );
+    assert_eq!(
+        w.status(id),
+        BacklogStatus::InProgress,
+        "the item moved anyway"
+    );
+    assert!(
+        w.store.backlog_item(id).unwrap().task.is_none(),
+        "no task works on it"
+    );
+    w.reported(&analyzer);
+    let (is_error, text) = w.worker(&analyzer, "done", &json!({ "summary": "analyzed" }));
+    assert!(!is_error, "the analyzer may close: {text}");
 }

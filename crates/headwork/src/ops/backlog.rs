@@ -229,7 +229,7 @@ pub struct Change {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub spawned: Option<Started>,
     /// Why the start of an analyzed item spawned no task after it moved, when it failed: the item stays in progress, and
-    /// `spawn --backlog` links a task to it.
+    /// `backlog start` spawns its task from the plan (or `spawn --backlog` links one).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub spawn_failed: Option<String>,
     /// What the queue pump after the start of an epic started (the epic runner's children).
@@ -255,7 +255,8 @@ impl Change {
         if let Some(why) = &self.spawn_failed {
             let _infallible = writeln!(
                 out,
-                "no task was spawned: {why}; the item stays in progress, and `spawn --backlog` links a task to it"
+                "no task was spawned: {why}; the item stays in progress, and `backlog start` spawns its task from the plan \
+                 (or `spawn --backlog` links one)"
             );
         }
         for pumped in &self.queue {
@@ -1019,7 +1020,7 @@ pub fn start_item(store: &mut Store, env: &Env<'_>, git: &dyn GitHost, id: i64) 
 }
 
 /// [`spawn_planned`] of `item`, as the change of the item it linked.
-pub(crate) fn spawn_item(
+fn spawn_item(
     store: &mut Store,
     env: &Env<'_>,
     git: &dyn GitHost,
@@ -1425,9 +1426,30 @@ pub fn approve_item(
 ) -> Result<Change> {
     let analysis = store.analysis_blocked(id)?;
     let mut change = move_item(store, env, None, id, Target::Unblock, None)?;
+    if analysis {
+        start_analyzed(store, env, git, id, &mut change)?;
+    }
+    Ok(change)
+}
+
+/// The start of item `id` right after it left its analysis block, into `change`: the user's start from Review
+/// ([`approve_item`]) and the analyzer's Go at the grill (`analysis_finish`) alike. A plain item spawns its task from its
+/// stored plan ([`spawn_planned`]); a spawn that fails is said in [`Change::spawn_failed`], never returned, since the item
+/// has already moved. An epic only moved: its callers run the queue pump, whose epic runner starts its children.
+///
+/// # Errors
+///
+/// Fails when the item cannot be read.
+pub(crate) fn start_analyzed(
+    store: &mut Store,
+    env: &Env<'_>,
+    git: &dyn GitHost,
+    id: i64,
+    change: &mut Change,
+) -> Result<()> {
     let item = store.backlog_item(id)?;
-    if !analysis || item.kind == ItemKind::Epic {
-        return Ok(change);
+    if item.kind == ItemKind::Epic {
+        return Ok(());
     }
     match spawn_item(store, env, git, &item) {
         Ok(started) => {
@@ -1437,7 +1459,7 @@ pub fn approve_item(
         }
         Err(error) => change.spawn_failed = Some(format!("{error:#}")),
     }
-    Ok(change)
+    Ok(())
 }
 
 /// Takes a done or cancelled item back to the backlog and exports.

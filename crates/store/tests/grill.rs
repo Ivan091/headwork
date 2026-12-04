@@ -436,6 +436,32 @@ fn the_analyzer_starts_its_item_only_on_the_user_s_recorded_go() {
 }
 
 #[test]
+fn a_newer_park_takes_back_the_go() {
+    let (mut store, config) = store();
+    let id = item(&mut store, "Changed mind");
+    let analyzer = analyze(&mut store, &config, id, "idea-1-changed");
+    for pick in [GrillPick::Go, GrillPick::Park] {
+        store
+            .record_grill_ask(
+                analyzer.id,
+                Some("s"),
+                id,
+                &[reply("Go on?", pick.as_str())],
+                GoAnswer::Answered(Some(pick)),
+            )
+            .unwrap();
+    }
+    let start = finish(
+        analyzer.id,
+        Some(grill_move(analyzer.id, Target::Unblock, None)),
+    );
+    assert!(
+        store.finish_analysis(id, &start).is_err(),
+        "the newest pick decides"
+    );
+}
+
+#[test]
 fn a_same_title_output_replaces_its_older_copy_and_other_decisions_never_do() {
     let (mut store, _config) = store();
     let id = item(&mut store, "Answers");

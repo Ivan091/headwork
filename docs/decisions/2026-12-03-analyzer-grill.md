@@ -9,7 +9,8 @@ it has no questions. After `analysis_finish` it sends the finished plan file aga
 The user's answers:
 
 1. **Go**, until backlog #387 adds an automatic start: as before, the item is blocked `decision` (Review), with the note
-   `analysis ready: <verdict line>, go`.
+   `analysis ready: <verdict line>, go`. Superseded for Go by `2026-12-04-auto-start-after-go.md`: a Go now starts the
+   item.
 2. **Park and Drop are carried out by `analysis_finish` itself**: after the analysis block, Park moves the item back to the
    backlog (a move of kind `later`), Drop cancels it with the reason `dropped at the grill`. The guard allows the analyzer
    this only for the user's recorded pick.
