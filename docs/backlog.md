@@ -923,9 +923,10 @@ calls it.
 
 `rules/orchestrator.md` and the skills `headwork:grooming` and `headwork:planning` follow this model: they read the stored
 status, owner and dependencies (no class table), order items with `backlog_depend` and epics, and never analyze or start
-on their own: ideas are added with `backlog_add`, and `backlog_analyze` and `backlog_start` run on the user's word. Telling
-the user of "analysis ready" belongs to F2 (the orchestrator-rule part of idea flow F6, pending F2;
-`docs/decisions/2026-11-29-skills-follow-backlog-v2.md`).
+on their own: ideas are added with `backlog_add`, and `backlog_analyze` and `backlog_start` run on the user's word. F2 has
+landed: `analysis_finish` blocks the item for review and planning pushes the user with "analysis ready"; grooming only
+batches the Start, Later, Re-analyze or Cancel choice for Review items in its one ask (`plugin/skills/grooming/SKILL.md`,
+section 2; `docs/decisions/2026-11-29-skills-follow-backlog-v2.md`).
 
 ### CLI and tools
 
@@ -1138,8 +1139,8 @@ Decision: `docs/decisions/2026-11-29-night-list.md`. Migration 0037 adds `backlo
 A flagged item (`night_ok`) is one the user approved to start overnight without anyone. The flag is set and cleared with
 `backlog edit <id> --night on|off` and the `night_ok` field of `backlog_edit`; `backlog list --night` (the `night` filter
 of `backlog_list`) shows only flagged items, a list line carries the fact `night`, and the JSON carries `night_ok`. It is
-never exported to `backlog.md`. The orchestrator sets it only on the items the user picked in the night fill ask
-(`headwork:grooming`, section 7). Setting it on an item never analyzed is refused, naming `backlog analyze`: such an item
+never exported to `backlog.md`. The orchestrator sets it only on the items the user picked in the night question of grooming's
+batched ask (`headwork:grooming`, section 7). Setting it on an item never analyzed is refused, naming `backlog analyze`: such an item
 can never start, and its analysis would clear the flag anyway.
 
 ```bash
