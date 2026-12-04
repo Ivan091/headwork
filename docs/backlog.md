@@ -889,7 +889,7 @@ follows the analysis block, all in one transaction (`Store::finish_analysis`):
 | Park | back in the `backlog`, analyzed, by a `later` move `via grill` |
 | Drop | `cancelled` with the reason `dropped at the grill`, by a cancel `via grill`. An epic's children in the backlog or blocked with no live task are cancelled first, with the same reason, by the guard's explorer cancel row (`BacklogActor::Explorer`, the epic as `actor_epic`); `next` says how many were cancelled and how many a live task keeps open |
 
-The guard rule `worker-hook-cli` (`core/src/guard/hook_cli.rs`, shadow unless in `[hooks] enforce_rules`) refuses
+The guard rule `worker-hook-cli` (`core/src/guard/hook_cli.rs`, always enforced, even in shadow mode: `config::ALWAYS_ENFORCED`) refuses
 `headwork hook ...` in a worker's or explorer's shell: hooks run from the plugin's `hooks.json`, so a hook run by hand
 could only forge an answer.
 

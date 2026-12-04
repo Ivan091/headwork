@@ -2,8 +2,8 @@
 //!
 //! Claude Code runs the hooks from the plugin's `hooks.json`, with the event's real input; nothing else needs to. A hook
 //! run by hand could forge that input, for example an answered `AskUserQuestion` that records a grill pick the user never
-//! made (`docs/backlog.md`, section 15, "The grill"). Shadow (it logs, never blocks) unless `worker-hook-cli` is listed
-//! in `[hooks] enforce_rules`.
+//! made (`docs/backlog.md`, section 15, "The grill"). Always enforced (`config::ALWAYS_ENFORCED`), even in shadow mode: it
+//! has no legitimate use to log. A hook run from a script file the shell reader does not open still passes.
 
 use super::shell::SimpleCommand;
 use super::{Decision, RuleId};

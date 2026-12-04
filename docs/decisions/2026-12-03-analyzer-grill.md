@@ -47,6 +47,8 @@ The choices taken here:
   cancelled, before the block and with the same reason, through the guard's explorer cancel row (the epic as the actor's
   epic); a child a live task works on stays open, and `next` says how many were cancelled and how many stay.
 - **Hooks are never run by hand.** The new guard rule `worker-hook-cli` refuses `headwork hook ...` in a worker's or
-  explorer's shell, since a forged `PostToolUse` input could record a pick the user never made. It is shadow (it logs)
-  unless listed in `[hooks] enforce_rules`, like the other worker rules.
+  explorer's shell, since a forged `PostToolUse` input could record a pick the user never made. Unlike the other worker
+  rules it is always enforced (`config::ALWAYS_ENFORCED`), even in shadow mode: a Drop cancels the item without the user,
+  and a worker has no legitimate reason to run a hook, so blocking costs nothing (review 195, finding 4132). A hook run
+  from a script file the shell reader does not open still passes, as for every shell rule.
 - **The orchestrator pushes nothing when `analysis_finish` lands**: the analyzer already pushed before each of its asks.

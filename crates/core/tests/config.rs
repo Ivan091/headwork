@@ -546,6 +546,10 @@ fn enforce_rules_name_known_rules_and_enforce_only_those() {
         "default is shadow"
     );
     assert!(machine().hooks.enforce_rules.is_empty(), "default is empty");
+    assert!(
+        machine().hooks.enforces(RuleId::WorkerHookCli),
+        "worker-hook-cli always blocks"
+    );
     let unknown = Config::parse(
         "[machine]\nhost = \"wmux\"\n[hooks]\nenforce_rules = [\"no-such-rule\"]\n",
         "t",
