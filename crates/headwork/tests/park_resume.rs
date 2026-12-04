@@ -3053,7 +3053,7 @@ fn a_lost_item_with_a_brief_is_respawned_once_with_the_old_handoff() {
 #[test]
 fn a_respawn_keeps_the_old_task_s_model_over_the_flag_table_s() {
     use headwork_store::{BacklogEdit, ItemPlan};
-    let mut w = world("ask");
+    let mut w = world();
     let item = backlog_item(&mut w, "Sand the floor", Some("Goal: sand the floor."));
     w.store
         .edit_backlog_item_for(

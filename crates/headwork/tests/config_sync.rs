@@ -26,6 +26,7 @@ fn fixture() -> String {
 ",
             "[machine]
 notify_ntfy = \"https://ntfy.example/secret-topic\"
+backup_dir = \"~/.headwork/backups\"
 ",
         )
 }

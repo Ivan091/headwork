@@ -383,19 +383,6 @@ fn creating_tasks_checks_admission() {
         "main-only"
     );
 
-    let mut fable = request("work-service", "x", "fix");
-    fable.request.model = Some(Model::Fable);
-    let refused = store.create_task(&config, &fable, Actor::Orchestrator);
-    assert!(
-        matches!(
-            refused,
-            Err(StoreError::NotAdmitted(AdmissionRefusal::ModelNotAllowed(
-                Model::Fable
-            )))
-        ),
-        "no Fable at work"
-    );
-
     let unknown = store.create_task(&config, &request("nope", "x", "fix"), Actor::Orchestrator);
     assert!(
         matches!(

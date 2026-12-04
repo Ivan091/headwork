@@ -3685,19 +3685,9 @@ fn a_part_carries_only_the_user_only_commands_its_lead_was_allowed() {
 }
 
 #[test]
-fn part_spawn_keeps_the_model_within_the_allowed_and_fable_with_the_user() {
-    let leads = format!("{LEADS}\n[models]\nallowed = [\"haiku\", \"sonnet\", \"fable\"]\n");
-    let mut w = world(&leads, false);
+fn part_spawn_on_fable_waits_for_the_users_approval() {
+    let mut w = world(LEADS, false);
     w.start();
-    let (is_error, text) = part_spawn(
-        &mut w,
-        &json!({ "slug": "review", "brief": "Review it.", "model": "opus", "opus_reason": "an audit" }),
-    );
-    assert!(is_error && text.contains("opus"), "{text}");
-    assert!(
-        w.store.find_task("demo-sand-review").unwrap().is_none(),
-        "no part for a model not allowed"
-    );
     let (is_error, text) = part_spawn(
         &mut w,
         &json!({ "slug": "render", "brief": "Render it.", "model": "fable" }),

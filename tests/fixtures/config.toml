@@ -1,7 +1,6 @@
 [machine]
 host = "wmux"
 push = "claude"
-backup_dir = "~/.headwork/backups"
 
 [watch]
 roots = ["~/.claude/projects", "{temp}", "S:/Code"]
