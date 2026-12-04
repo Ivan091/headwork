@@ -595,6 +595,45 @@ fn the_start_after_review_spawns_a_plain_item_s_task_from_its_plan() {
 }
 
 #[test]
+fn the_flag_table_plans_no_review_for_a_main_only_kind_and_level_one_for_code() {
+    let mut w = world();
+    w.config.leads.enabled = true;
+    w.config.reviews.enabled = true;
+    let start = |w: &mut World, text: &str, kind: &str| {
+        let (id, analyzer) = w.analyze_plain(text);
+        w.worker_ok(
+            &analyzer,
+            "analysis_brief",
+            &json!({ "brief": format!("Goal: {text}
+"), "kind": kind }),
+        );
+        close_task(w, &analyzer);
+        let change = w.ok("backlog_unblock", &json!({ "id": id }));
+        let name = change["spawned"]["task"].as_str().unwrap().to_owned();
+        w.store.find_task(&name).unwrap().unwrap()
+    };
+    let release = start(&mut w, "Cut the release", "release");
+    assert!(
+        release.in_main,
+        "a main-only kind runs in the main checkout"
+    );
+    assert_eq!(
+        (release.review_plan, release.merge),
+        (None, headwork_core::MergeMode::Ask),
+        "a main-only kind: no review, ask"
+    );
+    let code = start(&mut w, "Fix the bug", "code");
+    assert_eq!(
+        (code.review_plan, code.merge),
+        (
+            Some(headwork_core::review::Level::Light),
+            headwork_core::MergeMode::Auto
+        ),
+        "code: the table's level 1 and auto"
+    );
+}
+
+#[test]
 fn the_start_after_review_of_an_epic_lets_the_runner_start_its_children() {
     let mut w = world();
     let (epic, analyzer) = w.spin_up("Runner epic");
