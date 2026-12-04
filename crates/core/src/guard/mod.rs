@@ -496,7 +496,7 @@ fn check_bash(scope: &Scope, role: Role, line: &str, background: bool) -> Decisi
         .iter()
         .any(|mark| line.contains(mark));
     let parsed = commands(line);
-    let line_dash = parsed.iter().any(runs_dash);
+    let line_dash = only_dash(&parsed);
     let mut denies = Vec::new();
     if role == Role::Worker {
         denies.extend(dash_write::check_token_file(line).or_else(|| {
@@ -813,10 +813,10 @@ fn check_admin(scope: &Scope, command: &SimpleCommand) -> Option<Decision> {
 /// assignments alone naming one (`HEADWORK_SESSION=x; headwork mcp`, which changes the exported variable), or a builtin
 /// such as `export` or `unset` naming one. Names compare without case, as Windows reads its environment.
 ///
-/// On a line that runs `headwork dash` (`line_dash`), `HEADWORK_HOME` stays open to that dash command, to assignments
-/// alone and to builtins (`export HEADWORK_HOME=... && headwork dash`), whatever their order; the `worker-dash-write` rule
-/// governs which home the dash reads. Another headwork command of that line still may not change it, and
-/// `HEADWORK_SESSION` and `HEADWORK_ROLE` are never open.
+/// On a line whose headwork commands are all `headwork dash` (`line_dash`, see [`only_dash`]), `HEADWORK_HOME` stays open
+/// to those dash commands, to assignments alone and to builtins (`export HEADWORK_HOME=... && headwork dash`), whatever
+/// their order; the `worker-dash-write` rule governs which home the dash reads. A line with any other headwork command
+/// leaves it closed, and `HEADWORK_SESSION` and `HEADWORK_ROLE` are never open.
 fn check_identity_env(command: &SimpleCommand, line_dash: bool) -> Option<Decision> {
     let args = headwork_args(command);
     let home_open = line_dash && (args.is_none() || runs_dash(command));
@@ -861,6 +861,14 @@ fn check_identity_env(command: &SimpleCommand, line_dash: bool) -> Option<Decisi
     ))
 }
 
+/// Whether the line runs `headwork dash` and no other headwork command.
+fn only_dash(parsed: &[SimpleCommand]) -> bool {
+    parsed.iter().any(runs_dash)
+        && parsed
+            .iter()
+            .all(|command| headwork_args(command).is_none() || runs_dash(command))
+}
+
 /// Whether the command is `headwork dash`.
 fn runs_dash(command: &SimpleCommand) -> bool {
     headwork_args(command)
@@ -887,7 +895,7 @@ fn check_stdin_shell(parsed: &[SimpleCommand], line: &str) -> Option<Decision> {
 /// Bash.
 fn check_worker_powershell(scope: &Scope, line: &str) -> Option<Decision> {
     let parsed = commands(line);
-    let line_dash = parsed.iter().any(runs_dash);
+    let line_dash = only_dash(&parsed);
     let mut denies: Vec<Decision> = dash_write::check_powershell(line)
         .into_iter()
         .chain(powershell_identity(line, line_dash))
@@ -906,7 +914,7 @@ fn check_worker_powershell(scope: &Scope, line: &str) -> Option<Decision> {
 /// A PowerShell line that names one of [`IDENTITY_VARIABLES`] anywhere, without case: PowerShell sets and removes a
 /// variable in too many forms to list (`$env:NAME=`, `${env:NAME}`, `Remove-Item Env:\NAME`, `Set-Content env:NAME`,
 /// `SetEnvironmentVariable('NAME', ...)`, `@{NAME=...}`), and workers use Bash, so a mention is refused outright, a read
-/// too. `HEADWORK_HOME` stays open to a line that runs `headwork dash` (`line_dash`), as in Bash.
+/// too. `HEADWORK_HOME` stays open to a line whose headwork commands are all `headwork dash` (`line_dash`), as in Bash.
 fn powershell_identity(line: &str, line_dash: bool) -> Option<Decision> {
     let lower = line.to_lowercase();
     let named = IDENTITY_VARIABLES

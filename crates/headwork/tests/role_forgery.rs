@@ -328,3 +328,85 @@ fn a_real_worker_claiming_the_orchestrator_role_changes_nothing_of_another_task_
         "the switch is logged as the worker's"
     );
 }
+
+fn record_worker_s_mine(home: &Path) {
+    let mut store = Store::open(&home.join("state.db")).unwrap();
+    store
+        .record_session(
+            &NewSession {
+                id: "s-mine".to_owned(),
+                task_id: None,
+                role: Role::Worker,
+                rc_name: "mine".to_owned(),
+                host: "fake".to_owned(),
+                host_workspace: None,
+                host_surface: None,
+            },
+            Actor::User,
+        )
+        .unwrap();
+}
+
+#[test]
+fn a_real_worker_claiming_the_orchestrator_role_cannot_answer_an_ask() {
+    let root = tempfile::tempdir().unwrap();
+    let home = home_with_config(root.path());
+    record_worker_s_mine(&home);
+    let ask = {
+        let mut store = Store::open(&home.join("state.db")).unwrap();
+        store
+            .open_ask(
+                &headwork_store::NewAsk {
+                    task_id: None,
+                    session_id: None,
+                    kind: headwork_core::AskKind::Question,
+                    batched: false,
+                    question: "Which colour?".to_owned(),
+                    options: vec!["Red".to_owned(), "Blue".to_owned()],
+                    header: None,
+                },
+                Actor::Hook,
+            )
+            .unwrap()
+    };
+    let answered = worker_claiming_orchestrator(&home, &["answer", &ask.0.to_string(), "1"]);
+    assert!(!answered.status.success(), "the answer is refused");
+    let stderr = String::from_utf8_lossy(&answered.stderr);
+    assert!(stderr.contains("a worker does not answer"), "{stderr}");
+    let store = Store::open(&home.join("state.db")).unwrap();
+    assert!(
+        store.ask(ask).unwrap().unwrap().state.is_waiting(),
+        "the ask still waits"
+    );
+}
+
+#[test]
+fn a_real_worker_claiming_the_orchestrator_role_rolls_the_config_back_as_the_worker() {
+    let root = tempfile::tempdir().unwrap();
+    let home = home_with_config(root.path());
+    record_worker_s_mine(&home);
+    std::fs::write(home.join("sources.toml"), "").unwrap();
+    std::fs::copy(home.join("config.toml"), home.join("config.toml.prev")).unwrap();
+    let rolled = worker_claiming_orchestrator(&home, &["config", "rollback"]);
+    assert!(
+        rolled.status.success(),
+        "{}",
+        String::from_utf8_lossy(&rolled.stderr)
+    );
+    let store = Store::open(&home.join("state.db")).unwrap();
+    let events = store
+        .events(headwork_store::EventFilter {
+            task: None,
+            limit: 100,
+        })
+        .unwrap();
+    let logged = events
+        .iter()
+        .find(|event| event.kind == "config-rolled-back")
+        .unwrap();
+    assert_eq!(
+        logged.actor,
+        Actor::Worker,
+        "the rollback is logged as the worker's"
+    );
+}

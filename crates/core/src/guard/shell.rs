@@ -19,7 +19,7 @@ const WRAPPERS: &[&str] = &["env", "sudo", "command", "exec", "nohup", "time", "
 /// Wrapper options that take a value, such as `env -u NAME` and `sudo -u user`.
 /// `-a` is `exec -a NAME`, `sudo -a type` and `env -a NAME` (`--argv0`).
 const WITH_VALUE: &[&str] = &[
-    "-u", "--unset", "-C", "--chdir", "-g", "--user", "--group", "-a",
+    "-u", "--unset", "-C", "--chdir", "-g", "--user", "--group", "-a", "--argv0",
 ];
 
 /// The words `rtk` puts before the real command.

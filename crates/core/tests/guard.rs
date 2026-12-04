@@ -3165,6 +3165,15 @@ fn a_worker_never_forges_its_identity_or_runs_the_mcp_server_from_its_shell() {
             "HEADWORK_HOME=/tmp/h HEADWORK_ROLE=x headwork dash --port 8799",
             denied,
         ),
+        (
+            "HEADWORK_HOME=/tmp/h; headwork board; headwork dash",
+            denied,
+        ),
+        (
+            "export HEADWORK_HOME=/tmp/h; headwork close sand; headwork dash",
+            denied,
+        ),
+        ("env --argv0 x headwork mcp", denied),
         ("headwork mcp-missing", None),
         ("headwork mcp --help", None),
         ("headwork board", None),
@@ -3289,6 +3298,10 @@ fn powershell_workers_are_held_to_the_admin_identity_and_hook_rules() {
         (
             r"$env:HEADWORK_HOME='C:\tmp\p'; headwork dash --port 8799",
             None,
+        ),
+        (
+            r"$env:HEADWORK_HOME='C:\tmp\h'; headwork board; headwork dash",
+            Some(RuleId::WorkerAdmin),
         ),
     ];
     let scope = Scope {

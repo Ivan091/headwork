@@ -110,7 +110,8 @@ fn an_unreadable_store_makes_a_named_session_a_worker() {
 fn of_session_reads_an_ended_sessions_role_and_treats_empty_as_no_session() {
     let root = tempfile::tempdir().unwrap();
     record(root.path(), "s-1", Role::Orchestrator);
-    let store = Store::open(&root.path().join("state.db")).unwrap();
+    let mut store = Store::open(&root.path().join("state.db")).unwrap();
+    store.session_ended("s-1", Some(0)).unwrap();
     assert_eq!(
         Identity::of_session(&store, Some("s-1".to_owned())).unwrap(),
         Identity::recorded("s-1", Role::Orchestrator)
