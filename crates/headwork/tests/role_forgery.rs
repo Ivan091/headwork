@@ -10,6 +10,7 @@ use std::io::{BufRead, BufReader, Write};
 use std::path::Path;
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 
+use headwork::ops::mcp::PROTOCOL_VERSION;
 use headwork_core::{Actor, Role};
 use headwork_store::{NewSession, Store};
 use serde_json::{Value, json};
@@ -82,7 +83,7 @@ impl Server {
         };
         server.request(
             "initialize",
-            &json!({ "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": { "name": "t", "version": "1" } }),
+            &json!({ "protocolVersion": PROTOCOL_VERSION, "capabilities": {}, "clientInfo": { "name": "t", "version": "1" } }),
         );
         server
     }
