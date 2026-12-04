@@ -49,6 +49,11 @@ The choices taken here:
 - **Hooks are never run by hand.** The new guard rule `worker-hook-cli` refuses `headwork hook ...` in a worker's or
   explorer's shell, since a forged `PostToolUse` input could record a pick the user never made. Unlike the other worker
   rules it is always enforced (`config::ALWAYS_ENFORCED`), even in shadow mode: a Drop cancels the item without the user,
-  and a worker has no legitimate reason to run a hook, so blocking costs nothing (review 195, finding 4132). A hook run
-  from a script file the shell reader does not open still passes, as for every shell rule.
+  and a worker has no legitimate reason to run a hook, so blocking costs nothing (review 195, finding 4132). Besides the
+  parsed commands it scans the line's raw text (here-document bodies, a script piped to `bash`, `bash -lc`, wrappers
+  such as `timeout`): a line naming `headwork` with `hook <event>` anywhere is refused, even as mere text. Chosen over
+  binding the hook to a per-session secret or the parent PID: hooks and the worker's Bash share the session's
+  environment and process tree, so neither is out of the worker's reach. A call the line does not spell out (a script
+  file, an encoded string) still passes, as for every shell rule; the guards stop mistakes, not an adversary running as
+  the same user.
 - **The orchestrator pushes nothing when `analysis_finish` lands**: the analyzer already pushed before each of its asks.

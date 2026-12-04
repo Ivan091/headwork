@@ -477,6 +477,11 @@ fn check_bash(scope: &Scope, role: Role, line: &str, background: bool) -> Decisi
     {
         return decision;
     }
+    if role == Role::Worker
+        && let Some(decision) = hook_cli::check_hook_text(line)
+    {
+        return decision;
+    }
     for command in commands(line) {
         match command.program_name().as_str() {
             "cd" | "pushd" => {
