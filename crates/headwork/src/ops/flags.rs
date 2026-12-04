@@ -5,94 +5,63 @@ use std::path::Path;
 use anyhow::{Result, anyhow};
 use headwork_core::config::DEFAULT_FLOW;
 use headwork_core::config::Delivery;
-use headwork_core::flags::{
-    check_decision, check_merge, planned_review, review_from_number, strict_guarded,
-};
+use headwork_core::flags::{check_decision, planned_review, review_from_number, strict_guarded};
 use headwork_core::lifecycle::MergePolicy;
 use headwork_core::review::Level;
 use headwork_core::vocabulary::RuleId;
 use headwork_core::{
     Actor, CloseMode, Config, DecidedBy, FlagDecision, MergeMode, MergeRefusal, PlanMoment,
-    PlannedReview, ProjectName,
+    PlannedReview, ProjectName, TableFacts,
 };
 use headwork_store::{EVENT_ALLOW_ASK, ReviewError, Store, Task};
 
-/// The facts about a spawn, besides its review, that decide whether `merge: auto` may stand.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct MergeFacts {
-    /// Who merges the project's pull requests.
-    pub policy: MergePolicy,
-    /// Whether the task has `allow_ask` commands.
-    pub allow_asks: bool,
-    /// The mode the configuration gives a spawn that names none (`ask` until the flag table replaces it).
-    pub default_merge: MergeMode,
-    /// Whether level-3 work may merge unasked (`flags::strict_guarded`).
-    pub strict_guarded: bool,
+pub use headwork_core::flags::MergeFacts;
+
+/// The merge facts of a start of `kind` in `project` with or without allow-asks.
+///
+/// A project the config does not know delivers, is not guarded and has no `done_check`. Reviews run where leads and
+/// reviews are enabled; a part's caller clears `reviews_run`, since a part's planned review never starts.
+#[must_use]
+pub fn merge_facts(
+    config: &Config,
+    project: &ProjectName,
+    kind: &str,
+    allow_asks: bool,
+) -> MergeFacts {
+    MergeFacts {
+        policy: project_policy(config, project),
+        allow_asks,
+        strict_guarded: project_strict_guarded(config, project),
+        done_check: config.project(project).is_some_and(|project| {
+            project
+                .done_check
+                .as_ref()
+                .is_some_and(|check| check.kinds.iter().any(|checked| checked == kind))
+        }),
+        reviews_run: config.leads.enabled && config.reviews.enabled,
+    }
 }
 
-impl MergeFacts {
-    /// The facts of a spawn in `project` with or without allow-asks; a project the config does not know
-    /// delivers.
-    #[must_use]
-    pub fn of_spawn(config: &Config, project: &ProjectName, allow_asks: bool) -> Self {
-        Self {
-            policy: project_policy(config, project),
-            allow_asks,
-            default_merge: MergeMode::Ask,
-            strict_guarded: project_strict_guarded(config, project),
-        }
-    }
-
-    /// Why `mode` may not stand for `review` with these facts.
-    #[must_use]
-    pub const fn refusal(self, mode: MergeMode, review: Option<Level>) -> Option<MergeRefusal> {
-        match check_merge(
-            mode,
-            self.policy,
-            review,
-            self.allow_asks,
-            self.strict_guarded,
-        ) {
-            Ok(()) => None,
-            Err(refusal) => Some(refusal),
-        }
-    }
-
-    /// The merge mode of a task started from a plan: the replaced task's mode `kept` (a respawn keeps what the user or
-    /// the hook set), else the `planned` one, when `check_merge` lets it stand for `review`, else
-    /// [`Self::unnamed_mode`]; with the refusal when a named mode was dropped, for a `flags-refused` event.
-    #[must_use]
-    pub const fn planned_merge(
-        self,
-        kept: Option<MergeMode>,
-        planned: Option<MergeMode>,
-        review: Option<Level>,
-    ) -> (MergeMode, Option<MergeRefusal>) {
-        let named = match kept {
-            Some(mode) => Some(mode),
-            None => planned,
-        };
-        match named {
-            Some(mode) => match self.refusal(mode, review) {
-                None => (mode, None),
-                Some(refusal) => (self.unnamed_mode(review), Some(refusal)),
-            },
-            None => (self.unnamed_mode(review), None),
-        }
-    }
-
-    /// The merge mode of a spawn that names none: the configured default when `check_merge` lets it stand for `review`,
-    /// else `ask`, so a default never refuses a spawn. Level-3 work never takes `auto` from a default: someone names it.
-    #[must_use]
-    pub const fn unnamed_mode(self, review: Option<Level>) -> MergeMode {
-        if matches!(review, Some(Level::Strict)) {
-            return MergeMode::Ask;
-        }
-        if self.refusal(self.default_merge, review).is_none() {
-            self.default_merge
-        } else {
-            MergeMode::Ask
-        }
+/// What the flag table reads for a start of `kind` in `project` (`flags::defaults`).
+#[must_use]
+pub fn table_facts<'c>(
+    config: &'c Config,
+    project: &ProjectName,
+    kind: &str,
+    allow_asks: bool,
+) -> TableFacts<'c> {
+    TableFacts {
+        models: &config.models,
+        allowed: config
+            .project(project)
+            .and_then(|project| project.models.as_ref())
+            .map_or(config.models.allowed.as_slice(), |models| {
+                models.allowed.as_slice()
+            }),
+        main_only: config
+            .project(project)
+            .is_some_and(|project| project.is_main_only(kind)),
+        merge: merge_facts(config, project, kind, allow_asks),
     }
 }
 
@@ -139,14 +108,10 @@ pub fn merge_refusal(
         Some(level) => Some(level),
         None => store.newest_review_level(task.id)?,
     };
-    let facts = MergeFacts {
-        policy: project_policy(config, task.project()),
-        allow_asks: store
-            .seconds_since_event(task.id, EVENT_ALLOW_ASK)?
-            .is_some(),
-        default_merge: MergeMode::Ask,
-        strict_guarded: project_strict_guarded(config, task.project()),
-    };
+    let allow_asks = store
+        .seconds_since_event(task.id, EVENT_ALLOW_ASK)?
+        .is_some();
+    let facts = merge_facts(config, task.project(), &task.kind, allow_asks);
     Ok(facts.refusal(mode, review))
 }
 
@@ -201,7 +166,7 @@ pub fn resolve(
     }
     Ok(SpawnFlags {
         merge,
-        close: close.unwrap_or_else(|| CloseMode::default_for(kind)),
+        close: close.unwrap_or_else(|| headwork_core::flags::default_close(kind)),
         review: planned,
         decision,
     })
@@ -338,19 +303,22 @@ mod tests {
     const PLAIN: MergeFacts = MergeFacts {
         policy: MergePolicy::Deliver,
         allow_asks: false,
-        default_merge: MergeMode::Ask,
+        done_check: false,
+        reviews_run: true,
         strict_guarded: false,
     };
     const WITH_ASKS: MergeFacts = MergeFacts {
         policy: MergePolicy::Deliver,
         allow_asks: true,
-        default_merge: MergeMode::Ask,
+        done_check: false,
+        reviews_run: true,
         strict_guarded: false,
     };
     const HUMAN: MergeFacts = MergeFacts {
         policy: MergePolicy::Human,
         allow_asks: false,
-        default_merge: MergeMode::Ask,
+        done_check: false,
+        reviews_run: true,
         strict_guarded: false,
     };
     const GUARDED: MergeFacts = MergeFacts {
@@ -465,11 +433,8 @@ mod tests {
     }
 
     #[test]
-    fn an_unnamed_merge_takes_the_configured_default_only_where_it_may_stand() {
-        let auto = MergeFacts {
-            default_merge: MergeMode::Auto,
-            ..PLAIN
-        };
+    fn an_unnamed_merge_takes_the_flag_table_s_auto_only_where_it_may_stand() {
+        let auto = PLAIN;
         let merge = |facts, review| {
             resolve("task", None, review, None, facts, Some("user"), None)
                 .unwrap()
@@ -489,6 +454,17 @@ mod tests {
             ),
             MergeMode::Ask,
             "a default never makes level-3 work auto"
+        );
+        assert_eq!(
+            merge(
+                MergeFacts {
+                    done_check: true,
+                    ..auto
+                },
+                Some(2)
+            ),
+            MergeMode::Ask,
+            "a done_check kind keeps the ask"
         );
         assert_eq!(
             merge(
@@ -538,8 +514,47 @@ mod tests {
         );
         assert_eq!(
             PLAIN.planned_merge(None, None, standard),
-            (Ask, None),
-            "nothing named, nothing refused"
+            (Auto, None),
+            "nothing named: the flag table's auto at level 2, nothing refused"
+        );
+    }
+
+    #[test]
+    fn merge_facts_read_the_done_check_kinds_and_whether_reviews_run() {
+        let fixture =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/config.toml");
+        let text = std::fs::read_to_string(fixture).unwrap();
+        let checked = Config::parse(
+            &format!(
+                "{text}
+[project.me-sim.done_check]
+kinds = [\"video\"]
+command = [\"check\"]
+"
+            ),
+            "test",
+        )
+        .unwrap();
+        let project = ProjectName::new("me-sim").unwrap();
+        let video = merge_facts(&checked, &project, "video", false);
+        assert!(video.done_check, "a done_check kind");
+        assert_eq!(
+            video.unnamed_mode(Some(Level::Light)),
+            MergeMode::Ask,
+            "a done_check kind keeps the ask"
+        );
+        assert!(
+            !merge_facts(&checked, &project, "scene", false).done_check,
+            "a kind the check does not list"
+        );
+        let mut off = checked;
+        off.reviews.enabled = false;
+        let scene = merge_facts(&off, &project, "scene", false);
+        assert!(!scene.reviews_run, "reviews disabled");
+        assert_eq!(
+            scene.unnamed_mode(Some(Level::Light)),
+            MergeMode::Ask,
+            "a review that cannot start vets nothing"
         );
     }
 
@@ -551,11 +566,11 @@ mod tests {
         let config = Config::parse(&text, "test").unwrap();
         let project = ProjectName::new("me-sim").unwrap();
         let unknown = ProjectName::new("nowhere").unwrap();
-        let facts = MergeFacts::of_spawn(&config, &unknown, false);
+        let facts = merge_facts(&config, &unknown, "task", false);
         assert_eq!(facts.unnamed_mode(None), MergeMode::Ask, "no review");
         assert!(!facts.strict_guarded, "an unknown project is not guarded");
         assert!(
-            !MergeFacts::of_spawn(&config, &project, false).strict_guarded,
+            !merge_facts(&config, &project, "task", false).strict_guarded,
             "a shadow rule and a delivery script guard nothing"
         );
         let enforced = Config::parse(
@@ -571,16 +586,16 @@ enforce_rules = [\"merge-auto-deletes\"]
         )
         .unwrap();
         assert!(
-            !MergeFacts::of_spawn(&enforced, &project, false).strict_guarded,
+            !merge_facts(&enforced, &project, "task", false).strict_guarded,
             "me-sim merges inside scripts/ship.sh"
         );
         let pr_project = ProjectName::new("work-service").unwrap();
         assert!(
-            MergeFacts::of_spawn(&enforced, &pr_project, false).strict_guarded,
+            merge_facts(&enforced, &pr_project, "task", false).strict_guarded,
             "enforced and delivered by the pull request flow"
         );
         assert!(
-            !MergeFacts::of_spawn(&config, &pr_project, false).strict_guarded,
+            !merge_facts(&config, &pr_project, "task", false).strict_guarded,
             "the pull request flow alone is not enough"
         );
     }

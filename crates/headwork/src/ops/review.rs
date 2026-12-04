@@ -211,6 +211,11 @@ pub(super) fn spawn_reviewer(
     std::fs::create_dir_all(&incoming).context("creating the incoming briefs folder")?;
     let file = incoming.join(format!("{}-{slug}.md", lead.project()));
     std::fs::write(&file, text).with_context(|| format!("writing {}", file.display()))?;
+    let table = headwork_core::flags::defaults(
+        REVIEW_KIND,
+        Some(None),
+        &super::flags::table_facts(env.config, lead.project(), REVIEW_KIND, false),
+    );
     let request = SpawnRequest {
         base: None,
         request: TaskRequest {
@@ -218,13 +223,13 @@ pub(super) fn spawn_reviewer(
             slug,
             kind: REVIEW_KIND.to_owned(),
             model: Some(env.config.reviews.lead_model),
-            effort: None,
+            effort: table.effort,
             in_main: false,
             keep: false,
-            close: headwork_core::CloseMode::Silent,
-            review: None,
+            close: table.close,
+            review: table.review,
             decision: None,
-            merge: headwork_core::MergeMode::Ask,
+            merge: table.merge,
         },
         brief: &file,
         depends_on: None,

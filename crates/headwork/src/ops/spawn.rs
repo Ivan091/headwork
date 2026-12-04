@@ -158,6 +158,33 @@ pub fn spawn_shaped(
     spawn_checked(store, env, new, shape, false)
 }
 
+/// `request` with the model and effort it leaves out: the flag table's (`flags::default_model`, `flags::default_effort`),
+/// else, for the effort, the one the session's settings give the model.
+fn with_table_flags(env: &Env<'_>, mut request: TaskRequest) -> TaskRequest {
+    let model = request.model.unwrap_or_else(|| {
+        let facts = super::flags::table_facts(env.config, &request.project, &request.kind, false);
+        headwork_core::flags::default_model(
+            &request.kind,
+            request.review,
+            facts.models,
+            facts.allowed,
+        )
+    });
+    request.model = Some(model);
+    if request.effort.is_none() {
+        request.effort = headwork_core::flags::default_effort(request.review);
+    }
+    if request.effort.is_none() {
+        let main = env
+            .config
+            .project(&request.project)
+            .map(|project| env.home.expand(&project.main))
+            .unwrap_or_default();
+        request.effort = Some(super::effort::resolve(env.home, model, &main));
+    }
+    request
+}
+
 fn spawn_checked(
     store: &mut Store,
     env: &Env<'_>,
@@ -197,18 +224,7 @@ fn spawn_checked(
         section => format!("{}\n\n{section}", brief.trim_end()),
     };
     keeps_brief(&brief_path, &brief)?;
-    let mut request = new.request.clone();
-    if request.effort.is_none() {
-        let model = request
-            .model
-            .unwrap_or_else(|| env.config.models.for_kind(&request.kind));
-        let main = env
-            .config
-            .project(&request.project)
-            .map(|project| env.home.expand(&project.main))
-            .unwrap_or_default();
-        request.effort = Some(super::effort::resolve(env.home, model, &main));
-    }
+    let request = with_table_flags(env, new.request.clone());
     let task = store.create_task(
         env.config,
         &NewTask {

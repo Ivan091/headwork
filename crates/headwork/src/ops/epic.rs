@@ -19,7 +19,9 @@ use headwork_core::backlog::{
 };
 use headwork_core::flags::{check_merge, review_from_number};
 use headwork_core::lifecycle::MergePolicy;
-use headwork_core::{MergeMode, Model, PermissionMode, ProjectName, Slug, TaskRequest};
+use headwork_core::{
+    CloseMode, Effort, MergeMode, Model, PermissionMode, ProjectName, Slug, TaskRequest,
+};
 use headwork_store::{
     BacklogEdit, BacklogFilter, BacklogMove, EpicBranch, ItemPlan, ItemShape, Store, Task,
 };
@@ -391,6 +393,10 @@ pub struct PlanFields {
     pub review: Option<u64>,
     /// The merge mode, `ask` or `auto`.
     pub merge: Option<String>,
+    /// The close mode: `auto-when-clean`, `confirm` or `silent`.
+    pub close: Option<String>,
+    /// The effort.
+    pub effort: Option<String>,
 }
 
 impl PlanFields {
@@ -399,9 +405,9 @@ impl PlanFields {
     }
 
     /// The fields checked as the plan of `of`: the brief stands alone and holds no `Writes:` line, the kind is a slug,
-    /// the model one headwork knows and the review level 0 to 3. A planned `merge: auto` needs a review, and at level 3
-    /// `strict_guarded` (the item's project, `flags::named_project_strict_guarded`), so a plan never names a mode its
-    /// spawn would drop.
+    /// the model one headwork knows, the review level 0 to 3, and the close mode and effort words of their types. A
+    /// planned `merge: auto` needs a review, and at level 3 `strict_guarded` (the item's project,
+    /// `flags::named_project_strict_guarded`), so a plan never names a mode its spawn would drop.
     pub(crate) fn checked_as(&self, of: BriefOf, strict_guarded: bool) -> Result<ItemPlan> {
         let brief = self
             .brief
@@ -458,6 +464,26 @@ impl PlanFields {
                     .map_err(|error| anyhow!("`merge` must be `ask` or `auto`: {error}"))
             })
             .transpose()?;
+        let close = self
+            .close
+            .as_deref()
+            .map(|close| {
+                close
+                    .trim()
+                    .parse::<CloseMode>()
+                    .map_err(|error| anyhow!("`close`: {error}"))
+            })
+            .transpose()?;
+        let effort = self
+            .effort
+            .as_deref()
+            .map(|effort| {
+                effort
+                    .trim()
+                    .parse::<Effort>()
+                    .map_err(|error| anyhow!("`effort`: {error}"))
+            })
+            .transpose()?;
         if let (Some(mode), Some(level)) = (merge, review) {
             let level = review_from_number(level).ok().flatten();
             check_merge(mode, MergePolicy::Deliver, level, false, strict_guarded).map_err(
@@ -470,6 +496,8 @@ impl PlanFields {
             model,
             review,
             merge,
+            close,
+            effort,
         })
     }
 }
@@ -826,6 +854,8 @@ pub(crate) fn integration_spec(
         model: None,
         review: Some(env.config.epics.integration_review),
         merge: None,
+        close: None,
+        effort: None,
     };
     Ok(IntegrationSpec {
         draft,

@@ -22,8 +22,8 @@ use headwork_core::backlog::{
 };
 use headwork_core::flags::review_from_number;
 use headwork_core::{
-    CloseMode, Config, DecidedBy, EXPLORE_KIND, FlagDecision, MachineMode, Model, PermissionMode,
-    ProjectName, TaskRequest, TaskState, takes_integration,
+    Config, DecidedBy, EXPLORE_KIND, FlagDecision, MachineMode, Model, PermissionMode, ProjectName,
+    TaskRequest, TaskState, takes_integration,
 };
 use headwork_store::{
     BacklogFilter, BacklogMove, EpicBranch, EpicClaim, ItemPlan, ItemShape, NewReplan, ReplanRow,
@@ -490,6 +490,8 @@ fn add_replan(
             model: None,
             review: None,
             merge: None,
+            close: None,
+            effort: None,
         },
     };
     let causes: Vec<ReplanRow> = trigger
@@ -1065,8 +1067,9 @@ pub(crate) struct PlannedDefaults<'a> {
     pub(crate) item: i64,
 }
 
-/// The request for a task of a backlog item from its stored plan: the planned kind, model and review level over
-/// `defaults`, the flag decision of a planned review, and a free slug starting with `slug_base`.
+/// The request for a task of a backlog item from its stored plan: the planned kind, model, review level, close mode,
+/// effort and merge mode over `defaults`, the flag table (`flags::defaults`) for every flag left, the flag decision of a
+/// planned review, and a free slug starting with `slug_base`.
 ///
 /// # Errors
 ///
@@ -1087,29 +1090,37 @@ pub(crate) fn planned_request(
         .task_kind
         .clone()
         .unwrap_or_else(|| defaults.kind.to_owned());
-    let model = match plan.model.as_deref() {
-        Some(text) => Some(
+    let planned_model = plan
+        .model
+        .as_deref()
+        .map(|text| {
             text.parse::<Model>()
-                .map_err(|error| anyhow!("the planned model: {error}"))?,
-        ),
-        None => defaults.model,
-    };
-    let review = plan
+                .map_err(|error| anyhow!("the planned model: {error}"))
+        })
+        .transpose()?;
+    let planned_review = plan
         .review
         .map(review_from_number)
         .transpose()
-        .map_err(|level| anyhow!("the planned review level {level} is not 0 to 3"))?
-        .flatten();
-    let decision = plan.review.map(|_| FlagDecision {
-        decided_by: DecidedBy::Judged,
-        reason: PLANNED_REVIEW.to_owned(),
-    });
+        .map_err(|level| anyhow!("the planned review level {level} is not 0 to 3"))?;
     let slug = free_slug(store, &project, slug_base)?;
     let allow_asks = plan.brief.as_deref().is_some_and(|brief| {
         !headwork_core::user_go::named_user_only(brief, &env.config.all_user_only()).is_empty()
     });
-    let facts = super::super::flags::MergeFacts::of_spawn(env.config, &project, allow_asks);
-    let (merge, refused) = facts.planned_merge(defaults.merge, plan.merge, review);
+    let facts = super::super::flags::table_facts(env.config, &project, &kind, allow_asks);
+    let table = headwork_core::flags::defaults(&kind, planned_review, &facts);
+    let decision = match (plan.review, table.review) {
+        (Some(_), _) => Some(PLANNED_REVIEW),
+        (None, Some(_)) => Some(headwork_core::flags::TABLE_REASON),
+        (None, None) => None,
+    }
+    .map(|reason| FlagDecision {
+        decided_by: DecidedBy::Judged,
+        reason: reason.to_owned(),
+    });
+    let (merge, refused) = facts
+        .merge
+        .planned_merge(defaults.merge, plan.merge, table.review);
     if let Some(refusal) = refused {
         store.append_event(
             env.actor,
@@ -1127,13 +1138,13 @@ pub(crate) fn planned_request(
     Ok(TaskRequest {
         project,
         slug,
-        close: CloseMode::default_for(&kind),
+        close: plan.close.unwrap_or(table.close),
         kind,
-        model,
-        effort: None,
+        model: Some(planned_model.or(defaults.model).unwrap_or(table.model)),
+        effort: plan.effort.or(table.effort),
         in_main: defaults.in_main,
         keep: false,
-        review,
+        review: table.review,
         decision,
         merge,
     })
@@ -1226,8 +1237,9 @@ pub(crate) fn set_integration_review(env: &Env<'_>, request: &mut TaskRequest) -
         decided_by: DecidedBy::Judged,
         reason: INTEGRATION_REVIEW_REASON.to_owned(),
     });
-    request.merge = super::super::flags::MergeFacts::of_spawn(env.config, &request.project, false)
-        .unnamed_mode(request.review);
+    request.merge =
+        super::super::flags::merge_facts(env.config, &request.project, &request.kind, false)
+            .unnamed_mode(request.review);
     Ok(())
 }
 

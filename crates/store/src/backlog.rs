@@ -15,7 +15,7 @@ use headwork_core::backlog::{
     check_parent, check_title, dependency_block, derive_title, drop_cancels_child, identity,
     on_analyzer_end, on_linked_end, on_task_end, transition, with_relation_note,
 };
-use headwork_core::{Actor, MergeMode, TaskState};
+use headwork_core::{Actor, CloseMode, Effort, MergeMode, TaskState};
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehavior, params};
 use serde::Serialize;
 
@@ -131,8 +131,12 @@ pub struct ItemPlan {
     pub model: Option<String>,
     /// The planned review level, 0 to 3.
     pub review: Option<u8>,
-    /// The planned merge mode; the configured default when absent.
+    /// The planned merge mode; the flag table's when absent.
     pub merge: Option<MergeMode>,
+    /// The planned close mode; the flag table's when absent.
+    pub close: Option<CloseMode>,
+    /// The planned effort; the flag table's when absent.
+    pub effort: Option<Effort>,
 }
 
 /// A move of an item's status, checked by [`transition`].
@@ -526,9 +530,9 @@ fn insert(
         &format!(
             "INSERT INTO backlog_items (project, section, text, notes, status, owner, added, not_before, due, done_on, done_note,
                                 position, blocked_reason, blocked_note, status_before_block, kind, parent_id, brief, task_kind,
-                                model, review, title, merge, created_at, updated_at)
+                                model, review, title, merge, close, effort, created_at, updated_at)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22,
-                     ?23, {NOW}, {NOW})"
+                     ?23, ?24, ?25, {NOW}, {NOW})"
         ),
         params![
             draft.project,
@@ -554,9 +558,30 @@ fn insert(
             plan.review,
             derive_title(&draft.text),
             plan.merge.map(MergeMode::as_str),
+            plan.close.map(CloseMode::as_str),
+            plan.effort.map(Effort::as_str),
         ],
     )?;
     Ok(tx.last_insert_rowid())
+}
+
+/// The text in column `index` parsed as a word of its enum, or none when it is null.
+fn parsed_column<T>(row: &Row<'_>, index: usize) -> rusqlite::Result<Option<T>>
+where
+    T: std::str::FromStr,
+    T::Err: std::error::Error + Send + Sync + 'static,
+{
+    row.get::<_, Option<String>>(index)?
+        .map(|text| {
+            text.parse().map_err(|error| {
+                rusqlite::Error::FromSqlConversionFailure(
+                    index,
+                    rusqlite::types::Type::Text,
+                    Box::new(error),
+                )
+            })
+        })
+        .transpose()
 }
 
 fn event(
@@ -1985,7 +2010,8 @@ impl Store {
             &format!(
                 "UPDATE backlog_items SET brief = coalesce(?2, brief), task_kind = coalesce(?3, task_kind),
                                           model = coalesce(?4, model), review = coalesce(?5, review),
-                                          merge = coalesce(?6, merge), updated_at = {NOW}
+                                          merge = coalesce(?6, merge), close = coalesce(?7, close),
+                                          effort = coalesce(?8, effort), updated_at = {NOW}
                  WHERE id = ?1"
             ),
             params![
@@ -1994,7 +2020,9 @@ impl Store {
                 plan.task_kind,
                 plan.model,
                 plan.review,
-                plan.merge.map(MergeMode::as_str)
+                plan.merge.map(MergeMode::as_str),
+                plan.close.map(CloseMode::as_str),
+                plan.effort.map(Effort::as_str)
             ],
         )?;
         if let Some(night_ok) = edit.night_ok {
@@ -2011,7 +2039,7 @@ impl Store {
         Ok(item)
     }
 
-    /// The brief, task kind, model, review level and merge mode stored for an item.
+    /// The brief, task kind, model, review level, merge mode, close mode and effort stored for an item.
     ///
     /// # Errors
     ///
@@ -2019,7 +2047,7 @@ impl Store {
     pub fn backlog_plan(&self, id: i64) -> Result<ItemPlan, StoreError> {
         self.conn
             .query_row(
-                "SELECT brief, task_kind, model, review, merge FROM backlog_items WHERE id = ?1",
+                "SELECT brief, task_kind, model, review, merge, close, effort FROM backlog_items WHERE id = ?1",
                 params![id],
                 |row| {
                     Ok(ItemPlan {
@@ -2027,18 +2055,9 @@ impl Store {
                         task_kind: row.get(1)?,
                         model: row.get(2)?,
                         review: row.get(3)?,
-                        merge: row
-                            .get::<_, Option<String>>(4)?
-                            .map(|text| {
-                                text.parse().map_err(|error| {
-                                    rusqlite::Error::FromSqlConversionFailure(
-                                        4,
-                                        rusqlite::types::Type::Text,
-                                        Box::new(error),
-                                    )
-                                })
-                            })
-                            .transpose()?,
+                        merge: parsed_column(row, 4)?,
+                        close: parsed_column(row, 5)?,
+                        effort: parsed_column(row, 6)?,
                     })
                 },
             )

@@ -113,8 +113,24 @@ const EPIC_TOOLS: &[&str] = &[
 /// The `merge` property's description in the plan tools.
 const MERGE_HELP: &str = concat!(
     "The planned merge mode: `auto` lets the task merge its own pull request after its review, `ask` keeps the ",
-    "`Review` ask; `ask` when absent. `auto` is refused with review 0; at review 3 the spawn keeps it ",
+    "`Review` ask. Absent, the flag table's: `auto` at review 1 or 2 where it may stand and the kind is not a ",
+    "`done_check` kind, else `ask`. `auto` is refused with review 0; at review 3 the spawn keeps it ",
     "only where `merge-auto-deletes` is enforced and the project has deliver = pr, else `ask`.",
+);
+
+const PLAN_CLOSE_HELP: &str = concat!(
+    "The planned close mode; leave it out unless the item says otherwise: the flag table closes `silent` for ",
+    "explore, silent and review kinds and `auto-when-clean` for the rest."
+);
+
+const PLAN_EFFORT_HELP: &str = concat!(
+    "The planned effort; leave it out unless the item says otherwise: the flag table runs high at review 3, ",
+    "else the session's own."
+);
+
+const PLAN_MODEL_HELP: &str = concat!(
+    "The model; name it only when it differs from the flag table's (the kind's configured model, Opus for explore ",
+    "and review 3, else the default)."
 );
 
 /// The worker tools only an item's analyzer (`docs/backlog.md`, section 15) sees and may call; each call checks that its item is
@@ -749,9 +765,11 @@ const TOOLS: &[ToolDef] = &[
                     "title": { "type": "string", "maxLength": 70, "description": TITLE_HELP },
                     "brief": { "type": "string", "description": "The full task brief." },
                     "kind": { "type": "string", "description": "The task kind, one the runner starts; `code` when absent." },
-                    "model": { "type": "string", "description": "The model; the kind's default when absent." },
+                    "model": { "type": "string", "description": PLAN_MODEL_HELP },
                     "review": { "type": "integer", "minimum": 0, "maximum": 3, "description": "The planned review level." },
                     "merge": { "type": "string", "enum": MergeMode::WORDS, "description": MERGE_HELP },
+                    "close": { "type": "string", "enum": CloseMode::WORDS, "description": PLAN_CLOSE_HELP },
+                    "effort": { "type": "string", "enum": Effort::WORDS, "description": PLAN_EFFORT_HELP },
                     "after": { "type": "array", "items": { "type": "integer" }, "description": "Item ids it depends on." },
                     "project": { "type": "string", "description": "The epic's project, the only one allowed; the epic's when absent." },
                     "section": { "type": "string", "description": "The epic's section when absent." },
@@ -779,6 +797,8 @@ const TOOLS: &[ToolDef] = &[
                     "model": { "type": "string" },
                     "review": { "type": "integer", "minimum": 0, "maximum": 3 },
                     "merge": { "type": "string", "enum": MergeMode::WORDS, "description": MERGE_HELP },
+                    "close": { "type": "string", "enum": CloseMode::WORDS, "description": PLAN_CLOSE_HELP },
+                    "effort": { "type": "string", "enum": Effort::WORDS, "description": PLAN_EFFORT_HELP },
                 }),
                 &["id"],
             )
@@ -860,9 +880,11 @@ const TOOLS: &[ToolDef] = &[
                 json!({
                     "brief": { "type": "string", "description": "The full task brief." },
                     "kind": { "type": "string", "description": "The task kind; `code` when absent." },
-                    "model": { "type": "string", "description": "The model; the kind's default when absent." },
+                    "model": { "type": "string", "description": PLAN_MODEL_HELP },
                     "review": { "type": "integer", "minimum": 0, "maximum": 3, "description": "The planned review level." },
                     "merge": { "type": "string", "enum": MergeMode::WORDS, "description": MERGE_HELP },
+                    "close": { "type": "string", "enum": CloseMode::WORDS, "description": PLAN_CLOSE_HELP },
+                    "effort": { "type": "string", "enum": Effort::WORDS, "description": PLAN_EFFORT_HELP },
                 }),
                 &["brief"],
             )
@@ -1820,6 +1842,8 @@ impl<'a> Server<'a> {
                 kind: optional("kind"),
                 model: optional("model"),
                 merge: optional("merge"),
+                close: optional("close"),
+                effort: optional("effort"),
                 review: match args.get("review") {
                     None | Some(Value::Null) => None,
                     Some(value) => Some(
@@ -2693,7 +2717,14 @@ impl<'a> Server<'a> {
             str::to_owned,
         );
         let carries_go = brief_carries_go(args, &brief, self.env.config)?;
-        let flags = spawn_flags(args, &kind, "reason", &project, carries_go, self.env.config)?;
+        let flags = spawn_flags(
+            args,
+            &kind,
+            SpawnOf::Task,
+            &project,
+            carries_go,
+            self.env.config,
+        )?;
         let model: Option<Model> = args
             .get("model")
             .and_then(Value::as_str)
@@ -2813,7 +2844,7 @@ impl<'a> Server<'a> {
             );
         }
         let (kind, in_main, model) = part_kind(lead, carries_go, model, &self.env.config.models);
-        let flags = spawn_flags(args, &kind, "flag_reason", &project, carries_go, config)?;
+        let flags = spawn_flags(args, &kind, SpawnOf::Part, &project, carries_go, config)?;
         let incoming = self.env.home.root().join("incoming");
         std::fs::create_dir_all(&incoming).context("creating the incoming briefs folder")?;
         let file = incoming.join(format!("{project}-{slug}.md"));
@@ -3280,14 +3311,31 @@ fn brief_carries_go(args: &Value, brief: &str, config: &headwork_core::Config) -
         || !user_go::named_user_only(brief, &config.all_user_only()).is_empty())
 }
 
+/// What a spawn tool starts: a task of its own (`spawn`) or a part of the calling lead (`part_spawn`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SpawnOf {
+    Task,
+    Part,
+}
+
+impl SpawnOf {
+    const fn reason_key(self) -> &'static str {
+        match self {
+            Self::Task => "reason",
+            Self::Part => "flag_reason",
+        }
+    }
+}
+
 fn spawn_flags(
     args: &Value,
     kind: &str,
-    reason_key: &str,
+    of: SpawnOf,
     project: &ProjectName,
     carries_go: bool,
     config: &headwork_core::Config,
 ) -> Result<super::flags::SpawnFlags> {
+    let reason_key = of.reason_key();
     let merge: Option<MergeMode> = args
         .get("merge")
         .and_then(Value::as_str)
@@ -3312,7 +3360,13 @@ fn spawn_flags(
         close,
         review,
         merge,
-        super::flags::MergeFacts::of_spawn(config, project, carries_go),
+        {
+            let facts = super::flags::merge_facts(config, project, kind, carries_go);
+            super::flags::MergeFacts {
+                reviews_run: facts.reviews_run && of == SpawnOf::Task,
+                ..facts
+            }
+        },
         args.get("decided_by").and_then(Value::as_str),
         args.get(reason_key).and_then(Value::as_str),
     )
@@ -3334,7 +3388,7 @@ fn strings(args: &Value, key: &str) -> Result<Vec<String>> {
     }
 }
 
-/// The plan fields of a tool call: `brief`, `kind`, `model`, `review` and `merge`.
+/// The plan fields of a tool call: `brief`, `kind`, `model`, `review`, `merge`, `close` and `effort`.
 fn plan_fields(args: &Value) -> Result<super::epic::PlanFields> {
     let optional = |key| args.get(key).and_then(Value::as_str).map(str::to_owned);
     Ok(super::epic::PlanFields {
@@ -3342,6 +3396,8 @@ fn plan_fields(args: &Value) -> Result<super::epic::PlanFields> {
         kind: optional("kind"),
         model: optional("model"),
         merge: optional("merge"),
+        close: optional("close"),
+        effort: optional("effort"),
         review: match args.get("review") {
             None | Some(Value::Null) => None,
             Some(value) => Some(

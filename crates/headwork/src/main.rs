@@ -1038,6 +1038,21 @@ enum BacklogAction {
         /// Take the item out of its epic.
         #[arg(long)]
         no_parent: bool,
+        /// The planned model; the flag table's when never set.
+        #[arg(long, value_parser = one_of::<Model>())]
+        model: Option<Model>,
+        /// The planned review level, 0 to 3; the flag table's when never set (1 for code kinds).
+        #[arg(long, value_name = "N", value_parser = clap::value_parser!(u8).range(0..=3))]
+        review: Option<u8>,
+        /// The planned merge mode; the flag table's when never set.
+        #[arg(long, value_parser = one_of::<MergeMode>())]
+        merge: Option<MergeMode>,
+        /// The planned close mode; the flag table's when never set.
+        #[arg(long, value_parser = one_of::<CloseMode>())]
+        close: Option<CloseMode>,
+        /// The planned effort; the flag table's when never set.
+        #[arg(long, value_parser = one_of::<Effort>())]
+        effort: Option<Effort>,
         /// Print JSON instead of text.
         #[arg(long)]
         json: bool,
@@ -1305,7 +1320,7 @@ struct SpawnArgs {
     review: Option<u8>,
     /// Whether the worker merges its own pull request once the review passed and the gate is green: `ask` or
     /// `auto` (needs a `--review` and no `--allow-ask`; at 3 also an enforced `merge-auto-deletes` and `deliver = "pr"`);
-    /// absent, `ask`.
+    /// absent, the flag table's: `auto` at review 1 or 2 where it may stand and the kind is no `done_check` kind, else `ask`.
     #[arg(long, value_parser = one_of::<MergeMode>())]
     merge: Option<MergeMode>,
     /// Who chose `--close`, `--review` and `--merge`: `user` when the user's own words did, `judged` when the rules' table did.
@@ -2253,9 +2268,10 @@ fn spawn_command(
         args.close,
         args.review,
         args.merge,
-        headwork::ops::flags::MergeFacts::of_spawn(
+        headwork::ops::flags::merge_facts(
             ctx.config,
             &ProjectName::new(args.project.clone())?,
+            &kind,
             !args.allow_ask.is_empty(),
         ),
         args.decided_by.as_deref(),
@@ -2645,8 +2661,21 @@ fn backlog_change_command(
             night,
             parent,
             no_parent,
+            model,
+            review,
+            merge,
+            close,
+            effort,
             json,
         } => {
+            let plan = headwork_store::ItemPlan {
+                model: model.map(|model| model.as_str().to_owned()),
+                review,
+                merge,
+                close,
+                effort,
+                ..headwork_store::ItemPlan::default()
+            };
             let edit = headwork_store::BacklogEdit {
                 text,
                 title,
@@ -2657,7 +2686,7 @@ fn backlog_change_command(
                 due: due.as_deref().map(date_or_none).transpose()?,
                 append,
                 added: None,
-                plan: headwork_store::ItemPlan::default(),
+                plan,
                 night_ok: night.map(|word| word == "on"),
                 parent: if no_parent {
                     Some(None)

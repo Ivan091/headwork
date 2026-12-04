@@ -131,7 +131,7 @@ headwork backlog reopen <id>
 headwork backlog retry <id>          # the dashboard's Retry: respawn an item blocked task_lost or partial (section 15)
 headwork backlog relate <id> --see-also <id> | --duplicate-of <id>   # a note line on each item (section 18)
 headwork backlog refine [--apply] [--json]   # open items that need cleanup, by kind; --apply makes the safe kinds (section 20)
-headwork backlog edit <id> [--text T] [--title T] [--project P] [--section S|none] [--owner O] [--not-before D|none] [--due D|none] [--append T] [--night on|off] [--parent EPIC | --no-parent]
+headwork backlog edit <id> [--text T] [--title T] [--project P] [--section S|none] [--owner O] [--not-before D|none] [--due D|none] [--append T] [--night on|off] [--parent EPIC | --no-parent] [--model M] [--review N] [--merge ask|auto] [--close C] [--effort E]   # the --model to --effort plan fields: the flag table fills those never set
 headwork backlog integrate <epic>   # ship the finished stages of an integration epic, the rest to a follow-up epic (section 16)
 headwork backlog import [--file P] [--dry-run] [--json]
 headwork backlog export [--file P] [--json]
@@ -470,8 +470,9 @@ nodes and edges in its own change.
 ## 12. The epic explorer (P4)
 
 Design: `S:/Code/notes/backlog-workflow-v2-proposal-2026-11-27.md`, section 2 (lifecycle steps 1, 2 and 6). Decisions:
-`docs/decisions/2026-11-28-epic-explorer.md`. The plan fields are migration 0032's columns; migration 0033 adds
-`tasks.epic_id`, the explorer's role.
+`docs/decisions/2026-11-28-epic-explorer.md`. The plan fields are migration 0032's columns, with `merge` (0046) and `close` and
+`effort` (0047; `docs/decisions/2026-12-04-flag-table.md`); a field left out takes the flag table's value
+(`core::flags::defaults`) at the start. Migration 0033 adds `tasks.epic_id`, the explorer's role.
 
 ### Spawn: the epic's analyzer
 
@@ -508,8 +509,8 @@ explorer's task as the acting task and `actor_epic` its epic, logs its events wi
 | Tool | What it does |
 |---|---|
 | `plan_list` | the epic (id, text, project, status) and every child: status with its block, `deps`, `task_kind`, `model`, `review`, `has_brief`, the linked task and its state |
-| `plan_add` | a child of the epic (`text`, required `brief` with no `Writes:` line, `kind` default `code`, `model`, `review` 0 to 3, `merge` (`ask` or `auto`; `auto` refused with `review` 0), `after`, `project` (only the epic's, its default), `section` default the epic's, `owner`); refused with the runner's own reason (`core::backlog::child_refusal`) for a child the runner would never start; a dependency may be any item, and an open one leaves the child blocked `depends`; the `Backlog` pick cap does not apply |
-| `plan_edit` | the text, brief, kind, model, review or merge of a child in `backlog` or `blocked` with no live task, under `plan_add`'s rules |
+| `plan_add` | a child of the epic (`text`, required `brief` with no `Writes:` line, `kind` default `code`, `model`, `review` 0 to 3, `merge` (`ask` or `auto`; `auto` refused with `review` 0), `close`, `effort`, `after`, `project` (only the epic's, its default), `section` default the epic's, `owner`); refused with the runner's own reason (`core::backlog::child_refusal`) for a child the runner would never start; a dependency may be any item, and an open one leaves the child blocked `depends`; the `Backlog` pick cap does not apply |
+| `plan_edit` | the text, brief, kind, model, review, merge, close or effort of a child in `backlog` or `blocked` with no live task, under `plan_add`'s rules |
 | `plan_depend`, `plan_undepend` | a child's dependencies, through the dependency guard, with the task as `added_by_task` |
 | `plan_cancel` | a child in `backlog` or `blocked` with no live task, through the guard; never drops a task |
 | `plan_finish` | the epic to `done`, its link ended; refused while a child is open, naming each (`#4 (backlog), #5 (in_progress)`), except the child linked to the explorer's own task (a re-plan's), which moves to `done` (note `finished the epic`) in the same transaction |
@@ -624,8 +625,9 @@ the runner's `-<number>` suffix, case-sensitive; a longer slug a user chose does
 note `claimed but never linked`. A child a user
 moved to `in_progress` by hand is left alone, and only the newest move into `in_progress` counts.
 
-The spawn: project the child's; kind its `task_kind`, else `code`; model its `model`, else the kind's; review its `review`
-(decided by `judged`, reason `planned by the epic explorer`); close mode and main-only from the kind; slug
+The spawn: project the child's; kind its `task_kind`, else `code`; model, review, close, effort and merge the planned ones,
+else the flag table's (`core::flags::defaults`; a planned review is decided by `judged`, reason `planned by the epic
+explorer`); main-only from the kind; slug
 `e<epic>-<child>-<first words>` (`core::backlog::child_slug`, then `-2`, `-3`). The brief is the stored one, else one made
 from the child's text and notes and the epic's text (`core::backlog::child_brief`). The runner alone chooses a child's write
 grant (`core::backlog::runner_brief`): every `Writes:` line of the brief is dropped (`plan_add` and `plan_edit` refuse one
@@ -829,7 +831,7 @@ analyzer's tool").
 
 | Tool | What it does |
 |---|---|
-| `analysis_brief` `{brief, kind?, model?, review?, merge?}` | stores a plain item's plan for a single-task verdict through the same edit as `plan_edit` (`edit_for`, the analyzer's task on the event), under `plan_add`'s field checks (`PlanFields::checked_as`: no `Writes:` line, the kind a slug), but not the epic runner's
+| `analysis_brief` `{brief, kind?, model?, review?, merge?, close?, effort?}` | stores a plain item's plan for a single-task verdict through the same edit as `plan_edit` (`edit_for`, the analyzer's task on the event), under `plan_add`'s field checks (`PlanFields::checked_as`: no `Writes:` line, the kind a slug), but not the epic runner's
 kind policy: any kind the item's start spawns passes (`ops::backlog::planned_item_project`, shared with `spawn_planned`; a
 main-only kind runs in the main checkout, `kinds` does not apply); kind `code` when absent. Refused for an epic ("plan its children with `plan_add`") |
 | `analysis_split` `{}` | `Store::make_epic`: the item becomes an epic once and never back; a stored brief stays. The `plan_*` tools reach the analyzer from then on |
@@ -949,7 +951,8 @@ drop, a session without the plugin) reaches this table.
 an epic moves to `in_progress` with no explorer (its plan exists) and the pump runs; a plain item spawns from its plan. An
 epic's child is refused (`#N belongs to epic #P: its runner starts it once the epic is started`). A plain item spawns
 from its stored plan, else (no `analysis_brief` stored) the kind's defaults and a generic brief: `planned_request` (the epic
-runner's request builder) with the planned kind (`code` when unset), model and review level, slug
+runner's request builder) with the planned kind (`code` when unset), model, review level, close, effort and merge, the
+flag table's for any left out, slug
 `item-<id>-<first words>` (`core::backlog::item_slug`), no epic recorded, the stored brief or, when it is empty,
 `core::backlog::item_brief` (its text, notes and the analysis file to read first), through `runner_brief`. The analysis
 file is named as read-only context and never put on a `Writes:` line (a planned `Writes:` line is dropped); an `explore`

@@ -3051,6 +3051,47 @@ fn a_lost_item_with_a_brief_is_respawned_once_with_the_old_handoff() {
 }
 
 #[test]
+fn a_respawn_keeps_the_old_task_s_model_over_the_flag_table_s() {
+    use headwork_store::{BacklogEdit, ItemPlan};
+    let mut w = world("ask");
+    let item = backlog_item(&mut w, "Sand the floor", Some("Goal: sand the floor."));
+    w.store
+        .edit_backlog_item_for(
+            item,
+            &BacklogEdit {
+                plan: ItemPlan {
+                    review: Some(3),
+                    ..ItemPlan::default()
+                },
+                ..BacklogEdit::default()
+            },
+            Actor::User,
+            None,
+        )
+        .unwrap();
+    let (sand, session, _) = w.working("sand");
+    assert_eq!(sand.model, Model::Haiku, "the old task's model");
+    link_item(&mut w, item, &sand);
+    let env = env!(w);
+    park(&mut w.store, &env, quick(200)).unwrap();
+    std::fs::remove_dir_all(w.dir.path().join("demo-sand")).unwrap();
+    let report = resume_report(&mut w, &[&session]);
+    assert_eq!(report.backlog.respawned.len(), 1, "{:?}", report.backlog);
+    let new = w.store.backlog_item(item).unwrap().task.unwrap();
+    let new = w.store.task(headwork_store::TaskId(new.id)).unwrap();
+    assert_eq!(
+        new.model,
+        Model::Haiku,
+        "the old task's model beats the table's Opus at level 3"
+    );
+    assert_eq!(
+        new.effort,
+        Some(headwork_core::Effort::High),
+        "the table still fills the effort the plan leaves out"
+    );
+}
+
+#[test]
 fn an_item_whose_lost_task_was_its_analyzer_stays_blocked_and_is_listed_to_re_analyze() {
     use headwork_core::backlog::{BacklogActor, Target};
     use headwork_store::BacklogMove;

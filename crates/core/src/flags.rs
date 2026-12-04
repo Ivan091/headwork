@@ -11,6 +11,13 @@ use crate::lifecycle::MergePolicy;
 use crate::review::Level;
 use crate::vocabulary::{CloseMode, MergeMode, text_enum};
 
+mod table;
+
+pub use table::{
+    Flags, MergeFacts, TABLE_REASON, TableFacts, default_close, default_effort, default_merge,
+    default_model, default_review, defaults,
+};
+
 text_enum!(
     /// Who set a task's flags.
     DecidedBy, "decider" {
