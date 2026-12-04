@@ -229,6 +229,26 @@ pub fn read_saved(home: &Path, port: u16) -> std::io::Result<Saved> {
     }
 }
 
+/// The dashboard's log file for `port`: `<home>/dash-<port>.log`, the notes of a server that has no console.
+#[must_use]
+pub fn log_file(home: &Path, port: u16) -> PathBuf {
+    home.join(format!("dash-{port}.log"))
+}
+
+/// Appends `note` to the dashboard's log ([`log_file`]), after the time in seconds since the Unix epoch; a note that cannot
+/// be written is dropped, since the log is the last place it could go.
+pub fn log_note(home: &Path, port: u16, note: &str) {
+    let seconds = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| since.as_secs());
+    std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(log_file(home, port))
+        .and_then(|mut log| writeln!(log, "{seconds} {note}"))
+        .ok();
+}
+
 /// The token a starting server uses: the one saved for its port, else a fresh one.
 ///
 /// The token outlives the server, so a page or a phone link opened once keeps writing across restarts, updates and
@@ -1197,7 +1217,7 @@ pub enum Followed {
     Same,
     /// The file held another token, which the server now holds.
     Adopted,
-    /// The file was gone or unreadable and holds the held token again.
+    /// The file was missing or held no token, and holds the held token again.
     Restored,
     /// The home folder is gone, so nothing was written: a server never makes the folder again.
     NoHome,
@@ -1984,6 +2004,36 @@ mod tests {
             "no home: nothing written"
         );
         assert!(!gone.exists(), "the folder is not made again");
+    }
+
+    #[test]
+    fn notes_are_appended_to_the_dashboards_log_with_their_time() {
+        let dir = tempfile::tempdir().unwrap();
+        log_note(dir.path(), 8740, "first");
+        log_note(dir.path(), 8740, "second");
+        let log = std::fs::read_to_string(log_file(dir.path(), 8740)).unwrap();
+        let lines: Vec<&str> = log.lines().collect();
+        assert_eq!(lines.len(), 2, "{log}");
+        assert!(lines.first().unwrap().ends_with(" first"), "{log}");
+        assert!(
+            lines
+                .get(1)
+                .unwrap()
+                .split(' ')
+                .next()
+                .unwrap()
+                .parse::<u64>()
+                .is_ok(),
+            "each line starts with its time: {log}"
+        );
+        assert!(
+            !log_file(dir.path(), 8740)
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with(TOKEN_FILE_PREFIX),
+            "the log is no token file"
+        );
     }
 
     #[test]

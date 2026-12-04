@@ -1242,7 +1242,7 @@ fn open_target_is_writable_only_with_a_token_the_running_server_accepts() {
 }
 
 #[test]
-fn a_server_whose_token_could_not_be_saved_says_so_and_opens_read_only() {
+fn a_server_whose_token_file_cannot_be_followed_says_so_logs_it_and_opens_read_only() {
     let w = analysis_world();
     let port = free_port();
     std::fs::create_dir_all(dash_write::token_file(w.home.root(), port)).unwrap();
@@ -1265,13 +1265,34 @@ fn a_server_whose_token_could_not_be_saved_says_so_and_opens_read_only() {
         std::thread::sleep(Duration::from_millis(50));
     }
     let printed = String::from_utf8_lossy(&out.0.lock().unwrap()).into_owned();
-    assert!(printed.contains("the token was not saved"), "{printed}");
+    assert!(printed.contains("cannot follow port"), "{printed}");
+    assert!(
+        !printed.contains("token was not saved"),
+        "the old wording is gone: {printed}"
+    );
+    let log = std::fs::read_to_string(dash_write::log_file(w.home.root(), port)).unwrap();
+    assert!(
+        log.contains("cannot follow port"),
+        "a server with no console leaves the note in its log: {log}"
+    );
+    assert_eq!(
+        log.matches("cannot follow port").count(),
+        1,
+        "the startup failure is noted once, not again by the watcher: {log}"
+    );
     assert!(
         matches!(
             dash_write::open_target(w.home.root(), port),
             dash_write::OpenTarget::ReadOnly(_)
         ),
         "no usable token is saved"
+    );
+    std::thread::sleep(dash::TOKEN_POLL * 2);
+    let later = std::fs::read_to_string(dash_write::log_file(w.home.root(), port)).unwrap();
+    assert_eq!(
+        later.matches("cannot follow port").count(),
+        1,
+        "the watcher does not repeat a failure the startup already noted: {later}"
     );
 }
 
@@ -1861,4 +1882,22 @@ fn dash_rotate_token_replaces_a_stale_file_and_fails_without_deleting_it_or_when
         "the rotated token stays saved for the next start"
     );
     drop(silent);
+}
+
+#[test]
+fn dash_refuses_to_start_when_the_token_file_exists_but_cannot_be_read() {
+    let home = tempfile::tempdir().unwrap();
+    let port = free_port();
+    std::fs::create_dir(dash_write::token_file(home.path(), port)).unwrap();
+    let refused = dash_cli(home.path(), &["dash", "--port", &port.to_string()]);
+    assert!(
+        !refused.status.success(),
+        "no server on a token no page holds"
+    );
+    assert!(
+        String::from_utf8_lossy(&refused.stderr).contains("cannot read"),
+        "{}",
+        String::from_utf8_lossy(&refused.stderr)
+    );
+    assert!(!dash::is_serving(port), "nothing was started");
 }

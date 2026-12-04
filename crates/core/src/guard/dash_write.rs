@@ -11,20 +11,25 @@
 //!   ..'`, a headers dictionary). A write route takes no other method, so no method is read from the command and a
 //!   `curl -f` or a `-o` file name cannot confuse the rule; the reads (`/api/graph`, `/api/items/4`,
 //!   `/api/items/4/analysis`) are not write routes;
-//! - a `headwork dash` that would hand over or change the user's token: `--tailnet` and `--open` (they
-//!   print or open the saved token), `--rotate-token` (it turns the user's pages and phone links read only), the hidden
-//!   `--keep-token` and `--takeover`, and a server on the default port [`DEFAULT_PORT`] (it would start with the user's
-//!   saved token and print it). A server of the worker's own on another port (`headwork dash --port 8799`) stays open, for
-//!   a preview: its token file is its own.
+//! - a `headwork dash` of any kind over the user's home folder, in Bash and in PowerShell alike:
+//!   `--tailnet` and `--open` print or open the kept token, `--rotate-token` turns the user's pages and phone links read
+//!   only, and a server on any port starts writable over the user's store and prints its token (on the user's own port, the
+//!   user's kept token). Two forms stay open: `headwork dash --help` (or `-h`) alone, and any `headwork dash` on a command
+//!   line that sets `HEADWORK_HOME` to a folder whose last segment is not `.headwork` and that does not name
+//!   `HEADWORK_HOME` again, so a preview runs over a throwaway home whose token and store are the worker's own
+//!   (`HEADWORK_HOME=$TMP/h headwork dash --port 8799`). The port plays no part, so a user's dashboard on any port is
+//!   covered.
 //!
 //! Search and prose are left alone: `rg dash-token- crates` and a commit message that names the header do not match.
 //!
-//! The Read tool is refused a token file's path, and a PowerShell tool call is read as one line of text: the same two
-//! checks, with `=` accepted after the header name (`@{'X-Headwork-Token'='..'}`).
+//! The Read tool is refused a token file's path, and a PowerShell tool call is read as one line of text: the first two
+//! checks, with `=` accepted after the header name (`@{'X-Headwork-Token'='..'}`), and the third on each command the Bash
+//! reader finds in that line, `$env:HEADWORK_HOME = '..'` counting as setting the home.
 //!
-//! Gaps that remain: a host or path built at run time (`curl "$BASE/api/items"`), a script file that holds the URL, and a
-//! user whose dashboard runs on a port other than [`DEFAULT_PORT`] (`[dash] port`), which `headwork dash --port <that>`
-//! reaches.
+//! Gaps that remain: a host or path built at run time (`curl "$BASE/api/items"`), a script file that holds the URL, a
+//! `HEADWORK_HOME` value that leads to the user's home by another path (a symlink, a variable holding it), an assignment
+//! elsewhere on the line that does not reach the `headwork dash` (`HEADWORK_HOME=x true; headwork dash`), and launchers the
+//! Bash reader does not unwrap (`xargs`, `timeout`, `cmd /c`, `start`).
 //! The rule is shadow (it logs, never
 //! blocks) unless `worker-dash-write` is listed in `[hooks] enforce_rules` or `[hooks] enforce` is on. The routes are
 //! mirrored here from the server's own table (`WritePath::of` in the binary); a test there keeps the two equal.
@@ -38,22 +43,11 @@ pub const TOKEN_HEADER: &str = "X-Headwork-Token";
 /// The start of the name of the file in the home folder that holds the token of the server on a port: `dash-token-<port>`.
 pub const TOKEN_FILE_PREFIX: &str = "dash-token-";
 
-/// The port `headwork dash` listens on unless told otherwise.
-pub const DEFAULT_PORT: u16 = 8740;
-
-/// The `headwork dash` flags that hand over or change the user's token, or take over the user's server.
-const DASH_FLAGS: &[&str] = &[
-    "--tailnet",
-    "--open",
-    "--rotate-token",
-    "--keep-token",
-    "--takeover",
-];
-
 /// The refusal's text for `headwork dash`.
-const DASH_HINT: &str = "`headwork dash` with --tailnet, --open, --rotate-token, or on the default port, hands over or changes \
-                         the user's dashboard token, which belongs to the user's browser and phone: run a preview server of \
-                         your own with `headwork dash --port <another port>`, or ask the user";
+const DASH_HINT: &str = "`headwork dash` over the user's home folder prints, opens, rotates or serves with the user's dashboard \
+                         token, which belongs to the user's browser and phone: for a preview, give the server a throwaway \
+                         home on the same command line (`HEADWORK_HOME=$TMP/dash-preview headwork dash --port 8799`), or ask \
+                         the user";
 
 /// The refusal's text.
 const HINT: &str = "the dashboard's write API and its token belong to the user's browser page, not to a session: change the \
@@ -105,9 +99,9 @@ pub(super) fn check_dash_write(command: &SimpleCommand) -> Option<Decision> {
         .then(|| Decision::deny(RuleId::WorkerDashWrite, HINT))
 }
 
-/// Refuses a `headwork dash` that prints, opens or rotates the user's token, or serves on [`DEFAULT_PORT`]; see the module
-/// documentation.
-pub(super) fn check_dash_cli(command: &SimpleCommand) -> Option<Decision> {
+/// Refuses a worker's `headwork dash` over the user's home folder: every form but `--help` or `-h` alone, unless `line`
+/// sets a throwaway home ([`sets_own_home`]); see the module documentation.
+pub(super) fn check_dash_cli(command: &SimpleCommand, line: &str) -> Option<Decision> {
     let args = super::headwork_args(command)?;
     let mut words = args
         .iter()
@@ -117,25 +111,37 @@ pub(super) fn check_dash_cli(command: &SimpleCommand) -> Option<Decision> {
         return None;
     }
     let rest: Vec<&str> = words.collect();
-    if rest.iter().any(|word| matches!(*word, "--help" | "-h")) {
-        return None;
-    }
-    let flagged = rest.iter().any(|word| {
-        DASH_FLAGS.iter().any(|flag| {
-            *word == *flag
-                || word
-                    .strip_prefix(flag)
-                    .is_some_and(|tail| tail.starts_with('='))
-        })
-    });
-    let port = rest
-        .iter()
-        .zip(rest.iter().skip(1))
-        .find_map(|(flag, value)| (*flag == "--port").then_some(*value))
-        .or_else(|| rest.iter().find_map(|word| word.strip_prefix("--port=")));
-    let default_port =
-        port.is_none_or(|port| port.parse::<u16>().is_ok_and(|port| port == DEFAULT_PORT));
-    (flagged || default_port).then(|| Decision::deny(RuleId::WorkerDashWrite, DASH_HINT))
+    let help_only = matches!(rest.as_slice(), ["--help" | "-h"]);
+    (!help_only && !sets_own_home(line)).then(|| Decision::deny(RuleId::WorkerDashWrite, DASH_HINT))
+}
+
+/// Whether `line` sets `HEADWORK_HOME` (`HEADWORK_HOME=..`, where a blank right after `=` is an empty value, or
+/// PowerShell's `$env:HEADWORK_HOME = ..`) to a value whose last path segment is not `.headwork` and that does not name
+/// `HEADWORK_HOME` itself.
+fn sets_own_home(line: &str) -> bool {
+    const NAME: &str = "headwork_home";
+    let lower = line.to_lowercase();
+    lower.match_indices(NAME).any(|(at, found)| {
+        let rest = lower.get(at + found.len()..).unwrap_or_default();
+        let value = match rest.strip_prefix('=') {
+            Some(shell) => shell,
+            None => match rest.trim_start().strip_prefix('=') {
+                Some(powershell) => powershell.trim_start(),
+                None => return false,
+            },
+        };
+        let value: String = value
+            .trim_start_matches(['\'', '"'])
+            .chars()
+            .take_while(|ch| !ch.is_whitespace() && !"'\";|&)".contains(*ch))
+            .collect();
+        let last = value
+            .trim_end_matches(['/', '\\'])
+            .rsplit(['/', '\\'])
+            .next()
+            .unwrap_or_default();
+        !last.is_empty() && last != ".headwork" && !value.contains(NAME)
+    })
 }
 
 /// Refuses a Read of a token file.
@@ -143,12 +149,18 @@ pub(super) fn check_read(path: &str) -> Option<Decision> {
     is_token_file_path(path).then(|| Decision::deny(RuleId::WorkerDashWrite, HINT))
 }
 
-/// Refuses a PowerShell command that names a token file, a write route of a loopback URL or the token header.
+/// Refuses a PowerShell command that names a token file, a write route of a loopback URL or the token header, or runs a
+/// `headwork dash` over the user's home ([`check_dash_cli`] on each command the Bash reader finds in the line).
 pub(super) fn check_powershell(line: &str) -> Option<Decision> {
-    (check_token_file(line).is_some()
+    if check_token_file(line).is_some()
         || sets_header(line, &[':', '='])
-        || loopback_paths(line).iter().any(|path| is_write_route(path)))
-    .then(|| Decision::deny(RuleId::WorkerDashWrite, HINT))
+        || loopback_paths(line).iter().any(|path| is_write_route(path))
+    {
+        return Some(Decision::deny(RuleId::WorkerDashWrite, HINT));
+    }
+    super::shell::commands(line)
+        .iter()
+        .find_map(|command| check_dash_cli(command, line))
 }
 
 /// Whether a word is a path whose last segment is a token file: [`TOKEN_FILE_PREFIX`] and then a port digit, a glob or a

@@ -454,8 +454,9 @@ prints. Each server, once it has bound the port, follows that file (`Writes::fol
 different token there is adopted (so a rotation made while the server was starting wins over the token it read before
 binding), a missing file or one that holds no token is written again with the token held (written whole, renamed into
 place), and a file that exists but cannot be read (a scanner holding it, access refused) is left alone, so a rotation is
-never written over. A failed save leaves the file as it was. Each adoption, restore, first failure and recovery is a line on
-the server's standard error, never with the token. So `headwork dash --open` on a running server checks the saved token against that server with a
+never written over. A failed save leaves the file as it was. A start that finds the file present but unreadable fails
+instead of serving a token no page holds. Each adoption, restore, first failure and recovery is a line, never with the
+token, in `<home>/dash-<port>.log` (`dash_write::log_note`), since a server headwork starts has no console. So `headwork dash --open` on a running server checks the saved token against that server with a
 side-effect-free probe (an admitted `POST /api/items` with the body `[]`, which the body parse answers 400 before any lock,
 store access or event, while a wrong token is 403) and opens the page with it only when the server accepts it; when none is
 saved, or the server does not accept it, it opens the read-only page and says so, so stop that server and run
@@ -479,9 +480,14 @@ page holds no token.
 What the token adds beyond the origin checks: a request with no `Origin` (any non-browser client, another account on the
 machine) needs it. What it does not stop: the user's own processes, which can read the file, and could open the store
 anyway. That includes headwork's own worker sessions, which the guard keeps off `headwork backlog` writes
-(`worker-backlog-cli`) and, with `worker-dash-write`, off a loopback write to `/api/items` or to `/api/findings/<id>/reopen` and off any command naming a
-`dash-token-*` file (`core/src/guard/dash_write.rs`; shadow until `worker-dash-write` is in `[hooks] enforce_rules` or `[hooks] enforce` is on; the
-orchestrator and unmanaged sessions are not covered; a Read of a token file and PowerShell calls are guarded the same way). `dash/token.js` runs first: it
+(`worker-backlog-cli`) and, with `worker-dash-write`, off a loopback write to `/api/items` or to `/api/findings/<id>/reopen`, off any command naming a
+`dash-token-*` file, and off any `headwork dash` over the user's home folder: every form but `--help` alone, unless the
+same command line sets `HEADWORK_HOME` to a throwaway folder (not one ending in `.headwork`), so `--tailnet`, `--open`,
+`--rotate-token` and a server on any port, which would print, open, rotate or serve with the user's kept token, are refused,
+while `HEADWORK_HOME=$TMP/h headwork dash --port 8799` previews over a home of the worker's own
+(`core/src/guard/dash_write.rs`; shadow until `worker-dash-write` is in `[hooks] enforce_rules` or `[hooks] enforce` is on; the
+orchestrator and unmanaged sessions are not covered; a Read of a token file is guarded too, and a PowerShell call gets all
+three checks, `$env:HEADWORK_HOME = '..'` counting as the throwaway home). `dash/token.js` runs first: it
 moves the token into the tab's `sessionStorage`, takes it out of the address bar, and offers `headworkWrite(path, body)`
 and `headworkCanWrite()`; a tab opened without it stays read only.
 
@@ -523,10 +529,9 @@ How it is wired:
   through restarts, updates and resumes until `headwork dash --rotate-token`; a phone write with an old token is refused
   with a message naming `headwork dash --tailnet <name>`, which the page shows.
 - The worker guard `worker-dash-write` matches loopback write URLs and token-file paths, and refuses a worker's
-  `headwork dash` with `--tailnet`, `--open`, `--rotate-token`, `--keep-token` or `--takeover`, or on the default port 8740
-  (each would print, open or change the user's kept token); a preview server on another port stays open. A worker
-  reaching the tailnet name would still need the token, which it is kept from reading. Left open: a user whose dashboard
-  runs on another port (`[dash] port`), which `headwork dash --port <that>` reaches.
+  `headwork dash` over the user's home in any form but `--help` (section 8a), so `--tailnet` cannot print the kept token
+  to a worker on any port. A worker reaching the tailnet name would still need the token, which it is kept from reading.
+  Left open: a `HEADWORK_HOME` that reaches the user's home by another path (a symlink, a variable holding it).
 
 What it adds and what stays open:
 

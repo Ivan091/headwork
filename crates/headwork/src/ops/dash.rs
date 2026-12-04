@@ -31,7 +31,7 @@ use serde::Serialize;
 use crate::ops::graph::{GraphQuery, Which, graph};
 
 /// The port `headwork dash` listens on unless told otherwise.
-pub const DEFAULT_PORT: u16 = headwork_core::guard::dash_write::DEFAULT_PORT;
+pub const DEFAULT_PORT: u16 = 8740;
 /// How long a probe waits for the port to answer.
 const PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(300);
 /// How many requests are answered at once.
@@ -1144,16 +1144,15 @@ fn watch_build(installed: PathBuf, started: Option<Stamp>, port: u16, writes: Ar
 
 /// Keeps the server on the token saved for `port`: adopts a rotated one and saves its own again when the file is lost
 /// ([`Writes::follow_saved`]). Each adoption and restore, the first failure of a run of failures and the recovery from it
-/// are written to standard error ([`token_note`]); a failure is retried at the next poll.
-fn watch_token(port: u16, writes: Arc<Writes>) {
+/// go to the dashboard's log ([`dash_write::log_note`]), since a server headwork starts has no console; a failure is
+/// retried at the next poll. `failing` says whether the follow at startup failed, so that failure is not noted twice.
+fn watch_token(port: u16, writes: Arc<Writes>, mut failing: bool) {
     std::thread::spawn(move || {
-        let mut failing = false;
         loop {
             std::thread::sleep(TOKEN_POLL);
             let followed = writes.follow_saved(port);
             if let Some(note) = token_note(port, &followed, failing) {
-                let mut err = std::io::stderr().lock();
-                writeln!(err, "{note}").ok();
+                dash_write::log_note(writes.home(), port, &note);
             }
             failing = followed.is_err();
         }
@@ -1175,7 +1174,7 @@ pub fn token_note(
         Ok(Followed::Restored) => Some(format!(
             "headwork dash: port {port}'s token file was missing or held no token; saved the token again"
         )),
-        Ok(Followed::Same | Followed::NoHome) if failing => Some(format!(
+        Ok(Followed::Same) if failing => Some(format!(
             "headwork dash: port {port}'s token file can be followed again"
         )),
         Err(error) if !failing => Some(format!(
@@ -1224,7 +1223,8 @@ pub fn url(options: &DashOptions) -> String {
 
 /// Serves the page until the process ends, writing its address to `out` first.
 ///
-/// It binds the port, saves its token for `headwork dash --open`, `--tailnet` and the next start, follows that file
+/// It binds the port, follows the token file for `headwork dash --open`, `--tailnet` and the next start (adopting a token
+/// saved there since the caller read it, saving its own when none is), keeps following that file
 /// ([`Writes::follow_saved`](dash_write::Writes::follow_saved), every [`TOKEN_POLL`]), then, with `open`, opens its page with its own token
 /// (writable even when the save failed, since this server holds the token).
 ///
@@ -1250,7 +1250,7 @@ pub fn serve(options: &DashOptions, out: &mut impl Write) -> Result<()> {
     let build = started.map_or_else(|| "unknown".to_owned(), |stamp| stamp.to_string());
     let writes = Arc::new(options.writes.clone());
     let saved = writes.follow_saved(options.port);
-    watch_token(options.port, Arc::clone(&writes));
+    watch_token(options.port, Arc::clone(&writes), saved.is_err());
     if let Some(installed) = installed {
         watch_build(installed, started, options.port, Arc::clone(&writes));
     }
@@ -1260,11 +1260,15 @@ pub fn serve(options: &DashOptions, out: &mut impl Write) -> Result<()> {
         "headwork dash: {} (backlog writes need this address's token; Ctrl+C stops it)",
         url(options)
     );
-    if let Err(error) = saved {
-        let _ = write!(
-            line,
-            "\nthe token was not saved for `headwork dash --open`: {error:#}"
+    if let Err(error) = &saved {
+        let note = format!(
+            "headwork dash: cannot follow port {}'s token file, so `headwork dash --open` and `--tailnet` may not find this \
+             server's token; retrying every {}s: {error:#}",
+            options.port,
+            TOKEN_POLL.as_secs()
         );
+        dash_write::log_note(options.writes.home(), options.port, &note);
+        let _ = write!(line, "\n{note}");
     }
     writeln!(out, "{line}")?;
     out.flush()?;
@@ -1572,6 +1576,10 @@ mod tests {
                 .unwrap()
                 .contains("again"),
             "the recovery"
+        );
+        assert!(
+            token_note(8740, &Ok(Followed::NoHome), true).is_none(),
+            "a vanished home is no recovery"
         );
     }
 

@@ -2245,7 +2245,9 @@ fn dash_command(
     takeover: bool,
     out: &mut impl Write,
 ) -> Result<ExitCode> {
-    use headwork::ops::dash_write::{Writes, open_target, saved_token, starting_token};
+    use headwork::ops::dash_write::{
+        Saved, Writes, open_target, read_saved, starting_token, token_file,
+    };
     let home = Home::locate()?;
     home.open_store()?;
     if open && headwork::ops::dash::is_serving(port) {
@@ -2254,16 +2256,22 @@ fn dash_command(
         writeln!(out, "{}", target.message(port))?;
         return Ok(ExitCode::SUCCESS);
     }
+    let saved = match read_saved(home.root(), port) {
+        Ok(Saved::Holds(token)) => Some(token),
+        Ok(Saved::Missing | Saved::Garbled) => None,
+        Err(error) => bail!(
+            "cannot read {} ({error}), so the server would start on a token no page holds: try again in a moment (a \
+             scanner may hold the file)",
+            token_file(home.root(), port).display()
+        ),
+    };
     let options = headwork::ops::dash::DashOptions {
         bind,
         port,
         db: home.store_path(),
         takeover,
         open,
-        writes: Writes::new(
-            starting_token(saved_token(home.root(), port)),
-            home.root().to_path_buf(),
-        ),
+        writes: Writes::new(starting_token(saved), home.root().to_path_buf()),
     };
     headwork::ops::dash::serve(&options, out)?;
     Ok(ExitCode::SUCCESS)
