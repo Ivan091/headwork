@@ -501,9 +501,14 @@ pub fn admit(headers: &WriteHeaders<'_>, port: u16, token: &Token) -> Result<(),
         let message = headers.tailnet.map_or_else(
             || "a write needs the page's token (X-Headwork-Token): open the page with `headwork dash --open`".to_owned(),
             |name| {
+                let port_flag = if port == super::dash::DEFAULT_PORT {
+                    String::new()
+                } else {
+                    format!(" --port {port}")
+                };
                 format!(
                     "a write needs this dashboard run's token (X-Headwork-Token); the dashboard may have restarted with a new one: \
-                     on the PC run `headwork dash --tailnet {name}` and open the address it prints"
+                     on the PC run `headwork dash{port_flag} --tailnet {name}` and open the address it prints"
                 )
             },
         );
@@ -1488,6 +1493,23 @@ mod tests {
                 .contains("`headwork dash --tailnet pc.tail1234.ts.net:8443`"),
             "the advice keeps the HTTPS port: {}",
             refused.message
+        );
+        let other_port = admit(&on_port, 8741, &token).unwrap_err();
+        assert!(
+            other_port
+                .message
+                .contains("`headwork dash --port 8741 --tailnet pc.tail1234.ts.net:8443`"),
+            "the advice names a dashboard port other than the default: {}",
+            other_port.message
+        );
+        let admitted = WriteHeaders {
+            token: Some(&hex),
+            ..on_port
+        };
+        assert_eq!(
+            admit(&admitted, PORT, &token),
+            Ok(()),
+            "a port-bearing tailnet origin with the token"
         );
         for origin in [
             "http://127.0.0.1:8740",

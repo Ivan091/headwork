@@ -721,11 +721,7 @@ fn first_status(port: u16, request: &[u8]) -> u16 {
     stream.write_all(request).unwrap();
     let mut line = Vec::new();
     let mut byte = [0_u8; 1];
-    while !line.ends_with(
-        b"
-",
-    ) && stream.read(&mut byte).unwrap_or(0) == 1
-    {
+    while !line.ends_with(b"\r\n") && stream.read(&mut byte).unwrap_or(0) == 1 {
         line.push(byte[0]);
     }
     String::from_utf8_lossy(&line)
@@ -785,7 +781,7 @@ fn the_live_server_takes_a_tailnet_request_only_with_the_login_and_its_own_origi
     assert!(
         stale
             .body
-            .contains(&format!("headwork dash --tailnet {name}")),
+            .contains(&format!("headwork dash --port {port} --tailnet {name}")),
         "a stale phone token names the command that gives a new one: {}",
         stale.body
     );
@@ -912,6 +908,14 @@ fn dash_tailnet_prints_the_phone_address_only_with_a_token_the_server_accepts() 
         String::from_utf8_lossy(&stale.stderr)
     );
     assert!(stale.stdout.is_empty(), "nothing printed");
+    std::fs::remove_file(dash_write::token_file(&home, port)).unwrap();
+    let unsaved = dash_cli(&home, &["dash", "--port", &port_text, "--tailnet", name]);
+    assert!(!unsaved.status.success(), "no saved token");
+    assert!(
+        String::from_utf8_lossy(&unsaved.stderr).contains("no readable token is saved"),
+        "{}",
+        String::from_utf8_lossy(&unsaved.stderr)
+    );
     drop(w);
 }
 
