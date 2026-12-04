@@ -1946,8 +1946,7 @@ fn backlog_integrate_refuses_an_epic_without_a_branch_and_moves_its_open_childre
         w.worker_ok(
             &explorer,
             "plan_add",
-            &json!({ "text": text, "brief": format!("Goal: {text}
-") }),
+            &json!({ "text": text, "brief": format!("Goal: {text}\n") }),
         );
         children.push(w.last_item());
     }
@@ -2690,6 +2689,76 @@ fn a_dropped_epic_cancels_its_open_children_in_the_same_transaction() {
             .as_str()
             .unwrap()
             .contains("with 2 of its children"),
+        "{finished}"
+    );
+}
+
+/// Ends the task named `name` behind the store's back, as a lost end does: its item stays in progress with no live task.
+fn lose_task(w: &World, name: &str) {
+    let db = rusqlite::Connection::open(w.home.store_path()).unwrap();
+    let changed = db
+        .execute(
+            "UPDATE tasks SET state = 'dropped' WHERE project || '-' || slug = ?1",
+            [name],
+        )
+        .unwrap();
+    assert_eq!(changed, 1, "{name}");
+}
+
+#[test]
+fn a_dropped_epic_keeps_the_children_a_live_task_works_on_and_leaves_closed_ones_alone() {
+    let mut w = world();
+    let (epic, analyzer) = w.spin_up("Drop with live work");
+    let child = |w: &mut World, text: &str| {
+        w.worker_ok(
+            &analyzer,
+            "plan_add",
+            &json!({ "text": text, "brief": format!("Goal: {text}\n") }),
+        );
+        w.last_item()
+    };
+    let waiting = child(&mut w, "Waiting child");
+    let done = child(&mut w, "Done child");
+    let cancelled = child(&mut w, "Cancelled child");
+    let held = child(&mut w, "Held child");
+    let orphan = child(&mut w, "Orphan child");
+    w.ok("backlog_done", &json!({ "id": done, "note": "by hand" }));
+    w.worker_ok(&analyzer, "plan_cancel", &json!({ "id": cancelled }));
+    for (id, slug) in [(held, "held"), (orphan, "orphan")] {
+        w.ok(
+            "spawn",
+            &json!({ "project": "demo", "slug": slug, "brief": format!("# Goal: {slug}\n"), "backlog": id }),
+        );
+    }
+    lose_task(&w, "demo-orphan");
+    assert_eq!(w.status(orphan), BacklogStatus::InProgress, "no live task");
+    w.grill(&analyzer, "Drop");
+    let finished = w.worker_ok(&analyzer, "analysis_finish", &small_reject());
+    assert_eq!(w.status(epic), BacklogStatus::Cancelled);
+    for (id, want) in [
+        (waiting, BacklogStatus::Cancelled),
+        (orphan, BacklogStatus::Cancelled),
+        (done, BacklogStatus::Done),
+        (cancelled, BacklogStatus::Cancelled),
+        (held, BacklogStatus::InProgress),
+    ] {
+        assert_eq!(w.status(id), want, "#{id}");
+    }
+    assert_eq!(
+        w.store
+            .backlog_item(done)
+            .unwrap()
+            .draft
+            .done_note
+            .as_deref(),
+        Some("by hand"),
+        "a done child keeps its note"
+    );
+    assert!(
+        finished["next"]
+            .as_str()
+            .unwrap()
+            .contains("with 2 of its children; 1 children a live task works on stay open"),
         "{finished}"
     );
 }

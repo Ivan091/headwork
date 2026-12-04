@@ -734,6 +734,7 @@ const EARLY: MoveFacts<'static> = MoveFacts {
     analyzed: true,
     analysis_block: false,
     made_analysis_block: false,
+    in_grilled_epic: false,
 };
 
 #[test]

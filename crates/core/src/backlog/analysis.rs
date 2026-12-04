@@ -423,18 +423,10 @@ pub fn render_answers(answers: &[GrillAnswer], pick: Option<GrillPick>) -> Strin
                 )
             })
             .collect::<Vec<_>>()
-            .join(
-                "
-",
-            )
+            .join("\n")
     };
     if let Some(pick) = pick {
-        let _infallible = write!(
-            out,
-            "
-
-Pick: {pick}"
-        );
+        let _infallible = write!(out, "\n\nPick: {pick}");
     }
     out
 }

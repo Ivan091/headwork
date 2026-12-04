@@ -4,7 +4,7 @@
 use headwork_core::backlog::{
     BacklogActor as A, BacklogStatus, Block, BlockReason as R, DateEffect, GRILL_HEADER,
     GoQuestion, GrillPick, LinkEffect, MoveFacts, MoveKind, MoveRefusal, MoveVia, ReturnTo, Target,
-    transition,
+    drop_cancels_child, transition,
 };
 use proptest::prelude::*;
 
@@ -24,6 +24,7 @@ const GRILL: MoveFacts<'static> = MoveFacts {
     analyzed: true,
     analysis_block: true,
     made_analysis_block: true,
+    in_grilled_epic: false,
 };
 
 const DROPPED: MoveFacts<'static> = MoveFacts {
@@ -158,6 +159,7 @@ fn the_analyzer_parks_or_drops_its_own_analysis_block() {
 fn every_other_grill_move_is_refused() {
     let not_mine = MoveFacts {
         made_analysis_block: false,
+        in_grilled_epic: false,
         ..DROPPED
     };
     let no_analysis = MoveFacts {
@@ -288,6 +290,7 @@ proptest! {
     ) {
         let facts = MoveFacts {
             made_analysis_block: linked,
+            in_grilled_epic: false,
             analysis_block: block,
             live_task: live.then_some("t"),
             reason: reason.then_some("dropped at the grill"),
@@ -301,4 +304,131 @@ proptest! {
             prop_assert!(step.kind != MoveKind::Cancel || reason);
         }
     }
+}
+
+const CHILD: MoveFacts<'static> = MoveFacts {
+    made_analysis_block: false,
+    analysis_block: false,
+    in_grilled_epic: true,
+    ..DROPPED
+};
+
+const fn blocked(reason: R) -> BacklogStatus {
+    BacklogStatus::Blocked(Block {
+        reason,
+        note: None,
+        before: ReturnTo::Backlog,
+    })
+}
+
+#[test]
+fn a_drop_takes_exactly_the_open_children_no_live_task_works_on() {
+    let table: &[(BacklogStatus, bool, bool)] = &[
+        (BacklogStatus::Backlog, false, true),
+        (BacklogStatus::InProgress, false, true),
+        (blocked(R::Decision), false, true),
+        (blocked(R::Event), false, true),
+        (BacklogStatus::Backlog, true, false),
+        (BacklogStatus::InProgress, true, false),
+        (blocked(R::Event), true, false),
+        (BacklogStatus::Done, false, false),
+        (BacklogStatus::Cancelled, false, false),
+    ];
+    for (status, live, cancels) in table {
+        assert_eq!(
+            drop_cancels_child(status, *live),
+            *cancels,
+            "{status:?} {live}"
+        );
+        let facts = MoveFacts {
+            live_task: live.then_some("t"),
+            ..CHILD
+        };
+        let found = transition(Some(status), &Target::Cancelled, A::Worker, &facts);
+        assert_eq!(
+            found.map(|step| (step.to, step.kind)).ok(),
+            cancels.then_some((BacklogStatus::Cancelled, MoveKind::Cancel)),
+            "{status:?} {live}"
+        );
+    }
+    let live = MoveFacts {
+        live_task: Some("t"),
+        ..CHILD
+    };
+    assert_eq!(
+        transition(
+            Some(&BacklogStatus::InProgress),
+            &Target::Cancelled,
+            A::Worker,
+            &live
+        ),
+        Err(MoveRefusal::TaskWorks("t".to_owned()))
+    );
+}
+
+#[test]
+fn a_dropped_epic_s_child_is_cancelled_only_by_the_analyzer_with_a_reason() {
+    let no_reason = MoveFacts {
+        reason: None,
+        ..CHILD
+    };
+    assert_eq!(
+        transition(
+            Some(&BacklogStatus::Backlog),
+            &Target::Cancelled,
+            A::Worker,
+            &no_reason
+        ),
+        Err(MoveRefusal::ReasonRequired)
+    );
+    let elsewhere = MoveFacts {
+        in_grilled_epic: false,
+        ..CHILD
+    };
+    assert_eq!(
+        transition(
+            Some(&BacklogStatus::Backlog),
+            &Target::Cancelled,
+            A::Worker,
+            &elsewhere
+        ),
+        Err(MoveRefusal::NotLinked)
+    );
+    for actor in [A::User, A::Orchestrator, A::Explorer, A::Headwork] {
+        assert!(
+            transition(
+                Some(&BacklogStatus::Backlog),
+                &Target::Cancelled,
+                actor,
+                &CHILD
+            )
+            .is_err(),
+            "{actor}"
+        );
+    }
+    for to in [
+        Target::Backlog,
+        Target::Done,
+        Target::Unblock,
+        Target::InProgress,
+    ] {
+        assert!(
+            transition(Some(&BacklogStatus::Backlog), &to, A::Worker, &CHILD).is_err(),
+            "{to:?}"
+        );
+    }
+    let plain = MoveFacts {
+        via: MoveVia::Plain,
+        ..CHILD
+    };
+    assert!(
+        transition(
+            Some(&BacklogStatus::Backlog),
+            &Target::Cancelled,
+            A::Worker,
+            &plain
+        )
+        .is_err(),
+        "only via the grill"
+    );
 }

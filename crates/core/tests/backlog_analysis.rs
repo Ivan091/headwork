@@ -24,6 +24,7 @@ const FRESH: MoveFacts<'static> = MoveFacts {
     analyzed: false,
     analysis_block: false,
     made_analysis_block: false,
+    in_grilled_epic: false,
 };
 
 const ANALYZE: MoveFacts<'static> = MoveFacts {

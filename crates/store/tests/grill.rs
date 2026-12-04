@@ -10,8 +10,8 @@
 use std::path::Path;
 
 use headwork_core::backlog::{
-    BacklogActor, BacklogDraft, BacklogStatus, BlockReason, GrillPick, MoveVia, OutputKind, Target,
-    parse,
+    BacklogActor, BacklogDraft, BacklogStatus, BlockReason, GrillPick, ItemKind, MoveVia,
+    OutputKind, Target, parse,
 };
 use headwork_core::{Actor, Config, PermissionMode, ProjectName, Slug, TaskRequest};
 use headwork_store::{
@@ -390,4 +390,110 @@ fn a_same_title_output_replaces_its_older_copy_and_other_decisions_never_do() {
     assert_eq!(bodies.len(), 3, "{bodies:?}");
     assert!(bodies.contains(&"1. a\n2. b"), "{bodies:?}");
     assert!(!bodies.contains(&"1. a"), "{bodies:?}");
+}
+
+fn epic_with_children(store: &mut Store, count: usize) -> (i64, Vec<i64>) {
+    let shaped = |store: &mut Store, text: &str, shape: &ItemShape| {
+        store
+            .add_backlog_item_shaped(
+                &draft(text),
+                Actor::Orchestrator,
+                BacklogActor::Orchestrator,
+                None,
+                shape,
+            )
+            .unwrap()
+            .id
+    };
+    let epic = shaped(
+        store,
+        "Dropped epic",
+        &ItemShape {
+            kind: Some(ItemKind::Epic),
+            ..ItemShape::default()
+        },
+    );
+    let children = (0..count)
+        .map(|index| {
+            shaped(
+                store,
+                &format!("Child {index}"),
+                &ItemShape {
+                    parent: Some(epic),
+                    ..ItemShape::default()
+                },
+            )
+        })
+        .collect();
+    (epic, children)
+}
+
+fn drop_epic(task: TaskId, then_by: TaskId) -> AnalysisFinish<'static> {
+    AnalysisFinish {
+        block: analysis_block(task),
+        then: Some(grill_move(
+            then_by,
+            Target::Cancelled,
+            Some("dropped at the grill"),
+        )),
+        cancel_children: Some(grill_move(
+            task,
+            Target::Cancelled,
+            Some("dropped at the grill"),
+        )),
+    }
+}
+
+#[test]
+fn a_refused_drop_of_an_epic_cancels_none_of_its_children() {
+    let (mut store, config) = store();
+    let (epic, children) = epic_with_children(&mut store, 2);
+    let analyzer = analyze(&mut store, &config, epic, "idea-1-epic");
+    let stranger = task(&mut store, &config, "stranger");
+    let refused = store.finish_analysis(epic, &drop_epic(analyzer.id, stranger.id));
+    assert!(refused.is_err(), "the epic's own cancel is refused");
+    assert_eq!(
+        store.backlog_item(epic).unwrap().draft.status,
+        BacklogStatus::InProgress,
+        "the epic stays under analysis"
+    );
+    for child in &children {
+        assert_eq!(
+            store.backlog_item(*child).unwrap().draft.status,
+            BacklogStatus::Backlog,
+            "#{child} is not cancelled"
+        );
+    }
+    let foreign = AnalysisFinish {
+        cancel_children: Some(grill_move(
+            stranger.id,
+            Target::Cancelled,
+            Some("dropped at the grill"),
+        )),
+        ..drop_epic(analyzer.id, analyzer.id)
+    };
+    assert!(
+        store.finish_analysis(epic, &foreign).is_err(),
+        "another task's grill move never cancels a child"
+    );
+    let done = store
+        .finish_analysis(epic, &drop_epic(analyzer.id, analyzer.id))
+        .unwrap();
+    assert_eq!(done.item.draft.status, BacklogStatus::Cancelled);
+    assert_eq!(
+        done.cancelled
+            .iter()
+            .map(|child| child.id)
+            .collect::<Vec<_>>(),
+        children,
+        "both children, read inside the transaction"
+    );
+    assert!(
+        done.cancelled
+            .iter()
+            .all(|child| child.draft.status == BacklogStatus::Cancelled
+                && child.draft.done_note.as_deref() == Some("dropped at the grill")),
+        "cancelled with the reason"
+    );
+    assert!(done.kept_open.is_empty(), "no live task keeps one");
 }

@@ -193,20 +193,25 @@ pub struct Finished {
 
 /// Finishes the analysis and carries out the user's pick at the grill.
 ///
-/// Checks the verdict against the item ([`check_verdict`]), then refuses with [`GRILL_UNASKED`] until the hook recorded a
-/// pick of this analyzer on its item since it was linked ([`Store::grill_pick`]). Writes the fixed headings into the plan
-/// file ([`render_plan`], keeping the analyzer's own sections; `## Answers` holds the grill's answers but the `Go` question,
-/// then the pick), then, in one transaction, blocks the item `decision` with the note `analysis ready: <verdict>, <pick>` by
-/// a move of kind `analysis` and, for Park, moves it back to the backlog (a later) or, for Drop, cancels it with the
-/// reason [`DROP_REASON`], both `via grill`; and exports. A dropped epic's children stay as they are, as with a user's
-/// cancel.
+/// Checks, in order: the verdict against the item ([`check_verdict`]); a pick of this analyzer on its item since it was
+/// linked ([`Store::grill_pick`]), else it refuses with [`GRILL_UNASKED`]; and that Go does not come with the verdict
+/// `reject`. Then it rebuilds the answers output [`ANSWERS_OUTPUT_TITLE`] from the events, writes the fixed headings into
+/// the plan file ([`render_plan`], keeping the analyzer's own sections; `## Answers` holds the grill's answers but the
+/// `Go` question, then the pick) and stores it as the `plan` output. Then, in one transaction
+/// ([`Store::finish_analysis`]), it blocks the item `decision` with the note `analysis ready: <verdict>, <pick>` by a move
+/// of kind `analysis`; for a Drop of an epic it cancels each child that
+/// [`drop_cancels_child`](headwork_core::backlog::drop_cancels_child) takes (open, in the backlog, in progress or
+/// blocked, and no live task works on it) with the reason [`DROP_REASON`]; and for Park it moves the item back to the
+/// backlog (a later) or for Drop cancels it with that reason, all `via grill`. Last it exports.
 ///
-/// The file is written before the moves, which are all or nothing, so a retry after a failure writes the same text again.
+/// The file and the outputs are written before the moves, which are all or nothing, so a retry after a failure writes the
+/// same text again. Nothing after the commit can fail: the result is built from what the transaction returned.
 ///
 /// # Errors
 ///
-/// Fails when the item is not under analysis, the user has not picked, the verdict does not fit it, the plan file cannot
-/// be read or written, the guard refuses a move, or the store fails.
+/// Fails when the item is not under analysis, the verdict does not fit it, the user has not picked, the user picked Go
+/// with the verdict `reject`, an output or the plan file cannot be read or written, the guard refuses a move, or the
+/// store fails.
 pub fn finish(
     store: &mut Store,
     env: &Env<'_>,
@@ -251,7 +256,7 @@ pub fn finish(
         );
     }
     let line = verdict_line(verdict, open_children);
-    let answers = grill_answers(&store.grill_replies(analyzer.task.id, item.id)?);
+    let answers = store_answers(store, env, analyzer.task, item.id)?;
     let report = report.clone().with_grill(answers, Some(pick));
     let path = plan_file(env, analyzer.task, &item)?;
     write_plan(&path, &report, &line)?;
@@ -283,28 +288,15 @@ pub fn finish(
                 Some(grill(Target::Cancelled, BacklogActor::Worker).with_reason(Some(DROP_REASON)))
             }
         },
-        cancel_children: (pick == GrillPick::Drop && item.kind == ItemKind::Epic).then(|| {
-            BacklogMove {
-                actor_epic: Some(item.id),
-                ..BacklogMove::new(Target::Cancelled, BacklogActor::Explorer, env.actor, true)
-                    .with_reason(Some(DROP_REASON))
-            }
-        }),
+        cancel_children: (pick == GrillPick::Drop && item.kind == ItemKind::Epic)
+            .then(|| grill(Target::Cancelled, BacklogActor::Worker).with_reason(Some(DROP_REASON))),
     };
     let finished = store.finish_analysis(item.id, &finish)?;
     let status = finished.item.draft.status.clone();
-    let left_open = store
-        .backlog_items(&BacklogFilter {
-            epic: Some(item.id),
-            ..BacklogFilter::default()
-        })?
-        .iter()
-        .filter(|child| child.draft.status.is_open())
-        .count();
+    let cancelled = finished.cancelled.len();
+    let left_open = finished.kept_open.len();
     let mut items = vec![finished.item];
-    for child in &finished.cancelled {
-        items.push(store.backlog_item(*child)?);
-    }
+    items.extend(finished.cancelled);
     Ok(Finished {
         item: item.id,
         verdict: line,
@@ -312,7 +304,7 @@ pub fn finish(
         pick,
         status,
         change: changed(store, env, &items),
-        next: next_after(pick, item.kind, finished.cancelled.len(), left_open),
+        next: next_after(pick, item.kind, cancelled, left_open),
     })
 }
 
@@ -404,7 +396,7 @@ pub fn grill_ask(asked: &Value, answers: Option<&Value>) -> GrillAsk {
 /// From the `PostToolUse` hook of an `AskUserQuestion`: the events `analysis-answered` and, for an answered `Go`
 /// question, `analysis-picked` (its pick, or null), in one transaction; then the item's `decision` output
 /// [`ANSWERS_OUTPUT_TITLE`] is rebuilt from the events. Nothing for any other task, or once the item left its analysis.
-/// The events are the source of truth: when the output fails, the next answered ask rebuilds it.
+/// The events are the source of truth: when the output fails, the next answered ask or `analysis_finish` rebuilds it.
 ///
 /// # Errors
 ///
@@ -428,15 +420,25 @@ pub fn record_grill(
         return Ok(());
     }
     store.record_grill_ask(task.id, Some(session), analyzer.item, &ask.replies, ask.go)?;
-    let body = render_answers(
-        &grill_answers(&store.grill_replies(task.id, analyzer.item)?),
-        store.grill_pick(task.id, analyzer.item)?,
-    );
+    store_answers(store, env, task, analyzer.item)?;
+    Ok(())
+}
+
+/// Rebuilds the item's `decision` output [`ANSWERS_OUTPUT_TITLE`] from the grill's events of `task` on `item`, replacing
+/// its older copy, and returns the answers it lists.
+fn store_answers(
+    store: &mut Store,
+    env: &Env<'_>,
+    task: &Task,
+    item: i64,
+) -> Result<Vec<GrillAnswer>> {
+    let answers = grill_answers(&store.grill_replies(task.id, item)?);
+    let body = render_answers(&answers, store.grill_pick(task.id, item)?);
     super::outputs::add(
         store,
         env,
         &super::outputs::OutputRequest {
-            item_id: analyzer.item,
+            item_id: item,
             task_id: Some(task.id.0),
             kind: OutputKind::Decision,
             title: ANSWERS_OUTPUT_TITLE,
@@ -448,7 +450,7 @@ pub fn record_grill(
             replaces: Replaces::SameTitle,
         },
     )?;
-    Ok(())
+    Ok(answers)
 }
 
 /// The plan file of the analyzer: the last path on a `Writes:` line of its own brief, the one headwork appended at the

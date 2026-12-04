@@ -65,7 +65,7 @@ pub use resume::{
 pub use status::{
     BacklogActor, BacklogStatus, Block, BlockReason, DateEffect, ItemMove, ItemStatus, LinkEffect,
     LinkedEnd, MoveFacts, MoveKind, MoveRefusal, MoveVia, ReturnTo, Target, TaskEndEffect,
-    TaskOutcome, on_analyzer_end, on_linked_end, on_task_end, transition,
+    TaskOutcome, drop_cancels_child, on_analyzer_end, on_linked_end, on_task_end, transition,
 };
 
 /// The project of items that sit outside every `##` heading, and of the Done and Cancelled (or Dropped) sections.

@@ -781,9 +781,10 @@ rule keeps one line, as the hook limit leaves it little room.
 | `blocked` (`decision`) by an analysis (`MoveFacts::analysis_block`: the newest move into the block is of kind `analysis`, `Store::analysis_blocked`) | `backlog` | user, orchestrator; refused with `TaskWorks` while a live task is linked; any other `decision` block (the runner's churn block, a worker's or a hand block) is `NotAllowed` | `later` (ends the link) |
 | `blocked` (`decision`) by its own analysis (`analysis_block`, and the block's move names the acting task: `MoveFacts::made_analysis_block`) | `backlog` with `via grill` | the analyzer (`Worker`), a Park at the grill; refused with `TaskWorks` while a live task is linked | `later` |
 | the same | `cancelled` with `via grill` | the analyzer (`Worker`), a Drop at the grill, with a reason that is not empty (`ReasonRequired`); `TaskWorks` as above | `cancel` |
+| a child of an epic in an analysis block the acting task made (`MoveFacts::in_grilled_epic`), open with no live task (`drop_cancels_child`) | `cancelled` with `via grill` | the analyzer (`Worker`), its epic's Drop at the grill, with a reason (`ReasonRequired`); an open child a live task works on is `TaskWorks`, a done or cancelled one `NotAllowed` | `cancel` |
 
 Any other actor or starting status with `via analyze` is `NotAllowed`, and so is a block with `via analysis` that is not
-`in_progress` to `decision` by the linked analyzer, and any move `via grill` but the two rows above (another actor,
+`in_progress` to `decision` by the linked analyzer, and any move `via grill` but the three rows above (another actor,
 another target, another block, another task's block: `NotLinked`). The analysis block ends the link, so the grill rows
 skip the worker's `NotLinked` check on the link and read `made_analysis_block` instead, which the store takes from the
 block's own `backlog-moved` event (its `task`). headwork blocks a plain item `decision` only this way; an epic keeps the
@@ -881,17 +882,20 @@ newest move of kind `analyze` that linked the task, so a re-analysis grills agai
 writes `## Answers` from the stored answers: a numbered list `N. <question> — <answer>` (an em dash between spaces,
 `core::backlog::ANSWER_SEPARATOR`) without the `Go` question, or `none`, then `Pick: <go|park|drop>`. Go with verdict
 `reject` is refused ("the user picked Go: change the verdict to single or epic, or ask again"). The pick decides what
-follows the analysis block, all in one transaction (`Store::finish_analysis`):
+follows the analysis block, all in one transaction (`Store::finish_analysis`: the block, then an epic's children, then
+the pick's move):
 
 | Pick | The item |
 |---|---|
 | Go | stays blocked `decision` (Review), note `analysis ready: <verdict line>, go`, for the user's start (until backlog #387 starts it by itself) |
 | Park | back in the `backlog`, analyzed, by a `later` move `via grill` |
-| Drop | `cancelled` with the reason `dropped at the grill`, by a cancel `via grill`. An epic's children in the backlog or blocked with no live task are cancelled first, with the same reason, by the guard's explorer cancel row (`BacklogActor::Explorer`, the epic as `actor_epic`); `next` says how many were cancelled and how many a live task keeps open |
+| Drop | `cancelled` with the reason `dropped at the grill`, by a cancel `via grill`. Before it, each child of an epic that `core::backlog::drop_cancels_child` takes (open: in the backlog, in progress or blocked, and no live task works on it) is cancelled with the same reason by the analyzer's own grill row (`BacklogActor::Worker` `via grill` with its task, the fact `in_grilled_epic`: the child of an epic in an analysis block that task made); a done or cancelled child stays as it is, an open one a live task works on stays open, and `next` says how many were cancelled and how many stay open. A Drop is reversible: `headwork backlog reopen` |
 
-The guard rule `worker-hook-cli` (`core/src/guard/hook_cli.rs`, always enforced, even in shadow mode: `config::ALWAYS_ENFORCED`) refuses
-`headwork hook ...` in a worker's or explorer's shell: hooks run from the plugin's `hooks.json`, so a hook run by hand
-could only forge an answer.
+The guard rule `worker-hook-cli` (`core/src/guard/hook_cli.rs`) refuses a parsed `headwork hook ...` (help and version
+aside) in a worker's or explorer's shell: hooks run from the plugin's `hooks.json`, so a hook run by hand could only forge
+an answer. It is shadow unless listed in `[hooks] enforce_rules`, like every other rule (the user's decision of
+2026-12-04). The guards stop mistakes, not an adversary running as the same OS user: such a worker could also write
+`state.db` directly or hide the call from any command-string parser, and a forged Drop is undone with `backlog reopen`.
 
 `plan_finish` is refused for an analyzer while its item is under analysis ("an analyzer never finishes the plan: the user
 reviews it"), and so is `item_block` on that item (the block for review is `analysis_finish`'s).

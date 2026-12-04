@@ -882,8 +882,8 @@ const TOOLS: &[ToolDef] = &[
         description: concat!(
             "Finish your analysis after the grill (your questions, then one ask headed `Go`: Go / Park / Drop): writes the ",
             "fixed headings and the user's answers into the plan file (your own sections stay), blocks the item for review, ",
-            "then Park moves it to the backlog and Drop cancels it. Verdict `single` needs `analysis_brief` first, `epic` ",
-            "needs `analysis_split` and children, `reject` always fits.",
+            "then Park moves it to the backlog and Drop cancels it (an epic with its open children no live task works on). ",
+            "Verdict `single` needs `analysis_brief`, `epic` needs `analysis_split` and children; Go with `reject` is refused.",
         ),
         roles: WORKER,
         schema: || {
@@ -2513,6 +2513,11 @@ impl<'a> Server<'a> {
     fn item_output_add(&mut self, session: &str, role: Role, args: &Value) -> Result<String> {
         let kind: OutputKind = text(args, "kind")?.parse()?;
         let title = text(args, "title")?;
+        if title.trim() == super::analysis::ANSWERS_OUTPUT_TITLE {
+            bail!(
+                "item_output_add: `{title}` is the grill's own output, rebuilt from the user's answers only"
+            );
+        }
         let optional = |key: &str| args.get(key).and_then(Value::as_str);
         let (item, task_id, created_by) = if role == Role::Orchestrator {
             (backlog_id(args)?, None, "orchestrator".to_owned())

@@ -43,17 +43,22 @@ The choices taken here:
   ask if it failed.
 - **The answers output replaces its older copy by an explicit request flag** (`Replaces::SameTitle`), set only by the
   grill code; the generic outputs layer keeps no title of its own, and other decisions still never replace one.
-- **A dropped epic takes its open children with it**: each child in the backlog or blocked with no live task is
-  cancelled, before the block and with the same reason, through the guard's explorer cancel row (the epic as the actor's
-  epic); a child a live task works on stays open, and `next` says how many were cancelled and how many stay.
-- **Hooks are never run by hand.** The new guard rule `worker-hook-cli` refuses `headwork hook ...` in a worker's or
-  explorer's shell, since a forged `PostToolUse` input could record a pick the user never made. Unlike the other worker
-  rules it is always enforced (`config::ALWAYS_ENFORCED`), even in shadow mode: a Drop cancels the item without the user,
-  and a worker has no legitimate reason to run a hook, so blocking costs nothing (review 195, finding 4132). Besides the
-  parsed commands it scans the line's raw text (here-document bodies, a script piped to `bash`, `bash -lc`, wrappers
-  such as `timeout`): a line naming `headwork` with `hook <event>` anywhere is refused, even as mere text. Chosen over
-  binding the hook to a per-session secret or the parent PID: hooks and the worker's Bash share the session's
-  environment and process tree, so neither is out of the worker's reach. A call the line does not spell out (a script
-  file, an encoded string) still passes, as for every shell rule; the guards stop mistakes, not an adversary running as
-  the same user.
+- **A dropped epic takes its open children with it**: one predicate in core, `drop_cancels_child`, says which: every
+  open child (in the backlog, in progress or blocked) that no live task works on, so an in-progress child whose task
+  ended goes too. The store's cancel loop and the count in `next` both come from it (the children it skips while open are
+  returned as `kept_open`). In the one transaction the analysis block comes first, then the children, then the epic's own
+  cancel. The child's cancel is the analyzer's own grill row (`BacklogActor::Worker` `via grill` with its task, the fact
+  `in_grilled_epic`: the child of an epic in an analysis block that task made, a reason required), so the event names the
+  task that did it, not an explorer with no task. A done or cancelled child stays as it is; a child a live task works on
+  stays open. Nothing is read after the commit: the result is built from what the transaction returned.
+- **The answers output is rebuilt at `analysis_finish`** from the events, before the moves, as well as after each
+  answered ask; `item_output_add` refuses its title, so only the grill writes it.
+- **Hooks are never run by hand.** The new guard rule `worker-hook-cli` refuses a parsed `headwork hook ...` (help and
+  version aside) in a worker's or explorer's shell, since a forged `PostToolUse` input could record a pick the user never
+  made. It is a narrow shadow rule, like every other: it logs a would-deny and blocks only when listed in `[hooks]
+  enforce_rules` (the user's decision of 2026-12-04, after review round 2 tried an always-enforced rule with a raw-text
+  scan). The threat model: the guards stop mistakes, not an adversary running as the same OS user, who could also write
+  `state.db` directly or hide the call from any command-string parser; binding the hook to a per-session secret or the
+  parent PID fails for the same reason, since hooks and the worker's Bash share the session's environment and process
+  tree. What a forged pick does is reversible: a Drop is undone with `headwork backlog reopen`.
 - **The orchestrator pushes nothing when `analysis_finish` lands**: the analyzer already pushed before each of its asks.

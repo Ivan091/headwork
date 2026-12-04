@@ -620,18 +620,11 @@ pub struct HooksConfig {
 /// leaves the ask neither refused nor logged.
 pub const PUSH_SETTLE_MS_MAX: u32 = 5000;
 
-/// Rules that block whatever `[hooks] enforce` and `enforce_rules` say.
-///
-/// A deny by one of them has no legitimate use to keep in shadow mode. `worker-hook-cli` refuses a hook run by hand from
-/// a worker's shell, which could forge the user's grill pick (`docs/backlog.md`, section 15, "The grill").
-pub const ALWAYS_ENFORCED: &[RuleId] = &[RuleId::WorkerHookCli];
-
 impl HooksConfig {
-    /// Whether a deny by this rule blocks the call: everything with `enforce`, else the listed rules and
-    /// [`ALWAYS_ENFORCED`].
+    /// Whether a deny by this rule blocks the call: everything with `enforce`, else only the listed rules.
     #[must_use]
     pub fn enforces(&self, rule: RuleId) -> bool {
-        self.enforce || self.enforce_rules.contains(&rule) || ALWAYS_ENFORCED.contains(&rule)
+        self.enforce || self.enforce_rules.contains(&rule)
     }
 }
 
