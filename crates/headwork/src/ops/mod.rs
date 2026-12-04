@@ -3,6 +3,7 @@
 pub mod analysis;
 pub mod answer;
 pub mod backlog;
+pub mod board_json;
 pub mod clean;
 pub mod close;
 pub mod config_sync;

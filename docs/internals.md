@@ -312,6 +312,23 @@ matching it: that is `StopFacts.waiting_on`; `wait_running` is true for any live
 A wait that sees its pull request merged or closed writes that state to the task's recorded pull request
 (`Store::record_pr`), so the rule stops asking. `docs/operations.md`, "Waiting in the background".
 
+## MCP and CLI parity
+
+Not every MCP tool is a subcommand, and the names differ where a flag cannot carry the argument's shape. The rule: a tool and
+its subcommand take the same facts and parse them in one place (`ops::flags` for spawn flags, `ops::board_json` for the board);
+the table lists where the spelling differs.
+
+| Fact | MCP argument | CLI |
+|---|---|---|
+| Night list | `backlog_edit` `night_ok: true/false` | `backlog edit --night on\|off` |
+| Sub-bullets | `notes: [..]` | `--note N`, repeated |
+| Pull first | `config_sync` `pull` (default true) | `config sync --no-pull` |
+| Allow-ask | `allow_ask: [..]` | `--allow-ask CMD`, repeated; both refuse `merge: auto` through `MergeFacts::of_spawn` |
+| Usage grouping | `usage` `by`, same values as the CLI, `delegation` included | `usage --by` |
+| Board | `board` | `board --json`: the same object (`ops::board_json::board_value`): tasks with their effort, projects, asks, `gates`, `rc_leftovers` |
+
+A worker's `board` is scoped to its lead and parts; the CLI shows the whole machine.
+
 ## Tickets
 
 `item_tasks` (migration 0040) links a backlog item to every task that worked on it, with a role (`analyzer`, `worker`,

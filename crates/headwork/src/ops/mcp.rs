@@ -167,7 +167,7 @@ const TOOLS: &[ToolDef] = &[
                 json!({
                     "by": {
                         "type": "string",
-                        "enum": ["task", "project", "kind", "model", "effort", "role", "agent", "folder", "day", "session"],
+                        "enum": ["task", "project", "kind", "model", "effort", "role", "agent", "folder", "day", "session", "delegation"],
                         "description": "The grouping; task by default."
                     },
                     "since": { "type": "string", "description": "A span back from now (24h, 7d), a date or an RFC 3339 time." },
@@ -2577,22 +2577,12 @@ impl<'a> Server<'a> {
     fn board(&mut self, session: &str, role: Role, args: &Value) -> Result<String> {
         let all = args.get("all").and_then(Value::as_bool).unwrap_or(false);
         super::lost::reconcile(self.store, &self.env)?;
-        let mut board = serde_json::to_value(self.scoped_board(session, role, all)?)?;
-        if let (Some(line), Some(object)) = (
-            super::gate::board_line(self.env.home, &self.env.config.gates),
-            board.as_object_mut(),
-        ) {
-            object.insert(
-                "gates".to_owned(),
-                Value::String(line.trim_end().to_owned()),
-            );
-        }
-        if let (Ok(count), Some(object)) = (
-            super::leftovers::count(self.store, self.env.config),
-            board.as_object_mut(),
-        ) {
-            object.insert("rc_leftovers".to_owned(), Value::from(count));
-        }
+        let board = super::board_json::board_value(
+            self.env.home,
+            self.env.config,
+            self.store,
+            self.scoped_board(session, role, all)?,
+        )?;
         let board = to_text(&board)?;
         Ok(if role == Role::Orchestrator {
             format!(
