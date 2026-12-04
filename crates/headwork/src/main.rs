@@ -220,7 +220,7 @@ enum Command {
     },
     /// After a restart: reopen parked sessions with their recaps, restart jobs, write a summary for the orchestrator.
     Resume {
-        /// Started by a logon task: sessions interrupted by a crash come back only as `resume_after_crash` allows.
+        /// Started by a logon task: sessions interrupted by a crash are left to the orchestrator, which asks.
         #[arg(long)]
         logon: bool,
         /// Seconds to wait for the terminal host to answer.

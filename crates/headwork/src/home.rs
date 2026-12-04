@@ -5,8 +5,8 @@ use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
-use headwork_core::config::RetiredHit;
 use headwork_core::config::expand_home;
+use headwork_core::config::{HostKind, RetiredHit};
 use headwork_core::{Actor, Config, ProjectOverlay, TaskName};
 use headwork_store::Store;
 use sha2::{Digest, Sha256};
@@ -158,7 +158,8 @@ impl Home {
         })?;
         let (config, retired) = Config::parse_reporting(&text, &path.display().to_string())?;
         self.report_retired(&text, &retired);
-        let (config, droppable) = self.detect_projects(config)?;
+        let (config, mut droppable) = self.detect_projects(config)?;
+        droppable.extend(machine_droppable(&text, &config));
         self.report_droppable(&text, &droppable);
         Ok(config)
     }
@@ -315,6 +316,29 @@ impl Home {
         let path = self.store_path();
         Store::open(&path).with_context(|| format!("opening {}", path.display()))
     }
+}
+
+/// The machine keys the config sets to what detection finds anyway: `machine.host` when it is the host of this OS and
+/// `machine.shell` when it is the shell found without it.
+fn machine_droppable(text: &str, config: &Config) -> Vec<String> {
+    let Ok(table) = text.parse::<toml::Table>() else {
+        return Vec::new();
+    };
+    let Some(machine) = table.get("machine").and_then(toml::Value::as_table) else {
+        return Vec::new();
+    };
+    let mut droppable = Vec::new();
+    if machine.contains_key("host") && config.machine.host == HostKind::detected() {
+        droppable.push("machine.host".to_owned());
+    }
+    let normal = |path: &str| path.replace('\\', "/").to_lowercase();
+    if let Some(shell) = &config.machine.shell
+        && machine.contains_key("shell")
+        && normal(shell) == normal(&headwork_adapters::shell::default_shell().to_string_lossy())
+    {
+        droppable.push("machine.shell".to_owned());
+    }
+    droppable
 }
 
 fn read_overlay(path: &Path) -> Result<Option<ProjectOverlay>> {

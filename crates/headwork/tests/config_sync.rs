@@ -140,7 +140,7 @@ fn adopt_splits_the_config_and_the_split_round_trips() {
     for text in [&shared, &machine, &local] {
         assert!(!text.contains('\r'), "no CR written: {text:?}");
     }
-    assert!(shared.contains("[models]"), "{shared}");
+    assert!(shared.contains("[project.me-sim]"), "{shared}");
     assert!(!shared.contains("main = "), "no main in shared: {shared}");
     assert!(
         !shared.contains("secret-topic"),
@@ -223,8 +223,8 @@ fn sync_writes_the_config_its_previous_copy_and_the_origins() {
     std::fs::write(
         synced.machine_file(),
         machine.replace(
-            "rules_dir = \"~/.headwork/rules\"",
-            "rules_dir = \"~/rules-7\"",
+            "backup_dir = \"~/.headwork/backups\"",
+            "backup_dir = \"~/backups-7\"",
         ),
     )
     .unwrap();
@@ -232,7 +232,7 @@ fn sync_writes_the_config_its_previous_copy_and_the_origins() {
     let dry = synced.run(&["config", "sync", "--no-pull", "--dry-run"]);
     assert!(dry.status.success(), "{}{}", stdout(&dry), stderr(&dry));
     assert!(
-        stdout(&dry).contains("+ rules_dir = \"~/rules-7\""),
+        stdout(&dry).contains("+ backup_dir = \"~/backups-7\""),
         "{}",
         stdout(&dry)
     );
@@ -250,12 +250,12 @@ fn sync_writes_the_config_its_previous_copy_and_the_origins() {
     );
     let text = stdout(&output);
     assert!(
-        text.contains("- rules_dir = \"~/.headwork/rules\"")
-            && text.contains("+ rules_dir = \"~/rules-7\""),
+        text.contains("- backup_dir = \"~/.headwork/backups\"")
+            && text.contains("+ backup_dir = \"~/backups-7\""),
         "{text}"
     );
     let after = std::fs::read_to_string(synced.config()).unwrap();
-    assert!(after.contains("rules_dir = \"~/rules-7\""), "{after}");
+    assert!(after.contains("backup_dir = \"~/backups-7\""), "{after}");
     let prev = std::fs::read_to_string(synced.home.path().join("config.toml.prev")).unwrap();
     assert_eq!(prev, before, "the previous file is kept");
     let origin: serde_json::Value = serde_json::from_str(
@@ -264,10 +264,13 @@ fn sync_writes_the_config_its_previous_copy_and_the_origins() {
     .unwrap();
     assert_eq!(origin["machine"], "test", "{origin}");
     assert_eq!(
-        origin["origins"]["machine.rules_dir"], "machine",
+        origin["origins"]["machine.backup_dir"], "machine",
         "{origin}"
     );
-    assert_eq!(origin["origins"]["models.default"], "shared", "{origin}");
+    assert_eq!(
+        origin["origins"]["project.me-sim.deliver"], "shared",
+        "{origin}"
+    );
     assert_eq!(
         origin["origins"]["machine.notify_ntfy"], "local",
         "{origin}"
@@ -338,8 +341,8 @@ fn rollback_puts_the_previous_config_back() {
     std::fs::write(
         synced.machine_file(),
         machine.replace(
-            "rules_dir = \"~/.headwork/rules\"",
-            "rules_dir = \"~/rules-7\"",
+            "backup_dir = \"~/.headwork/backups\"",
+            "backup_dir = \"~/backups-7\"",
         ),
     )
     .unwrap();
@@ -358,7 +361,7 @@ fn rollback_puts_the_previous_config_back() {
         "restored"
     );
     let kept = std::fs::read_to_string(synced.home.path().join("config.toml.rolled-back")).unwrap();
-    assert!(kept.contains("rules_dir = \"~/rules-7\""), "{kept}");
+    assert!(kept.contains("backup_dir = \"~/backups-7\""), "{kept}");
     let log = stdout(&synced.run(&["log"]));
     assert!(log.contains("config-rolled-back"), "{log}");
 }
@@ -383,12 +386,16 @@ fn show_origin_lists_each_key_with_its_layer() {
             .map(str::to_owned)
             .collect::<Vec<_>>()
     };
-    assert_eq!(line("models.default")[1], "shared", "{text}");
-    assert_eq!(line("machine.rules_dir")[1], "machine", "{text}");
+    assert_eq!(line("project.me-sim.deliver")[1], "shared", "{text}");
+    assert_eq!(line("machine.backup_dir")[1], "machine", "{text}");
     assert_eq!(line("machine.notify_ntfy")[1], "local", "{text}");
-    assert_eq!(line("models.default")[2], "\"sonnet\"", "{text}");
+    assert_eq!(
+        line("project.me-sim.deliver")[2],
+        "\"scripts/ship.sh\"",
+        "{text}"
+    );
     let plain = stdout(&synced.run(&["config", "show"]));
-    assert!(plain.contains("[models]"), "{plain}");
+    assert!(plain.contains("[project.me-sim]"), "{plain}");
 }
 
 #[test]
@@ -422,8 +429,8 @@ fn doctor_reports_stale_sources_and_a_hand_edited_config() {
     std::fs::write(
         synced.config(),
         text.replace(
-            "rules_dir = \"~/.headwork/rules\"",
-            "rules_dir = \"~/rules-9\"",
+            "backup_dir = \"~/.headwork/backups\"",
+            "backup_dir = \"~/backups-9\"",
         ),
     )
     .unwrap();
@@ -433,8 +440,8 @@ fn doctor_reports_stale_sources_and_a_hand_edited_config() {
     std::fs::write(
         synced.machine_file(),
         machine.replace(
-            "rules_dir = \"~/.headwork/rules\"",
-            "rules_dir = \"~/rules-8\"",
+            "backup_dir = \"~/.headwork/backups\"",
+            "backup_dir = \"~/backups-8\"",
         ),
     )
     .unwrap();
@@ -494,8 +501,8 @@ fn the_tick_raises_config_drift_and_clears_it_after_a_sync() {
     std::fs::write(
         synced.config(),
         text.replace(
-            "rules_dir = \"~/.headwork/rules\"",
-            "rules_dir = \"~/rules-9\"",
+            "backup_dir = \"~/.headwork/backups\"",
+            "backup_dir = \"~/backups-9\"",
         ),
     )
     .unwrap();
@@ -550,8 +557,8 @@ fn sync_pulls_into_a_dirty_repository() {
     std::fs::write(
         other.path().join("machines/test/headwork.toml"),
         machine.replace(
-            "rules_dir = \"~/.headwork/rules\"",
-            "rules_dir = \"~/rules-7\"",
+            "backup_dir = \"~/.headwork/backups\"",
+            "backup_dir = \"~/backups-7\"",
         ),
     )
     .unwrap();
@@ -572,7 +579,7 @@ fn sync_pulls_into_a_dirty_repository() {
     assert!(
         std::fs::read_to_string(synced.config())
             .unwrap()
-            .contains("rules_dir = \"~/rules-7\"")
+            .contains("backup_dir = \"~/backups-7\"")
     );
 }
 
@@ -830,7 +837,7 @@ fn a_shared_file_that_differs_from_the_machine_is_overridden_in_the_machine_file
         &shared_path,
         format!(
             "{}\n[leads]\nenabled = true\n\n[project.elsewhere]\nallowed_repos = [\"x/y\"]\n",
-            shared.replace("default = \"sonnet\"", "default = \"haiku\"")
+            shared.replace("merge = \"deliver\"", "merge = \"human\"")
         ),
     )
     .unwrap();
@@ -840,7 +847,7 @@ fn a_shared_file_that_differs_from_the_machine_is_overridden_in_the_machine_file
     let written = headwork(second_home.path(), &adopt_args("second", repo, true));
     assert!(written.status.success(), "{}", stderr(&written));
     let machine = std::fs::read_to_string(second_home.path().join("config.machine.toml")).unwrap();
-    assert!(machine.contains("default = \"sonnet\""), "{machine}");
+    assert!(machine.contains("merge = \"deliver\""), "{machine}");
     let unset: Table = toml::from_str(&machine).unwrap();
     let unset: Vec<&str> = unset["unset"]
         .as_array()
@@ -1042,7 +1049,7 @@ fn a_pull_with_a_local_machine_file_skips_the_eol_restore_and_applies_shared_cha
     let shared = std::fs::read_to_string(&shared_path).unwrap();
     std::fs::write(
         &shared_path,
-        shared.replace("default = \"sonnet\"", "default = \"haiku\""),
+        shared.replace("merge = \"deliver\"", "merge = \"human\""),
     )
     .unwrap();
     git(other.path(), &["commit", "-q", "-a", "-m", "haiku"]);
@@ -1057,7 +1064,7 @@ fn a_pull_with_a_local_machine_file_skips_the_eol_restore_and_applies_shared_cha
     assert!(
         std::fs::read_to_string(synced.config())
             .unwrap()
-            .contains("haiku")
+            .contains("merge = \"human\"")
     );
 }
 

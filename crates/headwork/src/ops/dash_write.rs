@@ -1943,9 +1943,10 @@ mod tests {
         })
         .context("spawning");
         assert_eq!(failure_status(&host), 500, "host");
-        let config = anyhow::Error::from(ConfigError::DefaultModelNotAllowed(
-            headwork_core::Model::Sonnet,
-        ))
+        let config = anyhow::Error::from(ConfigError::NightHour {
+            key: "from_hour",
+            hour: 25,
+        })
         .context("loading");
         assert_eq!(failure_status(&config), 500, "config");
     }

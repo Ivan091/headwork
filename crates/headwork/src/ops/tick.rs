@@ -17,7 +17,7 @@ use headwork_adapters::host::{Choice, Key, SurfaceId, WorkspaceId};
 use headwork_core::backlog::{
     BacklogActor, BlockReason, ItemStatus, Target, block_note_from_error,
 };
-use headwork_core::config::ResumeOccasion;
+use headwork_core::config::{CrashResume, ResumeOccasion};
 use headwork_core::exit::ExitMode;
 use headwork_core::gate::{GateClass, Owner, lasted_minutes};
 use headwork_core::ladder::{self, LadderFacts, Rung};
@@ -1138,12 +1138,7 @@ impl<'b> Run<'_, 'b> {
     /// park that starts meanwhile stops the loop.
     fn night_resumes(&mut self) -> Result<()> {
         if !self.report.host_up
-            || !self
-                .env()
-                .config
-                .machine
-                .resume_after_crash
-                .allows(ResumeOccasion::Night)
+            || !CrashResume::Ask.allows(ResumeOccasion::Night)
             || !super::night::status(self.store, self.env().config)?.active
         {
             return Ok(());

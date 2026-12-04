@@ -32,23 +32,9 @@ pub enum ConfigError {
         /// The parser's error, shown once here and not repeated as a source.
         detail: Box<toml::de::Error>,
     },
-    /// The model's default is not in its allowed set.
-    #[error("models.default `{0}` is not in models.allowed")]
-    DefaultModelNotAllowed(Model),
-    /// An allowed model set is empty.
-    #[error("{0}: the allowed model set is empty")]
-    NoModels(String),
     /// A project's `done_check` names no task kind or has no command, which would switch the gate off silently.
     #[error("project `{0}`: done_check needs at least one kind and a command")]
     EmptyDoneCheck(ProjectName),
-    /// A project allows a model the machine does not.
-    #[error("project `{project}` allows `{model}`, which models.allowed does not")]
-    ProjectWidensModels {
-        /// The project.
-        project: ProjectName,
-        /// The model.
-        model: Model,
-    },
     /// `night.from_hour` or `night.until_hour` is not an hour of the day.
     #[error("night.{key} ({hour}) must be from 0 to 23")]
     NightHour {
@@ -113,6 +99,16 @@ pub enum HostKind {
 }
 
 impl HostKind {
+    /// The host of the OS this build runs on: cmux on macOS, wmux elsewhere.
+    #[must_use]
+    pub const fn detected() -> Self {
+        if cfg!(target_os = "macos") {
+            Self::Cmux
+        } else {
+            Self::Wmux
+        }
+    }
+
     /// The config spelling.
     #[must_use]
     pub const fn as_str(self) -> &'static str {
@@ -335,8 +331,8 @@ pub struct Config {
     /// Watchdog thresholds.
     #[serde(default)]
     pub watch: WatchConfig,
-    /// Models.
-    #[serde(default)]
+    /// The models: fixed in code, not a config section.
+    #[serde(skip)]
     pub models: ModelsConfig,
     /// The Claude Code hooks.
     #[serde(default)]
@@ -386,20 +382,12 @@ pub struct Config {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct MachineConfig {
-    /// The terminal host.
+    /// The terminal host. Detected: cmux on macOS, wmux elsewhere.
+    #[serde(default = "HostKind::detected")]
     pub host: HostKind,
-    /// Sessions start with Remote Control.
-    #[serde(default = "yes")]
-    pub remote_control: bool,
     /// Who pushes notifications.
     #[serde(default = "default_push")]
     pub push: PushMode,
-    /// Where the soft rules live; `~/.headwork/rules` when absent.
-    #[serde(default)]
-    pub rules_dir: Option<String>,
-    /// What resume does after a crash.
-    #[serde(default)]
-    pub resume_after_crash: CrashResume,
     /// The shell that runs project command templates, such as a worktree script. When absent it is Git Bash on
     /// Windows (beside the `git` on `PATH`, in Git's install folders, or on `PATH`, never WSL's `System32/bash.exe`)
     /// and `bash` elsewhere.
@@ -723,6 +711,36 @@ pub struct RetiredKey {
 
 /// Every key the config accepts with a warning and no effect, or as an old spelling of a current key.
 pub const RETIRED_KEYS: &[RetiredKey] = &[
+    RetiredKey {
+        path: "machine.remote_control",
+        since: "2026-12-04",
+        replacement: None,
+    },
+    RetiredKey {
+        path: "project.*.remote_control",
+        since: "2026-12-04",
+        replacement: None,
+    },
+    RetiredKey {
+        path: "machine.rules_dir",
+        since: "2026-12-04",
+        replacement: None,
+    },
+    RetiredKey {
+        path: "machine.resume_after_crash",
+        since: "2026-12-04",
+        replacement: None,
+    },
+    RetiredKey {
+        path: "models",
+        since: "2026-12-04",
+        replacement: None,
+    },
+    RetiredKey {
+        path: "project.*.models",
+        since: "2026-12-04",
+        replacement: None,
+    },
     RetiredKey {
         path: "project.*.heavy_slots",
         since: "2026-11-25",
@@ -1220,15 +1238,9 @@ pub struct ProjectConfig {
     /// Park handling per job kind.
     #[serde(default)]
     pub jobs: BTreeMap<String, JobConfig>,
-    /// Overrides `machine.remote_control`.
-    #[serde(default)]
-    pub remote_control: Option<bool>,
     /// Overrides `machine.push`.
     #[serde(default)]
     pub push: Option<PushMode>,
-    /// Narrows the models.
-    #[serde(default)]
-    pub models: Option<ProjectModels>,
     /// Workers of this project may run `headwork install` to try a build and a plain `headwork update` (no `--to`): the
     /// project is headwork itself.
     #[serde(default)]
@@ -1357,14 +1369,6 @@ pub struct JobConfig {
     /// The checkpoint file for `checkpoint`.
     #[serde(default)]
     pub checkpoint: Option<String>,
-}
-
-/// `models` of a project.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ProjectModels {
-    /// The models the project's sessions may run.
-    pub allowed: Vec<Model>,
 }
 
 /// A project-local `.headwork.toml`: it may add commands, never widen what the machine config allows.
@@ -1896,12 +1900,6 @@ impl Config {
     }
 
     fn validate(&self) -> Result<(), ConfigError> {
-        if self.models.allowed.is_empty() {
-            return Err(ConfigError::NoModels("models.allowed".to_owned()));
-        }
-        if !self.models.allowed.contains(&self.models.default) {
-            return Err(ConfigError::DefaultModelNotAllowed(self.models.default));
-        }
         for (key, hour) in [
             ("from_hour", self.night.from_hour),
             ("until_hour", self.night.until_hour),
@@ -1918,7 +1916,7 @@ impl Config {
         }
         self.projects
             .iter()
-            .try_for_each(|(name, project)| project.validate(name, &self.models))
+            .try_for_each(|(name, project)| project.validate(name))
     }
 
     /// Fails when `[update]` is on and its project has no repository to take releases from. Run after
@@ -1971,33 +1969,15 @@ impl Config {
         all
     }
 
-    /// The models a project's sessions may run: the project's own set when it has one, else the machine's.
+    /// The models a project's sessions may run: all of them.
     #[must_use]
-    pub fn allowed_models(&self, project: &ProjectConfig) -> Vec<Model> {
-        project.models.as_ref().map_or_else(
-            || self.models.allowed.clone(),
-            |models| models.allowed.clone(),
-        )
+    pub fn allowed_models(&self, _project: &ProjectConfig) -> Vec<Model> {
+        self.models.allowed.clone()
     }
 }
 
 impl ProjectConfig {
-    fn validate(&self, name: &ProjectName, models: &ModelsConfig) -> Result<(), ConfigError> {
-        if let Some(own) = &self.models {
-            if own.allowed.is_empty() {
-                return Err(ConfigError::NoModels(format!("project `{name}`")));
-            }
-            if let Some(model) = own
-                .allowed
-                .iter()
-                .find(|model| !models.allowed.contains(model))
-            {
-                return Err(ConfigError::ProjectWidensModels {
-                    project: name.clone(),
-                    model: *model,
-                });
-            }
-        }
+    fn validate(&self, name: &ProjectName) -> Result<(), ConfigError> {
         if self.done_check.as_ref().is_some_and(|check| {
             check.kinds.is_empty()
                 || check

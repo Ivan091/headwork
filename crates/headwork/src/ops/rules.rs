@@ -1,7 +1,7 @@
 //! The soft rules hooks inject: `global.md`, the role's `orchestrator.md` or `worker.md`, and the project's
 //! `<project>.md`.
 //!
-//! Each file comes from the rules folder (`machine.rules_dir`, else `<home>/rules`); `orchestrator.md` and `worker.md`
+//! Each file comes from the rules folder (`<home>/rules`); `orchestrator.md` and `worker.md`
 //! fall back to `root.md` and `child.md` there, their names before 2026-11-14, then to the copies built into the binary
 //! from the repository's `rules/`. Placeholders such as `{name}` and `{close}` are filled per session, and
 //! `{orchestrator}` with the orchestrator's address, which is part of the hash so a new address reaches every session.
@@ -123,11 +123,7 @@ impl RuleFiles {
     ///
     /// Fails when a file exists and cannot be read.
     pub fn load(home: &Home, config: &Config, added: &[AddedRule], address: &str) -> Result<Self> {
-        let dir = config
-            .machine
-            .rules_dir
-            .as_deref()
-            .map_or_else(|| home.root().join("rules"), |dir| home.expand(dir));
+        let dir = home.root().join("rules");
         let read = |name: &str| read_file(&dir, name);
         let managed = read_managed(&dir)?;
         let own = |name: &str| -> Result<Option<String>> {

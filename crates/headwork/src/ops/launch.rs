@@ -81,7 +81,7 @@ pub fn claude_command(
     exe: &Path,
     mode: StartMode,
 ) -> Result<Command> {
-    let project = config
+    config
         .project(task.project())
         .with_context(|| format!("project `{}` is not configured", task.project()))?;
     let name = task.name.to_string();
@@ -92,9 +92,7 @@ pub fn claude_command(
         session_id: &session.id,
         resume: matches!(mode, StartMode::Resumed { .. }),
         name: &name,
-        remote_control: project
-            .remote_control
-            .unwrap_or(config.machine.remote_control),
+        remote_control: true,
         model: Some(task.model),
         effort: task.effort,
         permission_mode: session.permission_mode.unwrap_or(task.permission_mode),
@@ -493,7 +491,7 @@ pub fn launch_orchestrator(home: &Home, start: &OrchestratorStart) -> Result<Opt
         session_id: &id,
         resume,
         name: &name,
-        remote_control: config.machine.remote_control,
+        remote_control: true,
         model: start.model,
         effort: start.effort,
         permission_mode: start.mode,

@@ -38,7 +38,7 @@ told) or when the item was already respawned to another task (`item respawned`).
 Tick stage `night_resumes`: while night is active and the machine is in normal mode (checked again before each task), an `interrupted`
 task whose newest interrupt came from `process-lost` is resumed as a crash resume does (`ops::resume::resume_interrupted`) 10 minutes
 after it became interrupted, at most once per 12 h (event `night-resume` with the `outcome`, finding `night-resume`, a notice).
-`resume_after_crash = never` stops it; `always` and `ask` both allow it (`CrashResume` decides in one core function). A task with no free
+`CrashResume::Ask` allows it at night and leaves a logon resume to the orchestrator (one core function; the old `resume_after_crash` key is retired). A task with no free
 room (`Refusal::is_room`) is left silently, with no event, and tried again on a later tick; a task with no interrupted transition counts
 as settled. Leads come before parts; a part whose lead is not back is skipped without an event and tried again later.
 A task may deliver in several pull requests: close and the tick find them through one lookup (`ops/prs.rs`: recorded
