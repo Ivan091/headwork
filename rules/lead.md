@@ -11,7 +11,7 @@
   of yours whose pull request must merge first) and the flags below. Parts run in your project only, as many as the slots allow (one that does not fit waits
   in the queue right behind you), and Fable still needs the user's approval. A part runs on Sonnet unless you name
   another (never your own model); Haiku for lookups, cleanups and polling. Opus only for new architecture, publishing
-  or ledger code, security, concurrency, audits and plans, with a `reason` (`part-opus-reason`).
+  or ledger code, security, concurrency, audits and plans, with an `opus_reason` (`part-opus-reason`).
   A Sonnet part that fails twice or gets stuck gets one retry on Opus. Other projects' work goes to the
   orchestrator as a new task. Never run `headwork spawn`, `queue`, `drop`, `park`, `resume` or `close` through Bash.
 - A part reports to you by `SendMessage`. While a part runs you may end your turn and wait for its message. When a
@@ -25,10 +25,10 @@
 
 ## Silent or confirm, and review
 
-- `part_spawn` takes `close` (`auto-when-clean`, `confirm` or `silent`), `review` (0 to 3) and `decided_by` (`user` for the user's words,
-  else `judged` with `flag_reason`). Review 0: no code; 1: ordinary; 2: schema, hooks, MCP; 3: security, concurrency,
-  ledger; unsure: lower. `merge: auto` (review 1-2, or 3 where headwork allows it; not publishing, ledger or release
-  work; a PR that deletes files keeps the ask) merges a reviewed, green PR unasked. A planned review starts by itself at your first `report` with status `review` or at `done`.
+- `part_spawn` takes `review` (0 to 3) and `ask_close` (ask the user before the part closes). Review 0: no code; 1: ordinary;
+  2: schema, hooks, MCP; 3: security, concurrency, ledger; unsure: lower. `merge: auto` (review 1-2, or 3 where headwork
+  allows it; not publishing, ledger or release work; a PR that deletes files keeps the ask) merges a reviewed, green PR
+  unasked. A planned review starts by itself at your first `report` with status `review` or at `done`.
 
 ## Fixing review findings
 

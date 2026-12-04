@@ -3691,7 +3691,7 @@ fn part_spawn_keeps_the_model_within_the_allowed_and_fable_with_the_user() {
     w.start();
     let (is_error, text) = part_spawn(
         &mut w,
-        &json!({ "slug": "review", "brief": "Review it.", "model": "opus", "reason": "an audit" }),
+        &json!({ "slug": "review", "brief": "Review it.", "model": "opus", "opus_reason": "an audit" }),
     );
     assert!(is_error && text.contains("opus"), "{text}");
     assert!(
@@ -3727,7 +3727,7 @@ fn a_part_on_opus_needs_a_reason_and_it_is_recorded() {
     );
     let (is_error, text) = part_spawn(
         &mut w,
-        &json!({ "slug": "audit", "brief": "Audit it.", "model": "opus", "reason": "security audit" }),
+        &json!({ "slug": "audit", "brief": "Audit it.", "model": "opus", "opus_reason": "security audit" }),
     );
     assert!(!is_error, "{text}");
     assert_eq!(
@@ -5588,7 +5588,7 @@ fn spawn_tools_store_the_merge_mode_and_refuse_a_brief_that_carries_a_go() {
         "spawn",
         &json!({
             "project": "demo", "slug": "merging", "brief": "Do it.",
-            "review": 2, "merge": "auto", "decided_by": "user"
+            "review": 2, "merge": "auto"
         }),
     );
     assert!(!is_error, "{text}");
@@ -5610,7 +5610,7 @@ fn spawn_tools_store_the_merge_mode_and_refuse_a_brief_that_carries_a_go() {
         "spawn",
         &json!({
             "project": "demo", "slug": "plain", "brief": "Do it.",
-            "merge": "auto", "decided_by": "user"
+            "merge": "auto"
         }),
     );
     assert!(is_error && text.contains("planned review"), "{text}");
@@ -5619,7 +5619,7 @@ fn spawn_tools_store_the_merge_mode_and_refuse_a_brief_that_carries_a_go() {
         "spawn",
         &json!({
             "project": "demo", "slug": "go", "brief": "Run `scripts/publish.sh`.",
-            "review": 2, "merge": "auto", "decided_by": "user"
+            "review": 2, "merge": "auto"
         }),
     );
     assert!(
@@ -5635,12 +5635,12 @@ fn a_part_that_carries_a_go_cannot_be_spawned_on_merge_auto() {
     for arguments in [
         json!({
             "slug": "named", "brief": "Then run `scripts/publish.sh --all`.",
-            "review": 2, "merge": "auto", "decided_by": "user"
+            "review": 2, "merge": "auto"
         }),
         json!({
             "slug": "allowed", "brief": "Publish the build.",
             "allow_ask": ["scripts/publish.sh --all"],
-            "review": 2, "merge": "auto", "decided_by": "user"
+            "review": 2, "merge": "auto"
         }),
     ] {
         let (is_error, text) = part_spawn(&mut w, &arguments);
@@ -5653,7 +5653,7 @@ fn a_part_that_carries_a_go_cannot_be_spawned_on_merge_auto() {
         &mut w,
         &json!({
             "slug": "plain", "brief": "Fix it.",
-            "review": 2, "merge": "auto", "decided_by": "user"
+            "review": 2, "merge": "auto"
         }),
     );
     assert!(!is_error, "{text}");

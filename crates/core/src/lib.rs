@@ -45,8 +45,8 @@ pub use config::{
     ReviewsConfig, SILENT_KIND, UnsettledFallback, UpdateConfig, takes_integration,
 };
 pub use flags::{
-    DecidedBy, DecisionError, FlagDecision, FlagPrompt, Flags, MergeRefusal, PlanMoment,
-    PlannedReview, TableFacts, check_merge, strict_guarded,
+    DecidedBy, FlagDecision, FlagPrompt, Flags, MergeRefusal, PlanMoment, PlannedReview,
+    TableFacts, check_merge, strict_guarded,
 };
 pub use guard::{Decision, Verdict};
 pub use lead::{

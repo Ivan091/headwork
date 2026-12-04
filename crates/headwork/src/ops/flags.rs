@@ -5,13 +5,13 @@ use std::path::Path;
 use anyhow::{Result, anyhow};
 use headwork_core::config::DEFAULT_FLOW;
 use headwork_core::config::Delivery;
-use headwork_core::flags::{check_decision, planned_review, review_from_number, strict_guarded};
+use headwork_core::flags::{planned_review, review_from_number, strict_guarded};
 use headwork_core::lifecycle::MergePolicy;
 use headwork_core::review::Level;
 use headwork_core::vocabulary::RuleId;
 use headwork_core::{
-    Actor, CloseMode, Config, DecidedBy, FlagDecision, MergeMode, MergeRefusal, PlanMoment,
-    PlannedReview, ProjectName, TableFacts,
+    Actor, CloseMode, Config, DecidedBy, MergeMode, MergeRefusal, PlanMoment, PlannedReview,
+    ProjectName, TableFacts,
 };
 use headwork_store::{EVENT_ALLOW_ASK, ReviewError, Store, Task};
 
@@ -122,8 +122,6 @@ pub struct SpawnFlags {
     pub close: CloseMode,
     /// The planned review; none for level 0 or when absent.
     pub review: Option<Level>,
-    /// How the flags were chosen, when the spawn named `close`, `review` or `merge`.
-    pub decision: Option<FlagDecision>,
     /// The merge mode: the one named, else the configured default when it may stand, else `ask`.
     pub merge: MergeMode,
 }
@@ -132,34 +130,19 @@ pub struct SpawnFlags {
 ///
 /// # Errors
 ///
-/// Fails when `review` is above 3, `decided_by` is not `user` or `judged`, a judged choice has no reason, or `merge: auto`
-/// is refused for the resolved review plan, the allowed asks or the project's merge policy.
+/// Fails when `review` is above 3 or `merge: auto` is refused for the resolved review plan, the allowed asks or the project's merge policy.
 pub fn resolve(
     kind: &str,
     close: Option<CloseMode>,
     review: Option<u8>,
     merge: Option<MergeMode>,
     facts: MergeFacts,
-    decided_by: Option<&str>,
-    reason: Option<&str>,
 ) -> Result<SpawnFlags> {
     let planned = match review {
         Some(number) => review_from_number(number)
             .map_err(|bad| anyhow!("`review` must be 0, 1, 2 or 3, not {bad}"))?,
         None => None,
     };
-    let decided_by = match decided_by {
-        Some(word) => Some(
-            word.parse::<DecidedBy>()
-                .map_err(|error| anyhow!("`decided_by`: {error}"))?,
-        ),
-        None => None,
-    };
-    let decision = check_decision(
-        close.is_some() || review.is_some() || merge.is_some(),
-        decided_by,
-        reason,
-    )?;
     let merge = merge.unwrap_or_else(|| facts.unnamed_mode(planned));
     if let Some(refusal) = facts.refusal(merge, planned) {
         return Err(refusal.into());
@@ -168,7 +151,6 @@ pub fn resolve(
         merge,
         close: close.unwrap_or_else(|| headwork_core::flags::default_close(kind)),
         review: planned,
-        decision,
     })
 }
 
@@ -328,77 +310,39 @@ mod tests {
 
     #[test]
     fn nothing_named_keeps_the_kind_default() {
-        let flags = resolve("silent", None, None, None, PLAIN, None, None).unwrap();
+        let flags = resolve("silent", None, None, None, PLAIN).unwrap();
         assert_eq!(flags.close, CloseMode::Silent);
         assert_eq!(flags.review, None);
-        assert_eq!(flags.decision, None);
         assert_eq!(
-            resolve("task", None, None, None, PLAIN, None, None)
-                .unwrap()
-                .close,
+            resolve("task", None, None, None, PLAIN).unwrap().close,
             CloseMode::AutoWhenClean
         );
     }
 
     #[test]
     fn an_explicit_close_beats_the_kind() {
-        let flags = resolve(
-            "silent",
-            Some(CloseMode::Confirm),
-            None,
-            None,
-            PLAIN,
-            Some("user"),
-            None,
-        )
-        .unwrap();
+        let flags = resolve("silent", Some(CloseMode::Confirm), None, None, PLAIN).unwrap();
         assert_eq!(flags.close, CloseMode::Confirm);
     }
 
     #[test]
-    fn judged_flags_need_a_reason() {
-        assert!(
-            resolve(
-                "task",
-                Some(CloseMode::Silent),
-                None,
-                None,
-                PLAIN,
-                Some("judged"),
-                None
-            )
-            .is_err()
-        );
-        assert!(resolve("task", None, Some(2), None, PLAIN, None, None).is_err());
-        let flags = resolve(
-            "task",
-            None,
-            Some(2),
-            None,
-            PLAIN,
-            Some("judged"),
-            Some("new schema"),
-        )
-        .unwrap();
+    fn a_review_above_three_is_refused() {
+        assert!(resolve("task", None, Some(4), None, PLAIN).is_err());
+        assert!(resolve("task", None, Some(0), None, PLAIN).is_ok());
+        let flags = resolve("task", None, Some(2), None, PLAIN).unwrap();
         assert_eq!(flags.review, Some(Level::Standard));
-        assert!(resolve("task", None, Some(0), None, PLAIN, Some("user"), None).is_ok());
-        assert!(resolve("task", None, Some(4), None, PLAIN, Some("user"), None).is_err());
-        assert!(resolve("task", None, None, None, PLAIN, Some("sure"), None).is_err());
     }
 
     #[test]
     fn merge_auto_is_checked_against_the_review_and_asks() {
         let auto = Some(MergeMode::Auto);
-        let user = Some("user");
-        assert!(resolve("task", None, None, auto, PLAIN, user, None).is_err());
+        assert!(resolve("task", None, None, auto, PLAIN).is_err());
         assert!(
-            resolve("task", None, Some(3), auto, PLAIN, user, None).is_err(),
+            resolve("task", None, Some(3), auto, PLAIN).is_err(),
             "level 3 without the enforced deletion guard keeps the ask"
         );
         assert_eq!(
-            resolve("task", None, Some(3), auto, GUARDED, user, None)
-                .unwrap()
-                .merge,
+            resolve("task", None, Some(3), auto, GUARDED).unwrap().merge,
             MergeMode::Auto,
             "guarded level 3 may merge itself"
         );
@@ -406,28 +350,14 @@ mod tests {
             allow_asks: true,
             ..GUARDED
         };
-        assert!(resolve("task", None, Some(3), auto, guarded_with_asks, user, None).is_err());
-        assert!(resolve("task", None, Some(2), auto, WITH_ASKS, user, None).is_err());
-        assert!(resolve("task", None, Some(2), auto, PLAIN, None, None).is_err());
-        assert!(resolve("task", None, Some(2), auto, HUMAN, user, None).is_err());
-        assert!(
-            resolve(
-                "task",
-                None,
-                Some(2),
-                Some(MergeMode::Ask),
-                HUMAN,
-                user,
-                None
-            )
-            .is_ok()
-        );
-        let flags = resolve("task", None, Some(2), auto, PLAIN, user, None).unwrap();
+        assert!(resolve("task", None, Some(3), auto, guarded_with_asks).is_err());
+        assert!(resolve("task", None, Some(2), auto, WITH_ASKS).is_err());
+        assert!(resolve("task", None, Some(2), auto, HUMAN).is_err());
+        assert!(resolve("task", None, Some(2), Some(MergeMode::Ask), HUMAN).is_ok());
+        let flags = resolve("task", None, Some(2), auto, PLAIN).unwrap();
         assert_eq!(flags.merge, MergeMode::Auto);
         assert_eq!(
-            resolve("task", None, None, None, PLAIN, None, None)
-                .unwrap()
-                .merge,
+            resolve("task", None, None, None, PLAIN).unwrap().merge,
             MergeMode::Ask
         );
     }
@@ -435,11 +365,7 @@ mod tests {
     #[test]
     fn an_unnamed_merge_takes_the_flag_table_s_auto_only_where_it_may_stand() {
         let auto = PLAIN;
-        let merge = |facts, review| {
-            resolve("task", None, review, None, facts, Some("user"), None)
-                .unwrap()
-                .merge
-        };
+        let merge = |facts, review| resolve("task", None, review, None, facts).unwrap().merge;
         assert_eq!(merge(auto, Some(2)), MergeMode::Auto);
         assert_eq!(merge(auto, Some(1)), MergeMode::Auto);
         assert_eq!(merge(auto, None), MergeMode::Ask);

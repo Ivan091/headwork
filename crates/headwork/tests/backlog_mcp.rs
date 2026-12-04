@@ -652,7 +652,7 @@ fn spawn_with_after_is_refused_for_an_item_that_has_item_dependencies() {
             "slug": "late",
             "brief": "# Task\n",
             "backlog": second,
-            "depends_on": "demo-early",
+            "after": "demo-early",
         }),
     );
     assert!(is_error, "{text}");

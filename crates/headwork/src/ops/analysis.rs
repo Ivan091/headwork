@@ -126,10 +126,7 @@ pub fn brief(
         brief: Some(brief.to_owned()),
         ..fields.clone()
     };
-    let mut plan = fields.checked_as(
-        BriefOf::Item,
-        super::flags::named_project_strict_guarded(env.config, &item.draft.project),
-    )?;
+    let mut plan = fields.checked_as(BriefOf::Item)?;
     plan.task_kind = plan
         .task_kind
         .or_else(|| Some(DEFAULT_CHILD_KIND.to_owned()));

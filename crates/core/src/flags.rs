@@ -37,42 +37,6 @@ pub struct FlagDecision {
     pub reason: String,
 }
 
-/// Why a spawn's flags were refused.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-pub enum DecisionError {
-    /// The flags were judged but no reason was given.
-    #[error(
-        "`close` or `review` was chosen without `reason`: give a one-line reason, or `decided_by: user` when the user's \
-         own words set it"
-    )]
-    ReasonMissing,
-}
-
-/// Checks the flags of a spawn: when `close` or `review` was given, `decided_by` is `user` or `judged` (absent means
-/// `judged`) and a judged choice needs a non-empty `reason`. Nothing given means no decision.
-///
-/// # Errors
-///
-/// Returns [`DecisionError::ReasonMissing`] for a judged choice without a reason.
-pub fn check_decision(
-    flags_given: bool,
-    decided_by: Option<DecidedBy>,
-    reason: Option<&str>,
-) -> Result<Option<FlagDecision>, DecisionError> {
-    if !flags_given {
-        return Ok(None);
-    }
-    let decided_by = decided_by.unwrap_or(DecidedBy::Judged);
-    let reason = reason.map(str::trim).unwrap_or_default();
-    if decided_by == DecidedBy::Judged && reason.is_empty() {
-        return Err(DecisionError::ReasonMissing);
-    }
-    Ok(Some(FlagDecision {
-        decided_by,
-        reason: reason.to_owned(),
-    }))
-}
-
 /// Why `merge: auto` was refused for a task.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum MergeRefusal {
@@ -292,47 +256,6 @@ mod tests {
         leads.ask_before_close = false;
         assert!(!leads.asks_before_close(CloseMode::Confirm));
         assert!(!leads.closes_when_clean(CloseMode::AutoWhenClean));
-    }
-
-    #[test]
-    fn decisions_need_a_reason_when_judged() {
-        let judged = |reason: &str| FlagDecision {
-            decided_by: DecidedBy::Judged,
-            reason: reason.to_owned(),
-        };
-        let table = [
-            (false, None, None, Ok(None)),
-            (false, Some(DecidedBy::Judged), None, Ok(None)),
-            (true, None, None, Err(DecisionError::ReasonMissing)),
-            (
-                true,
-                Some(DecidedBy::Judged),
-                Some("  "),
-                Err(DecisionError::ReasonMissing),
-            ),
-            (
-                true,
-                Some(DecidedBy::Judged),
-                Some("docs typo"),
-                Ok(Some(judged("docs typo"))),
-            ),
-            (
-                true,
-                Some(DecidedBy::User),
-                None,
-                Ok(Some(FlagDecision {
-                    decided_by: DecidedBy::User,
-                    reason: String::new(),
-                })),
-            ),
-        ];
-        for (given, by, reason, want) in table {
-            assert_eq!(
-                check_decision(given, by, reason),
-                want,
-                "{given} {by:?} {reason:?}"
-            );
-        }
     }
 
     #[test]

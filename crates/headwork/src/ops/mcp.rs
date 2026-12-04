@@ -15,8 +15,8 @@ use headwork_core::config::ParkPolicy;
 use headwork_core::gate::GateClass;
 use headwork_core::lifecycle::Trigger;
 use headwork_core::{
-    Actor, CloseMode, DecidedBy, Effort, MachineMode, MergeMode, Model, PermissionMode,
-    ProjectName, RecapKind, Role, Slug, TaskRequest, TaskShape, TaskState, Words, user_go,
+    Actor, CloseMode, Effort, MachineMode, MergeMode, Model, PermissionMode, ProjectName,
+    RecapKind, Role, Slug, TaskRequest, TaskShape, TaskState, Words, user_go,
 };
 use headwork_store::{Board, NewPr, NewRecap, Store, StoreError, Task, TaskId};
 use serde_json::{Value, json};
@@ -109,24 +109,6 @@ const EPIC_TOOLS: &[&str] = &[
     "plan_cancel",
     "plan_finish",
 ];
-
-/// The `merge` property's description in the plan tools.
-const MERGE_HELP: &str = concat!(
-    "The planned merge mode: `auto` lets the task merge its own pull request after its review, `ask` keeps the ",
-    "`Review` ask. Absent, the flag table's: `auto` at review 1 or 2 where it may stand and the kind is not a ",
-    "`done_check` kind, else `ask`. `auto` is refused with review 0; at review 3 the spawn keeps it ",
-    "only where `merge-auto-deletes` is enforced and the project has deliver = pr, else `ask`.",
-);
-
-const PLAN_CLOSE_HELP: &str = concat!(
-    "The planned close mode; leave it out unless the item says otherwise: the flag table closes `silent` for ",
-    "explore, silent and review kinds and `auto-when-clean` for the rest."
-);
-
-const PLAN_EFFORT_HELP: &str = concat!(
-    "The planned effort; leave it out unless the item says otherwise: the flag table runs high at review 3, ",
-    "else the session's own."
-);
 
 const PLAN_MODEL_HELP: &str = concat!(
     "The model; name it only when it differs from the flag table's (the kind's configured model, Opus for explore ",
@@ -271,10 +253,9 @@ const TOOLS: &[ToolDef] = &[
                         "type": "string",
                         "description": "The task kind: it picks flow, grants, main-only. Kind `silent` still means `close: silent`."
                     },
-                    "close": {
-                        "type": "string",
-                        "enum": CloseMode::WORDS,
-                        "description": "Asks before closing: if not clean (auto-when-clean, default), always (confirm), never (silent)."
+                    "ask_close": {
+                        "type": "boolean",
+                        "description": "Ask the user before closing, even when the task is clean. Otherwise it closes when clean."
                     },
                     "review": {
                         "type": "integer",
@@ -287,18 +268,7 @@ const TOOLS: &[ToolDef] = &[
                         "enum": MergeMode::WORDS,
                         "description": SPAWN_MERGE_HELP
                     },
-                    "decided_by": {
-                        "type": "string",
-                        "enum": DecidedBy::WORDS,
-                        "description": "`user`: the user's words set it; `judged`: the table did. Needed with any of them."
-                    },
-                    "reason": {
-                        "type": "string",
-                        "description": "One line: why these values. Required when `decided_by` is `judged`."
-                    },
-                    "keep": { "type": "boolean", "description": "A standing role that does not close when idle." },
-                    "in_main": { "type": "boolean", "description": "Run in the project's main checkout." },
-                    "depends_on": { "type": "string", "description": "Name of a task that must be merged first." },
+                    "after": { "type": "string", "description": "Name of a task that must be merged first." },
                     "backlog": {
                         "type": "integer",
                         "description": concat!(
@@ -753,7 +723,7 @@ const TOOLS: &[ToolDef] = &[
             "Add a child to your epic with the brief its worker starts from (it stands alone: a `Goal:` line, what to change, ",
             "how to tell it is done; no `Writes:` line, the epic runner chooses what a child may write), its task kind ",
             "(default `code`, one the runner starts: in `[epics] kinds`, never `review`, `silent`, main-only or an ",
-            "`extra_writable` kind), model, review level and merge mode. It stays in the epic's project. `after` names the items it ",
+            "`extra_writable` kind), model and review level. It stays in the epic's project. `after` names the items it ",
             "waits for (any item); with one not done it starts blocked (`depends`). Refused with the runner's own reason ",
             "for a child it would never start. Exports `backlog.md`.",
         ),
@@ -767,9 +737,6 @@ const TOOLS: &[ToolDef] = &[
                     "kind": { "type": "string", "description": "The task kind, one the runner starts; `code` when absent." },
                     "model": { "type": "string", "description": PLAN_MODEL_HELP },
                     "review": { "type": "integer", "minimum": 0, "maximum": 3, "description": "The planned review level." },
-                    "merge": { "type": "string", "enum": MergeMode::WORDS, "description": MERGE_HELP },
-                    "close": { "type": "string", "enum": CloseMode::WORDS, "description": PLAN_CLOSE_HELP },
-                    "effort": { "type": "string", "enum": Effort::WORDS, "description": PLAN_EFFORT_HELP },
                     "after": { "type": "array", "items": { "type": "integer" }, "description": "Item ids it depends on." },
                     "project": { "type": "string", "description": "The epic's project, the only one allowed; the epic's when absent." },
                     "section": { "type": "string", "description": "The epic's section when absent." },
@@ -783,7 +750,7 @@ const TOOLS: &[ToolDef] = &[
         name: "plan_edit",
         description: concat!(
             "Change a child of your epic that is in the backlog or blocked and has no task yet: its text, brief, task kind, ",
-            "model, review level or merge mode, under `plan_add`'s rules (a kind the runner starts, no `Writes:` line). ",
+            "model or review level, under `plan_add`'s rules (a kind the runner starts, no `Writes:` line). ",
             "Exports `backlog.md`.",
         ),
         roles: WORKER,
@@ -796,9 +763,6 @@ const TOOLS: &[ToolDef] = &[
                     "kind": { "type": "string" },
                     "model": { "type": "string" },
                     "review": { "type": "integer", "minimum": 0, "maximum": 3 },
-                    "merge": { "type": "string", "enum": MergeMode::WORDS, "description": MERGE_HELP },
-                    "close": { "type": "string", "enum": CloseMode::WORDS, "description": PLAN_CLOSE_HELP },
-                    "effort": { "type": "string", "enum": Effort::WORDS, "description": PLAN_EFFORT_HELP },
                 }),
                 &["id"],
             )
@@ -871,7 +835,7 @@ const TOOLS: &[ToolDef] = &[
         description: concat!(
             "Store the plan of the item you analyze when one task does it: the brief its task starts from (it stands alone: ",
             "a `Goal:` line, what to change, how to tell it is done; no `Writes:` line), its task kind (default `code`), ",
-            "model, review level and merge mode, under `plan_add`'s rules. Refused for an epic. Then `analysis_finish` with verdict ",
+            "model and review level, under `plan_add`'s rules. Refused for an epic. Then `analysis_finish` with verdict ",
             "`single`.",
         ),
         roles: WORKER,
@@ -882,9 +846,6 @@ const TOOLS: &[ToolDef] = &[
                     "kind": { "type": "string", "description": "The task kind; `code` when absent." },
                     "model": { "type": "string", "description": PLAN_MODEL_HELP },
                     "review": { "type": "integer", "minimum": 0, "maximum": 3, "description": "The planned review level." },
-                    "merge": { "type": "string", "enum": MergeMode::WORDS, "description": MERGE_HELP },
-                    "close": { "type": "string", "enum": CloseMode::WORDS, "description": PLAN_CLOSE_HELP },
-                    "effort": { "type": "string", "enum": Effort::WORDS, "description": PLAN_EFFORT_HELP },
                 }),
                 &["brief"],
             )
@@ -1120,9 +1081,9 @@ const TOOLS: &[ToolDef] = &[
                     "model": {
                         "type": "string",
                         "enum": Model::WORDS,
-                        "description": "Omit for Sonnet; your own model is never passed down. Opus needs `reason`.",
+                        "description": "Omit for Sonnet; your own model is never passed down. Opus needs `opus_reason`.",
                     },
-                    "reason": {
+                    "opus_reason": {
                         "type": "string",
                         "description": concat!(
                             "Why this part needs Opus (new architecture, publishing or ledger code, security, ",
@@ -1137,10 +1098,9 @@ const TOOLS: &[ToolDef] = &[
                         "type": "string",
                         "description": "Only your own project; another project's work goes to the orchestrator as a new task.",
                     },
-                    "close": {
-                        "type": "string",
-                        "enum": CloseMode::WORDS,
-                        "description": "Asks before closing: if not clean (auto-when-clean, default), always (confirm), never (silent)."
+                    "ask_close": {
+                        "type": "boolean",
+                        "description": "Ask the user before closing, even when the task is clean. Otherwise it closes when clean."
                     },
                     "review": {
                         "type": "integer",
@@ -1152,15 +1112,6 @@ const TOOLS: &[ToolDef] = &[
                         "type": "string",
                         "enum": MergeMode::WORDS,
                         "description": SPAWN_MERGE_HELP
-                    },
-                    "decided_by": {
-                        "type": "string",
-                        "enum": DecidedBy::WORDS,
-                        "description": "`user`: the user's words set it; `judged`: the table did. Needed with any of them."
-                    },
-                    "flag_reason": {
-                        "type": "string",
-                        "description": "One line: why these `close` and `review` values (`reason` is for Opus). Needed when judged."
                     },
                     "allow_ask": {
                         "type": "array",
@@ -1841,9 +1792,6 @@ impl<'a> Server<'a> {
                 brief: optional("brief"),
                 kind: optional("kind"),
                 model: optional("model"),
-                merge: optional("merge"),
-                close: optional("close"),
-                effort: optional("effort"),
                 review: match args.get("review") {
                     None | Some(Value::Null) => None,
                     Some(value) => Some(
@@ -2705,17 +2653,16 @@ impl<'a> Server<'a> {
         let project = ProjectName::new(text(args, "project")?)?;
         let slug = Slug::new(text(args, "slug")?)?;
         let brief = text(args, "brief")?;
-        let in_main = flag(args, "in_main");
-        let kind = args.get("kind").and_then(Value::as_str).map_or_else(
-            || {
-                if in_main {
-                    slug.as_str().to_owned()
-                } else {
-                    "task".to_owned()
-                }
-            },
-            str::to_owned,
-        );
+        reject_removed(args, SPAWN_REMOVED)?;
+        let kind = args
+            .get("kind")
+            .and_then(Value::as_str)
+            .map_or_else(|| "task".to_owned(), str::to_owned);
+        let in_main = self
+            .env
+            .config
+            .project(&project)
+            .is_some_and(|config| config.is_main_only(&kind));
         let carries_go = brief_carries_go(args, &brief, self.env.config)?;
         let flags = spawn_flags(
             args,
@@ -2735,7 +2682,7 @@ impl<'a> Server<'a> {
             .and_then(Value::as_str)
             .map(str::parse)
             .transpose()?;
-        let depends_on = match args.get("depends_on").and_then(Value::as_str) {
+        let depends_on = match args.get("after").and_then(Value::as_str) {
             Some(name) => Some(
                 self.store
                     .find_task(name)?
@@ -2758,10 +2705,10 @@ impl<'a> Server<'a> {
                 model,
                 effort,
                 in_main,
-                keep: flag(args, "keep"),
+                keep: false,
                 close: flags.close,
                 review: flags.review,
-                decision: flags.decision,
+                decision: None,
                 merge: flags.merge,
             },
             brief: &file,
@@ -2818,13 +2765,14 @@ impl<'a> Server<'a> {
             .and_then(Value::as_str)
             .map(str::parse)
             .transpose()?;
+        reject_removed(args, PART_SPAWN_REMOVED)?;
         let opus_reason = match model {
             Some(Model::Opus) => Some(
-                text(args, "reason")
+                text(args, "opus_reason")
                     .ok()
                     .filter(|reason| !reason.trim().is_empty())
                     .context(concat!(
-                        "a part on Opus needs a `reason` (new architecture, publishing or ledger code, security, ",
+                        "a part on Opus needs an `opus_reason` (new architecture, publishing or ledger code, security, ",
                         "concurrency, an audit or a plan); otherwise leave `model` out for Sonnet"
                     ))?,
             ),
@@ -2861,7 +2809,7 @@ impl<'a> Server<'a> {
                 keep: false,
                 close: flags.close,
                 review: flags.review,
-                decision: flags.decision,
+                decision: None,
                 merge: flags.merge,
             },
             brief: &file,
@@ -3318,15 +3266,6 @@ enum SpawnOf {
     Part,
 }
 
-impl SpawnOf {
-    const fn reason_key(self) -> &'static str {
-        match self {
-            Self::Task => "reason",
-            Self::Part => "flag_reason",
-        }
-    }
-}
-
 fn spawn_flags(
     args: &Value,
     kind: &str,
@@ -3335,17 +3274,12 @@ fn spawn_flags(
     carries_go: bool,
     config: &headwork_core::Config,
 ) -> Result<super::flags::SpawnFlags> {
-    let reason_key = of.reason_key();
     let merge: Option<MergeMode> = args
         .get("merge")
         .and_then(Value::as_str)
         .map(str::parse)
         .transpose()?;
-    let close: Option<CloseMode> = args
-        .get("close")
-        .and_then(Value::as_str)
-        .map(str::parse)
-        .transpose()?;
+    let close = optional_bool(args, "ask_close")?.then_some(CloseMode::Confirm);
     let review = match args.get("review") {
         None | Some(Value::Null) => None,
         Some(value) => Some(
@@ -3355,21 +3289,13 @@ fn spawn_flags(
                 .ok_or_else(|| anyhow!("`review` must be 0, 1, 2 or 3"))?,
         ),
     };
-    super::flags::resolve(
-        kind,
-        close,
-        review,
-        merge,
-        {
-            let facts = super::flags::merge_facts(config, project, kind, carries_go);
-            super::flags::MergeFacts {
-                reviews_run: facts.reviews_run && of == SpawnOf::Task,
-                ..facts
-            }
-        },
-        args.get("decided_by").and_then(Value::as_str),
-        args.get(reason_key).and_then(Value::as_str),
-    )
+    super::flags::resolve(kind, close, review, merge, {
+        let facts = super::flags::merge_facts(config, project, kind, carries_go);
+        super::flags::MergeFacts {
+            reviews_run: facts.reviews_run && of == SpawnOf::Task,
+            ..facts
+        }
+    })
 }
 
 /// A list of strings under `key`; empty when absent.
@@ -3395,9 +3321,6 @@ fn plan_fields(args: &Value) -> Result<super::epic::PlanFields> {
         brief: optional("brief"),
         kind: optional("kind"),
         model: optional("model"),
-        merge: optional("merge"),
-        close: optional("close"),
-        effort: optional("effort"),
         review: match args.get("review") {
             None | Some(Value::Null) => None,
             Some(value) => Some(
@@ -3445,6 +3368,64 @@ fn optional_bool(args: &Value, key: &str) -> Result<bool> {
 
 fn flag(args: &Value, key: &str) -> bool {
     args.get(key).and_then(Value::as_bool).unwrap_or(false)
+}
+
+const SPAWN_REMOVED: &[(&str, &str)] = &[
+    (
+        "decided_by",
+        "removed: nobody records who chose the flags; leave it out",
+    ),
+    (
+        "reason",
+        "removed: nobody records why the flags were chosen; leave it out",
+    ),
+    (
+        "flag_reason",
+        "removed: nobody records why the flags were chosen; leave it out",
+    ),
+    (
+        "keep",
+        "removed: a task closes when it is done; use `ask_close` to be asked first",
+    ),
+    (
+        "in_main",
+        "removed: a kind that is main-only for the project runs in its main checkout; pass that `kind`",
+    ),
+    ("mode", "removed: workers always run in auto mode"),
+    ("depends_on", "renamed: use `after`"),
+    (
+        "close",
+        "replaced: pass `ask_close: true` to be asked before closing; kind `silent` closes silently",
+    ),
+];
+
+const PART_SPAWN_REMOVED: &[(&str, &str)] = &[
+    (
+        "decided_by",
+        "removed: nobody records who chose the flags; leave it out",
+    ),
+    (
+        "flag_reason",
+        "removed: nobody records why the flags were chosen; leave it out",
+    ),
+    (
+        "reason",
+        "renamed: use `opus_reason` (only a part on Opus needs one)",
+    ),
+    (
+        "close",
+        "replaced: pass `ask_close: true` to be asked before closing",
+    ),
+];
+
+/// Refuses an argument a tool no longer takes, naming what replaces it.
+fn reject_removed(args: &Value, removed: &[(&str, &str)]) -> Result<()> {
+    for (key, why) in removed {
+        if args.get(*key).is_some_and(|value| !value.is_null()) {
+            bail!("`{key}` is {why}");
+        }
+    }
+    Ok(())
 }
 
 /// The `allow_ask` commands of a spawn or a part spawn: a list of strings, one string, or none.
@@ -3578,8 +3559,8 @@ mod tests {
     #![expect(clippy::unwrap_used, reason = "tests")]
 
     use super::{
-        BacklogOwner, CloseMode, DecidedBy, Effort, GateClass, MergeMode, Model, ParkPolicy, TOOLS,
-        TaskOutcome, Value, Words, detached_command, parse_pr,
+        BacklogOwner, Effort, GateClass, MergeMode, Model, ParkPolicy, TOOLS, TaskOutcome, Value,
+        Words, detached_command, parse_pr,
     };
 
     fn enum_sets(value: &Value, found: &mut Vec<(String, Vec<String>)>) {
@@ -3600,12 +3581,10 @@ mod tests {
 
     #[test]
     fn tool_enums_match_the_words_of_their_types() {
-        let expected: [(&str, &[&str]); 8] = [
+        let expected: [(&str, &[&str]); 6] = [
             ("model", Model::WORDS),
             ("effort", Effort::WORDS),
-            ("close", CloseMode::WORDS),
             ("merge", MergeMode::WORDS),
-            ("decided_by", DecidedBy::WORDS),
             ("gate", GateClass::WORDS),
             ("outcome", TaskOutcome::WORDS),
             ("park_policy", ParkPolicy::WORDS),
@@ -3628,7 +3607,7 @@ mod tests {
             }
         }
         assert!(
-            checked >= 8,
+            checked >= 6,
             "the schemas name at least one enum per type, saw {checked}"
         );
     }

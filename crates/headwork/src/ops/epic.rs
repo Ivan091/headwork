@@ -17,11 +17,7 @@ use headwork_core::backlog::{
     LinkedTask, MoveVia, Target, child_refusal, holds_writes_line, integration_brief,
     integration_text, plan_file_name,
 };
-use headwork_core::flags::{check_merge, review_from_number};
-use headwork_core::lifecycle::MergePolicy;
-use headwork_core::{
-    CloseMode, Effort, MergeMode, Model, PermissionMode, ProjectName, Slug, TaskRequest,
-};
+use headwork_core::{Model, PermissionMode, ProjectName, Slug, TaskRequest};
 use headwork_store::{
     BacklogEdit, BacklogFilter, BacklogMove, EpicBranch, ItemPlan, ItemShape, Store, Task,
 };
@@ -391,24 +387,16 @@ pub struct PlanFields {
     pub model: Option<String>,
     /// The review level.
     pub review: Option<u64>,
-    /// The merge mode, `ask` or `auto`.
-    pub merge: Option<String>,
-    /// The close mode: `auto-when-clean`, `confirm` or `silent`.
-    pub close: Option<String>,
-    /// The effort.
-    pub effort: Option<String>,
 }
 
 impl PlanFields {
-    pub(crate) fn checked(&self, strict_guarded: bool) -> Result<ItemPlan> {
-        self.checked_as(BriefOf::Child, strict_guarded)
+    pub(crate) fn checked(&self) -> Result<ItemPlan> {
+        self.checked_as(BriefOf::Child)
     }
 
     /// The fields checked as the plan of `of`: the brief stands alone and holds no `Writes:` line, the kind is a slug,
-    /// the model one headwork knows, the review level 0 to 3, and the close mode and effort words of their types. A
-    /// planned `merge: auto` needs a review, and at level 3 `strict_guarded` (the item's project,
-    /// `flags::named_project_strict_guarded`), so a plan never names a mode its spawn would drop.
-    pub(crate) fn checked_as(&self, of: BriefOf, strict_guarded: bool) -> Result<ItemPlan> {
+    /// the model one headwork knows and the review level 0 to 3.
+    pub(crate) fn checked_as(&self, of: BriefOf) -> Result<ItemPlan> {
         let brief = self
             .brief
             .as_deref()
@@ -454,50 +442,14 @@ impl PlanFields {
                     .ok_or_else(|| anyhow!("`review` must be 0, 1, 2 or 3, not {level}"))
             })
             .transpose()?;
-        let merge = self
-            .merge
-            .as_deref()
-            .map(|merge| {
-                merge
-                    .trim()
-                    .parse::<MergeMode>()
-                    .map_err(|error| anyhow!("`merge` must be `ask` or `auto`: {error}"))
-            })
-            .transpose()?;
-        let close = self
-            .close
-            .as_deref()
-            .map(|close| {
-                close
-                    .trim()
-                    .parse::<CloseMode>()
-                    .map_err(|error| anyhow!("`close`: {error}"))
-            })
-            .transpose()?;
-        let effort = self
-            .effort
-            .as_deref()
-            .map(|effort| {
-                effort
-                    .trim()
-                    .parse::<Effort>()
-                    .map_err(|error| anyhow!("`effort`: {error}"))
-            })
-            .transpose()?;
-        if let (Some(mode), Some(level)) = (merge, review) {
-            let level = review_from_number(level).ok().flatten();
-            check_merge(mode, MergePolicy::Deliver, level, false, strict_guarded).map_err(
-                |refusal| anyhow!("`merge: auto` does not fit the planned `review`: {refusal}"),
-            )?;
-        }
         Ok(ItemPlan {
             brief,
             task_kind,
             model,
             review,
-            merge,
-            close,
-            effort,
+            merge: None,
+            close: None,
+            effort: None,
         })
     }
 }
@@ -577,11 +529,7 @@ pub fn add(
         .project
         .clone()
         .unwrap_or_else(|| epic.draft.project.clone());
-    let mut plan = request
-        .plan
-        .checked(super::flags::named_project_strict_guarded(
-            env.config, &project,
-        ))?;
+    let mut plan = request.plan.checked()?;
     plan.task_kind = plan
         .task_kind
         .or_else(|| Some(DEFAULT_CHILD_KIND.to_owned()));
@@ -657,10 +605,7 @@ pub fn edit(
             task.name
         );
     }
-    let plan = fields.checked(super::flags::named_project_strict_guarded(
-        env.config,
-        &item.draft.project,
-    ))?;
+    let plan = fields.checked()?;
     let epic = store.backlog_item(explorer.epic)?;
     let kind = match plan.task_kind.clone() {
         Some(kind) => Some(kind),
@@ -961,47 +906,4 @@ pub fn integrate_now(store: &mut Store, env: &Env<'_>, epic_id: i64) -> Result<C
         ),
     });
     Ok(change)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn plan(review: Option<u64>, merge: &str) -> PlanFields {
-        PlanFields {
-            review,
-            merge: Some(merge.to_owned()),
-            ..PlanFields::default()
-        }
-    }
-
-    #[test]
-    fn a_planned_merge_is_checked_against_the_planned_review() {
-        assert!(
-            plan(Some(0), "auto").checked(true).is_err(),
-            "auto needs a review"
-        );
-        assert!(
-            plan(None, "maybe").checked(true).is_err(),
-            "a word it knows"
-        );
-        assert!(
-            plan(Some(3), "auto").checked(false).is_err(),
-            "level 3 plans auto only where the project is strict_guarded"
-        );
-        let strict = plan(Some(3), "auto").checked(true);
-        assert_eq!(
-            strict.ok().and_then(|plan| plan.merge),
-            Some(MergeMode::Auto),
-            "a guarded project may plan auto at level 3"
-        );
-        let light = plan(Some(1), " ask ").checked(false);
-        assert_eq!(light.ok().and_then(|plan| plan.merge), Some(MergeMode::Ask));
-        let plain = plan(Some(2), "auto").checked(false);
-        assert_eq!(
-            plain.ok().and_then(|plan| plan.merge),
-            Some(MergeMode::Auto),
-            "levels 1-2 need no guard"
-        );
-    }
 }

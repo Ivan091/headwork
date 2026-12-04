@@ -657,12 +657,6 @@ enum GateAction {
     },
 }
 
-fn decided_by_words() -> clap::builder::PossibleValuesParser {
-    clap::builder::PossibleValuesParser::new(
-        <headwork_core::DecidedBy as headwork_core::Words>::WORDS,
-    )
-}
-
 /// A value parser that lists the spellings of a closed set in `--help` and in the error for a bad word.
 fn one_of<T>() -> impl clap::builder::TypedValueParser<Value = T>
 where
@@ -1298,28 +1292,31 @@ struct SpawnArgs {
     slug: String,
     /// The brief file; it is copied into the home folder.
     brief: PathBuf,
-    /// Run in the project's main checkout; the kind must be main-only.
-    #[arg(long = "main")]
-    in_main: bool,
-    /// A standing role that does not close when idle.
-    #[arg(long)]
-    keep: bool,
+    /// Removed: a kind that is main-only for the project runs in its main checkout; pass that `--kind`.
+    #[arg(long = "main", hide = true, num_args = 0..=1, default_missing_value = "")]
+    removed_main: Option<String>,
+    /// Removed: a task closes when it is done; `--ask-close` asks the user first.
+    #[arg(long = "keep", hide = true, num_args = 0..=1, default_missing_value = "")]
+    removed_keep: Option<String>,
     /// The model; the machine default when absent.
     #[arg(long, value_parser = one_of::<Model>())]
     model: Option<Model>,
     /// The effort; the machine default when absent.
     #[arg(long, value_parser = one_of::<Effort>())]
     effort: Option<Effort>,
-    /// The permission mode.
-    #[arg(long, default_value = "auto", value_parser = one_of::<PermissionMode>())]
-    mode: PermissionMode,
-    /// The task kind; the slug for a main-checkout task, `task` otherwise. Kind `silent` still means `--close silent`.
+    /// Removed: workers always run in auto mode.
+    #[arg(long = "mode", hide = true)]
+    removed_mode: Option<String>,
+    /// The task kind, `task` when absent; a kind that is main-only for the project runs in its main checkout, and kind
+    /// `silent` closes silently.
     #[arg(long)]
     kind: Option<String>,
-    /// Whether the lead asks the user before it closes: `auto-when-clean` (the default: only when the task is not clean),
-    /// `confirm` (always) or `silent` (never). Follow the decision table in your rules.
-    #[arg(long, value_parser = one_of::<CloseMode>())]
-    close: Option<CloseMode>,
+    /// Ask the user before closing, even when the task is clean; otherwise it closes when clean.
+    #[arg(long)]
+    ask_close: bool,
+    /// Removed: use `--ask-close` to be asked before closing.
+    #[arg(long = "close", hide = true)]
+    removed_close: Option<String>,
     /// The review planned for the task, started at its first pull request or `done`: 0 none, 1 light, 2 standard, 3 strict.
     #[arg(long, value_name = "N", value_parser = clap::value_parser!(u8).range(0..=3))]
     review: Option<u8>,
@@ -1328,12 +1325,12 @@ struct SpawnArgs {
     /// absent, the flag table's: `auto` at review 1 or 2 where it may stand and the kind is no `done_check` kind, else `ask`.
     #[arg(long, value_parser = one_of::<MergeMode>())]
     merge: Option<MergeMode>,
-    /// Who chose `--close`, `--review` and `--merge`: `user` when the user's own words did, `judged` when the rules' table did.
-    #[arg(long, value_name = "WHO", value_parser = decided_by_words())]
-    decided_by: Option<String>,
-    /// A one-line reason; required when `--close`, `--review` or `--merge` was judged.
-    #[arg(long)]
-    reason: Option<String>,
+    /// Removed: nobody records who chose the flags.
+    #[arg(long = "decided-by", hide = true)]
+    removed_decided_by: Option<String>,
+    /// Removed: nobody records why the flags were chosen.
+    #[arg(long = "reason", hide = true)]
+    removed_reason: Option<String>,
     /// Start only after this task is merged.
     #[arg(long)]
     after: Option<String>,
@@ -2284,12 +2281,54 @@ fn log(
     Ok(ExitCode::SUCCESS)
 }
 
+fn refuse_removed_spawn_flags(args: &SpawnArgs) -> Result<()> {
+    let removed = [
+        (
+            args.removed_main.is_some(),
+            "--main",
+            "removed: a kind that is main-only for the project runs in its main checkout; pass that `--kind`",
+        ),
+        (
+            args.removed_keep.is_some(),
+            "--keep",
+            "removed: a task closes when it is done; use `--ask-close` to be asked first",
+        ),
+        (
+            args.removed_mode.is_some(),
+            "--mode",
+            "removed: workers always run in auto mode",
+        ),
+        (
+            args.removed_close.is_some(),
+            "--close",
+            "replaced: pass `--ask-close` to be asked before closing; kind `silent` closes silently",
+        ),
+        (
+            args.removed_decided_by.is_some(),
+            "--decided-by",
+            "removed: nobody records who chose the flags; leave it out",
+        ),
+        (
+            args.removed_reason.is_some(),
+            "--reason",
+            "removed: nobody records why the flags were chosen; leave it out",
+        ),
+    ];
+    for (given, flag, why) in removed {
+        if given {
+            bail!("`{flag}` is {why}");
+        }
+    }
+    Ok(())
+}
+
 fn spawn_command(
     store: &mut Store,
     ctx: &Ctx<'_>,
     args: SpawnArgs,
     out: &mut impl Write,
 ) -> Result<ExitCode> {
+    refuse_removed_spawn_flags(&args)?;
     let depends_on = match &args.after {
         Some(name) => Some(
             store
@@ -2299,45 +2338,42 @@ fn spawn_command(
         ),
         None => None,
     };
-    let kind = args.kind.unwrap_or_else(|| {
-        if args.in_main {
-            args.slug.clone()
-        } else {
-            "task".to_owned()
-        }
-    });
+    let kind = args.kind.unwrap_or_else(|| "task".to_owned());
+    let project = ProjectName::new(args.project.clone())?;
+    let in_main = ctx
+        .config
+        .project(&project)
+        .is_some_and(|config| config.is_main_only(&kind));
+    let brief_text = std::fs::read_to_string(&args.brief)
+        .with_context(|| format!("reading the brief {}", args.brief.display()))?;
+    let carries_go = !args.allow_ask.is_empty()
+        || !headwork_core::user_go::named_user_only(&brief_text, &ctx.config.all_user_only())
+            .is_empty();
     let flags = headwork::ops::flags::resolve(
         &kind,
-        args.close,
+        args.ask_close.then_some(CloseMode::Confirm),
         args.review,
         args.merge,
-        headwork::ops::flags::merge_facts(
-            ctx.config,
-            &ProjectName::new(args.project.clone())?,
-            &kind,
-            !args.allow_ask.is_empty(),
-        ),
-        args.decided_by.as_deref(),
-        args.reason.as_deref(),
+        headwork::ops::flags::merge_facts(ctx.config, &project, &kind, carries_go),
     )?;
     let request = SpawnRequest {
         base: None,
         request: TaskRequest {
-            project: ProjectName::new(args.project)?,
+            project,
             slug: Slug::new(args.slug)?,
             kind,
             model: args.model,
             effort: args.effort,
-            in_main: args.in_main,
-            keep: args.keep,
+            in_main,
+            keep: false,
             close: flags.close,
             review: flags.review,
-            decision: flags.decision,
+            decision: None,
             merge: flags.merge,
         },
         brief: &args.brief,
         depends_on,
-        permission_mode: args.mode,
+        permission_mode: PermissionMode::Auto,
         allow_ask: &args.allow_ask,
         epic: None,
     };
