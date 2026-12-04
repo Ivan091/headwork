@@ -1,8 +1,7 @@
 # One code table for unplanned flags (2026-12-04)
 
-Backlog #367 (#223 C1, B9 of #441). The grill (`S:/Code/notes/ideas/223-no-orchestrator-grill.md`, decisions 3 and 4)
-and the config audit (`S:/Code/notes/ideas/headwork-config-simplification.md`, section 8) asked for one pure table that
-supplies every flag a plan or a spawn leaves out.
+Backlog #367 (#223 C1, B9 of #441). The #223 decisions (3 and 4) and the config audit of #441 (section 8) asked for one
+pure table that supplies every flag a plan or a spawn leaves out.
 
 - `core::flags::defaults(kind, review, &TableFacts)` (`crates/core/src/flags/table.rs`) returns model, effort, review,
   close and merge. `ops::flags::table_facts` reads the facts from the config: the kind's configured model, the project's
