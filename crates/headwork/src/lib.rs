@@ -3,6 +3,7 @@
 //! They live in a library so the operations can be tested in-process against the fake terminal host; nothing outside
 //! this package uses it.
 
+pub mod detect;
 pub mod home;
 pub mod ops;
 pub mod version;

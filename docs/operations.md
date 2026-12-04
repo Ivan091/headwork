@@ -369,3 +369,5 @@ renamed key moves its value to the new key unless that is set. A list entry stay
 Each use is reported once per config hash: one `config-retired-key` event per key, one line on stderr for the command
 that loaded the config (the hash is kept in `config-retired.seen` in the headwork home), and `headwork doctor` under
 `config-keys` every time. The session caps are retired too: sessions are not capped, and the many-sessions finding is the only limit.
+
+Project keys are detected from the main checkout (`docs/decisions/2026-12-04-project-keys-detected.md`): only `project.<name>.main` is required. A key the config sets and the repository shows the same is reported once per config hash as one stderr line (hash in `config-droppable.seen`), so it can be removed.

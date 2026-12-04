@@ -293,6 +293,20 @@ impl From<Delivery> for String {
 pub struct Repo(String);
 
 impl Repo {
+    /// The repository a remote URL such as `git@github.com:owner/name.git` or `https://host/owner/name` names.
+    #[must_use]
+    pub fn from_remote(url: &str) -> Option<Self> {
+        let mut parts = url
+            .trim()
+            .trim_end_matches('/')
+            .trim_end_matches(".git")
+            .rsplit(['/', ':']);
+        let name = parts.next()?;
+        let owner = parts.next()?;
+        let repo = Self(format!("{owner}/{name}"));
+        repo.is_valid().then_some(repo)
+    }
+
     /// The repository as `owner/name`.
     #[must_use]
     pub fn as_str(&self) -> &str {
@@ -1022,6 +1036,24 @@ pub const TUNING_KEYS: &[RetiredKey] = &[
     },
 ];
 
+fn explicit_project_keys(table: &toml::Table) -> BTreeMap<String, Vec<String>> {
+    let Some(projects) = table.get("project").and_then(toml::Value::as_table) else {
+        return BTreeMap::new();
+    };
+    projects
+        .iter()
+        .filter_map(|(name, project)| {
+            let project = project.as_table()?;
+            let keys = DETECTED_KEYS
+                .iter()
+                .filter(|key| project.contains_key(**key))
+                .map(|key| (*key).to_owned())
+                .collect();
+            Some((name.clone(), keys))
+        })
+        .collect()
+}
+
 /// A retired key a configuration set.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RetiredHit {
@@ -1142,15 +1174,20 @@ pub struct ProjectConfig {
     /// A disabled project takes no new tasks.
     #[serde(default = "yes")]
     pub enabled: bool,
-    /// Creates a task's worktree.
+    /// Creates a task's worktree. Detected: the project's `scripts/worktree.sh new {slug}` when it has one, else built in.
+    #[serde(default = "default_worktree_command")]
     pub worktree_new: WorktreeCommand,
-    /// Removes it.
+    /// Removes it. Detected like `worktree_new`.
+    #[serde(default = "default_worktree_command")]
     pub worktree_remove: WorktreeCommand,
     /// Where it lives.
+    #[serde(default = "default_worktree_path")]
     pub worktree_path: String,
-    /// How a change is delivered.
+    /// How a change is delivered. Detected: `scripts/ship.sh` when the project has one, else the pull request flow.
+    #[serde(default = "default_delivery")]
     pub deliver: Delivery,
     /// Who merges.
+    #[serde(default = "default_merge_policy")]
     pub merge: MergePolicy,
     /// Task kinds that run in the main checkout, one at a time.
     #[serde(default)]
@@ -1158,7 +1195,7 @@ pub struct ProjectConfig {
     /// Commands only the user runs.
     #[serde(default)]
     pub user_only: Vec<String>,
-    /// Repositories a worker may push to.
+    /// Repositories a worker may push to. Detected: the repository `origin` of the main checkout names.
     #[serde(default)]
     pub allowed_repos: Vec<Repo>,
     /// Paths a worker may read and never write.
@@ -1203,6 +1240,64 @@ pub struct ProjectConfig {
     /// Overrides `[epics] integration` for the epics of this project. Not a config key.
     #[serde(default, skip_serializing)]
     pub epic_integration: Option<bool>,
+    /// The [`DETECTED_KEYS`] the configuration text set itself; [`ProjectConfig::apply_detected`] leaves them alone.
+    #[serde(skip)]
+    pub explicit: Vec<String>,
+}
+
+/// The project keys a repository shows, so the configuration need not set them.
+pub const DETECTED_KEYS: &[&str] = &[
+    "worktree_new",
+    "worktree_remove",
+    "worktree_path",
+    "deliver",
+    "merge",
+    "allowed_repos",
+    "install",
+    "migrations",
+];
+
+/// The default `worktree_path`.
+pub const DEFAULT_WORKTREE_PATH: &str = "{main}-{slug}";
+
+/// The command a project's `scripts/worktree.sh` provides to create a worktree.
+pub const WORKTREE_SCRIPT_NEW: &str = "scripts/worktree.sh new {slug}";
+
+/// The command a project's `scripts/worktree.sh` provides to remove a worktree.
+pub const WORKTREE_SCRIPT_REMOVE: &str = "scripts/worktree.sh remove {slug}";
+
+/// The delivery command of a project that has its own ship script.
+pub const SHIP_SCRIPT: &str = "scripts/ship.sh";
+
+const fn default_worktree_command() -> WorktreeCommand {
+    WorktreeCommand::Builtin
+}
+
+fn default_worktree_path() -> String {
+    DEFAULT_WORKTREE_PATH.to_owned()
+}
+
+const fn default_delivery() -> Delivery {
+    Delivery::Pr
+}
+
+const fn default_merge_policy() -> MergePolicy {
+    MergePolicy::Deliver
+}
+
+/// What a main checkout shows about its project: the facts [`ProjectConfig::apply_detected`] fills keys from.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Detected {
+    /// The checkout has `scripts/worktree.sh`.
+    pub worktree_script: bool,
+    /// The checkout has `scripts/ship.sh`.
+    pub ship_script: bool,
+    /// The repository its `origin` remote names.
+    pub origin: Option<Repo>,
+    /// The checkout is headwork itself: workers may try a build with `headwork install`.
+    pub is_headwork: bool,
+    /// The folder of its store migrations, relative to the checkout.
+    pub migrations: Option<String>,
 }
 
 /// One entry of a project's `extra_writable`: a file or folder outside the task's own folder that its workers may write,
@@ -1787,7 +1882,11 @@ impl Config {
         {
             retired.extend(strip_entry(&mut table, entry));
         }
-        let config: Self = toml::Value::Table(table).try_into().map_err(parse_error)?;
+        let explicit = explicit_project_keys(&table);
+        let mut config: Self = toml::Value::Table(table).try_into().map_err(parse_error)?;
+        for (name, project) in &mut config.projects {
+            project.explicit = explicit.get(name.as_str()).cloned().unwrap_or_default();
+        }
         config.validate()?;
         Ok((config, retired))
     }
@@ -1812,13 +1911,23 @@ impl Config {
             if self.project(project).is_none() {
                 return Err(ConfigError::UpdateProject(project.clone()));
             }
-            if self.update_repo().is_none() {
-                return Err(ConfigError::UpdateRepo(project.clone()));
-            }
         }
         self.projects
             .iter()
             .try_for_each(|(name, project)| project.validate(name, &self.models))
+    }
+
+    /// Fails when `[update]` is on and its project has no repository to take releases from. Run after
+    /// [`ProjectConfig::apply_detected`], since the repository may be the detected one.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ConfigError::UpdateRepo`] when there is none.
+    pub fn check_update_repo(&self) -> Result<(), ConfigError> {
+        if self.update.enabled && self.update_repo().is_none() {
+            return Err(ConfigError::UpdateRepo(self.update.project.clone()));
+        }
+        Ok(())
     }
 
     /// The [`RETIRED_KEYS`] a configuration text sets. Text that does not parse has none.
@@ -1934,6 +2043,80 @@ impl ProjectConfig {
         .into_iter()
         .flatten()
         .chain(checkpoints)
+    }
+
+    /// Fills every [`DETECTED_KEYS`] key the configuration did not set from what the repository shows, and returns the keys
+    /// the configuration did set to what detection finds anyway: those can be dropped.
+    pub fn apply_detected(&mut self, detected: &Detected) -> Vec<&'static str> {
+        let (new, remove) = if detected.worktree_script {
+            (
+                WorktreeCommand::Command(WORKTREE_SCRIPT_NEW.to_owned()),
+                WorktreeCommand::Command(WORKTREE_SCRIPT_REMOVE.to_owned()),
+            )
+        } else {
+            (WorktreeCommand::Builtin, WorktreeCommand::Builtin)
+        };
+        let deliver = if detected.ship_script {
+            Delivery::Command(SHIP_SCRIPT.to_owned())
+        } else {
+            Delivery::Pr
+        };
+        let repos: Vec<Repo> = detected.origin.iter().cloned().collect();
+        let migrations = detected.migrations.clone();
+        let mut droppable = Vec::new();
+        let set = |key: &str| self.explicit.iter().any(|own| own == key);
+        let (set_new, set_remove, set_deliver, set_repos, set_install, set_migrations) = (
+            set("worktree_new"),
+            set("worktree_remove"),
+            set("deliver"),
+            set("allowed_repos"),
+            set("install"),
+            set("migrations"),
+        );
+        let mut note = |key: &'static str, explicit: bool, same: bool| {
+            if explicit && same {
+                droppable.push(key);
+            }
+        };
+        note("worktree_new", set_new, self.worktree_new == new);
+        note(
+            "worktree_remove",
+            set_remove,
+            self.worktree_remove == remove,
+        );
+        note(
+            "worktree_path",
+            set("worktree_path"),
+            self.worktree_path == DEFAULT_WORKTREE_PATH,
+        );
+        note("deliver", set_deliver, self.deliver == deliver);
+        note("merge", set("merge"), self.merge == MergePolicy::Deliver);
+        note("allowed_repos", set_repos, self.allowed_repos == repos);
+        note("install", set_install, self.install && detected.is_headwork);
+        note(
+            "migrations",
+            set_migrations,
+            migrations.is_some() && self.migrations == migrations,
+        );
+        if !set_new {
+            self.worktree_new = new;
+        }
+        if !set_remove {
+            self.worktree_remove = remove;
+        }
+        if !set_deliver {
+            self.deliver = deliver;
+        }
+        if !set_repos {
+            self.allowed_repos = repos;
+        }
+        if !set_install {
+            self.install = detected.is_headwork;
+        }
+        if !set_migrations && self.migrations.is_none() {
+            self.migrations = migrations;
+        }
+        droppable
     }
 
     /// Whether a task kind must run in the main checkout.

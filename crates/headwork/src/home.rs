@@ -158,7 +158,39 @@ impl Home {
         })?;
         let (config, retired) = Config::parse_reporting(&text, &path.display().to_string())?;
         self.report_retired(&text, &retired);
-        self.with_overlays(config)
+        let (config, droppable) = self.detect_projects(config)?;
+        self.report_droppable(&text, &droppable);
+        Ok(config)
+    }
+
+    /// Reports the project keys the config sets to what the repository shows anyway, once per config hash, like
+    /// [`Home::report_retired`]. Best effort.
+    fn report_droppable(&self, text: &str, droppable: &[String]) {
+        if droppable.is_empty() {
+            return;
+        }
+        let mut digest = Sha256::new();
+        digest.update(text.as_bytes());
+        let mut hash = String::new();
+        for byte in digest.finalize() {
+            let _infallible: std::fmt::Result = write!(hash, "{byte:02x}");
+        }
+        let marker = self.root.join("config-droppable.seen");
+        if std::fs::read_to_string(&marker).is_ok_and(|seen| seen.trim() == hash) {
+            return;
+        }
+        let _ignored = writeln!(
+            std::io::stderr(),
+            "headwork: config.toml sets keys the repository shows anyway, remove them: {}",
+            droppable.join(", ")
+        );
+        let _ignored = std::fs::write(
+            &marker,
+            format!(
+                "{hash}
+"
+            ),
+        );
     }
 
     /// Reports the retired keys of a config once per config hash: one `config-retired-key` event per key and one line
@@ -241,14 +273,29 @@ impl Home {
     /// # Errors
     ///
     /// Fails when an overlay is invalid.
-    pub fn with_overlays(&self, mut config: Config) -> Result<Config> {
-        for project in config.projects.values_mut() {
-            let overlay = self.expand(&project.main).join(OVERLAY_FILE);
+    pub fn with_overlays(&self, config: Config) -> Result<Config> {
+        self.detect_projects(config).map(|(config, _)| config)
+    }
+
+    /// [`Home::with_overlays`] that also fills the project keys the repository shows and returns the ones the config
+    /// sets to the same value, as `project.<name>.<key>`.
+    fn detect_projects(&self, mut config: Config) -> Result<(Config, Vec<String>)> {
+        let mut droppable = Vec::new();
+        for (name, project) in &mut config.projects {
+            let main = self.expand(&project.main);
+            let overlay = main.join(OVERLAY_FILE);
             if let Some(overlay) = read_overlay(&overlay)? {
                 *project = project.clone().with_overlay(overlay);
             }
+            droppable.extend(
+                project
+                    .apply_detected(&crate::detect::detect(&main))
+                    .into_iter()
+                    .map(|key| format!("project.{name}.{key}")),
+            );
         }
-        Ok(config)
+        config.check_update_repo()?;
+        Ok((config, droppable))
     }
 
     /// The store file, `state.db`.
