@@ -1175,6 +1175,8 @@ pub enum Followed {
     Adopted,
     /// The file was gone or unreadable and holds the held token again.
     Restored,
+    /// The home folder is gone, so nothing was written: a server never makes the folder again.
+    NoHome,
 }
 
 /// A write's answer and the write lock it ran under, when it was admitted and ran.
@@ -1243,6 +1245,7 @@ impl Writes {
                 *self.token.write().unwrap_or_else(PoisonError::into_inner) = saved;
                 Ok(Followed::Adopted)
             }
+            None if !self.home.is_dir() => Ok(Followed::NoHome),
             None => save_token(&self.home, port, &held).map(|()| Followed::Restored),
         }
     }
@@ -1967,6 +1970,14 @@ mod tests {
             Some(writes.token()),
             "the held token again"
         );
+        let gone = dir.path().join("gone");
+        let orphan = Writes::new(Token::random(), gone.clone());
+        assert_eq!(
+            orphan.follow_saved(8740).unwrap(),
+            Followed::NoHome,
+            "no home: nothing written"
+        );
+        assert!(!gone.exists(), "the folder is not made again");
     }
 
     #[test]
