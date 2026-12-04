@@ -172,15 +172,17 @@ pub fn analysis_brief(brief: &AnalysisBrief<'_>) -> String {
         out,
         "- Not worth doing: verdict `reject`, and say why in the summary.\n\n\
          ## The grill\n\n\
-         Before `analysis_finish`, grill the user: send the plan file with `SendUserFile` and one `PushNotification`, ask \
-         your open questions in batched `AskUserQuestion` rounds (at most 4 questions of up to 4 options per ask, \
-         follow-ups until none remain), and end with one question headed exactly `Go` with the options \
-         `Go (Recommended)`, `Park` and `Drop` (asked alone when you have no questions). headwork records the answers and \
-         the pick.\n\n\
+         Before `analysis_finish`, grill the user: send the draft plan file with `SendUserFile`, then ask your open \
+         questions in batched `AskUserQuestion` rounds (at most 4 questions of up to 4 options per ask, follow-ups until \
+         none remain), each ask after its own `PushNotification`, and end with one single-select question headed exactly \
+         `Go` with the options `Go`, `Park` and `Drop`, the one you recommend marked ` (Recommended)` (asked alone when \
+         you have no questions). On a `reject` verdict recommend Drop, or Park, never Go. headwork records the answers \
+         and the pick.\n\n\
          Then call `analysis_finish` (summary, verdict, estimate, at most 5 questions left for later): it writes the fixed \
-         headings and acts on the pick: Go blocks the item for the user's review (\"analysis ready\"), Park puts it back \
-         in the backlog, Drop cancels it. Commit and push the plan file, send the orchestrator one line, then finish with \
-         `done` (refused before `analysis_finish`). No `Backlog` ask, no `Close` ask.\n\nProject: {project}\n\n\
+         headings and acts on the pick: Go blocks the item for the user's review (\"analysis ready\"; refused with verdict \
+         `reject`), Park puts it back in the backlog, Drop cancels it (an epic with its open children). Commit and push \
+         the plan file, send the finished plan file again with `SendUserFile`, send the orchestrator one line, then finish \
+         with `done` (refused before `analysis_finish`). No `Backlog` ask, no `Close` ask.\n\nProject: {project}\n\n\
          Writes: {plan_path}\n"
     );
     out

@@ -2494,6 +2494,7 @@ fn backlog_output_command(
                         url: url.as_deref(),
                         meta: meta.as_ref(),
                         created_by: actor.as_str(),
+                        replaces: headwork_store::Replaces::ByKind,
                     },
                 )
             })?;

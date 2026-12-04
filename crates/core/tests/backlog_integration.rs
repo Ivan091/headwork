@@ -733,6 +733,7 @@ const EARLY: MoveFacts<'static> = MoveFacts {
     via: MoveVia::EarlyStart,
     analyzed: true,
     analysis_block: false,
+    made_analysis_block: false,
 };
 
 #[test]

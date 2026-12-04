@@ -305,8 +305,7 @@ pub struct MoveFacts<'a> {
     /// The name of the live task linked to it (any state but closed, dropped and failed).
     pub live_task: Option<&'a str>,
     /// Whether the acting worker's own task is the one linked to it; for headwork at a task's end, whether the ending task
-    /// is; for a move [`MoveVia::Grill`], whether the acting worker's task made its analysis block (the block ended the
-    /// link, so the analyzer is no longer linked).
+    /// is.
     pub linked_to_actor: bool,
     /// Whether it is a child of the acting explorer's epic.
     pub in_actor_epic: bool,
@@ -334,6 +333,9 @@ pub struct MoveFacts<'a> {
     /// Whether it is blocked by its analysis: the newest move into its block is of kind [`MoveKind::Analysis`]. Only such a
     /// block is parked with a later.
     pub analysis_block: bool,
+    /// Whether the acting worker's own task made that analysis block: the newest move into the block names it. The block
+    /// ends the link, so a move [`MoveVia::Grill`] reads this instead of [`MoveFacts::linked_to_actor`].
+    pub made_analysis_block: bool,
 }
 
 /// Why a move is made (`docs/backlog.md`, section 15): the guard tells a bare start from a spawn and an analysis by it.
@@ -653,7 +655,7 @@ fn decide(
     use BacklogActor as A;
     let kind = from.map(BacklogStatus::kind);
     let refuse = || not_allowed(actor, kind, to);
-    if actor == A::Worker && !facts.linked_to_actor {
+    if actor == A::Worker && !facts.linked_to_actor && facts.via != MoveVia::Grill {
         return Err(MoveRefusal::NotLinked);
     }
     let Some(from) = from else {
@@ -784,8 +786,10 @@ fn to_backlog(
 }
 
 /// The analyzer acts on the user's pick at its grill ([`MoveVia::Grill`]): from its own analysis block (a decision block
-/// whose newest move in is of kind `analysis`, made by the acting worker's task) with no live task, Park goes back to the
-/// backlog as a later and Drop is a cancel with a reason. Everything else is refused, and so is any other actor.
+/// whose newest move in is of kind `analysis`, made by the acting worker's task: [`MoveFacts::made_analysis_block`], since
+/// the block ended the link and the generic `NotLinked` check is skipped for these rows) with no live task, Park goes back
+/// to the backlog as a later and Drop is a cancel with a reason. A worker that did not make the block is `NotLinked`;
+/// everything else is refused, and so is any other actor.
 fn grill(
     from: &BacklogStatus,
     to: &Target,
@@ -793,15 +797,20 @@ fn grill(
     facts: &MoveFacts<'_>,
 ) -> Result<ItemMove, MoveRefusal> {
     let refuse = || not_allowed(actor, Some(from.kind()), to);
-    let own_analysis_block = matches!(
+    if actor != BacklogActor::Worker {
+        return Err(refuse());
+    }
+    if !facts.made_analysis_block {
+        return Err(MoveRefusal::NotLinked);
+    }
+    let analysis_block = matches!(
         from,
         BacklogStatus::Blocked(Block {
             reason: BlockReason::Decision,
             ..
         })
-    ) && facts.analysis_block
-        && facts.linked_to_actor;
-    if actor != BacklogActor::Worker || !own_analysis_block {
+    ) && facts.analysis_block;
+    if !analysis_block {
         return Err(refuse());
     }
     let kind = match to {

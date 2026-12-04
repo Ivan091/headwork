@@ -162,6 +162,26 @@ pub struct BacklogMove<'a> {
     pub epic_cap: Option<u32>,
 }
 
+/// The moves that finish an analysis ([`Store::finish_analysis`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AnalysisFinish<'a> {
+    /// The analysis block, `via analysis`.
+    pub block: BacklogMove<'a>,
+    /// The move after it, `via grill`: a later for a Park, a cancel for a Drop.
+    pub then: Option<BacklogMove<'a>>,
+    /// The cancel each open child of the item takes before the block, for a Drop of an epic.
+    pub cancel_children: Option<BacklogMove<'a>>,
+}
+
+/// What [`Store::finish_analysis`] did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FinishedAnalysis {
+    /// The item after its last move.
+    pub item: BacklogItem,
+    /// The children cancelled before the block.
+    pub cancelled: Vec<i64>,
+}
+
 impl<'a> BacklogMove<'a> {
     /// A move by `actor` (logged as `by`) to `target`, with no reason, link or own task; `has_project` says whether a task
     /// can work on the item.
@@ -594,13 +614,9 @@ fn facts<'a>(
         .map(|task| task.name.as_str());
     MoveFacts {
         live_task,
-        linked_to_actor: if request.via == MoveVia::Grill {
-            block_by_actor
-        } else {
-            request
-                .actor_task
-                .is_some_and(|own| item.task.as_ref().is_some_and(|task| task.id == own.0))
-        },
+        linked_to_actor: request
+            .actor_task
+            .is_some_and(|own| item.task.as_ref().is_some_and(|task| task.id == own.0)),
         in_actor_epic: request
             .actor_epic
             .is_some_and(|epic| item.parent == Some(epic)),
@@ -619,6 +635,7 @@ fn facts<'a>(
         via: request.via,
         analyzed,
         analysis_block,
+        made_analysis_block: analysis_block && block_by_actor,
     }
 }
 
@@ -724,8 +741,9 @@ pub(crate) fn check(
     };
     let analyzed = item_analyzed(conn, item)?;
     let in_analysis_block = analysis_block(conn, item)?;
-    let block_by_actor =
-        request.via == MoveVia::Grill && block_made_by(conn, item, request.actor_task)?;
+    let block_by_actor = request.actor == BacklogActor::Worker
+        && in_analysis_block
+        && block_made_by(conn, item, request.actor_task)?;
     let step = transition(
         Some(&item.draft.status),
         &request.target,
@@ -1654,28 +1672,47 @@ impl Store {
         Ok(item)
     }
 
-    /// Moves item `id` through `requests` in order, each through the guard, in one transaction: nothing moves when one is
-    /// refused. Returns the item after each move.
+    /// Finishes the analysis of item `id` in one transaction, nothing moving when one move is refused
+    /// (`docs/backlog.md`, section 15, "The grill"): first each child of `cancel_children`'s epic that is in the backlog
+    /// or blocked with no live task is cancelled by that move, then the analysis block, then the follow-up move.
     ///
     /// # Errors
     ///
     /// As [`Store::move_backlog_item`].
-    pub fn move_backlog_item_steps(
+    pub fn finish_analysis(
         &mut self,
         id: i64,
-        requests: &[BacklogMove<'_>],
-    ) -> Result<Vec<BacklogItem>, StoreError> {
+        finish: &AnalysisFinish<'_>,
+    ) -> Result<FinishedAnalysis, StoreError> {
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let mut moved = Vec::with_capacity(requests.len());
-        for request in requests {
-            let before = load(&tx, id)?;
-            let step = check(&tx, &before, request)?;
-            moved.push(write_move(&tx, &before, &step, request)?);
+        let mut cancelled = Vec::new();
+        if let Some(request) = &finish.cancel_children {
+            for child in children(&tx, id)? {
+                let before = load(&tx, child)?;
+                let live = before.task.as_ref().is_some_and(LinkedTask::is_live);
+                let open = matches!(
+                    before.draft.status,
+                    BacklogStatus::Backlog | BacklogStatus::Blocked(_)
+                );
+                if !open || live {
+                    continue;
+                }
+                let step = check(&tx, &before, request)?;
+                write_move(&tx, &before, &step, request)?;
+                cancelled.push(child);
+            }
+        }
+        let before = load(&tx, id)?;
+        let step = check(&tx, &before, &finish.block)?;
+        let mut item = write_move(&tx, &before, &step, &finish.block)?;
+        if let Some(request) = &finish.then {
+            let step = check(&tx, &item, request)?;
+            item = write_move(&tx, &item, &step, request)?;
         }
         tx.commit()?;
-        Ok(moved)
+        Ok(FinishedAnalysis { item, cancelled })
     }
 
     /// Finishes epic `epic` for its explorer (`request`, a move to done by the explorer with `actor_task`), and in the same

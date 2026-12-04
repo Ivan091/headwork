@@ -23,6 +23,7 @@ const FRESH: MoveFacts<'static> = MoveFacts {
     via: MoveVia::Plain,
     analyzed: false,
     analysis_block: false,
+    made_analysis_block: false,
 };
 
 const ANALYZE: MoveFacts<'static> = MoveFacts {

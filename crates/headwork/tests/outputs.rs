@@ -98,6 +98,7 @@ fn add(
             url: None,
             meta: None,
             created_by: "user",
+            replaces: headwork_store::Replaces::ByKind,
         },
     )
 }

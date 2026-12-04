@@ -25,63 +25,77 @@ pub const GRILL_HEADER: &str = "Go";
 /// spaces, which a question rarely holds and a Markdown reader shows as one.
 pub const ANSWER_SEPARATOR: &str = " \u{2014} ";
 
-/// What the user picked at the end of an analyzer's grill (`docs/backlog.md`, section 15, "The grill").
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum GrillPick {
-    /// Go on: the item waits in Review for the user's start.
-    Go,
-    /// Park it: the item goes back to the backlog, analyzed.
-    Park,
-    /// Drop it: the item is cancelled.
-    Drop,
-}
+/// The suffix an option label of the `Go` question may carry after its word.
+pub const RECOMMENDED_SUFFIX: &str = " (Recommended)";
+
+text_enum!(
+    /// What the user picked at the end of an analyzer's grill (`docs/backlog.md`, section 15, "The grill").
+    GrillPick, "grill pick" {
+        /// Go on: the item waits in Review for the user's start.
+        Go => "go",
+        /// Park it: the item goes back to the backlog, analyzed.
+        Park => "park",
+        /// Drop it: the item is cancelled.
+        Drop => "drop",
+    }
+);
 
 impl GrillPick {
-    /// Every pick, in the order the grill offers them.
-    pub const ALL: [Self; 3] = [Self::Go, Self::Park, Self::Drop];
-
-    /// The pick as events and results name it: `go`, `park` or `drop`.
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Go => "go",
-            Self::Park => "park",
-            Self::Drop => "drop",
-        }
-    }
-
-    /// The pick an option label names by its first word, without regard to case: `Go (Recommended)` is [`GrillPick::Go`];
-    /// `None` for any other label.
+    /// The pick an option label names: exactly the word (`Go`, `Park`, `Drop`), optionally followed by
+    /// [`RECOMMENDED_SUFFIX`], without regard to case; `None` for any other label (`Drop later`, `Going`).
     #[must_use]
     pub fn from_label(label: &str) -> Option<Self> {
+        let label = label.trim();
         let word = label
-            .split(|c: char| !c.is_alphanumeric())
-            .find(|word| !word.is_empty())?;
+            .len()
+            .checked_sub(RECOMMENDED_SUFFIX.len())
+            .and_then(|cut| {
+                let (word, suffix) = (label.get(..cut)?, label.get(cut..)?);
+                suffix
+                    .eq_ignore_ascii_case(RECOMMENDED_SUFFIX)
+                    .then_some(word)
+            })
+            .unwrap_or(label);
         Self::ALL
-            .into_iter()
+            .iter()
+            .copied()
             .find(|pick| pick.as_str().eq_ignore_ascii_case(word))
     }
 }
 
-impl fmt::Display for GrillPick {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.as_str())
-    }
+/// The question that ends the grill, as the hook reads it: its options and the labels the user picked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GoQuestion<'a> {
+    /// Whether the question allowed several picks.
+    pub multi_select: bool,
+    /// Its option labels.
+    pub options: &'a [String],
+    /// The option labels the user picked.
+    pub picked: &'a [String],
 }
 
-impl FromStr for GrillPick {
-    type Err = UnknownWord;
+impl GoQuestion<'_> {
+    /// Whether the question is the grill's: single-select, with exactly three options that name Go, Park and Drop once
+    /// each ([`GrillPick::from_label`]).
+    #[must_use]
+    pub fn is_grill(&self) -> bool {
+        let mut named: Vec<GrillPick> = self
+            .options
+            .iter()
+            .filter_map(|label| GrillPick::from_label(label))
+            .collect();
+        named.sort_unstable();
+        !self.multi_select && self.options.len() == GrillPick::ALL.len() && named == GrillPick::ALL
+    }
 
-    fn from_str(word: &str) -> Result<Self, Self::Err> {
-        Self::ALL
-            .into_iter()
-            .find(|pick| pick.as_str() == word)
-            .ok_or_else(|| UnknownWord {
-                kind: "grill pick",
-                word: word.to_owned(),
-                expected: &["go", "park", "drop"],
-            })
+    /// The pick: the one picked label of a grill question ([`GoQuestion::is_grill`]); `None` for typed text, two picks
+    /// or a question that is not the grill's.
+    #[must_use]
+    pub fn pick(&self) -> Option<GrillPick> {
+        match self.picked {
+            [label] if self.is_grill() => GrillPick::from_label(label),
+            _ => None,
+        }
     }
 }
 
@@ -388,14 +402,16 @@ fn push_section(out: &mut String, heading: &str, body: &str) {
     }
 }
 
-/// The `## Answers` body: one numbered line per answer, `N. <question> — <answer>` ([`ANSWER_SEPARATOR`]), or `none`; then,
-/// after a blank line, `Pick: <go|park|drop>` when the user picked.
-fn answers_body(report: &AnalysisReport) -> String {
-    let mut out = if report.answers.is_empty() {
+/// The `## Answers` body, which the grill's `decision` output holds too.
+///
+/// One numbered line per answer, `N. <question> — <answer>` ([`ANSWER_SEPARATOR`]), or `none`; then, after a blank line,
+/// `Pick: <go|park|drop>` when the user picked.
+#[must_use]
+pub fn render_answers(answers: &[GrillAnswer], pick: Option<GrillPick>) -> String {
+    let mut out = if answers.is_empty() {
         "none".to_owned()
     } else {
-        report
-            .answers
+        answers
             .iter()
             .enumerate()
             .map(|(index, answer)| {
@@ -407,10 +423,18 @@ fn answers_body(report: &AnalysisReport) -> String {
                 )
             })
             .collect::<Vec<_>>()
-            .join("\n")
+            .join(
+                "
+",
+            )
     };
-    if let Some(pick) = report.pick {
-        let _infallible = write!(out, "\n\nPick: {pick}");
+    if let Some(pick) = pick {
+        let _infallible = write!(
+            out,
+            "
+
+Pick: {pick}"
+        );
     }
     out
 }
@@ -441,7 +465,7 @@ pub fn render_plan(existing: &str, report: &AnalysisReport, verdict_line: &str) 
             .collect::<Vec<_>>()
             .join("\n")
     };
-    let answers = answers_body(report);
+    let answers = render_answers(&report.answers, report.pick);
     let fixed = [
         report.summary.as_str(),
         verdict_line.trim(),

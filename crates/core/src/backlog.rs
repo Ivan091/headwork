@@ -24,9 +24,10 @@ mod resume;
 mod status;
 
 pub use analysis::{
-    ANSWER_SEPARATOR, AnalysisReport, FIXED_HEADINGS, GRILL_HEADER, GrillAnswer, GrillPick,
-    MAX_QUESTIONS, PlanView, ReportRefusal, Verdict, VerdictFacts, VerdictRefusal, check_verdict,
-    plan_view, previous_digest, ready_note, render_plan, verdict_line,
+    ANSWER_SEPARATOR, AnalysisReport, FIXED_HEADINGS, GRILL_HEADER, GoQuestion, GrillAnswer,
+    GrillPick, MAX_QUESTIONS, PlanView, RECOMMENDED_SUFFIX, ReportRefusal, Verdict, VerdictFacts,
+    VerdictRefusal, check_verdict, plan_view, previous_digest, ready_note, render_answers,
+    render_plan, verdict_line,
 };
 pub use deps::{
     DepNode, DepRefusal, ItemKind, KindRefusal, MakeEpicFacts, ParentFacts, WaitingDependencies,

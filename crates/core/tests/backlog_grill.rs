@@ -2,14 +2,15 @@
 //! the analyzer's Park and Drop.
 
 use headwork_core::backlog::{
-    BacklogActor as A, BacklogStatus, Block, BlockReason as R, DateEffect, GRILL_HEADER, GrillPick,
-    LinkEffect, MoveFacts, MoveKind, MoveRefusal, MoveVia, ReturnTo, Target, transition,
+    BacklogActor as A, BacklogStatus, Block, BlockReason as R, DateEffect, GRILL_HEADER,
+    GoQuestion, GrillPick, LinkEffect, MoveFacts, MoveKind, MoveRefusal, MoveVia, ReturnTo, Target,
+    transition,
 };
 use proptest::prelude::*;
 
 const GRILL: MoveFacts<'static> = MoveFacts {
     live_task: None,
-    linked_to_actor: true,
+    linked_to_actor: false,
     in_actor_epic: false,
     is_actor_epic: false,
     open_children: 0,
@@ -22,6 +23,7 @@ const GRILL: MoveFacts<'static> = MoveFacts {
     via: MoveVia::Grill,
     analyzed: true,
     analysis_block: true,
+    made_analysis_block: true,
 };
 
 const DROPPED: MoveFacts<'static> = MoveFacts {
@@ -38,15 +40,18 @@ fn review() -> BacklogStatus {
 }
 
 #[test]
-fn a_pick_is_the_first_word_of_its_label() {
+fn a_pick_is_exactly_its_word_with_an_optional_recommended_suffix() {
     let table: &[(&str, Option<GrillPick>)] = &[
         ("Go", Some(GrillPick::Go)),
         ("Go (Recommended)", Some(GrillPick::Go)),
         ("go", Some(GrillPick::Go)),
-        ("  PARK it for later", Some(GrillPick::Park)),
-        ("Park", Some(GrillPick::Park)),
-        ("Drop", Some(GrillPick::Drop)),
-        ("drop: not worth it", Some(GrillPick::Drop)),
+        ("park (recommended)", Some(GrillPick::Park)),
+        (" Park ", Some(GrillPick::Park)),
+        ("DROP", Some(GrillPick::Drop)),
+        ("  PARK it for later", None),
+        ("Drop later", None),
+        ("drop: not worth it", None),
+        ("Go(Recommended)", None),
         ("Going", None),
         ("Let's go", None),
         ("", None),
@@ -58,9 +63,57 @@ fn a_pick_is_the_first_word_of_its_label() {
     assert_eq!(GRILL_HEADER, "Go");
 }
 
+type PickRow<'a> = (&'a [String], bool, &'a [&'a str], Option<GrillPick>);
+
+fn labels(words: &[&str]) -> Vec<String> {
+    words.iter().map(|word| (*word).to_owned()).collect()
+}
+
+#[test]
+fn only_a_single_select_go_park_drop_question_with_one_pick_picks() {
+    let grill = labels(&["Go (Recommended)", "Park", "Drop"]);
+    let reordered = labels(&["drop", "GO", "Park (Recommended)"]);
+    let table: &[PickRow<'_>] = &[
+        (&grill, false, &["Park"], Some(GrillPick::Park)),
+        (&grill, false, &["Go (Recommended)"], Some(GrillPick::Go)),
+        (&reordered, false, &["drop"], Some(GrillPick::Drop)),
+        (&grill, true, &["Park"], None),
+        (&grill, false, &["Park", "Drop"], None),
+        (&grill, false, &[], None),
+    ];
+    for (options, multi_select, picked, want) in table {
+        let picked = labels(picked);
+        let question = GoQuestion {
+            multi_select: *multi_select,
+            options,
+            picked: &picked,
+        };
+        assert_eq!(
+            question.pick(),
+            *want,
+            "{options:?} {multi_select} {picked:?}"
+        );
+    }
+    for options in [
+        labels(&["Go", "Park", "Drop later"]),
+        labels(&["Go", "Park"]),
+        labels(&["Go", "Park", "Drop", "Other"]),
+        labels(&["Go", "Go", "Drop"]),
+    ] {
+        let picked = labels(&["Go"]);
+        let question = GoQuestion {
+            multi_select: false,
+            options: &options,
+            picked: &picked,
+        };
+        assert!(!question.is_grill(), "{options:?}");
+        assert_eq!(question.pick(), None, "{options:?}");
+    }
+}
+
 #[test]
 fn a_pick_has_its_word_both_ways() {
-    for pick in GrillPick::ALL {
+    for &pick in GrillPick::ALL {
         assert_eq!(pick.as_str().parse::<GrillPick>(), Ok(pick));
         assert_eq!(pick.to_string(), pick.as_str());
         assert_eq!(
@@ -104,7 +157,7 @@ fn the_analyzer_parks_or_drops_its_own_analysis_block() {
 #[test]
 fn every_other_grill_move_is_refused() {
     let not_mine = MoveFacts {
-        linked_to_actor: false,
+        made_analysis_block: false,
         ..DROPPED
     };
     let no_analysis = MoveFacts {
@@ -234,7 +287,7 @@ proptest! {
         from_review in any::<bool>(),
     ) {
         let facts = MoveFacts {
-            linked_to_actor: linked,
+            made_analysis_block: linked,
             analysis_block: block,
             live_task: live.then_some("t"),
             reason: reason.then_some("dropped at the grill"),

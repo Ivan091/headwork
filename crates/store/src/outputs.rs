@@ -211,8 +211,22 @@ impl Store {
         new: &NewOutput<'_>,
         actor: Actor,
     ) -> Result<ItemOutput, StoreError> {
+        self.add_output_replacing(new, Replaces::ByKind, actor)
+    }
+
+    /// As [`Store::add_output`], with `replaces` saying which current output without a path the new one replaces.
+    ///
+    /// # Errors
+    ///
+    /// As [`Store::add_output`].
+    pub fn add_output_replacing(
+        &mut self,
+        new: &NewOutput<'_>,
+        replaces: Replaces,
+        actor: Actor,
+    ) -> Result<ItemOutput, StoreError> {
         let tx = self.conn.transaction()?;
-        let output = add_output_in(&tx, new, actor)?;
+        let output = add_output_with(&tx, new, replaces, actor)?;
         tx.commit()?;
         Ok(output)
     }
@@ -345,31 +359,38 @@ fn output_by_id(conn: &Connection, id: i64) -> Result<ItemOutput, StoreError> {
         .ok_or(StoreError::UnknownOutput(id))
 }
 
-/// The title of the `decision` output that holds every answer of an analyzer's grill.
-///
-/// The hook rewrites it after each answered ask, so a newer one replaces the older one of the same item
-/// (`docs/backlog.md`, section 15, "The grill").
-pub const ANSWERS_OUTPUT_TITLE: &str = "The user's answers";
+/// How a new output without a path replaces an older one of its item.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Replaces {
+    /// As its kind says: the current one of the same kind and title, except a `decision` or a `review_summary`, logs of
+    /// what happened, which never replace one.
+    #[default]
+    ByKind,
+    /// The current one of the same kind and title, whatever the kind: a rendering its caller rebuilds, such as an
+    /// analyzer's grill answers.
+    SameTitle,
+}
 
-/// Whether outputs of `kind` titled `title` without a path replace an earlier one of the same title: logs of what happened
-/// never do, except the grill's answers ([`ANSWERS_OUTPUT_TITLE`]), which grow with each ask.
-fn supersedes_by_title(kind: OutputKind, title: &str) -> bool {
-    match kind {
-        OutputKind::Decision => title == ANSWERS_OUTPUT_TITLE,
-        OutputKind::ReviewSummary => false,
-        OutputKind::Report
-        | OutputKind::Plan
-        | OutputKind::Preview
-        | OutputKind::Render
-        | OutputKind::Note
-        | OutputKind::PrSummary
-        | OutputKind::Link => true,
+/// Whether an output of `kind` without a path replaces an earlier one of the same title under `replaces`.
+const fn supersedes_by_title(kind: OutputKind, replaces: Replaces) -> bool {
+    match replaces {
+        Replaces::SameTitle => true,
+        Replaces::ByKind => !matches!(kind, OutputKind::Decision | OutputKind::ReviewSummary),
     }
 }
 
 pub(crate) fn add_output_in(
     tx: &Connection,
     new: &NewOutput<'_>,
+    actor: Actor,
+) -> Result<ItemOutput, StoreError> {
+    add_output_with(tx, new, Replaces::ByKind, actor)
+}
+
+fn add_output_with(
+    tx: &Connection,
+    new: &NewOutput<'_>,
+    rule: Replaces,
     actor: Actor,
 ) -> Result<ItemOutput, StoreError> {
     let meta_is_object = new.meta.is_none_or(serde_json::Value::is_object);
@@ -394,7 +415,7 @@ pub(crate) fn add_output_in(
             params![new.item_id, new.kind.as_str(), path],
             |row| row.get(0),
         )?,
-        None if !supersedes_by_title(new.kind, title) => None,
+        None if !supersedes_by_title(new.kind, rule) => None,
         None => tx.query_row(
             "SELECT max(id) FROM item_outputs
              WHERE item_id = ?1 AND kind = ?2 AND path IS NULL AND title = ?3 AND superseded_by IS NULL",

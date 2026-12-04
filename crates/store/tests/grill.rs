@@ -15,8 +15,8 @@ use headwork_core::backlog::{
 };
 use headwork_core::{Actor, Config, PermissionMode, ProjectName, Slug, TaskRequest};
 use headwork_store::{
-    ANSWERS_OUTPUT_TITLE, BacklogMove, GrillReply, ItemShape, NewOutput, NewTask, Store, Task,
-    TaskId,
+    AnalysisFinish, BacklogMove, GoAnswer, GrillReply, ItemShape, NewOutput, NewTask, Replaces,
+    Store, Task, TaskId,
 };
 
 fn store() -> (Store, Config) {
@@ -128,6 +128,14 @@ fn grill_move(task: TaskId, target: Target, reason: Option<&'static str>) -> Bac
     }
 }
 
+fn finish(task: TaskId, then: Option<BacklogMove<'static>>) -> AnalysisFinish<'static> {
+    AnalysisFinish {
+        block: analysis_block(task),
+        then,
+        cancel_children: None,
+    }
+}
+
 #[test]
 fn answers_and_the_pick_are_read_since_the_newest_analyze_move() {
     let (mut store, config) = store();
@@ -140,27 +148,40 @@ fn answers_and_the_pick_are_read_since_the_newest_analyze_move() {
         Vec::<GrillReply>::new()
     );
     store
-        .record_grill_answers(analyzer.id, Some("s"), id, &[reply("Which?", "A")])
+        .record_grill_ask(
+            analyzer.id,
+            Some("s"),
+            id,
+            &[reply("Which?", "A")],
+            GoAnswer::NotAsked,
+        )
         .unwrap();
     store
-        .record_grill_answers(analyzer.id, Some("s"), id, &[])
+        .record_grill_ask(
+            analyzer.id,
+            Some("s"),
+            other,
+            &[reply("Elsewhere?", "B")],
+            GoAnswer::NotAsked,
+        )
         .unwrap();
     store
-        .record_grill_answers(analyzer.id, Some("s"), other, &[reply("Elsewhere?", "B")])
-        .unwrap();
-    store
-        .record_grill_answers(
+        .record_grill_ask(
             analyzer.id,
             Some("s"),
             id,
             &[reply("Who?", "me"), reply("When?", "now")],
+            GoAnswer::Answered(Some(GrillPick::Park)),
         )
         .unwrap();
     store
-        .record_grill_pick(analyzer.id, Some("s"), id, GrillPick::Park)
-        .unwrap();
-    store
-        .record_grill_pick(analyzer.id, Some("s"), id, GrillPick::Go)
+        .record_grill_ask(
+            analyzer.id,
+            Some("s"),
+            id,
+            &[],
+            GoAnswer::Answered(Some(GrillPick::Go)),
+        )
         .unwrap();
     let questions: Vec<String> = store
         .grill_replies(analyzer.id, id)
@@ -175,10 +196,66 @@ fn answers_and_the_pick_are_read_since_the_newest_analyze_move() {
     );
     assert_eq!(store.grill_pick(analyzer.id, other).unwrap(), None);
     store
-        .move_backlog_item(id, &analysis_block(analyzer.id))
+        .record_grill_ask(
+            analyzer.id,
+            Some("s"),
+            id,
+            &[reply("Go?", "later")],
+            GoAnswer::Answered(None),
+        )
+        .unwrap();
+    assert_eq!(
+        store.grill_pick(analyzer.id, id).unwrap(),
+        None,
+        "a newer answer without a pick clears it"
+    );
+    store
+        .record_grill_ask(
+            analyzer.id,
+            Some("s"),
+            id,
+            &[reply("More?", "no")],
+            GoAnswer::NotAsked,
+        )
+        .unwrap();
+    assert_eq!(
+        store.grill_pick(analyzer.id, id).unwrap(),
+        None,
+        "an ask without Go keeps it"
+    );
+}
+
+#[test]
+fn a_re_analysis_grills_again() {
+    let (mut store, config) = store();
+    let id = item(&mut store, "Twice");
+    let analyzer = analyze(&mut store, &config, id, "idea-1-twice");
+    store
+        .record_grill_ask(
+            analyzer.id,
+            Some("s"),
+            id,
+            &[reply("Which?", "A")],
+            GoAnswer::NotAsked,
+        )
         .unwrap();
     store
-        .move_backlog_item(id, &grill_move(analyzer.id, Target::Backlog, None))
+        .record_grill_ask(
+            analyzer.id,
+            Some("s"),
+            id,
+            &[],
+            GoAnswer::Answered(Some(GrillPick::Park)),
+        )
+        .unwrap();
+    store
+        .finish_analysis(
+            id,
+            &finish(
+                analyzer.id,
+                Some(grill_move(analyzer.id, Target::Backlog, None)),
+            ),
+        )
         .unwrap();
     let again = BacklogMove {
         link: Some(analyzer.id),
@@ -207,20 +284,17 @@ fn the_analyzer_parks_or_drops_right_after_its_block_in_one_transaction() {
     let (mut store, config) = store();
     let parked = item(&mut store, "Parked");
     let analyzer = analyze(&mut store, &config, parked, "idea-1-parked");
-    let moved = store
-        .move_backlog_item_steps(
+    let done = store
+        .finish_analysis(
             parked,
-            &[
-                analysis_block(analyzer.id),
-                grill_move(analyzer.id, Target::Backlog, None),
-            ],
+            &finish(
+                analyzer.id,
+                Some(grill_move(analyzer.id, Target::Backlog, None)),
+            ),
         )
         .unwrap();
-    assert_eq!(moved.len(), 2);
-    assert_eq!(
-        moved.last().map(|item| item.draft.status.clone()),
-        Some(BacklogStatus::Backlog)
-    );
+    assert_eq!(done.item.draft.status, BacklogStatus::Backlog);
+    assert!(done.cancelled.is_empty(), "no children to cancel");
     assert!(
         store.item_analyzed(parked).unwrap(),
         "parked stays analyzed"
@@ -229,12 +303,16 @@ fn the_analyzer_parks_or_drops_right_after_its_block_in_one_transaction() {
     let dropped = item(&mut store, "Dropped");
     let analyzer = analyze(&mut store, &config, dropped, "idea-2-dropped");
     store
-        .move_backlog_item_steps(
+        .finish_analysis(
             dropped,
-            &[
-                analysis_block(analyzer.id),
-                grill_move(analyzer.id, Target::Cancelled, Some("dropped at the grill")),
-            ],
+            &finish(
+                analyzer.id,
+                Some(grill_move(
+                    analyzer.id,
+                    Target::Cancelled,
+                    Some("dropped at the grill"),
+                )),
+            ),
         )
         .unwrap();
     let item_now = store.backlog_item(dropped).unwrap();
@@ -251,12 +329,12 @@ fn a_refused_grill_move_leaves_the_item_under_analysis() {
     let id = item(&mut store, "Kept");
     let analyzer = analyze(&mut store, &config, id, "idea-1-kept");
     let stranger = task(&mut store, &config, "stranger");
-    let refused = store.move_backlog_item_steps(
+    let refused = store.finish_analysis(
         id,
-        &[
-            analysis_block(analyzer.id),
-            grill_move(stranger.id, Target::Backlog, None),
-        ],
+        &finish(
+            analyzer.id,
+            Some(grill_move(stranger.id, Target::Backlog, None)),
+        ),
     );
     assert!(refused.is_err(), "another task's grill move is refused");
     assert_eq!(
@@ -264,12 +342,12 @@ fn a_refused_grill_move_leaves_the_item_under_analysis() {
         BacklogStatus::InProgress,
         "nothing moved"
     );
-    let no_reason = store.move_backlog_item_steps(
+    let no_reason = store.finish_analysis(
         id,
-        &[
-            analysis_block(analyzer.id),
-            grill_move(analyzer.id, Target::Cancelled, None),
-        ],
+        &finish(
+            analyzer.id,
+            Some(grill_move(analyzer.id, Target::Cancelled, None)),
+        ),
     );
     assert!(no_reason.is_err(), "a drop needs its reason");
     assert_eq!(
@@ -279,7 +357,7 @@ fn a_refused_grill_move_leaves_the_item_under_analysis() {
 }
 
 #[test]
-fn the_answers_output_replaces_its_older_copy_and_other_decisions_never_do() {
+fn a_same_title_output_replaces_its_older_copy_and_other_decisions_never_do() {
     let (mut store, _config) = store();
     let id = item(&mut store, "Answers");
     let output = |title: &'static str, body: &'static str| NewOutput {
@@ -293,32 +371,23 @@ fn the_answers_output_replaces_its_older_copy_and_other_decisions_never_do() {
         meta: None,
         created_by: "hook",
     };
-    store
-        .add_output(&output(ANSWERS_OUTPUT_TITLE, "1. a"), Actor::Hook)
-        .unwrap();
-    store
-        .add_output(&output(ANSWERS_OUTPUT_TITLE, "1. a\n2. b"), Actor::Hook)
-        .unwrap();
-    store
-        .add_output(&output("Other", "x"), Actor::Hook)
-        .unwrap();
-    store
-        .add_output(&output("Other", "y"), Actor::Hook)
-        .unwrap();
+    for body in ["1. a", "1. a\n2. b"] {
+        store
+            .add_output_replacing(&output("Answers", body), Replaces::SameTitle, Actor::Hook)
+            .unwrap();
+    }
+    for body in ["x", "y"] {
+        store
+            .add_output(&output("Answers", body), Actor::Hook)
+            .unwrap();
+    }
     let outputs = store.item_outputs(id).unwrap();
-    let answers: Vec<&str> = outputs
+    let bodies: Vec<&str> = outputs
         .current
         .iter()
-        .filter(|output| output.title == ANSWERS_OUTPUT_TITLE)
         .map(|output| output.body.as_str())
         .collect();
-    assert_eq!(answers, ["1. a\n2. b"]);
-    assert_eq!(
-        outputs
-            .current
-            .iter()
-            .filter(|output| output.title == "Other")
-            .count(),
-        2
-    );
+    assert_eq!(bodies.len(), 3, "{bodies:?}");
+    assert!(bodies.contains(&"1. a\n2. b"), "{bodies:?}");
+    assert!(!bodies.contains(&"1. a"), "{bodies:?}");
 }

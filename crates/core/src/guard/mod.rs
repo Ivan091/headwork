@@ -10,6 +10,7 @@ pub mod dash_write;
 mod epic_merge;
 pub mod grants;
 mod heavy;
+mod hook_cli;
 mod merge_ask;
 pub mod paths;
 pub mod shell;
@@ -594,6 +595,9 @@ fn check_worker_command(
         return decision;
     }
     if let Some(decision) = backlog_cli::backlog_command(command) {
+        return decision;
+    }
+    if let Some(decision) = hook_cli::hook_command(command) {
         return decision;
     }
     if let Some(decision) = dash_write::check_dash_write(command) {

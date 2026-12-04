@@ -44,6 +44,7 @@ const PLAIN: MoveFacts<'static> = MoveFacts {
     via: MoveVia::Plain,
     analyzed: true,
     analysis_block: false,
+    made_analysis_block: false,
 };
 
 const OWN: MoveFacts<'static> = MoveFacts {

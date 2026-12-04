@@ -317,6 +317,7 @@ pub fn reread(
             url: found.url.as_deref(),
             meta: Some(&found.meta),
             created_by: "user",
+            replaces: headwork_store::Replaces::ByKind,
         },
     )?;
     Ok(Reread {

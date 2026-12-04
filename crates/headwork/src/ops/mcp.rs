@@ -2543,6 +2543,7 @@ impl<'a> Server<'a> {
                 url: optional("url"),
                 meta: args.get("meta").filter(|meta| !meta.is_null()),
                 created_by: &created_by,
+                replaces: headwork_store::Replaces::ByKind,
             },
         )?;
         to_text(&added)

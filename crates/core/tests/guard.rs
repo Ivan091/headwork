@@ -2500,6 +2500,49 @@ fn the_heavy_rule_names_the_gate_command_and_leaves_the_orchestrator_and_reviewe
 }
 
 #[test]
+fn a_worker_or_an_explorer_never_runs_a_hook_from_its_shell() {
+    let denied = Some(RuleId::WorkerHookCli);
+    let table: &[(&str, Option<RuleId>)] = &[
+        ("headwork hook post-tool-use", denied),
+        ("headwork hook PostToolUse < input.json", denied),
+        ("echo '{}' | headwork hook pre-tool-use", denied),
+        ("headwork.exe hook session-start", denied),
+        ("~/.local/bin/headworkw.exe hook stop", denied),
+        ("cargo run -p headwork -- hook post-tool-use", denied),
+        ("\"$HEADWORK_EXE\" hook post-tool-use", denied),
+        ("bash -c \"headwork hook post-tool-use\"", denied),
+        ("headwork --json hook post-tool-use", denied),
+        ("headwork hook --help", None),
+        ("headwork board", None),
+        ("headwork backlog list", None),
+        ("echo headwork hook post-tool-use", None),
+        ("grep hook docs/backlog.md", None),
+    ];
+    let explorer = Scope {
+        explorer: true,
+        ..worker("sand")
+    };
+    for scope in [worker("sand"), explorer] {
+        for (command, expected) in table {
+            let rule = match check_tool(&scope, &bash(command)) {
+                Decision::Allow => None,
+                Decision::Deny(verdict) => Some(verdict.rule),
+            };
+            assert_eq!(rule, *expected, "{command}");
+        }
+    }
+    assert_eq!(
+        check_tool(&orchestrator(), &bash("headwork hook post-tool-use")),
+        Decision::Allow,
+        "the rule is a worker's"
+    );
+    assert_eq!(
+        "worker-hook-cli".parse::<RuleId>(),
+        Ok(RuleId::WorkerHookCli)
+    );
+}
+
+#[test]
 fn a_worker_or_an_explorer_never_writes_the_backlog_through_the_cli() {
     let denied = Some(RuleId::WorkerBacklogCli);
     let table: &[(&str, Option<RuleId>)] = &[

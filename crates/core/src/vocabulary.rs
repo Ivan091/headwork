@@ -677,6 +677,8 @@ text_enum!(
         HeavyUngated => "heavy-ungated",
         /// A worker or an explorer runs a writing `headwork backlog` subcommand (add, done, start, cancel, ...).
         WorkerBacklogCli => "worker-backlog-cli",
+        /// A worker or an explorer runs `headwork hook ...` from its shell instead of leaving hooks to Claude Code.
+        WorkerHookCli => "worker-hook-cli",
         /// A worker or an explorer reads a dashboard token file or sends a write to the dashboard's loopback API.
         WorkerDashWrite => "worker-dash-write",
         /// A worker runs an orchestrator command of the headwork CLI (spawn, queue, park, close of another task...).

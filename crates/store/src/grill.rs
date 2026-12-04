@@ -71,53 +71,55 @@ fn since_analysis(
         .collect())
 }
 
+/// What one ask said about the grill's `Go` question.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GoAnswer {
+    /// The ask held no answered question headed `Go`: the pick stays as it was.
+    NotAsked,
+    /// The `Go` question was answered: with this pick, or with none (typed text, two picks, options that are not the
+    /// grill's), which clears an earlier pick.
+    Answered(Option<GrillPick>),
+}
+
 impl Store {
-    /// Logs the answers of one of analyzer `task`'s asks about `item` ([`EVENT_ANALYSIS_ANSWERED`]); nothing when there are
-    /// none.
+    /// Logs one of analyzer `task`'s asks about `item` in one transaction: its answers ([`EVENT_ANALYSIS_ANSWERED`], when
+    /// there are any) and, when the `Go` question was answered, the pick or its absence ([`EVENT_ANALYSIS_PICKED`] with
+    /// `pick` null).
     ///
     /// # Errors
     ///
-    /// Returns a write error.
-    pub fn record_grill_answers(
-        &self,
+    /// Returns a write error; nothing is logged then.
+    pub fn record_grill_ask(
+        &mut self,
         task: TaskId,
         session: Option<&str>,
         item: i64,
         replies: &[GrillReply],
+        go: GoAnswer,
     ) -> Result<(), StoreError> {
-        if replies.is_empty() {
-            return Ok(());
+        let tx = self.conn.transaction()?;
+        if !replies.is_empty() {
+            insert_event(
+                &tx,
+                Actor::Hook,
+                Some(task),
+                session,
+                EVENT_ANALYSIS_ANSWERED,
+                &serde_json::json!({ "item": item, "answers": replies }),
+            )?;
         }
-        insert_event(
-            &self.conn,
-            Actor::Hook,
-            Some(task),
-            session,
-            EVENT_ANALYSIS_ANSWERED,
-            &serde_json::json!({ "item": item, "answers": replies }),
-        )
-    }
-
-    /// Logs the user's pick in analyzer `task`'s question headed `Go` about `item` ([`EVENT_ANALYSIS_PICKED`]).
-    ///
-    /// # Errors
-    ///
-    /// Returns a write error.
-    pub fn record_grill_pick(
-        &self,
-        task: TaskId,
-        session: Option<&str>,
-        item: i64,
-        pick: GrillPick,
-    ) -> Result<(), StoreError> {
-        insert_event(
-            &self.conn,
-            Actor::Hook,
-            Some(task),
-            session,
-            EVENT_ANALYSIS_PICKED,
-            &serde_json::json!({ "item": item, "pick": pick }),
-        )
+        if let GoAnswer::Answered(pick) = go {
+            insert_event(
+                &tx,
+                Actor::Hook,
+                Some(task),
+                session,
+                EVENT_ANALYSIS_PICKED,
+                &serde_json::json!({ "item": item, "pick": pick }),
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
     }
 
     /// Every answer analyzer `task` got about `item` since its newest analyze move, in the order given.
@@ -136,7 +138,8 @@ impl Store {
         )
     }
 
-    /// The newest pick analyzer `task` got about `item` since its newest analyze move; `None` before the user picked.
+    /// The pick of the newest `Go` answer analyzer `task` got about `item` since its newest analyze move; `None` before
+    /// the user picked, or when the newest answer picked nothing.
     ///
     /// # Errors
     ///
@@ -144,10 +147,9 @@ impl Store {
     pub fn grill_pick(&self, task: TaskId, item: i64) -> Result<Option<GrillPick>, StoreError> {
         Ok(
             since_analysis(&self.conn, task, item, EVENT_ANALYSIS_PICKED)?
-                .into_iter()
-                .filter_map(|data| data.get("pick").cloned())
-                .filter_map(|pick| serde_json::from_value::<GrillPick>(pick).ok())
-                .next_back(),
+                .last()
+                .and_then(|data| data.get("pick").cloned())
+                .and_then(|pick| serde_json::from_value::<GrillPick>(pick).ok()),
         )
     }
 }
