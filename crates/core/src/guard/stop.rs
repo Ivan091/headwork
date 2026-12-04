@@ -24,9 +24,8 @@ pub struct StopFacts<'a> {
     pub blocked_in_row: u32,
     /// Since the last prompt the session asked the user with `AskUserQuestion`.
     pub asked: bool,
-    /// Since the last prompt it sent a message to another session (its report).
-    pub messaged: bool,
-    /// Since the last prompt it reported `done` or `blocked` through the MCP `report` tool.
+    /// Since the last prompt it reported: `done` or `blocked` through the MCP `report` tool, or a `report` output on its
+    /// ticket. A message to another session is not a report.
     pub reported: bool,
     /// The task is a standing role that does not close when idle.
     pub keep: bool,
@@ -107,7 +106,6 @@ pub fn check_stop(facts: &StopFacts<'_>) -> Decision {
         && !facts.keep
         && facts.task == Some(TaskState::Working)
         && !facts.asked
-        && !facts.messaged
         && !facts.reported
         && !facts.running_job
         && !facts.wait_running

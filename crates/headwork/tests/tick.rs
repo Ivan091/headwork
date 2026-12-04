@@ -765,8 +765,8 @@ fn reported(w: &World, task: &Task, session: &str) {
             Actor::Hook,
             Some(task.id),
             Some(session),
-            "tool-used",
-            &serde_json::json!({ "tool": "SendMessage" }),
+            "report",
+            &serde_json::json!({ "status": "done" }),
         )
         .unwrap();
 }
@@ -7838,8 +7838,8 @@ fn a_task_closed_before_the_tick_saw_the_merge_still_finishes_the_items_it_names
             Actor::Worker,
             Some(task.id),
             None,
-            "tool-used",
-            &serde_json::json!({ "tool": "SendMessage" }),
+            "report",
+            &serde_json::json!({ "status": "done" }),
         )
         .unwrap();
     let env = Env {
@@ -8454,4 +8454,93 @@ fn a_night_resume_waits_ten_minutes_and_may_repeat_after_twelve_hours() {
     run_tick(&mut w);
     assert_eq!(state(&w, &task), TaskState::Spawning, "after the cap");
     assert_eq!(count(&w, "night-resume"), 2);
+}
+
+fn age_findings_minutes(w: &World, minutes: u32) {
+    let db = rusqlite::Connection::open(w.home.store_path()).unwrap();
+    db.execute(
+        &format!(
+            "UPDATE findings SET first_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-{minutes} minutes')"
+        ),
+        [],
+    )
+    .unwrap();
+}
+
+fn ladder_words(w: &World, task: &Task) -> Vec<String> {
+    w.store.ladder_words(task.id).unwrap()
+}
+
+#[test]
+fn a_stalled_session_climbs_the_ladder_one_rung_at_a_time_and_failure_pushes_once() {
+    let mut w = world_with(true);
+    w.limits.stuck_after = 0;
+    let (task, session) = working(&mut w, "sand");
+    let surface = stuck_surface(&w, &session);
+    w.host.set_screen(
+        &surface,
+        "done for now
+> ",
+    );
+    run_tick(&mut w);
+    run_tick(&mut w);
+    assert!(ladder_words(&w, &task).is_empty(), "a fresh stall waits");
+    age_findings_minutes(&w, 6);
+    run_tick(&mut w);
+    assert_eq!(ladder_words(&w, &task), ["nudge"], "one nudge");
+    run_tick(&mut w);
+    assert_eq!(ladder_words(&w, &task), ["nudge"], "only one");
+    assert!(
+        w.host.calls().iter().any(|call| call.contains("report")),
+        "{:?}",
+        w.host.calls()
+    );
+    age_findings_minutes(&w, 21);
+    run_tick(&mut w);
+    assert_eq!(ladder_words(&w, &task), ["nudge", "restart"]);
+}
+
+#[test]
+fn an_opus_task_that_used_the_ladder_is_blocked_failed_with_one_push() {
+    let mut w = world_with(true);
+    w.limits.stuck_after = 0;
+    let (task, session) = working(&mut w, "sand");
+    w.store
+        .set_task_model(task.id, Model::Opus, Actor::Tick)
+        .unwrap();
+    let surface = stuck_surface(&w, &session);
+    w.host.set_screen(
+        &surface,
+        "done for now
+> ",
+    );
+    w.store
+        .append_event(
+            Actor::Tick,
+            Some(task.id),
+            None,
+            "ladder",
+            &serde_json::json!({ "rung": "restart" }),
+        )
+        .unwrap();
+    run_tick(&mut w);
+    run_tick(&mut w);
+    age_findings_minutes(&w, 21);
+    run_tick(&mut w);
+    assert_eq!(ladder_words(&w, &task), ["restart", "failed"]);
+    assert!(notified(&w, "failed after"), "{:?}", w.host.calls());
+    run_tick(&mut w);
+    assert_eq!(
+        ladder_words(&w, &task),
+        ["restart", "failed"],
+        "no second push"
+    );
+    assert_eq!(
+        w.host
+            .calls()
+            .iter()
+            .filter(|call| call.starts_with("notify") && call.contains("failed after"))
+            .count(),
+        1
+    );
 }

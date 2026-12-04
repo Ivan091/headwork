@@ -14,10 +14,13 @@ use headwork_adapters::branch_diff::BranchDiff;
 use headwork_adapters::disk::{Disks, large_files, volume_of};
 use headwork_adapters::git::GitHost;
 use headwork_adapters::host::{Choice, Key, SurfaceId, WorkspaceId};
-use headwork_core::backlog::ItemStatus;
+use headwork_core::backlog::{
+    BacklogActor, BlockReason, ItemStatus, Target, block_note_from_error,
+};
 use headwork_core::config::ResumeOccasion;
 use headwork_core::exit::ExitMode;
 use headwork_core::gate::{GateClass, Owner, lasted_minutes};
+use headwork_core::ladder::{self, LadderFacts, Rung};
 use headwork_core::lifecycle::{CloseCause, CloseFacts, MergeSource, PrEnd, WorktreeEnd};
 use headwork_core::slots::WaitFacts;
 use headwork_core::stuck::{ESCALATED_RETELL_S, ReviewView, StuckCause, StuckFacts, StuckVerdict};
@@ -27,7 +30,8 @@ use headwork_core::{
     TaskState, Trigger, UnsettledFallback,
 };
 use headwork_store::{
-    EVENT_LAUNCH_RETRY, IntegrationPart, LaunchRetry, SessionClock, SessionRow, Store, Task, TaskId,
+    BacklogMove, EVENT_LAUNCH_RETRY, IntegrationPart, LaunchRetry, SessionClock, SessionRow, Store,
+    Task, TaskId,
 };
 use serde::Serialize;
 
@@ -244,6 +248,7 @@ pub fn tick(store: &mut Store, tick_env: &TickEnv<'_>) -> Result<TickReport> {
     run.stage("disks", Run::disks)?;
     run.stage("runaway", Run::runaway)?;
     run.stage("stuck", Run::stuck)?;
+    run.stage("ladder", Run::ladder)?;
     run.stage("many_sessions", Run::many_sessions)?;
     run.stage("asks", Run::asks)?;
     run.stage("waiting", Run::waiting)?;
@@ -468,7 +473,7 @@ impl<'b> Run<'_, 'b> {
                 .draft
                 .status
                 .block()
-                .filter(|block| block.reason == headwork_core::backlog::BlockReason::Decision)
+                .filter(|block| block.reason == BlockReason::Decision)
             else {
                 continue;
             };
@@ -502,7 +507,7 @@ impl<'b> Run<'_, 'b> {
             let Some(error) = self.store.runner_failing(Some(item.id))? else {
                 continue;
             };
-            let error = headwork_core::backlog::block_note_from_error(&error);
+            let error = block_note_from_error(&error);
             self.standing(
                 &format!("epic-runner-error:{}", item.id),
                 FindingId::EpicRunnerError,
@@ -518,7 +523,7 @@ impl<'b> Run<'_, 'b> {
         if let Some(error) = self
             .store
             .runner_failing(None)?
-            .map(|error| headwork_core::backlog::block_note_from_error(&error))
+            .map(|error| block_note_from_error(&error))
         {
             self.standing(
                 "epic-runner-error:pass",
@@ -2452,6 +2457,198 @@ impl<'b> Run<'_, 'b> {
         }
         self.sweep(FindingId::IdleSlot)?;
         self.sweep(FindingId::Stuck)
+    }
+
+    /// The failure ladder (`headwork_core::ladder`): a restarted session that came back is resumed, then each stalled
+    /// session that climbs takes the rung due. Shadow mode logs `would-ladder` once an hour and acts on nothing.
+    fn ladder(&mut self) -> Result<()> {
+        if !self.report.host_up {
+            return Ok(());
+        }
+        self.ladder_resume()?;
+        for state in [TaskState::Working, TaskState::InReview] {
+            for id in self.store.tasks_in(state)? {
+                let Some(session) = self.store.session_of(id)? else {
+                    continue;
+                };
+                if session.state != SessionState::Live {
+                    continue;
+                }
+                let key = stuck_key(&session.id);
+                let Some(verdict) = self
+                    .store
+                    .finding_detail(&key)?
+                    .and_then(|detail| serde_json::from_str::<StuckVerdict>(&detail).ok())
+                    .filter(|verdict| ladder::climbs(&verdict.word))
+                else {
+                    continue;
+                };
+                let Some(stalled_s) = self.store.finding_age_s(&key)? else {
+                    continue;
+                };
+                let task = self.store.task(id)?;
+                let taken: Vec<Rung> = self
+                    .store
+                    .ladder_words(id)?
+                    .iter()
+                    .filter_map(|word| Rung::of_word(word))
+                    .collect();
+                let facts = LadderFacts {
+                    stalled_s,
+                    taken: &taken,
+                    model: task.model,
+                };
+                if let Some(rung) = ladder::next_rung(&facts) {
+                    self.take_rung(&task, &session, rung, &verdict)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn take_rung(
+        &mut self,
+        task: &Task,
+        session: &SessionRow,
+        rung: Rung,
+        verdict: &StuckVerdict,
+    ) -> Result<()> {
+        let id = task.id;
+        let actor = self.actor();
+        let detail = serde_json::json!({
+            "rung": rung.word(), "cause": verdict.word, "task": task.name.to_string(), "model": task.model,
+        });
+        if !self.enforce {
+            let logged = self
+                .store
+                .seconds_since_event(id, "would-ladder")?
+                .is_some_and(|age| age < 3600);
+            if !logged {
+                self.store.append_event(
+                    actor,
+                    Some(id),
+                    Some(&session.id),
+                    "would-ladder",
+                    &detail,
+                )?;
+            }
+            return Ok(());
+        }
+        let surface = session
+            .host_surface
+            .as_deref()
+            .map(|surface| SurfaceId(surface.to_owned()));
+        match rung {
+            Rung::Nudge => {
+                let Some(surface) = surface else {
+                    return Ok(());
+                };
+                let idle = self
+                    .env()
+                    .host
+                    .read_screen(&surface, 60)
+                    .is_ok_and(|screen| watch::idle_prompt(&screen));
+                if !idle {
+                    return Ok(());
+                }
+                let host = self.env().host;
+                if host
+                    .send_text(&surface, &ladder::nudge_line(&task.name.to_string()))
+                    .is_err()
+                {
+                    return Ok(());
+                }
+                drop(host.send_key(&surface, Key::Enter));
+            }
+            Rung::Restart | Rung::OpusRetry => {
+                if rung == Rung::OpusRetry {
+                    self.store
+                        .set_task_model(id, headwork_core::Model::Opus, actor)?;
+                }
+                self.store
+                    .append_event(actor, Some(id), Some(&session.id), "ladder", &detail)?;
+                self.exit_claude(id, session)?;
+                return self.applied(FindingId::LadderStep, Some(id), detail);
+            }
+            Rung::Failed => {
+                self.fail_task(task, verdict)?;
+            }
+        }
+        self.store
+            .append_event(actor, Some(id), Some(&session.id), "ladder", &detail)?;
+        let finding = if rung == Rung::Failed {
+            FindingId::TaskFailed
+        } else {
+            FindingId::LadderStep
+        };
+        self.applied(finding, Some(id), detail)
+    }
+
+    /// Blocks the items of a task that used up the ladder `task_lost` with the word `failed`, and pushes once. Nothing is
+    /// dropped or closed: the session stays for the user to look at.
+    fn fail_task(&mut self, task: &Task, verdict: &StuckVerdict) -> Result<()> {
+        let note = block_note_from_error(&format!("failed: {}", verdict.cause));
+        let items = self.store.task_items(task.id.0)?;
+        for item in items.live {
+            let block = BacklogMove::new(
+                Target::Blocked {
+                    reason: BlockReason::TaskLost,
+                    note: Some(note.clone()),
+                },
+                BacklogActor::Headwork,
+                self.actor(),
+                true,
+            );
+            if let Err(error) = self.store.move_backlog_item(item, &block) {
+                self.error(
+                    &format!("ladder-block:{item}"),
+                    Some(task.id),
+                    &error.to_string(),
+                )?;
+            }
+        }
+        self.notify(&format!(
+            "{} failed after a nudge, a restart and a retry: {}",
+            task.name, verdict.cause
+        ));
+        Ok(())
+    }
+
+    /// Resumes each interrupted task whose newest ladder rung was a restart that no resume followed.
+    fn ladder_resume(&mut self) -> Result<()> {
+        let machine = self.store.machine_mode()?;
+        if machine != MachineMode::Normal {
+            return Ok(());
+        }
+        for id in self.store.tasks_by_age(TaskState::Interrupted)? {
+            let words = self.store.ladder_words(id)?;
+            if !words
+                .last()
+                .and_then(|word| Rung::of_word(word))
+                .is_some_and(Rung::restarts)
+            {
+                continue;
+            }
+            let task = self.store.task(id)?;
+            if self.store.slot_refusal(id)?.is_some() {
+                continue;
+            }
+            let resumed =
+                super::resume::resume_interrupted(self.store, self.env(), &task, machine)?;
+            let detail = serde_json::to_value(&resumed.outcome)?;
+            if matches!(resumed.outcome, TaskOutcome::Skipped { .. }) {
+                continue;
+            }
+            self.store.append_event(
+                self.actor(),
+                Some(id),
+                None,
+                "ladder",
+                &serde_json::json!({ "rung": "resumed", "outcome": detail }),
+            )?;
+            self.applied(FindingId::LadderStep, Some(id), detail)?;
+        }
+        Ok(())
     }
 
     fn unmark_idle(&mut self, session: &str) -> Result<()> {

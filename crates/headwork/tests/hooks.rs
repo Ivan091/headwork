@@ -253,6 +253,18 @@ impl World {
         self.hook(HookEvent::PreToolUse, &input)
     }
 
+    fn reported(&self) {
+        self.store
+            .append_event(
+                Actor::Worker,
+                Some(self.task.id),
+                Some(&self.session),
+                "report",
+                &json!({ "status": "done" }),
+            )
+            .unwrap();
+    }
+
     fn post(&mut self, tool: &str, response: &Value) -> HookReply {
         let input = json!({ "tool_name": tool, "tool_input": {}, "tool_response": response });
         self.hook(HookEvent::PostToolUse, &input)
@@ -1375,7 +1387,7 @@ stop_presence_secs = 0",
         &json!({ "last_assistant_message": "Step 3 done.", "stop_hook_active": true }),
     );
     w.hook(HookEvent::UserPromptSubmit, &json!({ "prompt": "finish" }));
-    w.post("SendMessage", &json!({}));
+    w.reported();
     w.hook(
         HookEvent::Stop,
         &json!({ "last_assistant_message": "Reported to root." }),
@@ -2051,7 +2063,7 @@ fn done_refuses_an_open_ask_then_closes_after_the_response() {
     let (is_error, text) = w.tool(identity.clone(), "done", &json!({}));
     assert!(is_error && text.contains("still open"), "{text}");
     w.post("AskUserQuestion", &json!({ "answers": "Ship" }));
-    w.post("SendMessage", &json!({}));
+    w.reported();
     let mut server = w.server(identity);
     let message = json!({
         "jsonrpc": "2.0", "id": 9, "method": "tools/call",
@@ -2113,7 +2125,7 @@ impl World {
 fn done_closes_a_merged_task_through_in_review_and_merged() {
     let mut w = world("", false);
     w.start();
-    w.post("SendMessage", &json!({}));
+    w.reported();
     w.prs.set("sand", pr(PrState::Merged));
     let (is_error, text) = w.tool(worker_identity(&w), "done", &json!({ "summary": "merged" }));
     assert!(!is_error, "{text}");
@@ -2146,7 +2158,7 @@ fn done_refuses_a_missing_report_or_an_open_pull_request_and_leaves_the_task() {
     let (is_error, text) = w.tool(identity.clone(), "done", &json!({}));
     assert!(is_error && text.contains("report"), "{text}");
     assert_eq!(w.state(), TaskState::Working, "still working");
-    w.post("SendMessage", &json!({}));
+    w.reported();
     w.prs.set("sand", pr(PrState::Open));
     let (is_error, text) = w.tool(identity, "done", &json!({}));
     assert!(is_error && text.contains("still open"), "{text}");
@@ -2176,7 +2188,7 @@ fn done_after_a_pull_request_closed_unmerged_returns_to_working_and_finishes() {
     );
     assert!(!is_error, "{text}");
     assert_eq!(w.state(), TaskState::InReview, "in review");
-    w.post("SendMessage", &json!({}));
+    w.reported();
     w.prs.set("other-branch", pr(PrState::Closed));
     let (is_error, text) = w.tool(identity, "done", &json!({}));
     assert!(!is_error, "{text}");
@@ -2211,7 +2223,7 @@ fn an_enterprise_host_pull_request_is_recorded_and_seen_merged_by_its_url() {
         url,
         "the host is kept"
     );
-    w.post("SendMessage", &json!({}));
+    w.reported();
     w.prs.set(
         "renamed-branch",
         PrInfo {
@@ -2274,7 +2286,7 @@ fn a_new_pull_request_reported_while_in_review_is_recorded_without_a_refusal() {
 fn done_ignores_an_earlier_tasks_merged_pull_request_on_a_reused_branch() {
     let mut w = world("", false);
     w.start();
-    w.post("SendMessage", &json!({}));
+    w.reported();
     w.prs.set(
         "sand",
         PrInfo {
@@ -2310,7 +2322,7 @@ fn done_after_a_later_pull_request_closed_unmerged_does_not_read_as_merged() {
         );
         assert!(!is_error, "{text}");
     }
-    w.post("SendMessage", &json!({}));
+    w.reported();
     w.prs.set("first", pr(PrState::Merged));
     w.prs.set(
         "second",
@@ -2853,7 +2865,7 @@ fn with_leads_enabled_a_spawned_task_is_a_lead_and_without_it_plain() {
 fn a_lead_may_not_finish_while_a_part_is_not_closed() {
     let mut w = world_flagged(LEADS, "", false, "task", CloseMode::Confirm, None);
     w.start();
-    w.post("SendMessage", &json!({}));
+    w.reported();
     let part = w.part("review");
     let identity = worker_identity(&w);
     let (is_error, text) = w.tool(identity.clone(), "done", &json!({ "summary": "built" }));
@@ -2911,7 +2923,7 @@ fn give_close_go(w: &mut World, answer: &str) {
 fn a_lead_closes_only_after_the_users_go_unless_ask_before_close_is_off() {
     let mut w = world_flagged(LEADS, "", false, "task", CloseMode::Confirm, None);
     w.start();
-    w.post("SendMessage", &json!({}));
+    w.reported();
     let identity = worker_identity(&w);
     let (is_error, text) = w.tool(identity.clone(), "done", &json!({ "summary": "built" }));
     assert!(is_error && text.contains("lead-close-unasked"), "{text}");
@@ -2932,7 +2944,7 @@ fn a_lead_closes_only_after_the_users_go_unless_ask_before_close_is_off() {
 
     let mut off = world(&format!("{LEADS}ask_before_close = false\n"), false);
     off.start();
-    off.post("SendMessage", &json!({}));
+    off.reported();
     let identity = worker_identity(&off);
     let (is_error, text) = off.tool(identity, "done", &json!({ "summary": "built" }));
     assert!(
@@ -2942,7 +2954,7 @@ fn a_lead_closes_only_after_the_users_go_unless_ask_before_close_is_off() {
 
     let mut plain = world("", false);
     plain.start();
-    plain.post("SendMessage", &json!({}));
+    plain.reported();
     let identity = worker_identity(&plain);
     let (is_error, text) = plain.tool(identity, "done", &json!({ "summary": "built" }));
     assert!(!is_error, "a plain worker never asks: {text}");
@@ -2952,7 +2964,7 @@ fn a_lead_closes_only_after_the_users_go_unless_ask_before_close_is_off() {
 fn a_clean_lead_closes_without_the_users_go_and_the_digest_says_so() {
     let mut w = world(LEADS, false);
     w.start();
-    w.post("SendMessage", &json!({}));
+    w.reported();
     w.prs.set("sand", pr(PrState::Merged));
     let (is_error, text) = w.tool(worker_identity(&w), "done", &json!({ "summary": "merged" }));
     assert!(!is_error, "a clean lead closes without asking: {text}");
@@ -2982,7 +2994,7 @@ fn a_clean_lead_closes_without_the_users_go_and_the_digest_says_so() {
 fn an_unclean_auto_lead_still_waits_for_the_users_go() {
     let mut w = world(LEADS, false);
     w.start();
-    w.post("SendMessage", &json!({}));
+    w.reported();
     w.prs.set("sand", pr(PrState::Open));
     let identity = worker_identity(&w);
     let (is_error, text) = w.tool(
@@ -3076,17 +3088,17 @@ fn a_task_without_a_pull_request_is_clean_once_its_report_reached_its_parent() {
     let mut w = world(LEADS, false);
     w.start();
     assert!(!clean_unmerged(&w), "no report yet");
-    w.post("SendMessage", &json!({}));
+    w.reported();
     assert!(clean_unmerged(&w), "report sent, no pull request");
 }
 
 #[test]
 fn a_task_without_a_pull_request_stays_unclean_while_something_is_left() {
-    let mut keep = world(LEADS, true);
-    keep.post("SendMessage", &json!({}));
+    let keep = world(LEADS, true);
+    keep.reported();
     assert!(!clean_unmerged(&keep), "keep");
-    let mut kept = world(LEADS, false);
-    kept.post("SendMessage", &json!({}));
+    let kept = world(LEADS, false);
+    kept.reported();
     kept.store
         .append_event(
             Actor::Hook,
@@ -3099,7 +3111,7 @@ fn a_task_without_a_pull_request_stays_unclean_while_something_is_left() {
     assert!(!clean_unmerged(&kept), "close-kept");
     let mut asking = world(LEADS, false);
     asking.start();
-    asking.post("SendMessage", &json!({}));
+    asking.reported();
     asking.pre(
         "AskUserQuestion",
         &ask_input(&["Which engine?", "Another"], "Pick"),
@@ -3107,12 +3119,12 @@ fn a_task_without_a_pull_request_stays_unclean_while_something_is_left() {
     assert!(!clean_unmerged(&asking), "a waiting ask");
     let mut parted = world(LEADS, false);
     parted.start();
-    parted.post("SendMessage", &json!({}));
+    parted.reported();
     let _part = parted.part("review");
     assert!(!clean_unmerged(&parted), "a live part");
     let mut unmerged = world(LEADS, false);
     unmerged.start();
-    unmerged.post("SendMessage", &json!({}));
+    unmerged.reported();
     record_pr(&mut unmerged);
     assert!(!clean_unmerged(&unmerged), "an unmerged pull request");
     assert!(clean_now(&unmerged), "the same pull request merged");
@@ -3122,7 +3134,7 @@ fn a_task_without_a_pull_request_stays_unclean_while_something_is_left() {
 fn a_task_with_a_running_job_is_unclean_whatever_else_holds() {
     let mut w = world(LEADS, false);
     w.start();
-    w.post("SendMessage", &json!({}));
+    w.reported();
     assert!(clean_unmerged(&w), "nothing runs");
     let argv = ["render".to_owned()];
     w.store
@@ -3153,7 +3165,7 @@ fn a_task_with_a_running_job_is_unclean_whatever_else_holds() {
 fn a_task_without_a_pull_request_follows_the_review_rules_too() {
     let mut w = world_flagged(REVIEWS, "", false, "task", CloseMode::AutoWhenClean, None);
     w.start();
-    w.post("SendMessage", &json!({}));
+    w.reported();
     assert!(clean_unmerged(&w), "no review");
     let review = w
         .store
@@ -3310,7 +3322,7 @@ fn an_open_ask_makes_the_go_awaiting_and_a_refused_close_logs_nothing() {
         headwork_core::lifecycle::CloseGo::Awaiting,
         "open ask"
     );
-    w.post("SendMessage", &json!({}));
+    w.reported();
     let (is_error, _) = w.tool(worker_identity(&w), "done", &json!({ "summary": "x" }));
     assert!(is_error, "refused");
     assert!(
@@ -3390,7 +3402,7 @@ fn a_silent_lead_closes_without_the_users_go() {
             && !rules.contains(ASK_BEFORE_CLOSE_HEADING),
         "a silent lead is not told to ask: {rules}"
     );
-    w.post("SendMessage", &json!({}));
+    w.reported();
     let identity = worker_identity(&w);
     let (is_error, text) = w.tool(identity, "done", &json!({ "summary": "built" }));
     assert!(!is_error, "a silent lead closes without asking: {text}");
@@ -3404,7 +3416,7 @@ fn a_silent_lead_closes_without_the_users_go() {
 fn a_leads_own_headwork_close_waits_for_the_users_go() {
     let mut w = world_flagged(LEADS, "", false, "task", CloseMode::Confirm, None);
     w.start();
-    w.post("SendMessage", &json!({}));
+    w.reported();
     let env = Env {
         home: &w.home,
         config: &w.config,
@@ -5034,7 +5046,7 @@ fn kind_silent_still_means_a_silent_close() {
 fn a_silent_flag_on_an_ordinary_kind_closes_without_the_users_go() {
     let mut w = world_flagged(LEADS, "", false, "task", CloseMode::Silent, None);
     w.start();
-    w.post("SendMessage", &json!({}));
+    w.reported();
     let identity = worker_identity(&w);
     let (is_error, text) = w.tool(identity, "done", &json!({ "summary": "built" }));
     assert!(!is_error, "a silent lead closes without asking: {text}");
@@ -5098,7 +5110,7 @@ fn done_with_a_planned_review_whose_flow_is_broken_goes_on_without_a_review() {
     let flows = w.home.root().join("flows");
     std::fs::create_dir_all(&flows).unwrap();
     std::fs::write(flows.join("code.toml"), "not a flow = [").unwrap();
-    w.post("SendMessage", &json!({}));
+    w.reported();
     let (is_error, text) = w.tool(worker_identity(&w), "done", &json!({ "summary": "built" }));
     assert!(!is_error, "no user answer is needed: {text}");
     assert_eq!(w.store.task(w.task.id).unwrap().review_plan, None);
@@ -5243,7 +5255,7 @@ fn a_planned_review_is_ignored_while_reviews_are_disabled() {
         Some(Level::Light),
     );
     w.start();
-    w.post("SendMessage", &json!({}));
+    w.reported();
     let (is_error, text) = w.tool(worker_identity(&w), "done", &json!({ "summary": "built" }));
     assert!(!is_error, "{text}");
     assert!(w.store.open_review(w.task.id).unwrap().is_none());
@@ -6383,7 +6395,7 @@ fn done_climbs_the_own_ladder_in_process_and_ends_a_claude_that_stays() {
     w.store
         .session_launched(&w.session, launcher.id(), claude.id(), "job")
         .unwrap();
-    w.post("SendMessage", &json!({}));
+    w.reported();
     let surface = w
         .store
         .session_of(w.task.id)
@@ -6903,7 +6915,7 @@ fn video_world(exit: i32) -> World {
 
 fn done_with_scenes(w: &mut World, args: &Value) -> (bool, String) {
     w.start();
-    w.post("SendMessage", &json!({}));
+    w.reported();
     let identity = worker_identity(w);
     w.tool(identity, "done", args)
 }

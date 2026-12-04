@@ -1409,7 +1409,6 @@ fn stop_table() {
         task: Some(TaskState::Working),
         blocked_in_row: 0,
         asked: false,
-        messaged: false,
         reported: false,
         keep: false,
         running_job: false,
@@ -1464,14 +1463,6 @@ fn stop_table() {
         ),
         (
             StopFacts {
-                messaged: true,
-                ..base
-            },
-            None,
-            "reported",
-        ),
-        (
-            StopFacts {
                 reported: true,
                 ..base
             },
@@ -1489,7 +1480,6 @@ fn stop_table() {
         ),
         (
             StopFacts {
-                messaged: true,
                 last_message: Some("Shall I merge it?"),
                 ..base
             },
@@ -1536,7 +1526,6 @@ fn stop_while_waiting_on_background_work() {
         task: Some(TaskState::Working),
         blocked_in_row: 0,
         asked: false,
-        messaged: false,
         reported: false,
         keep: false,
         running_job: false,
@@ -1576,7 +1565,6 @@ fn stop_while_a_job_runs() {
         task: Some(TaskState::Working),
         blocked_in_row: 0,
         asked: false,
-        messaged: false,
         reported: false,
         keep: false,
         running_job: true,
@@ -1616,7 +1604,6 @@ fn stop_while_waiting_unwatched() {
         task: Some(TaskState::InReview),
         blocked_in_row: 0,
         asked: false,
-        messaged: false,
         reported: false,
         keep: false,
         running_job: false,
@@ -1779,7 +1766,6 @@ fn stop_while_waiting_unwatched() {
         ),
         (
             StopFacts {
-                messaged: true,
                 reported: true,
                 waiting_background: true,
                 waiting_part: true,
@@ -1801,7 +1787,6 @@ fn the_unwatched_stop_names_the_exact_command() {
         task: Some(TaskState::InReview),
         blocked_in_row: 0,
         asked: false,
-        messaged: false,
         reported: false,
         keep: false,
         running_job: false,
@@ -2088,7 +2073,6 @@ fn a_lead_waiting_on_a_live_part_may_stop() {
         task: Some(TaskState::Working),
         blocked_in_row: 0,
         asked: false,
-        messaged: false,
         reported: false,
         keep: false,
         running_job: false,
@@ -2182,7 +2166,6 @@ fn a_lead_with_an_unstarted_review_may_not_stop() {
         task: Some(TaskState::Working),
         blocked_in_row: 0,
         asked: false,
-        messaged: true,
         reported: true,
         keep: false,
         running_job: false,
@@ -2226,8 +2209,7 @@ fn a_reviewer_lead_with_work_left_may_not_stop_unless_it_asks() {
         task: Some(TaskState::Working),
         blocked_in_row: 0,
         asked: false,
-        messaged: true,
-        reported: false,
+        reported: true,
         keep: false,
         running_job: false,
         waiting_background: false,

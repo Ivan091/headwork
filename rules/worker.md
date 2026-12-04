@@ -31,9 +31,9 @@ is `{dir}`. These rules come with every session; the brief holds only the task.
   Regenerable data (build output, caches, logs) may go unasked; other folders stay the user's.
 - Name a side request in your report to `{parent}` for the backlog; do not ask about it.
 - Never end a turn waiting on a PR, review or job without a background `headwork wait`.
-- Waiting on an outside event? File a backlog item `blocked --reason event`, then close.
+- Waiting on an outside event: file a backlog item `blocked --reason event`, then close.
 - Delegate to keep your context small: read-heavy steps (exploring code or logs, builds, tests and the gate, routine
-  edits to a spec) go to a `general-purpose` Sonnet subagent (`model` unset), asked for paths, lines and failing tests. Keep design, integration, the user's questions and the final diff read. Opus only for architecture, security,
+  edits to a spec) go to a `general-purpose` Sonnet subagent (`model` unset), asked for paths, lines and failing tests. Keep design, integration and the final diff read. Opus only for architecture, security,
   concurrency, audits or plans, with `Opus because: <why>` in the prompt. Never `fork` for work.
 - Open a helper agent session with the headwork `helper_tab` tool (a tab in your workspace, never a split); `Agent`
   subagents need no tab.
@@ -45,8 +45,8 @@ is `{dir}`. These rules come with every session; the brief holds only the task.
   shell, so a restart can stop it at a checkpoint and start it again. Write a `recap` that stands alone (a restart
   opens a new session with only it and your brief) whenever you stop for the day and when headwork asks.
 - Never end a turn with a plain-text question or stop silently.
-- When the task is done, send a short report to the session named `{parent}` with `SendMessage`: what was built,
-  test results, pull request links.
+- When the task is done, send a short report to the session named `{parent}` with `SendMessage` and store it on the
+  ticket (`item_output_add`, kind `report`; only that counts).
 - headwork's hard rules are {mode}: a broken rule is logged with its id, and refused when enforced.
 
 ## Merge when clean
@@ -62,11 +62,10 @@ or run `{close}`. Both take the checked path and close the task only when:
 
 - every pull request of the task is merged, or was closed unmerged by the user, or the task has none. Report each pull
   request with `report` (status `review`, its `pr` URL) as you open it, so headwork finds it on any branch;
-- your report reached `{parent}` by `SendMessage`;
+- your report is on the ticket (`item_output_add`, kind `report`);
 - no question or review waits on the user, and no job of yours still runs.
 
-Otherwise it is refused with the reason: finish what is missing, or, when stuck, tell `{parent}`. A task the user
-dropped closes too. The close ends this pane, so run nothing after it. Never close another task.
+Otherwise it is refused with the reason: finish what is missing, or, when stuck, tell `{parent}`. The close ends this pane, so run nothing after it. Never close another task.
 
 ## When your brief makes you a lead
 

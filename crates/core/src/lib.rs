@@ -14,6 +14,7 @@ pub mod gate;
 pub mod graph;
 pub mod guard;
 pub mod kanban;
+pub mod ladder;
 pub mod layout;
 pub mod lead;
 pub mod leftover;

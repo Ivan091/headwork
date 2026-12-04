@@ -1958,7 +1958,6 @@ fn stop(store: &Store, call: &Call<'_>) -> Result<HookReply> {
         task: call.task.map(|task| task.state),
         blocked_in_row: turn.stops_denied,
         asked: turn.asked,
-        messaged: turn.messaged,
         reported: turn.reported,
         keep: call.task.is_some_and(|task| task.keep),
         running_job: match call.task {
