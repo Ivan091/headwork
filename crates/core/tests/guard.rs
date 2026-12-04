@@ -2612,6 +2612,99 @@ fn a_worker_or_an_explorer_never_writes_the_backlog_through_the_cli() {
 }
 
 #[test]
+fn a_worker_runs_no_headwork_dash_over_the_users_home() {
+    let denied = Some(RuleId::WorkerDashWrite);
+    let table: &[(&str, Option<RuleId>)] = &[
+        ("headwork dash --tailnet pc.tail1234.ts.net", denied),
+        (
+            "headwork dash --port 8799 --tailnet=pc.tail1234.ts.net",
+            denied,
+        ),
+        ("headwork dash --open", denied),
+        ("headwork dash --port 8799 --rotate-token", denied),
+        ("headwork dash --port 8799 --keep-token --takeover", denied),
+        ("headwork dash", denied),
+        ("headwork dash --port 8740", denied),
+        ("headwork dash --port=08740", denied),
+        ("headwork dash --port abc", denied),
+        ("headwork dash --port", denied),
+        ("headwork dash --port \"$P\"", denied),
+        ("headwork dash --port 8799", denied),
+        ("headwork dash --port 8741", denied),
+        ("headwork dash --open -h", denied),
+        ("headwork dash --port 8799 --rotate-token -h", denied),
+        ("cargo run -p headwork -- dash --port=8799", denied),
+        ("cargo r -p headwork -- dash --open", denied),
+        ("cargo run -- dash --rotate-token", denied),
+        ("cargo run --release -- dash", denied),
+        ("$HEADWORK_EXE dash --rotate-token", denied),
+        ("HEADWORK_HOME=~/.headwork headwork dash --open", denied),
+        ("HEADWORK_HOME=$HOME/.headwork/ headwork dash", denied),
+        (
+            "HEADWORK_HOME=$HEADWORK_HOME headwork dash --rotate-token",
+            denied,
+        ),
+        ("HEADWORK_HOME= headwork dash", denied),
+        (
+            "MY_HEADWORK_HOME=/tmp/x headwork dash --rotate-token",
+            denied,
+        ),
+        ("HEADWORK_HOME=~/.headwork/. headwork dash", denied),
+        ("HEADWORK_HOME=/tmp/x/.. headwork dash", denied),
+        ("cargo -q run -- dash --open", denied),
+        ("headwork dash --help", None),
+        ("headwork dash -h", None),
+        ("HEADWORK_HOME=/tmp/preview headwork dash --port 8799", None),
+        (
+            "HEADWORK_HOME=\"$TMP/h\" headwork dash --open --port 8799",
+            None,
+        ),
+        (
+            "env HEADWORK_HOME=/tmp/p cargo run -p headwork -- dash --rotate-token",
+            None,
+        ),
+        ("cargo run -p other -- dash --open", None),
+        ("headwork board", None),
+    ];
+    let explorer = Scope {
+        explorer: true,
+        ..worker("sand")
+    };
+    for scope in [worker("sand"), explorer] {
+        for (command, expected) in table {
+            let rule = match check_tool(&scope, &bash(command)) {
+                Decision::Allow => None,
+                Decision::Deny(verdict) => Some(verdict.rule),
+            };
+            assert_eq!(rule, *expected, "{command}");
+        }
+    }
+    let powershell: &[(&str, Option<RuleId>)] = &[
+        ("headwork dash --tailnet pc.tail1234.ts.net", denied),
+        ("headwork dash --rotate-token", denied),
+        ("& headwork.exe dash --open", denied),
+        (
+            r"$env:HEADWORK_HOME = 'C:\tmp\preview'; headwork dash --port 8799",
+            None,
+        ),
+        ("headwork dash --help", None),
+        ("Get-ChildItem .", None),
+    ];
+    for (command, expected) in powershell {
+        let rule = match check_tool(&worker("sand"), &ToolCall::PowerShell { command }) {
+            Decision::Allow => None,
+            Decision::Deny(verdict) => Some(verdict.rule),
+        };
+        assert_eq!(rule, *expected, "PowerShell: {command}");
+    }
+    assert_eq!(
+        check_tool(&orchestrator(), &bash("headwork dash --rotate-token")),
+        Decision::Allow,
+        "the orchestrator's CLI is its own"
+    );
+}
+
+#[test]
 fn a_worker_or_an_explorer_never_uses_the_dashboards_write_api_or_reads_its_token() {
     let denied = Some(RuleId::WorkerDashWrite);
     let table: &[(&str, Option<RuleId>)] = &[
@@ -2800,7 +2893,7 @@ fn the_dashboards_reads_and_plain_mentions_of_its_names_stay_open_to_a_worker() 
         "rg -n x-headwork-token crates",
         "rg -n \"X-Headwork-Token\" crates/headwork",
         "echo dash-token",
-        "headwork dash --port 8740",
+        "HEADWORK_HOME=/tmp/preview headwork dash --port 8799",
     ];
     let explorer = Scope {
         explorer: true,

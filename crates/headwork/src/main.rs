@@ -393,8 +393,9 @@ enum Command {
         #[command(subcommand)]
         action: ConfigAction,
     },
-    /// Serve the agent graph as a web page on loopback until stopped; backlog writes need the page's per-run token
-    /// (docs/dashboard.md, section 8a). With --tailnet, print the running page's address for the phone instead.
+    /// Serve the agent graph as a web page on loopback until stopped; backlog writes need the page's token, which is kept
+    /// across runs (docs/dashboard.md, section 8a). With --tailnet, print the running page's address for the phone instead;
+    /// with --rotate-token, replace the token.
     Dash {
         /// The port to listen on.
         #[arg(long, default_value_t = headwork::ops::dash::DEFAULT_PORT)]
@@ -409,7 +410,8 @@ enum Command {
         /// Keep trying to take the port from the server this one replaces after an update.
         #[arg(long, hide = true)]
         takeover: bool,
-        /// Use the token saved for this port (set by headwork only for the server that replaces one after an update).
+        /// Accepted and ignored: every server now takes the token saved for its port; older servers still pass it to the
+        /// replacement they start after an update.
         #[arg(long, hide = true)]
         keep_token: bool,
         /// Print the page's address on this tailnet name (`<machine>.<tailnet>.ts.net`, where `tailscale serve` forwards to
@@ -417,6 +419,11 @@ enum Command {
         /// nothing, so it does not go with --bind, --open, --takeover or --keep-token (docs/dashboard.md, section 8b).
         #[arg(long, value_name = "NAME", conflicts_with_all = ["bind", "open", "takeover", "keep_token"])]
         tailnet: Option<String>,
+        /// Replace the token saved for this port with a fresh one and wait for the running server, if any, to take it: every
+        /// page and phone link opened with the old token turns read only. Starts and opens nothing and prints no token; open
+        /// the page again with --open or --tailnet (docs/dashboard.md, section 8a).
+        #[arg(long, conflicts_with_all = ["bind", "open", "takeover", "keep_token", "tailnet"])]
+        rotate_token: bool,
     },
     /// Machine-wide CPU and GPU gates: run a heavy command holding a slot, or list the slots
     /// (`docs/decisions/2026-11-26-gates-in-headwork.md`).
@@ -1531,13 +1538,17 @@ fn run(cli: Cli, out: &mut impl Write) -> Result<ExitCode> {
             bind,
             open,
             takeover,
-            keep_token,
+            keep_token: _,
             tailnet,
+            rotate_token,
         } => {
             if let Some(name) = tailnet {
                 return dash_tailnet_command(port, &name, out);
             }
-            return dash_command(port, bind, open, takeover, keep_token, out);
+            if rotate_token {
+                return dash_rotate_command(port, out);
+            }
+            return dash_command(port, bind, open, takeover, out);
         }
         Command::Flow {
             action: FlowAction::Check { name, json },
@@ -2193,15 +2204,48 @@ fn dash_tailnet_command(port: u16, name: &str, out: &mut impl Write) -> Result<E
     Ok(ExitCode::SUCCESS)
 }
 
+fn dash_rotate_command(port: u16, out: &mut impl Write) -> Result<ExitCode> {
+    use headwork::ops::dash_write::{rotate_token, token_accepted, token_file};
+    let home = Home::locate()?;
+    let token = rotate_token(home.root(), port)?;
+    let file = token_file(home.root(), port);
+    if !headwork::ops::dash::is_serving(port) {
+        writeln!(
+            out,
+            "rotated the token in {}; no server runs on port {port}, the next `headwork dash` takes it",
+            file.display()
+        )?;
+        return Ok(ExitCode::SUCCESS);
+    }
+    let deadline = std::time::Instant::now() + headwork::ops::dash::TOKEN_POLL * 4;
+    while !token_accepted(port, &token) {
+        if std::time::Instant::now() >= deadline {
+            bail!(
+                "rotated the token in {}, but the server on port {port} has not taken it yet (a build from before tokens \
+                 were kept, or it is busy): stop that server and start `headwork dash` again",
+                file.display()
+            );
+        }
+        std::thread::sleep(std::time::Duration::from_millis(250));
+    }
+    writeln!(
+        out,
+        "rotated the token: the server on port {port} took it, pages and phone links with the old one are read only now; \
+         open the page again with `headwork dash --open` or `headwork dash --tailnet <name>`"
+    )?;
+    Ok(ExitCode::SUCCESS)
+}
+
 fn dash_command(
     port: u16,
     bind: std::net::IpAddr,
     open: bool,
     takeover: bool,
-    keep_token: bool,
     out: &mut impl Write,
 ) -> Result<ExitCode> {
-    use headwork::ops::dash_write::{Writes, open_target, saved_token, starting_token};
+    use headwork::ops::dash_write::{
+        Saved, Writes, open_target, read_saved, starting_token, token_file,
+    };
     let home = Home::locate()?;
     home.open_store()?;
     if open && headwork::ops::dash::is_serving(port) {
@@ -2210,16 +2254,22 @@ fn dash_command(
         writeln!(out, "{}", target.message(port))?;
         return Ok(ExitCode::SUCCESS);
     }
+    let saved = match read_saved(home.root(), port) {
+        Ok(Saved::Holds(token)) => Some(token),
+        Ok(Saved::Missing | Saved::Garbled) => None,
+        Err(error) => bail!(
+            "cannot read {} ({error}), so the server would start on a token no page holds: try again in a moment (a \
+             scanner may hold the file)",
+            token_file(home.root(), port).display()
+        ),
+    };
     let options = headwork::ops::dash::DashOptions {
         bind,
         port,
         db: home.store_path(),
         takeover,
         open,
-        writes: Writes::new(
-            starting_token(saved_token(home.root(), port), keep_token),
-            home.root().to_path_buf(),
-        ),
+        writes: Writes::new(starting_token(saved), home.root().to_path_buf()),
     };
     headwork::ops::dash::serve(&options, out)?;
     Ok(ExitCode::SUCCESS)

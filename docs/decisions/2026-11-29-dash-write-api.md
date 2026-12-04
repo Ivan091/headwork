@@ -13,7 +13,8 @@ proposal left open:
   store it would log to may be the thing that failed.
 - **Token source.** 32 bytes from two version-4 UUIDs (`uuid` already uses the system's random source), 244 random bits,
   rather than a new dependency. Compared in constant time once it parses as 64 hex digits.
-- **Token hand-over: the server opens its own page; a file per port, not the environment.** Each server makes its token,
+- **Token hand-over: the server opens its own page; a file per port, not the environment.** (Superseded in part by
+  `2026-12-04-dashboard-token-persists.md`: a server now takes the saved token, and `--keep-token` is ignored.) Each server makes its token,
   binds the port, saves the token in `<home>/dash-token-<port>`, and only then, with `--open`, opens its page with that
   token, so no page races a server still starting and no stale file from an earlier run is opened. `ops::dash::ensure`
   makes and saves nothing; it starts `headwork dash --port <port>` (plus `--open` when `[dash] open`). The hidden

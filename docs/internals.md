@@ -225,9 +225,11 @@ fcose (`dash/vendor/`, versions and checksums in `dash/VENDOR.md`) are built int
 grows), and the page's timeline: live, a slider over the log, play at 1x to 1000x, pulses on new talk, and "replay
 this task". D4 adds tokens (`Facts::spend`, `Store::spend_of`) for "size by cost" and the panel, item and epic nodes with their `depends`, `part-of` and `tracks` edges (`docs/dashboard.md`, section 4a), and badges: open tick
 findings on a task, open asks on the user, review findings on a review and its flow nodes. The header view `backlog` is the Backlog tab (`/api/backlog?status=backlog`, `dash/backlog.js`; `docs/dashboard.md`, section 7d; polled every 30 s). The backlog writes (`ops/dash_write.rs`, `docs/dashboard.md`, section 8a) are the only `POST`s: the router names them
-(`Route::Write`), `Writes::answer_held` admits each by its origin, fetch site, JSON type and the per-run token (`dash/token.js`
-keeps it in the tab's `sessionStorage`; the server saves its own token in `<home>/dash-token-<port>`, one file per port, and
-opens its page itself after binding), then takes the write lock with `try_lock` (503 at once while another write holds
+(`Route::Write`), `Writes::answer_held` admits each by its origin, fetch site, JSON type and the token (`dash/token.js`
+keeps it in the tab's `sessionStorage`; the server starts with the token saved in `<home>/dash-token-<port>`, one file per
+port, makes and saves one only when none is saved, and refuses to start when the file is present but unreadable; after
+binding it follows that file at once and every 2 s (`Writes::follow_saved`: a token saved there is adopted, a missing or
+garbled file written again, an unreadable one left alone; notes in `<home>/dash-<port>.log`) and opens its page itself), then takes the write lock with `try_lock` (503 at once while another write holds
 it), opens the store writable for the call and runs the `ops::backlog` function as the user, logging `dash-write`. The
 answer comes back as a `HeldAnswer` holding the lock guard, whose `respond` sends the response before it releases the
 lock, so an update's restart (a blocking hold) never cuts it. Retry runs `ops::resume_backlog::retry`, admitted by the

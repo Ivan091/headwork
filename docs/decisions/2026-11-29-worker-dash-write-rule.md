@@ -1,5 +1,7 @@
 # worker-dash-write: what the rule reads
 
+Extended by `2026-12-04-dashboard-token-persists.md`: the rule also refuses a worker's `headwork dash` over the user's home.
+
 - The rule refuses a worker's or explorer's Bash command line that holds a path whose last segment is `dash-token-` and a
   port, glob or variable (redirects and substitutions included, since it reads the raw line), and a command that names a
   write route of a loopback URL or sets the `X-Headwork-Token` header. Search patterns and prose (`rg dash-token-`, a

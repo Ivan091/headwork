@@ -6,7 +6,7 @@
 //! into a [`Route`] (the method, the path and query); [`answer`] reads the
 //! store through a read-only connection and makes the response. The page and its vendored scripts are built in. The
 //! only writes are the backlog's `POST` routes of [`super::dash_write`], each admitted by its origin, fetch site, JSON
-//! type and the per-run token.
+//! type and the dashboard's token, kept across runs.
 
 use std::fmt::Write as _;
 use std::io::Write;
@@ -44,6 +44,8 @@ const STREAM_POLL: std::time::Duration = std::time::Duration::from_secs(1);
 const STREAM_PINGS_EVERY: u32 = 15;
 /// How often the server looks at the installed program.
 const BUILD_POLL: std::time::Duration = std::time::Duration::from_secs(5);
+/// How often the server looks at its token file, for a rotation or a lost file.
+pub const TOKEN_POLL: std::time::Duration = std::time::Duration::from_secs(2);
 /// How long a replacement server keeps trying to take the port from the one it replaces.
 const TAKEOVER_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
 /// How long a replacement server waits between tries.
@@ -287,9 +289,9 @@ pub fn open_in_browser(url: &str) {
 /// Starts the dashboard by default.
 ///
 /// When `[dash]` is `enabled` and nothing listens on `port`, starts a detached `headwork dash` ([`ensure_args`]) that
-/// outlives the caller; the server makes its own token and, with `open`, opens its page once it has bound the port and
-/// saved the token, so no page waits on a server that is not there yet. A page already served is left alone. Returns
-/// whether a server was started; a failure to start only means the user runs `headwork dash` by hand.
+/// outlives the caller; the server takes the token saved for the port (or makes one) and, with `open`, opens its page
+/// once it has bound the port and saved the token, so no page waits on a server that is not there yet. A page already
+/// served is left alone. Returns whether a server was started; a failure to start only means the user runs `headwork dash` by hand.
 #[must_use]
 pub fn ensure(
     config: &headwork_core::config::DashConfig,
@@ -307,13 +309,12 @@ pub fn ensure(
     headwork_adapters::proc::spawn_detached(&mut command).is_ok()
 }
 
-/// The arguments of the server [`ensure`] starts: its port, `--open` when `[dash] open` is set, never `--keep-token`.
+/// The arguments of the server [`ensure`] starts: its port, and `--open` when `[dash] open` is set.
 #[must_use]
 pub fn ensure_args(config: &headwork_core::config::DashConfig) -> Vec<String> {
     server_args(
         config.port,
         ServerStart {
-            keep_token: false,
             takeover: false,
             open: config.open,
         },
@@ -323,9 +324,6 @@ pub fn ensure_args(config: &headwork_core::config::DashConfig) -> Vec<String> {
 /// How headwork starts a `headwork dash` of its own.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ServerStart {
-    /// Use the token saved for the port: only for the server that replaces one an update outdated, when the old server
-    /// saved its token.
-    pub keep_token: bool,
     /// Keep trying to take the port from the server this one replaces.
     pub takeover: bool,
     /// Open the page once the server listens.
@@ -336,11 +334,7 @@ pub struct ServerStart {
 #[must_use]
 pub fn server_args(port: u16, start: ServerStart) -> Vec<String> {
     let mut args = vec!["dash".to_owned(), "--port".to_owned(), port.to_string()];
-    for (on, flag) in [
-        (start.keep_token, "--keep-token"),
-        (start.takeover, "--takeover"),
-        (start.open, "--open"),
-    ] {
+    for (on, flag) in [(start.takeover, "--takeover"), (start.open, "--open")] {
         if on {
             args.push(flag.to_owned());
         }
@@ -1122,13 +1116,7 @@ fn build_stamp(installed: Option<&Path>) -> Option<Stamp> {
     installed.and_then(|path| Stamp::of(path).ok())
 }
 
-fn watch_build(
-    installed: PathBuf,
-    started: Option<Stamp>,
-    port: u16,
-    writes: Arc<Writes>,
-    token_saved: bool,
-) {
+fn watch_build(installed: PathBuf, started: Option<Stamp>, port: u16, writes: Arc<Writes>) {
     std::thread::spawn(move || {
         loop {
             std::thread::sleep(BUILD_POLL);
@@ -1140,7 +1128,6 @@ fn watch_build(
                 .args(server_args(
                     port,
                     ServerStart {
-                        keep_token: token_saved,
                         takeover: true,
                         open: false,
                     },
@@ -1153,6 +1140,49 @@ fn watch_build(
             );
         }
     });
+}
+
+/// Keeps the server on the token saved for `port`: adopts a rotated one and saves its own again when the file is lost
+/// ([`Writes::follow_saved`]). Each adoption and restore, the first failure of a run of failures and the recovery from it
+/// go to the dashboard's log ([`dash_write::log_note`]), since a server headwork starts has no console; a failure is
+/// retried at the next poll. `failing` says whether the follow at startup failed, so that failure is not noted twice.
+fn watch_token(port: u16, writes: Arc<Writes>, mut failing: bool) {
+    std::thread::spawn(move || {
+        loop {
+            std::thread::sleep(TOKEN_POLL);
+            let followed = writes.follow_saved(port);
+            if let Some(note) = token_note(port, &followed, failing) {
+                dash_write::log_note(writes.home(), port, &note);
+            }
+            failing = followed.is_err();
+        }
+    });
+}
+
+/// The line the token watcher writes for one poll's outcome, when it is worth one: never the token itself.
+#[must_use]
+pub fn token_note(
+    port: u16,
+    followed: &Result<dash_write::Followed>,
+    failing: bool,
+) -> Option<String> {
+    use dash_write::Followed;
+    match followed {
+        Ok(Followed::Adopted) => Some(format!(
+            "headwork dash: port {port} took the rotated token from its file; pages with the old one are read only"
+        )),
+        Ok(Followed::Restored) => Some(format!(
+            "headwork dash: port {port}'s token file was missing or held no token; saved the token again"
+        )),
+        Ok(Followed::Same) if failing => Some(format!(
+            "headwork dash: port {port}'s token file can be followed again"
+        )),
+        Err(error) if !failing => Some(format!(
+            "headwork dash: cannot follow port {port}'s token file, retrying every {}s: {error:#}",
+            TOKEN_POLL.as_secs()
+        )),
+        Ok(Followed::Same | Followed::NoHome) | Err(_) => None,
+    }
 }
 
 /// Where and how `dash` listens.
@@ -1168,7 +1198,7 @@ pub struct DashOptions {
     pub takeover: bool,
     /// Whether to open the page, with this server's token, once the port is bound and the token saved.
     pub open: bool,
-    /// The per-run token and the home folder the writes open.
+    /// The token and the home folder the writes open.
     pub writes: Writes,
 }
 
@@ -1188,12 +1218,14 @@ fn bind(address: SocketAddr, takeover: bool) -> Result<tiny_http::Server> {
 /// The page's address, the token in its fragment.
 #[must_use]
 pub fn url(options: &DashOptions) -> String {
-    dash_write::page_url(options.port, options.writes.token())
+    dash_write::page_url(options.port, &options.writes.token())
 }
 
 /// Serves the page until the process ends, writing its address to `out` first.
 ///
-/// It binds the port, saves its token for `headwork dash --open`, then, with `open`, opens its page with its own token
+/// It binds the port, follows the token file for `headwork dash --open`, `--tailnet` and the next start (adopting a token
+/// saved there since the caller read it, saving its own when none is), keeps following that file
+/// ([`Writes::follow_saved`](dash_write::Writes::follow_saved), every [`TOKEN_POLL`]), then, with `open`, opens its page with its own token
 /// (writable even when the save failed, since this server holds the token).
 ///
 /// # Errors
@@ -1216,16 +1248,11 @@ pub fn serve(options: &DashOptions, out: &mut impl Write) -> Result<()> {
     let installed = running.as_deref().and_then(installed_beside);
     let started = build_stamp(installed.as_deref());
     let build = started.map_or_else(|| "unknown".to_owned(), |stamp| stamp.to_string());
-    let saved = dash_write::save_token(options.writes.home(), options.port, options.writes.token());
     let writes = Arc::new(options.writes.clone());
+    let saved = writes.follow_saved(options.port);
+    watch_token(options.port, Arc::clone(&writes), saved.is_err());
     if let Some(installed) = installed {
-        watch_build(
-            installed,
-            started,
-            options.port,
-            Arc::clone(&writes),
-            saved.is_ok(),
-        );
+        watch_build(installed, started, options.port, Arc::clone(&writes));
     }
     let mut line = String::new();
     let _ = write!(
@@ -1233,11 +1260,15 @@ pub fn serve(options: &DashOptions, out: &mut impl Write) -> Result<()> {
         "headwork dash: {} (backlog writes need this address's token; Ctrl+C stops it)",
         url(options)
     );
-    if let Err(error) = saved {
-        let _ = write!(
-            line,
-            "\nthe token was not saved for `headwork dash --open`: {error:#}"
+    if let Err(error) = &saved {
+        let note = format!(
+            "headwork dash: cannot follow port {}'s token file, so `headwork dash --open` and `--tailnet` may not find this \
+             server's token; retrying every {}s: {error:#}",
+            options.port,
+            TOKEN_POLL.as_secs()
         );
+        dash_write::log_note(options.writes.home(), options.port, &note);
+        let _ = write!(line, "\n{note}");
     }
     writeln!(out, "{line}")?;
     out.flush()?;
@@ -1507,19 +1538,61 @@ mod tests {
     use crate::ops::slashed;
 
     #[test]
+    fn the_token_watcher_notes_adoptions_restores_and_the_first_failure_but_never_the_token() {
+        use crate::ops::dash_write::Followed;
+        let failure: Result<Followed> = Err(anyhow!("access denied"));
+        assert!(
+            token_note(8740, &Ok(Followed::Same), false).is_none(),
+            "quiet when nothing changed"
+        );
+        assert!(
+            token_note(8740, &Ok(Followed::NoHome), false).is_none(),
+            "quiet without a home"
+        );
+        assert!(
+            token_note(8740, &Ok(Followed::Adopted), false)
+                .unwrap()
+                .contains("rotated"),
+            "adopted"
+        );
+        assert!(
+            token_note(8740, &Ok(Followed::Restored), true)
+                .unwrap()
+                .contains("saved the token again"),
+            "restored"
+        );
+        assert!(
+            token_note(8740, &failure, false)
+                .unwrap()
+                .contains("access denied"),
+            "the first failure"
+        );
+        assert!(
+            token_note(8740, &failure, true).is_none(),
+            "not every repeat"
+        );
+        assert!(
+            token_note(8740, &Ok(Followed::Same), true)
+                .unwrap()
+                .contains("again"),
+            "the recovery"
+        );
+        assert!(
+            token_note(8740, &Ok(Followed::NoHome), true).is_none(),
+            "a vanished home is no recovery"
+        );
+    }
+
+    #[test]
     fn the_server_args_carry_the_port_and_only_the_flags_asked_for() {
         let replaced = server_args(
             8740,
             ServerStart {
-                keep_token: true,
                 takeover: true,
                 open: false,
             },
         );
-        assert_eq!(
-            replaced,
-            ["dash", "--port", "8740", "--keep-token", "--takeover"]
-        );
+        assert_eq!(replaced, ["dash", "--port", "8740", "--takeover"]);
         assert_eq!(
             server_args(8740, ServerStart::default()),
             ["dash", "--port", "8740"]
@@ -1535,7 +1608,7 @@ mod tests {
     }
 
     #[test]
-    fn ensure_starts_a_server_that_opens_its_own_page_and_never_keeps_a_token() {
+    fn ensure_starts_a_server_that_opens_its_own_page_and_never_takes_over() {
         for open in [false, true] {
             let config = headwork_core::config::DashConfig {
                 enabled: true,

@@ -1,5 +1,8 @@
 # 2026-12-04: the phone reaches the dashboard through `tailscale serve`, admitted by Tailscale's login header
 
+Superseded in part by `2026-12-04-dashboard-token-persists.md`: the token is kept across server runs, so "the token stays
+per run" below no longer holds.
+
 Backlog #432 (epic #223, grill decision 2): the dashboard also answers on the Tailscale address, token as now, so every
 action works from the phone. Choices the grill left open:
 

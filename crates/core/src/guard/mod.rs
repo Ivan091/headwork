@@ -473,7 +473,11 @@ fn check_bash(scope: &Scope, role: Role, line: &str, background: bool) -> Decisi
         .iter()
         .any(|mark| line.contains(mark));
     if role == Role::Worker
-        && let Some(decision) = dash_write::check_token_file(line)
+        && let Some(decision) = dash_write::check_token_file(line).or_else(|| {
+            commands(line)
+                .iter()
+                .find_map(|command| dash_write::check_dash_cli(command, line))
+        })
     {
         return decision;
     }
@@ -793,14 +797,17 @@ fn plain_update(args: &[String]) -> bool {
 }
 
 /// The arguments a command passes to the headwork CLI: those of `headwork` or `headworkw` under any path or extension, or
-/// of `$HEADWORK_EXE` (the launcher's own program, quoted or not, with or without braces), or those
-/// after `--` of `cargo run -p headwork`. `None` for anything else.
+/// of `$HEADWORK_EXE` (the launcher's own program, quoted or not, with or without braces), or those after `--` of
+/// `cargo run` (or its alias `cargo r`) that names the package or binary `headwork`, or names none (in the headwork
+/// workspace that runs the one binary, headwork). `None` for anything else, `cargo run -p other` included.
 fn headwork_args(command: &SimpleCommand) -> Option<&[String]> {
     match command.program_name().as_str() {
         "headwork" | "headworkw" | "$headwork_exe" | "${headwork_exe}" => Some(command.args()),
         "cargo" => {
             let args = command.args();
-            let run = args.iter().find(|arg| !arg.starts_with('+'))?;
+            let run = args
+                .iter()
+                .find(|arg| !arg.starts_with('+') && !arg.starts_with('-'))?;
             let split = args.iter().position(|arg| arg == "--")?;
             let (before, after) = args.split_at(split);
             let named = before.windows(2).any(|pair| {
@@ -812,7 +819,14 @@ fn headwork_args(command: &SimpleCommand) -> Option<&[String]> {
                     "-pheadwork" | "--package=headwork" | "--bin=headwork"
                 )
             });
-            (run == "run" && named).then(|| after.get(1..).unwrap_or_default())
+            let unnamed = !before.iter().any(|arg| {
+                matches!(arg.as_str(), "-p" | "--package" | "--bin")
+                    || ["-p", "--package=", "--bin="]
+                        .iter()
+                        .any(|flag| arg.starts_with(flag))
+            });
+            (matches!(run.as_str(), "run" | "r") && (named || unnamed))
+                .then(|| after.get(1..).unwrap_or_default())
         }
         _ => None,
     }
