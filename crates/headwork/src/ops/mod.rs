@@ -43,6 +43,7 @@ pub mod pr_items;
 pub mod prs;
 pub mod reap;
 pub mod recap;
+pub mod reference;
 pub mod refine;
 pub mod refusal;
 pub mod relay;

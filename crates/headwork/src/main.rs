@@ -1183,10 +1183,15 @@ enum ConfigAction {
         /// One line per key: key, layer, value.
         #[arg(long)]
         origin: bool,
+        /// Every key the config accepts with its default; keys this machine sets are marked `set`.
+        #[arg(long, conflicts_with = "origin")]
+        defaults: bool,
         /// Print JSON instead of text.
         #[arg(long)]
         json: bool,
     },
+    /// Print `docs/reference.md`: every config key with its default and allowed values, every command and flag.
+    Reference,
     /// Put the previous `config.toml` back, keeping the replaced one as `config.toml.rolled-back`.
     Rollback {
         /// Print JSON instead of text.
@@ -3760,11 +3765,12 @@ fn config_command(action: ConfigAction, out: &mut impl Write) -> Result<ExitCode
             }
             Ok(exit(report.ok))
         }
-        ConfigAction::Show { origin, json } => {
-            require_synced(&home)?;
-            config_show(&home, origin, json, out)?;
-            Ok(ExitCode::SUCCESS)
-        }
+        ConfigAction::Show {
+            origin,
+            defaults,
+            json,
+        } => config_show(&home, (origin, defaults, json), out),
+        ConfigAction::Reference => reference_command(out),
         ConfigAction::Rollback { json } => {
             require_synced(&home)?;
             let store = home.open_store()?;
@@ -3811,8 +3817,27 @@ fn config_command(action: ConfigAction, out: &mut impl Write) -> Result<ExitCode
     }
 }
 
-fn config_show(home: &Home, origin: bool, json: bool, out: &mut impl Write) -> Result<()> {
-    if origin {
+fn reference_command(out: &mut impl Write) -> Result<ExitCode> {
+    out.write_all(headwork::ops::reference::render(&Cli::command())?.as_bytes())?;
+    Ok(ExitCode::SUCCESS)
+}
+
+fn config_show(
+    home: &Home,
+    (origin, defaults, json): (bool, bool, bool),
+    out: &mut impl Write,
+) -> Result<ExitCode> {
+    require_synced(home)?;
+    if defaults {
+        let keys = headwork::ops::config_sync::show_defaults(home)?;
+        if json {
+            json_out(out, &keys)?;
+        } else {
+            for key in keys {
+                writeln!(out, "{}	{}	{}", key.key, key.layer, key.value)?;
+            }
+        }
+    } else if origin {
         let keys = headwork::ops::config_sync::show_origins(home)?;
         if json {
             json_out(out, &keys)?;
@@ -3831,7 +3856,7 @@ fn config_show(home: &Home, origin: bool, json: bool, out: &mut impl Write) -> R
             out.write_all(text.as_bytes())?;
         }
     }
-    Ok(())
+    Ok(ExitCode::SUCCESS)
 }
 
 fn require_synced(home: &Home) -> Result<()> {

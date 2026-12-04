@@ -69,6 +69,12 @@ else
   printf 'not a pull request run: the Migration: line of the body is checked in the pull request gate\n'
 fi
 
+step "generated reference"
+if ! cargo run -q --locked -p headwork -- config reference | diff -u docs/reference.md -; then
+  printf 'docs/reference.md is stale: regenerate it with `headwork config reference > docs/reference.md`\n'
+  exit 1
+fi
+
 step "line length"
 long=$(git ls-files -- ':!docs/' '*.rs' '*.sh' '*.toml' '*.sql' '*.yml' | xargs awk 'length > 140 { print FILENAME ":" FNR }')
 if [[ -n "$long" ]]; then

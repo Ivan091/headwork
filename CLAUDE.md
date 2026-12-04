@@ -30,7 +30,7 @@ rules/                  built-in orchestrator and worker rules, injected at Sess
 flows/                  built-in review flows (TOML graphs) and their node prompts, embedded in the binary
 tests/fixtures/         config fixtures: me-sim, me-studio and a generic work repository
 scripts/check.sh        the quality gate; reruns itself under `headwork gate run cpu` when the installed headwork knows gates
-docs/                   design, research, trials, decisions
+docs/                   design, research, trials, decisions; reference.md is generated (`headwork config reference`)
 ```
 
 Per-feature detail (MCP tools, close and exit ladders, leads, reviews, explorations, backlog, gates, jobs, usage, migration
@@ -84,7 +84,7 @@ cargo run -p headwork -- review reopen <finding>... [--note N] [--json]   # reve
 cargo run -p headwork -- recap <name>      # a task's newest recap
 cargo run -p headwork -- restore [<copy>] [--json]   # list the daily store copies, or put one back as state.db (docs/store-backup.md)
 cargo run -p headwork -- doctor            # check the install; exit 1 on a problem
-cargo run -p headwork -- config sync [--no-pull] [--dry-run] | check | show [--origin] | rollback | adopt --machine M [--write]   # the config generated from shared, machine and local layers (docs/config-sync.md)
+cargo run -p headwork -- config sync [--no-pull] [--dry-run] | check | show [--origin | --defaults] | reference | rollback | adopt --machine M [--write]   # the config generated from shared, machine and local layers (docs/config-sync.md)
 cargo run -p headwork -- flow check [<name>] [--json]   # validate the review flows (built-in and <home>/flows); exit 1 on a problem
 cargo run -p headwork -- migrate list [--json] [--no-fetch] | show <note> | apply <note> [--from N --confirmed] [--machine M] | mark <note> applied|skipped --reason "..." | check [<path>]   # migration notes (docs/migrations.md)
 cargo run -p headwork -- update [--dry-run] [--wait M] [--to TAG] [--json]   # install the newest GitHub release, smoke-tested (docs/autoupdate.md)
