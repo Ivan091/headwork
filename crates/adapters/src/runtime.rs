@@ -4,7 +4,8 @@ use headwork_core::{Effort, Model, PermissionMode};
 
 /// The Claude session id, read by hooks and the MCP server.
 pub const ENV_SESSION: &str = "HEADWORK_SESSION";
-/// `orchestrator` or `worker`; sessions started before 2026-11-14 hold `root` or `child`, which still parse.
+/// `orchestrator` or `worker`, set by the launcher for older binaries; headwork never reads it, the role comes from the
+/// store's row of the session.
 pub const ENV_ROLE: &str = "HEADWORK_ROLE";
 /// The task's id.
 pub const ENV_TASK: &str = "HEADWORK_TASK";

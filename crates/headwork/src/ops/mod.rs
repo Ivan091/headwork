@@ -23,6 +23,7 @@ pub mod gate;
 pub mod graph;
 pub mod helpers;
 pub mod hook;
+pub mod identity;
 pub mod import;
 pub mod install;
 pub mod jobs;

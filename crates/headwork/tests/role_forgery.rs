@@ -52,6 +52,8 @@ fn home_with_config(root: &Path) -> std::path::PathBuf {
 fn headwork(home: &Path) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_headwork"));
     command
+        .env_remove("HEADWORK_SESSION")
+        .env_remove("HEADWORK_ROLE")
         .env("HEADWORK_HOME", home)
         .env("HEADWORK_CLAUDE_JSON", home.join(".claude.json"))
         .env("HEADWORK_CLAUDE_DIR", home.join(".claude"));
@@ -197,5 +199,132 @@ fn the_backlog_cli_refuses_an_unknown_session_claiming_the_orchestrator_role() {
     assert!(
         stderr.contains("names a session headwork does not know"),
         "{stderr}"
+    );
+}
+
+fn user_run(home: &Path, args: &[&str]) -> std::process::Output {
+    headwork(home).args(args).output().unwrap()
+}
+
+fn worker_claiming_orchestrator(home: &Path, args: &[&str]) -> std::process::Output {
+    headwork(home)
+        .args(args)
+        .env("HEADWORK_SESSION", "s-mine")
+        .env("HEADWORK_ROLE", "orchestrator")
+        .output()
+        .unwrap()
+}
+
+fn new_task(store: &mut Store, config: &headwork_core::Config, slug: &str) -> headwork_store::Task {
+    use headwork_core::{
+        CloseMode, MergeMode, Model, PermissionMode, ProjectName, Slug, TaskRequest, TaskShape,
+    };
+    store
+        .create_task(
+            config,
+            &headwork_store::NewTask {
+                request: TaskRequest {
+                    project: ProjectName::new("me-sim").unwrap(),
+                    slug: Slug::new(slug).unwrap(),
+                    kind: "task".to_owned(),
+                    model: Some(Model::Haiku),
+                    effort: None,
+                    in_main: false,
+                    keep: false,
+                    close: CloseMode::Confirm,
+                    review: None,
+                    decision: None,
+                    merge: MergeMode::Ask,
+                },
+                brief_path: format!("{slug}.md"),
+                depends_on: None,
+                permission_mode: PermissionMode::Auto,
+                shape: TaskShape::Lead,
+            },
+            Actor::User,
+        )
+        .unwrap()
+}
+
+#[test]
+fn a_real_worker_claiming_the_orchestrator_role_changes_nothing_of_another_task_or_the_backlog() {
+    let root = tempfile::tempdir().unwrap();
+    let home = home_with_config(root.path());
+    let config = headwork_core::Config::parse_tuned(
+        &std::fs::read_to_string(home.join("config.toml")).unwrap(),
+        "test",
+    )
+    .unwrap();
+    let added = user_run(&home, &["backlog", "add", "me-sim", "an item of the user"]);
+    assert!(
+        added.status.success(),
+        "{}",
+        String::from_utf8_lossy(&added.stderr)
+    );
+    let (other_id, other_name, other_state) = {
+        let mut store = Store::open(&home.join("state.db")).unwrap();
+        let mine = new_task(&mut store, &config, "mine");
+        let other = new_task(&mut store, &config, "other");
+        store
+            .record_session(
+                &NewSession {
+                    id: "s-mine".to_owned(),
+                    task_id: Some(mine.id),
+                    role: Role::Worker,
+                    rc_name: "mine".to_owned(),
+                    host: "fake".to_owned(),
+                    host_workspace: None,
+                    host_surface: None,
+                },
+                Actor::User,
+            )
+            .unwrap();
+        (
+            other.id,
+            other.name.to_string(),
+            store.task(other.id).unwrap().state,
+        )
+    };
+
+    let closed = worker_claiming_orchestrator(&home, &["close", &other_name]);
+    assert!(!closed.status.success(), "the close is refused");
+    let stderr = String::from_utf8_lossy(&closed.stderr);
+    assert!(stderr.contains("a worker does not force-close"), "{stderr}");
+
+    let done = worker_claiming_orchestrator(&home, &["backlog", "done", "1"]);
+    assert!(!done.status.success(), "the backlog write is refused");
+
+    let night = worker_claiming_orchestrator(&home, &["night", "on"]);
+    assert!(
+        night.status.success(),
+        "{}",
+        String::from_utf8_lossy(&night.stderr)
+    );
+
+    let store = Store::open(&home.join("state.db")).unwrap();
+    assert_eq!(
+        store.task(other_id).unwrap().state,
+        other_state,
+        "the other task is untouched"
+    );
+    assert_ne!(
+        store.backlog_item(1).unwrap().draft.status,
+        headwork_core::backlog::BacklogStatus::Done,
+        "the item is not done"
+    );
+    let events = store
+        .events(headwork_store::EventFilter {
+            task: None,
+            limit: 100,
+        })
+        .unwrap();
+    let switch = events
+        .iter()
+        .find(|event| event.kind == "night-switch")
+        .unwrap();
+    assert_eq!(
+        switch.actor,
+        Actor::Worker,
+        "the switch is logged as the worker's"
     );
 }

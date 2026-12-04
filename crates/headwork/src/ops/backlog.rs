@@ -868,8 +868,9 @@ pub fn relate(
 
 /// Who moves an item for the guard, from who acts.
 ///
-/// The CLI with no `HEADWORK_ROLE` is the user, the orchestrator's tools and the CLI it runs are the orchestrator, a worker
-/// is a worker, and the tick and hooks are headwork.
+/// The actor comes from the store's row of `HEADWORK_SESSION` ([`Identity`](super::identity::Identity)): the CLI with no
+/// session is the user, the orchestrator's tools and the CLI it runs are the orchestrator, a worker, or a session the store
+/// does not know, is a worker, and the tick and hooks are headwork.
 #[must_use]
 pub const fn backlog_actor(actor: Actor) -> BacklogActor {
     BacklogActor::from_actor(actor, false)

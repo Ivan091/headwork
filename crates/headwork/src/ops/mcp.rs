@@ -1,5 +1,5 @@
 //! The MCP server (design section 3.3): JSON-RPC over stdio, newline-delimited, offering the orchestrator's or a worker's tools
-//! by the identity the launcher put in the environment.
+//! by the identity the store records for the session the launcher named.
 //!
 //! The role is read once and checked again on every call. It comes from the store's row of the session that
 //! `HEADWORK_SESSION` names, never from `HEADWORK_ROLE` ([`Identity::resolve`]), so `HEADWORK_ROLE=orchestrator headwork mcp`
@@ -16,8 +16,8 @@ use headwork_core::config::ParkPolicy;
 use headwork_core::gate::GateClass;
 use headwork_core::lifecycle::Trigger;
 use headwork_core::{
-    Actor, CloseMode, Effort, MachineMode, MergeMode, Model, PermissionMode, ProjectName,
-    RecapKind, Role, Slug, TaskRequest, TaskShape, TaskState, Words, user_go,
+    CloseMode, Effort, MachineMode, MergeMode, Model, PermissionMode, ProjectName, RecapKind, Role,
+    Slug, TaskRequest, TaskShape, TaskState, Words, user_go,
 };
 use headwork_store::{Board, NewPr, NewRecap, Store, StoreError, Task, TaskId};
 use serde_json::{Value, json};
@@ -25,6 +25,7 @@ use serde_json::{Value, json};
 use super::close::{
     OwnExit, begin_own_close, close, close_dropped_part, close_forced, end_closing,
 };
+use super::identity::Identity;
 use super::jobs::{self, Registration};
 use super::review_loop;
 use super::rules;
@@ -36,67 +37,6 @@ pub const PROTOCOL_VERSION: &str = "2025-06-18";
 
 /// The statuses a `report` may carry.
 pub const STATUSES: [&str; 4] = ["progress", "review", "blocked", "done"];
-
-/// Who is calling: the session the launcher named, with the role the store records for it.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct Identity {
-    /// The Claude session id.
-    pub session: Option<String>,
-    /// The session's role as the store records it.
-    pub role: Option<Role>,
-}
-
-impl Identity {
-    /// The caller named by `HEADWORK_SESSION`, its role read from the store ([`Self::of_session`]).
-    ///
-    /// # Errors
-    ///
-    /// Returns a store read error.
-    pub fn resolve(store: &Store) -> Result<Self, StoreError> {
-        Self::of_session(
-            store,
-            std::env::var(headwork_adapters::runtime::ENV_SESSION).ok(),
-        )
-    }
-
-    /// The caller of a session, its role the one the store records for that session; `HEADWORK_ROLE` is never read.
-    ///
-    /// The launcher sets `HEADWORK_ROLE` next to `HEADWORK_SESSION`, but any shell of a session can change it, so a
-    /// worker could claim the orchestrator's role with an assignment. The session row is written by the launcher before
-    /// `claude` starts, so it is the record of who the session is. A session the store does not know keeps its id and
-    /// gets no role: unmanaged, it sees no tools and the CLI refuses it a backlog write. No session at all is the user.
-    ///
-    /// # Errors
-    ///
-    /// Returns a store read error.
-    pub fn of_session(store: &Store, session: Option<String>) -> Result<Self, StoreError> {
-        let Some(session) = session.filter(|id| !id.is_empty()) else {
-            return Ok(Self::default());
-        };
-        let role = store.hook_session(&session)?.map(|row| row.role);
-        Ok(Self {
-            session: Some(session),
-            role,
-        })
-    }
-
-    /// Who acts for this identity: the orchestrator, a worker, or the user when no session is named.
-    ///
-    /// A session the store does not know acts as a worker, the role with the fewest rights, never as the user: only the
-    /// user's own shell names no session.
-    #[must_use]
-    pub const fn actor(&self) -> Actor {
-        match (self.role, &self.session) {
-            (Some(Role::Orchestrator), _) => Actor::Orchestrator,
-            (Some(Role::Worker), _) | (None, Some(_)) => Actor::Worker,
-            (None, None) => Actor::User,
-        }
-    }
-
-    fn managed(&self) -> Option<(&str, Role)> {
-        self.session.as_deref().zip(self.role)
-    }
-}
 
 struct ToolDef {
     name: &'static str,
@@ -1473,7 +1413,7 @@ impl<'a> Server<'a> {
             self.store,
             &self.env,
             task.id,
-            self.identity.session.as_deref(),
+            self.identity.session(),
             OwnExit::Here,
         )?;
         if !report.left_to_launcher() {

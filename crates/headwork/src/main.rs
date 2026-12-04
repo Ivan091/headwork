@@ -21,12 +21,13 @@ use headwork::ops::doctor::{Doctor, SystemProbe, doctor};
 use headwork::ops::effort;
 use headwork::ops::graph::{GraphQuery, Which};
 use headwork::ops::hook::{Git, HookEnv, HookEvent, parse_input, run_hook, scope_for};
+use headwork::ops::identity::Identity;
 use headwork::ops::import::{Sources, config_section, import, missing_projects};
 use headwork::ops::install::{Stamp, install};
 use headwork::ops::launch::{
     OrchestratorOrigin, OrchestratorStart, StartMode, exited, launch_orchestrator,
 };
-use headwork::ops::mcp::{Identity, Server, serve_lines};
+use headwork::ops::mcp::{Server, serve_lines};
 use headwork::ops::park::{ParkOptions, park};
 use headwork::ops::prs::refresh_dependencies;
 use headwork::ops::reap::{ReapOptions, reap as reap_processes};
@@ -2501,7 +2502,7 @@ fn backlog_command(
             }
     ) {
         let identity = Identity::resolve(store)?;
-        if identity.session.is_some() && identity.role.is_none() {
+        if identity.is_unknown() {
             bail!(
                 "HEADWORK_SESSION names a session headwork does not know, so who acts cannot be told: the backlog is \
                  changed only by a known session or the user; `headwork backlog list` still works"
@@ -2996,7 +2997,7 @@ fn close_command(
         .with_context(|| format!("no task named `{name}`"))?;
     let identity = Identity::resolve(store)?;
     let actor = identity.actor();
-    let own_task = match identity.session.as_deref() {
+    let own_task = match identity.session() {
         Some(own) => store.session_of(task.id)?.is_some_and(|s| s.id == own),
         None => false,
     };
@@ -3004,15 +3005,9 @@ fn close_command(
         let report = if force {
             close_forced(store, env, &Gh::default(), task.id)?
         } else if actor == Actor::Worker && own_task {
-            close_own(
-                store,
-                env,
-                &Gh::default(),
-                task.id,
-                identity.session.as_deref(),
-            )?
+            close_own(store, env, &Gh::default(), task.id, identity.session())?
         } else {
-            close(store, env, task.id, identity.session.as_deref())?
+            close(store, env, task.id, identity.session())?
         };
         if !report.left_to_launcher() {
             pump(store, env, &Gh::default())?;
@@ -3356,7 +3351,7 @@ fn install_command(dir: &str, json: bool, out: &mut impl Write) -> Result<ExitCo
         &home
             .expand(dir)
             .join(headwork::ops::install::program_name()),
-        actor_at(&home)?,
+        Identity::at(&home).actor(),
     );
     let (sessions, backup) = if home.root().join("state.db").exists() {
         let store = home.open_store()?;
@@ -3718,7 +3713,7 @@ fn config_command(action: ConfigAction, out: &mut impl Write) -> Result<ExitCode
     use headwork::ops::config_sync::{self as sync, AdoptOptions, Logging, SyncOptions};
     let home = Home::locate()?;
     let platform = Platform::current();
-    let actor = actor_at(&home)?;
+    let actor = Identity::at(&home).actor();
     let exit = |ok: bool| {
         if ok {
             ExitCode::SUCCESS
@@ -4074,21 +4069,6 @@ fn usage_command(
         }
     }
     Ok(ExitCode::SUCCESS)
-}
-
-/// Who acts for a command that opens no store of its own: the role of the named session when `state.db` exists, read
-/// without creating it; with no store, a named session acts as a worker and no session as the user.
-fn actor_at(home: &Home) -> Result<Actor> {
-    if home.store_path().exists() {
-        return Ok(Identity::resolve(&home.open_store()?)?.actor());
-    }
-    Ok(Identity {
-        session: std::env::var(headwork_adapters::runtime::ENV_SESSION)
-            .ok()
-            .filter(|id| !id.is_empty()),
-        role: None,
-    }
-    .actor())
 }
 
 fn orchestrator_command(home: &Home, start: &OrchestratorStart) -> Result<ExitCode> {

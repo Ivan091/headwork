@@ -12,7 +12,8 @@ use std::process::Command;
 
 use headwork::home::Home;
 use headwork::ops::Env;
-use headwork::ops::mcp::{Identity, Server};
+use headwork::ops::identity::Identity;
+use headwork::ops::mcp::Server;
 use headwork::ops::rules::{
     ANALYZER_HEADING, Card, EPIC_EXPLORER_HEADING, EXPLORER_REPORT_HEADING, RuleFiles,
 };
@@ -127,10 +128,7 @@ impl World {
     }
 
     fn tool(&mut self, name: &str, arguments: &Value) -> (bool, String) {
-        let identity = Identity {
-            session: Some("root-session".to_owned()),
-            role: Some(Role::Orchestrator),
-        };
+        let identity = Identity::recorded("root-session", Role::Orchestrator);
         self.call(identity, Actor::Orchestrator, name, arguments)
     }
 
@@ -188,10 +186,7 @@ impl World {
                 )
                 .unwrap();
         }
-        Identity {
-            session: Some(session),
-            role: Some(Role::Worker),
-        }
+        Identity::recorded(session, Role::Worker)
     }
 
     fn worker(&mut self, task: &str, name: &str, arguments: &Value) -> (bool, String) {
@@ -1785,7 +1780,7 @@ impl World {
             temp: &temp,
             slots: &slots,
         };
-        let session = identity.session.unwrap();
+        let session = identity.session().unwrap().to_owned();
         let input = json!({ "session_id": session, "source": "startup" });
         let reply = headwork::ops::hook::run_hook(
             &mut self.store,
@@ -1819,7 +1814,7 @@ impl World {
             temp: &temp,
             slots: &slots,
         };
-        let session = identity.session.unwrap();
+        let session = identity.session().unwrap().to_owned();
         let asked: Vec<Value> = questions
             .iter()
             .map(|(header, question, options)| {

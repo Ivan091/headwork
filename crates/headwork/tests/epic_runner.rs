@@ -12,7 +12,8 @@ use std::process::Command;
 
 use headwork::home::Home;
 use headwork::ops::Env;
-use headwork::ops::mcp::{Identity, Server};
+use headwork::ops::identity::Identity;
+use headwork::ops::mcp::Server;
 use headwork::ops::spawn::SpawnRequest;
 use headwork::ops::spawn::{Outcome, Pumped, pump};
 use headwork_adapters::git::{FakeGit, PrInfo, PrState};
@@ -232,10 +233,7 @@ impl World {
             exe: Path::new(EXE),
             actor: Actor::Worker,
         };
-        let identity = Identity {
-            session: Some(session),
-            role: Some(Role::Worker),
-        };
+        let identity = Identity::recorded(session, Role::Worker);
         let message = serde_json::json!({
             "jsonrpc": "2.0", "id": 7, "method": "tools/call",
             "params": { "name": name, "arguments": arguments },

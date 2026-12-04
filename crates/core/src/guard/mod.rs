@@ -48,7 +48,9 @@ const ORCHESTRATOR_GIT: &[&str] = &["commit", "push", "merge", "rebase", "cherry
 /// Subcommands of the headwork CLI that change the machine's state and belong to the orchestrator or the user.
 ///
 /// A worker may run only `close` of its own task, `reap --dry-run` and the bare `night` (its read) among them, and in a
-/// project with `install = true` also `install` and a plain `update`.
+/// project with `install = true` also `install` and a plain `update`. `mcp` is the MCP server, which a worker's own
+/// Claude Code starts; from a worker's shell it is refused, while the hidden `mcp-missing` fallback is another word and
+/// stays open.
 pub const ADMIN_COMMANDS: &[&str] = &[
     "spawn",
     "queue",
@@ -493,20 +495,21 @@ fn check_bash(scope: &Scope, role: Role, line: &str, background: bool) -> Decisi
     let substituted = ["$(", "`", "${", "<("]
         .iter()
         .any(|mark| line.contains(mark));
+    let parsed = commands(line);
+    let line_dash = parsed.iter().any(runs_dash);
     let mut denies = Vec::new();
-    if role == Role::Worker
-        && let Some(decision) = dash_write::check_token_file(line).or_else(|| {
-            commands(line)
+    if role == Role::Worker {
+        denies.extend(dash_write::check_token_file(line).or_else(|| {
+            parsed
                 .iter()
                 .find_map(|command| dash_write::check_dash_cli(command, line))
-        })
-    {
-        denies.push(decision);
+        }));
+        denies.extend(check_stdin_shell(&parsed, line));
     }
-    for command in commands(line) {
+    for command in &parsed {
         match command.program_name().as_str() {
             "cd" | "pushd" => {
-                cwd = cwd.and_then(|cwd| changed_dir(&scope.places, &cwd, &command));
+                cwd = cwd.and_then(|cwd| changed_dir(&scope.places, &cwd, command));
                 continue;
             }
             "popd" => {
@@ -516,10 +519,15 @@ fn check_bash(scope: &Scope, role: Role, line: &str, background: bool) -> Decisi
             _ => {}
         }
         let decision = match role {
-            Role::Orchestrator => check_orchestrator_command(scope, &command, cwd.as_deref()),
-            Role::Worker => {
-                check_worker_command(scope, &command, cwd.as_deref(), background, substituted)
-            }
+            Role::Orchestrator => check_orchestrator_command(scope, command, cwd.as_deref()),
+            Role::Worker => check_worker_command(
+                scope,
+                command,
+                cwd.as_deref(),
+                background,
+                substituted,
+                line_dash,
+            ),
         };
         if decision != Decision::Allow {
             denies.push(decision);
@@ -613,11 +621,12 @@ fn check_worker_command(
     cwd: Option<&str>,
     background: bool,
     substituted: bool,
+    line_dash: bool,
 ) -> Decision {
     if let Some(decision) = user_only(scope, command) {
         return decision;
     }
-    if let Some(decision) = check_identity_env(command) {
+    if let Some(decision) = check_identity_env(command, line_dash) {
         return decision;
     }
     if let Some(decision) = check_admin(scope, command) {
@@ -803,23 +812,27 @@ fn check_admin(scope: &Scope, command: &SimpleCommand) -> Option<Decision> {
 /// or removes one of [`IDENTITY_VARIABLES`] (an assignment in front, `env NAME=`, `env -u NAME`, `env -i`), a command of
 /// assignments alone naming one (`HEADWORK_SESSION=x; headwork mcp`, which changes the exported variable), or a builtin
 /// such as `export` or `unset` naming one. Names compare without case, as Windows reads its environment.
-fn check_identity_env(command: &SimpleCommand) -> Option<Decision> {
+///
+/// On a line that runs `headwork dash` (`line_dash`), `HEADWORK_HOME` stays open to that dash command, to assignments
+/// alone and to builtins (`export HEADWORK_HOME=... && headwork dash`), whatever their order; the `worker-dash-write` rule
+/// governs which home the dash reads. Another headwork command of that line still may not change it, and
+/// `HEADWORK_SESSION` and `HEADWORK_ROLE` are never open.
+fn check_identity_env(command: &SimpleCommand, line_dash: bool) -> Option<Decision> {
+    let args = headwork_args(command);
+    let home_open = line_dash && (args.is_none() || runs_dash(command));
     let identity = |name: &str| {
         IDENTITY_VARIABLES
             .iter()
             .find(|known| known.eq_ignore_ascii_case(name))
             .copied()
+            .filter(|known| !(home_open && *known == "HEADWORK_HOME"))
     };
-    let args = headwork_args(command);
-    let dash = args
-        .and_then(|args| args.iter().find(|arg| !arg.starts_with('-')))
-        .is_some_and(|sub| sub == "dash");
     let changed = if args.is_some() || command.program().is_empty() {
         command.changed_env().iter().find_map(|name| {
             if name == shell::ALL_VARIABLES {
                 Some("every variable")
             } else {
-                identity(name).filter(|known| !(dash && *known == "HEADWORK_HOME"))
+                identity(name)
             }
         })
     } else if ENV_BUILTINS.contains(&command.program_name().as_str()) {
@@ -848,66 +861,63 @@ fn check_identity_env(command: &SimpleCommand) -> Option<Decision> {
     ))
 }
 
-/// A worker's PowerShell line: the dashboard's rule, a write of one of [`IDENTITY_VARIABLES`], and the headwork commands
-/// the Bash reader finds in it, checked as in Bash (identity variables, orchestrator commands, `headwork hook`).
+/// Whether the command is `headwork dash`.
+fn runs_dash(command: &SimpleCommand) -> bool {
+    headwork_args(command)
+        .and_then(|args| args.iter().find(|arg| !arg.starts_with('-')))
+        .is_some_and(|sub| sub == "dash")
+}
+
+/// A worker's line with a shell that reads its script from stdin ([`SimpleCommand::reads_stdin`]: `echo ... | bash`,
+/// `bash <<'EOF'`) and that names headwork anywhere, here-document bodies included: the reader does not parse what such
+/// a shell runs, so the line is refused whole. Every identity variable's name holds `headwork` too.
+fn check_stdin_shell(parsed: &[SimpleCommand], line: &str) -> Option<Decision> {
+    (parsed.iter().any(SimpleCommand::reads_stdin) && line.to_lowercase().contains("headwork"))
+        .then(|| {
+            Decision::deny(
+                RuleId::WorkerAdmin,
+                "a shell fed from stdin hides what it runs; run headwork commands directly",
+            )
+        })
+}
+
+/// A worker's PowerShell line: the dashboard's rule, any mention of one of [`IDENTITY_VARIABLES`]
+/// ([`powershell_identity`]), a shell fed from stdin naming headwork, and per command the Bash reader finds in it the
+/// user-only commands, the identity variables, the orchestrator's commands, the backlog CLI and `headwork hook`, as in
+/// Bash.
 fn check_worker_powershell(scope: &Scope, line: &str) -> Option<Decision> {
+    let parsed = commands(line);
+    let line_dash = parsed.iter().any(runs_dash);
     let mut denies: Vec<Decision> = dash_write::check_powershell(line)
         .into_iter()
-        .chain(powershell_identity(line))
+        .chain(powershell_identity(line, line_dash))
+        .chain(check_stdin_shell(&parsed, line))
         .collect();
-    for command in commands(line) {
-        denies.extend(check_identity_env(&command));
-        denies.extend(check_admin(scope, &command));
-        denies.extend(hook_cli::hook_command(&command));
+    for command in &parsed {
+        denies.extend(user_only(scope, command));
+        denies.extend(check_identity_env(command, line_dash));
+        denies.extend(check_admin(scope, command));
+        denies.extend(backlog_cli::backlog_command(command));
+        denies.extend(hook_cli::hook_command(command));
     }
     blocking_first(scope, denies)
 }
 
-/// A PowerShell line that sets or removes one of [`IDENTITY_VARIABLES`]: `$env:NAME = ...`, `@{NAME = ...}`,
-/// `SetEnvironmentVariable('NAME', ...)`, or an item command (`Remove-Item env:NAME`, `Set-Item`, `rm`, ...) on `env:NAME`.
-/// `HEADWORK_HOME` stays open to a line that runs `headwork dash`, as in Bash.
-fn powershell_identity(line: &str) -> Option<Decision> {
-    const ITEM_COMMANDS: &[&str] = &[
-        "remove-item",
-        "set-item",
-        "new-item",
-        "clear-item",
-        "rename-item",
-        "move-item",
-        "copy-item",
-        "rm ",
-        "ri ",
-        "del ",
-        "erase ",
-        "si ",
-        "ni ",
-    ];
+/// A PowerShell line that names one of [`IDENTITY_VARIABLES`] anywhere, without case: PowerShell sets and removes a
+/// variable in too many forms to list (`$env:NAME=`, `${env:NAME}`, `Remove-Item Env:\NAME`, `Set-Content env:NAME`,
+/// `SetEnvironmentVariable('NAME', ...)`, `@{NAME=...}`), and workers use Bash, so a mention is refused outright, a read
+/// too. `HEADWORK_HOME` stays open to a line that runs `headwork dash` (`line_dash`), as in Bash.
+fn powershell_identity(line: &str, line_dash: bool) -> Option<Decision> {
     let lower = line.to_lowercase();
-    let previews_dash = commands(line).iter().any(|command| {
-        headwork_args(command)
-            .and_then(|args| args.iter().find(|arg| !arg.starts_with('-')))
-            .is_some_and(|sub| sub == "dash")
-    });
     let named = IDENTITY_VARIABLES
         .iter()
-        .filter(|name| !(previews_dash && **name == "HEADWORK_HOME"))
-        .find(|name| {
-            let name = name.to_lowercase();
-            lower.match_indices(&name).any(|(at, found)| {
-                let after = lower
-                    .get(at + found.len()..)
-                    .unwrap_or_default()
-                    .trim_start_matches(['\'', '"', ' ', '\t']);
-                (after.starts_with('=') && !after.starts_with("=="))
-                    || (after.starts_with(',') && lower.contains("setenvironmentvariable"))
-            }) || (lower.contains(&format!("env:{name}"))
-                && ITEM_COMMANDS.iter().any(|command| lower.contains(command)))
-        })?;
+        .filter(|name| !(line_dash && **name == "HEADWORK_HOME"))
+        .find(|name| lower.contains(&name.to_lowercase()))?;
     Some(Decision::deny(
         RuleId::WorkerAdmin,
         format!(
-            "the command changes {named} for headwork, which names the session and store it acts for: run headwork with \
-             the environment your session was started with"
+            "the PowerShell line names {named}, which tells headwork the session and store it acts for: workers run \
+             headwork from Bash, with the environment their session was started with"
         ),
     ))
 }
@@ -940,34 +950,74 @@ fn plain_update(args: &[String]) -> bool {
 /// workspace that runs the one binary, headwork). `None` for anything else, `cargo run -p other` included.
 fn headwork_args(command: &SimpleCommand) -> Option<&[String]> {
     match command.program_name().as_str() {
-        "headwork" | "headworkw" | "$headwork_exe" | "${headwork_exe}" => Some(command.args()),
-        "cargo" => {
-            let args = command.args();
-            let run = args
-                .iter()
-                .find(|arg| !arg.starts_with('+') && !arg.starts_with('-'))?;
-            let split = args.iter().position(|arg| arg == "--")?;
-            let (before, after) = args.split_at(split);
-            let named = before.windows(2).any(|pair| {
-                matches!(pair, [flag, name]
-                    if matches!(flag.as_str(), "-p" | "--package" | "--bin") && name == "headwork")
-            }) || before.iter().any(|arg| {
-                matches!(
-                    arg.as_str(),
-                    "-pheadwork" | "--package=headwork" | "--bin=headwork"
-                )
-            });
-            let unnamed = !before.iter().any(|arg| {
-                matches!(arg.as_str(), "-p" | "--package" | "--bin")
-                    || ["-p", "--package=", "--bin="]
-                        .iter()
-                        .any(|flag| arg.starts_with(flag))
-            });
-            (matches!(run.as_str(), "run" | "r") && (named || unnamed))
-                .then(|| after.get(1..).unwrap_or_default())
-        }
+        "headwork"
+        | "headworkw"
+        | "$headwork_exe"
+        | "${headwork_exe}"
+        | "$env:headwork_exe"
+        | "${env:headwork_exe}" => Some(command.args()),
+        "cargo" => cargo_run_args(command.args()),
         _ => None,
     }
+}
+
+/// The arguments `cargo run` passes to the headwork binary: the words after `--`, or without one the words from the first
+/// one after `run` that is neither an option of cargo's nor its value, as cargo passes trailing words on. `None` unless the
+/// run names `headwork` (`-p`, `--package` or `--bin`) or names no package, binary or example at all.
+fn cargo_run_args(args: &[String]) -> Option<&[String]> {
+    const VALUED: &[&str] = &[
+        "-p",
+        "--package",
+        "--bin",
+        "--example",
+        "-F",
+        "--features",
+        "--target",
+        "--profile",
+        "--manifest-path",
+        "-j",
+        "--jobs",
+        "--target-dir",
+        "--color",
+        "--config",
+        "-Z",
+        "--message-format",
+    ];
+    let run = args
+        .iter()
+        .position(|arg| !arg.starts_with('+') && !arg.starts_with('-'))?;
+    if !args
+        .get(run)
+        .is_some_and(|word| matches!(word.as_str(), "run" | "r"))
+    {
+        return None;
+    }
+    let mut at = run + 1;
+    let start = loop {
+        match args.get(at).map(String::as_str) {
+            Some("--") => break at + 1,
+            Some(word) if VALUED.contains(&word) => at += 2,
+            Some(word) if word.starts_with('-') => at += 1,
+            None | Some(_) => break at,
+        }
+    };
+    let before = args.get(..start.min(args.len())).unwrap_or_default();
+    let named = before.windows(2).any(|pair| {
+        matches!(pair, [flag, name]
+            if matches!(flag.as_str(), "-p" | "--package" | "--bin") && name == "headwork")
+    }) || before.iter().any(|arg| {
+        matches!(
+            arg.as_str(),
+            "-pheadwork" | "--package=headwork" | "--bin=headwork"
+        )
+    });
+    let unnamed = !before.iter().any(|arg| {
+        matches!(arg.as_str(), "-p" | "--package" | "--bin" | "--example")
+            || ["-p", "--package=", "--bin=", "--example="]
+                .iter()
+                .any(|flag| arg.starts_with(flag))
+    });
+    (named || unnamed).then(|| args.get(start..).unwrap_or_default())
 }
 
 /// A worker's git write against a folder outside its writable folders ([`git_folder`]; an unknown folder is allowed).

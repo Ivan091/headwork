@@ -1,5 +1,7 @@
 # 2026-11-27: stored backlog statuses, phase P1
 
+Superseded in part by `2026-12-04-role-from-the-store.md`: the CLI's actor comes from the store's row of `HEADWORK_SESSION`, never `HEADWORK_ROLE`.
+
 Backlog items carry a stored status (`backlog`, `in_progress`, `blocked`, `done`, `cancelled`) instead of the old `open`,
 `done` and `dropped`. Moves go only through the pure guard `core::backlog::transition` and `Store::move_backlog_item`,
 adds through `transition(None, backlog, ...)`, and import is the one way in that skips the guard (it restores the

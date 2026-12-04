@@ -3139,6 +3139,32 @@ fn a_worker_never_forges_its_identity_or_runs_the_mcp_server_from_its_shell() {
         ("time HEADWORK_ROLE=orchestrator headwork mcp", denied),
         ("read -r HEADWORK_SESSION <<< abc", denied),
         ("printf -v HEADWORK_SESSION abc", denied),
+        ("declare -x HEADWORK_SESSION=abc", denied),
+        ("typeset HEADWORK_ROLE=x", denied),
+        ("readonly HEADWORK_HOME=/x", denied),
+        ("local HEADWORK_SESSION=abc", denied),
+        ("let HEADWORK_ROLE=1", denied),
+        ("export -n HEADWORK_SESSION", denied),
+        ("env --unset HEADWORK_SESSION headwork board", denied),
+        ("env -vu HEADWORK_SESSION headwork backlog done 3", denied),
+        ("env -iu X headwork board", denied),
+        ("exec -a x headwork mcp", denied),
+        ("env -S 'HEADWORK_SESSION=x headwork board'", denied),
+        ("env -S 'FOO=1 headwork board'", denied),
+        ("env --split-string='headwork mcp'", denied),
+        ("export HEADWORK_HOME=/tmp/h && headwork board", denied),
+        (
+            "HEADWORK_HOME=/tmp/h headwork backlog done 3; headwork dash",
+            denied,
+        ),
+        (
+            "export HEADWORK_HOME=/tmp/h HEADWORK_SESSION=abc && headwork dash",
+            denied,
+        ),
+        (
+            "HEADWORK_HOME=/tmp/h HEADWORK_ROLE=x headwork dash --port 8799",
+            denied,
+        ),
         ("headwork mcp-missing", None),
         ("headwork mcp --help", None),
         ("headwork board", None),
@@ -3149,6 +3175,51 @@ fn a_worker_never_forges_its_identity_or_runs_the_mcp_server_from_its_shell() {
         ("FOO=1; headwork board", None),
         ("x=$(git rev-parse HEAD)", None),
         ("printf '%s' hello", None),
+    ];
+    let scope = worker("sand");
+    for (command, expected) in table {
+        assert_eq!(
+            rule(&check_tool(&scope, &bash(command))),
+            *expected,
+            "{command}"
+        );
+    }
+}
+
+#[test]
+fn a_worker_never_hides_a_headwork_command_in_a_launcher_a_bare_cargo_run_or_a_stdin_shell() {
+    let denied = Some(RuleId::WorkerAdmin);
+    let table: &[(&str, Option<RuleId>)] = &[
+        ("cmd //c headwork close other-task", denied),
+        ("cmd /c \"headwork spawn demo x b.md\"", denied),
+        (
+            "powershell -NoProfile -Command \"headwork spawn demo x b.md\"",
+            denied,
+        ),
+        ("pwsh -c 'HEADWORK_SESSION=x headwork board'", denied),
+        ("cargo run -p headwork spawn p s brief", denied),
+        (
+            "HEADWORK_SESSION= cargo run -p headwork backlog done 3",
+            denied,
+        ),
+        ("cargo run --release -p headwork --features x mcp", denied),
+        (
+            "HEADWORK_SESSION= bash <<'EOF'
+headwork backlog done 3
+EOF",
+            denied,
+        ),
+        ("echo 'headwork mcp' | bash", denied),
+        ("echo 'headwork mcp' | bash -s x", denied),
+        ("echo 'headwork mcp' | sh -", denied),
+        ("cmd //c headwork close me-sim-sand", None),
+        ("export HEADWORK_HOME=$TMP/h && headwork dash", None),
+        ("HEADWORK_HOME=$TMP/h; headwork dash", None),
+        ("cargo run -p headwork board", None),
+        ("cargo run -p other spawn", None),
+        ("cargo run --example demo spawn", None),
+        ("echo 'ls' | bash", None),
+        ("echo headwork | bash scripts/tidy.sh", None),
     ];
     let scope = worker("sand");
     for (command, expected) in table {
@@ -3182,8 +3253,43 @@ fn powershell_workers_are_held_to_the_admin_identity_and_hook_rules() {
         ),
         ("Remove-Item env:HEADWORK_ROLE", Some(RuleId::WorkerAdmin)),
         ("headwork hook stop", Some(RuleId::WorkerHookCli)),
+        ("echo $env:HEADWORK_SESSION", Some(RuleId::WorkerAdmin)),
+        ("${env:HEADWORK_SESSION} = ''", Some(RuleId::WorkerAdmin)),
+        (
+            r"Remove-Item Env:\HEADWORK_SESSION",
+            Some(RuleId::WorkerAdmin),
+        ),
+        ("Set-Content env:HEADWORK_ROLE x", Some(RuleId::WorkerAdmin)),
+        (
+            "[Environment]::SetEnvironmentVariable('HEADWORK_SESSION', 'x')",
+            Some(RuleId::WorkerAdmin),
+        ),
+        (
+            "Start-Process headwork -Environment @{HEADWORK_SESSION='x'}",
+            Some(RuleId::WorkerAdmin),
+        ),
+        ("$env:HEADWORK_ROLE='x'", Some(RuleId::WorkerAdmin)),
+        (
+            "$env:HEADWORK_SESSION='x'; headwork dash --port 8799",
+            Some(RuleId::WorkerAdmin),
+        ),
+        ("& $env:HEADWORK_EXE mcp", Some(RuleId::WorkerAdmin)),
+        (
+            "Start-Process headwork -ArgumentList 'spawn demo x b.md'",
+            Some(RuleId::WorkerAdmin),
+        ),
+        (
+            "Start-Process -FilePath headwork -ArgumentList 'close','other-task' -Wait",
+            Some(RuleId::WorkerAdmin),
+        ),
+        ("iex 'headwork mcp'", Some(RuleId::WorkerAdmin)),
+        ("headwork backlog done 3", Some(RuleId::WorkerBacklogCli)),
+        ("scripts/publish-now.sh", Some(RuleId::UserOnly)),
         ("headwork board", None),
-        ("echo $env:HEADWORK_SESSION", None),
+        (
+            r"$env:HEADWORK_HOME='C:\tmp\p'; headwork dash --port 8799",
+            None,
+        ),
     ];
     let scope = Scope {
         enforced: enforced_by_mode(),
@@ -3196,6 +3302,15 @@ fn powershell_workers_are_held_to_the_admin_identity_and_hook_rules() {
             "{command}"
         );
     }
+    let braced = ["& $", "{", "env:HEADWORK_EXE", "}", " spawn demo x b.md"].concat();
+    assert_eq!(
+        rule(&check_tool(
+            &scope,
+            &ToolCall::PowerShell { command: &braced }
+        )),
+        Some(RuleId::WorkerAdmin),
+        "{braced}"
+    );
 }
 
 #[test]
@@ -3248,5 +3363,18 @@ fn changed_env_lists_the_variables_a_command_sets_or_removes() {
     assert_eq!(
         envs("time A=1 prog"),
         [("prog".to_owned(), strings(&["A"]))]
+    );
+    assert_eq!(
+        envs("env -vu A -iuB prog"),
+        [("prog".to_owned(), strings(&["A", "*", "B"]))]
+    );
+    assert_eq!(
+        envs("env -S 'A=1 prog x' y"),
+        [("prog".to_owned(), strings(&["*", "A"]))]
+    );
+    assert_eq!(envs("exec -a name prog"), [("prog".to_owned(), Vec::new())]);
+    assert_eq!(
+        envs("X=1 cmd /c \"Y=2 prog\""),
+        [("prog".to_owned(), strings(&["X", "Y"]))]
     );
 }

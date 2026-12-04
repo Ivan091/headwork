@@ -20,7 +20,7 @@ use headwork_store::{Store, TaskId};
 use serde::Serialize;
 
 use crate::home::Home;
-use crate::ops::mcp::Identity;
+use crate::ops::identity::Identity;
 
 /// How often a waiting gate says again what it waits for.
 pub const REPORT_EVERY: Duration = Duration::from_secs(30);
@@ -138,7 +138,7 @@ pub fn run(home: &Home, class: GateClass, argv: &[OsString], err: &mut impl Writ
     let events = Events {
         home,
         task: task_id.map(TaskId),
-        actor: actor_from_env(home),
+        actor: Identity::at(home).actor(),
         class,
         command: &text,
     };
@@ -328,17 +328,6 @@ pub(crate) fn local_now() -> String {
         let utc = headwork_core::update::format_utc(gate::epoch_now().saturating_mul(1000));
         utc.trim_end_matches('Z').replace('T', " ")
     })
-}
-
-/// Who the gate's events name: the role the store records for `HEADWORK_SESSION` ([`Identity`]); the user when no
-/// store exists yet or it cannot be read, a gate never fails for its log.
-fn actor_from_env(home: &Home) -> Actor {
-    if std::env::var_os(headwork_adapters::runtime::ENV_SESSION).is_none() {
-        return Actor::User;
-    }
-    existing_store(home)
-        .and_then(|store| Identity::resolve(&store).ok())
-        .map_or(Actor::User, |identity| identity.actor())
 }
 
 /// The store, only when `state.db` already exists: a gate never creates it.

@@ -291,7 +291,7 @@ still takes the old names:
 | Old | New | The old one |
 |---|---|---|
 | session name `root` | `orchestrator` | an address: a worker's `SendMessage` to `root` or `orchestrator` goes to the live orchestrator's name (`PreToolUse` hook) |
-| `HEADWORK_ROLE=root`, `child` | `orchestrator`, `worker` | still parses: running sessions keep their environment |
+| `HEADWORK_ROLE=root`, `child` | `orchestrator`, `worker` | no longer read: the role comes from the store's row of `HEADWORK_SESSION` (`docs/decisions/2026-12-04-role-from-the-store.md`) |
 | roles, actors, rule ids (`root-git`, `child-edit-outside`, ...) in the store | `orchestrator-git`, `worker-edit-outside`, ... | migration 0009 rewrites them; the old spellings still parse |
 | `hooks.root_writable` | `orchestrator_writable` | a retired key, still read; `headwork doctor` warns (check `config-keys`) |
 | rules files `root.md`, `child.md` in the rules folder | `orchestrator.md`, `worker.md` | read when the new file is missing |

@@ -58,7 +58,7 @@ The choices taken here:
   version aside) in a worker's or explorer's shell, since a forged `PostToolUse` input could record a pick the user never
   made. It is a narrow shadow rule, like every other: it logs a would-deny and blocks only when listed in `[hooks]
   enforce_rules` (the user's decision of 2026-12-04, after review round 2 tried an always-enforced rule with a raw-text
-  scan). The threat model: the guards stop mistakes, not an adversary running as the same OS user, who could also write
+  scan). Since 2026-12-04 (#458) it is enforced; see `2026-12-04-role-from-the-store.md`. The threat model: the guards stop mistakes, not an adversary running as the same OS user, who could also write
   `state.db` directly or hide the call from any command-string parser; binding the hook to a per-session secret or the
   parent PID fails for the same reason, since hooks and the worker's Bash share the session's environment and process
   tree. What a forged pick does is reversible: a Drop is undone with `headwork backlog reopen`.

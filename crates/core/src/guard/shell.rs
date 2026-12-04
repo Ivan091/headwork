@@ -3,11 +3,13 @@
 //! The parser splits a command line into simple commands at `;`, `&`, `|`, newlines, parentheses and backticks outside
 //! quotes, and each simple command into words with quotes and backslashes removed. It strips leading assignments and
 //! wrappers such as `env`, `sudo` and `rtk`, keeping the names of the variables they set or remove
-//! ([`SimpleCommand::changed_env`]), and descends into `bash -c "<script>"`. Redirections (`2>&1`, `>> log`,
-//! `&> /dev/null`, `< input`) are dropped with their targets, so they never read as arguments, and the `&` of `2>&1`
-//! does not end a command. Here-document bodies are data, not commands, and are skipped up to their terminator. It is a pattern matcher for
-//! hooks, not a shell: anything it cannot see stays allowed.
+//! ([`SimpleCommand::changed_env`]; `env -S` strings are read as words again), and descends into `bash -c "<script>"`
+//! and the command lines of launchers (`cmd /c`, `powershell -Command`, `Start-Process`, `Invoke-Expression`).
+//! Redirections (`2>&1`, `>> log`, `&> /dev/null`, `< input`) are dropped with their targets, so they never read as
+//! arguments, and the `&` of `2>&1` does not end a command. Here-document bodies are data, not commands, and are skipped
+//! up to their terminator. It is a pattern matcher for hooks, not a shell: anything it cannot see stays allowed.
 
+use std::collections::VecDeque;
 use std::iter::Peekable;
 use std::str::Chars;
 
@@ -15,7 +17,10 @@ use std::str::Chars;
 const WRAPPERS: &[&str] = &["env", "sudo", "command", "exec", "nohup", "time", "rtk"];
 
 /// Wrapper options that take a value, such as `env -u NAME` and `sudo -u user`.
-const WITH_VALUE: &[&str] = &["-u", "--unset", "-C", "--chdir", "-g", "--user", "--group"];
+/// `-a` is `exec -a NAME`, `sudo -a type` and `env -a NAME` (`--argv0`).
+const WITH_VALUE: &[&str] = &[
+    "-u", "--unset", "-C", "--chdir", "-g", "--user", "--group", "-a",
+];
 
 /// The words `rtk` puts before the real command.
 const RTK_VERBS: &[&str] = &["bypass", "proxy"];
@@ -60,6 +65,24 @@ impl SimpleCommand {
     #[must_use]
     pub fn changed_env(&self) -> &[String] {
         &self.env
+    }
+
+    /// Whether the command is a shell that reads its script from stdin: `bash`, `sh`, `zsh` or `dash` with no script and
+    /// no `-c` (options only, or `-s` and the script's arguments), or a bare `cmd`, `powershell` or `pwsh`. What it runs
+    /// comes from a pipe or a here-document, which the reader does not parse as commands.
+    #[must_use]
+    pub fn reads_stdin(&self) -> bool {
+        let name = self.program_name();
+        let mut options = self.args().iter().take_while(|word| word.starts_with('-'));
+        if SHELLS.contains(&name.as_str()) {
+            return self.args().iter().all(|word| word.starts_with('-'))
+                || options.any(|word| word == "-s");
+        }
+        matches!(name.as_str(), "cmd" | "powershell" | "pwsh")
+            && self
+                .args()
+                .iter()
+                .all(|word| word.starts_with('-') || is_cmd_switch(word))
     }
 
     /// The words joined by single spaces, slashes forward and a leading `./` dropped from each word, for matching
@@ -158,6 +181,12 @@ fn collect(line: &str, out: &mut Vec<SimpleCommand>, depth: u8, inherited: &[Str
         let name = words
             .first()
             .map_or_else(String::new, |program| base_name(program));
+        if let Some(script) = launched(&name, &words) {
+            if depth < 4 {
+                collect(&script, out, depth + 1, &env);
+            }
+            continue;
+        }
         if SHELLS.contains(&name.as_str()) {
             if let Some(index) = words.iter().position(|word| word == "-c") {
                 if depth < 4
@@ -173,13 +202,140 @@ fn collect(line: &str, out: &mut Vec<SimpleCommand>, depth: u8, inherited: &[Str
                 .skip_while(|word| word.starts_with('-'))
                 .cloned()
                 .collect();
-            if !script.is_empty() {
+            let reads_stdin = words
+                .iter()
+                .skip(1)
+                .take_while(|word| word.starts_with('-'))
+                .any(|word| word == "-s");
+            if !script.is_empty() && !reads_stdin {
                 out.push(SimpleCommand { words: script, env });
                 continue;
             }
         }
         out.push(SimpleCommand { words, env });
     }
+}
+
+/// The command line a launcher runs, its words joined by spaces to be read again: `cmd /c ...` (switches such as `/c`,
+/// `//c`, `/s`, `/v:on` skipped), `powershell` or `pwsh` (options skipped up to `-Command`, `-c` or `-File`), PowerShell's
+/// `Start-Process` (`saps`, `start`: the file and `-ArgumentList`, other parameters skipped) and `Invoke-Expression`
+/// (`iex`). `None` for another program or a launcher with nothing to run.
+fn launched(name: &str, words: &[String]) -> Option<String> {
+    let args = words.get(1..).unwrap_or_default();
+    let rest: Vec<String> = match name {
+        "cmd" => args
+            .iter()
+            .skip_while(|word| is_cmd_switch(word))
+            .cloned()
+            .collect(),
+        "powershell" | "pwsh" => powershell_command(args).to_vec(),
+        "start-process" | "saps" | "start" => start_process(args),
+        "invoke-expression" | "iex" => args
+            .iter()
+            .filter(|word| !word.eq_ignore_ascii_case("-command"))
+            .cloned()
+            .collect(),
+        _ => return None,
+    };
+    (!rest.is_empty()).then(|| rest.join(" "))
+}
+
+/// Whether a word is a `cmd` switch: one or two slashes, a letter, and nothing more or a `:` and its value.
+fn is_cmd_switch(word: &str) -> bool {
+    word.strip_prefix("//")
+        .or_else(|| word.strip_prefix('/'))
+        .is_some_and(|body| {
+            let mut chars = body.chars();
+            chars.next().is_some_and(|c| c.is_ascii_alphabetic())
+                && matches!(chars.next(), None | Some(':'))
+        })
+}
+
+/// The words a `powershell` or `pwsh` call runs: those after `-Command` (or a prefix of it, such as `-c`) or `-File`, or
+/// from the first word that is no option on.
+fn powershell_command(args: &[String]) -> &[String] {
+    const VALUED: &[&str] = &[
+        "-executionpolicy",
+        "-ep",
+        "-ex",
+        "-windowstyle",
+        "-w",
+        "-version",
+        "-v",
+        "-inputformat",
+        "-if",
+        "-outputformat",
+        "-of",
+        "-o",
+        "-configurationname",
+        "-workingdirectory",
+        "-wd",
+        "-settingsfile",
+        "-custompipename",
+        "-encodedcommand",
+        "-ec",
+        "-e",
+    ];
+    let mut at = 0;
+    while let Some(word) = args.get(at) {
+        let lower = word.to_lowercase();
+        let Some(option) = lower.strip_prefix('-') else {
+            break;
+        };
+        if (!option.is_empty() && "command".starts_with(option))
+            || option == "file"
+            || option == "f"
+        {
+            at += 1;
+            break;
+        }
+        at += if VALUED.contains(&lower.as_str()) {
+            2
+        } else {
+            1
+        };
+    }
+    args.get(at..).unwrap_or_default()
+}
+
+/// The program and arguments a `Start-Process` call starts: its positional words, `-FilePath` and `-ArgumentList`
+/// (commas of an argument array read as blanks); its switches and other parameters with their values are skipped, and so
+/// are `cmd start` switches (`/b`, `/wait`, `/d <folder>`).
+fn start_process(args: &[String]) -> Vec<String> {
+    const SWITCHES: &[&str] = &[
+        "wait",
+        "nonewwindow",
+        "passthru",
+        "usenewenvironment",
+        "loaduserprofile",
+        "whatif",
+        "confirm",
+    ];
+    let mut kept = Vec::new();
+    let mut at = 0;
+    while let Some(word) = args.get(at) {
+        let lower = word.to_lowercase();
+        let parameter = lower
+            .strip_prefix('-')
+            .map(|name| name.trim_end_matches(':'))
+            .filter(|name| !name.is_empty());
+        if let Some(name) = parameter {
+            if "filepath".starts_with(name) || "argumentlist".starts_with(name) || name == "args" {
+                kept.extend(args.get(at + 1).map(|value| value.replace(',', " ")));
+                at += 2;
+            } else if SWITCHES.iter().any(|switch| switch.starts_with(name)) {
+                at += 1;
+            } else {
+                at += 2;
+            }
+        } else if is_cmd_switch(word) {
+            at += if lower == "/d" { 2 } else { 1 };
+        } else {
+            kept.push(word.replace(',', " "));
+            at += 1;
+        }
+    }
+    kept
 }
 
 /// The `-c` key a command gets when a `GIT_CONFIG*` assignment in front of it was stripped.
@@ -191,62 +347,107 @@ pub const GIT_CONFIG_FROM_ENV: &str = "push.from-environment";
 /// The command's words past its leading assignments and wrappers, and the variables those set or remove.
 fn unwrap(words: &[String]) -> (Vec<String>, Vec<String>) {
     let mut env = Vec::new();
-    let mut rest = words;
-    loop {
-        match rest.split_first() {
-            Some((first, tail)) if is_assignment(first) => {
-                env.extend(assigned_name(first));
-                rest = tail;
-            }
-            Some((first, tail)) if WRAPPERS.contains(&first.to_lowercase().as_str()) => {
-                let sets_env = base_name(first) == "env";
-                rest = tail;
-                if first == "rtk"
-                    && let Some((verb, after)) = rest.split_first()
-                    && RTK_VERBS.contains(&verb.as_str())
-                {
-                    rest = after;
-                }
-                while let Some((flag, after)) = rest.split_first() {
-                    if WITH_VALUE.contains(&flag.as_str()) {
-                        if sets_env && matches!(flag.as_str(), "-u" | "--unset") {
-                            env.extend(after.first().cloned());
-                        }
-                        rest = after.get(1..).unwrap_or_default();
-                    } else if flag.starts_with('-') || is_assignment(flag) {
-                        if is_assignment(flag) || sets_env {
-                            env.extend(env_flag(flag));
-                        }
-                        rest = after;
-                    } else {
-                        break;
-                    }
-                }
-            }
-            _ => return (rest.to_vec(), env),
+    let mut rest: VecDeque<String> = words.iter().cloned().collect();
+    while let Some(first) = rest.front().cloned() {
+        if is_assignment(&first) {
+            env.extend(assigned_name(&first));
+            rest.pop_front();
+            continue;
         }
+        if !WRAPPERS.contains(&first.to_lowercase().as_str()) {
+            break;
+        }
+        let sets_env = base_name(&first) == "env";
+        rest.pop_front();
+        if first == "rtk"
+            && rest
+                .front()
+                .is_some_and(|verb| RTK_VERBS.contains(&verb.as_str()))
+        {
+            rest.pop_front();
+        }
+        while let Some(flag) = rest.front().cloned() {
+            if WITH_VALUE.contains(&flag.as_str()) {
+                rest.pop_front();
+                let value = rest.pop_front();
+                if sets_env && matches!(flag.as_str(), "-u" | "--unset") {
+                    env.extend(value);
+                }
+            } else if is_assignment(&flag) {
+                rest.pop_front();
+                env.extend(assigned_name(&flag));
+            } else if flag.starts_with('-') {
+                rest.pop_front();
+                if sets_env {
+                    env_option(&flag, &mut rest, &mut env);
+                }
+            } else {
+                break;
+            }
+        }
+    }
+    (rest.into(), env)
+}
+
+/// What an `env` option word (already taken off `rest`) sets, removes or clears, taking its value off `rest` when the
+/// value is the next word: `-uNAME`, `--unset=NAME`, a short cluster ending in `u` (`-vu NAME`); [`ALL_VARIABLES`] for
+/// `-i`, `-`, `--ignore-environment` and a short cluster holding `i` (`-iu NAME`). `-S` and `--split-string` take a string
+/// of words `env` splits and reads as its own arguments: those words go back in front of `rest`, so their assignments and
+/// program are read as written, and [`ALL_VARIABLES`] is recorded too, so a command hidden in the string by a form the
+/// reader misses still counts as changing every variable.
+fn env_option(flag: &str, rest: &mut VecDeque<String>, env: &mut Vec<String>) {
+    if let Some(name) = flag.strip_prefix("--unset=") {
+        env.push(name.to_owned());
+        return;
+    }
+    if flag == "-" || flag == "--ignore-environment" {
+        env.push(ALL_VARIABLES.to_owned());
+        return;
+    }
+    if let Some(string) = flag.strip_prefix("--split-string=") {
+        split_string(string, rest, env);
+        return;
+    }
+    if flag == "--split-string" {
+        if let Some(string) = rest.pop_front() {
+            split_string(&string, rest, env);
+        }
+        return;
+    }
+    let Some(cluster) = flag
+        .strip_prefix('-')
+        .filter(|cluster| !cluster.starts_with('-'))
+    else {
+        return;
+    };
+    for (at, option) in cluster.char_indices() {
+        if option == 'i' {
+            env.push(ALL_VARIABLES.to_owned());
+            continue;
+        }
+        if !matches!(option, 'u' | 'S' | 'C' | 'a') {
+            continue;
+        }
+        let attached = cluster
+            .get(at + option.len_utf8()..)
+            .filter(|value| !value.is_empty())
+            .map(str::to_owned);
+        let value = attached.or_else(|| rest.pop_front());
+        match (option, value) {
+            ('u', Some(name)) => env.push(name),
+            ('S', Some(string)) => split_string(&string, rest, env),
+            _ => {}
+        }
+        return;
     }
 }
 
-/// The variable an `env` option word sets, removes or clears: `NAME=value`, `-uNAME`, `--unset=NAME`, or
-/// [`ALL_VARIABLES`] for `-i`, `-`, `--ignore-environment` and a short cluster holding `i` (`-iv`).
-fn env_flag(flag: &str) -> Option<String> {
-    if let Some(name) = assigned_name(flag) {
-        return Some(name);
+/// Puts the words of an `env -S` string back in front of `rest` and records [`ALL_VARIABLES`].
+fn split_string(string: &str, rest: &mut VecDeque<String>, env: &mut Vec<String>) {
+    env.push(ALL_VARIABLES.to_owned());
+    for word in split(string).into_iter().flatten().rev() {
+        rest.push_front(word);
     }
-    if let Some(name) = flag.strip_prefix("--unset=") {
-        return Some(name.to_owned());
-    }
-    if flag == "-" || flag == "--ignore-environment" {
-        return Some(ALL_VARIABLES.to_owned());
-    }
-    let cluster = flag
-        .strip_prefix('-')
-        .filter(|rest| !rest.starts_with('-'))?;
-    if let Some(name) = cluster.strip_prefix('u').filter(|name| !name.is_empty()) {
-        return Some(name.to_owned());
-    }
-    cluster.contains('i').then(|| ALL_VARIABLES.to_owned())
 }
 
 /// The name of a `NAME=value` word.
