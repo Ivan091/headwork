@@ -2,11 +2,12 @@
 //! user.
 //!
 //! A hostile page in the user's browser can reach `127.0.0.1`, by a plain form post or through DNS rebinding, so every
-//! write must pass, in order: the `Host` check of [`super::dash::route`]; an `Origin`, when sent, that is this server's
-//! own; a `Sec-Fetch-Site`, when sent, of `same-origin` or `none`; `Content-Type: application/json`; and the per-run
-//! [`Token`] in the `X-Headwork-Token` header, compared in constant time. The JSON type and the custom header make a
-//! cross-site request need a preflight, and the server answers no `OPTIONS` and sends no CORS header, so the preflight
-//! fails. The token reaches the page only in the URL fragment `headwork dash` prints or opens, which no request carries,
+//! write must pass, in order: the `Host` check of [`super::dash::reach`]; an `Origin`, when sent, that is this server's
+//! own (`https://<name>` for a request `tailscale serve` forwarded from the tailnet name `<name>`); a `Sec-Fetch-Site`,
+//! when sent, of `same-origin` or `none`; `Content-Type: application/json`; and the per-run [`Token`]
+//! in the `X-Headwork-Token` header, compared in constant time. The JSON type and the custom header make a cross-site
+//! request need a preflight, and the server answers no `OPTIONS` and sends no CORS header, so the preflight fails. The
+//! token reaches the page only in the URL fragment `headwork dash` prints or opens, which no request carries,
 //! and no `GET` answer holds it.
 //!
 //! Each admitted write tries the server's write lock: while another write holds it, the write is answered 503 at once (no
@@ -139,6 +140,13 @@ const fn hex_value(digit: u8) -> Option<u8> {
         b'A'..=b'F' => Some(digit - b'A' + 10),
         _ => None,
     }
+}
+
+/// The page's address through `tailscale serve` on the tailnet name `host`, the token in its fragment:
+/// `https://<host>/#t=<token>`.
+#[must_use]
+pub fn tailnet_url(host: &str, token: &Token) -> String {
+    format!("https://{host}/#t={}", token.hex())
 }
 
 /// The page's address with the token in its fragment: `http://127.0.0.1:<port>/#t=<token>`.
@@ -415,6 +423,9 @@ pub struct WriteHeaders<'a> {
     pub content_type: Option<&'a str>,
     /// [`TOKEN_HEADER`].
     pub token: Option<&'a str>,
+    /// The tailnet name the request came through ([`super::dash::Reach::Tailnet`]), or `None` when it came straight to
+    /// loopback.
+    pub tailnet: Option<&'a str>,
 }
 
 /// A refused or failed write: its HTTP status and why.
@@ -443,14 +454,19 @@ impl Refused {
 /// A [`Refused`] with 403 for a foreign origin or fetch site and a missing or wrong token, 415 for another content type.
 pub fn admit(headers: &WriteHeaders<'_>, port: u16, token: &Token) -> Result<(), Refused> {
     if let Some(origin) = headers.origin {
-        let own = [
-            format!("http://127.0.0.1:{port}"),
-            format!("http://localhost:{port}"),
-        ];
-        if !own.iter().any(|own| own == origin) {
+        let own = headers.tailnet.map_or_else(
+            || {
+                vec![
+                    format!("http://127.0.0.1:{port}"),
+                    format!("http://localhost:{port}"),
+                ]
+            },
+            |host| vec![format!("https://{host}")],
+        );
+        if !own.iter().any(|own| own.eq_ignore_ascii_case(origin)) {
             return Err(Refused::new(
                 403,
-                "the Origin is not this loopback server: writes come only from the dashboard page",
+                "the Origin is not the address this request came to: writes come only from the dashboard page",
             ));
         }
     }
@@ -1290,6 +1306,7 @@ mod tests {
             fetch_site: Some("same-origin"),
             content_type: Some("application/json"),
             token: Some(token),
+            tailnet: None,
         }
     }
 
@@ -1435,6 +1452,36 @@ mod tests {
             ..good(&hex)
         };
         assert_eq!(admit(&localhost, PORT, &token), Ok(()), "localhost");
+        let tailnet = WriteHeaders {
+            origin: Some("https://pc.tail1234.ts.net"),
+            tailnet: Some("pc.tail1234.ts.net"),
+            ..good(&hex)
+        };
+        assert_eq!(
+            admit(&tailnet, PORT, &token),
+            Ok(()),
+            "the tailnet name's own origin"
+        );
+        for origin in [
+            "http://127.0.0.1:8740",
+            "http://pc.tail1234.ts.net",
+            "https://pc.other.ts.net",
+        ] {
+            let foreign = WriteHeaders {
+                origin: Some(origin),
+                ..tailnet
+            };
+            assert_eq!(
+                admit(&foreign, PORT, &token).map_err(|refused| refused.status),
+                Err(403),
+                "{origin} through the tailnet"
+            );
+        }
+        assert_eq!(
+            tailnet_url("pc.tail1234.ts.net", &token),
+            format!("https://pc.tail1234.ts.net/#t={hex}"),
+            "the phone's address"
+        );
         let charset = WriteHeaders {
             content_type: Some("Application/JSON; charset=utf-8"),
             ..good(&hex)
@@ -1522,6 +1569,7 @@ mod tests {
                 fetch_site,
                 content_type,
                 token: sent,
+                tailnet: None,
             };
             assert_eq!(
                 admit(&headers, PORT, &token).map_err(|refused| refused.status),

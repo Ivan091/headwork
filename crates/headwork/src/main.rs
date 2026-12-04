@@ -412,6 +412,11 @@ enum Command {
         /// Use the token saved for this port (set by headwork only for the server that replaces one after an update).
         #[arg(long, hide = true)]
         keep_token: bool,
+        /// Print the page's address on this tailnet name (`<machine>.<tailnet>.ts.net`, where `tailscale serve` forwards to
+        /// the port) with the token the running server saved, to open on the phone, and start nothing (docs/dashboard.md,
+        /// section 8b).
+        #[arg(long, value_name = "NAME")]
+        tailnet: Option<String>,
     },
     /// Machine-wide CPU and GPU gates: run a heavy command holding a slot, or list the slots
     /// (`docs/decisions/2026-11-26-gates-in-headwork.md`).
@@ -1515,7 +1520,13 @@ fn run(cli: Cli, out: &mut impl Write) -> Result<ExitCode> {
             open,
             takeover,
             keep_token,
-        } => return dash_command(port, bind, open, takeover, keep_token, out),
+            tailnet,
+        } => {
+            if let Some(name) = tailnet {
+                return dash_tailnet_command(port, &name, out);
+            }
+            return dash_command(port, bind, open, takeover, keep_token, out);
+        }
         Command::Flow {
             action: FlowAction::Check { name, json },
         } => return flow_check_command(name.as_deref(), json, out),
@@ -2134,6 +2145,28 @@ fn status_command(
         out.write_all(headwork::ops::digest::section(store, ctx.config).as_bytes())?;
         out.write_all(render::statuses(&lines).as_bytes())?;
     }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn dash_tailnet_command(port: u16, name: &str, out: &mut impl Write) -> Result<ExitCode> {
+    use headwork::ops::dash_write::{saved_token, tailnet_url};
+    if !headwork::ops::dash::is_tailnet_host(name) {
+        bail!(
+            "{name} is not a tailnet name: give <machine>.<tailnet>.ts.net, as `tailscale serve status` shows it"
+        );
+    }
+    if !headwork::ops::dash::is_serving(port) {
+        bail!(
+            "nothing serves port {port}: start the dashboard with `headwork dash` (or the orchestrator) first"
+        );
+    }
+    let home = Home::locate()?;
+    let Some(token) = saved_token(home.root(), port) else {
+        bail!(
+            "no server on port {port} saved a token: start it with `headwork dash` (or the orchestrator) first"
+        );
+    };
+    writeln!(out, "{}", tailnet_url(name, &token))?;
     Ok(ExitCode::SUCCESS)
 }
 

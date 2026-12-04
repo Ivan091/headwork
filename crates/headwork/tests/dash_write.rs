@@ -713,6 +713,100 @@ fn the_live_server_admits_only_a_page_write_and_never_answers_cors() {
     drop(w);
 }
 
+#[test]
+fn the_live_server_takes_a_tailnet_request_only_with_the_login_and_its_own_origin() {
+    let (w, port, token, db) = serve_world();
+    let hex = token.hex();
+    let name = "pc.tail1234.ts.net";
+    let json = r#"{"project":"demo","text":"From the phone"}"#;
+    let tailnet = vec![
+        ("Host", name.to_owned()),
+        ("Tailscale-User-Login", "user@example.com".to_owned()),
+        ("Content-Type", "application/json".to_owned()),
+        ("X-Headwork-Token", hex),
+        ("Origin", format!("https://{name}")),
+        ("Sec-Fetch-Site", "same-origin".to_owned()),
+    ];
+    let page = send(port, &request("GET", "/", port, &tailnet, ""));
+    assert_eq!(page.status, 200, "{}", page.head);
+    let funnel = without(tailnet.clone(), "Tailscale-User-Login");
+    assert_eq!(
+        send(port, &request("GET", "/", port, &funnel, "")).status,
+        403,
+        "no login: Funnel traffic or a rebound name"
+    );
+    let rewritten = with(
+        with(tailnet.clone(), "Host", &format!("127.0.0.1:{port}")),
+        "X-Forwarded-Host",
+        name,
+    );
+    let before = count(&db);
+    for (what, headers) in [
+        ("tailnet Host", &tailnet),
+        ("Host rewritten to loopback", &rewritten),
+    ] {
+        let written = send(port, &request("POST", "/api/items", port, headers, json));
+        assert_eq!(
+            written.status, 200,
+            "{what}: {} {}",
+            written.head, written.body
+        );
+    }
+    assert_eq!(count(&db), before + 2, "both tailnet writes ran");
+    let refused: Vec<(&str, Headers, u16)> = vec![
+        (
+            "no login",
+            without(tailnet.clone(), "Tailscale-User-Login"),
+            403,
+        ),
+        (
+            "empty login",
+            with(tailnet.clone(), "Tailscale-User-Login", " "),
+            403,
+        ),
+        (
+            "loopback origin",
+            with(
+                tailnet.clone(),
+                "Origin",
+                &format!("http://127.0.0.1:{port}"),
+            ),
+            403,
+        ),
+        (
+            "plain http origin",
+            with(tailnet.clone(), "Origin", &format!("http://{name}")),
+            403,
+        ),
+        (
+            "another tailnet's origin",
+            with(tailnet.clone(), "Origin", "https://pc.other.ts.net"),
+            403,
+        ),
+        (
+            "no token",
+            without(tailnet.clone(), "X-Headwork-Token"),
+            403,
+        ),
+        (
+            "not a tailnet name",
+            with(tailnet.clone(), "Host", "pc.evil.example"),
+            403,
+        ),
+        (
+            "forwarded name without login",
+            without(rewritten.clone(), "Tailscale-User-Login"),
+            403,
+        ),
+    ];
+    for (what, headers, status) in refused {
+        let reply = send(port, &request("POST", "/api/items", port, &headers, json));
+        assert_eq!(reply.status, status, "{what}: {}", reply.body);
+    }
+    assert_eq!(count(&db), before + 2, "no refused request wrote");
+    drop(w);
+}
+
 type Case = (&'static str, Vec<u8>, &'static [u16]);
 
 fn refusal_cases(port: u16, hex: &str) -> Vec<Case> {
@@ -871,6 +965,7 @@ const fn page_headers(hex: &str) -> WriteHeaders<'_> {
         fetch_site: Some("same-origin"),
         content_type: Some("application/json"),
         token: Some(hex),
+        tailnet: None,
     }
 }
 
