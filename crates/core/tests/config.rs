@@ -905,7 +905,10 @@ fn an_update_that_is_on_needs_the_headwork_project_with_a_repository() {
         Some("Ivan091/headwork"),
         "the project's repository"
     );
-    let error = Config::parse(&on(""), "no repo").unwrap_err();
+    let error = Config::parse(&on(""), "no repo")
+        .unwrap()
+        .check_update_repo()
+        .unwrap_err();
     assert!(matches!(error, ConfigError::UpdateRepo(_)), "{error}");
     let error = Config::parse(
         &format!("{ONLY_MACHINE}[update]\nenabled = true\n"),
@@ -945,4 +948,75 @@ fn usage_prices_parse_and_bad_ones_are_refused() {
         Config::parse(&text.replace("input = 15.0", "inptu = 15.0"), "typo").is_err(),
         "an unknown key"
     );
+}
+
+#[test]
+fn a_project_with_only_main_takes_the_rest_from_the_repository() {
+    use headwork_core::config::{Detected, Repo};
+    let text = format!("{ONLY_MACHINE}[project.demo]\nmain = \"/x/demo\"\n");
+    let mut config = Config::parse(&text, "bare").unwrap();
+    let demo = config.projects.get_mut(&project("demo")).unwrap();
+    assert_eq!(demo.explicit, Vec::<String>::new());
+    let droppable = demo.apply_detected(&Detected {
+        ship_script: true,
+        worktree_script: true,
+        origin: Repo::from_remote("git@github.com:Ivan091/demo.git"),
+        is_headwork: true,
+        migrations: Some("db/migrations".to_owned()),
+    });
+    assert_eq!(droppable, Vec::<&str>::new());
+    assert_eq!(
+        demo.deliver,
+        Delivery::Command("scripts/ship.sh".to_owned())
+    );
+    assert_eq!(
+        demo.worktree_new,
+        WorktreeCommand::Command("scripts/worktree.sh new {slug}".to_owned())
+    );
+    assert_eq!(demo.merge, MergePolicy::Deliver);
+    assert_eq!(demo.worktree_path, "{main}-{slug}");
+    assert_eq!(
+        demo.allowed_repos
+            .iter()
+            .map(Repo::as_str)
+            .collect::<Vec<_>>(),
+        ["Ivan091/demo"]
+    );
+    assert!(demo.install);
+    assert_eq!(demo.migrations.as_deref(), Some("db/migrations"));
+}
+
+#[test]
+fn explicit_project_keys_win_and_the_equal_ones_are_listed_as_droppable() {
+    use headwork_core::config::{Detected, Repo};
+    let text = format!(
+        "{ONLY_MACHINE}[project.demo]\nmain = \"/x/demo\"\ndeliver = \"pr\"\nmerge = \"human\"\nworktree_path = \"{{main}}-{{slug}}\"\n\
+         allowed_repos = [\"Other/fork\"]\nworktree_new = \"builtin\"\n"
+    );
+    let mut config = Config::parse(&text, "explicit").unwrap();
+    let demo = config.projects.get_mut(&project("demo")).unwrap();
+    let droppable = demo.apply_detected(&Detected {
+        origin: Repo::from_remote("https://github.com/Ivan091/demo"),
+        ..Detected::default()
+    });
+    assert_eq!(droppable, ["worktree_new", "worktree_path", "deliver"]);
+    assert_eq!(demo.merge, MergePolicy::Human);
+    assert_eq!(demo.allowed_repos[0].as_str(), "Other/fork");
+}
+
+#[test]
+fn a_remote_url_names_its_repository() {
+    use headwork_core::config::Repo;
+    for url in [
+        "git@github.com:Ivan091/demo.git",
+        "https://github.com/Ivan091/demo.git",
+        "ssh://git@github.com/Ivan091/demo/",
+    ] {
+        assert_eq!(
+            Repo::from_remote(url).as_ref().map(Repo::as_str),
+            Some("Ivan091/demo"),
+            "{url}"
+        );
+    }
+    assert!(Repo::from_remote("nonsense").is_none());
 }
