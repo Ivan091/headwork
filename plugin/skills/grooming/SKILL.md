@@ -172,8 +172,8 @@ checks each field against the code and may change one, writing the change back t
 | `auto` (default) | review 1 or 2, and no publishing, ledger, release, deletion or `allow_ask` command. Passed with `decided_by: user` and the reason `standing words 2026-12-02: merge by default` |
 | `ask` | review 0 or 3, publishing, ledger, release or deletion work, an `allow_ask` command, or the user said "ask me" or "merge ask" |
 
-headwork's own default for a spawn that names no merge mode is `ask` (the `[merge]` config keys were removed), so the
-column is what makes a task `auto`: planning passes it to `spawn`, and the analyzer's plan carries it for an item started
+headwork's flag table gives a spawn that names no merge mode `auto` at review 1 or 2 where `check_merge` passes and the
+kind is not a `done_check` kind, else `ask`; the column still names it: planning passes it to `spawn`, and the analyzer's plan carries it for an item started
 later (`analysis_brief` and `plan_add` take `merge`), so a Review item's plan should already name it. `check_merge`
 refuses `auto` for no review, an `allow_ask` command or a project with `merge = "human"`, and at review 3 unless
 `merge-auto-deletes` is enforced and the project has `deliver = "pr"`; where it refuses, write `ask`. A deletion is also

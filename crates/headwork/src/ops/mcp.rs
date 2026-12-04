@@ -113,8 +113,24 @@ const EPIC_TOOLS: &[&str] = &[
 /// The `merge` property's description in the plan tools.
 const MERGE_HELP: &str = concat!(
     "The planned merge mode: `auto` lets the task merge its own pull request after its review, `ask` keeps the ",
-    "`Review` ask; `ask` when absent. `auto` is refused with review 0; at review 3 the spawn keeps it ",
+    "`Review` ask. Absent, the flag table's: `auto` at review 1 or 2 where it may stand and the kind is not a ",
+    "`done_check` kind, else `ask`. `auto` is refused with review 0; at review 3 the spawn keeps it ",
     "only where `merge-auto-deletes` is enforced and the project has deliver = pr, else `ask`.",
+);
+
+const PLAN_CLOSE_HELP: &str = concat!(
+    "The planned close mode; leave it out unless the item says otherwise: the flag table closes `silent` for ",
+    "explore, silent and review kinds and `auto-when-clean` for the rest."
+);
+
+const PLAN_EFFORT_HELP: &str = concat!(
+    "The planned effort; leave it out unless the item says otherwise: the flag table runs high at review 3, ",
+    "else the session's own."
+);
+
+const PLAN_MODEL_HELP: &str = concat!(
+    "The model; name it only when it differs from the flag table's (the kind's configured model, Opus for explore ",
+    "and review 3, else the default)."
 );
 
 /// The worker tools only an item's analyzer (`docs/backlog.md`, section 15) sees and may call; each call checks that its item is
@@ -749,9 +765,11 @@ const TOOLS: &[ToolDef] = &[
                     "title": { "type": "string", "maxLength": 70, "description": TITLE_HELP },
                     "brief": { "type": "string", "description": "The full task brief." },
                     "kind": { "type": "string", "description": "The task kind, one the runner starts; `code` when absent." },
-                    "model": { "type": "string", "description": "The model; the kind's default when absent." },
+                    "model": { "type": "string", "description": PLAN_MODEL_HELP },
                     "review": { "type": "integer", "minimum": 0, "maximum": 3, "description": "The planned review level." },
                     "merge": { "type": "string", "enum": MergeMode::WORDS, "description": MERGE_HELP },
+                    "close": { "type": "string", "enum": CloseMode::WORDS, "description": PLAN_CLOSE_HELP },
+                    "effort": { "type": "string", "enum": Effort::WORDS, "description": PLAN_EFFORT_HELP },
                     "after": { "type": "array", "items": { "type": "integer" }, "description": "Item ids it depends on." },
                     "project": { "type": "string", "description": "The epic's project, the only one allowed; the epic's when absent." },
                     "section": { "type": "string", "description": "The epic's section when absent." },
@@ -779,6 +797,8 @@ const TOOLS: &[ToolDef] = &[
                     "model": { "type": "string" },
                     "review": { "type": "integer", "minimum": 0, "maximum": 3 },
                     "merge": { "type": "string", "enum": MergeMode::WORDS, "description": MERGE_HELP },
+                    "close": { "type": "string", "enum": CloseMode::WORDS, "description": PLAN_CLOSE_HELP },
+                    "effort": { "type": "string", "enum": Effort::WORDS, "description": PLAN_EFFORT_HELP },
                 }),
                 &["id"],
             )
@@ -860,9 +880,11 @@ const TOOLS: &[ToolDef] = &[
                 json!({
                     "brief": { "type": "string", "description": "The full task brief." },
                     "kind": { "type": "string", "description": "The task kind; `code` when absent." },
-                    "model": { "type": "string", "description": "The model; the kind's default when absent." },
+                    "model": { "type": "string", "description": PLAN_MODEL_HELP },
                     "review": { "type": "integer", "minimum": 0, "maximum": 3, "description": "The planned review level." },
                     "merge": { "type": "string", "enum": MergeMode::WORDS, "description": MERGE_HELP },
+                    "close": { "type": "string", "enum": CloseMode::WORDS, "description": PLAN_CLOSE_HELP },
+                    "effort": { "type": "string", "enum": Effort::WORDS, "description": PLAN_EFFORT_HELP },
                 }),
                 &["brief"],
             )
@@ -1820,6 +1842,8 @@ impl<'a> Server<'a> {
                 kind: optional("kind"),
                 model: optional("model"),
                 merge: optional("merge"),
+                close: optional("close"),
+                effort: optional("effort"),
                 review: match args.get("review") {
                     None | Some(Value::Null) => None,
                     Some(value) => Some(
@@ -3312,7 +3336,7 @@ fn spawn_flags(
         close,
         review,
         merge,
-        super::flags::MergeFacts::of_spawn(config, project, carries_go),
+        super::flags::merge_facts(config, project, kind, carries_go),
         args.get("decided_by").and_then(Value::as_str),
         args.get(reason_key).and_then(Value::as_str),
     )
@@ -3334,7 +3358,7 @@ fn strings(args: &Value, key: &str) -> Result<Vec<String>> {
     }
 }
 
-/// The plan fields of a tool call: `brief`, `kind`, `model`, `review` and `merge`.
+/// The plan fields of a tool call: `brief`, `kind`, `model`, `review`, `merge`, `close` and `effort`.
 fn plan_fields(args: &Value) -> Result<super::epic::PlanFields> {
     let optional = |key| args.get(key).and_then(Value::as_str).map(str::to_owned);
     Ok(super::epic::PlanFields {
@@ -3342,6 +3366,8 @@ fn plan_fields(args: &Value) -> Result<super::epic::PlanFields> {
         kind: optional("kind"),
         model: optional("model"),
         merge: optional("merge"),
+        close: optional("close"),
+        effort: optional("effort"),
         review: match args.get("review") {
             None | Some(Value::Null) => None,
             Some(value) => Some(

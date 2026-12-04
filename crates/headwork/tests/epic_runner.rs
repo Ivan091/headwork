@@ -732,6 +732,8 @@ fn two_epics_start_in_one_pass_and_a_planned_review_model_and_flag_decision_reac
                 model: Some("sonnet".to_owned()),
                 review: Some(2),
                 merge: None,
+                close: Some(headwork_core::CloseMode::Confirm),
+                effort: Some(headwork_core::Effort::High),
             },
             ..ItemShape::default()
         },
@@ -760,8 +762,32 @@ fn two_epics_start_in_one_pass_and_a_planned_review_model_and_flag_decision_reac
         created.data["reason"],
         serde_json::json!("planned by the epic explorer")
     );
+    assert_eq!(
+        task.close,
+        headwork_core::CloseMode::Confirm,
+        "the planned close"
+    );
+    assert_eq!(
+        task.effort,
+        Some(headwork_core::Effort::High),
+        "the planned effort"
+    );
     let other = rig.task_of(plain).unwrap();
-    assert_eq!(other.review_plan, None);
+    assert_eq!(
+        other.review_plan.map(headwork_core::review::Level::number),
+        Some(1),
+        "the flag table plans level 1 for unplanned code"
+    );
+    assert_eq!(
+        other.merge,
+        headwork_core::MergeMode::Auto,
+        "the flag table merges reviewed code"
+    );
+    assert_eq!(
+        other.close,
+        headwork_core::CloseMode::AutoWhenClean,
+        "the flag table's close"
+    );
     let created = rig
         .store
         .events(headwork_store::EventFilter {
@@ -782,7 +808,7 @@ fn two_epics_start_in_one_pass_and_a_planned_review_model_and_flag_decision_reac
 #[test]
 fn a_planned_merge_mode_stands_where_it_may() {
     let mut rig = world_with(
-        "max_parallel = 4
+        "max_parallel = 5
 kinds = [\"code\", \"explore\"]
 ",
         "",
@@ -796,21 +822,29 @@ kinds = [\"code\", \"explore\"]
             model: None,
             review,
             merge,
+            close: None,
+            effort: None,
         },
         ..ItemShape::default()
     };
     let auto = headwork_core::MergeMode::Auto;
     let reviewed = rig.add("Reviewed", &planned(Some(2), Some(auto)));
     let strict = rig.add("Strict", &planned(Some(3), Some(auto)));
-    let unreviewed = rig.add("Unreviewed", &planned(None, Some(auto)));
+    let unreviewed = rig.add("Unreviewed", &planned(Some(0), Some(auto)));
+    let unplanned = rig.add("Unplanned", &planned(None, Some(auto)));
     let plain = rig.add("Plain", &planned(Some(2), None));
     let pumped = rig.pump();
-    assert_eq!(started(&pumped).len(), 4, "{pumped:?}");
+    assert_eq!(started(&pumped).len(), 5, "{pumped:?}");
     let mode = |rig: &World, id| rig.task_of(id).unwrap().merge;
     assert_eq!(mode(&rig, reviewed), auto);
     assert_eq!(mode(&rig, strict), headwork_core::MergeMode::Ask);
     assert_eq!(mode(&rig, unreviewed), headwork_core::MergeMode::Ask);
-    assert_eq!(mode(&rig, plain), headwork_core::MergeMode::Ask);
+    assert_eq!(
+        mode(&rig, unplanned),
+        auto,
+        "the flag table plans level 1, so the planned auto stands"
+    );
+    assert_eq!(mode(&rig, plain), auto, "the flag table's merge at level 2");
     let refused = rig.events("flags-refused");
     let of = |item: i64| {
         refused

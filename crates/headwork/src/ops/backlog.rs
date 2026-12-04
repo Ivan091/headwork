@@ -17,7 +17,7 @@ use headwork_core::backlog::{
     item_brief, item_slug, runner_brief,
 };
 use headwork_core::config::ProjectConfig;
-use headwork_core::{Actor, CloseMode, Config, EXPLORE_KIND, ProjectName, TaskRequest, TaskState};
+use headwork_core::{Actor, Config, EXPLORE_KIND, ProjectName, TaskRequest, TaskState};
 use headwork_store::{
     BacklogEdit, BacklogFilter, BacklogMove, ImportCounts, ItemPlan, ItemShape, Store, Task, TaskId,
 };
@@ -1291,18 +1291,23 @@ fn analyze_one(
         .project(&project)
         .is_some_and(|config| config.is_main_only(EXPLORE_KIND));
     let slug = free_slug(store, &project, &analysis_slug(id, &item.draft.text))?;
+    let table = headwork_core::flags::defaults(
+        EXPLORE_KIND,
+        Some(None),
+        &super::flags::table_facts(env.config, &project, EXPLORE_KIND, false),
+    );
     let request = TaskRequest {
         project,
         slug,
         kind: EXPLORE_KIND.to_owned(),
-        model: None,
-        effort: None,
+        model: Some(table.model),
+        effort: table.effort,
         in_main,
         keep: false,
-        close: CloseMode::default_for(EXPLORE_KIND),
-        review: None,
+        close: table.close,
+        review: table.review,
         decision: None,
-        merge: headwork_core::MergeMode::Ask,
+        merge: table.merge,
     };
     let spawned = spawn_with_brief(
         store,

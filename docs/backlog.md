@@ -624,8 +624,9 @@ the runner's `-<number>` suffix, case-sensitive; a longer slug a user chose does
 note `claimed but never linked`. A child a user
 moved to `in_progress` by hand is left alone, and only the newest move into `in_progress` counts.
 
-The spawn: project the child's; kind its `task_kind`, else `code`; model its `model`, else the kind's; review its `review`
-(decided by `judged`, reason `planned by the epic explorer`); close mode and main-only from the kind; slug
+The spawn: project the child's; kind its `task_kind`, else `code`; model, review, close, effort and merge the planned ones,
+else the flag table's (`core::flags::defaults`; a planned review is decided by `judged`, reason `planned by the epic
+explorer`); main-only from the kind; slug
 `e<epic>-<child>-<first words>` (`core::backlog::child_slug`, then `-2`, `-3`). The brief is the stored one, else one made
 from the child's text and notes and the epic's text (`core::backlog::child_brief`). The runner alone chooses a child's write
 grant (`core::backlog::runner_brief`): every `Writes:` line of the brief is dropped (`plan_add` and `plan_edit` refuse one
@@ -949,7 +950,8 @@ drop, a session without the plugin) reaches this table.
 an epic moves to `in_progress` with no explorer (its plan exists) and the pump runs; a plain item spawns from its plan. An
 epic's child is refused (`#N belongs to epic #P: its runner starts it once the epic is started`). A plain item spawns
 from its stored plan, else (no `analysis_brief` stored) the kind's defaults and a generic brief: `planned_request` (the epic
-runner's request builder) with the planned kind (`code` when unset), model and review level, slug
+runner's request builder) with the planned kind (`code` when unset), model, review level, close, effort and merge, the
+flag table's for any left out, slug
 `item-<id>-<first words>` (`core::backlog::item_slug`), no epic recorded, the stored brief or, when it is empty,
 `core::backlog::item_brief` (its text, notes and the analysis file to read first), through `runner_brief`. The analysis
 file is named as read-only context and never put on a `Writes:` line (a planned `Writes:` line is dropped); an `explore`

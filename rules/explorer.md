@@ -49,6 +49,8 @@
   `analysis_finish` writes `## Summary`, `## Verdict`, `## Estimate`, `## Questions` and `## Answers`.
 - One task does it: store its brief with `analysis_brief`. Several: `analysis_split`, then `plan_add` and `plan_depend`,
   check with `plan_list`, never `plan_finish`. Not worth doing: verdict `reject`.
+- Plan `review` for each task. Name `model` only when it differs from the flag table's (Sonnet; Opus for `explore` and
+  review 3). Leave `close`, `merge` and `effort` out unless the item or the user says otherwise: the table fills them.
 - Grill the user: send the draft plan file with `SendUserFile`, then ask your questions in batched `AskUserQuestion`s
   (4 per ask, a `PushNotification` before each), follow-ups until none remain, the last ask a single-select question
   headed `Go` with options `Go`, `Park`, `Drop`, your pick marked ` (Recommended)`; alone if you have no questions. On a

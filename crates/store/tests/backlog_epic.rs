@@ -355,6 +355,8 @@ fn a_child_s_plan_is_stored_at_add_and_changed_field_by_field() {
                 model: Some("sonnet".to_owned()),
                 review: Some(2),
                 merge: None,
+                close: Some(headwork_core::CloseMode::Confirm),
+                effort: Some(headwork_core::Effort::High),
             },
             ..ItemShape::default()
         },
@@ -367,6 +369,8 @@ fn a_child_s_plan_is_stored_at_add_and_changed_field_by_field() {
             model: Some("sonnet".to_owned()),
             review: Some(2),
             merge: None,
+            close: Some(headwork_core::CloseMode::Confirm),
+            effort: Some(headwork_core::Effort::High),
         }
     );
     store
@@ -377,6 +381,7 @@ fn a_child_s_plan_is_stored_at_add_and_changed_field_by_field() {
                     model: Some("opus".to_owned()),
                     review: Some(0),
                     merge: None,
+                    effort: Some(headwork_core::Effort::Low),
                     ..ItemPlan::default()
                 },
                 ..BacklogEdit::default()
@@ -389,6 +394,14 @@ fn a_child_s_plan_is_stored_at_add_and_changed_field_by_field() {
     assert_eq!(
         (plan.brief.as_deref(), plan.model.as_deref(), plan.review),
         (Some("Goal: do it"), Some("opus"), Some(0))
+    );
+    assert_eq!(
+        (plan.close, plan.effort),
+        (
+            Some(headwork_core::CloseMode::Confirm),
+            Some(headwork_core::Effort::Low)
+        ),
+        "an edit changes the effort and keeps the close mode it leaves out"
     );
     assert_eq!(store.backlog_open_children(big).unwrap(), [planned.id]);
     assert_eq!(store.backlog_plan(planned.id + 100).ok(), None);
