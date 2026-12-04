@@ -70,7 +70,10 @@
   async function headworkWrite(path, body) {
     const sent = token();
     if (sent === null) {
-      throw new Error("read only: a write needs the page's token: open the page with `headwork dash --open`");
+      const how = location.protocol === "https:"
+        ? "on the PC run `headwork dash --tailnet " + location.host + "` and open the address it prints"
+        : "open the page with `headwork dash --open`";
+      throw new Error("read only: a write needs the page's token: " + how);
     }
     const response = await fetch(path, {
       method: "POST",
