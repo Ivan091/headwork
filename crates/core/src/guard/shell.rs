@@ -471,13 +471,15 @@ const POWERSHELL_VALUED: &[&str] = &[
 ];
 
 /// Whether a `powershell` or `pwsh` call passes `-EncodedCommand` (any prefix of it, such as `-enc` or `-e`, or `-ec`)
-/// among its options before `-Command` or `-File`.
+/// before `-Command` or `-File`. Every word up to those is read, values included: PowerShell takes any unique prefix of
+/// an option (`-exec bypass`, `-win hidden`), so a word without a dash never ends the search.
 fn powershell_encoded(args: &[String]) -> bool {
     let mut at = 0;
     while let Some(word) = args.get(at) {
         let lower = word.to_lowercase();
         let Some(option) = lower.strip_prefix('-') else {
-            return false;
+            at += 1;
+            continue;
         };
         let name = option.split(':').next().unwrap_or_default();
         if name.is_empty() {

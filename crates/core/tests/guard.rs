@@ -3530,6 +3530,18 @@ fn a_worker_never_feeds_headwork_to_powershell_or_iex_from_stdin_or_encodes_it()
             "powershell -WindowStyle Hidden -enc aABlAGEAZAB3AG8AcgBrAA==",
             denied,
         ),
+        (
+            "powershell -nop -exec bypass -enc aABlAGEAZAB3AG8AcgBrAA==",
+            denied,
+        ),
+        (
+            "powershell -win hidden -enc aABlAGEAZAB3AG8AcgBrAA==",
+            denied,
+        ),
+        (
+            "powershell -exe bypass -enc aABlAGEAZAB3AG8AcgBrAA==",
+            denied,
+        ),
         ("powershell -ex Bypass -Command 'cargo fmt'", None),
         ("'ls' | iex", None),
         ("pwsh -ExecutionPolicy Bypass -Command 'cargo fmt'", None),
@@ -3549,6 +3561,18 @@ fn a_worker_never_feeds_headwork_to_powershell_or_iex_from_stdin_or_encodes_it()
         ("pwsh -ex Bypass -ec aABlAGEAZAB3AG8AcgBrAA==", denied),
         (
             "powershell -WindowStyle Hidden -enc aABlAGEAZAB3AG8AcgBrAA==",
+            denied,
+        ),
+        (
+            "powershell -nop -exec bypass -enc aABlAGEAZAB3AG8AcgBrAA==",
+            denied,
+        ),
+        (
+            "powershell -win hidden -enc aABlAGEAZAB3AG8AcgBrAA==",
+            denied,
+        ),
+        (
+            "powershell -exe bypass -enc aABlAGEAZAB3AG8AcgBrAA==",
             denied,
         ),
         ("pwsh -ex Bypass -Command 'cargo fmt'", None),
