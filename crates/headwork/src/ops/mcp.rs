@@ -865,7 +865,8 @@ const TOOLS: &[ToolDef] = &[
         description: concat!(
             "Finish your analysis after the grill (your questions, then one ask headed `Go`: Go / Park / Drop): writes the ",
             "fixed headings and the user's answers into the plan file (your own sections stay), blocks the item for review, ",
-            "then Park moves it to the backlog and Drop cancels it (an epic with its open children no live task works on). ",
+            "then Go starts it (a plain item's task spawned from its plan, an epic's runner), Park moves it to the backlog ",
+            "and Drop cancels it (an epic with its open children no live task works on). ",
             "Verdict `single` needs `analysis_brief`, `epic` needs `analysis_split` and children; Go with `reject` is refused.",
         ),
         roles: WORKER,
@@ -1768,7 +1769,7 @@ impl<'a> Server<'a> {
                     &strings(args, "questions")?,
                 )?;
                 to_text(&analysis::finish(
-                    self.store, &self.env, &analyzer, &report, verdict,
+                    self.store, &self.env, self.git, &analyzer, &report, verdict,
                 )?)
             }
             other => bail!("unknown tool `{other}`"),

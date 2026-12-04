@@ -26,6 +26,7 @@ const PLAIN: MoveFacts<'static> = MoveFacts {
     analysis_block: false,
     made_analysis_block: false,
     in_grilled_epic: false,
+    grill_go: false,
 };
 
 const OWN_EPIC: MoveFacts<'static> = MoveFacts {

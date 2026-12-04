@@ -742,10 +742,10 @@ below is a column that exists or an event the store already logs. The dashboard 
 |---|---|
 | Idea | `backlog`, never analyzed: no `backlog-moved` event of kind `analysis` names it |
 | Analyze | `in_progress`, linked to its analyzer by a move of kind `analyze` (`MoveVia::Analyze`); the analyzer's `tasks.epic_id` is the item |
-| Review | `blocked` (`decision`, note `analysis ready: <verdict>, go` from `analysis_finish` after a Go at the grill, or `analysis ready: task <name> ended` after a forced close), moved there by a move of kind `analysis` |
+| Review | `blocked` (`decision`, note `analysis ready: task <name> ended` after a forced close), moved there by a move of kind `analysis`. `analysis_finish` passes through it (note `analysis ready: <verdict>, <pick>`) and carries out the pick in the same transaction, so a grilled item never waits here |
 | Ready (parked) | `backlog`, analyzed: moved back by a move of kind `later` (the user's later, or a Park at the grill right after the analysis block), or analyzed before and reopened |
 | Dropped | `cancelled`, analyzed, done note `dropped at the grill`: a Drop at the grill, cancelled right after the analysis block (an epic with its open children) |
-| Started | `in_progress`, linked to the task spawned from the stored plan, or (an epic) run by the epic runner |
+| Started | `in_progress`, linked to the task spawned from the stored plan, or (an epic) run by the epic runner: after the user's start from Review, or a Go at the grill right after the analysis block (backlog #387) |
 
 An item is **analyzed** (`Store::item_analyzed`, the guard fact `MoveFacts::analyzed`) when a `backlog-moved` event of kind
 `analysis` was ever logged for it, when it has a parent (an epic's child: its epic's plan is its analysis), or when it is the
@@ -770,7 +770,7 @@ rule keeps one line, as the hook limit leaves it little room.
 | `spawn` | a spawn that links a task in the same operation: `spawn --backlog`, the MCP `spawn` with `backlog`, a resume respawn, a start from the stored plan |
 | `analyze` | `backlog analyze`: the analyzer's spawn and link |
 | `analysis` | the analysis is ready: the analyzer's `analysis_finish`, or headwork at the analyzer's end (a forced close) |
-| `grill` | the analyzer's `analysis_finish` carries out the user's Park or Drop right after its own analysis block |
+| `grill` | the analyzer's `analysis_finish` carries out the user's Go, Park or Drop right after its own analysis block |
 
 ### Guard rows
 
@@ -782,11 +782,12 @@ rule keeps one line, as the hook limit leaves it little room.
 | `in_progress` | `blocked` (`decision`) with `via analysis` | headwork when the ending task is the one linked to it (`linked_to_actor`), the analyzer on its own item (`analysis_finish`) | `analysis` (ends the link) |
 | `blocked` (`decision`) by an analysis (`MoveFacts::analysis_block`: the newest move into the block is of kind `analysis`, `Store::analysis_blocked`) | `backlog` | user, orchestrator; refused with `TaskWorks` while a live task is linked; any other `decision` block (the runner's churn block, a worker's or a hand block) is `NotAllowed` | `later` (ends the link) |
 | `blocked` (`decision`) by its own analysis (`analysis_block`, and the block's move names the acting task: `MoveFacts::made_analysis_block`) | `backlog` with `via grill` | the analyzer (`Worker`), a Park at the grill; refused with `TaskWorks` while a live task is linked | `later` |
+| the same | back to its status before the block (`unblock`, `in_progress`) with `via grill` | the analyzer (`Worker`), a Go at the grill, only while the acting task's newest pick on the item since its analyze move is Go (`MoveFacts::grill_go`, read from the `analysis-picked` events in the move's own transaction), else `GoNotPicked`; `TaskWorks` as above | `unblock` |
 | the same | `cancelled` with `via grill` | the analyzer (`Worker`), a Drop at the grill, with a reason that is not empty (`ReasonRequired`); `TaskWorks` as above | `cancel` |
 | a child of an epic in an analysis block the acting task made (`MoveFacts::in_grilled_epic`), open with no live task (`drop_cancels_child`) | `cancelled` with `via grill` | the analyzer (`Worker`), its epic's Drop at the grill, with a reason (`ReasonRequired`); an open child a live task works on is `TaskWorks`, a done or cancelled one `NotAllowed` | `cancel` |
 
 Any other actor or starting status with `via analyze` is `NotAllowed`, and so is a block with `via analysis` that is not
-`in_progress` to `decision` by the linked analyzer, and any move `via grill` but the three rows above (another actor,
+`in_progress` to `decision` by the linked analyzer, and any move `via grill` but the four rows above (another actor,
 another target, another block, another task's block: `NotLinked`). The analysis block ends the link, so the grill rows
 skip the worker's `NotLinked` check on the link and read `made_analysis_block` instead, which the store takes from the
 block's own `backlog-moved` event (its `task`). headwork blocks a plain item `decision` only this way; an epic keeps the
@@ -835,7 +836,7 @@ analyzer's tool").
 kind policy: any kind the item's start spawns passes (`ops::backlog::planned_item_project`, shared with `spawn_planned`; a
 main-only kind runs in the main checkout, `kinds` does not apply); kind `code` when absent. Refused for an epic ("plan its children with `plan_add`") |
 | `analysis_split` `{}` | `Store::make_epic`: the item becomes an epic once and never back; a stored brief stays. The `plan_*` tools reach the analyzer from then on |
-| `analysis_finish` `{summary, verdict, estimate, questions?}` | checks the report (`core::backlog::AnalysisReport`: summary and estimate not empty, at most 5 questions left for later, none empty, no `## ` line) and the verdict (`check_verdict`), refuses with `grill-unasked:` until the user's pick at the grill is recorded, refuses Go with verdict `reject`, writes the plan file (with `## Answers`), then in one transaction (`Store::finish_analysis`) cancels an epic's open children for a Drop, blocks the item `decision` with the note `analysis ready: <verdict line>, <pick>` by a `Worker` move `via analysis` and, for Park, moves it to `backlog` (`later`) or, for Drop, cancels it (reason `dropped at the grill`), both `via grill`; and exports. Returns the item, the verdict line, the plan file, the pick, the new status and `next` (where the item went, then "commit and push the plan file, send the finished plan file again with SendUserFile, send the orchestrator one line, then call `done`") |
+| `analysis_finish` `{summary, verdict, estimate, questions?}` | checks the report (`core::backlog::AnalysisReport`: summary and estimate not empty, at most 5 questions left for later, none empty, no `## ` line) and the verdict (`check_verdict`), refuses with `grill-unasked:` until the user's pick at the grill is recorded, refuses Go with verdict `reject`, writes the plan file (with `## Answers`), then in one transaction (`Store::finish_analysis`) cancels an epic's open children for a Drop, blocks the item `decision` with the note `analysis ready: <verdict line>, <pick>` by a `Worker` move `via analysis` and, for Go, unblocks it to `in_progress`, for Park, moves it to `backlog` (`later`) or, for Drop, cancels it (reason `dropped at the grill`), all `via grill`; exports; and after a Go starts it as the user's start from Review does (below). Returns the item, the verdict line, the plan file, the pick, the new status, `spawned` or `queue`, `start_failed` when the start failed, and `next` (where the item went, then "commit and push the plan file, send the finished plan file again with SendUserFile, send the orchestrator one line, then call `done`") |
 
 Verdict checks (`core::backlog::check_verdict` on the item's kind, whether a brief that is not empty is stored, and its
 children not cancelled): `single` needs a plain item with a stored brief ("call `analysis_brief` first"; an epic: "it is an
@@ -889,7 +890,7 @@ the pick's move):
 
 | Pick | The item |
 |---|---|
-| Go | stays blocked `decision` (Review), note `analysis ready: <verdict line>, go`, for the user's start (until backlog #387 starts it by itself) |
+| Go | started (backlog #387, `docs/decisions/2026-12-04-auto-start-after-go.md`): unblocked back to `in_progress` by the analyzer's grill row `via grill`, which the guard allows only with the recorded Go (`grill_go`). After the commit headwork (`Actor::Hook`, since a worker links no task but its own) does what the user's `backlog unblock` of the analysis block does: a plain item spawns its task from its stored plan (`spawn_planned`: the plan's flags over the flag table, linked `via spawn`), an epic runs the queue pump. The epic runner holds while a live task records the epic (`explorer_live`), so an epic's children start at the pump after the analyzer's `done`. A start that fails after the move is said in `start_failed` and `next` and never fails the call: a plain item stays `in_progress` with no task, and `backlog start` spawns it |
 | Park | back in the `backlog`, analyzed, by a `later` move `via grill` |
 | Drop | `cancelled` with the reason `dropped at the grill`, by a cancel `via grill`. Before it, each child of an epic that `core::backlog::drop_cancels_child` takes (open: in the backlog, in progress or blocked, and no live task works on it) is cancelled with the same reason by the analyzer's own grill row (`BacklogActor::Worker` `via grill` with its task, the fact `in_grilled_epic`: the child of an epic in an analysis block that task made); a done or cancelled child stays as it is, an open one a live task works on stays open, and `next` says how many were cancelled and how many stay open. A Drop is reversible: `headwork backlog reopen` |
 
@@ -930,7 +931,7 @@ the fallback for an analyzer that ends without it (a forced close, or a merge be
 `closed`, whatever the outcome, block it `decision` with the note `analysis ready: task <name> ended`
 (`TaskEndEffect::Analyzed`, moved `via analysis`); `dropped` or `failed`, block it `task_lost` as any item. This holds for
 plain items and epics alike: an analyzed epic is never released to the epic runner by its analyzer's end, it waits in Review
-for the user's start. An analyzer's `done`, `partial` or not, is refused while its item is under analysis
+for the user's start (only a recorded Go at the grill starts it, through `analysis_finish`). An analyzer's `done`, `partial` or not, is refused while its item is under analysis
 (`analysis-unfinished`), so it never blocks its item `partial`; only an end without `analysis_finish` (a forced close, a
 drop, a session without the plugin) reaches this table.
 

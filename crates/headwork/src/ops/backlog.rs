@@ -1019,7 +1019,7 @@ pub fn start_item(store: &mut Store, env: &Env<'_>, git: &dyn GitHost, id: i64) 
 }
 
 /// [`spawn_planned`] of `item`, as the change of the item it linked.
-fn spawn_item(
+pub(crate) fn spawn_item(
     store: &mut Store,
     env: &Env<'_>,
     git: &dyn GitHost,

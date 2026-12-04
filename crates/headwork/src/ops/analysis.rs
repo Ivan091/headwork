@@ -1,14 +1,16 @@
 //! The analyzer's own tools (`docs/backlog.md`, section 15, idea flow F2).
 //!
 //! `analysis_brief` stores a plain item's plan, `analysis_split` makes it an epic, and `analysis_finish` writes the plan
-//! file's fixed headings, blocks the item for the user's review and carries out the user's pick at the grill: Go leaves it
-//! in Review, Park moves it back to the backlog, Drop cancels it. The grill's answers and pick come from the user's own
-//! `AskUserQuestion` replies, which the `PostToolUse` hook records ([`record_grill`]).
+//! file's fixed headings, blocks the item for the user's review and carries out the user's pick at the grill: Go starts
+//! it (backlog #387), Park moves it back to the backlog, Drop cancels it. The grill's answers and pick come from the
+//! user's own `AskUserQuestion` replies, which the `PostToolUse` hook records ([`record_grill`]).
 //!
 //! Each tool resolves the calling task as the analyzer of its item ([`Analyzer::of`]) and acts only while the item is under
 //! analysis: in progress and linked to that task.
 
 use anyhow::{Result, anyhow, bail};
+use headwork_adapters::git::GitHost;
+use headwork_core::Actor;
 use headwork_core::backlog::{
     AnalysisReport, BacklogActor, BacklogItem, BacklogStatus, BlockReason, GRILL_HEADER,
     GoQuestion, GrillAnswer, GrillPick, ItemKind, ItemStatus, MoveVia, OutputKind, Target, Verdict,
@@ -178,6 +180,9 @@ pub struct Finished {
     pub plan_file: String,
     /// The user's pick at the grill, carried out.
     pub pick: GrillPick,
+    /// Why the start after a Go did not finish once the item moved: a plain item's spawn or an epic's queue pump failed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub start_failed: Option<String>,
     /// Where the item stands now.
     #[serde(flatten)]
     pub status: BacklogStatus,
@@ -196,13 +201,17 @@ pub struct Finished {
 /// the plan file ([`render_plan`], keeping the analyzer's own sections; `## Answers` holds the grill's answers but the
 /// `Go` question, then the pick) and stores it as the `plan` output. Then, in one transaction
 /// ([`Store::finish_analysis`]), it blocks the item `decision` with the note `analysis ready: <verdict>, <pick>` by a move
-/// of kind `analysis`; for a Drop of an epic it cancels each child that
+/// of kind `analysis`; for Go it unblocks it back to in progress (the start, which the guard allows the analyzer only with
+/// the recorded Go); for a Drop of an epic it cancels each child that
 /// [`drop_cancels_child`](headwork_core::backlog::drop_cancels_child) takes (open, in the backlog, in progress or
 /// blocked, and no live task works on it) with the reason [`DROP_REASON`]; and for Park it moves the item back to the
-/// backlog (a later) or for Drop cancels it with that reason, all `via grill`. Last it exports.
+/// backlog (a later) or for Drop cancels it with that reason, all `via grill`. Then it exports, and after a Go starts the
+/// item as the user's start from Review does (`start_after_go`): a plain item spawns its task from its stored plan, an
+/// epic runs the queue pump, whose epic runner starts its ready children once the analyzer closed.
 ///
 /// The file and the outputs are written before the moves, which are all or nothing, so a retry after a failure writes the
-/// same text again. Nothing after the commit can fail: the result is built from what the transaction returned.
+/// same text again. Nothing after the commit fails the call: the result is built from what the transaction returned, and
+/// a start that fails after a Go is said in `start_failed`.
 ///
 /// # Errors
 ///
@@ -212,6 +221,7 @@ pub struct Finished {
 pub fn finish(
     store: &mut Store,
     env: &Env<'_>,
+    git: &dyn GitHost,
     analyzer: &Analyzer<'_>,
     report: &AnalysisReport,
     verdict: Verdict,
@@ -279,7 +289,7 @@ pub fn finish(
     let finish = AnalysisFinish {
         block,
         then: match pick {
-            GrillPick::Go => None,
+            GrillPick::Go => Some(grill(Target::Unblock, BacklogActor::Worker)),
             GrillPick::Park => Some(grill(Target::Backlog, BacklogActor::Worker)),
             GrillPick::Drop => {
                 Some(grill(Target::Cancelled, BacklogActor::Worker).with_reason(Some(DROP_REASON)))
@@ -294,21 +304,87 @@ pub fn finish(
     let left_open = finished.kept_open.len();
     let mut items = vec![finished.item];
     items.extend(finished.cancelled);
+    let mut change = changed(store, env, &items);
+    let start_failed = if pick == GrillPick::Go {
+        start_after_go(store, env, git, item.id, &mut change)
+    } else {
+        None
+    };
+    let next = next_after(
+        pick,
+        item.kind,
+        (cancelled, left_open),
+        start_failed.is_some(),
+    );
     Ok(Finished {
         item: item.id,
         verdict: line,
         plan_file: path,
         pick,
+        start_failed,
         status,
-        change: changed(store, env, &items),
-        next: next_after(pick, item.kind, cancelled, left_open),
+        change,
+        next,
     })
 }
 
-/// What the analyzer does after `analysis_finish` carried out `pick`, saying where the item went.
-fn next_after(pick: GrillPick, kind: ItemKind, cancelled: usize, left_open: usize) -> String {
+/// The start after the user's Go, once the item is back in progress: what [`super::backlog::unblock`] does after the
+/// user's start from Review. A plain item spawns its task from its stored plan (`spawn_planned`, flags from the plan
+/// over the flag table), an epic runs the queue pump, whose epic runner holds while the analyzer lives (a live task
+/// records the epic) and starts the children at the pump after the analyzer's close. headwork acts here
+/// ([`Actor::Hook`]), on the user's Go the hook recorded, not the analyzer: a worker links no task but its own. A failure
+/// is returned as text, never as an error: the item already moved, so a retry of `analysis_finish` would be refused.
+fn start_after_go(
+    store: &mut Store,
+    env: &Env<'_>,
+    git: &dyn GitHost,
+    id: i64,
+    change: &mut Change,
+) -> Option<String> {
+    let env = &Env {
+        actor: Actor::Hook,
+        ..*env
+    };
+    let started = store
+        .backlog_item(id)
+        .map_err(anyhow::Error::from)
+        .and_then(|item| {
+            if item.kind == ItemKind::Epic {
+                change.queue = super::spawn::pump(store, env, git)?;
+            } else {
+                let started = super::backlog::spawn_item(store, env, git, &item)?;
+                change.items = started.items;
+                change.spawned = started.spawned;
+                change.export = started.export;
+            }
+            Ok(())
+        });
+    started.err().map(|error| format!("{error:#}"))
+}
+
+/// What the analyzer does after `analysis_finish` carried out `pick`, saying where the item went; `children` counts an
+/// epic's children a Drop cancelled and left open, `start_failed` says the start after a Go failed.
+fn next_after(
+    pick: GrillPick,
+    kind: ItemKind,
+    children: (usize, usize),
+    start_failed: bool,
+) -> String {
+    let (cancelled, left_open) = children;
     let done = match pick {
-        GrillPick::Go => "the item waits in Review for the user's start".to_owned(),
+        GrillPick::Go if start_failed && kind == ItemKind::Epic => {
+            "the epic is started, but its runner did not run (`start_failed`): the next tick's pump starts its children"
+                .to_owned()
+        }
+        GrillPick::Go if start_failed => {
+            "the item is started, but its task was not spawned (`start_failed`): tell the orchestrator, who spawns it with \
+             `backlog start`"
+                .to_owned()
+        }
+        GrillPick::Go if kind == ItemKind::Epic => {
+            "the epic is started: its runner starts its ready children once your session closes".to_owned()
+        }
+        GrillPick::Go => "the item is started: its task is spawned from the stored plan (`spawned`)".to_owned(),
         GrillPick::Park => "the item is back in the backlog, analyzed".to_owned(),
         GrillPick::Drop if kind == ItemKind::Epic => format!(
             "the epic is cancelled ({DROP_REASON}) with {cancelled} of its children; {left_open} children a live task \

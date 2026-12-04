@@ -88,7 +88,7 @@ Age alone is step 0's `stale-age`, not a drop.
 
 An item in `backlog` that was never analyzed cannot be started: a bare `backlog_start` is refused. The analyzer
 (`backlog_analyze`, an `explore` session) writes the plan and asks the user itself at its grill (`Go`, `Park` or `Drop`):
-a Go item waits blocked `decision` in Review for the user's start (or `backlog_later` to park it), a Park item is back in
+a Go item starts by itself (its task spawned from the plan, an epic's runner once the analyzer closes), a Park item is back in
 the backlog, analyzed, and a Drop item is cancelled. The orchestrator pushes nothing when an analysis lands. Grooming never
 analyzes, starts or unblocks an item on its own. Those are the user's word, given by a pick in step 5's ask. One question
 can cover several ideas, with one option per idea, multiSelect. A task spawned with `backlog: <id>` from a plan step stands
