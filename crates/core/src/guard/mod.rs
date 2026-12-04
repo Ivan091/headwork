@@ -603,6 +603,9 @@ fn check_worker_command(
     if let Some(decision) = dash_write::check_dash_write(command) {
         return decision;
     }
+    if let Some(decision) = dash_write::check_dash_cli(command) {
+        return decision;
+    }
     if scope.reviewer
         && let Some(decision) = check_reviewer_command(command)
     {

@@ -161,8 +161,8 @@ pub fn token_file(home: &Path, port: u16) -> PathBuf {
     home.join(format!("{TOKEN_FILE_PREFIX}{port}"))
 }
 
-/// Saves the token of the server on `port` ([`token_file`]), whole or not at all; a failed save also removes the file a
-/// server before it left, so `headwork dash --open` never pairs this server with an old token.
+/// Saves the token of the server on `port` ([`token_file`]), whole or not at all; a failed save leaves the file as it was,
+/// since it holds the token kept across runs.
 ///
 /// It is written beside the file and renamed over it. On Unix the file is created readable by the user alone (0600); on
 /// Windows it inherits the home folder's access list, which in the user's profile admits the user, the system and
@@ -191,7 +191,6 @@ pub fn save_token(home: &Path, port: u16, token: &Token) -> Result<()> {
         .and_then(|()| std::fs::rename(&temp, &file));
     if let Err(error) = written {
         std::fs::remove_file(&temp).ok();
-        std::fs::remove_file(&file).ok();
         return Err(error).with_context(|| format!("writing {}", file.display()));
     }
     Ok(())
@@ -200,15 +199,40 @@ pub fn save_token(home: &Path, port: u16, token: &Token) -> Result<()> {
 /// The token saved for the server on `port`, when the file holds one.
 #[must_use]
 pub fn saved_token(home: &Path, port: u16) -> Option<Token> {
-    std::fs::read_to_string(token_file(home, port))
-        .ok()
-        .and_then(|text| Token::parse(text.trim()))
+    match read_saved(home, port) {
+        Ok(Saved::Holds(token)) => Some(token),
+        Ok(Saved::Missing | Saved::Garbled) | Err(_) => None,
+    }
+}
+
+/// What the token file of a port holds.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Saved {
+    /// A token.
+    Holds(Token),
+    /// No file.
+    Missing,
+    /// A file that holds no token.
+    Garbled,
+}
+
+/// Reads the token file of `port`, telling a missing or garbled file from one that could not be read.
+///
+/// # Errors
+///
+/// Fails when the file exists but cannot be read (held open by a scanner, access refused).
+pub fn read_saved(home: &Path, port: u16) -> std::io::Result<Saved> {
+    match std::fs::read_to_string(token_file(home, port)) {
+        Ok(text) => Ok(Token::parse(text.trim()).map_or(Saved::Garbled, Saved::Holds)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Saved::Missing),
+        Err(error) => Err(error),
+    }
 }
 
 /// The token a starting server uses: the one saved for its port, else a fresh one.
 ///
 /// The token outlives the server, so a page or a phone link opened once keeps writing across restarts, updates and
-/// resumes; only [`rotate_token`] (or a lost file) changes it.
+/// resumes; only [`rotate_token`] (or a file lost while no server runs) changes it.
 #[must_use]
 pub fn starting_token(saved: Option<Token>) -> Token {
     saved.unwrap_or_else(Token::random)
@@ -1231,22 +1255,28 @@ impl Writes {
     }
 
     /// Follows the token file of `port`: adopts the token saved there when it differs from the one held (a
-    /// [`rotate_token`]), and saves the held one again when the file is gone or unreadable, so `headwork dash --open`,
-    /// `--tailnet` and the next start find it. Returns what it did.
+    /// [`rotate_token`], or the token kept from an earlier run when this server starts), and saves the held one when the
+    /// file is missing or holds no token, so `headwork dash --open`, `--tailnet` and the next start find it. A file that
+    /// exists but cannot be read is left alone, so a rotation is never written over; nothing is written either when the
+    /// home folder is gone. Returns what it did.
     ///
     /// # Errors
     ///
-    /// Fails when the file is gone and cannot be written again.
+    /// Fails when the file cannot be read, or is missing and cannot be written.
     pub fn follow_saved(&self, port: u16) -> Result<Followed> {
         let held = self.token();
-        match saved_token(&self.home, port) {
-            Some(saved) if saved == held => Ok(Followed::Same),
-            Some(saved) => {
+        let saved = read_saved(&self.home, port)
+            .with_context(|| format!("reading {}", token_file(&self.home, port).display()))?;
+        match saved {
+            Saved::Holds(saved) if saved == held => Ok(Followed::Same),
+            Saved::Holds(saved) => {
                 *self.token.write().unwrap_or_else(PoisonError::into_inner) = saved;
                 Ok(Followed::Adopted)
             }
-            None if !self.home.is_dir() => Ok(Followed::NoHome),
-            None => save_token(&self.home, port, &held).map(|()| Followed::Restored),
+            Saved::Missing | Saved::Garbled if !self.home.is_dir() => Ok(Followed::NoHome),
+            Saved::Missing | Saved::Garbled => {
+                save_token(&self.home, port, &held).map(|()| Followed::Restored)
+            }
         }
     }
 
@@ -1820,30 +1850,6 @@ mod tests {
     }
 
     #[test]
-    fn a_failed_save_leaves_no_old_token_for_the_port() {
-        let dir = tempfile::tempdir().unwrap();
-        save_token(dir.path(), 8740, &Token::random()).unwrap();
-        let blocked = dir.path().join(format!(
-            "{TOKEN_FILE_PREFIX}8740.{}.tmp",
-            std::process::id()
-        ));
-        std::fs::create_dir(&blocked).unwrap();
-        assert!(
-            save_token(dir.path(), 8740, &Token::random()).is_err(),
-            "the temporary file cannot be written"
-        );
-        assert_eq!(
-            saved_token(dir.path(), 8740),
-            None,
-            "the old server's token is gone"
-        );
-        assert!(
-            matches!(open_target(dir.path(), 8740), OpenTarget::ReadOnly(_)),
-            "so --open opens the read-only page"
-        );
-    }
-
-    #[test]
     fn the_open_message_says_when_the_page_is_read_only_and_how_to_get_a_writable_one() {
         let writable = OpenTarget::Writable("http://127.0.0.1:8740/#t=x".to_owned()).message(8740);
         assert_eq!(
@@ -1978,6 +1984,46 @@ mod tests {
             "no home: nothing written"
         );
         assert!(!gone.exists(), "the folder is not made again");
+    }
+
+    #[test]
+    fn an_unreadable_token_file_is_left_alone_and_reported() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(token_file(dir.path(), 8740)).unwrap();
+        let writes = Writes::new(Token::random(), dir.path().to_path_buf());
+        assert!(
+            writes.follow_saved(8740).is_err(),
+            "a read error is reported"
+        );
+        assert!(
+            token_file(dir.path(), 8740).is_dir(),
+            "and nothing is written over it"
+        );
+        assert!(
+            read_saved(dir.path(), 8740).is_err(),
+            "unreadable, not missing"
+        );
+    }
+
+    #[test]
+    fn a_failed_save_keeps_the_token_file_as_it_was() {
+        let dir = tempfile::tempdir().unwrap();
+        let kept = Token::random();
+        save_token(dir.path(), 8740, &kept).unwrap();
+        let temp = dir.path().join(format!(
+            "{TOKEN_FILE_PREFIX}8740.{}.tmp",
+            std::process::id()
+        ));
+        std::fs::create_dir(&temp).unwrap();
+        assert!(
+            save_token(dir.path(), 8740, &Token::random()).is_err(),
+            "the temporary file cannot be made"
+        );
+        assert_eq!(
+            saved_token(dir.path(), 8740),
+            Some(kept),
+            "the kept token survives"
+        );
     }
 
     #[test]

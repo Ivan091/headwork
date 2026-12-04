@@ -31,7 +31,7 @@ use serde::Serialize;
 use crate::ops::graph::{GraphQuery, Which, graph};
 
 /// The port `headwork dash` listens on unless told otherwise.
-pub const DEFAULT_PORT: u16 = 8740;
+pub const DEFAULT_PORT: u16 = headwork_core::guard::dash_write::DEFAULT_PORT;
 /// How long a probe waits for the port to answer.
 const PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(300);
 /// How many requests are answered at once.
@@ -1143,14 +1143,47 @@ fn watch_build(installed: PathBuf, started: Option<Stamp>, port: u16, writes: Ar
 }
 
 /// Keeps the server on the token saved for `port`: adopts a rotated one and saves its own again when the file is lost
-/// ([`Writes::follow_saved`]). A failure is retried at the next poll.
+/// ([`Writes::follow_saved`]). Each adoption and restore, the first failure of a run of failures and the recovery from it
+/// are written to standard error ([`token_note`]); a failure is retried at the next poll.
 fn watch_token(port: u16, writes: Arc<Writes>) {
     std::thread::spawn(move || {
+        let mut failing = false;
         loop {
             std::thread::sleep(TOKEN_POLL);
-            writes.follow_saved(port).ok();
+            let followed = writes.follow_saved(port);
+            if let Some(note) = token_note(port, &followed, failing) {
+                let mut err = std::io::stderr().lock();
+                writeln!(err, "{note}").ok();
+            }
+            failing = followed.is_err();
         }
     });
+}
+
+/// The line the token watcher writes for one poll's outcome, when it is worth one: never the token itself.
+#[must_use]
+pub fn token_note(
+    port: u16,
+    followed: &Result<dash_write::Followed>,
+    failing: bool,
+) -> Option<String> {
+    use dash_write::Followed;
+    match followed {
+        Ok(Followed::Adopted) => Some(format!(
+            "headwork dash: port {port} took the rotated token from its file; pages with the old one are read only"
+        )),
+        Ok(Followed::Restored) => Some(format!(
+            "headwork dash: port {port}'s token file was missing or held no token; saved the token again"
+        )),
+        Ok(Followed::Same | Followed::NoHome) if failing => Some(format!(
+            "headwork dash: port {port}'s token file can be followed again"
+        )),
+        Err(error) if !failing => Some(format!(
+            "headwork dash: cannot follow port {port}'s token file, retrying every {}s: {error:#}",
+            TOKEN_POLL.as_secs()
+        )),
+        Ok(Followed::Same | Followed::NoHome) | Err(_) => None,
+    }
 }
 
 /// Where and how `dash` listens.
@@ -1215,9 +1248,8 @@ pub fn serve(options: &DashOptions, out: &mut impl Write) -> Result<()> {
     let installed = running.as_deref().and_then(installed_beside);
     let started = build_stamp(installed.as_deref());
     let build = started.map_or_else(|| "unknown".to_owned(), |stamp| stamp.to_string());
-    let saved =
-        dash_write::save_token(options.writes.home(), options.port, &options.writes.token());
     let writes = Arc::new(options.writes.clone());
+    let saved = writes.follow_saved(options.port);
     watch_token(options.port, Arc::clone(&writes));
     if let Some(installed) = installed {
         watch_build(installed, started, options.port, Arc::clone(&writes));
@@ -1500,6 +1532,48 @@ mod tests {
     use super::*;
     use crate::ops::dash_write::Token;
     use crate::ops::slashed;
+
+    #[test]
+    fn the_token_watcher_notes_adoptions_restores_and_the_first_failure_but_never_the_token() {
+        use crate::ops::dash_write::Followed;
+        let failure: Result<Followed> = Err(anyhow!("access denied"));
+        assert!(
+            token_note(8740, &Ok(Followed::Same), false).is_none(),
+            "quiet when nothing changed"
+        );
+        assert!(
+            token_note(8740, &Ok(Followed::NoHome), false).is_none(),
+            "quiet without a home"
+        );
+        assert!(
+            token_note(8740, &Ok(Followed::Adopted), false)
+                .unwrap()
+                .contains("rotated"),
+            "adopted"
+        );
+        assert!(
+            token_note(8740, &Ok(Followed::Restored), true)
+                .unwrap()
+                .contains("saved the token again"),
+            "restored"
+        );
+        assert!(
+            token_note(8740, &failure, false)
+                .unwrap()
+                .contains("access denied"),
+            "the first failure"
+        );
+        assert!(
+            token_note(8740, &failure, true).is_none(),
+            "not every repeat"
+        );
+        assert!(
+            token_note(8740, &Ok(Followed::Same), true)
+                .unwrap()
+                .contains("again"),
+            "the recovery"
+        );
+    }
 
     #[test]
     fn the_server_args_carry_the_port_and_only_the_flags_asked_for() {

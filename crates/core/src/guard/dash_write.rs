@@ -2,22 +2,29 @@
 //!
 //! `headwork dash` serves its writes (`POST /api/items`, `/api/items/analyze`, `/api/items/cancel` and
 //! `/api/items/<id>/<action>`, `/api/items/<id>/outputs/<output id>/reread`, `/api/findings/<id>/reopen`) on 127.0.0.1, behind a
-//! per-run token kept in the `dash-token-<port>` file of the headwork home. Those writes are the user's, from the dashboard
-//! page; a worker changes the backlog only through its backlog tools. The rule refuses two things:
+//! token kept across server runs in the `dash-token-<port>` file of the headwork home. Those writes are the user's, from
+//! the dashboard page; a worker changes the backlog only through its backlog tools. The rule refuses three things:
 //!
 //! - a command line with a word that is a token file's path (its last segment is [`TOKEN_FILE_PREFIX`] and a port, a
 //!   glob or a variable), whichever program reads it and however it does: an argument, a redirect, a substitution;
 //! - a command that names a write route of a loopback URL, or sets the [`TOKEN_HEADER`] header (`-H 'X-Headwork-Token:
 //!   ..'`, a headers dictionary). A write route takes no other method, so no method is read from the command and a
 //!   `curl -f` or a `-o` file name cannot confuse the rule; the reads (`/api/graph`, `/api/items/4`,
-//!   `/api/items/4/analysis`) are not write routes.
+//!   `/api/items/4/analysis`) are not write routes;
+//! - a `headwork dash` that would hand over or change the user's token: `--tailnet` and `--open` (they
+//!   print or open the saved token), `--rotate-token` (it turns the user's pages and phone links read only), the hidden
+//!   `--keep-token` and `--takeover`, and a server on the default port [`DEFAULT_PORT`] (it would start with the user's
+//!   saved token and print it). A server of the worker's own on another port (`headwork dash --port 8799`) stays open, for
+//!   a preview: its token file is its own.
 //!
 //! Search and prose are left alone: `rg dash-token- crates` and a commit message that names the header do not match.
 //!
 //! The Read tool is refused a token file's path, and a PowerShell tool call is read as one line of text: the same two
 //! checks, with `=` accepted after the header name (`@{'X-Headwork-Token'='..'}`).
 //!
-//! Gaps that remain: a host or path built at run time (`curl "$BASE/api/items"`), and a script file that holds the URL.
+//! Gaps that remain: a host or path built at run time (`curl "$BASE/api/items"`), a script file that holds the URL, and a
+//! user whose dashboard runs on a port other than [`DEFAULT_PORT`] (`[dash] port`), which `headwork dash --port <that>`
+//! reaches.
 //! The rule is shadow (it logs, never
 //! blocks) unless `worker-dash-write` is listed in `[hooks] enforce_rules` or `[hooks] enforce` is on. The routes are
 //! mirrored here from the server's own table (`WritePath::of` in the binary); a test there keeps the two equal.
@@ -30,6 +37,23 @@ pub const TOKEN_HEADER: &str = "X-Headwork-Token";
 
 /// The start of the name of the file in the home folder that holds the token of the server on a port: `dash-token-<port>`.
 pub const TOKEN_FILE_PREFIX: &str = "dash-token-";
+
+/// The port `headwork dash` listens on unless told otherwise.
+pub const DEFAULT_PORT: u16 = 8740;
+
+/// The `headwork dash` flags that hand over or change the user's token, or take over the user's server.
+const DASH_FLAGS: &[&str] = &[
+    "--tailnet",
+    "--open",
+    "--rotate-token",
+    "--keep-token",
+    "--takeover",
+];
+
+/// The refusal's text for `headwork dash`.
+const DASH_HINT: &str = "`headwork dash` with --tailnet, --open, --rotate-token, or on the default port, hands over or changes \
+                         the user's dashboard token, which belongs to the user's browser and phone: run a preview server of \
+                         your own with `headwork dash --port <another port>`, or ask the user";
 
 /// The refusal's text.
 const HINT: &str = "the dashboard's write API and its token belong to the user's browser page, not to a session: change the \
@@ -79,6 +103,39 @@ pub(super) fn check_dash_write(command: &SimpleCommand) -> Option<Decision> {
             sets_token_header(word) || loopback_paths(word).iter().any(|path| is_write_route(path))
         })
         .then(|| Decision::deny(RuleId::WorkerDashWrite, HINT))
+}
+
+/// Refuses a `headwork dash` that prints, opens or rotates the user's token, or serves on [`DEFAULT_PORT`]; see the module
+/// documentation.
+pub(super) fn check_dash_cli(command: &SimpleCommand) -> Option<Decision> {
+    let args = super::headwork_args(command)?;
+    let mut words = args
+        .iter()
+        .map(String::as_str)
+        .skip_while(|word| word.starts_with('-'));
+    if words.next() != Some("dash") {
+        return None;
+    }
+    let rest: Vec<&str> = words.collect();
+    if rest.iter().any(|word| matches!(*word, "--help" | "-h")) {
+        return None;
+    }
+    let flagged = rest.iter().any(|word| {
+        DASH_FLAGS.iter().any(|flag| {
+            *word == *flag
+                || word
+                    .strip_prefix(flag)
+                    .is_some_and(|tail| tail.starts_with('='))
+        })
+    });
+    let port = rest
+        .iter()
+        .zip(rest.iter().skip(1))
+        .find_map(|(flag, value)| (*flag == "--port").then_some(*value))
+        .or_else(|| rest.iter().find_map(|word| word.strip_prefix("--port=")));
+    let default_port =
+        port.is_none_or(|port| port.parse::<u16>().is_ok_and(|port| port == DEFAULT_PORT));
+    (flagged || default_port).then(|| Decision::deny(RuleId::WorkerDashWrite, DASH_HINT))
 }
 
 /// Refuses a Read of a token file.

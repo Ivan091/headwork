@@ -643,12 +643,15 @@ fn count(db: &Path) -> usize {
 }
 
 fn serve_world() -> (World, u16, Token, PathBuf) {
+    serve_world_holding(Token::random())
+}
+
+fn serve_world_holding(token: Token) -> (World, u16, Token, PathBuf) {
     let w = analysis_world();
     let port = {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         listener.local_addr().unwrap().port()
     };
-    let token = Token::random();
     let db = w.home.store_path();
     let options = DashOptions {
         bind: IpAddr::V4(Ipv4Addr::LOCALHOST),
@@ -1721,4 +1724,141 @@ fn dash_rotate_token_replaces_the_saved_token_and_the_running_server_takes_it() 
         "saved for the next start"
     );
     drop(w);
+}
+
+#[test]
+fn a_starting_server_takes_a_token_saved_after_it_read_the_file() {
+    let held = Token::random();
+    let (w, port, _, _db) = serve_world_rotated_before_bind(held.clone(), free_port());
+    let rotated = dash_write::saved_token(w.home.root(), port).unwrap();
+    assert_ne!(rotated, held, "the file holds the rotation");
+    assert!(
+        dash_write::token_accepted(port, &rotated),
+        "the server took the rotation at once"
+    );
+    assert!(
+        !dash_write::token_accepted(port, &held),
+        "not the token it was started with"
+    );
+    drop(w);
+}
+
+fn serve_world_rotated_before_bind(held: Token, port: u16) -> (World, u16, Token, PathBuf) {
+    let w = analysis_world();
+    dash_write::rotate_token(w.home.root(), port).unwrap();
+    let db = w.home.store_path();
+    let options = DashOptions {
+        bind: IpAddr::V4(Ipv4Addr::LOCALHOST),
+        port,
+        db: db.clone(),
+        takeover: false,
+        open: false,
+        writes: Writes::new(held.clone(), w.home.root().to_path_buf()),
+    };
+    std::thread::spawn(move || {
+        drop(dash::serve(&options, &mut std::io::sink()));
+    });
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !dash::is_serving(port) {
+        assert!(Instant::now() < deadline, "the server did not start");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    (w, port, held, db)
+}
+
+#[test]
+fn dash_rotate_token_refuses_every_flag_it_conflicts_with_and_keep_token_still_parses() {
+    let home = tempfile::tempdir().unwrap();
+    let port = free_port().to_string();
+    for extra in [
+        &["--bind", "127.0.0.1"][..],
+        &["--open"],
+        &["--takeover"],
+        &["--keep-token"],
+        &["--tailnet", "pc.tail1234.ts.net"],
+    ] {
+        let mut args = vec!["dash", "--port", &port, "--rotate-token"];
+        args.extend_from_slice(extra);
+        let refused = dash_cli(home.path(), &args);
+        assert!(!refused.status.success(), "{extra:?}");
+        assert!(
+            String::from_utf8_lossy(&refused.stderr).contains("cannot be used with"),
+            "{extra:?}: {}",
+            String::from_utf8_lossy(&refused.stderr)
+        );
+    }
+    let older = dash_cli(
+        home.path(),
+        &[
+            "dash",
+            "--port",
+            &port,
+            "--keep-token",
+            "--takeover",
+            "--bind",
+            "0.0.0.0",
+        ],
+    );
+    let stderr = String::from_utf8_lossy(&older.stderr);
+    assert!(
+        stderr.contains("loopback only"),
+        "the arguments an older server passes its replacement still parse: {stderr}"
+    );
+}
+
+#[test]
+fn dash_rotate_token_replaces_a_stale_file_and_fails_without_deleting_it_or_when_nothing_takes_it()
+{
+    let home = tempfile::tempdir().unwrap();
+    let port = free_port();
+    let stale = Token::random();
+    dash_write::save_token(home.path(), port, &stale).unwrap();
+    let rotated = dash_cli(
+        home.path(),
+        &["dash", "--port", &port.to_string(), "--rotate-token"],
+    );
+    assert!(
+        rotated.status.success(),
+        "{}",
+        String::from_utf8_lossy(&rotated.stderr)
+    );
+    let fresh = dash_write::saved_token(home.path(), port).unwrap();
+    assert_ne!(fresh, stale, "a stale file with no server is replaced");
+
+    let not_a_home = home.path().join("file");
+    std::fs::write(&not_a_home, "x").unwrap();
+    let failed = dash_cli(
+        &not_a_home,
+        &["dash", "--port", &port.to_string(), "--rotate-token"],
+    );
+    assert!(
+        !failed.status.success(),
+        "a home that is a file cannot hold the token"
+    );
+    assert_eq!(
+        dash_write::saved_token(home.path(), port),
+        Some(fresh),
+        "the other home's file is untouched"
+    );
+
+    let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let silent_port = silent.local_addr().unwrap().port();
+    let timed_out = dash_cli(
+        home.path(),
+        &["dash", "--port", &silent_port.to_string(), "--rotate-token"],
+    );
+    assert!(
+        !timed_out.status.success(),
+        "a listener that never takes the token"
+    );
+    assert!(
+        String::from_utf8_lossy(&timed_out.stderr).contains("has not taken it yet"),
+        "{}",
+        String::from_utf8_lossy(&timed_out.stderr)
+    );
+    assert!(
+        dash_write::saved_token(home.path(), silent_port).is_some(),
+        "the rotated token stays saved for the next start"
+    );
+    drop(silent);
 }

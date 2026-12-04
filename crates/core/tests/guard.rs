@@ -2612,6 +2612,47 @@ fn a_worker_or_an_explorer_never_writes_the_backlog_through_the_cli() {
 }
 
 #[test]
+fn a_worker_runs_no_headwork_dash_that_prints_opens_or_rotates_the_users_token() {
+    let denied = Some(RuleId::WorkerDashWrite);
+    let table: &[(&str, Option<RuleId>)] = &[
+        ("headwork dash --tailnet pc.tail1234.ts.net", denied),
+        (
+            "headwork dash --port 8799 --tailnet=pc.tail1234.ts.net",
+            denied,
+        ),
+        ("headwork dash --open", denied),
+        ("headwork dash --port 8799 --rotate-token", denied),
+        ("headwork dash --port 8799 --keep-token --takeover", denied),
+        ("headwork dash", denied),
+        ("headwork dash --port 8740", denied),
+        ("cargo run -p headwork -- dash --port=8740", denied),
+        ("$HEADWORK_EXE dash --rotate-token", denied),
+        ("headwork dash --port 8799", None),
+        ("cargo run -p headwork -- dash --port=8799", None),
+        ("headwork dash --help", None),
+        ("headwork board", None),
+    ];
+    let explorer = Scope {
+        explorer: true,
+        ..worker("sand")
+    };
+    for scope in [worker("sand"), explorer] {
+        for (command, expected) in table {
+            let rule = match check_tool(&scope, &bash(command)) {
+                Decision::Allow => None,
+                Decision::Deny(verdict) => Some(verdict.rule),
+            };
+            assert_eq!(rule, *expected, "{command}");
+        }
+    }
+    assert_eq!(
+        check_tool(&orchestrator(), &bash("headwork dash --rotate-token")),
+        Decision::Allow,
+        "the orchestrator's CLI is its own"
+    );
+}
+
+#[test]
 fn a_worker_or_an_explorer_never_uses_the_dashboards_write_api_or_reads_its_token() {
     let denied = Some(RuleId::WorkerDashWrite);
     let table: &[(&str, Option<RuleId>)] = &[
@@ -2800,7 +2841,7 @@ fn the_dashboards_reads_and_plain_mentions_of_its_names_stay_open_to_a_worker() 
         "rg -n x-headwork-token crates",
         "rg -n \"X-Headwork-Token\" crates/headwork",
         "echo dash-token",
-        "headwork dash --port 8740",
+        "headwork dash --port 8799",
     ];
     let explorer = Scope {
         explorer: true,

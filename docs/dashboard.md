@@ -450,9 +450,12 @@ and saves nothing: it starts `headwork dash --port <port>`, with `--open` when `
 starts (`--takeover`) takes the saved token like any start; `--keep-token`, which older servers still pass it, is accepted
 and ignored. The token never travels in an environment variable, which children would inherit, and is never logged:
 no event, recap, board or `GET` answer holds it, only the line `headwork dash` itself prints and the address `--tailnet`
-prints. Each server saves its token in that file (written whole, renamed into place) and follows it every 2 s
-(`Writes::follow_saved`): a different token there is adopted, and a lost or garbled file is written again with the token
-held. So `headwork dash --open` on a running server checks the saved token against that server with a
+prints. Each server, once it has bound the port, follows that file (`Writes::follow_saved`), at once and then every 2 s: a
+different token there is adopted (so a rotation made while the server was starting wins over the token it read before
+binding), a missing file or one that holds no token is written again with the token held (written whole, renamed into
+place), and a file that exists but cannot be read (a scanner holding it, access refused) is left alone, so a rotation is
+never written over. A failed save leaves the file as it was. Each adoption, restore, first failure and recovery is a line on
+the server's standard error, never with the token. So `headwork dash --open` on a running server checks the saved token against that server with a
 side-effect-free probe (an admitted `POST /api/items` with the body `[]`, which the body parse answers 400 before any lock,
 store access or event, while a wrong token is 403) and opens the page with it only when the server accepts it; when none is
 saved, or the server does not accept it, it opens the read-only page and says so, so stop that server and run
@@ -460,13 +463,18 @@ saved, or the server does not accept it, it opens the read-only page and says so
 list, which in the user's profile admits the user, the system and administrators (the same reach the store itself has;
 `docs/decisions/2026-12-04-dashboard-token-persists.md`).
 
+A fragment is never sent in a request, and no `GET` answer holds the token, so a page that can read the board cannot
+write.
+
 Rotation: `headwork dash [--port P] --rotate-token` writes a fresh token to the file and, when a server runs on the port,
 waits (up to 8 s) until that server accepts it; from then every page and phone link with the old token is read only (a
-write gets 403 naming `headwork dash --tailnet <name>`). It starts and opens nothing and prints no token: open the page again
-with `--open` or `--tailnet`. With no server running, the next start takes the new token. A server from a build before
-#465 does not follow the file; the command then fails and says to restart that server. Rotate when a link may have
-leaked (a screenshot, a shared phone) or a device left the tailnet. A fragment is never sent in a request,
-and no `GET` answer holds the token, so a page that can read the board cannot write.
+write gets 403 naming `headwork dash --open` on loopback, `headwork dash --tailnet <name>` through the tailnet). It starts
+and opens nothing and prints no token: open the page again with `--open` or `--tailnet`. With no server running, the next
+start takes the new token. A server from a build before #465 does not follow the file; the command then fails after the
+wait, with the new token already in the file, and says to restart that server, which then takes it. Rotate when a link
+may have leaked (a screenshot, a shared phone) or a device left the tailnet. The tab keeps the token in `sessionStorage`
+(`dash/token.js`), so "kept across restarts" means an open tab and the printed link keep working; a bookmark of the bare
+page holds no token.
 
 What the token adds beyond the origin checks: a request with no `Origin` (any non-browser client, another account on the
 machine) needs it. What it does not stop: the user's own processes, which can read the file, and could open the store
@@ -514,8 +522,11 @@ How it is wired:
   printed). The token is kept across server runs (section 8a, backlog #465), so the phone link opened once stays valid
   through restarts, updates and resumes until `headwork dash --rotate-token`; a phone write with an old token is refused
   with a message naming `headwork dash --tailnet <name>`, which the page shows.
-- The worker guard `worker-dash-write` matches loopback write URLs only; a worker reaching the tailnet name would still
-  need the token, which it is kept from reading. This gap is accepted.
+- The worker guard `worker-dash-write` matches loopback write URLs and token-file paths, and refuses a worker's
+  `headwork dash` with `--tailnet`, `--open`, `--rotate-token`, `--keep-token` or `--takeover`, or on the default port 8740
+  (each would print, open or change the user's kept token); a preview server on another port stays open. A worker
+  reaching the tailnet name would still need the token, which it is kept from reading. Left open: a user whose dashboard
+  runs on another port (`[dash] port`), which `headwork dash --port <that>` reaches.
 
 What it adds and what stays open:
 
@@ -545,7 +556,7 @@ D1 first; D2 and D3 in order; D4 last. Each milestone is usable on its own: D1 g
 
 - **Actions** (the user's answer: read only first; the backlog writes of section 8a are built): answer an ask, send a message to a session, close or drop a task
   from the page, each a `POST` through the same guarded ops the CLI and MCP tools use (`ops/answer.rs`,
-  `ops/close.rs`), behind the per-run token of section 8a, with actor user and a `dash-write` event, as the backlog
+  `ops/close.rs`), behind the dashboard's token of section 8a, with actor user and a `dash-write` event, as the backlog
   writes are.
 - **Neo4j export:** `headwork graph export --cypher` writes the D1 graph as Cypher `MERGE` statements for ad-hoc queries
   in Neo4j Browser.
