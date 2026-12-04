@@ -80,6 +80,7 @@ cargo run -p headwork -- job forget <id> --reason "..."   # mark a job over with
 cargo run -p headwork -- review show <review> [--json]   # a review's findings and the history of each resolution (docs/review-flows.md, section 18)
 cargo run -p headwork -- review reopen <finding>... [--note N] [--json]   # reverse findings decided without you: kept -> dropped, accepted -> kept; reopens a done review while its PR is unmerged (docs/review-flows.md, section 19)
 cargo run -p headwork -- recap <name>      # a task's newest recap
+cargo run -p headwork -- restore [<copy>] [--json]   # list the daily store copies, or put one back as state.db (docs/store-backup.md)
 cargo run -p headwork -- doctor            # check the install; exit 1 on a problem
 cargo run -p headwork -- config sync [--no-pull] [--dry-run] | check | show [--origin] | rollback | adopt --machine M [--write]   # the config generated from shared, machine and local layers (docs/config-sync.md)
 cargo run -p headwork -- flow check [<name>] [--json]   # validate the review flows (built-in and <home>/flows); exit 1 on a problem

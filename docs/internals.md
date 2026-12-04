@@ -280,7 +280,7 @@ slot folder exists), `status` ends a task's line with `waiting for cpu` (a lead 
 lists gate findings at once. The guard rule `heavy-ungated` (`core/src/guard/heavy.rs`) denies a worker's ungated cargo
 build, test, clippy or bench and `check.sh`, with the hint `headwork gate run cpu -- <the command>`; it is shadow until
 listed in `[hooks] enforce_rules`.
-The daily store backup (`docs/store-backup.md`, `ops/store_backup.rs`): the tick stage `store_backup` copies `state.db` with `VACUUM INTO` to `<home>/backups/daily-<millis>.db` once a day, keeps seven, logs `store-backup` or `store-backup-failed` only; `doctor` check `store-backup` warns past two days.
+The daily store backup (`docs/store-backup.md`, `ops/store_backup.rs`): the tick stage `store_backup` copies `state.db` with `VACUUM INTO` to `daily-<millis>.db` in the backup folder (`[machine] backup_dir`, else `<home>/backups`) once a day, keeps seven, logs `store-backup` or `store-backup-failed` only; `doctor` check `store-backup` warns past two days; `headwork restore [<copy>]` lists the copies or puts one back.
 The video flow (`docs/video-flow.md`, `core/src/video_flow.rs`, `ops/done_check.rs`): the tick stage `push_outbox` pushes each new line of me-studio's
 push outbox (`[machine] push_outbox`, cursor = the event `push-outbox-sent`), and a project's `done_check` runs me-studio's `pipeline-ack` on the
 `scenes` a worker's `done` names for the listed kinds (exit 1 refuses with the waiting scenes, exit 2 does not block).

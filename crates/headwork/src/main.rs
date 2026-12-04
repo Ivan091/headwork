@@ -3676,11 +3676,15 @@ fn restore_command(copy: Option<PathBuf>, json: bool, out: &mut impl Write) -> R
         } else if found.is_empty() {
             writeln!(out, "no copies in {}", folder.display())?;
         } else {
-            for (name, _) in &found {
-                writeln!(out, "{}", folder.join(name).display())?;
+            for found in &found {
+                writeln!(out, "{}", folder.join(&found.name).display())?;
             }
         }
         return Ok(ExitCode::SUCCESS);
+    };
+    let _lock = match tick_lock::acquire(home.root(), tick_lock::now_s())? {
+        Acquired::Held(lock) => lock,
+        Acquired::Busy(_) => bail!("a tick is running: wait for it to end, then run restore again"),
     };
     let path = if copy.components().count() == 1 {
         folder.join(copy)
