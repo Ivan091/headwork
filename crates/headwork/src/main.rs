@@ -2109,12 +2109,13 @@ fn board(
 ) -> Result<ExitCode> {
     ctx.with_env(|env| headwork::ops::lost::reconcile(store, env).map(drop))?;
     let mut board = store.board(all)?;
-    for entry in &mut board.tasks {
-        entry.task.effort = Some(effort::of_task(ctx.home, ctx.config, &entry.task));
-    }
     if json {
-        json_out(out, &board)?;
+        let value = headwork::ops::board_json::board_value(ctx.home, ctx.config, store, board)?;
+        json_out(out, &value)?;
     } else {
+        for entry in &mut board.tasks {
+            entry.task.effort = Some(effort::of_task(ctx.home, ctx.config, &entry.task));
+        }
         out.write_all(headwork::ops::digest::section(store, ctx.config).as_bytes())?;
         let waiting = headwork::ops::gate::waiting_tasks(ctx.home, &ctx.config.gates);
         let kanban = headwork::ops::kanban::kanban(
