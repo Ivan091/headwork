@@ -805,7 +805,9 @@ fn headwork_args(command: &SimpleCommand) -> Option<&[String]> {
         "headwork" | "headworkw" | "$headwork_exe" | "${headwork_exe}" => Some(command.args()),
         "cargo" => {
             let args = command.args();
-            let run = args.iter().find(|arg| !arg.starts_with('+'))?;
+            let run = args
+                .iter()
+                .find(|arg| !arg.starts_with('+') && !arg.starts_with('-'))?;
             let split = args.iter().position(|arg| arg == "--")?;
             let (before, after) = args.split_at(split);
             let named = before.windows(2).any(|pair| {

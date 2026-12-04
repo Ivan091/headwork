@@ -2645,6 +2645,13 @@ fn a_worker_runs_no_headwork_dash_over_the_users_home() {
             denied,
         ),
         ("HEADWORK_HOME= headwork dash", denied),
+        (
+            "MY_HEADWORK_HOME=/tmp/x headwork dash --rotate-token",
+            denied,
+        ),
+        ("HEADWORK_HOME=~/.headwork/. headwork dash", denied),
+        ("HEADWORK_HOME=/tmp/x/.. headwork dash", denied),
+        ("cargo -q run -- dash --open", denied),
         ("headwork dash --help", None),
         ("headwork dash -h", None),
         ("HEADWORK_HOME=/tmp/preview headwork dash --port 8799", None),

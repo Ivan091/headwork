@@ -15,7 +15,7 @@
 //!   `--tailnet` and `--open` print or open the kept token, `--rotate-token` turns the user's pages and phone links read
 //!   only, and a server on any port starts writable over the user's store and prints its token (on the user's own port, the
 //!   user's kept token). Two forms stay open: `headwork dash --help` (or `-h`) alone, and any `headwork dash` on a command
-//!   line that sets `HEADWORK_HOME` to a folder whose last segment is not `.headwork` and that does not name
+//!   line that sets `HEADWORK_HOME` to a folder whose last segment is not `.headwork`, `.` or `..` and that does not name
 //!   `HEADWORK_HOME` again, so a preview runs over a throwaway home whose token and store are the worker's own
 //!   (`HEADWORK_HOME=$TMP/h headwork dash --port 8799`). The port plays no part, so a user's dashboard on any port is
 //!   covered.
@@ -116,12 +116,19 @@ pub(super) fn check_dash_cli(command: &SimpleCommand, line: &str) -> Option<Deci
 }
 
 /// Whether `line` sets `HEADWORK_HOME` (`HEADWORK_HOME=..`, where a blank right after `=` is an empty value, or
-/// PowerShell's `$env:HEADWORK_HOME = ..`) to a value whose last path segment is not `.headwork` and that does not name
-/// `HEADWORK_HOME` itself.
+/// PowerShell's `$env:HEADWORK_HOME = ..`) to a value whose last path segment is not `.headwork`, `.` or `..` and that does
+/// not name `HEADWORK_HOME` itself; the name counts only as a whole word, so `MY_HEADWORK_HOME=..` does not.
 fn sets_own_home(line: &str) -> bool {
     const NAME: &str = "headwork_home";
     let lower = line.to_lowercase();
     lower.match_indices(NAME).any(|(at, found)| {
+        let whole = lower
+            .get(..at)
+            .and_then(|before| before.chars().next_back())
+            .is_none_or(|ch| !(ch.is_alphanumeric() || ch == '_'));
+        if !whole {
+            return false;
+        }
         let rest = lower.get(at + found.len()..).unwrap_or_default();
         let value = match rest.strip_prefix('=') {
             Some(shell) => shell,
@@ -140,7 +147,7 @@ fn sets_own_home(line: &str) -> bool {
             .rsplit(['/', '\\'])
             .next()
             .unwrap_or_default();
-        !last.is_empty() && last != ".headwork" && !value.contains(NAME)
+        !matches!(last, "" | "." | ".." | ".headwork") && !value.contains(NAME)
     })
 }
 
