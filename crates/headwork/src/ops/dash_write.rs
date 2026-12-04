@@ -500,8 +500,7 @@ pub fn admit(headers: &WriteHeaders<'_>, port: u16, token: &Token) -> Result<(),
     if !headers.token.is_some_and(|sent| token.matches(sent)) {
         let message = headers.tailnet.map_or_else(
             || "a write needs the page's token (X-Headwork-Token): open the page with `headwork dash --open`".to_owned(),
-            |host| {
-                let name = host.split_once(':').map_or(host, |(name, _)| name);
+            |name| {
                 format!(
                     "a write needs this dashboard run's token (X-Headwork-Token); the dashboard may have restarted with a new one: \
                      on the PC run `headwork dash --tailnet {name}` and open the address it prints"
@@ -1475,6 +1474,20 @@ mod tests {
             admit(&tailnet, PORT, &token),
             Ok(()),
             "the tailnet name's own origin"
+        );
+        let on_port = WriteHeaders {
+            origin: Some("https://pc.tail1234.ts.net:8443"),
+            tailnet: Some("pc.tail1234.ts.net:8443"),
+            token: Some("0"),
+            ..good(&hex)
+        };
+        let refused = admit(&on_port, PORT, &token).unwrap_err();
+        assert!(
+            refused
+                .message
+                .contains("`headwork dash --tailnet pc.tail1234.ts.net:8443`"),
+            "the advice keeps the HTTPS port: {}",
+            refused.message
         );
         for origin in [
             "http://127.0.0.1:8740",

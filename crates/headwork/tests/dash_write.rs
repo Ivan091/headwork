@@ -858,6 +858,21 @@ fn dash_tailnet_prints_the_phone_address_only_with_a_token_the_server_accepts() 
         format!("https://{name}/#t={}", token.hex()),
         "the accepted token in the fragment"
     );
+    let on_port = dash_cli(
+        &home,
+        &[
+            "dash",
+            "--port",
+            &port_text,
+            "--tailnet",
+            "pc.tail1234.ts.net:8443",
+        ],
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&on_port.stdout).trim(),
+        format!("https://pc.tail1234.ts.net:8443/#t={}", token.hex()),
+        "a serve on another HTTPS port keeps it in the address"
+    );
     let bad_name = dash_cli(
         &home,
         &["dash", "--port", &port_text, "--tailnet", "pc.evil.example"],
