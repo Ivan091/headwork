@@ -424,6 +424,18 @@ enum Command {
     /// merged. Exits 0 when it happened, 1 on timeout, 2 when it cannot tell
     /// (`docs/operations.md`, "Waiting in the background").
     Wait(WaitArgs),
+    /// Print the release notes (`docs/release-notes.md`) for the pull requests merged since `<from-tag>`: the backlog
+    /// items they delivered, migrations, breaking changes, and the pull requests no item owns.
+    ReleaseNotes {
+        /// The previous release tag; the range starts after it.
+        from_tag: String,
+        /// The end of the range: a tag, branch or commit.
+        #[arg(long, default_value = "origin/master")]
+        to: String,
+        /// Read items from no store: the pull requests and their `item-<id>-` branch names only.
+        #[arg(long)]
+        no_store: bool,
+    },
     /// Put a daily copy of the store back as `state.db` (`docs/store-backup.md`); with no copy named, list the copies.
     /// Stop headwork sessions and the tick first. The replaced store is kept beside it as `state.db.before-restore-*`.
     Restore {
@@ -1520,6 +1532,13 @@ fn run(cli: Cli, out: &mut impl Write) -> Result<ExitCode> {
             action: FlowAction::Check { name, json },
         } => return flow_check_command(name.as_deref(), json, out),
         Command::Migrate { action } => return migrate_command(action, out),
+        Command::ReleaseNotes {
+            from_tag,
+            to,
+            no_store,
+        } => {
+            return release_notes_command(&from_tag, &to, no_store, out);
+        }
         Command::Config { action } => return config_command(action, out),
         Command::Orchestrator {
             name,
@@ -1738,6 +1757,7 @@ fn run(cli: Cli, out: &mut impl Write) -> Result<ExitCode> {
         | Command::Flow { .. }
         | Command::Config { .. }
         | Command::Migrate { .. }
+        | Command::ReleaseNotes { .. }
         | Command::Orchestrator { .. }
         | Command::Hook { .. }
         | Command::Mcp { .. }
@@ -3663,6 +3683,28 @@ fn require_synced(home: &Home) -> Result<()> {
             home.sources_path().display()
         )
     }
+}
+
+fn release_notes_command(
+    from_tag: &str,
+    to: &str,
+    no_store: bool,
+    out: &mut impl Write,
+) -> Result<ExitCode> {
+    let store = if no_store {
+        None
+    } else {
+        let home = Home::locate()?;
+        let path = home.store_path();
+        if path.exists() {
+            Some(Store::open_read_only(&path)?)
+        } else {
+            None
+        }
+    };
+    let text = headwork::ops::release_notes::notes(Path::new("."), from_tag, to, store.as_ref())?;
+    out.write_all(text.as_bytes())?;
+    Ok(ExitCode::SUCCESS)
 }
 
 fn restore_command(copy: Option<PathBuf>, json: bool, out: &mut impl Write) -> Result<ExitCode> {

@@ -57,7 +57,7 @@ public doc linking a private item fails before the push; that added about 8 seco
 
 `.github/workflows/release.yml`, on `workflow_dispatch` only (no `push` trigger since 2026-12-03; the user starts it with
 `gh workflow run release.yml --ref master` and follows it with `gh run watch`). It builds the dispatched commit, and the
-gate inside it must pass:
+gate inside it must pass; the release notes come from `headwork release-notes` (`docs/release-notes.md`):
 
 1. **Gate and build**, a matrix of `windows-latest` (x86_64) and `macos-latest` (arm64): the toolchain from
    `rust-toolchain.toml`, a cargo cache (`Swatinem/rust-cache`), `bash scripts/check.sh --quick` (fmt, clippy, line length,
