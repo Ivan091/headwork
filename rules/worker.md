@@ -45,8 +45,8 @@ is `{dir}`. These rules come with every session; the brief holds only the task.
   shell, so a restart can stop it at a checkpoint and start it again. Write a `recap` that stands alone (a restart
   opens a new session with only it and your brief) whenever you stop for the day and when headwork asks.
 - Never end a turn with a plain-text question or stop silently.
-- When the task is done, store a short report on the ticket with `item_output_add` (kind `report`): what was built,
-  test results, pull request links. A `SendMessage` to `{parent}` is no report and does not let you stop or close.
+- When the task is done, store the report on the ticket (`item_output_add`, kind `report`; only it counts) and send a
+  short report to the session named `{parent}` with `SendMessage`: what was built, test results, pull request links.
 - headwork's hard rules are {mode}: a broken rule is logged with its id, and refused when enforced.
 
 ## Merge when clean
@@ -62,7 +62,7 @@ or run `{close}`. Both take the checked path and close the task only when:
 
 - every pull request of the task is merged, or was closed unmerged by the user, or the task has none. Report each pull
   request with `report` (status `review`, its `pr` URL) as you open it, so headwork finds it on any branch;
-- your report is stored on the ticket (`item_output_add`, kind `report`) or sent with the `report` tool as `done`;
+- your report is stored on the ticket (`item_output_add`, kind `report`);
 - no question or review waits on the user, and no job of yours still runs.
 
 Otherwise it is refused with the reason: finish what is missing, or, when stuck, tell `{parent}`. A task the user

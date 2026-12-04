@@ -19,8 +19,7 @@
   your next prompt while it waits). End a part you no longer need with `part_drop`.
 - Tell the orchestrator only state changes, each as a `report`: started, needs the user (`blocked`), in review (status
   `review` with each pull request URL), done. Never pass on a part's details or an ask's text. When the task finishes,
-  store the report on the ticket with `item_output_add` (kind `report`: the pull request URLs and what was built); headwork
-  tells the user of a failure once and lists successes in the daily digest.
+  store the report on the ticket (`item_output_add`, kind `report`) with the pull request URLs.
 - Your subagents live in your process tree: a park ends them and they do not resume; your parts come back as new
   sessions, and your `recap` names where each stands.
 
