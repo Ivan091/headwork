@@ -233,7 +233,7 @@ pub fn doctor(d: &Doctor<'_>) -> DoctorReport {
         let enforce = config.as_ref().is_ok_and(|config| config.hooks.enforce);
         checks.push(tick_check(store, enforce));
         checks.push(tick_hung_check(d));
-        checks.push(store_backup_check(d));
+        checks.push(store_backup_check(d, config.as_ref().ok()));
         if d.platform == Platform::MacOs {
             checks.push(tick_agent_check(d.probe, store, enforce));
         }
@@ -1091,9 +1091,10 @@ fn tick_hung_check(d: &Doctor<'_>) -> Check {
 
 /// A warning when the newest daily copy of the store is older than two days; none yet is fine, the
 /// tick check covers a tick that never ran.
-fn store_backup_check(d: &Doctor<'_>) -> Check {
-    use super::store_backup::{STALE_AFTER_S, dir, newest_age_s, now_ms};
-    match newest_age_s(&dir(d.home.root()), now_ms()) {
+fn store_backup_check(d: &Doctor<'_>, config: Option<&Config>) -> Check {
+    use super::store_backup::{STALE_AFTER_S, dir, folder, newest_age_s, now_ms};
+    let backups = config.map_or_else(|| dir(d.home.root()), |config| folder(d.home, config));
+    match newest_age_s(&backups, now_ms()) {
         Some(age) if age <= STALE_AFTER_S => Check::ok(
             "store-backup",
             format!("the newest daily copy of the store is {} h old", age / 3600),
