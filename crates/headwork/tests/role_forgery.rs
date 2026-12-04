@@ -406,3 +406,61 @@ fn a_real_worker_claiming_the_orchestrator_role_rolls_the_config_back_as_the_wor
         "the rollback is logged as the worker's"
     );
 }
+
+/// Makes the store at `home` one migration behind: the newest migration (`0047_item_close_effort.sql`) added the
+/// `close` and `effort` columns to `backlog_items`, so dropping them and lowering `user_version` by one leaves the schema
+/// exactly as it was before that migration. `Store::open_read_only` refuses it as behind; `Store::open` migrates it.
+fn put_store_one_migration_behind(home: &Path) {
+    let path = home.join("state.db");
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    conn.execute_batch("ALTER TABLE backlog_items DROP COLUMN close; ALTER TABLE backlog_items DROP COLUMN effort;")
+        .unwrap();
+    let known = i64::try_from(headwork_store::MIGRATIONS.len()).unwrap();
+    conn.pragma_update(None, "user_version", known - 1).unwrap();
+    drop(conn);
+    assert!(
+        matches!(
+            Store::open_read_only(&path),
+            Err(headwork_store::StoreError::SchemaBehind { .. })
+        ),
+        "the read only open refuses the store as behind"
+    );
+}
+
+#[test]
+fn an_orchestrator_session_on_a_store_behind_a_migration_rolls_the_config_back_as_the_orchestrator_whatever_the_role_claims()
+ {
+    let root = tempfile::tempdir().unwrap();
+    let home = home_with_config(root.path());
+    record_session(&home, ORCHESTRATOR_ID, Role::Orchestrator);
+    put_store_one_migration_behind(&home);
+    std::fs::write(home.join("sources.toml"), "").unwrap();
+    std::fs::copy(home.join("config.toml"), home.join("config.toml.prev")).unwrap();
+    let rolled = headwork(&home)
+        .args(["config", "rollback"])
+        .env("HEADWORK_SESSION", ORCHESTRATOR_ID)
+        .env("HEADWORK_ROLE", "worker")
+        .output()
+        .unwrap();
+    assert!(
+        rolled.status.success(),
+        "{}",
+        String::from_utf8_lossy(&rolled.stderr)
+    );
+    let store = Store::open(&home.join("state.db")).unwrap();
+    let events = store
+        .events(headwork_store::EventFilter {
+            task: None,
+            limit: 100,
+        })
+        .unwrap();
+    let logged = events
+        .iter()
+        .find(|event| event.kind == "config-rolled-back")
+        .unwrap();
+    assert_eq!(
+        logged.actor,
+        Actor::Orchestrator,
+        "the rollback is logged as the orchestrator's, from the store the command migrated"
+    );
+}

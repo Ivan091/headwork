@@ -3710,7 +3710,7 @@ fn flow_check_command(name: Option<&str>, json: bool, out: &mut impl Write) -> R
 }
 
 fn config_command(action: ConfigAction, out: &mut impl Write) -> Result<ExitCode> {
-    use headwork::ops::config_sync::{self as sync, AdoptOptions, Logging, SyncOptions};
+    use headwork::ops::config_sync::{self as sync, AdoptOptions};
     let home = Home::locate()?;
     let platform = Platform::current();
     let exit = |ok: bool| {
@@ -3734,59 +3734,14 @@ fn config_command(action: ConfigAction, out: &mut impl Write) -> Result<ExitCode
             no_pull,
             dry_run,
             json,
-        } => {
-            let exe = std::env::current_exe().context("finding the headwork program")?;
-            let store = home.open_store()?;
-            let actor = Identity::resolve(&store)?.actor();
-            let options = SyncOptions {
-                pull: !no_pull,
-                dry_run,
-            };
-            let log = Logging {
-                store: Some(&store),
-                actor,
-            };
-            let report = sync::sync(&home, &exe, options, platform, log)?;
-            if report.ok && !dry_run {
-                drop(headwork::ops::migrate::announce(
-                    &home,
-                    &home.load_config()?,
-                ));
-            }
-            if json {
-                json_out(out, &report)?;
-            } else {
-                out.write_all(report.to_string().as_bytes())?;
-            }
-            Ok(exit(report.ok))
-        }
+        } => config_sync_command(&home, platform, !no_pull, dry_run, json, out),
         ConfigAction::Show {
             origin,
             defaults,
             json,
         } => config_show(&home, (origin, defaults, json), out),
         ConfigAction::Reference => reference_command(out),
-        ConfigAction::Rollback { json } => {
-            require_synced(&home)?;
-            let store = home.open_store()?;
-            let actor = Identity::resolve(&store)?.actor();
-            let log = Logging {
-                store: Some(&store),
-                actor,
-            };
-            let report = sync::rollback(&home, log)?;
-            if json {
-                json_out(out, &report)?;
-            } else {
-                writeln!(
-                    out,
-                    "restored config.toml.prev as {}; the replaced file is {}",
-                    report.restored.display(),
-                    report.kept_as.display()
-                )?;
-            }
-            Ok(ExitCode::SUCCESS)
-        }
+        ConfigAction::Rollback { json } => config_rollback_command(&home, json, out),
         ConfigAction::Adopt {
             machine,
             repo,
@@ -3811,6 +3766,62 @@ fn config_command(action: ConfigAction, out: &mut impl Write) -> Result<ExitCode
             Ok(ExitCode::SUCCESS)
         }
     }
+}
+
+fn config_sync_command(
+    home: &Home,
+    platform: Platform,
+    pull: bool,
+    dry_run: bool,
+    json: bool,
+    out: &mut impl Write,
+) -> Result<ExitCode> {
+    use headwork::ops::config_sync::{self as sync, Logging, SyncOptions};
+    let exe = std::env::current_exe().context("finding the headwork program")?;
+    let store = home.open_store()?;
+    let actor = Identity::resolve(&store)?.actor();
+    let options = SyncOptions { pull, dry_run };
+    let log = Logging {
+        store: Some(&store),
+        actor,
+    };
+    let report = sync::sync(home, &exe, options, platform, log)?;
+    if report.ok && !dry_run {
+        drop(headwork::ops::migrate::announce(home, &home.load_config()?));
+    }
+    if json {
+        json_out(out, &report)?;
+    } else {
+        out.write_all(report.to_string().as_bytes())?;
+    }
+    Ok(if report.ok {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    })
+}
+
+fn config_rollback_command(home: &Home, json: bool, out: &mut impl Write) -> Result<ExitCode> {
+    use headwork::ops::config_sync::{self as sync, Logging};
+    require_synced(home)?;
+    let store = home.open_store()?;
+    let actor = Identity::resolve(&store)?.actor();
+    let log = Logging {
+        store: Some(&store),
+        actor,
+    };
+    let report = sync::rollback(home, log)?;
+    if json {
+        json_out(out, &report)?;
+    } else {
+        writeln!(
+            out,
+            "restored config.toml.prev as {}; the replaced file is {}",
+            report.restored.display(),
+            report.kept_as.display()
+        )?;
+    }
+    Ok(ExitCode::SUCCESS)
 }
 
 fn reference_command(out: &mut impl Write) -> Result<ExitCode> {

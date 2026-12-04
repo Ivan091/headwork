@@ -446,24 +446,54 @@ fn launched(name: &str, words: &[String]) -> Option<Launched> {
     }
 }
 
+/// The `powershell` and `pwsh` options that take the next word as their value.
+const POWERSHELL_VALUED: &[&str] = &[
+    "-executionpolicy",
+    "-ep",
+    "-ex",
+    "-windowstyle",
+    "-w",
+    "-version",
+    "-v",
+    "-inputformat",
+    "-if",
+    "-outputformat",
+    "-of",
+    "-o",
+    "-configurationname",
+    "-workingdirectory",
+    "-wd",
+    "-settingsfile",
+    "-custompipename",
+    "-encodedcommand",
+    "-ec",
+    "-e",
+];
+
 /// Whether a `powershell` or `pwsh` call passes `-EncodedCommand` (any prefix of it, such as `-enc` or `-e`, or `-ec`)
 /// among its options before `-Command` or `-File`.
 fn powershell_encoded(args: &[String]) -> bool {
-    for word in args {
+    let mut at = 0;
+    while let Some(word) = args.get(at) {
         let lower = word.to_lowercase();
         let Some(option) = lower.strip_prefix('-') else {
             return false;
         };
-        let option = option.split(':').next().unwrap_or_default();
-        if option.is_empty() {
+        let name = option.split(':').next().unwrap_or_default();
+        if name.is_empty() {
             return false;
         }
-        if "encodedcommand".starts_with(option) || option == "ec" {
+        if "encodedcommand".starts_with(name) || name == "ec" {
             return true;
         }
-        if "command".starts_with(option) || option == "file" || option == "f" {
+        if "command".starts_with(name) || name == "file" || name == "f" {
             return false;
         }
+        at += if POWERSHELL_VALUED.contains(&lower.as_str()) {
+            2
+        } else {
+            1
+        };
     }
     false
 }
@@ -482,28 +512,6 @@ fn is_cmd_switch(word: &str) -> bool {
 /// The words a `powershell` or `pwsh` call runs: those after `-Command` (or a prefix of it, such as `-c`) or `-File`, or
 /// from the first word that is no option on.
 fn powershell_command(args: &[String]) -> &[String] {
-    const VALUED: &[&str] = &[
-        "-executionpolicy",
-        "-ep",
-        "-ex",
-        "-windowstyle",
-        "-w",
-        "-version",
-        "-v",
-        "-inputformat",
-        "-if",
-        "-outputformat",
-        "-of",
-        "-o",
-        "-configurationname",
-        "-workingdirectory",
-        "-wd",
-        "-settingsfile",
-        "-custompipename",
-        "-encodedcommand",
-        "-ec",
-        "-e",
-    ];
     let mut at = 0;
     while let Some(word) = args.get(at) {
         let lower = word.to_lowercase();
@@ -517,7 +525,7 @@ fn powershell_command(args: &[String]) -> &[String] {
             at += 1;
             break;
         }
-        at += if VALUED.contains(&lower.as_str()) {
+        at += if POWERSHELL_VALUED.contains(&lower.as_str()) {
             2
         } else {
             1
