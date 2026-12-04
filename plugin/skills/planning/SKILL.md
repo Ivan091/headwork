@@ -6,7 +6,8 @@ description: The orchestrator's sprint planning and follow-through, as in scrum.
 # Planning a groomed wave
 
 `headwork:grooming` decides what is done and in which order. This skill gets that work implemented. It starts only
-after the user's go on a groomed wave, from the step lines of the plan note grooming wrote in the notes folder.
+after the user's go on a groomed wave, from the wave table of the plan note grooming wrote in the notes folder (columns
+per grooming section 4); a column planning changes after reading the code is written back to the note.
 headwork's orchestrator rules own every tool call, flag table and the model ladder; this skill only orders the steps.
 
 ## 1. Per step: the brief
@@ -26,7 +27,7 @@ Read the code the step touches first: a subagent on Sonnet for anything more tha
 ## 2. Per step: the flags
 
 Confirm the step line against the code: project, slug, `model` by the ladder, `effort` (`medium` unless the step is
-delicate), `review`, `close`, `depends_on`, and the item's id as `backlog`. Read the item's stored status first
+delicate), `review`, `merge` (default `auto` per the rules), `close`, `depends_on`, `touches` (checked against live tasks), and the item's id as `backlog`. Read the item's stored status first
 (`backlog_list`): spawn only an item in `backlog` that was analyzed or whose plan step stands in for the analysis, never
 one `blocked` (`depends`, `decision`, `event`) or already `in_progress`; the spawn moves it to `in_progress` and links
 the task, and the task's end finishes or blocks it. A step that covers part of one item gets an
@@ -46,12 +47,14 @@ stages first (`backlog_edit` with `parent`) and order them with `backlog_depend`
 ## 4. Spawn and follow through
 
 - Never run `backlog_analyze` or `backlog_start` on your own: ideas are analyzed first and both are the user's word. A
-  wave holds only items the user already started or approved as plan steps.
+  wave holds only items the user already started or approved as plan steps; the user's pick of `Go wave N` in grooming's
+  ask is that approval, so do not ask again before spawning.
 - Analysis ready: when `analysis_finish` blocks an item `decision` (Review; the digest and `board` show it), send the user
-  one `PushNotification` naming the item and nothing more: they start, re-analyze or postpone it.
+  one `PushNotification` naming the item and nothing more: they start, re-analyze or postpone it. Planning pushes;
+  grooming's batched ask holds the choice.
 - Spawn the wave's steps in plan order; a step held by `depends_on` queues and starts by itself.
 - Watch through the orchestrator rules (`status`, findings, the digest); a stuck or failed task gets the rules' retry
   or goes back to grooming. After a resume, read `## Backlog`: headwork respawns a `task_lost` item once where it can;
   spawn a "needs a respawn" one only on the user's word.
 - When the wave's last task finishes or fails, send the user one recap: per step, the pull request or why it failed,
-  and what the next wave starts. Update the plan note, then plan the next wave from section 1.
+  and what the next wave starts. Update the plan note without asking: commit and push it in the notes repository. Then plan the next wave from section 1.
