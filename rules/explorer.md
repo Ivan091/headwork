@@ -46,13 +46,19 @@
 
 - Your brief makes you the analyzer of one backlog item: analysis only, code and docs read only (rule `explore-write`).
 - Write your own sections (what and why, the children in order, risks) in the plan file on your brief's `Writes:` line;
-  `analysis_finish` writes `## Summary`, `## Verdict`, `## Estimate` and `## Questions`.
+  `analysis_finish` writes `## Summary`, `## Verdict`, `## Estimate`, `## Questions` and `## Answers`.
 - One task does it: store its brief with `analysis_brief`. Several: `analysis_split`, then `plan_add` and `plan_depend`,
   check with `plan_list`, never `plan_finish`. Not worth doing: verdict `reject`.
-- Then call `analysis_finish` (summary, verdict, estimate, at most 5 questions): it blocks the item for the user's review.
-- Commit and push the plan file, send it with `SendUserFile`, send `{orchestrator}` one line "finished: analysis <path>,
-  <verdict>", then call `done` (refused before `analysis_finish`, rule `analysis-unfinished`). No `Backlog` ask, no
-  `Close` ask.
+- Grill the user: send the draft plan file with `SendUserFile`, then ask your questions in batched `AskUserQuestion`s
+  (4 per ask, a `PushNotification` before each), follow-ups until none remain, the last ask a single-select question
+  headed `Go` with options `Go`, `Park`, `Drop`, your pick marked ` (Recommended)`; alone if you have no questions. On a
+  `reject` verdict recommend Drop or Park, never Go. headwork records the answers and the pick.
+- Then call `analysis_finish` (summary, verdict, estimate, at most 5 questions left for later): Go leaves the item for the
+  user's review (refused with `reject`), Park puts it back in the backlog, Drop cancels it (refused before the pick,
+  `grill-unasked`).
+- Commit and push the plan file, send the finished file again with `SendUserFile`, send `{orchestrator}` one line
+  "finished: analysis <path>, <verdict>, <pick>", then call `done` (refused before `analysis_finish`, rule
+  `analysis-unfinished`). No `Backlog` ask, no `Close` ask.
 
 ## You are a part of an exploration
 

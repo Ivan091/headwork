@@ -29,7 +29,7 @@ pub const EVENT_PICKED: &str = EVENT_BACKLOG_PICKED;
 pub const UNASKED: &str = "backlog-unasked";
 
 /// One asked question: its text, its header and its option labels.
-type Question = (String, String, Vec<String>);
+pub(crate) type Question = (String, String, Vec<String>);
 
 /// Whether `task` is an explorer: a task of kind `explore` that is not a part of a lead.
 #[must_use]
@@ -37,7 +37,8 @@ pub fn is_explorer(task: &Task) -> bool {
     task.kind == EXPLORE_KIND && !matches!(task.shape, TaskShape::Part { .. })
 }
 
-fn questions(asked: &Value) -> Vec<Question> {
+/// The questions of an asked `AskUserQuestion`: each one's text, header and option labels.
+pub(crate) fn questions(asked: &Value) -> Vec<Question> {
     let Some(list) = asked.get("questions").and_then(Value::as_array) else {
         return Vec::new();
     };
@@ -96,7 +97,8 @@ pub fn picked_labels(asked: &Value, answers: Option<&Value>) -> Option<Vec<Strin
     found.then_some(picks)
 }
 
-fn answer_text(answer: &Value) -> Option<String> {
+/// An answer as text: a string as it is, a multi-select array joined with `, `; `None` for anything else.
+pub(crate) fn answer_text(answer: &Value) -> Option<String> {
     match answer {
         Value::String(text) => Some(text.clone()),
         Value::Array(labels) => Some(
@@ -118,7 +120,9 @@ fn is_decline(label: &str) -> bool {
 
 const CONSUMED: char = '\u{1}';
 
-fn named_options(answer: &str, options: Vec<String>) -> Vec<String> {
+/// The option labels `answer` names, each bounded by the start, the end or `, `, longest first so a label inside a longer
+/// picked one does not count; the decline labels never count, and typed text names none.
+pub(crate) fn named_options(answer: &str, options: Vec<String>) -> Vec<String> {
     let mut longest_first: Vec<usize> = (0..options.len()).collect();
     longest_first
         .sort_by_key(|&index| std::cmp::Reverse(options.get(index).map_or(0, String::len)));

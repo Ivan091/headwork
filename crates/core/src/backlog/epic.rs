@@ -95,7 +95,8 @@ pub struct AnalysisBrief<'a> {
 /// The brief of item `brief.id`'s analyzer (`docs/backlog.md`, section 15).
 ///
 /// A `Goal:` line, the item's text and notes, the previous analysis and the user's words when given, the plan file's
-/// headings, the `analysis_*` tools for each verdict, how to finish, the project and a `Writes:` line naming the plan file.
+/// headings, the `analysis_*` tools for each verdict, the grill (the user's questions and the `Go` ask), how to finish, the
+/// project and a `Writes:` line naming the plan file.
 #[must_use]
 pub fn analysis_brief(brief: &AnalysisBrief<'_>) -> String {
     let AnalysisBrief {
@@ -148,8 +149,9 @@ pub fn analysis_brief(brief: &AnalysisBrief<'_>) -> String {
         "\n## The plan file\n\n\
          `analysis_finish` writes its fixed headings, in this order: `## Summary` (what the item asks for and what you \
          found), `## Verdict` (`single`, `epic: N children` or `reject`), `## Estimate` (the size of the work and how you \
-         made it), `## Questions` (at most 5 the user must answer before the work starts). Write your own sections (what \
-         and why, the children in order, risks) under other `## ` headings; headwork keeps them.\n\n\
+         made it), `## Questions` (at most 5 left open for later), `## Answers` (the user's answers at your grill, which \
+         headwork records). Write your own sections (what and why, the children in order, risks) under other `## ` \
+         headings; headwork keeps them.\n\n\
          ## Your verdict\n\n",
     );
     if epic {
@@ -169,10 +171,19 @@ pub fn analysis_brief(brief: &AnalysisBrief<'_>) -> String {
     let _infallible = write!(
         out,
         "- Not worth doing: verdict `reject`, and say why in the summary.\n\n\
-         Then call `analysis_finish` (summary, verdict, estimate, at most 5 questions): it writes the fixed headings and \
-         blocks the item for the user's review (\"analysis ready\"). Commit and push the plan file, send it to the user \
-         with `SendUserFile`, send the orchestrator one line, then finish with `done` (refused before `analysis_finish`). \
-         No `Backlog` ask, no `Close` ask.\n\nProject: {project}\n\nWrites: {plan_path}\n"
+         ## The grill\n\n\
+         Before `analysis_finish`, grill the user: send the draft plan file with `SendUserFile`, then ask your open \
+         questions in batched `AskUserQuestion` rounds (at most 4 questions of up to 4 options per ask, follow-ups until \
+         none remain), each ask after its own `PushNotification`, and end with one single-select question headed exactly \
+         `Go` with the options `Go`, `Park` and `Drop`, the one you recommend marked ` (Recommended)` (asked alone when \
+         you have no questions). On a `reject` verdict recommend Drop, or Park, never Go. headwork records the answers \
+         and the pick.\n\n\
+         Then call `analysis_finish` (summary, verdict, estimate, at most 5 questions left for later): it writes the fixed \
+         headings and acts on the pick: Go blocks the item for the user's review (\"analysis ready\"; refused with verdict \
+         `reject`), Park puts it back in the backlog, Drop cancels it (an epic with its open children). Commit and push \
+         the plan file, send the finished plan file again with `SendUserFile`, send the orchestrator one line, then finish \
+         with `done` (refused before `analysis_finish`). No `Backlog` ask, no `Close` ask.\n\nProject: {project}\n\n\
+         Writes: {plan_path}\n"
     );
     out
 }

@@ -1749,6 +1749,14 @@ fn post_tool(store: &mut Store, call: &Call<'_>) -> Result<HookReply> {
                     asked,
                     &response,
                 )?;
+                super::analysis::record_grill(
+                    store,
+                    &call.env.ops_env(),
+                    task,
+                    &call.session.id,
+                    asked,
+                    &response,
+                )?;
             }
             if task.shape.is_lead() && close_kept(asked, &response) {
                 store.append_event(

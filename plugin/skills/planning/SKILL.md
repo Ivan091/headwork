@@ -49,9 +49,9 @@ stages first (`backlog_edit` with `parent`) and order them with `backlog_depend`
 - Never run `backlog_analyze` or `backlog_start` on your own: ideas are analyzed first and both are the user's word. A
   wave holds only items the user already started or approved as plan steps; the user's pick of `Go wave N` in grooming's
   ask is that approval, so do not ask again before spawning.
-- Analysis ready: when `analysis_finish` blocks an item `decision` (Review; the digest and `board` show it), send the user
-  one `PushNotification` naming the item and nothing more: they start, re-analyze or postpone it. Planning pushes;
-  grooming's batched ask holds the choice.
+- Analysis ready: the analyzer already asked the user at its grill (`Go`, `Park` or `Drop`) and pushed them, and
+  `analysis_finish` carried out the pick: a Go item waits blocked `decision` (Review; the digest and `board` show it) for
+  the user's start, re-analysis or later; grooming's batched ask holds that choice. Push nothing more.
 - Spawn the wave's steps in plan order; a step held by `depends_on` queues and starts by itself.
 - Watch through the orchestrator rules (`status`, findings, the digest); a stuck or failed task gets the rules' retry
   or goes back to grooming. After a resume, read `## Backlog`: headwork respawns a `task_lost` item once where it can;

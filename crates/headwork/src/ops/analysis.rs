@@ -1,27 +1,44 @@
 //! The analyzer's own tools (`docs/backlog.md`, section 15, idea flow F2).
 //!
 //! `analysis_brief` stores a plain item's plan, `analysis_split` makes it an epic, and `analysis_finish` writes the plan
-//! file's fixed headings and blocks the item for the user's review.
+//! file's fixed headings, blocks the item for the user's review and carries out the user's pick at the grill: Go leaves it
+//! in Review, Park moves it back to the backlog, Drop cancels it. The grill's answers and pick come from the user's own
+//! `AskUserQuestion` replies, which the `PostToolUse` hook records ([`record_grill`]).
 //!
 //! Each tool resolves the calling task as the analyzer of its item ([`Analyzer::of`]) and acts only while the item is under
 //! analysis: in progress and linked to that task.
 
 use anyhow::{Result, anyhow, bail};
 use headwork_core::backlog::{
-    AnalysisReport, BacklogActor, BacklogItem, BacklogStatus, BlockReason, ItemKind, ItemStatus,
-    MoveVia, Target, Verdict, VerdictFacts, check_verdict, ready_note, render_plan, verdict_line,
+    AnalysisReport, BacklogActor, BacklogItem, BacklogStatus, BlockReason, GRILL_HEADER,
+    GoQuestion, GrillAnswer, GrillPick, ItemKind, ItemStatus, MoveVia, OutputKind, Target, Verdict,
+    VerdictFacts, check_verdict, ready_note, render_answers, render_plan, verdict_line,
 };
 use headwork_core::guard::grants::brief_writes;
-use headwork_store::{BacklogEdit, BacklogFilter, BacklogMove, Store, Task, TaskId};
+use headwork_store::{
+    AnalysisFinish, BacklogEdit, BacklogFilter, BacklogMove, GoAnswer, GrillReply, Replaces, Store,
+    Task, TaskId,
+};
 use serde::Serialize;
+use serde_json::Value;
 
 use super::Env;
 use super::backlog::{Change, changed, edit_for, planned_item_project};
 use super::epic::{BriefOf, DEFAULT_CHILD_KIND, PlanFields, analysis_path, epic_of};
 
-/// What the analyzer does once `analysis_finish` blocked its item.
-pub const NEXT_AFTER_FINISH: &str =
-    "commit and push the plan file, send it with SendUserFile, then call `done`";
+/// What the analyzer does once `analysis_finish` carried out the pick.
+pub const NEXT_AFTER_FINISH: &str = "commit and push the plan file, send the finished plan file again with SendUserFile, send \
+     the orchestrator one line, then call `done`";
+
+/// The title of the item's `decision` output that holds the grill's answers and pick, rebuilt from the events after each
+/// answered ask, so it replaces its older copy ([`Replaces::SameTitle`]).
+pub const ANSWERS_OUTPUT_TITLE: &str = "The user's answers";
+
+/// The refusal of `analysis_finish` before the user picked at the grill.
+pub const GRILL_UNASKED: &str = "grill-unasked";
+
+/// The reason of the cancel a Drop at the grill makes.
+pub const DROP_REASON: &str = "dropped at the grill";
 
 /// The analyzer of a backlog item: its own task and the item recorded on it.
 #[derive(Debug, Clone, Copy)]
@@ -162,6 +179,8 @@ pub struct Finished {
     pub verdict: String,
     /// The plan file.
     pub plan_file: String,
+    /// The user's pick at the grill, carried out.
+    pub pick: GrillPick,
     /// Where the item stands now.
     #[serde(flatten)]
     pub status: BacklogStatus,
@@ -169,21 +188,30 @@ pub struct Finished {
     #[serde(flatten)]
     pub change: Change,
     /// What the analyzer does next.
-    pub next: &'static str,
+    pub next: String,
 }
 
-/// Finishes the analysis and puts the item in Review.
+/// Finishes the analysis and carries out the user's pick at the grill.
 ///
-/// Checks the verdict against the item ([`check_verdict`]), writes the fixed headings into the plan file
-/// ([`render_plan`], keeping the analyzer's own sections), then blocks the item `decision` with the note
-/// `analysis ready: <verdict>` by a move of kind `analysis`, and exports.
+/// Checks, in order: the verdict against the item ([`check_verdict`]); a pick of this analyzer on its item since it was
+/// linked ([`Store::grill_pick`]), else it refuses with [`GRILL_UNASKED`]; and that Go does not come with the verdict
+/// `reject`. Then it rebuilds the answers output [`ANSWERS_OUTPUT_TITLE`] from the events, writes the fixed headings into
+/// the plan file ([`render_plan`], keeping the analyzer's own sections; `## Answers` holds the grill's answers but the
+/// `Go` question, then the pick) and stores it as the `plan` output. Then, in one transaction
+/// ([`Store::finish_analysis`]), it blocks the item `decision` with the note `analysis ready: <verdict>, <pick>` by a move
+/// of kind `analysis`; for a Drop of an epic it cancels each child that
+/// [`drop_cancels_child`](headwork_core::backlog::drop_cancels_child) takes (open, in the backlog, in progress or
+/// blocked, and no live task works on it) with the reason [`DROP_REASON`]; and for Park it moves the item back to the
+/// backlog (a later) or for Drop cancels it with that reason, all `via grill`. Last it exports.
 ///
-/// The file is written before the block, so a retry after a failed block writes the same text again.
+/// The file and the outputs are written before the moves, which are all or nothing, so a retry after a failure writes the
+/// same text again. Nothing after the commit can fail: the result is built from what the transaction returned.
 ///
 /// # Errors
 ///
-/// Fails when the item is not under analysis, the verdict does not fit it, the plan file cannot be read or written, the
-/// guard refuses the block, or the store fails.
+/// Fails when the item is not under analysis, the verdict does not fit it, the user has not picked, the user picked Go
+/// with the verdict `reject`, an output or the plan file cannot be read or written, the guard refuses a move, or the
+/// store fails.
 pub fn finish(
     store: &mut Store,
     env: &Env<'_>,
@@ -196,11 +224,11 @@ pub fn finish(
         .backlog_plan(item.id)?
         .brief
         .is_some_and(|brief| !brief.trim().is_empty());
-    let open_children = store
-        .backlog_items(&BacklogFilter {
-            epic: Some(item.id),
-            ..BacklogFilter::default()
-        })?
+    let children = store.backlog_items(&BacklogFilter {
+        epic: Some(item.id),
+        ..BacklogFilter::default()
+    })?;
+    let open_children = children
         .iter()
         .filter(|child| child.draft.status.kind() != ItemStatus::Cancelled)
         .count();
@@ -213,12 +241,28 @@ pub fn finish(
         },
     )
     .map_err(|refusal| anyhow!("{refusal}"))?;
+    let Some(pick) = store.grill_pick(analyzer.task.id, item.id)? else {
+        bail!(
+            "{GRILL_UNASKED}: the user has not picked yet. Ask your open questions with `AskUserQuestion` (4 per ask, \
+             follow-ups until none remain), then one `AskUserQuestion` with a question whose `header` is exactly \
+             `{GRILL_HEADER}` and whose options are `Go`, `Park` and `Drop` (typed text picks nothing), then call \
+             `analysis_finish` again"
+        );
+    };
+    if pick == GrillPick::Go && verdict == Verdict::Reject {
+        bail!(
+            "the user picked Go but the verdict is `reject`: change the verdict to `single` or `epic`, or ask again \
+             (on a reject, recommend Drop or Park)"
+        );
+    }
     let line = verdict_line(verdict, open_children);
+    let answers = store_answers(store, env, analyzer.task, item.id)?;
+    let report = report.clone().with_grill(answers, Some(pick));
     let path = plan_file(env, analyzer.task, &item)?;
-    write_plan(&path, report, &line)?;
+    write_plan(&path, &report, &line)?;
     super::outputs::store_plan(store, env, analyzer.task, item.id, &path)?;
-    let note = ready_note(&line);
-    let request = BacklogMove {
+    let note = format!("{}, {pick}", ready_note(&line));
+    let block = BacklogMove {
         actor_task: Some(analyzer.task.id),
         ..BacklogMove::new(
             Target::Blocked {
@@ -231,16 +275,182 @@ pub fn finish(
         )
         .with_via(MoveVia::Analysis)
     };
-    let moved = store.move_backlog_item(item.id, &request)?;
-    let status = moved.draft.status.clone();
+    let grill = |target: Target, actor: BacklogActor| BacklogMove {
+        actor_task: Some(analyzer.task.id),
+        ..BacklogMove::new(target, actor, env.actor, true).with_via(MoveVia::Grill)
+    };
+    let finish = AnalysisFinish {
+        block,
+        then: match pick {
+            GrillPick::Go => None,
+            GrillPick::Park => Some(grill(Target::Backlog, BacklogActor::Worker)),
+            GrillPick::Drop => {
+                Some(grill(Target::Cancelled, BacklogActor::Worker).with_reason(Some(DROP_REASON)))
+            }
+        },
+        cancel_children: (pick == GrillPick::Drop && item.kind == ItemKind::Epic)
+            .then(|| grill(Target::Cancelled, BacklogActor::Worker).with_reason(Some(DROP_REASON))),
+    };
+    let finished = store.finish_analysis(item.id, &finish)?;
+    let status = finished.item.draft.status.clone();
+    let cancelled = finished.cancelled.len();
+    let left_open = finished.kept_open.len();
+    let mut items = vec![finished.item];
+    items.extend(finished.cancelled);
     Ok(Finished {
         item: item.id,
         verdict: line,
         plan_file: path,
+        pick,
         status,
-        change: changed(store, env, &[moved]),
-        next: NEXT_AFTER_FINISH,
+        change: changed(store, env, &items),
+        next: next_after(pick, item.kind, cancelled, left_open),
     })
+}
+
+/// What the analyzer does after `analysis_finish` carried out `pick`, saying where the item went.
+fn next_after(pick: GrillPick, kind: ItemKind, cancelled: usize, left_open: usize) -> String {
+    let done = match pick {
+        GrillPick::Go => "the item waits in Review for the user's start".to_owned(),
+        GrillPick::Park => "the item is back in the backlog, analyzed".to_owned(),
+        GrillPick::Drop if kind == ItemKind::Epic => format!(
+            "the epic is cancelled ({DROP_REASON}) with {cancelled} of its children; {left_open} children a live task \
+             works on stay open"
+        ),
+        GrillPick::Drop => format!("the item is cancelled ({DROP_REASON})"),
+    };
+    format!("{done}: {NEXT_AFTER_FINISH}")
+}
+
+fn is_go_header(header: &str) -> bool {
+    header.trim().eq_ignore_ascii_case(GRILL_HEADER)
+}
+
+/// The grill's answers as the plan's `## Answers` and the answers output list them: every reply but the `Go` question's.
+fn grill_answers(replies: &[GrillReply]) -> Vec<GrillAnswer> {
+    replies
+        .iter()
+        .filter(|reply| !is_go_header(&reply.header))
+        .map(|reply| GrillAnswer::new(&reply.question, &reply.answer))
+        .collect()
+}
+
+/// What the hook found in an analyzer's answered ask: one reply per question that got an answer, and what the question
+/// headed `Go` said.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GrillAsk {
+    /// The answered questions, in the ask's order.
+    pub replies: Vec<GrillReply>,
+    /// The `Go` question's answer: its pick, none, or not asked.
+    pub go: GoAnswer,
+}
+
+/// Reads an answered `AskUserQuestion`: `asked` is its input, `answers` maps each question's text to the answer.
+///
+/// An answered question headed `Go` picks only when it is the grill's ([`GoQuestion::pick`]: single-select, options
+/// exactly Go, Park and Drop, one of them picked); typed text, two picks or other options answer it with no pick.
+#[must_use]
+pub fn grill_ask(asked: &Value, answers: Option<&Value>) -> GrillAsk {
+    let mut found = GrillAsk {
+        replies: Vec::new(),
+        go: GoAnswer::NotAsked,
+    };
+    let multi = |index: usize| {
+        asked
+            .get("questions")
+            .and_then(|list| list.get(index))
+            .and_then(|question| question.get("multiSelect"))
+            .and_then(Value::as_bool)
+            .unwrap_or_default()
+    };
+    for (index, (question, header, options)) in
+        super::explore::questions(asked).into_iter().enumerate()
+    {
+        let Some(answer) = answers
+            .and_then(|answers| answers.get(&question))
+            .and_then(super::explore::answer_text)
+            .filter(|answer| !answer.trim().is_empty())
+        else {
+            continue;
+        };
+        if is_go_header(&header) {
+            let picked = super::explore::named_options(&answer, options.clone());
+            let go = GoQuestion {
+                multi_select: multi(index),
+                options: &options,
+                picked: &picked,
+            };
+            found.go = GoAnswer::Answered(go.pick());
+        }
+        found.replies.push(GrillReply {
+            header,
+            question,
+            answer,
+        });
+    }
+    found
+}
+
+/// Records the user's answers to an analyzer of an item under analysis.
+///
+/// From the `PostToolUse` hook of an `AskUserQuestion`: the events `analysis-answered` and, for an answered `Go`
+/// question, `analysis-picked` (its pick, or null), in one transaction; then the item's `decision` output
+/// [`ANSWERS_OUTPUT_TITLE`] is rebuilt from the events. Nothing for any other task, or once the item left its analysis.
+/// The events are the source of truth: when the output fails, the next answered ask or `analysis_finish` rebuilds it.
+///
+/// # Errors
+///
+/// Fails when the store does.
+pub fn record_grill(
+    store: &mut Store,
+    env: &Env<'_>,
+    task: &Task,
+    session: &str,
+    asked: &Value,
+    response: &Value,
+) -> Result<()> {
+    let Some(analyzer) = Analyzer::of(store, task)? else {
+        return Ok(());
+    };
+    if !analyzer.analyzing(store)? {
+        return Ok(());
+    }
+    let ask = grill_ask(asked, response.get("answers"));
+    if ask.replies.is_empty() {
+        return Ok(());
+    }
+    store.record_grill_ask(task.id, Some(session), analyzer.item, &ask.replies, ask.go)?;
+    store_answers(store, env, task, analyzer.item)?;
+    Ok(())
+}
+
+/// Rebuilds the item's `decision` output [`ANSWERS_OUTPUT_TITLE`] from the grill's events of `task` on `item`, replacing
+/// its older copy, and returns the answers it lists.
+fn store_answers(
+    store: &mut Store,
+    env: &Env<'_>,
+    task: &Task,
+    item: i64,
+) -> Result<Vec<GrillAnswer>> {
+    let answers = grill_answers(&store.grill_replies(task.id, item)?);
+    let body = render_answers(&answers, store.grill_pick(task.id, item)?);
+    super::outputs::add(
+        store,
+        env,
+        &super::outputs::OutputRequest {
+            item_id: item,
+            task_id: Some(task.id.0),
+            kind: OutputKind::Decision,
+            title: ANSWERS_OUTPUT_TITLE,
+            body: Some(&body),
+            path: None,
+            url: None,
+            meta: None,
+            created_by: &task.name.to_string(),
+            replaces: Replaces::SameTitle,
+        },
+    )?;
+    Ok(answers)
 }
 
 /// The plan file of the analyzer: the last path on a `Writes:` line of its own brief, the one headwork appended at the
@@ -279,4 +489,84 @@ fn write_plan(path: &str, report: &AnalysisReport, line: &str) -> Result<()> {
 /// Fails when the store does.
 pub fn unfinished(store: &Store, env: &Env<'_>, id: TaskId) -> Result<bool> {
     Ok(super::launch::plugin_loaded(env.home, env.config) && store.analysis_unfinished(id)?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn ask(multi_select: bool, options: &[&str]) -> Value {
+        let options: Vec<Value> = options
+            .iter()
+            .map(|label| json!({ "label": label }))
+            .collect();
+        json!({ "questions": [
+            { "question": "Scope?", "header": "Scope", "options": [{ "label": "Small" }, { "label": "Large" }] },
+            { "question": "Go on?", "header": " go ", "multiSelect": multi_select, "options": options }
+        ] })
+    }
+
+    fn grill() -> Value {
+        ask(false, &["Go (Recommended)", "Park", "Drop"])
+    }
+
+    #[test]
+    fn the_go_question_picks_only_one_named_option_and_an_answer_without_one_clears() {
+        let table: &[(&str, GoAnswer)] = &[
+            ("Go (Recommended)", GoAnswer::Answered(Some(GrillPick::Go))),
+            ("Park", GoAnswer::Answered(Some(GrillPick::Park))),
+            ("Drop", GoAnswer::Answered(Some(GrillPick::Drop))),
+            ("Park, Drop", GoAnswer::Answered(None)),
+            ("Go", GoAnswer::Answered(None)),
+            ("park it", GoAnswer::Answered(None)),
+            ("", GoAnswer::NotAsked),
+        ];
+        for (answer, want) in table {
+            let found = grill_ask(&grill(), Some(&json!({ "Go on?": answer })));
+            assert_eq!(found.go, *want, "{answer:?}");
+        }
+    }
+
+    #[test]
+    fn only_a_single_select_go_park_drop_question_picks() {
+        let bare = ask(false, &["Go", "Park", "Drop"]);
+        assert_eq!(
+            grill_ask(&bare, Some(&json!({ "Go on?": "Go" }))).go,
+            GoAnswer::Answered(Some(GrillPick::Go))
+        );
+        for (asked, answer) in [
+            (ask(true, &["Go", "Park", "Drop"]), "Park"),
+            (ask(false, &["Go", "Park", "Drop later"]), "Drop later"),
+            (ask(false, &["Go", "Park"]), "Go"),
+        ] {
+            assert_eq!(
+                grill_ask(&asked, Some(&json!({ "Go on?": answer }))).go,
+                GoAnswer::Answered(None),
+                "{asked} {answer}"
+            );
+        }
+    }
+
+    #[test]
+    fn every_answered_question_is_a_reply_in_order() {
+        let found = grill_ask(
+            &grill(),
+            Some(&json!({ "Scope?": "medium, really", "Go on?": ["Park"] })),
+        );
+        let replies: Vec<(&str, &str)> = found
+            .replies
+            .iter()
+            .map(|reply| (reply.question.as_str(), reply.answer.as_str()))
+            .collect();
+        assert_eq!(replies, [("Scope?", "medium, really"), ("Go on?", "Park")]);
+        assert_eq!(found.go, GoAnswer::Answered(Some(GrillPick::Park)));
+        let none = grill_ask(&grill(), None);
+        assert!(none.replies.is_empty(), "no answers, no replies");
+        assert_eq!(none.go, GoAnswer::NotAsked);
+        assert_eq!(
+            render_answers(&grill_answers(&found.replies), Some(GrillPick::Park)),
+            "1. Scope? \u{2014} medium, really\n\nPick: park"
+        );
+    }
 }

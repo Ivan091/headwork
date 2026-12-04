@@ -321,7 +321,9 @@ the MCP tool `item_show` and the dashboard route `GET /api/items/<id>`. `docs/ba
 
 Outputs on a ticket (`item_outputs` and `output_exports`, both in migration 0040; `crates/store/src/outputs.rs`,
 `ops/outputs.rs`, `core::backlog::OutputKind`): immutable rows, a new version supersedes the current one of the same item,
-kind and path (or title). `analysis_finish` stores the plan file as a `plan` output, an exploration's `done` stores its
+kind and path (or title); a `decision` never supersedes unless its request says `Replaces::SameTitle`, as the analyzer's
+grill answers do (`ops::analysis::ANSWERS_OUTPUT_TITLE`, rebuilt by the `AskUserQuestion` hook). The guard rule
+`worker-hook-cli` (`core/src/guard/hook_cli.rs`) refuses a parsed `headwork hook ...` in a worker's or explorer's shell; it is shadow unless in `[hooks] enforce_rules`, like every rule, since the guards stop mistakes, not an adversary running as the same OS user (one could write `state.db` directly). `analysis_finish` stores the plan file as a `plan` output, an exploration's `done` stores its
 `Writes:` file as a `report` output and exports it back, and `item_output_add`, `item_output_list` and
 `headwork backlog output add|list` reach them. A `preview` or `render` records the size, SHA-256 and media type of its file
 in `meta` when it is added and is marked `missing` by the readers when the file is gone (`ops::outputs::file_facts`,

@@ -24,6 +24,8 @@ const PLAIN: MoveFacts<'static> = MoveFacts {
     via: MoveVia::Plain,
     analyzed: true,
     analysis_block: false,
+    made_analysis_block: false,
+    in_grilled_epic: false,
 };
 
 const OWN_EPIC: MoveFacts<'static> = MoveFacts {
@@ -421,6 +423,13 @@ fn the_analyzer_brief_holds_the_goal_the_item_the_headings_the_finish_and_the_wr
         "`reject`",
         "`## Estimate`",
         "`## Questions` (at most 5",
+        "`## Answers`",
+        "headed exactly `Go`",
+        "`Go`, `Park` and `Drop`",
+        "each ask after its own `PushNotification`",
+        "On a `reject` verdict recommend Drop",
+        "send the finished plan file again with `SendUserFile`",
+        "`AskUserQuestion`",
         "`analysis_brief`",
         "`analysis_split`",
         "`analysis_finish`",

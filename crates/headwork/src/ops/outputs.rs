@@ -141,6 +141,8 @@ pub struct OutputRequest<'a> {
     pub meta: Option<&'a serde_json::Value>,
     /// Who stores it.
     pub created_by: &'a str,
+    /// Which current output without a path it replaces.
+    pub replaces: headwork_store::Replaces,
 }
 
 /// Whether outputs of `kind` carry text read from their file, rather than only point at it.
@@ -321,7 +323,7 @@ pub fn add(store: &mut Store, env: &Env<'_>, request: &OutputRequest<'_>) -> Res
         _ => None,
     };
     let meta = facts_meta.as_ref().or(request.meta);
-    let output = store.add_output(
+    let output = store.add_output_replacing(
         &NewOutput {
             item_id: request.item_id,
             task_id: request.task_id,
@@ -333,6 +335,7 @@ pub fn add(store: &mut Store, env: &Env<'_>, request: &OutputRequest<'_>) -> Res
             meta,
             created_by: request.created_by,
         },
+        request.replaces,
         env.actor,
     )?;
     let mut added = Added {
@@ -445,6 +448,7 @@ pub fn store_plan(
             url: None,
             meta: None,
             created_by: &task.name.to_string(),
+            replaces: headwork_store::Replaces::ByKind,
         },
     )?;
     Ok(added.output)
@@ -594,6 +598,7 @@ pub fn store_file_output(
             url: None,
             meta: None,
             created_by: &created_by,
+            replaces: headwork_store::Replaces::ByKind,
         },
     )?;
     Ok(Some(added))
@@ -727,6 +732,7 @@ pub fn attach_review_preview(
             url: None,
             meta: None,
             created_by: &task.name.to_string(),
+            replaces: headwork_store::Replaces::ByKind,
         },
     )?;
     Ok(Some(added.output))

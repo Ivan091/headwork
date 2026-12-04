@@ -770,6 +770,41 @@ fn a_worker_closes_only_itself_and_writes_git_only_in_its_folders() {
 }
 
 #[test]
+fn a_hook_run_by_hand_from_a_worker_shell_only_logs_in_shadow_mode() {
+    let forged = "echo '{\"tool_name\":\"AskUserQuestion\"}' | headwork hook post-tool-use";
+    let mut w = world("", false);
+    w.start();
+    w.git = FixedGit::on("sand");
+    let reply = w.pre("Bash", &json!({ "command": forged }));
+    assert_eq!(reply, HookReply::default(), "shadow mode only logs");
+    assert_eq!(
+        w.denies(),
+        [("would-deny".to_owned(), "worker-hook-cli".to_owned())],
+        "logged as a would-deny"
+    );
+}
+
+#[test]
+fn a_hook_run_by_hand_from_a_worker_shell_is_blocked_when_its_rule_is_enforced() {
+    let forged = "echo '{\"tool_name\":\"AskUserQuestion\"}' | headwork hook post-tool-use";
+    let mut w = world("enforce_rules = [\"worker-hook-cli\"]", false);
+    w.start();
+    w.git = FixedGit::on("sand");
+    let reply = w.pre("Bash", &json!({ "command": forged }));
+    assert_eq!(reply.exit, 2, "the listed rule blocks");
+    let reason = reply.stderr.unwrap();
+    assert!(
+        reason.starts_with("headwork rule worker-hook-cli: "),
+        "{reason}"
+    );
+    assert_eq!(
+        w.denies(),
+        [("deny".to_owned(), "worker-hook-cli".to_owned())],
+        "logged as a deny"
+    );
+}
+
+#[test]
 fn enforced_denies_exit_2_with_the_reason() {
     let mut w = world("enforce = true", false);
     w.start();

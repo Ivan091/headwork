@@ -24,9 +24,10 @@ mod resume;
 mod status;
 
 pub use analysis::{
-    AnalysisReport, FIXED_HEADINGS, MAX_QUESTIONS, PlanView, ReportRefusal, Verdict, VerdictFacts,
-    VerdictRefusal, check_verdict, plan_view, previous_digest, ready_note, render_plan,
-    verdict_line,
+    ANSWER_SEPARATOR, AnalysisReport, FIXED_HEADINGS, GRILL_HEADER, GoQuestion, GrillAnswer,
+    GrillPick, MAX_QUESTIONS, PlanView, RECOMMENDED_SUFFIX, ReportRefusal, Verdict, VerdictFacts,
+    VerdictRefusal, check_verdict, plan_view, previous_digest, ready_note, render_answers,
+    render_plan, verdict_line,
 };
 pub use deps::{
     DepNode, DepRefusal, ItemKind, KindRefusal, MakeEpicFacts, ParentFacts, WaitingDependencies,
@@ -64,7 +65,7 @@ pub use resume::{
 pub use status::{
     BacklogActor, BacklogStatus, Block, BlockReason, DateEffect, ItemMove, ItemStatus, LinkEffect,
     LinkedEnd, MoveFacts, MoveKind, MoveRefusal, MoveVia, ReturnTo, Target, TaskEndEffect,
-    TaskOutcome, on_analyzer_end, on_linked_end, on_task_end, transition,
+    TaskOutcome, drop_cancels_child, on_analyzer_end, on_linked_end, on_task_end, transition,
 };
 
 /// The project of items that sit outside every `##` heading, and of the Done and Cancelled (or Dropped) sections.

@@ -12,8 +12,8 @@ use headwork_core::backlog::{
     BlockReason, DateEffect, DepNode, ItemKind, ItemMove, ItemStatus, LinkEffect, LinkedEnd,
     LinkedTask, MakeEpicFacts, MoveFacts, MoveKind, MoveRefusal, MoveVia, ParentFacts, Relation,
     Target, TaskEndEffect, TaskOutcome, WaitingDependencies, check_dependency, check_make_epic,
-    check_parent, check_title, dependency_block, derive_title, identity, on_analyzer_end,
-    on_linked_end, on_task_end, transition, with_relation_note,
+    check_parent, check_title, dependency_block, derive_title, drop_cancels_child, identity,
+    on_analyzer_end, on_linked_end, on_task_end, transition, with_relation_note,
 };
 use headwork_core::{Actor, MergeMode, TaskState};
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehavior, params};
@@ -160,6 +160,29 @@ pub struct BacklogMove<'a> {
     /// of a child that is not `explore` is refused, in the move's own transaction, while that many other non-explore
     /// children of the epic are in progress. `None` checks no cap.
     pub epic_cap: Option<u32>,
+}
+
+/// The moves that finish an analysis ([`Store::finish_analysis`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AnalysisFinish<'a> {
+    /// The analysis block, `via analysis`.
+    pub block: BacklogMove<'a>,
+    /// The move after it, `via grill`: a later for a Park, a cancel for a Drop.
+    pub then: Option<BacklogMove<'a>>,
+    /// The cancel, `via grill` by the analyzer with a reason, that each child of the item [`drop_cancels_child`] takes
+    /// after the block and before `then`, for a Drop of an epic.
+    pub cancel_children: Option<BacklogMove<'a>>,
+}
+
+/// What [`Store::finish_analysis`] did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FinishedAnalysis {
+    /// The item after its last move.
+    pub item: BacklogItem,
+    /// The children cancelled, after their move.
+    pub cancelled: Vec<BacklogItem>,
+    /// The open children a live task works on, which a Drop leaves open ([`drop_cancels_child`]).
+    pub kept_open: Vec<i64>,
 }
 
 impl<'a> BacklogMove<'a> {
@@ -585,7 +608,13 @@ fn facts<'a>(
     item: &'a BacklogItem,
     request: &BacklogMove<'a>,
     waiting: &WaitingDependencies,
-    (open_children, analyzed, analysis_block): (usize, bool, bool),
+    (open_children, analyzed, analysis_block, block_by_actor, in_grilled_epic): (
+        usize,
+        bool,
+        bool,
+        bool,
+        bool,
+    ),
 ) -> MoveFacts<'a> {
     let live_task = item
         .task
@@ -615,6 +644,8 @@ fn facts<'a>(
         via: request.via,
         analyzed,
         analysis_block,
+        made_analysis_block: analysis_block && block_by_actor,
+        in_grilled_epic,
     }
 }
 
@@ -672,8 +703,32 @@ pub(crate) fn analysis_block(conn: &Connection, item: &BacklogItem) -> Result<bo
     Ok(kind.as_deref() == Some(kind_word(MoveKind::Analysis).as_str()))
 }
 
+/// Whether the newest `backlog-moved` event into the block of `item` names `task`: the task whose analysis block it is,
+/// which the block no longer links. False when the item is not blocked or no task is given.
+fn block_made_by(
+    conn: &Connection,
+    item: &BacklogItem,
+    task: Option<TaskId>,
+) -> Result<bool, StoreError> {
+    let Some(task) = task else {
+        return Ok(false);
+    };
+    if item.draft.status.block().is_none() {
+        return Ok(false);
+    }
+    let Some(event) = crate::epics::latest_block_event(conn, item.id)? else {
+        return Ok(false);
+    };
+    let named: Option<i64> = conn.query_row(
+        "SELECT json_extract(data, '$.task') FROM events WHERE id = ?1",
+        params![event],
+        |row| row.get(0),
+    )?;
+    Ok(named == Some(task.0))
+}
+
 /// The word a `backlog-moved` event's `kind` holds for `kind`.
-fn kind_word(kind: MoveKind) -> String {
+pub(crate) fn kind_word(kind: MoveKind) -> String {
     serde_json::to_value(kind)
         .ok()
         .and_then(|value| value.as_str().map(str::to_owned))
@@ -696,6 +751,16 @@ pub(crate) fn check(
     };
     let analyzed = item_analyzed(conn, item)?;
     let in_analysis_block = analysis_block(conn, item)?;
+    let block_by_actor = request.actor == BacklogActor::Worker
+        && in_analysis_block
+        && block_made_by(conn, item, request.actor_task)?;
+    let in_grilled_epic = match item.parent {
+        Some(parent) if request.actor == BacklogActor::Worker && request.via == MoveVia::Grill => {
+            let epic = load(conn, parent)?;
+            analysis_block(conn, &epic)? && block_made_by(conn, &epic, request.actor_task)?
+        }
+        Some(_) | None => false,
+    };
     let step = transition(
         Some(&item.draft.status),
         &request.target,
@@ -704,7 +769,13 @@ pub(crate) fn check(
             item,
             request,
             &waiting,
-            (children, analyzed, in_analysis_block),
+            (
+                children,
+                analyzed,
+                in_analysis_block,
+                block_by_actor,
+                in_grilled_epic,
+            ),
         ),
     )
     .map_err(|refusal| {
@@ -1622,6 +1693,51 @@ impl Store {
         let item = write_move(&tx, &before, &step, request)?;
         tx.commit()?;
         Ok(item)
+    }
+
+    /// Finishes the analysis of item `id` in one transaction, nothing moving when one move is refused
+    /// (`docs/backlog.md`, section 15, "The grill"): first the analysis block, then each child of the item that
+    /// [`drop_cancels_child`] takes is cancelled by `cancel_children`, then the follow-up move. Everything it returns is
+    /// read inside the transaction.
+    ///
+    /// # Errors
+    ///
+    /// As [`Store::move_backlog_item`].
+    pub fn finish_analysis(
+        &mut self,
+        id: i64,
+        finish: &AnalysisFinish<'_>,
+    ) -> Result<FinishedAnalysis, StoreError> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let before = load(&tx, id)?;
+        let step = check(&tx, &before, &finish.block)?;
+        let mut item = write_move(&tx, &before, &step, &finish.block)?;
+        let mut cancelled = Vec::new();
+        let mut kept_open = Vec::new();
+        if let Some(request) = &finish.cancel_children {
+            for child in children(&tx, id)? {
+                let before = load(&tx, child)?;
+                let live = before.task.as_ref().is_some_and(LinkedTask::is_live);
+                if drop_cancels_child(&before.draft.status, live) {
+                    let step = check(&tx, &before, request)?;
+                    cancelled.push(write_move(&tx, &before, &step, request)?);
+                } else if before.draft.status.is_open() {
+                    kept_open.push(child);
+                }
+            }
+        }
+        if let Some(request) = &finish.then {
+            let step = check(&tx, &item, request)?;
+            item = write_move(&tx, &item, &step, request)?;
+        }
+        tx.commit()?;
+        Ok(FinishedAnalysis {
+            item,
+            cancelled,
+            kept_open,
+        })
     }
 
     /// Finishes epic `epic` for its explorer (`request`, a move to done by the explorer with `actor_task`), and in the same

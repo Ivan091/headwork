@@ -333,6 +333,21 @@ pub struct MoveFacts<'a> {
     /// Whether it is blocked by its analysis: the newest move into its block is of kind [`MoveKind::Analysis`]. Only such a
     /// block is parked with a later.
     pub analysis_block: bool,
+    /// Whether the acting worker's own task made that analysis block: the newest move into the block names it. The block
+    /// ends the link, so a move [`MoveVia::Grill`] reads this instead of [`MoveFacts::linked_to_actor`].
+    pub made_analysis_block: bool,
+    /// Whether it is a child of an epic in an analysis block that the acting worker's own task made: a Drop of that epic
+    /// at the grill cancels it with a move [`MoveVia::Grill`] ([`drop_cancels_child`]).
+    pub in_grilled_epic: bool,
+}
+
+/// Whether a Drop of its epic at the grill cancels a child in `status`, `live` when a live task is linked to it.
+///
+/// Every open child (in the backlog, in progress or blocked) that no live task works on. An open child a live task works
+/// on stays open; a done or cancelled one stays as it is.
+#[must_use]
+pub const fn drop_cancels_child(status: &BacklogStatus, live: bool) -> bool {
+    status.is_open() && !live
 }
 
 /// Why a move is made (`docs/backlog.md`, section 15): the guard tells a bare start from a spawn and an analysis by it.
@@ -362,6 +377,9 @@ pub enum MoveVia {
     /// `backlog refine --apply` blocks an item in the backlog for a decision or an event because its own text says it
     /// waits (`docs/backlog.md`, section 20).
     Refine,
+    /// The analyzer carries out the user's recorded Park or Drop of its grill right after its own analysis block
+    /// (`analysis_finish`, `docs/backlog.md`, section 15, "The grill"): a later or a cancel.
+    Grill,
 }
 
 /// What kind of move the guard allowed.
@@ -649,7 +667,7 @@ fn decide(
     use BacklogActor as A;
     let kind = from.map(BacklogStatus::kind);
     let refuse = || not_allowed(actor, kind, to);
-    if actor == A::Worker && !facts.linked_to_actor {
+    if actor == A::Worker && !facts.linked_to_actor && facts.via != MoveVia::Grill {
         return Err(MoveRefusal::NotLinked);
     }
     let Some(from) = from else {
@@ -683,6 +701,9 @@ fn decide(
         return Err(MoveRefusal::OutsideEpic);
     }
     let kind = Some(from.kind());
+    if facts.via == MoveVia::Grill {
+        return grill(from, to, actor, facts);
+    }
     match to {
         Target::Backlog => to_backlog(from, actor, facts),
         Target::InProgress if facts.via == MoveVia::Analyze => analyze(from, actor, facts)
@@ -774,6 +795,85 @@ fn to_backlog(
         | BacklogStatus::InProgress
         | BacklogStatus::Blocked(_) => Err(refuse()),
     }
+}
+
+/// The analyzer acts on the user's pick at its grill ([`MoveVia::Grill`]): from its own analysis block (a decision block
+/// whose newest move in is of kind `analysis`, made by the acting worker's task: [`MoveFacts::made_analysis_block`], since
+/// the block ended the link and the generic `NotLinked` check is skipped for these rows) with no live task, Park goes back
+/// to the backlog as a later and Drop is a cancel with a reason. A Drop of an epic first cancels, with a reason, each child
+/// of it that [`drop_cancels_child`] takes ([`MoveFacts::in_grilled_epic`]). A worker that made neither block is
+/// `NotLinked`; everything else is refused, and so is any other actor.
+fn grill(
+    from: &BacklogStatus,
+    to: &Target,
+    actor: BacklogActor,
+    facts: &MoveFacts<'_>,
+) -> Result<ItemMove, MoveRefusal> {
+    let refuse = || not_allowed(actor, Some(from.kind()), to);
+    if actor != BacklogActor::Worker {
+        return Err(refuse());
+    }
+    if facts.in_grilled_epic && *to == Target::Cancelled {
+        return dropped_child(from, to, actor, facts);
+    }
+    if !facts.made_analysis_block {
+        return Err(MoveRefusal::NotLinked);
+    }
+    let analysis_block = matches!(
+        from,
+        BacklogStatus::Blocked(Block {
+            reason: BlockReason::Decision,
+            ..
+        })
+    ) && facts.analysis_block;
+    if !analysis_block {
+        return Err(refuse());
+    }
+    let kind = match to {
+        Target::Backlog => MoveKind::Later,
+        Target::Cancelled if facts.reason.is_none_or(|reason| reason.trim().is_empty()) => {
+            return Err(MoveRefusal::ReasonRequired);
+        }
+        Target::Cancelled => MoveKind::Cancel,
+        Target::InProgress
+        | Target::Blocked { .. }
+        | Target::Unblock
+        | Target::Done
+        | Target::Unlink => return Err(refuse()),
+    };
+    if let Some(task) = facts.live_task {
+        return Err(MoveRefusal::TaskWorks(task.to_owned()));
+    }
+    let to = if kind == MoveKind::Later {
+        BacklogStatus::Backlog
+    } else {
+        BacklogStatus::Cancelled
+    };
+    Ok(moved(Some(from.kind()), to, kind))
+}
+
+/// A child of an epic dropped at the grill is cancelled with a reason when [`drop_cancels_child`] takes it: a live task
+/// keeps it (`TaskWorks`), and a done or cancelled child is refused.
+fn dropped_child(
+    from: &BacklogStatus,
+    to: &Target,
+    actor: BacklogActor,
+    facts: &MoveFacts<'_>,
+) -> Result<ItemMove, MoveRefusal> {
+    if facts.reason.is_none_or(|reason| reason.trim().is_empty()) {
+        return Err(MoveRefusal::ReasonRequired);
+    }
+    if let Some(task) = facts.live_task.filter(|_| from.is_open()) {
+        return Err(MoveRefusal::TaskWorks(task.to_owned()));
+    }
+    if !drop_cancels_child(from, facts.live_task.is_some()) {
+        return Err(not_allowed(actor, Some(from.kind()), to));
+    }
+    Ok(moved(
+        Some(from.kind()),
+        BacklogStatus::Cancelled,
+        MoveKind::Cancel,
+    ))
 }
 
 /// The one move an explorer makes on its epic itself: in progress to done once no child is open (`plan_finish`). The link

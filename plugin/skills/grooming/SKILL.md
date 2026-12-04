@@ -87,11 +87,12 @@ Age alone is step 0's `stale-age`, not a drop.
 ### Ideas are analyzed first
 
 An item in `backlog` that was never analyzed cannot be started: a bare `backlog_start` is refused. The analyzer
-(`backlog_analyze`, an `explore` session) writes the plan, asks its questions, and blocks the item `decision` for the
-user's review. Grooming never analyzes, starts or unblocks an item on its own. Those are the user's word, given by a
-pick in step 5's ask. One question can cover several ideas, with one option per idea, multiSelect. A task spawned with
-`backlog: <id>` from a plan step stands in for the analysis. When `analysis_finish` blocks an item, planning's push has
-already told the user; grooming only batches the choice.
+(`backlog_analyze`, an `explore` session) writes the plan and asks the user itself at its grill (`Go`, `Park` or `Drop`):
+a Go item waits blocked `decision` in Review for the user's start (or `backlog_later` to park it), a Park item is back in
+the backlog, analyzed, and a Drop item is cancelled. The orchestrator pushes nothing when an analysis lands. Grooming never
+analyzes, starts or unblocks an item on its own. Those are the user's word, given by a pick in step 5's ask. One question
+can cover several ideas, with one option per idea, multiSelect. A task spawned with `backlog: <id>` from a plan step stands
+in for the analysis.
 
 ## 3. Order in waves
 

@@ -239,10 +239,12 @@ needs-you strip uses a fixed 260 px card, and it wraps. The board scrolls sidewa
 The Review panel moved into the ticket panel (section 7e): a card in Review no longer opens a panel of its own; its click opens
 the ticket, whose Description tab shows the analysis block. The block reads `GET /api/items/<id>/analysis`
 (`ops/dash_analysis.rs`): the plan's Verdict, Estimate and Summary, the single-task brief of a plain item, the children in order with
-their kind, model, review level and dependencies, the Questions (one answer box each) and the plan file as Markdown. The answer
+their kind, model, review level and dependencies, the grill's Answers (read only, `docs/backlog.md`, section 15), the
+Questions (one answer box each) and the plan file as Markdown. The answer
 holds `item`, `review` (`analysis`, `decision` or `none`), `brief`, `children` (`item`, `task_kind`, `model`, `review`),
 `analyzer` (`id`, `name`, `state`) and `plan` (`file`, `text`, `truncated`, `source`, `output`, `summary`, `verdict`,
-`estimate`, `questions`; null when there is no plan) and `files`: the item's current previews and renders, each `{output, kind,
+`estimate`, `questions`, `answers`: the `## Answers` lines without their numbers and the `Pick:` line; null when there is
+no plan) and `files`: the item's current previews and renders, each `{output, kind,
 title, path, media_type, missing}`, drawn in the panel as a thumbnail (image), a video player or a `missing: <path>` line, from
 `/api/items/<id>/outputs/<output id>/file`. The plan is the current `plan` output the analyzer stored on the item
 at `analysis_finish` (`source: "store"`, `output` its id, `file` the path it was written to); when that analyzer stored

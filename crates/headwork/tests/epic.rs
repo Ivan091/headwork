@@ -781,6 +781,7 @@ fn an_epic_explorer_plans_children_orders_them_and_finishes_the_epic_when_none_i
         is_error && text.contains("add children with `plan_add`"),
         "{text}"
     );
+    w.grill(&explorer, "Park");
     let done = w.worker_ok(
         &explorer,
         "analysis_finish",
@@ -790,13 +791,9 @@ fn an_epic_explorer_plans_children_orders_them_and_finishes_the_epic_when_none_i
             "estimate": "none",
         }),
     );
-    assert_eq!(
-        done["blocked_note"],
-        json!("analysis ready: reject"),
-        "{done}"
-    );
+    assert_eq!(done["status"], json!("backlog"), "{done}");
     let item = w.store.backlog_item(epic).unwrap();
-    assert_eq!(item.draft.status.kind(), ItemStatus::Blocked);
+    assert_eq!(item.draft.status.kind(), ItemStatus::Backlog);
     assert_eq!(item.task, None, "the analysis block ends the link");
     let task = w.store.find_task(&explorer).unwrap().unwrap();
     let logged = w
@@ -981,16 +978,17 @@ fn a_re_analysis_after_a_lost_analyzer_gets_a_task_name_of_its_own() {
 fn the_role_survives_the_analysis_and_the_changing_tools_need_the_epic_in_progress() {
     let mut w = world();
     let (epic, explorer) = w.spin_up("Short epic");
+    w.grill(&explorer, "Park");
     w.worker_ok(
         &explorer,
         "analysis_finish",
         &json!({ "summary": "Nothing to do.", "verdict": "reject", "estimate": "none" }),
     );
-    assert_eq!(w.status(epic).kind(), ItemStatus::Blocked);
+    assert_eq!(w.status(epic).kind(), ItemStatus::Backlog);
     let names = w.tool_names(&explorer);
     assert!(names.contains(&"plan_list".to_owned()), "{names:?}");
     let listed = w.worker_ok(&explorer, "plan_list", &json!({}));
-    assert_eq!(listed["epic"]["status"], json!("blocked"));
+    assert_eq!(listed["epic"]["status"], json!("backlog"));
     for (tool, args) in [
         ("plan_add", json!({ "text": "Late", "brief": "Goal: late" })),
         ("plan_edit", json!({ "id": epic, "text": "x" })),
@@ -1448,13 +1446,6 @@ fn analysis_finish_checks_the_verdict_writes_the_fixed_headings_and_puts_the_ite
         let (is_error, text) = w.worker(&analyzer, "analysis_finish", &report(verdict));
         assert!(is_error && text.contains(why), "{verdict}: {text}");
     }
-    let six: Vec<String> = (1..=6).map(|n| format!("q{n}?")).collect();
-    let (is_error, text) = w.worker(
-        &analyzer,
-        "analysis_finish",
-        &json!({ "summary": "s", "verdict": "reject", "estimate": "e", "questions": six }),
-    );
-    assert!(is_error && text.contains("at most 5"), "{text}");
     w.reported(&analyzer);
     let (is_error, text) = w.worker(&analyzer, "done", &json!({ "summary": "analyzed" }));
     assert!(is_error && text.contains("analysis-unfinished"), "{text}");
@@ -1475,13 +1466,28 @@ fn analysis_finish_checks_the_verdict_writes_the_fixed_headings_and_puts_the_ite
         "analysis_brief",
         &json!({ "brief": "Goal: add `headwork idea <text>`\n" }),
     );
+    let (is_error, text) = w.worker(&analyzer, "analysis_finish", &report("single"));
+    assert!(
+        is_error && text.starts_with("grill-unasked:") && text.contains("exactly `Go`"),
+        "{text}"
+    );
+    w.answered(
+        &analyzer,
+        &[
+            ("Project", "Which project gets it?", &["headwork", "me-sim"]),
+            ("Voice", "Keep the voice text?", &["Yes", "No"]),
+        ],
+        &json!({ "Which project gets it?": "headwork", "Keep the voice text?": "only the first line" }),
+    );
+    w.go(&analyzer);
     let finished = w.worker_ok(&analyzer, "analysis_finish", &report("single"));
     assert_eq!(finished["item"], json!(id));
+    assert_eq!(finished["pick"], json!("go"));
     assert_eq!(finished["verdict"], json!("single"));
     assert_eq!(finished["plan_file"], json!(path));
     assert_eq!(finished["status"], json!("blocked"));
     assert!(
-        finished["next"].as_str().unwrap().contains("SendUserFile"),
+        finished["next"].as_str().unwrap().contains("Review"),
         "{finished}"
     );
     let text = std::fs::read_to_string(&path).unwrap();
@@ -1489,13 +1495,15 @@ fn analysis_finish_checks_the_verdict_writes_the_fixed_headings_and_puts_the_ite
         text,
         "# Voice ideas\n\n## Summary\n\nThe orchestrator already receives voice text.\n\n## Verdict\n\nsingle\n\n\
          ## Estimate\n\nM, 2-4M tokens\n\n## Questions\n\n1. Should a voice idea name its project?\n\n\
-         ## What and why\n\nThe phone dictates.\n"
+         ## Answers\n\n1. Which project gets it? \u{2014} headwork\n2. Keep the voice text? \u{2014} only the first line\n\n\
+         Pick: go\n\n## What and why\n\nThe phone dictates.\n"
     );
+    assert_one_answers_output(&w, id);
     assert_eq!(
         w.status(id),
         BacklogStatus::Blocked(headwork_core::backlog::Block {
             reason: BlockReason::Decision,
-            note: Some("analysis ready: single".to_owned()),
+            note: Some("analysis ready: single, go".to_owned()),
             before: headwork_core::backlog::ReturnTo::InProgress,
         })
     );
@@ -1514,6 +1522,43 @@ fn analysis_finish_checks_the_verdict_writes_the_fixed_headings_and_puts_the_ite
         "{later}"
     );
     assert_eq!(w.status(id), BacklogStatus::Backlog);
+}
+
+fn assert_one_answers_output(w: &World, id: i64) {
+    let outputs = w.store.item_outputs(id).unwrap();
+    let answers = outputs
+        .current
+        .iter()
+        .find(|output| output.title == headwork::ops::analysis::ANSWERS_OUTPUT_TITLE)
+        .unwrap();
+    assert_eq!(answers.kind, "decision", "the answers are a decision");
+    assert_eq!(
+        answers.body,
+        "1. Which project gets it? \u{2014} headwork\n2. Keep the voice text? \u{2014} only the first line\n\nPick: go",
+        "the plan's answers, without the Go question"
+    );
+    assert_eq!(
+        outputs
+            .current
+            .iter()
+            .filter(|output| output.title == headwork::ops::analysis::ANSWERS_OUTPUT_TITLE)
+            .count(),
+        1,
+        "each ask rewrites the one answers output"
+    );
+}
+
+#[test]
+fn analysis_finish_refuses_more_than_five_questions() {
+    let mut w = world();
+    let (_, analyzer) = w.analyze_plain("Many questions");
+    let six: Vec<String> = (1..=6).map(|n| format!("q{n}?")).collect();
+    let (is_error, text) = w.worker(
+        &analyzer,
+        "analysis_finish",
+        &json!({ "summary": "s", "verdict": "reject", "estimate": "e", "questions": six }),
+    );
+    assert!(is_error && text.contains("at most 5"), "{text}");
 }
 
 #[test]
@@ -1539,11 +1584,12 @@ fn an_analyzer_s_item_block_is_refused_and_an_epic_verdict_needs_children() {
             &json!({ "text": piece, "brief": format!("Goal: {piece}\n") }),
         );
     }
+    w.go(&analyzer);
     let finished = w.worker_ok(&analyzer, "analysis_finish", &finish);
     assert_eq!(finished["verdict"], json!("epic: 2 children"));
     assert_eq!(
         finished["blocked_note"],
-        json!("analysis ready: epic: 2 children")
+        json!("analysis ready: epic: 2 children, go")
     );
     assert!(w.store.analysis_blocked(epic).unwrap());
 }
@@ -1585,6 +1631,7 @@ fn an_analyzer_gets_the_analyzer_rules_section_and_a_plain_explorer_does_not() {
 fn a_re_analysis_brief_carries_the_previous_analysis_and_the_user_s_note() {
     let mut w = world();
     let (id, analyzer) = w.analyze_plain("Second look");
+    w.grill(&analyzer, "Park");
     w.worker_ok(
         &analyzer,
         "analysis_finish",
@@ -1637,6 +1684,66 @@ impl World {
             .as_str()
             .unwrap()
             .to_owned()
+    }
+}
+
+impl World {
+    /// The `PostToolUse` hook of an `AskUserQuestion` the analyzer `task` asked: `questions` are `(header, question,
+    /// options)`, `answers` map a question to the user's answer.
+    fn answered(&mut self, task: &str, questions: &[(&str, &str, &[&str])], answers: &Value) {
+        let identity = self.worker_identity(task);
+        let temp = self.dir.path().join("temp");
+        let slots = headwork::ops::waiting::FakeSlots::hook_of_claude(false);
+        let env = headwork::ops::hook::HookEnv {
+            home: &self.home,
+            config: &self.config,
+            host: &self.host,
+            git: &headwork::ops::hook::Git,
+            exe: Path::new(EXE),
+            temp: &temp,
+            slots: &slots,
+        };
+        let session = identity.session.unwrap();
+        let asked: Vec<Value> = questions
+            .iter()
+            .map(|(header, question, options)| {
+                let options: Vec<Value> = options.iter().map(|label| json!({ "label": label })).collect();
+                json!({ "header": header, "question": question, "options": options, "multiSelect": false })
+            })
+            .collect();
+        let input = json!({
+            "session_id": session,
+            "hook_event_name": "PostToolUse",
+            "tool_name": "AskUserQuestion",
+            "tool_input": { "questions": asked },
+            "tool_response": { "answers": answers },
+        });
+        let reply = headwork::ops::hook::run_hook(
+            &mut self.store,
+            &env,
+            headwork::ops::hook::HookEvent::PostToolUse,
+            &session,
+            &input,
+        )
+        .unwrap();
+        assert_eq!(reply.exit, 0, "{reply:?}");
+    }
+
+    /// The analyzer `task`'s last grill ask, answered with `label` alone.
+    fn grill(&mut self, task: &str, label: &str) {
+        self.answered(
+            task,
+            &[(
+                "Go",
+                "Go on with this item?",
+                &["Go (Recommended)", "Park", "Drop"],
+            )],
+            &json!({ "Go on with this item?": label }),
+        );
+    }
+
+    fn go(&mut self, task: &str) {
+        self.grill(task, "Go (Recommended)");
     }
 }
 
@@ -1739,6 +1846,7 @@ fn analysis_finish_writes_the_plan_file_headwork_named_even_when_a_note_starts_w
     );
     let started = w.ok("backlog_analyze", &json!({ "ids": [id] }));
     let analyzer = started[0]["spawned"]["task"].as_str().unwrap().to_owned();
+    w.grill(&analyzer, "Park");
     let finished = w.worker_ok(
         &analyzer,
         "analysis_finish",
@@ -1838,8 +1946,7 @@ fn backlog_integrate_refuses_an_epic_without_a_branch_and_moves_its_open_childre
         w.worker_ok(
             &explorer,
             "plan_add",
-            &json!({ "text": text, "brief": format!("Goal: {text}
-") }),
+            &json!({ "text": text, "brief": format!("Goal: {text}\n") }),
         );
         children.push(w.last_item());
     }
@@ -2140,6 +2247,7 @@ fn analysis_finish_stores_the_plan_file_as_a_plan_output() {
     let id = w.last_item();
     let started = w.ok("backlog_analyze", &json!({ "ids": [id] }));
     let analyzer = started[0]["spawned"]["task"].as_str().unwrap().to_owned();
+    w.grill(&analyzer, "Park");
     let finished = w.worker_ok(
         &analyzer,
         "analysis_finish",
@@ -2497,4 +2605,296 @@ fn an_orchestrators_body_only_report_gets_no_default_path_and_no_file() {
     );
     assert!(stored["output"]["path"].is_null(), "{stored}");
     assert!(!Path::new(&format!("{}/reports", w.notes())).exists());
+}
+
+fn small_reject() -> Value {
+    json!({ "summary": "Small.", "verdict": "reject", "estimate": "S" })
+}
+
+#[test]
+fn a_park_at_the_grill_puts_the_analyzed_item_back_in_the_backlog() {
+    let mut w = world();
+    let (id, analyzer) = w.analyze_plain("Park me");
+    w.grill(&analyzer, "Park");
+    let finished = w.worker_ok(&analyzer, "analysis_finish", &small_reject());
+    assert_eq!(finished["pick"], json!("park"));
+    assert_eq!(finished["status"], json!("backlog"));
+    assert!(
+        finished["next"]
+            .as_str()
+            .unwrap()
+            .contains("back in the backlog"),
+        "{finished}"
+    );
+    assert_eq!(w.status(id), BacklogStatus::Backlog);
+    assert!(w.store.item_analyzed(id).unwrap(), "parked stays analyzed");
+    assert_eq!(w.store.backlog_item(id).unwrap().task, None);
+    let plan = std::fs::read_to_string(finished["plan_file"].as_str().unwrap()).unwrap();
+    assert!(
+        plan.contains("## Answers\n\nnone\n\nPick: park\n"),
+        "{plan}"
+    );
+    w.reported(&analyzer);
+    let (is_error, text) = w.worker(&analyzer, "done", &json!({ "summary": "analyzed" }));
+    assert!(!is_error, "done passes after a park: {text}");
+}
+
+#[test]
+fn a_drop_at_the_grill_cancels_the_item() {
+    let mut w = world();
+    let (id, analyzer) = w.analyze_plain("Drop me");
+    w.grill(&analyzer, "Drop");
+    let finished = w.worker_ok(&analyzer, "analysis_finish", &small_reject());
+    assert_eq!(finished["pick"], json!("drop"));
+    assert_eq!(finished["status"], json!("cancelled"));
+    let item = w.store.backlog_item(id).unwrap();
+    assert_eq!(item.draft.status, BacklogStatus::Cancelled);
+    assert_eq!(
+        item.draft.done_note.as_deref(),
+        Some("dropped at the grill")
+    );
+    assert!(w.store.item_analyzed(id).unwrap());
+}
+
+#[test]
+fn a_dropped_epic_cancels_its_open_children_in_the_same_transaction() {
+    let mut w = world();
+    let (epic, analyzer) = w.spin_up("Drop the epic");
+    for piece in ["Piece one", "Piece two"] {
+        w.worker_ok(
+            &analyzer,
+            "plan_add",
+            &json!({ "text": piece, "brief": format!("Goal: {piece}\n") }),
+        );
+    }
+    let children: Vec<i64> = w
+        .store
+        .backlog_items(&headwork_store::BacklogFilter {
+            epic: Some(epic),
+            ..headwork_store::BacklogFilter::default()
+        })
+        .unwrap()
+        .iter()
+        .map(|child| child.id)
+        .collect();
+    assert_eq!(children.len(), 2);
+    w.grill(&analyzer, "Drop");
+    let finished = w.worker_ok(&analyzer, "analysis_finish", &small_reject());
+    assert_eq!(w.status(epic), BacklogStatus::Cancelled);
+    for child in children {
+        assert_eq!(w.status(child), BacklogStatus::Cancelled, "#{child}");
+    }
+    assert!(
+        finished["next"]
+            .as_str()
+            .unwrap()
+            .contains("with 2 of its children"),
+        "{finished}"
+    );
+}
+
+/// Ends the task named `name` behind the store's back, as a lost end does: its item stays in progress with no live task.
+fn lose_task(w: &World, name: &str) {
+    let db = rusqlite::Connection::open(w.home.store_path()).unwrap();
+    let changed = db
+        .execute(
+            "UPDATE tasks SET state = 'dropped' WHERE project || '-' || slug = ?1",
+            [name],
+        )
+        .unwrap();
+    assert_eq!(changed, 1, "{name}");
+}
+
+#[test]
+fn a_dropped_epic_keeps_the_children_a_live_task_works_on_and_leaves_closed_ones_alone() {
+    let mut w = world();
+    let (epic, analyzer) = w.spin_up("Drop with live work");
+    let child = |w: &mut World, text: &str| {
+        w.worker_ok(
+            &analyzer,
+            "plan_add",
+            &json!({ "text": text, "brief": format!("Goal: {text}\n") }),
+        );
+        w.last_item()
+    };
+    let waiting = child(&mut w, "Waiting child");
+    let done = child(&mut w, "Done child");
+    let cancelled = child(&mut w, "Cancelled child");
+    let held = child(&mut w, "Held child");
+    let orphan = child(&mut w, "Orphan child");
+    w.ok("backlog_done", &json!({ "id": done, "note": "by hand" }));
+    w.worker_ok(&analyzer, "plan_cancel", &json!({ "id": cancelled }));
+    for (id, slug) in [(held, "held"), (orphan, "orphan")] {
+        w.ok(
+            "spawn",
+            &json!({ "project": "demo", "slug": slug, "brief": format!("# Goal: {slug}\n"), "backlog": id }),
+        );
+    }
+    lose_task(&w, "demo-orphan");
+    assert_eq!(w.status(orphan), BacklogStatus::InProgress, "no live task");
+    w.grill(&analyzer, "Drop");
+    let finished = w.worker_ok(&analyzer, "analysis_finish", &small_reject());
+    assert_eq!(w.status(epic), BacklogStatus::Cancelled);
+    for (id, want) in [
+        (waiting, BacklogStatus::Cancelled),
+        (orphan, BacklogStatus::Cancelled),
+        (done, BacklogStatus::Done),
+        (cancelled, BacklogStatus::Cancelled),
+        (held, BacklogStatus::InProgress),
+    ] {
+        assert_eq!(w.status(id), want, "#{id}");
+    }
+    assert_eq!(
+        w.store
+            .backlog_item(done)
+            .unwrap()
+            .draft
+            .done_note
+            .as_deref(),
+        Some("by hand"),
+        "a done child keeps its note"
+    );
+    assert!(
+        finished["next"]
+            .as_str()
+            .unwrap()
+            .contains("with 2 of its children; 1 children a live task works on stay open"),
+        "{finished}"
+    );
+}
+
+#[test]
+fn go_with_a_reject_verdict_is_refused() {
+    let mut w = world();
+    let (id, analyzer) = w.analyze_plain("Not worth it");
+    w.go(&analyzer);
+    let (is_error, text) = w.worker(&analyzer, "analysis_finish", &small_reject());
+    assert!(
+        is_error && text.contains("the user picked Go") && text.contains("`single` or `epic`"),
+        "{text}"
+    );
+    assert_eq!(w.status(id), BacklogStatus::InProgress, "nothing moved");
+    w.grill(&analyzer, "Drop");
+    let finished = w.worker_ok(&analyzer, "analysis_finish", &small_reject());
+    assert_eq!(finished["pick"], json!("drop"));
+}
+
+#[test]
+fn typed_text_and_a_question_not_headed_go_pick_nothing() {
+    let mut w = world();
+    let (id, analyzer) = w.analyze_plain("Typed answers");
+    w.answered(
+        &analyzer,
+        &[("Go", "Go on?", &["Go (Recommended)", "Park", "Drop"])],
+        &json!({ "Go on?": "maybe next week" }),
+    );
+    w.answered(
+        &analyzer,
+        &[("Next", "Go on?", &["Go", "Park", "Drop"])],
+        &json!({ "Go on?": "Go" }),
+    );
+    let (is_error, text) = w.worker(&analyzer, "analysis_finish", &small_reject());
+    assert!(is_error && text.starts_with("grill-unasked:"), "{text}");
+    assert_eq!(w.status(id), BacklogStatus::InProgress);
+    let task = w.store.find_task(&analyzer).unwrap().unwrap();
+    assert_eq!(w.store.grill_replies(task.id, id).unwrap().len(), 2);
+}
+
+#[test]
+fn a_go_question_with_bare_options_picks() {
+    let mut w = world();
+    let (id, analyzer) = w.analyze_plain("Bare options");
+    w.answered(
+        &analyzer,
+        &[("Go", "Go on?", &["Go", "Park", "Drop"])],
+        &json!({ "Go on?": "Park" }),
+    );
+    let task = w.store.find_task(&analyzer).unwrap().unwrap();
+    assert_eq!(
+        w.store.grill_pick(task.id, id).unwrap(),
+        Some(headwork_core::backlog::GrillPick::Park)
+    );
+    w.answered(
+        &analyzer,
+        &[("Go", "Go on?", &["Go", "Park", "Drop later"])],
+        &json!({ "Go on?": "Drop later" }),
+    );
+    assert_eq!(
+        w.store.grill_pick(task.id, id).unwrap(),
+        None,
+        "options that are not exactly Go, Park and Drop pick nothing, and clear the pick"
+    );
+}
+
+#[test]
+fn a_later_go_answer_without_a_pick_clears_the_earlier_pick() {
+    let mut w = world();
+    let (id, analyzer) = w.analyze_plain("Changed mind");
+    w.grill(&analyzer, "Park");
+    let task = w.store.find_task(&analyzer).unwrap().unwrap();
+    assert_eq!(
+        w.store.grill_pick(task.id, id).unwrap(),
+        Some(headwork_core::backlog::GrillPick::Park)
+    );
+    w.grill(&analyzer, "not sure yet, ask me tomorrow");
+    let (is_error, text) = w.worker(&analyzer, "analysis_finish", &small_reject());
+    assert!(is_error && text.starts_with("grill-unasked:"), "{text}");
+    w.grill(&analyzer, "Drop");
+    let finished = w.worker_ok(&analyzer, "analysis_finish", &small_reject());
+    assert_eq!(finished["pick"], json!("drop"));
+}
+
+#[test]
+fn a_task_that_is_not_an_analyzer_records_nothing_for_a_go_answer() {
+    let mut w = world();
+    let notes = w.notes();
+    w.ok(
+        "spawn",
+        &json!({ "project": "demo", "slug": "look", "kind": "explore",
+                 "brief": format!("Look around.\nWrites: {notes}/look.md") }),
+    );
+    w.go("demo-look");
+    let task = w.store.find_task("demo-look").unwrap().unwrap();
+    let kinds: Vec<String> = w
+        .store
+        .events(headwork_store::EventFilter {
+            task: Some(task.id),
+            limit: 500,
+        })
+        .unwrap()
+        .into_iter()
+        .map(|event| event.kind)
+        .collect();
+    for kind in [
+        headwork_store::EVENT_ANALYSIS_ANSWERED,
+        headwork_store::EVENT_ANALYSIS_PICKED,
+    ] {
+        assert!(
+            !kinds.iter().any(|logged| logged == kind),
+            "{kind} in {kinds:?}"
+        );
+    }
+}
+
+#[test]
+fn a_re_analysis_needs_a_new_pick_and_answers_after_the_finish_are_not_recorded() {
+    let mut w = world();
+    let (id, analyzer) = w.analyze_plain("Look twice");
+    w.grill(&analyzer, "Park");
+    w.worker_ok(&analyzer, "analysis_finish", &small_reject());
+    let first = w.store.find_task(&analyzer).unwrap().unwrap();
+    w.go(&analyzer);
+    assert_eq!(
+        w.store.grill_pick(first.id, id).unwrap(),
+        Some(headwork_core::backlog::GrillPick::Park),
+        "the item left its analysis: a later ask with a real pick is not the grill"
+    );
+    let again = w.ok("backlog_analyze", &json!({ "ids": [id] }));
+    let second = again[0]["spawned"]["task"].as_str().unwrap().to_owned();
+    let (is_error, text) = w.worker(&second, "analysis_finish", &small_reject());
+    assert!(is_error && text.starts_with("grill-unasked:"), "{text}");
+    w.grill(&second, "Drop");
+    let finished = w.worker_ok(&second, "analysis_finish", &small_reject());
+    assert_eq!(finished["pick"], json!("drop"));
+    assert_eq!(w.status(id), BacklogStatus::Cancelled);
 }

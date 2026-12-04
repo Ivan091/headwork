@@ -9,6 +9,7 @@ mod digest;
 mod epics;
 mod error;
 mod graph;
+mod grill;
 mod history;
 mod hooks;
 mod integration;
@@ -36,11 +37,12 @@ use headwork_core::{Actor, MachineMode};
 use rusqlite::{Connection, OpenFlags, TransactionBehavior, params};
 
 pub use backlog::{
-    BacklogEdit, BacklogFile, BacklogFilter, BacklogMove, EVENT_BACKLOG_ADDED,
+    AnalysisFinish, BacklogEdit, BacklogFile, BacklogFilter, BacklogMove, EVENT_BACKLOG_ADDED,
     EVENT_BACKLOG_DEPENDED, EVENT_BACKLOG_DONE, EVENT_BACKLOG_DROPPED, EVENT_BACKLOG_EDITED,
     EVENT_BACKLOG_EXPORTED, EVENT_BACKLOG_IMPORTED, EVENT_BACKLOG_KIND, EVENT_BACKLOG_MOVE_REFUSED,
     EVENT_BACKLOG_MOVED, EVENT_BACKLOG_PICKED, EVENT_BACKLOG_REPARENTED, EVENT_BACKLOG_RESPAWNED,
-    EVENT_BACKLOG_UNDEPENDED, EVENT_TASK_EPIC, ImportCounts, ItemPlan, ItemShape, LostItem,
+    EVENT_BACKLOG_UNDEPENDED, EVENT_TASK_EPIC, FinishedAnalysis, ImportCounts, ItemPlan, ItemShape,
+    LostItem,
 };
 pub use backup::{BACKUP_DIR, BACKUPS_KEPT, Backup};
 pub use digest::{
@@ -54,6 +56,7 @@ pub use epics::{
 };
 pub use error::StoreError;
 pub use graph::{EventMark, EventRange, SpendOf};
+pub use grill::{EVENT_ANALYSIS_ANSWERED, EVENT_ANALYSIS_PICKED, GoAnswer, GrillReply};
 pub use history::{HISTORY_LIMIT_MAX, HistoryCursor, HistoryFilter, HistoryPage, HistoryRow};
 pub use hooks::{
     EVENT_DENY, EVENT_PROMPT, EVENT_READDRESSED, EVENT_TOOL, EVENT_TOOL_PRE,
@@ -68,7 +71,7 @@ pub use leftovers::EVENT_RC_ARCHIVED;
 pub use migrate::{MIGRATIONS, migrate};
 pub use migrations::{EVENT_MIGRATION_APPLIED, EVENT_MIGRATION_SKIPPED, MigrationRow};
 pub use night::{EVENT_NIGHT_ERROR, EVENT_NIGHT_OK, NIGHT_CLAIM_REASON, NightClaim, NightState};
-pub use outputs::{EVENT_OUTPUT_ADDED, ItemOutput, ItemOutputs, NewOutput, TaskItems};
+pub use outputs::{EVENT_OUTPUT_ADDED, ItemOutput, ItemOutputs, NewOutput, Replaces, TaskItems};
 pub use park::{JobRow, NewJob, NewRecap, ParkRow, RecapRow};
 pub use queries::{
     EVENT_ALLOW_ASK, EVENT_FLAGS_REFUSED, EVENT_FLAGS_SET, EVENT_LAUNCH_RETRY, EventFilter,

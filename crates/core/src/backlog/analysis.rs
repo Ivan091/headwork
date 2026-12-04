@@ -16,7 +16,112 @@ use crate::vocabulary::text_enum;
 pub const MAX_QUESTIONS: usize = 5;
 
 /// The plan file's fixed headings, in the order headwork writes them.
-pub const FIXED_HEADINGS: [&str; 4] = ["Summary", "Verdict", "Estimate", "Questions"];
+pub const FIXED_HEADINGS: [&str; 5] = ["Summary", "Verdict", "Estimate", "Questions", "Answers"];
+
+/// The header of the grill's last question, whose options are [`GrillPick`]'s: `Go`, `Park` and `Drop`.
+pub const GRILL_HEADER: &str = "Go";
+
+/// What separates a question from the user's answer on a line of the plan file's `## Answers` section: an em dash between
+/// spaces, which a question rarely holds and a Markdown reader shows as one.
+pub const ANSWER_SEPARATOR: &str = " \u{2014} ";
+
+/// The suffix an option label of the `Go` question may carry after its word.
+pub const RECOMMENDED_SUFFIX: &str = " (Recommended)";
+
+text_enum!(
+    /// What the user picked at the end of an analyzer's grill (`docs/backlog.md`, section 15, "The grill").
+    GrillPick, "grill pick" {
+        /// Go on: the item waits in Review for the user's start.
+        Go => "go",
+        /// Park it: the item goes back to the backlog, analyzed.
+        Park => "park",
+        /// Drop it: the item is cancelled.
+        Drop => "drop",
+    }
+);
+
+impl GrillPick {
+    /// The pick an option label names: exactly the word (`Go`, `Park`, `Drop`), optionally followed by
+    /// [`RECOMMENDED_SUFFIX`], without regard to case; `None` for any other label (`Drop later`, `Going`).
+    #[must_use]
+    pub fn from_label(label: &str) -> Option<Self> {
+        let label = label.trim();
+        let word = label
+            .len()
+            .checked_sub(RECOMMENDED_SUFFIX.len())
+            .and_then(|cut| {
+                let (word, suffix) = (label.get(..cut)?, label.get(cut..)?);
+                suffix
+                    .eq_ignore_ascii_case(RECOMMENDED_SUFFIX)
+                    .then_some(word)
+            })
+            .unwrap_or(label);
+        Self::ALL
+            .iter()
+            .copied()
+            .find(|pick| pick.as_str().eq_ignore_ascii_case(word))
+    }
+}
+
+/// The question that ends the grill, as the hook reads it: its options and the labels the user picked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GoQuestion<'a> {
+    /// Whether the question allowed several picks.
+    pub multi_select: bool,
+    /// Its option labels.
+    pub options: &'a [String],
+    /// The option labels the user picked.
+    pub picked: &'a [String],
+}
+
+impl GoQuestion<'_> {
+    /// Whether the question is the grill's: single-select, with exactly three options that name Go, Park and Drop once
+    /// each ([`GrillPick::from_label`]).
+    #[must_use]
+    pub fn is_grill(&self) -> bool {
+        let mut named: Vec<GrillPick> = self
+            .options
+            .iter()
+            .filter_map(|label| GrillPick::from_label(label))
+            .collect();
+        named.sort_unstable();
+        !self.multi_select && self.options.len() == GrillPick::ALL.len() && named == GrillPick::ALL
+    }
+
+    /// The pick: the one picked label of a grill question ([`GoQuestion::is_grill`]); `None` for typed text, two picks
+    /// or a question that is not the grill's.
+    #[must_use]
+    pub fn pick(&self) -> Option<GrillPick> {
+        match self.picked {
+            [label] if self.is_grill() => GrillPick::from_label(label),
+            _ => None,
+        }
+    }
+}
+
+/// One question the user answered at the grill, with the answer, each folded to one line.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GrillAnswer {
+    /// The question as asked.
+    pub question: String,
+    /// The user's answer: the picked labels, or what they typed.
+    pub answer: String,
+}
+
+impl GrillAnswer {
+    /// An answer with the whitespace of both texts folded to single spaces.
+    #[must_use]
+    pub fn new(question: &str, answer: &str) -> Self {
+        Self {
+            question: folded(question),
+            answer: folded(answer),
+        }
+    }
+}
+
+fn folded(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
 
 text_enum!(
     /// What an analysis concludes about its item.
@@ -70,6 +175,8 @@ pub struct AnalysisReport {
     summary: String,
     estimate: String,
     questions: Vec<String>,
+    answers: Vec<GrillAnswer>,
+    pick: Option<GrillPick>,
 }
 
 impl AnalysisReport {
@@ -96,20 +203,44 @@ impl AnalysisReport {
         }
         no_heading("summary", summary)?;
         no_heading("estimate", estimate)?;
-        let mut folded = Vec::with_capacity(questions.len());
+        let mut lines = Vec::with_capacity(questions.len());
         for (index, question) in questions.iter().enumerate() {
-            let line = question.split_whitespace().collect::<Vec<_>>().join(" ");
+            let line = folded(question);
             if line.is_empty() {
                 return Err(ReportRefusal::EmptyQuestion { number: index + 1 });
             }
             no_heading("questions", &line)?;
-            folded.push(line);
+            lines.push(line);
         }
         Ok(Self {
             summary: summary.to_owned(),
             estimate: estimate.to_owned(),
-            questions: folded,
+            questions: lines,
+            answers: Vec::new(),
+            pick: None,
         })
+    }
+
+    /// The same report with the grill's answers (the `Go` question left out) and the user's pick, for `## Answers`.
+    #[must_use]
+    pub fn with_grill(self, answers: Vec<GrillAnswer>, pick: Option<GrillPick>) -> Self {
+        Self {
+            answers,
+            pick,
+            ..self
+        }
+    }
+
+    /// The grill's answers, in the order they were given.
+    #[must_use]
+    pub fn answers(&self) -> &[GrillAnswer] {
+        &self.answers
+    }
+
+    /// The user's pick at the grill.
+    #[must_use]
+    pub const fn pick(&self) -> Option<GrillPick> {
+        self.pick
     }
 
     /// The summary.
@@ -271,11 +402,41 @@ fn push_section(out: &mut String, heading: &str, body: &str) {
     }
 }
 
-/// The plan file after `analysis_finish`: the analyzer's text with the four fixed sections written first.
+/// The `## Answers` body, which the grill's `decision` output holds too.
 ///
-/// The text before the first `## ` line of `existing` (a `# title`) stays on top, then come the four fixed sections in
-/// order (`## Summary`, `## Verdict`, `## Estimate`, `## Questions` as a numbered list or `none`), then every other `## `
-/// section of `existing` in its order. Old copies of the fixed sections are dropped; their headings match without regard
+/// One numbered line per answer, `N. <question> — <answer>` ([`ANSWER_SEPARATOR`]), or `none`; then, after a blank line,
+/// `Pick: <go|park|drop>` when the user picked.
+#[must_use]
+pub fn render_answers(answers: &[GrillAnswer], pick: Option<GrillPick>) -> String {
+    let mut out = if answers.is_empty() {
+        "none".to_owned()
+    } else {
+        answers
+            .iter()
+            .enumerate()
+            .map(|(index, answer)| {
+                format!(
+                    "{}. {}{ANSWER_SEPARATOR}{}",
+                    index + 1,
+                    answer.question,
+                    answer.answer
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    if let Some(pick) = pick {
+        let _infallible = write!(out, "\n\nPick: {pick}");
+    }
+    out
+}
+
+/// The plan file after `analysis_finish`: the analyzer's text with the five fixed sections written first.
+///
+/// The text before the first `## ` line of `existing` (a `# title`) stays on top, then come the five fixed sections in
+/// order (`## Summary`, `## Verdict`, `## Estimate`, `## Questions` as a numbered list or `none`, `## Answers` as the
+/// grill's numbered answers or `none`, then the pick), then every other `## ` section of `existing` in its order. Old
+/// copies of the fixed sections are dropped; their headings match without regard
 /// to case. Rendering its own output again gives the same text.
 #[must_use]
 pub fn render_plan(existing: &str, report: &AnalysisReport, verdict_line: &str) -> String {
@@ -296,11 +457,13 @@ pub fn render_plan(existing: &str, report: &AnalysisReport, verdict_line: &str) 
             .collect::<Vec<_>>()
             .join("\n")
     };
+    let answers = render_answers(&report.answers, report.pick);
     let fixed = [
         report.summary.as_str(),
         verdict_line.trim(),
         report.estimate.as_str(),
         questions.as_str(),
+        answers.as_str(),
     ];
     for (name, body) in FIXED_HEADINGS.iter().zip(fixed) {
         push_section(&mut out, &format!("## {name}"), body);
@@ -311,7 +474,7 @@ pub fn render_plan(existing: &str, report: &AnalysisReport, verdict_line: &str) 
     out
 }
 
-/// What the dashboard's Review panel reads from a plan file: the four fixed sections, each as text.
+/// What the dashboard's Review panel reads from a plan file: the five fixed sections, each as text.
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize)]
 pub struct PlanView {
     /// The `## Summary` body.
@@ -322,6 +485,9 @@ pub struct PlanView {
     pub estimate: String,
     /// The `## Questions` list, one entry per numbered line; empty when the section says `none` or is absent.
     pub questions: Vec<String>,
+    /// The `## Answers` list, one `<question> — <answer>` entry per numbered line; empty when the section says `none` or
+    /// is absent.
+    pub answers: Vec<String>,
 }
 
 /// The fixed sections of a plan file as the Review panel shows them; a section that is absent is empty.
@@ -335,31 +501,41 @@ pub fn plan_view(text: &str) -> PlanView {
             .map(Section::body)
             .unwrap_or_default()
     };
-    let questions = body(3);
     PlanView {
         summary: body(0),
         verdict: body(1),
         estimate: body(2),
-        questions: if questions.trim().eq_ignore_ascii_case("none") {
-            Vec::new()
-        } else {
-            questions
-                .lines()
-                .map(str::trim)
-                .filter(|line| !line.is_empty())
-                .map(|line| {
-                    let rest = line.trim_start_matches(|c: char| c.is_ascii_digit());
-                    rest.strip_prefix(['.', ')'])
-                        .map_or(line, str::trim_start)
-                        .to_owned()
-                })
-                .collect()
-        },
+        questions: numbered(&body(3)),
+        answers: numbered(&body(4)),
     }
 }
 
-/// The fixed sections of an earlier plan file (`## Summary`, `## Verdict`, `## Estimate`, `## Questions`, those present,
-/// in that order), for a re-analysis brief; `None` when none is present.
+/// The entries of a numbered list, without their numbers; empty for `none`. A line without a number stays as it is,
+/// except the `Pick:` line of `## Answers`.
+fn numbered(text: &str) -> Vec<String> {
+    let lines: Vec<&str> = text
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !line.starts_with("Pick:"))
+        .collect();
+    if let [only] = lines.as_slice()
+        && only.eq_ignore_ascii_case("none")
+    {
+        return Vec::new();
+    }
+    lines
+        .into_iter()
+        .map(|line| {
+            let rest = line.trim_start_matches(|c: char| c.is_ascii_digit());
+            rest.strip_prefix(['.', ')'])
+                .map_or(line, str::trim_start)
+                .to_owned()
+        })
+        .collect()
+}
+
+/// The fixed sections of an earlier plan file (`## Summary`, `## Verdict`, `## Estimate`, `## Questions`, `## Answers`,
+/// those present, in that order), for a re-analysis brief; `None` when none is present.
 #[must_use]
 pub fn previous_digest(text: &str) -> Option<String> {
     let (_, found) = sections(text);

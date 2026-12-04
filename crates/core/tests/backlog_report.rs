@@ -7,8 +7,9 @@
 )]
 
 use headwork_core::backlog::{
-    AnalysisReport, ItemKind, MAX_QUESTIONS, ReportRefusal, Verdict, VerdictFacts, VerdictRefusal,
-    check_verdict, previous_digest, ready_note, render_plan, verdict_line,
+    AnalysisReport, GrillAnswer, GrillPick, ItemKind, MAX_QUESTIONS, ReportRefusal, Verdict,
+    VerdictFacts, VerdictRefusal, check_verdict, plan_view, previous_digest, ready_note,
+    render_plan, verdict_line,
 };
 use proptest::prelude::*;
 
@@ -153,7 +154,8 @@ fn render_writes_the_fixed_sections_first_and_keeps_the_title_and_the_free_secti
     assert_eq!(
         text,
         "# Idea 7\n\nintro line\n\n## Summary\n\nIt asks for X.\n\n## Verdict\n\nsingle\n\n## Estimate\n\n\
-         S, 1M tokens\n\n## Questions\n\n1. Which project?\n2. Who reviews?\n\n## What and why\n\nBecause.\n\n\
+         S, 1M tokens\n\n## Questions\n\n1. Which project?\n2. Who reviews?\n\n## Answers\n\nnone\n\n\
+         ## What and why\n\nBecause.\n\n\
          ## Risks\n\n- one\n- two\n"
     );
     assert!(!text.contains("old summary"), "{text}");
@@ -165,8 +167,47 @@ fn render_of_an_empty_file_and_no_questions_says_none() {
     let text = render_plan("", &report(&[]), "reject");
     assert_eq!(
         text,
-        "## Summary\n\nIt asks for X.\n\n## Verdict\n\nreject\n\n## Estimate\n\nS, 1M tokens\n\n## Questions\n\nnone\n"
+        "## Summary\n\nIt asks for X.\n\n## Verdict\n\nreject\n\n## Estimate\n\nS, 1M tokens\n\n## Questions\n\nnone\n\n\
+         ## Answers\n\nnone\n"
     );
+}
+
+#[test]
+fn render_writes_the_grill_s_answers_and_pick_after_the_questions() {
+    let answers = vec![
+        GrillAnswer::new("Which\n project?", "headwork"),
+        GrillAnswer::new("Who reviews?", "  the user,\n  then CI "),
+    ];
+    let report = report(&[]).with_grill(answers, Some(GrillPick::Park));
+    let existing = "# t\n\n## Answers\n\n1. old \u{2014} gone\n\n## Risks\n\nnone\n";
+    let text = render_plan(existing, &report, "single");
+    assert!(
+        text.contains(
+            "## Questions\n\nnone\n\n## Answers\n\n1. Which project? \u{2014} headwork\n\
+             2. Who reviews? \u{2014} the user, then CI\n\nPick: park\n\n## Risks\n\nnone\n"
+        ),
+        "{text}"
+    );
+    assert!(!text.contains("old"), "{text}");
+    assert_eq!(render_plan(&text, &report, "single"), text);
+    assert_eq!(
+        plan_view(&text).answers,
+        [
+            "Which project? \u{2014} headwork",
+            "Who reviews? \u{2014} the user, then CI"
+        ]
+    );
+    let picked_only = report_with_pick_only();
+    let text = render_plan("", &picked_only, "reject");
+    assert!(
+        text.ends_with("## Answers\n\nnone\n\nPick: drop\n"),
+        "{text}"
+    );
+    assert!(plan_view(&text).answers.is_empty(), "{text}");
+}
+
+fn report_with_pick_only() -> AnalysisReport {
+    report(&[]).with_grill(Vec::new(), Some(GrillPick::Drop))
 }
 
 #[test]
