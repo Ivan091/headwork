@@ -198,6 +198,27 @@ impl Store {
         Ok(Self { conn, backup: None })
     }
 
+    /// The schema version of the store file at `path`, read without migrating or writing it; a copy taken before a
+    /// migration reports its older version.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`StoreError`] when the file cannot be opened as a store, or its schema is newer than this build knows
+    /// ([`StoreError::SchemaTooNew`]).
+    pub fn schema_of(path: &Path) -> Result<i64, StoreError> {
+        let conn = Connection::open_with_flags(
+            path,
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )?;
+        let found: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
+        let known = MIGRATIONS.len();
+        let applied = usize::try_from(found).map_err(|_| StoreError::OutOfRange(found))?;
+        if applied > known {
+            return Err(StoreError::SchemaTooNew { found, known });
+        }
+        Ok(found)
+    }
+
     /// Opens a fresh store in memory, for tests.
     ///
     /// # Errors

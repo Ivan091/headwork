@@ -1,0 +1,13 @@
+id = "2026-12-04-store-backup-dir"
+title = "Keep the daily store copies in a folder on S:"
+since = "2026-12-04"
+requires = ["headwork"]
+why = """The daily copies of state.db go to [machine] backup_dir, and to <home>/backups when it is not set \
+(docs/store-backup.md). Set it to a folder on a drive other than the home's, so a lost home drive does not take the \
+copies with it. headwork restore lists the copies in that folder and puts one back."""
+check = "headwork config show | grep -q backup_dir"
+
+[[step]]
+kind = "user"
+say = """Add backup_dir = \"S:/headwork-backups\" under [machine] in ~/.headwork/config.machine.toml \
+(or the machine's headwork.toml), then run headwork config sync."""
