@@ -16,9 +16,13 @@ is `Log`. The config warning lists the entries that are now redundant, so they c
 These are the rules the user's machine already enforced.
 
 `worker-admin` and `worker-hook-cli` joined them with backlog #458 (M2, the role-forgery hole; the user's decision of
-2026-12-04): `worker-admin` refuses the orchestrator's CLI commands, `headwork mcp` among them, and a line that changes
-`HEADWORK_SESSION`, `HEADWORK_ROLE` or `HEADWORK_HOME` for headwork; `worker-hook-cli` refuses `headwork hook` run from
-a shell (`docs/decisions/2026-12-04-role-from-the-store.md`).
+2026-12-04): `worker-admin` refuses the orchestrator's CLI commands, `headwork mcp` among them, also behind a launcher
+(`cmd /c`, `powershell -Command`, `Start-Process`, `iex`, `bash -lc`) or a wrapper (`nice`, `timeout`, `stdbuf`, ...);
+a line that changes `HEADWORK_HOME` for headwork (open only on a line whose headwork commands are all `headwork dash`);
+any line that writes `HEADWORK_SESSION` or `HEADWORK_ROLE`, whatever its program (reads stay open in Bash); in
+PowerShell any line that names one of the three; a shell fed from stdin on a line naming headwork; a launcher nested too
+deep to read; and `powershell -EncodedCommand`. `worker-hook-cli` refuses `headwork hook` run from a shell
+(`docs/decisions/2026-12-04-role-from-the-store.md`).
 
 ## Log
 

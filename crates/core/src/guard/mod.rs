@@ -24,7 +24,7 @@ pub use epic_merge::{MergeTarget, merge_pr_arg, merge_target};
 use grants::{ForceKind, GrantedGit, PushForm, classify_push, granted_git};
 pub use merge_ask::{DeletedFiles, merge_ask};
 pub use paths::{GuardPath, Places};
-pub use shell::{SimpleCommand, commands};
+pub use shell::{SimpleCommand, Unreadable, commands, powershell_commands};
 pub use worktree_add::{WorktreeAdd, worktree_adds};
 
 /// The header of the ask by which the user allows one task a user-only command.
@@ -80,6 +80,10 @@ pub const ADMIN_COMMANDS: &[&str] = &[
 /// to act as someone else (`docs/decisions/2026-12-04-role-from-the-store.md`). `HEADWORK_HOME` stays open to
 /// `headwork dash`, whose preview over a scratch home the `worker-dash-write` rule governs.
 pub const IDENTITY_VARIABLES: &[&str] = &["HEADWORK_SESSION", "HEADWORK_ROLE", "HEADWORK_HOME"];
+
+/// The identity variables a worker's line never writes, whatever program it runs: naming another session or role has no
+/// use outside forgery, while `HEADWORK_HOME` also points tests and the dashboard at a scratch store.
+const SESSION_VARIABLES: &[&str] = &["HEADWORK_SESSION", "HEADWORK_ROLE"];
 
 /// Shell builtins that set or remove a variable for the rest of the line, each naming it as an argument (`printf` only
 /// after `-v`).
@@ -505,6 +509,7 @@ fn check_bash(scope: &Scope, role: Role, line: &str, background: bool) -> Decisi
                 .find_map(|command| dash_write::check_dash_cli(command, line))
         }));
         denies.extend(check_stdin_shell(&parsed, line));
+        denies.extend(written_session(line));
     }
     for command in &parsed {
         match command.program_name().as_str() {
@@ -623,6 +628,9 @@ fn check_worker_command(
     substituted: bool,
     line_dash: bool,
 ) -> Decision {
+    if let Some(decision) = check_unreadable(command) {
+        return decision;
+    }
     if let Some(decision) = user_only(scope, command) {
         return decision;
     }
@@ -816,7 +824,8 @@ fn check_admin(scope: &Scope, command: &SimpleCommand) -> Option<Decision> {
 /// On a line whose headwork commands are all `headwork dash` (`line_dash`, see [`only_dash`]), `HEADWORK_HOME` stays open
 /// to those dash commands, to assignments alone and to builtins (`export HEADWORK_HOME=... && headwork dash`), whatever
 /// their order; the `worker-dash-write` rule governs which home the dash reads. A line with any other headwork command
-/// leaves it closed, and `HEADWORK_SESSION` and `HEADWORK_ROLE` are never open.
+/// leaves it closed, and `HEADWORK_SESSION` and `HEADWORK_ROLE` are never open: any command that sets or removes one of
+/// [`SESSION_VARIABLES`] is refused, headwork or not (`env -u HEADWORK_SESSION python x`).
 fn check_identity_env(command: &SimpleCommand, line_dash: bool) -> Option<Decision> {
     let args = headwork_args(command);
     let home_open = line_dash && (args.is_none() || runs_dash(command));
@@ -849,7 +858,12 @@ fn check_identity_env(command: &SimpleCommand, line_dash: bool) -> Option<Decisi
             .into_iter()
             .find_map(|arg| identity(arg.split_once('=').map_or(arg.as_str(), |(name, _)| name)))
     } else {
-        None
+        command.changed_env().iter().find_map(|name| {
+            SESSION_VARIABLES
+                .iter()
+                .find(|known| known.eq_ignore_ascii_case(name))
+                .copied()
+        })
     }?;
     Some(Decision::deny(
         RuleId::WorkerAdmin,
@@ -859,6 +873,56 @@ fn check_identity_env(command: &SimpleCommand, line_dash: bool) -> Option<Decisi
              `{ORCHESTRATOR_ADDRESS}`) to do"
         ),
     ))
+}
+
+/// A command the reader could not see into ([`SimpleCommand::unreadable`]): a launcher or `bash -c` nested past
+/// [`shell::MAX_DEPTH`], or `powershell -EncodedCommand`, whose base64 script can never be read.
+fn check_unreadable(command: &SimpleCommand) -> Option<Decision> {
+    let reason = match command.unreadable()? {
+        Unreadable::TooDeep => {
+            "the command nests launchers or `bash -c` too deep to read; run the command directly"
+        }
+        Unreadable::Encoded => {
+            "`powershell -EncodedCommand` hides what it runs; pass the command in plain text with `-Command`"
+        }
+    };
+    Some(Decision::deny(RuleId::WorkerAdmin, reason))
+}
+
+/// A worker's line whose text writes one of [`SESSION_VARIABLES`], whatever program it runs and however deep in a
+/// launcher's quotes: the name, without case and with cmd's `^` carets dropped, followed by optional `}`, `]`, quotes and
+/// blanks and then a lone `=` (not `==`). That covers `NAME=x prog`, `set NAME=x` in cmd, `$env:NAME="x"` in PowerShell
+/// and `os.environ['NAME'] = 'x'` in `python -c`. A Bash read stays open: after a bare `$` the name is never written
+/// (`[ "$NAME" = x ]`), and after `${` only by `${NAME=x}` or `${NAME:=x}`.
+fn written_session(line: &str) -> Option<Decision> {
+    let lower = line.to_ascii_lowercase().replace('^', "");
+    let named = SESSION_VARIABLES.iter().find(|name| {
+        let needle = name.to_ascii_lowercase();
+        lower.match_indices(&needle).any(|(at, _)| {
+            let before = lower.get(..at).unwrap_or_default();
+            let after = lower.get(at + needle.len()..).unwrap_or_default();
+            assigns(before, after)
+        })
+    })?;
+    Some(Decision::deny(
+        RuleId::WorkerAdmin,
+        format!(
+            "the line writes {named}, which names the session headwork acts for: run commands with the environment your \
+             session was started with"
+        ),
+    ))
+}
+
+/// Whether a variable name with `before` in front of it and `after` behind it is assigned (see [`written_session`]).
+fn assigns(before: &str, after: &str) -> bool {
+    if before.ends_with("${") {
+        return after.starts_with('=') || after.starts_with(":=");
+    }
+    if before.ends_with('$') {
+        return false;
+    }
+    let rest = after.trim_start_matches(['}', ']', '\'', '"', ' ', '\t']);
+    rest.starts_with('=') && !rest.starts_with("==")
 }
 
 /// Whether the line runs `headwork dash` and no other headwork command.
@@ -894,7 +958,7 @@ fn check_stdin_shell(parsed: &[SimpleCommand], line: &str) -> Option<Decision> {
 /// user-only commands, the identity variables, the orchestrator's commands, the backlog CLI and `headwork hook`, as in
 /// Bash.
 fn check_worker_powershell(scope: &Scope, line: &str) -> Option<Decision> {
-    let parsed = commands(line);
+    let parsed = powershell_commands(line);
     let line_dash = only_dash(&parsed);
     let mut denies: Vec<Decision> = dash_write::check_powershell(line)
         .into_iter()
@@ -902,6 +966,7 @@ fn check_worker_powershell(scope: &Scope, line: &str) -> Option<Decision> {
         .chain(check_stdin_shell(&parsed, line))
         .collect();
     for command in &parsed {
+        denies.extend(check_unreadable(command));
         denies.extend(user_only(scope, command));
         denies.extend(check_identity_env(command, line_dash));
         denies.extend(check_admin(scope, command));
@@ -970,9 +1035,20 @@ fn headwork_args(command: &SimpleCommand) -> Option<&[String]> {
 }
 
 /// The arguments `cargo run` passes to the headwork binary: the words after `--`, or without one the words from the first
-/// one after `run` that is neither an option of cargo's nor its value, as cargo passes trailing words on. `None` unless the
-/// run names `headwork` (`-p`, `--package` or `--bin`) or names no package, binary or example at all.
+/// one after `run` that is neither an option of cargo's nor its value, as cargo passes trailing words on. Cargo's global
+/// options before `run` are skipped with their values (`+toolchain`, `--color always`, `-C dir`, `--config k=v`,
+/// `-Z flag`, `--lockfile-path p`, `--manifest-path p`). `None` unless the run names `headwork` (`-p`, `--package` or
+/// `--bin`) or names no package, binary or example at all.
 fn cargo_run_args(args: &[String]) -> Option<&[String]> {
+    const GLOBAL_VALUED: &[&str] = &[
+        "--color",
+        "-C",
+        "--config",
+        "-Z",
+        "--lockfile-path",
+        "--manifest-path",
+        "--explain",
+    ];
     const VALUED: &[&str] = &[
         "-p",
         "--package",
@@ -990,10 +1066,18 @@ fn cargo_run_args(args: &[String]) -> Option<&[String]> {
         "--config",
         "-Z",
         "--message-format",
+        "--lockfile-path",
     ];
-    let run = args
-        .iter()
-        .position(|arg| !arg.starts_with('+') && !arg.starts_with('-'))?;
+    let mut run = 0;
+    while let Some(word) = args.get(run) {
+        if GLOBAL_VALUED.contains(&word.as_str()) {
+            run += 2;
+        } else if word.starts_with('+') || word.starts_with('-') {
+            run += 1;
+        } else {
+            break;
+        }
+    }
     if !args
         .get(run)
         .is_some_and(|word| matches!(word.as_str(), "run" | "r"))

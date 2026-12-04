@@ -23,6 +23,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use toml::{Table, Value};
 
+use super::identity::Identity;
 use super::update::{Builds, SystemBuilds, sha256_file};
 use super::{slashed, write_atomic};
 use crate::home::Home;
@@ -1348,6 +1349,10 @@ pub fn after_install(home: &Home, exe: &Path, actor: Actor) -> Option<String> {
         Err(error) => return Some(format!("config sync skipped: {error:#}")),
     }
     let store = home.open_store().ok();
+    let actor = store
+        .as_ref()
+        .and_then(|store| Identity::resolve(store).ok())
+        .map_or(actor, |identity| identity.actor());
     let log = Logging {
         store: store.as_ref(),
         actor,

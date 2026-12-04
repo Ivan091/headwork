@@ -88,7 +88,23 @@ fn an_unknown_session_acts_as_a_worker_with_no_role() {
     assert_eq!(identity.actor(), Actor::Worker);
     assert_eq!(identity.role(), None);
     assert!(identity.is_unknown());
+    assert!(!identity.is_unreadable());
     assert_eq!(identity.managed(), None);
+}
+
+#[test]
+fn an_unreadable_store_is_told_apart_from_an_unknown_session() {
+    let garbage = tempfile::tempdir().unwrap();
+    std::fs::write(
+        garbage.path().join("state.db"),
+        b"not a database at all, just bytes",
+    )
+    .unwrap();
+    let identity = Identity::at_session(&home(garbage.path()), Some("s-1".to_owned()));
+    assert_eq!(identity.actor(), Actor::Worker);
+    assert!(identity.is_unreadable());
+    assert!(!identity.is_unknown());
+    assert_eq!(identity.role(), None);
 }
 
 #[test]

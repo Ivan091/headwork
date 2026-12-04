@@ -295,10 +295,11 @@ fn a_real_worker_claiming_the_orchestrator_role_changes_nothing_of_another_task_
     assert!(!done.status.success(), "the backlog write is refused");
 
     let night = worker_claiming_orchestrator(&home, &["night", "on"]);
+    assert!(!night.status.success(), "the night switch is refused");
+    let stderr = String::from_utf8_lossy(&night.stderr);
     assert!(
-        night.status.success(),
-        "{}",
-        String::from_utf8_lossy(&night.stderr)
+        stderr.contains("night is switched by the orchestrator or the user"),
+        "{stderr}"
     );
 
     let store = Store::open(&home.join("state.db")).unwrap();
@@ -318,14 +319,9 @@ fn a_real_worker_claiming_the_orchestrator_role_changes_nothing_of_another_task_
             limit: 100,
         })
         .unwrap();
-    let switch = events
-        .iter()
-        .find(|event| event.kind == "night-switch")
-        .unwrap();
-    assert_eq!(
-        switch.actor,
-        Actor::Worker,
-        "the switch is logged as the worker's"
+    assert!(
+        events.iter().all(|event| event.kind != "night-switch"),
+        "no night switch is logged"
     );
 }
 

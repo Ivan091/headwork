@@ -135,10 +135,17 @@ pub fn run(home: &Home, class: GateClass, argv: &[OsString], err: &mut impl Writ
     let task_id = std::env::var(headwork_adapters::runtime::ENV_TASK)
         .ok()
         .and_then(|id| id.trim().parse::<i64>().ok());
+    let identity = Identity::at(home);
+    if identity.is_unreadable() {
+        writeln!(
+            err,
+            "headwork: the store could not be read, so gate events are recorded with the actor worker"
+        )?;
+    }
     let events = Events {
         home,
         task: task_id.map(TaskId),
-        actor: Identity::at(home).actor(),
+        actor: identity.actor(),
         class,
         command: &text,
     };

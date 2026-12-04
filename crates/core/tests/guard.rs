@@ -3391,3 +3391,223 @@ fn changed_env_lists_the_variables_a_command_sets_or_removes() {
         [("prog".to_owned(), strings(&["X", "Y"]))]
     );
 }
+
+fn check_worker_bash(table: &[(&str, Option<RuleId>)]) {
+    let scope = worker("sand");
+    for (command, expected) in table {
+        assert_eq!(
+            rule(&check_tool(&scope, &bash(command))),
+            *expected,
+            "{command}"
+        );
+    }
+}
+
+fn check_worker_powershell(table: &[(&str, Option<RuleId>)]) {
+    let scope = Scope {
+        enforced: enforced_by_mode(),
+        ..worker("sand")
+    };
+    for (command, expected) in table {
+        assert_eq!(
+            rule(&check_tool(&scope, &ToolCall::PowerShell { command })),
+            *expected,
+            "{command}"
+        );
+    }
+}
+
+fn nested_bash_c(levels: usize, inner: &str) -> String {
+    (0..levels).fold(inner.to_owned(), |script, _| {
+        format!("bash -c '{}'", script.replace('\'', r"'\''"))
+    })
+}
+
+#[test]
+fn a_worker_never_hides_a_headwork_command_in_a_shell_option_cluster_or_a_valued_stdin_shell() {
+    let denied = Some(RuleId::WorkerAdmin);
+    check_worker_bash(&[
+        ("bash -lc 'headwork spawn demo x b.md'", denied),
+        ("bash -ec 'headwork spawn demo x b.md'", denied),
+        ("sh -xc 'headwork spawn demo x b.md'", denied),
+        ("bash -cl 'headwork mcp'", denied),
+        ("bash -o pipefail -c 'headwork mcp'", denied),
+        (
+            "echo 'headwork spawn demo x b.md' | bash -o pipefail",
+            denied,
+        ),
+        (
+            "echo 'headwork spawn demo x b.md' | bash -O extglob",
+            denied,
+        ),
+        ("echo 'headwork spawn demo x b.md' | bash +x", denied),
+        ("echo 'headwork spawn demo x b.md' | sh -o errexit", denied),
+        ("echo 'headwork mcp' | bash --rcfile x.rc", denied),
+        (
+            "echo 'headwork spawn demo x b.md' | pwsh -Command -",
+            denied,
+        ),
+        (
+            "echo 'headwork spawn demo x b.md' | powershell -File -",
+            denied,
+        ),
+        ("bash -lc 'cargo fmt'", None),
+        ("bash --version; headwork board", None),
+        ("bash --help && headwork board", None),
+        ("bash -o pipefail scripts/tidy.sh headwork", None),
+    ]);
+}
+
+#[test]
+fn a_launcher_nested_past_the_depth_cap_is_refused() {
+    let denied = Some(RuleId::WorkerAdmin);
+    let five_bash = nested_bash_c(5, "headwork mcp");
+    let five_bash_harmless = nested_bash_c(5, "ls");
+    let three_bash = nested_bash_c(3, "ls");
+    check_worker_bash(&[
+        (
+            "cmd //c cmd //c cmd //c cmd //c cmd //c headwork mcp",
+            denied,
+        ),
+        ("cmd //c cmd //c cmd //c cmd //c cmd //c ls", denied),
+        (&five_bash, denied),
+        (&five_bash_harmless, denied),
+        ("cmd //c cmd //c cmd //c ls", None),
+        (&three_bash, None),
+    ]);
+    check_worker_powershell(&[("cmd /c cmd /c cmd /c cmd /c cmd /c headwork mcp", denied)]);
+}
+
+#[test]
+fn a_launched_command_line_keeps_its_backslashes_and_loses_cmd_carets() {
+    let denied = Some(RuleId::WorkerAdmin);
+    check_worker_bash(&[
+        (
+            r#"cmd //c "C:\Users\User\.local\bin\headwork.exe close other-task""#,
+            denied,
+        ),
+        (r#"cmd //c bash -c "headwork spawn demo x b.md""#, denied),
+        ("cmd /c head^work mcp", denied),
+        (r#"cmd /c "head^work spawn demo x b.md""#, denied),
+        (
+            r#"cmd //c "C:\Users\User\.local\bin\headwork.exe close me-sim-sand""#,
+            None,
+        ),
+    ]);
+    check_worker_powershell(&[
+        (
+            r"Start-Process -FilePath 'C:\Users\User\.local\bin\headwork.exe' -ArgumentList 'spawn demo x b.md'",
+            denied,
+        ),
+        (
+            r"C:\Users\User\.local\bin\headwork.exe spawn demo x b.md",
+            denied,
+        ),
+        (r"C:\Users\User\.local\bin\headwork.exe board", None),
+    ]);
+}
+
+#[test]
+fn a_worker_never_feeds_headwork_to_powershell_or_iex_from_stdin_or_encodes_it() {
+    let denied = Some(RuleId::WorkerAdmin);
+    check_worker_powershell(&[
+        ("'headwork spawn demo x b.md' | iex", denied),
+        ("'headwork spawn demo x b.md' | Invoke-Expression", denied),
+        ("'headwork mcp' | pwsh -Command -", denied),
+        ("pwsh -EncodedCommand aABlAGEAZAB3AG8AcgBrAA==", denied),
+        (
+            "powershell -NoProfile -enc aABlAGEAZAB3AG8AcgBrAA==",
+            denied,
+        ),
+        ("pwsh -ec aABlAGEAZAB3AG8AcgBrAA==", denied),
+        ("pwsh -e aABlAGEAZAB3AG8AcgBrAA==", denied),
+        ("'ls' | iex", None),
+        ("pwsh -ExecutionPolicy Bypass -Command 'cargo fmt'", None),
+    ]);
+    check_worker_bash(&[
+        ("pwsh -EncodedCommand aABlAGEAZAB3AG8AcgBrAA==", denied),
+        ("powershell -enc aABlAGEAZAB3AG8AcgBrAA==", denied),
+        (
+            "powershell.exe -NoProfile -ec aABlAGEAZAB3AG8AcgBrAA==",
+            denied,
+        ),
+        ("pwsh -e aABlAGEAZAB3AG8AcgBrAA==", denied),
+        ("pwsh -ex Bypass -Command 'cargo fmt'", None),
+    ]);
+}
+
+#[test]
+fn cargo_global_options_before_run_hide_no_headwork_command() {
+    let denied = Some(RuleId::WorkerAdmin);
+    check_worker_bash(&[
+        ("cargo --color always run -p headwork -- mcp", denied),
+        ("cargo -C dir run -p headwork spawn p s b", denied),
+        ("cargo --config k=v run -p headwork -- mcp", denied),
+        ("cargo +stable -Z x run -p headwork -- mcp", denied),
+        (
+            "cargo --manifest-path Cargo.toml run -p headwork -- mcp",
+            denied,
+        ),
+        (
+            "cargo run --lockfile-path x -p headwork -- spawn p s b",
+            denied,
+        ),
+        (
+            "cargo --lockfile-path x run -p headwork -- spawn p s b",
+            denied,
+        ),
+        ("cargo --color always run -p headwork -- board", None),
+        ("cargo -C dir run -p other -- spawn", None),
+    ]);
+}
+
+#[test]
+fn a_worker_line_never_writes_the_session_or_role_whatever_the_program() {
+    let denied = Some(RuleId::WorkerAdmin);
+    check_worker_bash(&[
+        ("HEADWORK_SESSION=abc nice headwork mcp", denied),
+        ("HEADWORK_SESSION=abc nice -n 5 headwork board", denied),
+        ("HEADWORK_SESSION=abc timeout 5 headwork board", denied),
+        (
+            "HEADWORK_SESSION=abc timeout -s KILL -k 3 5 headwork board",
+            denied,
+        ),
+        ("HEADWORK_ROLE=orchestrator winpty headwork board", denied),
+        ("HEADWORK_SESSION=abc python run.py", denied),
+        ("env -u HEADWORK_SESSION python run.py", denied),
+        (
+            r#"cmd //c "set HEADWORK_SESSION=abc&& headwork backlog cancel 3""#,
+            denied,
+        ),
+        (
+            r#"powershell -Command '$env:HEADWORK_SESSION="abc"; headwork backlog cancel 3'"#,
+            denied,
+        ),
+        (
+            r#"python -c "import os; os.environ['HEADWORK_SESSION'] = 'x'; os.system('headwork board')""#,
+            denied,
+        ),
+        ("echo ${HEADWORK_SESSION:=abc}", denied),
+        ("cmd /c set HEAD^WORK_SESSION=abc", denied),
+        ("nice headwork spawn demo x b.md", denied),
+        ("ionice -c 3 -n 7 headwork spawn demo x b.md", denied),
+        ("stdbuf -o L headwork spawn demo x b.md", denied),
+        ("stdbuf -oL headwork spawn demo x b.md", denied),
+        ("setsid headwork spawn demo x b.md", denied),
+        ("timeout 30 headwork mcp", denied),
+        ("chrt -f 10 headwork mcp", denied),
+        ("taskset -c 0-3 headwork mcp", denied),
+        ("env -P /usr/bin headwork mcp", denied),
+        (
+            "export HEADWORK_HOME=/tmp/fake; headwork dash --help; nice headwork config sync",
+            denied,
+        ),
+        ("echo $HEADWORK_SESSION", None),
+        ("grep -rn HEADWORK_SESSION crates", None),
+        (r#"[ "$HEADWORK_SESSION" = abc ] && headwork board"#, None),
+        (r#"test "${HEADWORK_ROLE}" == worker"#, None),
+        ("nice -n 10 cargo fmt", None),
+        ("timeout 5 headwork board", None),
+        ("sudo -P ls", None),
+    ]);
+}

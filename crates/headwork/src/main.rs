@@ -3713,7 +3713,6 @@ fn config_command(action: ConfigAction, out: &mut impl Write) -> Result<ExitCode
     use headwork::ops::config_sync::{self as sync, AdoptOptions, Logging, SyncOptions};
     let home = Home::locate()?;
     let platform = Platform::current();
-    let actor = Identity::at(&home).actor();
     let exit = |ok: bool| {
         if ok {
             ExitCode::SUCCESS
@@ -3738,6 +3737,7 @@ fn config_command(action: ConfigAction, out: &mut impl Write) -> Result<ExitCode
         } => {
             let exe = std::env::current_exe().context("finding the headwork program")?;
             let store = home.open_store()?;
+            let actor = Identity::resolve(&store)?.actor();
             let options = SyncOptions {
                 pull: !no_pull,
                 dry_run,
@@ -3769,6 +3769,7 @@ fn config_command(action: ConfigAction, out: &mut impl Write) -> Result<ExitCode
         ConfigAction::Rollback { json } => {
             require_synced(&home)?;
             let store = home.open_store()?;
+            let actor = Identity::resolve(&store)?.actor();
             let log = Logging {
                 store: Some(&store),
                 actor,

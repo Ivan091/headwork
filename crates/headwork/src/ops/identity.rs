@@ -11,6 +11,7 @@ use crate::home::Home;
 enum Caller {
     User,
     Unknown(String),
+    Unreadable(String),
     Recorded { id: String, role: Role },
 }
 
@@ -83,9 +84,9 @@ impl Identity {
     /// The caller of `session` read without writing or creating anything.
     ///
     /// No session, or an empty id, is the user and the store is not touched. A named session opens the store read only,
-    /// and only when `state.db` is a file; its row's role is the role. Any failure (no store, an open or read error, an
-    /// id the store does not know) leaves the id with no role, which acts as a worker: a named session never acts as
-    /// the user.
+    /// and only when `state.db` is a file; its row's role is the role. No store, or an id the store has no row for, is
+    /// [`Self::is_unknown`]; an open or read error (a store behind a migration included) is [`Self::is_unreadable`]. Both
+    /// leave the id with no role, which acts as a worker: a named session never acts as the user.
     #[must_use]
     pub fn at_session(home: &Home, session: Option<String>) -> Self {
         let Some(id) = session.filter(|id| !id.is_empty()) else {
@@ -97,9 +98,9 @@ impl Identity {
         }
         match Store::open_read_only(&path) {
             Ok(store) => {
-                Self::of_session(&store, Some(id.clone())).unwrap_or(Self(Caller::Unknown(id)))
+                Self::of_session(&store, Some(id.clone())).unwrap_or(Self(Caller::Unreadable(id)))
             }
-            Err(_) => Self(Caller::Unknown(id)),
+            Err(_) => Self(Caller::Unreadable(id)),
         }
     }
 
@@ -108,7 +109,7 @@ impl Identity {
     pub fn session(&self) -> Option<&str> {
         match &self.0 {
             Caller::User => None,
-            Caller::Unknown(id) | Caller::Recorded { id, .. } => Some(id),
+            Caller::Unknown(id) | Caller::Unreadable(id) | Caller::Recorded { id, .. } => Some(id),
         }
     }
 
@@ -117,7 +118,7 @@ impl Identity {
     pub const fn role(&self) -> Option<Role> {
         match &self.0 {
             Caller::Recorded { role, .. } => Some(*role),
-            Caller::User | Caller::Unknown(_) => None,
+            Caller::User | Caller::Unknown(_) | Caller::Unreadable(_) => None,
         }
     }
 
@@ -125,6 +126,14 @@ impl Identity {
     #[must_use]
     pub const fn is_unknown(&self) -> bool {
         matches!(self.0, Caller::Unknown(_))
+    }
+
+    /// Whether a session is named but the store could not be read (it is behind a migration, or an open or read failed).
+    ///
+    /// Such a caller acts as a worker, like an unknown one; callers that log events can say the actor is a fallback.
+    #[must_use]
+    pub const fn is_unreadable(&self) -> bool {
+        matches!(self.0, Caller::Unreadable(_))
     }
 
     /// Who acts for this identity: the orchestrator, a worker, or the user when no session is named.
@@ -141,7 +150,8 @@ impl Identity {
             Caller::Recorded {
                 role: Role::Worker, ..
             }
-            | Caller::Unknown(_) => Actor::Worker,
+            | Caller::Unknown(_)
+            | Caller::Unreadable(_) => Actor::Worker,
             Caller::User => Actor::User,
         }
     }
@@ -151,7 +161,7 @@ impl Identity {
     pub fn managed(&self) -> Option<(&str, Role)> {
         match &self.0 {
             Caller::Recorded { id, role } => Some((id, *role)),
-            Caller::User | Caller::Unknown(_) => None,
+            Caller::User | Caller::Unknown(_) | Caller::Unreadable(_) => None,
         }
     }
 }

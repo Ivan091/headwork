@@ -2,25 +2,74 @@
 //!
 //! The parser splits a command line into simple commands at `;`, `&`, `|`, newlines, parentheses and backticks outside
 //! quotes, and each simple command into words with quotes and backslashes removed. It strips leading assignments and
-//! wrappers such as `env`, `sudo` and `rtk`, keeping the names of the variables they set or remove
+//! wrappers such as `env`, `sudo`, `nice`, `timeout` and `rtk`, keeping the names of the variables they set or remove
 //! ([`SimpleCommand::changed_env`]; `env -S` strings are read as words again), and descends into `bash -c "<script>"`
-//! and the command lines of launchers (`cmd /c`, `powershell -Command`, `Start-Process`, `Invoke-Expression`).
-//! Redirections (`2>&1`, `>> log`, `&> /dev/null`, `< input`) are dropped with their targets, so they never read as
-//! arguments, and the `&` of `2>&1` does not end a command. Here-document bodies are data, not commands, and are skipped
-//! up to their terminator. It is a pattern matcher for hooks, not a shell: anything it cannot see stays allowed.
+//! (also `-lc`, `-ec` and other option clusters holding `c`) and the command lines of launchers (`cmd /c`,
+//! `powershell -Command`, `Start-Process`, `Invoke-Expression`). A launcher's single command-line word is read again with
+//! its backslashes kept (cmd and PowerShell do not escape with them; cmd's `^` carets are dropped), and several words are
+//! read as they are. Redirections (`2>&1`, `>> log`, `&> /dev/null`, `< input`) are dropped with their targets, so they
+//! never read as arguments, and the `&` of `2>&1` does not end a command. Here-document bodies are data, not commands, and
+//! are skipped up to their terminator. It is a pattern matcher for hooks, not a shell: what it cannot see stays allowed,
+//! except a launcher nested past [`MAX_DEPTH`] and `powershell -EncodedCommand`, which it reports as
+//! [`SimpleCommand::unreadable`] for the guard to refuse.
 
 use std::collections::VecDeque;
 use std::iter::Peekable;
 use std::str::Chars;
 
 /// Programs that only run the rest of their words.
-const WRAPPERS: &[&str] = &["env", "sudo", "command", "exec", "nohup", "time", "rtk"];
+const WRAPPERS: &[&str] = &[
+    "env", "sudo", "command", "exec", "nohup", "time", "rtk", "nice", "ionice", "stdbuf", "setsid",
+    "timeout", "winpty", "chrt", "taskset",
+];
 
-/// Wrapper options that take a value, such as `env -u NAME` and `sudo -u user`.
-/// `-a` is `exec -a NAME`, `sudo -a type` and `env -a NAME` (`--argv0`).
+/// Options of `env`, `sudo`, `command`, `exec`, `nohup`, `time` and `rtk` that take a value, such as `env -u NAME` and
+/// `sudo -u user`. `-a` is `exec -a NAME`, `sudo -a type` and `env -a NAME` (`--argv0`).
 const WITH_VALUE: &[&str] = &[
     "-u", "--unset", "-C", "--chdir", "-g", "--user", "--group", "-a", "--argv0",
 ];
+
+/// How deep the reader descends into launchers and `bash -c` scripts; a deeper one is [`Unreadable::TooDeep`].
+pub const MAX_DEPTH: u8 = 4;
+
+/// Whether a wrapper's option word takes the next word as its value: [`WITH_VALUE`] for the older wrappers (`env` adds
+/// BSD's `-P altpath`), each newer wrapper its own list (`nice -n N`, `ionice -c N -n N`, `stdbuf -o MODE`,
+/// `timeout -s SIG -k DUR`, `chrt -T ns`), none for `setsid`, `winpty` and `taskset`.
+fn takes_value(wrapper: &str, flag: &str) -> bool {
+    match wrapper {
+        "nice" => matches!(flag, "-n" | "--adjustment"),
+        "ionice" => matches!(
+            flag,
+            "-c" | "--class"
+                | "-n"
+                | "--classdata"
+                | "-p"
+                | "--pid"
+                | "-P"
+                | "--pgid"
+                | "-u"
+                | "--uid"
+        ),
+        "stdbuf" => matches!(
+            flag,
+            "-i" | "-o" | "-e" | "--input" | "--output" | "--error"
+        ),
+        "timeout" => matches!(flag, "-s" | "--signal" | "-k" | "--kill-after"),
+        "chrt" => matches!(
+            flag,
+            "-T" | "--sched-runtime" | "-P" | "--sched-period" | "-D" | "--sched-deadline"
+        ),
+        "setsid" | "winpty" | "taskset" => false,
+        "env" => flag == "-P" || WITH_VALUE.contains(&flag),
+        _ => WITH_VALUE.contains(&flag),
+    }
+}
+
+/// The words a wrapper reads after its options and before the program: the duration of `timeout 5 cmd`, the priority of
+/// `chrt 10 cmd` and the mask of `taskset 0x3 cmd`.
+fn positionals(wrapper: &str) -> usize {
+    usize::from(matches!(wrapper, "timeout" | "chrt" | "taskset"))
+}
 
 /// The words `rtk` puts before the real command.
 const RTK_VERBS: &[&str] = &["bypass", "proxy"];
@@ -33,6 +82,75 @@ const SHELLS: &[&str] = &["bash", "sh", "zsh", "dash"];
 pub struct SimpleCommand {
     words: Vec<String>,
     env: Vec<String>,
+    unreadable: Option<Unreadable>,
+}
+
+/// Why the reader could not see what a command runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Unreadable {
+    /// A launcher or `bash -c` nested deeper than [`MAX_DEPTH`].
+    TooDeep,
+    /// `powershell` or `pwsh` with `-EncodedCommand` (`-enc`, `-ec`, `-e`, any prefix), whose script is base64.
+    Encoded,
+}
+
+/// How a shell (`bash`, `sh`, `zsh`, `dash`) is invoked: read from its options as bash reads them. Short options start
+/// with `-` or `+` and cluster (`-lc`, `-ex`, `+x`); each `o` or `O` in a cluster takes the next word (`-o pipefail`,
+/// `+O extglob`); `--rcfile` and `--init-file` take one too; `--` or `-` ends the options. The first word after them is
+/// the command string with `-c`, else the script.
+#[derive(Debug, Default)]
+struct ShellInvocation {
+    command_string: bool,
+    stdin_flag: bool,
+    info: bool,
+    operand: Option<usize>,
+}
+
+impl ShellInvocation {
+    fn read(args: &[String]) -> Self {
+        let mut found = Self::default();
+        let mut at = 0;
+        while let Some(word) = args.get(at) {
+            if word == "--" || word == "-" {
+                at += 1;
+                break;
+            }
+            if let Some(long) = word.strip_prefix("--") {
+                at += if matches!(long, "rcfile" | "init-file") {
+                    2
+                } else {
+                    1
+                };
+                found.info |= matches!(long, "version" | "help");
+                continue;
+            }
+            let minus = word.starts_with('-');
+            let Some(cluster) = word
+                .strip_prefix('-')
+                .or_else(|| word.strip_prefix('+'))
+                .filter(|cluster| !cluster.is_empty())
+            else {
+                break;
+            };
+            let mut values = 0;
+            for option in cluster.chars() {
+                match option {
+                    'c' if minus => found.command_string = true,
+                    's' if minus => found.stdin_flag = true,
+                    'o' | 'O' => values += 1,
+                    _ => {}
+                }
+            }
+            at += 1 + values;
+        }
+        found.operand = (at < args.len()).then_some(at);
+        found
+    }
+
+    /// Whether the shell reads its script from stdin: no `-c`, no `--version` or `--help`, and no script or `-s`.
+    const fn reads_stdin(&self) -> bool {
+        !self.command_string && !self.info && (self.operand.is_none() || self.stdin_flag)
+    }
 }
 
 /// What [`SimpleCommand::changed_env`] lists when `env -i`, `env -` or `env --ignore-environment` clears every variable.
@@ -68,21 +186,36 @@ impl SimpleCommand {
     }
 
     /// Whether the command is a shell that reads its script from stdin: `bash`, `sh`, `zsh` or `dash` with no script and
-    /// no `-c` (options only, or `-s` and the script's arguments), or a bare `cmd`, `powershell` or `pwsh`. What it runs
-    /// comes from a pipe or a here-document, which the reader does not parse as commands.
+    /// no `-c` (options only, valued ones such as `-o pipefail` and `+O extglob` included, or `-s` and the script's
+    /// arguments; `--version` and `--help` read nothing), a bare `cmd`, `powershell` or `pwsh`, `pwsh -Command -` or
+    /// `-File -`, or `Invoke-Expression` (`iex`) with no argument, fed by a pipe. What it runs comes from a pipe or a
+    /// here-document, which the reader does not parse as commands.
     #[must_use]
     pub fn reads_stdin(&self) -> bool {
         let name = self.program_name();
-        let mut options = self.args().iter().take_while(|word| word.starts_with('-'));
+        let args = self.args();
         if SHELLS.contains(&name.as_str()) {
-            return self.args().iter().all(|word| word.starts_with('-'))
-                || options.any(|word| word == "-s");
+            return ShellInvocation::read(args).reads_stdin();
         }
-        matches!(name.as_str(), "cmd" | "powershell" | "pwsh")
-            && self
-                .args()
+        match name.as_str() {
+            "cmd" => args
                 .iter()
-                .all(|word| word.starts_with('-') || is_cmd_switch(word))
+                .all(|word| word.starts_with('-') || is_cmd_switch(word)),
+            "powershell" | "pwsh" => {
+                args.iter().all(|word| word.starts_with('-')) || powershell_command(args) == ["-"]
+            }
+            "invoke-expression" | "iex" => args
+                .iter()
+                .all(|word| word.eq_ignore_ascii_case("-command")),
+            _ => false,
+        }
+    }
+
+    /// Why the reader could not see what this command runs: a launcher nested too deep or an encoded PowerShell script.
+    /// Such a command has no words.
+    #[must_use]
+    pub const fn unreadable(&self) -> Option<Unreadable> {
+        self.unreadable
     }
 
     /// The words joined by single spaces, slashes forward and a leading `./` dropped from each word, for matching
@@ -149,87 +282,157 @@ fn normalize_word(word: &str) -> String {
 #[must_use]
 pub fn commands(line: &str) -> Vec<SimpleCommand> {
     let mut out = Vec::new();
-    collect(line, &mut out, 0, &[]);
+    collect(line, Escapes::Bash, &mut out, 0, &[]);
     out
 }
 
-fn collect(line: &str, out: &mut Vec<SimpleCommand>, depth: u8, inherited: &[String]) {
-    for written in split(line) {
-        let (mut words, own) = unwrap(&written);
-        if words.is_empty() {
-            if !own.is_empty() {
-                out.push(SimpleCommand { words, env: own });
-            }
-            continue;
-        }
-        let env: Vec<String> = inherited.iter().cloned().chain(own).collect();
-        let stripped = written
-            .get(..written.len() - words.len())
-            .unwrap_or_default();
-        if stripped
-            .iter()
-            .any(|word| is_assignment(word) && word.starts_with("GIT_CONFIG"))
-            && words
-                .first()
-                .is_some_and(|program| base_name(program) == "git")
-        {
-            words.splice(
-                1..1,
-                [String::from("-c"), format!("{GIT_CONFIG_FROM_ENV}=env")],
-            );
-        }
-        let name = words
-            .first()
-            .map_or_else(String::new, |program| base_name(program));
-        if let Some(script) = launched(&name, &words) {
-            if depth < 4 {
-                collect(&script, out, depth + 1, &env);
-            }
-            continue;
-        }
-        if SHELLS.contains(&name.as_str()) {
-            if let Some(index) = words.iter().position(|word| word == "-c") {
-                if depth < 4
-                    && let Some(script) = words.get(index + 1)
-                {
-                    collect(script, out, depth + 1, &env);
-                }
-                continue;
-            }
-            let script: Vec<String> = words
-                .iter()
-                .skip(1)
-                .skip_while(|word| word.starts_with('-'))
-                .cloned()
-                .collect();
-            let reads_stdin = words
-                .iter()
-                .skip(1)
-                .take_while(|word| word.starts_with('-'))
-                .any(|word| word == "-s");
-            if !script.is_empty() && !reads_stdin {
-                out.push(SimpleCommand { words: script, env });
-                continue;
-            }
-        }
-        out.push(SimpleCommand { words, env });
+/// Every simple command in a PowerShell line, read as [`commands`] reads Bash but with backslashes kept as written, since
+/// PowerShell does not escape with them (`C:\Users\me\headwork.exe`).
+#[must_use]
+pub fn powershell_commands(line: &str) -> Vec<SimpleCommand> {
+    let mut out = Vec::new();
+    collect(line, Escapes::Literal, &mut out, 0, &[]);
+    out
+}
+
+/// Whether a backslash escapes the next character (Bash) or is an ordinary one (cmd, PowerShell).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Escapes {
+    Bash,
+    Literal,
+}
+
+/// What a launcher runs: one command-line word to read again, or several words to read as they are.
+#[derive(Debug)]
+enum Launched {
+    Line(String),
+    Words(Vec<String>),
+}
+
+fn collect(
+    line: &str,
+    escapes: Escapes,
+    out: &mut Vec<SimpleCommand>,
+    depth: u8,
+    inherited: &[String],
+) {
+    for written in split(line, escapes) {
+        collect_words(&written, out, depth, inherited);
     }
 }
 
-/// The command line a launcher runs, its words joined by spaces to be read again: `cmd /c ...` (switches such as `/c`,
-/// `//c`, `/s`, `/v:on` skipped), `powershell` or `pwsh` (options skipped up to `-Command`, `-c` or `-File`), PowerShell's
-/// `Start-Process` (`saps`, `start`: the file and `-ArgumentList`, other parameters skipped) and `Invoke-Expression`
-/// (`iex`). `None` for another program or a launcher with nothing to run.
-fn launched(name: &str, words: &[String]) -> Option<String> {
+fn collect_words(
+    written: &[String],
+    out: &mut Vec<SimpleCommand>,
+    depth: u8,
+    inherited: &[String],
+) {
+    let (mut words, own) = unwrap(written);
+    if words.is_empty() {
+        if !own.is_empty() {
+            out.push(SimpleCommand {
+                words,
+                env: own,
+                unreadable: None,
+            });
+        }
+        return;
+    }
+    let env: Vec<String> = inherited.iter().cloned().chain(own).collect();
+    let stripped = written
+        .get(..written.len() - words.len())
+        .unwrap_or_default();
+    if stripped
+        .iter()
+        .any(|word| is_assignment(word) && word.starts_with("GIT_CONFIG"))
+        && words
+            .first()
+            .is_some_and(|program| base_name(program) == "git")
+    {
+        words.splice(
+            1..1,
+            [String::from("-c"), format!("{GIT_CONFIG_FROM_ENV}=env")],
+        );
+    }
+    let name = words
+        .first()
+        .map_or_else(String::new, |program| base_name(program));
+    let args = words.get(1..).unwrap_or_default();
+    let unreadable = |reason: Unreadable, env: Vec<String>| SimpleCommand {
+        words: Vec::new(),
+        env,
+        unreadable: Some(reason),
+    };
+    if matches!(name.as_str(), "powershell" | "pwsh") && powershell_encoded(args) {
+        out.push(unreadable(Unreadable::Encoded, env));
+        return;
+    }
+    if let Some(launched) = launched(&name, &words) {
+        if depth >= MAX_DEPTH {
+            out.push(unreadable(Unreadable::TooDeep, env));
+            return;
+        }
+        match launched {
+            Launched::Line(text) => collect(&text, Escapes::Literal, out, depth + 1, &env),
+            Launched::Words(inner) => collect_words(&inner, out, depth + 1, &env),
+        }
+        return;
+    }
+    if SHELLS.contains(&name.as_str()) {
+        let shell = ShellInvocation::read(args);
+        let operand = shell.operand.and_then(|at| args.get(at..));
+        if shell.command_string {
+            if let Some(script) = operand.and_then(<[String]>::first) {
+                if depth >= MAX_DEPTH {
+                    out.push(unreadable(Unreadable::TooDeep, env));
+                } else {
+                    collect(script, Escapes::Bash, out, depth + 1, &env);
+                }
+            }
+            return;
+        }
+        if let Some(script) = operand
+            && !shell.stdin_flag
+        {
+            out.push(SimpleCommand {
+                words: script.to_vec(),
+                env,
+                unreadable: None,
+            });
+            return;
+        }
+    }
+    out.push(SimpleCommand {
+        words,
+        env,
+        unreadable: None,
+    });
+}
+
+/// What a launcher runs: `cmd /c ...` (switches such as `/c`, `//c`, `/s`, `/v:on` skipped, `^` carets dropped),
+/// `powershell` or `pwsh` (options skipped up to `-Command`, `-c` or `-File`), PowerShell's `Start-Process` (`saps`,
+/// `start`: the file and `-ArgumentList`, other parameters skipped) and `Invoke-Expression` (`iex`). One word is a command
+/// line to read again ([`Launched::Line`]), several are read as they are, and `Start-Process` gives its program and its
+/// arguments split. `None` for another program, a launcher with nothing to run, or `pwsh -Command -`, which reads stdin.
+fn launched(name: &str, words: &[String]) -> Option<Launched> {
     let args = words.get(1..).unwrap_or_default();
     let rest: Vec<String> = match name {
         "cmd" => args
             .iter()
             .skip_while(|word| is_cmd_switch(word))
-            .cloned()
+            .map(|word| word.replace('^', ""))
             .collect(),
-        "powershell" | "pwsh" => powershell_command(args).to_vec(),
-        "start-process" | "saps" | "start" => start_process(args),
+        "powershell" | "pwsh" => {
+            let rest = powershell_command(args);
+            if rest == ["-"] {
+                return None;
+            }
+            rest.to_vec()
+        }
+        "start-process" | "saps" | "start" => {
+            let rest = start_process(args);
+            return (!rest.is_empty()).then_some(Launched::Words(rest));
+        }
         "invoke-expression" | "iex" => args
             .iter()
             .filter(|word| !word.eq_ignore_ascii_case("-command"))
@@ -237,7 +440,32 @@ fn launched(name: &str, words: &[String]) -> Option<String> {
             .collect(),
         _ => return None,
     };
-    (!rest.is_empty()).then(|| rest.join(" "))
+    match <[String; 1]>::try_from(rest) {
+        Ok([line]) => Some(Launched::Line(line)),
+        Err(rest) => (!rest.is_empty()).then_some(Launched::Words(rest)),
+    }
+}
+
+/// Whether a `powershell` or `pwsh` call passes `-EncodedCommand` (any prefix of it, such as `-enc` or `-e`, or `-ec`)
+/// among its options before `-Command` or `-File`.
+fn powershell_encoded(args: &[String]) -> bool {
+    for word in args {
+        let lower = word.to_lowercase();
+        let Some(option) = lower.strip_prefix('-') else {
+            return false;
+        };
+        let option = option.split(':').next().unwrap_or_default();
+        if option.is_empty() {
+            return false;
+        }
+        if "encodedcommand".starts_with(option) || option == "ec" {
+            return true;
+        }
+        if "command".starts_with(option) || option == "file" || option == "f" {
+            return false;
+        }
+    }
+    false
 }
 
 /// Whether a word is a `cmd` switch: one or two slashes, a letter, and nothing more or a `:` and its value.
@@ -300,8 +528,17 @@ fn powershell_command(args: &[String]) -> &[String] {
 
 /// The program and arguments a `Start-Process` call starts: its positional words, `-FilePath` and `-ArgumentList`
 /// (commas of an argument array read as blanks); its switches and other parameters with their values are skipped, and so
-/// are `cmd start` switches (`/b`, `/wait`, `/d <folder>`).
+/// are `cmd start` switches (`/b`, `/wait`, `/d <folder>`). The program stays one word, backslashes and all; the other
+/// words are split at blanks, quotes kept together and backslashes kept.
 fn start_process(args: &[String]) -> Vec<String> {
+    let mut kept = start_process_words(args).into_iter();
+    kept.next()
+        .into_iter()
+        .chain(kept.flat_map(|word| split(&word, Escapes::Literal).into_iter().flatten()))
+        .collect()
+}
+
+fn start_process_words(args: &[String]) -> Vec<String> {
     const SWITCHES: &[&str] = &[
         "wait",
         "nonewwindow",
@@ -354,10 +591,11 @@ fn unwrap(words: &[String]) -> (Vec<String>, Vec<String>) {
             rest.pop_front();
             continue;
         }
-        if !WRAPPERS.contains(&first.to_lowercase().as_str()) {
+        let wrapper = first.to_lowercase();
+        if !WRAPPERS.contains(&wrapper.as_str()) {
             break;
         }
-        let sets_env = base_name(&first) == "env";
+        let sets_env = wrapper == "env";
         rest.pop_front();
         if first == "rtk"
             && rest
@@ -367,7 +605,7 @@ fn unwrap(words: &[String]) -> (Vec<String>, Vec<String>) {
             rest.pop_front();
         }
         while let Some(flag) = rest.front().cloned() {
-            if WITH_VALUE.contains(&flag.as_str()) {
+            if takes_value(&wrapper, &flag) {
                 rest.pop_front();
                 let value = rest.pop_front();
                 if sets_env && matches!(flag.as_str(), "-u" | "--unset") {
@@ -384,6 +622,9 @@ fn unwrap(words: &[String]) -> (Vec<String>, Vec<String>) {
             } else {
                 break;
             }
+        }
+        for _ in 0..positionals(&wrapper) {
+            rest.pop_front();
         }
     }
     (rest.into(), env)
@@ -425,7 +666,7 @@ fn env_option(flag: &str, rest: &mut VecDeque<String>, env: &mut Vec<String>) {
             env.push(ALL_VARIABLES.to_owned());
             continue;
         }
-        if !matches!(option, 'u' | 'S' | 'C' | 'a') {
+        if !matches!(option, 'u' | 'S' | 'C' | 'a' | 'P') {
             continue;
         }
         let attached = cluster
@@ -445,7 +686,7 @@ fn env_option(flag: &str, rest: &mut VecDeque<String>, env: &mut Vec<String>) {
 /// Puts the words of an `env -S` string back in front of `rest` and records [`ALL_VARIABLES`].
 fn split_string(string: &str, rest: &mut VecDeque<String>, env: &mut Vec<String>) {
     env.push(ALL_VARIABLES.to_owned());
-    for word in split(string).into_iter().flatten().rev() {
+    for word in split(string, Escapes::Bash).into_iter().flatten().rev() {
         rest.push_front(word);
     }
 }
@@ -537,7 +778,7 @@ impl Builder {
 }
 
 /// Splits a line into simple commands, each a list of words.
-fn split(line: &str) -> Vec<Vec<String>> {
+fn split(line: &str, escapes: Escapes) -> Vec<Vec<String>> {
     let mut out = Builder::default();
     let mut quote = Quote::None;
     let mut heredocs: Vec<Heredoc> = Vec::new();
@@ -553,7 +794,7 @@ fn split(line: &str) -> Vec<Vec<String>> {
             }
             Quote::Double => match c {
                 '"' => quote = Quote::None,
-                '\\' => match chars.peek() {
+                '\\' if escapes == Escapes::Bash => match chars.peek() {
                     Some(&next @ ('"' | '\\' | '$' | '`')) => {
                         out.push(next);
                         chars.next();
@@ -571,7 +812,7 @@ fn split(line: &str) -> Vec<Vec<String>> {
                     quote = Quote::Double;
                     out.in_word = true;
                 }
-                '\\' => {
+                '\\' if escapes == Escapes::Bash => {
                     if let Some(next) = chars.next()
                         && next != '\n'
                     {
@@ -612,7 +853,7 @@ fn split(line: &str) -> Vec<Vec<String>> {
                             inside.chars().for_each(|inner| out.push(inner));
                             out.push('}');
                             if !is_plain_name(&inside) {
-                                out.nested.extend(split(&inside));
+                                out.nested.extend(split(&inside, escapes));
                             }
                         }
                         Braced::Unclosed => {
@@ -621,7 +862,7 @@ fn split(line: &str) -> Vec<Vec<String>> {
                                 .filter(|c| !matches!(c, '\'' | '"'))
                                 .collect();
                             out.end_command();
-                            out.nested.extend(split(&rest));
+                            out.nested.extend(split(&rest, escapes));
                         }
                     }
                 }
