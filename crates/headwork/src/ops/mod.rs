@@ -46,6 +46,7 @@ pub mod recap;
 pub mod refine;
 pub mod refusal;
 pub mod relay;
+pub mod release_notes;
 pub mod reload;
 pub mod restart;
 pub mod resume;

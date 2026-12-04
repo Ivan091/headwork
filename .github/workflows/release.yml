@@ -46,6 +46,24 @@ jobs:
         run: |
           "${{ matrix.binary }}" --version
           "${{ matrix.binary }}" --version | grep -F "headwork $HEADWORK_VERSION ($HEADWORK_COMMIT, schema "
+      - name: release notes
+        if: matrix.os == 'windows-latest'
+        shell: bash
+        run: |
+          previous=$(git tag --list 'v0.1.*' --sort=-v:refname | grep -vx "v0.1.${{ github.run_number }}" | head -1 || true)
+          mkdir -p notes
+          if [[ -n "$previous" ]]; then
+            "${{ matrix.binary }}" release-notes "$previous" --to "$HEADWORK_COMMIT" --no-store \
+              > notes/release-notes.md || : > notes/release-notes.md
+          else
+            : > notes/release-notes.md
+          fi
+      - uses: actions/upload-artifact@v7
+        if: matrix.os == 'windows-latest'
+        with:
+          name: release-notes
+          path: notes/release-notes.md
+          if-no-files-found: error
       - name: stage
         shell: bash
         run: mkdir -p dist && cp "${{ matrix.binary }}" "dist/${{ matrix.asset }}"
@@ -68,17 +86,29 @@ jobs:
       - uses: actions/download-artifact@v8
         with:
           path: dist
+          pattern: headwork-*
           merge-multiple: true
+      - uses: actions/download-artifact@v8
+        with:
+          path: notes
+          name: release-notes
       - name: checksums
         working-directory: dist
         run: sha256sum headwork-* > SHA256SUMS && cat SHA256SUMS
       - name: release
+        id: release
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: v0.1.${{ github.run_number }}
         run: |
           expected=$(ls dist | wc -l)
           repo="${{ github.repository }}"
+          if [[ -s notes/release-notes.md ]]; then
+            notes_args=(--notes-file notes/release-notes.md)
+            echo "generated=true" >> "$GITHUB_OUTPUT"
+          else
+            notes_args=(--generate-notes)
+          fi
           for attempt in 1 2 3; do
             if gh release view "$TAG" --repo "$repo" >/dev/null 2>&1; then
               gh release upload "$TAG" dist/* --repo "$repo" --clobber || true
@@ -87,7 +117,7 @@ jobs:
                 --repo "$repo" \
                 --target "${{ github.sha }}" \
                 --title "headwork $TAG" \
-                --generate-notes || true
+                "${notes_args[@]}" || true
             fi
             have=$(gh release view "$TAG" --repo "$repo" --json assets --jq '.assets | length' 2>/dev/null \
               || echo 0)
@@ -98,6 +128,7 @@ jobs:
           done
           exit 1
       - name: migration notes
+        if: steps.release.outputs.generated != 'true'
         continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
