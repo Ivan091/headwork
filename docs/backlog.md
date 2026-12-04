@@ -1254,8 +1254,15 @@ The page is read only and has four doors onto one value, `Store::item_view` (`It
 dependants and children, every linked task, and their pull requests, reviews with finding counts by resolution and their `decided` findings (`reviews[].decided`: finding, resolution, summary, note, citation and `reopen`, `{to}` or `{refused}` from `review_reopen::check`, filled in by `review_reopen::annotate` on all three doors below), asks,
 newest recap per task and last reports.
 
-- `headwork backlog show <id> [--json]`: plain text with the sections Fields, Dependencies, Children, Tasks, Pull requests,
-  Reviews, Asks, Recaps and Reports (an empty one prints `none`), or the `ItemView` JSON; an unknown id is an error.
+- `headwork backlog show <id> [--json]`: plain text that follows the dashboard's ticket panel, or the `ItemView` JSON; an
+  unknown id is an error. The first line is `#id title` (the text when there is no title). Fields always prints; Description
+  (only when the text says more than the title), Dependencies, Children, Tasks, Pull requests, Activity, Reports, Replaced
+  outputs and Children's outputs print only when they have lines, so an empty section leaves no heading and no `none`.
+  Activity merges asks (placed at the answer time), reviews (at the finish time), recaps and reports into one list, newest
+  first; a recap and the first unused report of the same task within 600 seconds are one entry, as `entriesOf` in
+  `dash/ticket.js` merges them (recap bodies are cut to 10 lines). Reports are the current outputs without the `decision` and
+  `review_summary` kinds, each with a `view:` URL on `[dash] port` (the `/view` route for text, `/file` for a preview or
+  render). The page ends with `panel: http://127.0.0.1:<port>/#item=<id>`.
 - The MCP tool `item_show {id}`: read only, any item of any project, for the orchestrator and every worker; it returns the
   JSON.
 - The dashboard route `GET /api/items/<id>`: the same JSON, 404 for an unknown item; `/api/items/<id>/analysis` is unchanged.
@@ -1324,7 +1331,7 @@ outputs that reference the file by path; nothing is copied into a folder headwor
 
 Reading them: `item_output_list {id}` and `headwork backlog output list <id> [--json]` return the current outputs, the
 replaced ones (both newest first) and, for an epic, its children's current outputs. `ItemView` carries the same value as
-`outputs`, so `item_show`, `backlog show` (sections Outputs, Replaced outputs and Children's outputs) and
+`outputs`, so `item_show`, `backlog show` (sections Reports, Replaced outputs and Children's outputs, each only when not empty; `backlog output list` prints `no outputs` when there are none) and
 `GET /api/items/<id>` include them. `GET /api/items/<id>/analysis` serves the current `plan` output stored by the item's
 analyzer with `source: "store"`, and reads that analyzer's plan file only when it stored none (`source: "file"`). Paths are
 stored trimmed, with `~` expanded and forward slashes.
@@ -1348,7 +1355,7 @@ Migration 0042 adds `reviews.summary` (the final text) and `reviews.outcome` (`c
   `review_finish`, a cancel by the close or the user and a failed reviewer all count) and stores a `review_summary` output
   titled `Review <id>: <outcome>` on the reviewed task's item. The outcome is `failed` or `dropped` for those end states;
   for a finished review `fixed` when a finding was fixed (a finding the user kept is fixed by the lead before the review can finish), else `approved`.
-  `headwork backlog show` prints `outcome=` on the review line and the summary under Outputs.
+  `headwork backlog show` prints `outcome=` on the review line in Activity.
 - **Recaps.** `item_show` and `backlog show` list the newest recap of each linked task (a view of `recaps`, no copy).
 
 ### Agents read and write the ticket
