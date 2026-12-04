@@ -15,13 +15,18 @@ is `Log`. The config warning lists the entries that are now redundant, so they c
 `worker-global-skill`, `worker-push-repo`, `worker-read-only`, `stop-plain-question`, `user-only`, `stop-unfinished`.
 These are the rules the user's machine already enforced.
 
+`worker-admin` and `worker-hook-cli` joined them with backlog #458 (M2, the role-forgery hole; the user's decision of
+2026-12-04): `worker-admin` refuses the orchestrator's CLI commands, `headwork mcp` among them, and a line that changes
+`HEADWORK_SESSION`, `HEADWORK_ROLE` or `HEADWORK_HOME` for headwork; `worker-hook-cli` refuses `headwork hook` run from
+a shell (`docs/decisions/2026-12-04-role-from-the-store.md`).
+
 ## Log
 
 | Rule | Note |
 |---|---|
 | `orchestrator-edit`, `orchestrator-git`, `orchestrator-build`, `orchestrator-delivery` | go with the orchestrator-only rules of #223 |
 | `worker-edit-outside`, `worker-default-branch`, `worker-force-push`, `worker-fable`, `subagent-opus`, `worker-long-job` | |
-| `worker-backlog-cli`, `worker-hook-cli`, `worker-dash-write`, `worker-admin` | `worker-admin` must be enforced before #458 (M2) |
+| `worker-backlog-cli`, `worker-dash-write` | |
 | `stop-wait-unwatched`, `reviewer-write`, `explore-write`, `explore-questions-unasked`, `review-unstarted`, `review-unfinished`, `epic-merge-hold`, `merge-ask-unanswered` | |
 | `merge-auto-deletes` | open decision: backlog #243 (level-3 auto-merge guard); level 3 stays `ask` until it is enforced |
 | `ask-push` | open decision: backlog #178 |

@@ -1,0 +1,200 @@
+//! The role of an MCP or CLI caller comes from the store's session row, never from `HEADWORK_ROLE`: a session that sets
+//! the variable to `orchestrator` gains no orchestrator tool and no backlog write, run against the real binary.
+
+#![expect(
+    clippy::unwrap_used,
+    reason = "tests fail loudly on an unexpected error"
+)]
+
+use std::io::{BufRead, BufReader, Write};
+use std::path::Path;
+use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+
+use headwork_core::{Actor, Role};
+use headwork_store::{NewSession, Store};
+use serde_json::{Value, json};
+
+const WORKER_ID: &str = "0b6c1d2e-0000-4000-8000-0000000000a1";
+const ORCHESTRATOR_ID: &str = "0b6c1d2e-0000-4000-8000-0000000000a2";
+
+/// Records a session of `role` in the store at `home`, as the launcher does before `claude` starts.
+fn record_session(home: &Path, id: &str, role: Role) {
+    let mut store = Store::open(&home.join("state.db")).unwrap();
+    store
+        .record_session(
+            &NewSession {
+                id: id.to_owned(),
+                task_id: None,
+                role,
+                rc_name: id.to_owned(),
+                host: "fake".to_owned(),
+                host_workspace: None,
+                host_surface: None,
+            },
+            Actor::User,
+        )
+        .unwrap();
+}
+
+fn home_with_config(root: &Path) -> std::path::PathBuf {
+    let home = root.join("home");
+    std::fs::create_dir(&home).unwrap();
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/config.toml");
+    std::fs::write(
+        home.join("config.toml"),
+        std::fs::read_to_string(fixture).unwrap(),
+    )
+    .unwrap();
+    home
+}
+
+fn headwork(home: &Path) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_headwork"));
+    command
+        .env("HEADWORK_HOME", home)
+        .env("HEADWORK_CLAUDE_JSON", home.join(".claude.json"))
+        .env("HEADWORK_CLAUDE_DIR", home.join(".claude"));
+    command
+}
+
+struct Server {
+    child: Child,
+    input: ChildStdin,
+    output: BufReader<ChildStdout>,
+    next_id: u64,
+}
+
+impl Server {
+    fn start(home: &Path, session: &str, claimed_role: &str) -> Self {
+        let mut child = headwork(home)
+            .args(["mcp", "--serve"])
+            .env("HEADWORK_SESSION", session)
+            .env("HEADWORK_ROLE", claimed_role)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut server = Self {
+            input: child.stdin.take().unwrap(),
+            output: BufReader::new(child.stdout.take().unwrap()),
+            child,
+            next_id: 1,
+        };
+        server.request(
+            "initialize",
+            &json!({ "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": { "name": "t", "version": "1" } }),
+        );
+        server
+    }
+
+    fn request(&mut self, method: &str, params: &Value) -> Value {
+        let id = self.next_id;
+        self.next_id += 1;
+        let message = json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params });
+        writeln!(self.input, "{message}").unwrap();
+        self.input.flush().unwrap();
+        loop {
+            let mut line = String::new();
+            assert!(
+                self.output.read_line(&mut line).unwrap() > 0,
+                "the server ended early"
+            );
+            let reply: Value = serde_json::from_str(&line).unwrap();
+            if reply["id"] == id {
+                return reply;
+            }
+        }
+    }
+
+    fn tools(&mut self) -> Vec<String> {
+        let reply = self.request("tools/list", &json!({}));
+        reply["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|tool| tool["name"].as_str().unwrap().to_owned())
+            .collect()
+    }
+
+    fn call(&mut self, name: &str) -> Value {
+        self.request("tools/call", &json!({ "name": name, "arguments": {} }))
+    }
+
+    fn finish(mut self) {
+        drop(self.input);
+        self.child.wait().unwrap();
+    }
+}
+
+fn is_error(reply: &Value) -> bool {
+    reply.get("error").is_some() || reply["result"]["isError"] == true
+}
+
+fn text_of(reply: &Value) -> String {
+    reply["result"]["content"][0]["text"]
+        .as_str()
+        .map_or_else(|| reply.to_string(), str::to_owned)
+}
+
+#[test]
+fn a_worker_session_claiming_the_orchestrator_role_gets_the_workers_tools_only() {
+    let root = tempfile::tempdir().unwrap();
+    let home = home_with_config(root.path());
+    record_session(&home, WORKER_ID, Role::Worker);
+    let mut server = Server::start(&home, WORKER_ID, "orchestrator");
+    let tools = server.tools();
+    assert!(tools.contains(&"report".to_owned()), "{tools:?}");
+    for orchestrator_tool in ["spawn", "close", "update", "queue", "backlog_add"] {
+        assert!(
+            !tools.contains(&orchestrator_tool.to_owned()),
+            "{orchestrator_tool} in {tools:?}"
+        );
+    }
+    let reply = server.call("spawn");
+    assert!(is_error(&reply), "{reply}");
+    assert!(
+        text_of(&reply).contains("is a tool of the orchestrator role"),
+        "{reply}"
+    );
+    server.finish();
+}
+
+#[test]
+fn an_unknown_session_claiming_the_orchestrator_role_sees_no_tools() {
+    let root = tempfile::tempdir().unwrap();
+    let home = home_with_config(root.path());
+    let mut server = Server::start(&home, "no-such-session", "orchestrator");
+    assert_eq!(server.tools(), Vec::<String>::new());
+    let reply = server.call("board");
+    assert!(is_error(&reply), "{reply}");
+    server.finish();
+}
+
+#[test]
+fn an_orchestrator_session_keeps_its_tools_whatever_the_environment_claims() {
+    let root = tempfile::tempdir().unwrap();
+    let home = home_with_config(root.path());
+    record_session(&home, ORCHESTRATOR_ID, Role::Orchestrator);
+    let mut server = Server::start(&home, ORCHESTRATOR_ID, "worker");
+    let tools = server.tools();
+    assert!(tools.contains(&"spawn".to_owned()), "{tools:?}");
+    server.finish();
+}
+
+#[test]
+fn the_backlog_cli_refuses_an_unknown_session_claiming_the_orchestrator_role() {
+    let root = tempfile::tempdir().unwrap();
+    let home = home_with_config(root.path());
+    let output = headwork(&home)
+        .args(["backlog", "add", "me-sim", "x"])
+        .env("HEADWORK_SESSION", "no-such-session")
+        .env("HEADWORK_ROLE", "orchestrator")
+        .output()
+        .unwrap();
+    assert!(!output.status.success(), "the write is refused");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("names a session headwork does not know"),
+        "{stderr}"
+    );
+}

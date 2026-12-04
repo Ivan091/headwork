@@ -467,8 +467,8 @@ fn a_worker_cannot_reopen_and_json_lists_the_route() {
     let refused = Command::new(env!("CARGO_BIN_EXE_headwork"))
         .args(["review", "reopen", &id])
         .env("HEADWORK_HOME", w.home.path())
-        .env("HEADWORK_ROLE", "worker")
-        .env_remove("HEADWORK_SESSION")
+        .env("HEADWORK_ROLE", "orchestrator")
+        .env("HEADWORK_SESSION", "no-such-session")
         .output()
         .unwrap();
     assert!(!refused.status.success(), "{}", stdout(&refused));

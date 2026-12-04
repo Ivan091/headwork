@@ -2064,7 +2064,7 @@ fn night_command(
 ) -> Result<ExitCode> {
     use headwork::ops::night;
     let status = match mode.and_then(headwork_core::night::NightSwitch::parse) {
-        Some(mode) => night::set(store, ctx.config, Identity::from_env().actor(), mode)?,
+        Some(mode) => night::set(store, ctx.config, Identity::resolve(store)?.actor(), mode)?,
         None => night::status(store, ctx.config)?,
     };
     if json {
@@ -2500,11 +2500,11 @@ fn backlog_command(
                 action: OutputAction::List { .. }
             }
     ) {
-        let identity = Identity::from_env();
+        let identity = Identity::resolve(store)?;
         if identity.session.is_some() && identity.role.is_none() {
             bail!(
-                "this session is managed by headwork (HEADWORK_SESSION is set) but HEADWORK_ROLE is missing or unknown, so \
-                 who acts cannot be told: the backlog is changed only by a known role; `headwork backlog list` still works"
+                "HEADWORK_SESSION names a session headwork does not know, so who acts cannot be told: the backlog is \
+                 changed only by a known session or the user; `headwork backlog list` still works"
             );
         }
     }
@@ -2560,7 +2560,7 @@ fn backlog_command(
             backlog_refine_command(store, ctx, apply, json, out)?;
         }
         BacklogAction::Retry { id, json } => {
-            let actor = Identity::from_env().actor();
+            let actor = Identity::resolve(store)?.actor();
             let retried = ctx.with_actor(actor, |env| {
                 headwork::ops::resume_backlog::retry(store, env, &Gh::default(), id)
             })?;
@@ -2571,7 +2571,7 @@ fn backlog_command(
             }
         }
         BacklogAction::Analyze { ids, note, json } => {
-            let actor = Identity::from_env().actor();
+            let actor = Identity::resolve(store)?.actor();
             let results = ctx.with_actor(actor, |env| {
                 list::analyze(store, env, &Gh::default(), &ids, note.as_deref())
             })?;
@@ -2618,7 +2618,7 @@ fn backlog_output_command(
             }
         }
         OutputAction::Backfill { apply, json } => {
-            let actor = Identity::from_env().actor();
+            let actor = Identity::resolve(store)?.actor();
             let report = ctx.with_actor(actor, |env| outputs::backfill(store, env, apply))?;
             if json {
                 json_out(out, &report)?;
@@ -2650,7 +2650,7 @@ fn backlog_output_command(
                 .map(serde_json::from_str)
                 .transpose()
                 .context("`--meta` is not JSON")?;
-            let actor = Identity::from_env().actor();
+            let actor = Identity::resolve(store)?.actor();
             let added = ctx.with_actor(actor, |env| {
                 outputs::add(
                     store,
@@ -2693,7 +2693,7 @@ fn backlog_refine_command(
     json: bool,
     out: &mut impl Write,
 ) -> Result<()> {
-    let actor = Identity::from_env().actor();
+    let actor = Identity::resolve(store)?.actor();
     let refined = ctx.with_actor(actor, |env| {
         headwork::ops::refine::run(store, env, &Gh::default(), apply)
     })?;
@@ -2737,7 +2737,7 @@ fn backlog_change_command(
     out: &mut impl Write,
 ) -> Result<()> {
     use headwork::ops::backlog::{self as list, AddRequest};
-    let actor = Identity::from_env().actor();
+    let actor = Identity::resolve(store)?.actor();
     let act = |act: &mut dyn FnMut(&Env<'_>) -> Result<list::Change>| ctx.with_actor(actor, act);
     let (done, json) = match action {
         BacklogAction::Add {
@@ -2879,7 +2879,7 @@ fn backlog_order_command(
     out: &mut impl Write,
 ) -> Result<()> {
     use headwork::ops::backlog as list;
-    let actor = Identity::from_env().actor();
+    let actor = Identity::resolve(store)?.actor();
     let act = |act: &mut dyn FnMut(&Env<'_>) -> Result<list::Change>| ctx.with_actor(actor, act);
     let (done, json) = match action {
         BacklogAction::Depend { id, on, json } => {
@@ -2994,7 +2994,7 @@ fn close_command(
     let task = store
         .find_task(name)?
         .with_context(|| format!("no task named `{name}`"))?;
-    let identity = Identity::from_env();
+    let identity = Identity::resolve(store)?;
     let actor = identity.actor();
     let own_task = match identity.session.as_deref() {
         Some(own) => store.session_of(task.id)?.is_some_and(|s| s.id == own),
@@ -3055,7 +3055,7 @@ fn answer_command(
     json: bool,
     out: &mut impl Write,
 ) -> Result<ExitCode> {
-    let actor = Identity::from_env().actor();
+    let actor = Identity::resolve(store)?.actor();
     let report = ctx.with_actor(actor, |env| {
         let report = answer(store, env, ask, choice)?;
         pump(store, env, &Gh::default())?;
@@ -3085,7 +3085,7 @@ fn reopen_command(
     json: bool,
     out: &mut impl Write,
 ) -> Result<ExitCode> {
-    let actor = Identity::from_env().actor();
+    let actor = Identity::resolve(store)?.actor();
     let reopened = ctx.with_actor(actor, |env| {
         headwork::ops::review_reopen::reopen(store, env, findings, note)
     })?;
@@ -3228,7 +3228,7 @@ fn mcp_command() -> Result<ExitCode> {
         .context("recording the configured projects")?;
     let exe = std::env::current_exe().context("finding the headwork program")?;
     let git = Gh::default();
-    let identity = Identity::from_env();
+    let identity = Identity::resolve(&store)?;
     serve_lines(io::stdin().lock(), io::stdout().lock(), |message| {
         if let Ok(fresh) = home.load_config()
             && fresh != config
@@ -3356,7 +3356,7 @@ fn install_command(dir: &str, json: bool, out: &mut impl Write) -> Result<ExitCo
         &home
             .expand(dir)
             .join(headwork::ops::install::program_name()),
-        Identity::from_env().actor(),
+        actor_at(&home)?,
     );
     let (sessions, backup) = if home.root().join("state.db").exists() {
         let store = home.open_store()?;
@@ -3718,7 +3718,7 @@ fn config_command(action: ConfigAction, out: &mut impl Write) -> Result<ExitCode
     use headwork::ops::config_sync::{self as sync, AdoptOptions, Logging, SyncOptions};
     let home = Home::locate()?;
     let platform = Platform::current();
-    let actor = Identity::from_env().actor();
+    let actor = actor_at(&home)?;
     let exit = |ok: bool| {
         if ok {
             ExitCode::SUCCESS
@@ -3966,7 +3966,7 @@ fn clean_command(
     json: bool,
     out: &mut impl Write,
 ) -> Result<ExitCode> {
-    let actor = Identity::from_env().actor();
+    let actor = Identity::resolve(store)?.actor();
     let report = ctx.with_actor(actor, |env| clean(store, env, options))?;
     if json {
         json_out(out, &report)?;
@@ -3987,7 +3987,7 @@ fn reap_command(
     json: bool,
     out: &mut impl Write,
 ) -> Result<ExitCode> {
-    let actor = Identity::from_env().actor();
+    let actor = Identity::resolve(store)?.actor();
     let report = ctx.with_actor(actor, |env| reap_processes(store, env, options))?;
     if json {
         json_out(out, &report)?;
@@ -4076,6 +4076,21 @@ fn usage_command(
     Ok(ExitCode::SUCCESS)
 }
 
+/// Who acts for a command that opens no store of its own: the role of the named session when `state.db` exists, read
+/// without creating it; with no store, a named session acts as a worker and no session as the user.
+fn actor_at(home: &Home) -> Result<Actor> {
+    if home.store_path().exists() {
+        return Ok(Identity::resolve(&home.open_store()?)?.actor());
+    }
+    Ok(Identity {
+        session: std::env::var(headwork_adapters::runtime::ENV_SESSION)
+            .ok()
+            .filter(|id| !id.is_empty()),
+        role: None,
+    }
+    .actor())
+}
+
 fn orchestrator_command(home: &Home, start: &OrchestratorStart) -> Result<ExitCode> {
     let code = launch_orchestrator(home, start)?;
     let code = code.and_then(|code| u8::try_from(code).ok()).unwrap_or(1);
@@ -4094,11 +4109,12 @@ impl Notes {
         let home = Home::locate()?;
         let config = home.load_config()?;
         let store = home.open_store()?;
+        let actor = Identity::resolve(&store)?.actor();
         Ok(Self {
             home,
             config,
             store,
-            actor: Identity::from_env().actor(),
+            actor,
         })
     }
 }

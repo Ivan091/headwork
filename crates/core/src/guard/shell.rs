@@ -2,7 +2,8 @@
 //!
 //! The parser splits a command line into simple commands at `;`, `&`, `|`, newlines, parentheses and backticks outside
 //! quotes, and each simple command into words with quotes and backslashes removed. It strips leading assignments and
-//! wrappers such as `env`, `sudo` and `rtk`, and descends into `bash -c "<script>"`. Redirections (`2>&1`, `>> log`,
+//! wrappers such as `env`, `sudo` and `rtk`, keeping the names of the variables they set or remove
+//! ([`SimpleCommand::changed_env`]), and descends into `bash -c "<script>"`. Redirections (`2>&1`, `>> log`,
 //! `&> /dev/null`, `< input`) are dropped with their targets, so they never read as arguments, and the `&` of `2>&1`
 //! does not end a command. Here-document bodies are data, not commands, and are skipped up to their terminator. It is a pattern matcher for
 //! hooks, not a shell: anything it cannot see stays allowed.
@@ -26,7 +27,11 @@ const SHELLS: &[&str] = &["bash", "sh", "zsh", "dash"];
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SimpleCommand {
     words: Vec<String>,
+    env: Vec<String>,
 }
+
+/// What [`SimpleCommand::changed_env`] lists when `env -i`, `env -` or `env --ignore-environment` clears every variable.
+pub const ALL_VARIABLES: &str = "*";
 
 impl SimpleCommand {
     /// The program as written, such as `./scripts/ship.sh`.
@@ -45,6 +50,16 @@ impl SimpleCommand {
     #[must_use]
     pub fn args(&self) -> &[String] {
         self.words.get(1..).unwrap_or_default()
+    }
+
+    /// The variables the command line sets or removes for this command, as written: leading `NAME=value` words (also
+    /// after a wrapper, as in `time NAME=value`), `env NAME=value`, `env -u NAME` (`-uNAME`, `--unset NAME`,
+    /// `--unset=NAME`), and those of an enclosing `bash -c`; [`ALL_VARIABLES`] when `env` clears them all. A command of
+    /// assignments alone (`NAME=value;`) has no program and lists them: it changes the variable for the rest of the line,
+    /// and an exported one for every command after it.
+    #[must_use]
+    pub fn changed_env(&self) -> &[String] {
+        &self.env
     }
 
     /// The words joined by single spaces, slashes forward and a leading `./` dropped from each word, for matching
@@ -111,43 +126,44 @@ fn normalize_word(word: &str) -> String {
 #[must_use]
 pub fn commands(line: &str) -> Vec<SimpleCommand> {
     let mut out = Vec::new();
-    collect(line, &mut out, 0);
+    collect(line, &mut out, 0, &[]);
     out
 }
 
-fn collect(line: &str, out: &mut Vec<SimpleCommand>, depth: u8) {
+fn collect(line: &str, out: &mut Vec<SimpleCommand>, depth: u8, inherited: &[String]) {
     for written in split(line) {
-        let mut words = unwrap(&written);
+        let (mut words, own) = unwrap(&written);
         if words.is_empty() {
+            if !own.is_empty() {
+                out.push(SimpleCommand { words, env: own });
+            }
             continue;
         }
+        let env: Vec<String> = inherited.iter().cloned().chain(own).collect();
         let stripped = written
             .get(..written.len() - words.len())
             .unwrap_or_default();
         if stripped
             .iter()
             .any(|word| is_assignment(word) && word.starts_with("GIT_CONFIG"))
-            && (SimpleCommand {
-                words: words.clone(),
-            })
-            .program_name()
-                == "git"
+            && words
+                .first()
+                .is_some_and(|program| base_name(program) == "git")
         {
             words.splice(
                 1..1,
                 [String::from("-c"), format!("{GIT_CONFIG_FROM_ENV}=env")],
             );
         }
-        let name = SimpleCommand {
-            words: words.clone(),
-        }
-        .program_name();
+        let name = words
+            .first()
+            .map_or_else(String::new, |program| base_name(program));
         if SHELLS.contains(&name.as_str()) {
             if let Some(index) = words.iter().position(|word| word == "-c") {
                 if depth < 4
                     && let Some(script) = words.get(index + 1)
                 {
-                    collect(script, out, depth + 1);
+                    collect(script, out, depth + 1, &env);
                 }
                 continue;
             }
@@ -158,11 +174,11 @@ fn collect(line: &str, out: &mut Vec<SimpleCommand>, depth: u8) {
                 .cloned()
                 .collect();
             if !script.is_empty() {
-                out.push(SimpleCommand { words: script });
+                out.push(SimpleCommand { words: script, env });
                 continue;
             }
         }
-        out.push(SimpleCommand { words });
+        out.push(SimpleCommand { words, env });
     }
 }
 
@@ -172,12 +188,18 @@ fn collect(line: &str, out: &mut Vec<SimpleCommand>, depth: u8) {
 /// the way an explicit `-c` is.
 pub const GIT_CONFIG_FROM_ENV: &str = "push.from-environment";
 
-fn unwrap(words: &[String]) -> Vec<String> {
+/// The command's words past its leading assignments and wrappers, and the variables those set or remove.
+fn unwrap(words: &[String]) -> (Vec<String>, Vec<String>) {
+    let mut env = Vec::new();
     let mut rest = words;
     loop {
         match rest.split_first() {
-            Some((first, tail)) if is_assignment(first) => rest = tail,
+            Some((first, tail)) if is_assignment(first) => {
+                env.extend(assigned_name(first));
+                rest = tail;
+            }
             Some((first, tail)) if WRAPPERS.contains(&first.to_lowercase().as_str()) => {
+                let sets_env = base_name(first) == "env";
                 rest = tail;
                 if first == "rtk"
                     && let Some((verb, after)) = rest.split_first()
@@ -187,17 +209,51 @@ fn unwrap(words: &[String]) -> Vec<String> {
                 }
                 while let Some((flag, after)) = rest.split_first() {
                     if WITH_VALUE.contains(&flag.as_str()) {
+                        if sets_env && matches!(flag.as_str(), "-u" | "--unset") {
+                            env.extend(after.first().cloned());
+                        }
                         rest = after.get(1..).unwrap_or_default();
                     } else if flag.starts_with('-') || is_assignment(flag) {
+                        if is_assignment(flag) || sets_env {
+                            env.extend(env_flag(flag));
+                        }
                         rest = after;
                     } else {
                         break;
                     }
                 }
             }
-            _ => return rest.to_vec(),
+            _ => return (rest.to_vec(), env),
         }
     }
+}
+
+/// The variable an `env` option word sets, removes or clears: `NAME=value`, `-uNAME`, `--unset=NAME`, or
+/// [`ALL_VARIABLES`] for `-i`, `-`, `--ignore-environment` and a short cluster holding `i` (`-iv`).
+fn env_flag(flag: &str) -> Option<String> {
+    if let Some(name) = assigned_name(flag) {
+        return Some(name);
+    }
+    if let Some(name) = flag.strip_prefix("--unset=") {
+        return Some(name.to_owned());
+    }
+    if flag == "-" || flag == "--ignore-environment" {
+        return Some(ALL_VARIABLES.to_owned());
+    }
+    let cluster = flag
+        .strip_prefix('-')
+        .filter(|rest| !rest.starts_with('-'))?;
+    if let Some(name) = cluster.strip_prefix('u').filter(|name| !name.is_empty()) {
+        return Some(name.to_owned());
+    }
+    cluster.contains('i').then(|| ALL_VARIABLES.to_owned())
+}
+
+/// The name of a `NAME=value` word.
+fn assigned_name(word: &str) -> Option<String> {
+    is_assignment(word)
+        .then(|| word.split_once('=').map(|(name, _)| name.to_owned()))
+        .flatten()
 }
 
 fn is_assignment(word: &str) -> bool {

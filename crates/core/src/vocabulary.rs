@@ -748,7 +748,9 @@ impl RuleId {
             | Self::WorkerReadOnly
             | Self::StopPlainQuestion
             | Self::UserOnly
-            | Self::StopUnfinished => RuleMode::Enforce,
+            | Self::StopUnfinished
+            | Self::WorkerAdmin
+            | Self::WorkerHookCli => RuleMode::Enforce,
             Self::OrchestratorEdit
             | Self::OrchestratorGit
             | Self::OrchestratorBuild
@@ -761,9 +763,7 @@ impl RuleId {
             | Self::WorkerLongJob
             | Self::HeavyUngated
             | Self::WorkerBacklogCli
-            | Self::WorkerHookCli
             | Self::WorkerDashWrite
-            | Self::WorkerAdmin
             | Self::WorkerGitOutside
             | Self::AskPush
             | Self::StopWaitUnwatched

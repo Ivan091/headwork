@@ -1,9 +1,10 @@
 //! The MCP server (design section 3.3): JSON-RPC over stdio, newline-delimited, offering the orchestrator's or a worker's tools
 //! by the identity the launcher put in the environment.
 //!
-//! The role is read once and checked again on every call. A session without an identity is unmanaged: it sees no
-//! tools and every call is refused. A worker's tools also need the session row of a task, so a forged role alone gets
-//! nothing.
+//! The role is read once and checked again on every call. It comes from the store's row of the session that
+//! `HEADWORK_SESSION` names, never from `HEADWORK_ROLE` ([`Identity::resolve`]), so `HEADWORK_ROLE=orchestrator headwork mcp`
+//! in a worker's shell still gets the worker's tools. A session without an identity is unmanaged: it sees no tools and
+//! every call is refused. A worker's tools also need the session row of a task.
 
 use std::io::{BufRead, Write};
 
@@ -36,33 +37,59 @@ pub const PROTOCOL_VERSION: &str = "2025-06-18";
 /// The statuses a `report` may carry.
 pub const STATUSES: [&str; 4] = ["progress", "review", "blocked", "done"];
 
-/// Who is calling: the environment the launcher set.
+/// Who is calling: the session the launcher named, with the role the store records for it.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Identity {
     /// The Claude session id.
     pub session: Option<String>,
-    /// The role it claims.
+    /// The session's role as the store records it.
     pub role: Option<Role>,
 }
 
 impl Identity {
-    /// Reads `HEADWORK_SESSION` and `HEADWORK_ROLE`; a missing or unknown role leaves the session unmanaged.
-    #[must_use]
-    pub fn from_env() -> Self {
-        let session = std::env::var(headwork_adapters::runtime::ENV_SESSION).ok();
-        let role = std::env::var(headwork_adapters::runtime::ENV_ROLE)
-            .ok()
-            .and_then(|role| role.parse().ok());
-        Self { session, role }
+    /// The caller named by `HEADWORK_SESSION`, its role read from the store ([`Self::of_session`]).
+    ///
+    /// # Errors
+    ///
+    /// Returns a store read error.
+    pub fn resolve(store: &Store) -> Result<Self, StoreError> {
+        Self::of_session(
+            store,
+            std::env::var(headwork_adapters::runtime::ENV_SESSION).ok(),
+        )
     }
 
-    /// Who acts for this identity in the event log: the orchestrator, a worker, or else the user.
+    /// The caller of a session, its role the one the store records for that session; `HEADWORK_ROLE` is never read.
+    ///
+    /// The launcher sets `HEADWORK_ROLE` next to `HEADWORK_SESSION`, but any shell of a session can change it, so a
+    /// worker could claim the orchestrator's role with an assignment. The session row is written by the launcher before
+    /// `claude` starts, so it is the record of who the session is. A session the store does not know keeps its id and
+    /// gets no role: unmanaged, it sees no tools and the CLI refuses it a backlog write. No session at all is the user.
+    ///
+    /// # Errors
+    ///
+    /// Returns a store read error.
+    pub fn of_session(store: &Store, session: Option<String>) -> Result<Self, StoreError> {
+        let Some(session) = session.filter(|id| !id.is_empty()) else {
+            return Ok(Self::default());
+        };
+        let role = store.hook_session(&session)?.map(|row| row.role);
+        Ok(Self {
+            session: Some(session),
+            role,
+        })
+    }
+
+    /// Who acts for this identity: the orchestrator, a worker, or the user when no session is named.
+    ///
+    /// A session the store does not know acts as a worker, the role with the fewest rights, never as the user: only the
+    /// user's own shell names no session.
     #[must_use]
     pub const fn actor(&self) -> Actor {
-        match self.role {
-            Some(Role::Orchestrator) => Actor::Orchestrator,
-            Some(Role::Worker) => Actor::Worker,
-            None => Actor::User,
+        match (self.role, &self.session) {
+            (Some(Role::Orchestrator), _) => Actor::Orchestrator,
+            (Some(Role::Worker), _) | (None, Some(_)) => Actor::Worker,
+            (None, None) => Actor::User,
         }
     }
 

@@ -751,29 +751,29 @@ fn a_worker_closes_only_itself_and_writes_git_only_in_its_folders() {
         w.pre("Bash", &json!({ "command": command }));
     }
     let rules: Vec<(String, String)> = [
-        "worker-admin",
-        "worker-admin",
-        "worker-git-outside",
-        "worker-git-outside",
+        ("deny", "worker-admin"),
+        ("deny", "worker-admin"),
+        ("would-deny", "worker-git-outside"),
+        ("would-deny", "worker-git-outside"),
     ]
     .iter()
-    .map(|rule| ("would-deny".to_owned(), (*rule).to_owned()))
+    .map(|(kind, rule)| ((*kind).to_owned(), (*rule).to_owned()))
     .collect();
     assert_eq!(w.denies(), rules, "own close and reads pass");
 }
 
 #[test]
-fn a_hook_run_by_hand_from_a_worker_shell_only_logs_in_shadow_mode() {
+fn a_hook_run_by_hand_from_a_worker_shell_is_blocked_by_the_rules_mode_in_code() {
     let forged = "echo '{\"tool_name\":\"AskUserQuestion\"}' | headwork hook post-tool-use";
     let mut w = world("", false);
     w.start();
     w.git = FixedGit::on("sand");
     let reply = w.pre("Bash", &json!({ "command": forged }));
-    assert_eq!(reply, HookReply::default(), "shadow mode only logs");
+    assert_eq!(reply.exit, 2, "worker-hook-cli is enforced by its mode");
     assert_eq!(
         w.denies(),
-        [("would-deny".to_owned(), "worker-hook-cli".to_owned())],
-        "logged as a would-deny"
+        [("deny".to_owned(), "worker-hook-cli".to_owned())],
+        "logged as a deny"
     );
 }
 

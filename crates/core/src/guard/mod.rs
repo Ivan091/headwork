@@ -68,6 +68,21 @@ pub const ADMIN_COMMANDS: &[&str] = &[
     "update",
     "reap",
     "night",
+    "mcp",
+];
+
+/// The variables that tell the headwork CLI and MCP server which session calls and which store it acts on.
+///
+/// A worker's command line never sets or removes them for a headwork command, and never exports or unsets them: the
+/// role comes from the store's row of the named session, so naming another session or another store is the one way left
+/// to act as someone else (`docs/decisions/2026-12-04-role-from-the-store.md`). `HEADWORK_HOME` stays open to
+/// `headwork dash`, whose preview over a scratch home the `worker-dash-write` rule governs.
+pub const IDENTITY_VARIABLES: &[&str] = &["HEADWORK_SESSION", "HEADWORK_ROLE", "HEADWORK_HOME"];
+
+/// Shell builtins that set or remove a variable for the rest of the line, each naming it as an argument (`printf` only
+/// after `-v`).
+const ENV_BUILTINS: &[&str] = &[
+    "export", "unset", "declare", "typeset", "readonly", "local", "read", "let", "printf",
 ];
 
 /// Git subcommands that change a repository, its index or its working tree whatever their arguments.
@@ -341,13 +356,19 @@ fn enforced_first<const N: usize>(
     scope: &Scope,
     denies: [Option<Decision>; N],
 ) -> Option<Decision> {
+    blocking_first(scope, denies.into_iter().flatten())
+}
+
+/// The first of `denies` whose rule blocks, else the first: across the commands of one line too, so a shadow rule's
+/// deny of an earlier command (`cargo check && headwork mcp`) never hides an enforced deny of a later one.
+fn blocking_first(scope: &Scope, denies: impl IntoIterator<Item = Decision>) -> Option<Decision> {
     let blocks = |decision: &Decision| {
         decision
             .verdict()
             .is_some_and(|verdict| scope.enforced.contains(&verdict.rule))
     };
     let mut first = None;
-    for decision in denies.into_iter().flatten() {
+    for decision in denies {
         if blocks(&decision) {
             return Some(decision);
         }
@@ -376,7 +397,7 @@ pub fn check_tool(scope: &Scope, call: &ToolCall<'_>) -> Decision {
         }
         ToolCall::PowerShell { command } => {
             let denied = (role == Role::Worker)
-                .then(|| dash_write::check_powershell(command))
+                .then(|| check_worker_powershell(scope, command))
                 .flatten();
             denied.unwrap_or(Decision::Allow)
         }
@@ -472,6 +493,7 @@ fn check_bash(scope: &Scope, role: Role, line: &str, background: bool) -> Decisi
     let substituted = ["$(", "`", "${", "<("]
         .iter()
         .any(|mark| line.contains(mark));
+    let mut denies = Vec::new();
     if role == Role::Worker
         && let Some(decision) = dash_write::check_token_file(line).or_else(|| {
             commands(line)
@@ -479,7 +501,7 @@ fn check_bash(scope: &Scope, role: Role, line: &str, background: bool) -> Decisi
                 .find_map(|command| dash_write::check_dash_cli(command, line))
         })
     {
-        return decision;
+        denies.push(decision);
     }
     for command in commands(line) {
         match command.program_name().as_str() {
@@ -500,10 +522,10 @@ fn check_bash(scope: &Scope, role: Role, line: &str, background: bool) -> Decisi
             }
         };
         if decision != Decision::Allow {
-            return decision;
+            denies.push(decision);
         }
     }
-    Decision::Allow
+    blocking_first(scope, denies).unwrap_or(Decision::Allow)
 }
 
 /// The folder a `cd` moves to from `cwd`: its first operand, the home folder without one, unknown for `cd -`.
@@ -593,6 +615,9 @@ fn check_worker_command(
     substituted: bool,
 ) -> Decision {
     if let Some(decision) = user_only(scope, command) {
+        return decision;
+    }
+    if let Some(decision) = check_identity_env(command) {
         return decision;
     }
     if let Some(decision) = check_admin(scope, command) {
@@ -770,6 +795,119 @@ fn check_admin(scope: &Scope, command: &SimpleCommand) -> Option<Decision> {
         format!(
             "`headwork {sub}` is the orchestrator's: ask the orchestrator (session `{ORCHESTRATOR_ADDRESS}`) to do it; \
              a worker only closes itself, with `headwork close <its own name>`"
+        ),
+    ))
+}
+
+/// A worker's command that changes which session or store the headwork CLI acts for: a headwork command whose line sets
+/// or removes one of [`IDENTITY_VARIABLES`] (an assignment in front, `env NAME=`, `env -u NAME`, `env -i`), a command of
+/// assignments alone naming one (`HEADWORK_SESSION=x; headwork mcp`, which changes the exported variable), or a builtin
+/// such as `export` or `unset` naming one. Names compare without case, as Windows reads its environment.
+fn check_identity_env(command: &SimpleCommand) -> Option<Decision> {
+    let identity = |name: &str| {
+        IDENTITY_VARIABLES
+            .iter()
+            .find(|known| known.eq_ignore_ascii_case(name))
+            .copied()
+    };
+    let args = headwork_args(command);
+    let dash = args
+        .and_then(|args| args.iter().find(|arg| !arg.starts_with('-')))
+        .is_some_and(|sub| sub == "dash");
+    let changed = if args.is_some() || command.program().is_empty() {
+        command.changed_env().iter().find_map(|name| {
+            if name == shell::ALL_VARIABLES {
+                Some("every variable")
+            } else {
+                identity(name).filter(|known| !(dash && *known == "HEADWORK_HOME"))
+            }
+        })
+    } else if ENV_BUILTINS.contains(&command.program_name().as_str()) {
+        let args = command.args();
+        let named: Vec<&String> = if command.program_name() == "printf" {
+            args.windows(2)
+                .filter(|pair| pair[0] == "-v")
+                .map(|pair| &pair[1])
+                .collect()
+        } else {
+            args.iter().filter(|arg| !arg.starts_with('-')).collect()
+        };
+        named
+            .into_iter()
+            .find_map(|arg| identity(arg.split_once('=').map_or(arg.as_str(), |(name, _)| name)))
+    } else {
+        None
+    }?;
+    Some(Decision::deny(
+        RuleId::WorkerAdmin,
+        format!(
+            "the command changes {changed} for headwork, which names the session and store it acts for: run headwork with \
+             the environment your session was started with; what is the orchestrator's, ask the orchestrator (session \
+             `{ORCHESTRATOR_ADDRESS}`) to do"
+        ),
+    ))
+}
+
+/// A worker's PowerShell line: the dashboard's rule, a write of one of [`IDENTITY_VARIABLES`], and the headwork commands
+/// the Bash reader finds in it, checked as in Bash (identity variables, orchestrator commands, `headwork hook`).
+fn check_worker_powershell(scope: &Scope, line: &str) -> Option<Decision> {
+    let mut denies: Vec<Decision> = dash_write::check_powershell(line)
+        .into_iter()
+        .chain(powershell_identity(line))
+        .collect();
+    for command in commands(line) {
+        denies.extend(check_identity_env(&command));
+        denies.extend(check_admin(scope, &command));
+        denies.extend(hook_cli::hook_command(&command));
+    }
+    blocking_first(scope, denies)
+}
+
+/// A PowerShell line that sets or removes one of [`IDENTITY_VARIABLES`]: `$env:NAME = ...`, `@{NAME = ...}`,
+/// `SetEnvironmentVariable('NAME', ...)`, or an item command (`Remove-Item env:NAME`, `Set-Item`, `rm`, ...) on `env:NAME`.
+/// `HEADWORK_HOME` stays open to a line that runs `headwork dash`, as in Bash.
+fn powershell_identity(line: &str) -> Option<Decision> {
+    const ITEM_COMMANDS: &[&str] = &[
+        "remove-item",
+        "set-item",
+        "new-item",
+        "clear-item",
+        "rename-item",
+        "move-item",
+        "copy-item",
+        "rm ",
+        "ri ",
+        "del ",
+        "erase ",
+        "si ",
+        "ni ",
+    ];
+    let lower = line.to_lowercase();
+    let previews_dash = commands(line).iter().any(|command| {
+        headwork_args(command)
+            .and_then(|args| args.iter().find(|arg| !arg.starts_with('-')))
+            .is_some_and(|sub| sub == "dash")
+    });
+    let named = IDENTITY_VARIABLES
+        .iter()
+        .filter(|name| !(previews_dash && **name == "HEADWORK_HOME"))
+        .find(|name| {
+            let name = name.to_lowercase();
+            lower.match_indices(&name).any(|(at, found)| {
+                let after = lower
+                    .get(at + found.len()..)
+                    .unwrap_or_default()
+                    .trim_start_matches(['\'', '"', ' ', '\t']);
+                (after.starts_with('=') && !after.starts_with("=="))
+                    || (after.starts_with(',') && lower.contains("setenvironmentvariable"))
+            }) || (lower.contains(&format!("env:{name}"))
+                && ITEM_COMMANDS.iter().any(|command| lower.contains(command)))
+        })?;
+    Some(Decision::deny(
+        RuleId::WorkerAdmin,
+        format!(
+            "the command changes {named} for headwork, which names the session and store it acts for: run headwork with \
+             the environment your session was started with"
         ),
     ))
 }

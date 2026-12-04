@@ -2558,9 +2558,18 @@ fn a_worker_or_an_explorer_never_writes_the_backlog_through_the_cli() {
         ),
         ("~/.local/bin/headwork.exe backlog list", None),
         ("headworkw.exe backlog list --json", None),
-        ("env -u HEADWORK_ROLE headwork backlog done 3", denied),
-        ("HEADWORK_ROLE= headwork backlog done 3", denied),
-        ("HEADWORK_ROLE=x headwork backlog cancel 3", denied),
+        (
+            "env -u HEADWORK_ROLE headwork backlog done 3",
+            Some(RuleId::WorkerAdmin),
+        ),
+        (
+            "HEADWORK_ROLE= headwork backlog done 3",
+            Some(RuleId::WorkerAdmin),
+        ),
+        (
+            "HEADWORK_ROLE=x headwork backlog cancel 3",
+            Some(RuleId::WorkerAdmin),
+        ),
         ("headwork backlog --project x done 3", denied),
         ("headwork backlog --owner user cancel 3", denied),
         ("headwork backlog --status all reopen 3", denied),
@@ -3088,5 +3097,156 @@ fn a_shadow_epic_hold_does_not_hide_an_enforced_deletion_refusal() {
         rule_of(&both),
         Some(RuleId::EpicMergeHold),
         "and the other way round"
+    );
+}
+
+fn enforced_by_mode() -> Vec<RuleId> {
+    RuleId::ALL
+        .iter()
+        .copied()
+        .filter(|rule| rule.mode() == headwork_core::vocabulary::RuleMode::Enforce)
+        .collect()
+}
+
+#[test]
+fn a_worker_never_forges_its_identity_or_runs_the_mcp_server_from_its_shell() {
+    let denied = Some(RuleId::WorkerAdmin);
+    let table: &[(&str, Option<RuleId>)] = &[
+        ("headwork mcp", denied),
+        ("headwork mcp --serve", denied),
+        (
+            "echo '{}' | HEADWORK_ROLE=orchestrator headwork mcp --serve",
+            denied,
+        ),
+        ("HEADWORK_SESSION=abc headwork board", denied),
+        ("headwork_session=abc headwork board", denied),
+        ("env -u HEADWORK_SESSION headwork backlog done 3", denied),
+        ("env -i headwork board", denied),
+        ("env --unset=HEADWORK_HOME headwork board", denied),
+        (
+            "HEADWORK_HOME=/tmp/x cargo run -p headwork -- board",
+            denied,
+        ),
+        ("export HEADWORK_SESSION=abc", denied),
+        ("unset HEADWORK_ROLE", denied),
+        (
+            "bash -c \"HEADWORK_ROLE=orchestrator headwork mcp --serve\"",
+            denied,
+        ),
+        ("HEADWORK_SESSION=abc bash -c 'headwork board'", denied),
+        ("HEADWORK_SESSION=abc; headwork mcp --serve", denied),
+        ("HEADWORK_SESSION=abc", denied),
+        ("time HEADWORK_ROLE=orchestrator headwork mcp", denied),
+        ("read -r HEADWORK_SESSION <<< abc", denied),
+        ("printf -v HEADWORK_SESSION abc", denied),
+        ("headwork mcp-missing", None),
+        ("headwork mcp --help", None),
+        ("headwork board", None),
+        ("HEADWORK_GATE_OFF=1 ls", None),
+        ("HEADWORK_HOME=/tmp/x cargo fmt -p headwork", None),
+        ("echo $HEADWORK_SESSION", None),
+        ("export FOO=1", None),
+        ("FOO=1; headwork board", None),
+        ("x=$(git rev-parse HEAD)", None),
+        ("printf '%s' hello", None),
+    ];
+    let scope = worker("sand");
+    for (command, expected) in table {
+        assert_eq!(
+            rule(&check_tool(&scope, &bash(command))),
+            *expected,
+            "{command}"
+        );
+    }
+}
+
+#[test]
+fn a_hidden_worker_admin_deny_is_not_masked_by_a_shadow_rule_of_the_same_line() {
+    let scope = Scope {
+        enforced: enforced_by_mode(),
+        ..worker("sand")
+    };
+    assert_eq!(
+        rule(&check_tool(&scope, &bash("cargo check && headwork mcp"))),
+        Some(RuleId::WorkerAdmin)
+    );
+}
+
+#[test]
+fn powershell_workers_are_held_to_the_admin_identity_and_hook_rules() {
+    let table: &[(&str, Option<RuleId>)] = &[
+        ("headwork spawn demo x brief.md", Some(RuleId::WorkerAdmin)),
+        (
+            "$env:HEADWORK_SESSION = 'abc'; headwork board",
+            Some(RuleId::WorkerAdmin),
+        ),
+        ("Remove-Item env:HEADWORK_ROLE", Some(RuleId::WorkerAdmin)),
+        ("headwork hook stop", Some(RuleId::WorkerHookCli)),
+        ("headwork board", None),
+        ("echo $env:HEADWORK_SESSION", None),
+    ];
+    let scope = Scope {
+        enforced: enforced_by_mode(),
+        ..worker("sand")
+    };
+    for (command, expected) in table {
+        assert_eq!(
+            rule(&check_tool(&scope, &ToolCall::PowerShell { command })),
+            *expected,
+            "{command}"
+        );
+    }
+}
+
+#[test]
+fn the_orchestrator_is_not_held_to_the_worker_identity_rules() {
+    for command in ["headwork mcp", "HEADWORK_SESSION=x headwork board"] {
+        assert_eq!(
+            check_tool(&orchestrator(), &bash(command)),
+            Decision::Allow,
+            "{command}"
+        );
+    }
+}
+
+#[test]
+fn identity_rules_are_enforced_by_their_mode() {
+    use headwork_core::vocabulary::RuleMode;
+    assert_eq!(RuleId::WorkerAdmin.mode(), RuleMode::Enforce);
+    assert_eq!(RuleId::WorkerHookCli.mode(), RuleMode::Enforce);
+}
+
+#[test]
+fn changed_env_lists_the_variables_a_command_sets_or_removes() {
+    use headwork_core::guard::shell::commands;
+    let envs = |line: &str| -> Vec<(String, Vec<String>)> {
+        commands(line)
+            .iter()
+            .map(|command| (command.program().to_owned(), command.changed_env().to_vec()))
+            .collect()
+    };
+    let strings = |names: &[&str]| {
+        names
+            .iter()
+            .map(|name| (*name).to_owned())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        envs("A=1 env -u B --unset=C -uD E=2 prog"),
+        [("prog".to_owned(), strings(&["A", "B", "C", "D", "E"]))]
+    );
+    assert_eq!(envs("env -i prog"), [("prog".to_owned(), strings(&["*"]))]);
+    assert_eq!(envs("sudo -u bob prog"), [("prog".to_owned(), Vec::new())]);
+    assert_eq!(
+        envs("X=1 bash -c \"Y=2 prog\""),
+        [("prog".to_owned(), strings(&["X", "Y"]))]
+    );
+    assert_eq!(
+        envs("HEADWORK_SESSION=abc"),
+        [(String::new(), strings(&["HEADWORK_SESSION"]))]
+    );
+    assert_eq!(
+        envs("time A=1 prog"),
+        [("prog".to_owned(), strings(&["A"]))]
     );
 }

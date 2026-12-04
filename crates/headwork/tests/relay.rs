@@ -12,7 +12,29 @@ use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::time::{Duration, UNIX_EPOCH};
 
 use headwork::ops::install::{clean, install};
+use headwork_core::{Actor, Role};
+use headwork_store::{NewSession, Store};
 use serde_json::{Value, json};
+
+/// Records a session of `role` in the store at `home`, as the launcher does before `claude` starts: the MCP server takes
+/// the role from this row, never from `HEADWORK_ROLE`.
+fn record_session(home: &Path, id: &str, role: Role) {
+    let mut store = Store::open(&home.join("state.db")).unwrap();
+    store
+        .record_session(
+            &NewSession {
+                id: id.to_owned(),
+                task_id: None,
+                role,
+                rc_name: id.to_owned(),
+                host: "fake".to_owned(),
+                host_workspace: None,
+                host_surface: None,
+            },
+            Actor::User,
+        )
+        .unwrap();
+}
 
 fn fixture(name: &str) -> String {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -84,6 +106,11 @@ fn the_relay_switches_to_a_new_build_between_calls() {
     let bin = root.path().join("bin");
     let first = build_dated(&root.path().join("build-1"), 1_000_000);
     let installed = install(&first, &bin, |_| Ok(())).unwrap().target;
+    record_session(
+        &home,
+        "0b6c1d2e-0000-4000-8000-00000000000a",
+        Role::Orchestrator,
+    );
 
     let mut child = Command::new(&installed)
         .arg("mcp")
@@ -176,6 +203,11 @@ fn the_server_reads_the_config_again_before_each_call() {
     std::fs::create_dir(&home).unwrap();
     let config = fixture("config.toml");
     std::fs::write(home.join("config.toml"), &config).unwrap();
+    record_session(
+        &home,
+        "0b6c1d2e-0000-4000-8000-00000000000b",
+        Role::Orchestrator,
+    );
     let mut child = Command::new(env!("CARGO_BIN_EXE_headwork"))
         .args(["mcp", "--serve"])
         .env("HEADWORK_HOME", &home)
