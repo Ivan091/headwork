@@ -373,7 +373,8 @@ eight levels are shown as plain text.
 
 ## 8. Security
 
-- Binds `127.0.0.1` only; a `--bind` other than loopback is refused.
+- Binds `127.0.0.1` only; a `--bind` other than loopback is refused. The phone reaches it through `tailscale serve`,
+  which forwards to that loopback port (section 8b); nothing else listens off loopback.
 - Reads go through a `query_only` connection; the only writes are the backlog routes of section 8a, which never touch a
   task except through the backlog's own ops.
 - No message bodies, prompts or transcripts are ever served, only what the store already holds (reports, recaps,
@@ -383,7 +384,8 @@ eight levels are shown as plain text.
   text.
 - An output's text is served only by output id on `/view`, always as `text/plain` with `nosniff` and the page's CSP, so a stored `<script>` is shown as text and never runs. The body comes from the store; a file is read only through the checks of section 6, whose lexical root check comes before any file system call, so a stored path outside the notes folders (a UNC share included) is never touched, not even to compare it. What stays open, accepted because the notes folders are the user's own and their writers could paste any text as a body anyway: a hard link inside a notes folder, and a writer there that swaps a folder on the path for a junction between the canonicalization and the open, so the open follows it outside (std offers no safe way to ask an open handle for its final path or a stable file id on Windows).
 - The ticket panel renders Markdown from the store through `dash/markdown.js` (section 7e): text nodes only, `http(s)` and relative links, images only through the `file` route of the item's own outputs.
-- `Host` header checked against `127.0.0.1:<port>` and `localhost:<port>` (blocks DNS rebinding).
+- `Host` header checked against `127.0.0.1:<port>` and `localhost:<port>`, or a tailnet name with Tailscale's login
+  header (section 8b); this blocks DNS rebinding.
 
 ## 8a. Backlog writes
 
@@ -427,8 +429,10 @@ or bad input; all answer 409), so an error with no known type is a fault and is 
 
 Admission, in order, against a hostile page in the user's browser (a plain form post, a `fetch`, DNS rebinding):
 
-1. The `Host` header names this loopback server (section 8), so a rebound name never reaches a route.
-2. An `Origin`, when sent, is `http://127.0.0.1:<port>` or `http://localhost:<port>`; `null` and every other origin are
+1. The `Host` header names this loopback server, or a tailnet name `tailscale serve` forwarded (sections 8 and 8b), so a
+   rebound name never reaches a route.
+2. An `Origin`, when sent, is exactly `http://127.0.0.1:<port>` or `http://localhost:<port>`, or exactly
+   `https://<name>` for a request that came through the tailnet name `<name>`; `null` and every other origin are
    refused. A `Sec-Fetch-Site`, when sent, is `same-origin` or `none`.
 3. `Content-Type` is `application/json`: a form post (urlencoded, multipart, text/plain) is refused with 415.
 4. `X-Headwork-Token` holds the per-run token, compared in constant time.
@@ -472,6 +476,47 @@ terminal host or the headwork program cannot be found or opened, answers 500 wit
 server sends a write's response before it releases the lock (`dash_write::HeldAnswer`), and an update's restart takes the lock before it exits. No route reaches a task other than through those ops: a start or retry spawns the item's
 task, an analyze its analyzer, and a cancel drops the item's own live task first, as `backlog cancel` does.
 
+## 8b. From the phone, over Tailscale
+
+Backlog #432 (epic #223, grill decision 2): every dashboard action works from the phone, so the orchestrator session can
+go. The PC's own dashboard is reached over the user's tailnet; there is no server copy (the cancelled #308) and no public
+endpoint. Decision: `docs/decisions/2026-12-04-dashboard-over-tailscale.md`.
+
+How it is wired:
+
+- `headwork dash` keeps binding `127.0.0.1` only. `tailscale serve --bg <port>` on the PC (the user's step, migration note
+  `2026-12-04-dashboard-over-tailscale`) answers `https://<machine>.<tailnet>.ts.net` on the tailnet only, with
+  Tailscale's certificate, and forwards each request to the loopback port.
+- `ops::dash::reach` admits a request that names a tailnet name only with a non-empty `Tailscale-User-Login`: `tailscale
+  serve` sets it to the login of the tailnet user who sent the request and strips any copy a client sends. Funnel
+  (public) traffic and tagged devices never get it, so a `tailscale funnel` by mistake still serves nothing. A tailnet
+  name is `<machine>.<tailnet>.ts.net` in lowercase letters, digits and hyphens, optionally with `:<port>` for an HTTPS
+  port other than 443 (`is_tailnet_host`); no config key lists it. `tailscale serve` forwards the `Host` the browser sent,
+  so that is the one rule: a loopback `Host` is always a straight loopback request.
+- Writes admit exactly the origin `https://<name>` for a request that came through `<name>` (section 8a, step 2); the
+  loopback origins are not accepted there, and a tailnet origin is not accepted on a straight loopback request. The
+  fetch site, JSON type and token rules are the same.
+- The token is unchanged: per run, in the URL fragment, never in a `GET` answer. `headwork dash --tailnet <name>` prints
+  `https://<name>/#t=<token>` with the token the running server saved, after the same side-effect-free probe as
+  `dash --open` confirms the server accepts it (a stale file or a server that has not saved yet is refused, nothing
+  printed); open it on the phone once per server run. Every server that starts without `--keep-token` (the orchestrator's
+  start, a hand-started `headwork dash`, a restart or resume) makes a new one; a phone write with the old one is refused
+  with a message naming `headwork dash --tailnet <name>`, which the page shows. A stable token is not part of this.
+- The worker guard `worker-dash-write` matches loopback write URLs only; a worker reaching the tailnet name would still
+  need the token, which it is kept from reading. This gap is accepted.
+
+What it adds and what stays open:
+
+- Who can reach the port: every device signed in to the user's tailnet, through `tailscale serve` only. The token is
+  their write gate, as it is for a non-browser client on the PC. Tailnet access rules can narrow it to the phone and the
+  PC (the migration note's optional step).
+- Reads (the board, briefs, recaps, asks) need no token, as on loopback: any device of the user's tailnet that opens the
+  name reads them. That is the accepted cost; a tailnet the user shares with other people should limit the port with an
+  access rule.
+- The PC must be on and awake, and Tailscale running on both ends.
+- Never `tailscale funnel` this port: the login check refuses Funnel traffic, but the page and its assets would still be
+  one guess away on the internet.
+
 ## 9. Milestones (worker-days, one worker each)
 
 | | What | Done when |
@@ -508,4 +553,4 @@ D1 first; D2 and D3 in order; D4 last. Each milestone is usable on its own: D1 g
 
 - Several machines on one page (the store is per machine).
 - Sessions outside headwork (`unmanaged` in `usage`) as nodes; they have no task and no edges beyond their subagents.
-- A hosted or shared dashboard; it stays on loopback.
+- A hosted or shared dashboard; it stays on loopback, reached from the phone over the user's tailnet (section 8b).

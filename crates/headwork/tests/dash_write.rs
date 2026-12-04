@@ -713,6 +713,212 @@ fn the_live_server_admits_only_a_page_write_and_never_answers_cors() {
     drop(w);
 }
 
+fn first_status(port: u16, request: &[u8]) -> u16 {
+    let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .unwrap();
+    stream.write_all(request).unwrap();
+    let mut line = Vec::new();
+    let mut byte = [0_u8; 1];
+    while !line.ends_with(b"\r\n") && stream.read(&mut byte).unwrap_or(0) == 1 {
+        line.push(byte[0]);
+    }
+    String::from_utf8_lossy(&line)
+        .split_whitespace()
+        .nth(1)
+        .and_then(|code| code.parse().ok())
+        .unwrap_or(0)
+}
+
+#[test]
+fn the_live_server_takes_a_tailnet_request_only_with_the_login_and_its_own_origin() {
+    let (w, port, token, db) = serve_world();
+    let hex = token.hex();
+    let name = "pc.tail1234.ts.net";
+    let json = r#"{"project":"demo","text":"From the phone"}"#;
+    let tailnet = vec![
+        ("Host", name.to_owned()),
+        ("Tailscale-User-Login", "user@example.com".to_owned()),
+        ("Content-Type", "application/json".to_owned()),
+        ("X-Headwork-Token", hex),
+        ("Origin", format!("https://{name}")),
+        ("Sec-Fetch-Site", "same-origin".to_owned()),
+    ];
+    let page = send(port, &request("GET", "/", port, &tailnet, ""));
+    assert_eq!(page.status, 200, "{}", page.head);
+    let funnel = without(tailnet.clone(), "Tailscale-User-Login");
+    assert_eq!(
+        send(port, &request("GET", "/", port, &funnel, "")).status,
+        403,
+        "no login: Funnel traffic or a rebound name"
+    );
+    assert_eq!(
+        first_status(port, &request("GET", "/api/stream", port, &tailnet, "")),
+        200,
+        "the live stream through the tailnet"
+    );
+    assert_eq!(
+        first_status(port, &request("GET", "/api/stream", port, &funnel, "")),
+        403,
+        "no stream without the login"
+    );
+    let before = count(&db);
+    let written = send(port, &request("POST", "/api/items", port, &tailnet, json));
+    assert_eq!(written.status, 200, "{} {}", written.head, written.body);
+    assert_eq!(count(&db), before + 1, "the tailnet write ran");
+    let stale = send(
+        port,
+        &request(
+            "POST",
+            "/api/items",
+            port,
+            &with(tailnet.clone(), "X-Headwork-Token", &"0".repeat(64)),
+            json,
+        ),
+    );
+    assert_eq!(stale.status, 403, "{}", stale.body);
+    assert!(
+        stale
+            .body
+            .contains(&format!("headwork dash --port {port} --tailnet {name}")),
+        "a stale phone token names the command that gives a new one: {}",
+        stale.body
+    );
+    let refused: Vec<(&str, Headers)> = vec![
+        ("no login", without(tailnet.clone(), "Tailscale-User-Login")),
+        (
+            "empty login",
+            with(tailnet.clone(), "Tailscale-User-Login", " "),
+        ),
+        (
+            "loopback origin",
+            with(
+                tailnet.clone(),
+                "Origin",
+                &format!("http://127.0.0.1:{port}"),
+            ),
+        ),
+        (
+            "plain http origin",
+            with(tailnet.clone(), "Origin", &format!("http://{name}")),
+        ),
+        (
+            "upper-case origin",
+            with(tailnet.clone(), "Origin", "https://PC.tail1234.ts.net"),
+        ),
+        (
+            "another tailnet's origin",
+            with(tailnet.clone(), "Origin", "https://pc.other.ts.net"),
+        ),
+        ("no token", without(tailnet.clone(), "X-Headwork-Token")),
+        (
+            "not a tailnet name",
+            with(tailnet.clone(), "Host", "pc.evil.example"),
+        ),
+        (
+            "loopback Host with a tailnet origin",
+            with(tailnet.clone(), "Host", &format!("127.0.0.1:{port}")),
+        ),
+    ];
+    for (what, headers) in refused {
+        let reply = send(port, &request("POST", "/api/items", port, &headers, json));
+        assert_eq!(reply.status, 403, "{what}: {}", reply.body);
+    }
+    assert_eq!(count(&db), before + 1, "no refused request wrote");
+    drop(w);
+}
+
+fn dash_cli(home: &Path, args: &[&str]) -> std::process::Output {
+    Command::new(std::env!("CARGO_BIN_EXE_headwork"))
+        .args(args)
+        .env("HEADWORK_HOME", home)
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn dash_tailnet_prints_the_phone_address_only_with_a_token_the_server_accepts() {
+    let (w, port, token, _db) = serve_world();
+    let home = w.home.root().to_path_buf();
+    let port_text = port.to_string();
+    let name = "pc.tail1234.ts.net";
+    let printed = dash_cli(&home, &["dash", "--port", &port_text, "--tailnet", name]);
+    assert!(
+        printed.status.success(),
+        "{}",
+        String::from_utf8_lossy(&printed.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&printed.stdout).trim(),
+        format!("https://{name}/#t={}", token.hex()),
+        "the accepted token in the fragment"
+    );
+    let on_port = dash_cli(
+        &home,
+        &[
+            "dash",
+            "--port",
+            &port_text,
+            "--tailnet",
+            "pc.tail1234.ts.net:8443",
+        ],
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&on_port.stdout).trim(),
+        format!("https://pc.tail1234.ts.net:8443/#t={}", token.hex()),
+        "a serve on another HTTPS port keeps it in the address"
+    );
+    let bad_name = dash_cli(
+        &home,
+        &["dash", "--port", &port_text, "--tailnet", "pc.evil.example"],
+    );
+    assert!(
+        !bad_name.status.success(),
+        "a name outside ts.net is refused"
+    );
+    assert!(String::from_utf8_lossy(&bad_name.stderr).contains("not a tailnet name"));
+    let with_open = dash_cli(
+        &home,
+        &["dash", "--port", &port_text, "--tailnet", name, "--open"],
+    );
+    assert!(
+        !with_open.status.success(),
+        "--tailnet starts and opens nothing, so --open is refused"
+    );
+    let free = {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.local_addr().unwrap().port()
+    };
+    let idle = dash_cli(
+        &home,
+        &["dash", "--port", &free.to_string(), "--tailnet", name],
+    );
+    assert!(!idle.status.success(), "nothing serves the port");
+    assert!(String::from_utf8_lossy(&idle.stderr).contains("nothing serves port"));
+    std::fs::write(dash_write::token_file(&home, port), "0".repeat(64)).unwrap();
+    let stale = dash_cli(&home, &["dash", "--port", &port_text, "--tailnet", name]);
+    assert!(
+        !stale.status.success(),
+        "a stale saved token is never printed"
+    );
+    assert!(
+        String::from_utf8_lossy(&stale.stderr).contains("does not accept the token"),
+        "{}",
+        String::from_utf8_lossy(&stale.stderr)
+    );
+    assert!(stale.stdout.is_empty(), "nothing printed");
+    std::fs::remove_file(dash_write::token_file(&home, port)).unwrap();
+    let unsaved = dash_cli(&home, &["dash", "--port", &port_text, "--tailnet", name]);
+    assert!(!unsaved.status.success(), "no saved token");
+    assert!(
+        String::from_utf8_lossy(&unsaved.stderr).contains("no readable token is saved"),
+        "{}",
+        String::from_utf8_lossy(&unsaved.stderr)
+    );
+    drop(w);
+}
+
 type Case = (&'static str, Vec<u8>, &'static [u16]);
 
 fn refusal_cases(port: u16, hex: &str) -> Vec<Case> {
@@ -871,6 +1077,7 @@ const fn page_headers(hex: &str) -> WriteHeaders<'_> {
         fetch_site: Some("same-origin"),
         content_type: Some("application/json"),
         token: Some(hex),
+        tailnet: None,
     }
 }
 

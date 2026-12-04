@@ -702,6 +702,7 @@ fn the_dashboard_route_reopens_a_finding_like_the_cli_and_refuses_what_the_op_re
         fetch_site: Some("same-origin"),
         content_type: Some("application/json"),
         token: Some(&hex),
+        tailnet: None,
     };
     let post =
         |id: i64, body: &[u8]| writes.answer(WritePath::ReopenFinding { id }, &headers, 8740, body);
@@ -845,6 +846,7 @@ fn the_dashboard_route_reopens_an_accepted_finding_of_a_done_review_through_the_
         fetch_site: None,
         content_type: Some("application/json"),
         token: Some(&hex),
+        tailnet: None,
     };
     let answer = writes.answer(
         WritePath::ReopenFinding { id: w.findings[0] },

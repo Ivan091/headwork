@@ -1,7 +1,9 @@
-//! `dash`: the agent graph as a web page (`docs/dashboard.md`, milestone D2), served on loopback only.
+//! `dash`: the agent graph as a web page (`docs/dashboard.md`, milestone D2), served on loopback only; `tailscale serve`
+//! may forward to it from the user's tailnet (section 8b).
 //!
-//! [`route`] turns a request into a [`Route`] (pure: the method, the path and query, and the `Host` header, which must
-//! name this loopback port so a page elsewhere cannot reach the server through DNS rebinding); [`answer`] reads the
+//! [`reach`] tells how a request arrived (pure: its `Host` must name this loopback port, or a tailnet name with the login
+//! `tailscale serve` sets, so a page elsewhere cannot reach the server through DNS rebinding); [`route_reached`] turns it
+//! into a [`Route`] (the method, the path and query); [`answer`] reads the
 //! store through a read-only connection and makes the response. The page and its vendored scripts are built in. The
 //! only writes are the backlog's `POST` routes of [`super::dash_write`], each admitted by its origin, fetch site, JSON
 //! type and the per-run token.
@@ -346,12 +348,90 @@ pub fn server_args(port: u16, start: ServerStart) -> Vec<String> {
     args
 }
 
-/// The route for a request: its method, its URL (path and query), its `Host` header and the port served.
+/// The header `tailscale serve` sets to the login of the tailnet user a forwarded request comes from. It strips any copy a
+/// client sends, and sets none for Funnel (public) traffic or a tagged device.
+pub const TAILSCALE_LOGIN: &str = "Tailscale-User-Login";
+
+/// The headers that say how a request reached the server.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Arrival<'a> {
+    /// `Host`.
+    pub host: Option<&'a str>,
+    /// [`TAILSCALE_LOGIN`].
+    pub login: Option<&'a str>,
+}
+
+/// How a request reached the server (`docs/dashboard.md`, section 8b).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reach<'a> {
+    /// Straight to loopback: `Host` is `127.0.0.1:<port>` or `localhost:<port>`, whatever other headers it carries.
+    Loopback,
+    /// Through `tailscale serve` from a tailnet user: the tailnet name the browser asked for (`<machine>.<tailnet>.ts.net`,
+    /// with the HTTPS port when it is not 443), so the page's origin is `https://<name>`.
+    Tailnet(&'a str),
+}
+
+/// Whether `host` is a tailnet name `tailscale serve` answers on. Pure.
+///
+/// That is `<machine>.<tailnet>.ts.net` in lowercase letters, digits and hyphens, optionally followed by `:<port>` for an
+/// HTTPS port other than 443 (browsers leave the default port out of `Host` and `Origin`, so `:443` is refused).
+#[must_use]
+pub fn is_tailnet_host(host: &str) -> bool {
+    let (name, port_ok) = host.split_once(':').map_or((host, true), |(name, port)| {
+        let port_ok = port.bytes().all(|b| b.is_ascii_digit())
+            && port
+                .parse::<u16>()
+                .is_ok_and(|port| port != 0 && port != 443);
+        (name, port_ok)
+    });
+    let Some(machine_and_tailnet) = name.strip_suffix(".ts.net") else {
+        return false;
+    };
+    let labels: Vec<&str> = machine_and_tailnet.split('.').collect();
+    port_ok
+        && labels.len() >= 2
+        && labels.iter().all(|label| {
+            !label.is_empty()
+                && label.len() <= 63
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+                && label
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        })
+}
+
+/// How a request with these headers reached the server on `port`, or `None` when its `Host` names neither this loopback
+/// port nor a tailnet name. Pure.
+///
+/// A tailnet name counts only with a non-empty [`TAILSCALE_LOGIN`]: only `tailscale serve` sets it for a tailnet user, so
+/// Funnel traffic and a page that rebinds a name of its own are refused. `tailscale serve` forwards the `Host` the browser
+/// sent, so that is the one rule.
+#[must_use]
+pub fn reach<'a>(arrival: &Arrival<'a>, port: u16) -> Option<Reach<'a>> {
+    let host = arrival.host?;
+    if host == format!("127.0.0.1:{port}") || host == format!("localhost:{port}") {
+        return Some(Reach::Loopback);
+    }
+    let from_tailnet_user = arrival.login.is_some_and(|login| !login.trim().is_empty());
+    (from_tailnet_user && is_tailnet_host(host)).then_some(Reach::Tailnet(host))
+}
+
+/// The route for a request that came straight to loopback: its method, its URL (path and query), its `Host` header and
+/// the port served.
 #[must_use]
 pub fn route(method: &str, url: &str, host: Option<&str>, port: u16) -> Route {
-    if !host.is_some_and(|host| {
-        host == format!("127.0.0.1:{port}") || host == format!("localhost:{port}")
-    }) {
+    let arrival = Arrival {
+        host,
+        ..Arrival::default()
+    };
+    route_reached(method, url, reach(&arrival, port))
+}
+
+/// The route for a request that reached the server as `reached` ([`reach`]): [`Route::BadHost`] when it did not.
+#[must_use]
+pub fn route_reached(method: &str, url: &str, reached: Option<Reach<'_>>) -> Route {
+    if reached.is_none() {
         return Route::BadHost;
     }
     if method == "POST" {
@@ -782,7 +862,10 @@ pub fn answer(db: &Path, route: &Route) -> Answer {
             Answer::error(405, "GET only, except a POST to a backlog write route")
         }
         Route::Write(_) => Answer::error(405, "a write needs the server's write handler"),
-        Route::BadHost => Answer::error(403, "the Host header must name this loopback server"),
+        Route::BadHost => Answer::error(
+            403,
+            "the Host header must name this loopback server, or a tailnet name tailscale serve forwards from a tailnet user",
+        ),
         Route::BadRequest(why) => Answer::error(400, why),
         Route::Graph(query) => match Store::open_read_only(db)
             .map_err(anyhow::Error::from)
@@ -1313,6 +1396,28 @@ fn open_stream(request: tiny_http::Request, db: &Path, streams: &Arc<AtomicUsize
     });
 }
 
+/// The owned values of a request's [`Arrival`] headers.
+struct ArrivalHeaders {
+    host: Option<String>,
+    login: Option<String>,
+}
+
+impl ArrivalHeaders {
+    fn of(request: &impl Exchange) -> Self {
+        Self {
+            host: request.header("Host"),
+            login: request.header(TAILSCALE_LOGIN),
+        }
+    }
+
+    fn arrival(&self) -> Arrival<'_> {
+        Arrival {
+            host: self.host.as_deref(),
+            login: self.login.as_deref(),
+        }
+    }
+}
+
 /// What a routed request gives the server: its headers, its body, and the one response it gets.
 trait Exchange {
     /// A header's value.
@@ -1349,22 +1454,32 @@ fn handle(
     build: &str,
     writes: &Writes,
 ) {
-    let found = route(
-        request.method().as_str(),
-        request.url(),
-        Exchange::header(&request, "Host").as_deref(),
-        port,
-    );
+    let headers = ArrivalHeaders::of(&request);
+    let arrival = headers.arrival();
+    let reached = reach(&arrival, port);
+    let found = route_reached(request.method().as_str(), request.url(), reached);
     if found == Route::Stream {
         open_stream(request, db, streams, build);
         return;
     }
-    dispatch(request, &found, db, port, writes);
+    let tailnet = match reached {
+        Some(Reach::Tailnet(host)) => Some(host),
+        Some(Reach::Loopback) | None => None,
+    };
+    dispatch(request, &found, tailnet, db, port, writes);
 }
 
 /// Answers a routed request other than the live stream: a write through [`Writes::answer_held`], whose response is sent
-/// before its write lock is released ([`dash_write::HeldAnswer::respond`]), anything else through [`answer`].
-fn dispatch(mut request: impl Exchange, found: &Route, db: &Path, port: u16, writes: &Writes) {
+/// before its write lock is released ([`dash_write::HeldAnswer::respond`]), anything else through [`answer`]. `tailnet` is
+/// the tailnet name the request came through ([`Reach::Tailnet`]), from the one [`reach`] that routed it.
+fn dispatch(
+    mut request: impl Exchange,
+    found: &Route,
+    tailnet: Option<&str>,
+    db: &Path,
+    port: u16,
+    writes: &Writes,
+) {
     let Route::Write(path) = *found else {
         request.respond(answer(db, found));
         return;
@@ -1378,6 +1493,7 @@ fn dispatch(mut request: impl Exchange, found: &Route, db: &Path, port: u16, wri
         fetch_site: fetch_site.as_deref(),
         content_type: content_type.as_deref(),
         token: token.as_deref(),
+        tailnet,
     };
     let held = writes.answer_held(path, &headers, port, request.body());
     held.respond(|written| request.respond(Answer::json(written.status, &written.body)));
@@ -1624,6 +1740,70 @@ mod tests {
     }
 
     #[test]
+    fn only_lowercase_machine_and_tailnet_names_under_ts_net_are_tailnet_hosts() {
+        for (host, expected) in [
+            ("pc.tail1234.ts.net", true),
+            ("my-pc.tail-scale.ts.net", true),
+            ("pc.tail1234.ts.net:8443", true),
+            ("tail1234.ts.net", false),
+            ("ts.net", false),
+            ("PC.tail1234.ts.net", false),
+            ("pc.tail1234.ts.net:", false),
+            ("pc.tail1234.ts.net:65535", true),
+            ("pc.tail1234.ts.net:65536", false),
+            ("pc.tail1234.ts.net:99999", false),
+            ("pc.tail1234.ts.net:844301", false),
+            ("pc.tail1234.ts.net:0", false),
+            ("pc.tail1234.ts.net:443", false),
+            ("pc.tail1234.ts.net:+8443", false),
+            ("pc.tail1234.ts.net:x", false),
+            ("-pc.tail1234.ts.net", false),
+            ("pc..ts.net", false),
+            ("pc.tail1234.ts.net.evil.example", false),
+            ("pc.tail1234.ts.network", false),
+            ("pc_1.tail1234.ts.net", false),
+            ("100.64.0.1", false),
+            ("127.0.0.1:8740", false),
+        ] {
+            assert_eq!(is_tailnet_host(host), expected, "{host}");
+        }
+    }
+
+    #[test]
+    fn a_request_reaches_by_loopback_or_by_a_tailnet_name_with_the_login() {
+        let name = "pc.tail1234.ts.net";
+        let login = Some("user@example.com");
+        let arrival = |host, login| Arrival { host, login };
+        let table = [
+            (arrival(Some("127.0.0.1:8740"), None), Some(Reach::Loopback)),
+            (
+                arrival(Some("localhost:8740"), login),
+                Some(Reach::Loopback),
+            ),
+            (arrival(Some(name), login), Some(Reach::Tailnet(name))),
+            (
+                arrival(Some("pc.tail1234.ts.net:8443"), login),
+                Some(Reach::Tailnet("pc.tail1234.ts.net:8443")),
+            ),
+            (arrival(Some(name), None), None),
+            (arrival(Some(name), Some("  ")), None),
+            (arrival(Some("PC.tail1234.ts.net"), login), None),
+            (arrival(Some("pc.evil.example"), login), None),
+            (arrival(Some("127.0.0.1:9999"), login), None),
+            (arrival(None, login), None),
+        ];
+        for (arrival, expected) in table {
+            assert_eq!(reach(&arrival, PORT), expected, "{arrival:?}");
+        }
+        assert_eq!(route_reached("GET", "/", None), Route::BadHost, "unreached");
+        assert_eq!(
+            route_reached("GET", "/api/backlog", Some(Reach::Tailnet(name))),
+            route("GET", "/api/backlog", HOST, PORT),
+            "a tailnet request routes as a loopback one"
+        );
+    }
+
+    #[test]
     fn serve_refuses_an_address_off_loopback() {
         let options = DashOptions {
             bind: "0.0.0.0".parse().unwrap(),
@@ -1683,6 +1863,7 @@ mod tests {
         dispatch(
             probe(Some(writes.token().hex())),
             &found,
+            None,
             Path::new("x.db"),
             8740,
             &writes,
@@ -1693,11 +1874,57 @@ mod tests {
             "admitted (an empty home has no config): answered while the write lock is held"
         );
         assert!(!writes.busy(), "released after the response");
-        dispatch(probe(None), &found, Path::new("x.db"), 8740, &writes);
+        dispatch(probe(None), &found, None, Path::new("x.db"), 8740, &writes);
         assert_eq!(
             seen.take(),
             Some((403, false)),
             "a refusal never takes the lock"
+        );
+    }
+
+    #[test]
+    fn a_dispatched_tailnet_write_needs_the_tailnet_origin() {
+        let dir = tempfile::tempdir().unwrap();
+        let writes = Writes::new(Token::random(), dir.path().to_path_buf());
+        let seen = std::cell::Cell::new(None);
+        let probe = |origin: &str| Probe {
+            headers: vec![
+                ("Host", "pc.tail1234.ts.net".to_owned()),
+                (TAILSCALE_LOGIN, "user@example.com".to_owned()),
+                ("Origin", origin.to_owned()),
+                ("Content-Type", "application/json".to_owned()),
+                (dash_write::TOKEN_HEADER, writes.token().hex()),
+            ],
+            body: std::io::Cursor::new(br#"{"project":"demo","text":"x"}"#.to_vec()),
+            writes: &writes,
+            seen: &seen,
+        };
+        let found = Route::Write(WritePath::of("/api/items").unwrap());
+        dispatch(
+            probe("https://pc.tail1234.ts.net"),
+            &found,
+            Some("pc.tail1234.ts.net"),
+            Path::new("x.db"),
+            8740,
+            &writes,
+        );
+        assert_eq!(
+            seen.take(),
+            Some((500, true)),
+            "admitted: an empty home has no config"
+        );
+        dispatch(
+            probe("http://127.0.0.1:8740"),
+            &found,
+            Some("pc.tail1234.ts.net"),
+            Path::new("x.db"),
+            8740,
+            &writes,
+        );
+        assert_eq!(
+            seen.take(),
+            Some((403, false)),
+            "a loopback origin through the tailnet"
         );
     }
 

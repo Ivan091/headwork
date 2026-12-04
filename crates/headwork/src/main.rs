@@ -394,7 +394,7 @@ enum Command {
         action: ConfigAction,
     },
     /// Serve the agent graph as a web page on loopback until stopped; backlog writes need the page's per-run token
-    /// (docs/dashboard.md, section 8a).
+    /// (docs/dashboard.md, section 8a). With --tailnet, print the running page's address for the phone instead.
     Dash {
         /// The port to listen on.
         #[arg(long, default_value_t = headwork::ops::dash::DEFAULT_PORT)]
@@ -412,6 +412,11 @@ enum Command {
         /// Use the token saved for this port (set by headwork only for the server that replaces one after an update).
         #[arg(long, hide = true)]
         keep_token: bool,
+        /// Print the page's address on this tailnet name (`<machine>.<tailnet>.ts.net`, where `tailscale serve` forwards to
+        /// the port) with the saved token, once the running server accepts it, to open on the phone; starts and opens
+        /// nothing, so it does not go with --bind, --open, --takeover or --keep-token (docs/dashboard.md, section 8b).
+        #[arg(long, value_name = "NAME", conflicts_with_all = ["bind", "open", "takeover", "keep_token"])]
+        tailnet: Option<String>,
     },
     /// Machine-wide CPU and GPU gates: run a heavy command holding a slot, or list the slots
     /// (`docs/decisions/2026-11-26-gates-in-headwork.md`).
@@ -1530,7 +1535,13 @@ fn run(cli: Cli, out: &mut impl Write) -> Result<ExitCode> {
             open,
             takeover,
             keep_token,
-        } => return dash_command(port, bind, open, takeover, keep_token, out),
+            tailnet,
+        } => {
+            if let Some(name) = tailnet {
+                return dash_tailnet_command(port, &name, out);
+            }
+            return dash_command(port, bind, open, takeover, keep_token, out);
+        }
         Command::Flow {
             action: FlowAction::Check { name, json },
         } => return flow_check_command(name.as_deref(), json, out),
@@ -2149,6 +2160,38 @@ fn status_command(
         out.write_all(headwork::ops::digest::section(store, ctx.config).as_bytes())?;
         out.write_all(render::statuses(&lines).as_bytes())?;
     }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn dash_tailnet_command(port: u16, name: &str, out: &mut impl Write) -> Result<ExitCode> {
+    use headwork::ops::dash_write::{saved_token, tailnet_url, token_accepted, token_file};
+    if !headwork::ops::dash::is_tailnet_host(name) {
+        bail!(
+            "{name} is not a tailnet name: give <machine>.<tailnet>.ts.net (leave out :443), as `tailscale serve status` shows it"
+        );
+    }
+    if !headwork::ops::dash::is_serving(port) {
+        bail!(
+            "nothing serves port {port}: start the dashboard with `headwork dash` (or the orchestrator) first"
+        );
+    }
+    let home = Home::locate()?;
+    let file = token_file(home.root(), port);
+    let Some(token) = saved_token(home.root(), port) else {
+        bail!(
+            "no readable token is saved in {}: the server on port {port} has not saved one (its save failed, or it is still \
+             starting); try again in a moment, else stop that server and start `headwork dash` again",
+            file.display()
+        );
+    };
+    if !token_accepted(port, &token) {
+        bail!(
+            "the server on port {port} does not accept the token in {} (a token from an earlier server, or no answer to \
+             the probe within a second): try again in a moment, else stop that server and start `headwork dash` again",
+            file.display()
+        );
+    }
+    writeln!(out, "{}", tailnet_url(name, &token))?;
     Ok(ExitCode::SUCCESS)
 }
 
