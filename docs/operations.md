@@ -213,8 +213,8 @@ with no ask this turn and no user at the pane. A target is watched by a live `he
 reason names the first unwatched target and the commands for it: for a pull request `headwork wait --checks <url>` while
 CI runs, or `headwork wait --pr <url> --merged` for a merge by someone else. Any live wait still excuses
 `stop-unfinished`. Other background work does not excuse it; a lead's live part wakes it by message, so a part is no
-target. A pull request recorded merged or closed is no target. It starts in
-shadow like every new rule: `[hooks] enforce_rules = ["stop-wait-unwatched", ...]` makes it block
+target. A pull request recorded merged or closed is no target. It starts
+as a `Log` rule in `RuleId::mode`; promoting it is a reviewed change
 (`docs/decisions/2026-11-30-headwork-wait.md`).
 
 ## An integration epic on this machine
@@ -321,11 +321,12 @@ the orchestrator once it starts with `headwork orchestrator`) log every would-de
 turn enforcement on before that.
 
 `headwork shadow-report --since <when>` reads only events at or after `<when>` (an RFC 3339 time, a date `YYYY-MM-DD`
-as midnight UTC, or a span back from now such as `24h`, `7d`); text and `--json` both carry the window. `[hooks]
-enforce_rules = ["stop-unfinished", ...]` makes denies by the listed rules block even while `enforce = false` (every other
-rule stays shadow; unknown ids are a config error; the tick's closing and removing still wait for `enforce`; settling a review an older build left in `asking` does not,
+as midnight UTC, or a span back from now such as `24h`, `7d`); text and `--json` both carry the window. Each rule's
+mode (`Log` or `Enforce`) is a constant in code, `RuleId::mode`, listed in `docs/headwork-guard-rules.md`; the retired
+`[hooks] enforce_rules` and `enforce` still win where set, and the config warning lists them as droppable
+(unknown ids are a config error; the tick's closing and removing still wait for `enforce`; settling a review an older build left in `asking` does not,
 since it is policy, not a deny, `docs/review-flows.md` section 16);
-`doctor` and `shadow-report` show the list. It is empty by default. A worker that started background work (a background
+`doctor` and `shadow-report` show the rules that block. A worker that started background work (a background
 `Bash`, `Monitor`, `Agent` or `Workflow`) since its last prompt may stop: it waits for the notification.
 
 ## The MCP probe

@@ -606,10 +606,19 @@ fn the_shadow_report_marks_the_rules_that_enforce() {
         .collect();
     assert_eq!(
         enforced,
-        [("stop-unfinished", false), ("worker-edit-outside", true)],
-        "old spelling reads as the new rule"
+        [("stop-unfinished", true), ("worker-edit-outside", true)],
+        "stop-unfinished by its mode in code, the old spelling by the retired list"
     );
-    assert_eq!(report.enforce_rules, ["worker-edit-outside"], "listed");
+    assert!(
+        report
+            .enforce_rules
+            .contains(&"worker-edit-outside".to_owned()),
+        "listed"
+    );
+    assert!(
+        report.enforce_rules.contains(&"stop-unfinished".to_owned()),
+        "by mode"
+    );
 }
 
 #[test]
@@ -619,12 +628,12 @@ fn doctor_names_the_rules_that_enforce() {
     let text = std::fs::read_to_string(&config).unwrap();
     write(
         &config,
-        &format!("{text}\n[hooks]\nenforce_rules = [\"stop-unfinished\"]\n"),
+        &format!("{text}\n[hooks]\nenforce_rules = [\"worker-edit-outside\"]\n"),
     );
     let report = run(&install, &FakeProbe::default());
     let check = report.checks.iter().find(|c| c.id == "enforce").unwrap();
     assert_eq!(check.status, Status::Ok, "{check:?}");
-    assert!(check.detail.contains("stop-unfinished"), "{check:?}");
+    assert!(check.detail.contains("worker-edit-outside"), "{check:?}");
 }
 
 #[test]

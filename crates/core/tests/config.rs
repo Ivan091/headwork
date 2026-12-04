@@ -490,22 +490,30 @@ mode = \"workspaces\"
 #[test]
 fn enforce_rules_name_known_rules_and_enforce_only_those() {
     use headwork_core::RuleId;
-    let listed = "[machine]\nhost = \"wmux\"\n[hooks]\nenforce_rules = [\"stop-unfinished\", \"child-fable\"]\n";
+    let listed = "[machine]\nhost = \"wmux\"\n[hooks]\nenforce_rules = [\"worker-edit-outside\", \"child-fable\"]\n";
     let config = Config::parse(listed, "t").unwrap();
-    assert!(config.hooks.enforces(RuleId::StopUnfinished), "listed");
+    assert!(config.hooks.enforces(RuleId::WorkerEditOutside), "listed");
     assert!(config.hooks.enforces(RuleId::WorkerFable), "old spelling");
     assert!(
-        !config.hooks.enforces(RuleId::UserOnly),
-        "unlisted stays shadow"
+        !config.hooks.enforces(RuleId::HeavyUngated),
+        "unlisted keeps its mode in code"
+    );
+    assert!(
+        config.hooks.enforces(RuleId::UserOnly),
+        "enforced by its mode in code"
     );
     let all = Config::parse("[machine]\nhost = \"wmux\"\n[hooks]\nenforce = true\n", "t").unwrap();
     assert!(
-        all.hooks.enforces(RuleId::UserOnly),
+        all.hooks.enforces(RuleId::HeavyUngated),
         "enforce covers every rule"
     );
     assert!(
-        !machine().hooks.enforces(RuleId::UserOnly),
-        "default is shadow"
+        !machine().hooks.enforces(RuleId::HeavyUngated),
+        "a logging rule is not enforced by default"
+    );
+    assert!(
+        machine().hooks.enforces(RuleId::UserOnly),
+        "an enforcing rule is by default"
     );
     assert!(machine().hooks.enforce_rules.is_empty(), "default is empty");
     let unknown = Config::parse(
@@ -969,4 +977,23 @@ fn a_remote_url_names_its_repository() {
         );
     }
     assert!(Repo::from_remote("nonsense").is_none());
+}
+
+#[test]
+fn rule_modes_in_code_keep_the_users_open_decisions_logging() {
+    use headwork_core::RuleId;
+    use headwork_core::vocabulary::RuleMode;
+    for rule in [
+        RuleId::MergeAutoDeletes,
+        RuleId::AskPush,
+        RuleId::WorkerGitOutside,
+        RuleId::HeavyUngated,
+    ] {
+        assert_eq!(rule.mode(), RuleMode::Log, "{rule}");
+    }
+    let enforced = RuleId::ALL
+        .iter()
+        .filter(|rule| rule.mode() == RuleMode::Enforce)
+        .count();
+    assert_eq!(enforced, 10, "the rules the machine already enforced");
 }

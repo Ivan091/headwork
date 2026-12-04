@@ -182,7 +182,7 @@ refuses a top-level one whose brief has no `Writes:` path under `[hooks] brief_w
 `--backlog` or the epic runner, whose ticket holds the report (`explore-no-report`,
 `explore_report_check(.., linked)` in `core/src/guard/grants.rs`; SessionStart adds an item line pointing at `item_show`,
 `hook::item_line`; `docs/backlog.md`, section 19), the kind defaults to Opus (`ModelsConfig::for_kind`) and a silent close, and
-the guard rule `explore-write` (shadow unless in `enforce_rules`) keeps it to the scratchpad and its `Writes:` paths. `rules/explorer.md`
+the guard rule `explore-write` (mode `Log` in code) keeps it to the scratchpad and its `Writes:` paths. `rules/explorer.md`
 (`ops/rules.rs`) tells it to end its report with `## Backlog candidates` and ask the user one multi-select `AskUserQuestion` headed
 `Backlog`; `ops/explore.rs` records the answer as the event `backlog-picked` (from the `PostToolUse` hook) and lets the explorer, and
 only it, use `EXPLORER_TOOLS` (`backlog_list`, `backlog_add`, `ops/mcp.rs`): headwork caps its adds at the number of picks (`adds_left`,
@@ -281,8 +281,8 @@ findings `gate-held-long` (a live `cpu` holder past `held_long_min`) and `gate-s
 one per holder or waiter, cleared when it ends. `board` prints `Gates: cpu 2/3 (...) · 1 waiting · gpu 0/2` (a `gates` field in the MCP board; only when the
 slot folder exists), `status` ends a task's line with `waiting for cpu` (a lead counts its parts), and the "Needs you" digest
 lists gate findings at once. The guard rule `heavy-ungated` (`core/src/guard/heavy.rs`) denies a worker's ungated cargo
-build, test, clippy or bench and `check.sh`, with the hint `headwork gate run cpu -- <the command>`; it is shadow until
-listed in `[hooks] enforce_rules`.
+build, test, clippy or bench and `check.sh`, with the hint `headwork gate run cpu -- <the command>`; its mode in code is `Log`
+(`docs/headwork-guard-rules.md`).
 The daily store backup (`docs/store-backup.md`, `ops/store_backup.rs`): the tick stage `store_backup` copies `state.db` with `VACUUM INTO` to `daily-<millis>.db` in the backup folder (`[machine] backup_dir`, else `<home>/backups`) once a day, keeps seven, logs `store-backup` or `store-backup-failed` only; `doctor` check `store-backup` warns past two days; `headwork restore [<copy>]` lists the copies or puts one back.
 The video flow (`docs/video-flow.md`, `core/src/video_flow.rs`, `ops/done_check.rs`): the tick stage `push_outbox` pushes each new line of me-studio's
 push outbox (`[machine] push_outbox`, cursor = the event `push-outbox-sent`), and a project's `done_check` runs me-studio's `pipeline-ack` on the
@@ -343,7 +343,7 @@ Outputs on a ticket (`item_outputs` and `output_exports`, both in migration 0040
 `ops/outputs.rs`, `core::backlog::OutputKind`): immutable rows, a new version supersedes the current one of the same item,
 kind and path (or title); a `decision` never supersedes unless its request says `Replaces::SameTitle`, as the analyzer's
 grill answers do (`ops::analysis::ANSWERS_OUTPUT_TITLE`, rebuilt by the `AskUserQuestion` hook). The guard rule
-`worker-hook-cli` (`core/src/guard/hook_cli.rs`) refuses a parsed `headwork hook ...` in a worker's or explorer's shell; it is shadow unless in `[hooks] enforce_rules`, like every rule, since the guards stop mistakes, not an adversary running as the same OS user (one could write `state.db` directly). `analysis_finish` stores the plan file as a `plan` output, an exploration's `done` stores its
+`worker-hook-cli` (`core/src/guard/hook_cli.rs`) refuses a parsed `headwork hook ...` in a worker's or explorer's shell; its mode in code is `Log`, since the guards stop mistakes, not an adversary running as the same OS user (one could write `state.db` directly). `analysis_finish` stores the plan file as a `plan` output, an exploration's `done` stores its
 `Writes:` file as a `report` output and exports it back, and `item_output_add`, `item_output_list` and
 `headwork backlog output add|list` reach them. A `preview` or `render` records the size, SHA-256 and media type of its file
 in `meta` when it is added and is marked `missing` by the readers when the file is gone (`ops::outputs::file_facts`,

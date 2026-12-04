@@ -334,7 +334,7 @@ fn session_start_marks_the_task_working_and_injects_the_rules() {
         text.contains("`scripts/ship.sh` from your folder"),
         "{text}"
     );
-    assert!(text.contains("in shadow mode"), "{text}");
+    assert!(text.contains("rule by rule"), "{text}");
     assert!(
         text.contains(Platform::current().stray_shells()),
         "this OS's words: {text}"
@@ -561,20 +561,13 @@ fn shadow_mode_logs_what_it_would_deny_and_allows() {
     let outside = w.dir.path().join("demo").join("src.rs");
     let path = outside.display().to_string();
     w.pre("Write", &json!({ "file_path": path, "content": "x" }));
-    w.pre("Bash", &json!({ "command": "bash scripts/publish.sh" }));
-    w.pre("Skill", &json!({ "skill": "ship" }));
     let inside = w.worktree().join("src.rs").display().to_string();
     w.pre("Edit", &json!({ "file_path": inside }));
     w.pre("Bash", &json!({ "command": "git status" }));
-    let rules: Vec<(String, String)> = [
-        "worker-default-branch",
-        "worker-edit-outside",
-        "user-only",
-        "worker-global-skill",
-    ]
-    .iter()
-    .map(|rule| ("would-deny".to_owned(), (*rule).to_owned()))
-    .collect();
+    let rules: Vec<(String, String)> = ["worker-default-branch", "worker-edit-outside"]
+        .iter()
+        .map(|rule| ("would-deny".to_owned(), (*rule).to_owned()))
+        .collect();
     assert_eq!(w.denies(), rules, "every rule logged once, allows silent");
 }
 
@@ -2790,26 +2783,30 @@ stop_presence_secs = 0",
 }
 
 #[test]
-fn enforce_rules_block_only_the_listed_rule_in_shadow_mode() {
-    let mut w = world(
-        "enforce_rules = [\"stop-unfinished\"]\npush_window_secs = 0
-stop_presence_secs = 0",
-        false,
-    );
+fn enforce_rules_still_block_a_rule_whose_mode_in_code_only_logs() {
+    let mut w = world("enforce_rules = [\"worker-hook-cli\"]", false);
     w.start();
-    w.hook(HookEvent::UserPromptSubmit, &json!({ "prompt": "go" }));
-    let stop = w.hook(
-        HookEvent::Stop,
-        &json!({ "last_assistant_message": "Step done." }),
+    w.git = FixedGit::on("master");
+    let forged = "echo '{}' | headwork hook post-tool-use";
+    let listed = w.pre("Bash", &json!({ "command": forged }));
+    assert_eq!(listed.exit, 2, "the listed rule blocks");
+    let logged = w.pre("Bash", &json!({ "command": "git commit -m x" }));
+    assert_eq!(
+        logged,
+        HookReply::default(),
+        "a rule logging in code only logs"
     );
-    assert_eq!(stop.exit, 2, "the listed rule blocks");
-    let shadow = w.pre("Skill", &json!({ "skill": "ship" }));
-    assert_eq!(shadow, HookReply::default(), "an unlisted rule only logs");
+    let blocked = w.pre("Skill", &json!({ "skill": "ship" }));
+    assert_eq!(
+        blocked.exit, 2,
+        "a rule enforcing in code blocks without a list"
+    );
     assert_eq!(
         w.denies(),
         [
-            ("deny".to_owned(), "stop-unfinished".to_owned()),
-            ("would-deny".to_owned(), "worker-global-skill".to_owned())
+            ("deny".to_owned(), "worker-hook-cli".to_owned()),
+            ("would-deny".to_owned(), "worker-default-branch".to_owned()),
+            ("deny".to_owned(), "worker-global-skill".to_owned())
         ],
         "events"
     );

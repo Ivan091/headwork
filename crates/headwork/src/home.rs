@@ -7,7 +7,8 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result};
 use headwork_core::config::expand_home;
 use headwork_core::config::{HostKind, RetiredHit};
-use headwork_core::{Actor, Config, ProjectOverlay, TaskName};
+use headwork_core::vocabulary::RuleMode;
+use headwork_core::{Actor, Config, ProjectOverlay, RuleId, TaskName};
 use headwork_store::Store;
 use sha2::{Digest, Sha256};
 
@@ -324,10 +325,10 @@ fn machine_droppable(text: &str, config: &Config) -> Vec<String> {
     let Ok(table) = text.parse::<toml::Table>() else {
         return Vec::new();
     };
+    let mut droppable = hooks_droppable(&table, config);
     let Some(machine) = table.get("machine").and_then(toml::Value::as_table) else {
-        return Vec::new();
+        return droppable;
     };
-    let mut droppable = Vec::new();
     if machine.contains_key("host") && config.machine.host == HostKind::detected() {
         droppable.push("machine.host".to_owned());
     }
@@ -337,6 +338,30 @@ fn machine_droppable(text: &str, config: &Config) -> Vec<String> {
         && normal(shell) == normal(&headwork_adapters::shell::default_shell().to_string_lossy())
     {
         droppable.push("machine.shell".to_owned());
+    }
+    droppable
+}
+
+fn hooks_droppable(table: &toml::Table, config: &Config) -> Vec<String> {
+    let Some(hooks) = table.get("hooks").and_then(toml::Value::as_table) else {
+        return Vec::new();
+    };
+    let mut droppable = Vec::new();
+    if hooks.contains_key("enforce") && !config.hooks.enforce {
+        droppable.push("hooks.enforce".to_owned());
+    }
+    if hooks.contains_key("enforce_rules") {
+        let (kept, redundant): (Vec<RuleId>, Vec<RuleId>) = config
+            .hooks
+            .enforce_rules
+            .iter()
+            .partition(|rule| rule.mode() == RuleMode::Log);
+        if kept.is_empty() {
+            droppable.push("hooks.enforce_rules".to_owned());
+        } else if !redundant.is_empty() {
+            let names: Vec<&str> = redundant.iter().map(|rule| rule.as_str()).collect();
+            droppable.push(format!("hooks.enforce_rules entries {}", names.join(", ")));
+        }
     }
     droppable
 }
