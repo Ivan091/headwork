@@ -437,7 +437,7 @@ fn the_analyzer_brief_holds_the_goal_the_item_the_headings_the_finish_and_the_wr
         "refused before `analysis_finish`",
         "SendUserFile",
         "`done`",
-        "analysis ready",
+        "Go starts the item",
         "Project: headwork\n",
         "\nWrites: S:/Code/notes/ideas/7-backlog-workflow-v2.md\n",
     ] {
