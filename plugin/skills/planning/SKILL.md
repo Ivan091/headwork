@@ -27,7 +27,7 @@ Read the code the step touches first: a subagent on Sonnet for anything more tha
 ## 2. Per step: the flags
 
 Confirm the step line against the code: project, slug, `model` by the ladder, `effort` (`medium` unless the step is
-delicate), `review`, `merge` (default `auto` per the rules), `close`, `depends_on`, `touches` (checked against live tasks), and the item's id as `backlog`. Read the item's stored status first
+delicate), `review` (the item's plan sets it; pass it only to change it), `ask_close` (only when the user said "ask me before closing"), `after`, `touches` (checked against live tasks), and the item's id as `backlog`. Read the item's stored status first
 (`backlog_list`): spawn only an item in `backlog` that was analyzed or whose plan step stands in for the analysis, never
 one `blocked` (`depends`, `decision`, `event`) or already `in_progress`; the spawn moves it to `in_progress` and links
 the task, and the task's end finishes or blocks it. A step that covers part of one item gets an
@@ -37,12 +37,12 @@ item of its own first (`backlog_add`, then `backlog_edit` the old one), so closi
 
 Grooming's ordering rules (its section 3), now against what actually runs on `board` and `status`: the live session
 count (uncapped unless a cap key is set; `many-sessions` warns past 20), store migrations, the `[gates]` line (`cpu` and
-`gpu` slots held and waited for), plus any live task editing the same files. A conflict gets `depends_on` on that task, or
+`gpu` slots held and waited for), plus any live task editing the same files. A conflict gets `after` on that task, or
 the step moves a wave. Order between items is an item dependency (`backlog_depend`), which holds the dependent
 `blocked` `depends` and frees it by itself. An epic is not spawned by hand: the user's start (after the analysis
 review) hands it to the epic runner, which starts its children in dependency order. A stage started by hand
 (`spawn` with `backlog`) of an epic child takes the same integration branch and base as the runner's start, so link the
-stages first (`backlog_edit` with `parent`) and order them with `backlog_depend`; never chain them with `depends_on`.
+stages first (`backlog_edit` with `parent`) and order them with `backlog_depend`; never chain them with `after`.
 
 ## 4. Spawn and follow through
 
@@ -52,7 +52,7 @@ stages first (`backlog_edit` with `parent`) and order them with `backlog_depend`
 - Analysis ready: the analyzer already asked the user at its grill (`Go`, `Park` or `Drop`) and pushed them, and
   `analysis_finish` carried out the pick: a Go item waits blocked `decision` (Review; the digest and `board` show it) for
   the user's start, re-analysis or later; grooming's batched ask holds that choice. Push nothing more.
-- Spawn the wave's steps in plan order; a step held by `depends_on` queues and starts by itself.
+- Spawn the wave's steps in plan order; a step held by `after` queues and starts by itself.
 - Watch through the orchestrator rules (`status`, findings, the digest); a stuck or failed task gets the rules' retry
   or goes back to grooming. After a resume, read `## Backlog`: headwork respawns a `task_lost` item once where it can;
   spawn a "needs a respawn" one only on the user's word.

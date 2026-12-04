@@ -316,16 +316,7 @@ Do it.
     let brief = home.path().join("brief.md").display().to_string();
     let refused = headwork(
         home.path(),
-        &[
-            "spawn",
-            "me-sim",
-            "no-review",
-            &brief,
-            "--merge",
-            "auto",
-            "--decided-by",
-            "user",
-        ],
+        &["spawn", "me-sim", "no-review", &brief, "--merge", "auto"],
     );
     assert!(!refused.status.success(), "auto needs a planned review");
     assert!(
@@ -336,16 +327,7 @@ Do it.
     let output = headwork(
         home.path(),
         &[
-            "spawn",
-            "me-sim",
-            "merging",
-            &brief,
-            "--review",
-            "2",
-            "--merge",
-            "auto",
-            "--decided-by",
-            "user",
+            "spawn", "me-sim", "merging", &brief, "--review", "2", "--merge", "auto",
         ],
     );
     assert!(
@@ -1376,4 +1358,29 @@ fn review_show_prints_a_findings_history_from_open_to_fix_accepted() {
             .success(),
         "unknown review"
     );
+}
+
+#[test]
+fn spawn_names_the_replacement_of_a_removed_flag() {
+    let home = tempfile::tempdir().unwrap();
+    std::fs::write(home.path().join("config.toml"), fixture("config.toml")).unwrap();
+    std::fs::write(home.path().join("brief.md"), "# Task\n\nDo it.\n").unwrap();
+    let brief = home.path().join("brief.md").display().to_string();
+    let cases: [(&[&str], &str); 4] = [
+        (&["--decided-by", "user"], "decided-by"),
+        (&["--close", "confirm"], "--ask-close"),
+        (&["--main"], "--kind"),
+        (&["--mode", "auto"], "auto mode"),
+    ];
+    for (flags, expected) in cases {
+        let mut args = vec!["spawn", "me-sim", "old", &brief];
+        args.extend(flags);
+        let output = headwork(home.path(), &args);
+        assert!(!output.status.success(), "{flags:?}");
+        assert!(
+            stderr(&output).contains(expected),
+            "{flags:?}: {}",
+            stderr(&output)
+        );
+    }
 }

@@ -1,6 +1,6 @@
 ---
 name: grooming
-description: The orchestrator's backlog grooming, as in scrum. It sorts the open backlog items by their stored status, owner and dependencies, proposes drops, orders the work in waves (a table with project, model, effort, review, merge, close, dependencies, touches and why per item), puts the user's decisions and the night picks in one batched ask, writes the plan note, and hands the approved waves to headwork:planning. Use it in the orchestrator session when the user asks for a plan or what to do next, when the "Needs you" digest shows backlog items no task owns, at the first grooming within three hours of night, or before the user goes to bed.
+description: The orchestrator's backlog grooming, as in scrum. It sorts the open backlog items by their stored status, owner and dependencies, proposes drops, orders the work in waves (a table with project, model, effort, review, dependencies, touches and why per item), puts the user's decisions and the night picks in one batched ask, writes the plan note, and hands the approved waves to headwork:planning. Use it in the orchestrator session when the user asks for a plan or what to do next, when the "Needs you" digest shows backlog items no task owns, at the first grooming within three hours of night, or before the user goes to bed.
 ---
 
 # Grooming the backlog
@@ -120,13 +120,13 @@ Two items share a wave only when all of these hold:
 | Gates | CPU work (builds, tests) and GPU work (renders, training) in one wave fit `[gates]` (`cpu` 3, `gpu` 2); count what already runs on `headwork gate status` |
 | Sessions | live sessions plus the wave stay well under `[watch] many_sessions` (20), and under any cap key (`[machine] max_workers`, a project's own) |
 | Deploy window | a deploy only in the window its project allows (its notes say when) |
-| Running work | no overlap in touches with a live task on `board`; otherwise the item waits a wave, or its task gets `depends_on` on that task |
+| Running work | no overlap in touches with a live task on `board`; otherwise the item waits a wave, or its task gets `after` on that task |
 
 Epics: a multi-stage feature is one epic whose children carry `parent_id` (`backlog_add` with `parent`, or `backlog_edit`
 with `parent`). "Epic #N" in an item's text links nothing. The epic runner starts the children as their dependencies
 finish, so an epic is one row in the wave (its first ready children named in touches), never one row per child. The order
-between stages is item dependencies, never the task `depends_on` (`spawn --after` between two children of one
-integration epic is refused). The task-level `depends_on` is one task, merged, no fan-in: use it only between two rows of
+between stages is item dependencies, never the task `after` (`spawn --after` between two children of one
+integration epic is refused). The task-level `after` is one task, merged, no fan-in: use it only between two rows of
 one wave that are not linked by items.
 
 Output: wave 1 is complete. Later waves are sketched (ids only) and redone after wave 1's results.
@@ -143,10 +143,8 @@ checks each field against the code and may change one, writing the change back t
 | slug | kebab-case, at most 5 words, from the item's text |
 | model | the table below |
 | effort | `medium`; `high` for review 3, concurrency, or the state machine |
-| review | the table below |
-| merge | the table below |
-| close | the table below |
-| depends on | `#<id>` per open item dependency (`backlog_depend` it in step 6 if not stored); `after <slug>` for a task `depends_on` inside the wave; `-` for none |
+| review | the item's planned review from `item_show`; `-` when none is planned (headwork's flag table decides) |
+| depends on | `#<id>` per open item dependency (`backlog_depend` it in step 6 if not stored); `after <slug>` for a task `after` inside the wave; `-` for none |
 | touches | crates, modules or files, from the item's plan output or the item's text (`ops/hook.rs`, `crates/store/migrations`, `plugin/skills/grooming`); `docs only`; `notes only` |
 | why | one line: the tier and what it buys the user, in plain words ("2: no Review ask after a passed review") |
 
@@ -158,33 +156,8 @@ checks each field against the code and may change one, writing the change back t
 | Fable | only when the user allowed it for this item |
 | `[models.by_kind]` | a kind with its own default (an `explore` item) keeps it unless the item needs more |
 
-| Review | When |
-|---|---|
-| the user's words | "review 2", "no review" |
-| 0 | no code change (notes, audits, explorations, lookups, cleanup), or a small mechanical or docs-only change |
-| 1 | an ordinary feature or fix, moderate diff |
-| 2 | a new subsystem, a store migration or schema, hooks, guards, the MCP surface |
-| 3 | security, concurrency, publishing or ledger code, data-loss risk, the state machine |
-| unsure between two | the lower one |
-
-| Merge | When |
-|---|---|
-| `auto` (default) | review 1 or 2, and no publishing, ledger, release, deletion or `allow_ask` command. Passed with `decided_by: user` and the reason `standing words 2026-12-02: merge by default` |
-| `ask` | review 0 or 3, publishing, ledger, release or deletion work, an `allow_ask` command, or the user said "ask me" or "merge ask" |
-
-headwork's flag table gives a spawn that names no merge mode `auto` at review 1 or 2 where `check_merge` passes and the
-kind is not a `done_check` kind, else `ask`; the column still names it: planning passes it to `spawn`, and the analyzer's plan carries it for an item started
-later (`analysis_brief` and `plan_add` take `merge`), so a Review item's plan should already name it. `check_merge`
-refuses `auto` for no review, an `allow_ask` command or a project with `merge = "human"`, and at review 3 unless
-`merge-auto-deletes` is enforced and the project has `deliver = "pr"`; where it refuses, write `ask`. A deletion is also
-caught at the merge by the guard `merge-auto-deletes`, so deletion work only needs the judgment above. Keep `ask` at review
-3 unless `headwork rule test` or the config shows that guard enforced.
-
-| Close | When |
-|---|---|
-| `auto-when-clean` (default) | everything not below, features and level-3 work included |
-| `silent` | review 0, a lookup, cleanup, dependency bump, docs typo or config line, or a fix the item fully specifies with a small, tested diff |
-| `confirm` | only on the user's or the item's words ("ask me", "show me first", "keep it for follow-ups") |
+Review, merge and close are not chosen here: the item's plan carries `review` (the analyzer writes it), and headwork's flag
+table fills in the rest. Only the user's words change them: "ask me before closing" becomes `ask_close` on the spawn.
 
 ## 5. Ask once
 
@@ -217,7 +190,7 @@ Never ask:
 - how or when the user wants to review analyses;
 - which project or item to do next, when the waves already say it;
 - about `For you` items, items waiting on a date or event, or running tasks;
-- the flags of a row (model, review, merge, close): the tables decide them, and the user changes one by typing it.
+- the flags of a row (model, effort, review): the table and the item's plan decide them, and the user changes one by typing it.
 
 ## 6. After the answer
 
@@ -253,8 +226,8 @@ State: <one line per project: running, in review, waiting on the user>. Source: 
 
 ## Wave 1
 
-| Item | Project | Slug | Model | Effort | Review | Merge | Close | Depends on | Touches | Why |
-|---|---|---|---|---|---|---|---|---|---|---|
+| Item | Project | Slug | Model | Effort | Review | Depends on | Touches | Why |
+|---|---|---|---|---|---|---|---|---|
 
 Later: wave 2 <ids>, wave 3 <ids>.
 
@@ -299,11 +272,11 @@ sleep (`docs/decisions/2026-11-29-night-list.md`). headwork starts flagged items
 The run read: #343 and #344 are shadow-rule follow-ups of #193, #283 is lost review asks, #332 has no room left
 (PR #595 closed), and #306 and #308 are unanalyzed epics.
 
-| Item | Project | Slug | Model | Effort | Review | Merge | Close | Depends on | Touches | Why |
-|---|---|---|---|---|---|---|---|---|---|---|
-| #343 | headwork | guard-ask-push-race | Opus | high | 2 | auto | auto-when-clean | - | `ops/hook.rs`, `store/src/hooks.rs` | 2: the `ask-push` race lets a push through before the user's answer |
-| #344 | headwork | guard-git-outside-ship | Sonnet | medium | 1 | auto | silent | - | `core/src/vocabulary.rs` (rule `worker-git-outside`), `tests/hooks.rs` | 2: stops false denials of `ship.sh` |
-| #283 | headwork | lost-review-asks | Sonnet | medium | 1 | auto | auto-when-clean | - | `ops/digest.rs`, `tests/digest.rs` | 3: a review ask lost at a restart shows in the digest |
+| Item | Project | Slug | Model | Effort | Review | Depends on | Touches | Why |
+|---|---|---|---|---|---|---|---|---|
+| #343 | headwork | guard-ask-push-race | Opus | high | 2 | - | `ops/hook.rs`, `store/src/hooks.rs` | 2: the `ask-push` race lets a push through before the user's answer |
+| #344 | headwork | guard-git-outside-ship | Sonnet | medium | 1 | - | `core/src/vocabulary.rs` (rule `worker-git-outside`), `tests/hooks.rs` | 2: stops false denials of `ship.sh` |
+| #283 | headwork | lost-review-asks | Sonnet | medium | 1 | - | `ops/digest.rs`, `tests/digest.rs` | 3: a review ask lost at a restart shows in the digest |
 
 #280 touches the same guard code as #343 and #344, so it goes to wave 2 with `#343`, `#344` in its depends-on. The ask:
 `Wave 1` (Go wave 1), `Analyze` (#306, #308), `Drops` (Drop #332: PR #595 closed, no other room). It had no Review and
