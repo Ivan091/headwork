@@ -8323,6 +8323,14 @@ fn a_keep_task_a_present_user_or_an_ask_excuse_the_unwatched_stop() {
     assert_eq!(unwatched_stops(&present), 0, "the user is at the pane");
 }
 
+/// A project-table suffix that turns the night window off, for a test whose `Review` ask must not be batched for the
+/// morning whatever the hour it runs at.
+const NIGHT_OFF: &str = "
+[night]
+from_hour = 0
+until_hour = 0
+";
+
 fn superseded_reasons(w: &World) -> Vec<String> {
     w.events()
         .iter()
@@ -8333,7 +8341,7 @@ fn superseded_reasons(w: &World) -> Vec<String> {
 
 #[test]
 fn a_superseded_ask_records_why_the_user_typed_past_it_or_the_session_asked_again() {
-    let mut w = world("", false);
+    let mut w = world_in("", NIGHT_OFF, false);
     w.start();
     w.pre(
         "AskUserQuestion",
@@ -8497,7 +8505,7 @@ fn only_a_review_ask_with_a_file_still_there_attaches_a_preview() {
 fn a_file_sent_before_the_file_window_is_not_attached() {
     use headwork_core::backlog::{BacklogActor, MoveVia, Target};
     use headwork_store::{BacklogMove, ItemShape};
-    let mut w = world("file_window_secs = 0", false);
+    let mut w = world_in("file_window_secs = 0", NIGHT_OFF, false);
     w.start();
     let item = epic_item(&mut w, "Shots", &ItemShape::default());
     w.store
