@@ -46,6 +46,14 @@ fn git(dir: &Path, args: &[&str]) {
     assert!(status.success(), "git {args:?}");
 }
 
+/// The config lines that let a planned review start, so the flag table plans one.
+const REVIEWS_RUN: &str = "[leads]
+enabled = true
+
+[reviews]
+enabled = true
+";
+
 fn world() -> World {
     world_with("max_parallel = 2\nmax_replans = 1\n", "")
 }
@@ -719,7 +727,12 @@ fn the_session_room_is_shared_by_every_epic_of_a_pass_and_held_is_logged_once() 
 
 #[test]
 fn two_epics_start_in_one_pass_and_a_planned_review_model_and_flag_decision_reach_the_task() {
-    let mut rig = world();
+    let mut rig = world_with(
+        "max_parallel = 2
+max_replans = 1
+",
+        REVIEWS_RUN,
+    );
     let first = rig.epic("First epic");
     let second = rig.epic("Second epic");
     let planned = rig.add(
@@ -873,7 +886,7 @@ fn a_planned_merge_mode_stands_where_it_may() {
         "max_parallel = 5
 kinds = [\"code\", \"explore\"]
 ",
-        "",
+        REVIEWS_RUN,
     );
     let epic = rig.epic("Epic");
     let planned = |review, merge| ItemShape {
