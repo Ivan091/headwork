@@ -416,6 +416,13 @@ body[data-view="backlog"] #backlog-tab {
   border-bottom: 1px solid var(--line);
 }
 
+#backlog-tab .bl-child {
+  margin-left: 32px;
+  padding-top: 4px;
+  padding-bottom: 4px;
+  font-size: 13px;
+}
+
 #backlog-tab .bl-main {
   flex: 1;
   min-width: 0;

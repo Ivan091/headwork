@@ -1676,6 +1676,49 @@ mod tests {
         );
     }
 
+    #[test]
+    fn the_children_of_a_groomed_backlog_epic_are_planned_to_do_and_those_of_an_ungroomed_one_are_no_cards()
+     {
+        let mut groomed = epic_with(9, BacklogStatus::Backlog);
+        groomed.groomed = true;
+        let free = with_parent(item(1, "headwork", BacklogStatus::Backlog, None), 9);
+        let mut after = with_parent(
+            item(
+                2,
+                "headwork",
+                block_of(BlockReason::Depends, ReturnTo::Backlog),
+                None,
+            ),
+            9,
+        );
+        after.deps = vec![1];
+        let plain = epic_with(10, BacklogStatus::Backlog);
+        let idle = with_parent(item(3, "headwork", BacklogStatus::Backlog, None), 10);
+        let blocked_epic = epic_with(11, blocked());
+        let held = with_parent(item(4, "headwork", BacklogStatus::Backlog, None), 11);
+        let board = board_marked(
+            &[groomed, free, after, plain, idle, blocked_epic, held],
+            &Marks::default(),
+        );
+        assert_eq!(
+            column_ids(&board, "todo"),
+            vec![1, 2],
+            "children of the groomed epic"
+        );
+        assert_eq!(label_of(&board, 1).as_deref(), Some("planned"), "free");
+        assert_eq!(
+            label_of(&board, 2).as_deref(),
+            Some("waits for #1"),
+            "after #1"
+        );
+        assert_eq!(column_of_id(&board, 3), None, "ungroomed epic: no card");
+        assert_eq!(
+            column_of_id(&board, 4),
+            None,
+            "a blocked epic is not started: no card"
+        );
+    }
+
     mod every_item_once {
         use proptest::prelude::*;
 

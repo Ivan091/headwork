@@ -106,5 +106,33 @@
         "messages": [
             "idea added"
         ]
+    },
+    "nested": {
+        "rows": 3,
+        "children": 2,
+        "childText": [
+            "idea 11",
+            "idea 12"
+        ],
+        "childChips": [
+            [
+                "waits for #12"
+            ],
+            []
+        ],
+        "childButtons": [
+            [
+                "Cancel"
+            ],
+            [
+                "Cancel"
+            ]
+        ],
+        "childCheckboxes": [
+            0,
+            0
+        ],
+        "toDoButtons": 1,
+        "childMatchShowsEpic": 3
     }
 }

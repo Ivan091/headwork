@@ -235,5 +235,42 @@ const checkRow = (index) => {
   await settle();
   results.addDone = { posted: posted.slice(), kept: textBox().value, messages: messages() };
 
+  const epic = (id, extra) => idea(id, { kind: "epic", ...extra });
+  const nestedItems = [
+    epic(10),
+    idea(11, { parent: 10, deps: [12] }),
+    idea(12, { parent: 10 }),
+    epic(20, { groomed: true }),
+    idea(21, { parent: 20 }),
+  ];
+  serve(nestedItems, [], []);
+  const childRows = find((node) => node.className === "bl-row bl-child");
+  results.nested = {
+    rows: rows(),
+    children: childRows.length,
+    childText: childRows.map((box) => find((node) => node.className === "bl-text" && box.children[0].children[0].children.includes(node))[0].textContent),
+    childChips: childRows.map((box) => {
+      const chips = [];
+      box.walk((node) => node.className.startsWith("chip") && chips.push(node.textContent));
+      return chips;
+    }),
+    childButtons: childRows.map((box) => {
+      const names = [];
+      box.walk((node) => node.className === "bl-act" && names.push(node.textContent));
+      return names;
+    }),
+    childCheckboxes: childRows.map((box) => {
+      let count = 0;
+      box.walk((node) => node.tag === "input" && (count += 1));
+      return count;
+    }),
+    toDoButtons: acts("To Do").length,
+  };
+  probe.filter.text = "idea 12";
+  probe.render();
+  results.nested.childMatchShowsEpic = rows();
+  probe.filter.text = "";
+  probe.render();
+
   console.log(JSON.stringify(results));
 })();
