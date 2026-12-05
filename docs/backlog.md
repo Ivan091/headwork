@@ -397,7 +397,7 @@ stored status for it: the item stays `blocked`, with a note and the status to re
 ### The groomed mark
 
 `groomed` is a stored flag on a backlog item (migration 0049, `groomed INTEGER NOT NULL DEFAULT 0`), not a status
-(decision: `docs/decisions/2026-12-05-board-six-columns.md`). It says that grooming has put the item in a wave the user approved, and it
+(decision: `docs/decisions/2026-12-05-board-five-columns.md`). It says that grooming has put the item in a wave the user approved, and it
 puts the card in the To Do column instead of Backlog on the board (`docs/dashboard.md`, section 7a). `BacklogItem` serialises it as `groomed: bool`.
 
 - **Set**: when the user approves a wave, the orchestrator calls `backlog_edit` with `groomed: true` for each item of the approved
@@ -809,7 +809,7 @@ the event stays in the log, so a later, a text edit, a cancel and a reopen all k
 ### Stages as the orchestrator reads them (idea flow F6)
 
 The board's columns map onto the rows above: Backlog (open items not groomed), To Do (groomed), In progress (analyzing,
-queued, working), PR review, Needs you (blocked `decision` and the other blocks that wait on the user), On hold (blocks that
+queued, working, pull request open, merged and closing), Needs you (blocked `decision` and the other blocks that wait on the user), On hold (blocks that
 wait on something else, and paused items); Done leaves the board. The orchestrator rule: it adds the user's ideas with `backlog_add`, and analyzes (`backlog_analyze`) or
 starts one only on the user's word. The analyzer itself pushes the user and asks at its grill (below), so the orchestrator
 pushes nothing when `analysis_finish` lands; the skills `headwork:grooming` and `headwork:planning` hold the steps, the
