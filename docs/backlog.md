@@ -398,10 +398,11 @@ stored status for it: the item stays `blocked`, with a note and the status to re
 
 `groomed` is a stored flag on a backlog item (migration 0049, `groomed INTEGER NOT NULL DEFAULT 0`), not a status
 (decision: `docs/decisions/2026-12-05-board-five-columns.md`). It says that grooming has put the item in a wave the user approved, and it
-puts the card in the To Do column instead of Backlog on the board (`docs/dashboard.md`, section 7a). `BacklogItem` serialises it as `groomed: bool`.
+makes the card a To Do card on the board; an item without it is an idea, no card, listed in the dashboard's Backlog tab (`docs/dashboard.md`, sections 7a and 7d). `BacklogItem` serialises it as `groomed: bool`.
 
 - **Set**: when the user approves a wave, the orchestrator calls `backlog_edit` with `groomed: true` for each item of the approved
   wave or waves (`headwork:grooming`, step 6). By hand: `headwork backlog edit <id> --groomed on|off`, or `backlog_edit` `groomed`.
+  The dashboard's Backlog tab has a To Do button per idea (`POST /api/items/<id>/groom`, `docs/dashboard.md`, section 8a) that sets it.
   Refused on a done or cancelled item.
 - **Cleared**: by `unblock`, `later` and `reopen` (the item is sent back to grooming), and by finish, merge-finish and cancel, so no
   done or cancelled item keeps it. The `backlog-moved` event then says `groomed_cleared: true`. An item dropped from a wave, or sent
@@ -427,9 +428,9 @@ puts the card in the To Do column instead of Backlog on the board (`docs/dashboa
 - **Digest** (section 8): blocked items with the reason `decision`, `task_lost`, `partial` or `dep_cancelled` (never `paused` or `dep_paused`) show as
   `blocked #<id> (<reason>): <text> - <note>` after the dated items, and are in the digest's "Needs you"; `depends`
   and `event` blocks wait on something else and do not.
-- **Kanban**: paused and `dep_paused` items sit in the On hold column (`docs/dashboard.md`).
-- **Backlog tab**: the dashboard lists the ideas (status `backlog`) with project, owner and stage filters, an Add idea box
-  and Analyze, Start and Cancel per row and for a selection (`docs/dashboard.md`, section 7d); the old drawer is gone.
+- **Kanban**: paused and `dep_paused` items sit in the Paused column (`docs/dashboard.md`).
+- **Backlog tab**: the dashboard lists the ungroomed ideas (status `backlog`, no groomed mark) with project, owner and stage filters, an Add idea box
+  and To Do, Analyze, Start and Cancel per row and for a selection (`docs/dashboard.md`, section 7d); the old drawer is gone.
 
 ## 11. Dependencies and epics (P3)
 
@@ -808,9 +809,10 @@ the event stays in the log, so a later, a text edit, a cancel and a reopen all k
 
 ### Stages as the orchestrator reads them (idea flow F6)
 
-The board's columns map onto the rows above: Backlog (open items not groomed), To Do (groomed), In progress (analyzing,
-queued, working, pull request open, merged and closing), Needs you (blocked `decision` and the other blocks that wait on the user), On hold (blocks that
-wait on something else, and paused items); Done leaves the board. The orchestrator rule: it adds the user's ideas with `backlog_add`, and analyzes (`backlog_analyze`) or
+The board's columns map onto the rows above: To Do (groomed, and the planned children of a started epic), In progress (analyzing,
+queued, working, pull request open, merged and closing), Needs you (blocked `decision` and the other blocks that wait on the user and can be acted on from the page),
+On hold (blocks that wait on something else, parked and task-less items) and Paused (paused and `dep_paused`); an open item not groomed is an idea, listed in the
+Backlog tab and no card; Done leaves the board. The orchestrator rule: it adds the user's ideas with `backlog_add`, and analyzes (`backlog_analyze`) or
 starts one only on the user's word. The analyzer itself pushes the user and asks at its grill (below), so the orchestrator
 pushes nothing when `analysis_finish` lands; the skills `headwork:grooming` and `headwork:planning` hold the steps, the
 rule keeps one line, as the hook limit leaves it little room.
