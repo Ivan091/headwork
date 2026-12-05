@@ -449,11 +449,33 @@
     if (data.status === "done" || data.status === "cancelled") {
       row.append(button("Reopen", "take it back to the backlog", () => act("reopen", {}, "reopened")));
     }
+    if (data.status !== "done" && data.status !== "cancelled") {
+      row.append(button("Cancel item", "cancel this item" + ((data.tasks || []).some((task) => task.is_live) ? " and drop its task" : ""), () => cancelItem(data)));
+    }
     const working = (data.tasks || []).find((task) => task.is_live);
     if (working) {
       row.append(button("Cancel task", "drop " + working.name + " and close it", () => cancelTask(working)));
     }
     return row;
+  }
+
+  async function cancelItem(data) {
+    if (window.confirm && !window.confirm("Cancel #" + data.id + "?")) {
+      return;
+    }
+    state.notice = null;
+    try {
+      const reply = await window.headworkWrite("/api/items/cancel", { ids: [data.id] });
+      if (reply.status >= 200 && reply.status < 300) {
+        say("cancelled", false);
+        load();
+        document.dispatchEvent(new Event("dash-change"));
+      } else {
+        say(reply.body && reply.body.error ? reply.body.error : "refused (" + reply.status + ")", true);
+      }
+    } catch (error) {
+      say(error.message, true);
+    }
   }
 
   async function cancelTask(task) {

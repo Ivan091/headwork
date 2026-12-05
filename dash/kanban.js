@@ -380,6 +380,9 @@
         row.append(actButton("Unblock", "put it back where it was", () => act(item.id, "unblock", {}, "unblocked")));
       }
     }
+    if (writable() && item.status !== "done" && item.status !== "cancelled" && !(item.status === "blocked" && item.blocked_reason === "dep_cancelled")) {
+      row.append(actButton("Cancel item", "cancel this item", () => cancelItem(item.id)));
+    }
     if (writable() && card.task && card.task.id && !OVER.includes(card.task.state)) {
       row.append(cancelTaskButton(card.task, item.id));
     }
