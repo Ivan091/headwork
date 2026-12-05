@@ -407,6 +407,9 @@ makes the card a To Do card on the board; an item without it is an idea, no card
 - **Cleared**: by `unblock`, `later` and `reopen` (the item is sent back to grooming), and by finish, merge-finish and cancel, so no
   done or cancelled item keeps it. The `backlog-moved` event then says `groomed_cleared: true`. An item dropped from a wave, or sent
   back, gets `groomed: false` from the orchestrator.
+- **Epics**: grooming an epic (the mark on the epic) puts its open children in To Do as `planned` cards (`waits for #N` while a
+  dependency is open), like the children of a started epic; the children follow their epic and carry no mark of their own. The Backlog tab
+  lists an ungroomed backlog epic's children nested under it.
 - **Moot once a task starts**: an in-progress item is placed by its task, and a start keeps the mark.
 - **No other effect**: statuses, block reasons, the digest, the night list and the guard rows ignore it. It is not exported to
   `backlog.md` (no tag), and `backlog list` shows it as `groomed`.

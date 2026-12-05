@@ -128,7 +128,8 @@ with `parent`). "Epic #N" in an item's text links nothing. The epic runner start
 finish, so an epic is one row in the wave (its first ready children named in touches), never one row per child. The order
 between stages is item dependencies, never the task `after` (`spawn --after` between two children of one
 integration epic is refused). The task-level `after` is one task, merged, no fan-in: use it only between two rows of
-one wave that are not linked by items.
+one wave that are not linked by items. `groomed: true` goes on the epic only: its open children follow it into the board's To Do as
+planned cards.
 
 Output: wave 1 is complete. Later waves are sketched (ids only) and redone after wave 1's results.
 

@@ -196,7 +196,7 @@ status lines of `ops/status.rs`) and the page files `dash/kanban.js` and `dash/k
   (`docs/decisions/2026-12-05-board-five-columns.md`, which replaces the eight columns of `2026-12-01-board-stages-columns.md`).
   An open item without the groomed mark is an idea: `stage_of` gives it the internal stage `backlog`, which `build` filters out, so it is no card and opens no lane:
   - **To Do**: the open items with the groomed mark (chip `groomed`; `docs/backlog.md`, section 10, "The groomed mark") and
-    the children of a started epic that have not begun (`planned`: `backlog` or blocked `depends`). The chip says what the card
+    the children of a started or groomed epic that have not begun (`planned`: `backlog` or blocked `depends`). The chip says what the card
     waits for: `groomed`, `planned` or `waits for #12`.
   - **In progress**: a task that merged and is closing (chip `merged, closing`), a task whose pull request is open (`PR open`),
     a task that works (`working`, spawning; parts included), a queued task (chip `queued, waits for a slot`,
@@ -318,11 +318,16 @@ loaded whole), `/api/history` in `ops/dash.rs` and the page files `dash/history.
 
 The header's views are `graph | backlog | board`; the chosen one is kept in the address (`#backlog`, `#board`) and in
 `localStorage`. The Backlog tab (`dash/backlog.js`, `dash/style.css`) replaces the old read-only drawer and its header
-button; `/api/backlog` stays and feeds it (`?status=backlog`, polled every 30 s while the tab is shown, and not while an
+button; `/api/backlog` stays and feeds it (`?status=open`, polled every 30 s while the tab is shown, and not while an
 input has focus).
 
 - **The list** holds the ungroomed ideas: top-level items (no epic) with status `backlog` and no groomed mark; an epic's
-  children are part of its plan and stay out, and so does a groomed item, which is a To Do card on the board. A row shows its id, text, project, owner, an `analyzed` badge (its id is in the answer's `analyzed`: an analysis
+  children stay out of the top level, and so does a groomed item, which is a To Do card on the board. Under an epic that is
+  in the backlog and not groomed, the tab lists its open children nested and indented (status `backlog`, or blocked
+  `depends`): id, text, a chip `waits for #N` for the open dependencies, and only a Cancel button, since the epic is
+  groomed or analyzed as a whole and its children follow it. The epic's To Do button moves the epic's children to the
+  board's To Do (a groomed epic's children are planned cards, section 7a), so they leave the tab. The page reads
+  `?status=open` for this, and the server is unchanged. A child matching the text search shows its epic. A row shows its id, text, project, owner, an `analyzed` badge (its id is in the answer's `analyzed`: an analysis
   was logged), epic, `not before` and `due` marks and notes. Filters: project (also the header's project box), owner, stage
   (not analyzed, analyzed, by the same `analyzed` list) and a text search.
 - **Add idea**: a project box (the projects of the header's box and of the items) and a text box send `POST /api/items`
