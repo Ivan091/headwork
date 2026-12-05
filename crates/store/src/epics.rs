@@ -95,11 +95,13 @@ fn task_kind(conn: &Connection, id: i64) -> Result<Option<String>, StoreError> {
     )?)
 }
 
-/// The id of the newest `backlog-moved` event that moved `item` into a block.
+/// The id of the newest `backlog-moved` event that moved `item` into a block. A pause and the unpause that puts the block
+/// back (`pause: true`) are skipped: the block a pause lays over keeps its own event, so an analysis block or a lost task
+/// paused and resumed reads as before.
 pub(crate) fn latest_block_event(conn: &Connection, item: i64) -> Result<Option<i64>, StoreError> {
     Ok(conn.query_row(
         "SELECT max(id) FROM events WHERE type = ?1 AND json_extract(data, '$.item') = ?2
-         AND json_extract(data, '$.to') = 'blocked'",
+         AND json_extract(data, '$.to') = 'blocked' AND json_extract(data, '$.pause') IS NOT 1",
         params![EVENT_BACKLOG_MOVED, item],
         |row| row.get(0),
     )?)

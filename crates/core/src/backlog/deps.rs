@@ -156,13 +156,15 @@ pub fn check_dependency(
 }
 
 /// The dependencies of an item that still hold it back, split the one way every part of the backlog reads them: a
-/// cancelled dependency first, then one that is not done.
+/// cancelled dependency first, then a paused one, then one that is not done.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct WaitingDependencies {
-    /// The dependencies neither done nor cancelled, in the order given.
+    /// The dependencies neither done, cancelled nor paused, in the order given.
     pub open: Vec<i64>,
     /// The cancelled dependencies, in the order given.
     pub cancelled: Vec<i64>,
+    /// The dependencies blocked as `paused`, in the order given ([`WaitingDependencies::with_paused`]).
+    pub paused: Vec<i64>,
 }
 
 impl WaitingDependencies {
@@ -182,18 +184,34 @@ impl WaitingDependencies {
         waiting
     }
 
+    /// Moves the open dependencies among `paused` (those blocked as `paused`) to [`WaitingDependencies::paused`].
+    #[must_use]
+    pub fn with_paused(mut self, paused: &[i64]) -> Self {
+        let (now_paused, open) = self.open.into_iter().partition(|id| paused.contains(id));
+        self.open = open;
+        self.paused = now_paused;
+        self
+    }
+
     /// Whether any dependency holds the item back.
     #[must_use]
     pub const fn any(&self) -> bool {
-        !self.open.is_empty() || !self.cancelled.is_empty()
+        !self.open.is_empty() || !self.cancelled.is_empty() || !self.paused.is_empty()
     }
 
-    /// The ids with what holds them back, as `#4 (open), #3 (cancelled)`.
+    /// How many dependencies are not done and not cancelled: the open ones and the paused ones.
+    #[must_use]
+    pub const fn not_done(&self) -> usize {
+        self.open.len() + self.paused.len()
+    }
+
+    /// The ids with what holds them back, as `#4 (open), #5 (paused), #3 (cancelled)`.
     #[must_use]
     pub fn describe(&self) -> String {
         self.open
             .iter()
             .map(|id| format!("#{id} (open)"))
+            .chain(self.paused.iter().map(|id| format!("#{id} (paused)")))
             .chain(self.cancelled.iter().map(|id| format!("#{id} (cancelled)")))
             .collect::<Vec<_>>()
             .join(", ")
@@ -202,34 +220,31 @@ impl WaitingDependencies {
 
 /// The move that makes the block of an item match its dependencies, or `None` when it already does.
 ///
-/// Only an item in the backlog, or blocked for `depends` or `dep_cancelled`, is touched; every other status is left alone.
-/// A cancelled dependency beats an open one: it blocks `dep_cancelled` with the note `#<dep> cancelled`, else an open one
-/// blocks `depends` with the note `#<dep>`; with none waiting, a dependency block is lifted.
+/// Only an item in the backlog, or blocked for `depends`, `dep_cancelled` or `dep_paused`, is touched; every other status,
+/// a `paused` block among them, is left alone. A cancelled dependency beats a paused one, which beats an open one: it
+/// blocks `dep_cancelled` with the note `#<dep> cancelled`, else a paused one blocks `dep_paused` with the note
+/// `#<dep> paused`, else an open one blocks `depends` with the note `#<dep>`; with none waiting, a dependency block is
+/// lifted.
 #[must_use]
-pub fn dependency_block(
-    status: &BacklogStatus,
-    dependencies: &[(i64, ItemStatus)],
-) -> Option<Target> {
+pub fn dependency_block(status: &BacklogStatus, waiting: &WaitingDependencies) -> Option<Target> {
     let held = match status {
         BacklogStatus::Backlog => None,
-        BacklogStatus::Blocked(block)
-            if matches!(
-                block.reason,
-                BlockReason::Depends | BlockReason::DepCancelled
-            ) =>
-        {
-            Some(block.reason)
-        }
+        BacklogStatus::Blocked(block) if block.reason.is_dependency() => Some(block.reason),
         BacklogStatus::Blocked(_)
         | BacklogStatus::InProgress
         | BacklogStatus::Done
         | BacklogStatus::Cancelled => return None,
     };
-    let waiting = WaitingDependencies::of(dependencies);
     let wanted = waiting
         .cancelled
         .first()
         .map(|dep| (BlockReason::DepCancelled, format!("#{dep} cancelled")))
+        .or_else(|| {
+            waiting
+                .paused
+                .first()
+                .map(|dep| (BlockReason::DepPaused, format!("#{dep} paused")))
+        })
         .or_else(|| {
             waiting
                 .open
@@ -401,7 +416,7 @@ mod tests {
         ];
         for (status, dependencies, want) in table {
             assert_eq!(
-                dependency_block(status, &dependencies),
+                dependency_block(status, &WaitingDependencies::of(&dependencies)),
                 want,
                 "{status} {dependencies:?}"
             );
@@ -419,10 +434,64 @@ mod tests {
             blocked(BlockReason::Event),
             blocked(BlockReason::TaskLost),
             blocked(BlockReason::Partial),
+            blocked(BlockReason::Paused),
         ] {
-            assert_eq!(dependency_block(&status, &waiting), None, "{status}");
-            assert_eq!(dependency_block(&status, &[]), None, "{status}");
+            assert_eq!(
+                dependency_block(&status, &WaitingDependencies::of(&waiting)),
+                None,
+                "{status}"
+            );
+            assert_eq!(
+                dependency_block(&status, &WaitingDependencies::default()),
+                None,
+                "{status}"
+            );
         }
+    }
+
+    #[test]
+    fn a_paused_dependency_blocks_dep_paused_below_a_cancelled_one_and_above_an_open_one() {
+        let waiting = |deps: &[(i64, ItemStatus)], paused: &[i64]| {
+            WaitingDependencies::of(deps).with_paused(paused)
+        };
+        let backlog = BacklogStatus::Backlog;
+        let dep_paused = blocked(BlockReason::DepPaused);
+        let depends = blocked(BlockReason::Depends);
+        let table = [
+            (
+                &backlog,
+                waiting(&[(2, ItemStatus::Blocked)], &[2]),
+                Some(block_to(BlockReason::DepPaused, "#2 paused")),
+            ),
+            (
+                &depends,
+                waiting(&[(1, ItemStatus::Backlog), (2, ItemStatus::Blocked)], &[2]),
+                Some(block_to(BlockReason::DepPaused, "#2 paused")),
+            ),
+            (
+                &dep_paused,
+                waiting(&[(1, ItemStatus::Cancelled), (2, ItemStatus::Blocked)], &[2]),
+                Some(block_to(BlockReason::DepCancelled, "#1 cancelled")),
+            ),
+            (
+                &dep_paused,
+                waiting(&[(1, ItemStatus::Backlog)], &[]),
+                Some(block_to(BlockReason::Depends, "#1")),
+            ),
+            (&dep_paused, waiting(&[(1, ItemStatus::Done)], &[]), Some(Target::Unblock)),
+            (&dep_paused, waiting(&[(2, ItemStatus::Blocked)], &[2]), None),
+        ];
+        for (status, waiting, want) in table {
+            assert_eq!(dependency_block(status, &waiting), want, "{status} {waiting:?}");
+        }
+        let split = waiting(
+            &[(4, ItemStatus::Blocked), (5, ItemStatus::Backlog), (3, ItemStatus::Cancelled)],
+            &[4],
+        );
+        assert_eq!(split.open, vec![5]);
+        assert_eq!(split.paused, vec![4]);
+        assert_eq!(split.not_done(), 2);
+        assert_eq!(split.describe(), "#5 (open), #4 (paused), #3 (cancelled)");
     }
 
     #[test]

@@ -413,7 +413,7 @@ pub(crate) fn load(conn: &Connection, id: i64) -> Result<BacklogItem, StoreError
 fn newest_block_move(item: &str) -> String {
     format!(
         "(SELECT max(m.id) FROM events m WHERE m.type = ?1 AND json_extract(m.data, '$.item') = {item}
-          AND json_extract(m.data, '$.to') = 'blocked')"
+          AND json_extract(m.data, '$.to') = 'blocked' AND json_extract(m.data, '$.pause') IS NOT 1)"
     )
 }
 
@@ -447,25 +447,36 @@ pub(crate) fn edges(conn: &Connection) -> Result<Vec<(i64, i64)>, StoreError> {
         .collect::<Result<_, _>>()?)
 }
 
-fn dependency_statuses(conn: &Connection, id: i64) -> Result<Vec<(i64, ItemStatus)>, StoreError> {
+/// What still holds item `id` back: its dependencies by status, a done stage lost with its epic read as cancelled, and
+/// those blocked as `paused` apart.
+fn waiting_dependencies(conn: &Connection, id: i64) -> Result<WaitingDependencies, StoreError> {
     let rows = conn
         .prepare(
-            "SELECT t.id, t.status FROM backlog_deps d JOIN backlog_items t ON t.id = d.depends_on_id
+            "SELECT t.id, t.status, t.blocked_reason FROM backlog_deps d JOIN backlog_items t ON t.id = d.depends_on_id
              WHERE d.item_id = ?1 ORDER BY t.id",
         )?
         .query_map(params![id], |row| {
-            Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, Option<String>>(2)?,
+            ))
         })?
         .collect::<Result<Vec<_>, _>>()?;
-    rows.into_iter()
-        .map(|(dep, status)| {
-            let parsed = status.parse::<ItemStatus>()?;
-            if parsed == ItemStatus::Done && lost_with_its_epic(conn, &load(conn, dep)?)? {
-                return Ok((dep, ItemStatus::Cancelled));
-            }
-            Ok((dep, parsed))
-        })
-        .collect()
+    let mut statuses = Vec::with_capacity(rows.len());
+    let mut paused = Vec::new();
+    for (dep, status, reason) in rows {
+        let parsed = status.parse::<ItemStatus>()?;
+        if parsed == ItemStatus::Done && lost_with_its_epic(conn, &load(conn, dep)?)? {
+            statuses.push((dep, ItemStatus::Cancelled));
+            continue;
+        }
+        if parsed == ItemStatus::Blocked && reason.as_deref() == Some(BlockReason::Paused.as_str()) {
+            paused.push(dep);
+        }
+        statuses.push((dep, parsed));
+    }
+    Ok(WaitingDependencies::of(&statuses).with_paused(&paused))
 }
 
 pub(crate) fn open_children(conn: &Connection, epic: i64) -> Result<Vec<i64>, StoreError> {
@@ -664,7 +675,7 @@ fn facts<'a>(
                 .as_ref()
                 .is_some_and(|task| task.is_live() && task.id != link.0)
         }),
-        open_dependencies: waiting.open.len(),
+        open_dependencies: waiting.not_done(),
         cancelled_dependencies: waiting.cancelled.len(),
         reason: request.reason,
         via: request.via,
@@ -673,7 +684,47 @@ fn facts<'a>(
         made_analysis_block: analysis_block && block_by_actor,
         in_grilled_epic,
         grill_go,
+        live_children: 0,
+        before_pause: None,
     }
+}
+
+/// How many open children of epic `epic` a live task works on.
+fn live_children(conn: &Connection, epic: i64) -> Result<usize, StoreError> {
+    let mut live = 0;
+    for child in children(conn, epic)? {
+        let child = load(conn, child)?;
+        if child.draft.status.is_open() && child.task.as_ref().is_some_and(LinkedTask::is_live) {
+            live += 1;
+        }
+    }
+    Ok(live)
+}
+
+/// The block item `id` had when it was paused, from the newest pause's `backlog-moved` event (`from_blocked_reason`,
+/// `from_blocked_note`); `None` when it was not blocked then.
+fn block_before_pause(
+    conn: &Connection,
+    id: i64,
+) -> Result<Option<(BlockReason, Option<String>)>, StoreError> {
+    let row: Option<(Option<String>, Option<String>)> = conn
+        .query_row(
+            "SELECT json_extract(data, '$.from_blocked_reason'), json_extract(data, '$.from_blocked_note') FROM events
+             WHERE id = (SELECT max(id) FROM events WHERE type = ?1 AND json_valid(data)
+                         AND json_extract(data, '$.item') = ?2 AND json_extract(data, '$.blocked_reason') = 'paused')",
+            params![EVENT_BACKLOG_MOVED, id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?;
+    let Some((Some(reason), note)) = row else {
+        return Ok(None);
+    };
+    Ok(Some((reason.parse()?, note)))
+}
+
+/// The note a child paused with its epic carries; the unpause of the epic resumes exactly the children that carry it.
+fn paused_with_epic(epic: i64) -> String {
+    format!("paused with epic #{epic}")
 }
 
 /// Whether `task` is the analyzer of `item`: a `backlog-moved` event of kind `analyze` linked it to the item. A P4 epic
@@ -716,7 +767,7 @@ pub(crate) fn analysis_logged(conn: &Connection, id: i64) -> Result<bool, StoreE
 /// Whether `item` is blocked by its analysis: blocked, and the newest `backlog-moved` event into a block is of kind
 /// `analysis`.
 pub(crate) fn analysis_block(conn: &Connection, item: &BacklogItem) -> Result<bool, StoreError> {
-    if item.draft.status.block().is_none() {
+    if item.draft.status.block().is_none() || item.draft.status.is_paused() {
         return Ok(false);
     }
     let Some(event) = crate::epics::latest_block_event(conn, item.id)? else {
@@ -767,7 +818,7 @@ pub(crate) fn check(
     item: &BacklogItem,
     request: &BacklogMove<'_>,
 ) -> Result<ItemMove, StoreError> {
-    let waiting = WaitingDependencies::of(&dependency_statuses(conn, item.id)?);
+    let waiting = waiting_dependencies(conn, item.id)?;
     let own_task = request
         .actor_task
         .filter(|_| request.actor == BacklogActor::Explorer);
@@ -798,23 +849,47 @@ pub(crate) fn check(
         }
         Some(_) | None => false,
     };
+    let pausing = matches!(
+        request.target,
+        Target::Blocked {
+            reason: BlockReason::Paused,
+            ..
+        }
+    );
+    let live_children = if pausing && item.kind == ItemKind::Epic {
+        live_children(conn, item.id)?
+    } else {
+        0
+    };
+    let before_pause = match (&item.draft.status, &request.target) {
+        (BacklogStatus::Blocked(block), Target::Unblock) if block.reason == BlockReason::Paused => {
+            block_before_pause(conn, item.id)?
+        }
+        _ => None,
+    };
     let step = transition(
         Some(&item.draft.status),
         &request.target,
         request.actor,
-        &facts(
-            item,
-            request,
-            &waiting,
-            (
-                children,
-                analyzed,
-                in_analysis_block,
-                block_by_actor,
-                in_grilled_epic,
-                grill_go,
-            ),
-        ),
+        &MoveFacts {
+            live_children,
+            before_pause: before_pause
+                .as_ref()
+                .map(|(reason, note)| (*reason, note.as_deref())),
+            ..facts(
+                item,
+                request,
+                &waiting,
+                (
+                    children,
+                    analyzed,
+                    in_analysis_block,
+                    block_by_actor,
+                    in_grilled_epic,
+                    grill_go,
+                ),
+            )
+        },
     )
     .map_err(|refusal| {
         let reason = if matches!(refusal, MoveRefusal::Dependencies { .. }) {
@@ -966,6 +1041,30 @@ pub(crate) fn write_move_logged(
     if night_cleared && let Some(fields) = data.as_object_mut() {
         fields.insert("night_cleared".to_owned(), serde_json::Value::Bool(true));
     }
+    let paused_before = before
+        .draft
+        .status
+        .block()
+        .filter(|block| block.reason == BlockReason::Paused);
+    let pausing = step
+        .to
+        .block()
+        .is_some_and(|block| block.reason == BlockReason::Paused);
+    if (pausing || paused_before.is_some())
+        && let Some(fields) = data.as_object_mut()
+    {
+        fields.insert("pause".to_owned(), serde_json::Value::Bool(true));
+        if pausing && let Some(block) = before.draft.status.block() {
+            fields.insert(
+                "from_blocked_reason".to_owned(),
+                serde_json::json!(block.reason),
+            );
+            fields.insert(
+                "from_blocked_note".to_owned(),
+                serde_json::json!(block.note),
+            );
+        }
+    }
     insert_event(
         tx,
         request.by,
@@ -975,6 +1074,11 @@ pub(crate) fn write_move_logged(
         &data,
     )?;
     let event = tx.last_insert_rowid();
+    if before.kind == ItemKind::Epic && pausing {
+        pause_children(tx, id, request)?;
+    } else if before.kind == ItemKind::Epic && paused_before.is_some() {
+        unpause_children(tx, id, request)?;
+    }
     if step.to == BacklogStatus::Cancelled {
         release_integration_child(tx, before, request.by)?;
     }
@@ -988,6 +1092,55 @@ pub(crate) fn write_move_logged(
     }
     settle_dependency_block(tx, id, request.by)?;
     Ok((load(tx, id)?, event))
+}
+
+/// Pauses every open child of the epic `epic` not already paused, by the epic pause's actor, with the note
+/// [`paused_with_epic`]. The epic's pause was refused while a live task worked on a child, so each child's pause passes;
+/// one that does not fails the whole move.
+fn pause_children(tx: &Transaction<'_>, epic: i64, request: &BacklogMove<'_>) -> Result<(), StoreError> {
+    let note = paused_with_epic(epic);
+    for child in children(tx, epic)? {
+        let item = load(tx, child)?;
+        let already = item
+            .draft
+            .status
+            .block()
+            .is_some_and(|block| block.reason == BlockReason::Paused);
+        if !item.draft.status.is_open() || already {
+            continue;
+        }
+        let pause = BacklogMove::new(
+            Target::Blocked {
+                reason: BlockReason::Paused,
+                note: Some(note.clone()),
+            },
+            request.actor,
+            request.by,
+            request.has_project,
+        );
+        let step = check(tx, &item, &pause)?;
+        write_move(tx, &item, &step, &pause)?;
+    }
+    Ok(())
+}
+
+/// Resumes the children the pause of epic `epic` paused (their block is `paused` with the note [`paused_with_epic`]); a
+/// child paused on its own stays paused.
+fn unpause_children(tx: &Transaction<'_>, epic: i64, request: &BacklogMove<'_>) -> Result<(), StoreError> {
+    let note = paused_with_epic(epic);
+    for child in children(tx, epic)? {
+        let item = load(tx, child)?;
+        let with_epic = item.draft.status.block().is_some_and(|block| {
+            block.reason == BlockReason::Paused && block.note.as_deref() == Some(note.as_str())
+        });
+        if !with_epic {
+            continue;
+        }
+        let resume = BacklogMove::new(Target::Unblock, request.actor, request.by, request.has_project);
+        let step = check(tx, &item, &resume)?;
+        write_move(tx, &item, &step, &resume)?;
+    }
+    Ok(())
 }
 
 /// Removes the dependency of the integration child of the epic `cancelled` belongs to on it, and settles the integration
@@ -1057,7 +1210,7 @@ fn cascade_move(
 /// a dependency is added or removed.
 fn settle_dependency_block(tx: &Transaction<'_>, id: i64, by: Actor) -> Result<(), StoreError> {
     let status = load(tx, id)?.draft.status;
-    dependency_block(&status, &dependency_statuses(tx, id)?)
+    dependency_block(&status, &waiting_dependencies(tx, id)?)
         .map_or(Ok(()), |target| cascade_move(tx, id, target, by))
 }
 
