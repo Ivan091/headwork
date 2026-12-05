@@ -38,7 +38,7 @@ body[data-view="board"] #board {
 
 .kb-grid {
   display: grid;
-  grid-template-columns: repeat(6, minmax(180px, 1fr));
+  grid-template-columns: repeat(5, minmax(180px, 1fr));
   gap: 10px;
   align-items: start;
 }
@@ -98,10 +98,6 @@ body[data-view="board"] #board {
 
 .kb-head.status-in_progress {
   border-color: var(--green);
-}
-
-.kb-head.status-pr_review {
-  border-color: var(--amber);
 }
 
 .kb-head.status-needs_you {

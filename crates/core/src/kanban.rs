@@ -192,7 +192,7 @@ pub struct Card {
     /// Whether it is a child of a started epic that has not begun (a To Do card).
     pub planned: bool,
     /// What its stage adds: the sub-stage of an In progress card and what a queued one waits for, why an On hold card
-    /// holds, a PR review card's state.
+    /// holds, the PR state of a card.
     pub stage_label: Option<String>,
     /// The task working on it, when it is on the board.
     pub task: Option<TaskCard>,
@@ -288,13 +288,7 @@ pub struct Kanban {
 }
 
 /// The column keys in the order the board shows them (`docs/decisions/2026-12-05-board-five-columns.md`).
-pub const COLUMN_KEYS: [&str; 5] = [
-    "backlog",
-    "todo",
-    "in_progress",
-    "needs_you",
-    "on_hold",
-];
+pub const COLUMN_KEYS: [&str; 5] = ["backlog", "todo", "in_progress", "needs_you", "on_hold"];
 
 /// The task status that places a card, with an open ask of the task or a part ignored: asking is a badge, not a stage.
 #[must_use]
@@ -930,8 +924,8 @@ mod tests {
     fn every_task_status_lands_in_its_column() {
         let table = [
             (TaskStatus::Working, "in_progress"),
-            (TaskStatus::InReview, "pr_review"),
-            (TaskStatus::Finished, "pr_review"),
+            (TaskStatus::InReview, "in_progress"),
+            (TaskStatus::Finished, "in_progress"),
             (TaskStatus::Queued, "in_progress"),
             (TaskStatus::Parked, "on_hold"),
             (TaskStatus::Interrupted, "on_hold"),
@@ -959,9 +953,9 @@ mod tests {
         let table = [
             (TaskState::Working, 0, false, "in_progress"),
             (TaskState::Queued, 0, false, "in_progress"),
-            (TaskState::InReview, 0, true, "pr_review"),
-            (TaskState::Working, 0, true, "pr_review"),
-            (TaskState::Merged, 0, false, "pr_review"),
+            (TaskState::InReview, 0, true, "in_progress"),
+            (TaskState::Working, 0, true, "in_progress"),
+            (TaskState::Merged, 0, false, "in_progress"),
             (TaskState::Working, 2, true, "in_progress"),
         ];
         for (state, parts, pr, key) in table {
@@ -1053,7 +1047,7 @@ mod tests {
         );
         assert_eq!(stage(&board, "on_hold"), vec![1, 2], "both on hold");
         assert!(
-            board.columns[5].cards.iter().all(|card| card.drift),
+            board.columns[4].cards.iter().all(|card| card.drift),
             "drift mark"
         );
     }
@@ -1131,7 +1125,7 @@ mod tests {
             &Marks::default(),
             &Options::default(),
         );
-        assert_eq!(board.columns.len(), 6, "six columns");
+        assert_eq!(board.columns.len(), 5, "five columns");
         let cards: usize = board.columns.iter().map(|column| column.cards.len()).sum();
         assert_eq!(cards, 1, "only the open item is a card");
         assert!(board.recent.is_empty(), "the caller fills the strip");
@@ -1163,7 +1157,7 @@ mod tests {
         assert_eq!(ids, vec![2, 1], "held last");
         assert!(board.columns[0].cards[1].held, "held flag");
         assert_eq!(
-            board.columns[4].cards.len(),
+            board.columns[3].cards.len(),
             1,
             "a decision block is in Needs you"
         );
@@ -1472,14 +1466,7 @@ mod tests {
         let names: Vec<&str> = COLUMN_KEYS.iter().map(|key| stage_name(key)).collect();
         assert_eq!(
             names,
-            [
-                "Backlog",
-                "To Do",
-                "In progress",
-                "PR review",
-                "Needs you",
-                "On hold"
-            ],
+            ["Backlog", "To Do", "In progress", "Needs you", "On hold"],
             "names"
         );
     }
@@ -1572,19 +1559,12 @@ mod tests {
     }
 
     #[test]
-    fn the_columns_are_the_six_stages_in_order() {
+    fn the_columns_are_the_five_stages_in_order() {
         let board = board_marked(&[], &Marks::default());
         let keys: Vec<&str> = board.columns.iter().map(|column| column.key).collect();
         assert_eq!(
             keys,
-            [
-                "backlog",
-                "todo",
-                "in_progress",
-                "pr_review",
-                "needs_you",
-                "on_hold"
-            ]
+            ["backlog", "todo", "in_progress", "needs_you", "on_hold"]
         );
     }
 
@@ -1636,7 +1616,7 @@ mod tests {
         let board = board_marked(&[ready, churn, lost, event], &marks);
         assert_eq!(column_ids(&board, "needs_you"), vec![1, 2, 3], "needs you");
         assert_eq!(column_ids(&board, "on_hold"), vec![4], "on hold");
-        let review = &board.columns[4].cards;
+        let review = &board.columns[3].cards;
         let flags: Vec<(i64, bool)> = review
             .iter()
             .map(|card| (card.item.id, card.analysis_ready))
@@ -2117,20 +2097,49 @@ mod tests {
     }
 
     #[test]
-    fn pr_review_lists_merged_and_closing_before_open_pull_requests() {
-        let open = working_item(1);
-        let merged = working_item(2);
-        let board = board_with(
-            &[open, merged],
-            &[
-                task(101, TaskStatus::InReview),
-                task(102, TaskStatus::Finished),
-            ],
-            &Marks::default(),
+    fn in_progress_lists_merged_then_open_pull_requests_then_working_queued_and_analyzing() {
+        let analyzer = item(
+            1,
+            "headwork",
+            BacklogStatus::InProgress,
+            Some((101, TaskState::Working)),
         );
-        assert_eq!(stage(&board, "pr_review"), vec![2, 1], "merged first");
-        assert_eq!(label_of(&board, 2).as_deref(), Some("merged, closing"));
-        assert_eq!(label_of(&board, 1).as_deref(), Some("PR open"));
+        let queued = item(
+            2,
+            "headwork",
+            BacklogStatus::InProgress,
+            Some((102, TaskState::Queued)),
+        );
+        let mut waiting = task(102, TaskStatus::Queued);
+        waiting.state = TaskState::Queued;
+        let marks = Marks {
+            analyzing: BTreeSet::from([1]),
+            ..Marks::default()
+        };
+        let board = board_with(
+            &[
+                analyzer,
+                queued,
+                working_item(3),
+                working_item(4),
+                working_item(5),
+            ],
+            &[
+                task(101, TaskStatus::Working),
+                waiting,
+                task(103, TaskStatus::Working),
+                task(104, TaskStatus::InReview),
+                task(105, TaskStatus::Finished),
+            ],
+            &marks,
+        );
+        assert_eq!(
+            stage(&board, "in_progress"),
+            vec![5, 4, 3, 2, 1],
+            "merged, PR open, working, queued, analyzing"
+        );
+        assert_eq!(label_of(&board, 5).as_deref(), Some("merged, closing"));
+        assert_eq!(label_of(&board, 4).as_deref(), Some("PR open"));
     }
 
     #[test]
@@ -2190,7 +2199,7 @@ mod tests {
     }
 
     #[test]
-    fn a_task_with_an_open_ask_stays_in_its_real_column_among_the_six() {
+    fn a_task_with_an_open_ask_stays_in_its_real_column_among_the_five() {
         let board = board_with(
             &[working_item(1)],
             &[task(101, TaskStatus::NeedsYou)],

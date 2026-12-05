@@ -191,7 +191,6 @@ const staged = {
     { key: "backlog", count: 2, cards: backlogged },
     { key: "todo", count: 2, cards: progress.filter((card) => card.planned) },
     { key: "in_progress", count: 2, cards: analyzing.concat(progress.filter((card) => !card.planned)) },
-    { key: "pr_review", count: 0, cards: [] },
     { key: "needs_you", count: 4, cards: review },
     { key: "on_hold", count: 1, cards: blocked },
   ],
@@ -260,7 +259,7 @@ results.morningColumn = find((node) => node.className.startsWith("kb-card")).map
   results.headings = heading();
   results.readOnlyButtons = labels();
   results.stageLabels = texts("chip stage");
-  results.needsYouCards = find((node) => node.className.startsWith("kb-col"))[4].children.length;
+  results.needsYouCards = find((node) => node.className.startsWith("kb-col"))[3].children.length;
   results.analyzedChips = find((node) => node.className.startsWith("chip")).map((node) => node.textContent).filter((text) => text.includes("analyzed"));
   results.readyChip = find((node) => node.className === "chip status-review").map((node) => node.textContent);
   const dietBoard = {

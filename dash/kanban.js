@@ -6,7 +6,6 @@
     backlog: "Backlog",
     todo: "To Do",
     in_progress: "In progress",
-    pr_review: "PR review",
     needs_you: "Needs you",
     on_hold: "On hold",
   };
