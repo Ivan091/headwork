@@ -32,8 +32,9 @@ use headwork_adapters::release::ReleaseError;
 use headwork_adapters::timed::TimedError;
 use headwork_adapters::trust::TrustError;
 use headwork_adapters::worktree::WorktreeError;
+use headwork_core::backlog::{BlockReason, ItemStatus};
 use headwork_core::{Actor, ConfigError};
-use headwork_store::{ItemShape, Store, StoreError};
+use headwork_store::{BacklogEdit, ItemShape, Store, StoreError};
 use serde::{Deserialize, Serialize};
 
 use super::Env;
@@ -408,6 +409,10 @@ pub enum ItemVerb {
     Unblock,
     /// Take a done or cancelled item back to the backlog.
     Reopen,
+    /// Mark an open item groomed, so it stands in the board's To Do column.
+    Groom,
+    /// Drop every cancelled dependency of an item blocked `dep_cancelled`.
+    DropCancelledDeps,
 }
 
 impl ItemVerb {
@@ -418,6 +423,8 @@ impl ItemVerb {
             Self::Retry => "retry",
             Self::Unblock => "unblock",
             Self::Reopen => "reopen",
+            Self::Groom => "groom",
+            Self::DropCancelledDeps => "drop-cancelled-deps",
         }
     }
 
@@ -428,6 +435,8 @@ impl ItemVerb {
             Self::Retry,
             Self::Unblock,
             Self::Reopen,
+            Self::Groom,
+            Self::DropCancelledDeps,
         ]
         .into_iter()
         .find(|verb| verb.word() == word)
@@ -1070,11 +1079,39 @@ fn act(
                 ItemVerb::Later => backlog::later(store, env, id)?,
                 ItemVerb::Unblock => backlog::unblock(store, env, git, id)?,
                 ItemVerb::Reopen => backlog::reopen(store, env, id)?,
+                ItemVerb::Groom => backlog::edit(
+                    store,
+                    env,
+                    id,
+                    &BacklogEdit {
+                        groomed: Some(true),
+                        ..BacklogEdit::default()
+                    },
+                )?,
+                ItemVerb::DropCancelledDeps => drop_cancelled_dependencies(store, env, id)?,
                 ItemVerb::Retry => return retried(&resume_backlog::retry(store, env, git, id)?),
             };
             changed(&change)
         }
     }
+}
+
+/// Removes every cancelled dependency of `id`, an item blocked `dep_cancelled`.
+fn drop_cancelled_dependencies(store: &mut Store, env: &Env<'_>, id: i64) -> Result<Change> {
+    let item = store.backlog_item(id)?;
+    if item.draft.status.block().map(|block| block.reason) != Some(BlockReason::DepCancelled) {
+        return Err(Refusal::wrong_state(format!(
+            "#{id} is not blocked for a cancelled dependency"
+        ))
+        .into());
+    }
+    let mut last = None;
+    for dep in item.deps {
+        if store.backlog_item(dep)?.draft.status.kind() == ItemStatus::Cancelled {
+            last = Some(backlog::undepend(store, env, id, dep)?);
+        }
+    }
+    last.ok_or_else(|| Refusal::wrong_state(format!("#{id} has no cancelled dependency")).into())
 }
 
 /// A cancel answers 500 when an item failed with 500, else 200 when one was cancelled, else 409.
@@ -1467,6 +1504,20 @@ mod tests {
                 Some(WritePath::Item {
                     id: 7,
                     verb: ItemVerb::Start,
+                }),
+            ),
+            (
+                "/api/items/5/groom",
+                Some(WritePath::Item {
+                    id: 5,
+                    verb: ItemVerb::Groom,
+                }),
+            ),
+            (
+                "/api/items/6/drop-cancelled-deps",
+                Some(WritePath::Item {
+                    id: 6,
+                    verb: ItemVerb::DropCancelledDeps,
                 }),
             ),
             (
