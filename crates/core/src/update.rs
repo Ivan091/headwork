@@ -15,7 +15,8 @@ use serde::{Deserialize, Serialize};
 use crate::vocabulary::MachineMode;
 use crate::watch::DiskLevel;
 
-/// A release version, `<major>.<minor>.<patch>`, compared by number; releases are `0.1.<run>`, tagged `v0.1.<run>`.
+/// A release version, `<major>.<minor>.<patch>`, compared by number; releases up to `0.1.191` are `0.1.<run>`, later ones
+/// `<year>.<month>.<n>`, all tagged with a leading `v`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
 pub struct Version {
