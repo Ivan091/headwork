@@ -516,13 +516,35 @@
     return body;
   }
 
+  /** The epics with a card on the board (the epic itself or one of its items); an epic still all in the backlog has none. */
+  function epicsOnBoard() {
+    const ids = new Set();
+    board.columns.forEach((column) =>
+      column.cards.forEach((card) => {
+        ids.add(card.item.id);
+        if (card.lane && card.lane.startsWith("epic:")) {
+          ids.add(Number(card.lane.slice(5)));
+        }
+      }),
+    );
+    return ids;
+  }
+
+  /** Whether the toolbar and the lanes show an epic: a done one only with "show done epics", any other only on the board. */
+  function epicShown(id, done, onBoard) {
+    return done ? showDoneEpics : onBoard.has(id);
+  }
+
   function lanes() {
     if (!groupByEpic) {
       return board.lanes.filter((lane) => !lane.epic);
     }
     const used = new Set();
     board.columns.forEach((column) => ordered(column).forEach((card) => used.add(card.lane)));
-    return board.lanes.filter((lane) => (lane.epic ? showDoneEpics || lane.epic.item.status !== "done" : used.has(lane.key)));
+    const onBoard = epicsOnBoard();
+    return board.lanes.filter((lane) =>
+      lane.epic ? epicShown(lane.epic.item.id, lane.epic.item.status === "done", onBoard) : used.has(lane.key),
+    );
   }
 
   function toolbar() {
@@ -550,7 +572,8 @@
       bar.append(doneLabel);
     }
     const legend = make("span", "kb-legend");
-    board.epics.filter((tag) => showDoneEpics || !tag.done).forEach((tag) => legend.append(epicChip(tag)));
+    const onBoard = epicsOnBoard();
+    board.epics.filter((tag) => epicShown(tag.id, tag.done, onBoard)).forEach((tag) => legend.append(epicChip(tag)));
     bar.append(legend);
     return bar;
   }

@@ -160,6 +160,11 @@ results.legendWithDoneShown = legendNames();
 find((node) => node.tag === "input")[1].checked = false;
 find((node) => node.tag === "input")[1].handlers.change();
 results.lanesAfterHidingAgain = lanesShown();
+board.lanes.push({ key: "epic:201", title: "#201 idle", epic: { item: { id: 201, status: "backlog" }, counts: [], tokens: 0 } });
+board.epics.push({ id: 201, name: "idle", color: 2, done: false });
+probe.setBoard(board);
+probe.render();
+results.idleEpicHidden = [lanesShown(), legendNames()];
 
 const stageItem = (id, status, extra) => ({ id, status, owner: "agent", text: "item " + id, notes: [], deps: [], ...extra });
 const stageCard = (id, status, extra, flags) => ({
