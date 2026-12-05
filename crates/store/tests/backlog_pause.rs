@@ -378,13 +378,13 @@ fn the_migration_keeps_rows_that_reference_items() {
     for (id, text) in [(1, "base"), (2, "follow-up")] {
         conn.execute(
             "INSERT INTO backlog_items (id, project, text, status, owner, position, created_at, updated_at)
-             VALUES (?1, 'me-sim', ?2, 'backlog', 'user', ?1, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')",
+             VALUES (?1, 'me-sim', ?2, 'backlog', 'user', ?1, datetime('now'), datetime('now'))",
             rusqlite::params![id, text],
         )
         .unwrap();
     }
     conn.execute(
-        "INSERT INTO backlog_deps (item_id, depends_on_id, created_at) VALUES (2, 1, '2026-01-01T00:00:00Z')",
+        "INSERT INTO backlog_deps (item_id, depends_on_id, created_at) VALUES (2, 1, datetime('now'))",
         [],
     )
     .unwrap();
