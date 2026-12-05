@@ -2,8 +2,8 @@
 //! columns and lanes out.
 //!
 //! Columns are the committed stages an item passes (`docs/dashboard.md`, section 7a): To Do (groomed, and the planned
-//! children of a started epic), In progress (analyzing, queued, working, and a pull request open or merged and closing),
-//! Needs you (blocked on the user: a decision, an analysis ready among them, a lost task, partial work, a cancelled
+//! children of a started or groomed epic), In progress (analyzing, queued, working, and a pull request open or merged and
+//! closing), Needs you (blocked on the user: a decision, an analysis ready among them, a lost task, partial work, a cancelled
 //! dependency), On hold (waiting on an event or a dependency, parked or task-less) and Paused (put off by the user, or behind
 //! a paused dependency). An idea not groomed yet is no card: the Backlog tab lists it. Done and cancelled items are no
 //! cards: they leave the board for the History tab and, for two days, the Finished strip ([`Kanban::recent`]).
@@ -191,7 +191,7 @@ pub struct Card {
     pub analysis_ready: bool,
     /// Whether an analysis of it was logged (the Backlog column's `analyzed` mark).
     pub analyzed: bool,
-    /// Whether it is a child of a started epic that has not begun (a To Do card).
+    /// Whether it is a child of a started or groomed epic that has not begun (a To Do card).
     pub planned: bool,
     /// What its stage adds: the sub-stage of an In progress card and what a queued one waits for, why an On hold card
     /// holds, the PR state of a card.
@@ -331,7 +331,7 @@ pub fn needs_you(card: &Card) -> bool {
 /// The column a card stands in.
 ///
 /// `backlog` (no column: the Backlog tab lists them) holds the open items not groomed yet; To Do the groomed ones and the
-/// planned children of a started epic; In progress the items under their analyzer, the queued tasks, the tasks at work
+/// planned children of a started or groomed epic; In progress the items under their analyzer, the queued tasks, the tasks at work
 /// and those whose pull request is open or merged and closing; Needs you the blocked items that wait on the user
 /// ([`BlockReason::waits_on_user`]); On hold the items blocked on an event or a dependency and the parked, interrupted and
 /// task-less items in progress; Paused the paused items and those behind a paused dependency. A task that asks the user stays in
@@ -630,12 +630,14 @@ pub fn build(
     }
 }
 
+/// The epics whose children are committed work: started (in progress, not under analysis) or groomed in the backlog.
 fn started_epics(epics: &BTreeMap<i64, &BacklogItem>, marks: &Marks) -> BTreeSet<i64> {
     epics
         .values()
-        .filter(|epic| {
-            epic.draft.status.kind() == ItemStatus::InProgress
-                && !marks.analyzing.contains(&epic.id)
+        .filter(|epic| match epic.draft.status.kind() {
+            ItemStatus::InProgress => !marks.analyzing.contains(&epic.id),
+            ItemStatus::Backlog => epic.groomed,
+            ItemStatus::Blocked | ItemStatus::Done | ItemStatus::Cancelled => false,
         })
         .map(|epic| epic.id)
         .collect()
