@@ -2814,8 +2814,8 @@ mod tests {
         let body: serde_json::Value = serde_json::from_slice(&reply.body).unwrap();
         assert_eq!(
             body["columns"].as_array().unwrap().len(),
-            7,
-            "seven columns"
+            8,
+            "eight columns"
         );
         assert_eq!(
             body["recent"].as_array().unwrap().len(),

@@ -777,33 +777,7 @@ fn decide(
         Target::Blocked { reason, note } => {
             block(from, *reason, note.as_ref(), actor, facts.is_epic)
         }
-        Target::Unblock => match from {
-            BacklogStatus::Blocked(block) if block.reason == BlockReason::Paused => {
-                unpause(block, actor, facts)
-            }
-            BacklogStatus::Blocked(block)
-                if matches!(actor, A::Headwork | A::Worker | A::Orchestrator | A::User) =>
-            {
-                if block.reason.is_dependency()
-                    && (facts.open_dependencies > 0 || facts.cancelled_dependencies > 0)
-                {
-                    return Err(MoveRefusal::Dependencies {
-                        open: facts.open_dependencies,
-                        cancelled: facts.cancelled_dependencies,
-                    });
-                }
-                Ok(moved(
-                    kind,
-                    block.before.backlog_status(),
-                    MoveKind::Unblock,
-                ))
-            }
-            BacklogStatus::Blocked(_)
-            | BacklogStatus::Backlog
-            | BacklogStatus::InProgress
-            | BacklogStatus::Done
-            | BacklogStatus::Cancelled => Err(refuse()),
-        },
+        Target::Unblock => unblock(from, actor, facts),
         Target::Done if facts.via == MoveVia::NamedByPr => named_finish(from, actor, facts)
             .map(|()| moved(kind, BacklogStatus::Done, MoveKind::Finish)),
         Target::Done => {
@@ -814,6 +788,48 @@ fn decide(
         }
         Target::Cancelled => cancel(from, actor, facts)
             .map(|()| moved(kind, BacklogStatus::Cancelled, MoveKind::Cancel)),
+    }
+}
+
+/// Back to the status before the block: a paused item only by the user or the orchestrator ([`unpause`]), a dependency
+/// block only once no dependency waits.
+fn unblock(
+    from: &BacklogStatus,
+    actor: BacklogActor,
+    facts: &MoveFacts<'_>,
+) -> Result<ItemMove, MoveRefusal> {
+    match from {
+        BacklogStatus::Blocked(block) if block.reason == BlockReason::Paused => {
+            unpause(block, actor, facts)
+        }
+        BacklogStatus::Blocked(block)
+            if matches!(
+                actor,
+                BacklogActor::Headwork
+                    | BacklogActor::Worker
+                    | BacklogActor::Orchestrator
+                    | BacklogActor::User
+            ) =>
+        {
+            if block.reason.is_dependency()
+                && (facts.open_dependencies > 0 || facts.cancelled_dependencies > 0)
+            {
+                return Err(MoveRefusal::Dependencies {
+                    open: facts.open_dependencies,
+                    cancelled: facts.cancelled_dependencies,
+                });
+            }
+            Ok(moved(
+                Some(ItemStatus::Blocked),
+                block.before.backlog_status(),
+                MoveKind::Unblock,
+            ))
+        }
+        BacklogStatus::Blocked(_)
+        | BacklogStatus::Backlog
+        | BacklogStatus::InProgress
+        | BacklogStatus::Done
+        | BacklogStatus::Cancelled => Err(not_allowed(actor, Some(from.kind()), &Target::Unblock)),
     }
 }
 

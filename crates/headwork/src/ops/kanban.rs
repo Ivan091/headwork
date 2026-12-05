@@ -105,6 +105,11 @@ fn marks(store: &Store, open: &[BacklogItem]) -> Result<Marks> {
                     marks.analyzing.insert(item.id);
                 }
             }
+            ItemStatus::Blocked if item.draft.status.is_paused() => {
+                if let Some(since) = store.paused_since(item.id)? {
+                    marks.paused_since.insert(item.id, since);
+                }
+            }
             ItemStatus::Blocked => {
                 if store.analysis_blocked(item.id)? {
                     marks.analysis_ready.insert(item.id);

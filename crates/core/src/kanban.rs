@@ -3,7 +3,8 @@
 //!
 //! Columns are the open stages an item passes (`docs/dashboard.md`, section 7a): Backlog, Analyzing (in progress under its
 //! analyzer), Your review (blocked on a decision, an analysis ready among them), Up next (the planned children of a started
-//! epic and the queued tasks), Working, PR review and Stuck (paused, task-less and blocked). Done and cancelled items are no
+//! epic and the queued tasks), Working, PR review, Stuck (parked, task-less and blocked) and Paused (put off by the user, or
+//! behind a paused dependency). Done and cancelled items are no
 //! cards: they leave the board for the History tab and, for two days, the Finished strip ([`Kanban::recent`]).
 //! [`stage_of`] puts a card in its column; an ask of the user is a badge ([`needs_you`]), not a stage. [`build`] is pure:
 //! facts in, board out.
@@ -27,6 +28,21 @@ pub struct Marks {
     pub analysis_ready: BTreeSet<i64>,
     /// The items whose analysis was logged: the Backlog column's `analyzed` mark.
     pub analyzed: BTreeSet<i64>,
+    /// When each paused item (or one behind a paused dependency) entered that block: the newest pause or `dep_paused`
+    /// move's time, as the event log holds it.
+    pub paused_since: BTreeMap<i64, String>,
+}
+
+/// What a Paused card shows beside the item's note: since when, how many items wait on it, and the paused dependency it
+/// waits on.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct PauseCard {
+    /// When it entered the block, from [`Marks::paused_since`].
+    pub since: Option<String>,
+    /// How many open items depend on it.
+    pub dependents: usize,
+    /// For an item blocked `dep_paused`, the first of its dependencies that is paused.
+    pub waits_on: Option<i64>,
 }
 
 /// The review open on a task.
@@ -180,6 +196,8 @@ pub struct Card {
     pub task: Option<TaskCard>,
     /// The items it waits on, `after #12, #14`, each with its status.
     pub deps: Vec<DepLabel>,
+    /// For a card in the Paused column, what it shows of the pause.
+    pub pause: Option<PauseCard>,
 }
 
 /// How many children of an epic stand in one status.
@@ -247,7 +265,7 @@ pub struct Lane {
 pub struct Kanban {
     /// The store's date.
     pub today: String,
-    /// The seven columns, in order ([`COLUMN_KEYS`]).
+    /// The eight columns, in order ([`COLUMN_KEYS`]).
     pub columns: Vec<Column>,
     /// The items finished in the last days, newest first, filled by the caller from the store; [`build`] leaves it empty.
     pub recent: Vec<Finished>,
@@ -268,7 +286,7 @@ pub struct Kanban {
 }
 
 /// The column keys in the order the board shows them.
-pub const COLUMN_KEYS: [&str; 7] = [
+pub const COLUMN_KEYS: [&str; 8] = [
     "backlog",
     "analyzing",
     "review",
@@ -276,6 +294,7 @@ pub const COLUMN_KEYS: [&str; 7] = [
     "working",
     "pr_review",
     "stuck",
+    "paused",
 ];
 
 /// The task status that places a card, with an open ask of the task or a part ignored: asking is a badge, not a stage.
@@ -319,10 +338,12 @@ pub fn needs_you(card: &Card) -> bool {
 /// Analyzing holds the items in progress whose task is their analyzer; Your review (`review`) the blocked items that wait
 /// on a decision; Up next the planned children of a started epic and the queued tasks; Working the tasks at work;
 /// PR review the tasks whose pull request is open or merged and closing; Stuck the parked, interrupted and task-less
-/// items in progress and the other blocked items. A task that asks the user stays in the column of its real stage.
+/// items in progress and the other blocked items; Paused the items the user paused and those behind a paused dependency.
+/// A task that asks the user stays in the column of its real stage.
 #[must_use]
 pub fn stage_of(card: &Card) -> &'static str {
     match &card.item.draft.status {
+        BacklogStatus::Blocked(block) if block.reason.is_pause() => "paused",
         BacklogStatus::Backlog | BacklogStatus::Blocked(_) if card.planned => "up_next",
         BacklogStatus::Backlog => "backlog",
         BacklogStatus::InProgress if card.analyzer => "analyzing",
@@ -359,10 +380,14 @@ pub fn task_stage(task: &TaskCard) -> &'static str {
 pub const fn item_stage(status: &BacklogStatus) -> Option<&'static str> {
     match status {
         BacklogStatus::Backlog => Some("backlog"),
-        BacklogStatus::Blocked(block) => Some(if matches!(block.reason, BlockReason::Decision) {
-            "review"
-        } else {
-            "stuck"
+        BacklogStatus::Blocked(block) => Some(match block.reason {
+            BlockReason::Decision => "review",
+            BlockReason::Paused | BlockReason::DepPaused => "paused",
+            BlockReason::Depends
+            | BlockReason::TaskLost
+            | BlockReason::Partial
+            | BlockReason::Event
+            | BlockReason::DepCancelled => "stuck",
         }),
         BacklogStatus::InProgress | BacklogStatus::Done | BacklogStatus::Cancelled => None,
     }
@@ -378,6 +403,7 @@ pub fn stage_name(key: &str) -> &'static str {
         "up_next" => "Up next",
         "working" => "Working",
         "pr_review" => "PR review",
+        "paused" => "Paused",
         _ => "Stuck",
     }
 }
@@ -409,6 +435,15 @@ fn stage_label(card: &Card, stage: &str) -> Option<String> {
                 |gone| format!("waits for dependency {gone}"),
             )
         }),
+        "paused" => Some(
+            card.pause
+                .as_ref()
+                .and_then(|pause| pause.waits_on)
+                .map_or_else(
+                    || "paused".to_owned(),
+                    |dep| format!("waits on paused #{dep}"),
+                ),
+        ),
         "pr_review" => task.map(|task| {
             if stage_status(task) == TaskStatus::Finished {
                 "merged, closing".to_owned()
@@ -685,10 +720,41 @@ fn card(
             && item.draft.status.kind() == ItemStatus::Blocked,
         analyzed: marks.analyzed.contains(&item.id),
         planned,
+        pause: pause_card(item, all, marks),
         stage_label: None,
         task,
         item: item.clone(),
     }
+}
+
+fn pause_card(item: &BacklogItem, all: &[BacklogItem], marks: &Marks) -> Option<PauseCard> {
+    let block = item
+        .draft
+        .status
+        .block()
+        .filter(|block| block.reason.is_pause())?;
+    let waits_on = (block.reason == BlockReason::DepPaused)
+        .then(|| {
+            item.deps.iter().copied().find(|dep| {
+                all.iter().any(|other| {
+                    other.id == *dep
+                        && other
+                            .draft
+                            .status
+                            .block()
+                            .is_some_and(|block| block.reason == BlockReason::Paused)
+                })
+            })
+        })
+        .flatten();
+    Some(PauseCard {
+        since: marks.paused_since.get(&item.id).cloned(),
+        dependents: all
+            .iter()
+            .filter(|other| other.draft.status.is_open() && other.deps.contains(&item.id))
+            .count(),
+        waits_on,
+    })
 }
 
 fn column(key: &'static str, cards: &[Card]) -> Column {
@@ -1024,7 +1090,7 @@ mod tests {
             &Marks::default(),
             &Options::default(),
         );
-        assert_eq!(board.columns.len(), 7, "seven columns");
+        assert_eq!(board.columns.len(), 8, "eight columns");
         let cards: usize = board.columns.iter().map(|column| column.cards.len()).sum();
         assert_eq!(cards, 1, "only the open item is a card");
         assert!(board.recent.is_empty(), "the caller fills the strip");
@@ -1372,7 +1438,8 @@ mod tests {
                 "Up next",
                 "Working",
                 "PR review",
-                "Stuck"
+                "Stuck",
+                "Paused"
             ],
             "names"
         );
@@ -1392,7 +1459,94 @@ mod tests {
     }
 
     #[test]
-    fn the_columns_are_the_seven_stages_in_order() {
+    fn paused_items_and_their_waiting_dependants_stand_in_the_paused_column_with_since_dependents_and_the_paused_dep()
+     {
+        let paused = || {
+            BacklogStatus::Blocked(Block {
+                reason: BlockReason::Paused,
+                note: Some("after the release".to_owned()),
+                before: ReturnTo::Backlog,
+            })
+        };
+        let first = item(1, "headwork", paused(), None);
+        let mut second = item(
+            2,
+            "headwork",
+            block_of(BlockReason::DepPaused, ReturnTo::Backlog),
+            None,
+        );
+        second.deps = vec![1];
+        let mut third = item(
+            3,
+            "headwork",
+            block_of(BlockReason::DepPaused, ReturnTo::Backlog),
+            None,
+        );
+        third.deps = vec![1];
+        let mut done = item(4, "headwork", BacklogStatus::Done, None);
+        done.deps = vec![1];
+        let lost = item(
+            5,
+            "headwork",
+            block_of(BlockReason::TaskLost, ReturnTo::InProgress),
+            None,
+        );
+        let mut marks = Marks::default();
+        marks
+            .paused_since
+            .insert(1, "2026-12-01T10:00:00Z".to_owned());
+        let board = build(
+            &[first, second, third, done, lost],
+            &[],
+            &[],
+            &BTreeMap::new(),
+            &date("2026-12-05"),
+            &marks,
+            &Options::default(),
+        );
+        let column = |key| {
+            board
+                .columns
+                .iter()
+                .find(|column| column.key == key)
+                .unwrap()
+        };
+        let paused_column = column("paused");
+        assert_eq!(paused_column.status, ItemStatus::Blocked);
+        let ids: Vec<i64> = paused_column
+            .cards
+            .iter()
+            .map(|card| card.item.id)
+            .collect();
+        assert_eq!(ids, [1, 2, 3], "paused and dep_paused, nothing else");
+        let card = &paused_column.cards[0];
+        assert_eq!(
+            card.pause,
+            Some(PauseCard {
+                since: Some("2026-12-01T10:00:00Z".to_owned()),
+                dependents: 2,
+                waits_on: None,
+            }),
+            "the done dependant is not counted"
+        );
+        assert_eq!(card.stage_label.as_deref(), Some("paused"));
+        let waiting = &paused_column.cards[1];
+        assert_eq!(
+            waiting.pause.as_ref().and_then(|pause| pause.waits_on),
+            Some(1)
+        );
+        assert_eq!(waiting.stage_label.as_deref(), Some("waits on paused #1"));
+        let stuck: Vec<i64> = column("stuck")
+            .cards
+            .iter()
+            .map(|card| card.item.id)
+            .collect();
+        assert_eq!(stuck, [5], "a lost task stays stuck");
+        assert!(column("stuck").cards[0].pause.is_none());
+    }
+
+    #[test]
+    fn the_columns_are_the_eight_stages_in_order() {
         let board = board_marked(&[], &Marks::default());
         let keys: Vec<&str> = board.columns.iter().map(|column| column.key).collect();
         assert_eq!(
@@ -1404,7 +1558,8 @@ mod tests {
                 "up_next",
                 "working",
                 "pr_review",
-                "stuck"
+                "stuck",
+                "paused"
             ]
         );
     }

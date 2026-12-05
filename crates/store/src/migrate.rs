@@ -102,7 +102,12 @@ pub fn migrate(conn: &mut Connection) -> Result<i64, StoreError> {
 
 /// Applies the rebuild `sql` of `table` with foreign keys off, refusing it when a row of the rebuilt table points at
 /// nothing, and turns foreign keys back to what they were.
-fn rebuild(conn: &mut Connection, sql: &str, table: &'static str, found: i64) -> Result<(), StoreError> {
+fn rebuild(
+    conn: &mut Connection,
+    sql: &str,
+    table: &'static str,
+    found: i64,
+) -> Result<(), StoreError> {
     let keys_on: bool = conn.pragma_query_value(None, "foreign_keys", |row| row.get(0))?;
     conn.pragma_update(None, "foreign_keys", false)?;
     let applied = (|| {

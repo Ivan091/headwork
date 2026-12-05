@@ -77,7 +77,7 @@ enum Command {
         /// Print JSON instead of text.
         #[arg(long)]
         json: bool,
-        /// Print the seven stages with their items and tasks.
+        /// Print the eight stages with their items and tasks.
         #[arg(long)]
         items: bool,
     },
@@ -975,10 +975,12 @@ enum BacklogAction {
     Block {
         /// The item's id.
         id: i64,
-        /// `decision` (it needs the user's call) or `event` (it waits for something outside).
+        /// `decision` (it needs the user's call), `event` (it waits for something outside) or `paused` (put off on purpose,
+        /// for later: any open item no live task works on, an epic with its open children; its dependants wait as
+        /// `dep_paused`; only `backlog unblock` resumes it).
         #[arg(long)]
         reason: headwork_core::backlog::BlockReason,
-        /// The decision or the event.
+        /// The decision, the event, or why it is paused.
         #[arg(long)]
         note: String,
         /// Print JSON instead of text.

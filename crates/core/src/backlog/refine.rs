@@ -231,11 +231,18 @@ pub struct RefineFacts<'a> {
 }
 
 /// The findings for the open items, lowest item first and each item's kinds in declaration order.
+///
+/// A paused item, or one behind a paused dependency, is left out: the user put it off on purpose, and refine never
+/// touches it.
 #[must_use]
 pub fn refine(facts: &RefineFacts<'_>) -> Vec<Finding> {
     let done_ids: BTreeSet<i64> = facts.done.iter().map(|item| item.id).collect();
     let mut findings = Vec::new();
-    for item in facts.open.iter().filter(|item| item.kind == ItemKind::Item) {
+    for item in facts
+        .open
+        .iter()
+        .filter(|item| item.kind == ItemKind::Item && !item.draft.status.is_paused())
+    {
         let held = item.task.as_ref().is_some_and(LinkedTask::is_live);
         findings.extend(delivered(item, held, facts));
         findings.extend(superseded(item, &done_ids));
@@ -475,7 +482,7 @@ fn stale(item: &BacklogItem, facts: &RefineFacts<'_>) -> Option<Finding> {
 fn shared_source(open: &[BacklogItem]) -> Vec<Finding> {
     let mut groups: BTreeMap<String, Vec<i64>> = BTreeMap::new();
     for item in open {
-        if item.kind != ItemKind::Item || item.parent.is_some() {
+        if item.kind != ItemKind::Item || item.parent.is_some() || item.draft.status.is_paused() {
             continue;
         }
         if let Some(source) = source_of(item) {

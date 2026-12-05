@@ -292,6 +292,47 @@ results.morningColumn = columnCards.map((node) => chipsOf(node));
     }
   });
   results.dietCard = dietNodes;
+  const pausedBoard = {
+    ...staged,
+    columns: [
+      {
+        key: "paused",
+        count: 2,
+        cards: [
+          {
+            ...stageCard(50, "blocked", { blocked_reason: "paused", blocked_note: "wait for the release" }, {}),
+            pause: { since: "2026-12-03T10:00:00Z", dependents: 2, waits_on: null },
+          },
+          {
+            ...stageCard(51, "blocked", { blocked_reason: "dep_paused", blocked_note: "#50 paused" }, {}),
+            pause: { since: "2026-12-03T10:00:00Z", dependents: 0, waits_on: 50 },
+          },
+        ],
+      },
+    ],
+  };
+  probe.setBoard(pausedBoard);
+  probe.render();
+  results.pausedHeading = heading();
+  results.pausedCards = find((node) => node.className.startsWith("kb-card")).map((card) => {
+    const out = [];
+    card.walk((node) => {
+      if (node !== card && node.textContent !== "" && node.children.length === 0) {
+        out.push(node.textContent);
+      }
+    });
+    return out;
+  });
+  results.pausedReadOnlyButtons = labels();
+  probe.setBoard(staged);
+  probe.render();
+
+  sandbox.window.headworkCanWrite = () => true;
+  sandbox.window.headworkWrite = async () => ({ status: 200, body: {} });
+  probe.setBoard(pausedBoard);
+  probe.render();
+  results.pausedButtons = labels();
+  sandbox.window.headworkCanWrite = () => false;
   probe.setBoard(staged);
   probe.render();
 
@@ -321,6 +362,11 @@ results.morningColumn = columnCards.map((node) => chipsOf(node));
   await press("Retry", 1);
   await press("Re-analyze");
   await press("Unblock");
+  probe.setBoard(pausedBoard);
+  probe.render();
+  await press("Resume");
+  probe.setBoard(staged);
+  probe.render();
   results.calls = calls.slice();
   const opened = [];
   sandbox.window.ticketOpen = (id) => opened.push(id);

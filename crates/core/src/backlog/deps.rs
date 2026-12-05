@@ -470,7 +470,10 @@ mod tests {
             ),
             (
                 &dep_paused,
-                waiting(&[(1, ItemStatus::Cancelled), (2, ItemStatus::Blocked)], &[2]),
+                waiting(
+                    &[(1, ItemStatus::Cancelled), (2, ItemStatus::Blocked)],
+                    &[2],
+                ),
                 Some(block_to(BlockReason::DepCancelled, "#1 cancelled")),
             ),
             (
@@ -478,14 +481,30 @@ mod tests {
                 waiting(&[(1, ItemStatus::Backlog)], &[]),
                 Some(block_to(BlockReason::Depends, "#1")),
             ),
-            (&dep_paused, waiting(&[(1, ItemStatus::Done)], &[]), Some(Target::Unblock)),
-            (&dep_paused, waiting(&[(2, ItemStatus::Blocked)], &[2]), None),
+            (
+                &dep_paused,
+                waiting(&[(1, ItemStatus::Done)], &[]),
+                Some(Target::Unblock),
+            ),
+            (
+                &dep_paused,
+                waiting(&[(2, ItemStatus::Blocked)], &[2]),
+                None,
+            ),
         ];
         for (status, waiting, want) in table {
-            assert_eq!(dependency_block(status, &waiting), want, "{status} {waiting:?}");
+            assert_eq!(
+                dependency_block(status, &waiting),
+                want,
+                "{status} {waiting:?}"
+            );
         }
         let split = waiting(
-            &[(4, ItemStatus::Blocked), (5, ItemStatus::Backlog), (3, ItemStatus::Cancelled)],
+            &[
+                (4, ItemStatus::Blocked),
+                (5, ItemStatus::Backlog),
+                (3, ItemStatus::Cancelled),
+            ],
             &[4],
         );
         assert_eq!(split.open, vec![5]);

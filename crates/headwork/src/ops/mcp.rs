@@ -624,15 +624,18 @@ const TOOLS: &[ToolDef] = &[
         name: "backlog_block",
         description: concat!(
             "Block a backlog or in-progress item until something happens: `decision` (it needs the user's call) or `event` ",
-            "(it waits for something outside), with a note; `backlog_unblock` returns it to where it was.",
+            "(it waits for something outside), with a note; `backlog_unblock` returns it to where it was. `paused` puts an ",
+            "open item off on purpose when the user says so: any open item no live task works on, blocked ones too; an epic ",
+            "pauses its open children with it; items depending on it wait as `dep_paused`; only `backlog_unblock` resumes it, ",
+            "to the status or block it had. Never pick, start or groom a paused item.",
         ),
         roles: ORCHESTRATOR,
         schema: || {
             object(
                 json!({
                     "id": { "type": "integer" },
-                    "reason": { "type": "string", "enum": ["decision", "event"] },
-                    "note": { "type": "string", "description": "The decision or the event it waits for." },
+                    "reason": { "type": "string", "enum": ["decision", "event", "paused"] },
+                    "note": { "type": "string", "description": "The decision, the event it waits for, or why it is paused." },
                 }),
                 &["id", "reason", "note"],
             )

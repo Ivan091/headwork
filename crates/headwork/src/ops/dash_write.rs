@@ -985,6 +985,7 @@ const fn store_status(error: &StoreError) -> u16 {
         StoreError::Sqlite(_)
         | StoreError::SchemaTooNew { .. }
         | StoreError::SchemaBehind { .. }
+        | StoreError::DanglingRows { .. }
         | StoreError::UnknownWord(_)
         | StoreError::BadRow { .. }
         | StoreError::BadName(_)
