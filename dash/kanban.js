@@ -10,6 +10,7 @@
     working: "Working",
     pr_review: "PR review",
     stuck: "Stuck",
+    paused: "Paused",
   };
   const needsYou = (card) => Boolean(card.waiting || (card.task && card.task.status === "needs-you"));
   const byId = (id) => document.getElementById(id);
@@ -207,6 +208,8 @@
     task_lost: "its task was lost",
     partial: "its task ended partial",
     dep_cancelled: "a dependency was cancelled",
+    paused: "paused",
+    dep_paused: "waits on a paused item",
   };
 
   function titleOf(item) {
@@ -220,9 +223,33 @@
     return card.item.owner === "user" ? "you" : "";
   }
 
+  function isPaused(item) {
+    return item.status === "blocked" && (item.blocked_reason === "paused" || item.blocked_reason === "dep_paused");
+  }
+
+  function pauseChips(card) {
+    const pause = card.pause;
+    const out = [];
+    if (!pause) {
+      return out;
+    }
+    if (card.item.blocked_reason === "dep_paused" && pause.waits_on !== null && pause.waits_on !== undefined) {
+      out.push(chip("waits on paused #" + pause.waits_on, "paused"));
+    } else {
+      out.push(chip(pause.since ? "paused since " + pause.since.slice(0, 10) : "paused", "paused", pause.since || ""));
+    }
+    if (pause.dependents > 0) {
+      out.push(chip(pause.dependents + " waiting on it", "paused"));
+    }
+    return out;
+  }
+
   function warningOf(card) {
     const item = card.item;
     const task = card.task;
+    if (isPaused(item)) {
+      return "";
+    }
     if (item.status === "blocked" && item.blocked_reason) {
       return BLOCKED_WORDS[item.blocked_reason] || item.blocked_reason.replace("_", " ");
     }
@@ -298,6 +325,9 @@
       if (reason === "task_lost" || reason === "partial") {
         row.append(actButton("Re-analyze", "analyze it again", () => act(item.id, "reanalyze", {}, "analyzing again")));
       }
+      if (reason === "paused") {
+        row.append(actButton("Resume", "take it off the pause", () => act(item.id, "unblock", {}, "resumed")));
+      }
       if (reason === "event") {
         row.append(actButton("Unblock", "put it back where it was", () => act(item.id, "unblock", {}, "unblocked")));
       }
@@ -327,7 +357,13 @@
       head.append(chip("✕ cancelled", "kind-cancelled"));
     }
     element.append(head, make("div", "kb-text", titleOf(item)));
+    if (item.blocked_reason === "paused" && item.blocked_note) {
+      element.append(make("div", "kb-pause-note", clip(item.blocked_note, 140)));
+    }
     const chips = make("div", "kb-chips");
+    if (isPaused(item)) {
+      chips.append(...pauseChips(card));
+    }
     const assignee = assigneeOf(card);
     if (assignee) {
       chips.append(chip(assignee, "assignee" + (item.owner === "user" ? " owner-user" : "")));
