@@ -134,5 +134,43 @@
         ],
         "toDoButtons": 1,
         "childMatchShowsEpic": 3
-    }
+    },
+    "waiting": {
+        "rows": 2,
+        "chips": [
+            [
+                "demo",
+                "agent"
+            ],
+            [
+                "demo",
+                "agent",
+                "waits for #31"
+            ]
+        ]
+    },
+    "epicColours": [
+        {
+            "row": [
+                "has-epic",
+                "epic-c7"
+            ],
+            "chips": [
+                "chip epic-chip epic-c7"
+            ]
+        },
+        {
+            "row": [
+                "has-epic",
+                "epic-c7"
+            ],
+            "chips": [
+                "chip epic-chip epic-c7"
+            ]
+        },
+        {
+            "row": [],
+            "chips": []
+        }
+    ]
 }

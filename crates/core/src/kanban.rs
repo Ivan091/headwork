@@ -16,7 +16,9 @@ use serde::Serialize;
 
 use crate::TaskState;
 use crate::TaskStatus;
-use crate::backlog::{BacklogDate, BacklogItem, BacklogStatus, BlockReason, ItemKind, ItemStatus};
+use crate::backlog::{
+    BacklogDate, BacklogItem, BacklogStatus, Block, BlockReason, ItemKind, ItemStatus, ReturnTo,
+};
 use crate::{ChecksState, Mergeable};
 
 /// The facts about items the board cannot read from the items alone (`docs/dashboard.md`, section 7a): which are under
@@ -343,6 +345,7 @@ pub fn stage_of(card: &Card) -> &'static str {
         BacklogStatus::Backlog | BacklogStatus::Blocked(_) if card.planned => "todo",
         BacklogStatus::Backlog if card.item.groomed => "todo",
         BacklogStatus::Backlog => "backlog",
+        BacklogStatus::Blocked(block) if waits_as_idea(&card.item, block) => "backlog",
         BacklogStatus::InProgress if card.analyzer => "in_progress",
         BacklogStatus::InProgress => in_progress_stage(card),
         BacklogStatus::Blocked(block) if block.reason.waits_on_user() => "needs_you",
@@ -380,11 +383,21 @@ pub const fn item_stage(item: &BacklogItem) -> Option<&'static str> {
     match &item.draft.status {
         BacklogStatus::Backlog if item.groomed => Some("todo"),
         BacklogStatus::Backlog => Some("backlog"),
+        BacklogStatus::Blocked(block) if waits_as_idea(item, block) => Some("backlog"),
         BacklogStatus::Blocked(block) if block.reason.is_pause() => Some("paused"),
         BacklogStatus::Blocked(block) if block.reason.waits_on_user() => Some("needs_you"),
         BacklogStatus::Blocked(_) => Some("on_hold"),
         BacklogStatus::InProgress | BacklogStatus::Done | BacklogStatus::Cancelled => None,
     }
+}
+
+/// Whether a blocked item is still an idea: it waits only on a dependency, returns to the backlog, and nobody groomed it.
+/// The Backlog tab lists it, not the board.
+#[must_use]
+pub const fn waits_as_idea(item: &BacklogItem, block: &Block) -> bool {
+    matches!(block.reason, BlockReason::Depends)
+        && matches!(block.before, ReturnTo::Backlog)
+        && !item.groomed
 }
 
 /// The name a column goes by on screen.
@@ -669,6 +682,17 @@ fn epic_lane(epic: &BacklogItem, children: &[&BacklogItem], spend: &BTreeMap<i64
                 .sum(),
         }),
     }
+}
+
+/// The colour and name of every epic among `items`, by the rank rule the board uses; `/api/backlog` sends the same list.
+#[must_use]
+pub fn epic_tags_of(items: &[BacklogItem]) -> Vec<EpicTag> {
+    let epics: BTreeMap<i64, &BacklogItem> = items
+        .iter()
+        .filter(|item| item.kind == ItemKind::Epic)
+        .map(|item| (item.id, item))
+        .collect();
+    epic_tags(&epics)
 }
 
 fn epic_tags(epics: &BTreeMap<i64, &BacklogItem>) -> Vec<EpicTag> {
@@ -1852,7 +1876,7 @@ mod tests {
                 item(
                     4,
                     "headwork",
-                    block_of(BlockReason::Depends, ReturnTo::Backlog),
+                    block_of(BlockReason::Depends, ReturnTo::InProgress),
                     None,
                 ),
                 "on_hold",
@@ -1910,6 +1934,13 @@ mod tests {
             EPIC_COLORS,
             "unique within one palette"
         );
+    }
+
+    #[test]
+    fn the_epic_tags_of_the_items_match_the_boards() {
+        let items: Vec<BacklogItem> = (1..=14).map(|id| epic(id, "p")).collect();
+        let board = board_marked(&items, &Marks::default());
+        assert_eq!(epic_tags_of(&items), board.epics, "same rank rule");
     }
 
     #[test]
@@ -1981,7 +2012,8 @@ mod tests {
             (BlockReason::DepPaused, "paused"),
         ];
         for (reason, key) in table {
-            let blocked_item = item(1, "headwork", block_of(reason, ReturnTo::Backlog), None);
+            let mut blocked_item = item(1, "headwork", block_of(reason, ReturnTo::Backlog), None);
+            blocked_item.groomed = true;
             assert_eq!(
                 item_stage(&blocked_item),
                 Some(key),
@@ -1990,6 +2022,70 @@ mod tests {
             let board = board_marked(&[blocked_item], &Marks::default());
             assert_eq!(column_of_id(&board, 1), Some(key), "{reason}");
         }
+    }
+
+    #[test]
+    fn an_ungroomed_item_blocked_on_a_dependency_is_still_an_idea() {
+        let depends = |before| block_of(BlockReason::Depends, before);
+        let waits = |status: BacklogStatus, groomed: bool| {
+            let mut candidate = item(1, "headwork", status, None);
+            candidate.groomed = groomed;
+            match &candidate.draft.status {
+                BacklogStatus::Blocked(block) => waits_as_idea(&candidate, block),
+                BacklogStatus::Backlog
+                | BacklogStatus::InProgress
+                | BacklogStatus::Done
+                | BacklogStatus::Cancelled => false,
+            }
+        };
+        assert!(
+            waits(depends(ReturnTo::Backlog), false),
+            "depends, backlog, ungroomed"
+        );
+        assert!(!waits(depends(ReturnTo::Backlog), true), "groomed");
+        assert!(
+            !waits(depends(ReturnTo::InProgress), false),
+            "returns to in progress"
+        );
+        for reason in [
+            BlockReason::Decision,
+            BlockReason::Event,
+            BlockReason::Paused,
+            BlockReason::DepCancelled,
+        ] {
+            assert!(
+                !waits(block_of(reason, ReturnTo::Backlog), false),
+                "{reason}"
+            );
+        }
+        let idea = item(1, "headwork", depends(ReturnTo::Backlog), None);
+        assert_eq!(item_stage(&idea), Some("backlog"));
+        let board = board_marked(&[idea], &Marks::default());
+        assert_eq!(column_of_id(&board, 1), None, "no card");
+    }
+
+    #[test]
+    fn a_child_blocked_on_a_dependency_is_planned_only_under_a_started_or_groomed_epic() {
+        let blocked_child = with_parent(
+            item(
+                2,
+                "headwork",
+                block_of(BlockReason::Depends, ReturnTo::Backlog),
+                None,
+            ),
+            1,
+        );
+        let ungroomed = epic_with(1, BacklogStatus::Backlog);
+        let board = board_marked(&[ungroomed, blocked_child.clone()], &Marks::default());
+        assert_eq!(column_of_id(&board, 2), None, "ungroomed epic: no card");
+        let mut groomed = epic_with(1, BacklogStatus::Backlog);
+        groomed.groomed = true;
+        let board = board_marked(&[groomed, blocked_child], &Marks::default());
+        assert_eq!(
+            column_of_id(&board, 2),
+            Some("todo"),
+            "groomed epic: planned"
+        );
     }
 
     #[test]

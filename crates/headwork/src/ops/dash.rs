@@ -19,6 +19,7 @@ use anyhow::{Context, Result, anyhow, bail};
 use headwork_core::backlog::{BacklogItem, BacklogOwner, BacklogStatus, ItemStatus};
 use headwork_core::digest::waiting_items;
 use headwork_core::graph::{Edge, Node, Shape, task_node};
+use headwork_core::kanban::{EpicTag, epic_tags_of};
 use headwork_store::{
     BacklogFilter, HISTORY_LIMIT_MAX, HistoryCursor, HistoryFilter, HistoryPage, SpendOf, Store,
     TaskId,
@@ -702,6 +703,8 @@ pub struct BacklogAnswer {
     pub startable: Vec<i64>,
     /// The store's date, for the page's "not before" and "overdue" marks.
     pub today: String,
+    /// Every epic with its colour, ranked among all epics as `/api/kanban` does, whatever statuses were asked for.
+    pub epics: Vec<EpicTag>,
 }
 
 fn backlog_answer(db: &Path, query: &BacklogQuery) -> Result<BacklogAnswer> {
@@ -718,6 +721,8 @@ fn backlog_answer(db: &Path, query: &BacklogQuery) -> Result<BacklogAnswer> {
         statuses: query.statuses.clone(),
         ..BacklogFilter::default()
     })?;
+    let all = store.backlog_items(&BacklogFilter::default())?;
+    let epics = epic_tags_of(&all);
     let mut analyzed = Vec::new();
     let mut startable = Vec::new();
     for item in items
@@ -737,6 +742,7 @@ fn backlog_answer(db: &Path, query: &BacklogQuery) -> Result<BacklogAnswer> {
         analyzed,
         startable,
         today: today.to_string(),
+        epics,
     })
 }
 
@@ -2778,6 +2784,63 @@ mod tests {
             "the Finished strip"
         );
         assert!(!board.contains("Done / cancelled"), "no merged Done column");
+    }
+
+    #[test]
+    fn the_backlog_answer_colours_every_epic_as_the_kanban_answer_does() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("state.db");
+        let mut store = Store::open(&db).unwrap();
+        for text in ["first", "second", "third"] {
+            store
+                .add_backlog_item(
+                    &headwork_core::backlog::BacklogDraft {
+                        project: "demo".to_owned(),
+                        section: None,
+                        text: text.to_owned(),
+                        notes: Vec::new(),
+                        status: BacklogStatus::Backlog,
+                        owner: BacklogOwner::User,
+                        added: None,
+                        not_before: None,
+                        due: None,
+                        done_on: None,
+                        done_note: None,
+                    },
+                    headwork_core::Actor::User,
+                )
+                .unwrap();
+        }
+        drop(store);
+        let conn = rusqlite::Connection::open(&db).unwrap();
+        conn.execute(
+            "UPDATE backlog_items SET kind = 'epic' WHERE id IN (1, 3)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "UPDATE backlog_items SET status = 'cancelled' WHERE id = 1",
+            [],
+        )
+        .unwrap();
+        drop(conn);
+        let colors = |route: &Route| {
+            let reply = answer(&db, route);
+            let body: serde_json::Value = serde_json::from_slice(&reply.body).unwrap();
+            body["epics"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|tag| (tag["id"].clone(), tag["color"].clone()))
+                .collect::<Vec<_>>()
+        };
+        let backlog = colors(&Route::Backlog(BacklogQuery::default()));
+        assert_eq!(backlog.len(), 2, "the cancelled epic keeps its rank");
+        assert_eq!(
+            backlog,
+            colors(&Route::Kanban(KanbanQuery::default())),
+            "the same colours as the board"
+        );
     }
 
     #[test]

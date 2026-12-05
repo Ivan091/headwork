@@ -272,5 +272,34 @@ const checkRow = (index) => {
   probe.filter.text = "";
   probe.render();
 
+  const waiting = (id, extra) => idea(id, { status: "blocked", blocked_reason: "depends", deps: [31], ...extra });
+  serve([idea(31), waiting(32), waiting(33, { groomed: true })], [], []);
+  const waitingRows = find((node) => node.className.startsWith("bl-row"));
+  results.waiting = {
+    rows: waitingRows.length,
+    chips: waitingRows.map((box) => {
+      const chips = [];
+      box.walk((node) => node.className.startsWith("chip") && chips.push(node.textContent));
+      return chips;
+    }),
+  };
+
+  const tagged = [
+    epic(40),
+    idea(41, { parent: 40 }),
+    idea(42),
+  ];
+  state.served = { items: tagged, analyzed: [], startable: [], today: "2026-11-29", epics: [{ id: 40, name: "idea 40", color: 7, done: false }] };
+  probe.setData(state.served);
+  probe.render();
+  const colourOf = (box) => box.className.split(" ").filter((name) => name.startsWith("epic-c") || name === "has-epic");
+  const chipClasses = (box) => {
+    const names = [];
+    box.walk((node) => node.className.startsWith("chip epic-chip") && names.push(node.className));
+    return names;
+  };
+  const taggedRows = find((node) => node.className.startsWith("bl-row"));
+  results.epicColours = taggedRows.map((box) => ({ row: colourOf(box), chips: chipClasses(box) }));
+
   console.log(JSON.stringify(results));
 })();

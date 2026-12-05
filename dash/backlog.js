@@ -43,7 +43,8 @@
   }
 
   function isIdea(item) {
-    return item.status === "backlog" && !item.parent && !item.groomed;
+    const waits = item.status === "blocked" && item.blocked_reason === "depends";
+    return (item.status === "backlog" || waits) && !item.parent && !item.groomed;
   }
 
   function isChildOfIdea(item) {
@@ -201,12 +202,25 @@
     return (item.deps || []).filter((id) => open.has(id));
   }
 
+  function epicTag(item) {
+    const id = item.kind === "epic" ? item.id : item.parent;
+    return id && data && data.epics ? data.epics.find((tag) => tag.id === id) : undefined;
+  }
+
+  function epicChip(tag, label) {
+    return make("span", "chip epic-chip epic-c" + tag.color, label);
+  }
+
   function childRow(item) {
-    const box = make("div", "bl-row bl-child");
+    const tag = epicTag(item);
+    const box = make("div", "bl-row bl-child" + (tag ? " has-epic epic-c" + tag.color : ""));
     const main = make("div", "bl-main");
     const head = make("div", "bl-line");
     head.append(make("span", "bl-id", "#" + item.id), make("span", "bl-text", item.text));
     const chips = make("div", "bl-chips");
+    if (tag) {
+      chips.append(epicChip(tag, "#" + tag.id));
+    }
     const waiting = openDeps(item);
     if (waiting.length) {
       chips.append(make("span", "chip held", "waits for " + waiting.map((id) => "#" + id).join(", ")));
@@ -227,7 +241,8 @@
   }
 
   function row(item, analyzed, startable) {
-    const box = make("div", "bl-row");
+    const tag = epicTag(item);
+    const box = make("div", "bl-row" + (tag ? " has-epic epic-c" + tag.color : ""));
     const pick = document.createElement("input");
     pick.type = "checkbox";
     pick.checked = selected.has(item.id);
@@ -254,7 +269,11 @@
       chips.append(make("span", "chip", "night"));
     }
     if (item.kind === "epic") {
-      chips.append(make("span", "chip", "epic"));
+      chips.append(tag ? epicChip(tag, "epic") : make("span", "chip", "epic"));
+    }
+    const waiting = openDeps(item);
+    if (item.status === "blocked" && waiting.length) {
+      chips.append(make("span", "chip held", "waits for " + waiting.map((id) => "#" + id).join(", ")));
     }
     if (item.not_before && data && item.not_before > data.today) {
       chips.append(make("span", "chip held", "not before " + item.not_before));

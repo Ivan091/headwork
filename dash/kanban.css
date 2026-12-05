@@ -422,13 +422,15 @@ body[data-view="board"] #board {
   border-left: 4px solid var(--epic);
 }
 
-#board .chip.epic-chip {
+#board .chip.epic-chip,
+#backlog-tab .chip.epic-chip {
   color: var(--text);
   border-color: var(--epic);
   background: color-mix(in srgb, var(--epic) 16%, transparent);
 }
 
-#board .chip.epic-chip::before {
+#board .chip.epic-chip::before,
+#backlog-tab .chip.epic-chip::before {
   content: "";
   display: inline-block;
   width: 7px;
@@ -503,4 +505,9 @@ body[data-view="board"] #board {
 
 #board .chip.stage {
   color: var(--muted);
+}
+
+#backlog-tab .bl-row.has-epic {
+  border-left: 4px solid var(--epic);
+  padding-left: 8px;
 }
