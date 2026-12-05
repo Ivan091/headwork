@@ -332,6 +332,31 @@
     }
   }
 
+  const OVER = ["closing", "closed", "dropped", "failed", "merged"];
+
+  async function cancelTask(task, key) {
+    if (window.confirm && !window.confirm("Cancel task " + task.name + "?")) {
+      return;
+    }
+    notices.delete(key);
+    try {
+      const reply = await window.headworkWrite("/api/tasks/" + encodeURIComponent(String(task.id)) + "/cancel", {});
+      if (reply.status >= 200 && reply.status < 300) {
+        say(key, "task cancelled", false);
+        load();
+      } else {
+        const why = reply.body && reply.body.error ? reply.body.error : "refused (" + reply.status + ")";
+        say(key, why, true);
+      }
+    } catch (error) {
+      say(key, error.message, true);
+    }
+  }
+
+  function cancelTaskButton(task, key) {
+    return actButton("Cancel task", "drop " + task.name + " and close it", () => cancelTask(task, key));
+  }
+
   function actionsOf(card) {
     const item = card.item;
     const note = notices.get(item.id);
@@ -354,6 +379,12 @@
       if (reason === "event") {
         row.append(actButton("Unblock", "put it back where it was", () => act(item.id, "unblock", {}, "unblocked")));
       }
+    }
+    if (writable() && item.status !== "done" && item.status !== "cancelled" && !(item.status === "blocked" && item.blocked_reason === "dep_cancelled")) {
+      row.append(actButton("Cancel item", "cancel this item", () => cancelItem(item.id)));
+    }
+    if (writable() && card.task && card.task.id && !OVER.includes(card.task.state)) {
+      row.append(cancelTaskButton(card.task, item.id));
     }
     if (note) {
       row.append(make("span", "kb-msg" + (note.failed ? " failed" : ""), note.text));
@@ -458,6 +489,18 @@
     const chips = make("div", "kb-chips");
     taskChips({ task: task }, chips);
     element.append(chips);
+    const key = "task-" + task.id;
+    const row = make("div", "kb-acts");
+    if (writable() && !OVER.includes(task.state)) {
+      row.append(cancelTaskButton(task, key));
+    }
+    const note = notices.get(key);
+    if (note) {
+      row.append(make("span", "kb-msg" + (note.failed ? " failed" : ""), note.text));
+    }
+    if (row.children.length) {
+      element.append(row);
+    }
     return element;
   }
 

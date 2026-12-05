@@ -59,7 +59,7 @@ pub use refine::{
 pub use relation::{Relation, with_relation_note};
 pub use resume::{
     BackInProgress, BacklogSection, LinkedState, MAX_RESPAWNS, NotRespawned, Respawned,
-    ResumeAction, ResumeFacts, ResumeStanding, RetryFacts, RetryRefusal, StillBlocked,
+    ResumeAction, ResumeFacts, ResumeStanding, RetryFacts, RetryPlan, RetryRefusal, StillBlocked,
     one_line_text, render_backlog_section, resume_action, retry_refusal,
 };
 pub use status::{

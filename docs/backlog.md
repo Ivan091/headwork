@@ -1028,7 +1028,7 @@ an analyzed plain top-level item blocked `task_lost` or `partial`: the resume's 
 "Before the restart" handoff, undo of a half-spawned task, `count_respawn`), without the resume's respawn cap or its rule
 for a dropped task (the user's retry overrides a drop), counted all the same. Who may be retried is the pure guard
 `core::backlog::retry_refusal`: it refuses an item not blocked by a lost or partial task, an epic's child (its runner
-respawns it), an epic, an item never analyzed and an item whose lost task was its analyzer (re-analyze it). The dashboard's Start is `ops::backlog::start_or_approve`: the unblock above for an analysis under review, else
+respawns it), an epic, an item whose lost task was its analyzer (re-analyze it) and an item never analyzed whose lost task's brief file is gone. An item never analyzed (a task spawned straight from a brief with `spawn --backlog`) is retried from that brief: with no stored plan, `item_plan` reads the lost task's `brief_path`. The dashboard's Start is `ops::backlog::start_or_approve`: the unblock above for an analysis under review, else
 `backlog start`. Retry is `headwork backlog retry <id>` and the orchestrator's `backlog_retry`; they call the same op and refuse as it
 does. An op's refusals are a typed `ops::refusal::Refusal`, which the dashboard answers as 409; an error of any other type is a 500.
 
