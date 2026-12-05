@@ -11,7 +11,24 @@ permissions:
   contents: read
 
 jobs:
+  version:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.next.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: next version
+        id: next
+        run: |
+          month=$(date -u +%Y.%-m)
+          taken=$(git tag --list "v${month}.*" | wc -l)
+          echo "version=${month}.$((taken + 1))" >> "$GITHUB_OUTPUT"
+
   build:
+    needs: version
     strategy:
       fail-fast: true
       matrix:
@@ -25,7 +42,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     env:
-      HEADWORK_VERSION: 0.1.${{ github.run_number }}
+      HEADWORK_VERSION: ${{ needs.version.outputs.version }}
       HEADWORK_COMMIT: ${{ github.sha }}
     steps:
       - uses: actions/checkout@v7
@@ -50,7 +67,7 @@ jobs:
         if: matrix.os == 'windows-latest'
         shell: bash
         run: |
-          previous=$(git tag --list 'v0.1.*' --sort=-v:refname | grep -vx "v0.1.${{ github.run_number }}" | head -1 || true)
+          previous=$(git tag --list 'v[0-9]*.[0-9]*.[0-9]*' --sort=-v:refname | grep -vx "v$HEADWORK_VERSION" | head -1 || true)
           mkdir -p notes
           if [[ -n "$previous" ]]; then
             "${{ matrix.binary }}" release-notes "$previous" --to "$HEADWORK_COMMIT" --no-store \
@@ -74,7 +91,7 @@ jobs:
           if-no-files-found: error
 
   publish:
-    needs: build
+    needs: [version, build]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -99,7 +116,7 @@ jobs:
         id: release
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: v0.1.${{ github.run_number }}
+          TAG: v${{ needs.version.outputs.version }}
         run: |
           expected=$(ls dist | wc -l)
           repo="${{ github.repository }}"
@@ -132,9 +149,9 @@ jobs:
         continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: v0.1.${{ github.run_number }}
+          TAG: v${{ needs.version.outputs.version }}
         run: |
-          previous=$(git tag --list 'v0.1.*' --sort=-v:refname | grep -vx "$TAG" | head -1 || true)
+          previous=$(git tag --list 'v[0-9]*.[0-9]*.[0-9]*' --sort=-v:refname | grep -vx "$TAG" | head -1 || true)
           bash scripts/release-migration-notes.sh "${{ github.sha }}" "$previous" > migration-notes.md
           if [[ -s migration-notes.md ]]; then
             gh release view "$TAG" --repo "${{ github.repository }}" --json body --jq .body > notes.md
