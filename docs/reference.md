@@ -500,6 +500,7 @@ Change an item
 - `--due`: The new due day, `YYYY-MM-DD`, or `none` to clear it
 - `--append`: Add a sub-bullet
 - `--night` (on|off): Put the item on the night list (`on`) or take it off (`off`)
+- `--groomed` (on|off): Mark the item groomed (`on`: in an approved wave, shown in To Do) or take the mark off (`off`)
 - `--parent`: Make the item a child of epic <ID>
 - `--no-parent`: Take the item out of its epic
 - `--model` (haiku|sonnet|opus|fable): The planned model; the flag table's when never set

@@ -53,6 +53,8 @@ stages first (`backlog_edit` with `parent`) and order them with `backlog_depend`
   `analysis_finish` carried out the pick: a Go item is started (its task spawned from the plan, an epic's runner once the
   analyzer closes). Only an item a forced close left in Review (blocked `decision`) waits for the user's start, re-analysis
   or later; grooming's batched ask holds that choice. Push nothing more.
+- Grooming has already marked the wave's items `groomed` (the board's To Do column). If one is not, set `backlog_edit`
+  `groomed: true` before the spawn. A start keeps the mark; the item then shows in In progress through its task.
 - Spawn the wave's steps in plan order; a step held by `after` queues and starts by itself.
 - Watch through the orchestrator rules (`status`, findings, the digest); a stuck or failed task gets the rules' retry
   or goes back to grooming. After a resume, read `## Backlog`: headwork respawns a `task_lost` item once where it can;
