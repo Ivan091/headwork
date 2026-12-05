@@ -2087,12 +2087,12 @@ fn a_paused_item_is_never_started_analyzed_or_respawned() {
 }
 
 #[test]
-fn the_pause_words_read_back_and_put_items_in_the_paused_column() {
+fn the_pause_words_read_back_as_pauses() {
     for word in ["paused", "dep_paused"] {
         let status = BacklogStatus::from_columns("blocked", Some(word), None, Some("backlog"))
             .unwrap_or_else(|error| unreachable!("{error}"));
         assert!(status.is_paused(), "{word}");
-        assert_eq!(headwork_core::kanban::item_stage(&status), Some("paused"));
+        assert!(!status.block().is_some_and(|block| block.reason.waits_on_user()), "{word}");
     }
     assert!(!blocked(R::Depends, ReturnTo::Backlog).is_paused());
     assert!(R::DepPaused.is_dependency());

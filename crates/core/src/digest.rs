@@ -8,7 +8,7 @@ use std::fmt::Write as _;
 use serde::{Deserialize, Serialize};
 
 use crate::FindingId;
-use crate::backlog::{BacklogDate, BacklogItem, BacklogOwner, BlockReason, LinkedTask};
+use crate::backlog::{BacklogDate, BacklogItem, BacklogOwner, LinkedTask};
 use crate::config::UnsettledFallback;
 use crate::guard::ask::plain_label;
 use crate::kanban::{item_stage, stage_name};
@@ -431,15 +431,10 @@ fn blocked_for_user(backlog_items: &[BacklogItem]) -> Vec<&BacklogItem> {
     let mut blocked: Vec<&BacklogItem> = backlog_items
         .iter()
         .filter(|item| {
-            item.draft.status.block().is_some_and(|block| {
-                matches!(
-                    block.reason,
-                    BlockReason::Decision
-                        | BlockReason::TaskLost
-                        | BlockReason::Partial
-                        | BlockReason::DepCancelled
-                )
-            })
+            item.draft
+                .status
+                .block()
+                .is_some_and(|block| block.reason.waits_on_user())
         })
         .collect();
     blocked.sort_by_key(|item| (item.position, item.id));
@@ -447,7 +442,7 @@ fn blocked_for_user(backlog_items: &[BacklogItem]) -> Vec<&BacklogItem> {
 }
 
 fn staged(item: &BacklogItem, line: String) -> String {
-    match item_stage(&item.draft.status) {
+    match item_stage(item) {
         Some(stage) => format!("[{}] {line}", stage_name(stage)),
         None => line,
     }
@@ -822,6 +817,7 @@ mod tests {
             parent: None,
             deps: Vec::new(),
             night_ok: false,
+            groomed: false,
             title: String::new(),
             draft: BacklogDraft {
                 project: "demo".to_owned(),

@@ -871,7 +871,7 @@ const TOOLS: &[ToolDef] = &[
     },
     ToolDef {
         name: "backlog_edit",
-        description: "Change a backlog item (text, title, project, section, owner, dates, a note to append) and export `backlog.md`.",
+        description: "Change a backlog item (text, title, project, section, owner, dates, a note to append, the night flag, the groomed mark) and export `backlog.md`.",
         roles: ORCHESTRATOR,
         schema: || {
             object(
@@ -886,6 +886,7 @@ const TOOLS: &[ToolDef] = &[
                     "due": { "type": "string", "description": "YYYY-MM-DD, or `none` to clear it." },
                     "append": { "type": "string", "description": "A note line to add." },
                     "night_ok": { "type": "boolean", "description": "Put the item on the night list (true) or take it off (false)." },
+                    "groomed": { "type": "boolean", "description": "Mark the item groomed, in an approved wave (true), or take the mark off (false); only an open item takes it." },
                     "parent": { "type": "integer", "description": "Make the item a child of this epic; 0 takes it out of its epic." },
                 }),
                 &["id"],
@@ -2313,6 +2314,7 @@ impl<'a> Server<'a> {
             added: None,
             plan: headwork_store::ItemPlan::default(),
             night_ok: args.get("night_ok").and_then(Value::as_bool),
+            groomed: args.get("groomed").and_then(Value::as_bool),
             parent: args
                 .get("parent")
                 .and_then(Value::as_i64)

@@ -1,11 +1,11 @@
 //! The kanban board of the dashboard (`docs/dashboard.md`, section 7a): backlog items and the tasks that work on them in,
 //! columns and lanes out.
 //!
-//! Columns are the open stages an item passes (`docs/dashboard.md`, section 7a): Backlog, Analyzing (in progress under its
-//! analyzer), Your review (blocked on a decision, an analysis ready among them), Up next (the planned children of a started
-//! epic and the queued tasks), Working, PR review, Stuck (parked, task-less and blocked) and Paused (put off by the user, or
-//! behind a paused dependency). Done and cancelled items are no
-//! cards: they leave the board for the History tab and, for two days, the Finished strip ([`Kanban::recent`]).
+//! Columns are the open stages an item passes (`docs/dashboard.md`, section 7a): Backlog (not groomed yet), To Do (groomed,
+//! and the planned children of a started epic), In progress (analyzing, queued and working), PR review, Needs you (blocked
+//! on the user: a decision, an analysis ready among them, a lost task, partial work, a cancelled dependency) and On hold
+//! (waiting on an event or a dependency, parked or task-less, paused by the user or behind a paused dependency). Done and
+//! cancelled items are no cards: they leave the board for the History tab and, for two days, the Finished strip ([`Kanban::recent`]).
 //! [`stage_of`] puts a card in its column; an ask of the user is a badge ([`needs_you`]), not a stage. [`build`] is pure:
 //! facts in, board out.
 
@@ -188,15 +188,16 @@ pub struct Card {
     pub analysis_ready: bool,
     /// Whether an analysis of it was logged (the Backlog column's `analyzed` mark).
     pub analyzed: bool,
-    /// Whether it is a child of a started epic that has not begun (the In progress column's Planned group).
+    /// Whether it is a child of a started epic that has not begun (a To Do card).
     pub planned: bool,
-    /// What its stage adds: what an Up next card waits for, why a Stuck card is stuck, a PR review card's state.
+    /// What its stage adds: the sub-stage of an In progress card and what a queued one waits for, why an On hold card
+    /// holds, a PR review card's state.
     pub stage_label: Option<String>,
     /// The task working on it, when it is on the board.
     pub task: Option<TaskCard>,
     /// The items it waits on, `after #12, #14`, each with its status.
     pub deps: Vec<DepLabel>,
-    /// For a card in the Paused column, what it shows of the pause.
+    /// For a paused card in the On hold column, what it shows of the pause.
     pub pause: Option<PauseCard>,
 }
 
@@ -265,7 +266,7 @@ pub struct Lane {
 pub struct Kanban {
     /// The store's date.
     pub today: String,
-    /// The eight columns, in order ([`COLUMN_KEYS`]).
+    /// The six columns, in order ([`COLUMN_KEYS`]).
     pub columns: Vec<Column>,
     /// The items finished in the last days, newest first, filled by the caller from the store; [`build`] leaves it empty.
     pub recent: Vec<Finished>,
@@ -285,16 +286,14 @@ pub struct Kanban {
     pub unlinked: Vec<TaskCard>,
 }
 
-/// The column keys in the order the board shows them.
-pub const COLUMN_KEYS: [&str; 8] = [
+/// The column keys in the order the board shows them (`docs/decisions/2026-12-05-board-six-columns.md`).
+pub const COLUMN_KEYS: [&str; 6] = [
     "backlog",
-    "analyzing",
-    "review",
-    "up_next",
-    "working",
+    "todo",
+    "in_progress",
     "pr_review",
-    "stuck",
-    "paused",
+    "needs_you",
+    "on_hold",
 ];
 
 /// The task status that places a card, with an open ask of the task or a part ignored: asking is a badge, not a stage.
@@ -335,21 +334,23 @@ pub fn needs_you(card: &Card) -> bool {
 
 /// The column a card stands in.
 ///
-/// Analyzing holds the items in progress whose task is their analyzer; Your review (`review`) the blocked items that wait
-/// on a decision; Up next the planned children of a started epic and the queued tasks; Working the tasks at work;
-/// PR review the tasks whose pull request is open or merged and closing; Stuck the parked, interrupted and task-less
-/// items in progress and the other blocked items; Paused the items the user paused and those behind a paused dependency.
-/// A task that asks the user stays in the column of its real stage.
+/// Backlog holds the open items not groomed yet; To Do the groomed ones and the planned children of a started epic;
+/// In progress the items under their analyzer, the queued tasks and the tasks at work; PR review the tasks whose pull
+/// request is open or merged and closing; Needs you the blocked items that wait on the user
+/// ([`BlockReason::waits_on_user`]); On hold the items blocked on an event or a dependency, the parked, interrupted and
+/// task-less items in progress, the paused items and those behind a paused dependency. A task that asks the user stays in
+/// the column of its real stage, with its badge.
 #[must_use]
 pub fn stage_of(card: &Card) -> &'static str {
     match &card.item.draft.status {
-        BacklogStatus::Blocked(block) if block.reason.is_pause() => "paused",
-        BacklogStatus::Backlog | BacklogStatus::Blocked(_) if card.planned => "up_next",
+        BacklogStatus::Blocked(block) if block.reason.is_pause() => "on_hold",
+        BacklogStatus::Backlog | BacklogStatus::Blocked(_) if card.planned => "todo",
+        BacklogStatus::Backlog if card.item.groomed => "todo",
         BacklogStatus::Backlog => "backlog",
-        BacklogStatus::InProgress if card.analyzer => "analyzing",
+        BacklogStatus::InProgress if card.analyzer => "in_progress",
         BacklogStatus::InProgress => in_progress_stage(card),
-        BacklogStatus::Blocked(block) if block.reason == BlockReason::Decision => "review",
-        BacklogStatus::Blocked(_) | BacklogStatus::Done | BacklogStatus::Cancelled => "stuck",
+        BacklogStatus::Blocked(block) if block.reason.waits_on_user() => "needs_you",
+        BacklogStatus::Blocked(_) | BacklogStatus::Done | BacklogStatus::Cancelled => "on_hold",
     }
 }
 
@@ -357,38 +358,31 @@ fn in_progress_stage(card: &Card) -> &'static str {
     card.task
         .as_ref()
         .filter(|_| !card.drift)
-        .map_or("stuck", task_stage)
+        .map_or("on_hold", task_stage)
 }
 
-/// The column key a task stands in by itself: Up next while queued, PR review with a pull request open or merged and
-/// closing, Working at work, Stuck when parked, interrupted, failed or dropped.
+/// The column key a task stands in by itself: In progress while queued or at work, PR review with a pull request open or
+/// merged and closing, On hold when parked, interrupted, failed or dropped.
 #[must_use]
 pub fn task_stage(task: &TaskCard) -> &'static str {
     match stage_status(task) {
-        TaskStatus::Queued => "up_next",
+        TaskStatus::Queued | TaskStatus::Working | TaskStatus::NeedsYou => "in_progress",
         TaskStatus::InReview | TaskStatus::Finished => "pr_review",
-        TaskStatus::Working | TaskStatus::NeedsYou => "working",
         TaskStatus::Parked | TaskStatus::Interrupted | TaskStatus::Failed | TaskStatus::Dropped => {
-            "stuck"
+            "on_hold"
         }
     }
 }
 
-/// The column key an item stands in from its status alone, without its task: `None` for an item that is over or in
-/// progress (its column depends on the task).
+/// The column key an item stands in from its status and groomed mark alone, without its task or its epic: `None` for an
+/// item that is over or in progress (its column depends on the task).
 #[must_use]
-pub const fn item_stage(status: &BacklogStatus) -> Option<&'static str> {
-    match status {
+pub const fn item_stage(item: &BacklogItem) -> Option<&'static str> {
+    match &item.draft.status {
+        BacklogStatus::Backlog if item.groomed => Some("todo"),
         BacklogStatus::Backlog => Some("backlog"),
-        BacklogStatus::Blocked(block) => Some(match block.reason {
-            BlockReason::Decision => "review",
-            BlockReason::Paused | BlockReason::DepPaused => "paused",
-            BlockReason::Depends
-            | BlockReason::TaskLost
-            | BlockReason::Partial
-            | BlockReason::Event
-            | BlockReason::DepCancelled => "stuck",
-        }),
+        BacklogStatus::Blocked(block) if block.reason.waits_on_user() => Some("needs_you"),
+        BacklogStatus::Blocked(_) => Some("on_hold"),
         BacklogStatus::InProgress | BacklogStatus::Done | BacklogStatus::Cancelled => None,
     }
 }
@@ -398,20 +392,31 @@ pub const fn item_stage(status: &BacklogStatus) -> Option<&'static str> {
 pub fn stage_name(key: &str) -> &'static str {
     match key {
         "backlog" => "Backlog",
-        "analyzing" => "Analyzing",
-        "review" => "Your review",
-        "up_next" => "Up next",
-        "working" => "Working",
+        "todo" => "To Do",
+        "in_progress" => "In progress",
         "pr_review" => "PR review",
-        "paused" => "Paused",
-        _ => "Stuck",
+        "needs_you" => "Needs you",
+        _ => "On hold",
     }
+}
+
+fn queued_label(task: &TaskCard) -> String {
+    let waits = task.dead_dependency.as_ref().map_or_else(
+        || {
+            task.waiting_for.as_ref().map_or_else(
+                || "waits for a slot".to_owned(),
+                |gate| format!("waits for slot {gate}"),
+            )
+        },
+        |gone| format!("waits for dependency {gone}"),
+    );
+    format!("queued, {waits}")
 }
 
 fn stage_label(card: &Card, stage: &str) -> Option<String> {
     let task = card.task.as_ref();
     match stage {
-        "up_next" if card.planned => {
+        "todo" if card.planned => {
             let open: Vec<String> = card
                 .deps
                 .iter()
@@ -424,26 +429,15 @@ fn stage_label(card: &Card, stage: &str) -> Option<String> {
                 format!("waits for {}", open.join(", "))
             })
         }
-        "up_next" => task.map(|task| {
-            task.dead_dependency.as_ref().map_or_else(
-                || {
-                    task.waiting_for.as_ref().map_or_else(
-                        || "waits for a slot".to_owned(),
-                        |gate| format!("waits for slot {gate}"),
-                    )
-                },
-                |gone| format!("waits for dependency {gone}"),
-            )
+        "todo" => Some("groomed".to_owned()),
+        "in_progress" if card.analyzer => Some("analyzing".to_owned()),
+        "in_progress" => task.map(|task| {
+            if stage_status(task) == TaskStatus::Queued {
+                queued_label(task)
+            } else {
+                "working".to_owned()
+            }
         }),
-        "paused" => Some(
-            card.pause
-                .as_ref()
-                .and_then(|pause| pause.waits_on)
-                .map_or_else(
-                    || "paused".to_owned(),
-                    |dep| format!("waits on paused #{dep}"),
-                ),
-        ),
         "pr_review" => task.map(|task| {
             if stage_status(task) == TaskStatus::Finished {
                 "merged, closing".to_owned()
@@ -451,10 +445,19 @@ fn stage_label(card: &Card, stage: &str) -> Option<String> {
                 "PR open".to_owned()
             }
         }),
-        "stuck" => match &card.item.draft.status {
+        "on_hold" => match &card.item.draft.status {
+            BacklogStatus::Blocked(block) if block.reason.is_pause() => Some(
+                card.pause
+                    .as_ref()
+                    .and_then(|pause| pause.waits_on)
+                    .map_or_else(
+                        || "paused".to_owned(),
+                        |dep| format!("waits on paused #{dep}"),
+                    ),
+            ),
             BacklogStatus::InProgress => Some(
                 match task.filter(|_| !card.drift).map(|task| task.status) {
-                    Some(TaskStatus::Parked | TaskStatus::Interrupted) => "paused",
+                    Some(TaskStatus::Parked | TaskStatus::Interrupted) => "parked",
                     _ => "no task",
                 }
                 .to_owned(),
@@ -468,10 +471,33 @@ fn stage_label(card: &Card, stage: &str) -> Option<String> {
     }
 }
 
+/// Where a card stands inside its column, the furthest sub-stage first: in In progress working, then queued, then
+/// analyzing; in PR review merged and closing, then PR open; in To Do the planned children, then the groomed items; in On
+/// hold the stalled tasks, then the blocked items, then the paused ones.
+fn sub_stage(card: &Card, stage: &str) -> u8 {
+    let task = card.task.as_ref().map(stage_status);
+    match stage {
+        "in_progress" if card.analyzer => 2,
+        "in_progress" if task == Some(TaskStatus::Queued) => 1,
+        "pr_review" if task == Some(TaskStatus::Finished) => 0,
+        "todo" if card.planned => 0,
+        "pr_review" | "todo" => 1,
+        "on_hold" => match &card.item.draft.status {
+            BacklogStatus::Blocked(block) if block.reason.is_pause() => 2,
+            BacklogStatus::Blocked(_) => 1,
+            BacklogStatus::Backlog
+            | BacklogStatus::InProgress
+            | BacklogStatus::Done
+            | BacklogStatus::Cancelled => 0,
+        },
+        _ => 0,
+    }
+}
+
 const fn column_status(key: &str) -> ItemStatus {
     match key.as_bytes() {
-        b"backlog" => ItemStatus::Backlog,
-        b"analyzing" | b"up_next" | b"working" | b"pr_review" => ItemStatus::InProgress,
+        b"backlog" | b"todo" => ItemStatus::Backlog,
+        b"in_progress" | b"pr_review" => ItemStatus::InProgress,
         _ => ItemStatus::Blocked,
     }
 }
@@ -526,7 +552,7 @@ pub fn build(
                 .and_then(|parent| epics.get(&parent))
                 .is_some_and(|epic| project_ok(&epic.draft.project))
     };
-    let mut cards: Vec<Card> = items
+    let cards: Vec<Card> = items
         .iter()
         .filter(|item| is_card(item, marks) && shown(item))
         .map(|item| {
@@ -542,7 +568,6 @@ pub fn build(
             )
         })
         .collect();
-    cards.sort_by_key(|card| card.held);
     let mut lanes: BTreeMap<(String, i64), Lane> = BTreeMap::new();
     for card in &cards {
         let project = card.item.draft.project.clone();
@@ -763,7 +788,7 @@ fn column(key: &'static str, cards: &[Card]) -> Column {
         .filter(|card| stage_of(card) == key)
         .cloned()
         .collect();
-    mine.sort_by_key(|card| !needs_you(card));
+    mine.sort_by_key(|card| (!needs_you(card), card.held, sub_stage(card, key)));
     for card in &mut mine {
         card.stage_label = stage_label(card, key);
     }
@@ -806,6 +831,7 @@ mod tests {
             parent: None,
             deps: Vec::new(),
             night_ok: false,
+            groomed: false,
             title: String::new(),
             draft: BacklogDraft {
                 project: project.to_owned(),
