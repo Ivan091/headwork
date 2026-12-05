@@ -116,11 +116,15 @@
 }
 
 #ticket:not(.wide) .tk-body {
-  flex-direction: column-reverse;
+  flex-direction: column;
+  justify-content: flex-start;
+  align-content: flex-start;
   overflow: auto;
 }
 
 #ticket:not(.wide) .tk-side {
+  order: -1;
+  flex: none;
   width: auto;
   max-height: 11rem;
   border-bottom: 1px solid var(--line);
