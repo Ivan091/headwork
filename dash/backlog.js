@@ -43,7 +43,7 @@
   }
 
   function isIdea(item) {
-    return item.status === "backlog" && !item.parent;
+    return item.status === "backlog" && !item.parent && !item.groomed;
   }
 
   function matches(item, analyzed) {
@@ -151,6 +151,26 @@
     return finish(done, { text: started + (stopped ? "; stopped at " + stopped : ""), failed: stopped !== null }, "bar");
   }
 
+  function groom(id, owner) {
+    return send(itemPath(id, "groom"), {}, [id], owner);
+  }
+
+  async function groomAll(ids) {
+    message = null;
+    const done = [];
+    let stopped = null;
+    for (const id of ids) {
+      const result = await post(itemPath(id, "groom"), {});
+      if (result.failed) {
+        stopped = "#" + id + ": " + result.text;
+        break;
+      }
+      done.push(id);
+    }
+    const moved = done.length ? "moved to To Do: " + done.map((id) => "#" + id).join(", ") : "none moved";
+    return finish(done, { text: moved + (stopped ? "; stopped at " + stopped : ""), failed: stopped !== null }, "bar");
+  }
+
   function button(text, title, handler) {
     const element = make("button", "bl-act", text);
     element.type = "button";
@@ -208,6 +228,7 @@
       if (startable.has(item.id)) {
         acts.append(button("Start", "start it from its analysis", () => start(item.id, "item")));
       }
+      acts.append(button("To Do", "mark it groomed: it moves to the board's To Do", () => groom(item.id, "item")));
       acts.append(button("Cancel", "cancel this idea", () => cancel([item.id], "item")));
     }
     const note = notices.get(item.id);
@@ -335,6 +356,7 @@
       if (ready.length) {
         bar.append(button("Start selected", "start the analyzed ones of the selection", () => startAll(ready)));
       }
+      bar.append(button("To Do selected", "mark the selection groomed: it moves to the board's To Do", () => groomAll(ids)));
       bar.append(button("Cancel selected", "cancel the selection", () => cancel(ids, "bar")));
     }
     return bar;

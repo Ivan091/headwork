@@ -126,13 +126,14 @@ const checkRow = (index) => {
 (async () => {
   const results = {};
   serve(
-    [idea(1), idea(2), idea(3, { owner: "user" }), idea(4, { status: "done" }), idea(5, { parent: 9 }), idea(6)],
+    [idea(1), idea(2), idea(3, { owner: "user" }), idea(4, { status: "done" }), idea(5, { parent: 9 }), idea(6), idea(7, { groomed: true })],
     [2],
     [2, 3]
   );
   results.rows = rows();
   results.analyzeButtons = acts("Analyze").length;
   results.startButtons = acts("Start").length;
+  results.toDoButtons = acts("To Do").length;
   results.analyzedBadges = find((node) => node.className === "chip analyzed").length;
 
   if (readonly) {
@@ -161,6 +162,10 @@ const checkRow = (index) => {
   await settle();
   results.startPosted = posted.slice();
   results.startMessages = messages();
+
+  acts("To Do")[0].click();
+  await settle();
+  results.toDoPosted = posted.slice();
 
   serve([idea(1), idea(2)], [], [2]);
   acts("Cancel")[0].click();
@@ -203,6 +208,18 @@ const checkRow = (index) => {
   results.startSelectedPosted = posted.map((one) => one.path);
   results.startSelectedMessage = messages();
   delete state.replies["/api/items/3/start"];
+
+  serve([idea(2), idea(3), idea(4)], [], []);
+  state.replies["/api/items/3/groom"] = { status: 409, body: { error: "cancelled" } };
+  checkRow(0);
+  checkRow(1);
+  checkRow(2);
+  probe.render();
+  acts("To Do selected")[0].click();
+  await settle();
+  results.toDoSelectedPosted = posted.map((one) => one.path);
+  results.toDoSelectedMessage = messages();
+  delete state.replies["/api/items/3/groom"];
 
   serve([], [], []);
   results.emptyProjects = find((node) => node.tag === "select" && node.title === "project").map((node) => node.children.length);

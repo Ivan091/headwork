@@ -2726,7 +2726,7 @@ mod tests {
             .iter()
             .map(|column| column["cards"].as_array().unwrap().len())
             .sum();
-        assert_eq!(on_board, 1, "only the open item is a card");
+        assert_eq!(on_board, 0, "the open item is not groomed, so no card");
     }
 
     #[test]
@@ -2818,11 +2818,9 @@ mod tests {
             0,
             "nothing finished"
         );
-        assert_eq!(body["columns"][0]["count"], 1, "one backlog item");
-        assert_eq!(body["lanes"][0]["key"], "project:demo", "lane");
         assert_eq!(
-            body["columns"][0]["cards"][0]["project_lane"], "project:demo",
-            "a card names its project lane"
+            body["columns"][0]["count"], 0,
+            "an ungroomed item is no card"
         );
         assert_eq!(body["epics"].as_array().unwrap().len(), 0, "no epics");
         assert_eq!(body["unlinked"].as_array().unwrap().len(), 0, "no tasks");

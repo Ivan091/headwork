@@ -105,6 +105,10 @@ body[data-view="board"] #board {
 }
 
 .kb-head.status-on_hold {
+  border-color: var(--line);
+}
+
+.kb-head.status-paused {
   border-color: var(--grey);
 }
 

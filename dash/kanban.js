@@ -3,11 +3,11 @@
 (function () {
   const RELOAD_MS = 1000;
   const COLUMNS = {
-    backlog: "Backlog",
     todo: "To Do",
     in_progress: "In progress",
     needs_you: "Needs you",
     on_hold: "On hold",
+    paused: "Paused",
   };
   const needsYou = (card) => Boolean(card.waiting || (card.task && card.task.status === "needs-you"));
   const byId = (id) => document.getElementById(id);
@@ -247,6 +247,9 @@
     if (isPaused(item)) {
       return "";
     }
+    if (item.status === "blocked" && item.blocked_reason === "depends" && (card.planned || (card.stage_label || "").startsWith("waits for"))) {
+      return "";
+    }
     if (item.status === "blocked" && item.blocked_reason) {
       return BLOCKED_WORDS[item.blocked_reason] || item.blocked_reason.replace("_", " ");
     }
@@ -310,6 +313,25 @@
     return element;
   }
 
+  async function cancelItem(id) {
+    if (window.confirm && !window.confirm("Cancel #" + id + "?")) {
+      return;
+    }
+    notices.delete(id);
+    try {
+      const reply = await window.headworkWrite("/api/items/cancel", { ids: [id] });
+      if (reply.status >= 200 && reply.status < 300) {
+        say(id, "cancelled", false);
+        load();
+      } else {
+        const why = reply.body && reply.body.error ? reply.body.error : "refused (" + reply.status + ")";
+        say(id, why, true);
+      }
+    } catch (error) {
+      say(id, error.message, true);
+    }
+  }
+
   function actionsOf(card) {
     const item = card.item;
     const note = notices.get(item.id);
@@ -324,6 +346,10 @@
       }
       if (reason === "paused") {
         row.append(actButton("Resume", "take it off the pause", () => act(item.id, "unblock", {}, "resumed")));
+      }
+      if (reason === "dep_cancelled") {
+        row.append(actButton("Drop dependency", "drop the cancelled dependencies", () => act(item.id, "drop-cancelled-deps", {}, "dependency dropped")));
+        row.append(actButton("Cancel", "cancel this item", () => cancelItem(item.id)));
       }
       if (reason === "event") {
         row.append(actButton("Unblock", "put it back where it was", () => act(item.id, "unblock", {}, "unblocked")));
@@ -600,8 +626,8 @@
     }
     const loose = board.unlinked.filter((task) => !text || task.name.toLowerCase().includes(text));
     if (loose.length) {
-      const section = make("section", "kb-lane");
-      section.append(make("h3", "", "No item (" + loose.length + ")"));
+      const section = make("details", "kb-strip kb-unlinked");
+      section.append(make("summary", "", "Tasks without an item (" + loose.length + ")"));
       const row = make("div", "kb-strip-cards");
       loose.forEach((task) => row.append(unlinkedCard(task)));
       section.append(row);

@@ -82,7 +82,7 @@ backlog[0].waiting = true;
 const board = {
   today: "2026-11-28",
   columns: [
-    { key: "backlog", count: 25, cards: backlog },
+    { key: "todo", count: 25, cards: backlog },
     { key: "in_progress", count: 0, cards: [] },
   ],
   lanes: [
@@ -171,33 +171,37 @@ const stageCard = (id, status, extra, flags) => ({
   deps: [],
   ...flags,
 });
-const backlogged = [stageCard(30, "backlog", {}, { analyzed: true }), stageCard(31, "backlog", {}, {})];
 const analyzing = [stageCard(11, "in_progress", {}, { analyzer: true, stage_label: "analyzing" })];
 const progress = [
   stageCard(12, "in_progress", {}, { stage_label: "working" }),
   stageCard(13, "backlog", {}, { planned: true, stage_label: "groomed" }),
-  stageCard(17, "blocked", { blocked_reason: "depends" }, { planned: true }),
+  stageCard(17, "blocked", { blocked_reason: "depends" }, { planned: true, stage_label: "waits for #6" }),
 ];
 const review = [
   stageCard(14, "blocked", { blocked_reason: "decision", blocked_note: "analysis ready: epic" }, { analysis_ready: true }),
   stageCard(20, "blocked", { blocked_reason: "decision", blocked_note: "epic churn" }, {}),
   stageCard(15, "blocked", { blocked_reason: "task_lost" }, {}),
   stageCard(18, "blocked", { blocked_reason: "partial" }, {}),
+  stageCard(19, "blocked", { blocked_reason: "dep_cancelled" }, {}),
 ];
 const blocked = [stageCard(16, "blocked", { blocked_reason: "event" }, { stage_label: "waits for an event" })];
 const staged = {
   today: "2026-11-28",
   columns: [
-    { key: "backlog", count: 2, cards: backlogged },
     { key: "todo", count: 2, cards: progress.filter((card) => card.planned) },
     { key: "in_progress", count: 2, cards: analyzing.concat(progress.filter((card) => !card.planned)) },
-    { key: "needs_you", count: 4, cards: review },
+    { key: "needs_you", count: 5, cards: review },
     { key: "on_hold", count: 1, cards: blocked },
+    { key: "paused", count: 0, cards: [] },
   ],
   lanes: [{ key: "project:demo", title: "demo", epic: null }],
   epics: [],
   waiting: [],
   unlinked: [],
+};
+const loose = {
+  id: 90, name: "loose-task", project: "demo", status: "working", model: "sonnet", effort: "medium", prs: [],
+  asking_parts: [], parts: 0, tokens: 0, findings: 0,
 };
 const analysisReply = {
   review: "analysis",
@@ -219,7 +223,6 @@ const morningCard = (id, task, extra) => ({ ...stageCard(id, "in_progress", {}, 
 const morningBoard = {
   today: "2026-11-28",
   columns: [
-    { key: "backlog", count: 0, cards: [] },
     {
       key: "in_progress",
       count: 4,
@@ -256,10 +259,27 @@ results.morningColumn = find((node) => node.className.startsWith("kb-card")).map
   sandbox.window.headworkCanWrite = () => false;
   probe.setBoard(staged);
   probe.render();
+  results.noItemSectionWhenEmpty = find((node) => node.className === "kb-strip kb-unlinked").length;
+  probe.setBoard({ ...staged, unlinked: [loose] });
+  probe.render();
+  results.noItemSection = find((node) => node.className === "kb-strip kb-unlinked").map((node) => [node.tag, node.children[0].textContent, node.open === true]);
+  probe.setBoard(staged);
+  probe.render();
   results.headings = heading();
   results.readOnlyButtons = labels();
+  const chipsOfCard = (id) => {
+    const out = [];
+    find((node) => node.className.startsWith("kb-card") && node.children[0].children[0].textContent === "#" + id)[0].walk((node) => {
+      if (node.className.startsWith("chip ")) {
+        out.push(node.textContent);
+      }
+    });
+    return out;
+  };
+  results.plannedDependencyChips = chipsOfCard(17);
+  results.cancelledDependencyChips = chipsOfCard(19);
   results.stageLabels = texts("chip stage");
-  results.needsYouCards = find((node) => node.className.startsWith("kb-col"))[3].children.length;
+  results.needsYouCards = find((node) => node.className.startsWith("kb-col"))[2].children.length;
   results.analyzedChips = find((node) => node.className.startsWith("chip")).map((node) => node.textContent).filter((text) => text.includes("analyzed"));
   results.readyChip = find((node) => node.className === "chip status-review").map((node) => node.textContent);
   const dietBoard = {
@@ -291,7 +311,7 @@ results.morningColumn = find((node) => node.className.startsWith("kb-card")).map
     ...staged,
     columns: [
       {
-        key: "on_hold",
+        key: "paused",
         count: 2,
         cards: [
           {
@@ -357,6 +377,9 @@ results.morningColumn = find((node) => node.className.startsWith("kb-card")).map
   await press("Retry", 1);
   await press("Re-analyze");
   await press("Unblock");
+  await press("Drop dependency");
+  sandbox.window.confirm = () => true;
+  await press("Cancel");
   probe.setBoard(pausedBoard);
   probe.render();
   await press("Resume");
