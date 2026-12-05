@@ -246,6 +246,16 @@ const buttons = () => find((node) => node.tag === "button" && node.className ===
   probe.open(7, { ...rich, status: "blocked", blocked_reason: "task_lost" });
   results.blockedButtons = buttons().map((entry) => entry[0]);
 
+  probe.open(7, { ...rich, status: "blocked", blocked_reason: "paused", blocked_note: "later" });
+  results.pausedButtons = buttons().map((entry) => entry[0]);
+  results.pausedStatus = named("tk-facts")[0].children.map(text).filter((entry) => entry.includes("paused"));
+  const pausedWrites = writes.length;
+  await press("Resume");
+  results.pausedWrites = writes.slice(pausedWrites).map((write) => [write.path, write.body]);
+  probe.open(7, { ...rich, status: "blocked", blocked_reason: "dep_paused", blocked_note: "#3 paused" });
+  results.depPausedButtons = buttons().map((entry) => entry[0]);
+  results.depPausedStatus = named("tk-facts")[0].children.map(text).filter((entry) => entry.includes("paused"));
+
   served = rich;
   probe.open(7, rich);
   probe.select("activity");

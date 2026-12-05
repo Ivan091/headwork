@@ -407,14 +407,12 @@ fn a_real_worker_claiming_the_orchestrator_role_rolls_the_config_back_as_the_wor
     );
 }
 
-/// Makes the store at `home` one migration behind: the newest migration (`0047_item_close_effort.sql`) added the
-/// `close` and `effort` columns to `backlog_items`, so dropping them and lowering `user_version` by one leaves the schema
-/// exactly as it was before that migration. `Store::open_read_only` refuses it as behind; `Store::open` migrates it.
+/// Makes the store at `home` one migration behind: the newest migration (`0048_paused_items.sql`) rebuilds
+/// `backlog_items` with the same columns and a wider check, so lowering `user_version` by one leaves a schema it applies
+/// to again. `Store::open_read_only` refuses it as behind; `Store::open` migrates it.
 fn put_store_one_migration_behind(home: &Path) {
     let path = home.join("state.db");
     let conn = rusqlite::Connection::open(&path).unwrap();
-    conn.execute_batch("ALTER TABLE backlog_items DROP COLUMN close; ALTER TABLE backlog_items DROP COLUMN effort;")
-        .unwrap();
     let known = i64::try_from(headwork_store::MIGRATIONS.len()).unwrap();
     conn.pragma_update(None, "user_version", known - 1).unwrap();
     drop(conn);

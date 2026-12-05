@@ -72,6 +72,7 @@ in an item's text.
 | `blocked` `event`, or `not_before` in the future | waits for a date or an event | listed under "Waiting" with what it waits for; nothing asked |
 | `blocked` `depends` | waits on other items | listed with its dependencies; those go first in the waves |
 | `blocked` `dep_cancelled` | its dependency was cancelled | one question: re-point it (`backlog_undepend`, `backlog_depend`) or drop it |
+| `blocked` `paused` or `dep_paused` | the user put it off on purpose, or it waits on an item that is | skip; never propose, order or pick; the user resumes with `backlog unblock` |
 | `blocked` `task_lost` or `partial` | its task ended without finishing | one question: Retry (`backlog_retry`), re-analyze, or drop |
 | `in_progress` | a task, an analyzer or an epic runs | leave it alone; listed under "Running" |
 

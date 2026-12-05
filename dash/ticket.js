@@ -11,6 +11,8 @@
     task_lost: "its task was lost",
     partial: "its task ended partial",
     dep_cancelled: "a dependency was cancelled",
+    paused: "paused",
+    dep_paused: "waits on a paused item",
   };
   const TEXT_FILTERS = [
     ["all", "everything"],
@@ -298,6 +300,9 @@
   }
 
   function statusText(data) {
+    if (data.status === "blocked" && (data.blocked_reason === "paused" || data.blocked_reason === "dep_paused")) {
+      return BLOCKED_WORDS[data.blocked_reason];
+    }
     if (data.status === "blocked" && data.blocked_reason) {
       return "blocked: " + (BLOCKED_WORDS[data.blocked_reason] || data.blocked_reason);
     }
@@ -433,6 +438,9 @@
     } else if (data.status === "blocked" && !planned) {
       if (reason === "task_lost" || reason === "partial") {
         row.append(button("Retry", "respawn its task from the stored plan", () => act("retry", {}, "retry started")));
+      }
+      if (reason === "paused") {
+        row.append(button("Resume", "take it off the pause", () => act("unblock", {}, "resumed")));
       }
       if (reason === "event") {
         row.append(button("Unblock", "put it back where it was", () => act("unblock", {}, "unblocked")));

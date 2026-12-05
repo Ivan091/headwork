@@ -53,7 +53,14 @@ pub const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0045_item_title.sql"),
     include_str!("../migrations/0046_item_merge.sql"),
     include_str!("../migrations/0047_item_close_effort.sql"),
+    include_str!("../migrations/0048_paused_items.sql"),
 ];
+
+/// The migrations (by index in [`MIGRATIONS`]) that rebuild a table other tables reference. SQLite refuses to commit the
+/// drop of such a table while foreign keys are on, deferred or not, so these run with foreign keys off, as SQLite's
+/// "other kinds of table schema changes" procedure says, and check the rebuilt table's own references before the commit.
+/// The value is the rebuilt table.
+const REBUILDS: &[(usize, &str)] = &[(47, "backlog_items")];
 
 /// Applies the migrations the database lacks, each in its own immediate transaction.
 ///
@@ -78,8 +85,54 @@ pub fn migrate(conn: &mut Connection) -> Result<i64, StoreError> {
             }
             return Ok(found);
         };
+        let rebuilt = REBUILDS
+            .iter()
+            .find(|(index, _)| *index == applied)
+            .map(|(_, table)| *table);
+        if let Some(table) = rebuilt {
+            drop(tx);
+            rebuild(conn, sql, table, found)?;
+            continue;
+        }
         tx.execute_batch(sql)?;
         tx.pragma_update(None, "user_version", found + 1)?;
         tx.commit()?;
     }
+}
+
+/// Applies the rebuild `sql` of `table` with foreign keys off, refusing it when a row of the rebuilt table points at
+/// nothing, and turns foreign keys back to what they were.
+fn rebuild(
+    conn: &mut Connection,
+    sql: &str,
+    table: &'static str,
+    found: i64,
+) -> Result<(), StoreError> {
+    let keys_on: bool = conn.pragma_query_value(None, "foreign_keys", |row| row.get(0))?;
+    conn.pragma_update(None, "foreign_keys", false)?;
+    let applied = (|| {
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let version: i64 = tx.pragma_query_value(None, "user_version", |row| row.get(0))?;
+        if version != found {
+            return Ok(());
+        }
+        tx.execute_batch(sql)?;
+        let dangling: i64 = tx.query_row(
+            &format!("SELECT count(*) FROM pragma_foreign_key_check('{table}')"),
+            [],
+            |row| row.get(0),
+        )?;
+        if dangling > 0 {
+            return Err(StoreError::DanglingRows {
+                version: found + 1,
+                table,
+                dangling,
+            });
+        }
+        tx.pragma_update(None, "user_version", found + 1)?;
+        tx.commit()?;
+        Ok(())
+    })();
+    conn.pragma_update(None, "foreign_keys", keys_on)?;
+    applied
 }

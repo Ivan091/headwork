@@ -425,7 +425,8 @@ pub fn after_good(options: &[String]) -> String {
 }
 
 /// The blocked items that wait on the user: a decision to make, a task lost, work left partial, a dependency cancelled.
-/// A block on an event or on a dependency that is not done waits on something else.
+/// A block on an event or on a dependency that is not done waits on something else; a paused item, or one behind a paused
+/// dependency, was put off by the user on purpose and waits on nobody.
 fn blocked_for_user(backlog_items: &[BacklogItem]) -> Vec<&BacklogItem> {
     let mut blocked: Vec<&BacklogItem> = backlog_items
         .iter()
@@ -477,6 +478,7 @@ fn dated_backlog_items(
         .iter()
         .filter(|item| {
             item.draft.status.is_open()
+                && !item.draft.status.is_paused()
                 && !item.task.as_ref().is_some_and(LinkedTask::is_live)
                 && !blocked.contains(&item.id)
         })
@@ -510,6 +512,7 @@ fn user_items<'a>(
         .iter()
         .filter(|item| {
             item.draft.status.is_open()
+                && !item.draft.status.is_paused()
                 && item.draft.owner == BacklogOwner::User
                 && !item.task.as_ref().is_some_and(LinkedTask::is_live)
                 && !listed.contains(&item.id)
@@ -1535,5 +1538,38 @@ second line",
             "{digest:?}"
         );
         assert_eq!(waiting_items(&facts.backlog_items, &facts.today), [1, 3]);
+    }
+
+    #[test]
+    fn paused_items_and_items_behind_a_paused_dependency_never_wait_on_the_user() {
+        use crate::backlog::{Block, ReturnTo};
+        let paused = |id, reason, owner| {
+            let mut found = item(id, "Put off", owner);
+            found.draft.status = BacklogStatus::Blocked(Block {
+                reason,
+                note: Some("after the release".to_owned()),
+                before: ReturnTo::Backlog,
+            });
+            found
+        };
+        let mut facts = facts();
+        let mut due = paused(1, BlockReason::Paused, BacklogOwner::Agent);
+        due.draft.due = Some(date("2026-11-20"));
+        let mut started = paused(2, BlockReason::DepPaused, BacklogOwner::Agent);
+        started.draft.not_before = Some(date("2026-11-20"));
+        facts.backlog_items = vec![
+            due,
+            started,
+            paused(3, BlockReason::Paused, BacklogOwner::User),
+            paused(4, BlockReason::DepPaused, BacklogOwner::User),
+            paused(5, BlockReason::DepCancelled, BacklogOwner::Agent),
+        ];
+        let digest = build(&facts);
+        assert_eq!(
+            digest.lines,
+            ["[Stuck] blocked #5 (dep_cancelled): Put off - after the release"],
+            "{digest:?}"
+        );
+        assert_eq!(waiting_items(&facts.backlog_items, &facts.today), [5]);
     }
 }

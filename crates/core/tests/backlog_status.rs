@@ -47,6 +47,8 @@ const PLAIN: MoveFacts<'static> = MoveFacts {
     made_analysis_block: false,
     in_grilled_epic: false,
     grill_go: false,
+    live_children: 0,
+    before_pause: None,
 };
 
 const OWN: MoveFacts<'static> = MoveFacts {
@@ -1895,4 +1897,204 @@ fn a_refine_block_refuses_other_reasons_actors_and_statuses() {
             "{from:?}"
         );
     }
+}
+
+fn moved_to(from: &BacklogStatus, to: &Target, actor: A, facts: &MoveFacts<'_>) -> BacklogStatus {
+    transition(Some(from), to, actor, facts)
+        .unwrap_or_else(|refusal| unreachable!("{from} -> {to:?} by {actor}: {refusal}"))
+        .to
+}
+
+#[test]
+fn the_user_and_the_orchestrator_pause_any_open_item_no_live_task_works_on() {
+    let paused = |before| blocked(R::Paused, before);
+    let table = [
+        (BacklogStatus::Backlog, ReturnTo::Backlog),
+        (BacklogStatus::InProgress, ReturnTo::InProgress),
+        (
+            blocked(R::TaskLost, ReturnTo::InProgress),
+            ReturnTo::InProgress,
+        ),
+        (
+            blocked(R::Decision, ReturnTo::InProgress),
+            ReturnTo::InProgress,
+        ),
+        (blocked(R::Depends, ReturnTo::Backlog), ReturnTo::Backlog),
+        (blocked(R::DepPaused, ReturnTo::Backlog), ReturnTo::Backlog),
+        (blocked(R::Event, ReturnTo::Backlog), ReturnTo::Backlog),
+    ];
+    for actor in [A::User, A::Orchestrator] {
+        for (from, before) in &table {
+            let step = transition(Some(from), &block(R::Paused), actor, &PLAIN)
+                .unwrap_or_else(|refusal| unreachable!("{from}: {refusal}"));
+            assert_eq!(step.to, paused(*before), "{from} by {actor}");
+            assert_eq!(step.kind, MoveKind::Block, "{from}");
+            assert_eq!(step.link, LinkEffect::Keep, "{from}");
+        }
+    }
+}
+
+#[test]
+fn a_pause_is_refused_while_a_task_works_on_it_or_on_a_child_and_for_anyone_else() {
+    assert_eq!(
+        transition(
+            Some(&BacklogStatus::InProgress),
+            &block(R::Paused),
+            A::User,
+            &LIVE
+        ),
+        Err(MoveRefusal::TaskWorks("headwork-x".to_owned()))
+    );
+    let busy_epic = MoveFacts {
+        is_epic: true,
+        live_children: 2,
+        ..PLAIN
+    };
+    assert_eq!(
+        transition(
+            Some(&BacklogStatus::InProgress),
+            &block(R::Paused),
+            A::Orchestrator,
+            &busy_epic
+        ),
+        Err(MoveRefusal::ChildrenWork(2))
+    );
+    for actor in [A::Worker, A::Explorer, A::Headwork] {
+        assert!(
+            transition(
+                Some(&BacklogStatus::Backlog),
+                &block(R::Paused),
+                actor,
+                &OWN
+            )
+            .is_err(),
+            "{actor}"
+        );
+    }
+    for from in [BacklogStatus::Done, BacklogStatus::Cancelled] {
+        assert!(
+            transition(Some(&from), &block(R::Paused), A::User, &PLAIN).is_err(),
+            "{from}"
+        );
+    }
+    assert_eq!(
+        transition(
+            Some(&blocked(R::Paused, ReturnTo::Backlog)),
+            &block(R::Paused),
+            A::User,
+            &PLAIN
+        ),
+        Err(MoveRefusal::Already(ItemStatus::Blocked))
+    );
+}
+
+#[test]
+fn only_the_user_and_the_orchestrator_unpause_to_the_status_or_the_block_it_had() {
+    let from = blocked(R::Paused, ReturnTo::InProgress);
+    assert_eq!(
+        moved_to(&from, &Target::Unblock, A::User, &PLAIN),
+        BacklogStatus::InProgress
+    );
+    let was_lost = MoveFacts {
+        before_pause: Some((R::TaskLost, Some("task headwork-x dropped"))),
+        ..PLAIN
+    };
+    assert_eq!(
+        moved_to(&from, &Target::Unblock, A::Orchestrator, &was_lost),
+        BacklogStatus::Blocked(Block {
+            reason: R::TaskLost,
+            note: Some("task headwork-x dropped".to_owned()),
+            before: ReturnTo::InProgress,
+        })
+    );
+    for actor in [A::Worker, A::Headwork] {
+        assert_eq!(
+            transition(Some(&from), &Target::Unblock, actor, &OWN),
+            Err(MoveRefusal::PausedByUser),
+            "{actor}"
+        );
+    }
+}
+
+#[test]
+fn headwork_swaps_every_dependency_block_for_dep_paused_and_back() {
+    for current in [R::Depends, R::DepCancelled] {
+        let from = blocked(current, ReturnTo::Backlog);
+        assert_eq!(
+            moved_to(&from, &block(R::DepPaused), A::Headwork, &PLAIN),
+            blocked(R::DepPaused, ReturnTo::Backlog)
+        );
+        assert_eq!(
+            moved_to(
+                &blocked(R::DepPaused, ReturnTo::Backlog),
+                &block(current),
+                A::Headwork,
+                &PLAIN
+            ),
+            blocked(current, ReturnTo::Backlog)
+        );
+    }
+    assert_eq!(
+        moved_to(
+            &BacklogStatus::Backlog,
+            &block(R::DepPaused),
+            A::Headwork,
+            &PLAIN
+        ),
+        blocked(R::DepPaused, ReturnTo::Backlog)
+    );
+    assert!(
+        transition(
+            Some(&blocked(R::Depends, ReturnTo::Backlog)),
+            &block(R::DepPaused),
+            A::User,
+            &PLAIN
+        )
+        .is_err()
+    );
+    let waiting = MoveFacts {
+        open_dependencies: 1,
+        ..PLAIN
+    };
+    assert!(matches!(
+        transition(
+            Some(&blocked(R::DepPaused, ReturnTo::Backlog)),
+            &Target::Unblock,
+            A::User,
+            &waiting
+        ),
+        Err(MoveRefusal::Dependencies { .. })
+    ));
+}
+
+#[test]
+fn a_paused_item_is_never_started_analyzed_or_respawned() {
+    let from = blocked(R::Paused, ReturnTo::Backlog);
+    for via in [
+        MoveVia::Plain,
+        MoveVia::Spawn,
+        MoveVia::Analyze,
+        MoveVia::EarlyStart,
+    ] {
+        let facts = MoveFacts { via, ..PLAIN };
+        for actor in [A::User, A::Orchestrator, A::Headwork] {
+            assert!(
+                transition(Some(&from), &Target::InProgress, actor, &facts).is_err(),
+                "{via:?} by {actor}"
+            );
+        }
+    }
+}
+
+#[test]
+fn the_pause_words_read_back_and_put_items_in_the_paused_column() {
+    for word in ["paused", "dep_paused"] {
+        let status = BacklogStatus::from_columns("blocked", Some(word), None, Some("backlog"))
+            .unwrap_or_else(|error| unreachable!("{error}"));
+        assert!(status.is_paused(), "{word}");
+        assert_eq!(headwork_core::kanban::item_stage(&status), Some("paused"));
+    }
+    assert!(!blocked(R::Depends, ReturnTo::Backlog).is_paused());
+    assert!(R::DepPaused.is_dependency());
+    assert!(!R::Paused.is_dependency());
 }

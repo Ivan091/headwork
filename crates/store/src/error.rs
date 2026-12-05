@@ -28,6 +28,18 @@ pub enum StoreError {
         /// The newest version this build knows.
         known: usize,
     },
+    /// A migration that rebuilds a table left rows of it pointing at nothing; it was rolled back.
+    #[error(
+        "migration {version}: the rebuilt table {table} has {dangling} rows that point at nothing"
+    )]
+    DanglingRows {
+        /// The schema version the migration makes.
+        version: i64,
+        /// The rebuilt table.
+        table: &'static str,
+        /// How many of its rows point at nothing.
+        dangling: i64,
+    },
     /// The lifecycle refused a transition.
     #[error("task `{task}`: {refusal}")]
     Refused {
