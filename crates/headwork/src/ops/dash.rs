@@ -2876,7 +2876,7 @@ mod tests {
             ".kb-card.kind-cancelled .kb-text {\n  text-decoration: line-through;",
             "#board .chip.kind-done {\n  color: var(--blue);",
             "#board .chip.kind-cancelled {\n  color: var(--violet);",
-            "grid-template-columns: repeat(7, minmax(200px, 1fr));",
+            "grid-template-columns: repeat(8, minmax(180px, 1fr));",
         ] {
             assert!(
                 css.replace("\r\n", "\n").contains(rule),
