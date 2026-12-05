@@ -93,7 +93,8 @@ pub fn kanban(
     Ok(board)
 }
 
-/// The items under analysis (in progress, linked to their analyzer) and the blocked ones whose newest block is an analysis.
+/// The items under analysis (in progress, linked to their analyzer), the blocked ones whose newest block is an analysis, and
+/// the tasks items blocked `task_lost` lost.
 fn marks(store: &Store, open: &[BacklogItem]) -> Result<Marks> {
     let mut marks = Marks::default();
     for item in open {
@@ -123,6 +124,11 @@ fn marks(store: &Store, open: &[BacklogItem]) -> Result<Marks> {
             ItemStatus::Done | ItemStatus::Cancelled => {}
         }
     }
+    marks.lost_tasks = store
+        .items_lost_since(0)?
+        .into_iter()
+        .filter_map(|lost| lost.old_task.map(|task| task.0))
+        .collect();
     Ok(marks)
 }
 

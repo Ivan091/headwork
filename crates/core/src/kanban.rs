@@ -1,12 +1,12 @@
 //! The kanban board of the dashboard (`docs/dashboard.md`, section 7a): backlog items and the tasks that work on them in,
 //! columns and lanes out.
 //!
-//! Columns are the open stages an item passes (`docs/dashboard.md`, section 7a): Backlog (not groomed yet), To Do (groomed,
-//! and the planned children of a started epic), In progress (analyzing, queued, working, and a pull request open or merged
-//! and closing), Needs you (blocked
-//! on the user: a decision, an analysis ready among them, a lost task, partial work, a cancelled dependency) and On hold
-//! (waiting on an event or a dependency, parked or task-less, paused by the user or behind a paused dependency). Done and
-//! cancelled items are no cards: they leave the board for the History tab and, for two days, the Finished strip ([`Kanban::recent`]).
+//! Columns are the committed stages an item passes (`docs/dashboard.md`, section 7a): To Do (groomed, and the planned
+//! children of a started epic), In progress (analyzing, queued, working, and a pull request open or merged and closing),
+//! Needs you (blocked on the user: a decision, an analysis ready among them, a lost task, partial work, a cancelled
+//! dependency), On hold (waiting on an event or a dependency, parked or task-less) and Paused (put off by the user, or behind
+//! a paused dependency). An idea not groomed yet is no card: the Backlog tab lists it. Done and cancelled items are no
+//! cards: they leave the board for the History tab and, for two days, the Finished strip ([`Kanban::recent`]).
 //! [`stage_of`] puts a card in its column; an ask of the user is a badge ([`needs_you`]), not a stage. [`build`] is pure:
 //! facts in, board out.
 
@@ -23,12 +23,14 @@ use crate::{ChecksState, Mergeable};
 /// analysis, and which wait in Review because an analysis finished.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Marks {
-    /// The items whose linked task is their analyzer and that are in progress: the Analyzing column.
+    /// The items whose linked task is their analyzer and that are in progress: the In progress column's `analyzing` cards.
     pub analyzing: BTreeSet<i64>,
-    /// The blocked items whose newest block is an analysis: the Review column's "analysis ready" cards.
+    /// The blocked items whose newest block is an analysis: the Needs you column's "analysis ready" cards.
     pub analysis_ready: BTreeSet<i64>,
-    /// The items whose analysis was logged: the Backlog column's `analyzed` mark.
+    /// The items whose analysis was logged: the `analyzed` mark.
     pub analyzed: BTreeSet<i64>,
+    /// The tasks an item blocked `task_lost` lost: its card says so, so they are left out of [`Kanban::unlinked`].
+    pub lost_tasks: BTreeSet<i64>,
     /// When each paused item (or one behind a paused dependency) entered that block: the newest pause or `dep_paused`
     /// move's time, as the event log holds it.
     pub paused_since: BTreeMap<i64, String>,
@@ -288,7 +290,7 @@ pub struct Kanban {
 }
 
 /// The column keys in the order the board shows them (`docs/decisions/2026-12-05-board-five-columns.md`).
-pub const COLUMN_KEYS: [&str; 5] = ["backlog", "todo", "in_progress", "needs_you", "on_hold"];
+pub const COLUMN_KEYS: [&str; 5] = ["todo", "in_progress", "needs_you", "on_hold", "paused"];
 
 /// The task status that places a card, with an open ask of the task or a part ignored: asking is a badge, not a stage.
 #[must_use]
@@ -328,16 +330,16 @@ pub fn needs_you(card: &Card) -> bool {
 
 /// The column a card stands in.
 ///
-/// Backlog holds the open items not groomed yet; To Do the groomed ones and the planned children of a started epic;
+/// `backlog` (no column: the Backlog tab lists them) holds the open items not groomed yet; To Do the groomed ones and the planned children of a started epic;
 /// In progress the items under their analyzer, the queued tasks, the tasks at work and those whose pull request is open
 /// or merged and closing; Needs you the blocked items that wait on the user
-/// ([`BlockReason::waits_on_user`]); On hold the items blocked on an event or a dependency, the parked, interrupted and
-/// task-less items in progress, the paused items and those behind a paused dependency. A task that asks the user stays in
+/// ([`BlockReason::waits_on_user`]); On hold the items blocked on an event or a dependency and the parked, interrupted and
+/// task-less items in progress; Paused the paused items and those behind a paused dependency. A task that asks the user stays in
 /// the column of its real stage, with its badge.
 #[must_use]
 pub fn stage_of(card: &Card) -> &'static str {
     match &card.item.draft.status {
-        BacklogStatus::Blocked(block) if block.reason.is_pause() => "on_hold",
+        BacklogStatus::Blocked(block) if block.reason.is_pause() => "paused",
         BacklogStatus::Backlog | BacklogStatus::Blocked(_) if card.planned => "todo",
         BacklogStatus::Backlog if card.item.groomed => "todo",
         BacklogStatus::Backlog => "backlog",
@@ -378,6 +380,7 @@ pub const fn item_stage(item: &BacklogItem) -> Option<&'static str> {
     match &item.draft.status {
         BacklogStatus::Backlog if item.groomed => Some("todo"),
         BacklogStatus::Backlog => Some("backlog"),
+        BacklogStatus::Blocked(block) if block.reason.is_pause() => Some("paused"),
         BacklogStatus::Blocked(block) if block.reason.waits_on_user() => Some("needs_you"),
         BacklogStatus::Blocked(_) => Some("on_hold"),
         BacklogStatus::InProgress | BacklogStatus::Done | BacklogStatus::Cancelled => None,
@@ -392,6 +395,7 @@ pub fn stage_name(key: &str) -> &'static str {
         "todo" => "To Do",
         "in_progress" => "In progress",
         "needs_you" => "Needs you",
+        "paused" => "Paused",
         _ => "On hold",
     }
 }
@@ -438,16 +442,16 @@ fn stage_label(card: &Card, stage: &str) -> Option<String> {
             | TaskStatus::Failed
             | TaskStatus::Dropped => "working".to_owned(),
         }),
+        "paused" => Some(
+            card.pause
+                .as_ref()
+                .and_then(|pause| pause.waits_on)
+                .map_or_else(
+                    || "paused".to_owned(),
+                    |dep| format!("waits on paused #{dep}"),
+                ),
+        ),
         "on_hold" => match &card.item.draft.status {
-            BacklogStatus::Blocked(block) if block.reason.is_pause() => Some(
-                card.pause
-                    .as_ref()
-                    .and_then(|pause| pause.waits_on)
-                    .map_or_else(
-                        || "paused".to_owned(),
-                        |dep| format!("waits on paused #{dep}"),
-                    ),
-            ),
             BacklogStatus::InProgress => Some(
                 match task.filter(|_| !card.drift).map(|task| task.status) {
                     Some(TaskStatus::Parked | TaskStatus::Interrupted) => "parked",
@@ -465,8 +469,8 @@ fn stage_label(card: &Card, stage: &str) -> Option<String> {
 }
 
 /// Where a card stands inside its column, the furthest sub-stage first: in In progress merged and closing, then PR open,
-/// then working, then queued, then analyzing; in To Do the planned children, then the groomed items; in On
-/// hold the stalled tasks, then the blocked items, then the paused ones.
+/// then working, then queued, then analyzing; in To Do the planned children, then the groomed items; in On hold the
+/// stalled tasks, then the blocked items.
 fn sub_stage(card: &Card, stage: &str) -> u8 {
     let task = card.task.as_ref().map(stage_status);
     match stage {
@@ -488,7 +492,6 @@ fn sub_stage(card: &Card, stage: &str) -> u8 {
         "todo" if card.planned => 0,
         "todo" => 1,
         "on_hold" => match &card.item.draft.status {
-            BacklogStatus::Blocked(block) if block.reason.is_pause() => 2,
             BacklogStatus::Blocked(_) => 1,
             BacklogStatus::Backlog
             | BacklogStatus::InProgress
@@ -501,7 +504,7 @@ fn sub_stage(card: &Card, stage: &str) -> u8 {
 
 const fn column_status(key: &str) -> ItemStatus {
     match key.as_bytes() {
-        b"backlog" | b"todo" => ItemStatus::Backlog,
+        b"todo" => ItemStatus::Backlog,
         b"in_progress" => ItemStatus::InProgress,
         _ => ItemStatus::Blocked,
     }
@@ -572,6 +575,7 @@ pub fn build(
                 &started,
             )
         })
+        .filter(|card| stage_of(card) != "backlog")
         .collect();
     let mut lanes: BTreeMap<(String, i64), Lane> = BTreeMap::new();
     for card in &cards {
@@ -603,7 +607,7 @@ pub fn build(
         .collect();
     let unlinked = tasks
         .iter()
-        .filter(|task| !linked.contains(&task.id))
+        .filter(|task| !linked.contains(&task.id) && !marks.lost_tasks.contains(&task.id))
         .filter(|task| {
             options
                 .project
