@@ -479,7 +479,12 @@ impl MoveKind {
     #[must_use]
     pub const fn ends_grooming(self) -> bool {
         match self {
-            Self::Unblock | Self::Later | Self::Reopen | Self::Finish | Self::MergeFinish | Self::Cancel => true,
+            Self::Unblock
+            | Self::Later
+            | Self::Reopen
+            | Self::Finish
+            | Self::MergeFinish
+            | Self::Cancel => true,
             Self::Add
             | Self::Start
             | Self::EarlyStart

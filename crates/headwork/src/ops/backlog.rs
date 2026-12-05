@@ -1480,7 +1480,8 @@ pub fn reopen(store: &mut Store, env: &Env<'_>, id: i64) -> Result<Change> {
 /// # Errors
 ///
 /// Refuses setting the night flag on an item never analyzed (an analysis clears the flag, and only an analyzed item
-/// starts), and the groomed mark on a done or cancelled item. Fails when the item is unknown, a field cannot be written to the file, or the store fails.
+/// starts), and the groomed mark on a done or cancelled item. Fails when the item is unknown, a field cannot be written to
+/// the file, or the store fails.
 pub fn edit(store: &mut Store, env: &Env<'_>, id: i64, edit: &BacklogEdit) -> Result<Change> {
     edit_for(store, env, id, edit, None)
 }
