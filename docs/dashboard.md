@@ -139,12 +139,12 @@ All `GET`, JSON (except the page, its scripts, an output's file and an output's 
 | `/api/range` | first and last event times, for the slider |
 | `/api/stream` | server-sent events: the same changes as `/api/events`, pushed as they land |
 | `/api/gates` | the cpu and gpu slots, holders and waiters, read from the slot folders |
-| `/api/backlog?status=&project=&owner=` | the backlog items (status `open` by default: backlog, in progress and blocked; or one status, or `all`; the old `state` with `dropped` for cancelled is read for one release), each with `status`, `blocked_reason`, `blocked_note` and `status_before_block`, `waiting`: the ids of the open items that wait on the user by the "Needs you" digest's own rule (`core::digest::waiting_items`), and `today`; `analyzed`: the ids of the `backlog` items with an analysis logged (`Store::analysis_logged`), and `startable`: the ids of the `backlog` items a start accepts (`Store::item_analyzed`: analyzed, an epic's child or the user's own); the Backlog tab polls it every 30 s while open |
+| `/api/backlog?status=&project=&owner=` | the backlog items (status `open` by default: backlog, in progress and blocked; or one status, or `all`; the old `state` with `dropped` for cancelled is read for one release), each with `status`, `blocked_reason`, `blocked_note` and `status_before_block`, `waiting`: the ids of the open items that wait on the user by the "Needs you" digest's own rule (`core::digest::waiting_items`), and `today`; `analyzed`: the ids of the `backlog` items with an analysis logged (`Store::analysis_logged`), and `startable`: the ids of the `backlog` items a start accepts (`Store::item_analyzed`: analyzed, an epic's child or the user's own); and `epics`: every epic's `id`, `name`, `color` and `done`, ranked among all epics as `/api/kanban` ranks them (the Backlog tab colours epic rows by it); the Backlog tab polls it every 30 s while open |
 | `/api/items/<id>/outputs/<output id>/file` | the file a `preview` or `render` output of that item points at, with its media type (`image/png`, `image/jpeg`, `image/gif`, `image/webp`, `video/mp4`, `video/webm`, `video/quicktime`); only an output the store records for that item and only of those two kinds, never a path from the request; 404 for no such output, `{"error":"missing","missing":true}` with 404 when the file is gone, 415 for an extension that is not an image or video, 413 above 256 MiB; `GET` only |
 | `/api/items/<id>/outputs/<output id>/view` | the text of an output of that item (every kind but `preview` and `render`), read only, as `text/plain; charset=utf-8`: its stored body; only when the body is blank and the kind carries text read from a file (not `link`), the file its stored path names. A file is read, for the fallback or to compare it, only when the path is absolute, has no `..` and no UNC or device prefix, ends in `.md` or `.txt` and lies lexically inside a `[hooks] brief_writable` root (`outputs::within_roots`, the exports' own rule) before anything touches the disk, then is a regular file and no symlink, canonicalizes (links and junctions resolved) strictly inside a canonicalized root, and is at most 512 KiB of UTF-8. `X-Headwork-Source` is `store` or `disk`; `X-Headwork-Disk` says how the named file compares with this output's text by SHA-256 (CRLF read as LF): `none` (no path), `same`, `changed` (edited since, or rewritten by a newer output), `missing`, `unreadable` (locked, denied or another I/O error), `unknown` (the config did not load), `not-served` (a file the checks refuse). Never a path from the request; 404 for no such text output on that item (another item's, a preview or render) or one with no text to show, `{"error":"missing","missing":true}` with 404 when the file is not found, 403 for a file a check refuses, 413 above 512 KiB, 415 for a file that is not UTF-8, 500 for an unreadable file (with the I/O error) or a config that did not load; `GET` only (`ops/output_view.rs`) |
 | `/api/items/<id>` | the item's ticket (`Store::item_view`, `ItemView`): fields (with the short `title` and the day it was `added`), links, tasks, pull requests, reviews, asks, recaps and outputs (a file output whose file is gone is marked `missing`); each review's `decided` findings carry `reopen`, `{"to": ...}` for the move a reopen would make or `{"refused": ...}` for its refusal (filled by `review_reopen::annotate`); 404 for no such item; `GET` only |
 | `/api/items/<id>/analysis` | what the Review panel shows for an item (section 7b): the item, its children with their plan rows, why it is blocked, its analyzer and the plan's text (the analyzer's stored `plan` output first, else its plan file; `plan.source` says which); 404 for no such item; `GET` only |
-| `/api/kanban?project=&recent_days=<n>` | the kanban board (section 7a): eight columns (`backlog`, `analyzing`, `review`, `up_next`, `working`, `pr_review`, `stuck`, `paused`; done and cancelled items are no cards), each with its `key`, `count` and `cards`, those that need the user first; a card is the item as `/api/backlog` serialises it plus its `lane` (epic grouping), `project_lane`, `waiting`, `held`, `drift`, `analyzer`, `analysis_ready`, `analyzed`, `planned`, `stage_label` and `task` (id, state, status, model, effort, review, open pull requests, parts, tokens, estimate, findings, `waiting_for`, `silent`, `morning`: the `Review` asks batched for the morning that the task or one of its parts holds, oldest first, each `{ask, preview, waiting_s}`, from `Store::morning_marks`, empty when none); also `epics` (every epic with its `color`), `lanes` (one per project, and one per epic: `epic` holds the epic item, its children's `counts` by status, done and cancelled included, and their summed `tokens`; an epic is a lane, not a card, and a card's `lane` is `epic:<id>` while its epic exists), a card's `deps` (`id` and `status` of each item it waits on), `waiting` (the digest's ids), `unlinked` (live tasks no item links), `today`, and `recent`: the items finished within `recent_days` (default 2, 1 to 30, today counting as the first), newest first, at most 12, each `{item, finished}`, with `recent_total` counting all of them and `recent_error` set when the store could not read them, and `morning_error` likewise for the morning marks; `GET` only, no store write, no replay |
+| `/api/kanban?project=&recent_days=<n>` | the kanban board (section 7a): five columns (`todo`, `in_progress`, `needs_you`, `on_hold`, `paused`; done and cancelled items and ungroomed ideas are no cards), each with its `key`, `count` and `cards`, those that need the user first; a card is the item as `/api/backlog` serialises it plus its `lane` (epic grouping), `project_lane`, `waiting`, `held`, `drift`, `analyzer`, `analysis_ready`, `analyzed`, `planned`, `groomed`, `stage_label` and `task` (id, state, status, model, effort, review, open pull requests, parts, tokens, estimate, findings, `waiting_for`, `silent`, `morning`: the `Review` asks batched for the morning that the task or one of its parts holds, oldest first, each `{ask, preview, waiting_s}`, from `Store::morning_marks`, empty when none); also `epics` (every epic with its `color`), `lanes` (one per project, and one per epic: `epic` holds the epic item, its children's `counts` by status, done and cancelled included, and their summed `tokens`; an epic is a lane, not a card, and a card's `lane` is `epic:<id>` while its epic exists), a card's `deps` (`id` and `status` of each item it waits on), `waiting` (the digest's ids), `unlinked` (live tasks no item links, without the tasks an item blocked `task_lost` already shows as lost: `Marks::lost_tasks`, from `Store::items_lost_since(0)`), `today`, and `recent`: the items finished within `recent_days` (default 2, 1 to 30, today counting as the first), newest first, at most 12, each `{item, finished}`, with `recent_total` counting all of them and `recent_error` set when the store could not read them, and `morning_error` likewise for the morning marks; `GET` only, no store write, no replay |
 | `/api/history?project=&epic=&outcome=&from=&to=&q=&after=&limit=` | the finished items, `done` and `cancelled`, newest finish first (section 7c): `{items, next, total}`, each item `{item, finished, children}` with `item` as `/api/backlog` serialises it; `outcome` is `done`, `cancelled` or `all`; `epic` keeps the children of that epic; `from` and `to` are `YYYY-MM-DD`; `q` is a case-insensitive text found in `#id`, text, done note or task name; `after` is the `next` of the page before; `limit` is 1 to 200 (default 50); `total` counts every match whatever the page; `GET` only, read only |
 
 **Live:** the page opens `/api/stream`; the server polls the `events` table every second for ids above the last one it
@@ -186,41 +186,46 @@ the URL, remembered in localStorage). The board reads the store only; its button
 status lines of `ops/status.rs`) and the page files `dash/kanban.js` and `dash/kanban.css`; `app.js` only dispatches a
 `dash-change` event on each stream `change` and exposes `dashSelect`.
 
-- **Columns** are the stages an item passes, in this order (`key`): Backlog (`backlog`), Analyzing (`analyzing`), Your review
-  (`review`), Up next (`up_next`), Working (`working`), PR review (`pr_review`), Stuck (`stuck`), Paused (`paused`). There is no Done /
-  cancelled column: an item that finishes leaves the columns at once. Under the Needs you strip a collapsed "Finished in the
+- **Columns** are five, in this order (`key`): To Do (`todo`), In progress (`in_progress`), Needs you (`needs_you`), On hold (`on_hold`), Paused (`paused`). There is no Backlog column (the ungroomed ideas are in the Backlog tab, section 7d); an ungroomed idea waiting on a dependency stays there too, and On hold holds the groomed and in-progress ones). There is no Done / cancelled column: an item that finishes leaves
+  the columns at once. Above the board a collapsed "Finished in the
   last 2 days (N)" strip lists those items as small cards (a blue edge and a `✓ done` badge, or a violet edge, a
   struck-through title and a `✕ cancelled` badge, so the two never rest on colour alone; at most 12, newest first) with a
   link "all in History". In an epic lane the done and cancelled children are no cards either: the lane header counts them
   and links to the History tab filtered by the epic. Held items (a future `not_before`) are dimmed and sorted last.
-  `core::kanban::stage_of` puts a card in its column from its stored status and its task's status, so no store change is
-  needed (`docs/decisions/2026-12-01-board-stages-columns.md`):
-  - **Backlog**: the open items nobody sent onward.
-  - **Analyzing**: in progress, and its linked task is its analyzer (`Store::is_analyzer`).
-  - **Your review**: blocked with the reason `decision`. A card whose newest block event is of kind `analysis`
-    (`Store::analysis_blocked`) has `analysis_ready` (the ticket panel's header says it); the other decision blocks wait for a decision. Each waits on the user.
-  - **Up next**: nothing runs yet. The children of a started epic that have not begun (`planned`: `backlog` or blocked
-    `depends`) and the items whose task is queued. The ticket panel's stage line (`stage_label`) says what it waits for: `waits for #12`,
-    `waits for slot cpu`, `waits for dependency <task>`, or `planned`.
-  - **Working**: the task works (`working`, spawning), parts included.
-  - **PR review**: the task's pull request is open (`PR open`) or it merged and is closing (`merged, closing`).
-  - **Stuck**: a parked or interrupted task (`paused`), no live task (`no task`, drift), and every other block
-    (`task_lost`, `partial`, `dep_cancelled`, `event`).
-  - **Paused**: the items blocked `paused` (the user put them off on purpose) or `dep_paused` (a dependency is paused). The
-    card is calm, not a warning: it shows the user's note (`blocked_note`), a chip `paused since <date>`, and `N waiting on it`
-    when open items depend on it (`pause`: `since`, `dependents`, `waits_on`); a `dep_paused` card shows `waits on paused #N`
-    instead. A `paused` card has a `Resume` button (the `unblock` verb, also in the ticket panel); a `dep_paused` card has none,
-    it resumes by itself when its dependency does.
-- **Needs you is a badge, not a stage.** A task or part that asks the user stays in the column of its real stage
-  (`core::kanban::stage_status` ignores the ask); the card gets a red `needs you` chip and edge (`core::kanban::needs_you`),
-  and cards that need the user sort first in their column.
-- **Lanes** are projects by default: a card sits in its project's lane (`project_lane`). The toolbar switch "group by epic" (off by default, kept in the page only) swaps them for the epic lanes: an epic's lane (`lane`, `epic:<id>`) holds its children (whatever their project) in the column of their own status, under a header with the epic's status, its children's count per status and the tokens their tasks spent. An epic is no card. The header's project filter narrows the board to one project, keeping the epic lane of a child it shows. The dependencies of a card are in its ticket panel. The search box filters cards by id, text or task name. The graph's task panel lists the item (`#id · status`) the task works on.
-- **Epic colours**: `epics` lists every epic with a `color` (0 to 11): its rank by id among all epics, round a twelve-colour palette (`--epic-N` in `kanban.css`, a lighter set in dark mode, apart from the done blue, the cancelled violet and the status colours), so a colour never changes while no earlier epic appears (`docs/decisions/2026-11-28-kanban-epic-colors.md`). Each child card carries a chip `#id name` with a coloured dot (tooltip: the epic) and a coloured top edge; the epic's lane header takes the same colour; cards with no epic have none. A legend of the chips sits in the toolbar. A done epic is hidden: no epic lane under "group by epic" and no legend chip, until the toolbar checkbox "show done epics" (shown only when a done epic exists, kept in the page only) brings them back; each `epics` entry carries `done` for this. Colour is never the only cue: the chip names the epic.
-- **Cap**: each column shows at most 10 cards (`DEFAULT_CAP`), whatever the lanes or the grouping: the cards waiting on you first, held last, then newest id first. The header stays one line (`Backlog 25 · 15 hidden`, the full text in its tooltip) and a row under it offers `show 10 more`, `show all` and, once raised, `show 10`. The choice is per column, kept in the page and gone on reload.
-- **Needs you strip** at the top: the cards whose task holds a batched morning `Review` ask
-  and the items the digest says wait on the user (`core::digest::waiting_items`), each card once. The card carries the
-  `needs you` badge, in the strip and in its column; the batched asks are listed in the ticket panel. A part's ask counts for its lead's card. When the store cannot read the marks the board still loads and `morning_error` says why. Read side only: no route
+  `core::kanban::stage_of` puts a card in its column from its stored status, its groomed mark and its task's status
+  (`docs/decisions/2026-12-05-board-five-columns.md`, which replaces the eight columns of `2026-12-01-board-stages-columns.md`).
+  An open item without the groomed mark is an idea: `stage_of` gives it the internal stage `backlog`, which `build` filters out, so it is no card and opens no lane:
+  - **To Do**: the open items with the groomed mark (chip `groomed`; `docs/backlog.md`, section 10, "The groomed mark") and
+    the children of a started or groomed epic that have not begun (`planned`: `backlog` or blocked `depends`). The chip says what the card
+    waits for: `groomed`, `planned` or `waits for #12`.
+  - **In progress**: a task that merged and is closing (chip `merged, closing`), a task whose pull request is open (`PR open`),
+    a task that works (`working`, spawning; parts included), a queued task (chip `queued, waits for a slot`,
+    `waits for slot cpu` or `waits for dependency <task>`) and an item under its analyzer (`Store::is_analyzer`; chip
+    `analyzing`), in that order.
+  - **Needs you**: only what the user can act on from the page, the digest's blocked-for-user list
+    (`BlockReason::waits_on_user`): `decision` (a card whose newest block event is of kind `analysis`,
+    `Store::analysis_blocked`, has `analysis_ready`; answered in the ticket panel, whose header says it), `task_lost` and
+    `partial` (buttons Retry and Re-analyze) and `dep_cancelled` (buttons `Drop dependency`, `POST
+    /api/items/<id>/drop-cancelled-deps`, and `Cancel`; section 8a).
+  - **On hold**: what waits on something else: blocked `event` and `depends`, a parked or interrupted task (chip `parked`)
+    and no live task (`no task`, drift).
+  - **Paused**: the items blocked `paused` (the user put them off on purpose) or `dep_paused` (a dependency is paused). A
+    paused card is calm, not a warning: it shows the user's note (`blocked_note`), a chip `paused since <date>`, and
+    `N waiting on it` when open items depend on it (`pause`: `since`, `dependents`, `waits_on`); a `dep_paused` card shows
+    `waits on paused #N` instead. A `paused` card has a `Resume` button (the `unblock` verb, also in the ticket panel); a
+    `dep_paused` card has none, it resumes by itself when its dependency does.
+  - **Order in a column**: cards that need the user first, then the furthest sub-stage first (merged and closing above PR open above working above queued above
+    analyzing; planned above groomed; stalled tasks above blocked), held items last.
+- **A task that asks the user is a badge, not a column.** A task or part with an open ask stays in the column of its real stage
+  (`core::kanban::stage_status` ignores the ask); the card gets a red `needs you` chip and edge (`core::kanban::needs_you`).
+  The Needs you column holds the blocked items; the strip that used to repeat them above the board is gone. The batched
+  morning `Review` asks are listed in the ticket panel; a part's ask counts for its lead's card. When the store cannot read the marks the board still loads and `morning_error` says why. Read side only: no route
   answers the ask (a dialog ask cannot be answered from outside).
+- **Lanes** are projects by default: a card sits in its project's lane (`project_lane`). The toolbar switch "group by epic" (off by default, kept in the page only) swaps them for the epic lanes: an epic's lane (`lane`, `epic:<id>`) holds its children (whatever their project) in the column of their own status, under a header with the epic's status, its children's count per status and the tokens their tasks spent. An epic is no card. The header's project filter narrows the board to one project, keeping the epic lane of a child it shows. The dependencies of a card are in its ticket panel. The search box filters cards by id, text or task name. The graph's task panel lists the item (`#id · status`) the task works on.
+- **Epic colours**: `epics` lists every epic with a `color` (0 to 11): its rank by id among all epics, round a twelve-colour palette (`--epic-N` in `kanban.css`, a lighter set in dark mode, apart from the done blue, the cancelled violet and the status colours), so a colour never changes while no earlier epic appears (`docs/decisions/2026-11-28-kanban-epic-colors.md`). Each child card carries a chip `#id name` with a coloured dot (tooltip: the epic) and a coloured top edge; the epic's lane header takes the same colour; cards with no epic have none. A legend of the chips sits in the toolbar. A done epic is hidden: no epic lane under "group by epic" and no legend chip, until the toolbar checkbox "show done epics" (shown only when a done epic exists, kept in the page only) brings them back; each `epics` entry carries `done` for this. An open epic with no card on the board (the epic itself or one of its
+items, read from the card's `lane`), such as one still all in the Backlog tab, gets no legend chip and no lane either.
+Colour is never the only cue: the chip names the epic.
+- **Cap**: each column shows at most 10 cards (`DEFAULT_CAP`), whatever the lanes or the grouping: the cards waiting on you first, held last, then newest id first. The header stays one line (`To Do 25 · 15 hidden`, the full text in its tooltip) and a row under it offers `show 10 more`, `show all` and, once raised, `show 10`. The choice is per column, kept in the page and gone on reload.
 - **Cards** show seven fields and at most two badges, the rest is in the ticket panel (section 7e): the key (project and
   id), the type (`epic`, or the task kind), the title (the item's `title`, else its text clipped to 70 characters), the
   assignee (the live task's name and model, or `you` when the user owns the item), one date (`due`, else `not before`), one
@@ -231,17 +236,19 @@ status lines of `ops/status.rs`) and the page files `dash/kanban.js` and `dash/k
   epic). Dropped from the card: the owner chip, the added date, dependencies, the stage label, the analyzed and
   analysis-ready chips, the task and graph chips, model and effort, review, pull requests, parts, tokens, findings,
   `waiting for`, `silent`, the morning review and preview chips, and the notes block. A click opens the ticket panel.
-  Live tasks no item links are listed under "No item", still with their task chips.
+  Live tasks no item links are listed under "No item", still with their task chips; the page shows them collapsed as
+  "Tasks without an item (N)", and leaves out a task whose item is blocked `task_lost`, since that card says it. A planned
+  card that waits on a dependency shows one chip, `waits for #N`, not a second warning.
 - **Live:** the board reloads `/api/kanban` on the stream's `change` line, at most once a second, and only while shown.
 
 Zoom check (manual; the kanban script tests have no layout engine): open the board with `headwork dash --open`, then at
 125, 150, 200 and 300 percent browser zoom and at a viewport under 600 px wide confirm that no card overlaps another or
-spills out of its column. Cards in a column take the column's width (`.kb-col .kb-card { width: auto }`); only the
-needs-you strip uses a fixed 260 px card, and it wraps. The board scrolls sideways when the seven columns no longer fit.
+spills out of its column. Cards in a column take the column's width (`.kb-col .kb-card { width: auto }`). The
+board scrolls sideways when the five columns no longer fit.
 
 ## 7b. The analysis block and the board's buttons
 
-The Review panel moved into the ticket panel (section 7e): a card in Review no longer opens a panel of its own; its click opens
+The Review panel moved into the ticket panel (section 7e): a card in Needs you no longer opens a panel of its own; its click opens
 the ticket, whose Description tab shows the analysis block. The block reads `GET /api/items/<id>/analysis`
 (`ops/dash_analysis.rs`): the plan's Verdict, Estimate and Summary, the single-task brief of a plain item, the children in order with
 their kind, model, review level and dependencies, the grill's Answers (read only, `docs/backlog.md`, section 15), the
@@ -313,17 +320,23 @@ loaded whole), `/api/history` in `ops/dash.rs` and the page files `dash/history.
 
 The header's views are `graph | backlog | board`; the chosen one is kept in the address (`#backlog`, `#board`) and in
 `localStorage`. The Backlog tab (`dash/backlog.js`, `dash/style.css`) replaces the old read-only drawer and its header
-button; `/api/backlog` stays and feeds it (`?status=backlog`, polled every 30 s while the tab is shown, and not while an
+button; `/api/backlog` stays and feeds it (`?status=open`, polled every 30 s while the tab is shown, and not while an
 input has focus).
 
-- **The list** holds the ideas: top-level items (no epic) with status `backlog`; an epic's children are part of its plan and
-  stay out. A row shows its id, text, project, owner, an `analyzed` badge (its id is in the answer's `analyzed`: an analysis
+- **The list** holds the ungroomed ideas: top-level items (no epic) with status `backlog` and no groomed mark; an epic's
+  children stay out of the top level, and so does a groomed item, which is a To Do card on the board. An ungroomed top-level item blocked `depends` (returning to the backlog) is still an idea: the tab lists it with a chip `waits for #N`, and On hold holds only the groomed and in-progress ones. Under an epic that is
+  in the backlog and not groomed, the tab lists its open children nested and indented (status `backlog`, or blocked
+  `depends`): id, text, a chip `waits for #N` for the open dependencies, and only a Cancel button, since the epic is
+  groomed or analyzed as a whole and its children follow it. The epic's To Do button moves the epic's children to the
+  board's To Do (a groomed epic's children are planned cards, section 7a), so they leave the tab. The page reads
+  `?status=open` for this, and the server is unchanged. A child matching the text search shows its epic. An epic's row and its nested children carry the epic's board colour: the same palette classes (`epic-c<N>`, `kanban.css`), a left border and an epic chip, with `N` the `color` of the matching entry in `/api/backlog` `epics`; an item outside an epic has no colour. `epics` lists every epic whatever statuses the request asked for (a done epic keeps its rank), through the core function the board uses (`epic_tags_of`), so a colour equals the one in `/api/kanban`. A row shows its id, text, project, owner, an `analyzed` badge (its id is in the answer's `analyzed`: an analysis
   was logged), epic, `not before` and `due` marks and notes. Filters: project (also the header's project box), owner, stage
   (not analyzed, analyzed, by the same `analyzed` list) and a text search.
 - **Add idea**: a project box (the projects of the header's box and of the items) and a text box send `POST /api/items`
   (`{project, text}`). What is typed and the chosen project stay through every redraw and a refusal, and clear only when
   the idea is added.
-- **Per row**: Analyze (`POST /api/items/analyze`, not for the user's own items, which the server refuses), Start
+- **Per row**: To Do (`POST /api/items/<id>/groom`: sets the groomed mark, so the idea becomes a To Do card and leaves the
+  list), Analyze (`POST /api/items/analyze`, not for the user's own items, which the server refuses), Start
   (`POST /api/items/<id>/start`, only for an id in `startable`; an idea never analyzed has no Start, as the user's answer Q1
   says, `docs/backlog.md`, section 15) and Cancel (`POST /api/items/cancel`, after a confirm).
 - **For a selection**: a checkbox per row and one for every idea shown; Analyze selected sends one `ids` list of the
@@ -332,7 +345,7 @@ input has focus).
 - Writes go through `headworkWrite` (token and header, section 8a). Without the page's token the tab is read only: no Add
   box, checkboxes or buttons, and a line says to open the page with `headwork dash --open`. A refusal or failure is shown
   beside the row or under the Add box with the server's own text; a successful write reloads the list, so an idea sent
-  to analysis leaves it for the board's Analyzing column. The 30 s reload waits while a text box has focus, and a failed
+  to analysis leaves it for the board's In progress column. The 30 s reload waits while a text box has focus, and a failed
   reload keeps the list and says so.
 
 ## 7e. The ticket panel
@@ -407,6 +420,8 @@ The idea flow's buttons (`docs/backlog.md`, section 15; phase F3 of the proposal
 | `/api/items/<id>/start` | `{}` | `ops::backlog::start_or_approve`: `backlog unblock` of an analysis under review, else `backlog start` (refused for an idea never analyzed) |
 | `/api/items/<id>/reanalyze` | `{note?, answers?: [{n, answer}]}` | `backlog analyze` with the note and answers as one note line (its guard takes an idea or a blocked item) |
 | `/api/items/<id>/later` | `{}` | `backlog later` |
+| `/api/items/<id>/groom` | `{}` | `backlog edit --groomed on` (the To Do button of the Backlog tab); refused with 409 on a done or cancelled item |
+| `/api/items/<id>/drop-cancelled-deps` | `{}` | removes the cancelled dependencies of an item and unblocks it; refused with 409 unless the item is blocked `dep_cancelled` (the `Drop dependency` button of a Needs you card) |
 | `/api/items/<id>/retry` | `{}` | `ops::resume_backlog::retry`: the resume's respawn (brief, handoff, undo, respawn count) for an analyzed plain top-level item blocked `task_lost` or `partial`, admitted by the core guard `retry_refusal`; an item that lost its analyzer, an epic, an epic's child and an item never analyzed are refused with 409 (re-analyze it) |
 | `/api/items/<id>/unblock` | `{}` | `backlog unblock` |
 | `/api/items/<id>/reopen` | `{}` | `backlog reopen` |

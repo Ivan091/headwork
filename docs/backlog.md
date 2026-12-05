@@ -131,7 +131,7 @@ headwork backlog reopen <id>
 headwork backlog retry <id>          # the dashboard's Retry: respawn an item blocked task_lost or partial (section 15)
 headwork backlog relate <id> --see-also <id> | --duplicate-of <id>   # a note line on each item (section 18)
 headwork backlog refine [--apply] [--json]   # open items that need cleanup, by kind; --apply makes the safe kinds (section 20)
-headwork backlog edit <id> [--text T] [--title T] [--project P] [--section S|none] [--owner O] [--not-before D|none] [--due D|none] [--append T] [--night on|off] [--parent EPIC | --no-parent] [--model M] [--review N] [--merge ask|auto] [--close C] [--effort E]   # the --model to --effort plan fields: the flag table fills those never set
+headwork backlog edit <id> [--text T] [--title T] [--project P] [--section S|none] [--owner O] [--not-before D|none] [--due D|none] [--append T] [--night on|off] [--groomed on|off] [--parent EPIC | --no-parent] [--model M] [--review N] [--merge ask|auto] [--close C] [--effort E]   # the --model to --effort plan fields: the flag table fills those never set
 headwork backlog integrate <epic>   # ship the finished stages of an integration epic, the rest to a follow-up epic (section 16)
 headwork backlog import [--file P] [--dry-run] [--json]
 headwork backlog export [--file P] [--json]
@@ -394,6 +394,26 @@ stored status for it: the item stays `blocked`, with a note and the status to re
 - **Older builds**: migration 0048 widens the check on `blocked_reason`; an older headwork refuses the migrated store (`SchemaTooNew`), and cannot
   import a `backlog.md` exported with `[blocked: paused ...]` tags.
 
+### The groomed mark
+
+`groomed` is a stored flag on a backlog item (migration 0049, `groomed INTEGER NOT NULL DEFAULT 0`), not a status
+(decision: `docs/decisions/2026-12-05-board-five-columns.md`). It says that grooming has put the item in a wave the user approved, and it
+makes the card a To Do card on the board; an item without it is an idea, no card, listed in the dashboard's Backlog tab (`docs/dashboard.md`, sections 7a and 7d). `BacklogItem` serialises it as `groomed: bool`.
+
+- **Set**: when the user approves a wave, the orchestrator calls `backlog_edit` with `groomed: true` for each item of the approved
+  wave or waves (`headwork:grooming`, step 6). By hand: `headwork backlog edit <id> --groomed on|off`, or `backlog_edit` `groomed`.
+  The dashboard's Backlog tab has a To Do button per idea (`POST /api/items/<id>/groom`, `docs/dashboard.md`, section 8a) that sets it.
+  Refused on a done or cancelled item.
+- **Cleared**: by `unblock`, `later` and `reopen` (the item is sent back to grooming), and by finish, merge-finish and cancel, so no
+  done or cancelled item keeps it. The `backlog-moved` event then says `groomed_cleared: true`. An item dropped from a wave, or sent
+  back, gets `groomed: false` from the orchestrator.
+- **Epics**: grooming an epic (the mark on the epic) puts its open children in To Do as `planned` cards (`waits for #N` while a
+  dependency is open), like the children of a started epic; the children follow their epic and carry no mark of their own. The Backlog tab
+  lists an ungroomed backlog epic's children nested under it.
+- **Moot once a task starts**: an in-progress item is placed by its task, and a start keeps the mark.
+- **No other effect**: statuses, block reasons, the digest, the night list and the guard rows ignore it. It is not exported to
+  `backlog.md` (no tag), and `backlog list` shows it as `groomed`.
+
 ### Surfaces (P2)
 
 - **Worker tools**: `item_block` (`decision` or `event`, a note, optional `id`) and `item_unblock` for the item the worker's
@@ -411,9 +431,9 @@ stored status for it: the item stays `blocked`, with a note and the status to re
 - **Digest** (section 8): blocked items with the reason `decision`, `task_lost`, `partial` or `dep_cancelled` (never `paused` or `dep_paused`) show as
   `blocked #<id> (<reason>): <text> - <note>` after the dated items, and are in the digest's "Needs you"; `depends`
   and `event` blocks wait on something else and do not.
-- **Kanban**: paused and `dep_paused` items sit in the `paused` column after Stuck (`docs/dashboard.md`).
-- **Backlog tab**: the dashboard lists the ideas (status `backlog`) with project, owner and stage filters, an Add idea box
-  and Analyze, Start and Cancel per row and for a selection (`docs/dashboard.md`, section 7d); the old drawer is gone.
+- **Kanban**: paused and `dep_paused` items sit in the Paused column (`docs/dashboard.md`).
+- **Backlog tab**: the dashboard lists the ungroomed ideas (status `backlog`, no groomed mark) with project, owner and stage filters, an Add idea box
+  and To Do, Analyze, Start and Cancel per row and for a selection (`docs/dashboard.md`, section 7d); the old drawer is gone.
 
 ## 11. Dependencies and epics (P3)
 
@@ -792,8 +812,10 @@ the event stays in the log, so a later, a text edit, a cancel and a reopen all k
 
 ### Stages as the orchestrator reads them (idea flow F6)
 
-The board's stages map onto the rows above: Backlog (ideas and parked items), Analyzing, Review (blocked `decision`),
-In progress, Done. The orchestrator rule: it adds the user's ideas with `backlog_add`, and analyzes (`backlog_analyze`) or
+The board's columns map onto the rows above: To Do (groomed, and the planned children of a started epic), In progress (analyzing,
+queued, working, pull request open, merged and closing), Needs you (blocked `decision` and the other blocks that wait on the user and can be acted on from the page),
+On hold (blocks that wait on something else, parked and task-less items) and Paused (paused and `dep_paused`); an open item not groomed is an idea, listed in the
+Backlog tab and no card; Done leaves the board. The orchestrator rule: it adds the user's ideas with `backlog_add`, and analyzes (`backlog_analyze`) or
 starts one only on the user's word. The analyzer itself pushes the user and asks at its grill (below), so the orchestrator
 pushes nothing when `analysis_finish` lands; the skills `headwork:grooming` and `headwork:planning` hold the steps, the
 rule keeps one line, as the hook limit leaves it little room.

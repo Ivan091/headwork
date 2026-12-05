@@ -570,6 +570,45 @@ fn reopen_takes_a_done_item_back_to_the_backlog() {
     last_event(&w, "reopen", &[id]);
 }
 
+#[test]
+fn groom_marks_an_open_item_and_refuses_a_cancelled_one() {
+    let mut w = analysis_world();
+    let id = add_item(&mut w, "Plan it");
+    assert!(!w.store.backlog_item(id).unwrap().groomed);
+    let answer = item_write(&mut w, id, ItemVerb::Groom);
+    assert_eq!(answer.status, 200, "{}", answer.body);
+    assert!(w.store.backlog_item(id).unwrap().groomed);
+    last_event(&w, "groom", &[id]);
+    let env = env!(w);
+    backlog::cancel(&mut w.store, &env, id, None).unwrap();
+    let refused = item_write(&mut w, id, ItemVerb::Groom);
+    assert_eq!(refused.status, 409, "{}", refused.body);
+}
+
+#[test]
+fn drop_cancelled_deps_frees_an_item_blocked_for_a_cancelled_dependency() {
+    let mut w = analysis_world();
+    let dep = add_item(&mut w, "Dependency");
+    let id = add_item(&mut w, "Waiter");
+    {
+        let env = env!(w);
+        backlog::depend(&mut w.store, &env, id, &[dep]).unwrap();
+    }
+    let refused = item_write(&mut w, id, ItemVerb::DropCancelledDeps);
+    assert_eq!(refused.status, 409, "{}", refused.body);
+    let env = env!(w);
+    backlog::cancel(&mut w.store, &env, dep, None).unwrap();
+    assert_eq!(
+        status(&w, id).block().map(|block| block.reason),
+        Some(BlockReason::DepCancelled)
+    );
+    let answer = item_write(&mut w, id, ItemVerb::DropCancelledDeps);
+    assert_eq!(answer.status, 200, "{}", answer.body);
+    assert_eq!(w.store.backlog_item(id).unwrap().deps, Vec::<i64>::new());
+    assert_eq!(status(&w, id), BacklogStatus::Backlog);
+    last_event(&w, "drop-cancelled-deps", &[id]);
+}
+
 struct Reply {
     status: u16,
     head: String,
@@ -1335,7 +1374,7 @@ fn column_of(board: &headwork_core::kanban::Kanban, id: i64) -> Option<&'static 
 fn the_board_shows_an_item_under_analysis_in_analyzing_and_the_finished_one_in_review() {
     let mut w = analysis_world();
     let id = add_item(&mut w, "Weigh me");
-    assert_eq!(column_of(&board_of(&w), id), Some("backlog"));
+    assert_eq!(column_of(&board_of(&w), id), None);
     let answer = write(
         &mut w,
         &WriteAction::Analyze {
@@ -1344,11 +1383,11 @@ fn the_board_shows_an_item_under_analysis_in_analyzing_and_the_finished_one_in_r
         },
     );
     assert_eq!(answer.status, 200, "{}", answer.body);
-    assert_eq!(column_of(&board_of(&w), id), Some("analyzing"));
+    assert_eq!(column_of(&board_of(&w), id), Some("in_progress"));
     close_analyzer(&mut w, &analyzer_of(&answer));
     let board = board_of(&w);
-    assert_eq!(column_of(&board, id), Some("review"));
-    let review = board.columns.iter().find(|c| c.key == "review").unwrap();
+    assert_eq!(column_of(&board, id), Some("needs_you"));
+    let review = board.columns.iter().find(|c| c.key == "needs_you").unwrap();
     assert!(review.cards[0].analysis_ready, "told from other decisions");
 }
 

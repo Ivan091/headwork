@@ -78,6 +78,17 @@ impl BlockReason {
     pub const fn is_dependency(self) -> bool {
         matches!(self, Self::Depends | Self::DepCancelled | Self::DepPaused)
     }
+
+    /// Whether the block waits on the user: a decision to make, a task lost, work left partial, a dependency cancelled.
+    /// The digest lists these items under "Needs you" and the board puts them in its Needs you column; a block on an
+    /// event, on a dependency not done yet or a pause waits on something else.
+    #[must_use]
+    pub const fn waits_on_user(self) -> bool {
+        matches!(
+            self,
+            Self::Decision | Self::TaskLost | Self::Partial | Self::DepCancelled
+        )
+    }
 }
 
 text_enum!(
@@ -459,6 +470,33 @@ pub enum MoveKind {
     Analysis,
     /// Blocked for a decision back to the backlog: the user parks it for later.
     Later,
+}
+
+impl MoveKind {
+    /// Whether a move of this kind takes the groomed mark off the item (`docs/backlog.md`, "The groomed mark"): an unblock,
+    /// a later or a reopen sends it back to be groomed again, and a finish or a cancel ends it, so no done or cancelled item
+    /// keeps the mark.
+    #[must_use]
+    pub const fn ends_grooming(self) -> bool {
+        match self {
+            Self::Unblock
+            | Self::Later
+            | Self::Reopen
+            | Self::Finish
+            | Self::MergeFinish
+            | Self::Cancel => true,
+            Self::Add
+            | Self::Start
+            | Self::EarlyStart
+            | Self::Relink
+            | Self::Respawn
+            | Self::Block
+            | Self::Unfinish
+            | Self::Unlink
+            | Self::Analyze
+            | Self::Analysis => false,
+        }
+    }
 }
 
 /// What a move does to the item's link to a task.

@@ -2,6 +2,7 @@
     "rows": 4,
     "analyzeButtons": 3,
     "startButtons": 2,
+    "toDoButtons": 4,
     "analyzedBadges": 1,
     "analyzedOnly": 1,
     "notAnalyzed": 3,
@@ -15,6 +16,16 @@
     ],
     "startMessages": [
         "done"
+    ],
+    "toDoPosted": [
+        {
+            "path": "/api/items/2/start",
+            "body": {}
+        },
+        {
+            "path": "/api/items/1/groom",
+            "body": {}
+        }
     ],
     "cancelPosted": [
         {
@@ -30,6 +41,7 @@
     "selectionButtons": [
         "Analyze selected",
         "Start selected",
+        "To Do selected",
         "Cancel selected"
     ],
     "analyzeSelectedPosted": [
@@ -51,6 +63,14 @@
     ],
     "startSelectedMessage": [
         "started #2; stopped at #3: belongs to epic",
+        "done"
+    ],
+    "toDoSelectedPosted": [
+        "/api/items/2/groom",
+        "/api/items/3/groom"
+    ],
+    "toDoSelectedMessage": [
+        "moved to To Do: #2; stopped at #3: cancelled",
         "done"
     ],
     "emptyProjects": [
@@ -86,5 +106,71 @@
         "messages": [
             "idea added"
         ]
-    }
+    },
+    "nested": {
+        "rows": 3,
+        "children": 2,
+        "childText": [
+            "idea 11",
+            "idea 12"
+        ],
+        "childChips": [
+            [
+                "waits for #12"
+            ],
+            []
+        ],
+        "childButtons": [
+            [
+                "Cancel"
+            ],
+            [
+                "Cancel"
+            ]
+        ],
+        "childCheckboxes": [
+            0,
+            0
+        ],
+        "toDoButtons": 1,
+        "childMatchShowsEpic": 3
+    },
+    "waiting": {
+        "rows": 2,
+        "chips": [
+            [
+                "demo",
+                "agent"
+            ],
+            [
+                "demo",
+                "agent",
+                "waits for #31"
+            ]
+        ]
+    },
+    "epicColours": [
+        {
+            "row": [
+                "has-epic",
+                "epic-c7"
+            ],
+            "chips": [
+                "chip epic-chip epic-c7"
+            ]
+        },
+        {
+            "row": [
+                "has-epic",
+                "epic-c7"
+            ],
+            "chips": [
+                "chip epic-chip epic-c7"
+            ]
+        },
+        {
+            "row": [],
+            "chips": []
+        }
+    ]
 }

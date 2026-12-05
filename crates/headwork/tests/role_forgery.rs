@@ -414,6 +414,8 @@ fn put_store_one_migration_behind(home: &Path) {
     let path = home.join("state.db");
     let conn = rusqlite::Connection::open(&path).unwrap();
     let known = i64::try_from(headwork_store::MIGRATIONS.len()).unwrap();
+    conn.execute_batch("ALTER TABLE backlog_items DROP COLUMN groomed")
+        .unwrap();
     conn.pragma_update(None, "user_version", known - 1).unwrap();
     drop(conn);
     assert!(

@@ -126,13 +126,14 @@ const checkRow = (index) => {
 (async () => {
   const results = {};
   serve(
-    [idea(1), idea(2), idea(3, { owner: "user" }), idea(4, { status: "done" }), idea(5, { parent: 9 }), idea(6)],
+    [idea(1), idea(2), idea(3, { owner: "user" }), idea(4, { status: "done" }), idea(5, { parent: 9 }), idea(6), idea(7, { groomed: true })],
     [2],
     [2, 3]
   );
   results.rows = rows();
   results.analyzeButtons = acts("Analyze").length;
   results.startButtons = acts("Start").length;
+  results.toDoButtons = acts("To Do").length;
   results.analyzedBadges = find((node) => node.className === "chip analyzed").length;
 
   if (readonly) {
@@ -161,6 +162,10 @@ const checkRow = (index) => {
   await settle();
   results.startPosted = posted.slice();
   results.startMessages = messages();
+
+  acts("To Do")[0].click();
+  await settle();
+  results.toDoPosted = posted.slice();
 
   serve([idea(1), idea(2)], [], [2]);
   acts("Cancel")[0].click();
@@ -204,6 +209,18 @@ const checkRow = (index) => {
   results.startSelectedMessage = messages();
   delete state.replies["/api/items/3/start"];
 
+  serve([idea(2), idea(3), idea(4)], [], []);
+  state.replies["/api/items/3/groom"] = { status: 409, body: { error: "cancelled" } };
+  checkRow(0);
+  checkRow(1);
+  checkRow(2);
+  probe.render();
+  acts("To Do selected")[0].click();
+  await settle();
+  results.toDoSelectedPosted = posted.map((one) => one.path);
+  results.toDoSelectedMessage = messages();
+  delete state.replies["/api/items/3/groom"];
+
   serve([], [], []);
   results.emptyProjects = find((node) => node.tag === "select" && node.title === "project").map((node) => node.children.length);
   textBox().value = "first idea";
@@ -217,6 +234,72 @@ const checkRow = (index) => {
   find((node) => node.className === "bl-add")[0].handlers.submit({ preventDefault() {} });
   await settle();
   results.addDone = { posted: posted.slice(), kept: textBox().value, messages: messages() };
+
+  const epic = (id, extra) => idea(id, { kind: "epic", ...extra });
+  const nestedItems = [
+    epic(10),
+    idea(11, { parent: 10, deps: [12] }),
+    idea(12, { parent: 10 }),
+    epic(20, { groomed: true }),
+    idea(21, { parent: 20 }),
+  ];
+  serve(nestedItems, [], []);
+  const childRows = find((node) => node.className === "bl-row bl-child");
+  results.nested = {
+    rows: rows(),
+    children: childRows.length,
+    childText: childRows.map((box) => find((node) => node.className === "bl-text" && box.children[0].children[0].children.includes(node))[0].textContent),
+    childChips: childRows.map((box) => {
+      const chips = [];
+      box.walk((node) => node.className.startsWith("chip") && chips.push(node.textContent));
+      return chips;
+    }),
+    childButtons: childRows.map((box) => {
+      const names = [];
+      box.walk((node) => node.className === "bl-act" && names.push(node.textContent));
+      return names;
+    }),
+    childCheckboxes: childRows.map((box) => {
+      let count = 0;
+      box.walk((node) => node.tag === "input" && (count += 1));
+      return count;
+    }),
+    toDoButtons: acts("To Do").length,
+  };
+  probe.filter.text = "idea 12";
+  probe.render();
+  results.nested.childMatchShowsEpic = rows();
+  probe.filter.text = "";
+  probe.render();
+
+  const waiting = (id, extra) => idea(id, { status: "blocked", blocked_reason: "depends", deps: [31], ...extra });
+  serve([idea(31), waiting(32), waiting(33, { groomed: true })], [], []);
+  const waitingRows = find((node) => node.className.startsWith("bl-row"));
+  results.waiting = {
+    rows: waitingRows.length,
+    chips: waitingRows.map((box) => {
+      const chips = [];
+      box.walk((node) => node.className.startsWith("chip") && chips.push(node.textContent));
+      return chips;
+    }),
+  };
+
+  const tagged = [
+    epic(40),
+    idea(41, { parent: 40 }),
+    idea(42),
+  ];
+  state.served = { items: tagged, analyzed: [], startable: [], today: "2026-11-29", epics: [{ id: 40, name: "idea 40", color: 7, done: false }] };
+  probe.setData(state.served);
+  probe.render();
+  const colourOf = (box) => box.className.split(" ").filter((name) => name.startsWith("epic-c") || name === "has-epic");
+  const chipClasses = (box) => {
+    const names = [];
+    box.walk((node) => node.className.startsWith("chip epic-chip") && names.push(node.className));
+    return names;
+  };
+  const taggedRows = find((node) => node.className.startsWith("bl-row"));
+  results.epicColours = taggedRows.map((box) => ({ row: colourOf(box), chips: chipClasses(box) }));
 
   console.log(JSON.stringify(results));
 })();

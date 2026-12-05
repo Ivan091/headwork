@@ -241,7 +241,7 @@ pub(crate) fn stage_names(kanban: &Kanban) -> BTreeMap<i64, &'static str> {
     names
 }
 
-/// The eight stages as text: each name with its count, then its items (id, text, task) and the tasks no item links.
+/// The five stages as text: each name with its count, then its items (id, text, task) and the tasks no item links.
 #[must_use]
 pub(crate) fn items(kanban: &Kanban) -> String {
     let mut text = String::new();
@@ -1560,7 +1560,7 @@ mod tests {
     }
 
     #[test]
-    fn the_items_text_lists_the_eight_stages_in_order() {
+    fn the_items_text_lists_the_five_stages_in_order() {
         let kanban = headwork_core::kanban::build(
             &[],
             &[],
@@ -1577,16 +1577,7 @@ mod tests {
             .collect();
         assert_eq!(
             names,
-            [
-                "Backlog",
-                "Analyzing",
-                "Your review",
-                "Up next",
-                "Working",
-                "PR review",
-                "Stuck",
-                "Paused"
-            ],
+            ["To Do", "In progress", "Needs you", "On hold", "Paused"],
             "{text}"
         );
     }

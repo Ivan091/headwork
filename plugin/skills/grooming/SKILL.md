@@ -128,7 +128,8 @@ with `parent`). "Epic #N" in an item's text links nothing. The epic runner start
 finish, so an epic is one row in the wave (its first ready children named in touches), never one row per child. The order
 between stages is item dependencies, never the task `after` (`spawn --after` between two children of one
 integration epic is refused). The task-level `after` is one task, merged, no fan-in: use it only between two rows of
-one wave that are not linked by items.
+one wave that are not linked by items. `groomed: true` goes on the epic only: its open children follow it into the board's To Do as
+planned cards.
 
 Output: wave 1 is complete. Later waves are sketched (ids only) and redone after wave 1's results.
 
@@ -199,10 +200,10 @@ Apply the picks in the store, then write the note. Ask nothing more.
 
 | Pick | Store action |
 |---|---|
-| `Go wave N` | none here; step 6's hand-off to planning is the start |
+| `Go wave N` | `backlog_edit` `groomed: true` on each item of the approved wave(s); they move to the board's To Do column. Step 6's hand-off to planning is the start |
 | `Start #<id>` (Review) | `backlog_unblock` `id`: a plain item spawns from its plan, an epic goes to its runner |
 | `Analyze #<id>` | `backlog_analyze` `ids`, with the user's typed words as `note` |
-| `Drop #<id>` | `backlog_cancel` with the evidence as reason |
+| `Drop #<id>` | `backlog_cancel` with the evidence as reason (a cancel clears the mark) |
 | step 0 findings | as step 0's table |
 | Re-point `#<id>` | `backlog_undepend`, `backlog_depend` |
 | Retry `#<id>` | `backlog_retry` |
@@ -210,6 +211,8 @@ Apply the picks in the store, then write the note. Ask nothing more.
 
 Then:
 
+- An item the user took out of an approved wave, or sent back to grooming, gets `backlog_edit` `groomed: false`. Unblock,
+  later and reopen clear the mark by themselves.
 - Store the order: `backlog_depend` for every `#<id>` in a depends-on cell not yet stored, and `backlog_add` for what the
   reading surfaced (new findings, the user's typed ideas). Never write a class or wave label into an item's text.
 - Write `plan-<date>.md` in the notes folder (`plan-<date>b.md` for a second run that day) in the format below. Commit

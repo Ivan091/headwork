@@ -38,7 +38,7 @@ body[data-view="board"] #board {
 
 .kb-grid {
   display: grid;
-  grid-template-columns: repeat(8, minmax(180px, 1fr));
+  grid-template-columns: repeat(5, minmax(180px, 1fr));
   gap: 10px;
   align-items: start;
 }
@@ -92,28 +92,20 @@ body[data-view="board"] #board {
   gap: 4px;
 }
 
-.kb-head.status-analyzing {
-  border-color: var(--blue);
-}
-
-.kb-head.status-review {
-  border-color: var(--amber);
-}
-
-.kb-head.status-up_next {
+.kb-head.status-todo {
   border-color: var(--grey);
 }
 
-.kb-head.status-working {
+.kb-head.status-in_progress {
   border-color: var(--green);
 }
 
-.kb-head.status-pr_review {
-  border-color: var(--amber);
+.kb-head.status-needs_you {
+  border-color: var(--red);
 }
 
-.kb-head.status-stuck {
-  border-color: var(--red);
+.kb-head.status-on_hold {
+  border-color: var(--line);
 }
 
 .kb-head.status-paused {
@@ -143,7 +135,7 @@ body[data-view="board"] #board {
 
 .kb-strip {
   padding: 8px 10px;
-  border: 1px solid var(--red);
+  border: 1px solid var(--line);
   border-radius: 6px;
   background: var(--surface);
 }
@@ -430,13 +422,15 @@ body[data-view="board"] #board {
   border-left: 4px solid var(--epic);
 }
 
-#board .chip.epic-chip {
+#board .chip.epic-chip,
+#backlog-tab .chip.epic-chip {
   color: var(--text);
   border-color: var(--epic);
   background: color-mix(in srgb, var(--epic) 16%, transparent);
 }
 
-#board .chip.epic-chip::before {
+#board .chip.epic-chip::before,
+#backlog-tab .chip.epic-chip::before {
   content: "";
   display: inline-block;
   width: 7px;
@@ -507,4 +501,13 @@ body[data-view="board"] #board {
 #board .chip.warning {
   color: var(--amber);
   border-color: var(--amber);
+}
+
+#board .chip.stage {
+  color: var(--muted);
+}
+
+#backlog-tab .bl-row.has-epic {
+  border-left: 4px solid var(--epic);
+  padding-left: 8px;
 }

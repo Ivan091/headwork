@@ -8,7 +8,7 @@ use std::fmt::Write as _;
 use serde::{Deserialize, Serialize};
 
 use crate::FindingId;
-use crate::backlog::{BacklogDate, BacklogItem, BacklogOwner, BlockReason, LinkedTask};
+use crate::backlog::{BacklogDate, BacklogItem, BacklogOwner, LinkedTask};
 use crate::config::UnsettledFallback;
 use crate::guard::ask::plain_label;
 use crate::kanban::{item_stage, stage_name};
@@ -431,15 +431,10 @@ fn blocked_for_user(backlog_items: &[BacklogItem]) -> Vec<&BacklogItem> {
     let mut blocked: Vec<&BacklogItem> = backlog_items
         .iter()
         .filter(|item| {
-            item.draft.status.block().is_some_and(|block| {
-                matches!(
-                    block.reason,
-                    BlockReason::Decision
-                        | BlockReason::TaskLost
-                        | BlockReason::Partial
-                        | BlockReason::DepCancelled
-                )
-            })
+            item.draft
+                .status
+                .block()
+                .is_some_and(|block| block.reason.waits_on_user())
         })
         .collect();
     blocked.sort_by_key(|item| (item.position, item.id));
@@ -447,7 +442,7 @@ fn blocked_for_user(backlog_items: &[BacklogItem]) -> Vec<&BacklogItem> {
 }
 
 fn staged(item: &BacklogItem, line: String) -> String {
-    match item_stage(&item.draft.status) {
+    match item_stage(item) {
         Some(stage) => format!("[{}] {line}", stage_name(stage)),
         None => line,
     }
@@ -805,8 +800,8 @@ fn trim(mut lines: Vec<String>, taken: usize) -> Digest {
 #[expect(clippy::unwrap_used, reason = "tests")]
 mod tests {
     use super::*;
-    use crate::backlog::BacklogStatus;
     use crate::backlog::{BacklogDraft, LinkedTask};
+    use crate::backlog::{BacklogStatus, BlockReason};
     use crate::vocabulary::TaskState;
 
     fn date(text: &str) -> BacklogDate {
@@ -822,6 +817,7 @@ mod tests {
             parent: None,
             deps: Vec::new(),
             night_ok: false,
+            groomed: false,
             title: String::new(),
             draft: BacklogDraft {
                 project: "demo".to_owned(),
@@ -1532,8 +1528,8 @@ second line",
         assert_eq!(
             digest.lines,
             [
-                "[Your review] blocked #1 (decision): Blocked thing - which engine",
-                "[Stuck] blocked #3 (task_lost): Blocked thing",
+                "[Needs you] blocked #1 (decision): Blocked thing - which engine",
+                "[Needs you] blocked #3 (task_lost): Blocked thing",
             ],
             "{digest:?}"
         );
@@ -1567,7 +1563,7 @@ second line",
         let digest = build(&facts);
         assert_eq!(
             digest.lines,
-            ["[Stuck] blocked #5 (dep_cancelled): Put off - after the release"],
+            ["[Needs you] blocked #5 (dep_cancelled): Put off - after the release"],
             "{digest:?}"
         );
         assert_eq!(waiting_items(&facts.backlog_items, &facts.today), [5]);

@@ -43,7 +43,23 @@
   }
 
   function isIdea(item) {
-    return item.status === "backlog" && !item.parent;
+    const waits = item.status === "blocked" && item.blocked_reason === "depends";
+    return (item.status === "backlog" || waits) && !item.parent && !item.groomed;
+  }
+
+  function isChildOfIdea(item) {
+    return Boolean(item.parent) && (item.status === "backlog" || (item.status === "blocked" && item.blocked_reason === "depends"));
+  }
+
+  function childrenOf(epic) {
+    if (!data || epic.kind !== "epic") {
+      return [];
+    }
+    return data.items.filter((item) => item.parent === epic.id && isChildOfIdea(item));
+  }
+
+  function hay(item) {
+    return "#" + item.id + " " + item.text + " " + item.project + " " + (item.section || "");
   }
 
   function matches(item, analyzed) {
@@ -60,8 +76,7 @@
       return false;
     }
     const needle = filter.text.trim().toLowerCase();
-    const hay = "#" + item.id + " " + item.text + " " + item.project + " " + (item.section || "");
-    return !needle || hay.toLowerCase().includes(needle);
+    return !needle || [item].concat(childrenOf(item)).some((one) => hay(one).toLowerCase().includes(needle));
   }
 
   function visible() {
@@ -151,6 +166,26 @@
     return finish(done, { text: started + (stopped ? "; stopped at " + stopped : ""), failed: stopped !== null }, "bar");
   }
 
+  function groom(id, owner) {
+    return send(itemPath(id, "groom"), {}, [id], owner);
+  }
+
+  async function groomAll(ids) {
+    message = null;
+    const done = [];
+    let stopped = null;
+    for (const id of ids) {
+      const result = await post(itemPath(id, "groom"), {});
+      if (result.failed) {
+        stopped = "#" + id + ": " + result.text;
+        break;
+      }
+      done.push(id);
+    }
+    const moved = done.length ? "moved to To Do: " + done.map((id) => "#" + id).join(", ") : "none moved";
+    return finish(done, { text: moved + (stopped ? "; stopped at " + stopped : ""), failed: stopped !== null }, "bar");
+  }
+
   function button(text, title, handler) {
     const element = make("button", "bl-act", text);
     element.type = "button";
@@ -162,8 +197,52 @@
     return element;
   }
 
+  function openDeps(item) {
+    const open = new Set(data ? data.items.filter((one) => one.status !== "done" && one.status !== "cancelled").map((one) => one.id) : []);
+    return (item.deps || []).filter((id) => open.has(id));
+  }
+
+  function epicTag(item) {
+    const id = item.kind === "epic" ? item.id : item.parent;
+    return id && data && data.epics ? data.epics.find((tag) => tag.id === id) : undefined;
+  }
+
+  function epicChip(tag, label) {
+    return make("span", "chip epic-chip epic-c" + tag.color, label);
+  }
+
+  function childRow(item) {
+    const tag = epicTag(item);
+    const box = make("div", "bl-row bl-child" + (tag ? " has-epic epic-c" + tag.color : ""));
+    const main = make("div", "bl-main");
+    const head = make("div", "bl-line");
+    head.append(make("span", "bl-id", "#" + item.id), make("span", "bl-text", item.text));
+    const chips = make("div", "bl-chips");
+    if (tag) {
+      chips.append(epicChip(tag, "#" + tag.id));
+    }
+    const waiting = openDeps(item);
+    if (waiting.length) {
+      chips.append(make("span", "chip held", "waits for " + waiting.map((id) => "#" + id).join(", ")));
+    } else if (item.status === "blocked") {
+      chips.append(make("span", "chip held", "blocked"));
+    }
+    main.append(head, chips);
+    const acts = make("div", "bl-acts");
+    if (writable()) {
+      acts.append(button("Cancel", "cancel this item", () => cancel([item.id], "item")));
+    }
+    const note = notices.get(item.id);
+    if (note) {
+      acts.append(make("span", "bl-msg" + (note.failed ? " failed" : ""), note.text));
+    }
+    box.append(main, acts);
+    return box;
+  }
+
   function row(item, analyzed, startable) {
-    const box = make("div", "bl-row");
+    const tag = epicTag(item);
+    const box = make("div", "bl-row" + (tag ? " has-epic epic-c" + tag.color : ""));
     const pick = document.createElement("input");
     pick.type = "checkbox";
     pick.checked = selected.has(item.id);
@@ -190,7 +269,11 @@
       chips.append(make("span", "chip", "night"));
     }
     if (item.kind === "epic") {
-      chips.append(make("span", "chip", "epic"));
+      chips.append(tag ? epicChip(tag, "epic") : make("span", "chip", "epic"));
+    }
+    const waiting = openDeps(item);
+    if (item.status === "blocked" && waiting.length) {
+      chips.append(make("span", "chip held", "waits for " + waiting.map((id) => "#" + id).join(", ")));
     }
     if (item.not_before && data && item.not_before > data.today) {
       chips.append(make("span", "chip held", "not before " + item.not_before));
@@ -208,6 +291,8 @@
       if (startable.has(item.id)) {
         acts.append(button("Start", "start it from its analysis", () => start(item.id, "item")));
       }
+      const move = item.kind === "epic" ? "mark the epic groomed: it and its children move" : "mark it groomed: it moves";
+      acts.append(button("To Do", move + " to the board's To Do", () => groom(item.id, "item")));
       acts.append(button("Cancel", "cancel this idea", () => cancel([item.id], "item")));
     }
     const note = notices.get(item.id);
@@ -335,6 +420,7 @@
       if (ready.length) {
         bar.append(button("Start selected", "start the analyzed ones of the selection", () => startAll(ready)));
       }
+      bar.append(button("To Do selected", "mark the selection groomed: it moves to the board's To Do", () => groomAll(ids)));
       bar.append(button("Cancel selected", "cancel the selection", () => cancel(ids, "bar")));
     }
     return bar;
@@ -365,7 +451,10 @@
       root.append(selectionBar(items, startable));
     }
     const list = make("div", "bl-list");
-    items.forEach((item) => list.append(row(item, analyzed, startable)));
+    items.forEach((item) => {
+      list.append(row(item, analyzed, startable));
+      childrenOf(item).forEach((child) => list.append(childRow(child)));
+    });
     if (!items.length) {
       list.append(make("p", "note", "no ideas match"));
     }
@@ -382,7 +471,7 @@
     }
     loading = true;
     try {
-      const response = await fetch("/api/backlog?status=backlog", { cache: "no-store" });
+      const response = await fetch("/api/backlog?status=open", { cache: "no-store" });
       const body = await response.json();
       if (!response.ok) {
         throw new Error(body.error || response.statusText);

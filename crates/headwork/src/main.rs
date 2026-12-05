@@ -1053,6 +1053,9 @@ enum BacklogAction {
         /// Put the item on the night list (`on`) or take it off (`off`).
         #[arg(long, value_name = "on|off", value_parser = ["on", "off"])]
         night: Option<String>,
+        /// Mark the item groomed (`on`: in an approved wave, shown in To Do) or take the mark off (`off`).
+        #[arg(long, value_name = "on|off", value_parser = ["on", "off"])]
+        groomed: Option<String>,
         /// Make the item a child of epic <ID>.
         #[arg(long, value_name = "ID", conflicts_with = "no_parent")]
         parent: Option<i64>,
@@ -2817,6 +2820,7 @@ fn backlog_change_command(
             due,
             append,
             night,
+            groomed,
             parent,
             no_parent,
             model,
@@ -2846,6 +2850,7 @@ fn backlog_change_command(
                 added: None,
                 plan,
                 night_ok: night.map(|word| word == "on"),
+                groomed: groomed.map(|word| word == "on"),
                 parent: if no_parent {
                     Some(None)
                 } else {

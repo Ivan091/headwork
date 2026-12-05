@@ -2766,7 +2766,7 @@ fn the_kanban_board_joins_an_item_to_its_linked_lead_by_task_id() {
     let working = board
         .columns
         .iter()
-        .find(|column| column.key == "working")
+        .find(|column| column.key == "in_progress")
         .unwrap();
     let card = working
         .cards

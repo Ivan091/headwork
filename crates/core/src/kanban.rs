@@ -1,10 +1,11 @@
 //! The kanban board of the dashboard (`docs/dashboard.md`, section 7a): backlog items and the tasks that work on them in,
 //! columns and lanes out.
 //!
-//! Columns are the open stages an item passes (`docs/dashboard.md`, section 7a): Backlog, Analyzing (in progress under its
-//! analyzer), Your review (blocked on a decision, an analysis ready among them), Up next (the planned children of a started
-//! epic and the queued tasks), Working, PR review, Stuck (parked, task-less and blocked) and Paused (put off by the user, or
-//! behind a paused dependency). Done and cancelled items are no
+//! Columns are the committed stages an item passes (`docs/dashboard.md`, section 7a): To Do (groomed, and the planned
+//! children of a started or groomed epic), In progress (analyzing, queued, working, and a pull request open or merged and
+//! closing), Needs you (blocked on the user: a decision, an analysis ready among them, a lost task, partial work, a cancelled
+//! dependency), On hold (waiting on an event or a dependency, parked or task-less) and Paused (put off by the user, or behind
+//! a paused dependency). An idea not groomed yet is no card: the Backlog tab lists it. Done and cancelled items are no
 //! cards: they leave the board for the History tab and, for two days, the Finished strip ([`Kanban::recent`]).
 //! [`stage_of`] puts a card in its column; an ask of the user is a badge ([`needs_you`]), not a stage. [`build`] is pure:
 //! facts in, board out.
@@ -15,19 +16,23 @@ use serde::Serialize;
 
 use crate::TaskState;
 use crate::TaskStatus;
-use crate::backlog::{BacklogDate, BacklogItem, BacklogStatus, BlockReason, ItemKind, ItemStatus};
+use crate::backlog::{
+    BacklogDate, BacklogItem, BacklogStatus, Block, BlockReason, ItemKind, ItemStatus, ReturnTo,
+};
 use crate::{ChecksState, Mergeable};
 
 /// The facts about items the board cannot read from the items alone (`docs/dashboard.md`, section 7a): which are under
 /// analysis, and which wait in Review because an analysis finished.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Marks {
-    /// The items whose linked task is their analyzer and that are in progress: the Analyzing column.
+    /// The items whose linked task is their analyzer and that are in progress: the In progress column's `analyzing` cards.
     pub analyzing: BTreeSet<i64>,
-    /// The blocked items whose newest block is an analysis: the Review column's "analysis ready" cards.
+    /// The blocked items whose newest block is an analysis: the Needs you column's "analysis ready" cards.
     pub analysis_ready: BTreeSet<i64>,
-    /// The items whose analysis was logged: the Backlog column's `analyzed` mark.
+    /// The items whose analysis was logged: the `analyzed` mark.
     pub analyzed: BTreeSet<i64>,
+    /// The tasks an item blocked `task_lost` lost: its card says so, so they are left out of [`Kanban::unlinked`].
+    pub lost_tasks: BTreeSet<i64>,
     /// When each paused item (or one behind a paused dependency) entered that block: the newest pause or `dep_paused`
     /// move's time, as the event log holds it.
     pub paused_since: BTreeMap<i64, String>,
@@ -188,15 +193,16 @@ pub struct Card {
     pub analysis_ready: bool,
     /// Whether an analysis of it was logged (the Backlog column's `analyzed` mark).
     pub analyzed: bool,
-    /// Whether it is a child of a started epic that has not begun (the In progress column's Planned group).
+    /// Whether it is a child of a started or groomed epic that has not begun (a To Do card).
     pub planned: bool,
-    /// What its stage adds: what an Up next card waits for, why a Stuck card is stuck, a PR review card's state.
+    /// What its stage adds: the sub-stage of an In progress card and what a queued one waits for, why an On hold card
+    /// holds, the PR state of a card.
     pub stage_label: Option<String>,
     /// The task working on it, when it is on the board.
     pub task: Option<TaskCard>,
     /// The items it waits on, `after #12, #14`, each with its status.
     pub deps: Vec<DepLabel>,
-    /// For a card in the Paused column, what it shows of the pause.
+    /// For a paused card in the On hold column, what it shows of the pause.
     pub pause: Option<PauseCard>,
 }
 
@@ -265,7 +271,7 @@ pub struct Lane {
 pub struct Kanban {
     /// The store's date.
     pub today: String,
-    /// The eight columns, in order ([`COLUMN_KEYS`]).
+    /// The five columns, in order ([`COLUMN_KEYS`]).
     pub columns: Vec<Column>,
     /// The items finished in the last days, newest first, filled by the caller from the store; [`build`] leaves it empty.
     pub recent: Vec<Finished>,
@@ -285,17 +291,8 @@ pub struct Kanban {
     pub unlinked: Vec<TaskCard>,
 }
 
-/// The column keys in the order the board shows them.
-pub const COLUMN_KEYS: [&str; 8] = [
-    "backlog",
-    "analyzing",
-    "review",
-    "up_next",
-    "working",
-    "pr_review",
-    "stuck",
-    "paused",
-];
+/// The column keys in the order the board shows them (`docs/decisions/2026-12-05-board-five-columns.md`).
+pub const COLUMN_KEYS: [&str; 5] = ["todo", "in_progress", "needs_you", "on_hold", "paused"];
 
 /// The task status that places a card, with an open ask of the task or a part ignored: asking is a badge, not a stage.
 #[must_use]
@@ -335,21 +332,24 @@ pub fn needs_you(card: &Card) -> bool {
 
 /// The column a card stands in.
 ///
-/// Analyzing holds the items in progress whose task is their analyzer; Your review (`review`) the blocked items that wait
-/// on a decision; Up next the planned children of a started epic and the queued tasks; Working the tasks at work;
-/// PR review the tasks whose pull request is open or merged and closing; Stuck the parked, interrupted and task-less
-/// items in progress and the other blocked items; Paused the items the user paused and those behind a paused dependency.
-/// A task that asks the user stays in the column of its real stage.
+/// `backlog` (no column: the Backlog tab lists them) holds the open items not groomed yet; To Do the groomed ones and the
+/// planned children of a started or groomed epic; In progress the items under their analyzer, the queued tasks, the tasks at work
+/// and those whose pull request is open or merged and closing; Needs you the blocked items that wait on the user
+/// ([`BlockReason::waits_on_user`]); On hold the items blocked on an event or a dependency and the parked, interrupted and
+/// task-less items in progress; Paused the paused items and those behind a paused dependency. A task that asks the user stays in
+/// the column of its real stage, with its badge.
 #[must_use]
 pub fn stage_of(card: &Card) -> &'static str {
     match &card.item.draft.status {
         BacklogStatus::Blocked(block) if block.reason.is_pause() => "paused",
-        BacklogStatus::Backlog | BacklogStatus::Blocked(_) if card.planned => "up_next",
+        BacklogStatus::Backlog | BacklogStatus::Blocked(_) if card.planned => "todo",
+        BacklogStatus::Backlog if card.item.groomed => "todo",
         BacklogStatus::Backlog => "backlog",
-        BacklogStatus::InProgress if card.analyzer => "analyzing",
+        BacklogStatus::Blocked(block) if waits_as_idea(&card.item, block) => "backlog",
+        BacklogStatus::InProgress if card.analyzer => "in_progress",
         BacklogStatus::InProgress => in_progress_stage(card),
-        BacklogStatus::Blocked(block) if block.reason == BlockReason::Decision => "review",
-        BacklogStatus::Blocked(_) | BacklogStatus::Done | BacklogStatus::Cancelled => "stuck",
+        BacklogStatus::Blocked(block) if block.reason.waits_on_user() => "needs_you",
+        BacklogStatus::Blocked(_) | BacklogStatus::Done | BacklogStatus::Cancelled => "on_hold",
     }
 }
 
@@ -357,40 +357,47 @@ fn in_progress_stage(card: &Card) -> &'static str {
     card.task
         .as_ref()
         .filter(|_| !card.drift)
-        .map_or("stuck", task_stage)
+        .map_or("on_hold", task_stage)
 }
 
-/// The column key a task stands in by itself: Up next while queued, PR review with a pull request open or merged and
-/// closing, Working at work, Stuck when parked, interrupted, failed or dropped.
+/// The column key a task stands in by itself: In progress while queued, at work, or with a pull request open or merged
+/// and closing; On hold when parked, interrupted, failed or dropped.
 #[must_use]
 pub fn task_stage(task: &TaskCard) -> &'static str {
     match stage_status(task) {
-        TaskStatus::Queued => "up_next",
-        TaskStatus::InReview | TaskStatus::Finished => "pr_review",
-        TaskStatus::Working | TaskStatus::NeedsYou => "working",
+        TaskStatus::Queued
+        | TaskStatus::Working
+        | TaskStatus::NeedsYou
+        | TaskStatus::InReview
+        | TaskStatus::Finished => "in_progress",
         TaskStatus::Parked | TaskStatus::Interrupted | TaskStatus::Failed | TaskStatus::Dropped => {
-            "stuck"
+            "on_hold"
         }
     }
 }
 
-/// The column key an item stands in from its status alone, without its task: `None` for an item that is over or in
-/// progress (its column depends on the task).
+/// The column key an item stands in from its status and groomed mark alone, without its task or its epic: `None` for an
+/// item that is over or in progress (its column depends on the task).
 #[must_use]
-pub const fn item_stage(status: &BacklogStatus) -> Option<&'static str> {
-    match status {
+pub const fn item_stage(item: &BacklogItem) -> Option<&'static str> {
+    match &item.draft.status {
+        BacklogStatus::Backlog if item.groomed => Some("todo"),
         BacklogStatus::Backlog => Some("backlog"),
-        BacklogStatus::Blocked(block) => Some(match block.reason {
-            BlockReason::Decision => "review",
-            BlockReason::Paused | BlockReason::DepPaused => "paused",
-            BlockReason::Depends
-            | BlockReason::TaskLost
-            | BlockReason::Partial
-            | BlockReason::Event
-            | BlockReason::DepCancelled => "stuck",
-        }),
+        BacklogStatus::Blocked(block) if waits_as_idea(item, block) => Some("backlog"),
+        BacklogStatus::Blocked(block) if block.reason.is_pause() => Some("paused"),
+        BacklogStatus::Blocked(block) if block.reason.waits_on_user() => Some("needs_you"),
+        BacklogStatus::Blocked(_) => Some("on_hold"),
         BacklogStatus::InProgress | BacklogStatus::Done | BacklogStatus::Cancelled => None,
     }
+}
+
+/// Whether a blocked item is still an idea: it waits only on a dependency, returns to the backlog, and nobody groomed it.
+/// The Backlog tab lists it, not the board.
+#[must_use]
+pub const fn waits_as_idea(item: &BacklogItem, block: &Block) -> bool {
+    matches!(block.reason, BlockReason::Depends)
+        && matches!(block.before, ReturnTo::Backlog)
+        && !item.groomed
 }
 
 /// The name a column goes by on screen.
@@ -398,20 +405,31 @@ pub const fn item_stage(status: &BacklogStatus) -> Option<&'static str> {
 pub fn stage_name(key: &str) -> &'static str {
     match key {
         "backlog" => "Backlog",
-        "analyzing" => "Analyzing",
-        "review" => "Your review",
-        "up_next" => "Up next",
-        "working" => "Working",
-        "pr_review" => "PR review",
+        "todo" => "To Do",
+        "in_progress" => "In progress",
+        "needs_you" => "Needs you",
         "paused" => "Paused",
-        _ => "Stuck",
+        _ => "On hold",
     }
+}
+
+fn queued_label(task: &TaskCard) -> String {
+    let waits = task.dead_dependency.as_ref().map_or_else(
+        || {
+            task.waiting_for.as_ref().map_or_else(
+                || "waits for a slot".to_owned(),
+                |gate| format!("waits for slot {gate}"),
+            )
+        },
+        |gone| format!("waits for dependency {gone}"),
+    );
+    format!("queued, {waits}")
 }
 
 fn stage_label(card: &Card, stage: &str) -> Option<String> {
     let task = card.task.as_ref();
     match stage {
-        "up_next" if card.planned => {
+        "todo" if card.planned => {
             let open: Vec<String> = card
                 .deps
                 .iter()
@@ -424,16 +442,18 @@ fn stage_label(card: &Card, stage: &str) -> Option<String> {
                 format!("waits for {}", open.join(", "))
             })
         }
-        "up_next" => task.map(|task| {
-            task.dead_dependency.as_ref().map_or_else(
-                || {
-                    task.waiting_for.as_ref().map_or_else(
-                        || "waits for a slot".to_owned(),
-                        |gate| format!("waits for slot {gate}"),
-                    )
-                },
-                |gone| format!("waits for dependency {gone}"),
-            )
+        "todo" => Some("groomed".to_owned()),
+        "in_progress" if card.analyzer => Some("analyzing".to_owned()),
+        "in_progress" => task.map(|task| match stage_status(task) {
+            TaskStatus::Queued => queued_label(task),
+            TaskStatus::Finished => "merged, closing".to_owned(),
+            TaskStatus::InReview => "PR open".to_owned(),
+            TaskStatus::Working
+            | TaskStatus::NeedsYou
+            | TaskStatus::Parked
+            | TaskStatus::Interrupted
+            | TaskStatus::Failed
+            | TaskStatus::Dropped => "working".to_owned(),
         }),
         "paused" => Some(
             card.pause
@@ -444,17 +464,10 @@ fn stage_label(card: &Card, stage: &str) -> Option<String> {
                     |dep| format!("waits on paused #{dep}"),
                 ),
         ),
-        "pr_review" => task.map(|task| {
-            if stage_status(task) == TaskStatus::Finished {
-                "merged, closing".to_owned()
-            } else {
-                "PR open".to_owned()
-            }
-        }),
-        "stuck" => match &card.item.draft.status {
+        "on_hold" => match &card.item.draft.status {
             BacklogStatus::InProgress => Some(
                 match task.filter(|_| !card.drift).map(|task| task.status) {
-                    Some(TaskStatus::Parked | TaskStatus::Interrupted) => "paused",
+                    Some(TaskStatus::Parked | TaskStatus::Interrupted) => "parked",
                     _ => "no task",
                 }
                 .to_owned(),
@@ -468,10 +481,44 @@ fn stage_label(card: &Card, stage: &str) -> Option<String> {
     }
 }
 
+/// Where a card stands inside its column, the furthest sub-stage first: in In progress merged and closing, then PR open,
+/// then working, then queued, then analyzing; in To Do the planned children, then the groomed items; in On hold the
+/// stalled tasks, then the blocked items.
+fn sub_stage(card: &Card, stage: &str) -> u8 {
+    let task = card.task.as_ref().map(stage_status);
+    match stage {
+        "in_progress" if card.analyzer => 4,
+        "in_progress" => match task {
+            Some(TaskStatus::Finished) => 0,
+            Some(TaskStatus::InReview) => 1,
+            Some(TaskStatus::Queued) => 3,
+            Some(
+                TaskStatus::Working
+                | TaskStatus::NeedsYou
+                | TaskStatus::Parked
+                | TaskStatus::Interrupted
+                | TaskStatus::Failed
+                | TaskStatus::Dropped,
+            )
+            | None => 2,
+        },
+        "todo" if card.planned => 0,
+        "todo" => 1,
+        "on_hold" => match &card.item.draft.status {
+            BacklogStatus::Blocked(_) => 1,
+            BacklogStatus::Backlog
+            | BacklogStatus::InProgress
+            | BacklogStatus::Done
+            | BacklogStatus::Cancelled => 0,
+        },
+        _ => 0,
+    }
+}
+
 const fn column_status(key: &str) -> ItemStatus {
     match key.as_bytes() {
-        b"backlog" => ItemStatus::Backlog,
-        b"analyzing" | b"up_next" | b"working" | b"pr_review" => ItemStatus::InProgress,
+        b"todo" => ItemStatus::Backlog,
+        b"in_progress" => ItemStatus::InProgress,
         _ => ItemStatus::Blocked,
     }
 }
@@ -526,7 +573,7 @@ pub fn build(
                 .and_then(|parent| epics.get(&parent))
                 .is_some_and(|epic| project_ok(&epic.draft.project))
     };
-    let mut cards: Vec<Card> = items
+    let cards: Vec<Card> = items
         .iter()
         .filter(|item| is_card(item, marks) && shown(item))
         .map(|item| {
@@ -541,8 +588,8 @@ pub fn build(
                 &started,
             )
         })
+        .filter(|card| stage_of(card) != "backlog")
         .collect();
-    cards.sort_by_key(|card| card.held);
     let mut lanes: BTreeMap<(String, i64), Lane> = BTreeMap::new();
     for card in &cards {
         let project = card.item.draft.project.clone();
@@ -573,7 +620,7 @@ pub fn build(
         .collect();
     let unlinked = tasks
         .iter()
-        .filter(|task| !linked.contains(&task.id))
+        .filter(|task| !linked.contains(&task.id) && !marks.lost_tasks.contains(&task.id))
         .filter(|task| {
             options
                 .project
@@ -596,12 +643,14 @@ pub fn build(
     }
 }
 
+/// The epics whose children are committed work: started (in progress, not under analysis) or groomed in the backlog.
 fn started_epics(epics: &BTreeMap<i64, &BacklogItem>, marks: &Marks) -> BTreeSet<i64> {
     epics
         .values()
-        .filter(|epic| {
-            epic.draft.status.kind() == ItemStatus::InProgress
-                && !marks.analyzing.contains(&epic.id)
+        .filter(|epic| match epic.draft.status.kind() {
+            ItemStatus::InProgress => !marks.analyzing.contains(&epic.id),
+            ItemStatus::Backlog => epic.groomed,
+            ItemStatus::Blocked | ItemStatus::Done | ItemStatus::Cancelled => false,
         })
         .map(|epic| epic.id)
         .collect()
@@ -633,6 +682,17 @@ fn epic_lane(epic: &BacklogItem, children: &[&BacklogItem], spend: &BTreeMap<i64
                 .sum(),
         }),
     }
+}
+
+/// The colour and name of every epic among `items`, by the rank rule the board uses; `/api/backlog` sends the same list.
+#[must_use]
+pub fn epic_tags_of(items: &[BacklogItem]) -> Vec<EpicTag> {
+    let epics: BTreeMap<i64, &BacklogItem> = items
+        .iter()
+        .filter(|item| item.kind == ItemKind::Epic)
+        .map(|item| (item.id, item))
+        .collect();
+    epic_tags(&epics)
 }
 
 fn epic_tags(epics: &BTreeMap<i64, &BacklogItem>) -> Vec<EpicTag> {
@@ -763,7 +823,7 @@ fn column(key: &'static str, cards: &[Card]) -> Column {
         .filter(|card| stage_of(card) == key)
         .cloned()
         .collect();
-    mine.sort_by_key(|card| !needs_you(card));
+    mine.sort_by_key(|card| (!needs_you(card), card.held, sub_stage(card, key)));
     for card in &mut mine {
         card.stage_label = stage_label(card, key);
     }
@@ -781,7 +841,7 @@ mod tests {
 
     use super::*;
     use crate::backlog::{
-        BacklogDraft, BacklogOwner, Block, BlockReason, ItemKind, LinkedTask, ReturnTo,
+        BacklogDraft, BacklogOwner, Block, BlockReason, ItemKind, LinkedTask, MoveKind, ReturnTo,
     };
 
     fn date(text: &str) -> BacklogDate {
@@ -806,6 +866,7 @@ mod tests {
             parent: None,
             deps: Vec::new(),
             night_ok: false,
+            groomed: false,
             title: String::new(),
             draft: BacklogDraft {
                 project: project.to_owned(),
@@ -892,14 +953,14 @@ mod tests {
     #[test]
     fn every_task_status_lands_in_its_column() {
         let table = [
-            (TaskStatus::Working, "working"),
-            (TaskStatus::InReview, "pr_review"),
-            (TaskStatus::Finished, "pr_review"),
-            (TaskStatus::Queued, "up_next"),
-            (TaskStatus::Parked, "stuck"),
-            (TaskStatus::Interrupted, "stuck"),
-            (TaskStatus::Failed, "stuck"),
-            (TaskStatus::Dropped, "stuck"),
+            (TaskStatus::Working, "in_progress"),
+            (TaskStatus::InReview, "in_progress"),
+            (TaskStatus::Finished, "in_progress"),
+            (TaskStatus::Queued, "in_progress"),
+            (TaskStatus::Parked, "on_hold"),
+            (TaskStatus::Interrupted, "on_hold"),
+            (TaskStatus::Failed, "on_hold"),
+            (TaskStatus::Dropped, "on_hold"),
         ];
         for (status, key) in table {
             let board = in_progress_board(status, |_| {});
@@ -920,12 +981,12 @@ mod tests {
     #[test]
     fn a_task_that_asks_the_user_stays_in_the_column_of_its_real_stage() {
         let table = [
-            (TaskState::Working, 0, false, "working"),
-            (TaskState::Queued, 0, false, "up_next"),
-            (TaskState::InReview, 0, true, "pr_review"),
-            (TaskState::Working, 0, true, "pr_review"),
-            (TaskState::Merged, 0, false, "pr_review"),
-            (TaskState::Working, 2, true, "working"),
+            (TaskState::Working, 0, false, "in_progress"),
+            (TaskState::Queued, 0, false, "in_progress"),
+            (TaskState::InReview, 0, true, "in_progress"),
+            (TaskState::Working, 0, true, "in_progress"),
+            (TaskState::Merged, 0, false, "in_progress"),
+            (TaskState::Working, 2, true, "in_progress"),
         ];
         for (state, parts, pr, key) in table {
             let board = in_progress_board(TaskStatus::NeedsYou, |card| {
@@ -978,16 +1039,20 @@ mod tests {
             &Marks::default(),
             &Options::default(),
         );
-        assert_eq!(stage(&board, "working"), vec![2, 1], "needs you first");
+        assert_eq!(stage(&board, "in_progress"), vec![2, 1], "needs you first");
     }
 
     #[test]
-    fn up_next_cards_say_what_they_wait_for() {
+    fn queued_cards_say_what_they_wait_for() {
         let mut waiting = task(7, TaskStatus::Queued);
         waiting.waiting_for = Some("cpu".to_owned());
         let board = in_progress_board(TaskStatus::Queued, |card| *card = waiting.clone());
-        let label = board.columns[3].cards[0].stage_label.clone();
-        assert_eq!(label.as_deref(), Some("waits for slot cpu"), "slot wait");
+        let label = board.columns[1].cards[0].stage_label.clone();
+        assert_eq!(
+            label.as_deref(),
+            Some("queued, waits for slot cpu"),
+            "slot wait"
+        );
     }
 
     #[test]
@@ -1010,9 +1075,9 @@ mod tests {
             &Marks::default(),
             &Options::default(),
         );
-        assert_eq!(stage(&board, "stuck"), vec![1, 2], "both stuck");
+        assert_eq!(stage(&board, "on_hold"), vec![1, 2], "both on hold");
         assert!(
-            board.columns[6].cards.iter().all(|card| card.drift),
+            board.columns[4].cards.iter().all(|card| card.drift),
             "drift mark"
         );
     }
@@ -1080,7 +1145,9 @@ mod tests {
             .map(|id| item(id, "headwork", BacklogStatus::Done, None))
             .collect();
         items.push(item(30, "headwork", BacklogStatus::Cancelled, None));
-        items.push(item(31, "headwork", BacklogStatus::Backlog, None));
+        let mut open = item(31, "headwork", BacklogStatus::Backlog, None);
+        open.groomed = true;
+        items.push(open);
         let board = build(
             &items,
             &[],
@@ -1090,7 +1157,7 @@ mod tests {
             &Marks::default(),
             &Options::default(),
         );
-        assert_eq!(board.columns.len(), 8, "eight columns");
+        assert_eq!(board.columns.len(), 5, "five columns");
         let cards: usize = board.columns.iter().map(|column| column.cards.len()).sum();
         assert_eq!(cards, 1, "only the open item is a card");
         assert!(board.recent.is_empty(), "the caller fills the strip");
@@ -1099,12 +1166,11 @@ mod tests {
     #[test]
     fn held_items_sort_last_and_blocked_has_its_column() {
         let mut held = item(1, "headwork", BacklogStatus::Backlog, None);
+        held.groomed = true;
         held.draft.not_before = Some(date("2026-12-01"));
-        let items = [
-            held,
-            item(2, "headwork", BacklogStatus::Backlog, None),
-            item(3, "headwork", blocked(), None),
-        ];
+        let mut free = item(2, "headwork", BacklogStatus::Backlog, None);
+        free.groomed = true;
+        let items = [held, free, item(3, "headwork", blocked(), None)];
         let board = build(
             &items,
             &[],
@@ -1124,16 +1190,17 @@ mod tests {
         assert_eq!(
             board.columns[2].cards.len(),
             1,
-            "a decision block is in Review"
+            "a decision block is in Needs you"
         );
     }
 
     #[test]
     fn lanes_are_projects_and_the_filter_narrows_them() {
-        let items = [
-            item(1, "me-sim", BacklogStatus::Backlog, None),
-            item(2, "headwork", BacklogStatus::Backlog, None),
-        ];
+        let mut first = item(1, "me-sim", BacklogStatus::Backlog, None);
+        first.groomed = true;
+        let mut second = item(2, "headwork", BacklogStatus::Backlog, None);
+        second.groomed = true;
+        let items = [first, second];
         let all = build(
             &items,
             &[],
@@ -1198,12 +1265,16 @@ mod tests {
 
     #[test]
     fn an_epic_is_a_lane_with_its_children_counted_and_their_tokens_summed() {
+        let mut groomed = item(5, "headwork", BacklogStatus::Backlog, None);
+        groomed.groomed = true;
+        let mut idle = child(2, "headwork", 1, BacklogStatus::Backlog, None);
+        idle.groomed = true;
         let items = [
             epic(1, "headwork"),
-            child(2, "headwork", 1, BacklogStatus::Backlog, None),
+            idle,
             child(3, "me-sim", 1, BacklogStatus::InProgress, Some(7)),
             child(4, "headwork", 1, BacklogStatus::Done, Some(8)),
-            item(5, "headwork", BacklogStatus::Backlog, None),
+            groomed,
         ];
         let spend = BTreeMap::from([(7, 300), (8, 1200), (9, 5)]);
         let board = build(
@@ -1296,10 +1367,9 @@ mod tests {
 
     #[test]
     fn a_project_filter_keeps_the_epic_of_a_child_it_shows() {
-        let items = [
-            epic(1, "headwork"),
-            child(3, "me-sim", 1, BacklogStatus::Backlog, None),
-        ];
+        let mut shown = child(3, "me-sim", 1, BacklogStatus::Backlog, None);
+        shown.groomed = true;
+        let items = [epic(1, "headwork"), shown];
         let options = Options {
             project: Some("me-sim".to_owned()),
             ..Options::default()
@@ -1325,6 +1395,7 @@ mod tests {
     #[test]
     fn a_card_carries_its_dependencies_with_their_status() {
         let mut waiting = item(1, "headwork", BacklogStatus::Backlog, None);
+        waiting.groomed = true;
         waiting.deps = vec![2, 3, 99];
         let items = [
             waiting,
@@ -1406,18 +1477,16 @@ mod tests {
     }
 
     #[test]
-    fn the_analyzed_mark_reaches_the_backlog_card_only_for_logged_analyses() {
+    fn the_analyzed_mark_reaches_the_card_only_for_logged_analyses() {
         let marks = Marks {
             analyzed: BTreeSet::from([1]),
             ..Marks::default()
         };
-        let board = board_marked(
-            &[
-                item(1, "demo", BacklogStatus::Backlog, None),
-                item(2, "demo", BacklogStatus::Backlog, None),
-            ],
-            &marks,
-        );
+        let mut first = item(1, "demo", BacklogStatus::Backlog, None);
+        first.groomed = true;
+        let mut second = item(2, "demo", BacklogStatus::Backlog, None);
+        second.groomed = true;
+        let board = board_marked(&[first, second], &marks);
         let flags: Vec<(i64, bool)> = board.columns[0]
             .cards
             .iter()
@@ -1431,31 +1500,9 @@ mod tests {
         let names: Vec<&str> = COLUMN_KEYS.iter().map(|key| stage_name(key)).collect();
         assert_eq!(
             names,
-            [
-                "Backlog",
-                "Analyzing",
-                "Your review",
-                "Up next",
-                "Working",
-                "PR review",
-                "Stuck",
-                "Paused"
-            ],
+            ["To Do", "In progress", "Needs you", "On hold", "Paused"],
             "names"
         );
-        assert_eq!(
-            item_stage(&BacklogStatus::Backlog),
-            Some("backlog"),
-            "backlog"
-        );
-        assert_eq!(item_stage(&blocked()), Some("review"), "decision");
-        let lost = BacklogStatus::Blocked(Block {
-            reason: BlockReason::TaskLost,
-            note: None,
-            before: ReturnTo::Backlog,
-        });
-        assert_eq!(item_stage(&lost), Some("stuck"), "task lost");
-        assert_eq!(item_stage(&BacklogStatus::InProgress), None, "in progress");
     }
 
     #[test]
@@ -1536,36 +1583,27 @@ mod tests {
             Some(1)
         );
         assert_eq!(waiting.stage_label.as_deref(), Some("waits on paused #1"));
-        let stuck: Vec<i64> = column("stuck")
+        let needs: Vec<i64> = column("needs_you")
             .cards
             .iter()
             .map(|card| card.item.id)
             .collect();
-        assert_eq!(stuck, [5], "a lost task stays stuck");
-        assert!(column("stuck").cards[0].pause.is_none());
+        assert_eq!(needs, [5], "a lost task needs you");
+        assert!(column("needs_you").cards[0].pause.is_none());
     }
 
     #[test]
-    fn the_columns_are_the_eight_stages_in_order() {
+    fn the_columns_are_the_five_stages_in_order() {
         let board = board_marked(&[], &Marks::default());
         let keys: Vec<&str> = board.columns.iter().map(|column| column.key).collect();
         assert_eq!(
             keys,
-            [
-                "backlog",
-                "analyzing",
-                "review",
-                "up_next",
-                "working",
-                "pr_review",
-                "stuck",
-                "paused"
-            ]
+            ["todo", "in_progress", "needs_you", "on_hold", "paused"]
         );
     }
 
     #[test]
-    fn an_item_in_progress_under_its_analyzer_is_analyzing_and_one_without_a_task_is_stuck() {
+    fn an_item_in_progress_under_its_analyzer_is_in_progress_and_one_without_a_task_is_on_hold() {
         let analyzed = item(
             1,
             "headwork",
@@ -1584,12 +1622,12 @@ mod tests {
             ..Marks::default()
         };
         let board = board_marked(&[analyzed, worked], &marks);
-        assert_eq!(column_ids(&board, "analyzing"), vec![1], "analyzing");
-        assert_eq!(column_ids(&board, "stuck"), vec![2], "no task");
+        assert_eq!(column_ids(&board, "in_progress"), vec![1], "analyzing");
+        assert_eq!(column_ids(&board, "on_hold"), vec![2], "no task");
     }
 
     #[test]
-    fn a_decision_block_is_review_and_the_analysis_ones_are_marked_ready() {
+    fn a_decision_block_needs_you_and_the_analysis_ones_are_marked_ready() {
         let ready = item(1, "headwork", blocked(), None);
         let churn = item(2, "headwork", blocked(), None);
         let lost = item(
@@ -1610,8 +1648,8 @@ mod tests {
             ..Marks::default()
         };
         let board = board_marked(&[ready, churn, lost, event], &marks);
-        assert_eq!(column_ids(&board, "review"), vec![1, 2], "review");
-        assert_eq!(column_ids(&board, "stuck"), vec![3, 4], "stuck");
+        assert_eq!(column_ids(&board, "needs_you"), vec![1, 2, 3], "needs you");
+        assert_eq!(column_ids(&board, "on_hold"), vec![4], "on hold");
         let review = &board.columns[2].cards;
         let flags: Vec<(i64, bool)> = review
             .iter()
@@ -1622,7 +1660,7 @@ mod tests {
     }
 
     #[test]
-    fn the_children_of_a_started_epic_that_have_not_begun_are_planned_up_next() {
+    fn the_children_of_a_started_epic_that_have_not_begun_are_planned_to_do() {
         let started = epic_with(9, BacklogStatus::InProgress);
         let waiting = with_parent(item(1, "headwork", BacklogStatus::Backlog, None), 9);
         let after = with_parent(
@@ -1649,16 +1687,59 @@ mod tests {
             &[started, waiting, after, cancelled_dep, idle, held],
             &Marks::default(),
         );
-        assert_eq!(column_ids(&board, "up_next"), vec![1, 2], "planned");
+        assert_eq!(column_ids(&board, "todo"), vec![1, 2], "planned");
         assert_eq!(
-            column_ids(&board, "stuck"),
+            column_ids(&board, "needs_you"),
             vec![3],
             "a cancelled dependency blocks"
         );
         assert_eq!(
-            column_ids(&board, "backlog"),
-            vec![4],
-            "an epic not started"
+            column_of_id(&board, 4),
+            None,
+            "a child of an epic not started is an idea, no card"
+        );
+    }
+
+    #[test]
+    fn the_children_of_a_groomed_backlog_epic_are_planned_to_do_and_those_of_an_ungroomed_one_are_no_cards()
+     {
+        let mut groomed = epic_with(9, BacklogStatus::Backlog);
+        groomed.groomed = true;
+        let free = with_parent(item(1, "headwork", BacklogStatus::Backlog, None), 9);
+        let mut after = with_parent(
+            item(
+                2,
+                "headwork",
+                block_of(BlockReason::Depends, ReturnTo::Backlog),
+                None,
+            ),
+            9,
+        );
+        after.deps = vec![1];
+        let plain = epic_with(10, BacklogStatus::Backlog);
+        let idle = with_parent(item(3, "headwork", BacklogStatus::Backlog, None), 10);
+        let blocked_epic = epic_with(11, blocked());
+        let held = with_parent(item(4, "headwork", BacklogStatus::Backlog, None), 11);
+        let board = board_marked(
+            &[groomed, free, after, plain, idle, blocked_epic, held],
+            &Marks::default(),
+        );
+        assert_eq!(
+            column_ids(&board, "todo"),
+            vec![1, 2],
+            "children of the groomed epic"
+        );
+        assert_eq!(label_of(&board, 1).as_deref(), Some("planned"), "free");
+        assert_eq!(
+            label_of(&board, 2).as_deref(),
+            Some("waits for #1"),
+            "after #1"
+        );
+        assert_eq!(column_of_id(&board, 3), None, "ungroomed epic: no card");
+        assert_eq!(
+            column_of_id(&board, 4),
+            None,
+            "a blocked epic is not started: no card"
         );
     }
 
@@ -1689,6 +1770,7 @@ mod tests {
                 for (index, (code, is_epic, parent, marked)) in codes.iter().enumerate() {
                     let id = i64::try_from(index).unwrap() + 1;
                     let mut made = item(id, "headwork", status_of(*code), None);
+                    made.groomed = true;
                     if *is_epic {
                         made.kind = ItemKind::Epic;
                     } else if let Some(epic) = items.iter().filter(|other| other.kind == ItemKind::Epic).nth(*parent) {
@@ -1736,13 +1818,13 @@ mod tests {
         };
         let board = board_marked(&[analyzing, child], &marks);
         assert_eq!(
-            column_ids(&board, "analyzing"),
+            column_ids(&board, "in_progress"),
             vec![9],
             "the epic is a card"
         );
         assert_eq!(
-            column_ids(&board, "backlog"),
-            vec![1],
+            column_of_id(&board, 1),
+            None,
             "its child is no Planned card yet"
         );
         let reviewed = epic_with(9, blocked());
@@ -1753,14 +1835,14 @@ mod tests {
         };
         let board = board_marked(&[reviewed], &ready);
         assert_eq!(
-            column_ids(&board, "review"),
+            column_ids(&board, "needs_you"),
             vec![9],
             "the reviewed epic is a card"
         );
         let started = epic_with(9, BacklogStatus::InProgress);
         let board = board_marked(&[started], &Marks::default());
         assert!(
-            column_ids(&board, "up_next").is_empty(),
+            column_ids(&board, "todo").is_empty(),
             "a started epic is a lane only"
         );
     }
@@ -1779,7 +1861,7 @@ mod tests {
                     ),
                     9,
                 ),
-                "up_next",
+                "todo",
             ),
             (
                 item(
@@ -1788,16 +1870,16 @@ mod tests {
                     block_of(BlockReason::Partial, ReturnTo::InProgress),
                     None,
                 ),
-                "stuck",
+                "needs_you",
             ),
             (
                 item(
                     4,
                     "headwork",
-                    block_of(BlockReason::Depends, ReturnTo::Backlog),
+                    block_of(BlockReason::Depends, ReturnTo::InProgress),
                     None,
                 ),
-                "stuck",
+                "on_hold",
             ),
             (
                 item(
@@ -1806,9 +1888,12 @@ mod tests {
                     block_of(BlockReason::DepCancelled, ReturnTo::Backlog),
                     None,
                 ),
-                "stuck",
+                "needs_you",
             ),
-            (item(6, "headwork", BacklogStatus::Backlog, None), "backlog"),
+            (
+                item(6, "headwork", BacklogStatus::InProgress, None),
+                "in_progress",
+            ),
         ];
         for (card_item, key) in table {
             let id = card_item.id;
@@ -1820,6 +1905,13 @@ mod tests {
             let board = board_marked(&[started.clone(), card_item], &marks);
             assert_eq!(column_of_id(&board, id), Some(key), "item {id}");
         }
+        let idea = item(7, "headwork", BacklogStatus::Backlog, None);
+        let board = board_marked(&[started, idea], &Marks::default());
+        assert_eq!(
+            column_of_id(&board, 7),
+            None,
+            "an ungroomed idea is no card"
+        );
     }
 
     #[test]
@@ -1845,6 +1937,13 @@ mod tests {
     }
 
     #[test]
+    fn the_epic_tags_of_the_items_match_the_boards() {
+        let items: Vec<BacklogItem> = (1..=14).map(|id| epic(id, "p")).collect();
+        let board = board_marked(&items, &Marks::default());
+        assert_eq!(epic_tags_of(&items), board.epics, "same rank rule");
+    }
+
+    #[test]
     fn an_epic_tag_says_whether_the_epic_is_done() {
         let mut finished = epic(2, "p");
         finished.draft.status = BacklogStatus::Done;
@@ -1867,6 +1966,437 @@ mod tests {
             board.lanes.len(),
             2,
             "the lane stays in the payload; the page hides it"
+        );
+    }
+
+    fn board_with(items: &[BacklogItem], tasks: &[TaskCard], marks: &Marks) -> Kanban {
+        build(
+            items,
+            tasks,
+            &[],
+            &BTreeMap::new(),
+            &date("2026-11-28"),
+            marks,
+            &Options::default(),
+        )
+    }
+
+    fn working_item(id: i64) -> BacklogItem {
+        item(
+            id,
+            "headwork",
+            BacklogStatus::InProgress,
+            Some((id + 100, TaskState::Working)),
+        )
+    }
+
+    fn label_of(board: &Kanban, id: i64) -> Option<String> {
+        board
+            .columns
+            .iter()
+            .flat_map(|column| &column.cards)
+            .find(|card| card.item.id == id)
+            .and_then(|card| card.stage_label.clone())
+    }
+
+    #[test]
+    fn every_block_reason_lands_in_its_column() {
+        let table = [
+            (BlockReason::Decision, "needs_you"),
+            (BlockReason::TaskLost, "needs_you"),
+            (BlockReason::Partial, "needs_you"),
+            (BlockReason::DepCancelled, "needs_you"),
+            (BlockReason::Depends, "on_hold"),
+            (BlockReason::Event, "on_hold"),
+            (BlockReason::Paused, "paused"),
+            (BlockReason::DepPaused, "paused"),
+        ];
+        for (reason, key) in table {
+            let mut blocked_item = item(1, "headwork", block_of(reason, ReturnTo::Backlog), None);
+            blocked_item.groomed = true;
+            assert_eq!(
+                item_stage(&blocked_item),
+                Some(key),
+                "item_stage of {reason}"
+            );
+            let board = board_marked(&[blocked_item], &Marks::default());
+            assert_eq!(column_of_id(&board, 1), Some(key), "{reason}");
+        }
+    }
+
+    #[test]
+    fn an_ungroomed_item_blocked_on_a_dependency_is_still_an_idea() {
+        let depends = |before| block_of(BlockReason::Depends, before);
+        let waits = |status: BacklogStatus, groomed: bool| {
+            let mut candidate = item(1, "headwork", status, None);
+            candidate.groomed = groomed;
+            match &candidate.draft.status {
+                BacklogStatus::Blocked(block) => waits_as_idea(&candidate, block),
+                BacklogStatus::Backlog
+                | BacklogStatus::InProgress
+                | BacklogStatus::Done
+                | BacklogStatus::Cancelled => false,
+            }
+        };
+        assert!(
+            waits(depends(ReturnTo::Backlog), false),
+            "depends, backlog, ungroomed"
+        );
+        assert!(!waits(depends(ReturnTo::Backlog), true), "groomed");
+        assert!(
+            !waits(depends(ReturnTo::InProgress), false),
+            "returns to in progress"
+        );
+        for reason in [
+            BlockReason::Decision,
+            BlockReason::Event,
+            BlockReason::Paused,
+            BlockReason::DepCancelled,
+        ] {
+            assert!(
+                !waits(block_of(reason, ReturnTo::Backlog), false),
+                "{reason}"
+            );
+        }
+        let idea = item(1, "headwork", depends(ReturnTo::Backlog), None);
+        assert_eq!(item_stage(&idea), Some("backlog"));
+        let board = board_marked(&[idea], &Marks::default());
+        assert_eq!(column_of_id(&board, 1), None, "no card");
+    }
+
+    #[test]
+    fn a_child_blocked_on_a_dependency_is_planned_only_under_a_started_or_groomed_epic() {
+        let blocked_child = with_parent(
+            item(
+                2,
+                "headwork",
+                block_of(BlockReason::Depends, ReturnTo::Backlog),
+                None,
+            ),
+            1,
+        );
+        let ungroomed = epic_with(1, BacklogStatus::Backlog);
+        let board = board_marked(&[ungroomed, blocked_child.clone()], &Marks::default());
+        assert_eq!(column_of_id(&board, 2), None, "ungroomed epic: no card");
+        let mut groomed = epic_with(1, BacklogStatus::Backlog);
+        groomed.groomed = true;
+        let board = board_marked(&[groomed, blocked_child], &Marks::default());
+        assert_eq!(
+            column_of_id(&board, 2),
+            Some("todo"),
+            "groomed epic: planned"
+        );
+    }
+
+    #[test]
+    fn a_block_waits_on_the_user_for_a_decision_a_lost_task_partial_work_or_a_cancelled_dependency()
+    {
+        let table = [
+            (BlockReason::Decision, true),
+            (BlockReason::TaskLost, true),
+            (BlockReason::Partial, true),
+            (BlockReason::DepCancelled, true),
+            (BlockReason::Depends, false),
+            (BlockReason::Event, false),
+            (BlockReason::Paused, false),
+            (BlockReason::DepPaused, false),
+        ];
+        for (reason, waits) in table {
+            assert_eq!(reason.waits_on_user(), waits, "{reason}");
+        }
+    }
+
+    #[test]
+    fn every_move_kind_says_whether_it_ends_grooming() {
+        let table = [
+            (MoveKind::Add, false),
+            (MoveKind::Start, false),
+            (MoveKind::EarlyStart, false),
+            (MoveKind::Relink, false),
+            (MoveKind::Respawn, false),
+            (MoveKind::Finish, true),
+            (MoveKind::MergeFinish, true),
+            (MoveKind::Block, false),
+            (MoveKind::Unblock, true),
+            (MoveKind::Cancel, true),
+            (MoveKind::Reopen, true),
+            (MoveKind::Unfinish, false),
+            (MoveKind::Unlink, false),
+            (MoveKind::Analyze, false),
+            (MoveKind::Analysis, false),
+            (MoveKind::Later, true),
+        ];
+        for (kind, ends) in table {
+            assert_eq!(kind.ends_grooming(), ends, "{kind:?}");
+        }
+    }
+
+    #[test]
+    fn item_stage_follows_the_status_and_the_groomed_mark() {
+        let mut groomed = item(1, "headwork", BacklogStatus::Backlog, None);
+        groomed.groomed = true;
+        let table = [
+            (
+                item(1, "headwork", BacklogStatus::Backlog, None),
+                Some("backlog"),
+            ),
+            (groomed.clone(), Some("todo")),
+            (item(1, "headwork", blocked(), None), Some("needs_you")),
+            (
+                item(
+                    1,
+                    "headwork",
+                    block_of(BlockReason::Event, ReturnTo::Backlog),
+                    None,
+                ),
+                Some("on_hold"),
+            ),
+            (item(1, "headwork", BacklogStatus::InProgress, None), None),
+            (item(1, "headwork", BacklogStatus::Done, None), None),
+            (item(1, "headwork", BacklogStatus::Cancelled, None), None),
+        ];
+        for (card_item, want) in table {
+            assert_eq!(item_stage(&card_item), want, "{:?}", card_item.draft.status);
+        }
+        groomed.draft.status = BacklogStatus::InProgress;
+        assert_eq!(
+            item_stage(&groomed),
+            None,
+            "the mark does not place an item in progress"
+        );
+    }
+
+    #[test]
+    fn a_groomed_backlog_item_is_to_do_and_an_ungroomed_one_is_no_card_and_opens_no_lane() {
+        let mut groomed = item(1, "headwork", BacklogStatus::Backlog, None);
+        groomed.groomed = true;
+        let plain = item(2, "headwork", BacklogStatus::Backlog, None);
+        let board = board_marked(&[groomed, plain], &Marks::default());
+        assert_eq!(column_ids(&board, "todo"), vec![1], "groomed");
+        assert_eq!(column_of_id(&board, 2), None, "not groomed: no card");
+        assert_eq!(label_of(&board, 1).as_deref(), Some("groomed"), "label");
+        let idea = item(3, "other", BacklogStatus::Backlog, None);
+        let board = board_marked(&[idea], &Marks::default());
+        assert!(board.lanes.is_empty(), "an idea opens no lane");
+        assert!(board.columns.iter().all(|column| column.cards.is_empty()));
+    }
+
+    #[test]
+    fn a_planned_child_is_to_do_whether_or_not_it_is_groomed_and_says_what_it_waits_for() {
+        let started = epic_with(9, BacklogStatus::InProgress);
+        let mut free = with_parent(item(1, "headwork", BacklogStatus::Backlog, None), 9);
+        free.groomed = true;
+        let mut after = with_parent(
+            item(
+                2,
+                "headwork",
+                block_of(BlockReason::Depends, ReturnTo::Backlog),
+                None,
+            ),
+            9,
+        );
+        after.deps = vec![1];
+        let board = board_marked(&[started, free, after], &Marks::default());
+        assert_eq!(column_ids(&board, "todo"), vec![1, 2], "both planned");
+        assert_eq!(label_of(&board, 1).as_deref(), Some("planned"), "free");
+        assert_eq!(
+            label_of(&board, 2).as_deref(),
+            Some("waits for #1"),
+            "after #1"
+        );
+    }
+
+    #[test]
+    fn to_do_lists_the_planned_children_before_the_groomed_items() {
+        let started = epic_with(9, BacklogStatus::InProgress);
+        let mut groomed = item(1, "headwork", BacklogStatus::Backlog, None);
+        groomed.groomed = true;
+        let planned = with_parent(item(2, "headwork", BacklogStatus::Backlog, None), 9);
+        let board = board_marked(&[started, groomed, planned], &Marks::default());
+        assert_eq!(stage(&board, "todo"), vec![2, 1], "planned first");
+    }
+
+    #[test]
+    fn in_progress_lists_working_then_queued_then_analyzing_with_their_labels() {
+        let analyzer = item(
+            1,
+            "headwork",
+            BacklogStatus::InProgress,
+            Some((101, TaskState::Working)),
+        );
+        let queued = item(
+            2,
+            "headwork",
+            BacklogStatus::InProgress,
+            Some((102, TaskState::Queued)),
+        );
+        let working = working_item(3);
+        let mut waiting = task(102, TaskStatus::Queued);
+        waiting.state = TaskState::Queued;
+        let marks = Marks {
+            analyzing: BTreeSet::from([1]),
+            ..Marks::default()
+        };
+        let board = board_with(
+            &[analyzer, queued, working],
+            &[
+                task(101, TaskStatus::Working),
+                waiting,
+                task(103, TaskStatus::Working),
+            ],
+            &marks,
+        );
+        assert_eq!(
+            stage(&board, "in_progress"),
+            vec![3, 2, 1],
+            "working, queued, analyzing"
+        );
+        assert_eq!(label_of(&board, 3).as_deref(), Some("working"));
+        assert_eq!(
+            label_of(&board, 2).as_deref(),
+            Some("queued, waits for a slot")
+        );
+        assert_eq!(label_of(&board, 1).as_deref(), Some("analyzing"));
+    }
+
+    #[test]
+    fn in_progress_lists_merged_then_open_pull_requests_then_working_queued_and_analyzing() {
+        let analyzer = item(
+            1,
+            "headwork",
+            BacklogStatus::InProgress,
+            Some((101, TaskState::Working)),
+        );
+        let queued = item(
+            2,
+            "headwork",
+            BacklogStatus::InProgress,
+            Some((102, TaskState::Queued)),
+        );
+        let mut waiting = task(102, TaskStatus::Queued);
+        waiting.state = TaskState::Queued;
+        let marks = Marks {
+            analyzing: BTreeSet::from([1]),
+            ..Marks::default()
+        };
+        let board = board_with(
+            &[
+                analyzer,
+                queued,
+                working_item(3),
+                working_item(4),
+                working_item(5),
+            ],
+            &[
+                task(101, TaskStatus::Working),
+                waiting,
+                task(103, TaskStatus::Working),
+                task(104, TaskStatus::InReview),
+                task(105, TaskStatus::Finished),
+            ],
+            &marks,
+        );
+        assert_eq!(
+            stage(&board, "in_progress"),
+            vec![5, 4, 3, 2, 1],
+            "merged, PR open, working, queued, analyzing"
+        );
+        assert_eq!(label_of(&board, 5).as_deref(), Some("merged, closing"));
+        assert_eq!(label_of(&board, 4).as_deref(), Some("PR open"));
+    }
+
+    #[test]
+    fn on_hold_lists_stalled_tasks_then_blocked_items_and_paused_ones_stand_apart() {
+        let paused = item(
+            1,
+            "headwork",
+            block_of(BlockReason::Paused, ReturnTo::Backlog),
+            None,
+        );
+        let event = item(
+            2,
+            "headwork",
+            block_of(BlockReason::Event, ReturnTo::Backlog),
+            None,
+        );
+        let parked = working_item(3);
+        let orphan = item(4, "headwork", BacklogStatus::InProgress, None);
+        let board = board_with(
+            &[paused, event, parked, orphan],
+            &[task(103, TaskStatus::Parked)],
+            &Marks::default(),
+        );
+        assert_eq!(stage(&board, "on_hold"), vec![3, 4, 2], "stalled, blocked");
+        assert_eq!(stage(&board, "paused"), vec![1], "paused");
+        assert_eq!(label_of(&board, 3).as_deref(), Some("parked"));
+        assert_eq!(label_of(&board, 4).as_deref(), Some("no task"));
+        assert_eq!(label_of(&board, 1).as_deref(), Some("paused"));
+    }
+
+    #[test]
+    fn a_lost_task_is_left_out_of_the_unlinked_ones_and_another_unlinked_task_stays() {
+        let items = [working_item(1)];
+        let marks = Marks {
+            lost_tasks: BTreeSet::from([8]),
+            ..Marks::default()
+        };
+        let board = board_with(
+            &items,
+            &[
+                task(101, TaskStatus::Working),
+                task(8, TaskStatus::Working),
+                task(9, TaskStatus::Working),
+            ],
+            &marks,
+        );
+        let ids: Vec<i64> = board.unlinked.iter().map(|task| task.id).collect();
+        assert_eq!(
+            ids,
+            vec![9],
+            "the lost task has its card, the other has none"
+        );
+    }
+
+    #[test]
+    fn needs_you_cards_come_first_and_held_ones_last_after_them() {
+        let plain = working_item(1);
+        let mut held = working_item(2);
+        held.draft.not_before = Some(date("2026-12-01"));
+        let asking = working_item(3);
+        let mut held_asking = working_item(4);
+        held_asking.draft.not_before = Some(date("2026-12-01"));
+        let board = board_with(
+            &[plain, held, asking, held_asking],
+            &[
+                task(101, TaskStatus::Working),
+                task(102, TaskStatus::Working),
+                task(103, TaskStatus::NeedsYou),
+                task(104, TaskStatus::NeedsYou),
+            ],
+            &Marks::default(),
+        );
+        assert_eq!(
+            stage(&board, "in_progress"),
+            vec![3, 4, 1, 2],
+            "asking, then plain, then held"
+        );
+    }
+
+    #[test]
+    fn a_task_with_an_open_ask_stays_in_its_real_column_among_the_five() {
+        let board = board_with(
+            &[working_item(1)],
+            &[task(101, TaskStatus::NeedsYou)],
+            &Marks::default(),
+        );
+        assert_eq!(
+            column_of_id(&board, 1),
+            Some("in_progress"),
+            "not in needs_you"
+        );
+        assert!(
+            column_ids(&board, "needs_you").is_empty(),
+            "the ask is a badge"
         );
     }
 }
