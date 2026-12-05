@@ -330,9 +330,9 @@ pub fn needs_you(card: &Card) -> bool {
 
 /// The column a card stands in.
 ///
-/// `backlog` (no column: the Backlog tab lists them) holds the open items not groomed yet; To Do the groomed ones and the planned children of a started epic;
-/// In progress the items under their analyzer, the queued tasks, the tasks at work and those whose pull request is open
-/// or merged and closing; Needs you the blocked items that wait on the user
+/// `backlog` (no column: the Backlog tab lists them) holds the open items not groomed yet; To Do the groomed ones and the
+/// planned children of a started epic; In progress the items under their analyzer, the queued tasks, the tasks at work
+/// and those whose pull request is open or merged and closing; Needs you the blocked items that wait on the user
 /// ([`BlockReason::waits_on_user`]); On hold the items blocked on an event or a dependency and the parked, interrupted and
 /// task-less items in progress; Paused the paused items and those behind a paused dependency. A task that asks the user stays in
 /// the column of its real stage, with its badge.
@@ -1021,7 +1021,7 @@ mod tests {
         let mut waiting = task(7, TaskStatus::Queued);
         waiting.waiting_for = Some("cpu".to_owned());
         let board = in_progress_board(TaskStatus::Queued, |card| *card = waiting.clone());
-        let label = board.columns[2].cards[0].stage_label.clone();
+        let label = board.columns[1].cards[0].stage_label.clone();
         assert_eq!(
             label.as_deref(),
             Some("queued, waits for slot cpu"),
@@ -1119,7 +1119,9 @@ mod tests {
             .map(|id| item(id, "headwork", BacklogStatus::Done, None))
             .collect();
         items.push(item(30, "headwork", BacklogStatus::Cancelled, None));
-        items.push(item(31, "headwork", BacklogStatus::Backlog, None));
+        let mut open = item(31, "headwork", BacklogStatus::Backlog, None);
+        open.groomed = true;
+        items.push(open);
         let board = build(
             &items,
             &[],
@@ -1138,12 +1140,11 @@ mod tests {
     #[test]
     fn held_items_sort_last_and_blocked_has_its_column() {
         let mut held = item(1, "headwork", BacklogStatus::Backlog, None);
+        held.groomed = true;
         held.draft.not_before = Some(date("2026-12-01"));
-        let items = [
-            held,
-            item(2, "headwork", BacklogStatus::Backlog, None),
-            item(3, "headwork", blocked(), None),
-        ];
+        let mut free = item(2, "headwork", BacklogStatus::Backlog, None);
+        free.groomed = true;
+        let items = [held, free, item(3, "headwork", blocked(), None)];
         let board = build(
             &items,
             &[],
@@ -1161,7 +1162,7 @@ mod tests {
         assert_eq!(ids, vec![2, 1], "held last");
         assert!(board.columns[0].cards[1].held, "held flag");
         assert_eq!(
-            board.columns[3].cards.len(),
+            board.columns[2].cards.len(),
             1,
             "a decision block is in Needs you"
         );
@@ -1169,10 +1170,11 @@ mod tests {
 
     #[test]
     fn lanes_are_projects_and_the_filter_narrows_them() {
-        let items = [
-            item(1, "me-sim", BacklogStatus::Backlog, None),
-            item(2, "headwork", BacklogStatus::Backlog, None),
-        ];
+        let mut first = item(1, "me-sim", BacklogStatus::Backlog, None);
+        first.groomed = true;
+        let mut second = item(2, "headwork", BacklogStatus::Backlog, None);
+        second.groomed = true;
+        let items = [first, second];
         let all = build(
             &items,
             &[],
@@ -1237,12 +1239,16 @@ mod tests {
 
     #[test]
     fn an_epic_is_a_lane_with_its_children_counted_and_their_tokens_summed() {
+        let mut groomed = item(5, "headwork", BacklogStatus::Backlog, None);
+        groomed.groomed = true;
+        let mut idle = child(2, "headwork", 1, BacklogStatus::Backlog, None);
+        idle.groomed = true;
         let items = [
             epic(1, "headwork"),
-            child(2, "headwork", 1, BacklogStatus::Backlog, None),
+            idle,
             child(3, "me-sim", 1, BacklogStatus::InProgress, Some(7)),
             child(4, "headwork", 1, BacklogStatus::Done, Some(8)),
-            item(5, "headwork", BacklogStatus::Backlog, None),
+            groomed,
         ];
         let spend = BTreeMap::from([(7, 300), (8, 1200), (9, 5)]);
         let board = build(
@@ -1335,10 +1341,9 @@ mod tests {
 
     #[test]
     fn a_project_filter_keeps_the_epic_of_a_child_it_shows() {
-        let items = [
-            epic(1, "headwork"),
-            child(3, "me-sim", 1, BacklogStatus::Backlog, None),
-        ];
+        let mut shown = child(3, "me-sim", 1, BacklogStatus::Backlog, None);
+        shown.groomed = true;
+        let items = [epic(1, "headwork"), shown];
         let options = Options {
             project: Some("me-sim".to_owned()),
             ..Options::default()
@@ -1364,6 +1369,7 @@ mod tests {
     #[test]
     fn a_card_carries_its_dependencies_with_their_status() {
         let mut waiting = item(1, "headwork", BacklogStatus::Backlog, None);
+        waiting.groomed = true;
         waiting.deps = vec![2, 3, 99];
         let items = [
             waiting,
@@ -1445,18 +1451,16 @@ mod tests {
     }
 
     #[test]
-    fn the_analyzed_mark_reaches_the_backlog_card_only_for_logged_analyses() {
+    fn the_analyzed_mark_reaches_the_card_only_for_logged_analyses() {
         let marks = Marks {
             analyzed: BTreeSet::from([1]),
             ..Marks::default()
         };
-        let board = board_marked(
-            &[
-                item(1, "demo", BacklogStatus::Backlog, None),
-                item(2, "demo", BacklogStatus::Backlog, None),
-            ],
-            &marks,
-        );
+        let mut first = item(1, "demo", BacklogStatus::Backlog, None);
+        first.groomed = true;
+        let mut second = item(2, "demo", BacklogStatus::Backlog, None);
+        second.groomed = true;
+        let board = board_marked(&[first, second], &marks);
         let flags: Vec<(i64, bool)> = board.columns[0]
             .cards
             .iter()
@@ -1470,13 +1474,13 @@ mod tests {
         let names: Vec<&str> = COLUMN_KEYS.iter().map(|key| stage_name(key)).collect();
         assert_eq!(
             names,
-            ["Backlog", "To Do", "In progress", "Needs you", "On hold"],
+            ["To Do", "In progress", "Needs you", "On hold", "Paused"],
             "names"
         );
     }
 
     #[test]
-    fn paused_items_and_their_waiting_dependants_stand_in_the_on_hold_column_with_since_dependents_and_the_paused_dep()
+    fn paused_items_and_their_waiting_dependants_stand_in_the_paused_column_with_since_dependents_and_the_paused_dep()
      {
         let paused = || {
             BacklogStatus::Blocked(Block {
@@ -1528,7 +1532,7 @@ mod tests {
                 .find(|column| column.key == key)
                 .unwrap()
         };
-        let paused_column = column("on_hold");
+        let paused_column = column("paused");
         assert_eq!(paused_column.status, ItemStatus::Blocked);
         let ids: Vec<i64> = paused_column
             .cards
@@ -1568,7 +1572,7 @@ mod tests {
         let keys: Vec<&str> = board.columns.iter().map(|column| column.key).collect();
         assert_eq!(
             keys,
-            ["backlog", "todo", "in_progress", "needs_you", "on_hold"]
+            ["todo", "in_progress", "needs_you", "on_hold", "paused"]
         );
     }
 
@@ -1620,7 +1624,7 @@ mod tests {
         let board = board_marked(&[ready, churn, lost, event], &marks);
         assert_eq!(column_ids(&board, "needs_you"), vec![1, 2, 3], "needs you");
         assert_eq!(column_ids(&board, "on_hold"), vec![4], "on hold");
-        let review = &board.columns[3].cards;
+        let review = &board.columns[2].cards;
         let flags: Vec<(i64, bool)> = review
             .iter()
             .map(|card| (card.item.id, card.analysis_ready))
@@ -1664,9 +1668,9 @@ mod tests {
             "a cancelled dependency blocks"
         );
         assert_eq!(
-            column_ids(&board, "backlog"),
-            vec![4],
-            "an epic not started"
+            column_of_id(&board, 4),
+            None,
+            "a child of an epic not started is an idea, no card"
         );
     }
 
@@ -1697,6 +1701,7 @@ mod tests {
                 for (index, (code, is_epic, parent, marked)) in codes.iter().enumerate() {
                     let id = i64::try_from(index).unwrap() + 1;
                     let mut made = item(id, "headwork", status_of(*code), None);
+                    made.groomed = true;
                     if *is_epic {
                         made.kind = ItemKind::Epic;
                     } else if let Some(epic) = items.iter().filter(|other| other.kind == ItemKind::Epic).nth(*parent) {
@@ -1749,8 +1754,8 @@ mod tests {
             "the epic is a card"
         );
         assert_eq!(
-            column_ids(&board, "backlog"),
-            vec![1],
+            column_of_id(&board, 1),
+            None,
             "its child is no Planned card yet"
         );
         let reviewed = epic_with(9, blocked());
@@ -1816,7 +1821,10 @@ mod tests {
                 ),
                 "needs_you",
             ),
-            (item(6, "headwork", BacklogStatus::Backlog, None), "backlog"),
+            (
+                item(6, "headwork", BacklogStatus::InProgress, None),
+                "in_progress",
+            ),
         ];
         for (card_item, key) in table {
             let id = card_item.id;
@@ -1828,6 +1836,13 @@ mod tests {
             let board = board_marked(&[started.clone(), card_item], &marks);
             assert_eq!(column_of_id(&board, id), Some(key), "item {id}");
         }
+        let idea = item(7, "headwork", BacklogStatus::Backlog, None);
+        let board = board_marked(&[started, idea], &Marks::default());
+        assert_eq!(
+            column_of_id(&board, 7),
+            None,
+            "an ungroomed idea is no card"
+        );
     }
 
     #[test]
@@ -1917,8 +1932,8 @@ mod tests {
             (BlockReason::DepCancelled, "needs_you"),
             (BlockReason::Depends, "on_hold"),
             (BlockReason::Event, "on_hold"),
-            (BlockReason::Paused, "on_hold"),
-            (BlockReason::DepPaused, "on_hold"),
+            (BlockReason::Paused, "paused"),
+            (BlockReason::DepPaused, "paused"),
         ];
         for (reason, key) in table {
             let blocked_item = item(1, "headwork", block_of(reason, ReturnTo::Backlog), None);
@@ -2011,15 +2026,18 @@ mod tests {
     }
 
     #[test]
-    fn a_groomed_backlog_item_is_to_do_and_an_ungroomed_one_stays_in_the_backlog() {
+    fn a_groomed_backlog_item_is_to_do_and_an_ungroomed_one_is_no_card_and_opens_no_lane() {
         let mut groomed = item(1, "headwork", BacklogStatus::Backlog, None);
         groomed.groomed = true;
         let plain = item(2, "headwork", BacklogStatus::Backlog, None);
         let board = board_marked(&[groomed, plain], &Marks::default());
         assert_eq!(column_ids(&board, "todo"), vec![1], "groomed");
-        assert_eq!(column_ids(&board, "backlog"), vec![2], "not groomed");
+        assert_eq!(column_of_id(&board, 2), None, "not groomed: no card");
         assert_eq!(label_of(&board, 1).as_deref(), Some("groomed"), "label");
-        assert_eq!(label_of(&board, 2), None, "no label in the backlog");
+        let idea = item(3, "other", BacklogStatus::Backlog, None);
+        let board = board_marked(&[idea], &Marks::default());
+        assert!(board.lanes.is_empty(), "an idea opens no lane");
+        assert!(board.columns.iter().all(|column| column.cards.is_empty()));
     }
 
     #[test]
@@ -2147,7 +2165,7 @@ mod tests {
     }
 
     #[test]
-    fn on_hold_lists_stalled_tasks_then_blocked_items_then_paused_ones() {
+    fn on_hold_lists_stalled_tasks_then_blocked_items_and_paused_ones_stand_apart() {
         let paused = item(
             1,
             "headwork",
@@ -2167,14 +2185,35 @@ mod tests {
             &[task(103, TaskStatus::Parked)],
             &Marks::default(),
         );
-        assert_eq!(
-            stage(&board, "on_hold"),
-            vec![3, 4, 2, 1],
-            "stalled, blocked, paused"
-        );
+        assert_eq!(stage(&board, "on_hold"), vec![3, 4, 2], "stalled, blocked");
+        assert_eq!(stage(&board, "paused"), vec![1], "paused");
         assert_eq!(label_of(&board, 3).as_deref(), Some("parked"));
         assert_eq!(label_of(&board, 4).as_deref(), Some("no task"));
         assert_eq!(label_of(&board, 1).as_deref(), Some("paused"));
+    }
+
+    #[test]
+    fn a_lost_task_is_left_out_of_the_unlinked_ones_and_another_unlinked_task_stays() {
+        let items = [working_item(1)];
+        let marks = Marks {
+            lost_tasks: BTreeSet::from([8]),
+            ..Marks::default()
+        };
+        let board = board_with(
+            &items,
+            &[
+                task(101, TaskStatus::Working),
+                task(8, TaskStatus::Working),
+                task(9, TaskStatus::Working),
+            ],
+            &marks,
+        );
+        let ids: Vec<i64> = board.unlinked.iter().map(|task| task.id).collect();
+        assert_eq!(
+            ids,
+            vec![9],
+            "the lost task has its card, the other has none"
+        );
     }
 
     #[test]

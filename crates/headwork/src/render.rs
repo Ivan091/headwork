@@ -241,7 +241,7 @@ pub(crate) fn stage_names(kanban: &Kanban) -> BTreeMap<i64, &'static str> {
     names
 }
 
-/// The eight stages as text: each name with its count, then its items (id, text, task) and the tasks no item links.
+/// The five stages as text: each name with its count, then its items (id, text, task) and the tasks no item links.
 #[must_use]
 pub(crate) fn items(kanban: &Kanban) -> String {
     let mut text = String::new();
@@ -1577,7 +1577,7 @@ mod tests {
             .collect();
         assert_eq!(
             names,
-            ["Backlog", "To Do", "In progress", "Needs you", "On hold"],
+            ["To Do", "In progress", "Needs you", "On hold", "Paused"],
             "{text}"
         );
     }
