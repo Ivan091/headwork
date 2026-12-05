@@ -227,7 +227,7 @@ impl BacklogActor {
 text_enum!(
     /// Who moves an item (`docs/backlog.md`, section 10).
     BacklogActor, "backlog actor" {
-        /// The user at the CLI, with no `HEADWORK_ROLE`.
+        /// The user at the CLI, with no `HEADWORK_SESSION`.
         User => "user",
         /// The orchestrator, through its tools or the CLI it runs.
         Orchestrator => "orchestrator",

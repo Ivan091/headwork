@@ -15,11 +15,12 @@ use anyhow::{Context, Result};
 use headwork_adapters::gate::{self, Attempt, ClassView, Held, Slots};
 use headwork_core::config::GatesConfig;
 use headwork_core::gate::{ClassLine, GateClass, Owner, gates_line, held_for, short_command};
-use headwork_core::{Actor, Config, Role};
+use headwork_core::{Actor, Config};
 use headwork_store::{Store, TaskId};
 use serde::Serialize;
 
 use crate::home::Home;
+use crate::ops::identity::Identity;
 
 /// How often a waiting gate says again what it waits for.
 pub const REPORT_EVERY: Duration = Duration::from_secs(30);
@@ -134,10 +135,17 @@ pub fn run(home: &Home, class: GateClass, argv: &[OsString], err: &mut impl Writ
     let task_id = std::env::var(headwork_adapters::runtime::ENV_TASK)
         .ok()
         .and_then(|id| id.trim().parse::<i64>().ok());
+    let identity = Identity::at(home);
+    if identity.is_unreadable() {
+        writeln!(
+            err,
+            "headwork: the store could not be read, so gate events are recorded with the actor worker"
+        )?;
+    }
     let events = Events {
         home,
         task: task_id.map(TaskId),
-        actor: actor_from_env(),
+        actor: identity.actor(),
         class,
         command: &text,
     };
@@ -327,17 +335,6 @@ pub(crate) fn local_now() -> String {
         let utc = headwork_core::update::format_utc(gate::epoch_now().saturating_mul(1000));
         utc.trim_end_matches('Z').replace('T', " ")
     })
-}
-
-fn actor_from_env() -> Actor {
-    match std::env::var(headwork_adapters::runtime::ENV_ROLE)
-        .ok()
-        .and_then(|role| role.parse::<Role>().ok())
-    {
-        Some(Role::Orchestrator) => Actor::Orchestrator,
-        Some(Role::Worker) => Actor::Worker,
-        None => Actor::User,
-    }
 }
 
 /// The store, only when `state.db` already exists: a gate never creates it.

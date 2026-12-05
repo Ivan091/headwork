@@ -2,8 +2,8 @@
 //!
 //! Claude Code runs the hooks from the plugin's `hooks.json`, with the event's real input; nothing else needs to. A hook
 //! run by hand could forge that input, for example an answered `AskUserQuestion` that records a grill pick the user never
-//! made (`docs/backlog.md`, section 15, "The grill"). It reads parsed commands only, and its mode is `Log` (it logs, never
-//! blocks) in `RuleId::mode`, like every other rule (the user's decision of 2026-12-04).
+//! made (`docs/backlog.md`, section 15, "The grill"). It reads parsed commands only, and its mode in `RuleId::mode` is
+//! `Enforce` since backlog #458 (the user's decision of 2026-12-04, replacing that day's earlier choice of `Log`).
 //!
 //! The guards stop mistakes, not an adversary running as the same OS user: such a worker could also write `state.db`
 //! directly or hide the call from any command-string parser. What a forged pick does is undone by hand: a Drop is

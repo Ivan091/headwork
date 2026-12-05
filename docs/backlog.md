@@ -297,7 +297,8 @@ skips the guard (section 3). A move is written by one store call, `Store::move_b
 | `done` | Finished |
 | `cancelled` | Not wanted any more; kept in the store, never exported (it replaces `dropped`) |
 
-Actors: the user (the CLI with no `HEADWORK_ROLE`), the orchestrator (its tools, or the CLI under `HEADWORK_ROLE=orchestrator`),
+Actors: the user (the CLI with no `HEADWORK_SESSION`), the orchestrator (its tools, or the CLI in its session: the role is
+the store's row of the session `HEADWORK_SESSION` names, never `HEADWORK_ROLE`; an unknown session acts as a worker),
 an explorer (an epic explorer's `plan_*` tools, section 12: its epic's children, and its epic itself only for `plan_finish`;
 an exploration adding its picks with `backlog_add` adds plain items), a worker (its own linked item only; an item's
 analyzer also blocks its item for review with `analysis_finish`, section 15) and headwork (close, tick, hooks).
@@ -896,8 +897,8 @@ the pick's move):
 
 The guard rule `worker-hook-cli` (`core/src/guard/hook_cli.rs`) refuses a parsed `headwork hook ...` (help and version
 aside) in a worker's or explorer's shell: hooks run from the plugin's `hooks.json`, so a hook run by hand could only forge
-an answer. It is shadow unless listed in `[hooks] enforce_rules`, like every other rule (the user's decision of
-2026-12-04). The guards stop mistakes, not an adversary running as the same OS user: such a worker could also write
+an answer. It is enforced since backlog #458 (the user's decision of 2026-12-04, replacing that day's earlier choice to
+keep it shadow). The guards stop mistakes, not an adversary running as the same OS user: such a worker could also write
 `state.db` directly or hide the call from any command-string parser, and a forged Drop is undone with `backlog reopen`.
 
 `plan_finish` is refused for an analyzer while its item is under analysis ("an analyzer never finishes the plan: the user

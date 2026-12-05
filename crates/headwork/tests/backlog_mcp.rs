@@ -11,7 +11,8 @@ use std::process::Command;
 
 use headwork::home::Home;
 use headwork::ops::Env;
-use headwork::ops::mcp::{Identity, Server};
+use headwork::ops::identity::Identity;
+use headwork::ops::mcp::Server;
 use headwork_adapters::git::FakeGit;
 use headwork_adapters::host::fake::FakeHost;
 use headwork_core::TaskState;
@@ -80,10 +81,7 @@ impl World {
             exe: Path::new("S:/bin/headwork.exe"),
             actor: Actor::User,
         };
-        let identity = Identity {
-            session: Some("root-session".to_owned()),
-            role: Some(Role::Orchestrator),
-        };
+        let identity = Identity::recorded("root-session", Role::Orchestrator);
         let message = json!({
             "jsonrpc": "2.0", "id": 7, "method": "tools/call",
             "params": { "name": name, "arguments": arguments },
@@ -416,10 +414,7 @@ impl World {
             exe: Path::new("S:/bin/headwork.exe"),
             actor: Actor::Worker,
         };
-        let identity = Identity {
-            session: Some(session),
-            role: Some(Role::Worker),
-        };
+        let identity = Identity::recorded(session, Role::Worker);
         let message = json!({
             "jsonrpc": "2.0", "id": 7, "method": "tools/call",
             "params": { "name": name, "arguments": arguments },
@@ -836,10 +831,7 @@ fn item_show_reads_any_item_and_is_listed_for_the_orchestrator() {
         exe: Path::new("S:/bin/headwork.exe"),
         actor: Actor::User,
     };
-    let identity = Identity {
-        session: Some("root-session".to_owned()),
-        role: Some(Role::Orchestrator),
-    };
+    let identity = Identity::recorded("root-session", Role::Orchestrator);
     let reply = Server::new(&mut w.store, env, &w.prs, identity)
         .handle(&message)
         .unwrap();
@@ -861,10 +853,7 @@ fn tool_names(w: &mut World, role: Role) -> Vec<String> {
         exe: Path::new("S:/bin/headwork.exe"),
         actor: Actor::User,
     };
-    let identity = Identity {
-        session: Some("root-session".to_owned()),
-        role: Some(role),
-    };
+    let identity = Identity::recorded("root-session", role);
     let reply = Server::new(&mut w.store, env, &w.prs, identity)
         .handle(&message)
         .unwrap();

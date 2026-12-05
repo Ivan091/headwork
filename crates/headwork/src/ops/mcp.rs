@@ -1,9 +1,10 @@
 //! The MCP server (design section 3.3): JSON-RPC over stdio, newline-delimited, offering the orchestrator's or a worker's tools
-//! by the identity the launcher put in the environment.
+//! by the identity the store records for the session the launcher named.
 //!
-//! The role is read once and checked again on every call. A session without an identity is unmanaged: it sees no
-//! tools and every call is refused. A worker's tools also need the session row of a task, so a forged role alone gets
-//! nothing.
+//! The role is read once and checked again on every call. It comes from the store's row of the session that
+//! `HEADWORK_SESSION` names, never from `HEADWORK_ROLE` ([`Identity::resolve`]), so `HEADWORK_ROLE=orchestrator headwork mcp`
+//! in a worker's shell still gets the worker's tools. A session without an identity is unmanaged: it sees no tools and
+//! every call is refused. A worker's tools also need the session row of a task.
 
 use std::io::{BufRead, Write};
 
@@ -15,8 +16,8 @@ use headwork_core::config::ParkPolicy;
 use headwork_core::gate::GateClass;
 use headwork_core::lifecycle::Trigger;
 use headwork_core::{
-    Actor, CloseMode, Effort, MachineMode, MergeMode, Model, PermissionMode, ProjectName,
-    RecapKind, Role, Slug, TaskRequest, TaskShape, TaskState, Words, user_go,
+    CloseMode, Effort, MachineMode, MergeMode, Model, PermissionMode, ProjectName, RecapKind, Role,
+    Slug, TaskRequest, TaskShape, TaskState, Words, user_go,
 };
 use headwork_store::{Board, NewPr, NewRecap, Store, StoreError, Task, TaskId};
 use serde_json::{Value, json};
@@ -24,6 +25,7 @@ use serde_json::{Value, json};
 use super::close::{
     OwnExit, begin_own_close, close, close_dropped_part, close_forced, end_closing,
 };
+use super::identity::Identity;
 use super::jobs::{self, Registration};
 use super::review_loop;
 use super::rules;
@@ -35,41 +37,6 @@ pub const PROTOCOL_VERSION: &str = "2025-06-18";
 
 /// The statuses a `report` may carry.
 pub const STATUSES: [&str; 4] = ["progress", "review", "blocked", "done"];
-
-/// Who is calling: the environment the launcher set.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct Identity {
-    /// The Claude session id.
-    pub session: Option<String>,
-    /// The role it claims.
-    pub role: Option<Role>,
-}
-
-impl Identity {
-    /// Reads `HEADWORK_SESSION` and `HEADWORK_ROLE`; a missing or unknown role leaves the session unmanaged.
-    #[must_use]
-    pub fn from_env() -> Self {
-        let session = std::env::var(headwork_adapters::runtime::ENV_SESSION).ok();
-        let role = std::env::var(headwork_adapters::runtime::ENV_ROLE)
-            .ok()
-            .and_then(|role| role.parse().ok());
-        Self { session, role }
-    }
-
-    /// Who acts for this identity in the event log: the orchestrator, a worker, or else the user.
-    #[must_use]
-    pub const fn actor(&self) -> Actor {
-        match self.role {
-            Some(Role::Orchestrator) => Actor::Orchestrator,
-            Some(Role::Worker) => Actor::Worker,
-            None => Actor::User,
-        }
-    }
-
-    fn managed(&self) -> Option<(&str, Role)> {
-        self.session.as_deref().zip(self.role)
-    }
-}
 
 struct ToolDef {
     name: &'static str,
@@ -1446,7 +1413,7 @@ impl<'a> Server<'a> {
             self.store,
             &self.env,
             task.id,
-            self.identity.session.as_deref(),
+            self.identity.session(),
             OwnExit::Here,
         )?;
         if !report.left_to_launcher() {

@@ -21,12 +21,13 @@ use headwork::ops::doctor::{Doctor, SystemProbe, doctor};
 use headwork::ops::effort;
 use headwork::ops::graph::{GraphQuery, Which};
 use headwork::ops::hook::{Git, HookEnv, HookEvent, parse_input, run_hook, scope_for};
+use headwork::ops::identity::Identity;
 use headwork::ops::import::{Sources, config_section, import, missing_projects};
 use headwork::ops::install::{Stamp, install};
 use headwork::ops::launch::{
     OrchestratorOrigin, OrchestratorStart, StartMode, exited, launch_orchestrator,
 };
-use headwork::ops::mcp::{Identity, Server, serve_lines};
+use headwork::ops::mcp::{Server, serve_lines};
 use headwork::ops::park::{ParkOptions, park};
 use headwork::ops::prs::refresh_dependencies;
 use headwork::ops::reap::{ReapOptions, reap as reap_processes};
@@ -2064,7 +2065,7 @@ fn night_command(
 ) -> Result<ExitCode> {
     use headwork::ops::night;
     let status = match mode.and_then(headwork_core::night::NightSwitch::parse) {
-        Some(mode) => night::set(store, ctx.config, Identity::from_env().actor(), mode)?,
+        Some(mode) => night::set(store, ctx.config, Identity::resolve(store)?.actor(), mode)?,
         None => night::status(store, ctx.config)?,
     };
     if json {
@@ -2500,11 +2501,11 @@ fn backlog_command(
                 action: OutputAction::List { .. }
             }
     ) {
-        let identity = Identity::from_env();
-        if identity.session.is_some() && identity.role.is_none() {
+        let identity = Identity::resolve(store)?;
+        if identity.is_unknown() {
             bail!(
-                "this session is managed by headwork (HEADWORK_SESSION is set) but HEADWORK_ROLE is missing or unknown, so \
-                 who acts cannot be told: the backlog is changed only by a known role; `headwork backlog list` still works"
+                "HEADWORK_SESSION names a session headwork does not know, so who acts cannot be told: the backlog is \
+                 changed only by a known session or the user; `headwork backlog list` still works"
             );
         }
     }
@@ -2560,7 +2561,7 @@ fn backlog_command(
             backlog_refine_command(store, ctx, apply, json, out)?;
         }
         BacklogAction::Retry { id, json } => {
-            let actor = Identity::from_env().actor();
+            let actor = Identity::resolve(store)?.actor();
             let retried = ctx.with_actor(actor, |env| {
                 headwork::ops::resume_backlog::retry(store, env, &Gh::default(), id)
             })?;
@@ -2571,7 +2572,7 @@ fn backlog_command(
             }
         }
         BacklogAction::Analyze { ids, note, json } => {
-            let actor = Identity::from_env().actor();
+            let actor = Identity::resolve(store)?.actor();
             let results = ctx.with_actor(actor, |env| {
                 list::analyze(store, env, &Gh::default(), &ids, note.as_deref())
             })?;
@@ -2618,7 +2619,7 @@ fn backlog_output_command(
             }
         }
         OutputAction::Backfill { apply, json } => {
-            let actor = Identity::from_env().actor();
+            let actor = Identity::resolve(store)?.actor();
             let report = ctx.with_actor(actor, |env| outputs::backfill(store, env, apply))?;
             if json {
                 json_out(out, &report)?;
@@ -2650,7 +2651,7 @@ fn backlog_output_command(
                 .map(serde_json::from_str)
                 .transpose()
                 .context("`--meta` is not JSON")?;
-            let actor = Identity::from_env().actor();
+            let actor = Identity::resolve(store)?.actor();
             let added = ctx.with_actor(actor, |env| {
                 outputs::add(
                     store,
@@ -2693,7 +2694,7 @@ fn backlog_refine_command(
     json: bool,
     out: &mut impl Write,
 ) -> Result<()> {
-    let actor = Identity::from_env().actor();
+    let actor = Identity::resolve(store)?.actor();
     let refined = ctx.with_actor(actor, |env| {
         headwork::ops::refine::run(store, env, &Gh::default(), apply)
     })?;
@@ -2737,7 +2738,7 @@ fn backlog_change_command(
     out: &mut impl Write,
 ) -> Result<()> {
     use headwork::ops::backlog::{self as list, AddRequest};
-    let actor = Identity::from_env().actor();
+    let actor = Identity::resolve(store)?.actor();
     let act = |act: &mut dyn FnMut(&Env<'_>) -> Result<list::Change>| ctx.with_actor(actor, act);
     let (done, json) = match action {
         BacklogAction::Add {
@@ -2879,7 +2880,7 @@ fn backlog_order_command(
     out: &mut impl Write,
 ) -> Result<()> {
     use headwork::ops::backlog as list;
-    let actor = Identity::from_env().actor();
+    let actor = Identity::resolve(store)?.actor();
     let act = |act: &mut dyn FnMut(&Env<'_>) -> Result<list::Change>| ctx.with_actor(actor, act);
     let (done, json) = match action {
         BacklogAction::Depend { id, on, json } => {
@@ -2994,9 +2995,9 @@ fn close_command(
     let task = store
         .find_task(name)?
         .with_context(|| format!("no task named `{name}`"))?;
-    let identity = Identity::from_env();
+    let identity = Identity::resolve(store)?;
     let actor = identity.actor();
-    let own_task = match identity.session.as_deref() {
+    let own_task = match identity.session() {
         Some(own) => store.session_of(task.id)?.is_some_and(|s| s.id == own),
         None => false,
     };
@@ -3004,15 +3005,9 @@ fn close_command(
         let report = if force {
             close_forced(store, env, &Gh::default(), task.id)?
         } else if actor == Actor::Worker && own_task {
-            close_own(
-                store,
-                env,
-                &Gh::default(),
-                task.id,
-                identity.session.as_deref(),
-            )?
+            close_own(store, env, &Gh::default(), task.id, identity.session())?
         } else {
-            close(store, env, task.id, identity.session.as_deref())?
+            close(store, env, task.id, identity.session())?
         };
         if !report.left_to_launcher() {
             pump(store, env, &Gh::default())?;
@@ -3055,7 +3050,7 @@ fn answer_command(
     json: bool,
     out: &mut impl Write,
 ) -> Result<ExitCode> {
-    let actor = Identity::from_env().actor();
+    let actor = Identity::resolve(store)?.actor();
     let report = ctx.with_actor(actor, |env| {
         let report = answer(store, env, ask, choice)?;
         pump(store, env, &Gh::default())?;
@@ -3085,7 +3080,7 @@ fn reopen_command(
     json: bool,
     out: &mut impl Write,
 ) -> Result<ExitCode> {
-    let actor = Identity::from_env().actor();
+    let actor = Identity::resolve(store)?.actor();
     let reopened = ctx.with_actor(actor, |env| {
         headwork::ops::review_reopen::reopen(store, env, findings, note)
     })?;
@@ -3228,7 +3223,7 @@ fn mcp_command() -> Result<ExitCode> {
         .context("recording the configured projects")?;
     let exe = std::env::current_exe().context("finding the headwork program")?;
     let git = Gh::default();
-    let identity = Identity::from_env();
+    let identity = Identity::resolve(&store)?;
     serve_lines(io::stdin().lock(), io::stdout().lock(), |message| {
         if let Ok(fresh) = home.load_config()
             && fresh != config
@@ -3356,7 +3351,7 @@ fn install_command(dir: &str, json: bool, out: &mut impl Write) -> Result<ExitCo
         &home
             .expand(dir)
             .join(headwork::ops::install::program_name()),
-        Identity::from_env().actor(),
+        Identity::at(&home).actor(),
     );
     let (sessions, backup) = if home.root().join("state.db").exists() {
         let store = home.open_store()?;
@@ -3715,10 +3710,9 @@ fn flow_check_command(name: Option<&str>, json: bool, out: &mut impl Write) -> R
 }
 
 fn config_command(action: ConfigAction, out: &mut impl Write) -> Result<ExitCode> {
-    use headwork::ops::config_sync::{self as sync, AdoptOptions, Logging, SyncOptions};
+    use headwork::ops::config_sync::{self as sync, AdoptOptions};
     let home = Home::locate()?;
     let platform = Platform::current();
-    let actor = Identity::from_env().actor();
     let exit = |ok: bool| {
         if ok {
             ExitCode::SUCCESS
@@ -3740,57 +3734,14 @@ fn config_command(action: ConfigAction, out: &mut impl Write) -> Result<ExitCode
             no_pull,
             dry_run,
             json,
-        } => {
-            let exe = std::env::current_exe().context("finding the headwork program")?;
-            let store = home.open_store()?;
-            let options = SyncOptions {
-                pull: !no_pull,
-                dry_run,
-            };
-            let log = Logging {
-                store: Some(&store),
-                actor,
-            };
-            let report = sync::sync(&home, &exe, options, platform, log)?;
-            if report.ok && !dry_run {
-                drop(headwork::ops::migrate::announce(
-                    &home,
-                    &home.load_config()?,
-                ));
-            }
-            if json {
-                json_out(out, &report)?;
-            } else {
-                out.write_all(report.to_string().as_bytes())?;
-            }
-            Ok(exit(report.ok))
-        }
+        } => config_sync_command(&home, platform, !no_pull, dry_run, json, out),
         ConfigAction::Show {
             origin,
             defaults,
             json,
         } => config_show(&home, (origin, defaults, json), out),
         ConfigAction::Reference => reference_command(out),
-        ConfigAction::Rollback { json } => {
-            require_synced(&home)?;
-            let store = home.open_store()?;
-            let log = Logging {
-                store: Some(&store),
-                actor,
-            };
-            let report = sync::rollback(&home, log)?;
-            if json {
-                json_out(out, &report)?;
-            } else {
-                writeln!(
-                    out,
-                    "restored config.toml.prev as {}; the replaced file is {}",
-                    report.restored.display(),
-                    report.kept_as.display()
-                )?;
-            }
-            Ok(ExitCode::SUCCESS)
-        }
+        ConfigAction::Rollback { json } => config_rollback_command(&home, json, out),
         ConfigAction::Adopt {
             machine,
             repo,
@@ -3815,6 +3766,62 @@ fn config_command(action: ConfigAction, out: &mut impl Write) -> Result<ExitCode
             Ok(ExitCode::SUCCESS)
         }
     }
+}
+
+fn config_sync_command(
+    home: &Home,
+    platform: Platform,
+    pull: bool,
+    dry_run: bool,
+    json: bool,
+    out: &mut impl Write,
+) -> Result<ExitCode> {
+    use headwork::ops::config_sync::{self as sync, Logging, SyncOptions};
+    let exe = std::env::current_exe().context("finding the headwork program")?;
+    let store = home.open_store()?;
+    let actor = Identity::resolve(&store)?.actor();
+    let options = SyncOptions { pull, dry_run };
+    let log = Logging {
+        store: Some(&store),
+        actor,
+    };
+    let report = sync::sync(home, &exe, options, platform, log)?;
+    if report.ok && !dry_run {
+        drop(headwork::ops::migrate::announce(home, &home.load_config()?));
+    }
+    if json {
+        json_out(out, &report)?;
+    } else {
+        out.write_all(report.to_string().as_bytes())?;
+    }
+    Ok(if report.ok {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    })
+}
+
+fn config_rollback_command(home: &Home, json: bool, out: &mut impl Write) -> Result<ExitCode> {
+    use headwork::ops::config_sync::{self as sync, Logging};
+    require_synced(home)?;
+    let store = home.open_store()?;
+    let actor = Identity::resolve(&store)?.actor();
+    let log = Logging {
+        store: Some(&store),
+        actor,
+    };
+    let report = sync::rollback(home, log)?;
+    if json {
+        json_out(out, &report)?;
+    } else {
+        writeln!(
+            out,
+            "restored config.toml.prev as {}; the replaced file is {}",
+            report.restored.display(),
+            report.kept_as.display()
+        )?;
+    }
+    Ok(ExitCode::SUCCESS)
 }
 
 fn reference_command(out: &mut impl Write) -> Result<ExitCode> {
@@ -3966,7 +3973,7 @@ fn clean_command(
     json: bool,
     out: &mut impl Write,
 ) -> Result<ExitCode> {
-    let actor = Identity::from_env().actor();
+    let actor = Identity::resolve(store)?.actor();
     let report = ctx.with_actor(actor, |env| clean(store, env, options))?;
     if json {
         json_out(out, &report)?;
@@ -3987,7 +3994,7 @@ fn reap_command(
     json: bool,
     out: &mut impl Write,
 ) -> Result<ExitCode> {
-    let actor = Identity::from_env().actor();
+    let actor = Identity::resolve(store)?.actor();
     let report = ctx.with_actor(actor, |env| reap_processes(store, env, options))?;
     if json {
         json_out(out, &report)?;
@@ -4094,11 +4101,12 @@ impl Notes {
         let home = Home::locate()?;
         let config = home.load_config()?;
         let store = home.open_store()?;
+        let actor = Identity::resolve(&store)?.actor();
         Ok(Self {
             home,
             config,
             store,
-            actor: Identity::from_env().actor(),
+            actor,
         })
     }
 }

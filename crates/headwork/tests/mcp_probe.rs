@@ -10,6 +10,28 @@ use std::process::Command;
 use std::time::Duration;
 
 use headwork::ops::mcp_probe::{probe, probe_with, reachable_line};
+use headwork_core::{Actor, Role};
+use headwork_store::{NewSession, Store};
+
+/// Records a session of `role` in the store at `home`, as the launcher does before `claude` starts: the MCP server takes
+/// the role from this row, never from `HEADWORK_ROLE`.
+fn record_session(home: &Path, id: &str, role: Role) {
+    let mut store = Store::open(&home.join("state.db")).unwrap();
+    store
+        .record_session(
+            &NewSession {
+                id: id.to_owned(),
+                task_id: None,
+                role,
+                rc_name: id.to_owned(),
+                host: "fake".to_owned(),
+                host_workspace: None,
+                host_surface: None,
+            },
+            Actor::User,
+        )
+        .unwrap();
+}
 
 #[test]
 fn a_missing_command_fails_fast_with_an_error() {
@@ -45,6 +67,7 @@ fn the_built_binary_lists_its_tools() {
         std::fs::read(fixture).unwrap(),
     )
     .unwrap();
+    record_session(home.path(), "probe-test", Role::Worker);
     let mut command = Command::new(env!("CARGO_BIN_EXE_headwork"));
     command
         .arg("mcp")

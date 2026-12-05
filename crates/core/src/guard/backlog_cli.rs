@@ -1,15 +1,15 @@
 //! The `worker-backlog-cli` rule: a worker or an explorer changes no backlog item through the CLI.
 //!
-//! The CLI takes its backlog actor from `HEADWORK_ROLE`, which a worker could leave out; this rule backs that trust by
-//! refusing every `headwork backlog` subcommand but `list` in a worker's session (fail closed: an unknown subcommand is
-//! refused too). Listing stays allowed, and an explorer adds its picked items through its `backlog_add` tool. The CLI
-//! itself also refuses a writing command in a session that sets `HEADWORK_SESSION` without a known `HEADWORK_ROLE`.
+//! The CLI takes its backlog actor from the store's row of the session `HEADWORK_SESSION` names, so a worker's CLI acts
+//! as that worker; this rule also refuses every `headwork backlog` subcommand but `list` in a worker's session (fail
+//! closed: an unknown subcommand is refused too). Listing stays allowed, and an explorer adds its picked items through
+//! its `backlog_add` tool. The CLI itself refuses a writing command in a session that names a session the store does
+//! not know.
 //!
-//! Gaps that remain: a forged `HEADWORK_ROLE=orchestrator headwork backlog done 3` passes the CLI's check as the
-//! orchestrator, and a command that removes both variables (`env -u HEADWORK_SESSION -u HEADWORK_ROLE headwork backlog
-//! done 3`) passes the CLI as the user; both are caught only by this rule, whose mode in `RuleId::mode` is `Log` (it logs,
-//! never blocks); and `xargs headwork backlog ...` is not read as a headwork
-//! command, since the shell reader does not unwrap `xargs`.
+//! A command that removes or changes `HEADWORK_SESSION` (`env -u HEADWORK_SESSION headwork backlog done 3`) would pass
+//! the CLI as the user or as another session; the enforced `worker-admin` rule refuses that line
+//! (`IDENTITY_VARIABLES`). This rule's own mode in `RuleId::mode` is `Log`. `xargs headwork backlog ...` is not read as a
+//! headwork command, since the shell reader does not unwrap `xargs`.
 
 use super::shell::SimpleCommand;
 use super::{Decision, RuleId};

@@ -681,7 +681,12 @@ text_enum!(
         WorkerHookCli => "worker-hook-cli",
         /// A worker or an explorer reads a dashboard token file or sends a write to the dashboard's loopback API.
         WorkerDashWrite => "worker-dash-write",
-        /// A worker runs an orchestrator command of the headwork CLI (spawn, queue, park, close of another task...).
+        /// A worker runs an orchestrator command of the headwork CLI (spawn, queue, park, close of another task...) or the
+        /// MCP server (`headwork mcp`), directly or behind a launcher (`cmd /c`, `powershell -Command`, `Start-Process`,
+        /// `iex`, `bash -c`) or a wrapper (`nice`, `timeout`, ...); changes `HEADWORK_HOME` for headwork (open to a line
+        /// of `headwork dash` alone); writes `HEADWORK_SESSION` or `HEADWORK_ROLE` anywhere on the line, whatever the
+        /// program, or removes one; names any of the three on a PowerShell line, a read too; hides a headwork command in a
+        /// shell fed from stdin; nests launchers too deep to read; or runs `powershell -EncodedCommand`.
         WorkerAdmin => "worker-admin" | "child-admin",
         /// A worker runs a git write (commit, push, reset...) against a folder outside its writable folders.
         WorkerGitOutside => "worker-git-outside",
@@ -748,7 +753,9 @@ impl RuleId {
             | Self::WorkerReadOnly
             | Self::StopPlainQuestion
             | Self::UserOnly
-            | Self::StopUnfinished => RuleMode::Enforce,
+            | Self::StopUnfinished
+            | Self::WorkerAdmin
+            | Self::WorkerHookCli => RuleMode::Enforce,
             Self::OrchestratorEdit
             | Self::OrchestratorGit
             | Self::OrchestratorBuild
@@ -761,9 +768,7 @@ impl RuleId {
             | Self::WorkerLongJob
             | Self::HeavyUngated
             | Self::WorkerBacklogCli
-            | Self::WorkerHookCli
             | Self::WorkerDashWrite
-            | Self::WorkerAdmin
             | Self::WorkerGitOutside
             | Self::AskPush
             | Self::StopWaitUnwatched

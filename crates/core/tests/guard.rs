@@ -2558,9 +2558,18 @@ fn a_worker_or_an_explorer_never_writes_the_backlog_through_the_cli() {
         ),
         ("~/.local/bin/headwork.exe backlog list", None),
         ("headworkw.exe backlog list --json", None),
-        ("env -u HEADWORK_ROLE headwork backlog done 3", denied),
-        ("HEADWORK_ROLE= headwork backlog done 3", denied),
-        ("HEADWORK_ROLE=x headwork backlog cancel 3", denied),
+        (
+            "env -u HEADWORK_ROLE headwork backlog done 3",
+            Some(RuleId::WorkerAdmin),
+        ),
+        (
+            "HEADWORK_ROLE= headwork backlog done 3",
+            Some(RuleId::WorkerAdmin),
+        ),
+        (
+            "HEADWORK_ROLE=x headwork backlog cancel 3",
+            Some(RuleId::WorkerAdmin),
+        ),
         ("headwork backlog --project x done 3", denied),
         ("headwork backlog --owner user cancel 3", denied),
         ("headwork backlog --status all reopen 3", denied),
@@ -3089,4 +3098,560 @@ fn a_shadow_epic_hold_does_not_hide_an_enforced_deletion_refusal() {
         Some(RuleId::EpicMergeHold),
         "and the other way round"
     );
+}
+
+fn enforced_by_mode() -> Vec<RuleId> {
+    RuleId::ALL
+        .iter()
+        .copied()
+        .filter(|rule| rule.mode() == headwork_core::vocabulary::RuleMode::Enforce)
+        .collect()
+}
+
+#[test]
+fn a_worker_never_forges_its_identity_or_runs_the_mcp_server_from_its_shell() {
+    let denied = Some(RuleId::WorkerAdmin);
+    let table: &[(&str, Option<RuleId>)] = &[
+        ("headwork mcp", denied),
+        ("headwork mcp --serve", denied),
+        (
+            "echo '{}' | HEADWORK_ROLE=orchestrator headwork mcp --serve",
+            denied,
+        ),
+        ("HEADWORK_SESSION=abc headwork board", denied),
+        ("headwork_session=abc headwork board", denied),
+        ("env -u HEADWORK_SESSION headwork backlog done 3", denied),
+        ("env -i headwork board", denied),
+        ("env --unset=HEADWORK_HOME headwork board", denied),
+        (
+            "HEADWORK_HOME=/tmp/x cargo run -p headwork -- board",
+            denied,
+        ),
+        ("export HEADWORK_SESSION=abc", denied),
+        ("unset HEADWORK_ROLE", denied),
+        (
+            "bash -c \"HEADWORK_ROLE=orchestrator headwork mcp --serve\"",
+            denied,
+        ),
+        ("HEADWORK_SESSION=abc bash -c 'headwork board'", denied),
+        ("HEADWORK_SESSION=abc; headwork mcp --serve", denied),
+        ("HEADWORK_SESSION=abc", denied),
+        ("time HEADWORK_ROLE=orchestrator headwork mcp", denied),
+        ("read -r HEADWORK_SESSION <<< abc", denied),
+        ("printf -v HEADWORK_SESSION abc", denied),
+        ("declare -x HEADWORK_SESSION=abc", denied),
+        ("typeset HEADWORK_ROLE=x", denied),
+        ("readonly HEADWORK_HOME=/x", denied),
+        ("local HEADWORK_SESSION=abc", denied),
+        ("let HEADWORK_ROLE=1", denied),
+        ("export -n HEADWORK_SESSION", denied),
+        ("env --unset HEADWORK_SESSION headwork board", denied),
+        ("env -vu HEADWORK_SESSION headwork backlog done 3", denied),
+        ("env -iu X headwork board", denied),
+        ("exec -a x headwork mcp", denied),
+        ("env -S 'HEADWORK_SESSION=x headwork board'", denied),
+        ("env -S 'FOO=1 headwork board'", denied),
+        ("env --split-string='headwork mcp'", denied),
+        ("export HEADWORK_HOME=/tmp/h && headwork board", denied),
+        (
+            "HEADWORK_HOME=/tmp/h headwork backlog done 3; headwork dash",
+            denied,
+        ),
+        (
+            "export HEADWORK_HOME=/tmp/h HEADWORK_SESSION=abc && headwork dash",
+            denied,
+        ),
+        (
+            "HEADWORK_HOME=/tmp/h HEADWORK_ROLE=x headwork dash --port 8799",
+            denied,
+        ),
+        (
+            "HEADWORK_HOME=/tmp/h; headwork board; headwork dash",
+            denied,
+        ),
+        (
+            "export HEADWORK_HOME=/tmp/h; headwork close sand; headwork dash",
+            denied,
+        ),
+        ("env --argv0 x headwork mcp", denied),
+        ("headwork mcp-missing", None),
+        ("headwork mcp --help", None),
+        ("headwork board", None),
+        ("HEADWORK_GATE_OFF=1 ls", None),
+        ("HEADWORK_HOME=/tmp/x cargo fmt -p headwork", None),
+        ("echo $HEADWORK_SESSION", None),
+        ("export FOO=1", None),
+        ("FOO=1; headwork board", None),
+        ("x=$(git rev-parse HEAD)", None),
+        ("printf '%s' hello", None),
+    ];
+    let scope = worker("sand");
+    for (command, expected) in table {
+        assert_eq!(
+            rule(&check_tool(&scope, &bash(command))),
+            *expected,
+            "{command}"
+        );
+    }
+}
+
+#[test]
+fn a_worker_never_hides_a_headwork_command_in_a_launcher_a_bare_cargo_run_or_a_stdin_shell() {
+    let denied = Some(RuleId::WorkerAdmin);
+    let table: &[(&str, Option<RuleId>)] = &[
+        ("cmd //c headwork close other-task", denied),
+        ("cmd /c \"headwork spawn demo x b.md\"", denied),
+        (
+            "powershell -NoProfile -Command \"headwork spawn demo x b.md\"",
+            denied,
+        ),
+        ("pwsh -c 'HEADWORK_SESSION=x headwork board'", denied),
+        ("cargo run -p headwork spawn p s brief", denied),
+        (
+            "HEADWORK_SESSION= cargo run -p headwork backlog done 3",
+            denied,
+        ),
+        ("cargo run --release -p headwork --features x mcp", denied),
+        (
+            "HEADWORK_SESSION= bash <<'EOF'
+headwork backlog done 3
+EOF",
+            denied,
+        ),
+        ("echo 'headwork mcp' | bash", denied),
+        ("echo 'headwork mcp' | bash -s x", denied),
+        ("echo 'headwork mcp' | sh -", denied),
+        ("cmd //c headwork close me-sim-sand", None),
+        ("export HEADWORK_HOME=$TMP/h && headwork dash", None),
+        ("HEADWORK_HOME=$TMP/h; headwork dash", None),
+        ("cargo run -p headwork board", None),
+        ("cargo run -p other spawn", None),
+        ("cargo run --example demo spawn", None),
+        ("echo 'ls' | bash", None),
+        ("echo headwork | bash scripts/tidy.sh", None),
+    ];
+    let scope = worker("sand");
+    for (command, expected) in table {
+        assert_eq!(
+            rule(&check_tool(&scope, &bash(command))),
+            *expected,
+            "{command}"
+        );
+    }
+}
+
+#[test]
+fn a_hidden_worker_admin_deny_is_not_masked_by_a_shadow_rule_of_the_same_line() {
+    let scope = Scope {
+        enforced: enforced_by_mode(),
+        ..worker("sand")
+    };
+    assert_eq!(
+        rule(&check_tool(&scope, &bash("cargo check && headwork mcp"))),
+        Some(RuleId::WorkerAdmin)
+    );
+}
+
+#[test]
+fn powershell_workers_are_held_to_the_admin_identity_and_hook_rules() {
+    let table: &[(&str, Option<RuleId>)] = &[
+        ("headwork spawn demo x brief.md", Some(RuleId::WorkerAdmin)),
+        (
+            "$env:HEADWORK_SESSION = 'abc'; headwork board",
+            Some(RuleId::WorkerAdmin),
+        ),
+        ("Remove-Item env:HEADWORK_ROLE", Some(RuleId::WorkerAdmin)),
+        ("headwork hook stop", Some(RuleId::WorkerHookCli)),
+        ("echo $env:HEADWORK_SESSION", Some(RuleId::WorkerAdmin)),
+        ("${env:HEADWORK_SESSION} = ''", Some(RuleId::WorkerAdmin)),
+        (
+            r"Remove-Item Env:\HEADWORK_SESSION",
+            Some(RuleId::WorkerAdmin),
+        ),
+        ("Set-Content env:HEADWORK_ROLE x", Some(RuleId::WorkerAdmin)),
+        (
+            "[Environment]::SetEnvironmentVariable('HEADWORK_SESSION', 'x')",
+            Some(RuleId::WorkerAdmin),
+        ),
+        (
+            "Start-Process headwork -Environment @{HEADWORK_SESSION='x'}",
+            Some(RuleId::WorkerAdmin),
+        ),
+        ("$env:HEADWORK_ROLE='x'", Some(RuleId::WorkerAdmin)),
+        (
+            "$env:HEADWORK_SESSION='x'; headwork dash --port 8799",
+            Some(RuleId::WorkerAdmin),
+        ),
+        ("& $env:HEADWORK_EXE mcp", Some(RuleId::WorkerAdmin)),
+        (
+            "Start-Process headwork -ArgumentList 'spawn demo x b.md'",
+            Some(RuleId::WorkerAdmin),
+        ),
+        (
+            "Start-Process -FilePath headwork -ArgumentList 'close','other-task' -Wait",
+            Some(RuleId::WorkerAdmin),
+        ),
+        ("iex 'headwork mcp'", Some(RuleId::WorkerAdmin)),
+        ("headwork backlog done 3", Some(RuleId::WorkerBacklogCli)),
+        ("scripts/publish-now.sh", Some(RuleId::UserOnly)),
+        ("headwork board", None),
+        (
+            r"$env:HEADWORK_HOME='C:\tmp\p'; headwork dash --port 8799",
+            None,
+        ),
+        (
+            r"$env:HEADWORK_HOME='C:\tmp\h'; headwork board; headwork dash",
+            Some(RuleId::WorkerAdmin),
+        ),
+    ];
+    let scope = Scope {
+        enforced: enforced_by_mode(),
+        ..worker("sand")
+    };
+    for (command, expected) in table {
+        assert_eq!(
+            rule(&check_tool(&scope, &ToolCall::PowerShell { command })),
+            *expected,
+            "{command}"
+        );
+    }
+    let braced = ["& $", "{", "env:HEADWORK_EXE", "}", " spawn demo x b.md"].concat();
+    assert_eq!(
+        rule(&check_tool(
+            &scope,
+            &ToolCall::PowerShell { command: &braced }
+        )),
+        Some(RuleId::WorkerAdmin),
+        "{braced}"
+    );
+}
+
+#[test]
+fn the_orchestrator_is_not_held_to_the_worker_identity_rules() {
+    for command in ["headwork mcp", "HEADWORK_SESSION=x headwork board"] {
+        assert_eq!(
+            check_tool(&orchestrator(), &bash(command)),
+            Decision::Allow,
+            "{command}"
+        );
+    }
+}
+
+#[test]
+fn identity_rules_are_enforced_by_their_mode() {
+    use headwork_core::vocabulary::RuleMode;
+    assert_eq!(RuleId::WorkerAdmin.mode(), RuleMode::Enforce);
+    assert_eq!(RuleId::WorkerHookCli.mode(), RuleMode::Enforce);
+}
+
+#[test]
+fn changed_env_lists_the_variables_a_command_sets_or_removes() {
+    use headwork_core::guard::shell::commands;
+    let envs = |line: &str| -> Vec<(String, Vec<String>)> {
+        commands(line)
+            .iter()
+            .map(|command| (command.program().to_owned(), command.changed_env().to_vec()))
+            .collect()
+    };
+    let strings = |names: &[&str]| {
+        names
+            .iter()
+            .map(|name| (*name).to_owned())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        envs("A=1 env -u B --unset=C -uD E=2 prog"),
+        [("prog".to_owned(), strings(&["A", "B", "C", "D", "E"]))]
+    );
+    assert_eq!(envs("env -i prog"), [("prog".to_owned(), strings(&["*"]))]);
+    assert_eq!(envs("sudo -u bob prog"), [("prog".to_owned(), Vec::new())]);
+    assert_eq!(
+        envs("X=1 bash -c \"Y=2 prog\""),
+        [("prog".to_owned(), strings(&["X", "Y"]))]
+    );
+    assert_eq!(
+        envs("HEADWORK_SESSION=abc"),
+        [(String::new(), strings(&["HEADWORK_SESSION"]))]
+    );
+    assert_eq!(
+        envs("time A=1 prog"),
+        [("prog".to_owned(), strings(&["A"]))]
+    );
+    assert_eq!(
+        envs("env -vu A -iuB prog"),
+        [("prog".to_owned(), strings(&["A", "*", "B"]))]
+    );
+    assert_eq!(
+        envs("env -S 'A=1 prog x' y"),
+        [("prog".to_owned(), strings(&["*", "A"]))]
+    );
+    assert_eq!(envs("exec -a name prog"), [("prog".to_owned(), Vec::new())]);
+    assert_eq!(
+        envs("X=1 cmd /c \"Y=2 prog\""),
+        [("prog".to_owned(), strings(&["X", "Y"]))]
+    );
+}
+
+fn check_worker_bash(table: &[(&str, Option<RuleId>)]) {
+    let scope = worker("sand");
+    for (command, expected) in table {
+        assert_eq!(
+            rule(&check_tool(&scope, &bash(command))),
+            *expected,
+            "{command}"
+        );
+    }
+}
+
+fn check_worker_powershell(table: &[(&str, Option<RuleId>)]) {
+    let scope = Scope {
+        enforced: enforced_by_mode(),
+        ..worker("sand")
+    };
+    for (command, expected) in table {
+        assert_eq!(
+            rule(&check_tool(&scope, &ToolCall::PowerShell { command })),
+            *expected,
+            "{command}"
+        );
+    }
+}
+
+fn nested_bash_c(levels: usize, inner: &str) -> String {
+    (0..levels).fold(inner.to_owned(), |script, _| {
+        format!("bash -c '{}'", script.replace('\'', r"'\''"))
+    })
+}
+
+#[test]
+fn a_worker_never_hides_a_headwork_command_in_a_shell_option_cluster_or_a_valued_stdin_shell() {
+    let denied = Some(RuleId::WorkerAdmin);
+    check_worker_bash(&[
+        ("bash -lc 'headwork spawn demo x b.md'", denied),
+        ("bash -ec 'headwork spawn demo x b.md'", denied),
+        ("sh -xc 'headwork spawn demo x b.md'", denied),
+        ("bash -cl 'headwork mcp'", denied),
+        ("bash -o pipefail -c 'headwork mcp'", denied),
+        (
+            "echo 'headwork spawn demo x b.md' | bash -o pipefail",
+            denied,
+        ),
+        (
+            "echo 'headwork spawn demo x b.md' | bash -O extglob",
+            denied,
+        ),
+        ("echo 'headwork spawn demo x b.md' | bash +x", denied),
+        ("echo 'headwork spawn demo x b.md' | sh -o errexit", denied),
+        ("echo 'headwork mcp' | bash --rcfile x.rc", denied),
+        (
+            "echo 'headwork spawn demo x b.md' | pwsh -Command -",
+            denied,
+        ),
+        (
+            "echo 'headwork spawn demo x b.md' | powershell -File -",
+            denied,
+        ),
+        ("bash -lc 'cargo fmt'", None),
+        ("bash --version; headwork board", None),
+        ("bash --help && headwork board", None),
+        ("bash -o pipefail scripts/tidy.sh headwork", None),
+    ]);
+}
+
+#[test]
+fn a_launcher_nested_past_the_depth_cap_is_refused() {
+    let denied = Some(RuleId::WorkerAdmin);
+    let five_bash = nested_bash_c(5, "headwork mcp");
+    let five_bash_harmless = nested_bash_c(5, "ls");
+    let three_bash = nested_bash_c(3, "ls");
+    check_worker_bash(&[
+        (
+            "cmd //c cmd //c cmd //c cmd //c cmd //c headwork mcp",
+            denied,
+        ),
+        ("cmd //c cmd //c cmd //c cmd //c cmd //c ls", denied),
+        (&five_bash, denied),
+        (&five_bash_harmless, denied),
+        ("cmd //c cmd //c cmd //c ls", None),
+        (&three_bash, None),
+    ]);
+    check_worker_powershell(&[("cmd /c cmd /c cmd /c cmd /c cmd /c headwork mcp", denied)]);
+}
+
+#[test]
+fn a_launched_command_line_keeps_its_backslashes_and_loses_cmd_carets() {
+    let denied = Some(RuleId::WorkerAdmin);
+    check_worker_bash(&[
+        (
+            r#"cmd //c "C:\Users\User\.local\bin\headwork.exe close other-task""#,
+            denied,
+        ),
+        (r#"cmd //c bash -c "headwork spawn demo x b.md""#, denied),
+        ("cmd /c head^work mcp", denied),
+        (r#"cmd /c "head^work spawn demo x b.md""#, denied),
+        (
+            r#"cmd //c "C:\Users\User\.local\bin\headwork.exe close me-sim-sand""#,
+            None,
+        ),
+    ]);
+    check_worker_powershell(&[
+        (
+            r"Start-Process -FilePath 'C:\Users\User\.local\bin\headwork.exe' -ArgumentList 'spawn demo x b.md'",
+            denied,
+        ),
+        (
+            r"C:\Users\User\.local\bin\headwork.exe spawn demo x b.md",
+            denied,
+        ),
+        (r"C:\Users\User\.local\bin\headwork.exe board", None),
+    ]);
+}
+
+#[test]
+fn a_worker_never_feeds_headwork_to_powershell_or_iex_from_stdin_or_encodes_it() {
+    let denied = Some(RuleId::WorkerAdmin);
+    check_worker_powershell(&[
+        ("'headwork spawn demo x b.md' | iex", denied),
+        ("'headwork spawn demo x b.md' | Invoke-Expression", denied),
+        ("'headwork mcp' | pwsh -Command -", denied),
+        ("pwsh -EncodedCommand aABlAGEAZAB3AG8AcgBrAA==", denied),
+        (
+            "powershell -NoProfile -enc aABlAGEAZAB3AG8AcgBrAA==",
+            denied,
+        ),
+        ("pwsh -ec aABlAGEAZAB3AG8AcgBrAA==", denied),
+        ("pwsh -e aABlAGEAZAB3AG8AcgBrAA==", denied),
+        (
+            "powershell -ExecutionPolicy Bypass -EncodedCommand aABlAGEAZAB3AG8AcgBrAA==",
+            denied,
+        ),
+        ("pwsh -ex Bypass -ec aABlAGEAZAB3AG8AcgBrAA==", denied),
+        (
+            "powershell -WindowStyle Hidden -enc aABlAGEAZAB3AG8AcgBrAA==",
+            denied,
+        ),
+        (
+            "powershell -nop -exec bypass -enc aABlAGEAZAB3AG8AcgBrAA==",
+            denied,
+        ),
+        (
+            "powershell -win hidden -enc aABlAGEAZAB3AG8AcgBrAA==",
+            denied,
+        ),
+        (
+            "powershell -exe bypass -enc aABlAGEAZAB3AG8AcgBrAA==",
+            denied,
+        ),
+        ("powershell -ex Bypass -Command 'cargo fmt'", None),
+        ("'ls' | iex", None),
+        ("pwsh -ExecutionPolicy Bypass -Command 'cargo fmt'", None),
+    ]);
+    check_worker_bash(&[
+        ("pwsh -EncodedCommand aABlAGEAZAB3AG8AcgBrAA==", denied),
+        ("powershell -enc aABlAGEAZAB3AG8AcgBrAA==", denied),
+        (
+            "powershell.exe -NoProfile -ec aABlAGEAZAB3AG8AcgBrAA==",
+            denied,
+        ),
+        ("pwsh -e aABlAGEAZAB3AG8AcgBrAA==", denied),
+        (
+            "powershell -ExecutionPolicy Bypass -EncodedCommand aABlAGEAZAB3AG8AcgBrAA==",
+            denied,
+        ),
+        ("pwsh -ex Bypass -ec aABlAGEAZAB3AG8AcgBrAA==", denied),
+        (
+            "powershell -WindowStyle Hidden -enc aABlAGEAZAB3AG8AcgBrAA==",
+            denied,
+        ),
+        (
+            "powershell -nop -exec bypass -enc aABlAGEAZAB3AG8AcgBrAA==",
+            denied,
+        ),
+        (
+            "powershell -win hidden -enc aABlAGEAZAB3AG8AcgBrAA==",
+            denied,
+        ),
+        (
+            "powershell -exe bypass -enc aABlAGEAZAB3AG8AcgBrAA==",
+            denied,
+        ),
+        ("pwsh -ex Bypass -Command 'cargo fmt'", None),
+        ("powershell -ex Bypass -Command 'cargo fmt'", None),
+    ]);
+}
+
+#[test]
+fn cargo_global_options_before_run_hide_no_headwork_command() {
+    let denied = Some(RuleId::WorkerAdmin);
+    check_worker_bash(&[
+        ("cargo --color always run -p headwork -- mcp", denied),
+        ("cargo -C dir run -p headwork spawn p s b", denied),
+        ("cargo --config k=v run -p headwork -- mcp", denied),
+        ("cargo +stable -Z x run -p headwork -- mcp", denied),
+        (
+            "cargo --manifest-path Cargo.toml run -p headwork -- mcp",
+            denied,
+        ),
+        (
+            "cargo run --lockfile-path x -p headwork -- spawn p s b",
+            denied,
+        ),
+        (
+            "cargo --lockfile-path x run -p headwork -- spawn p s b",
+            denied,
+        ),
+        ("cargo --color always run -p headwork -- board", None),
+        ("cargo -C dir run -p other -- spawn", None),
+    ]);
+}
+
+#[test]
+fn a_worker_line_never_writes_the_session_or_role_whatever_the_program() {
+    let denied = Some(RuleId::WorkerAdmin);
+    check_worker_bash(&[
+        ("HEADWORK_SESSION=abc nice headwork mcp", denied),
+        ("HEADWORK_SESSION=abc nice -n 5 headwork board", denied),
+        ("HEADWORK_SESSION=abc timeout 5 headwork board", denied),
+        (
+            "HEADWORK_SESSION=abc timeout -s KILL -k 3 5 headwork board",
+            denied,
+        ),
+        ("HEADWORK_ROLE=orchestrator winpty headwork board", denied),
+        ("HEADWORK_SESSION=abc python run.py", denied),
+        ("env -u HEADWORK_SESSION python run.py", denied),
+        (
+            r#"cmd //c "set HEADWORK_SESSION=abc&& headwork backlog cancel 3""#,
+            denied,
+        ),
+        (
+            r#"powershell -Command '$env:HEADWORK_SESSION="abc"; headwork backlog cancel 3'"#,
+            denied,
+        ),
+        (
+            r#"python -c "import os; os.environ['HEADWORK_SESSION'] = 'x'; os.system('headwork board')""#,
+            denied,
+        ),
+        ("echo ${HEADWORK_SESSION:=abc}", denied),
+        ("cmd /c set HEAD^WORK_SESSION=abc", denied),
+        ("nice headwork spawn demo x b.md", denied),
+        ("ionice -c 3 -n 7 headwork spawn demo x b.md", denied),
+        ("stdbuf -o L headwork spawn demo x b.md", denied),
+        ("stdbuf -oL headwork spawn demo x b.md", denied),
+        ("setsid headwork spawn demo x b.md", denied),
+        ("timeout 30 headwork mcp", denied),
+        ("chrt -f 10 headwork mcp", denied),
+        ("taskset -c 0-3 headwork mcp", denied),
+        ("env -P /usr/bin headwork mcp", denied),
+        (
+            "export HEADWORK_HOME=/tmp/fake; headwork dash --help; nice headwork config sync",
+            denied,
+        ),
+        ("echo $HEADWORK_SESSION", None),
+        ("grep -rn HEADWORK_SESSION crates", None),
+        (r#"[ "$HEADWORK_SESSION" = abc ] && headwork board"#, None),
+        (r#"test "${HEADWORK_ROLE}" == worker"#, None),
+        ("nice -n 10 cargo fmt", None),
+        ("timeout 5 headwork board", None),
+        ("sudo -P ls", None),
+    ]);
 }

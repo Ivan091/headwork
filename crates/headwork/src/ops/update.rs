@@ -1473,9 +1473,13 @@ pub fn after(env: &UpdateEnv<'_>, from: &str, this: ThisBuild<'_>) -> Result<Aft
     )?;
     store.resolve_findings(FindingId::UpdateFailed, &[], env.actor)?;
     drop(store);
-    let config = std::env::current_exe()
-        .ok()
-        .and_then(|exe| super::config_sync::after_install(env.home, &exe, env.actor));
+    let config = std::env::current_exe().ok().and_then(|exe| {
+        super::config_sync::after_install(
+            env.home,
+            &exe,
+            super::identity::Identity::at(env.home).actor(),
+        )
+    });
     let mut state = UpdateState::load(env.home);
     if let Some(text) = install_notice(from, this, &checkout, env.home) {
         state.notice(env.clock.now_ms(), text);

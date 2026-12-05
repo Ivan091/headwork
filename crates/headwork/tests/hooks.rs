@@ -12,7 +12,8 @@ use std::process::Command;
 use headwork::home::Home;
 use headwork::ops::Env;
 use headwork::ops::hook::{GitProbe, HookEnv, HookEvent, HookReply, run_hook};
-use headwork::ops::mcp::{Identity, Server};
+use headwork::ops::identity::Identity;
+use headwork::ops::mcp::Server;
 use headwork::ops::rules::{
     ASK_BEFORE_CLOSE_HEADING, CLOSE_WHEN_CLEAN_HEADING, CLOSING_HEADING, CONTEXT_LIMIT,
     EXPLORER_PART_HEADING, EXPLORER_RULES, MERGE_WHEN_CLEAN_HEADING, ORCHESTRATOR_RULES,
@@ -751,29 +752,29 @@ fn a_worker_closes_only_itself_and_writes_git_only_in_its_folders() {
         w.pre("Bash", &json!({ "command": command }));
     }
     let rules: Vec<(String, String)> = [
-        "worker-admin",
-        "worker-admin",
-        "worker-git-outside",
-        "worker-git-outside",
+        ("deny", "worker-admin"),
+        ("deny", "worker-admin"),
+        ("would-deny", "worker-git-outside"),
+        ("would-deny", "worker-git-outside"),
     ]
     .iter()
-    .map(|rule| ("would-deny".to_owned(), (*rule).to_owned()))
+    .map(|(kind, rule)| ((*kind).to_owned(), (*rule).to_owned()))
     .collect();
     assert_eq!(w.denies(), rules, "own close and reads pass");
 }
 
 #[test]
-fn a_hook_run_by_hand_from_a_worker_shell_only_logs_in_shadow_mode() {
+fn a_hook_run_by_hand_from_a_worker_shell_is_blocked_by_the_rules_mode_in_code() {
     let forged = "echo '{\"tool_name\":\"AskUserQuestion\"}' | headwork hook post-tool-use";
     let mut w = world("", false);
     w.start();
     w.git = FixedGit::on("sand");
     let reply = w.pre("Bash", &json!({ "command": forged }));
-    assert_eq!(reply, HookReply::default(), "shadow mode only logs");
+    assert_eq!(reply.exit, 2, "worker-hook-cli is enforced by its mode");
     assert_eq!(
         w.denies(),
-        [("would-deny".to_owned(), "worker-hook-cli".to_owned())],
-        "logged as a would-deny"
+        [("deny".to_owned(), "worker-hook-cli".to_owned())],
+        "logged as a deny"
     );
 }
 
@@ -1733,17 +1734,11 @@ fn every_role_text_stays_two_percent_under_the_hook_limit() {
 }
 
 fn worker_identity(w: &World) -> Identity {
-    Identity {
-        session: Some(w.session.clone()),
-        role: Some(Role::Worker),
-    }
+    Identity::recorded(w.session.clone(), Role::Worker)
 }
 
 fn orchestrator_identity() -> Identity {
-    Identity {
-        session: Some("root-session".to_owned()),
-        role: Some(Role::Orchestrator),
-    }
+    Identity::recorded("root-session", Role::Orchestrator)
 }
 
 impl World {
@@ -1921,7 +1916,7 @@ fn mcp_tools_follow_the_role() {
         ],
         "root"
     );
-    assert!(w.tool_names(Identity::default()).is_empty(), "unmanaged");
+    assert!(w.tool_names(Identity::user()).is_empty(), "unmanaged");
 }
 
 const WORKER_TOOLS_BUDGET: usize = 7_500;
@@ -1995,12 +1990,9 @@ fn mcp_calls_check_the_role_again() {
         is_error && text.contains("tool of the worker role"),
         "{text}"
     );
-    let (is_error, text) = w.tool(Identity::default(), "board", &json!({}));
+    let (is_error, text) = w.tool(Identity::user(), "board", &json!({}));
     assert!(is_error && text.contains("not managed"), "{text}");
-    let forged = Identity {
-        session: Some("no-such-session".to_owned()),
-        role: Some(Role::Worker),
-    };
+    let forged = Identity::recorded("no-such-session", Role::Worker);
     let (is_error, text) = w.tool(
         forged,
         "report",
@@ -4660,10 +4652,10 @@ fn started_review(w: &mut World, level: u8) -> Task {
 }
 
 fn reviewer(w: &World, part: &Task) -> Identity {
-    Identity {
-        session: Some(w.store.session_of(part.id).unwrap().unwrap().id),
-        role: Some(Role::Worker),
-    }
+    Identity::recorded(
+        w.store.session_of(part.id).unwrap().unwrap().id,
+        Role::Worker,
+    )
 }
 
 fn json_of(text: &str) -> Value {
@@ -4726,8 +4718,12 @@ fn a_reviewers_first_review_next_logs_one_connection_per_session() {
     assert!(!is_error, "{text}");
     let first = connections(&w);
     assert_eq!(first.len(), 1, "one event");
-    assert_eq!(first[0].session_id, me.session, "on the session");
-    assert_eq!(first[0].data["session"].as_str(), me.session.as_deref());
+    assert_eq!(
+        first[0].session_id.as_deref(),
+        me.session(),
+        "on the session"
+    );
+    assert_eq!(first[0].data["session"].as_str(), me.session());
     w.tool(me, "review_next", &json!({}));
     assert_eq!(connections(&w).len(), 1, "a second call adds none");
 }
@@ -4744,7 +4740,7 @@ fn a_reviewer_lead_waiting_on_its_nodes_may_stop() {
         2,
         "two slots, two nodes; the third waits for a slot"
     );
-    w.session = me.session.clone().unwrap();
+    w.session = me.session().unwrap().to_owned();
     let stop =
         json!({ "last_assistant_message": "Two nodes are running; the third waits for a slot." });
     w.hook(HookEvent::UserPromptSubmit, &json!({ "prompt": "go on" }));
@@ -5774,10 +5770,7 @@ fn the_orchestrators_board_and_status_tools_start_with_the_digest_and_a_workers_
             "{tool}: {text}"
         );
     }
-    let worker = Identity {
-        session: Some(w.session.clone()),
-        role: Some(Role::Worker),
-    };
+    let worker = Identity::recorded(w.session.clone(), Role::Worker);
     let (is_error, text) = w.tool(worker, "board", &json!({}));
     assert!(!is_error && !text.contains("Needs you"), "{text}");
 }
@@ -6674,10 +6667,7 @@ fn a_part_of_an_exploration_gets_no_backlog_tools() {
         "a part runs on Sonnet unless told otherwise"
     );
     let session = w.store.session_of(part.id).unwrap().unwrap().id;
-    let identity = Identity {
-        session: Some(session),
-        role: Some(Role::Worker),
-    };
+    let identity = Identity::recorded(session, Role::Worker);
     let names = w.tool_names(identity.clone());
     assert!(
         !names.iter().any(|name| name.starts_with("backlog")),
@@ -8333,6 +8323,14 @@ fn a_keep_task_a_present_user_or_an_ask_excuse_the_unwatched_stop() {
     assert_eq!(unwatched_stops(&present), 0, "the user is at the pane");
 }
 
+/// A project-table suffix that turns the night window off, for a test whose `Review` ask must not be batched for the
+/// morning whatever the hour it runs at.
+const NIGHT_OFF: &str = "
+[night]
+from_hour = 0
+until_hour = 0
+";
+
 fn superseded_reasons(w: &World) -> Vec<String> {
     w.events()
         .iter()
@@ -8343,7 +8341,7 @@ fn superseded_reasons(w: &World) -> Vec<String> {
 
 #[test]
 fn a_superseded_ask_records_why_the_user_typed_past_it_or_the_session_asked_again() {
-    let mut w = world("", false);
+    let mut w = world_in("", NIGHT_OFF, false);
     w.start();
     w.pre(
         "AskUserQuestion",
@@ -8507,7 +8505,7 @@ fn only_a_review_ask_with_a_file_still_there_attaches_a_preview() {
 fn a_file_sent_before_the_file_window_is_not_attached() {
     use headwork_core::backlog::{BacklogActor, MoveVia, Target};
     use headwork_store::{BacklogMove, ItemShape};
-    let mut w = world("file_window_secs = 0", false);
+    let mut w = world_in("file_window_secs = 0", NIGHT_OFF, false);
     w.start();
     let item = epic_item(&mut w, "Shots", &ItemShape::default());
     w.store

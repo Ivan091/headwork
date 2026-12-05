@@ -17,9 +17,9 @@ use headwork::ops::spawn::SpawnRequest;
 use headwork_adapters::host::fake::FakeHost;
 use headwork_core::backlog::{BacklogStatus, MoveVia};
 use headwork_core::{
-    Actor, Config, Model, PermissionMode, ProjectName, Slug, TaskRequest, TaskState,
+    Actor, Config, Model, PermissionMode, ProjectName, Role, Slug, TaskRequest, TaskState,
 };
-use headwork_store::{BacklogFilter, EventFilter, ItemShape, Store};
+use headwork_store::{BacklogFilter, EventFilter, ItemShape, NewSession, Store};
 
 fn fixture() -> String {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/backlog.md");
@@ -97,8 +97,39 @@ impl Machine {
             .env_remove("HEADWORK_SESSION");
         if let Some(role) = role {
             command.env("HEADWORK_ROLE", role);
+            let id = format!("session-{role}");
+            let known = match role {
+                "worker" => Some(Role::Worker),
+                "orchestrator" => Some(Role::Orchestrator),
+                _ => None,
+            };
+            if let Some(known) = known {
+                self.record_session(&id, known);
+            }
+            command.env("HEADWORK_SESSION", id);
         }
         command.output().unwrap()
+    }
+
+    fn record_session(&self, id: &str, role: Role) {
+        let mut store = Store::open(&self.home().join("state.db")).unwrap();
+        if store.hook_session(id).unwrap().is_some() {
+            return;
+        }
+        store
+            .record_session(
+                &NewSession {
+                    id: id.to_owned(),
+                    task_id: None,
+                    role,
+                    rc_name: id.to_owned(),
+                    host: "fake".to_owned(),
+                    host_workspace: None,
+                    host_surface: None,
+                },
+                Actor::User,
+            )
+            .unwrap();
     }
 
     fn ok(&self, args: &[&str]) -> String {
@@ -1040,10 +1071,10 @@ fn the_status_commands_move_an_item_through_the_guard() {
 }
 
 #[test]
-fn a_managed_session_without_a_known_role_may_only_list() {
+fn a_session_the_store_does_not_know_may_only_list_whatever_role_it_claims() {
     let m = Machine::new(false);
     let id = id_of(&m.ok(&["backlog", "add", "me-sim", "Guarded"]));
-    for role in [None, Some("bogus")] {
+    for role in [None, Some("bogus"), Some("worker"), Some("orchestrator")] {
         for args in [
             vec!["backlog", "done", id.as_str()],
             vec!["backlog", "add", "me-sim", "Sneaky"],
@@ -1053,7 +1084,7 @@ fn a_managed_session_without_a_known_role_may_only_list() {
             assert!(!refused.status.success(), "{role:?} {args:?}");
             assert!(
                 String::from_utf8_lossy(&refused.stderr)
-                    .contains("HEADWORK_ROLE is missing or unknown"),
+                    .contains("names a session headwork does not know"),
                 "{role:?} {args:?}: {}",
                 String::from_utf8_lossy(&refused.stderr)
             );
