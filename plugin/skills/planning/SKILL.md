@@ -29,7 +29,7 @@ Read the code the step touches first: a subagent on Sonnet for anything more tha
 Confirm the step line against the code: project, slug, `model` by the ladder, `effort` (`medium` unless the step is
 delicate), `review` (the item's plan sets it; pass it only to change it), `ask_close` (only when the user said "ask me before closing"), `after`, `touches` (checked against live tasks), and the item's id as `backlog`. Read the item's stored status first
 (`backlog_list`): spawn only an item in `backlog` that was analyzed or whose plan step stands in for the analysis, never
-one `blocked` (`depends`, `decision`, `event`) or already `in_progress`; the spawn moves it to `in_progress` and links
+one `blocked` (`depends`, `decision`, `event`, `paused`, `dep_paused`; a paused item is never spawned) or already `in_progress`; the spawn moves it to `in_progress` and links
 the task, and the task's end finishes or blocks it. A step that covers part of one item gets an
 item of its own first (`backlog_add`, then `backlog_edit` the old one), so closing each task finishes its own item.
 

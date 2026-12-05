@@ -53,7 +53,7 @@ Show projects, tasks, sessions, states and asks
 
 - `--all`: Include closed tasks
 - `--json`: Print JSON instead of text
-- `--items`: Print the seven stages with their items and tasks
+- `--items`: Print the eight stages with their items and tasks
 
 ### `headwork status`
 
@@ -454,8 +454,8 @@ Cancel an item that is not wanted any more; kept in the store and not exported. 
 Block an item until something happens
 
 - `<id>`: The item's id
-- `--reason`: `decision` (it needs the user's call) or `event` (it waits for something outside)
-- `--note`: The decision or the event
+- `--reason`: `decision` (it needs the user's call), `event` (it waits for something outside) or `paused` (put off on purpose, for later: any open item no live task works on, an epic with its open children; its dependants wait as `dep_paused`; only `backlog unblock` resumes it)
+- `--note`: The decision, the event, or why it is paused
 - `--json`: Print JSON instead of text
 
 ### `headwork backlog unblock`

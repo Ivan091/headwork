@@ -123,7 +123,7 @@ headwork backlog add <project> <text> [--title T] [--section S] [--owner user|ag
 headwork backlog analyze <id>... [--note N]   # spawn an analyzer per item (section 15)
 headwork backlog later <id>          # an item in Review back to the backlog (section 15)
 headwork backlog start <id>          # an analyzed item: spawn its task from the plan, or run an epic (section 15)
-headwork backlog block <id> --reason decision|event --note N
+headwork backlog block <id> --reason decision|event|paused --note N   # paused: put off on purpose (section 10, Paused)
 headwork backlog unblock <id>
 headwork backlog cancel <id> [--reason R]
 headwork backlog done <id> [--note N]
@@ -184,6 +184,8 @@ other machine, if it ever needs the list, reads the file or imports it once; it 
 `headwork digest [--json]` lists what waits on the user, at most ten lines with the header (`core/src/digest.rs`, pure;
 `ops/digest.rs` gathers the facts; the reads are in `store/src/digest.rs` and touch no network and no process). Empty
 when nothing waits. In order:
+
+Paused and `dep_paused` items never show here, whatever their owner or date (section 10, Paused).
 
 0. Above all of them, a `Morning review (N)` heading lists the `Review` asks batched for the morning
    (`docs/decisions/2026-11-29-morning-review-batch.md`): `<kind> <id> <task>: <first words>; <pull request urls>; preview
@@ -293,7 +295,7 @@ skips the guard (section 3). A move is written by one store call, `Store::move_b
 |---|---|
 | `backlog` | Wanted, not started |
 | `in_progress` | Spun up: a task works on it, or is about to |
-| `blocked` | Cannot move until something happens; `blocked_reason` is `depends`, `task_lost`, `partial`, `decision`, `event` or `dep_cancelled`, with a note and the status to return to |
+| `blocked` | Cannot move until something happens; `blocked_reason` is `depends`, `task_lost`, `partial`, `decision`, `event`, `dep_cancelled`, `paused` or `dep_paused`, with a note and the status to return to; `paused` and `dep_paused` are the user's deliberate pause, see Paused below |
 | `done` | Finished |
 | `cancelled` | Not wanted any more; kept in the store, never exported (it replaces `dropped`) |
 
@@ -322,7 +324,10 @@ analyzer also blocks its item for review with `analysis_finish`, section 15) and
 | `in_progress` | `blocked` | worker on its own item (`item_block`) and the user and orchestrator (`decision`, `event`); headwork (`task_lost`, `partial`); headwork (`decision`) on an epic, the runner's churn cap (section 13) |
 | `backlog` | `blocked` | user and orchestrator (`decision`, `event`); explorer (`depends`, its epic's children); headwork (`depends`, `dep_cancelled`) |
 | `blocked` (`depends`) | `blocked` (`dep_cancelled`), and back | headwork only, keeping the status before the block (section 11) |
-| `blocked` | the status before | user (`backlog unblock`), orchestrator (`backlog_unblock`), worker on its own item (`item_unblock`), headwork; from an analysis block it is the user's start after the review (section 15) |
+| any open item with no live task | `blocked` (`paused`) | user (`backlog block --reason paused --note "<why>"`), orchestrator (`backlog_block`); never a worker (`item_block` does not offer it); a blocked item may be paused too, and its earlier block is kept in the event (see Paused) |
+| `blocked` (`paused`) | the block before the pause, else the status before | user (`backlog unblock`), orchestrator (`backlog_unblock`); a worker's `item_unblock` and headwork are refused (`PausedByUser`) |
+| `blocked` (`depends`, `dep_cancelled`) | `blocked` (`dep_paused`), and back | headwork only, keeping the status before the block (section 11) |
+| `blocked` | the status before | user (`backlog unblock`), orchestrator (`backlog_unblock`), worker on its own item (`item_unblock`), headwork (none of them lifts a `paused` block, see the row above); from an analysis block it is the user's start after the review (section 15) |
 | `blocked` (`task_lost`, `partial`) | `in_progress` | user, orchestrator, headwork: a respawn |
 | `backlog`, `in_progress`, `blocked` with no live task | `cancelled` | user (`backlog cancel`), orchestrator (`backlog_cancel`, with a reason); explorer on its epic's `backlog` and `blocked` children (`plan_cancel`) |
 | `done`, `cancelled` | `backlog` | user and orchestrator (`backlog reopen`, `backlog_reopen`), clearing `done_on` and `done_note` and ending the link (a done item may still be linked to its merged task) |
@@ -331,7 +336,7 @@ Refused: a worker touching an item its task is not linked to; an explorer outsid
 finishing an item a live task works on; a cancel while a live task works on it, at the store (the ops-level cancel drops the
 task first, see below); `cancelled` on a `done` item; the orchestrator cancelling without a reason; a move to the status the item already has (headwork turning a `depends` block
 into `dep_cancelled` or back is a move to another block, not to the same one); a start or respawn, by anyone, while the item
-has a dependency that is not done or a cancelled one.
+has a dependency that is not done, a cancelled one or a paused one (`#N (paused)`); a pause of an item a live task works on (`TaskWorks`), or of an epic while a live task works on a child (`ChildrenWork`); an unblock of a `paused` block by a worker or headwork (`PausedByUser`).
 
 What a task's end does to each `in_progress` item linked to it (`on_task_end`, applied by the store's `task_ended` to
 every such item, inside the transition):
@@ -365,6 +370,30 @@ them. A block note, a cancel reason or a done note over several lines is refused
 (it sits in the status tag), and a done note must pair its parentheses (it sits in the trailing `(done D: note)` group);
 a cancel reason is never exported, so only its line count is checked.
 
+### Paused
+
+An item the user puts off on purpose is blocked with the reason `paused` (decision: `docs/decisions/2026-12-05-paused-items.md`). There is no
+stored status for it: the item stays `blocked`, with a note and the status to return to (`status_before_block`). `BlockReason::is_pause()` and
+`BacklogStatus::is_paused()` tell it.
+
+- **Pausing**: `backlog block <id> --reason paused --note "<why>"` or the orchestrator's `backlog_block`. Only the user and the orchestrator
+  pause. Any open item may be paused: in `backlog`, in progress with no live task, or blocked for any reason. A live task on the item refuses it (`TaskWorks`).
+- **A blocked item that is paused**: the pause's `backlog-moved` event records `from_blocked_reason` and `from_blocked_note`. The unpause puts
+  that block back, so a paused review is a review again and a paused lost task is a lost task again. Any other item returns to `status_before_block`.
+  The pause and restore events carry `pause: true`, and the lookups of the newest move into a block (`latest_block_event`, `newest_block_move`)
+  skip them, so the analysis block, a grill, a re-plan and lost-task detection read the same across a pause.
+- **Epics**: pausing an epic pauses each of its open children not already paused, with the note `paused with epic #N`. A live task on a child
+  refuses it (`ChildrenWork`) and the whole move rolls back. Unpausing the epic resumes exactly the children with that note; a child paused on its own stays paused.
+- **Dependants**: an item that depends on a paused item goes from `depends` to `dep_paused` (note `#N paused`), by `settle_dependency_block`
+  (section 11). A cancelled dependency beats a paused one, which beats an open one. Only direct dependants switch; an item waiting on a `dep_paused` item stays `depends`.
+- **Resume**: `backlog unblock` (`backlog_unblock`, or the dashboard's Resume button) is the only way back, by the user or the orchestrator. A
+  worker's `item_unblock` and headwork are refused (`PausedByUser`). There is no wake-up date.
+- **Left alone**: no automatic handler touches a paused or `dep_paused` item. The guard refuses a start, an analysis, an early start and a respawn
+  from them; the night list, the resume, the epic runner and `backlog refine` skip them; the digest never shows them. One exception: a merged
+  pull request that names `backlog #N` still finishes a paused item (`via named_by_pr`), because the work is delivered.
+- **Older builds**: migration 0048 widens the check on `blocked_reason`; an older headwork refuses the migrated store (`SchemaTooNew`), and cannot
+  import a `backlog.md` exported with `[blocked: paused ...]` tags.
+
 ### Surfaces (P2)
 
 - **Worker tools**: `item_block` (`decision` or `event`, a note, optional `id`) and `item_unblock` for the item the worker's
@@ -379,9 +408,10 @@ a cancel reason is never exported, so only its line count is checked.
   task through the checked drop (`ops::backlog::drop_live_task`; nothing is dropped when the cancel itself would be
   refused: the item is not open, or the orchestrator gave no reason), then cancel the item. A close that fails after
   the drop leaves the item blocked as `task_lost`; cancelling it again finishes the job.
-- **Digest** (section 8): blocked items with the reason `decision`, `task_lost`, `partial` or `dep_cancelled` show as
+- **Digest** (section 8): blocked items with the reason `decision`, `task_lost`, `partial` or `dep_cancelled` (never `paused` or `dep_paused`) show as
   `blocked #<id> (<reason>): <text> - <note>` after the dated items, and are in the digest's "Needs you"; `depends`
   and `event` blocks wait on something else and do not.
+- **Kanban**: paused and `dep_paused` items sit in the `paused` column after Stuck (`docs/dashboard.md`).
 - **Backlog tab**: the dashboard lists the ideas (status `backlog`) with project, owner and stage filters, an Add idea box
   and Analyze, Start and Cancel per row and for a selection (`docs/dashboard.md`, section 7d); the old drawer is gone.
 
@@ -407,14 +437,15 @@ headwork. One store function, `settle_dependency_block`, makes the block of an i
 the block or changed them; `write_move` calls it for every dependant of an item after any move of that item (done,
 cancelled, reopened, unfinished, blocked, unblocked, started) and for the moved item itself, and adding or removing an edge
 calls it for the item, so the CLI, the MCP tools, `task_ended` and close all pass through it. It looks only at an item in
-`backlog` or blocked `depends` or `dep_cancelled` (an item in progress, done, cancelled or blocked for another reason is left
+`backlog` or blocked `depends`, `dep_cancelled` or `dep_paused` (an item in progress, done, cancelled or blocked for another reason is left
 alone) and applies the first row that fits:
 
 | Its dependencies | The item |
 |---|---|
-| one is `cancelled` | blocked `dep_cancelled`, note `#<dep> cancelled` (a block `depends` becomes `dep_cancelled`, keeping `status_before_block`: a headwork-only row of the guard) |
-| none cancelled, one not done | blocked `depends`, note `#<first not-done dep>` (a block `dep_cancelled` becomes `depends`, the same headwork-only row) |
-| all done, or none | a block `depends` or `dep_cancelled` is lifted to its `status_before_block` |
+| one is `cancelled` | blocked `dep_cancelled`, note `#<dep> cancelled` (a block `depends` or `dep_paused` becomes `dep_cancelled`, keeping `status_before_block`: a headwork-only row of the guard) |
+| none cancelled, one paused (a direct dependency) | blocked `dep_paused`, note `#<dep> paused` (a block `depends` becomes `dep_paused`, the same headwork-only row) |
+| none cancelled or paused, one not done | blocked `depends`, note `#<first not-done dep>` (a block `dep_cancelled` or `dep_paused` becomes `depends`, the same headwork-only row) |
+| all done, or none | a block `depends`, `dep_cancelled` or `dep_paused` is lifted to its `status_before_block` |
 
 So the changes read as:
 
@@ -424,20 +455,22 @@ So the changes read as:
 | add a dependency that is done | no change; logs `backlog-depended` |
 | a dependency becomes `done` | freed when nothing else it waits for is open or cancelled |
 | a dependency becomes `cancelled` | `dep_cancelled` |
+| a dependency is paused | `dep_paused`, for its direct dependants only (a dependant of a `dep_paused` item stays `depends`); pausing an epic pauses its children, so their dependants follow |
+| a dependency is unpaused | back to `depends`, or freed when nothing else it waits for is open, cancelled or paused |
 | a dependency is reopened or unfinished | blocked `depends` again: a done dependency reopened re-blocks its dependants in `backlog` (this replaces "reopening does not re-block"), and a cancelled one reopened turns `dep_cancelled` into `depends` while it is open; dependants already started or finished are left alone |
 | remove a dependency (`backlog-undepended`) | settled again: the last cancelled edge gone with open ones left gives `depends`; nothing left to wait for frees it |
-| the user or orchestrator unblocks a `depends` or `dep_cancelled` block by hand while an edge is open or cancelled | refused (`MoveRefusal::Dependencies`, naming the waiting ids such as `#4 (open), #3 (cancelled)`), with no event; finish the dependency or remove the edge |
+| the user or orchestrator unblocks a `depends`, `dep_cancelled` or `dep_paused` block by hand while an edge is open, cancelled or paused | refused (`MoveRefusal::Dependencies`, naming the waiting ids such as `#4 (open), #3 (cancelled), #5 (paused)`), with no event; finish the dependency or remove the edge |
 | a `decision`, `event` or other block with an open or cancelled edge is unblocked by hand | lifted, then settled at once to `depends` or `dep_cancelled`, so the item cannot start |
 
 A start, respawn or relink (an item in progress whose task is no longer live, linked to a new task) is refused for any actor
-while the item has a not-done or cancelled dependency (`MoveFacts` `open_dependencies` and `cancelled_dependencies`; the
-refusal names them), and so is the unblock of a `depends` or `dep_cancelled` block. The decision of what to block lives in
+while the item has a not-done, cancelled or paused dependency (a paused one counts as not done; `MoveFacts` `open_dependencies` and `cancelled_dependencies`; the
+refusal names them), and so is the unblock of a `depends`, `dep_cancelled` or `dep_paused` block. The decision of what to block lives in
 the pure `core::backlog::dependency_block`, and `WaitingDependencies` counts and names the waiting dependencies once for the
 guard's facts and the refusal text. A dependency is added only to an item in `backlog`,
 or blocked with `backlog` as the status to return to: a block out of `in_progress` (`task_lost`, `partial`, or a worker's
 `decision`) takes none.
 
-A block that is not `depends` or `dep_cancelled` is never lifted by a dependency: a `decision` or `event` block stays until it is lifted by hand, and then the dependencies are settled.
+A block that is not `depends`, `dep_cancelled` or `dep_paused` is never lifted by a dependency: a `decision` or `event` block stays until it is lifted by hand, and then the dependencies are settled.
 The user and the orchestrator change dependencies (`backlog depend`, `backlog undepend`, `backlog add --after`, and the
 tools `backlog_depend`, `backlog_undepend`, `backlog_add` with `after`); an epic explorer orders its own epic's children
 (`plan_add` with `after`, `plan_depend`, `plan_undepend`, section 12); any other worker is refused, and an exploration's
@@ -588,8 +621,8 @@ gathers the facts and the pure `core::backlog::epic_step` decides:
 
 In an integration epic (section 16) a child blocked `depends` may also start early, on its one code-done dependency's branch.
 
-A child is ready when it is in `backlog` (so every dependency is done: one open or cancelled blocks it `depends` or
-`dep_cancelled`), owned by an agent (a child the user owns is theirs to do) and past its `not_before` (that day counts).
+A child is ready when it is in `backlog` (so every dependency is done: one open, cancelled or paused blocks it `depends`,
+`dep_cancelled` or `dep_paused`), owned by an agent (a child the user owns is theirs to do) and past its `not_before` (that day counts).
 The runner starts a ready child only in the epic's own project, which headwork runs, and of a task kind it starts: one of
 `kinds` (default `["code", "explore"]`, any layer; the config is refused without `explore`, the kind of every
 re-plan), and never `review` or `silent`, a kind main-only in that project, or one an entry of its `extra_writable` applies
@@ -660,6 +693,8 @@ block. An explicit re-plan needs nothing new: an explorer adds an
 `explore` child whose `after` names the children to look at, and the runner spawns it as an epic explorer once they are
 done.
 
+A paused child is no re-plan cause and is never started, but an open paused child keeps the epic from finishing (section 10, Paused).
+
 ### The churn cap
 
 `epic_replans` rows count (one per re-plan child, and one per planned `explore` child the runner started) until they are
@@ -686,6 +721,8 @@ gains a `## Backlog in progress` section, and the MCP `park` tool says the recap
 items, then "and N more"; when the store cannot be read it says so, with the error, instead of leaving the sentence out.
 
 ### Resume
+
+Resume handles items in progress only; a paused or `dep_paused` item is never respawned, relinked or blocked `task_lost` (section 10, Paused).
 
 1. In the restore loop, a parked or interrupted task whose linked items are all done or cancelled (the work is over) is
    dropped through the checked drop and closed instead of restored (`TaskOutcome::Dropped`, event `drop-reason`); a close
@@ -1218,6 +1255,8 @@ turn the window off), or while the switch says so; a switch in force wins over t
 
 ### What starts
 
+A night pick needs an item in `backlog` or in an analysis block; a paused or `dep_paused` item is never picked (section 10, Paused).
+
 While night is on and the machine is in `normal` mode, `spawn::pump` (queue, then the night runner, then the epic runner;
 so the tick, `headwork queue`, a close's finish and resume all run it) starts ready flagged items in id order. Ready:
 top-level, owner agent, analyzed, past `not_before`, in a project headwork runs, and in `backlog` or in Review (blocked
@@ -1457,7 +1496,7 @@ requests (title, body, commit messages, read through the git host; one the host 
 | `shared-source-group` | three or more open items with no epic cite the same `Source:` note | group under one epic (one finding, on the lowest id) | no |
 | `project-mismatch` | the text names exactly one other project and never its own | move to that project | no |
 
-Epics, done items and cancelled items never get a finding. Only the two kinds the item's own words decide are safe. `--apply`
+Epics, done items, cancelled items and paused or `dep_paused` items never get a finding (they are left out of the shared-source groups too). Only the two kinds the item's own words decide are safe. `--apply`
 makes only those, through the existing verbs (`backlog edit --not-before`, and a block by `MoveVia::Refine`, which the guard
 lets headwork use only on an item in the backlog for `decision` or `event`), logs one `backlog-refined` event per change
 (`item`, `kind`, `summary`, `evidence`), and a `backlog-refine-ran` event for the run. The digest lists the changes for 24 h
