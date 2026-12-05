@@ -4,13 +4,11 @@
   const RELOAD_MS = 1000;
   const COLUMNS = {
     backlog: "Backlog",
-    analyzing: "Analyzing",
-    review: "Your review",
-    up_next: "Up next",
-    working: "Working",
+    todo: "To Do",
+    in_progress: "In progress",
     pr_review: "PR review",
-    stuck: "Stuck",
-    paused: "Paused",
+    needs_you: "Needs you",
+    on_hold: "On hold",
   };
   const needsYou = (card) => Boolean(card.waiting || (card.task && card.task.status === "needs-you"));
   const byId = (id) => document.getElementById(id);
@@ -364,6 +362,9 @@
     if (isPaused(item)) {
       chips.append(...pauseChips(card));
     }
+    if (card.stage_label && !isPaused(item)) {
+      chips.append(chip(card.stage_label, "stage"));
+    }
     const assignee = assigneeOf(card);
     if (assignee) {
       chips.append(chip(assignee, "assignee" + (item.owner === "user" ? " owner-user" : "")));
@@ -459,29 +460,6 @@
     all.type = "button";
     all.addEventListener("click", () => showHistory({}));
     row.append(all);
-    box.append(row);
-    return box;
-  }
-
-  function strip(text) {
-    const ids = new Set(board.waiting);
-    const cards = [];
-    for (const column of board.columns) {
-      for (const card of column.cards) {
-        if (ids.has(card.item.id) || (card.task && card.task.status === "needs-you")) {
-          if (matches(card, text) && !cards.includes(card)) {
-            cards.push(card);
-          }
-        }
-      }
-    }
-    const box = make("section", "kb-strip");
-    box.append(make("h2", "", "Needs you (" + cards.length + ")"));
-    const row = make("div", "kb-strip-cards");
-    cards.forEach((card) => row.append(renderCard(card, board.today)));
-    if (!cards.length) {
-      row.append(make("span", "note", "nothing waits on you"));
-    }
     box.append(row);
     return box;
   }
@@ -592,7 +570,6 @@
     const sets = visibleSets(text);
     root.replaceChildren();
     root.append(toolbar());
-    root.append(strip(text));
     root.append(finishedStrip(text));
     const heads = make("div", "kb-heads");
     const titles = make("div", "kb-grid");
