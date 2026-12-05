@@ -443,6 +443,123 @@ fn retry_respawns_an_analyzed_lost_item_counts_it_and_writes_its_brief() {
     last_event(&w, "retry", &[id]);
 }
 
+fn spawn_from_brief(w: &mut World, id: i64, slug: &str, text: &str) -> String {
+    let brief = w.home.root().join(format!("{slug}-brief.md"));
+    std::fs::write(&brief, text).unwrap();
+    let env = env!(w);
+    let request = headwork::ops::spawn::SpawnRequest {
+        base: None,
+        request: headwork_core::TaskRequest {
+            project: headwork_core::ProjectName::new("demo").unwrap(),
+            slug: headwork_core::Slug::new(slug).unwrap(),
+            kind: "code".to_owned(),
+            model: Some(headwork_core::Model::Sonnet),
+            effort: None,
+            in_main: false,
+            keep: false,
+            close: headwork_core::CloseMode::Confirm,
+            review: None,
+            decision: None,
+            merge: headwork_core::MergeMode::Ask,
+        },
+        brief: &brief,
+        depends_on: None,
+        permission_mode: headwork_core::PermissionMode::Auto,
+        allow_ask: &[],
+        epic: None,
+    };
+    backlog::spawn_linked(
+        &mut w.store,
+        &env,
+        &headwork_adapters::git::FakeGit::new(),
+        &request,
+        Some(id),
+        MoveVia::Spawn,
+    )
+    .unwrap()
+    .task
+    .name
+    .to_string()
+}
+
+#[test]
+fn retry_respawns_an_item_never_analyzed_from_the_brief_of_its_lost_task() {
+    let mut w = analysis_world();
+    let id = add_item(&mut w, "Spawned by hand");
+    let name = spawn_from_brief(&mut w, id, "by-hand", "# Do the thing\n");
+    lose_task(&mut w, id, &name);
+    assert!(!w.store.item_analyzed(id).unwrap());
+    let retried = item_write(&mut w, id, ItemVerb::Retry);
+    assert_eq!(retried.status, 200, "{}", retried.body);
+    let spawned = retried.body["respawned"]["task"].as_str().unwrap();
+    assert_ne!(spawned, name, "a new task");
+    let task = w.store.find_task(spawned).unwrap().unwrap();
+    let brief = std::fs::read_to_string(&task.brief_path).unwrap();
+    assert!(brief.contains("# Do the thing"), "{brief}");
+    assert!(brief.contains("Before the restart"), "{brief}");
+    assert_eq!(status(&w, id), BacklogStatus::InProgress);
+}
+
+#[test]
+fn cancel_task_drops_and_closes_a_live_task_and_its_item_is_lost() {
+    let mut w = analysis_world();
+    let id = add_item(&mut w, "Cancel its task");
+    let name = spawn_from_brief(&mut w, id, "doomed", "# Brief\n");
+    let task = w.store.find_task(&name).unwrap().unwrap();
+    let answer = write(&mut w, &WriteAction::CancelTask { id: task.id.0 });
+    assert_eq!(answer.status, 200, "{}", answer.body);
+    let after = w.store.find_task(&name).unwrap().unwrap();
+    assert!(
+        matches!(
+            after.state,
+            headwork_core::TaskState::Closing | headwork_core::TaskState::Closed
+        ),
+        "{:?}",
+        after.state
+    );
+    let again = write(&mut w, &WriteAction::CancelTask { id: task.id.0 });
+    assert_eq!(again.status, 409, "{}", again.body);
+    assert!(again.body["error"].is_string(), "{}", again.body);
+}
+
+#[test]
+fn a_refused_analysis_says_why_in_error() {
+    let mut w = analysis_world();
+    let id = add_item(&mut w, "Not mine");
+    let first = write(
+        &mut w,
+        &WriteAction::Analyze {
+            ids: vec![id],
+            note: None,
+        },
+    );
+    lose_task(&mut w, id, &analyzer_of(&first));
+    let mut config = w.config.clone();
+    config.hooks.brief_writable.clear();
+    let env = Env {
+        home: &w.home,
+        config: &config,
+        host: &w.host,
+        exe: Path::new("S:/bin/headwork.exe"),
+        actor: Actor::User,
+    };
+    let refused = dash_write::run(
+        &mut w.store,
+        &env,
+        &headwork_adapters::git::FakeGit::new(),
+        &WriteAction::Reanalyze { id, note: None },
+    );
+    assert_eq!(refused.status, 409, "{}", refused.body);
+    assert!(
+        refused.body["error"]
+            .as_str()
+            .unwrap()
+            .contains("brief_writable"),
+        "{}",
+        refused.body
+    );
+}
+
 #[test]
 fn retry_accepts_a_partial_block() {
     let mut w = analysis_world();
@@ -517,7 +634,7 @@ fn retry_refuses_what_it_must_not_respawn() {
     let idle = add_item(&mut w, "Just waiting");
 
     let cases = [
-        (never, "never analyzed"),
+        (never, "lost its analyzer"),
         (child, "belongs to an epic"),
         (epic, "is an epic"),
         (idle, "is not blocked"),

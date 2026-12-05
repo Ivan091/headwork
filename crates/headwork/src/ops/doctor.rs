@@ -218,6 +218,7 @@ pub fn doctor(d: &Doctor<'_>) -> DoctorReport {
     checks.extend(plugin_checks(d, config.as_ref().ok()));
     if let Ok(config) = &config {
         checks.push(enforce_check(config));
+        checks.push(plan_folder_check(config));
         checks.push(disk_check(d, config));
         checks.push(update_check(d, config, store.as_ref()));
     }
@@ -513,6 +514,22 @@ fn rules_folder_check(d: &Doctor<'_>, config: &Config, store: Option<&Store>) ->
         ),
         "the next hook call writes them; or run `headwork board`",
     )
+}
+
+fn plan_folder_check(config: &Config) -> Check {
+    if config.hooks.brief_writable.is_empty() {
+        Check::warn(
+            "plan-folder",
+            "`[hooks] brief_writable` names no folder: an analysis or an epic's plan has nowhere to be written, \
+             so Re-analyze and `backlog analyze` are refused",
+            "set `brief_writable` under `[hooks]` in the machine config to a folder for plan notes, then run `headwork config sync`",
+        )
+    } else {
+        Check::ok(
+            "plan-folder",
+            "analyses and plans have a folder to be written in",
+        )
+    }
 }
 
 fn deprecated_keys_check(d: &Doctor<'_>) -> Check {

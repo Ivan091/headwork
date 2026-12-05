@@ -449,7 +449,30 @@
     if (data.status === "done" || data.status === "cancelled") {
       row.append(button("Reopen", "take it back to the backlog", () => act("reopen", {}, "reopened")));
     }
+    const working = (data.tasks || []).find((task) => task.is_live);
+    if (working) {
+      row.append(button("Cancel task", "drop " + working.name + " and close it", () => cancelTask(working)));
+    }
     return row;
+  }
+
+  async function cancelTask(task) {
+    if (window.confirm && !window.confirm("Cancel task " + task.name + "?")) {
+      return;
+    }
+    state.notice = null;
+    try {
+      const reply = await window.headworkWrite("/api/tasks/" + encodeURIComponent(String(task.task_id)) + "/cancel", {});
+      if (reply.status >= 200 && reply.status < 300) {
+        say("task cancelled", false);
+        load();
+        document.dispatchEvent(new Event("dash-change"));
+      } else {
+        say(reply.body && reply.body.error ? reply.body.error : "refused (" + reply.status + ")", true);
+      }
+    } catch (error) {
+      say(error.message, true);
+    }
   }
 
   function startQuestion(data) {

@@ -34,7 +34,7 @@ use headwork_adapters::trust::TrustError;
 use headwork_adapters::worktree::WorktreeError;
 use headwork_core::backlog::{BlockReason, ItemStatus};
 use headwork_core::{Actor, ConfigError};
-use headwork_store::{BacklogEdit, ItemShape, Store, StoreError};
+use headwork_store::{BacklogEdit, ItemShape, Store, StoreError, TaskId};
 use serde::{Deserialize, Serialize};
 
 use super::Env;
@@ -369,6 +369,11 @@ pub enum WritePath {
     Analyze,
     /// `POST /api/items/cancel`: cancel items.
     Cancel,
+    /// `POST /api/tasks/<id>/cancel`: drop a task and close it.
+    CancelTask {
+        /// The task.
+        id: i64,
+    },
     /// `POST /api/items/<id>/reanalyze`: analyze an item again with the user's note and answers.
     Reanalyze {
         /// The item.
@@ -459,6 +464,13 @@ impl WritePath {
             "/api/items/analyze" => return Some(Self::Analyze),
             "/api/items/cancel" => return Some(Self::Cancel),
             _ => {}
+        }
+        if let Some(rest) = path.strip_prefix("/api/tasks/") {
+            let (id, verb) = rest.split_once('/')?;
+            return (verb == "cancel")
+                .then(|| positive_id(id))
+                .flatten()
+                .map(|id| Self::CancelTask { id });
         }
         if let Some(rest) = path.strip_prefix("/api/findings/") {
             let (id, verb) = rest.split_once('/')?;
@@ -685,6 +697,11 @@ pub enum WriteAction {
         /// The user's reason.
         reason: Option<String>,
     },
+    /// Drop a task, whatever it works on, and close it.
+    CancelTask {
+        /// The task.
+        id: i64,
+    },
     /// Analyze one item again; `note` holds the user's note and answers as one line.
     Reanalyze {
         /// The item.
@@ -786,6 +803,10 @@ impl WriteAction {
                     note: words(reopen.note)?,
                 })
             }
+            WritePath::CancelTask { id } => {
+                let _empty: EmptyBody = serde_json::from_slice(body).map_err(bad)?;
+                Ok(Self::CancelTask { id })
+            }
             WritePath::RereadOutput { item, output } => {
                 let _empty: EmptyBody = serde_json::from_slice(body).map_err(bad)?;
                 Ok(Self::RereadOutput { item, output })
@@ -804,6 +825,7 @@ impl WriteAction {
             Self::Add { .. } => "add",
             Self::Analyze { .. } => "analyze",
             Self::Cancel { .. } => "cancel",
+            Self::CancelTask { .. } => "cancel-task",
             Self::Reanalyze { .. } => "reanalyze",
             Self::ReopenFinding { .. } => "reopen-finding",
             Self::RereadOutput { .. } => "reread-output",
@@ -813,7 +835,7 @@ impl WriteAction {
 
     fn items(&self) -> Vec<i64> {
         match self {
-            Self::Add { .. } | Self::ReopenFinding { .. } => Vec::new(),
+            Self::Add { .. } | Self::ReopenFinding { .. } | Self::CancelTask { .. } => Vec::new(),
             Self::Analyze { ids, .. } | Self::Cancel { ids, .. } => ids.clone(),
             Self::Reanalyze { id, .. } | Self::Item { id, .. } => vec![*id],
             Self::RereadOutput { item, .. } => vec![*item],
@@ -911,6 +933,12 @@ pub fn run(
             serde_json::json!({ "error": format!("{error:#}") }),
         ),
     };
+    if status >= 400 && body.get("error").is_none() {
+        let why = refusals_of(&body);
+        if !why.is_empty() {
+            body["error"] = serde_json::Value::String(why);
+        }
+    }
     let mut event = serde_json::json!({
         "action": action.name(),
         "items": action.items(),
@@ -936,6 +964,21 @@ pub fn run(
         body["audit_failed"] = serde_json::Value::String(error.to_string());
     }
     WriteAnswer { status, body }
+}
+
+/// The refusals of a write over several items, one text: `#3: why; #4: why`. Empty when no item was refused.
+fn refusals_of(body: &serde_json::Value) -> String {
+    body.get("results")
+        .and_then(serde_json::Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|result| {
+            let item = result.get("item")?.as_i64()?;
+            let why = result.get("refused")?.as_str()?;
+            Some(format!("#{item}: {why}"))
+        })
+        .collect::<Vec<_>>()
+        .join("; ")
 }
 
 /// The status of a failed op: the first cause in `error`'s chain that is classified decides.
@@ -1060,6 +1103,22 @@ fn act(
                 )
                 .collect();
             cancelled(&outcomes)
+        }
+        WriteAction::CancelTask { id } => {
+            let task = TaskId(*id);
+            let name = store.task(task)?.name.to_string();
+            store.drop_task(task, env.actor)?;
+            store.append_event(
+                env.actor,
+                Some(task),
+                None,
+                "drop-reason",
+                &serde_json::json!({ "user_words": "cancelled from the dashboard" }),
+            )?;
+            let report = super::close::close(store, env, task, None)?;
+            done(
+                &serde_json::json!({ "task": name, "state": report.state.to_string(), "pending": report.pending }),
+            )
         }
         WriteAction::ReopenFinding { id, note } => {
             let reopened = review_reopen::reopen(store, env, &[*id], note.as_deref())?;
