@@ -1344,11 +1344,11 @@ fn the_board_shows_an_item_under_analysis_in_analyzing_and_the_finished_one_in_r
         },
     );
     assert_eq!(answer.status, 200, "{}", answer.body);
-    assert_eq!(column_of(&board_of(&w), id), Some("analyzing"));
+    assert_eq!(column_of(&board_of(&w), id), Some("in_progress"));
     close_analyzer(&mut w, &analyzer_of(&answer));
     let board = board_of(&w);
-    assert_eq!(column_of(&board, id), Some("review"));
-    let review = board.columns.iter().find(|c| c.key == "review").unwrap();
+    assert_eq!(column_of(&board, id), Some("needs_you"));
+    let review = board.columns.iter().find(|c| c.key == "needs_you").unwrap();
     assert!(review.cards[0].analysis_ready, "told from other decisions");
 }
 

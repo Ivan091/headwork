@@ -2092,7 +2092,12 @@ fn the_pause_words_read_back_as_pauses() {
         let status = BacklogStatus::from_columns("blocked", Some(word), None, Some("backlog"))
             .unwrap_or_else(|error| unreachable!("{error}"));
         assert!(status.is_paused(), "{word}");
-        assert!(!status.block().is_some_and(|block| block.reason.waits_on_user()), "{word}");
+        assert!(
+            !status
+                .block()
+                .is_some_and(|block| block.reason.waits_on_user()),
+            "{word}"
+        );
     }
     assert!(!blocked(R::Depends, ReturnTo::Backlog).is_paused());
     assert!(R::DepPaused.is_dependency());

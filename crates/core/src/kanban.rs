@@ -806,7 +806,7 @@ mod tests {
 
     use super::*;
     use crate::backlog::{
-        BacklogDraft, BacklogOwner, Block, BlockReason, ItemKind, LinkedTask, ReturnTo,
+        BacklogDraft, BacklogOwner, Block, BlockReason, ItemKind, LinkedTask, MoveKind, ReturnTo,
     };
 
     fn date(text: &str) -> BacklogDate {
@@ -918,14 +918,14 @@ mod tests {
     #[test]
     fn every_task_status_lands_in_its_column() {
         let table = [
-            (TaskStatus::Working, "working"),
+            (TaskStatus::Working, "in_progress"),
             (TaskStatus::InReview, "pr_review"),
             (TaskStatus::Finished, "pr_review"),
-            (TaskStatus::Queued, "up_next"),
-            (TaskStatus::Parked, "stuck"),
-            (TaskStatus::Interrupted, "stuck"),
-            (TaskStatus::Failed, "stuck"),
-            (TaskStatus::Dropped, "stuck"),
+            (TaskStatus::Queued, "in_progress"),
+            (TaskStatus::Parked, "on_hold"),
+            (TaskStatus::Interrupted, "on_hold"),
+            (TaskStatus::Failed, "on_hold"),
+            (TaskStatus::Dropped, "on_hold"),
         ];
         for (status, key) in table {
             let board = in_progress_board(status, |_| {});
@@ -946,12 +946,12 @@ mod tests {
     #[test]
     fn a_task_that_asks_the_user_stays_in_the_column_of_its_real_stage() {
         let table = [
-            (TaskState::Working, 0, false, "working"),
-            (TaskState::Queued, 0, false, "up_next"),
+            (TaskState::Working, 0, false, "in_progress"),
+            (TaskState::Queued, 0, false, "in_progress"),
             (TaskState::InReview, 0, true, "pr_review"),
             (TaskState::Working, 0, true, "pr_review"),
             (TaskState::Merged, 0, false, "pr_review"),
-            (TaskState::Working, 2, true, "working"),
+            (TaskState::Working, 2, true, "in_progress"),
         ];
         for (state, parts, pr, key) in table {
             let board = in_progress_board(TaskStatus::NeedsYou, |card| {
@@ -1004,16 +1004,20 @@ mod tests {
             &Marks::default(),
             &Options::default(),
         );
-        assert_eq!(stage(&board, "working"), vec![2, 1], "needs you first");
+        assert_eq!(stage(&board, "in_progress"), vec![2, 1], "needs you first");
     }
 
     #[test]
-    fn up_next_cards_say_what_they_wait_for() {
+    fn queued_cards_say_what_they_wait_for() {
         let mut waiting = task(7, TaskStatus::Queued);
         waiting.waiting_for = Some("cpu".to_owned());
         let board = in_progress_board(TaskStatus::Queued, |card| *card = waiting.clone());
-        let label = board.columns[3].cards[0].stage_label.clone();
-        assert_eq!(label.as_deref(), Some("waits for slot cpu"), "slot wait");
+        let label = board.columns[2].cards[0].stage_label.clone();
+        assert_eq!(
+            label.as_deref(),
+            Some("queued, waits for slot cpu"),
+            "slot wait"
+        );
     }
 
     #[test]
@@ -1036,9 +1040,9 @@ mod tests {
             &Marks::default(),
             &Options::default(),
         );
-        assert_eq!(stage(&board, "stuck"), vec![1, 2], "both stuck");
+        assert_eq!(stage(&board, "on_hold"), vec![1, 2], "both on hold");
         assert!(
-            board.columns[6].cards.iter().all(|card| card.drift),
+            board.columns[5].cards.iter().all(|card| card.drift),
             "drift mark"
         );
     }
@@ -1116,7 +1120,7 @@ mod tests {
             &Marks::default(),
             &Options::default(),
         );
-        assert_eq!(board.columns.len(), 8, "eight columns");
+        assert_eq!(board.columns.len(), 6, "six columns");
         let cards: usize = board.columns.iter().map(|column| column.cards.len()).sum();
         assert_eq!(cards, 1, "only the open item is a card");
         assert!(board.recent.is_empty(), "the caller fills the strip");
@@ -1148,9 +1152,9 @@ mod tests {
         assert_eq!(ids, vec![2, 1], "held last");
         assert!(board.columns[0].cards[1].held, "held flag");
         assert_eq!(
-            board.columns[2].cards.len(),
+            board.columns[4].cards.len(),
             1,
-            "a decision block is in Review"
+            "a decision block is in Needs you"
         );
     }
 
@@ -1459,33 +1463,18 @@ mod tests {
             names,
             [
                 "Backlog",
-                "Analyzing",
-                "Your review",
-                "Up next",
-                "Working",
+                "To Do",
+                "In progress",
                 "PR review",
-                "Stuck",
-                "Paused"
+                "Needs you",
+                "On hold"
             ],
             "names"
         );
-        assert_eq!(
-            item_stage(&BacklogStatus::Backlog),
-            Some("backlog"),
-            "backlog"
-        );
-        assert_eq!(item_stage(&blocked()), Some("review"), "decision");
-        let lost = BacklogStatus::Blocked(Block {
-            reason: BlockReason::TaskLost,
-            note: None,
-            before: ReturnTo::Backlog,
-        });
-        assert_eq!(item_stage(&lost), Some("stuck"), "task lost");
-        assert_eq!(item_stage(&BacklogStatus::InProgress), None, "in progress");
     }
 
     #[test]
-    fn paused_items_and_their_waiting_dependants_stand_in_the_paused_column_with_since_dependents_and_the_paused_dep()
+    fn paused_items_and_their_waiting_dependants_stand_in_the_on_hold_column_with_since_dependents_and_the_paused_dep()
      {
         let paused = || {
             BacklogStatus::Blocked(Block {
@@ -1537,7 +1526,7 @@ mod tests {
                 .find(|column| column.key == key)
                 .unwrap()
         };
-        let paused_column = column("paused");
+        let paused_column = column("on_hold");
         assert_eq!(paused_column.status, ItemStatus::Blocked);
         let ids: Vec<i64> = paused_column
             .cards
@@ -1562,36 +1551,34 @@ mod tests {
             Some(1)
         );
         assert_eq!(waiting.stage_label.as_deref(), Some("waits on paused #1"));
-        let stuck: Vec<i64> = column("stuck")
+        let needs: Vec<i64> = column("needs_you")
             .cards
             .iter()
             .map(|card| card.item.id)
             .collect();
-        assert_eq!(stuck, [5], "a lost task stays stuck");
-        assert!(column("stuck").cards[0].pause.is_none());
+        assert_eq!(needs, [5], "a lost task needs you");
+        assert!(column("needs_you").cards[0].pause.is_none());
     }
 
     #[test]
-    fn the_columns_are_the_eight_stages_in_order() {
+    fn the_columns_are_the_six_stages_in_order() {
         let board = board_marked(&[], &Marks::default());
         let keys: Vec<&str> = board.columns.iter().map(|column| column.key).collect();
         assert_eq!(
             keys,
             [
                 "backlog",
-                "analyzing",
-                "review",
-                "up_next",
-                "working",
+                "todo",
+                "in_progress",
                 "pr_review",
-                "stuck",
-                "paused"
+                "needs_you",
+                "on_hold"
             ]
         );
     }
 
     #[test]
-    fn an_item_in_progress_under_its_analyzer_is_analyzing_and_one_without_a_task_is_stuck() {
+    fn an_item_in_progress_under_its_analyzer_is_in_progress_and_one_without_a_task_is_on_hold() {
         let analyzed = item(
             1,
             "headwork",
@@ -1610,12 +1597,12 @@ mod tests {
             ..Marks::default()
         };
         let board = board_marked(&[analyzed, worked], &marks);
-        assert_eq!(column_ids(&board, "analyzing"), vec![1], "analyzing");
-        assert_eq!(column_ids(&board, "stuck"), vec![2], "no task");
+        assert_eq!(column_ids(&board, "in_progress"), vec![1], "analyzing");
+        assert_eq!(column_ids(&board, "on_hold"), vec![2], "no task");
     }
 
     #[test]
-    fn a_decision_block_is_review_and_the_analysis_ones_are_marked_ready() {
+    fn a_decision_block_needs_you_and_the_analysis_ones_are_marked_ready() {
         let ready = item(1, "headwork", blocked(), None);
         let churn = item(2, "headwork", blocked(), None);
         let lost = item(
@@ -1636,9 +1623,9 @@ mod tests {
             ..Marks::default()
         };
         let board = board_marked(&[ready, churn, lost, event], &marks);
-        assert_eq!(column_ids(&board, "review"), vec![1, 2], "review");
-        assert_eq!(column_ids(&board, "stuck"), vec![3, 4], "stuck");
-        let review = &board.columns[2].cards;
+        assert_eq!(column_ids(&board, "needs_you"), vec![1, 2, 3], "needs you");
+        assert_eq!(column_ids(&board, "on_hold"), vec![4], "on hold");
+        let review = &board.columns[4].cards;
         let flags: Vec<(i64, bool)> = review
             .iter()
             .map(|card| (card.item.id, card.analysis_ready))
@@ -1648,7 +1635,7 @@ mod tests {
     }
 
     #[test]
-    fn the_children_of_a_started_epic_that_have_not_begun_are_planned_up_next() {
+    fn the_children_of_a_started_epic_that_have_not_begun_are_planned_to_do() {
         let started = epic_with(9, BacklogStatus::InProgress);
         let waiting = with_parent(item(1, "headwork", BacklogStatus::Backlog, None), 9);
         let after = with_parent(
@@ -1675,9 +1662,9 @@ mod tests {
             &[started, waiting, after, cancelled_dep, idle, held],
             &Marks::default(),
         );
-        assert_eq!(column_ids(&board, "up_next"), vec![1, 2], "planned");
+        assert_eq!(column_ids(&board, "todo"), vec![1, 2], "planned");
         assert_eq!(
-            column_ids(&board, "stuck"),
+            column_ids(&board, "needs_you"),
             vec![3],
             "a cancelled dependency blocks"
         );
@@ -1762,7 +1749,7 @@ mod tests {
         };
         let board = board_marked(&[analyzing, child], &marks);
         assert_eq!(
-            column_ids(&board, "analyzing"),
+            column_ids(&board, "in_progress"),
             vec![9],
             "the epic is a card"
         );
@@ -1779,14 +1766,14 @@ mod tests {
         };
         let board = board_marked(&[reviewed], &ready);
         assert_eq!(
-            column_ids(&board, "review"),
+            column_ids(&board, "needs_you"),
             vec![9],
             "the reviewed epic is a card"
         );
         let started = epic_with(9, BacklogStatus::InProgress);
         let board = board_marked(&[started], &Marks::default());
         assert!(
-            column_ids(&board, "up_next").is_empty(),
+            column_ids(&board, "todo").is_empty(),
             "a started epic is a lane only"
         );
     }
@@ -1805,7 +1792,7 @@ mod tests {
                     ),
                     9,
                 ),
-                "up_next",
+                "todo",
             ),
             (
                 item(
@@ -1814,7 +1801,7 @@ mod tests {
                     block_of(BlockReason::Partial, ReturnTo::InProgress),
                     None,
                 ),
-                "stuck",
+                "needs_you",
             ),
             (
                 item(
@@ -1823,7 +1810,7 @@ mod tests {
                     block_of(BlockReason::Depends, ReturnTo::Backlog),
                     None,
                 ),
-                "stuck",
+                "on_hold",
             ),
             (
                 item(
@@ -1832,7 +1819,7 @@ mod tests {
                     block_of(BlockReason::DepCancelled, ReturnTo::Backlog),
                     None,
                 ),
-                "stuck",
+                "needs_you",
             ),
             (item(6, "headwork", BacklogStatus::Backlog, None), "backlog"),
         ];
@@ -1893,6 +1880,319 @@ mod tests {
             board.lanes.len(),
             2,
             "the lane stays in the payload; the page hides it"
+        );
+    }
+
+    fn board_with(items: &[BacklogItem], tasks: &[TaskCard], marks: &Marks) -> Kanban {
+        build(
+            items,
+            tasks,
+            &[],
+            &BTreeMap::new(),
+            &date("2026-11-28"),
+            marks,
+            &Options::default(),
+        )
+    }
+
+    fn working_item(id: i64) -> BacklogItem {
+        item(
+            id,
+            "headwork",
+            BacklogStatus::InProgress,
+            Some((id + 100, TaskState::Working)),
+        )
+    }
+
+    fn label_of(board: &Kanban, id: i64) -> Option<String> {
+        board
+            .columns
+            .iter()
+            .flat_map(|column| &column.cards)
+            .find(|card| card.item.id == id)
+            .and_then(|card| card.stage_label.clone())
+    }
+
+    #[test]
+    fn every_block_reason_lands_in_its_column() {
+        let table = [
+            (BlockReason::Decision, "needs_you"),
+            (BlockReason::TaskLost, "needs_you"),
+            (BlockReason::Partial, "needs_you"),
+            (BlockReason::DepCancelled, "needs_you"),
+            (BlockReason::Depends, "on_hold"),
+            (BlockReason::Event, "on_hold"),
+            (BlockReason::Paused, "on_hold"),
+            (BlockReason::DepPaused, "on_hold"),
+        ];
+        for (reason, key) in table {
+            let blocked_item = item(1, "headwork", block_of(reason, ReturnTo::Backlog), None);
+            assert_eq!(
+                item_stage(&blocked_item),
+                Some(key),
+                "item_stage of {reason}"
+            );
+            let board = board_marked(&[blocked_item], &Marks::default());
+            assert_eq!(column_of_id(&board, 1), Some(key), "{reason}");
+        }
+    }
+
+    #[test]
+    fn a_block_waits_on_the_user_for_a_decision_a_lost_task_partial_work_or_a_cancelled_dependency()
+    {
+        let table = [
+            (BlockReason::Decision, true),
+            (BlockReason::TaskLost, true),
+            (BlockReason::Partial, true),
+            (BlockReason::DepCancelled, true),
+            (BlockReason::Depends, false),
+            (BlockReason::Event, false),
+            (BlockReason::Paused, false),
+            (BlockReason::DepPaused, false),
+        ];
+        for (reason, waits) in table {
+            assert_eq!(reason.waits_on_user(), waits, "{reason}");
+        }
+    }
+
+    #[test]
+    fn every_move_kind_says_whether_it_ends_grooming() {
+        let table = [
+            (MoveKind::Add, false),
+            (MoveKind::Start, false),
+            (MoveKind::EarlyStart, false),
+            (MoveKind::Relink, false),
+            (MoveKind::Respawn, false),
+            (MoveKind::Finish, true),
+            (MoveKind::MergeFinish, true),
+            (MoveKind::Block, false),
+            (MoveKind::Unblock, true),
+            (MoveKind::Cancel, true),
+            (MoveKind::Reopen, true),
+            (MoveKind::Unfinish, false),
+            (MoveKind::Unlink, false),
+            (MoveKind::Analyze, false),
+            (MoveKind::Analysis, false),
+            (MoveKind::Later, true),
+        ];
+        for (kind, ends) in table {
+            assert_eq!(kind.ends_grooming(), ends, "{kind:?}");
+        }
+    }
+
+    #[test]
+    fn item_stage_follows_the_status_and_the_groomed_mark() {
+        let mut groomed = item(1, "headwork", BacklogStatus::Backlog, None);
+        groomed.groomed = true;
+        let table = [
+            (
+                item(1, "headwork", BacklogStatus::Backlog, None),
+                Some("backlog"),
+            ),
+            (groomed.clone(), Some("todo")),
+            (item(1, "headwork", blocked(), None), Some("needs_you")),
+            (
+                item(
+                    1,
+                    "headwork",
+                    block_of(BlockReason::Event, ReturnTo::Backlog),
+                    None,
+                ),
+                Some("on_hold"),
+            ),
+            (item(1, "headwork", BacklogStatus::InProgress, None), None),
+            (item(1, "headwork", BacklogStatus::Done, None), None),
+            (item(1, "headwork", BacklogStatus::Cancelled, None), None),
+        ];
+        for (card_item, want) in table {
+            assert_eq!(item_stage(&card_item), want, "{:?}", card_item.draft.status);
+        }
+        groomed.draft.status = BacklogStatus::InProgress;
+        assert_eq!(
+            item_stage(&groomed),
+            None,
+            "the mark does not place an item in progress"
+        );
+    }
+
+    #[test]
+    fn a_groomed_backlog_item_is_to_do_and_an_ungroomed_one_stays_in_the_backlog() {
+        let mut groomed = item(1, "headwork", BacklogStatus::Backlog, None);
+        groomed.groomed = true;
+        let plain = item(2, "headwork", BacklogStatus::Backlog, None);
+        let board = board_marked(&[groomed, plain], &Marks::default());
+        assert_eq!(column_ids(&board, "todo"), vec![1], "groomed");
+        assert_eq!(column_ids(&board, "backlog"), vec![2], "not groomed");
+        assert_eq!(label_of(&board, 1).as_deref(), Some("groomed"), "label");
+        assert_eq!(label_of(&board, 2), None, "no label in the backlog");
+    }
+
+    #[test]
+    fn a_planned_child_is_to_do_whether_or_not_it_is_groomed_and_says_what_it_waits_for() {
+        let started = epic_with(9, BacklogStatus::InProgress);
+        let mut free = with_parent(item(1, "headwork", BacklogStatus::Backlog, None), 9);
+        free.groomed = true;
+        let mut after = with_parent(
+            item(
+                2,
+                "headwork",
+                block_of(BlockReason::Depends, ReturnTo::Backlog),
+                None,
+            ),
+            9,
+        );
+        after.deps = vec![1];
+        let board = board_marked(&[started, free, after], &Marks::default());
+        assert_eq!(column_ids(&board, "todo"), vec![1, 2], "both planned");
+        assert_eq!(label_of(&board, 1).as_deref(), Some("planned"), "free");
+        assert_eq!(
+            label_of(&board, 2).as_deref(),
+            Some("waits for #1"),
+            "after #1"
+        );
+    }
+
+    #[test]
+    fn to_do_lists_the_planned_children_before_the_groomed_items() {
+        let started = epic_with(9, BacklogStatus::InProgress);
+        let mut groomed = item(1, "headwork", BacklogStatus::Backlog, None);
+        groomed.groomed = true;
+        let planned = with_parent(item(2, "headwork", BacklogStatus::Backlog, None), 9);
+        let board = board_marked(&[started, groomed, planned], &Marks::default());
+        assert_eq!(stage(&board, "todo"), vec![2, 1], "planned first");
+    }
+
+    #[test]
+    fn in_progress_lists_working_then_queued_then_analyzing_with_their_labels() {
+        let analyzer = item(
+            1,
+            "headwork",
+            BacklogStatus::InProgress,
+            Some((101, TaskState::Working)),
+        );
+        let queued = item(
+            2,
+            "headwork",
+            BacklogStatus::InProgress,
+            Some((102, TaskState::Queued)),
+        );
+        let working = working_item(3);
+        let mut waiting = task(102, TaskStatus::Queued);
+        waiting.state = TaskState::Queued;
+        let marks = Marks {
+            analyzing: BTreeSet::from([1]),
+            ..Marks::default()
+        };
+        let board = board_with(
+            &[analyzer, queued, working],
+            &[
+                task(101, TaskStatus::Working),
+                waiting,
+                task(103, TaskStatus::Working),
+            ],
+            &marks,
+        );
+        assert_eq!(
+            stage(&board, "in_progress"),
+            vec![3, 2, 1],
+            "working, queued, analyzing"
+        );
+        assert_eq!(label_of(&board, 3).as_deref(), Some("working"));
+        assert_eq!(
+            label_of(&board, 2).as_deref(),
+            Some("queued, waits for a slot")
+        );
+        assert_eq!(label_of(&board, 1).as_deref(), Some("analyzing"));
+    }
+
+    #[test]
+    fn pr_review_lists_merged_and_closing_before_open_pull_requests() {
+        let open = working_item(1);
+        let merged = working_item(2);
+        let board = board_with(
+            &[open, merged],
+            &[
+                task(101, TaskStatus::InReview),
+                task(102, TaskStatus::Finished),
+            ],
+            &Marks::default(),
+        );
+        assert_eq!(stage(&board, "pr_review"), vec![2, 1], "merged first");
+        assert_eq!(label_of(&board, 2).as_deref(), Some("merged, closing"));
+        assert_eq!(label_of(&board, 1).as_deref(), Some("PR open"));
+    }
+
+    #[test]
+    fn on_hold_lists_stalled_tasks_then_blocked_items_then_paused_ones() {
+        let paused = item(
+            1,
+            "headwork",
+            block_of(BlockReason::Paused, ReturnTo::Backlog),
+            None,
+        );
+        let event = item(
+            2,
+            "headwork",
+            block_of(BlockReason::Event, ReturnTo::Backlog),
+            None,
+        );
+        let parked = working_item(3);
+        let orphan = item(4, "headwork", BacklogStatus::InProgress, None);
+        let board = board_with(
+            &[paused, event, parked, orphan],
+            &[task(103, TaskStatus::Parked)],
+            &Marks::default(),
+        );
+        assert_eq!(
+            stage(&board, "on_hold"),
+            vec![3, 4, 2, 1],
+            "stalled, blocked, paused"
+        );
+        assert_eq!(label_of(&board, 3).as_deref(), Some("parked"));
+        assert_eq!(label_of(&board, 4).as_deref(), Some("no task"));
+        assert_eq!(label_of(&board, 1).as_deref(), Some("paused"));
+    }
+
+    #[test]
+    fn needs_you_cards_come_first_and_held_ones_last_after_them() {
+        let plain = working_item(1);
+        let mut held = working_item(2);
+        held.draft.not_before = Some(date("2026-12-01"));
+        let asking = working_item(3);
+        let mut held_asking = working_item(4);
+        held_asking.draft.not_before = Some(date("2026-12-01"));
+        let board = board_with(
+            &[plain, held, asking, held_asking],
+            &[
+                task(101, TaskStatus::Working),
+                task(102, TaskStatus::Working),
+                task(103, TaskStatus::NeedsYou),
+                task(104, TaskStatus::NeedsYou),
+            ],
+            &Marks::default(),
+        );
+        assert_eq!(
+            stage(&board, "in_progress"),
+            vec![3, 4, 1, 2],
+            "asking, then plain, then held"
+        );
+    }
+
+    #[test]
+    fn a_task_with_an_open_ask_stays_in_its_real_column_among_the_six() {
+        let board = board_with(
+            &[working_item(1)],
+            &[task(101, TaskStatus::NeedsYou)],
+            &Marks::default(),
+        );
+        assert_eq!(
+            column_of_id(&board, 1),
+            Some("in_progress"),
+            "not in needs_you"
+        );
+        assert!(
+            column_ids(&board, "needs_you").is_empty(),
+            "the ask is a badge"
         );
     }
 }

@@ -800,8 +800,8 @@ fn trim(mut lines: Vec<String>, taken: usize) -> Digest {
 #[expect(clippy::unwrap_used, reason = "tests")]
 mod tests {
     use super::*;
-    use crate::backlog::BacklogStatus;
     use crate::backlog::{BacklogDraft, LinkedTask};
+    use crate::backlog::{BacklogStatus, BlockReason};
     use crate::vocabulary::TaskState;
 
     fn date(text: &str) -> BacklogDate {
@@ -1528,8 +1528,8 @@ second line",
         assert_eq!(
             digest.lines,
             [
-                "[Your review] blocked #1 (decision): Blocked thing - which engine",
-                "[Stuck] blocked #3 (task_lost): Blocked thing",
+                "[Needs you] blocked #1 (decision): Blocked thing - which engine",
+                "[Needs you] blocked #3 (task_lost): Blocked thing",
             ],
             "{digest:?}"
         );
@@ -1563,7 +1563,7 @@ second line",
         let digest = build(&facts);
         assert_eq!(
             digest.lines,
-            ["[Stuck] blocked #5 (dep_cancelled): Put off - after the release"],
+            ["[Needs you] blocked #5 (dep_cancelled): Put off - after the release"],
             "{digest:?}"
         );
         assert_eq!(waiting_items(&facts.backlog_items, &facts.today), [5]);

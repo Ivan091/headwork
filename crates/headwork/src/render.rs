@@ -1560,7 +1560,7 @@ mod tests {
     }
 
     #[test]
-    fn the_items_text_lists_the_eight_stages_in_order() {
+    fn the_items_text_lists_the_six_stages_in_order() {
         let kanban = headwork_core::kanban::build(
             &[],
             &[],
@@ -1579,13 +1579,11 @@ mod tests {
             names,
             [
                 "Backlog",
-                "Analyzing",
-                "Your review",
-                "Up next",
-                "Working",
+                "To Do",
+                "In progress",
                 "PR review",
-                "Stuck",
-                "Paused"
+                "Needs you",
+                "On hold"
             ],
             "{text}"
         );
