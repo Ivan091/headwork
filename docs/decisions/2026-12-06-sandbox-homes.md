@@ -10,7 +10,9 @@ seed, and no MCP server in a sandbox yet (this task's ask).
 - **What a sandbox is.** A home whose path ends `target/headwork-dev/<name>` (`headwork_core::sandbox::is_sandbox_home`):
   the build output of a checkout, ignored by git. The path decides, never the home's config, so nothing a worker writes
   into the home switches the sandbox off. The binary also resolves the path and refuses one that looks like a sandbox
-  but leads elsewhere through a symlink.
+  but leads elsewhere through a symlink, and a home that holds a symlink, or a file with a second hard link, anywhere
+  inside it, so its `state.db` or backlog file cannot be the user's real one. Windows' hard-link count is not readable
+  on stable Rust, so a hard link there stays a gap.
 - **What runs there.** Only commands that stay inside the store: the board, status, graph, log, backlog (not `start`,
   `unblock`, `analyze`, `retry` or `integrate`, which spawn or run git), digest, review show and reopen, recap, jobs,
   night, usage without `--backfill`, dash on a port other than 8740 without `--open`, config show and reference, flow

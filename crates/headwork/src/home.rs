@@ -64,6 +64,7 @@ impl Home {
         });
         let (root, sandbox) = sandbox_root(root)?;
         if sandbox {
+            refuse_links_inside(&root)?;
             return Ok(Self {
                 claude_json: root.join(".claude.json"),
                 claude_dir: root.join("claude"),
@@ -388,6 +389,63 @@ fn sandbox_root(root: PathBuf) -> Result<(PathBuf, bool)> {
         ),
         Some(_) | None => Ok((root, false)),
     }
+}
+
+/// Refuses a sandbox home that holds a symbolic link, or a file with more than one hard link, anywhere inside it: through
+/// either, the store, the backlog file or another file the sandbox writes could be the user's real one (a `state.db`
+/// linked to `~/.headwork/state.db` would take backlog writes as the user's). A home not made yet holds nothing.
+fn refuse_links_inside(root: &Path) -> Result<()> {
+    let mut folders = vec![root.to_path_buf()];
+    while let Some(folder) = folders.pop() {
+        let entries = match std::fs::read_dir(&folder) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => {
+                return Err(error)
+                    .with_context(|| format!("reading the sandbox folder {}", folder.display()));
+            }
+        };
+        for entry in entries {
+            let path = entry
+                .with_context(|| format!("reading the sandbox folder {}", folder.display()))?
+                .path();
+            let meta = std::fs::symlink_metadata(&path)
+                .with_context(|| format!("reading {}", path.display()))?;
+            if meta.file_type().is_symlink() {
+                bail!(
+                    "the sandbox home {} holds the symbolic link {}: a sandbox home holds only its own files, refusing to run \
+                     over it",
+                    root.display(),
+                    path.display()
+                );
+            }
+            if meta.is_dir() {
+                folders.push(path);
+            } else if hard_links(&meta) > 1 {
+                bail!(
+                    "the sandbox home {} holds {}, which has another hard link: a sandbox home holds only its own files, \
+                     refusing to run over it",
+                    root.display(),
+                    path.display()
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The number of hard links of a file.
+#[cfg(unix)]
+fn hard_links(meta: &std::fs::Metadata) -> u64 {
+    use std::os::unix::fs::MetadataExt as _;
+    meta.nlink()
+}
+
+/// The number of hard links of a file: Windows' count is not readable on stable Rust, so one; a hard link to the real
+/// store there stays a gap (`docs/decisions/2026-12-06-sandbox-homes.md`).
+#[cfg(not(unix))]
+const fn hard_links(_meta: &std::fs::Metadata) -> u64 {
+    1
 }
 
 /// `path` made absolute with its longest existing part resolved (symbolic links followed) and the rest appended as

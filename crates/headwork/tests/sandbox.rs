@@ -250,6 +250,39 @@ fn a_sandbox_path_that_links_to_another_home_is_refused() {
     );
 }
 
+#[cfg(unix)]
+#[test]
+fn a_sandbox_home_with_a_linked_file_inside_is_refused() {
+    let checkout = Checkout::new();
+    let other = tempfile::tempdir().unwrap();
+    let real = other.path().join("state.db");
+    std::fs::write(&real, "the user's store").unwrap();
+    let symlinked = checkout.init(&["symlinked", "--empty"]);
+    let store = symlinked.join("state.db");
+    std::fs::remove_file(&store).unwrap();
+    std::os::unix::fs::symlink(&real, &store).unwrap();
+    let hard = checkout.init(&["hard", "--empty"]);
+    let store = hard.join("state.db");
+    std::fs::remove_file(&store).unwrap();
+    std::fs::hard_link(&real, &store).unwrap();
+    let nested = checkout.init(&["nested", "--empty"]);
+    std::os::unix::fs::symlink(other.path(), nested.join("projects/demo-app/out")).unwrap();
+    for (home, needle) in [
+        (&symlinked, "symbolic link"),
+        (&hard, "hard link"),
+        (&nested, "symbolic link"),
+    ] {
+        let output = checkout.run(Some(home), &["backlog", "add", "demo-app", "x"]);
+        assert!(!output.status.success(), "refused over {}", home.display());
+        assert!(stderr(&output).contains(needle), "{}", stderr(&output));
+    }
+    assert_eq!(
+        std::fs::read_to_string(&real).unwrap(),
+        "the user's store",
+        "the linked file is untouched"
+    );
+}
+
 #[test]
 fn dev_init_keeps_a_home_unless_forced_and_empty_leaves_the_store_bare() {
     let checkout = Checkout::new();
