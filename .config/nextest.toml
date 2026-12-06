@@ -16,3 +16,17 @@ failure-output = "immediate-final"
 
 [profile.full.junit]
 path = "junit.xml"
+
+[profile.pr]
+default-filter = """
+not (
+    binary(park_resume) | binary(epic_runner) | binary(config_sync) | binary(close_import) | binary(migrate)
+    | binary(tick) | binary(hooks) | binary(backlog) | binary(ops)
+)
+"""
+fail-fast = false
+slow-timeout = { period = "120s", terminate-after = 5 }
+failure-output = "immediate-final"
+
+[profile.pr.junit]
+path = "junit.xml"
