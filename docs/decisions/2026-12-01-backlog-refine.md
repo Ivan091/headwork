@@ -14,3 +14,6 @@ Also taken: `[backlog] stale_days` is 14 days (the brief's number); the daily ru
 keyed to `[digest] push_hour` so its changes are in that day's digest; the detector reads the newest 30 merged pull requests,
 only in the plain `refine`, never in the apply (the safe kinds need none, and a slow `gh` must not hold the tick); an item is
 refined at most once per kind, so a change the user undid stays undone.
+
+Added 2026-12-06: the weekly explorer also does the judgement work of deduplicating, merging and grouping, which no detector
+can do. It is report only, one proposal per accept-or-reject, and the orchestrator applies what the user approves.

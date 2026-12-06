@@ -1556,7 +1556,10 @@ record of a refinement, whoever read it. Two readers run it:
   questions). The answers are applied with `backlog done`, `cancel`, `edit --parent`, `edit --project`, `relate` and `edit`.
 - **The weekly explorer** runs the fixed brief `plugin/skills/grooming/refine-explorer-brief.md`: the same read, each finding
   checked against the code and merged pull requests of every project read only, the proposals with evidence written to the
-  explorer's notes path, and one batched ask.
+  explorer's notes path, and one batched ask. It also runs a judgement pass over the whole open backlog, report only: duplicates
+  (`cancel as duplicate of #N`), items that are one piece of work (`merge into #N`), clusters that should become an epic
+  (`new epic <name>`) and items that belong in an existing epic (`move into epic #N`), each a separate proposal grouped by
+  project. The orchestrator applies only what the user approves, with `backlog edit --parent`, `cancel` and `add --epic`.
 
 When no refinement read was logged for `refine_days` days (default 7) and open items exist, the digest shows
 `backlog refine due` (section 8, line 9), and the orchestrator spawns the explorer.
