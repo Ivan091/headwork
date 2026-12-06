@@ -111,6 +111,7 @@ mod tests {
                 },
                 false,
             ),
+            (WriteAction::CancelTask { id: 1 }, true),
             (WriteAction::ReopenFinding { id: 1, note: None }, false),
             (WriteAction::RereadOutput { item: 1, output: 2 }, false),
         ];

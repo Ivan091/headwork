@@ -733,13 +733,14 @@ pub enum WriteAction {
 }
 
 impl WriteAction {
-    /// Whether the write may spawn a task (an analyzer, or the task of a started or unblocked item), so it acts outside the
-    /// store and is refused over a sandbox home. Pure.
+    /// Whether the write may spawn a task (an analyzer, or the task of a started or unblocked item) or close one (a
+    /// cancelled task), so it acts outside the store and is refused over a sandbox home. Pure.
     #[must_use]
     pub const fn spawns(&self) -> bool {
         match self {
             Self::Analyze { .. }
             | Self::Reanalyze { .. }
+            | Self::CancelTask { .. }
             | Self::Item {
                 verb: ItemVerb::Start | ItemVerb::Unblock | ItemVerb::Retry,
                 ..
