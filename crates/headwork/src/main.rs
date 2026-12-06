@@ -1811,7 +1811,7 @@ fn run(cli: Cli, out: &mut impl Write) -> Result<ExitCode> {
         Command::Digest { json } => digest_command(&store, &ctx, json, out),
         Command::Night { mode, json } => night_command(&store, &ctx, mode.as_deref(), json, out),
         Command::Read { id, .. } => {
-            let actor = Identity::resolve(&store)?.actor();
+            let actor = Identity::resolve(ctx.home, &store)?.actor();
             let target = id.map_or(
                 headwork::ops::unread::ReadTarget::All,
                 headwork::ops::unread::ReadTarget::Item,
@@ -1826,7 +1826,7 @@ fn run(cli: Cli, out: &mut impl Write) -> Result<ExitCode> {
             Ok(ExitCode::SUCCESS)
         }
         Command::Unread { id } => {
-            let actor = Identity::resolve(&store)?.actor();
+            let actor = Identity::resolve(ctx.home, &store)?.actor();
             headwork::ops::unread::unread(&mut store, actor, id)?;
             writeln!(out, "#{id} marked unread")?;
             Ok(ExitCode::SUCCESS)
