@@ -909,6 +909,26 @@ const TOOLS: &[ToolDef] = &[
         },
     },
     ToolDef {
+        name: "item_read",
+        description: "Mark results read for the user: an item, or `all`.",
+        roles: ORCHESTRATOR,
+        schema: || {
+            object(
+                json!({
+                    "id": { "type": "integer" },
+                    "all": { "type": "boolean", "description": "Every one." },
+                }),
+                &[],
+            )
+        },
+    },
+    ToolDef {
+        name: "item_unread",
+        description: "Mark results unread again.",
+        roles: ORCHESTRATOR,
+        schema: || object(json!({ "id": { "type": "integer" } }), &["id"]),
+    },
+    ToolDef {
         name: "rules",
         description: "The rules added at run time that are still active.",
         roles: ORCHESTRATOR,
@@ -1630,6 +1650,20 @@ impl<'a> Server<'a> {
             "migrate_list" => self.migrate_list(args),
             "migrate_mark" => self.migrate_mark(args),
             "item_block" | "item_unblock" => self.item_tool(name, &session, args),
+            "item_read" => {
+                let target = if flag(args, "all") {
+                    super::unread::ReadTarget::All
+                } else {
+                    super::unread::ReadTarget::Item(backlog_id(args)?)
+                };
+                let changed = super::unread::read(self.store, self.identity.actor(), target)?;
+                to_text(&json!({ "read": changed }))
+            }
+            "item_unread" => {
+                let item =
+                    super::unread::unread(self.store, self.identity.actor(), backlog_id(args)?)?;
+                to_text(&json!({ "unread": [item.id] }))
+            }
             backlog if backlog.starts_with("backlog_") => self.backlog_tool(backlog, args),
             "park" => self.start_detached("park", args),
             "resume" => self.start_detached("resume", args),

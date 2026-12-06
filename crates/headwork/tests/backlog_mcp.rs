@@ -1194,3 +1194,32 @@ fn a_null_meta_is_treated_as_absent() {
         "no meta stored"
     );
 }
+
+#[test]
+fn the_orchestrator_marks_results_read_and_unread_and_a_worker_cannot() {
+    let mut w = world();
+    let own = w.spawn_plain("own", "Explore it\n");
+    let done = w.add("demo", "Explored");
+    w.ok("backlog_done", &json!({ "id": done, "note": "finished" }));
+    w.ok(
+        "item_output_add",
+        &json!({ "id": done, "kind": "report", "title": "Findings", "body": "text" }),
+    );
+    assert_eq!(w.store.unread_results().unwrap().len(), 1, "unread");
+    let read = w.ok("item_read", &json!({ "id": done }));
+    assert_eq!(read["read"], json!([done]));
+    assert!(w.store.unread_results().unwrap().is_empty(), "read");
+    let unread = w.ok("item_unread", &json!({ "id": done }));
+    assert_eq!(unread["unread"], json!([done]));
+    assert_eq!(w.store.unread_results().unwrap().len(), 1, "unread again");
+    let all = w.ok("item_read", &json!({ "all": true }));
+    assert_eq!(all["read"], json!([done]));
+    let (is_error, _) = w.tool("item_read", &json!({}));
+    assert!(is_error, "an id or all is required");
+    let (is_error, _) = w.tool("item_unread", &json!({ "id": 9999 }));
+    assert!(is_error, "an unknown item");
+    for name in ["item_read", "item_unread"] {
+        let (is_error, text) = w.worker_tool("demo-own", name, &json!({ "id": own }));
+        assert!(is_error, "{name}: {text}");
+    }
+}

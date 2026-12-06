@@ -1524,6 +1524,14 @@ more than three days earlier read. A cancelled item never counts, and an epic st
 
 - `headwork read <id>` marks an item (an epic's children with it) read, `headwork read --all` every unread result,
   `headwork unread <id>` clears the mark. Workers refuse both; each logs `item-read` or `item-unread`.
+- Answering counts as reading: when the user's answer to an ask (the dialog pick the hook records, `headwork answer`, or the
+  orchestrator's `answer` tool passing it on) stores a `decision` output on the item its task works on, `Store::answer_ask`
+  marks that item read in the same transaction (never its epic or children) and logs `item-read` with
+  `{item, by: "ask", ask}`. The mark is the later of the answer time and the decision's `created_at`, so the user's own answer
+  never leaves the item unread; a report stored afterwards does. The tick's settled answers (`headwork: ...`, actor `tick`)
+  and permission or tool asks mark nothing. There is no setting: `headwork unread <id>` undoes it.
+- The orchestrator's MCP tools `item_read` (`id`, or `all: true`) and `item_unread` (`id`) do for the user what `headwork read`
+  and `headwork unread` do, as actor `orchestrator`, and reply with the items whose mark changed. Workers do not see them.
 - `backlog show` and `item_show` carry `results_read_at` and `unread`; `backlog list --unread` lists the unread items whatever
   their status; the digest has a line `unread #<id> <title>: <kind> <age>` inside its ten-line cap; `headwork board` ends with
   `unread results: N`; `/api/kanban` has an `unread` list (item, kind, created_at, title, project).

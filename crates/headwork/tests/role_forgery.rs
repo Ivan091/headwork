@@ -147,7 +147,15 @@ fn a_worker_session_claiming_the_orchestrator_role_gets_the_workers_tools_only()
     let mut server = Server::start(&home, WORKER_ID, "orchestrator");
     let tools = server.tools();
     assert!(tools.contains(&"report".to_owned()), "{tools:?}");
-    for orchestrator_tool in ["spawn", "close", "update", "queue", "backlog_add"] {
+    for orchestrator_tool in [
+        "spawn",
+        "close",
+        "update",
+        "queue",
+        "backlog_add",
+        "item_read",
+        "item_unread",
+    ] {
         assert!(
             !tools.contains(&orchestrator_tool.to_owned()),
             "{orchestrator_tool} in {tools:?}"

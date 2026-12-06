@@ -1197,15 +1197,29 @@ impl Store {
             "ask-answered",
             &data,
         )?;
-        if let Err(error) = crate::outputs::record_decision(&tx, id.0, actor) {
-            insert_event(
-                &tx,
-                actor,
-                task.map(TaskId),
-                session.as_deref(),
-                "decision-not-stored",
-                &serde_json::json!({ "ask": id.0, "error": error.to_string() }),
-            )?;
+        match crate::outputs::record_decision(&tx, id.0, actor) {
+            Ok(Some(decision))
+                if matches!(actor, Actor::Hook | Actor::User | Actor::Orchestrator) =>
+            {
+                crate::unread::mark_read_by_answer(
+                    &tx,
+                    decision.item_id,
+                    &decision.created_at,
+                    id.0,
+                    actor,
+                )?;
+            }
+            Ok(_) => {}
+            Err(error) => {
+                insert_event(
+                    &tx,
+                    actor,
+                    task.map(TaskId),
+                    session.as_deref(),
+                    "decision-not-stored",
+                    &serde_json::json!({ "ask": id.0, "error": error.to_string() }),
+                )?;
+            }
         }
         tx.commit()?;
         Ok(())

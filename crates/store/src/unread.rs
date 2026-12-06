@@ -48,6 +48,31 @@ fn result_outputs(conn: &Connection) -> Result<Vec<ResultOutput>, StoreError> {
     Ok(outputs)
 }
 
+/// Marks `item` read because the user answered `ask`, at the answer time or the decision's own time when that is later (the
+/// rule is strict `created_at > results_read_at`); logs [`EVENT_ITEM_READ`] with `by: "ask"`.
+pub(crate) fn mark_read_by_answer(
+    conn: &Connection,
+    item: i64,
+    decision_at: &str,
+    ask: i64,
+    actor: Actor,
+) -> Result<(), StoreError> {
+    conn.execute(
+        &format!(
+            "UPDATE backlog_items SET results_read_at = max({NOW}, ?2), updated_at = {NOW} WHERE id = ?1"
+        ),
+        params![item, decision_at],
+    )?;
+    insert_event(
+        conn,
+        actor,
+        None,
+        None,
+        EVENT_ITEM_READ,
+        &serde_json::json!({ "item": item, "by": "ask", "ask": ask }),
+    )
+}
+
 impl Store {
     /// The done items whose result waits unread, ordered by item id, each with its newest unread result.
     ///

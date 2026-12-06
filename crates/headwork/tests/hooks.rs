@@ -1907,6 +1907,8 @@ fn mcp_tools_follow_the_role() {
             "backlog_reopen",
             "backlog_retry",
             "backlog_edit",
+            "item_read",
+            "item_unread",
             "rules",
             "rule_add",
             "rule_retire",
@@ -1922,7 +1924,7 @@ fn mcp_tools_follow_the_role() {
 }
 
 const WORKER_TOOLS_BUDGET: usize = 7_700;
-const ORCHESTRATOR_TOOLS_BUDGET: usize = 23_500;
+const ORCHESTRATOR_TOOLS_BUDGET: usize = 23_700;
 
 fn listed_bytes(w: &mut World, identity: Identity) -> usize {
     let message = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" });
