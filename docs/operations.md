@@ -244,7 +244,7 @@ launcher sets `HEADWORK_EXE`. Its MCP server connects with no tools in such a se
 binary: exit 127, broken config: exit 1) never blocks a call, and a hook takes about 30 ms.
 
 A release is made by hand (`gh workflow run release.yml --ref master`, then `gh run watch`; no merge starts it,
-`docs/decisions/2026-12-03-release-by-hand.md`), built by Actions (`release.yml`) and installed by `headwork update` (`ops/update.rs`,
+`docs/decisions/2026-12-03-release-by-hand.md`), refused unless the commit has a green full gate run (below), built by Actions (`release.yml`) and installed by `headwork update` (`ops/update.rs`,
 `docs/autoupdate.md`), safely while sessions run the old build (docs/hot-reload.md). With `[update] enabled`, three
 things start it, each as a detached process logged `update-triggered`: the close of any task of `project`
 (`finish` starts `headwork update --wait 30`, which waits for that merge's release), the tick when its poll is due
@@ -255,6 +255,12 @@ A failure worth telling (deterministic at once, transient from its third attempt
 `update-failed` until a later release installs, sends a host notification and leaves a line for the orchestrator's next
 prompt (`update.json` `notices`, taken by the `UserPromptSubmit` hook), which pushes it to the user; an install that
 changed plugin files or migrated the store leaves a line too. Each is told once.
+
+The release's first job, `full-gate`, lists the `gate.yml` runs of the commit being released (`gh run list --workflow gate.yml
+--commit <sha>`) and fails the release unless one with event `push` or `schedule` (any but `pull_request`; both run `check.sh --tier full`, on Windows and
+macOS; pull requests run the `pr` tier, which does not count) concluded `success`. Every job of the run must pass for that
+conclusion. Right after a merge the push run is still going, so wait for `gh run watch` on it, or rerun a failed one, before
+starting the release.
 
 A hand build plus `install` stays for trying a build before it merges (a later release replaces it only once one is
 published after it was installed):
