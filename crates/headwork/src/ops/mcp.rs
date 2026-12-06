@@ -99,6 +99,42 @@ const REVIEWER_TOOLS: &[&str] = &[
     "review_finish",
 ];
 
+/// The tools that act outside the store: they start or end a process, open a worktree, run git or write files elsewhere.
+/// Over a sandbox home ([`Home::is_sandbox`]) each answers with a refusal before it runs, whatever the caller's role; the
+/// other tools stay inside the store or, like [`SANDBOX_HOST_TOOLS`], reach the made-up terminal host only.
+const SANDBOX_REFUSED_TOOLS: &[&str] = &[
+    "spawn",
+    "drop",
+    "close",
+    "answer",
+    "queue",
+    "clean",
+    "reap",
+    "update",
+    "config_sync",
+    "migrate_list",
+    "migrate_mark",
+    "park",
+    "resume",
+    "part_spawn",
+    "part_drop",
+    "job_register",
+    "job_start",
+    "job_stop",
+    "job_forget",
+    "worktree_add",
+    "backlog_start",
+    "backlog_analyze",
+    "backlog_unblock",
+    "backlog_retry",
+    "backlog_integrate",
+    "item_unblock",
+];
+
+/// The tools that open a pane through the terminal host, which over a sandbox home is a fake one that runs nothing.
+#[cfg(test)]
+const SANDBOX_HOST_TOOLS: &[&str] = &["helper_tab"];
+
 const TOOLS: &[ToolDef] = &[
     ToolDef {
         name: "board",
@@ -1529,6 +1565,9 @@ impl<'a> Server<'a> {
             bail!("`{name}` is a reviewer lead's tool; your task is not a review");
         }
         self.check_explorer_tool(name, role)?;
+        if SANDBOX_REFUSED_TOOLS.contains(&name) {
+            super::sandbox::refuse_outside(self.env.home, &format!("the `{name}` tool"))?;
+        }
         match name {
             plan if EPIC_TOOLS.contains(&plan) => self.epic_tool(plan, args),
             analysis if ANALYSIS_TOOLS.contains(&analysis) => self.analysis_tool(analysis, args),
@@ -1984,7 +2023,9 @@ impl<'a> Server<'a> {
     }
 
     fn job_status(&mut self, session: &str, role: Role) -> Result<String> {
-        jobs::refresh(self.store, self.env.actor)?;
+        if !self.env.home.is_sandbox() {
+            jobs::refresh(self.store, self.env.actor)?;
+        }
         let task = if role == Role::Worker {
             Some(self.own_task(session)?.id)
         } else {
@@ -3568,8 +3609,8 @@ mod tests {
     #![expect(clippy::unwrap_used, reason = "tests")]
 
     use super::{
-        BacklogOwner, Effort, GateClass, MergeMode, Model, ParkPolicy, TOOLS, TaskOutcome, Value,
-        Words, detached_command, parse_pr,
+        BacklogOwner, Effort, GateClass, MergeMode, Model, ParkPolicy, SANDBOX_HOST_TOOLS,
+        SANDBOX_REFUSED_TOOLS, TOOLS, TaskOutcome, Value, Words, detached_command, parse_pr,
     };
 
     fn enum_sets(value: &Value, found: &mut Vec<(String, Vec<String>)>) {
@@ -3619,6 +3660,82 @@ mod tests {
             checked >= 6,
             "the schemas name at least one enum per type, saw {checked}"
         );
+    }
+
+    #[test]
+    fn every_tool_is_classified_for_a_sandbox_home_as_store_host_or_refused() {
+        const STORE: &[&str] = &[
+            "board",
+            "status",
+            "usage",
+            "inbox",
+            "item_show",
+            "item_output_add",
+            "item_output_show",
+            "item_output_list",
+            "backlog_list",
+            "backlog_add",
+            "backlog_depend",
+            "backlog_relate",
+            "backlog_undepend",
+            "backlog_done",
+            "backlog_later",
+            "backlog_cancel",
+            "backlog_block",
+            "backlog_reopen",
+            "backlog_edit",
+            "item_block",
+            "plan_list",
+            "plan_add",
+            "plan_edit",
+            "plan_depend",
+            "plan_undepend",
+            "plan_cancel",
+            "plan_finish",
+            "analysis_brief",
+            "analysis_split",
+            "analysis_finish",
+            "rules",
+            "rule_add",
+            "rule_retire",
+            "report",
+            "done",
+            "recap",
+            "job_status",
+            "review_start",
+            "review_resolve",
+            "review_next",
+            "review_node_done",
+            "review_deliver",
+            "review_verdict",
+            "review_finish",
+        ];
+        let classes = [
+            ("store", STORE),
+            ("host", SANDBOX_HOST_TOOLS),
+            ("refused", SANDBOX_REFUSED_TOOLS),
+        ];
+        for tool in TOOLS {
+            let found: Vec<&str> = classes
+                .iter()
+                .filter(|(_, names)| names.contains(&tool.name))
+                .map(|(class, _)| *class)
+                .collect();
+            assert_eq!(
+                found.len(),
+                1,
+                "`{}` must be in exactly one sandbox class, saw {found:?}: add a new tool to `STORE` here or to a `SANDBOX_*_TOOLS` list",
+                tool.name
+            );
+        }
+        for (class, names) in classes {
+            for name in names {
+                assert!(
+                    TOOLS.iter().any(|tool| tool.name == *name),
+                    "{class} names `{name}`, which is no tool"
+                );
+            }
+        }
     }
 
     fn args_of(command: &std::process::Command) -> Vec<String> {

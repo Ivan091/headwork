@@ -90,6 +90,11 @@ const SESSION_VARIABLES: &[&str] = &["HEADWORK_SESSION", "HEADWORK_ROLE"];
 /// preview's or a sandbox home.
 const HOME_VARIABLE: &str = "HEADWORK_HOME";
 
+/// The identity variable that names the calling session, the one [`SESSION_VARIABLES`] entry a worker may set, and only
+/// on a headwork command that also points `HEADWORK_HOME` at a sandbox home ([`sandboxed_session_writes`]), where the
+/// binary reads it for `mcp --serve` alone and the store is made up (`docs/decisions/2026-12-06-sandbox-mcp.md`).
+const SESSION_VARIABLE: &str = "HEADWORK_SESSION";
+
 /// Shell builtins that set or remove a variable for the rest of the line, each naming it as an argument (`printf` only
 /// after `-v`).
 const ENV_BUILTINS: &[&str] = &[
@@ -508,6 +513,15 @@ fn check_bash(scope: &Scope, role: Role, line: &str, background: bool) -> Decisi
     let home = LineHome {
         dash: only_dash(&parsed),
         sandbox: writes_only_sandbox_homes(line, &parsed),
+        sessions: 0,
+    };
+    let home = LineHome {
+        sessions: if home.sandbox {
+            parsed.iter().map(sandboxed_session_writes).sum()
+        } else {
+            0
+        },
+        ..home
     };
     let mut denies = Vec::new();
     if role == Role::Worker {
@@ -517,7 +531,7 @@ fn check_bash(scope: &Scope, role: Role, line: &str, background: bool) -> Decisi
                 .find_map(|command| dash_write::check_dash_cli(command, line))
         }));
         denies.extend(check_stdin_shell(&parsed, line));
-        denies.extend(written_session(line));
+        denies.extend(written_session(line, home.sessions));
         denies.extend(unaccounted_home(&parsed, line, home));
     }
     for command in &parsed {
@@ -804,6 +818,9 @@ fn check_admin(scope: &Scope, command: &SimpleCommand) -> Option<Decision> {
     {
         return None;
     }
+    if sub == "mcp" && assigns_only_sandbox_homes(command) {
+        return None;
+    }
     if sub == "install" && scope.may_install {
         return None;
     }
@@ -832,6 +849,9 @@ struct LineHome {
     dash: bool,
     /// Every write of `HEADWORK_HOME` on the line points it at a sandbox home ([`writes_only_sandbox_homes`]).
     sandbox: bool,
+    /// How many `HEADWORK_SESSION` writes the line makes in headwork commands that carry a sandbox `HEADWORK_HOME` of their
+    /// own ([`sandboxed_session_writes`]); zero unless `sandbox`.
+    sessions: usize,
 }
 
 /// A worker's command that changes which session or store the headwork CLI acts for: a headwork command whose line sets
@@ -851,12 +871,14 @@ struct LineHome {
 fn check_identity_env(command: &SimpleCommand, home: LineHome) -> Option<Decision> {
     let args = headwork_args(command);
     let home_open = home.sandbox || (home.dash && (args.is_none() || runs_dash(command)));
+    let session_open = args.is_some() && session_writes_accounted(command, home);
     let identity = |name: &str| {
         IDENTITY_VARIABLES
             .iter()
             .find(|known| known.eq_ignore_ascii_case(name))
             .copied()
             .filter(|known| !(home_open && *known == HOME_VARIABLE))
+            .filter(|known| !(session_open && *known == SESSION_VARIABLE))
     };
     let changed = if args.is_some() || command.program().is_empty() {
         command.changed_env().iter().find_map(|name| {
@@ -949,15 +971,26 @@ fn check_unreadable(command: &SimpleCommand) -> Option<Decision> {
 /// blanks and then a lone `=` (not `==`). That covers `NAME=x prog`, `set NAME=x` in cmd, `$env:NAME="x"` in PowerShell
 /// and `os.environ['NAME'] = 'x'` in `python -c`. A Bash read stays open: after a bare `$` the name is never written
 /// (`[ "$NAME" = x ]`), and after `${` only by `${NAME=x}` or `${NAME:=x}`.
-fn written_session(line: &str) -> Option<Decision> {
+///
+/// `HEADWORK_SESSION` may be written `accounted` times ([`LineHome::sessions`]); `HEADWORK_ROLE` never.
+fn written_session(line: &str, accounted: usize) -> Option<Decision> {
     let lower = line.to_ascii_lowercase().replace('^', "");
     let named = SESSION_VARIABLES.iter().find(|name| {
         let needle = name.to_ascii_lowercase();
-        lower.match_indices(&needle).any(|(at, _)| {
-            let before = lower.get(..at).unwrap_or_default();
-            let after = lower.get(at + needle.len()..).unwrap_or_default();
-            assigns(before, after)
-        })
+        let allowed = if **name == SESSION_VARIABLE {
+            accounted
+        } else {
+            0
+        };
+        lower
+            .match_indices(&needle)
+            .filter(|(at, _)| {
+                let before = lower.get(..*at).unwrap_or_default();
+                let after = lower.get(*at + needle.len()..).unwrap_or_default();
+                assigns(before, after)
+            })
+            .count()
+            > allowed
     })?;
     Some(Decision::deny(
         RuleId::WorkerAdmin,
@@ -966,6 +999,49 @@ fn written_session(line: &str) -> Option<Decision> {
              session was started with"
         ),
     ))
+}
+
+/// Whether the command's own words assign `HEADWORK_HOME` at least once and only to sandbox homes: the store it runs
+/// over is made up, so `headwork mcp --serve` there is a trial, not the orchestrator's server.
+fn assigns_only_sandbox_homes(command: &SimpleCommand) -> bool {
+    let mut homes = command
+        .own_assignments()
+        .filter(|(name, _)| name.eq_ignore_ascii_case(HOME_VARIABLE))
+        .peekable();
+    homes.peek().is_some()
+        && homes
+            .all(|(_, value)| crate::sandbox::is_sandbox_home(value) && !value.contains(['[', ']']))
+}
+
+/// The `HEADWORK_SESSION` assignments of a headwork command that, in the same words, also assigns a sandbox
+/// `HEADWORK_HOME` ([`crate::sandbox::is_sandbox_home`], no glob characters): the command runs over a made-up store, so
+/// the session it names cannot forge a role anywhere real. Zero for any other command.
+fn sandboxed_session_writes(command: &SimpleCommand) -> usize {
+    if headwork_args(command).is_none() {
+        return 0;
+    }
+    if !assigns_only_sandbox_homes(command) {
+        return 0;
+    }
+    command
+        .own_assignments()
+        .filter(|(name, _)| name.eq_ignore_ascii_case(SESSION_VARIABLE))
+        .count()
+}
+
+/// Whether every change of `HEADWORK_SESSION` the command makes is one [`sandboxed_session_writes`] counts: an `env -u`,
+/// an assignment inside a `bash -c` or any other form the reader lists but does not count as the command's own leaves it
+/// closed.
+fn session_writes_accounted(command: &SimpleCommand, home: LineHome) -> bool {
+    let counted = sandboxed_session_writes(command);
+    home.sandbox
+        && counted > 0
+        && command
+            .changed_env()
+            .iter()
+            .filter(|name| name.eq_ignore_ascii_case(SESSION_VARIABLE))
+            .count()
+            == counted
 }
 
 /// Whether a variable name with `before` in front of it and `after` behind it is assigned (see [`written_session`]).
@@ -1071,6 +1147,7 @@ fn check_worker_powershell(scope: &Scope, line: &str) -> Option<Decision> {
             LineHome {
                 dash: line_dash,
                 sandbox: false,
+                sessions: 0,
             },
         ));
         denies.extend(check_admin(scope, command));

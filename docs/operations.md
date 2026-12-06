@@ -418,11 +418,12 @@ command and subcommand, so a new one has to be placed. Allowed, because they sta
 | `rule test` | decides with no git facts (`OfflineGit`: no branch, remotes or checks) |
 | `backlog` list, show, output list/add/backfill, add, depend, undepend, relate, done, later, cancel, block, refine, reopen, edit, import, export | as usual; a cancel of an item a live task works on is refused (it closes the task) |
 | `dash --port P` | serves the sandbox store; its writes that spawn (analyze, start, unblock, retry) are refused; it does not restart itself for a new build |
+| `mcp --serve` | serves the MCP tools over the sandbox store, on the fake hosts; the caller's role comes from `HEADWORK_SESSION` (below) |
 | `dev` | as everywhere |
 
 Refused, with an error naming the command and saying it acts outside the store: `spawn`, `queue`, `close`, `answer`,
 `import`, `tick` (and `--install`), `park`, `restart`, `resume`, `retitle`, `finish`, `self-exit`, `exited`, `launch`,
-`orchestrator`, `hook`, `mcp`, `mcp-missing`, `install`, `update`, `migrate`, `gate`, `wait`, `release-notes`, `doctor`,
+`orchestrator`, `hook`, `mcp` without `--serve` (the relay), `mcp-missing`, `install`, `update`, `migrate`, `gate`, `wait`, `release-notes`, `doctor`,
 `clean`, `reap`, `leftovers`, `job forget`, `config check` (it runs `git` in the synced repository), `config sync`,
 `rollback` and `adopt`, `restore <copy>`, `usage --backfill`, `backlog start`, `unblock`, `analyze`, `retry` and
 `integrate` (they spawn, or ask git in a project's checkout), `backlog import --file` and `export --file`, and `dash` on
@@ -433,3 +434,22 @@ the default port, with `--open` or with `--takeover`.
 user: `Identity::resolve` and `Identity::at` skip `HEADWORK_SESSION`, since the store's sessions are made up, so a session
 row naming itself orchestrator grants nothing. As a second line, starting queued tasks, spawning and closing refuse over a
 sandbox (`ops/sandbox.rs` `refuse_outside`), for any path to them the allowlist missed.
+
+**The MCP server over a sandbox** (`docs/decisions/2026-12-06-sandbox-mcp.md`). `headwork mcp --serve` runs there so the
+tools can be tried live. It is the one exception to "the actor is the user": the server takes the caller's role from
+`HEADWORK_SESSION`, looked up in the sandbox store (`Identity::resolve_serving`), so a seeded worker (`demo-login`),
+orchestrator (`demo-orchestrator`) or analyzer session can try `report`, `done`, `plan_*` and `analysis_*`. `HEADWORK_ROLE`
+is never read, and no session, or one the store does not know, sees no tools. Every other command keeps the user as the
+actor. The tools sort into three classes (`SANDBOX_REFUSED_TOOLS`, `SANDBOX_HOST_TOOLS` and the store tools), kept apart by
+a test that walks the tool table, so a new tool has to be placed:
+
+- Store tools run as usual: `board`, `status`, `usage`, `inbox`, `item_*` but `item_unblock`, `backlog_*` but the refused
+  ones, `plan_*`, `analysis_*`, `rules`, `rule_add`, `rule_retire`, `report`, `done`, `recap`, `review_*`, and `job_status`,
+  which does not refresh liveness by pid.
+- Host tools reach the fake terminal host, which runs nothing: `helper_tab`.
+- Refused with the sandbox message before they run, whatever the role: `spawn`, `part_spawn`, `part_drop`, `queue`, `close`,
+  `drop`, `answer`, `clean`, `reap`, `update`, `config_sync`, `migrate_list`, `migrate_mark`, `park`, `resume`,
+  `job_register`, `job_start`, `job_stop`, `job_forget`, `worktree_add`, `backlog_start`, `backlog_analyze`,
+  `backlog_unblock`, `backlog_retry`, `backlog_integrate` and `item_unblock`. `done` runs its checks and then stops at the
+  close it would start, which refuses, as does the done check's command.
+- `git_host` gives the server `FakeGit`, so nothing asks GitHub.

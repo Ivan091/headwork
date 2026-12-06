@@ -64,6 +64,7 @@ pub fn run(env: &Env<'_>, task: &Task, args: &Value) -> Result<Outcome> {
             "the done check has an empty command".to_owned(),
         ));
     };
+    super::sandbox::refuse_outside(env.home, "the done check")?;
     let mut command = Command::new(program);
     command.args(leading).args(&scenes);
     let verdict = match timed::run(&mut command, TIMEOUT) {
