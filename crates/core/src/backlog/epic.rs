@@ -88,7 +88,11 @@ pub struct AnalysisBrief<'a> {
     pub note: Option<&'a str>,
     /// The plan file, on the brief's `Writes:` line.
     pub plan_path: &'a str,
-    /// The fixed sections of an earlier analysis in the plan file (`crate::backlog::previous_digest`), for a re-analysis.
+    /// Whether the plan file lies under a notes root, where the analyzer commits and pushes it; false for the home-local
+    /// file, which is never committed.
+    pub exported: bool,
+    /// The fixed sections of an earlier analysis (`crate::backlog::previous_digest`, `crate::backlog::meta_digest`), for a
+    /// re-analysis.
     pub previous: Option<&'a str>,
 }
 
@@ -107,6 +111,7 @@ pub fn analysis_brief(brief: &AnalysisBrief<'_>) -> String {
         epic,
         note,
         plan_path,
+        exported,
         previous,
     } = *brief;
     let mut out = format!(
@@ -127,7 +132,8 @@ pub fn analysis_brief(brief: &AnalysisBrief<'_>) -> String {
             let _infallible = write!(
                 out,
                 "\n## The previous analysis\n\n\
-                 {plan_path} holds an earlier analysis of this item: read it and update it instead of starting over. The \
+                 {plan_path} holds an earlier analysis of this item (the digest below is it when the file is gone): read it and \
+                 update it instead of starting over. The \
                  item's stored brief, or an epic's children (`plan_list`), are still there: update them, never add them \
                  again. Its fixed sections were:\n\n{}\n",
                 digest.trim_end()
@@ -181,10 +187,15 @@ pub fn analysis_brief(brief: &AnalysisBrief<'_>) -> String {
          Then call `analysis_finish` (summary, verdict, estimate, at most 5 questions left for later): it writes the fixed \
          headings and acts on the pick: Go starts the item (a plain item's task spawned from its plan, an epic's runner \
          once you close; refused with verdict `reject`), Park puts it back in the backlog, Drop cancels it (an epic with \
-         its open children). Commit and push the plan file, send the finished plan file again with `SendUserFile`, \
-         send the orchestrator one line, then finish with `done` (refused before `analysis_finish`). No `Backlog` ask, \
-         no `Close` ask.\n\nProject: {project}\n\n\
-         Writes: {plan_path}\n"
+         its open children). {after}, send the orchestrator one line, then finish with `done` (refused before \
+         `analysis_finish`). No `Backlog` ask, no `Close` ask.\n\nProject: {project}\n\n\
+         Writes: {plan_path}\n",
+        after = if exported {
+            "Commit and push the plan file, send the finished plan file again with `SendUserFile`"
+        } else {
+            "The plan file lies in headwork's home and is never committed: send the finished plan file again with \
+             `SendUserFile` and push nothing"
+        }
     );
     out
 }
@@ -200,8 +211,10 @@ pub struct ItemBrief<'a> {
     pub notes: &'a [String],
     /// The item's project.
     pub project: &'a str,
-    /// The analysis file, when one can be named.
+    /// The analysis file, when one was exported to a notes root.
     pub analysis: Option<&'a str>,
+    /// The id of the `plan` output that holds the analysis on the item's ticket, when there is one.
+    pub analysis_output: Option<i64>,
 }
 
 /// The brief a start spawns an analyzed plain item's task with when its stored plan has none: a `Goal:` line from its text,
@@ -214,6 +227,7 @@ pub fn item_brief(brief: &ItemBrief<'_>) -> String {
         notes,
         project,
         analysis,
+        analysis_output,
     } = *brief;
     let mut out =
         format!("Goal: {text}\n\nBacklog item #{id}, started by the user after its analysis.");
@@ -221,6 +235,12 @@ pub fn item_brief(brief: &ItemBrief<'_>) -> String {
         let _infallible = write!(
             out,
             " The analysis is in {path}: read it first (read only), it is what the user approved."
+        );
+    } else if let Some(output) = analysis_output {
+        let _infallible = write!(
+            out,
+            " The analysis is the `plan` output #{output} on its ticket (`item_show` on #{id}): read it first, it is what the \
+             user approved."
         );
     }
     out.push('\n');

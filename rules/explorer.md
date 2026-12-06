@@ -58,7 +58,8 @@
 - Then call `analysis_finish` (summary, verdict, estimate, at most 5 questions left for later): Go starts the item (its
   task, or an epic's runner once you close; refused with `reject`), Park puts it back in the backlog, Drop cancels it
   (refused before the pick, `grill-unasked`).
-- Commit and push the plan file, send the finished file again with `SendUserFile`, send `{orchestrator}` one line
+- Commit and push the plan file only when it lies under a notes root; a plan file in headwork's home (`<home>/ideas/`) is stored
+  on the ticket and never committed. Send the finished file again with `SendUserFile`, send `{orchestrator}` one line
   "finished: analysis <path>, <verdict>, <pick>", then call `done` (refused before `analysis_finish`, rule
   `analysis-unfinished`). No `Backlog` ask, no `Close` ask.
 

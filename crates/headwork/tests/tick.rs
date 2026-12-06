@@ -4659,6 +4659,9 @@ fn an_epic_whose_runner_keeps_failing_is_a_standing_finding_logged_once() {
     let start = BacklogMove::new(Target::InProgress, BacklogActor::User, Actor::User, true)
         .with_via(headwork_core::backlog::MoveVia::Spawn);
     w.store.move_backlog_item(epic, &start).unwrap();
+    let conn = rusqlite::Connection::open(w.home.store_path()).unwrap();
+    conn.execute_batch("ALTER TABLE epic_replans RENAME TO epic_replans_away")
+        .unwrap();
     run_tick(&mut w);
     run_tick(&mut w);
     assert_eq!(
@@ -4682,6 +4685,38 @@ fn an_epic_whose_runner_keeps_failing_is_a_standing_finding_logged_once() {
             .is_empty(),
         "swept once the epic is no longer in progress"
     );
+}
+
+fn add_unstartable_child(w: &mut World, epic: i64, text: &str) -> i64 {
+    use headwork_core::backlog::{BacklogActor, BacklogDraft, BacklogOwner, BacklogStatus};
+    use headwork_store::{ItemPlan, ItemShape};
+    let draft = BacklogDraft {
+        project: "demo".to_owned(),
+        section: None,
+        text: text.to_owned(),
+        notes: Vec::new(),
+        status: BacklogStatus::Backlog,
+        owner: BacklogOwner::Agent,
+        added: None,
+        not_before: None,
+        due: None,
+        done_on: None,
+        done_note: None,
+    };
+    let shape = ItemShape {
+        parent: Some(epic),
+        plan: ItemPlan {
+            brief: Some("Goal: piece".to_owned()),
+            task_kind: Some("code".to_owned()),
+            model: Some("no-such-model".to_owned()),
+            ..ItemPlan::default()
+        },
+        ..ItemShape::default()
+    };
+    w.store
+        .add_backlog_item_shaped(&draft, Actor::User, BacklogActor::User, None, &shape)
+        .unwrap()
+        .id
 }
 
 #[test]
@@ -4722,12 +4757,15 @@ fn a_runner_error_clears_on_a_clean_pass_and_is_logged_again_when_it_returns() {
     let start = BacklogMove::new(Target::InProgress, BacklogActor::User, Actor::User, true)
         .with_via(headwork_core::backlog::MoveVia::Spawn);
     w.store.move_backlog_item(epic, &start).unwrap();
+    let broken = add_unstartable_child(&mut w, epic, "Broken piece");
     run_tick(&mut w);
     assert_eq!(
         count(&w, "epic-runner-error"),
         1,
-        "no plan path for the re-plan"
+        "the child's plan does not parse"
     );
+    let cancel = BacklogMove::new(Target::Cancelled, BacklogActor::User, Actor::User, true);
+    w.store.move_backlog_item(broken, &cancel).unwrap();
     let child_shape = ItemShape {
         parent: Some(epic),
         plan: ItemPlan {
@@ -4757,10 +4795,8 @@ fn a_runner_error_clears_on_a_clean_pass_and_is_logged_again_when_it_returns() {
             .is_empty(),
         "cleared by the clean pass"
     );
-    let task = w.store.backlog_item(piece).unwrap().task.unwrap();
-    w.store
-        .drop_task(headwork_store::TaskId(task.id), Actor::Orchestrator)
-        .unwrap();
+    assert!(w.store.backlog_item(piece).unwrap().task.is_some());
+    add_unstartable_child(&mut w, epic, "Broken again");
     run_tick(&mut w);
     assert_eq!(
         count(&w, "epic-runner-error"),

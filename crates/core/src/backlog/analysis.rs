@@ -28,6 +28,99 @@ pub const ANSWER_SEPARATOR: &str = " \u{2014} ";
 /// The suffix an option label of the `Go` question may carry after its word.
 pub const RECOMMENDED_SUFFIX: &str = " (Recommended)";
 
+/// The fixed fields of a finished analysis, as the `plan` output's `meta` keeps them.
+///
+/// Its keys: `summary`, `verdict` (the verdict line, e.g. `epic: 3 children`), `estimate`, `questions`, `answers`
+/// (`<question> — <answer>`, the `Go` question left out), `pick` (`go`, `park` or `drop`, null when none) and
+/// `children` (`{id, title}` each).
+#[must_use]
+pub fn plan_meta(
+    report: &AnalysisReport,
+    verdict_line: &str,
+    children: &[(i64, &str)],
+) -> serde_json::Value {
+    let answers: Vec<String> = report
+        .answers
+        .iter()
+        .map(|answer| format!("{}{ANSWER_SEPARATOR}{}", answer.question, answer.answer))
+        .collect();
+    let children: Vec<serde_json::Value> = children
+        .iter()
+        .map(|(id, title)| serde_json::json!({ "id": id, "title": title }))
+        .collect();
+    serde_json::json!({
+        "summary": report.summary,
+        "verdict": verdict_line.trim(),
+        "estimate": report.estimate,
+        "questions": report.questions,
+        "answers": answers,
+        "pick": report.pick.map(|pick| pick.to_string()),
+        "children": children,
+    })
+}
+
+impl PlanView {
+    /// The fixed sections from a plan output's `meta` ([`plan_meta`]); `None` for a meta without a `summary` (an output
+    /// stored before the analysis kept its fields there), which the reader then parses from the text.
+    #[must_use]
+    pub fn from_meta(meta: &serde_json::Value) -> Option<Self> {
+        let text = |key: &str| meta.get(key)?.as_str().map(str::to_owned);
+        let list = |key: &str| -> Vec<String> {
+            meta.get(key)
+                .and_then(serde_json::Value::as_array)
+                .map(|items| {
+                    items
+                        .iter()
+                        .filter_map(|item| item.as_str().map(str::to_owned))
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+        Some(Self {
+            summary: text("summary")?,
+            verdict: text("verdict").unwrap_or_default(),
+            estimate: text("estimate").unwrap_or_default(),
+            questions: list("questions"),
+            answers: list("answers"),
+        })
+    }
+}
+
+/// The fixed sections of an earlier analysis from its plan output's `meta`, for a re-analysis brief, written like
+/// [`previous_digest`]; `None` when `meta` holds no analysis.
+#[must_use]
+pub fn meta_digest(meta: &serde_json::Value) -> Option<String> {
+    let view = PlanView::from_meta(meta)?;
+    let list = |items: &[String]| {
+        if items.is_empty() {
+            "none".to_owned()
+        } else {
+            items
+                .iter()
+                .enumerate()
+                .map(|(index, item)| format!("{}. {item}", index + 1))
+                .collect::<Vec<_>>()
+                .join("\n")
+        }
+    };
+    let mut answers = list(&view.answers);
+    if let Some(pick) = meta.get("pick").and_then(serde_json::Value::as_str) {
+        let _infallible = write!(answers, "\n\nPick: {pick}");
+    }
+    let fixed = [
+        view.summary.clone(),
+        view.verdict.clone(),
+        view.estimate.clone(),
+        list(&view.questions),
+        answers,
+    ];
+    let mut out = String::new();
+    for (name, body) in FIXED_HEADINGS.iter().zip(fixed) {
+        push_section(&mut out, &format!("## {name}"), &body);
+    }
+    Some(out)
+}
+
 text_enum!(
     /// What the user picked at the end of an analyzer's grill (`docs/backlog.md`, section 15, "The grill").
     GrillPick, "grill pick" {

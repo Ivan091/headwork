@@ -230,7 +230,7 @@ fn stored_plan(output: &ItemOutput) -> PlanFile {
         text,
         source: "store",
         output: Some(output.id),
-        view: plan_view(&output.body),
+        view: PlanView::from_meta(&output.meta).unwrap_or_else(|| plan_view(&output.body)),
     }
 }
 
@@ -259,4 +259,46 @@ fn plan_file(task: &headwork_store::Task) -> Result<PlanFile, String> {
         output: None,
         view,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn output(body: &str, meta: serde_json::Value) -> ItemOutput {
+        ItemOutput {
+            id: 9,
+            item_id: 1,
+            task_id: None,
+            task: None,
+            kind: "plan".to_owned(),
+            title: "Analysis plan".to_owned(),
+            body: body.to_owned(),
+            url: None,
+            path: None,
+            meta,
+            created_by: "t".to_owned(),
+            created_at: String::new(),
+            superseded_by: None,
+            missing: None,
+        }
+    }
+
+    #[test]
+    fn the_stored_plan_view_reads_meta_first_and_the_headings_of_an_old_output() {
+        let text = "## Summary\n\nfrom text\n\n## Verdict\n\nsingle\n\n## Questions\n\n1. q1\n";
+        let meta = json!({ "summary": "from meta", "verdict": "reject", "estimate": "S",
+                           "questions": ["m1"], "answers": ["a — b"], "pick": "park", "children": [] });
+        let stored = stored_plan(&output(text, meta));
+        assert_eq!(stored.view.summary, "from meta");
+        assert_eq!(stored.view.verdict, "reject");
+        assert_eq!(stored.view.questions, ["m1"]);
+        assert_eq!(stored.view.answers, ["a — b"]);
+        let legacy = stored_plan(&output(text, json!({})));
+        assert_eq!(legacy.view.summary, "from text");
+        assert_eq!(legacy.view.verdict, "single");
+        assert_eq!(legacy.view.questions, ["q1"]);
+        assert_eq!(legacy.text, text);
+    }
 }

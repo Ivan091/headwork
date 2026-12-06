@@ -13,8 +13,8 @@ use anyhow::{Context, Result};
 use headwork_core::backlog::{
     self, AnalysisBrief, BacklogActor, BacklogDate, BacklogDraft, BacklogItem, BacklogOwner,
     BacklogStatus, BlockReason, ExportFacts, ExportPlan, ItemBrief, ItemKind, ItemStatus, MoveVia,
-    Relation, Target, Unparsed, analysis_brief, analysis_slug, block_note_from_error, clean_note,
-    item_brief, item_slug, runner_brief,
+    OutputKind, Relation, Target, Unparsed, analysis_brief, analysis_slug, block_note_from_error,
+    clean_note, item_brief, item_slug, runner_brief,
 };
 use headwork_core::config::ProjectConfig;
 use headwork_core::{Actor, Config, EXPLORE_KIND, ProjectName, TaskRequest, TaskState};
@@ -25,7 +25,7 @@ use serde::Serialize;
 use sha2::{Digest, Sha256};
 
 use super::epic::{
-    DEFAULT_CHILD_KIND, HandStart, PlannedDefaults, analysis_path, free_slug, hand_plan,
+    DEFAULT_CHILD_KIND, HandStart, PlannedDefaults, analysis_file, free_slug, hand_plan,
     hand_start, integration_hold, planned_request, set_integration_review, shared_integration_epic,
     spawn_with_brief, write_new,
 };
@@ -1071,7 +1071,12 @@ pub fn spawn_planned(
 ) -> Result<Started> {
     let plan = store.backlog_plan(item.id)?;
     let request = planned_item_request(store, env, item, &plan)?;
-    let analysis = Some(analysis_path(env, item)?);
+    let file = analysis_file(env, item);
+    let output = store
+        .item_outputs(item.id)?
+        .newest(OutputKind::Plan)
+        .map(|output| output.id);
+    let analysis = file.exported.then_some(file.path);
     let brief = plan
         .brief
         .filter(|brief| !brief.trim().is_empty())
@@ -1082,18 +1087,21 @@ pub fn spawn_planned(
                 notes: &item.draft.notes,
                 project: &item.draft.project,
                 analysis: analysis.as_deref(),
+                analysis_output: output,
             })
         });
-    let brief = match analysis.as_deref() {
-        Some(path) if !brief.contains(path) => {
+    let brief = match (analysis.as_deref(), output) {
+        (Some(path), _) if !brief.contains(path) => {
             format!(
-                "{}
-
-The item's analysis, read only: {path}
-",
+                "{}\n\nThe item's analysis, read only: {path}\n",
                 brief.trim_end()
             )
         }
+        (None, Some(output)) if !brief.contains("`plan` output") => format!(
+            "{}\n\nThe item's analysis, read only: the `plan` output #{output} on its ticket (`item_show` on #{})\n",
+            brief.trim_end(),
+            item.id
+        ),
         _ => brief,
     };
     let report = analysis
@@ -1266,7 +1274,7 @@ fn analyze_one(
                 item.draft.project
             ))
         })?;
-    let plan = analysis_path(env, &item)?;
+    let plan = analysis_file(env, &item);
     let check = BacklogMove::new(
         Target::InProgress,
         backlog_actor(env.actor),
@@ -1275,9 +1283,7 @@ fn analyze_one(
     )
     .with_via(MoveVia::Analyze);
     store.check_backlog_move(id, &check)?;
-    let previous = std::fs::read_to_string(&plan)
-        .ok()
-        .and_then(|text| backlog::previous_digest(&text));
+    let previous = super::analysis::previous_analysis(store, id, &plan.path)?;
     let brief = analysis_brief(&AnalysisBrief {
         id,
         text: &item.draft.text,
@@ -1285,7 +1291,8 @@ fn analyze_one(
         project: project.as_str(),
         epic: item.kind == ItemKind::Epic,
         note,
-        plan_path: &plan,
+        plan_path: &plan.path,
+        exported: plan.exported,
         previous: previous.as_deref(),
     });
     let in_main = env
@@ -1319,7 +1326,7 @@ fn analyze_one(
         &brief,
         (id, Some(id), MoveVia::Analyze),
     )?;
-    let mut started = Started::of(id, Some(plan), spawned);
+    let mut started = Started::of(id, Some(plan.path), spawned);
     if let Some(line) = note {
         let append = BacklogEdit {
             append: Some(clean_note(line)),

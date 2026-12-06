@@ -403,6 +403,7 @@ fn the_analyzer_brief_holds_the_goal_the_item_the_headings_the_finish_and_the_wr
         epic: false,
         note: None,
         plan_path: "S:/Code/notes/ideas/7-backlog-workflow-v2.md",
+        exported: true,
         previous: None,
     });
     assert!(
@@ -455,6 +456,7 @@ fn the_analyzer_brief_holds_the_goal_the_item_the_headings_the_finish_and_the_wr
         epic: true,
         note: Some("split it in two"),
         plan_path: "/n/ideas/8-bare.md",
+        exported: true,
         previous: None,
     });
     assert!(!epic.contains("\n- first"), "{epic}");
@@ -485,6 +487,7 @@ fn a_re_analysis_brief_carries_the_previous_analysis_and_the_user_s_answers() {
         epic: false,
         note: Some("headwork is the default"),
         plan_path: "/n/ideas/9-voice-ideas.md",
+        exported: true,
         previous: Some(digest),
     });
     for part in [
@@ -512,6 +515,7 @@ fn an_analyzed_item_s_brief_names_its_analysis_when_it_has_no_stored_one() {
         notes: &notes,
         project: "headwork",
         analysis: Some("/n/ideas/4-faster-export.md"),
+        analysis_output: Some(12),
     });
     assert_eq!(goal_line(&brief).as_deref(), Some("Faster export"));
     for part in [
@@ -529,6 +533,19 @@ fn an_analyzed_item_s_brief_names_its_analysis_when_it_has_no_stored_one() {
         notes: &[],
         project: "demo",
         analysis: None,
+        analysis_output: None,
     });
-    assert!(!bare.contains("analysis is in"), "{bare}");
+    assert!(!bare.contains("analysis is"), "{bare}");
+    let stored = item_brief(&ItemBrief {
+        id: 6,
+        text: "Home",
+        notes: &[],
+        project: "demo",
+        analysis: None,
+        analysis_output: Some(12),
+    });
+    assert!(
+        stored.contains("`plan` output #12 on its ticket (`item_show` on #6)"),
+        "{stored}"
+    );
 }

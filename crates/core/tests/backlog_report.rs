@@ -7,9 +7,9 @@
 )]
 
 use headwork_core::backlog::{
-    AnalysisReport, GrillAnswer, GrillPick, ItemKind, MAX_QUESTIONS, ReportRefusal, Verdict,
-    VerdictFacts, VerdictRefusal, check_verdict, plan_view, previous_digest, ready_note,
-    render_plan, verdict_line,
+    AnalysisReport, GrillAnswer, GrillPick, ItemKind, MAX_QUESTIONS, PlanView, ReportRefusal,
+    Verdict, VerdictFacts, VerdictRefusal, check_verdict, meta_digest, plan_meta, plan_view,
+    previous_digest, ready_note, render_plan, verdict_line,
 };
 use proptest::prelude::*;
 
@@ -269,4 +269,33 @@ fn render_keeps_the_indent_of_a_free_section_s_first_line() {
         "{text}"
     );
     assert_eq!(render_plan(&text, &report(&[]), "single"), text);
+}
+
+#[test]
+fn the_plan_meta_keeps_the_fixed_fields_and_reads_back_as_the_view_and_the_digest() {
+    let report = report(&["Which project?"]).with_grill(
+        vec![GrillAnswer::new("Scope?", "small")],
+        Some(GrillPick::Go),
+    );
+    let meta = plan_meta(&report, "epic: 2 children", &[(3, "first"), (4, "second")]);
+    assert_eq!(meta["verdict"], serde_json::json!("epic: 2 children"));
+    assert_eq!(meta["pick"], serde_json::json!("go"));
+    assert_eq!(
+        meta["children"],
+        serde_json::json!([{ "id": 3, "title": "first" }, { "id": 4, "title": "second" }])
+    );
+    let view = PlanView::from_meta(&meta).unwrap();
+    let text = render_plan("", &report, "epic: 2 children");
+    assert_eq!(
+        view,
+        plan_view(&text),
+        "the meta and the text give one view"
+    );
+    assert_eq!(
+        meta_digest(&meta).unwrap(),
+        previous_digest(&text).unwrap(),
+        "the meta and the text give one digest"
+    );
+    assert_eq!(PlanView::from_meta(&serde_json::json!({})), None);
+    assert_eq!(meta_digest(&serde_json::json!({ "size": 3 })), None);
 }

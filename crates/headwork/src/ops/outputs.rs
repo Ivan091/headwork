@@ -423,17 +423,30 @@ fn back_up(home: &Home, file: &Path, output: i64) -> Result<String> {
     Ok(slashed(&copy))
 }
 
-/// Stores the analysis plan file of `task` on `item` as a `plan` output, after `analysis_finish` wrote it.
+/// What `analysis_finish` stores as the `plan` output.
+#[derive(Debug, Clone, Copy)]
+pub struct PlanText<'a> {
+    /// The rendered plan file's text.
+    pub body: &'a str,
+    /// The plan file, when it lies under a notes root and is exported; `None` for a home-local file.
+    pub path: Option<&'a str>,
+    /// The fixed fields ([`headwork_core::backlog::plan_meta`]).
+    pub meta: &'a serde_json::Value,
+}
+
+/// Stores the analysis plan of `task` on `item` as a `plan` output, after `analysis_finish` wrote its file.
+///
+/// The rendered text is the body, the fixed fields are the `meta`, and the file is the `path` only under a notes root.
 ///
 /// # Errors
 ///
-/// Fails when the file cannot be read or the store refuses the output.
+/// Fails when the store refuses the output.
 pub fn store_plan(
     store: &mut Store,
     env: &Env<'_>,
     task: &Task,
     item: i64,
-    path: &str,
+    plan: &PlanText<'_>,
 ) -> Result<ItemOutput> {
     let added = add(
         store,
@@ -443,10 +456,10 @@ pub fn store_plan(
             task_id: Some(task.id.0),
             kind: OutputKind::Plan,
             title: ANALYSIS_PLAN_TITLE,
-            body: None,
-            path: Some(path),
+            body: Some(plan.body),
+            path: plan.path,
             url: None,
-            meta: None,
+            meta: Some(plan.meta),
             created_by: &task.name.to_string(),
             replaces: headwork_store::Replaces::ByKind,
         },
