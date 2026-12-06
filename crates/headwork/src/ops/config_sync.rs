@@ -226,7 +226,7 @@ pub fn build(home: &Home, layout: &Layout, platform: Platform) -> Result<Candida
     let shared_name = slashed(&layout.shared_file);
     let machine_name = slashed(layout.machine_file());
     let local_name = slashed(&layout.local_file);
-    let merged = merge(
+    let mut merged = merge(
         LayerInput {
             name: LayerName::Shared,
             origin: &shared_name,
@@ -251,6 +251,7 @@ pub fn build(home: &Home, layout: &Layout, platform: Platform) -> Result<Candida
         };
         Problem::new(kind, error.to_string())
     })?;
+    merged.strip_retired();
     let text = merged
         .to_toml_string()
         .map_err(|error| Problem::new(ProblemKind::Source, error.to_string()))?;

@@ -307,6 +307,18 @@ impl Merged {
     pub fn to_toml_string(&self) -> Result<String, LayerError> {
         toml::to_string(&self.table).map_err(|source| LayerError::Serialize(source.to_string()))
     }
+
+    /// Removes the retired keys from the merged table, moving renamed values to their new key, and forgets the origins
+    /// of leaves that are no longer there. Returns what was removed.
+    pub fn strip_retired(&mut self) -> Vec<crate::config::RetiredHit> {
+        let hits = crate::config::strip_retired_keys(&mut self.table);
+        if !hits.is_empty() {
+            let table = &self.table;
+            self.origins
+                .retain(|path, _| holds_leaf(table, path.segments()));
+        }
+        hits
+    }
 }
 
 type Origins = BTreeMap<KeyPath, LayerName>;
@@ -452,6 +464,17 @@ fn apply_unset(
         origins.retain(|key, _| !key.starts_with(&path));
     }
     Ok(())
+}
+
+fn holds_leaf(table: &Table, segments: &[String]) -> bool {
+    match segments.split_first() {
+        None => false,
+        Some((head, [])) => table.contains_key(head),
+        Some((head, rest)) => table
+            .get(head)
+            .and_then(Value::as_table)
+            .is_some_and(|child| holds_leaf(child, rest)),
+    }
 }
 
 fn remove_path(table: &mut Table, segments: &[String]) -> bool {
@@ -614,6 +637,33 @@ mod tests {
 
     fn table(text: &str) -> Table {
         toml::from_str(text).unwrap()
+    }
+
+    #[test]
+    fn stripping_retired_keys_drops_them_and_their_origins() {
+        let mut merged = run(
+            "[models]\nallowed = [\"sonnet\"]\n\n[layout]\nmode = \"workspaces\"\n",
+            "[machine]\nhost = \"cmux\"\nremote_control = false\n",
+            None,
+        )
+        .unwrap();
+        let hits = merged.strip_retired();
+        let keys: Vec<&str> = hits.iter().map(|hit| hit.key.as_str()).collect();
+        assert_eq!(keys, ["machine.remote_control", "models"], "{keys:?}");
+        assert!(!merged.table.contains_key("models"), "models stays");
+        assert!(merged.table.contains_key("layout"), "layout is current");
+        assert!(
+            merged
+                .origins
+                .keys()
+                .all(|path| path.segments()[0] != "models"),
+            "{:?}",
+            merged.origins
+        );
+        assert!(
+            merged.strip_retired().is_empty(),
+            "second strip finds nothing"
+        );
     }
 
     fn path(text: &str) -> KeyPath {
