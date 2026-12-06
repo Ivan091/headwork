@@ -41,8 +41,8 @@ pub struct MergeFacts {
     pub strict_guarded: bool,
     /// The kind is one of the project's `done_check` kinds, whose result the user judges before it merges.
     pub done_check: bool,
-    /// A planned review can start: reviews and leads are enabled and the task is not a part. Without it a planned
-    /// review is never requested, so nothing vets a merge the table would make `auto`.
+    /// A planned review can start: reviews and leads are enabled. Without it a planned review is never requested, so
+    /// nothing vets a merge the table would make `auto`.
     pub reviews_run: bool,
 }
 

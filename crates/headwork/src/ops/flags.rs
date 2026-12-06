@@ -20,7 +20,7 @@ pub use headwork_core::flags::MergeFacts;
 /// The merge facts of a start of `kind` in `project` with or without allow-asks.
 ///
 /// A project the config does not know delivers, is not guarded and has no `done_check`. Reviews run where leads and
-/// reviews are enabled; a part's caller clears `reviews_run`, since a part's planned review never starts.
+/// reviews are enabled, for a lead and a part alike.
 #[must_use]
 pub fn merge_facts(
     config: &Config,
@@ -212,7 +212,7 @@ pub fn start_planned(
     actor: Actor,
 ) -> Result<PlannedOutcome> {
     let PlannedReview::Request(level) = planned_review(
-        task.shape.is_lead(),
+        task.shape.review_host(task.id).is_some(),
         config.reviews.enabled,
         task.review_plan,
         moment,

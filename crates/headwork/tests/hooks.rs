@@ -5317,6 +5317,205 @@ fn a_review_report_falls_back_to_review_start_when_the_automatic_start_fails() {
     assert_eq!(review.state, ReviewState::Requested, "{review:?}");
 }
 
+/// The pull request a part reports, besides its lead's [`PR_URL`].
+const PART_PR_URL: &str = "https://github.com/Ivan091/demo/pull/6";
+
+/// A lead on [`REVIEWS`] with a started part `sand-fix` planned for a level-1 review, a commit in the part's worktree,
+/// and the part's identity.
+fn planned_part(w: &mut World) -> (Task, Identity) {
+    w.start();
+    let (is_error, text) = part_spawn(
+        w,
+        &json!({ "slug": "fix", "brief": "Fix it.", "review": 1 }),
+    );
+    assert!(!is_error, "{text}");
+    let part = part_named(w, "sand-fix");
+    assert_eq!(
+        part.review_plan,
+        Some(Level::Light),
+        "the part keeps its plan"
+    );
+    let session = w.store.session_of(part.id).unwrap().unwrap().id;
+    let lead_session = std::mem::replace(&mut w.session, session.clone());
+    w.start();
+    w.session = lead_session;
+    let tree = w.dir.path().join("demo-sand-fix");
+    std::fs::write(tree.join("fix.txt"), "fixed").unwrap();
+    git(&tree, &["add", "fix.txt"]);
+    git(&tree, &["commit", "-q", "-m", "fix"]);
+    (part, Identity::recorded(session, Role::Worker))
+}
+
+fn report_review(w: &mut World, identity: Identity, url: &str) -> String {
+    let (is_error, text) = w.tool(
+        identity,
+        "report",
+        &json!({ "status": "review", "summary": "ready", "pr": url }),
+    );
+    assert!(!is_error, "{text}");
+    text
+}
+
+fn tick_opens_review(w: &mut World, task: &Task) {
+    w.store
+        .transition(
+            task.id,
+            &Trigger::ReviewOpened { repo_allowed: true },
+            Actor::Tick,
+        )
+        .unwrap();
+    assert_eq!(
+        w.store.task(task.id).unwrap().state,
+        TaskState::InReview,
+        "the tick moved it first"
+    );
+}
+
+/// The part's one review is running, its reviewer is a part of the lead beside it, and the plan is spent.
+fn assert_part_reviewed_once(w: &World, part: &Task) {
+    let reviews = w.store.reviews_of(part.id).unwrap();
+    assert_eq!(reviews.len(), 1, "one review, never two: {reviews:?}");
+    assert_eq!(reviews[0].state, ReviewState::Running, "{reviews:?}");
+    let reviewer = part_named(w, "sand-fix-review");
+    assert_eq!(reviewer.kind, "review", "the reviewer lead runs");
+    assert_eq!(
+        reviewer.shape,
+        headwork_core::TaskShape::Part { parent: w.task.id },
+        "a part's reviewer is another part of the lead"
+    );
+    assert_eq!(reviews[0].part_id, Some(reviewer.id), "{reviews:?}");
+    assert_eq!(
+        w.store.task(part.id).unwrap().review_plan,
+        None,
+        "the plan is spent"
+    );
+}
+
+#[test]
+fn a_parts_planned_review_starts_at_its_review_report_beside_it() {
+    let mut w = world(REVIEWS, false);
+    let (part, me) = planned_part(&mut w);
+    let text = report_review(&mut w, me.clone(), PART_PR_URL);
+    assert!(
+        text.contains("sand-fix-review") && text.contains("Keep working"),
+        "{text}"
+    );
+    assert_eq!(w.store.task(part.id).unwrap().state, TaskState::InReview);
+    assert_part_reviewed_once(&w, &part);
+    let text = report_review(&mut w, me.clone(), PART_PR_URL);
+    assert!(
+        !text.contains("sand-fix-review"),
+        "a second report starts nothing: {text}"
+    );
+    let (is_error, text) = w.tool(me, "done", &json!({ "summary": "fixed" }));
+    assert!(
+        is_error && text.contains("review-open"),
+        "done waits for the review: {text}"
+    );
+    assert_part_reviewed_once(&w, &part);
+}
+
+#[test]
+fn a_parts_planned_review_starts_when_the_tick_moved_it_to_in_review_first() {
+    let mut w = world(REVIEWS, false);
+    let (part, me) = planned_part(&mut w);
+    tick_opens_review(&mut w, &part);
+    let text = report_review(&mut w, me.clone(), PART_PR_URL);
+    assert!(text.contains("sand-fix-review"), "{text}");
+    assert_part_reviewed_once(&w, &part);
+    let (is_error, text) = w.tool(me, "done", &json!({ "summary": "fixed" }));
+    assert!(is_error && text.contains("review-open"), "{text}");
+    assert_part_reviewed_once(&w, &part);
+}
+
+#[test]
+fn a_parts_planned_review_starts_at_done_when_it_never_reported_a_review() {
+    let mut w = world(REVIEWS, false);
+    let (part, me) = planned_part(&mut w);
+    let (is_error, text) = w.tool(me.clone(), "done", &json!({ "summary": "fixed" }));
+    assert!(
+        is_error && text.contains("review-planned") && text.contains("sand-fix-review"),
+        "{text}"
+    );
+    assert_part_reviewed_once(&w, &part);
+    let text = report_review(&mut w, me, PART_PR_URL);
+    assert!(
+        !text.contains("review-planned") && !text.contains("planned review"),
+        "{text}"
+    );
+    assert_part_reviewed_once(&w, &part);
+}
+
+#[test]
+fn a_part_sees_the_review_tools_and_its_reviewer_does_not() {
+    let mut w = world(REVIEWS, false);
+    let (_, me) = planned_part(&mut w);
+    let names = w.tool_names(me);
+    assert!(
+        names.contains(&"review_start".to_owned()) && names.contains(&"review_resolve".to_owned()),
+        "{names:?}"
+    );
+    assert!(
+        !names.contains(&"part_spawn".to_owned()),
+        "a part starts no parts: {names:?}"
+    );
+    let part = started_review(&mut w, 1);
+    let names = w.tool_names(reviewer(&w, &part));
+    assert!(!names.contains(&"review_start".to_owned()), "{names:?}");
+}
+
+#[test]
+fn a_part_answers_its_reviewer_and_its_review_finishes() {
+    let mut w = world(REVIEWS, false);
+    let (part, me) = planned_part(&mut w);
+    report_review(&mut w, me.clone(), PART_PR_URL);
+    let reviewer_part = part_named(&w, "sand-fix-review");
+    let them = reviewer(&w, &reviewer_part);
+    let tree = w.dir.path().join("demo-sand-fix");
+    std::fs::write(tree.join("ci.txt"), "ci fix").unwrap();
+    git(&tree, &["add", "ci.txt"]);
+    git(&tree, &["commit", "-q", "-m", "ci fix"]);
+    let (delivered, _) = run_round(&mut w, &them, &[], &[]);
+    assert!(
+        delivered["next"]
+            .as_str()
+            .unwrap()
+            .contains("review_resolve"),
+        "{delivered}"
+    );
+    let (is_error, text) = w.tool(me.clone(), "review_resolve", &json!({ "items": [] }));
+    assert!(!is_error, "the part answers its own review: {text}");
+    let (is_error, text) = w.tool(them.clone(), "review_verdict", &json!({ "items": [] }));
+    assert!(!is_error, "{text}");
+    run_round(&mut w, &them, &[], &[]);
+    let (is_error, text) = w.tool(me, "review_resolve", &json!({ "items": [] }));
+    assert!(!is_error, "{text}");
+    let (is_error, text) = w.tool(them.clone(), "review_verdict", &json!({ "items": [] }));
+    assert!(!is_error, "{text}");
+    let (is_error, text) = w.tool(them, "review_finish", &json!({}));
+    assert!(!is_error, "{text}");
+    let review = w.store.reviews_of(part.id).unwrap().pop().unwrap();
+    assert_eq!(review.state, ReviewState::Done, "{review:?}");
+}
+
+#[test]
+fn a_leads_planned_review_starts_when_the_tick_moved_it_to_in_review_first() {
+    let mut w = planned_world(Level::Light);
+    let tree = w.worktree();
+    std::fs::write(tree.join("change.txt"), "committed").unwrap();
+    git(&tree, &["add", "change.txt"]);
+    git(&tree, &["commit", "-q", "-m", "change"]);
+    let lead = w.task.clone();
+    tick_opens_review(&mut w, &lead);
+    let identity = worker_identity(&w);
+    let text = report_review(&mut w, identity, PR_URL);
+    assert!(text.contains("sand-review"), "{text}");
+    assert_eq!(w.store.reviews_of(lead.id).unwrap().len(), 1, "one review");
+    let (is_error, text) = w.tool(worker_identity(&w), "done", &json!({ "summary": "built" }));
+    assert!(is_error && text.contains("review-open"), "{text}");
+    assert_eq!(w.store.reviews_of(lead.id).unwrap().len(), 1, "never two");
+}
+
 #[test]
 fn commits_landing_during_a_level_one_round_earn_one_fix_scoped_round() {
     let mut w = world(REVIEWS, false);

@@ -79,9 +79,14 @@ from the user's word or from a plan: since 2026-11-23 the orchestrator or a lead
 `HEAD` is pinned even while the lead's tree is dirty (it may still be fixing CI), the report's `note` says the part
 started and tells the lead to keep working and wait for the findings, and `done` is refused with a note that the review
 runs and `done` waits for it. When the start fails, the note falls back to "call `review_start`" with the reason. The
-lead's own `review_start` keeps the `review-dirty` refusal The user's words win: `review N` replaces the plan and
-`no review` clears it. A part's tab and the orchestrator's do not take the command;
-a later `review N` while one runs is refused with the running one's state (`review-running`).
+lead's own `review_start` keeps the `review-dirty` refusal. The user's words win: `review N` replaces the plan and
+`no review` clears it. A part is reviewed as a lead is (since 2026-12-06): its planned review starts at its own first
+review report or `done`, `review N` in its tab requests one, and it calls `review_start` and `review_resolve` itself. Its
+reviewer runs as another part of the same lead (`TaskShape::review_host`), since parts start no parts. Either moment
+may come first, and the tick may already have moved the task to `in_review` from the pull request it found: the plan is
+cleared as the review is requested, so the later moment finds none and nothing starts twice. A reviewer part's tab and
+the orchestrator's do not take the command; a later `review N` while one runs is refused with the running one's state
+(`review-running`).
 
 ## 4. Levels
 

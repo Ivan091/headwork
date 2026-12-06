@@ -130,16 +130,19 @@ pub enum PlannedReview {
     Request(Level),
 }
 
-/// Whether a planned review starts now: the task is a lead, reviews are enabled and a level is planned. Both moments
-/// start it; a disabled review config leaves the plan stored and ignored.
+/// Whether a planned review starts now.
+///
+/// It does when the task can be reviewed (a lead or a part, see [`crate::TaskShape::review_host`]), reviews are enabled
+/// and a level is planned. Both moments start it, in whichever order they come; the caller clears the plan as it
+/// requests the review, so the second moment finds none. A disabled review config leaves the plan stored and ignored.
 #[must_use]
 pub const fn planned_review(
-    is_lead: bool,
+    reviewable: bool,
     reviews_enabled: bool,
     plan: Option<Level>,
     moment: PlanMoment,
 ) -> PlannedReview {
-    match (is_lead, reviews_enabled, plan, moment) {
+    match (reviewable, reviews_enabled, plan, moment) {
         (true, true, Some(level), PlanMoment::FirstPullRequest | PlanMoment::Done) => {
             PlannedReview::Request(level)
         }
@@ -288,11 +291,11 @@ mod tests {
             (true, false, level, Done, PlannedReview::None),
             (true, true, None, Done, PlannedReview::None),
         ];
-        for (lead, enabled, plan, moment, want) in table {
+        for (reviewable, enabled, plan, moment, want) in table {
             assert_eq!(
-                planned_review(lead, enabled, plan, moment),
+                planned_review(reviewable, enabled, plan, moment),
                 want,
-                "{lead} {enabled} {plan:?} {moment:?}"
+                "{reviewable} {enabled} {plan:?} {moment:?}"
             );
         }
     }

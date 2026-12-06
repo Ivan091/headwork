@@ -645,13 +645,13 @@ fn context_nudge(store: &mut Store, call: &Call<'_>) -> Result<String> {
     ))
 }
 
-/// The user's `review [<flow>] <level> [<focus>]` in a lead's tab (`docs/review-flows.md`, section 3): stores a
-/// `requested` review and tells the lead to call `review_start`. A near miss gets a hint, a review already open its
-/// state, and a flow that does not load its problems; no review is stored then. Empty for every other prompt and
-/// session, and while `[reviews] enabled` is off.
+/// The user's `review [<flow>] <level> [<focus>]` in a lead's or a part's tab (`docs/review-flows.md`, section 3):
+/// stores a `requested` review and tells the session to call `review_start`. A near miss gets a hint, a review already
+/// open its state, and a flow that does not load its problems; no review is stored then. Empty for every other prompt
+/// and session (a reviewer part included), and while `[reviews] enabled` is off.
 fn review_trigger(store: &mut Store, call: &Call<'_>, prompt: &str) -> Result<String> {
     let config = call.env.config;
-    let Some(task) = call.task.filter(|task| task.shape.is_lead()) else {
+    let Some(task) = call.task.filter(|task| super::review::reviewable(task)) else {
         return Ok(String::new());
     };
     if !config.reviews.enabled {
@@ -1981,6 +1981,9 @@ fn stop(store: &Store, call: &Call<'_>) -> Result<HookReply> {
         waiting_background: turn.background,
         waiting_part: match call.task {
             Some(task) if task.shape.is_lead() => store.live_parts(task.id)? > 0,
+            Some(task) if super::review::reviewable(task) => store
+                .open_review(task.id)?
+                .is_some_and(|review| review.task_id == task.id && review.part_id.is_some()),
             Some(_) | None => false,
         },
         user_present: store.user_prompted_within(
@@ -1992,7 +1995,7 @@ fn stop(store: &Store, call: &Call<'_>) -> Result<HookReply> {
                 .max(call.env.config.hooks.stop_presence_secs),
         )?,
         review_requested: match call.task {
-            Some(task) if task.shape.is_lead() && call.env.config.reviews.enabled => {
+            Some(task) if super::review::reviewable(task) && call.env.config.reviews.enabled => {
                 store.open_review(task.id)?.is_some_and(|review| {
                     review.state == ReviewState::Requested && review.task_id == task.id
                 })
