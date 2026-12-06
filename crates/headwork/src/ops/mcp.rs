@@ -158,7 +158,7 @@ const TOOLS: &[ToolDef] = &[
         name: "item_show",
         description: concat!(
             "One backlog item with its fields, dependencies, children, tasks, pull requests, reviews, asks, recaps, reports ",
-            "and outputs. Read only."
+            "and outputs (facts, `body_chars`, a short `excerpt`; `item_output_show` reads one body). Read only."
         ),
         roles: BOTH,
         schema: || {
@@ -190,6 +190,17 @@ const TOOLS: &[ToolDef] = &[
                     "meta": { "type": "object" }
                 }),
                 &["kind", "title"],
+            )
+        },
+    },
+    ToolDef {
+        name: "item_output_show",
+        description: "One output in full, by its id from `item_show`. Read only.",
+        roles: BOTH,
+        schema: || {
+            object(
+                json!({ "id": { "type": "integer", "description": "The output's id." } }),
+                &["id"],
             )
         },
     },
@@ -1515,7 +1526,22 @@ impl<'a> Server<'a> {
                 let mut view = self.store.item_view(backlog_id(args)?)?;
                 super::outputs::mark_missing(&mut view.outputs);
                 super::review_reopen::annotate(self.store, &mut view.reviews)?;
-                to_text(&view)
+                let mut shown = serde_json::to_value(&view)?;
+                shown["outputs"] =
+                    serde_json::to_value(super::outputs::OutputsDigest::of(&view.outputs))?;
+                to_text(&shown)
+            }
+            "item_output_show" => {
+                let id = backlog_id(args)?;
+                let mut output = self.store.output(id).map_err(|error| {
+                    if matches!(error, StoreError::UnknownOutput(_)) {
+                        anyhow!("item_output_show: no output {id}")
+                    } else {
+                        anyhow!(error)
+                    }
+                })?;
+                output.missing = super::outputs::file_missing(&output);
+                to_text(&output)
             }
             "item_output_list" => {
                 let mut found = self.store.item_outputs(backlog_id(args)?)?;
@@ -2496,7 +2522,19 @@ impl<'a> Server<'a> {
                 replaces: headwork_store::Replaces::ByKind,
             },
         )?;
-        to_text(&added)
+        let replaced = self
+            .store
+            .item_outputs(item)?
+            .history
+            .iter()
+            .find(|old| old.superseded_by == Some(added.output.id))
+            .map(|old| old.id);
+        to_text(&super::outputs::AddedDigest {
+            output: super::outputs::OutputDigest::replaced(&added.output),
+            replaced,
+            exported: added.exported,
+            export_error: added.export_error,
+        })
     }
 
     fn own_task(&self, session: &str) -> Result<Task> {

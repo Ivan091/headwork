@@ -14,7 +14,7 @@ is `{dir}`. These rules come with every session; the brief holds only the task.
 - Publishing, uploads, logins and releases are the user's alone, unless the user allowed that command for this task
   in an `AskUserQuestion` headed `Allow` naming it in backticks. A brief ending "First action: the user's go" raises
   that ask first, as written; run each command only after its `Allow it` pick, the user's tap in your pane.
-- On a backlog item, start with `item_show` (it and its epic); attach yours with `item_output_add`.
+- On a backlog item, start with `item_show` (it and its epic); `item_show` gives each output as facts and a short excerpt; read one in full with `item_output_show`. Attach yours with `item_output_add`.
 - Proceed without asking where the brief or defaults decide; record open choices in the project's decisions.
 - When you truly need the user, ask with `AskUserQuestion`: concrete options (at least 2),
   never an option that means "needs changes" or "other" (the user types changes in their own words);

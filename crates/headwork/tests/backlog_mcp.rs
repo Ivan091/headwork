@@ -904,6 +904,80 @@ fn the_orchestrator_stores_and_lists_item_outputs() {
 }
 
 #[test]
+fn item_show_trims_outputs_and_item_output_show_returns_one_body() {
+    let mut w = world();
+    let id = w.add("beta", "Keep a note");
+    let long = "é".repeat(500);
+    w.ok(
+        "item_output_add",
+        &json!({ "id": id, "kind": "note", "title": "Long", "body": long }),
+    );
+    let stored = w.ok(
+        "item_output_add",
+        &json!({ "id": id, "kind": "note", "title": "Long", "body": "second" }),
+    );
+    assert!(
+        stored["output"].get("body").is_none(),
+        "the reply carries no body: {stored}"
+    );
+    assert_eq!(stored["output"]["body_chars"], 6, "its size: {stored}");
+    let first = stored["replaced"].as_i64().unwrap();
+    let shown = w.ok("item_show", &json!({ "id": id }));
+    let current = &shown["outputs"]["current"][0];
+    assert_eq!(current["excerpt"], "second", "{shown}");
+    assert_eq!(current["body_chars"], 6, "{shown}");
+    assert!(current.get("body").is_none(), "{shown}");
+    let old = &shown["outputs"]["history"][0];
+    assert_eq!(old["id"], first, "{shown}");
+    assert!(
+        old.get("body").is_none() && old.get("excerpt").is_none(),
+        "{shown}"
+    );
+    assert_eq!(old["body_chars"], 500, "{shown}");
+    let full = w.ok("item_output_show", &json!({ "id": first }));
+    assert_eq!(
+        full["body"].as_str().unwrap().chars().count(),
+        500,
+        "{full}"
+    );
+    let (is_error, text) = w.tool("item_output_show", &json!({ "id": 9999 }));
+    assert!(is_error && text.contains("no output 9999"), "{text}");
+}
+
+#[test]
+fn an_excerpt_is_cut_at_a_character_boundary() {
+    let mut w = world();
+    let id = w.add("beta", "Keep a note");
+    w.ok(
+        "item_output_add",
+        &json!({ "id": id, "kind": "note", "title": "Long", "body": "é".repeat(900) }),
+    );
+    let shown = w.ok("item_show", &json!({ "id": id }));
+    let current = &shown["outputs"]["current"][0];
+    assert_eq!(
+        current["excerpt"].as_str().unwrap().chars().count(),
+        400,
+        "{shown}"
+    );
+    assert_eq!(current["body_chars"], 900, "{shown}");
+}
+
+#[test]
+fn a_worker_reads_any_output_in_full() {
+    let mut w = world();
+    w.spawn_plain("own", "Keep a report\n");
+    let other = w.add("beta", "Elsewhere");
+    let stored = w.ok(
+        "item_output_add",
+        &json!({ "id": other, "kind": "note", "title": "Theirs", "body": "full text" }),
+    );
+    let id = stored["output"]["id"].as_i64().unwrap();
+    let (is_error, text) = w.worker_tool("demo-own", "item_output_show", &json!({ "id": id }));
+    assert!(!is_error, "{text}");
+    assert!(text.contains("full text"), "{text}");
+}
+
+#[test]
 fn a_worker_stores_on_its_own_item_only() {
     let mut w = world();
     let own = w.spawn_plain("own", "Keep a report\n");
