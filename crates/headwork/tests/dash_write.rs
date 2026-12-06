@@ -535,7 +535,7 @@ fn a_refused_analysis_says_why_in_error() {
     );
     lose_task(&mut w, id, &analyzer_of(&first));
     let mut config = w.config.clone();
-    config.hooks.brief_writable.clear();
+    config.projects.clear();
     let env = Env {
         home: &w.home,
         config: &config,
@@ -554,7 +554,7 @@ fn a_refused_analysis_says_why_in_error() {
         refused.body["error"]
             .as_str()
             .unwrap()
-            .contains("brief_writable"),
+            .contains("not a project headwork runs"),
         "{}",
         refused.body
     );

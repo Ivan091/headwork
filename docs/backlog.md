@@ -534,8 +534,8 @@ P4 spun an epic up with `backlog start`, which spawned its explorer (`ops::epic:
 file under `epics/`). Since the idea flow (section 15) that path is gone: an epic's explorer is its analyzer, spawned by
 `backlog analyze` like any item's (slug `idea-<id>-<words>`, plan file `<first [hooks] brief_writable root>/ideas/<id>-<words>.md`),
 and `backlog start` of an analyzed epic spawns no explorer: the epic moves to `in_progress` and the runner starts its
-children. The spawn records the epic on the task (`SpawnRequest::epic`, `tasks.epic_id`); with no `brief_writable` root it is
-refused before anything moves (`epic-no-plan-path`). An epic P4 spun up keeps its `epics/` file: the runner's re-plans and
+children. The spawn records the epic on the task (`SpawnRequest::epic`, `tasks.epic_id`); with no `brief_writable` root the plan
+file is `<home>/ideas/<id>-<words>.md` (section 15, "Stored first"). An epic P4 spun up keeps its `epics/` file: the runner's re-plans and
 `explore` children write the file that exists (`ops::epic::epic_plan_file`: the legacy `epics/` file when it is there, else
 the `ideas/` one).
 
@@ -860,8 +860,7 @@ blocked `task_lost` or `partial` still passes. The analysis block and a later en
 `backlog analyze <id>... [--note N]` and the orchestrator's `backlog_analyze` `{ids, note?}` analyze each item on its own
 (`ops::backlog::analyze`); one refusal does not stop the others, and each result names the spawned task and the plan file,
 or the refusal. Refused before anything moves: an item of an epic (`#N belongs to epic #P's plan`), the user's own item
-(`For you`), an item of a project headwork does not run, and a setup with no `[hooks] brief_writable` folder
-(`epic-no-plan-path`); then the guard (`via analyze`, checked before the spawn and made after it). A `note` (a re-analysis,
+(`For you`) and an item of a project headwork does not run; then the guard (`via analyze`, checked before the spawn and made after it). A `note` (a re-analysis,
 the user's words) is quoted in the brief and appended to the item as a note line once the analyzer is spawned, so a refused
 item keeps its notes.
 
@@ -870,11 +869,20 @@ The analyzer is an `explore` task (the kind's model and silent close), slug `ide
 item that has no parent), spawned through `ops::epic::spawn_with_brief` (the brief file in `<home>/incoming`, removed after
 the spawn, then `spawn_linked`). Its brief (`core::backlog::analysis_brief`) has the goal line `Analyze backlog item #<id>
 (<project>): <text>`, the item's notes, the user's words, a `Writes:` line naming the plan file
-`<first brief_writable root>/ideas/<id>-<first words>.md` (`ops::epic::IDEAS_DIR`, `plan_file_name`), and says: analysis
+`<first brief_writable root>/ideas/<id>-<first words>.md`, or `<home>/ideas/<id>-<first words>.md` with no root (`ops::epic::IDEAS_DIR`,
+`notes_file`, `plan_file_name`), and says: analysis
 only, read only on code; a previous analysis may be in the file (update it); `analysis_finish` writes the fixed headings
 and the analyzer writes free sections; one task: `analysis_brief`; several: `analysis_split`, then `plan_add` and
 `plan_depend`, never `plan_finish`; not worth doing: verdict `reject`; then the grill (below), `analysis_finish`, commit and
-push the plan file, `SendUserFile` of the finished file, one line to the orchestrator, `done` (refused before `analysis_finish`); no `Backlog` or `Close` ask.
+push the plan file (only under a root; the home file is never committed), `SendUserFile` of the finished file, one line to the orchestrator, `done` (refused before `analysis_finish`); no `Backlog` or `Close` ask.
+
+**Stored first.** The store is the source of truth for an analysis; the plan file is its draft. `analysis_finish` renders the
+file, then stores it as the item's `plan` output (title `Analysis plan`) with the fixed fields in its `meta`: `summary`, `verdict`
+(the line, e.g. `epic: 3 children`), `estimate`, `questions`, `answers`, `pick` and `children` (`{id, title}`). Its `path` and
+the export to `<root>/ideas` exist only when a root is set; with the home fallback nothing is exported, committed or pushed.
+`previous_digest` (the re-analysis brief), the dashboard's `plan_view` and `spawn_planned` read `meta` first and parse the
+headings of the output or the file for an output stored before. A started task's brief names the item and the output id, and
+the file path only when it was exported (`docs/decisions/2026-12-06-analysis-stored-first.md`).
 
 An analyzer is told from a P4 epic explorer (which also records its epic on its task) by the event that linked it: a
 `backlog-moved` of kind `analyze` with `task` = the analyzer (`Store::is_analyzer`). The `plan_*` tools reach only an

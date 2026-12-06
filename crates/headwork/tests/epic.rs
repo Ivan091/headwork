@@ -374,23 +374,141 @@ fn analyze_refuses_each_item_on_its_own_and_a_bare_start_of_an_idea_is_refused()
 }
 
 #[test]
-fn an_analysis_without_a_brief_writable_folder_is_refused_before_anything_moves() {
+fn an_analysis_without_a_brief_writable_folder_keeps_its_file_in_the_home_and_stores_the_fields_in_meta()
+ {
+    let mut w = world_with(false);
+    let (id, analyzer) = w.analyze_plain("Nowhere to write");
+    let expected = format!(
+        "{}/ideas/{id}-nowhere-to-write.md",
+        w.home.root().display().to_string().replace('\\', "/")
+    );
+    let task = w.store.find_task(&analyzer).unwrap().unwrap();
+    let brief = std::fs::read_to_string(&task.brief_path).unwrap();
+    assert!(brief.contains(&format!("Writes: {expected}")), "{brief}");
+    assert!(
+        brief.contains("is never committed: send the finished plan file"),
+        "{brief}"
+    );
+    std::fs::create_dir_all(Path::new(&expected).parent().unwrap()).unwrap();
+    std::fs::write(&expected, "# Nowhere\n\n## Risks\n\nnone\n").unwrap();
+    w.grill(&analyzer, "Park");
+    let finished = w.worker_ok(
+        &analyzer,
+        "analysis_finish",
+        &json!({ "summary": "Small.", "verdict": "reject", "estimate": "S",
+                 "questions": ["Still wanted?"] }),
+    );
+    assert_eq!(finished["plan_file"], json!(expected));
+    assert!(
+        finished["next"].as_str().unwrap().contains("push nothing"),
+        "{finished}"
+    );
+    assert!(
+        std::fs::read_to_string(&expected)
+            .unwrap()
+            .contains("## Risks")
+    );
+    let outputs = w.store.item_outputs(id).unwrap();
+    let plan = outputs
+        .newest(headwork_core::backlog::OutputKind::Plan)
+        .unwrap();
+    assert_eq!(plan.path, None, "a home-local file is not exported");
+    assert!(plan.body.contains("## Summary\n\nSmall."), "{}", plan.body);
+    assert_eq!(plan.meta["summary"], json!("Small."));
+    assert_eq!(plan.meta["verdict"], json!("reject"));
+    assert_eq!(plan.meta["estimate"], json!("S"));
+    assert_eq!(plan.meta["questions"], json!(["Still wanted?"]));
+    assert_eq!(plan.meta["pick"], json!("park"));
+    assert_eq!(plan.meta["children"], json!([]));
+    assert!(
+        !Path::new(&w.notes()).exists(),
+        "nothing under a notes root"
+    );
+
+    std::fs::remove_file(&expected).unwrap();
+    let again = w.ok("backlog_analyze", &json!({ "ids": [id] }));
+    let second = again[0]["spawned"]["task"].as_str().unwrap().to_owned();
+    let task = w.store.find_task(&second).unwrap().unwrap();
+    let brief = std::fs::read_to_string(&task.brief_path).unwrap();
+    assert!(
+        brief.contains("## Summary\n\nSmall.") && brief.contains("1. Still wanted?"),
+        "the digest comes from the stored meta when the file is gone: {brief}"
+    );
+}
+
+#[test]
+fn an_analysis_with_a_root_exports_the_file_and_stores_meta_too() {
+    let mut w = world();
+    let (id, analyzer) = w.analyze_plain("Rooted idea");
+    let task = w.store.find_task(&analyzer).unwrap().unwrap();
+    let brief = std::fs::read_to_string(&task.brief_path).unwrap();
+    assert!(
+        brief.contains("Commit and push the plan file, send the finished plan file"),
+        "{brief}"
+    );
+    w.grill(&analyzer, "Park");
+    let finished = w.worker_ok(
+        &analyzer,
+        "analysis_finish",
+        &json!({ "summary": "Small.", "verdict": "reject", "estimate": "S" }),
+    );
+    let path = format!("{}/ideas/{id}-rooted-idea.md", w.notes());
+    assert_eq!(finished["plan_file"], json!(path));
+    assert!(Path::new(&path).is_file());
+    let outputs = w.store.item_outputs(id).unwrap();
+    let plan = outputs
+        .newest(headwork_core::backlog::OutputKind::Plan)
+        .unwrap();
+    assert_eq!(plan.path.as_deref(), Some(path.as_str()));
+    assert_eq!(plan.meta["summary"], json!("Small."));
+    assert!(
+        finished["next"]
+            .as_str()
+            .unwrap()
+            .contains("commit and push"),
+        "{finished}"
+    );
+}
+
+#[test]
+fn a_go_without_a_brief_writable_folder_spawns_a_task_that_names_the_stored_plan_output() {
+    let mut w = world_with(false);
+    let (id, analyzer) = w.analyze_plain("Home plan");
+    w.worker_ok(
+        &analyzer,
+        "analysis_brief",
+        &json!({ "brief": "Goal: do the home plan\n" }),
+    );
+    w.go(&analyzer);
+    let finished = w.worker_ok(
+        &analyzer,
+        "analysis_finish",
+        &json!({ "summary": "Small.", "verdict": "single", "estimate": "S" }),
+    );
+    assert!(finished.get("spawn_failed").is_none(), "{finished}");
+    let output = w
+        .store
+        .item_outputs(id)
+        .unwrap()
+        .newest(headwork_core::backlog::OutputKind::Plan)
+        .unwrap()
+        .id;
+    let spawned = w.store.backlog_item(id).unwrap().task.unwrap().name;
+    let task = w.store.find_task(&spawned).unwrap().unwrap();
+    let brief = std::fs::read_to_string(&task.brief_path).unwrap();
+    assert!(
+        brief.contains(&format!("`plan` output #{output}")) && !brief.contains("/ideas/"),
+        "{brief}"
+    );
+}
+
+#[test]
+fn an_epic_s_analysis_works_without_a_brief_writable_folder() {
     let mut w = world_with(false);
     let epic = w.add_epic("Nowhere to write");
     let results = w.ok("backlog_analyze", &json!({ "ids": [epic] }));
-    let text = results[0]["refused"].as_str().unwrap_or_default();
-    assert!(
-        text.contains("epic-no-plan-path") && text.contains("brief_writable"),
-        "{results}"
-    );
-    assert_eq!(w.status(epic), BacklogStatus::Backlog);
-    assert!(w.store.backlog_item(epic).unwrap().task.is_none());
-    assert!(
-        w.store
-            .find_task(&format!("demo-idea-{epic}-nowhere-to-write"))
-            .unwrap()
-            .is_none()
-    );
+    assert!(results[0].get("refused").is_none(), "{results}");
+    assert_eq!(w.status(epic), BacklogStatus::InProgress);
 }
 
 fn close_task(w: &mut World, name: &str) {

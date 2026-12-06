@@ -14,7 +14,8 @@ use headwork_core::Actor;
 use headwork_core::backlog::{
     AnalysisReport, BacklogActor, BacklogItem, BacklogStatus, BlockReason, GRILL_HEADER,
     GoQuestion, GrillAnswer, GrillPick, ItemKind, ItemStatus, MoveVia, OutputKind, Target, Verdict,
-    VerdictFacts, check_verdict, ready_note, render_answers, render_plan, verdict_line,
+    VerdictFacts, check_verdict, meta_digest, plan_meta, previous_digest, ready_note,
+    render_answers, render_plan, verdict_line,
 };
 use headwork_core::guard::grants::brief_writes;
 use headwork_store::{
@@ -26,11 +27,16 @@ use serde_json::Value;
 
 use super::Env;
 use super::backlog::{Change, changed, edit_for, planned_item_project};
-use super::epic::{BriefOf, DEFAULT_CHILD_KIND, PlanFields, analysis_path, epic_of};
+use super::epic::{BriefOf, DEFAULT_CHILD_KIND, PlanFields, analysis_file, epic_of};
+use super::outputs::ANALYSIS_PLAN_TITLE;
 
 /// What the analyzer does once `analysis_finish` carried out the pick.
 pub const NEXT_AFTER_FINISH: &str = "commit and push the plan file, send the finished plan file again with SendUserFile, send \
      the orchestrator one line, then call `done`";
+
+/// What the analyzer does once `analysis_finish` carried out the pick and the plan file is home-local: nothing is committed.
+pub const NEXT_AFTER_FINISH_HOME: &str = "the plan file lies in headwork's home and is stored on the ticket: push nothing, send \
+     the finished plan file again with SendUserFile, send the orchestrator one line, then call `done`";
 
 /// The title of the item's `decision` output that holds the grill's answers and pick, rebuilt from the events after each
 /// answered ask, so it replaces its older copy ([`Replaces::SameTitle`]).
@@ -225,27 +231,7 @@ pub fn finish(
     verdict: Verdict,
 ) -> Result<Finished> {
     let item = analyzer.item(store)?;
-    let has_brief = store
-        .backlog_plan(item.id)?
-        .brief
-        .is_some_and(|brief| !brief.trim().is_empty());
-    let children = store.backlog_items(&BacklogFilter {
-        epic: Some(item.id),
-        ..BacklogFilter::default()
-    })?;
-    let open_children = children
-        .iter()
-        .filter(|child| child.draft.status.kind() != ItemStatus::Cancelled)
-        .count();
-    check_verdict(
-        verdict,
-        VerdictFacts {
-            kind: item.kind,
-            has_brief,
-            open_children,
-        },
-    )
-    .map_err(|refusal| anyhow!("{refusal}"))?;
+    let (children, open_children) = checked_verdict(store, &item, verdict)?;
     let Some(pick) = store.grill_pick(analyzer.task.id, item.id)? else {
         bail!(
             "{GRILL_UNASKED}: the user has not picked yet. Ask your open questions with `AskUserQuestion` (4 per ask, \
@@ -263,9 +249,14 @@ pub fn finish(
     let line = verdict_line(verdict, open_children);
     let answers = store_answers(store, env, analyzer.task, item.id)?;
     let report = report.clone().with_grill(answers, Some(pick));
-    let path = plan_file(env, analyzer.task, &item)?;
-    write_plan(&path, &report, &line)?;
-    super::outputs::store_plan(store, env, analyzer.task, item.id, &path)?;
+    let (path, exported) = store_finished_plan(
+        store,
+        env,
+        analyzer.task,
+        &item,
+        &children,
+        (&report, &line),
+    )?;
     let note = format!("{}, {pick}", ready_note(&line));
     let block = BacklogMove {
         actor_task: Some(analyzer.task.id),
@@ -311,6 +302,7 @@ pub fn finish(
         item.kind,
         (cancelled, left_open),
         change.spawn_failed.is_some(),
+        exported,
     );
     Ok(Finished {
         item: item.id,
@@ -321,6 +313,69 @@ pub fn finish(
         change,
         next,
     })
+}
+
+/// The item's children and how many are not cancelled, after `verdict` is checked against the item ([`check_verdict`]).
+fn checked_verdict(
+    store: &Store,
+    item: &BacklogItem,
+    verdict: Verdict,
+) -> Result<(Vec<BacklogItem>, usize)> {
+    let has_brief = store
+        .backlog_plan(item.id)?
+        .brief
+        .is_some_and(|brief| !brief.trim().is_empty());
+    let children = store.backlog_items(&BacklogFilter {
+        epic: Some(item.id),
+        ..BacklogFilter::default()
+    })?;
+    let open_children = children
+        .iter()
+        .filter(|child| child.draft.status.kind() != ItemStatus::Cancelled)
+        .count();
+    check_verdict(
+        verdict,
+        VerdictFacts {
+            kind: item.kind,
+            has_brief,
+            open_children,
+        },
+    )
+    .map_err(|refusal| anyhow!("{refusal}"))?;
+    Ok((children, open_children))
+}
+
+/// Writes the plan file of `item` and stores it as its `plan` output with the fixed fields in `meta`; returns the file and
+/// whether it lies under a notes root (exported, so the analyzer commits and pushes it).
+fn store_finished_plan(
+    store: &mut Store,
+    env: &Env<'_>,
+    task: &Task,
+    item: &BacklogItem,
+    children: &[BacklogItem],
+    (report, line): (&AnalysisReport, &str),
+) -> Result<(String, bool)> {
+    let path = plan_file(env, task, item);
+    let text = write_plan(&path, report, line)?;
+    let exported = super::outputs::exportable(env, &path);
+    let listed: Vec<(i64, &str)> = children
+        .iter()
+        .filter(|child| child.draft.status.kind() != ItemStatus::Cancelled)
+        .map(|child| (child.id, child.draft.text.as_str()))
+        .collect();
+    let meta = plan_meta(report, line, &listed);
+    super::outputs::store_plan(
+        store,
+        env,
+        task,
+        item.id,
+        &super::outputs::PlanText {
+            body: &text,
+            path: exported.then_some(path.as_str()),
+            meta: &meta,
+        },
+    )?;
+    Ok((path, exported))
 }
 
 /// The start after a Go, as headwork ([`Actor::Hook`]) on the Go the hook recorded: [`super::backlog::start_analyzed`].
@@ -345,6 +400,7 @@ fn next_after(
     kind: ItemKind,
     children: (usize, usize),
     spawn_failed: bool,
+    exported: bool,
 ) -> String {
     let (cancelled, left_open) = children;
     let done = match pick {
@@ -364,7 +420,12 @@ fn next_after(
         ),
         GrillPick::Drop => format!("the item is cancelled ({DROP_REASON})"),
     };
-    format!("{done}: {NEXT_AFTER_FINISH}")
+    let after = if exported {
+        NEXT_AFTER_FINISH
+    } else {
+        NEXT_AFTER_FINISH_HOME
+    };
+    format!("{done}: {after}")
 }
 
 fn is_go_header(header: &str) -> bool {
@@ -499,15 +560,36 @@ fn store_answers(
 }
 
 /// The plan file of the analyzer: the last path on a `Writes:` line of its own brief, the one headwork appended at the
-/// spawn (an item note quoted above it may start with `writes:` too), else the item's analysis file ([`analysis_path`]).
-fn plan_file(env: &Env<'_>, task: &Task, item: &BacklogItem) -> Result<String> {
+/// spawn (an item note quoted above it may start with `writes:` too), else the item's analysis file ([`analysis_file`]).
+fn plan_file(env: &Env<'_>, task: &Task, item: &BacklogItem) -> String {
     std::fs::read_to_string(&task.brief_path)
         .ok()
         .and_then(|brief| brief_writes(&brief).last().map(|path| (*path).to_owned()))
-        .map_or_else(|| analysis_path(env, item), Ok)
+        .unwrap_or_else(|| analysis_file(env, item).path)
 }
 
-fn write_plan(path: &str, report: &AnalysisReport, line: &str) -> Result<()> {
+/// The fixed sections of the earlier analysis of item `id`, for a re-analysis brief: its `plan` output's `meta`, else that
+/// output's text, else the plan file at `file`; `None` when there is no earlier analysis.
+///
+/// # Errors
+///
+/// Fails when the store does.
+pub fn previous_analysis(store: &Store, id: i64, file: &str) -> Result<Option<String>> {
+    let outputs = store.item_outputs(id)?;
+    let stored = outputs.current.iter().find(|output| {
+        output.kind == OutputKind::Plan.as_str() && output.title == ANALYSIS_PLAN_TITLE
+    });
+    if let Some(output) = stored
+        && let Some(digest) = meta_digest(&output.meta).or_else(|| previous_digest(&output.body))
+    {
+        return Ok(Some(digest));
+    }
+    Ok(std::fs::read_to_string(file)
+        .ok()
+        .and_then(|text| previous_digest(&text)))
+}
+
+fn write_plan(path: &str, report: &AnalysisReport, line: &str) -> Result<String> {
     use anyhow::Context as _;
     let file = std::path::Path::new(path);
     let existing = match std::fs::read_to_string(file) {
@@ -519,8 +601,9 @@ fn write_plan(path: &str, report: &AnalysisReport, line: &str) -> Result<()> {
         std::fs::create_dir_all(parent)
             .with_context(|| format!("creating the folder of the plan file {path}"))?;
     }
-    std::fs::write(file, render_plan(&existing, report, line))
-        .with_context(|| format!("writing the plan file {path}"))
+    let text = render_plan(&existing, report, line);
+    std::fs::write(file, &text).with_context(|| format!("writing the plan file {path}"))?;
+    Ok(text)
 }
 
 /// The fact the lifecycle guard `analysis-unfinished` reads for task `id`.

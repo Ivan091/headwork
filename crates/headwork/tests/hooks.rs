@@ -2910,6 +2910,39 @@ fn extra_writable_paths_follow_the_project_the_kind_and_the_brief() {
     );
 }
 
+#[test]
+fn the_home_ideas_folder_is_granted_only_for_the_files_the_brief_names_with_no_notes_root() {
+    let mut w = world_in("", "", false);
+    w.start();
+    let ideas = w.home.root().join("ideas");
+    let write = |w: &mut World, path: &Path| {
+        w.pre(
+            "Write",
+            &json!({ "file_path": path.display().to_string(), "content": "x" }),
+        );
+        w.denies().len()
+    };
+    let plan = ideas.join("7-plan.md");
+    assert_eq!(write(&mut w, &plan), 1, "not named yet");
+    std::fs::write(
+        &w.task.brief_path,
+        format!("# Task\n\nWrites: {}\n", plan.display()),
+    )
+    .unwrap();
+    assert_eq!(write(&mut w, &plan), 1, "named on the brief's Writes: line");
+    assert_eq!(
+        write(&mut w, &ideas.join("8-other.md")),
+        2,
+        "a sibling stays refused"
+    );
+    let state = w.home.root().join("state.db");
+    assert_eq!(
+        write(&mut w, &state),
+        3,
+        "the rest of the home stays refused"
+    );
+}
+
 const LEADS: &str = "\n[leads]\nenabled = true\n";
 
 impl World {

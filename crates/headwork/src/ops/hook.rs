@@ -1084,7 +1084,8 @@ fn has_ci_workflows(dir: &Path) -> bool {
 }
 
 /// The paths outside its folder a task may write: its project's `extra_writable` for its kind, and the files its brief
-/// lists on its `Writes:` lines below `hooks.brief_writable` (none when that is empty or the brief cannot be read).
+/// lists on its `Writes:` lines below `hooks.brief_writable` or the home's `ideas` folder, where an analysis lies when no root
+/// is set (none when the brief cannot be read).
 fn extra_writable_of(
     env: &HookEnv<'_>,
     task: &Task,
@@ -1097,16 +1098,17 @@ fn extra_writable_of(
         .filter(|grant| grant.applies_to(&task.kind))
         .map(|grant| GuardPath::new(&slashed(&env.home.expand(&grant.path))))
         .collect();
-    let roots: Vec<GuardPath> = env
+    let mut roots: Vec<GuardPath> = env
         .config
         .hooks
         .brief_writable
         .iter()
         .map(|dir| GuardPath::new(&slashed(&env.home.expand(dir))))
         .collect();
-    if !roots.is_empty()
-        && let Ok(brief) = std::fs::read_to_string(&task.brief_path)
-    {
+    roots.push(GuardPath::new(&slashed(
+        &env.home.root().join(super::epic::IDEAS_DIR),
+    )));
+    if let Ok(brief) = std::fs::read_to_string(&task.brief_path) {
         grants.extend(brief_grants(&brief, &roots, places));
     }
     grants

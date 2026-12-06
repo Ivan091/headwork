@@ -76,25 +76,47 @@ pub fn explored_epic(store: &Store, task: &Task) -> Result<Option<i64>> {
 /// How many slugs and brief file names a spawn tries before it gives up: `<base>`, then `-2` up to this.
 const SLUG_TRIES: usize = 100;
 
-/// A file for `item` under `dir` below the first `[hooks] brief_writable` root: `<root>/<dir>/<id>-<slug>.md`.
-fn writable_file(env: &Env<'_>, dir: &str, item: &BacklogItem) -> Result<String> {
+/// A notes file of an item: where it lies and whether that is under a `[hooks] brief_writable` root.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NotesFile {
+    /// The file, with forward slashes.
+    pub path: String,
+    /// Whether it lies under the first `[hooks] brief_writable` root, where the analyzer commits and pushes it and
+    /// `analysis_finish` exports it; false for the home-local file under `<home>/<dir>`, which is never committed.
+    pub exported: bool,
+}
+
+/// A file for `item` under `dir` below the first `[hooks] brief_writable` root, else below the headwork home:
+/// `<root or home>/<dir>/<id>-<slug>.md`. The one fallback every notes folder shares.
+#[must_use]
+pub fn notes_file(env: &Env<'_>, dir: &str, item: &BacklogItem) -> NotesFile {
     let root = env
         .config
         .hooks
         .brief_writable
         .first()
-        .map(|dir| slashed(&env.home.expand(dir)))
-        .ok_or_else(|| {
-            anyhow!(
-                "{NO_PLAN_PATH}: an epic's explorer and an item's analyzer write their plan under the first \
-                 `[hooks] brief_writable` folder, and none is set; set it, then try again"
-            )
-        })?;
-    Ok(format!(
-        "{}/{dir}/{}",
-        root.trim_end_matches('/'),
-        plan_file_name(item.id, &item.draft.text)
-    ))
+        .map(|dir| slashed(&env.home.expand(dir)));
+    let exported = root.is_some();
+    let root = root.unwrap_or_else(|| slashed(env.home.root()));
+    NotesFile {
+        path: format!(
+            "{}/{dir}/{}",
+            root.trim_end_matches('/'),
+            plan_file_name(item.id, &item.draft.text)
+        ),
+        exported,
+    }
+}
+
+/// A file for `item` under `dir` below the first `[hooks] brief_writable` root: `<root>/<dir>/<id>-<slug>.md`.
+fn writable_file(env: &Env<'_>, dir: &str, item: &BacklogItem) -> Result<String> {
+    if env.config.hooks.brief_writable.is_empty() {
+        return Err(anyhow!(
+            "{NO_PLAN_PATH}: an epic's explorer writes its plan under the first `[hooks] brief_writable` folder, and \
+             none is set; set it, then try again"
+        ));
+    }
+    Ok(notes_file(env, dir, item).path)
 }
 
 /// The plan notes file of an epic: `<first [hooks] brief_writable root>/epics/<id>-<slug>.md`.
@@ -106,27 +128,25 @@ pub fn plan_path(env: &Env<'_>, epic: &BacklogItem) -> Result<String> {
     writable_file(env, PLAN_DIR, epic)
 }
 
-/// The plan file of an epic as its explorers write it: its analysis file under `ideas/` ([`analysis_path`]), or the
-/// legacy `epics/` file ([`plan_path`]) when that one exists, for an epic P4's spin-up planned.
+/// The plan file of an epic as its explorers write it.
 ///
-/// # Errors
-///
-/// Refuses with [`NO_PLAN_PATH`] when `[hooks] brief_writable` is empty.
-pub fn epic_plan_file(env: &Env<'_>, epic: &BacklogItem) -> Result<String> {
-    let legacy = plan_path(env, epic)?;
-    if std::path::Path::new(&legacy).is_file() {
-        return Ok(legacy);
+/// Its analysis file under `ideas/` ([`analysis_file`]), or the legacy `epics/` file ([`plan_path`]) when that one exists,
+/// for an epic P4's spin-up planned. No legacy file lies anywhere without a `[hooks] brief_writable` root.
+#[must_use]
+pub fn epic_plan_file(env: &Env<'_>, epic: &BacklogItem) -> String {
+    if let Ok(legacy) = plan_path(env, epic)
+        && std::path::Path::new(&legacy).is_file()
+    {
+        return legacy;
     }
-    analysis_path(env, epic)
+    analysis_file(env, epic).path
 }
 
-/// The analysis file of an item: `<first [hooks] brief_writable root>/ideas/<id>-<slug>.md`.
-///
-/// # Errors
-///
-/// Refuses with [`NO_PLAN_PATH`] when `[hooks] brief_writable` is empty.
-pub fn analysis_path(env: &Env<'_>, item: &BacklogItem) -> Result<String> {
-    writable_file(env, IDEAS_DIR, item)
+/// The analysis file of an item: `<first [hooks] brief_writable root>/ideas/<id>-<slug>.md` (exported), or
+/// `<home>/ideas/<id>-<slug>.md` when no root is set (home-local, never committed).
+#[must_use]
+pub fn analysis_file(env: &Env<'_>, item: &BacklogItem) -> NotesFile {
+    notes_file(env, IDEAS_DIR, item)
 }
 
 /// Spawns a task for backlog item `item` from a brief text, linked to the item by a move made for `via`: the brief goes to

@@ -26,8 +26,8 @@ mod status;
 pub use analysis::{
     ANSWER_SEPARATOR, AnalysisReport, FIXED_HEADINGS, GRILL_HEADER, GoQuestion, GrillAnswer,
     GrillPick, MAX_QUESTIONS, PlanView, RECOMMENDED_SUFFIX, ReportRefusal, Verdict, VerdictFacts,
-    VerdictRefusal, check_verdict, plan_view, previous_digest, ready_note, render_answers,
-    render_plan, verdict_line,
+    VerdictRefusal, check_verdict, meta_digest, plan_meta, plan_view, previous_digest, ready_note,
+    render_answers, render_plan, verdict_line,
 };
 pub use deps::{
     DepNode, DepRefusal, ItemKind, KindRefusal, MakeEpicFacts, ParentFacts, WaitingDependencies,

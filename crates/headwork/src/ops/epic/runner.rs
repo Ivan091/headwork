@@ -459,7 +459,7 @@ fn add_replan(
     epic: &BacklogItem,
     trigger: &ReplanTrigger,
 ) -> Result<bool> {
-    let plan = epic_plan_file(env, epic)?;
+    let plan = epic_plan_file(env, epic);
     let brief = replan_brief(&ReplanBrief {
         epic: epic.id,
         epic_text: &epic.draft.text,
@@ -1202,7 +1202,7 @@ fn prepare(
             })
         });
     let plan = if explore {
-        Some(epic_plan_file(env, epic)?)
+        Some(epic_plan_file(env, epic))
     } else {
         None
     };

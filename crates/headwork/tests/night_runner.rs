@@ -509,40 +509,16 @@ fn a_plan_that_does_not_parse_is_blocked_task_lost_after_its_claim() {
 }
 
 #[test]
-fn a_start_that_fails_after_the_claim_blocks_task_lost_keeps_the_flag_and_logs_why() {
+fn a_start_without_a_plan_folder_still_spawns_its_task() {
     let mut w = world_with(WINDOW_OFF, false);
     w.store.set_night_switch(NightSwitch::On, 7).unwrap();
     let id = w.flagged("No plan folder", true);
     w.pump();
     let item = w.store.backlog_item(id).unwrap();
-    let Some(block) = item.draft.status.block() else {
-        panic!("blocked: {:?}", item.draft.status);
-    };
-    assert_eq!(block.reason, BlockReason::TaskLost);
-    assert!(
-        block
-            .note
-            .as_deref()
-            .is_some_and(|note| note.contains("brief_writable")),
-        "{block:?}"
-    );
+    assert_eq!(item.draft.status, BacklogStatus::InProgress, "{item:?}");
+    assert!(item.task.is_some(), "its task is spawned");
     assert!(item.night_ok, "the flag stays");
-    let failed = w.events("night-start-failed");
-    assert_eq!(failed.len(), 1, "{failed:?}");
-    assert_eq!(failed[0]["item"], serde_json::json!(id));
-    assert!(
-        failed[0]["error"]
-            .as_str()
-            .is_some_and(|error| !error.is_empty() && error.chars().count() <= 300),
-        "{failed:?}"
-    );
-    w.pump();
-    assert_eq!(
-        w.events("night-start-failed").len(),
-        1,
-        "a blocked item is not tried again"
-    );
-    assert_eq!(item.kind, ItemKind::Item);
+    assert_eq!(w.events("night-start-failed").len(), 0);
 }
 
 #[test]
