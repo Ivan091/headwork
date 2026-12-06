@@ -3,21 +3,38 @@ set -euo pipefail
 
 cd "$(dirname "$0")/.."
 
+args=("$@")
 quick=false
-case "${1:-}" in
-  "") ;;
-  --quick) quick=true ;;
-  *)
-    printf 'usage: scripts/check.sh [--quick]\n'
-    exit 2
-    ;;
+tier=
+bad=false
+while (( $# )); do
+  case "$1" in
+    --quick) quick=true ;;
+    --tier)
+      tier=${2:-}
+      [[ -n "$tier" ]] || bad=true
+      shift || true
+      ;;
+    --tier=*) tier=${1#--tier=} ;;
+    *) bad=true ;;
+  esac
+  shift || true
+done
+case "$tier" in
+  "" | pr | full) ;;
+  *) bad=true ;;
 esac
+if [[ "$bad" == true ]]; then
+  printf "usage: scripts/check.sh [--quick] [--tier pr|full]
+"
+  exit 2
+fi
 
 held=${HEADWORK_GATE_HELD:-}
 held=",${held// /},"
 if [[ -z "${CI:-}" && "${HEADWORK_GATE_OFF:-0}" != 1 && "${HEADWORK_HEAVY_HELD:-0}" != 1 && "$held" != *,cpu,* ]]; then
   if headwork gate status > /dev/null 2>&1; then
-    exec headwork gate run cpu -- bash scripts/check.sh "$@"
+    exec headwork gate run cpu -- bash scripts/check.sh "${args[@]}"
   fi
   printf 'no headwork on PATH that knows gate: running without a cpu slot\n' >&2
 fi
@@ -111,6 +128,9 @@ if [[ "$quick" == false ]]; then
     profile=default
     if [[ -n "${CI:-}" ]]; then
       profile=ci
+    fi
+    if [[ -n "$tier" ]]; then
+      profile=$tier
     fi
     step "cargo nextest ($profile)"
     cargo nextest run --workspace --locked --profile "$profile"
