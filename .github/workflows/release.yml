@@ -11,7 +11,28 @@ permissions:
   contents: read
 
 jobs:
+  full-gate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - name: require a green full gate run
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          runs=$(gh run list --repo "${{ github.repository }}" --workflow gate.yml --commit "${{ github.sha }}" \
+            --json event,conclusion,url --limit 50)
+          echo "$runs"
+          ok=$(echo "$runs" | jq '[.[] | select(.event != "pull_request" and .conclusion == "success")] | length')
+          if [ "$ok" -lt 1 ]; then
+            echo "no green full gate run (push or schedule) for ${{ github.sha }}; wait for the gate on master or rerun it" >&2
+            exit 1
+          fi
+
   version:
+    needs: full-gate
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
