@@ -663,7 +663,9 @@ fn check_worker_command(
     if let Some(decision) = check_admin(scope, command) {
         return decision;
     }
-    if let Some(decision) = backlog_cli::backlog_command(command) {
+    if !(home.sandbox && assigns_only_sandbox_homes(command))
+        && let Some(decision) = backlog_cli::backlog_command(command)
+    {
         return decision;
     }
     if let Some(decision) = hook_cli::hook_command(command) {

@@ -1636,6 +1636,19 @@ pub trait UpdateStarter: fmt::Debug {
     fn start(&self, args: &[String]) -> Result<Started>;
 }
 
+/// A start that starts nothing, for a sandbox home: the update poll runs and is recorded, and no program is started.
+#[derive(Debug, Clone, Copy)]
+pub struct NoUpdates;
+
+impl UpdateStarter for NoUpdates {
+    fn start(&self, _args: &[String]) -> Result<Started> {
+        Ok(Started {
+            pid: 0,
+            note: Some("a sandbox home starts no update".to_owned()),
+        })
+    }
+}
+
 /// The real start: `exe` with `HEADWORK_HOME` at the home, in the home folder, detached.
 #[derive(Debug, Clone, Copy)]
 pub struct Detached<'a> {

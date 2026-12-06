@@ -413,6 +413,9 @@ impl<'b> Run<'_, 'b> {
     /// failure to record it, which means the store itself is gone, ends the tick.
     /// Reports a synced config that fell behind its sources or was edited by hand; never pulls or writes (`docs/config-sync.md`).
     fn config(&mut self) -> Result<()> {
+        if self.over_sandbox() {
+            return Ok(());
+        }
         let home = self.env().home;
         if let Some(inspection) =
             super::config_sync::inspect(home, headwork_core::Platform::current())?
@@ -694,7 +697,7 @@ impl<'b> Run<'_, 'b> {
         let surface = self
             .store
             .session_of(part.task)?
-            .filter(super::park::session_alive)
+            .filter(|session| super::park::session_alive(self.env().home, session))
             .and_then(|session| session.host_surface)
             .map(SurfaceId);
         let Some(surface) = surface else {
@@ -877,6 +880,9 @@ impl<'b> Run<'_, 'b> {
     /// A repository that failed to fetch or read is a `tick-error` finding with the reason. One whose notes could not be
     /// read keeps its standing findings, since it reported no note at all.
     fn migrations(&mut self) -> Result<()> {
+        if self.over_sandbox() {
+            return Ok(());
+        }
         let env = self.env();
         let report = super::migrate::report(self.store, env.home, env.config, true)?;
         for error in &report.errors {
@@ -917,6 +923,9 @@ impl<'b> Run<'_, 'b> {
     /// Reads every transcript changed since its last read: the sessions whose hooks did not run, subagents that ran in
     /// the background, and sessions headwork did not start. Unreadable files are logged as `usage-error`.
     fn usage(&mut self) -> Result<()> {
+        if self.over_sandbox() {
+            return Ok(());
+        }
         let files = super::usage::transcripts(self.env().home.claude_dir());
         let report = super::usage::ingest(self.store, &files, false)?;
         if !report.errors.is_empty() {
@@ -949,14 +958,20 @@ impl<'b> Run<'_, 'b> {
         if !self.report.host_up {
             return Ok(false);
         }
-        let Some(target) = ExitTarget::of_session(Some(id), session) else {
+        let Some(target) = ExitTarget::of_session(self.env().home, Some(id), session) else {
             return Ok(false);
         };
         Ok(super::exit::ask_one(self.store, self.env(), ExitMode::Outside, &target)?.left())
     }
 
+    /// Whether the tick runs over a sandbox home, where the stages that reach outside the store (git in a checkout, the
+    /// machine's config and migration repositories, the gate slots, the transcripts, starting tasks) are left out.
+    const fn over_sandbox(&self) -> bool {
+        self.env().home.is_sandbox()
+    }
+
     fn end_processes(&self, task: Option<TaskId>, session: &SessionRow) -> Result<bool> {
-        let ended = session_procs::end_all(session)?;
+        let ended = session_procs::end_all(self.env().home, session)?;
         ended.log(self.store, self.actor(), task, &session.id)?;
         Ok(ended.any)
     }
@@ -1137,7 +1152,8 @@ impl<'b> Run<'_, 'b> {
     /// skipped without a trace and tried again on a later tick. The machine mode is read again before each task, so a
     /// park that starts meanwhile stops the loop.
     fn night_resumes(&mut self) -> Result<()> {
-        if !self.report.host_up
+        if self.over_sandbox()
+            || !self.report.host_up
             || !CrashResume::Ask.allows(ResumeOccasion::Night)
             || !super::night::status(self.store, self.env().config)?.active
         {
@@ -1341,7 +1357,9 @@ impl<'b> Run<'_, 'b> {
         if self.exit_claude(id, session)?
             && let Some(launcher) = session.launcher()
         {
-            super::close::wait_until(LAUNCHER_AFTER_EXIT, || !session_procs::runs(&launcher));
+            super::close::wait_until(LAUNCHER_AFTER_EXIT, || {
+                !session_procs::runs(self.env().home, &launcher)
+            });
         }
         self.end_processes(Some(id), session)?;
         if let Some(surface) = session.host_surface.as_deref() {
@@ -1395,7 +1413,7 @@ impl<'b> Run<'_, 'b> {
     }
 
     fn lost_cause(&self, id: TaskId, session: &SessionRow) -> Result<Option<LostCause>> {
-        if let Some(cause) = lost::local_cause(session) {
+        if let Some(cause) = lost::local_cause(self.env().home, session) {
             return Ok(Some(cause));
         }
         if self.report.host_up
@@ -1617,7 +1635,7 @@ impl<'b> Run<'_, 'b> {
                 && !self.exit_claude(id, &session)?
                 && let Some(target) = session.claude().or_else(|| session.launcher())
             {
-                match session_procs::end(&[target]) {
+                match session_procs::end(self.env().home, &[target]) {
                     Ok(ended) => ended.log(self.store, actor, Some(id), &session.id)?,
                     Err(error) => self.error(
                         &format!("merged-grace-kill:{}", task.name),
@@ -1707,7 +1725,9 @@ impl<'b> Run<'_, 'b> {
 
     fn close_one(&mut self, id: TaskId) -> Result<()> {
         let session = self.store.session_of(id)?;
-        let alive = session.as_ref().is_some_and(session_procs::any_runs);
+        let alive = session
+            .as_ref()
+            .is_some_and(|session| session_procs::any_runs(self.env().home, session));
         if alive {
             let age = self.store.task_age_s(id)?;
             if age < self.limits.closing_grace {
@@ -1717,7 +1737,7 @@ impl<'b> Run<'_, 'b> {
                 let exited = self.exit_claude(id, &session)?;
                 if exited && let Some(launcher) = session.launcher() {
                     super::close::wait_until(LAUNCHER_AFTER_EXIT, || {
-                        !session_procs::runs(&launcher)
+                        !session_procs::runs(self.env().home, &launcher)
                     });
                 }
                 self.end_processes(Some(id), &session)?;
@@ -1999,6 +2019,9 @@ impl<'b> Run<'_, 'b> {
     /// the main checkout (or its upstream) contains, with nothing uncommitted, is deleted; any other worktree is tagged
     /// `backup/<slug>`, kept, and raised as a finding. Returns whether the worktree's fate is now settled.
     fn settle_worktree(&mut self, id: TaskId) -> Result<bool> {
+        if self.over_sandbox() {
+            return Ok(false);
+        }
         let Some(status) = removal_status(self.store, id)? else {
             return Ok(false);
         };
@@ -2085,6 +2108,9 @@ impl<'b> Run<'_, 'b> {
     }
 
     fn gates(&mut self) -> Result<()> {
+        if self.over_sandbox() {
+            return Ok(());
+        }
         let env = self.env();
         let gates = env.config.gates.clone();
         let dir = super::gate::gate_dir(env.home, &gates).filter(|dir| dir.is_dir());
@@ -3186,7 +3212,7 @@ impl<'b> Run<'_, 'b> {
     }
 
     fn queue(&mut self) -> Result<()> {
-        if self.report.queue_paused {
+        if self.over_sandbox() || self.report.queue_paused {
             return Ok(());
         }
         let machine = self.store.machine_mode()?;

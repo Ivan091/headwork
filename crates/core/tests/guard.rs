@@ -2711,6 +2711,62 @@ fn a_worker_or_an_explorer_never_writes_the_backlog_through_the_cli() {
 }
 
 #[test]
+fn the_backlog_cli_rule_stays_quiet_on_a_command_over_a_sandbox_home_only() {
+    let denied = Some(RuleId::WorkerBacklogCli);
+    let table: &[(&str, Option<RuleId>)] = &[
+        (
+            "HEADWORK_HOME=target/headwork-dev/demo headwork backlog done 3",
+            None,
+        ),
+        (
+            "HEADWORK_HOME=/w/target/headwork-dev/demo headwork backlog add demo \"x\"",
+            None,
+        ),
+        (
+            "env HEADWORK_HOME=target/headwork-dev/demo target/debug/headwork backlog start 3",
+            None,
+        ),
+        (
+            "HEADWORK_HOME=target/headwork-dev/a headwork backlog done 3; HEADWORK_HOME=target/headwork-dev/b headwork backlog done 4",
+            None,
+        ),
+        (
+            "HEADWORK_HOME=target/headwork-dev/demo headwork board; headwork backlog done 3",
+            denied,
+        ),
+        (
+            "HEADWORK_HOME=target/headwork-dev/demo headwork board && cd x && headwork backlog start 3",
+            denied,
+        ),
+        (
+            "HEADWORK_HOME=/tmp/h headwork backlog done 3",
+            Some(RuleId::WorkerAdmin),
+        ),
+        (
+            "HEADWORK_HOME=target/headwork-dev/demo HEADWORK_HOME=/tmp/h headwork backlog done 3",
+            Some(RuleId::WorkerAdmin),
+        ),
+        (
+            "$env:HEADWORK_HOME = 'target/headwork-dev/demo'; headwork backlog done 3",
+            Some(RuleId::WorkerAdmin),
+        ),
+    ];
+    let explorer = Scope {
+        explorer: true,
+        ..worker("sand")
+    };
+    for scope in [worker("sand"), explorer] {
+        for (command, expected) in table {
+            assert_eq!(
+                rule(&check_tool(&scope, &bash(command))),
+                *expected,
+                "{command}"
+            );
+        }
+    }
+}
+
+#[test]
 fn a_worker_runs_no_headwork_dash_over_the_users_home() {
     let denied = Some(RuleId::WorkerDashWrite);
     let table: &[(&str, Option<RuleId>)] = &[

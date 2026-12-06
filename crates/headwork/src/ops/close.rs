@@ -530,7 +530,9 @@ pub fn end_closing(
     let task = store.task(id)?;
     remove_brief(env, &task.brief_path);
     if let Some(session) = store.session_of(id)?
-        && let Some(launcher) = session.launcher().filter(session_procs::runs)
+        && let Some(launcher) = session
+            .launcher()
+            .filter(|record| session_procs::runs(env.home, record))
     {
         let target = session.claude().unwrap_or_else(|| launcher.clone());
         if own_session == Some(session.id.as_str()) {
@@ -552,7 +554,7 @@ pub fn end_closing(
             let pending = match own_exit {
                 OwnExit::Here => {
                     if !super::exit::ask_session(store, env, ExitMode::Own, Some(id), &session)? {
-                        session_procs::end(&[target])?.log(
+                        session_procs::end(env.home, &[target])?.log(
                             store,
                             env.actor,
                             Some(id),
@@ -565,7 +567,7 @@ pub fn end_closing(
                     if start_closer(store, env, id, &session.id).is_ok() {
                         CLOSER_ASKS
                     } else {
-                        session_procs::end(&[target])?.log(
+                        session_procs::end(env.home, &[target])?.log(
                             store,
                             env.actor,
                             Some(id),
@@ -578,9 +580,14 @@ pub fn end_closing(
             return report(store, id, Some(pending.to_owned()));
         }
         if !super::exit::ask_session(store, env, ExitMode::Outside, Some(id), &session)? {
-            session_procs::end(&[target])?.log(store, env.actor, Some(id), &session.id)?;
+            session_procs::end(env.home, &[target])?.log(
+                store,
+                env.actor,
+                Some(id),
+                &session.id,
+            )?;
         }
-        wait_until(LAUNCHER_GRACE, || !session_procs::runs(&launcher));
+        wait_until(LAUNCHER_GRACE, || !session_procs::runs(env.home, &launcher));
     }
     finish_within(store, env, id, FINISHER_WAIT)
 }
@@ -667,7 +674,10 @@ pub fn self_exit_after(
     let Some((row, _)) = store.session(session)? else {
         return Ok(SelfExit::Gone);
     };
-    let Some(launcher) = row.launcher().filter(session_procs::runs) else {
+    let Some(launcher) = row
+        .launcher()
+        .filter(|record| session_procs::runs(env.home, record))
+    else {
         return Ok(SelfExit::Gone);
     };
     if store.task(id)?.state != TaskState::Closing {
@@ -677,7 +687,7 @@ pub fn self_exit_after(
     if super::exit::ask_session(store, env, ExitMode::Own, Some(id), &row)? {
         return Ok(SelfExit::Left);
     }
-    session_procs::end(&[target])?.log(store, env.actor, Some(id), &row.id)?;
+    session_procs::end(env.home, &[target])?.log(store, env.actor, Some(id), &row.id)?;
     Ok(SelfExit::Ended)
 }
 
@@ -820,13 +830,17 @@ fn finish_claimed(
     if let Some(session) = &session {
         super::exit::ask_session(store, env, ExitMode::Outside, Some(id), session)?;
         pane_gone = close_pane(env, task.shape, session)?;
-        session_procs::end_all(session)?.log(store, env.actor, Some(id), &session.id)?;
+        session_procs::end_all(env.home, session)?.log(store, env.actor, Some(id), &session.id)?;
     }
     let records = session
         .as_ref()
         .map(SessionRow::processes)
         .unwrap_or_default();
-    let processes_gone = wait_until(PROCESS_GRACE, || !records.iter().any(session_procs::runs));
+    let processes_gone = wait_until(PROCESS_GRACE, || {
+        !records
+            .iter()
+            .any(|record| session_procs::runs(env.home, record))
+    });
     finalize_jobs(store, env, id)?;
     let worktree = if processes_gone {
         store.end_task_sessions(id, env.actor)?;
@@ -1027,6 +1041,9 @@ pub(super) fn remove_worktree(
     id: TaskId,
     mode: RemovalMode,
 ) -> Result<WorktreeEnd> {
+    if env.home.is_sandbox() {
+        return Ok(WorktreeEnd::Present);
+    }
     let task = store.task(id)?;
     let Some(status) = removal_status(store, id)? else {
         return Ok(WorktreeEnd::NoWorktree);
@@ -1264,7 +1281,7 @@ pub fn reap(store: &mut Store, env: &Env<'_>) -> Result<Vec<CloseReport>> {
         let launcher_alive = store
             .session_of(id)?
             .and_then(|s| s.launcher())
-            .is_some_and(|launcher| session_procs::runs(&launcher));
+            .is_some_and(|launcher| session_procs::runs(env.home, &launcher));
         if !launcher_alive {
             out.push(finish(store, env, id)?);
         }

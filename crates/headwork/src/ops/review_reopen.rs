@@ -402,7 +402,7 @@ pub(super) fn type_line(store: &Store, env: &Env<'_>, task: &Task, text: &str) {
         .session_of(task.id)
         .ok()
         .flatten()
-        .filter(park::session_alive)
+        .filter(|session| park::session_alive(env.home, session))
         .and_then(|session| session.host_surface)
         .map(SurfaceId);
     let Some(surface) = surface else {

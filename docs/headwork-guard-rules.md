@@ -35,7 +35,7 @@ or a command of assignments alone stays refused; `HEADWORK_ROLE` stays closed
 |---|---|
 | `orchestrator-edit`, `orchestrator-git`, `orchestrator-build`, `orchestrator-delivery` | go with the orchestrator-only rules of #223 |
 | `worker-edit-outside`, `worker-default-branch`, `worker-force-push`, `worker-fable`, `subagent-opus`, `worker-long-job` | |
-| `worker-backlog-cli`, `worker-dash-write` | |
+| `worker-backlog-cli`, `worker-dash-write` | `worker-backlog-cli` does not fire on a `headwork backlog` command that itself assigns `HEADWORK_HOME` only to literal sandbox homes, on a line whose every `HEADWORK_HOME` write is one (`docs/decisions/2026-12-06-sandbox-tick.md`); a bare `headwork backlog` on the same line still counts |
 | `stop-wait-unwatched`, `reviewer-write`, `explore-write`, `explore-questions-unasked`, `review-unstarted`, `review-unfinished`, `epic-merge-hold`, `merge-ask-unanswered` | |
 | `merge-auto-deletes` | open decision: backlog #243 (level-3 auto-merge guard); level 3 stays `ask` until it is enforced |
 | `ask-push` | open decision: backlog #178 |

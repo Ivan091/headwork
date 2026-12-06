@@ -795,7 +795,10 @@ fn orchestrator_to_resume(
     was_parked: bool,
 ) -> Result<Option<OrchestratorPlan>> {
     let live = store.live_orchestrator_session()?;
-    if live.as_ref().is_some_and(park::session_alive) {
+    if live
+        .as_ref()
+        .is_some_and(|session| park::session_alive(env.home, session))
+    {
         return Ok(Some(OrchestratorPlan::StillRuns));
     }
     let parked = match park.filter(|_| was_parked) {

@@ -10,6 +10,9 @@
 //! the CLI as the user or as another session; the enforced `worker-admin` rule refuses that line
 //! (`IDENTITY_VARIABLES`). This rule's own mode in `RuleId::mode` is `Log`. `xargs headwork backlog ...` is not read as a
 //! headwork command, since the shell reader does not unwrap `xargs`.
+//!
+//! A command that assigns `HEADWORK_HOME` only to literal sandbox homes, on a line whose every `HEADWORK_HOME` write is
+//! one, runs over a made-up store the binary confines, so the rule does not fire on it (`check_worker_command`).
 
 use super::shell::SimpleCommand;
 use super::{Decision, RuleId};

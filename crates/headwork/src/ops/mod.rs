@@ -184,6 +184,10 @@ impl Env<'_> {
     ///
     /// Fails when the project left the config.
     pub fn worktrees(&self, task: &Task) -> Result<Worktrees> {
+        sandbox::refuse_outside(
+            self.home,
+            "git and the worktree commands in a project's checkout",
+        )?;
         Ok(Worktrees::new(self.shell(), self.main_path(task)?))
     }
 
