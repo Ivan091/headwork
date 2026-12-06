@@ -82,6 +82,7 @@ const SHELLS: &[&str] = &["bash", "sh", "zsh", "dash"];
 pub struct SimpleCommand {
     words: Vec<String>,
     env: Vec<String>,
+    assignments: Vec<String>,
     unreadable: Option<Unreadable>,
 }
 
@@ -183,6 +184,16 @@ impl SimpleCommand {
     #[must_use]
     pub fn changed_env(&self) -> &[String] {
         &self.env
+    }
+
+    /// The `NAME=value` words this command's own line writes, as name and value with quotes and backslashes removed as the
+    /// shell removes them: leading assignments, those after a wrapper (`env NAME=value`, `time NAME=value`) and those of a
+    /// command of assignments alone. Unlike [`SimpleCommand::changed_env`] it leaves out an enclosing `bash -c`'s, so each
+    /// written word is listed by exactly one command.
+    pub fn own_assignments(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.assignments
+            .iter()
+            .filter_map(|word| word.split_once('='))
     }
 
     /// Whether the command is a shell that reads its script from stdin: `bash`, `sh`, `zsh` or `dash` with no script and
@@ -327,12 +338,17 @@ fn collect_words(
     depth: u8,
     inherited: &[String],
 ) {
-    let (mut words, own) = unwrap(written);
+    let Unwrapped {
+        mut words,
+        env: own,
+        assignments,
+    } = unwrap(written);
     if words.is_empty() {
         if !own.is_empty() {
             out.push(SimpleCommand {
                 words,
                 env: own,
+                assignments,
                 unreadable: None,
             });
         }
@@ -361,6 +377,7 @@ fn collect_words(
     let unreadable = |reason: Unreadable, env: Vec<String>| SimpleCommand {
         words: Vec::new(),
         env,
+        assignments: assignments.clone(),
         unreadable: Some(reason),
     };
     if matches!(name.as_str(), "powershell" | "pwsh") && powershell_encoded(args) {
@@ -397,6 +414,7 @@ fn collect_words(
             out.push(SimpleCommand {
                 words: script.to_vec(),
                 env,
+                assignments,
                 unreadable: None,
             });
             return;
@@ -405,6 +423,7 @@ fn collect_words(
     out.push(SimpleCommand {
         words,
         env,
+        assignments,
         unreadable: None,
     });
 }
@@ -591,13 +610,27 @@ fn start_process_words(args: &[String]) -> Vec<String> {
 /// the way an explicit `-c` is.
 pub const GIT_CONFIG_FROM_ENV: &str = "push.from-environment";
 
-/// The command's words past its leading assignments and wrappers, and the variables those set or remove.
-fn unwrap(words: &[String]) -> (Vec<String>, Vec<String>) {
+/// A command's words past its leading assignments and wrappers ([`unwrap`]).
+#[derive(Debug)]
+struct Unwrapped {
+    /// The program and its arguments.
+    words: Vec<String>,
+    /// The variables the assignments and wrappers set or remove, as [`SimpleCommand::changed_env`] lists them.
+    env: Vec<String>,
+    /// The `NAME=value` words among them.
+    assignments: Vec<String>,
+}
+
+/// The command's words past its leading assignments and wrappers, the variables those set or remove, and the assignment
+/// words themselves.
+fn unwrap(words: &[String]) -> Unwrapped {
     let mut env = Vec::new();
+    let mut assignments = Vec::new();
     let mut rest: VecDeque<String> = words.iter().cloned().collect();
     while let Some(first) = rest.front().cloned() {
         if is_assignment(&first) {
             env.extend(assigned_name(&first));
+            assignments.push(first);
             rest.pop_front();
             continue;
         }
@@ -624,6 +657,7 @@ fn unwrap(words: &[String]) -> (Vec<String>, Vec<String>) {
             } else if is_assignment(&flag) {
                 rest.pop_front();
                 env.extend(assigned_name(&flag));
+                assignments.push(flag);
             } else if flag.starts_with('-') {
                 rest.pop_front();
                 if sets_env {
@@ -637,7 +671,11 @@ fn unwrap(words: &[String]) -> (Vec<String>, Vec<String>) {
             rest.pop_front();
         }
     }
-    (rest.into(), env)
+    Unwrapped {
+        words: rest.into(),
+        env,
+        assignments,
+    }
 }
 
 /// What an `env` option word (already taken off `rest`) sets, removes or clears, taking its value off `rest` when the

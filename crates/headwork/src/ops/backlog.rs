@@ -926,6 +926,10 @@ fn drop_live_task(
     let Some(task) = item.task.as_ref().filter(|task| task.is_live()) else {
         return Ok(());
     };
+    super::sandbox::refuse_outside(
+        env.home,
+        "cancelling an item a live task works on (its task is closed)",
+    )?;
     if !item.draft.status.is_open() {
         return Err(Refusal::wrong_state(format!(
             "it is {}: only an open item is cancelled",

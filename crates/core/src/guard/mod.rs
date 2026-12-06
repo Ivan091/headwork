@@ -78,12 +78,17 @@ pub const ADMIN_COMMANDS: &[&str] = &[
 /// A worker's command line never sets or removes them for a headwork command, and never exports or unsets them: the
 /// role comes from the store's row of the named session, so naming another session or another store is the one way left
 /// to act as someone else (`docs/decisions/2026-12-04-role-from-the-store.md`). `HEADWORK_HOME` stays open to
-/// `headwork dash`, whose preview over a scratch home the `worker-dash-write` rule governs.
+/// `headwork dash`, whose preview over a scratch home the `worker-dash-write` rule governs, and to any headwork command
+/// when the line points it only at a sandbox home (`headwork dev init`, [`crate::sandbox`]), which the binary confines.
 pub const IDENTITY_VARIABLES: &[&str] = &["HEADWORK_SESSION", "HEADWORK_ROLE", "HEADWORK_HOME"];
 
 /// The identity variables a worker's line never writes, whatever program it runs: naming another session or role has no
 /// use outside forgery, while `HEADWORK_HOME` also points tests and the dashboard at a scratch store.
 const SESSION_VARIABLES: &[&str] = &["HEADWORK_SESSION", "HEADWORK_ROLE"];
+
+/// The identity variable that names the store, the one [`IDENTITY_VARIABLES`] entry a worker may point at a dashboard
+/// preview's or a sandbox home.
+const HOME_VARIABLE: &str = "HEADWORK_HOME";
 
 /// Shell builtins that set or remove a variable for the rest of the line, each naming it as an argument (`printf` only
 /// after `-v`).
@@ -500,7 +505,10 @@ fn check_bash(scope: &Scope, role: Role, line: &str, background: bool) -> Decisi
         .iter()
         .any(|mark| line.contains(mark));
     let parsed = commands(line);
-    let line_dash = only_dash(&parsed);
+    let home = LineHome {
+        dash: only_dash(&parsed),
+        sandbox: writes_only_sandbox_homes(line, &parsed),
+    };
     let mut denies = Vec::new();
     if role == Role::Worker {
         denies.extend(dash_write::check_token_file(line).or_else(|| {
@@ -510,6 +518,7 @@ fn check_bash(scope: &Scope, role: Role, line: &str, background: bool) -> Decisi
         }));
         denies.extend(check_stdin_shell(&parsed, line));
         denies.extend(written_session(line));
+        denies.extend(unaccounted_home(&parsed, line, home));
     }
     for command in &parsed {
         match command.program_name().as_str() {
@@ -531,7 +540,7 @@ fn check_bash(scope: &Scope, role: Role, line: &str, background: bool) -> Decisi
                 cwd.as_deref(),
                 background,
                 substituted,
-                line_dash,
+                home,
             ),
         };
         if decision != Decision::Allow {
@@ -626,7 +635,7 @@ fn check_worker_command(
     cwd: Option<&str>,
     background: bool,
     substituted: bool,
-    line_dash: bool,
+    home: LineHome,
 ) -> Decision {
     if let Some(decision) = check_unreadable(command) {
         return decision;
@@ -634,7 +643,7 @@ fn check_worker_command(
     if let Some(decision) = user_only(scope, command) {
         return decision;
     }
-    if let Some(decision) = check_identity_env(command, line_dash) {
+    if let Some(decision) = check_identity_env(command, home) {
         return decision;
     }
     if let Some(decision) = check_admin(scope, command) {
@@ -816,25 +825,38 @@ fn check_admin(scope: &Scope, command: &SimpleCommand) -> Option<Decision> {
     ))
 }
 
+/// What a line lets its commands do with `HEADWORK_HOME` ([`check_identity_env`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct LineHome {
+    /// The line's headwork commands are all `headwork dash` ([`only_dash`]).
+    dash: bool,
+    /// Every write of `HEADWORK_HOME` on the line points it at a sandbox home ([`writes_only_sandbox_homes`]).
+    sandbox: bool,
+}
+
 /// A worker's command that changes which session or store the headwork CLI acts for: a headwork command whose line sets
 /// or removes one of [`IDENTITY_VARIABLES`] (an assignment in front, `env NAME=`, `env -u NAME`, `env -i`), a command of
 /// assignments alone naming one (`HEADWORK_SESSION=x; headwork mcp`, which changes the exported variable), or a builtin
 /// such as `export` or `unset` naming one. Names compare without case, as Windows reads its environment.
 ///
-/// On a line whose headwork commands are all `headwork dash` (`line_dash`, see [`only_dash`]), `HEADWORK_HOME` stays open
-/// to those dash commands, to assignments alone and to builtins (`export HEADWORK_HOME=... && headwork dash`), whatever
-/// their order; the `worker-dash-write` rule governs which home the dash reads. A line with any other headwork command
-/// leaves it closed, and `HEADWORK_SESSION` and `HEADWORK_ROLE` are never open: any command that sets or removes one of
-/// [`SESSION_VARIABLES`] is refused, headwork or not (`env -u HEADWORK_SESSION python x`).
-fn check_identity_env(command: &SimpleCommand, line_dash: bool) -> Option<Decision> {
+/// `HEADWORK_HOME` opens in two cases. On a line whose headwork commands are all `headwork dash` (`home.dash`), it stays
+/// open to those dash commands, to assignments alone and to builtins (`export HEADWORK_HOME=... && headwork dash`),
+/// whatever their order; the `worker-dash-write` rule governs which home the dash reads. On a Bash line whose every write
+/// of it names a sandbox home (`home.sandbox`, see [`writes_only_sandbox_homes`]) it is open to every command, so a worker
+/// runs any headwork command over a home made with `headwork dev init <name>`
+/// (`HEADWORK_HOME=target/headwork-dev/demo headwork board`); the binary confines what runs over such a home. Any other
+/// line with a headwork command other than `headwork dash` leaves it closed. `HEADWORK_SESSION` and `HEADWORK_ROLE` are
+/// never open: any command that sets or removes one of [`SESSION_VARIABLES`] is refused, headwork or not
+/// (`env -u HEADWORK_SESSION python x`).
+fn check_identity_env(command: &SimpleCommand, home: LineHome) -> Option<Decision> {
     let args = headwork_args(command);
-    let home_open = line_dash && (args.is_none() || runs_dash(command));
+    let home_open = home.sandbox || (home.dash && (args.is_none() || runs_dash(command)));
     let identity = |name: &str| {
         IDENTITY_VARIABLES
             .iter()
             .find(|known| known.eq_ignore_ascii_case(name))
             .copied()
-            .filter(|known| !(home_open && *known == "HEADWORK_HOME"))
+            .filter(|known| !(home_open && *known == HOME_VARIABLE))
     };
     let changed = if args.is_some() || command.program().is_empty() {
         command.changed_env().iter().find_map(|name| {
@@ -865,14 +887,47 @@ fn check_identity_env(command: &SimpleCommand, line_dash: bool) -> Option<Decisi
                 .copied()
         })
     }?;
-    Some(Decision::deny(
+    Some(identity_deny(changed))
+}
+
+/// How a worker points `HEADWORK_HOME` at a sandbox home, the form [`writes_only_sandbox_homes`] accepts.
+const SANDBOX_HINT: &str = "to try a dev build, point HEADWORK_HOME at a sandbox home made with `headwork dev init <name>`, a \
+     path ending `target/headwork-dev/<name>` written out in full (no `$`, `~` or `..`, and no braces or backticks on the \
+     line), set by `HEADWORK_HOME=<path>` in front of the command, `env HEADWORK_HOME=<path>` or a plain \
+     `export HEADWORK_HOME=<path>`, naming HEADWORK_HOME nowhere else on the line";
+
+/// The refusal of a worker's command that changes `changed`, one of [`IDENTITY_VARIABLES`] or every variable.
+fn identity_deny(changed: &str) -> Decision {
+    Decision::deny(
         RuleId::WorkerAdmin,
         format!(
             "the command changes {changed} for headwork, which names the session and store it acts for: run headwork with \
              the environment your session was started with; what is the orchestrator's, ask the orchestrator (session \
-             `{ORCHESTRATOR_ADDRESS}`) to do"
+             `{ORCHESTRATOR_ADDRESS}`) to do; {SANDBOX_HINT}"
         ),
-    ))
+    )
+}
+
+/// A worker's Bash line that runs a headwork command other than `headwork dash` and names `HEADWORK_HOME` (counted as
+/// [`writes_only_sandbox_homes`] counts) without every mention being a sandbox write. It catches the writes the reader
+/// does not see as such, so they cannot change the home of a later headwork command on the line:
+/// `eval HEADWORK_HOME=/x; headwork board`, `builtin export HEADWORK_HOME=/x; headwork board`.
+fn unaccounted_home(parsed: &[SimpleCommand], line: &str, home: LineHome) -> Option<Decision> {
+    let runs_headwork = parsed
+        .iter()
+        .any(|command| headwork_args(command).is_some() && !runs_dash(command));
+    (runs_headwork && !home.sandbox && home_mentions(line) > 0)
+        .then(|| identity_deny(HOME_VARIABLE))
+}
+
+/// How often `line` names `HEADWORK_HOME`, without case and with quotes, backslashes, line continuations and cmd's `^`
+/// carets dropped, so a name the reader puts together from escaped or quoted pieces (`HEADWORK_HO\ME`) counts too.
+fn home_mentions(line: &str) -> usize {
+    line.replace("\\\n", "")
+        .replace(['\\', '\'', '"', '^'], "")
+        .to_ascii_lowercase()
+        .matches("headwork_home")
+        .count()
 }
 
 /// A command the reader could not see into ([`SimpleCommand::unreadable`]): a launcher or `bash -c` nested past
@@ -925,6 +980,49 @@ fn assigns(before: &str, after: &str) -> bool {
     rest.starts_with('=') && !rest.starts_with("==")
 }
 
+/// Whether every write of `HEADWORK_HOME` on a Bash line points it at a sandbox home
+/// ([`crate::sandbox::is_sandbox_home`]), and there is at least one. A write is a `HEADWORK_HOME=value` word the reader
+/// lists as an assignment ([`SimpleCommand::own_assignments`]: in front of a command, after `env` or another wrapper, or a
+/// command of assignments alone) or an argument of an `export` with no options; its value, as the shell gives it after
+/// removing quotes, must be a sandbox path with no `[` or `]` a glob could expand.
+///
+/// Forms the reader does not list as writes must not hide another one, so the line must name `HEADWORK_HOME` exactly as
+/// many times as it has such writes, counted without case and with quotes, backslashes, line continuations and cmd's `^`
+/// carets dropped, so `HEADWORK_HO\ME` counts too: `unset`, `env -u`, `read`, `declare`, `local`, `export -n`,
+/// `HEADWORK_HOME+=`, an array index, `eval`, `builtin export`, a nameref, a here-document, an assignment in front of
+/// `bash -c` and even a read such as `$HEADWORK_HOME` each add a mention no write accounts for. The line holds no
+/// backtick and no brace either: the reader ends a word at them where the shell does not, so the value it reads could be
+/// shorter than the one the shell assigns.
+fn writes_only_sandbox_homes(line: &str, parsed: &[SimpleCommand]) -> bool {
+    if line.contains(['`', '{', '}']) {
+        return false;
+    }
+    let mut writes = 0_usize;
+    for command in parsed {
+        let plain_export = command.program_name() == "export"
+            && command
+                .args()
+                .iter()
+                .all(|arg| !arg.starts_with(['-', '+']));
+        let exported = command
+            .args()
+            .iter()
+            .filter(|_| plain_export)
+            .filter_map(|arg| arg.split_once('='));
+        for (_, value) in command
+            .own_assignments()
+            .chain(exported)
+            .filter(|(name, _)| name.eq_ignore_ascii_case(HOME_VARIABLE))
+        {
+            if !crate::sandbox::is_sandbox_home(value) || value.contains(['[', ']']) {
+                return false;
+            }
+            writes += 1;
+        }
+    }
+    writes > 0 && home_mentions(line) == writes
+}
+
 /// Whether the line runs `headwork dash` and no other headwork command.
 fn only_dash(parsed: &[SimpleCommand]) -> bool {
     parsed.iter().any(runs_dash)
@@ -956,7 +1054,7 @@ fn check_stdin_shell(parsed: &[SimpleCommand], line: &str) -> Option<Decision> {
 /// A worker's PowerShell line: the dashboard's rule, any mention of one of [`IDENTITY_VARIABLES`]
 /// ([`powershell_identity`]), a shell fed from stdin naming headwork, and per command the Bash reader finds in it the
 /// user-only commands, the identity variables, the orchestrator's commands, the backlog CLI and `headwork hook`, as in
-/// Bash.
+/// Bash. A sandbox home never opens `HEADWORK_HOME` here: workers run dev builds from Bash.
 fn check_worker_powershell(scope: &Scope, line: &str) -> Option<Decision> {
     let parsed = powershell_commands(line);
     let line_dash = only_dash(&parsed);
@@ -968,7 +1066,13 @@ fn check_worker_powershell(scope: &Scope, line: &str) -> Option<Decision> {
     for command in &parsed {
         denies.extend(check_unreadable(command));
         denies.extend(user_only(scope, command));
-        denies.extend(check_identity_env(command, line_dash));
+        denies.extend(check_identity_env(
+            command,
+            LineHome {
+                dash: line_dash,
+                sandbox: false,
+            },
+        ));
         denies.extend(check_admin(scope, command));
         denies.extend(backlog_cli::backlog_command(command));
         denies.extend(hook_cli::hook_command(command));
@@ -979,7 +1083,8 @@ fn check_worker_powershell(scope: &Scope, line: &str) -> Option<Decision> {
 /// A PowerShell line that names one of [`IDENTITY_VARIABLES`] anywhere, without case: PowerShell sets and removes a
 /// variable in too many forms to list (`$env:NAME=`, `${env:NAME}`, `Remove-Item Env:\NAME`, `Set-Content env:NAME`,
 /// `SetEnvironmentVariable('NAME', ...)`, `@{NAME=...}`), and workers use Bash, so a mention is refused outright, a read
-/// too. `HEADWORK_HOME` stays open to a line whose headwork commands are all `headwork dash` (`line_dash`), as in Bash.
+/// too. `HEADWORK_HOME` stays open to a line whose headwork commands are all `headwork dash` (`line_dash`), as in Bash;
+/// unlike Bash, a sandbox home does not open it.
 fn powershell_identity(line: &str, line_dash: bool) -> Option<Decision> {
     let lower = line.to_lowercase();
     let named = IDENTITY_VARIABLES

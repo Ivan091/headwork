@@ -10,6 +10,8 @@ pub mod config_sync;
 pub mod dash;
 pub mod dash_analysis;
 pub mod dash_write;
+pub mod dev;
+pub mod dev_seed;
 pub mod digest;
 pub mod doctor;
 pub mod done_check;
@@ -60,6 +62,7 @@ pub mod review_reopen;
 pub mod review_show;
 pub mod review_watch;
 pub mod rules;
+pub mod sandbox;
 pub mod schedule;
 pub mod session_procs;
 pub mod shadow;
@@ -80,8 +83,10 @@ pub mod windowless;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
+use headwork_adapters::git::{FakeGit, Gh, GitHost};
 use headwork_adapters::host::TerminalHost;
 use headwork_adapters::host::cmux::{Cli as CmuxCli, Cmux};
+use headwork_adapters::host::fake::FakeHost;
 use headwork_adapters::host::wmux::{Cli as WmuxCli, Wmux};
 use headwork_adapters::worktree::Worktrees;
 use headwork_core::config::{HostKind, ProjectConfig, TaskVars};
@@ -188,12 +193,25 @@ impl Env<'_> {
     }
 }
 
-/// The terminal host the config names.
+/// The terminal host the config names; over a sandbox home the fake host in memory, whatever the config says, so no pane
+/// is touched.
 ///
 /// # Errors
 ///
 /// Never fails today; a host this build cannot drive would.
-pub fn host_for(config: &Config) -> Result<Box<dyn TerminalHost>> {
+pub fn host_for(home: &Home, config: &Config) -> Result<Box<dyn TerminalHost>> {
+    if home.is_sandbox() {
+        return Ok(Box::new(FakeHost::new()));
+    }
+    configured_host(config)
+}
+
+/// The terminal host the config names, whatever the home: for `doctor`, which never runs over a sandbox home.
+///
+/// # Errors
+///
+/// Never fails today; a host this build cannot drive would.
+pub fn configured_host(config: &Config) -> Result<Box<dyn TerminalHost>> {
     match config.machine.host {
         HostKind::Wmux => Ok(Box::new(Wmux::new(WmuxCli::locate(
             config.machine.host_bin.as_deref().map(Path::new),
@@ -201,6 +219,16 @@ pub fn host_for(config: &Config) -> Result<Box<dyn TerminalHost>> {
         HostKind::Cmux => Ok(Box::new(Cmux::new(CmuxCli::locate(
             config.machine.host_bin.as_deref().map(Path::new),
         )))),
+    }
+}
+
+/// The git host: `gh`, or over a sandbox home a fake one in memory that knows no pull request, so nothing asks GitHub.
+#[must_use]
+pub fn git_host(home: &Home) -> Box<dyn GitHost> {
+    if home.is_sandbox() {
+        Box::new(FakeGit::new())
+    } else {
+        Box::new(Gh::default())
     }
 }
 

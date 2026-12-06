@@ -1352,7 +1352,7 @@ pub fn after_install(home: &Home, exe: &Path, actor: Actor) -> Option<String> {
     let store = home.open_store().ok();
     let actor = store
         .as_ref()
-        .and_then(|store| Identity::resolve(store).ok())
+        .and_then(|store| Identity::resolve(home, store).ok())
         .map_or(actor, |identity| identity.actor());
     let log = Logging {
         store: store.as_ref(),

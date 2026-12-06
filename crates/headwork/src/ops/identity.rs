@@ -35,12 +35,16 @@ impl Identity {
         })
     }
 
-    /// The caller named by `HEADWORK_SESSION`, its role read from the store ([`Self::of_session`]).
+    /// The caller named by `HEADWORK_SESSION`, its role read from the store ([`Self::of_session`]); the user over a
+    /// sandbox home, whose sessions are made up and whose store the caller wrote.
     ///
     /// # Errors
     ///
     /// Returns a store read error.
-    pub fn resolve(store: &Store) -> Result<Self, StoreError> {
+    pub fn resolve(home: &Home, store: &Store) -> Result<Self, StoreError> {
+        if home.is_sandbox() {
+            return Ok(Self::user());
+        }
         Self::of_session(
             store,
             std::env::var(headwork_adapters::runtime::ENV_SESSION).ok(),
@@ -83,13 +87,13 @@ impl Identity {
 
     /// The caller of `session` read without writing or creating anything.
     ///
-    /// No session, or an empty id, is the user and the store is not touched. A named session opens the store read only,
+    /// No session, an empty id, or a sandbox home is the user and the store is not touched. A named session opens the store read only,
     /// and only when `state.db` is a file; its row's role is the role. No store, or an id the store has no row for, is
     /// [`Self::is_unknown`]; an open or read error (a store behind a migration included) is [`Self::is_unreadable`]. Both
     /// leave the id with no role, which acts as a worker: a named session never acts as the user.
     #[must_use]
     pub fn at_session(home: &Home, session: Option<String>) -> Self {
-        let Some(id) = session.filter(|id| !id.is_empty()) else {
+        let Some(id) = session.filter(|id| !id.is_empty() && !home.is_sandbox()) else {
             return Self::user();
         };
         let path = home.store_path();

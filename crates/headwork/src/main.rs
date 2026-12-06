@@ -4,6 +4,7 @@
 //! All read `$HEADWORK_HOME` (default `~/.headwork`).
 
 mod render;
+mod sandboxed;
 
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -35,6 +36,7 @@ use headwork::ops::relay::Relay;
 use headwork::ops::reload;
 use headwork::ops::restart::RestartOptions;
 use headwork::ops::resume::{self, ResumeOptions, TaskOutcome, resume};
+use headwork::ops::sandbox::OfflineGit;
 use headwork::ops::schedule::Schtasks;
 use headwork::ops::shadow::shadow_report;
 use headwork::ops::spawn::{Outcome, Pumped, SpawnRequest, pump};
@@ -47,7 +49,7 @@ use headwork::ops::update::{
 use headwork::ops::usage::{self, UsageOptions};
 use headwork::ops::wait::Target as WaitTarget;
 use headwork::ops::waiting::LiveSlots;
-use headwork::ops::{Env, host_for};
+use headwork::ops::{Env, git_host, host_for};
 use headwork_adapters::disk::SystemDisks;
 use headwork_adapters::git::Gh;
 use headwork_adapters::release::Curl;
@@ -584,6 +586,12 @@ enum Command {
         #[command(subcommand)]
         action: RuleAction,
     },
+    /// Throwaway sandbox homes to run a dev build against, under the checkout's `target/headwork-dev/` (`docs/operations.md`,
+    /// "Sandbox homes").
+    Dev {
+        #[command(subcommand)]
+        action: DevAction,
+    },
     /// Run a task's session: the program each pane runs.
     Launch {
         /// The task's id.
@@ -601,6 +609,26 @@ enum Command {
         /// The headwork home; panes do not inherit the caller's environment.
         #[arg(long)]
         home: Option<PathBuf>,
+    },
+}
+
+/// What `dev` does.
+#[derive(Debug, Subcommand)]
+enum DevAction {
+    /// Make the sandbox home `<checkout>/target/headwork-dev/<name>`: a config with two demo projects, a migrated store
+    /// and the demo data; print the home and how to point `HEADWORK_HOME` at it.
+    Init {
+        /// The home's name, kebab-case.
+        name: String,
+        /// Leave the store empty: no demo data.
+        #[arg(long)]
+        empty: bool,
+        /// Replace a home of that name that holds anything.
+        #[arg(long)]
+        force: bool,
+        /// Print JSON instead of text.
+        #[arg(long)]
+        json: bool,
     },
 }
 
@@ -1488,7 +1516,11 @@ fn forward_if_launcher() -> Option<ExitCode> {
     reason = "one arm per command that needs no store"
 )]
 fn run(cli: Cli, out: &mut impl Write) -> Result<ExitCode> {
+    if !matches!(cli.command, Command::Dev { .. }) {
+        sandboxed::refuse_over_sandbox(&cli.command)?;
+    }
     let command = match cli.command {
+        Command::Dev { action } => return dev_command(action, out),
         Command::Hook { event } => return Ok(hook_command(event, out)),
         Command::McpMissing => return mcp_missing_command(out),
         Command::Mcp { serve: true } => return mcp_command(),
@@ -1775,7 +1807,7 @@ fn run(cli: Cli, out: &mut impl Write) -> Result<ExitCode> {
                 task,
                 unmanaged,
             };
-            let read = (!no_read).then_some(backfill);
+            let read = (!no_read && !ctx.home.is_sandbox()).then_some(backfill);
             usage_command(&mut store, &ctx, &options, read, gaps, json, out)
         }
         Command::Clean { dry_run, gc, json } => {
@@ -1810,8 +1842,34 @@ fn run(cli: Cli, out: &mut impl Write) -> Result<ExitCode> {
         | Command::Exited { .. }
         | Command::Install { .. }
         | Command::Update { .. }
-        | Command::Rule { .. } => Ok(ExitCode::SUCCESS),
+        | Command::Rule { .. }
+        | Command::Dev { .. } => Ok(ExitCode::SUCCESS),
     }
+}
+
+fn dev_command(action: DevAction, out: &mut impl Write) -> Result<ExitCode> {
+    use headwork::ops::dev::{InitOptions, checkout_root, init};
+    let DevAction::Init {
+        name,
+        empty,
+        force,
+        json,
+    } = action;
+    let here = std::env::current_dir().context("reading the current directory")?;
+    let made = init(
+        &checkout_root(&here)?,
+        InitOptions {
+            name: &name,
+            empty,
+            force,
+        },
+    )?;
+    if json {
+        json_out(out, &made)?;
+    } else {
+        out.write_all(made.text().as_bytes())?;
+    }
+    Ok(ExitCode::SUCCESS)
 }
 
 fn standalone<T>(
@@ -1825,7 +1883,7 @@ fn standalone<T>(
         .sync_projects(&config)
         .context("recording the configured projects")?;
     let exe = std::env::current_exe().context("finding the headwork program")?;
-    let host = host_for(&config)?;
+    let host = host_for(home, &config)?;
     let env = Env {
         home,
         config: &config,
@@ -1979,7 +2037,7 @@ fn resume_command(
         }
     }
     let report = standalone(home, Actor::User, |store, env| {
-        resume(store, env, &Gh::default(), &opts)
+        resume(store, env, &*git_host(env.home), &opts)
     })?;
     if json {
         json_out(out, &report)?;
@@ -2003,7 +2061,9 @@ fn jobs_command(
     json: bool,
     out: &mut impl Write,
 ) -> Result<ExitCode> {
-    headwork::ops::jobs::refresh(store, Actor::User)?;
+    if !ctx.home.is_sandbox() {
+        headwork::ops::jobs::refresh(store, Actor::User)?;
+    }
     let jobs = headwork::ops::jobs::statuses(ctx.home, ctx.config, store.open_jobs(None)?);
     if json {
         json_out(out, &jobs)?;
@@ -2070,7 +2130,12 @@ fn night_command(
 ) -> Result<ExitCode> {
     use headwork::ops::night;
     let status = match mode.and_then(headwork_core::night::NightSwitch::parse) {
-        Some(mode) => night::set(store, ctx.config, Identity::resolve(store)?.actor(), mode)?,
+        Some(mode) => night::set(
+            store,
+            ctx.config,
+            Identity::resolve(ctx.home, store)?.actor(),
+            mode,
+        )?,
         None => night::status(store, ctx.config)?,
     };
     if json {
@@ -2119,12 +2184,21 @@ const fn viewer_of(ctx: &Ctx<'_>) -> headwork::ops::ticket::Viewer {
 }
 
 impl Ctx<'_> {
+    /// Moves running tasks whose session is gone to `interrupted` ([`headwork::ops::lost::reconcile`]); over a sandbox
+    /// home nothing, since its sessions are made up and their pids are no business of the store.
+    fn reconcile_lost(&self, store: &mut Store) -> Result<()> {
+        if self.home.is_sandbox() {
+            return Ok(());
+        }
+        self.with_env(|env| headwork::ops::lost::reconcile(store, env).map(drop))
+    }
+
     fn with_env<T>(&self, act: impl FnOnce(&Env<'_>) -> Result<T>) -> Result<T> {
         self.with_actor(Actor::User, act)
     }
 
     fn with_actor<T>(&self, actor: Actor, act: impl FnOnce(&Env<'_>) -> Result<T>) -> Result<T> {
-        let host = host_for(self.config)?;
+        let host = host_for(self.home, self.config)?;
         act(&Env {
             home: self.home,
             config: self.config,
@@ -2149,7 +2223,7 @@ fn board(
     items: bool,
     out: &mut impl Write,
 ) -> Result<ExitCode> {
-    ctx.with_env(|env| headwork::ops::lost::reconcile(store, env).map(drop))?;
+    ctx.reconcile_lost(store)?;
     let mut board = store.board(all)?;
     if json {
         let value = headwork::ops::board_json::board_value(ctx.home, ctx.config, store, board)?;
@@ -2191,7 +2265,7 @@ fn status_command(
     json: bool,
     out: &mut impl Write,
 ) -> Result<ExitCode> {
-    ctx.with_env(|env| headwork::ops::lost::reconcile(store, env).map(drop))?;
+    ctx.reconcile_lost(store)?;
     let waiting = headwork::ops::gate::waiting_tasks(ctx.home, &ctx.config.gates);
     let lines = headwork::ops::status::status_waiting(store, all, &ctx.config.usage, &waiting)?;
     if json {
@@ -2314,7 +2388,7 @@ fn graph_command(
     out: &mut impl Write,
 ) -> Result<ExitCode> {
     if query.at.is_none() {
-        ctx.with_env(|env| headwork::ops::lost::reconcile(store, env).map(drop))?;
+        ctx.reconcile_lost(store)?;
     }
     let graph = headwork::ops::graph::graph(store, query)?;
     if json {
@@ -2506,7 +2580,7 @@ fn backlog_command(
                 action: OutputAction::List { .. }
             }
     ) {
-        let identity = Identity::resolve(store)?;
+        let identity = Identity::resolve(ctx.home, store)?;
         if identity.is_unknown() {
             bail!(
                 "HEADWORK_SESSION names a session headwork does not know, so who acts cannot be told: the backlog is \
@@ -2566,9 +2640,9 @@ fn backlog_command(
             backlog_refine_command(store, ctx, apply, json, out)?;
         }
         BacklogAction::Retry { id, json } => {
-            let actor = Identity::resolve(store)?.actor();
+            let actor = Identity::resolve(ctx.home, store)?.actor();
             let retried = ctx.with_actor(actor, |env| {
-                headwork::ops::resume_backlog::retry(store, env, &Gh::default(), id)
+                headwork::ops::resume_backlog::retry(store, env, &*git_host(env.home), id)
             })?;
             if json {
                 json_out(out, &retried)?;
@@ -2577,9 +2651,9 @@ fn backlog_command(
             }
         }
         BacklogAction::Analyze { ids, note, json } => {
-            let actor = Identity::resolve(store)?.actor();
+            let actor = Identity::resolve(ctx.home, store)?.actor();
             let results = ctx.with_actor(actor, |env| {
-                list::analyze(store, env, &Gh::default(), &ids, note.as_deref())
+                list::analyze(store, env, &*git_host(env.home), &ids, note.as_deref())
             })?;
             if json {
                 json_out(out, &results)?;
@@ -2624,7 +2698,7 @@ fn backlog_output_command(
             }
         }
         OutputAction::Backfill { apply, json } => {
-            let actor = Identity::resolve(store)?.actor();
+            let actor = Identity::resolve(ctx.home, store)?.actor();
             let report = ctx.with_actor(actor, |env| outputs::backfill(store, env, apply))?;
             if json {
                 json_out(out, &report)?;
@@ -2656,7 +2730,7 @@ fn backlog_output_command(
                 .map(serde_json::from_str)
                 .transpose()
                 .context("`--meta` is not JSON")?;
-            let actor = Identity::resolve(store)?.actor();
+            let actor = Identity::resolve(ctx.home, store)?.actor();
             let added = ctx.with_actor(actor, |env| {
                 outputs::add(
                     store,
@@ -2699,9 +2773,9 @@ fn backlog_refine_command(
     json: bool,
     out: &mut impl Write,
 ) -> Result<()> {
-    let actor = Identity::resolve(store)?.actor();
+    let actor = Identity::resolve(ctx.home, store)?.actor();
     let refined = ctx.with_actor(actor, |env| {
-        headwork::ops::refine::run(store, env, &Gh::default(), apply)
+        headwork::ops::refine::run(store, env, &*git_host(env.home), apply)
     })?;
     if json {
         json_out(out, &refined)
@@ -2743,7 +2817,7 @@ fn backlog_change_command(
     out: &mut impl Write,
 ) -> Result<()> {
     use headwork::ops::backlog::{self as list, AddRequest};
-    let actor = Identity::resolve(store)?.actor();
+    let actor = Identity::resolve(ctx.home, store)?.actor();
     let act = |act: &mut dyn FnMut(&Env<'_>) -> Result<list::Change>| ctx.with_actor(actor, act);
     let (done, json) = match action {
         BacklogAction::Add {
@@ -2783,7 +2857,7 @@ fn backlog_change_command(
             json,
         ),
         BacklogAction::Start { id, json } => (
-            act(&mut |env| list::start(store, env, &Gh::default(), id))?,
+            act(&mut |env| list::start(store, env, &*git_host(env.home), id))?,
             json,
         ),
         BacklogAction::Cancel { id, reason, json } => (
@@ -2800,7 +2874,7 @@ fn backlog_change_command(
             json,
         ),
         BacklogAction::Unblock { id, json } => (
-            act(&mut |env| list::unblock(store, env, &Gh::default(), id))?,
+            act(&mut |env| list::unblock(store, env, &*git_host(env.home), id))?,
             json,
         ),
         BacklogAction::Reopen { id, json } => (act(&mut |env| list::reopen(store, env, id))?, json),
@@ -2887,7 +2961,7 @@ fn backlog_order_command(
     out: &mut impl Write,
 ) -> Result<()> {
     use headwork::ops::backlog as list;
-    let actor = Identity::resolve(store)?.actor();
+    let actor = Identity::resolve(ctx.home, store)?.actor();
     let act = |act: &mut dyn FnMut(&Env<'_>) -> Result<list::Change>| ctx.with_actor(actor, act);
     let (done, json) = match action {
         BacklogAction::Depend { id, on, json } => {
@@ -2967,8 +3041,8 @@ fn queue_command(
     }
     let pumped = ctx.with_env(|env| {
         reap(store, env)?;
-        refresh_dependencies(store, env, &Gh::default())?;
-        pump(store, env, &Gh::default())
+        refresh_dependencies(store, env, &*git_host(env.home))?;
+        pump(store, env, &*git_host(env.home))
     })?;
     if json {
         json_out(out, &pumped)?;
@@ -3002,7 +3076,7 @@ fn close_command(
     let task = store
         .find_task(name)?
         .with_context(|| format!("no task named `{name}`"))?;
-    let identity = Identity::resolve(store)?;
+    let identity = Identity::resolve(ctx.home, store)?;
     let actor = identity.actor();
     let own_task = match identity.session() {
         Some(own) => store.session_of(task.id)?.is_some_and(|s| s.id == own),
@@ -3010,14 +3084,20 @@ fn close_command(
     };
     let report: CloseReport = ctx.with_actor(actor, |env| {
         let report = if force {
-            close_forced(store, env, &Gh::default(), task.id)?
+            close_forced(store, env, &*git_host(env.home), task.id)?
         } else if actor == Actor::Worker && own_task {
-            close_own(store, env, &Gh::default(), task.id, identity.session())?
+            close_own(
+                store,
+                env,
+                &*git_host(env.home),
+                task.id,
+                identity.session(),
+            )?
         } else {
             close(store, env, task.id, identity.session())?
         };
         if !report.left_to_launcher() {
-            pump(store, env, &Gh::default())?;
+            pump(store, env, &*git_host(env.home))?;
         }
         Ok(report)
     })?;
@@ -3057,10 +3137,10 @@ fn answer_command(
     json: bool,
     out: &mut impl Write,
 ) -> Result<ExitCode> {
-    let actor = Identity::resolve(store)?.actor();
+    let actor = Identity::resolve(ctx.home, store)?.actor();
     let report = ctx.with_actor(actor, |env| {
         let report = answer(store, env, ask, choice)?;
-        pump(store, env, &Gh::default())?;
+        pump(store, env, &*git_host(env.home))?;
         Ok(report)
     })?;
     if json {
@@ -3087,7 +3167,7 @@ fn reopen_command(
     json: bool,
     out: &mut impl Write,
 ) -> Result<ExitCode> {
-    let actor = Identity::resolve(store)?.actor();
+    let actor = Identity::resolve(ctx.home, store)?.actor();
     let reopened = ctx.with_actor(actor, |env| {
         headwork::ops::review_reopen::reopen(store, env, findings, note)
     })?;
@@ -3142,7 +3222,7 @@ fn finish_command(home: &Home, task: TaskId, wait_pid: u32) -> Result<ExitCode> 
         exe: &exe,
     };
     let report =
-        ctx.with_env(|env| finish_after(&mut store, env, &Gh::default(), task, wait_pid))?;
+        ctx.with_env(|env| finish_after(&mut store, env, &*git_host(env.home), task, wait_pid))?;
     Ok(if report.pending.is_none() {
         ExitCode::SUCCESS
     } else {
@@ -3230,7 +3310,7 @@ fn mcp_command() -> Result<ExitCode> {
         .context("recording the configured projects")?;
     let exe = std::env::current_exe().context("finding the headwork program")?;
     let git = Gh::default();
-    let identity = Identity::resolve(&store)?;
+    let identity = Identity::resolve(&home, &store)?;
     serve_lines(io::stdin().lock(), io::stdout().lock(), |message| {
         if let Ok(fresh) = home.load_config()
             && fresh != config
@@ -3240,7 +3320,7 @@ fn mcp_command() -> Result<ExitCode> {
                 .context("recording the configured projects")?;
             config = fresh;
         }
-        let host = host_for(&config)?;
+        let host = host_for(&home, &config)?;
         let env = Env {
             home: &home,
             config: &config,
@@ -3301,7 +3381,7 @@ fn update_command(
     let install_dir = home.expand(dir);
     let releases = Curl::discovered();
     let asset = headwork_adapters::release::asset_name()?;
-    let host = host_for(&config).ok();
+    let host = host_for(&home, &config).ok();
     let env = UpdateEnv {
         home: &home,
         config: &config,
@@ -3439,7 +3519,7 @@ fn answer_hook(event: HookEvent, session: &str) -> Result<headwork::ops::hook::H
     let home = Home::locate()?;
     let config = home.load_config()?;
     let mut store = home.open_store()?;
-    let host = host_for(&config)?;
+    let host = host_for(&home, &config)?;
     let exe = std::env::current_exe().context("finding the headwork program")?;
     let temp = std::env::temp_dir();
     let slots = LiveSlots {
@@ -3481,7 +3561,7 @@ fn rule_test(probe: &RuleProbe<'_>, json: bool, out: &mut impl Write) -> Result<
                 .with_context(|| format!("no task named `{name}`"))
         })
         .transpose()?;
-    let host = host_for(&config)?;
+    let host = host_for(&home, &config)?;
     let exe = std::env::current_exe().context("finding the headwork program")?;
     let temp = std::env::temp_dir();
     let slots = LiveSlots {
@@ -3492,7 +3572,7 @@ fn rule_test(probe: &RuleProbe<'_>, json: bool, out: &mut impl Write) -> Result<
         home: &home,
         config: &config,
         host: host.as_ref(),
-        git: &Git,
+        git: if home.is_sandbox() { &OfflineGit } else { &Git },
         exe: &exe,
         temp: &temp,
         slots: &slots,
@@ -3786,7 +3866,7 @@ fn config_sync_command(
     use headwork::ops::config_sync::{self as sync, Logging, SyncOptions};
     let exe = std::env::current_exe().context("finding the headwork program")?;
     let store = home.open_store()?;
-    let actor = Identity::resolve(&store)?.actor();
+    let actor = Identity::resolve(home, &store)?.actor();
     let options = SyncOptions { pull, dry_run };
     let log = Logging {
         store: Some(&store),
@@ -3812,7 +3892,7 @@ fn config_rollback_command(home: &Home, json: bool, out: &mut impl Write) -> Res
     use headwork::ops::config_sync::{self as sync, Logging};
     require_synced(home)?;
     let store = home.open_store()?;
-    let actor = Identity::resolve(&store)?.actor();
+    let actor = Identity::resolve(home, &store)?.actor();
     let log = Logging {
         store: Some(&store),
         actor,
@@ -3958,7 +4038,7 @@ fn doctor_command(
         claude_dir: &claude_dir,
         probe: &SystemProbe,
         disks: &SystemDisks,
-        host: host_for,
+        host: headwork::ops::configured_host,
         platform: Platform::current(),
     });
     if json {
@@ -3980,7 +4060,7 @@ fn clean_command(
     json: bool,
     out: &mut impl Write,
 ) -> Result<ExitCode> {
-    let actor = Identity::resolve(store)?.actor();
+    let actor = Identity::resolve(ctx.home, store)?.actor();
     let report = ctx.with_actor(actor, |env| clean(store, env, options))?;
     if json {
         json_out(out, &report)?;
@@ -4001,7 +4081,7 @@ fn reap_command(
     json: bool,
     out: &mut impl Write,
 ) -> Result<ExitCode> {
-    let actor = Identity::resolve(store)?.actor();
+    let actor = Identity::resolve(ctx.home, store)?.actor();
     let report = ctx.with_actor(actor, |env| reap_processes(store, env, options))?;
     if json {
         json_out(out, &report)?;
@@ -4108,7 +4188,7 @@ impl Notes {
         let home = Home::locate()?;
         let config = home.load_config()?;
         let store = home.open_store()?;
-        let actor = Identity::resolve(&store)?.actor();
+        let actor = Identity::resolve(&home, &store)?.actor();
         Ok(Self {
             home,
             config,

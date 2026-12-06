@@ -28,6 +28,7 @@ pub mod reap;
 pub mod removal;
 pub mod restart;
 pub mod review;
+pub mod sandbox;
 pub mod slots;
 pub mod stuck;
 pub mod update;

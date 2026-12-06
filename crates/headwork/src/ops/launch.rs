@@ -240,7 +240,7 @@ pub fn exited(
         return Ok(());
     }
     let config = home.load_config()?;
-    let host = super::host_for(&config)?;
+    let host = super::host_for(home, &config)?;
     let exe = std::env::current_exe().context("finding the headwork program")?;
     let env = Env {
         home,

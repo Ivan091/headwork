@@ -372,3 +372,64 @@ that loaded the config (the hash is kept in `config-retired.seen` in the headwor
 `config-keys` every time. The session caps are retired too: sessions are not capped, and the many-sessions finding is the only limit.
 
 Project keys are detected from the main checkout (`docs/decisions/2026-12-04-project-keys-detected.md`): only `project.<name>.main` is required. A key the config sets and the repository shows the same is reported once per config hash as one stderr line (hash in `config-droppable.seen`), so it can be removed.
+
+## Sandbox homes
+
+A sandbox home is a throwaway headwork home a worker runs a dev build against, live, without the user's `Allow`
+(`docs/decisions/2026-12-06-sandbox-homes.md`). It is a sandbox by its path alone: `<checkout>/target/headwork-dev/<name>`
+(`headwork_core::sandbox::is_sandbox_home`), the build output of a checkout, which git ignores. Nothing inside the home
+switches the sandbox off, since whoever made it wrote its config and store.
+
+```bash
+headwork dev init demo                  # <checkout>/target/headwork-dev/demo with the demo data; prints the two lines below
+export HEADWORK_HOME=<checkout>/target/headwork-dev/demo
+cargo run -p headwork -- board
+headwork dev init demo --force --empty  # replace it with an empty store; --json prints {"home": ...}
+```
+
+`dev init` takes a kebab-case name, finds the checkout with `git rev-parse --show-toplevel` from the current folder,
+refuses a home that holds anything unless `--force` (and then removes only that folder, never through a symbolic link),
+writes a `config.toml` with two projects, `demo-app` and `demo-docs`, whose main folders are empty folders under
+`<home>/projects/`, and migrates the store. Unless `--empty` it writes the demo data (`ops/dev_seed.rs`) through the store
+and backlog operations the real flows use: a lead with two parts, tasks working, waiting on an ask, in review with a pull
+request, queued and failed, sessions, an open ask, a review with two findings, a recap, an epic with three children (one
+waiting on another), a blocked item, an item for the user and a few events.
+
+**How the home is told.** `Home::at` takes `HEADWORK_HOME` (or a command's `--home`) as written and as it resolves through
+symbolic links. Either one being a sandbox path makes a sandbox, and the home is then the resolved path; a path written as
+a sandbox that resolves to a folder that is not one (`target/headwork-dev/evil -> ~/.headwork`) is refused for every
+command. Over a sandbox Claude Code's state file and the user's Claude folder are `<home>/.claude.json` and
+`<home>/claude`, and the config is confined (`Home::confine`): a project whose main checkout lies outside the home is
+refused, and the backlog file, the notes folder exports write to (`[hooks] brief_writable`), the gate slots and the store
+copies are `<home>/backlog.md`, `<home>/notes`, `<home>/gates` and `<home>/backups`, whatever the config says; no push
+outbox is read.
+
+**What runs there.** `main.rs` asks `sandboxed::outside` before any command runs, a match with no catch-all over every
+command and subcommand, so a new one has to be placed. Allowed, because they stay inside the store:
+
+| Command | Over a sandbox |
+|---|---|
+| `board`, `status`, `graph` | do not reconcile lost sessions (that reads the process table by the store's pids) |
+| `log`, `digest`, `recap`, `shadow-report`, `review show`, `flow check`, `config show`, `config reference` | as usual |
+| `jobs` | lists; does not refresh the jobs' liveness by their pids |
+| `night`, `night on\|off`, `review reopen` | as usual; a reopen tells the lead through the fake host |
+| `usage` | reports what is stored; reads no transcripts (`--backfill` is refused) |
+| `restore` | lists the copies only |
+| `rule test` | decides with no git facts (`OfflineGit`: no branch, remotes or checks) |
+| `backlog` list, show, output list/add/backfill, add, depend, undepend, relate, done, later, cancel, block, refine, reopen, edit, import, export | as usual; a cancel of an item a live task works on is refused (it closes the task) |
+| `dash --port P` | serves the sandbox store; its writes that spawn (analyze, start, unblock, retry) are refused; it does not restart itself for a new build |
+| `dev` | as everywhere |
+
+Refused, with an error naming the command and saying it acts outside the store: `spawn`, `queue`, `close`, `answer`,
+`import`, `tick` (and `--install`), `park`, `restart`, `resume`, `retitle`, `finish`, `self-exit`, `exited`, `launch`,
+`orchestrator`, `hook`, `mcp`, `mcp-missing`, `install`, `update`, `migrate`, `gate`, `wait`, `release-notes`, `doctor`,
+`clean`, `reap`, `leftovers`, `job forget`, `config check` (it runs `git` in the synced repository), `config sync`,
+`rollback` and `adopt`, `restore <copy>`, `usage --backfill`, `backlog start`, `unblock`, `analyze`, `retry` and
+`integrate` (they spawn, or ask git in a project's checkout), `backlog import --file` and `export --file`, and `dash` on
+the default port, with `--open` or with `--takeover`.
+
+**What the sandbox fakes.** `host_for` returns the fake terminal host and `git_host` the fake git host
+(`headwork_adapters::git::FakeGit`, no pull requests), so no pane is touched and nothing asks GitHub. The actor is the
+user: `Identity::resolve` and `Identity::at` skip `HEADWORK_SESSION`, since the store's sessions are made up, so a session
+row naming itself orchestrator grants nothing. As a second line, starting queued tasks, spawning and closing refuse over a
+sandbox (`ops/sandbox.rs` `refuse_outside`), for any path to them the allowlist missed.

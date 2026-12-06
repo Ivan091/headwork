@@ -938,6 +938,81 @@ fn worker_admin_table() {
 }
 
 #[test]
+fn worker_admin_opens_headwork_home_for_a_sandbox_home_only() {
+    let allowed = [
+        "HEADWORK_HOME=/Users/me/w/headwork/target/headwork-dev/demo headwork board",
+        "HEADWORK_HOME=target/headwork-dev/demo headwork log demo",
+        "HEADWORK_HOME=\"/Users/me/w/target/headwork-dev/demo/\" headwork recap x",
+        "HEADWORK_HOME='target/headwork-dev/demo' headwork jobs",
+        "export HEADWORK_HOME=/w/target/headwork-dev/demo && cargo run -p headwork -- board",
+        "env HEADWORK_HOME=/w/target/headwork-dev/demo target/debug/headwork backlog list",
+        "HEADWORK_HOME=target/headwork-dev/demo; headwork board",
+        "HEADWORK_HOME=target/headwork-dev/a headwork board; HEADWORK_HOME=target/headwork-dev/b headwork log",
+        r"HEADWORK_HOME=S:\\Code\\headwork\\target\\headwork-dev\\demo headwork board",
+    ];
+    let refused = [
+        "HEADWORK_HOME=target/headwork-dev/demo headwork spawn p s b",
+        "HEADWORK_HOME=$TMP/target/headwork-dev/x headwork board",
+        "HEADWORK_HOME=\"$TMP/target/headwork-dev/x\" headwork board",
+        "HEADWORK_HOME=/w/target/headwork-dev/../../.headwork headwork board",
+        "HEADWORK_HOME=target/../target/headwork-dev/demo headwork board",
+        "HEADWORK_HOME=~/.headwork headwork board",
+        "HEADWORK_HOME=/x/target/headwork-dev/demo/sub headwork board",
+        "export HEADWORK_HOME=/w/target/headwork-dev/demo; HEADWORK_HOME=/tmp/h; headwork board",
+        "export HEADWORK_HOME=/w/target/headwork-dev/demo; HEADWORK_HOME=/tmp/h true; headwork board",
+        "HEADWORK_HOME=target/headwork-dev/a HEADWORK_HOME=/tmp/h headwork board",
+        "export HEADWORK_HOME=/w/target/headwork-dev/demo; unset HEADWORK_HOME; headwork board",
+        "unset HEADWORK_HOME; headwork board",
+        "export HEADWORK_HOME=target/headwork-dev/demo; env -u HEADWORK_HOME headwork board",
+        "env -i HEADWORK_HOME=target/headwork-dev/demo headwork board",
+        "export HEADWORK_HOME=target/headwork-dev/demo; read HEADWORK_HOME; headwork board",
+        "export HEADWORK_HOME=target/headwork-dev/demo; printf -v HEADWORK_HOME /tmp/h; headwork board",
+        "declare -x HEADWORK_HOME=/tmp/h; headwork board",
+        "declare -x HEADWORK_HOME=target/headwork-dev/demo; headwork board",
+        "export -n HEADWORK_HOME=target/headwork-dev/demo; headwork board",
+        "export HEADWORK_HOME; headwork board",
+        "export HEADWORK_HOME=target/headwork-dev/demo; HEADWORK_HOME+=/../../.headwork; headwork board",
+        "export HEADWORK_HOME=target/headwork-dev/demo; eval HEADWORK_HOME=/tmp/h; headwork board",
+        "eval export HEADWORK_HOME=/tmp/h; headwork board",
+        "HEADWORK_HO\\ME=target/headwork-dev/demo true; eval HEADWORK_HOME=/tmp/h; headwork board",
+        "export HEADWORK_HOME=target/headwork-dev/demo; builtin export HEADWORK_HOME=/tmp/h; headwork board",
+        "HEADWORK_HOME=target/headwork-dev/demo`echo /../..` headwork board",
+        "HEADWORK_HOME=target/headwork-dev/demo}/../../.headwork headwork board",
+        "HEADWORK_HOME=target/headwork-dev/demo$(echo /../..) headwork board",
+        "env HEADWORK_HOME=target/headwork-dev/[d]emo headwork board",
+        "HEADWORK_HOME=target/headwork-dev/demo bash -c 'headwork board'",
+        "HEADWORK_HOME=target/headwork-dev/demo HEADWORK_SESSION=x headwork board",
+        "export HEADWORK_HOME=target/headwork-dev/demo HEADWORK_ROLE=orchestrator && headwork board",
+        "env -S 'HEADWORK_HOME=target/headwork-dev/demo headwork board'",
+    ];
+    let scope = worker("sand");
+    for command in allowed {
+        assert_eq!(rule(&check_tool(&scope, &bash(command))), None, "{command}");
+    }
+    for command in refused {
+        assert_eq!(
+            rule(&check_tool(&scope, &bash(command))),
+            Some(RuleId::WorkerAdmin),
+            "{command}"
+        );
+    }
+}
+
+#[test]
+fn powershell_never_opens_headwork_home_for_a_sandbox_home() {
+    check_worker_powershell(&[
+        (
+            "$env:HEADWORK_HOME = 'target/headwork-dev/demo'; headwork board",
+            Some(RuleId::WorkerAdmin),
+        ),
+        (
+            "HEADWORK_HOME=target/headwork-dev/demo headwork board",
+            Some(RuleId::WorkerAdmin),
+        ),
+    ]);
+}
+
+#[test]
 fn worker_git_outside_table() {
     let table: &[(&str, Option<RuleId>)] = &[
         (
