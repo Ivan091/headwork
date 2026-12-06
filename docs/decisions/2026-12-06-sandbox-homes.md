@@ -14,9 +14,9 @@ seed, and no MCP server in a sandbox yet (this task's ask).
 - **What runs there.** Only commands that stay inside the store: the board, status, graph, log, backlog (not `start`,
   `unblock`, `analyze`, `retry` or `integrate`, which spawn or run git), digest, review show and reopen, recap, jobs,
   night, usage without `--backfill`, dash on a port other than 8740 without `--open`, config show and reference, flow
-  check, shadow-report, rule test and restore's list. `config check` runs git and stays refused. The allowlist is a match with no wildcard, so a new command has to be classified. Everything that acts
-  outside the store (spawn, queue, close, tick, park, resume, launch, install, update, clean, reap, migrate, mcp, hook,
-  gate, wait) is refused over a sandbox. The terminal host and the git host are the fakes, and the actor is the user:
+  check, shadow-report, rule test and restore's list. `config check` runs git and stays refused. The allowlist is a
+  match with no wildcard, so a new command has to be classified. Everything that acts outside the store (spawn, queue,
+  close, tick, park, resume, launch, install, update, clean, reap, migrate, mcp, hook, gate, wait) is refused over a sandbox. The terminal host and the git host are the fakes, and the actor is the user:
   the store is throwaway, so its sessions grant nothing.
 - **Guard.** `worker-admin` lets a worker's Bash line set `HEADWORK_HOME` when every value it sets is a literal sandbox
   path (no `$`, `~`, `..`); `HEADWORK_SESSION` and `HEADWORK_ROLE` stay closed, and PowerShell stays closed.
