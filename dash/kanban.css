@@ -553,3 +553,68 @@ body[data-view="board"] #board {
   content: " ↓";
   color: #e0a030;
 }
+
+#board .chip.unread-dot {
+  color: #fff;
+  background: var(--blue);
+  border-color: var(--blue);
+}
+
+.kb-unread {
+  margin: 8px 0;
+}
+
+.kb-unread summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+
+.kb-unread-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 6px;
+}
+
+.kb-unread-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 3px 6px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.kb-unread-item:hover {
+  background: var(--surface);
+}
+
+.unread-dot-mark {
+  color: var(--blue);
+}
+
+.kb-unread-age {
+  margin-left: auto;
+  color: var(--muted);
+}
+
+#unread-circle {
+  min-width: 22px;
+  height: 22px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: 11px;
+  background: var(--blue);
+  color: #fff;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+#unread-circle[hidden] {
+  display: none;
+}

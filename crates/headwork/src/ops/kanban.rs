@@ -6,7 +6,9 @@ use anyhow::Result;
 use headwork_core::backlog::{BacklogItem, ItemStatus};
 use headwork_core::digest::waiting_items;
 use headwork_core::gate::GateClass;
-use headwork_core::kanban::{CardReview, Finished, Kanban, Marks, Options, TaskCard, build};
+use headwork_core::kanban::{
+    CardReview, Finished, Kanban, Marks, Options, TaskCard, UnreadEntry, build,
+};
 use headwork_core::usage::UsageConfig;
 use headwork_store::{BacklogFilter, HistoryFilter, Store, TaskId, all_models};
 
@@ -71,7 +73,10 @@ pub fn kanban(
         options,
     );
     board.morning_error = morning_error;
-    board.unread = store.unread_results()?;
+    for result in store.unread_results()? {
+        let item = store.backlog_item(result.item)?;
+        board.unread.push(UnreadEntry::of(result, &item));
+    }
     match store.backlog_history(&HistoryFilter {
         project: options.project.clone(),
         within_days: Some(options.recent_days),

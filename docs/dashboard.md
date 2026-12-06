@@ -246,6 +246,14 @@ Zoom check (manual; the kanban script tests have no layout engine): open the boa
 spills out of its column. Cards in a column take the column's width (`.kb-col .kb-card { width: auto }`). The
 board scrolls sideways when the five columns no longer fit.
 
+- **Unread results** (`docs/backlog.md`, "Unread results"): `/api/kanban` carries `unread: [{item, kind, created_at, title, project}]`
+  (`core::kanban::UnreadEntry`, the title and project filled by `ops/kanban.rs`; `core::backlog::unread_items` stays pure). The page
+  shows a blue `● unread` chip on a Finished card whose item is listed, an "Unread results (N)" strip above the Finished strip
+  (a `details`, shown only when N > 0 and whatever the age of the items; each row is the project and id, the title, the kind
+  and the age, and a click opens the ticket), and a blue circle with N in the header (`#unread-circle`, hidden at 0, kept
+  current in every view) whose click opens the board with the strip expanded. A GET never marks anything read: only the two
+  POST routes of section 8a do.
+
 ## 7b. The analysis block and the board's buttons
 
 The Review panel moved into the ticket panel (section 7e): a card in Needs you no longer opens a panel of its own; its click opens
@@ -357,8 +365,11 @@ of the panel has the focus. The files are `dash/ticket.js`, `dash/ticket.css` an
 `kanban.js`, which calls `window.ticketOpen` and exposes `window.kanbanCardOf(id)` for the stage label and the task's
 effort and tokens). It writes text only, like the other pages.
 
-- **Header**: `#id`, the short `title` (else the first 70 characters of `text`), the stage label and the buttons the item's state
-  allows (the table of section 7b; none without a token). A card shows no review panel or findings of its own any more, and no
+- **Header**: `#id`, the short `title` (else the first 70 characters of `text`), the stage label, a blue `● unread` chip when
+  the item's `unread` count is above 0 (also on a read-only page), and the buttons the item's state allows (the table of
+  section 7b; none without a token). With a token a `Mark read` button stands next to an unread item and `Mark unread` next
+  to a done item that holds a report, plan or decision output and is read. Opening such an output on an unread item posts
+  `/api/items/<id>/read` once, after its text has loaded, and refreshes; a page without a token posts nothing. A card shows no review panel or findings of its own any more, and no
   expanding notes.
 - **Sidebar**: up to 15 fields, each hidden when empty: Project, Type, Stage, Status (a block reason in words), Assignee (the
   live task, a link to it in the graph), Owner, Model (with the effort when the board has the task), Review (planned level and
@@ -426,6 +437,8 @@ The idea flow's buttons (`docs/backlog.md`, section 15; phase F3 of the proposal
 | `/api/tasks/<id>/cancel` | `{}` | drops any task that is not over and closes it (`drop_task`, a `drop-reason` event, `ops::close::close`); the Cancel task button of a card, the ticket and an unlinked task (a Cancel item button on a card and the ticket cancels the item itself, `POST /api/items/cancel`). The item it worked on is then blocked `task_lost` and can be retried |
 | `/api/items/<id>/unblock` | `{}` | `backlog unblock` |
 | `/api/items/<id>/reopen` | `{}` | `backlog reopen` |
+| `/api/items/<id>/read` | `{}` | `ops::unread::read` (actor user): marks the item's results read, an epic's children with it; logged as a `dash-write` of action `read`, and the store logs `item-read`. The ticket's `Mark read` button, and opening a report, plan or decision output on an unread item |
+| `/api/items/<id>/unread` | `{}` | `ops::unread::unread` (actor user): clears the mark; logged as action `unread`, and the store logs `item-unread` (the ticket's `Mark unread` button) |
 | `/api/findings/<id>/reopen` | `{note?}` | `ops::review_reopen::reopen`, the op of `headwork review reopen` (`docs/review-flows.md`, section 19), for one finding the review decided without the user; logged as a `dash-write` event of action `reopen-finding` with no items; the op's refusals (unknown finding, one that cannot move, a drop on a finished review) are 409 with its text |
 
 A write answers:

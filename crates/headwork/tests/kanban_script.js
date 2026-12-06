@@ -396,5 +396,38 @@ results.morningColumn = find((node) => node.className.startsWith("kb-card")).map
   probe.render();
   find((node) => node.className.startsWith("kb-card"))[0].click();
   results.cardClickOpensTheTicket = opened;
+  const unreadEntries = [
+    { item: 7, kind: "report", created_at: "2020-01-01T00:00:00Z", title: "Explore it", project: "demo" },
+    { item: 8, kind: "plan", created_at: "2020-01-02T00:00:00Z", title: "Plan it", project: "demo" },
+  ];
+  const unreadBoard = { ...staged, recent: [{ item: stageItem(7, "done", { project: "demo" }), finished: "2026-11-27" }], recent_total: 1, unread: unreadEntries };
+  probe.setBoard(unreadBoard);
+  probe.render();
+  const circle = elements["unread-circle"];
+  results.circle = [circle.hidden, circle.textContent];
+  const strips = find((node) => node.className === "kb-strip kb-unread");
+  results.unreadStrip = strips.map((node) => [node.tag, node.children[0].textContent, node.open === true]);
+  const unreadRows = find((node) => node.className === "kb-unread-item");
+  results.unreadRows = unreadRows.map((row) => row.children.map((node) => node.textContent).slice(1, 4));
+  results.unreadRowsHaveAge = unreadRows.every((row) => /^\d+ d$/.test(row.children[4].textContent));
+  const finishedStrip = find((node) => node.className === "kb-strip kb-finished")[0];
+  const dots = [];
+  finishedStrip.walk((node) => {
+    if (node.className.startsWith("chip ") && node.textContent === "● unread") {
+      dots.push(node.textContent);
+    }
+  });
+  results.finishedCardDot = dots;
+  const openedFromStrip = [];
+  sandbox.window.ticketOpen = (id) => openedFromStrip.push(id);
+  unreadRows[1].click();
+  results.unreadRowOpensTheTicket = openedFromStrip;
+  probe.setBoard(staged);
+  probe.render();
+  results.circleHiddenAtZero = [circle.hidden, find((node) => node.className === "kb-strip kb-unread").length];
+  probe.setBoard(unreadBoard);
+  probe.render();
+  circle.click();
+  results.circleOpensTheStrip = [circle.hidden, circle.textContent, find((node) => node.className === "kb-strip kb-unread").map((node) => node.open === true)];
   process.stdout.write(JSON.stringify(results));
 })();

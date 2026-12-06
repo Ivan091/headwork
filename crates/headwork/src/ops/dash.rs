@@ -2081,6 +2081,41 @@ mod tests {
     }
 
     #[test]
+    fn read_and_unread_are_post_only_on_loopback_and_tailnet_hosts() {
+        for (word, verb) in [
+            ("read", dash_write::ItemVerb::Read),
+            ("unread", dash_write::ItemVerb::Unread),
+        ] {
+            let url = format!("/api/items/4/{word}");
+            let expected = Route::Write(WritePath::Item { id: 4, verb });
+            assert_eq!(
+                route("POST", &url, HOST, 8740),
+                expected,
+                "{word} on loopback"
+            );
+            assert_eq!(
+                route_reached("POST", &url, Some(Reach::Tailnet("pc.tail1234.ts.net"))),
+                expected,
+                "{word} on the tailnet"
+            );
+            for method in ["GET", "PUT", "DELETE"] {
+                assert!(
+                    matches!(
+                        route(method, &url, HOST, 8740),
+                        Route::MethodNotAllowed | Route::NotFound
+                    ),
+                    "{method} {url}"
+                );
+            }
+            assert_eq!(
+                route("POST", &url, Some("evil.example:8740"), 8740),
+                Route::BadHost,
+                "{word} with a foreign host"
+            );
+        }
+    }
+
+    #[test]
     fn the_crossing_reducer_is_served_as_script_and_loaded_before_the_page_script() {
         let asset = ASSETS
             .iter()

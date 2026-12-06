@@ -163,6 +163,30 @@
     }
   }
 
+  const RESULT_KINDS = new Set(["report", "plan", "decision"]);
+
+  function hasResults(data) {
+    return data.status === "done" && allOutputs(data).some((output) => RESULT_KINDS.has(output.kind));
+  }
+
+  function isUnread(data) {
+    return Number(data.unread || 0) > 0;
+  }
+
+  async function markResults(id, verb) {
+    try {
+      const reply = await window.headworkWrite("/api/items/" + id + "/" + verb, {});
+      if (reply.status >= 200 && reply.status < 300) {
+        load();
+        document.dispatchEvent(new Event("dash-change"));
+        return;
+      }
+      say(reply.body && reply.body.error ? reply.body.error : "refused (" + reply.status + ")", true);
+    } catch (error) {
+      say(error.message, true);
+    }
+  }
+
   async function fetchJson(url) {
     const response = await fetch(url, { cache: "no-store" });
     const body = await response.json();
@@ -528,6 +552,16 @@
     head.append(top, make("h2", "tk-title", titleOf(data)));
     const line = make("div", "tk-statusline");
     line.append(make("span", "chip status-" + data.status, stageOf(data, card)));
+    if (isUnread(data)) {
+      const dot = make("span", "chip unread-dot", "● unread");
+      dot.title = "results not read yet";
+      line.append(dot);
+    }
+    if (writable() && isUnread(data)) {
+      line.append(button("Mark read", "mark the results of this item read", () => markResults(data.id, "read"), "tk-btn"));
+    } else if (writable() && hasResults(data)) {
+      line.append(button("Mark unread", "mark the results of this item unread", () => markResults(data.id, "unread"), "tk-btn"));
+    }
     const acts = actionsOf(data, card);
     if (acts.children.length) {
       line.append(acts);
@@ -737,6 +771,8 @@
       return;
     }
     viewed.set(key, { pending: true });
+    const unreadAtOpen = Boolean(state && state.data && isUnread(state.data) && RESULT_KINDS.has(output.kind) && writable());
+    const itemId = state ? state.id : null;
     try {
       const response = await fetch(outputUrl(output.item_id, output.id, "view"), { cache: "no-store" });
       const text = await response.text();
@@ -750,6 +786,9 @@
       viewed.set(key, { ok: false, text: error.message });
     }
     render();
+    if (unreadAtOpen && state && state.id === itemId && viewed.get(key) && viewed.get(key).ok) {
+      await markResults(itemId, "read");
+    }
   }
 
   async function reread(output) {
