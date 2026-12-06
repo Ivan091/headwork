@@ -44,6 +44,7 @@ use super::refusal::Refusal;
 use super::resume_backlog::{self, Retried};
 use super::review_reopen;
 use super::spawn::{Outcome, Pumped};
+use super::unread;
 use crate::home::Home;
 
 pub use headwork_core::guard::dash_write::{TOKEN_FILE_PREFIX, TOKEN_HEADER};
@@ -418,6 +419,10 @@ pub enum ItemVerb {
     Groom,
     /// Drop every cancelled dependency of an item blocked `dep_cancelled`.
     DropCancelledDeps,
+    /// Mark the results of a finished item read (an epic's children with it).
+    Read,
+    /// Mark the results of a finished item unread.
+    Unread,
 }
 
 impl ItemVerb {
@@ -430,6 +435,8 @@ impl ItemVerb {
             Self::Reopen => "reopen",
             Self::Groom => "groom",
             Self::DropCancelledDeps => "drop-cancelled-deps",
+            Self::Read => "read",
+            Self::Unread => "unread",
         }
     }
 
@@ -442,6 +449,8 @@ impl ItemVerb {
             Self::Reopen,
             Self::Groom,
             Self::DropCancelledDeps,
+            Self::Read,
+            Self::Unread,
         ]
         .into_iter()
         .find(|verb| verb.word() == word)
@@ -751,7 +760,12 @@ impl WriteAction {
             | Self::RereadOutput { .. }
             | Self::Item {
                 verb:
-                    ItemVerb::Later | ItemVerb::Reopen | ItemVerb::Groom | ItemVerb::DropCancelledDeps,
+                    ItemVerb::Later
+                    | ItemVerb::Reopen
+                    | ItemVerb::Groom
+                    | ItemVerb::DropCancelledDeps
+                    | ItemVerb::Read
+                    | ItemVerb::Unread,
                 ..
             } => false,
         }
@@ -1165,21 +1179,37 @@ fn act(
                 ItemVerb::Later => backlog::later(store, env, id)?,
                 ItemVerb::Unblock => backlog::unblock(store, env, git, id)?,
                 ItemVerb::Reopen => backlog::reopen(store, env, id)?,
-                ItemVerb::Groom => backlog::edit(
-                    store,
-                    env,
-                    id,
-                    &BacklogEdit {
-                        groomed: Some(true),
-                        ..BacklogEdit::default()
-                    },
-                )?,
+                ItemVerb::Groom => groom(store, env, id)?,
                 ItemVerb::DropCancelledDeps => drop_cancelled_dependencies(store, env, id)?,
                 ItemVerb::Retry => return retried(&resume_backlog::retry(store, env, git, id)?),
+                ItemVerb::Read | ItemVerb::Unread => return mark_results(store, env, id, *verb),
             };
             changed(&change)
         }
     }
+}
+
+/// Marks an open item groomed.
+fn groom(store: &mut Store, env: &Env<'_>, id: i64) -> Result<Change> {
+    backlog::edit(
+        store,
+        env,
+        id,
+        &BacklogEdit {
+            groomed: Some(true),
+            ..BacklogEdit::default()
+        },
+    )
+}
+
+/// Marks the results of `id` read or unread as the user, with no change of status to export.
+fn mark_results(store: &mut Store, env: &Env<'_>, id: i64, verb: ItemVerb) -> Result<WriteAnswer> {
+    if verb == ItemVerb::Read {
+        let marked = unread::read(store, env.actor, unread::ReadTarget::Item(id))?;
+        return done(&serde_json::json!({ "item": id, "marked": marked }));
+    }
+    let item = unread::unread(store, env.actor, id)?;
+    done(&serde_json::json!({ "item": id, "change": item.line() }))
 }
 
 /// Removes every cancelled dependency of `id`, an item blocked `dep_cancelled`.
@@ -1604,6 +1634,20 @@ mod tests {
                 Some(WritePath::Item {
                     id: 6,
                     verb: ItemVerb::DropCancelledDeps,
+                }),
+            ),
+            (
+                "/api/items/8/read",
+                Some(WritePath::Item {
+                    id: 8,
+                    verb: ItemVerb::Read,
+                }),
+            ),
+            (
+                "/api/items/8/unread",
+                Some(WritePath::Item {
+                    id: 8,
+                    verb: ItemVerb::Unread,
                 }),
             ),
             (

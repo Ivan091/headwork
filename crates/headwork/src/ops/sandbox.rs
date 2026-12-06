@@ -104,6 +104,8 @@ mod tests {
             (item(ItemVerb::Reopen), false),
             (item(ItemVerb::Groom), false),
             (item(ItemVerb::DropCancelledDeps), false),
+            (item(ItemVerb::Read), false),
+            (item(ItemVerb::Unread), false),
             (
                 WriteAction::Cancel {
                     ids: vec![1],

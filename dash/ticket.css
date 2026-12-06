@@ -364,3 +364,9 @@
 .md a {
   color: var(--blue);
 }
+
+.chip.unread-dot {
+  color: #fff;
+  background: var(--blue);
+  border-color: var(--blue);
+}

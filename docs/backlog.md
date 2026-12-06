@@ -1526,7 +1526,11 @@ more than three days earlier read. A cancelled item never counts, and an epic st
   `headwork unread <id>` clears the mark. Workers refuse both; each logs `item-read` or `item-unread`.
 - `backlog show` and `item_show` carry `results_read_at` and `unread`; `backlog list --unread` lists the unread items whatever
   their status; the digest has a line `unread #<id> <title>: <kind> <age>` inside its ten-line cap; `headwork board` ends with
-  `unread results: N`; `/api/kanban` has an `unread` list.
+  `unread results: N`; `/api/kanban` has an `unread` list (item, kind, created_at, title, project).
+- The dashboard shows it (`docs/dashboard.md`, section 7a): a blue dot on the Finished card and in the ticket header, an
+  "Unread results (N)" strip, a header circle with N, and `POST /api/items/<id>/read` and `/unread` (section 8a). The ticket
+  buttons `Mark read` and `Mark unread` call them, and so does opening a report, plan or decision output of an unread item
+  (once, with a token). A GET never changes the mark.
 
 ## 20. Refinement: `backlog refine`
 

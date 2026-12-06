@@ -286,5 +286,65 @@ const buttons = () => find((node) => node.tag === "button" && node.className ===
   results.readOnlyButtons = buttons().map((entry) => entry[1]);
   results.readOnlyActions = named("tk-acts").map((node) => node.children.length);
 
+  const unreadItem = { ...rich, status: "done", unread: 1, results_read_at: null };
+  const chipsNow = () => named("chip").map(text).filter((entry) => entry.includes("unread"));
+  const markWrites = () => writes.filter((write) => /\/api\/items\/7\/(read|unread)$/.test(write.path)).map((write) => write.path);
+  sandbox.window.headworkCanWrite = () => true;
+  sandbox.window.headworkWrite = async (path, body) => {
+    writes.push({ path, body });
+    return { status: 200, body: {} };
+  };
+  served = unreadItem;
+  probe.open(7, unreadItem);
+  results.unreadChip = chipsNow();
+  results.unreadButtons = buttons().map((entry) => entry[0]).filter((label) => label.startsWith("Mark"));
+  const markBefore = markWrites().length;
+  await press("Mark read");
+  results.markReadWrites = markWrites().slice(markBefore);
+  const readItem = { ...rich, status: "done", unread: 0, results_read_at: "2026-12-05T10:00:00Z" };
+  served = readItem;
+  probe.open(7, readItem);
+  results.readChip = chipsNow();
+  results.readButtons = buttons().map((entry) => entry[0]).filter((label) => label.startsWith("Mark"));
+  const unmarkBefore = markWrites().length;
+  await press("Mark unread");
+  results.markUnreadWrites = markWrites().slice(unmarkBefore);
+  const noResults = { ...base, status: "done", unread: 0, results_read_at: "2026-12-05T10:00:00Z" };
+  probe.open(7, noResults);
+  results.noResultsButtons = buttons().map((entry) => entry[0]).filter((label) => label.startsWith("Mark"));
+
+  sandbox.fetch = async (url) => {
+    if (url.includes("/outputs/")) {
+      return { ok: true, text: async () => "# Report", headers: { get: () => null } };
+    }
+    return { ok: true, json: async () => served };
+  };
+  served = unreadItem;
+  probe.open(7, unreadItem);
+  probe.select("reports");
+  const openBefore = markWrites().length;
+  named("tk-output")[0].children[0].click();
+  await settle();
+  await settle();
+  results.openingAReportMarksRead = markWrites().slice(openBefore);
+  probe.open(7, readItem);
+  probe.select("reports");
+  const quietBefore = markWrites().length;
+  named("tk-output")[0].children[0].click();
+  await settle();
+  await settle();
+  results.openingOnAReadItemWrites = markWrites().slice(quietBefore);
+
+  sandbox.window.headworkCanWrite = () => false;
+  probe.open(7, unreadItem);
+  results.readOnlyUnreadChip = chipsNow();
+  results.readOnlyUnreadButtons = buttons().map((entry) => entry[0]).filter((label) => label.startsWith("Mark"));
+  probe.select("reports");
+  const guardBefore = markWrites().length;
+  named("tk-output")[0].children[0].click();
+  await settle();
+  await settle();
+  results.readOnlyOpenWrites = markWrites().slice(guardBefore);
+
   process.stdout.write(JSON.stringify(results));
 })();

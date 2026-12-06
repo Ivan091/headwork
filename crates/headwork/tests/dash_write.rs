@@ -22,11 +22,13 @@ use headwork::ops::dash_write::{
 };
 use headwork_adapters::host::fake::FakeHost;
 use headwork_core::backlog::{
-    BacklogActor, BacklogStatus, BlockReason, ItemKind, ItemStatus, MoveVia, Target,
+    BacklogActor, BacklogStatus, BlockReason, ItemKind, ItemStatus, MoveVia, OutputKind, Target,
 };
 use headwork_core::lifecycle::{CleanupFacts, WorktreeEnd};
 use headwork_core::{Actor, Config, Trigger};
-use headwork_store::{BacklogFilter, BacklogMove, EventFilter, ItemPlan, ItemShape, Store};
+use headwork_store::{
+    BacklogFilter, BacklogMove, EventFilter, ItemPlan, ItemShape, NewOutput, Store,
+};
 
 struct World {
     _dir: tempfile::TempDir,
@@ -685,6 +687,48 @@ fn reopen_takes_a_done_item_back_to_the_backlog() {
     assert_eq!(answer.status, 200, "{}", answer.body);
     assert_eq!(status(&w, id), BacklogStatus::Backlog);
     last_event(&w, "reopen", &[id]);
+}
+
+#[test]
+fn read_and_unread_move_the_mark_and_log_the_write() {
+    let mut w = analysis_world();
+    let id = add_item(&mut w, "Explored");
+    let env = env!(w);
+    backlog::finish(&mut w.store, &env, id, Some("done")).unwrap();
+    w.store
+        .add_output(
+            &NewOutput {
+                item_id: id,
+                task_id: None,
+                kind: OutputKind::Report,
+                title: "findings",
+                body: "body",
+                url: None,
+                path: None,
+                meta: None,
+                created_by: "orchestrator",
+            },
+            Actor::Orchestrator,
+        )
+        .unwrap();
+    assert_eq!(
+        w.store.unread_results().unwrap().len(),
+        1,
+        "unread at first"
+    );
+    assert!(w.store.backlog_item(id).unwrap().results_read_at.is_none());
+
+    let answer = item_write(&mut w, id, ItemVerb::Read);
+    assert_eq!(answer.status, 200, "{}", answer.body);
+    assert!(w.store.backlog_item(id).unwrap().results_read_at.is_some());
+    assert!(w.store.unread_results().unwrap().is_empty(), "read");
+    last_event(&w, "read", &[id]);
+
+    let answer = item_write(&mut w, id, ItemVerb::Unread);
+    assert_eq!(answer.status, 200, "{}", answer.body);
+    assert!(w.store.backlog_item(id).unwrap().results_read_at.is_none());
+    assert_eq!(w.store.unread_results().unwrap().len(), 1, "unread again");
+    last_event(&w, "unread", &[id]);
 }
 
 #[test]
@@ -1685,10 +1729,10 @@ fn a_stored_plan_output_is_served_from_the_store_whatever_the_file_holds() {
     let stored = w
         .store
         .add_output(
-            &headwork_store::NewOutput {
+            &NewOutput {
                 item_id: id,
                 task_id: Some(analyzer.0),
-                kind: headwork_core::backlog::OutputKind::Plan,
+                kind: OutputKind::Plan,
                 title: "Analysis plan",
                 body: "# Plan me
 
@@ -1757,7 +1801,7 @@ From the file.
     let mut store = |kind, title, task_id, body| {
         w.store
             .add_output(
-                &headwork_store::NewOutput {
+                &NewOutput {
                     item_id: id,
                     task_id,
                     kind,

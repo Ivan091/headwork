@@ -19,6 +19,7 @@
   const boardButton = byId("view-board");
   const historyButton = byId("view-history");
   const backlogButton = byId("view-backlog");
+  const unreadCircle = byId("unread-circle");
   const DEFAULT_CAP = 10;
   const CAP_STEP = 10;
   const caps = {};
@@ -31,6 +32,7 @@
   let again = false;
   let lastLoad = 0;
   let outline = null;
+  let unreadOpen = false;
 
   function make(tag, className, text) {
     const element = document.createElement(tag);
@@ -118,6 +120,59 @@
 
   function epicChip(tag) {
     return chip("#" + tag.id + " " + clip(tag.name, 30), "epic-chip epic-c" + tag.color, "epic #" + tag.id + ": " + tag.name);
+  }
+
+  function unreadList() {
+    return board && Array.isArray(board.unread) ? board.unread : [];
+  }
+
+  function unreadAge(createdAt) {
+    const then = Date.parse(createdAt);
+    if (Number.isNaN(then)) {
+      return "";
+    }
+    const minutes = Math.max(0, Math.floor((Date.now() - then) / 60000));
+    if (minutes < 60) {
+      return minutes + " min";
+    }
+    if (minutes < 2880) {
+      return Math.floor(minutes / 60) + " h";
+    }
+    return Math.floor(minutes / 1440) + " d";
+  }
+
+  function updateCircle() {
+    const count = unreadList().length;
+    unreadCircle.hidden = count === 0;
+    unreadCircle.textContent = String(count);
+    unreadCircle.title = count + " unread " + (count === 1 ? "result" : "results") + ": show them";
+  }
+
+  function unreadStrip(text) {
+    const entries = unreadList().filter((entry) => !text || ["#" + entry.item, entry.title, entry.project].join(" ").toLowerCase().includes(text));
+    if (!unreadList().length) {
+      return null;
+    }
+    const box = make("details", "kb-strip kb-unread");
+    box.open = unreadOpen;
+    box.addEventListener("toggle", () => {
+      unreadOpen = box.open;
+    });
+    box.append(make("summary", "", "Unread results (" + unreadList().length + ")"));
+    const list = make("div", "kb-unread-list");
+    entries.forEach((entry) => {
+      const row = make("button", "kb-unread-item");
+      row.type = "button";
+      row.title = "open the ticket";
+      row.append(make("span", "unread-dot-mark", "●"), make("span", "kb-id", entry.project + " #" + entry.item), make("span", "kb-unread-title", clip(entry.title, 80)), make("span", "chip", entry.kind), make("span", "kb-unread-age", unreadAge(entry.created_at)));
+      row.addEventListener("click", () => {
+        window.ticketOpen(entry.item);
+        render();
+      });
+      list.append(row);
+    });
+    box.append(list);
+    return box;
   }
 
   function matches(card, text) {
@@ -496,6 +551,9 @@
       element.append(make("div", "kb-pause-note", clip(item.blocked_note, 140)));
     }
     const chips = make("div", "kb-chips");
+    if (unreadList().some((entry) => entry.item === item.id)) {
+      chips.append(chip("● unread", "unread-dot", "results not read yet"));
+    }
     if (isPaused(item)) {
       chips.append(...pauseChips(card));
     }
@@ -741,6 +799,7 @@
     if (!board) {
       return;
     }
+    updateCircle();
     const text = searchInput.value.trim().toLowerCase();
     const sets = visibleSets(text);
     root.replaceChildren();
@@ -749,6 +808,10 @@
     root.append(toolbar());
     if (outline) {
       root.append(outlineStrip(sets));
+    }
+    const unread = unreadStrip(text);
+    if (unread) {
+      root.append(unread);
     }
     root.append(finishedStrip(text));
     const heads = make("div", "kb-heads");
@@ -796,9 +859,6 @@
   }
 
   async function load() {
-    if (!shown()) {
-      return;
-    }
     if (loading) {
       again = true;
       return;
@@ -812,8 +872,15 @@
       }
       board = body;
       lastLoad = Date.now();
-      render();
+      if (shown()) {
+        render();
+      } else {
+        updateCircle();
+      }
     } catch (error) {
+      if (!shown()) {
+        return;
+      }
       root.replaceChildren(make("p", "note", "cannot read the board: " + error.message));
     } finally {
       loading = false;
@@ -825,7 +892,7 @@
   }
 
   function schedule() {
-    if (!shown() || timer) {
+    if (timer) {
       return;
     }
     const wait = Math.max(0, RELOAD_MS - (Date.now() - lastLoad));
@@ -863,5 +930,11 @@
   historyButton.addEventListener("click", () => setView("history"));
   document.addEventListener("dash-open-history", () => setView("history"));
   backlogButton.addEventListener("click", () => setView("backlog"));
+  unreadCircle.addEventListener("click", () => {
+    unreadOpen = true;
+    setView("board");
+    render();
+  });
   setView(initialView());
+  load();
 })();

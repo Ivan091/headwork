@@ -291,7 +291,37 @@ pub struct Kanban {
     /// Top-level tasks no item links (started before every task got one).
     pub unlinked: Vec<TaskCard>,
     /// The done items whose result waits unread, filled by the caller from the store; [`build`] leaves it empty.
-    pub unread: Vec<UnreadResult>,
+    pub unread: Vec<UnreadEntry>,
+}
+
+/// One unread result on the board: the item's newest unread result with the item's title and project, so the Unread results
+/// strip lists items older than the Finished window without another fetch.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct UnreadEntry {
+    /// The item.
+    pub item: i64,
+    /// The kind word of its newest unread result.
+    pub kind: String,
+    /// When that result was stored.
+    pub created_at: String,
+    /// The item's title.
+    pub title: String,
+    /// The item's project.
+    pub project: String,
+}
+
+impl UnreadEntry {
+    /// The unread `result` of `item`.
+    #[must_use]
+    pub fn of(result: UnreadResult, item: &BacklogItem) -> Self {
+        Self {
+            item: result.item,
+            kind: result.kind,
+            created_at: result.created_at,
+            title: item.title.clone(),
+            project: item.draft.project.clone(),
+        }
+    }
 }
 
 /// The column keys in the order the board shows them (`docs/decisions/2026-12-05-board-five-columns.md`).
