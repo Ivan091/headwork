@@ -113,6 +113,7 @@ pub fn close(
     id: TaskId,
     own_session: Option<&str>,
 ) -> Result<CloseReport> {
+    super::sandbox::refuse_outside(env.home, "closing a task")?;
     if env.actor == Actor::Worker {
         bail!(
             "a worker does not force-close a task: finish your own task with `done` or `headwork close <your name>`, \
@@ -149,6 +150,7 @@ fn close_now(
     id: TaskId,
     own_session: Option<&str>,
 ) -> Result<CloseReport> {
+    super::sandbox::refuse_outside(env.home, "closing a task")?;
     let before = store.task(id)?;
     if before.shape.is_lead() {
         close_parts(store, env, id)?;
@@ -197,6 +199,7 @@ pub fn close_forced(
     git: &dyn GitHost,
     id: TaskId,
 ) -> Result<CloseReport> {
+    super::sandbox::refuse_outside(env.home, "closing a task")?;
     if env.actor == Actor::Worker {
         bail!("a worker does not force-close a task: ask the orchestrator");
     }
@@ -268,6 +271,7 @@ pub fn close_own(
     id: TaskId,
     own_session: Option<&str>,
 ) -> Result<CloseReport> {
+    super::sandbox::refuse_outside(env.home, "closing a task")?;
     begin_own_close(store, env, git, id)?;
     end_closing(store, env, id, own_session, OwnExit::Detached)
 }
@@ -1254,6 +1258,7 @@ fn delete_empty_branch(store: &Store, env: &Env<'_>, task: &Task, branch: &str) 
 ///
 /// Fails when the store fails.
 pub fn reap(store: &mut Store, env: &Env<'_>) -> Result<Vec<CloseReport>> {
+    super::sandbox::refuse_outside(env.home, "finishing closing tasks")?;
     let mut out = Vec::new();
     for id in store.tasks_in(TaskState::Closing)? {
         let launcher_alive = store

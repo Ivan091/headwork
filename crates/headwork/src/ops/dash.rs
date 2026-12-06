@@ -1257,7 +1257,9 @@ pub fn serve(options: &DashOptions, out: &mut impl Write) -> Result<()> {
     let writes = Arc::new(options.writes.clone());
     let saved = writes.follow_saved(options.port);
     watch_token(options.port, Arc::clone(&writes), saved.is_err());
-    if let Some(installed) = installed {
+    let sandbox = crate::home::Home::at(Some(options.writes.home().to_path_buf()))
+        .is_ok_and(|home| home.is_sandbox());
+    if let Some(installed) = installed.filter(|_| !sandbox) {
         watch_build(installed, started, options.port, Arc::clone(&writes));
     }
     let mut line = String::new();

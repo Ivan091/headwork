@@ -717,6 +717,20 @@ Decide a Bash command as the orchestrator, or as a task's worker with `--task`; 
 - `--background`: As if run with `run_in_background`
 - `--json`: Print JSON instead of text
 
+### `headwork dev`
+
+Throwaway sandbox homes to run a dev build against, under the checkout's `target/headwork-dev/` (`docs/operations.md`, "Sandbox homes")
+
+
+### `headwork dev init`
+
+Make the sandbox home `<checkout>/target/headwork-dev/<name>`: a config with two demo projects, a migrated store and the demo data; print the home and how to point `HEADWORK_HOME` at it
+
+- `<name>`: The home's name, kebab-case
+- `--empty`: Leave the store empty: no demo data
+- `--force`: Replace a home of that name that holds anything
+- `--json`: Print JSON instead of text
+
 ### `headwork launch`
 
 Run a task's session: the program each pane runs

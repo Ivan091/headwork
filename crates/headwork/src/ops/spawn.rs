@@ -192,6 +192,7 @@ fn spawn_checked(
     shape: TaskShape<TaskId>,
     linked: bool,
 ) -> Result<(Task, Vec<Pumped>)> {
+    super::sandbox::refuse_outside(env.home, "spawning a task")?;
     let brief = std::fs::read_to_string(new.brief)
         .with_context(|| format!("reading the brief {}", new.brief.display()))?;
     let name = TaskName::new(new.request.project.clone(), new.request.slug.clone());
@@ -334,6 +335,7 @@ fn keeps_brief(path: &Path, brief: &str) -> Result<()> {
 ///
 /// Fails only when the store fails.
 pub fn pump(store: &mut Store, env: &Env<'_>, git: &dyn GitHost) -> Result<Vec<Pumped>> {
+    super::sandbox::refuse_outside(env.home, "starting queued tasks")?;
     let mut out = pump_queue(store, env)?;
     out.extend(super::night::run(store, env, git));
     out.extend(super::epic::run(store, env, git));
@@ -349,6 +351,7 @@ pub fn pump(store: &mut Store, env: &Env<'_>, git: &dyn GitHost) -> Result<Vec<P
 ///
 /// Fails only when the store fails.
 pub fn pump_queue(store: &mut Store, env: &Env<'_>) -> Result<Vec<Pumped>> {
+    super::sandbox::refuse_outside(env.home, "starting queued tasks")?;
     let mut out = Vec::new();
     for id in store.queued()? {
         let task = store.task(id)?;

@@ -24,7 +24,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 use headwork_adapters::gate::GateError;
-use headwork_adapters::git::{Gh, GitHost, GitHostError};
+use headwork_adapters::git::{GitHost, GitHostError};
 use headwork_adapters::host::HostError;
 use headwork_adapters::notes::NotesError;
 use headwork_adapters::proc::ProcError;
@@ -733,6 +733,29 @@ pub enum WriteAction {
 }
 
 impl WriteAction {
+    /// Whether the write may spawn a task (an analyzer, or the task of a started or unblocked item), so it acts outside the
+    /// store and is refused over a sandbox home. Pure.
+    #[must_use]
+    pub const fn spawns(&self) -> bool {
+        match self {
+            Self::Analyze { .. }
+            | Self::Reanalyze { .. }
+            | Self::Item {
+                verb: ItemVerb::Start | ItemVerb::Unblock | ItemVerb::Retry,
+                ..
+            } => true,
+            Self::Add { .. }
+            | Self::Cancel { .. }
+            | Self::ReopenFinding { .. }
+            | Self::RereadOutput { .. }
+            | Self::Item {
+                verb:
+                    ItemVerb::Later | ItemVerb::Reopen | ItemVerb::Groom | ItemVerb::DropCancelledDeps,
+                ..
+            } => false,
+        }
+    }
+
     /// The write `path` asks for with `body` (JSON; empty for a body-less verb). Pure.
     ///
     /// # Errors
@@ -1056,6 +1079,9 @@ fn act(
     git: &dyn GitHost,
     action: &WriteAction,
 ) -> Result<WriteAnswer> {
+    if action.spawns() {
+        super::sandbox::refuse_outside(env.home, &format!("the dashboard's {}", action.name()))?;
+    }
     match action {
         WriteAction::Add {
             project,
@@ -1473,7 +1499,7 @@ impl Writes {
         let home = Home::at(Some(self.home.clone())).map_err(failed)?;
         let config = home.load_config().map_err(failed)?;
         let mut store = home.open_store().map_err(failed)?;
-        let host = super::host_for(&config).map_err(failed)?;
+        let host = super::host_for(&home, &config).map_err(failed)?;
         let exe = std::env::current_exe()
             .context("finding the headwork program")
             .map_err(failed)?;
@@ -1484,8 +1510,8 @@ impl Writes {
             exe: &exe,
             actor: Actor::User,
         };
-        let git = Gh::default();
-        Ok(run(&mut store, &env, &git, action))
+        let git = super::git_host(&home);
+        Ok(run(&mut store, &env, git.as_ref(), action))
     }
 }
 
