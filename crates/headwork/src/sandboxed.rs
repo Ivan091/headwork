@@ -128,6 +128,7 @@ pub(crate) const fn outside(command: &Command) -> Option<&'static str> {
         | Command::Usage {
             backfill: false, ..
         }
+        | Command::Mcp { serve: true }
         | Command::Dev { .. } => None,
         Command::Backlog(args) => backlog_outside(args),
         Command::Config { action } => match action {
@@ -172,7 +173,7 @@ pub(crate) const fn outside(command: &Command) -> Option<&'static str> {
         Command::SelfExit { .. } => Some("self-exit"),
         Command::Hook { .. } => Some("hook"),
         Command::McpMissing => Some("mcp-missing"),
-        Command::Mcp { .. } => Some("mcp"),
+        Command::Mcp { serve: false } => Some("mcp"),
         Command::Exited { .. } => Some("exited"),
         Command::Install { .. } => Some("install"),
         Command::Update { .. } => Some("update"),
@@ -325,7 +326,7 @@ mod tests {
             ("hook stop", Some("hook")),
             ("mcp-missing", Some("mcp-missing")),
             ("mcp", Some("mcp")),
-            ("mcp --serve", Some("mcp")),
+            ("mcp --serve", None),
             ("exited --session s --launcher-pid 2", Some("exited")),
             ("install", Some("install")),
             ("update", Some("update")),

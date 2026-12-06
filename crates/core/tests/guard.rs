@@ -949,6 +949,10 @@ fn worker_admin_opens_headwork_home_for_a_sandbox_home_only() {
         "HEADWORK_HOME=target/headwork-dev/demo; headwork board",
         "HEADWORK_HOME=target/headwork-dev/a headwork board; HEADWORK_HOME=target/headwork-dev/b headwork log",
         r"HEADWORK_HOME=S:\\Code\\headwork\\target\\headwork-dev\\demo headwork board",
+        "HEADWORK_HOME=target/headwork-dev/demo HEADWORK_SESSION=demo-login headwork board",
+        "HEADWORK_HOME=target/headwork-dev/demo HEADWORK_SESSION=demo-login headwork mcp --serve",
+        "env HEADWORK_HOME=target/headwork-dev/demo HEADWORK_SESSION=demo-login target/debug/headwork mcp --serve",
+        "HEADWORK_SESSION=demo-login HEADWORK_HOME=/w/target/headwork-dev/demo headwork mcp --serve",
     ];
     let refused = [
         "HEADWORK_HOME=target/headwork-dev/demo headwork spawn p s b",
@@ -981,8 +985,19 @@ fn worker_admin_opens_headwork_home_for_a_sandbox_home_only() {
         "HEADWORK_HOME=target/headwork-dev/demo$(echo /../..) headwork board",
         "env HEADWORK_HOME=target/headwork-dev/[d]emo headwork board",
         "HEADWORK_HOME=target/headwork-dev/demo bash -c 'headwork board'",
-        "HEADWORK_HOME=target/headwork-dev/demo HEADWORK_SESSION=x headwork board",
         "export HEADWORK_HOME=target/headwork-dev/demo HEADWORK_ROLE=orchestrator && headwork board",
+        "HEADWORK_HOME=target/headwork-dev/demo HEADWORK_ROLE=orchestrator headwork mcp --serve",
+        "HEADWORK_HOME=target/headwork-dev/demo HEADWORK_SESSION=demo-login HEADWORK_ROLE=orchestrator headwork mcp --serve",
+        "HEADWORK_SESSION=demo-login headwork mcp --serve",
+        "HEADWORK_HOME=/tmp/h HEADWORK_SESSION=demo-login headwork mcp --serve",
+        "HEADWORK_HOME=target/headwork-dev/demo true; HEADWORK_SESSION=demo-login headwork mcp --serve",
+        "export HEADWORK_HOME=target/headwork-dev/demo; HEADWORK_SESSION=demo-login headwork mcp --serve",
+        "export HEADWORK_HOME=target/headwork-dev/demo HEADWORK_SESSION=demo-login; headwork mcp --serve",
+        "HEADWORK_HOME=target/headwork-dev/demo HEADWORK_SESSION=a headwork mcp --serve; HEADWORK_SESSION=c headwork board",
+        "HEADWORK_HOME=target/headwork-dev/demo HEADWORK_SESSION=a env -u HEADWORK_SESSION headwork board",
+        "HEADWORK_HOME=target/headwork-dev/demo HEADWORK_SESSION=a bash -c 'HEADWORK_SESSION=b headwork board'",
+        "HEADWORK_HOME=target/headwork-dev/demo HEADWORK_SESSION=a python -c 'import os'",
+        "HEADWORK_HOME=target/headwork-dev/demo env -u HEADWORK_SESSION headwork mcp --serve",
         "env -S 'HEADWORK_HOME=target/headwork-dev/demo headwork board'",
     ];
     let scope = worker("sand");
