@@ -51,6 +51,21 @@ impl Identity {
         )
     }
 
+    /// The caller of `headwork mcp --serve`: [`Self::resolve`], except that over a sandbox home the session
+    /// `HEADWORK_SESSION` names is looked up in the sandbox store too, so a seeded worker, analyzer or orchestrator can try
+    /// its tools. The sandbox's sessions are made up, so the role forges nothing outside it; every other command keeps the
+    /// user as the actor over a sandbox.
+    ///
+    /// # Errors
+    ///
+    /// Returns a store read error.
+    pub fn resolve_serving(store: &Store) -> Result<Self, StoreError> {
+        Self::of_session(
+            store,
+            std::env::var(headwork_adapters::runtime::ENV_SESSION).ok(),
+        )
+    }
+
     /// The caller of a session, its role the one the store records for that session; `HEADWORK_ROLE` is never read.
     ///
     /// The launcher sets `HEADWORK_ROLE` next to `HEADWORK_SESSION`, but any shell of a session can change it, so a

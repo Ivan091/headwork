@@ -3370,8 +3370,8 @@ fn mcp_command() -> Result<ExitCode> {
         .sync_projects(&config)
         .context("recording the configured projects")?;
     let exe = std::env::current_exe().context("finding the headwork program")?;
-    let git = Gh::default();
-    let identity = Identity::resolve(&home, &store)?;
+    let git = git_host(&home);
+    let identity = Identity::resolve_serving(&store)?;
     serve_lines(io::stdin().lock(), io::stdout().lock(), |message| {
         if let Ok(fresh) = home.load_config()
             && fresh != config
@@ -3389,7 +3389,7 @@ fn mcp_command() -> Result<ExitCode> {
             exe: &exe,
             actor: Actor::User,
         };
-        let mut server = Server::new(&mut store, env, &git, identity.clone());
+        let mut server = Server::new(&mut store, env, git.as_ref(), identity.clone());
         let response = server.handle(message);
         server.finish_pending()?;
         Ok(response)
