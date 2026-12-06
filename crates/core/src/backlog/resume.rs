@@ -105,10 +105,21 @@ pub struct RetryFacts {
     pub has_parent: bool,
     /// An item, or an epic.
     pub kind: ItemKind,
-    /// Whether an analysis of it was ever accepted.
-    pub analyzed: bool,
+    /// What a respawn of it starts from.
+    pub plan: RetryPlan,
     /// Whether the task its block names was its analyzer.
     pub lost_analyzer: bool,
+}
+
+/// What a retry respawns an item from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RetryPlan {
+    /// An analysis of it was accepted: its stored plan.
+    Analyzed,
+    /// Never analyzed, but its lost task's own brief is still readable.
+    TaskBrief,
+    /// Nothing.
+    Missing,
 }
 
 /// Why the user's retry of an item is refused.
@@ -123,8 +134,10 @@ pub enum RetryRefusal {
     /// It is an epic.
     #[error("is an epic: re-analyze it, or unblock it so its runner goes on")]
     Epic,
-    /// No analysis of it was ever accepted.
-    #[error("was never analyzed: re-analyze it")]
+    /// No analysis of it was ever accepted and no brief of its lost task is left to respawn from.
+    #[error(
+        "was never analyzed and its lost task's brief is gone: re-analyze it, or spawn a task for it with `spawn --backlog`"
+    )]
     NotAnalyzed,
     /// The task it lost was its analyzer.
     #[error("lost its analyzer: re-analyze it; a retry would start work no one reviewed")]
@@ -133,7 +146,8 @@ pub enum RetryRefusal {
 
 /// Why the user may not retry an item, or `None` when the retry is admitted.
 ///
-/// Checked in this order: it is blocked `task_lost` or `partial`, it belongs to no epic, it is no epic, it was analyzed,
+/// Checked in this order: it is blocked `task_lost` or `partial`, it belongs to no epic, it is no epic, it was analyzed or
+/// its lost task's brief is readable (an item spawned straight from a brief respawns from it),
 /// and the task it lost was not its analyzer (a retry never starts work no one reviewed).
 ///
 /// The retry is the user's own act, so it ignores what keeps a resume from respawning: the respawn cap
@@ -150,7 +164,7 @@ pub const fn retry_refusal(facts: &RetryFacts) -> Option<RetryRefusal> {
         Some(RetryRefusal::EpicChild)
     } else if matches!(facts.kind, ItemKind::Epic) {
         Some(RetryRefusal::Epic)
-    } else if !facts.analyzed {
+    } else if matches!(facts.plan, RetryPlan::Missing) {
         Some(RetryRefusal::NotAnalyzed)
     } else if facts.lost_analyzer {
         Some(RetryRefusal::LostAnalyzer)
@@ -470,11 +484,35 @@ mod tests {
                 block,
                 has_parent,
                 kind,
-                analyzed,
+                plan: if analyzed {
+                    RetryPlan::Analyzed
+                } else {
+                    RetryPlan::Missing
+                },
                 lost_analyzer,
             };
             assert_eq!(retry_refusal(&facts), want, "{facts:?}");
         }
+        let from_brief = RetryFacts {
+            block: Some(TaskLost),
+            has_parent: false,
+            kind: Item,
+            plan: RetryPlan::TaskBrief,
+            lost_analyzer: false,
+        };
+        assert_eq!(
+            retry_refusal(&from_brief),
+            None,
+            "respawn from the task's brief"
+        );
+        assert_eq!(
+            retry_refusal(&RetryFacts {
+                lost_analyzer: true,
+                ..from_brief
+            }),
+            Some(R::LostAnalyzer),
+            "an analyzer's brief is no plan"
+        );
         assert!(
             RetryRefusal::LostAnalyzer
                 .to_string()

@@ -14,7 +14,7 @@ use anyhow::{Context, Result};
 use headwork_core::backlog::{
     BackInProgress, BacklogActor, BacklogItem, BacklogSection, BlockReason, ItemKind, ItemStatus,
     LinkedState, NotRespawned, Respawned, ResumeAction, ResumeFacts, ResumeStanding, RetryFacts,
-    StillBlocked, Target, block_note_from_error, resume_action, retry_refusal,
+    RetryPlan, StillBlocked, Target, block_note_from_error, resume_action, retry_refusal,
 };
 use headwork_core::{PermissionMode, TaskRequest};
 use headwork_store::{BacklogFilter, BacklogMove, Store, Task, TaskId};
@@ -327,11 +327,21 @@ pub fn retry(store: &mut Store, env: &Env<'_>, git: &dyn GitHost, id: i64) -> Re
         Some(task) => store.is_analyzer(id, task)?,
         None => false,
     };
+    let plan = if store.item_analyzed(id)? {
+        RetryPlan::Analyzed
+    } else if match old_task {
+        Some(task) => task_brief(&store.task(task)?).is_some(),
+        None => false,
+    } {
+        RetryPlan::TaskBrief
+    } else {
+        RetryPlan::Missing
+    };
     let facts = RetryFacts {
         block,
         has_parent: item.parent.is_some(),
         kind: item.kind,
-        analyzed: store.item_analyzed(id)?,
+        plan,
         lost_analyzer,
     };
     if let Some(refusal) = retry_refusal(&facts) {
@@ -488,6 +498,7 @@ fn item_plan(store: &Store, env: &Env<'_>, item: &BacklogItem, old: Option<&Task
         .brief
         .clone()
         .filter(|brief| !brief.trim().is_empty())
+        .or_else(|| old.and_then(task_brief))
         .ok_or_else(|| Refusal::wrong_state(format!("#{} has no stored brief", item.id)))?;
     let defaults = PlannedDefaults {
         kind: old.map_or(DEFAULT_CHILD_KIND, |task| task.kind.as_str()),
@@ -507,6 +518,13 @@ fn item_plan(store: &Store, env: &Env<'_>, item: &BacklogItem, old: Option<&Task
         epic: None,
         part: None,
     })
+}
+
+/// The brief a task was spawned from, read from its file, when the file is still there and not empty.
+fn task_brief(task: &Task) -> Option<String> {
+    std::fs::read_to_string(&task.brief_path)
+        .ok()
+        .filter(|brief| !brief.trim().is_empty())
 }
 
 /// The section appended to a respawned task's brief: what the lost task left, its handoff file and its newest recap.
