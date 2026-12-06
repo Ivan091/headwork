@@ -1713,6 +1713,31 @@ impl Store {
         Ok(items)
     }
 
+    /// Links `part` to every item its lead `lead` works on or worked on, as a worker, so the part's reports and outputs are
+    /// stored on those items; returns the ids linked.
+    ///
+    /// # Errors
+    ///
+    /// Returns a write error.
+    pub fn link_part_to_lead_items(
+        &self,
+        part: TaskId,
+        lead: TaskId,
+    ) -> Result<Vec<i64>, StoreError> {
+        let items = crate::outputs::task_items_in(&self.conn, lead.0)?;
+        let mut linked = Vec::new();
+        for item in items.live.iter().chain(&items.past) {
+            self.conn.execute(
+                &format!(
+                    "INSERT OR IGNORE INTO item_tasks (item_id, task_id, role, linked_at) VALUES (?1, ?2, 'worker', {NOW})"
+                ),
+                params![item, part.0],
+            )?;
+            linked.push(*item);
+        }
+        Ok(linked)
+    }
+
     /// Records that a task's `done` said it did not finish the work, and blocks each in-progress item linked to it as
     /// `partial` ([`on_task_end`] with [`TaskOutcome::Partial`]); the note is the worker's, cut to one line. An item
     /// already done (its pull request merged first) stays done, and an epic is never blocked by its explorer's outcome.

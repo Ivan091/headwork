@@ -3695,6 +3695,54 @@ fn only_a_lead_sees_and_calls_the_part_tools() {
 }
 
 #[test]
+fn a_part_is_linked_to_its_leads_item_so_it_stores_its_report_there() {
+    use headwork_core::backlog::{
+        BacklogActor, BacklogDraft, BacklogOwner, BacklogStatus, MoveVia, Target,
+    };
+    use headwork_store::{BacklogMove, ItemShape};
+    let mut w = world(LEADS, false);
+    w.start();
+    let draft = BacklogDraft {
+        project: "demo".to_owned(),
+        section: None,
+        text: "Lead item".to_owned(),
+        notes: Vec::new(),
+        status: BacklogStatus::Backlog,
+        owner: BacklogOwner::Agent,
+        added: None,
+        not_before: None,
+        due: None,
+        done_on: None,
+        done_note: None,
+    };
+    let item = w
+        .store
+        .add_backlog_item_shaped(
+            &draft,
+            Actor::User,
+            BacklogActor::User,
+            None,
+            &ItemShape::default(),
+        )
+        .unwrap()
+        .id;
+    let start = BacklogMove {
+        link: Some(w.task.id),
+        ..BacklogMove::new(Target::InProgress, BacklogActor::User, Actor::User, true)
+            .with_via(MoveVia::Spawn)
+    };
+    w.store.move_backlog_item(item, &start).unwrap();
+    let (is_error, text) = part_spawn(&mut w, &json!({ "slug": "review", "brief": "Review it." }));
+    assert!(!is_error, "{text}");
+    let part = part_named(&w, "sand-review");
+    assert_eq!(
+        w.store.task_items(part.id.0).unwrap().single(),
+        Some(item),
+        "the part works on the lead's item"
+    );
+}
+
+#[test]
 fn part_spawn_names_the_part_after_its_lead_in_the_leads_project() {
     let mut w = world(LEADS, false);
     w.start();
