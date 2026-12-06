@@ -82,7 +82,7 @@ fn dev_init_makes_a_seeded_home_under_the_checkouts_target() {
     let checkout = Checkout::new();
     let home = checkout.init(&["demo"]);
     assert_eq!(
-        home,
+        std::fs::canonicalize(&home).unwrap(),
         checkout
             .root()
             .join("target")
