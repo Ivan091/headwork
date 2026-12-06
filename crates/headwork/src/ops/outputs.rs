@@ -415,7 +415,14 @@ fn read_text(path: &str) -> Result<String> {
     std::fs::read_to_string(path).with_context(|| format!("reading {path}"))
 }
 
-/// Whether `path` lies under one of the `[hooks] brief_writable` roots, the only places an export writes to.
+/// Whether `path` lies in the home's `reports` folder, where a report is written when no `[hooks] brief_writable` root is set.
+#[must_use]
+pub fn home_report(env: &Env<'_>, path: &str) -> bool {
+    let roots = [GuardPath::new(&slashed(&env.home.root().join(REPORTS_DIR)))];
+    within_roots(&roots, path) && !crosses_symlink(&roots, path)
+}
+
+/// Whether `path` lies under one of the `[hooks] brief_writable` roots, the only places an export commits and pushes.
 #[must_use]
 pub fn exportable(env: &Env<'_>, path: &str) -> bool {
     let roots = brief_roots(env);
@@ -502,7 +509,9 @@ pub fn add(store: &mut Store, env: &Env<'_>, request: &OutputRequest<'_>) -> Res
             store.record_output_export(path, added.output.id, &content_hash(body))?;
         }
         Some(path)
-            if carries_text(request.kind) && !body.trim().is_empty() && exportable(env, path) =>
+            if carries_text(request.kind)
+                && !body.trim().is_empty()
+                && (exportable(env, path) || home_report(env, path)) =>
         {
             match export(store, env.home, &added.output) {
                 Ok(exported) => added.exported = Some(exported),
@@ -625,8 +634,8 @@ pub fn store_plan(
 ///
 /// The `Writes:` file of its brief when it has one, else
 /// `<first [hooks] brief_writable root>/reports/<item id>-<slug of the title>.md` (so reports with other titles do not
-/// replace each other, and one with the same title is a new version); `None` for a task that is not an exploration or
-/// when no root is configured, so the report stays on the ticket only.
+/// replace each other, and one with the same title is a new version); `<home>/reports/...` when no root is set (never
+/// committed); `None` for a task that is not an exploration.
 ///
 /// # Errors
 ///
@@ -643,13 +652,15 @@ pub fn explorer_report_path(
     if let Some(path) = report_path(env, task).and_then(|path| normal_path(env.home, &path)) {
         return Ok(Some(path));
     }
-    Ok(env.config.hooks.brief_writable.first().map(|dir| {
-        format!(
-            "{}/{REPORTS_DIR}/{}",
-            slashed(&env.home.expand(dir)).trim_end_matches('/'),
-            headwork_core::backlog::plan_file_name(item, title)
-        )
-    }))
+    let root = env.config.hooks.brief_writable.first().map_or_else(
+        || slashed(env.home.root()),
+        |dir| slashed(&env.home.expand(dir)),
+    );
+    Ok(Some(format!(
+        "{}/{REPORTS_DIR}/{}",
+        root.trim_end_matches('/'),
+        headwork_core::backlog::plan_file_name(item, title)
+    )))
 }
 
 /// The extensions of the files stored as outputs when a task or the backfill finds them.

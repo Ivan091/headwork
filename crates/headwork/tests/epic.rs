@@ -2800,24 +2800,53 @@ Writes: {notes}/x.md"
 }
 
 #[test]
-fn an_explorer_report_without_a_writable_folder_has_no_path_and_no_file() {
+fn an_explorer_report_without_a_writable_folder_goes_to_the_home_reports_folder() {
     let mut w = world_with(false);
-    let item = spawn_on_item(
-        &mut w,
-        "look",
-        "explore",
-        "# Goal: Look
-",
-    );
+    let item = spawn_on_item(&mut w, "look", "explore", "# Goal: Look\n");
     let (is_error, text) = w.worker(
         "demo-look",
         "item_output_add",
-        &json!({ "kind": "report", "title": "Findings", "body": "# F
-" }),
+        &json!({ "kind": "report", "title": "Findings", "body": "# F\n" }),
     );
     assert!(!is_error, "{text}");
-    assert_eq!(report_paths(&w, item), [None]);
-    assert!(!w.dir.path().join("notes").exists(), "no file anywhere");
+    let expected = format!(
+        "{}/reports/{item}-findings.md",
+        w.home.root().display().to_string().replace('\\', "/")
+    );
+    assert_eq!(report_paths(&w, item), [Some(expected.clone())]);
+    assert_eq!(
+        std::fs::read_to_string(&expected)
+            .unwrap()
+            .replace("\r\n", "\n"),
+        "# F\n"
+    );
+    assert!(!w.dir.path().join("notes").exists(), "no notes folder");
+}
+
+#[test]
+fn an_unlinked_exploration_without_a_writable_folder_gets_a_home_report_path() {
+    let mut w = world_with(false);
+    w.ok(
+        "spawn",
+        &json!({ "project": "demo", "slug": "bare", "kind": "explore", "brief": "# Goal: Look around\n" }),
+    );
+    let task = w.store.find_task("demo/bare").unwrap().unwrap();
+    let brief = std::fs::read_to_string(&task.brief_path).unwrap();
+    let expected = format!(
+        "Writes: {}/reports/demo-bare.md",
+        w.home.root().display().to_string().replace('\\', "/")
+    );
+    assert!(brief.contains(&expected), "{brief}");
+}
+
+#[test]
+fn an_unlinked_exploration_with_a_writable_folder_still_needs_a_writes_line() {
+    let mut w = world();
+    let (is_error, text) = w.tool(
+        "spawn",
+        &json!({ "project": "demo", "slug": "bare", "kind": "explore", "brief": "# Goal: Look around\n" }),
+    );
+    assert!(is_error && text.contains("explore-no-report"), "{text}");
 }
 
 #[test]

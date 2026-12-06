@@ -535,7 +535,7 @@ file under `epics/`). Since the idea flow (section 15) that path is gone: an epi
 `backlog analyze` like any item's (slug `idea-<id>-<words>`, plan file `<first [hooks] brief_writable root>/ideas/<id>-<words>.md`),
 and `backlog start` of an analyzed epic spawns no explorer: the epic moves to `in_progress` and the runner starts its
 children. The spawn records the epic on the task (`SpawnRequest::epic`, `tasks.epic_id`); with no `brief_writable` root the plan
-file is `<home>/ideas/<id>-<words>.md` (section 15, "Stored first"). An epic P4 spun up keeps its `epics/` file: the runner's re-plans and
+file is `<home>/ideas/<id>-<words>.md` (section 15, "Stored first"). An epic P4 spun up keeps its `epics/` file (`<home>/epics/` with no root): the runner's re-plans and
 `explore` children write the file that exists (`ops::epic::epic_plan_file`: the legacy `epics/` file when it is there, else
 the `ideas/` one).
 
@@ -1507,7 +1507,7 @@ Phase P6 of the epic makes the ticket the place agents collaborate; a file under
   name the item id and `item_show` instead of a notes path to read.
 - **Write.** Agents attach reports, plans, previews and notes with `item_output_add`. An explorer's `report` output with a
   `body` and no `path` gets one in `outputs::explorer_report_path`: the brief's `Writes:` file when it has one, else
-  `<first [hooks] brief_writable root>/reports/<item id>-<slug of the title>.md` (none when no root is configured: the
+  `<first [hooks] brief_writable root>/reports/<item id>-<slug of the title>.md` (`<home>/reports/...` when no root is configured, written but never committed: the
   report stays on the ticket only). A report with another title is a file of its own; the same title is a new version.
   The open-questions ask rule reads the task's stored reports when it has no file. The re-plan explorer
   stores its plan notes file as a `plan` output on the epic (`item_output_add` with kind `plan` and the path), exported as before.

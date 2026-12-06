@@ -50,9 +50,6 @@ pub use headwork_core::backlog::DEFAULT_CHILD_KIND;
 /// The done note of a re-plan explorer's own child when it finishes the epic.
 pub const OWN_CHILD_NOTE: &str = "finished the epic";
 
-/// The refusal of an analysis or a re-plan when no `[hooks] brief_writable` root can hold the plan file.
-pub const NO_PLAN_PATH: &str = "epic-no-plan-path";
-
 /// The epic `task` explores: the item recorded on it at spawn, when it is an explorer (kind `explore`, not a part). The
 /// item of an analyzer may be a plain item; [`explored_epic`] also checks that it is an epic.
 #[must_use]
@@ -71,6 +68,16 @@ pub fn explored_epic(store: &Store, task: &Task) -> Result<Option<i64>> {
         return Ok(None);
     };
     Ok((store.backlog_item(id)?.kind == ItemKind::Epic).then_some(id))
+}
+
+/// The folders of the headwork home an explorer or analyzer may write its notes to when no `[hooks] brief_writable` root
+/// holds them: the epics' plans, the items' analyses and the explorers' reports.
+#[must_use]
+pub fn home_notes_dirs(home: &crate::home::Home) -> Vec<std::path::PathBuf> {
+    [PLAN_DIR, IDEAS_DIR, super::outputs::REPORTS_DIR]
+        .iter()
+        .map(|dir| home.root().join(dir))
+        .collect()
 }
 
 /// How many slugs and brief file names a spawn tries before it gives up: `<base>`, then `-2` up to this.
@@ -108,35 +115,21 @@ pub fn notes_file(env: &Env<'_>, dir: &str, item: &BacklogItem) -> NotesFile {
     }
 }
 
-/// A file for `item` under `dir` below the first `[hooks] brief_writable` root: `<root>/<dir>/<id>-<slug>.md`.
-fn writable_file(env: &Env<'_>, dir: &str, item: &BacklogItem) -> Result<String> {
-    if env.config.hooks.brief_writable.is_empty() {
-        return Err(anyhow!(
-            "{NO_PLAN_PATH}: an epic's explorer writes its plan under the first `[hooks] brief_writable` folder, and \
-             none is set; set it, then try again"
-        ));
-    }
-    Ok(notes_file(env, dir, item).path)
-}
-
-/// The plan notes file of an epic: `<first [hooks] brief_writable root>/epics/<id>-<slug>.md`.
-///
-/// # Errors
-///
-/// Refuses with [`NO_PLAN_PATH`] when `[hooks] brief_writable` is empty.
-pub fn plan_path(env: &Env<'_>, epic: &BacklogItem) -> Result<String> {
-    writable_file(env, PLAN_DIR, epic)
+/// The plan notes file of an epic: `<first [hooks] brief_writable root>/epics/<id>-<slug>.md`, else
+/// `<home>/epics/<id>-<slug>.md`.
+#[must_use]
+pub fn plan_path(env: &Env<'_>, epic: &BacklogItem) -> String {
+    notes_file(env, PLAN_DIR, epic).path
 }
 
 /// The plan file of an epic as its explorers write it.
 ///
 /// Its analysis file under `ideas/` ([`analysis_file`]), or the legacy `epics/` file ([`plan_path`]) when that one exists,
-/// for an epic P4's spin-up planned. No legacy file lies anywhere without a `[hooks] brief_writable` root.
+/// for an epic P4's spin-up planned.
 #[must_use]
 pub fn epic_plan_file(env: &Env<'_>, epic: &BacklogItem) -> String {
-    if let Ok(legacy) = plan_path(env, epic)
-        && std::path::Path::new(&legacy).is_file()
-    {
+    let legacy = plan_path(env, epic);
+    if std::path::Path::new(&legacy).is_file() {
         return legacy;
     }
     analysis_file(env, epic).path
