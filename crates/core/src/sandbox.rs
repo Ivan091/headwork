@@ -8,10 +8,12 @@
 /// The folder under a checkout's `target/` that holds its sandbox homes.
 pub const SANDBOX_DIR: &str = "headwork-dev";
 
-/// Whether `path` names a sandbox home: written out in full, with `/` or `\` between segments, no `.` or `..` segment
-/// and no shell expansion (`$`, `` ` ``, `~`, `%`, `*`, `?`), and somewhere in it the segments `target`,
-/// [`SANDBOX_DIR`] and one more, which is the home itself (`.../target/headwork-dev/demo`). A trailing separator is
-/// allowed; deeper folders below the home are not, so the home's own files are never taken for another home.
+/// Whether `path` names a sandbox home.
+///
+/// It is written out in full, with `/` or `\` between segments, no `.` or `..` segment and no shell expansion (`$`,
+/// `` ` ``, `~`, `%`, `*`, `?`), and somewhere in it the segments `target`, [`SANDBOX_DIR`] and one more, which is the
+/// home itself (`.../target/headwork-dev/demo`). A trailing separator is allowed; deeper folders below the home are not,
+/// so the home's own files are never taken for another home.
 #[must_use]
 pub fn is_sandbox_home(path: &str) -> bool {
     if path.is_empty() || path.contains(['$', '`', '~', '%', '*', '?', '\n', '\r', '\0']) {
@@ -19,10 +21,13 @@ pub fn is_sandbox_home(path: &str) -> bool {
     }
     let segments: Vec<&str> = path.split(['/', '\\']).collect();
     let trimmed = match segments.split_last() {
-        Some((last, rest)) if last.is_empty() => rest,
+        Some((&"", rest)) => rest,
         _ => segments.as_slice(),
     };
-    if trimmed.iter().any(|segment| *segment == "." || *segment == "..") {
+    if trimmed
+        .iter()
+        .any(|segment| *segment == "." || *segment == "..")
+    {
         return false;
     }
     match trimmed {
@@ -40,8 +45,14 @@ mod tests {
     #[test]
     fn sandbox_paths() {
         let table = [
-            ("/Users/me/Work/.worktrees/headwork/x/target/headwork-dev/demo", true),
-            ("/Users/me/Work/.worktrees/headwork/x/target/headwork-dev/demo/", true),
+            (
+                "/Users/me/Work/.worktrees/headwork/x/target/headwork-dev/demo",
+                true,
+            ),
+            (
+                "/Users/me/Work/.worktrees/headwork/x/target/headwork-dev/demo/",
+                true,
+            ),
             ("target/headwork-dev/demo", true),
             ("S:\\Code\\headwork\\target\\headwork-dev\\demo", true),
             ("C:/Code/headwork/target/headwork-dev/demo", true),
