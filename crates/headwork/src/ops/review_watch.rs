@@ -406,8 +406,9 @@ fn end_part(store: &mut Store, env: &Env<'_>, lead: &Task, part: &Task) {
         now.state,
         TaskState::Working | TaskState::NeedsUser | TaskState::Interrupted | TaskState::InReview
     ) && store.drop_task(part.id, env.actor).is_ok()
+        && let Ok(parent) = super::review::reviewer_parent(lead)
     {
-        close::close_dropped_part(store, env, lead.id, part.id).ok();
+        close::close_dropped_part(store, env, parent, part.id).ok();
     }
 }
 

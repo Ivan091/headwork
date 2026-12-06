@@ -67,6 +67,18 @@ impl<P: Copy> TaskShape<P> {
     pub const fn is_part(self) -> bool {
         matches!(self, Self::Part { .. })
     }
+
+    /// The lead a reviewer of this task (`own` its id) runs under as a part: a lead hosts its own reviewer, and a part's
+    /// reviewer is a sibling under the part's lead, since parts start no parts. `None` for a plain task, which is never
+    /// reviewed.
+    #[must_use]
+    pub const fn review_host(self, own: P) -> Option<P> {
+        match self {
+            Self::Lead => Some(own),
+            Self::Part { parent } => Some(parent),
+            Self::Plain => None,
+        }
+    }
 }
 
 /// Whether a part still keeps its lead from closing: every state but `closed`. A dropped or failed part still holds

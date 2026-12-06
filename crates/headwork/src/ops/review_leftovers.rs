@@ -83,7 +83,7 @@ impl UnstartedAction {
         match &self.outcome {
             Unstarted::Started { part } => format!(
                 "headwork: review {} waited {UNSTARTED_AFTER_MIN} min without starting while you are in review, so \
-                 headwork started it as your part `{part}` on your committed HEAD. Wait for its findings.",
+                 headwork started it as the part `{part}` on your committed HEAD. Wait for its findings.",
                 self.review.id
             ),
             Unstarted::Cancelled { why } => format!(
@@ -146,13 +146,16 @@ fn close_part(store: &mut Store, env: &Env<'_>, review: ReviewRow) -> Result<Opt
     };
     let part = store.task(part_id)?;
     let lead = store.task(review.task_id)?;
-    if part.shape.parent() != Some(lead.id) || !closes_finished_part(part.state) {
+    let Some(parent) = lead.shape.review_host(lead.id) else {
+        return Ok(None);
+    };
+    if part.shape.parent() != Some(parent) || !closes_finished_part(part.state) {
         return Ok(None);
     }
     if part.state != TaskState::Dropped {
         store.drop_task(part.id, env.actor)?;
     }
-    close::close_dropped_part(store, env, lead.id, part.id)?;
+    close::close_dropped_part(store, env, parent, part.id)?;
     Ok(Some(ClosedPart { review, lead, part }))
 }
 

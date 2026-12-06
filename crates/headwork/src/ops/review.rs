@@ -30,7 +30,7 @@ const BASE_CANDIDATES: &[&str] = &[
 
 /// What the implementing lead does once its review runs; `review_start` returns it, since the lead's rules have no room
 /// left under the hook's context limit.
-pub const LEAD_NEXT: &str = "The reviewer lead runs now as your part `review`; you may stop and wait for its findings. \
+pub const LEAD_NEXT: &str = "The reviewer lead runs now as the part `review`; you may stop and wait for its findings. \
      Fix or dispute every finding it sends: a dispute gives its reason (at level 2 and 3, evidence: a test, a code \
      reference, a doc line). Commit the fixes, then record every answer with `review_resolve` (each finding by its \
      number, `fixed` with the commit or `disputed` with the reason) and tell the reviewer lead with `SendMessage`; never \
@@ -237,9 +237,30 @@ pub(super) fn spawn_reviewer(
         allow_ask: &[],
         epic: None,
     };
-    let result = spawn_shaped(store, env, &request, TaskShape::Part { parent: lead.id });
+    let parent = reviewer_parent(lead)?;
+    let result = spawn_shaped(store, env, &request, TaskShape::Part { parent });
     std::fs::remove_file(&file).ok();
     result
+}
+
+/// Whether `task` can be reviewed: a lead, or a part that is no reviewer, since nothing reviews a review.
+#[must_use]
+pub fn reviewable(task: &Task) -> bool {
+    task.shape.review_host(task.id).is_some() && task.kind != REVIEW_KIND
+}
+
+/// The lead the reviewer of `reviewed` runs under: `reviewed` itself when it is a lead, its own lead when it is a part.
+///
+/// # Errors
+///
+/// Fails for a plain task, which is never reviewed.
+pub(super) fn reviewer_parent(reviewed: &Task) -> Result<headwork_store::TaskId> {
+    reviewed.shape.review_host(reviewed.id).with_context(|| {
+        format!(
+            "{} is neither a lead nor a part, so no reviewer can run under it",
+            reviewed.name
+        )
+    })
 }
 
 /// The reviewer lead's brief: the review, the level's rules, the target, and the nodes at the level; `review_next`

@@ -7,7 +7,8 @@ pure table that supplies every flag a plan or a spawn leaves out.
   close and merge. `ops::flags::table_facts` reads the facts from the config: the kind's configured model, the project's
   allowed models, main-only kinds, `done_check` kinds, merge policy, `strict_guarded` and the allowed asks.
 - Rows: review is the plan's, else 1, and none for `explore`, `silent`, `review` and main-only kinds, and none where no
-  review can start (`[leads]` or `[reviews]` disabled, or a part, whose planned review is never requested). Model is the
+  review can start (`[leads]` or `[reviews]` disabled; a part was excluded too until 2026-12-06, see
+  `2026-12-06-parts-planned-review.md`). Model is the
   kind's configured one, else Opus for `explore` and level 3, else `[models] default`; Haiku only when configured. A
   pick the project does not allow falls back to the default model, else the project's first allowed model. Effort is high at level 3, else none, so the session's own settings apply (medium unless the user's
   Claude settings say otherwise). We chose this over always passing `medium`: an explicit medium would override the

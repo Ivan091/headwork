@@ -50,7 +50,11 @@ const ORCHESTRATOR: &[Role] = &[Role::Orchestrator];
 const WORKER: &[Role] = &[Role::Worker];
 
 /// The worker tools only a lead's session sees and may call.
-const LEAD_TOOLS: &[&str] = &["part_spawn", "part_drop", "review_start", "review_resolve"];
+const LEAD_TOOLS: &[&str] = &["part_spawn", "part_drop"];
+
+/// The worker tools of a task under review, which a lead's and a part's session see and may call; a reviewer part
+/// does not, since nothing reviews a review.
+const REVIEWED_TOOLS: &[&str] = &["review_start", "review_resolve"];
 
 /// The `merge` parameter of `spawn` and `part_spawn`.
 const SPAWN_MERGE_HELP: &str = concat!(
@@ -1114,15 +1118,15 @@ const TOOLS: &[ToolDef] = &[
     },
     ToolDef {
         name: "review_start",
-        description: "A lead's tool: start the review the user asked for with `review <level>` in your tab. It pins \
-                      your HEAD (commit everything first), makes a read-only worktree for it and starts the reviewer \
-                      lead as your part `review`. Refused when the user asked for none.",
+        description: "A lead's or part's tool: start the review the user asked for with `review <level>` in your tab. \
+                      It pins your HEAD (commit everything first), makes a read-only worktree for it and starts the \
+                      reviewer lead as a part `review` (a part's beside it). Refused when the user asked for none.",
         roles: WORKER,
         schema: || object(json!({}), &[]),
     },
     ToolDef {
         name: "review_resolve",
-        description: "A lead's tool: answer every finding the reviewer lead sent you, after committing the fixes. Each \
+        description: "A lead's or part's tool: answer every finding the reviewer lead sent you, after committing the fixes. Each \
                       item is the finding's number, `fixed` (note: the commit) or `disputed` (note: the reason; at \
                       level 2 and 3 with evidence; cite the brief or a user decision as `file:line` in the note). A finding \
                       the reviewer kept is fixed, never disputed again. It pins your new HEAD for the re-check.",
@@ -1456,6 +1460,7 @@ impl<'a> Server<'a> {
             return Vec::new();
         };
         let lead = self.is_lead();
+        let under_review = self.is_reviewed();
         let reviewer = self.is_reviewer();
         let sees_backlog = role == Role::Orchestrator || self.is_explorer();
         let plans = self.epic_explorer().ok().flatten().is_some();
@@ -1464,6 +1469,7 @@ impl<'a> Server<'a> {
             .iter()
             .filter(|tool| tool.roles.contains(&role))
             .filter(|tool| lead || !LEAD_TOOLS.contains(&tool.name))
+            .filter(|tool| under_review || !REVIEWED_TOOLS.contains(&tool.name))
             .filter(|tool| reviewer || !REVIEWER_TOOLS.contains(&tool.name))
             .filter(|tool| sees_backlog || !EXPLORER_TOOLS.contains(&tool.name))
             .filter(|tool| plans || !EPIC_TOOLS.contains(&tool.name))
@@ -1513,6 +1519,11 @@ impl<'a> Server<'a> {
         }
         if LEAD_TOOLS.contains(&name) && !self.is_lead() {
             bail!("`{name}` is a lead's tool; your task is not a lead");
+        }
+        if REVIEWED_TOOLS.contains(&name) && !self.is_reviewed() {
+            bail!(
+                "`{name}` is a tool of a lead or a part under review; your task is neither, or is a review"
+            );
         }
         if REVIEWER_TOOLS.contains(&name) && !self.is_reviewer() {
             bail!("`{name}` is a reviewer lead's tool; your task is not a review");
@@ -1874,6 +1885,16 @@ impl<'a> Server<'a> {
             Some((session, Role::Worker)) => self
                 .own_task(session)
                 .is_ok_and(|task| super::explore::is_explorer(&task)),
+            Some(_) | None => false,
+        }
+    }
+
+    /// Whether the calling session is a worker whose task can be reviewed: a lead, or a part that is no reviewer.
+    fn is_reviewed(&self) -> bool {
+        match self.identity.managed() {
+            Some((session, Role::Worker)) => self
+                .own_task(session)
+                .is_ok_and(|task| super::review::reviewable(&task)),
             Some(_) | None => false,
         }
     }
@@ -2666,14 +2687,7 @@ impl<'a> Server<'a> {
             .project(&project)
             .is_some_and(|config| config.is_main_only(&kind));
         let carries_go = brief_carries_go(args, &brief, self.env.config)?;
-        let flags = spawn_flags(
-            args,
-            &kind,
-            SpawnOf::Task,
-            &project,
-            carries_go,
-            self.env.config,
-        )?;
+        let flags = spawn_flags(args, &kind, &project, carries_go, self.env.config)?;
         let model: Option<Model> = args
             .get("model")
             .and_then(Value::as_str)
@@ -2794,7 +2808,7 @@ impl<'a> Server<'a> {
             );
         }
         let (kind, in_main, model) = part_kind(lead, carries_go, model, &self.env.config.models);
-        let flags = spawn_flags(args, &kind, SpawnOf::Part, &project, carries_go, config)?;
+        let flags = spawn_flags(args, &kind, &project, carries_go, config)?;
         let incoming = self.env.home.root().join("incoming");
         std::fs::create_dir_all(&incoming).context("creating the incoming briefs folder")?;
         let file = incoming.join(format!("{project}-{slug}.md"));
@@ -3067,7 +3081,7 @@ impl<'a> Server<'a> {
             )?;
             match self.auto_start(&fresh, &outcome) {
                 Some(Ok(started)) => Some(format!(
-                    "headwork: the planned review started as your part `{}` on the committed HEAD. Keep working (CI fixes are \
+                    "headwork: the planned review started as the part `{}` on the committed HEAD. Keep working (CI fixes are \
                      fine) and wait for its findings. {}",
                     started.part, started.next
                 )),
@@ -3159,7 +3173,7 @@ impl<'a> Server<'a> {
         match outcome {
             super::flags::PlannedOutcome::Requested { review, level, .. } => match started {
                 Some(Ok(started)) => bail!(
-                    "review-planned: a level-{level} review (review {review}) was planned for this task and started as your \
+                    "review-planned: a level-{level} review (review {review}) was planned for this task and started as the \
                      part `{}` on the committed HEAD; `done` waits for it. {}",
                     started.part,
                     started.next
@@ -3262,17 +3276,9 @@ fn brief_carries_go(args: &Value, brief: &str, config: &headwork_core::Config) -
         || !user_go::named_user_only(brief, &config.all_user_only()).is_empty())
 }
 
-/// What a spawn tool starts: a task of its own (`spawn`) or a part of the calling lead (`part_spawn`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum SpawnOf {
-    Task,
-    Part,
-}
-
 fn spawn_flags(
     args: &Value,
     kind: &str,
-    of: SpawnOf,
     project: &ProjectName,
     carries_go: bool,
     config: &headwork_core::Config,
@@ -3292,13 +3298,13 @@ fn spawn_flags(
                 .ok_or_else(|| anyhow!("`review` must be 0, 1, 2 or 3"))?,
         ),
     };
-    super::flags::resolve(kind, close, review, merge, {
-        let facts = super::flags::merge_facts(config, project, kind, carries_go);
-        super::flags::MergeFacts {
-            reviews_run: facts.reviews_run && of == SpawnOf::Task,
-            ..facts
-        }
-    })
+    super::flags::resolve(
+        kind,
+        close,
+        review,
+        merge,
+        super::flags::merge_facts(config, project, kind, carries_go),
+    )
 }
 
 /// A list of strings under `key`; empty when absent.

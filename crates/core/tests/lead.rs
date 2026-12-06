@@ -39,6 +39,18 @@ fn a_shape_gives_back_its_columns() {
     assert!(part.is_part() && !part.is_lead(), "a part is no lead");
 }
 
+#[test]
+fn a_reviewer_runs_under_the_lead_itself_or_beside_a_part_under_its_lead() {
+    let table: [(TaskShape<u8>, Option<u8>); 3] = [
+        (TaskShape::Lead, Some(5)),
+        (TaskShape::Part { parent: 3 }, Some(3)),
+        (TaskShape::Plain, None),
+    ];
+    for (shape, want) in table {
+        assert_eq!(shape.review_host(5), want, "{shape:?}");
+    }
+}
+
 fn key(id: u32, rank: Option<i64>, at: &str) -> QueueKey<u32> {
     QueueKey {
         rank,
