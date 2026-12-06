@@ -8,6 +8,8 @@ use std::fmt::Write as _;
 use std::path::Path;
 use std::time::{Duration, Instant, SystemTime};
 
+use crate::home::Home;
+
 use anyhow::{Context, Result, bail};
 use headwork_adapters::host::{Key, SurfaceId};
 use headwork_core::config::ParkPolicy;
@@ -221,14 +223,14 @@ pub fn park(store: &mut Store, env: &Env<'_>, opts: ParkOptions) -> Result<ParkR
                 && store
                     .session_park_recap(record.id, target.task.id)?
                     .is_none()
-                && target_alive(target)
+                && target_alive(env.home, target)
             {
                 waiting = true;
             }
         }
         if let Some(orchestrator) = &orchestrator
             && orchestrator.expects_recap
-            && session_alive(&orchestrator.session)
+            && session_alive(env.home, &orchestrator.session)
             && store
                 .orchestrator_park_recap(record.id, &orchestrator.session.id)?
                 .is_none()
@@ -277,24 +279,27 @@ fn exit_sessions(store: &Store, env: &Env<'_>, targets: &[Target]) -> Result<()>
             target
                 .session
                 .as_ref()
-                .and_then(|session| ExitTarget::of_session(Some(target.task.id), session))
+                .and_then(|session| ExitTarget::of_session(env.home, Some(target.task.id), session))
         })
         .collect();
     super::exit::ask(store, env, ExitMode::Outside, &asked)?;
     Ok(())
 }
 
-fn target_alive(target: &Target) -> bool {
-    target.session.as_ref().is_some_and(session_alive)
+fn target_alive(home: &Home, target: &Target) -> bool {
+    target
+        .session
+        .as_ref()
+        .is_some_and(|session| session_alive(home, session))
 }
 
 /// Whether a session has not ended and its `claude` (or launcher) still runs.
-pub(super) fn session_alive(session: &SessionRow) -> bool {
+pub(super) fn session_alive(home: &Home, session: &SessionRow) -> bool {
     matches!(session.state, SessionState::Live | SessionState::Starting)
         && session
             .claude()
             .or_else(|| session.launcher())
-            .is_some_and(|process| super::session_procs::runs(&process))
+            .is_some_and(|process| super::session_procs::runs(home, &process))
 }
 
 fn begin_sessions(store: &mut Store, env: &Env<'_>) -> Result<Vec<Target>> {
@@ -337,7 +342,7 @@ fn begin_sessions(store: &mut Store, env: &Env<'_>) -> Result<Vec<Target>> {
                 asked,
                 expects_recap: !blocked,
             };
-            target.expects_recap &= target_alive(&target);
+            target.expects_recap &= target_alive(env.home, &target);
             targets.push(target);
         }
     }
@@ -541,9 +546,11 @@ fn stop_session(
     let mut problem =
         (!close_pane(env, shape, session)?).then(|| "the pane is still open".to_owned());
     let records = session.processes();
-    super::session_procs::end(&records)?.log(store, env.actor, Some(id), &session.id)?;
+    super::session_procs::end(env.home, &records)?.log(store, env.actor, Some(id), &session.id)?;
     let gone = wait_until(Duration::from_secs(10), || {
-        !records.iter().any(super::session_procs::runs)
+        !records
+            .iter()
+            .any(|record| super::session_procs::runs(env.home, record))
     });
     if !gone {
         problem = Some("processes of the session are still alive".to_owned());
@@ -569,7 +576,10 @@ fn begin_orchestrator(
     env: &Env<'_>,
     park: i64,
 ) -> Result<Option<OrchestratorTarget>> {
-    let Some(session) = store.live_orchestrator_session()?.filter(session_alive) else {
+    let Some(session) = store
+        .live_orchestrator_session()?
+        .filter(|session| session_alive(env.home, session))
+    else {
         return begin_unmanaged_orchestrator(store, env, park);
     };
     store.set_park_orchestrator(park, &session.id, env.actor)?;
@@ -657,7 +667,7 @@ pub(super) fn unmanaged_orchestrator(
             continue;
         };
         if let Some(session) = store.orchestrator_session(&id)?
-            && !session_alive(&session)
+            && !session_alive(env.home, &session)
         {
             return Ok(Some((session, state.surface)));
         }
@@ -869,7 +879,7 @@ pub fn close_orchestrator(store: &mut Store, env: &Env<'_>, id: &str) -> Result<
     let Some((session, _)) = store.session(id)? else {
         return Ok(OrchestratorEnd::Gone);
     };
-    let managed = session_alive(&session);
+    let managed = session_alive(env.home, &session);
     let surface = if managed {
         orchestrator_surface(env, &session)
     } else {
@@ -882,7 +892,9 @@ pub fn close_orchestrator(store: &mut Store, env: &Env<'_>, id: &str) -> Result<
     let records = session.processes();
     let gone = || {
         if managed {
-            !records.iter().any(super::session_procs::runs)
+            !records
+                .iter()
+                .any(|record| super::session_procs::runs(env.home, record))
         } else {
             unmanaged_surface(env, id).is_none()
         }
@@ -904,7 +916,7 @@ pub fn close_orchestrator(store: &mut Store, env: &Env<'_>, id: &str) -> Result<
     };
     let mut problem = None;
     if !left && managed {
-        super::session_procs::end(&records)?.log(store, env.actor, None, id)?;
+        super::session_procs::end(env.home, &records)?.log(store, env.actor, None, id)?;
         if !wait_until(Duration::from_secs(10), &gone) {
             problem = Some("processes of the orchestrator are still alive".to_owned());
         }

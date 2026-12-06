@@ -1954,7 +1954,7 @@ fn stop(store: &Store, call: &Call<'_>) -> Result<HookReply> {
         Some(task) => store
             .live_wait_records(task.id)?
             .into_iter()
-            .filter(|wait| super::session_procs::runs(&wait.pid))
+            .filter(|wait| super::session_procs::runs(call.env.home, &wait.pid))
             .collect(),
         None => Vec::new(),
     };

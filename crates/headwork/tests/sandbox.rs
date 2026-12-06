@@ -156,9 +156,10 @@ fn commands_that_act_outside_the_store_are_refused_over_a_sandbox_home() {
     let brief = checkout.dir.path().join("brief.md");
     std::fs::write(&brief, "a brief\n").unwrap();
     let brief = brief.display().to_string();
-    let table: [&[&str]; 7] = [
+    let table: [&[&str]; 8] = [
         &["spawn", "demo-app", "new-thing", &brief],
-        &["tick"],
+        &["tick", "--install"],
+        &["tick", "--uninstall"],
         &["mcp"],
         &["install", "--dir", "bin"],
         &["close", "demo-app-search"],
@@ -183,6 +184,84 @@ fn commands_that_act_outside_the_store_are_refused_over_a_sandbox_home() {
     assert!(
         !checkout.dir.path().join("bin").exists(),
         "the refused install wrote nothing"
+    );
+}
+
+fn files_outside(root: &Path, home: &Path) -> Vec<PathBuf> {
+    let home = std::fs::canonicalize(home).unwrap();
+    let mut found = Vec::new();
+    let mut pending = vec![root.to_path_buf()];
+    while let Some(folder) = pending.pop() {
+        for entry in std::fs::read_dir(&folder).unwrap() {
+            let path = entry.unwrap().path();
+            if path.starts_with(&home) || path.ends_with(".git") {
+                continue;
+            }
+            if path.is_dir() {
+                pending.push(path);
+            } else {
+                found.push(path);
+            }
+        }
+    }
+    found.sort();
+    found
+}
+
+#[test]
+fn tick_over_a_sandbox_home_runs_reports_and_writes_nothing_outside_the_home() {
+    let checkout = Checkout::new();
+    let home = checkout.init(&["demo"]);
+    let before = files_outside(&checkout.root(), &home);
+    let output = checkout.run(Some(&home), &["tick", "--json"]);
+    assert!(output.status.success(), "tick: {}", stderr(&output));
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert!(report["lines"].is_array(), "a report: {report}");
+    assert_eq!(report["host_up"], true, "the fake host answers");
+    assert!(
+        report["usage"].is_null(),
+        "no transcript was read: {report}"
+    );
+    assert_eq!(
+        files_outside(&checkout.root(), &home),
+        before,
+        "nothing was written outside the home"
+    );
+    assert!(
+        !checkout.dir.path().join("outside.claude.json").exists()
+            && !checkout.dir.path().join("outside-claude").exists(),
+        "Claude's own files stayed out of reach"
+    );
+}
+
+#[test]
+fn tick_over_a_sandbox_home_marks_a_session_with_the_test_process_pid_lost_and_signals_nothing() {
+    let checkout = Checkout::new();
+    let home = checkout.init(&["demo"]);
+    let own = std::process::id();
+    {
+        let mut store = headwork_store::Store::open(&home.join("state.db")).unwrap();
+        store
+            .session_launched("demo-lead", own, own, "job")
+            .unwrap();
+    }
+    let output = checkout.run(Some(&home), &["tick", "--json"]);
+    assert!(output.status.success(), "tick: {}", stderr(&output));
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let lost = report["lines"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|line| line["rule"] == "pane-lost")
+        .unwrap();
+    assert_eq!(lost["task"], "demo-app-search", "{lost}");
+    assert!(
+        lost["detail"].as_str().unwrap().contains("launcher"),
+        "lost because its launcher is gone: {lost}"
+    );
+    assert!(
+        headwork_adapters::proc::is_alive(own).unwrap(),
+        "the test process was not signalled"
     );
 }
 

@@ -5,6 +5,8 @@
 //! before it prints, so a task whose session ended never shows as running even when no tick is scheduled.
 
 use anyhow::Result;
+
+use crate::home::Home;
 use headwork_core::{MachineMode, RecapKind, SessionState, TaskState, Trigger};
 use headwork_store::{SessionRow, Store, StoreError, TaskId};
 use serde::Serialize;
@@ -46,12 +48,12 @@ impl LostCause {
 /// What can be told about a session without asking the terminal host: its recorded state and its processes. A
 /// launcher whose pid another program now holds counts as gone.
 #[must_use]
-pub fn local_cause(session: &SessionRow) -> Option<LostCause> {
+pub fn local_cause(home: &Home, session: &SessionRow) -> Option<LostCause> {
     if matches!(session.state, SessionState::Ended | SessionState::Gone) {
         return Some(LostCause::SessionEnded);
     }
     if let Some(process) = session.launcher().or_else(|| session.claude())
-        && !super::session_procs::runs(&process)
+        && !super::session_procs::runs(home, &process)
     {
         return Some(LostCause::Launcher);
     }
@@ -107,7 +109,7 @@ pub fn reconcile(store: &mut Store, env: &Env<'_>) -> Result<Vec<Lost>> {
             let Some(session) = store.session_of(id)? else {
                 continue;
             };
-            let Some(cause) = local_cause(&session) else {
+            let Some(cause) = local_cause(env.home, &session) else {
                 continue;
             };
             if mark(store, env, id, &session, cause)? {
