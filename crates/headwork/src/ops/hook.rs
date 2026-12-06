@@ -1393,11 +1393,13 @@ fn ask_decision(store: &Store, call: &Call<'_>, tool_input: &Value) -> Result<De
     };
     let review_file = match project {
         Some(project) if project.review.send_file => {
-            if store.used_tool_within(
-                &call.session.id,
-                "SendUserFile",
-                config.hooks.file_window_secs,
-            )? {
+            let window = config.hooks.file_window_secs;
+            let sent = store.used_tool_within(&call.session.id, "SendUserFile", window)?;
+            let stored = match call.session.task_id {
+                Some(task) => store.path_output_within(task, window)?,
+                None => false,
+            };
+            if sent || stored {
                 Precondition::Met
             } else {
                 Precondition::Missing

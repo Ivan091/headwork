@@ -241,6 +241,26 @@ impl Store {
         outputs_of(&self.conn, item_id)
     }
 
+    /// Whether the task stored an output with a file path within the last `seconds`: the file a session without
+    /// `SendUserFile` shows the user.
+    ///
+    /// # Errors
+    ///
+    /// Returns a read error.
+    pub fn path_output_within(
+        &self,
+        task: crate::TaskId,
+        seconds: u32,
+    ) -> Result<bool, StoreError> {
+        let since = format!("-{seconds} seconds");
+        Ok(self.conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM item_outputs WHERE task_id = ?1 AND path IS NOT NULL
+                 AND created_at >= strftime('%Y-%m-%dT%H:%M:%fZ', 'now', ?2))",
+            params![task.0, since],
+            |row| row.get(0),
+        )?)
+    }
+
     /// One output by id.
     ///
     /// # Errors

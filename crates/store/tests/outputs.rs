@@ -486,3 +486,42 @@ fn a_file_output_is_found_only_under_its_own_item_and_a_stored_row_is_never_mark
         "an output with no path has no file"
     );
 }
+
+#[test]
+fn a_task_path_output_counts_as_a_shown_file_for_a_while() {
+    let (mut store, config) = store();
+    let id = plain(&mut store, "Item");
+    let worker = task(&mut store, &config, "shown");
+    let other = task(&mut store, &config, "other");
+    assert!(
+        !store.path_output_within(worker.id, 600).unwrap(),
+        "nothing stored yet"
+    );
+    add(
+        &mut store,
+        &NewOutput {
+            task_id: Some(worker.id.0),
+            ..output(id, OutputKind::Note, "No path", "body")
+        },
+    );
+    assert!(
+        !store.path_output_within(worker.id, 600).unwrap(),
+        "an output without a path is not a file"
+    );
+    add(
+        &mut store,
+        &NewOutput {
+            task_id: Some(worker.id.0),
+            path: Some("/tmp/shot.png"),
+            ..output(id, OutputKind::Preview, "Shot", "")
+        },
+    );
+    assert!(
+        store.path_output_within(worker.id, 600).unwrap(),
+        "a path output counts"
+    );
+    assert!(
+        !store.path_output_within(other.id, 600).unwrap(),
+        "another task's does not"
+    );
+}
