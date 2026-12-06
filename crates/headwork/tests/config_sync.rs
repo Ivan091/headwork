@@ -272,9 +272,13 @@ fn sync_writes_the_config_its_previous_copy_and_the_origins() {
         origin["origins"]["project.me-sim.deliver"], "shared",
         "{origin}"
     );
-    assert_eq!(
-        origin["origins"]["machine.notify_ntfy"], "local",
-        "{origin}"
+    assert!(
+        origin["origins"].get("machine.notify_ntfy").is_none(),
+        "a retired key leaves no origin: {origin}"
+    );
+    assert!(
+        !after.contains("notify_ntfy"),
+        "a retired key is not generated: {after}"
     );
     assert_eq!(origin["commit"].as_str().unwrap().len(), 40, "{origin}");
     assert_eq!(
@@ -389,7 +393,10 @@ fn show_origin_lists_each_key_with_its_layer() {
     };
     assert_eq!(line("project.me-sim.deliver")[1], "shared", "{text}");
     assert_eq!(line("machine.backup_dir")[1], "machine", "{text}");
-    assert_eq!(line("machine.notify_ntfy")[1], "local", "{text}");
+    assert!(
+        !text.contains("machine.notify_ntfy"),
+        "a retired key is not shown: {text}"
+    );
     assert_eq!(
         line("project.me-sim.deliver")[2],
         "\"scripts/ship.sh\"",
