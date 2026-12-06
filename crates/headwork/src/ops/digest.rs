@@ -44,6 +44,7 @@ pub fn digest(store: &Store, config: &Config) -> Result<Digest> {
         closed: store.digest_closed()?,
         refined: store.digest_refined()?,
         refine_due_days: refine_due.then_some(config.backlog.refine_days),
+        unread: store.digest_unread()?,
         finding_hours: config.digest.finding_hours,
     }))
 }

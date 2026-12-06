@@ -188,6 +188,19 @@ Set the title of every live worker pane (or one task's) from its model and effor
 
 - `<name>`: A task, as `<project>-<slug>` or `<project>/<slug>`; every live task when absent
 
+### `headwork read`
+
+Mark the results of a finished item read (an epic's children with it), or every unread result with `--all`
+
+- `<id>`: The item's id; with `--all` none
+- `--all`: Mark every unread result read
+
+### `headwork unread`
+
+Mark the results of a finished item unread again
+
+- `<id>`: The item's id
+
 ### `headwork digest`
 
 Show what waits on the user: asks, backlog items due, migration notes, pull requests, standing findings
@@ -308,6 +321,7 @@ The backlog list kept in the store and exported to `backlog.md` (`docs/backlog.m
 - `--owner` (user|agent): Only items for this owner: `user` or `agent`
 - `--status` (open|backlog|in_progress|blocked|done|cancelled|all): `open` (the default: `backlog`, `in_progress` and `blocked`), `backlog`, `in_progress`, `blocked`, `done`, `cancelled` or `all`
 - `--epic`: Only the children of this epic (its id)
+- `--unread`: Only the done items whose result waits unread, whatever `--status` says
 - `--night`: Only the items on the night list
 - `--json`: Print JSON instead of text
 
@@ -319,6 +333,7 @@ List items, open ones by default
 - `--owner` (user|agent): Only items for this owner: `user` or `agent`
 - `--status` (open|backlog|in_progress|blocked|done|cancelled|all): `open` (the default: `backlog`, `in_progress` and `blocked`), `backlog`, `in_progress`, `blocked`, `done`, `cancelled` or `all`
 - `--epic`: Only the children of this epic (its id)
+- `--unread`: Only the done items whose result waits unread, whatever `--status` says
 - `--night`: Only the items on the night list
 - `--json`: Print JSON instead of text
 

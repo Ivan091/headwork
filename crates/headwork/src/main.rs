@@ -252,6 +252,24 @@ enum Command {
         /// A task, as `<project>-<slug>` or `<project>/<slug>`; every live task when absent.
         name: Option<String>,
     },
+    /// Mark the results of a finished item read (an epic's children with it), or every unread result with `--all`.
+    Read {
+        /// The item's id; with `--all` none.
+        #[arg(
+            value_name = "ID",
+            required_unless_present = "all",
+            conflicts_with = "all"
+        )]
+        id: Option<i64>,
+        /// Mark every unread result read.
+        #[arg(long)]
+        all: bool,
+    },
+    /// Mark the results of a finished item unread again.
+    Unread {
+        /// The item's id.
+        id: i64,
+    },
     /// Show what waits on the user: asks, backlog items due, migration notes, pull requests, standing findings.
     Digest {
         /// Print the digest as JSON.
@@ -776,6 +794,9 @@ struct BacklogListArgs {
     /// Only the children of this epic (its id).
     #[arg(long, value_name = "ID")]
     epic: Option<i64>,
+    /// Only the done items whose result waits unread, whatever `--status` says.
+    #[arg(long)]
+    unread: bool,
     /// Only the items on the night list.
     #[arg(long)]
     night: bool,
@@ -1713,6 +1734,8 @@ fn run(cli: Cli, out: &mut impl Write) -> Result<ExitCode> {
         | Command::Jobs { .. }
         | Command::Job { .. }
         | Command::Retitle { .. }
+        | Command::Read { .. }
+        | Command::Unread { .. }
         | Command::Recap { .. }
         | Command::Review { .. }
         | Command::Digest { .. }
@@ -1787,6 +1810,27 @@ fn run(cli: Cli, out: &mut impl Write) -> Result<ExitCode> {
         Command::Recap { name } => recap_command(&store, ctx.config, &name, out),
         Command::Digest { json } => digest_command(&store, &ctx, json, out),
         Command::Night { mode, json } => night_command(&store, &ctx, mode.as_deref(), json, out),
+        Command::Read { id, .. } => {
+            let actor = Identity::resolve(&store)?.actor();
+            let target = id.map_or(
+                headwork::ops::unread::ReadTarget::All,
+                headwork::ops::unread::ReadTarget::Item,
+            );
+            let marked = headwork::ops::unread::read(&mut store, actor, target)?;
+            if marked.is_empty() {
+                writeln!(out, "no unread results")?;
+            }
+            for item in marked {
+                writeln!(out, "#{item} marked read")?;
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        Command::Unread { id } => {
+            let actor = Identity::resolve(&store)?.actor();
+            headwork::ops::unread::unread(&mut store, actor, id)?;
+            writeln!(out, "#{id} marked unread")?;
+            Ok(ExitCode::SUCCESS)
+        }
         Command::Retitle { name } => retitle_command(&store, &ctx, name.as_deref(), out),
         Command::ShadowReport { since, json } => {
             shadow_command(&store, &ctx, since.as_deref(), json, out)
@@ -2254,6 +2298,14 @@ fn board(
             )
             .as_bytes(),
         )?;
+        if !kanban.unread.is_empty() {
+            writeln!(
+                out,
+                "
+unread results: {}",
+                kanban.unread.len()
+            )?;
+        }
     }
     Ok(ExitCode::SUCCESS)
 }
@@ -2789,14 +2841,23 @@ fn backlog_list_command(
     filter: &BacklogListArgs,
     out: &mut impl Write,
 ) -> Result<()> {
-    let items = headwork::ops::backlog::list(
-        store,
-        filter.project.as_deref(),
-        filter.owner,
-        filter.status.as_deref(),
-        filter.epic,
-        filter.night,
-    )?;
+    let items = if filter.unread {
+        headwork::ops::unread::list_unread(
+            store,
+            filter.project.as_deref(),
+            filter.owner,
+            filter.epic,
+        )?
+    } else {
+        headwork::ops::backlog::list(
+            store,
+            filter.project.as_deref(),
+            filter.owner,
+            filter.status.as_deref(),
+            filter.epic,
+            filter.night,
+        )?
+    };
     if filter.json {
         json_out(out, &items)?;
     } else if items.is_empty() {

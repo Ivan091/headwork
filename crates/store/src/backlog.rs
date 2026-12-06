@@ -80,7 +80,7 @@ const TODAY: &str = "date('now', 'localtime')";
 
 pub(crate) const COLUMNS: &str = "t.id, t.project, t.section, t.text, t.notes, t.status, t.owner, t.added, t.not_before, t.due, \
                        t.done_on, t.done_note, t.task_id, k.project, k.slug, k.state, t.position, t.blocked_reason, \
-                       t.blocked_note, t.status_before_block, t.kind, t.parent_id, t.night_ok, t.title, t.groomed";
+                       t.blocked_note, t.status_before_block, t.kind, t.parent_id, t.night_ok, t.title, t.groomed, t.results_read_at";
 
 /// Which items to list; an absent field matches everything.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -305,6 +305,7 @@ pub(crate) struct RawBacklogItem {
     night_ok: bool,
     title: String,
     groomed: bool,
+    results_read_at: Option<String>,
 }
 
 impl RawBacklogItem {
@@ -332,6 +333,7 @@ impl RawBacklogItem {
             night_ok: row.get(22)?,
             title: row.get(23)?,
             groomed: row.get(24)?,
+            results_read_at: row.get(25)?,
         })
     }
 
@@ -372,6 +374,7 @@ impl RawBacklogItem {
             },
             night_ok: self.night_ok,
             groomed: self.groomed,
+            results_read_at: self.results_read_at,
             draft: BacklogDraft {
                 project: self.project,
                 section: self.section,

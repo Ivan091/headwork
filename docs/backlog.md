@@ -1514,6 +1514,20 @@ Phase P6 of the epic makes the ticket the place agents collaborate; a file under
 - **Guard.** `explore-no-report` no longer applies to an exploration spawned `--backlog <id>` or by the epic runner (the
   ticket holds the report); an exploration with no explicit item still needs a `Writes:` path. `done` still stores a
   `Writes:` report file as before.
+### Unread results
+
+A done item whose result the user has not looked at is unread (migration 0050, `backlog_items.results_read_at`). A result is a
+current `report`, `plan` or `decision` output stored by an `explore` task or by the orchestrator; code tasks' reports never
+count. The item is unread while such an output is newer than its mark (never marked: any). Migration 0050 marks the items done
+more than three days earlier read. A cancelled item never counts, and an epic stands for its own results plus its children's.
+`headwork_core::backlog::unread_items` is the pure rule.
+
+- `headwork read <id>` marks an item (an epic's children with it) read, `headwork read --all` every unread result,
+  `headwork unread <id>` clears the mark. Workers refuse both; each logs `item-read` or `item-unread`.
+- `backlog show` and `item_show` carry `results_read_at` and `unread`; `backlog list --unread` lists the unread items whatever
+  their status; the digest has a line `unread #<id> <title>: <kind> <age>` inside its ten-line cap; `headwork board` ends with
+  `unread results: N`; `/api/kanban` has an `unread` list.
+
 ## 20. Refinement: `backlog refine`
 
 Backlog #319, epic #315 (`S:/Code/notes/ideas/315-backlog-refinement-task.md`). On 2026-11-30, 24 of the 50 open items needed

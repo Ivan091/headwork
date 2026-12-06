@@ -64,6 +64,14 @@ fn fields(view: &ItemView) -> Vec<String> {
     field(&mut lines, "due", view.due.as_deref());
     field(&mut lines, "done on", view.done_on.as_deref());
     field(&mut lines, "done note", view.done_note.as_deref());
+    if view.unread > 0 {
+        lines.push(format!("unread results: {}", view.unread));
+    }
+    field(
+        &mut lines,
+        "results read at",
+        view.results_read_at.as_deref(),
+    );
     field(&mut lines, "task kind", view.task_kind.as_deref());
     field(&mut lines, "model", view.model.as_deref());
     if let Some(review) = view.review {
@@ -488,6 +496,8 @@ mod tests {
             recaps: Vec::new(),
             reports: Vec::new(),
             outputs: ItemOutputs::default(),
+            results_read_at: None,
+            unread: 0,
         }
     }
 

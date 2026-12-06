@@ -71,6 +71,7 @@ pub fn kanban(
         options,
     );
     board.morning_error = morning_error;
+    board.unread = store.unread_results()?;
     match store.backlog_history(&HistoryFilter {
         project: options.project.clone(),
         within_days: Some(options.recent_days),
