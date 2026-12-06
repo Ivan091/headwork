@@ -2790,6 +2790,7 @@ impl<'a> Server<'a> {
         );
         std::fs::remove_file(&file).ok();
         let (task, pumped) = result?;
+        self.store.link_part_to_lead_items(task.id, lead.id)?;
         if let Some(reason) = opus_reason {
             self.store.append_event(
                 self.env.actor,
