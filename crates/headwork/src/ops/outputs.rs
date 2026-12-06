@@ -229,6 +229,160 @@ pub fn file_facts(path: &str) -> Result<FileFacts> {
     })
 }
 
+/// How many characters of a body an excerpt keeps.
+pub const EXCERPT_CHARS: usize = 400;
+
+/// The first [`EXCERPT_CHARS`] characters of `body`, cut at a character boundary.
+#[must_use]
+pub fn excerpt(body: &str) -> String {
+    body.chars().take(EXCERPT_CHARS).collect()
+}
+
+/// An output as `item_show` shows it: its facts, the size of its body in characters, and for a current output an excerpt.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct OutputDigest {
+    /// Its id.
+    pub id: i64,
+    /// The item it belongs to.
+    pub item_id: i64,
+    /// Its kind word.
+    pub kind: String,
+    /// Its title.
+    pub title: String,
+    /// The id of the task that made it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub task_id: Option<i64>,
+    /// That task's name.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub task: Option<String>,
+    /// The file it points at.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    /// The URL it points at.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    /// Its facts, a JSON object.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub meta: Option<serde_json::Value>,
+    /// Who stored it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub created_by: Option<String>,
+    /// When.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub created_at: Option<String>,
+    /// The output that replaced it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub superseded_by: Option<i64>,
+    /// Whether the file it points at is gone.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub missing: Option<bool>,
+    /// The size of its body in characters; `item_output_show` returns the body.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub body_chars: Option<usize>,
+    /// The start of its body, for a current output with a body.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub excerpt: Option<String>,
+}
+
+impl OutputDigest {
+    fn facts(output: &ItemOutput) -> Self {
+        Self {
+            id: output.id,
+            item_id: output.item_id,
+            kind: output.kind.clone(),
+            title: output.title.clone(),
+            task_id: output.task_id,
+            task: output.task.clone(),
+            path: output.path.clone(),
+            url: output.url.clone(),
+            meta: Some(output.meta.clone()),
+            created_by: Some(output.created_by.clone()),
+            created_at: Some(output.created_at.clone()),
+            superseded_by: output.superseded_by,
+            missing: output.missing,
+            body_chars: Some(output.body.chars().count()),
+            excerpt: None,
+        }
+    }
+
+    /// A current output: facts, body size and excerpt.
+    #[must_use]
+    pub fn current(output: &ItemOutput) -> Self {
+        let mut digest = Self::facts(output);
+        if !output.body.is_empty() {
+            digest.excerpt = Some(excerpt(&output.body));
+        }
+        digest
+    }
+
+    /// A replaced output: facts and body size only.
+    #[must_use]
+    pub fn replaced(output: &ItemOutput) -> Self {
+        Self::facts(output)
+    }
+
+    /// A child's output: id, kind, title and item id.
+    #[must_use]
+    pub fn child(output: &ItemOutput) -> Self {
+        Self {
+            id: output.id,
+            item_id: output.item_id,
+            kind: output.kind.clone(),
+            title: output.title.clone(),
+            task_id: None,
+            task: None,
+            path: None,
+            url: None,
+            meta: None,
+            created_by: None,
+            created_at: None,
+            superseded_by: None,
+            missing: None,
+            body_chars: None,
+            excerpt: None,
+        }
+    }
+}
+
+/// The outputs of an item as `item_show` shows them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct OutputsDigest {
+    /// The current outputs, newest first, with excerpts.
+    pub current: Vec<OutputDigest>,
+    /// The replaced outputs, facts only.
+    pub history: Vec<OutputDigest>,
+    /// An epic's children's current outputs, titles only.
+    pub children: Vec<OutputDigest>,
+}
+
+impl OutputsDigest {
+    /// The digest of `outputs`.
+    #[must_use]
+    pub fn of(outputs: &ItemOutputs) -> Self {
+        Self {
+            current: outputs.current.iter().map(OutputDigest::current).collect(),
+            history: outputs.history.iter().map(OutputDigest::replaced).collect(),
+            children: outputs.children.iter().map(OutputDigest::child).collect(),
+        }
+    }
+}
+
+/// What `item_output_add` answers: the stored output's facts and size, never its body.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct AddedDigest {
+    /// The stored row without its body.
+    pub output: OutputDigest,
+    /// The output this one replaced.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub replaced: Option<i64>,
+    /// What the export did.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub exported: Option<Exported>,
+    /// Why the export failed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub export_error: Option<String>,
+}
+
 /// Fills in `missing` on every preview or render of `outputs` that points at a file: whether the file is gone now.
 pub fn mark_missing(outputs: &mut ItemOutputs) {
     for output in outputs.all_mut() {

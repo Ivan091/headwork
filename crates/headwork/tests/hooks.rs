@@ -1850,6 +1850,7 @@ fn mcp_tools_follow_the_role() {
             "inbox",
             "item_show",
             "item_output_add",
+            "item_output_show",
             "item_output_list",
             "migrate_list",
             "item_block",
@@ -1877,6 +1878,7 @@ fn mcp_tools_follow_the_role() {
             "inbox",
             "item_show",
             "item_output_add",
+            "item_output_show",
             "item_output_list",
             "spawn",
             "drop",
@@ -1919,7 +1921,7 @@ fn mcp_tools_follow_the_role() {
     assert!(w.tool_names(Identity::user()).is_empty(), "unmanaged");
 }
 
-const WORKER_TOOLS_BUDGET: usize = 7_500;
+const WORKER_TOOLS_BUDGET: usize = 7_700;
 const ORCHESTRATOR_TOOLS_BUDGET: usize = 23_500;
 
 fn listed_bytes(w: &mut World, identity: Identity) -> usize {

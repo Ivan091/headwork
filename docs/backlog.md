@@ -1397,7 +1397,7 @@ newest recap per task and last reports.
   `review_summary` kinds, each with a `view:` URL on `[dash] port` (the `/view` route for text, `/file` for a preview or
   render). The page ends with `panel: http://127.0.0.1:<port>/#item=<id>`.
 - The MCP tool `item_show {id}`: read only, any item of any project, for the orchestrator and every worker; it returns the
-  JSON.
+  JSON with `outputs` trimmed (section 19, "Reading them"). `headwork backlog show --json` and the dashboard keep full bodies.
 - The dashboard route `GET /api/items/<id>`: the same JSON, 404 for an unknown item; `/api/items/<id>/analysis` is unchanged.
 
 ### Outputs stored on a ticket
@@ -1468,6 +1468,12 @@ replaced ones (both newest first) and, for an epic, its children's current outpu
 `GET /api/items/<id>` include them. `GET /api/items/<id>/analysis` serves the current `plan` output stored by the item's
 analyzer with `source: "store"`, and reads that analyzer's plan file only when it stored none (`source: "file"`). Paths are
 stored trimmed, with `~` expanded and forward slashes.
+
+The agent-facing MCP reads disclose progressively: `item_show` shows each current output as its facts plus `body_chars` (the
+body's size in characters) and an `excerpt` (its first 400 characters, cut at a character boundary), each replaced output as
+facts and `body_chars` only, and an epic's children's outputs as id, kind, title and item id. `item_output_show {id}` returns one
+output in full by its output id, for the orchestrator and every worker, as `item_show` is read. `item_output_add` answers with the
+stored output's facts, `body_chars`, the `replaced` id and the export result, never the body. `item_output_list` keeps full bodies.
 `headwork backlog output add <id> --kind K --title T [--body B | --body-file F] [--path P] [--url U] [--meta JSON]` stores
 one from the CLI.
 
