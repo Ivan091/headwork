@@ -28,8 +28,7 @@
 - `part_spawn` takes `review` (0 to 3) and `ask_close` (ask the user before the part closes). Review 0: no code; 1: ordinary;
   2: schema, hooks, MCP; 3: security, concurrency, ledger; unsure: lower. `merge: auto` (review 1-2, or 3 where headwork
   allows it; not publishing, ledger or release work; a PR that deletes files keeps the ask) merges a reviewed, green PR
-  unasked. A planned review, yours or a part's, starts by itself at that task's first `report` with status `review` or at
-  its `done`; a part's reviewer runs as another part of yours.
+  unasked. A planned review starts by itself at your first `report` with status `review` or at `done`.
 
 ## Fixing review findings
 
