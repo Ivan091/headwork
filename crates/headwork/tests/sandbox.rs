@@ -590,7 +590,7 @@ fn every_refused_mcp_tool_answers_with_the_sandbox_refusal_and_the_done_check_do
         names
             .iter()
             .enumerate()
-            .map(|(at, name)| call(at as u64 + 1, name, serde_json::json!({})))
+            .map(|(at, name)| call(u64::try_from(at).unwrap() + 1, name, serde_json::json!({})))
             .collect()
     };
     let cases: [(&str, &[&str]); 3] = [
