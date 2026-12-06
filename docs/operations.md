@@ -450,12 +450,12 @@ actor. The tools sort into three classes (`SANDBOX_REFUSED_TOOLS`, `SANDBOX_HOST
 a test that walks the tool table, so a new tool has to be placed:
 
 - Store tools run as usual: `board`, `status`, `usage`, `inbox`, `item_*` but `item_unblock`, `backlog_*` but the refused
-  ones, `plan_*`, `analysis_*`, `rules`, `rule_add`, `rule_retire`, `report`, `done`, `recap`, `review_*`, and `job_status`,
+  ones, `plan_*`, `analysis_*`, `rules`, `rule_add`, `rule_retire`, `report`, `done`, `recap`, and `job_status`,
   which does not refresh liveness by pid.
 - Host tools reach the fake terminal host, which runs nothing: `helper_tab`.
 - Refused with the sandbox message before they run, whatever the role: `spawn`, `part_spawn`, `part_drop`, `queue`, `close`,
   `drop`, `answer`, `clean`, `reap`, `update`, `config_sync`, `migrate_list`, `migrate_mark`, `park`, `resume`,
   `job_register`, `job_start`, `job_stop`, `job_forget`, `worktree_add`, `backlog_start`, `backlog_analyze`,
-  `backlog_unblock`, `backlog_retry`, `backlog_integrate` and `item_unblock`. `done` runs its checks and then stops at the
+  `backlog_unblock`, `backlog_retry`, `backlog_integrate`, `item_unblock` and every `review_*` tool (they run `git worktree` in the project's checkout, which a sandbox's project folder resolves to the enclosing repository). `done` runs its checks and then stops at the
   close it would start, which refuses, as does the done check's command.
 - `git_host` gives the server `FakeGit`, so nothing asks GitHub.

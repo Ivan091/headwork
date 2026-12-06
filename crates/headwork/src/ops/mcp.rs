@@ -129,6 +129,13 @@ const SANDBOX_REFUSED_TOOLS: &[&str] = &[
     "backlog_retry",
     "backlog_integrate",
     "item_unblock",
+    "review_start",
+    "review_resolve",
+    "review_next",
+    "review_node_done",
+    "review_deliver",
+    "review_verdict",
+    "review_finish",
 ];
 
 /// The tools that open a pane through the terminal host, which over a sandbox home is a fake one that runs nothing.
@@ -3736,13 +3743,6 @@ mod tests {
             "done",
             "recap",
             "job_status",
-            "review_start",
-            "review_resolve",
-            "review_next",
-            "review_node_done",
-            "review_deliver",
-            "review_verdict",
-            "review_finish",
         ];
         let classes = [
             ("store", STORE),

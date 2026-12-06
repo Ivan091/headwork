@@ -17,7 +17,7 @@ that host is the fake one, which runs nothing. So no fake runtime is needed; `la
   of refusal (`SANDBOX_REFUSED_TOOLS`, checked in `dispatch` before any tool runs, with `ops/sandbox.rs` `refuse_outside`)
   covers every tool that starts or ends a process or runs git or files outside the home: the job tools (`job_register`
   too, which identifies the pid and takes gate slots), `worktree_add`, `park` and `resume` (detached processes), `update`,
-  `config_sync`, `clean`, `reap`, `migrate_list` and `migrate_mark`, `answer`, and the backlog tools that spawn. The done
+  `config_sync`, `clean`, `reap`, `migrate_list` and `migrate_mark`, `answer`, the `review_*` tools (git worktrees in the enclosing checkout), and the backlog tools that spawn. The done
   check's command refuses too. `job_status` skips the liveness refresh by pid, as `jobs` does. `helper_tab` stays: it
   reaches the fake host only.
 - **A test walks the tool table.** Every tool is in exactly one of store, host and refused, so a new tool has to be placed.
