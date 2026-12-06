@@ -485,6 +485,32 @@ mod tests {
     }
 
     #[test]
+    fn a_picked_label_with_a_comma_counts_once() {
+        let ask = json!({ "questions": [{
+            "question": "Q?", "header": "Backlog", "multiSelect": true,
+            "options": [
+                { "label": "Same fallback for epics, reports" }, { "label": "Same fallback for epics" },
+                { "label": "reports" }, { "label": "Guard x" }, { "label": "Skip it" }
+            ]
+        }] });
+        let table: &[(&str, usize)] = &[
+            ("Same fallback for epics, reports", 1),
+            ("Guard x, Same fallback for epics, reports", 2),
+            ("Same fallback for epics, reports, Guard x", 2),
+            ("Same fallback for epics, reports, reports", 2),
+        ];
+        for (answer, want) in table {
+            let got = picked_labels(&ask, Some(&json!({ "Q?": answer }))).map(|picks| picks.len());
+            assert_eq!(got, Some(*want), "{answer}");
+        }
+        let array = json!({ "Q?": ["Same fallback for epics, reports", "Guard x"] });
+        assert_eq!(
+            picked_labels(&ask, Some(&array)).map(|picks| picks.len()),
+            Some(2)
+        );
+    }
+
+    #[test]
     fn only_questions_headed_backlog_count() {
         let guard = || Some(vec!["Guard x".to_owned()]);
         assert_eq!(
