@@ -103,7 +103,8 @@ pub fn check_ask(questions: &[Question<'_>], facts: AskFacts) -> Decision {
     if review && facts.review_file == Precondition::Missing {
         return Decision::deny(
             RuleId::AskReviewFile,
-            "send the thing under review with SendUserFile first, then ask again",
+            "send the thing under review with SendUserFile first (without that tool, store it with item_output_add and a \
+             path), then ask again",
         );
     }
     let wrapping_up = questions.iter().any(|question| {

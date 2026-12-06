@@ -8713,3 +8713,42 @@ fn an_auto_task_may_not_merge_a_deleting_pull_request_without_a_review_answer() 
         "an answered ask needs no diff, so a failing read cannot hold it"
     );
 }
+
+#[test]
+fn a_path_output_stored_by_the_task_meets_the_review_file_rule_without_send_user_file() {
+    let mut w = world("enforce = true", false);
+    w.start();
+    w.store
+        .set_night_switch(headwork_core::night::NightSwitch::Off, 7)
+        .unwrap();
+    w.post("PushNotification", &json!({}));
+    let first = two_questions("Review", "Other");
+    assert_eq!(w.pre("AskUserQuestion", &first).exit, 2, "no file yet");
+    assert_eq!(denied_rules(&w), ["ask-review-file"], "the rule");
+    let item = w
+        .store
+        .add_backlog_item(&digest_backlog_item("Shown"), Actor::Orchestrator)
+        .unwrap()
+        .id;
+    w.store
+        .add_output(
+            &headwork_store::NewOutput {
+                item_id: item,
+                task_id: Some(w.task.id.0),
+                kind: headwork_core::backlog::OutputKind::Preview,
+                title: "Preview",
+                body: "",
+                url: None,
+                path: Some("/tmp/preview.png"),
+                meta: None,
+                created_by: "worker",
+            },
+            Actor::Hook,
+        )
+        .unwrap();
+    assert_eq!(
+        w.pre("AskUserQuestion", &first).exit,
+        0,
+        "the stored file counts"
+    );
+}
