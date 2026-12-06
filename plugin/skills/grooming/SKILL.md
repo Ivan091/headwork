@@ -38,7 +38,10 @@ decisions, within its four questions: group findings of one kind in one question
 | a duplicate or a rewrite of the scope | link or rewrite | `backlog_relate`; `backlog_edit` with the new text |
 
 Apply only what the user picked. The weekly judgement pass runs the same step as an explorer
-(`refine-explorer-brief.md`, next to this file).
+(`refine-explorer-brief.md`, next to this file). It also reports duplicates, items to merge, clusters that should become
+an epic and items that belong in an existing epic. It changes nothing; the orchestrator applies only what the user
+approves: `backlog_edit` with `parent` (move into an epic), `backlog_cancel` (duplicate, or merged away after the text is
+folded into the survivor with `backlog_edit`), `backlog_add` with `epic` (a new epic, then `parent` on each member).
 
 ## 1. Read
 
