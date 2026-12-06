@@ -511,3 +511,45 @@ body[data-view="board"] #board {
   border-left: 4px solid var(--epic);
   padding-left: 8px;
 }
+
+.kb-outline-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin: 6px 0;
+  font-size: 12px;
+}
+
+.kb-outline-title {
+  font-weight: 600;
+}
+
+.kb-card.ol-up {
+  outline: 2px solid #4a90e2;
+  outline-offset: 1px;
+}
+
+.kb-card.ol-down {
+  outline: 2px dashed #e0a030;
+  outline-offset: 1px;
+}
+
+.kb-card.ol-root {
+  outline: 2px solid currentColor;
+  outline-offset: 1px;
+}
+
+.kb-card.ol-dim {
+  opacity: 0.35;
+}
+
+.kb-card.ol-up .kb-id::after {
+  content: " ↑";
+  color: #4a90e2;
+}
+
+.kb-card.ol-down .kb-id::after {
+  content: " ↓";
+  color: #e0a030;
+}

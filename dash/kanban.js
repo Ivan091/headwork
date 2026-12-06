@@ -30,6 +30,7 @@
   let loading = false;
   let again = false;
   let lastLoad = 0;
+  let outline = null;
 
   function make(tag, className, text) {
     const element = document.createElement(tag);
@@ -361,10 +362,90 @@
     return row.children.length ? row : null;
   }
 
+  function openItemId() {
+    const found = /^#item=(\d+)$/.exec(location.hash);
+    return found ? Number(found[1]) : null;
+  }
+
+  /** The transitive upstream (what the card waits on) and downstream (what waits on it) of the open ticket's card. */
+  function outlineOf(rootId) {
+    const cards = new Map();
+    board.columns.forEach((column) => column.cards.forEach((card) => cards.set(card.item.id, card)));
+    const start = cards.get(rootId);
+    if (!start) {
+      return null;
+    }
+    const downstreamOf = new Map();
+    cards.forEach((card) =>
+      (card.deps || []).forEach((dep) => {
+        downstreamOf.set(dep.id, (downstreamOf.get(dep.id) || []).concat(card.item.id));
+      }),
+    );
+    const up = new Set();
+    const done = new Set();
+    const queue = [rootId];
+    while (queue.length) {
+      const card = cards.get(queue.pop());
+      ((card && card.deps) || []).forEach((dep) => {
+        if (cards.has(dep.id)) {
+          if (!up.has(dep.id) && dep.id !== rootId) {
+            up.add(dep.id);
+            queue.push(dep.id);
+          }
+        } else if (dep.status === "done") {
+          done.add(dep.id);
+        }
+      });
+    }
+    const down = new Set();
+    const pending = [rootId];
+    while (pending.length) {
+      (downstreamOf.get(pending.pop()) || []).forEach((id) => {
+        if (id !== rootId && !down.has(id)) {
+          down.add(id);
+          pending.push(id);
+        }
+      });
+    }
+    return { root: rootId, up, down, done };
+  }
+
+  function outlineStrip(sets) {
+    const hidden = new Set();
+    board.columns.forEach((column) =>
+      column.cards.forEach((card) => {
+        const id = card.item.id;
+        if ((outline.up.has(id) || outline.down.has(id)) && !sets[column.key].shown.has(card)) {
+          hidden.add(id);
+        }
+      }),
+    );
+    const strip = make("div", "kb-outline-strip");
+    strip.append(make("span", "kb-outline-title", "#" + outline.root + ": " + outline.up.size + " up / " + outline.down.size + " down"));
+    outline.done.forEach((id) => strip.append(chip("✓ #" + id, "kind-done", "done dependency")));
+    if (hidden.size) {
+      strip.append(chip(hidden.size + " hidden", "held", "outlined cards hidden by the column cap"));
+    }
+    return strip;
+  }
+
+  function outlineClass(id) {
+    if (!outline) {
+      return "";
+    }
+    if (id === outline.root) {
+      return " ol-root";
+    }
+    if (outline.up.has(id)) {
+      return " ol-up";
+    }
+    return outline.down.has(id) ? " ol-down" : " ol-dim";
+  }
+
   function renderCard(card, today) {
     const item = card.item;
     const tag = item.parent ? epicTag(item.parent) : undefined;
-    const element = make("div", "kb-card kind-" + item.status + (tag ? " has-epic epic-c" + tag.color : "") + (card.waiting ? " waiting" : "") + (needsYou(card) ? " asks" : "") + (card.held ? " held" : "") + (card.drift ? " drift" : ""));
+    const element = make("div", "kb-card kind-" + item.status + (tag ? " has-epic epic-c" + tag.color : "") + (card.waiting ? " waiting" : "") + (needsYou(card) ? " asks" : "") + (card.held ? " held" : "") + (card.drift ? " drift" : "") + outlineClass(item.id));
     element.tabIndex = 0;
     element.title = tag ? "epic #" + tag.id + ": " + tag.name : "";
     const head = make("div", "kb-head");
@@ -414,7 +495,10 @@
     if (acts !== null) {
       element.append(acts);
     }
-    const open = () => window.ticketOpen(item.id);
+    const open = () => {
+      window.ticketOpen(item.id);
+      render();
+    };
     element.addEventListener("click", open);
     element.addEventListener("keydown", (event) => {
       if (event.key === "Enter" || event.key === " ") {
@@ -617,7 +701,12 @@
     const text = searchInput.value.trim().toLowerCase();
     const sets = visibleSets(text);
     root.replaceChildren();
+    const openId = openItemId();
+    outline = openId === null ? null : outlineOf(openId);
     root.append(toolbar());
+    if (outline) {
+      root.append(outlineStrip(sets));
+    }
     root.append(finishedStrip(text));
     const heads = make("div", "kb-heads");
     const titles = make("div", "kb-grid");
