@@ -939,8 +939,9 @@ const TOOLS: &[ToolDef] = &[
     ToolDef {
         name: "done",
         description: "Finish the task through the checked close: merge, then this session, pane and worktree close. Refused \
-                      while a pull request is open, a question waits on the user, a job runs, or your report has not \
-                      reached the orchestrator. A lead whose task is not clean asks the user a `Close` AskUserQuestion first.",
+                      while a pull request is open, a question waits on the user, a job runs, or no report is on the \
+                      ticket (a `report` output from `item_output_add`, or the `report` tool sent as `done` or `blocked`). \
+                      A lead whose task is not clean asks the user a `Close` AskUserQuestion first.",
         roles: WORKER,
         schema: || {
             object(
