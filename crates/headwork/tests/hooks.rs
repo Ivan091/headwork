@@ -2943,6 +2943,36 @@ fn the_home_ideas_folder_is_granted_only_for_the_files_the_brief_names_with_no_n
     );
 }
 
+#[test]
+fn the_home_reports_and_epics_folders_are_granted_only_for_the_files_the_brief_names_with_no_notes_root()
+ {
+    let mut w = world_in("", "", false);
+    w.start();
+    let write = |w: &mut World, path: &Path| {
+        w.pre(
+            "Write",
+            &json!({ "file_path": path.display().to_string(), "content": "x" }),
+        );
+        w.denies().len()
+    };
+    let report = w.home.root().join("reports").join("7-report.md");
+    let plan = w.home.root().join("epics").join("8-plan.md");
+    assert_eq!(write(&mut w, &report), 1, "not named yet");
+    std::fs::write(
+        &w.task.brief_path,
+        format!(
+            "# Task\n\nWrites: {}\nWrites: {}\n",
+            report.display(),
+            plan.display()
+        ),
+    )
+    .unwrap();
+    assert_eq!(write(&mut w, &report), 1, "the report is named");
+    assert_eq!(write(&mut w, &plan), 1, "the epic plan is named");
+    let other = w.home.root().join("reports").join("9-other.md");
+    assert_eq!(write(&mut w, &other), 2, "a sibling stays refused");
+}
+
 const LEADS: &str = "\n[leads]\nenabled = true\n";
 
 impl World {

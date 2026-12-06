@@ -195,6 +195,18 @@ fn spawn_checked(
     let brief = std::fs::read_to_string(new.brief)
         .with_context(|| format!("reading the brief {}", new.brief.display()))?;
     let name = TaskName::new(new.request.project.clone(), new.request.slug.clone());
+    let brief = if new.request.kind == EXPLORE_KIND
+        && !matches!(shape, TaskShape::Part { .. })
+        && !(linked || new.epic.is_some())
+    {
+        explore::with_home_report(
+            env,
+            &format!("{}-{}", new.request.project, new.request.slug),
+            brief,
+        )
+    } else {
+        brief
+    };
     let brief_path = env.home.brief_path(&name);
     let lead_allowed = match shape {
         TaskShape::Part { parent } => Some(

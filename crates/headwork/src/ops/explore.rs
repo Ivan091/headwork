@@ -317,14 +317,45 @@ pub fn check_report(env: &Env<'_>, brief: &str, linked: bool) -> Result<()> {
     explore_report_check(brief, &roots, &places, linked).map_err(|message| anyhow!(message))
 }
 
-/// The `[hooks] brief_writable` roots and the places `explore-no-report` judges a brief's `Writes:` paths with.
+/// The report roots (`report_roots`) and the places `explore-no-report` judges a brief's `Writes:` paths with.
 #[must_use]
 pub fn report_scope(env: &Env<'_>) -> (Vec<GuardPath>, Places) {
     let places = Places {
         home: Some(slashed(&env.home.expand("~"))),
         temp: None,
     };
-    (brief_roots(env), places)
+    (report_roots(env), places)
+}
+
+/// The `[hooks] brief_writable` roots and the home's notes folders: where a `Writes:` path counts as a report.
+pub(crate) fn report_roots(env: &Env<'_>) -> Vec<GuardPath> {
+    let mut roots = brief_roots(env);
+    roots.extend(
+        super::epic::home_notes_dirs(env.home)
+            .iter()
+            .map(|dir| GuardPath::new(&slashed(dir))),
+    );
+    roots
+}
+
+/// The brief with a `Writes:` line for a report in the home's `reports` folder added.
+///
+/// Only when no `[hooks] brief_writable` root is set and the brief names no report path; the caller passes an exploration
+/// not linked to an item.
+#[must_use]
+pub fn with_home_report(env: &Env<'_>, name: &str, brief: String) -> String {
+    let (roots, places) = report_scope(env);
+    if !env.config.hooks.brief_writable.is_empty()
+        || brief_report(&brief, &roots, &places).is_some()
+    {
+        return brief;
+    }
+    format!(
+        "{}\n\nWrites: {}/{}/{name}.md\n",
+        brief.trim_end(),
+        slashed(env.home.root()).trim_end_matches('/'),
+        super::outputs::REPORTS_DIR
+    )
 }
 
 pub(crate) fn brief_roots(env: &Env<'_>) -> Vec<GuardPath> {
@@ -353,7 +384,7 @@ pub(crate) fn report_path(env: &Env<'_>, task: &Task) -> Option<String> {
         home: Some(slashed(&env.home.expand("~"))),
         temp: None,
     };
-    brief_report(&brief, &brief_roots(env), &places).map(str::to_owned)
+    brief_report(&brief, &report_roots(env), &places).map(str::to_owned)
 }
 
 #[cfg(test)]
