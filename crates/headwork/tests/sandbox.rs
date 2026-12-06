@@ -581,3 +581,86 @@ fn a_seeded_session_gives_its_role_to_mcp_serve_over_a_sandbox_home_only() {
         stderr(&add)
     );
 }
+
+#[test]
+fn every_refused_mcp_tool_answers_with_the_sandbox_refusal_and_the_done_check_does_not_run() {
+    let checkout = Checkout::new();
+    let home = checkout.init(&["demo"]);
+    let calls = |names: &[&str]| -> Vec<serde_json::Value> {
+        names
+            .iter()
+            .enumerate()
+            .map(|(at, name)| call(at as u64 + 1, name, serde_json::json!({})))
+            .collect()
+    };
+    let cases: [(&str, &[&str]); 3] = [
+        (
+            "demo-orchestrator",
+            &[
+                "spawn",
+                "drop",
+                "close",
+                "answer",
+                "queue",
+                "clean",
+                "reap",
+                "update",
+                "config_sync",
+                "migrate_list",
+                "migrate_mark",
+                "park",
+                "resume",
+                "backlog_start",
+                "backlog_analyze",
+                "backlog_unblock",
+                "backlog_retry",
+                "backlog_integrate",
+            ],
+        ),
+        (
+            "demo-login",
+            &[
+                "job_register",
+                "job_start",
+                "job_stop",
+                "job_forget",
+                "worktree_add",
+                "item_unblock",
+            ],
+        ),
+        (
+            "demo-lead",
+            &["part_spawn", "part_drop", "review_start", "review_resolve"],
+        ),
+    ];
+    for (session, names) in cases {
+        let answers = serve(&checkout, &home, Some(session), None, &calls(names));
+        assert_eq!(answers.len(), names.len(), "{session}");
+        for (name, answer) in names.iter().zip(&answers) {
+            assert_eq!(answer["result"]["isError"], true, "{name}: {answer}");
+            assert!(
+                answer_text(answer).contains("sandbox home"),
+                "{name}: {}",
+                answer_text(answer)
+            );
+        }
+    }
+    let config = home.join("config.toml");
+    let mut text = std::fs::read_to_string(&config).unwrap();
+    text.push_str("\n[project.demo-docs.done_check]\nkinds = [\"task\"]\ncommand = [\"definitely-not-a-program\"]\n");
+    std::fs::write(&config, text).unwrap();
+    let done = serve(
+        &checkout,
+        &home,
+        Some("demo-guide"),
+        None,
+        &[call(1, "done", serde_json::json!({ "scenes": ["s1"] }))],
+    );
+    assert_eq!(done[0]["result"]["isError"], true, "{}", done[0]);
+    assert!(
+        answer_text(&done[0]).contains("the done check")
+            && answer_text(&done[0]).contains("sandbox home"),
+        "{}",
+        answer_text(&done[0])
+    );
+}
