@@ -5,3 +5,14 @@ fail-fast = false
 fail-fast = false
 slow-timeout = { period = "120s", terminate-after = 5 }
 failure-output = "immediate-final"
+
+[profile.ci.junit]
+path = "junit.xml"
+
+[profile.full]
+fail-fast = false
+slow-timeout = { period = "120s", terminate-after = 5 }
+failure-output = "immediate-final"
+
+[profile.full.junit]
+path = "junit.xml"
