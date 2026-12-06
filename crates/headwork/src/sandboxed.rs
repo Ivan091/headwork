@@ -63,6 +63,8 @@ const fn explicit_home(command: &Command) -> Option<&PathBuf> {
         | Command::Job { .. }
         | Command::Retitle { .. }
         | Command::Digest { .. }
+        | Command::Read { .. }
+        | Command::Unread { .. }
         | Command::Night { .. }
         | Command::Review { .. }
         | Command::Recap { .. }
@@ -108,6 +110,8 @@ pub(crate) const fn outside(command: &Command) -> Option<&'static str> {
         | Command::Log { .. }
         | Command::Jobs { .. }
         | Command::Digest { .. }
+        | Command::Read { .. }
+        | Command::Unread { .. }
         | Command::Night { .. }
         | Command::Recap { .. }
         | Command::ShadowReport { .. }

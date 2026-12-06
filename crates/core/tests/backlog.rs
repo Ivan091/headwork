@@ -28,6 +28,7 @@ fn rows(drafts: &[BacklogDraft]) -> Vec<BacklogItem> {
             deps: Vec::new(),
             night_ok: false,
             groomed: false,
+            results_read_at: None,
             title: String::new(),
             draft: draft.clone(),
         })

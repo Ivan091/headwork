@@ -22,6 +22,7 @@ mod refine;
 mod relation;
 mod resume;
 mod status;
+mod unread;
 
 pub use analysis::{
     ANSWER_SEPARATOR, AnalysisReport, FIXED_HEADINGS, GRILL_HEADER, GoQuestion, GrillAnswer,
@@ -67,6 +68,7 @@ pub use status::{
     LinkedEnd, MoveFacts, MoveKind, MoveRefusal, MoveVia, ReturnTo, Target, TaskEndEffect,
     TaskOutcome, drop_cancels_child, on_analyzer_end, on_linked_end, on_task_end, transition,
 };
+pub use unread::{ResultOutput, UnreadResult, unread_count, unread_items};
 
 /// The project of items that sit outside every `##` heading, and of the Done and Cancelled (or Dropped) sections.
 pub const GENERAL: &str = "general";
@@ -403,6 +405,9 @@ pub struct BacklogItem {
     /// Whether grooming put it in an approved wave, or the user marked it by hand: an open item with it stands in the
     /// board's To Do column (`docs/backlog.md`, "The groomed mark"); not exported.
     pub groomed: bool,
+    /// When the user last marked the results of this item read; none when never (`docs/backlog.md`, "Unread results"); not
+    /// exported.
+    pub results_read_at: Option<String>,
     /// What the row holds besides those.
     #[serde(flatten)]
     pub draft: BacklogDraft,
@@ -1564,6 +1569,7 @@ mod tests {
             title: derive_title(&draft.text),
             night_ok: false,
             groomed: false,
+            results_read_at: None,
             draft: draft.clone(),
         }
     }

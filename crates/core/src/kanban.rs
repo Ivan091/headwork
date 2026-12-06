@@ -18,6 +18,7 @@ use crate::TaskState;
 use crate::TaskStatus;
 use crate::backlog::{
     BacklogDate, BacklogItem, BacklogStatus, Block, BlockReason, ItemKind, ItemStatus, ReturnTo,
+    UnreadResult,
 };
 use crate::{ChecksState, Mergeable};
 
@@ -289,6 +290,8 @@ pub struct Kanban {
     pub waiting: Vec<i64>,
     /// Top-level tasks no item links (started before every task got one).
     pub unlinked: Vec<TaskCard>,
+    /// The done items whose result waits unread, filled by the caller from the store; [`build`] leaves it empty.
+    pub unread: Vec<UnreadResult>,
 }
 
 /// The column keys in the order the board shows them (`docs/decisions/2026-12-05-board-five-columns.md`).
@@ -640,6 +643,7 @@ pub fn build(
         epics: tags,
         waiting: waiting.to_vec(),
         unlinked,
+        unread: Vec::new(),
     }
 }
 
@@ -867,6 +871,7 @@ mod tests {
             deps: Vec::new(),
             night_ok: false,
             groomed: false,
+            results_read_at: None,
             title: String::new(),
             draft: BacklogDraft {
                 project: project.to_owned(),

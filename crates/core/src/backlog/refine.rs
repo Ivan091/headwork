@@ -678,6 +678,7 @@ mod tests {
             deps: Vec::new(),
             night_ok: false,
             groomed: false,
+            results_read_at: None,
             title: String::new(),
             draft: BacklogDraft {
                 project: project.to_owned(),

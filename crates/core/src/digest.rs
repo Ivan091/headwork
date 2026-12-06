@@ -187,6 +187,19 @@ pub struct DecidedFact {
     pub citation: Option<String>,
 }
 
+/// A done item whose result the user has not looked at.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnreadFact {
+    /// The item's id.
+    pub item: i64,
+    /// The item's title.
+    pub title: String,
+    /// The kind word of the result: `report`, `plan` or `decision`.
+    pub kind: String,
+    /// Seconds since the result was stored.
+    pub age_s: u64,
+}
+
 /// Everything a digest is built from.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Facts {
@@ -216,6 +229,8 @@ pub struct Facts {
     pub refined: Vec<String>,
     /// The days without a logged refinement when none was logged within them (`[backlog] refine_days`); none when one was.
     pub refine_due_days: Option<u32>,
+    /// The done items whose result waits unread, in any order.
+    pub unread: Vec<UnreadFact>,
     /// Hours a finding must stand before it is listed.
     pub finding_hours: u32,
 }
@@ -607,6 +622,17 @@ pub fn build(facts: &Facts) -> Digest {
             age(finding.open_s)
         )
     }));
+    let mut unread: Vec<&UnreadFact> = facts.unread.iter().collect();
+    unread.sort_by_key(|fact| (fact.age_s, fact.item));
+    lines.extend(unread.into_iter().map(|fact| {
+        format!(
+            "unread #{} {}: {} {}",
+            fact.item,
+            shorten(&fact.title, TEXT_LIMIT),
+            fact.kind,
+            age(fact.age_s)
+        )
+    }));
     let rest = user_items(&facts.backlog_items, &facts.today, &listed);
     lines.extend(rest.into_iter().map(|item| {
         staged(
@@ -818,6 +844,7 @@ mod tests {
             deps: Vec::new(),
             night_ok: false,
             groomed: false,
+            results_read_at: None,
             title: String::new(),
             draft: BacklogDraft {
                 project: "demo".to_owned(),
@@ -859,8 +886,48 @@ mod tests {
             merged: Vec::new(),
             refined: Vec::new(),
             refine_due_days: None,
+            unread: Vec::new(),
             finding_hours: 3,
         }
+    }
+
+    fn unread(item: i64, age_s: u64) -> UnreadFact {
+        UnreadFact {
+            item,
+            title: format!("Explore {item}"),
+            kind: "report".to_owned(),
+            age_s,
+        }
+    }
+
+    #[test]
+    fn an_unread_result_is_a_line_with_its_kind_and_age_newest_first() {
+        let mut waiting = facts();
+        waiting.unread = vec![
+            unread(7, 3 * SECONDS_PER_DAY),
+            unread(9, 2 * SECONDS_PER_HOUR),
+        ];
+        let digest = build(&waiting);
+        assert_eq!(
+            digest.lines,
+            vec![
+                "unread #9 Explore 9: report 2h".to_owned(),
+                "unread #7 Explore 7: report 3d".to_owned()
+            ]
+        );
+    }
+
+    #[test]
+    fn unread_results_stay_inside_the_ten_line_cap() {
+        let mut waiting = facts();
+        waiting.unread = (1..=15).map(|item| unread(item, 60)).collect();
+        let digest = build(&waiting);
+        assert!(
+            digest.lines.len() < MAX_LINES,
+            "lines {}",
+            digest.lines.len()
+        );
+        assert!(digest.more > 0, "the rest is counted");
     }
 
     fn morning(id: i64, options: &[&str]) -> MorningFact {

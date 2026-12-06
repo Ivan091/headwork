@@ -268,6 +268,10 @@ pub struct ItemView {
     pub reports: Vec<ItemReport>,
     /// The outputs stored on it, and for an epic its children's.
     pub outputs: ItemOutputs,
+    /// When its results were last marked read; none when never.
+    pub results_read_at: Option<String>,
+    /// How many unread results it stands for: its own, and an epic's children's (`docs/backlog.md`, "Unread results").
+    pub unread: usize,
 }
 
 const LINKED_IDS: &str = "SELECT task_id FROM item_tasks WHERE item_id = ?1
@@ -575,7 +579,7 @@ impl Store {
             .query_row(
                 "SELECT i.id, i.project, i.section, i.text, i.notes, i.status, i.blocked_reason, i.blocked_note, i.owner,
                         i.not_before, i.due, i.done_on, i.done_note, i.kind, i.parent_id, i.brief, i.task_kind, i.model,
-                        i.review, i.respawns, i.task_id, k.project, k.slug, COALESCE(i.title, ''), i.added
+                        i.review, i.respawns, i.task_id, k.project, k.slug, COALESCE(i.title, ''), i.added, i.results_read_at
                  FROM backlog_items i LEFT JOIN tasks k ON k.id = i.task_id WHERE i.id = ?1",
                 params![id],
                 |row| {
@@ -614,6 +618,8 @@ impl Store {
                         recaps: Vec::new(),
                         reports: Vec::new(),
                         outputs: ItemOutputs::default(),
+                        results_read_at: row.get(25)?,
+                        unread: 0,
                     })
                 },
             )
@@ -643,6 +649,7 @@ impl Store {
         view.recaps = recaps_of(conn, id)?;
         view.reports = reports_of(conn, id)?;
         view.outputs = outputs_of(conn, id)?;
+        view.unread = self.unread_count_of(id)?;
         Ok(view)
     }
 }

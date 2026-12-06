@@ -28,6 +28,7 @@ mod reviews;
 mod sessions;
 mod tick;
 mod ticket;
+mod unread;
 mod usage;
 mod waiting;
 mod waits;
@@ -99,6 +100,7 @@ pub use ticket::{
     DecidedFinding, ItemAsk, ItemPr, ItemRecap, ItemRef, ItemReport, ItemReview, ItemTaskView,
     ItemView, Reopen,
 };
+pub use unread::{EVENT_ITEM_READ, EVENT_ITEM_UNREAD};
 pub use usage::{
     ByModel, EVENT_HELPER_SESSION, EVENT_USAGE_ROLLED_UP, FileMark, RoleDelegation, RolledUp,
     TaskTokens, UsageBatch, UsageQuery, UsageTag, UsageTotal, all_models,

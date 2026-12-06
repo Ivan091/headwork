@@ -74,6 +74,7 @@ pub mod tick_lock;
 pub mod ticket;
 pub mod title;
 pub mod trust;
+pub mod unread;
 pub mod update;
 pub mod usage;
 pub mod wait;
