@@ -8,7 +8,7 @@
 
 use std::io::{BufRead, Write};
 
-use anyhow::{Context, Result, anyhow, bail};
+use anyhow::{Context, Result, anyhow, bail, ensure};
 use headwork_adapters::git::GitHost;
 use headwork_core::backlog::{BacklogOwner, TaskHolds};
 use headwork_core::backlog::{ItemStatus, OutputKind, Target, TaskOutcome};
@@ -1924,7 +1924,7 @@ impl<'a> Server<'a> {
                     ),
                 },
                 migration: migration_arg(args)?,
-                scene: optional("scene"),
+                scene: scene_arg(args)?,
             })
         };
         match name {
@@ -2831,12 +2831,7 @@ impl<'a> Server<'a> {
         std::fs::create_dir_all(&incoming).context("creating the incoming briefs folder")?;
         let file = incoming.join(format!("{project}-{slug}.md"));
         std::fs::write(&file, brief).with_context(|| format!("writing {}", file.display()))?;
-        let holds = TaskHolds::new(
-            args.get("migration")
-                .and_then(Value::as_bool)
-                .unwrap_or(false),
-            args.get("scene").and_then(Value::as_str),
-        );
+        let holds = holds_arg(args)?;
         let request = SpawnRequest {
             holds,
             base: None,
@@ -2939,7 +2934,7 @@ impl<'a> Server<'a> {
         std::fs::create_dir_all(&incoming).context("creating the incoming briefs folder")?;
         let file = incoming.join(format!("{project}-{slug}.md"));
         std::fs::write(&file, brief).with_context(|| format!("writing {}", file.display()))?;
-        let holds = TaskHolds::new(false, args.get("scene").and_then(Value::as_str));
+        let holds = holds_arg(args)?;
         let request = SpawnRequest {
             holds,
             base: None,
@@ -3459,7 +3454,7 @@ fn plan_fields(args: &Value) -> Result<super::epic::PlanFields> {
             ),
         },
         migration: migration_arg(args)?,
-        scene: optional("scene"),
+        scene: scene_arg(args)?,
     })
 }
 
@@ -3471,6 +3466,37 @@ fn migration_arg(args: &Value) -> Result<Option<bool>> {
             .as_bool()
             .map(Some)
             .ok_or_else(|| anyhow!("`migration` must be true or false")),
+    }
+}
+
+/// The start holds a spawn call plans: its `migration` and `scene`.
+fn holds_arg(args: &Value) -> Result<TaskHolds> {
+    Ok(TaskHolds::new(
+        migration_arg(args)?.unwrap_or(false),
+        scene_arg(args)?.as_deref(),
+    ))
+}
+
+/// The longest `scene` a tool call may name.
+const SCENE_MAX_CHARS: usize = 100;
+
+/// The optional string `scene` of a tool call: a string of at most [`SCENE_MAX_CHARS`] characters with no control
+/// characters; a blank string passes through.
+fn scene_arg(args: &Value) -> Result<Option<String>> {
+    match args.get("scene") {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(scene)) => {
+            ensure!(
+                scene.chars().count() <= SCENE_MAX_CHARS,
+                "`scene` is at most {SCENE_MAX_CHARS} characters"
+            );
+            ensure!(
+                !scene.chars().any(char::is_control),
+                "`scene` holds no control characters"
+            );
+            Ok(Some(scene.clone()))
+        }
+        Some(_) => bail!("`scene` must be a string"),
     }
 }
 

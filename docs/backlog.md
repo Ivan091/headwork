@@ -124,7 +124,7 @@ headwork backlog reopen <id>
 headwork backlog retry <id>          # the dashboard's Retry: respawn an item blocked task_lost or partial (section 15)
 headwork backlog relate <id> --see-also <id> | --duplicate-of <id>   # a note line on each item (section 18)
 headwork backlog refine [--apply] [--json]   # open items that need cleanup, by kind; --apply makes the safe kinds (section 20)
-headwork backlog edit <id> [--text T] [--title T] [--project P] [--section S|none] [--owner O] [--not-before D|none] [--due D|none] [--append T] [--night on|off] [--groomed on|off] [--parent EPIC | --no-parent] [--model M] [--review N] [--merge ask|auto] [--close C] [--effort E] [--allow-ask "<cmd>"]... [--no-allow-ask]   # --allow-ask and --no-allow-ask are the user's alone (no managed session; the store refuses any other actor), each command one line without backticks that runs a configured user-only command, replacing the earlier ones; the item's task carries them as its first-action Allow ask; the --model to --effort plan fields: the flag table fills those never set
+headwork backlog edit <id> [--text T] [--title T] [--project P] [--section S|none] [--owner O] [--not-before D|none] [--due D|none] [--append T] [--night on|off] [--groomed on|off] [--parent EPIC | --no-parent] [--model M] [--review N] [--merge ask|auto] [--close C] [--effort E] [--allow-ask "<cmd>"]... [--no-allow-ask] [--migration on|off] [--scene ID]   # --allow-ask and --no-allow-ask are the user's alone (no managed session; the store refuses any other actor), each command one line without backticks that runs a configured user-only command, replacing the earlier ones; the item's task carries them as its first-action Allow ask; the --model to --effort plan fields: the flag table fills those never set
 headwork backlog integrate <epic>   # ship the finished stages of an integration epic, the rest to a follow-up epic (section 16)
 headwork backlog import [--file P] [--dry-run] [--json]
 headwork backlog export [--file P] [--json]
@@ -1515,8 +1515,9 @@ and the `allow_ask` list of the dashboard's item edit. `Store::set_item_allow_as
 that message. Each command is checked when set with the spawn's own rule (`user_go::check_allow_ask`): one line, no
 backtick, not blank, and it runs a configured user-only command. The commands show on the ticket (`allow_ask` in the
 `ItemView` JSON, `allowed command:` lines in `backlog show`). A start of the item (`start_now`, `spawn_planned`, the epic
-runner's child spawn; never an analysis) passes them as the spawn's `--allow-ask`, so the task's first action is the `Allow`
-ask and a kind that is not main-only is refused by the existing `user_go` check; the flag table sees `allow_asks`, so the
+runner's child spawn, a respawn; never an analysis) passes them as the spawn's `--allow-ask`, so the task's first action is the `Allow`
+ask. A kind that is not main-only is refused by the existing `user_go` check, at set time too: the edit is refused and the
+item's commands stay as they were; the flag table sees `allow_asks`, so the
 merge stays `ask`.
 
 ### Unread results
@@ -1642,11 +1643,15 @@ explorer never edits an item itself, and a proposal the page cannot map has no b
 
 Two plan facts keep tasks of one project from colliding: `migration` (the task adds a numbered store migration) and
 `scene` (the me-sim scene id it works on). The analyzer and an epic's explorer plan them with `analysis_brief`,
-`plan_add` and `plan_edit`; `backlog edit --migration on|off --scene ID` and the dashboard's item forms set them too.
+`plan_add` and `plan_edit`; `backlog edit --migration on|off --scene ID` and the dashboard's JSON routes (`POST /api/items` and
+`/api/items/<id>/edit`) set them too; the dashboard has no form field for them. A blank scene (`--scene ""`, `""` in `plan_edit` or
+the edit route) clears it, `--migration off` (or `false`) clears the migration. Migration 0051 added both columns.
 They are stored on the item (`backlog_items.migration`, `backlog_items.scene`) and copied to the task row
 (`tasks.migration`, `tasks.scene`) at its spawn, before the queue pump, from the item's plan (start now, the start of an
 analyzed item, an epic child, a respawn), from `spawn --migration --scene ID`, the MCP `spawn` (`migration`, `scene`) or
-a lead's `part_spawn` (`scene`).
+a lead's `part_spawn` (`scene`). A spawn linked to an item (`spawn --backlog N`, the MCP `spawn` with `backlog`, start now, the epic
+runner, a respawn) takes the item's planned `migration` and `scene`, OR-ed with an explicit `--migration` and `--scene`, and the
+item's allowed commands; the holds are written with the task row.
 
 - The rule is `core::backlog::start_hold`. A candidate is held by another live task (neither queued nor over) of the
   same project when both plan a migration, unless both are children of one epic that runs on an integration branch (that

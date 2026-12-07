@@ -1,5 +1,6 @@
 //! Reads and writes of tasks, sessions, asks, projects and events.
 
+use headwork_core::backlog::TaskHolds;
 use headwork_core::lifecycle::{Dependency, FableGate, SlotClaim, StartFacts, droppable};
 use headwork_core::review::Level;
 use headwork_core::{
@@ -493,6 +494,22 @@ impl Store {
         new: &NewTask,
         actor: Actor,
     ) -> Result<Task, StoreError> {
+        self.create_task_held(config, new, &TaskHolds::default(), actor)
+    }
+
+    /// [`Store::create_task`] for a task that plans `holds` (a store migration, a me-sim scene): they are written in the
+    /// same insert, so the queued task is never visible without them.
+    ///
+    /// # Errors
+    ///
+    /// As [`Store::create_task`].
+    pub fn create_task_held(
+        &mut self,
+        config: &Config,
+        new: &NewTask,
+        holds: &TaskHolds,
+        actor: Actor,
+    ) -> Result<Task, StoreError> {
         let request = &new.request;
         let tx = self.conn.transaction()?;
         let name_taken: bool = tx.query_row(
@@ -510,8 +527,9 @@ impl Store {
         tx.execute(
             &format!(
                 "INSERT INTO tasks (project, slug, kind, state, model, keep, in_main, depends_on, brief_path, queued_at,
-                     updated_at, permission_mode, effort, parent_id, lead, close_mode, review_plan, merge_mode)
-                 VALUES (?1, ?2, ?3, 'queued', ?4, ?5, ?6, ?7, ?8, {NOW}, {NOW}, ?9, ?10, ?11, ?12, ?13, ?14, ?15)"
+                     updated_at, permission_mode, effort, parent_id, lead, close_mode, review_plan, merge_mode,
+                     migration, scene)
+                 VALUES (?1, ?2, ?3, 'queued', ?4, ?5, ?6, ?7, ?8, {NOW}, {NOW}, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)"
             ),
             params![
                 request.project.as_str(),
@@ -529,6 +547,8 @@ impl Store {
                 request.close.as_str(),
                 request.review.map(Level::number),
                 request.merge.as_str(),
+                holds.migration,
+                holds.scene,
             ],
         )?;
         let id = TaskId(tx.last_insert_rowid());

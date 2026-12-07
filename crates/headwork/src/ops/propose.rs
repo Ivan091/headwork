@@ -2,17 +2,14 @@
 //! (`docs/decisions/2026-12-07-start-holds.md`, "Lead proposals").
 
 use anyhow::{Result, bail};
-use headwork_core::backlog::{
-    BacklogActor, BacklogOwner, BlockReason, PROPOSE_CAP, Target, proposals_left,
-};
-use headwork_store::{BacklogMove, ItemShape, Store, Task};
-use serde_json::json;
+use headwork_core::backlog::BacklogOwner;
+use headwork_store::{EVENT_ITEM_PROPOSED, ItemShape, Proposal, Store, Task};
 
 use super::Env;
-use super::backlog::{AddRequest, Change, add_item_for, changed};
+use super::backlog::{AddRequest, Change, changed, draft_of};
 
 /// The event of a proposal: `{"item": N, "task": name, "lead_item": N or null, "project": name}`.
-pub const EVENT_PROPOSED: &str = "item-proposed";
+pub const EVENT_PROPOSED: &str = EVENT_ITEM_PROPOSED;
 
 /// Adds `request` as the proposal of the lead `task`: an agent item blocked `decision`, with a note naming the lead and its
 /// item, and logs `item-proposed`.
@@ -20,7 +17,7 @@ pub const EVENT_PROPOSED: &str = "item-proposed";
 /// # Errors
 ///
 /// Fails when the task is not a lead, the request is not a plain item for the agent (an epic, a parent, dependencies or
-/// the user as owner), the lead already proposed [`PROPOSE_CAP`] items, or the store refuses.
+/// the user as owner), the lead already proposed the cap of items, or the store refuses.
 pub fn propose(
     store: &mut Store,
     env: &Env<'_>,
@@ -41,62 +38,25 @@ pub fn propose(
     if request.owner == Some(BacklogOwner::User) {
         bail!("a proposal is for an agent to do: the owner `user` is the orchestrator's to set");
     }
-    if proposals_left(store.task_event_count(task.id, EVENT_PROPOSED)?) == 0 {
-        bail!(
-            "a lead proposes at most {PROPOSE_CAP} items per task, and {} has proposed that many",
-            task.name
-        );
-    }
     let lead_item = store.task_items(task.id.0)?.single();
     let request = AddRequest {
         owner: Some(BacklogOwner::Agent),
         ..request.clone()
     };
-    let item = add_item_for(store, env, &request, BacklogActor::Headwork, Some(task.id))?;
-    let whose = lead_item.map_or_else(String::new, |id| format!(" (item #{id})"));
-    let note = format!(
-        "Proposed by lead {}{whose}: waits for the user's go; unblock or start it in the dashboard",
-        task.name
-    );
+    let draft = draft_of(store, &request)?;
     let has_project = env
         .config
         .projects
         .keys()
-        .any(|name| name.to_string() == item.draft.project);
-    let block = BacklogMove::new(
-        Target::Blocked {
-            reason: BlockReason::Decision,
-            note: Some(note),
-        },
-        BacklogActor::Orchestrator,
-        env.actor,
+        .any(|name| name.to_string() == draft.project);
+    let blocked = store.propose_backlog_item(&Proposal {
+        draft: &draft,
+        title: request.title.as_deref(),
+        shape: &request.shape,
+        lead: task,
+        lead_item,
+        by: env.actor,
         has_project,
-    );
-    let blocked = match store.move_backlog_item(item.id, &block) {
-        Ok(blocked) => blocked,
-        Err(error) => {
-            let cancel = BacklogMove::new(
-                Target::Cancelled,
-                BacklogActor::Orchestrator,
-                env.actor,
-                has_project,
-            )
-            .with_reason(Some("the proposal could not be blocked"));
-            store.move_backlog_item(item.id, &cancel)?;
-            return Err(error.into());
-        }
-    };
-    store.append_event(
-        env.actor,
-        Some(task.id),
-        None,
-        EVENT_PROPOSED,
-        &json!({
-            "item": blocked.id,
-            "task": task.name.to_string(),
-            "lead_item": lead_item,
-            "project": blocked.draft.project,
-        }),
-    )?;
+    })?;
     Ok(changed(&[blocked]))
 }

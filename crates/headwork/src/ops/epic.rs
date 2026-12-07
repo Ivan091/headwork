@@ -14,7 +14,7 @@ use anyhow::{Context, Result, anyhow, bail};
 use headwork_adapters::git::GitHost;
 use headwork_core::backlog::{
     BacklogActor, BacklogDraft, BacklogItem, BacklogOwner, BacklogStatus, ItemKind, ItemStatus,
-    LinkedTask, MoveVia, Target, child_refusal, holds_writes_line, integration_brief,
+    LinkedTask, MoveVia, Target, TaskHolds, child_refusal, holds_writes_line, integration_brief,
     integration_text, plan_file_name,
 };
 use headwork_core::{Model, PermissionMode, ProjectName, Slug, TaskRequest};
@@ -171,24 +171,14 @@ pub(crate) fn spawn_with_brief(
             Explored::Epic(id)
         }
     });
-    let holds = if epic.is_none() {
-        super::holds::plan_holds(&store.backlog_plan(item)?)
-    } else {
-        headwork_core::backlog::TaskHolds::default()
-    };
-    let allowed = if via == MoveVia::Analyze {
-        Vec::new()
-    } else {
-        store.item_allow_ask(item)?
-    };
     let spawn = SpawnRequest {
-        holds,
+        holds: TaskHolds::default(),
         base: None,
         request,
         brief: &file,
         depends_on: None,
         permission_mode: PermissionMode::Auto,
-        allow_ask: &allowed,
+        allow_ask: &[],
         epic: explored,
     };
     let spawned = spawn_linked(store, env, git, &spawn, Some(item), via);
@@ -479,12 +469,7 @@ impl PlanFields {
             close: None,
             effort: None,
             migration: self.migration,
-            scene: self
-                .scene
-                .as_deref()
-                .map(str::trim)
-                .filter(|scene| !scene.is_empty())
-                .map(str::to_owned),
+            scene: self.scene.as_deref().map(|scene| scene.trim().to_owned()),
         })
     }
 }

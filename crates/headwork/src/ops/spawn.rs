@@ -232,18 +232,7 @@ fn spawn_checked(
         section => format!("{}\n\n{section}", brief.trim_end()),
     };
     keeps_brief(&brief_path, &brief)?;
-    let request = with_table_flags(env, new.request.clone());
-    let task = store.create_task(
-        env.config,
-        &NewTask {
-            request,
-            brief_path: slashed(&brief_path),
-            depends_on: new.depends_on,
-            permission_mode: new.permission_mode,
-            shape,
-        },
-        env.actor,
-    )?;
+    let task = create_held(store, env, new, shape, &brief_path)?;
     record_origin(store, env, task.id, new)?;
     let task = store.task(task.id)?;
     if !asks.is_empty() {
@@ -289,8 +278,29 @@ fn spawn_checked(
     Ok((store.task(task.id)?, pumped))
 }
 
-/// Records what a task is for: the epic an explorer plans, the base a part of an integration epic starts from, and its
-/// start holds.
+/// Creates the queued task of `new` with its start holds in the same insert.
+fn create_held(
+    store: &mut Store,
+    env: &Env<'_>,
+    new: &SpawnRequest<'_>,
+    shape: TaskShape<TaskId>,
+    brief_path: &Path,
+) -> Result<Task> {
+    Ok(store.create_task_held(
+        env.config,
+        &NewTask {
+            request: with_table_flags(env, new.request.clone()),
+            brief_path: slashed(brief_path),
+            depends_on: new.depends_on,
+            permission_mode: new.permission_mode,
+            shape,
+        },
+        &new.holds,
+        env.actor,
+    )?)
+}
+
+/// Records what a task is for: the epic an explorer plans and the base a part of an integration epic starts from.
 fn record_origin(
     store: &mut Store,
     env: &Env<'_>,
@@ -303,7 +313,6 @@ fn record_origin(
     if let Some(base) = new.base {
         store.record_task_base(task, base.epic, base.branch, base.dep_item)?;
     }
-    store.set_task_holds(task, &new.holds)?;
     Ok(())
 }
 

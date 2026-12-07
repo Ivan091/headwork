@@ -15,7 +15,7 @@ use headwork_core::backlog::{
     BacklogActor, BacklogDraft, BacklogItem, BacklogOwner, BacklogStatus, BlockReason,
     BranchProgress, ChildBrief, ChildDep, EpicFacts, EpicLimits, EpicStep,
     INTEGRATION_REVIEW_REASON, IntegrationFacts, IntegrationStartFacts, ItemKind, ItemStatus,
-    MoveVia, PrLookup, ReplanBrief, ReplanTrigger, Start, Target, becomes_integration,
+    MoveVia, PrLookup, ReplanBrief, ReplanTrigger, Start, Target, TaskHolds, becomes_integration,
     block_note_from_error, branch_section, child_brief, child_refusal, child_slug,
     epic_branch_name, epic_step, integration_start_hold, replan_brief, replan_stuck_note,
     runner_brief, waits_reason,
@@ -32,6 +32,7 @@ use headwork_store::{
 
 use super::{DEFAULT_CHILD_KIND, epic_plan_file, free_slug, write_new};
 use crate::ops::Env;
+use crate::ops::backlog::item_defaults;
 use crate::ops::refusal::Refusal;
 use crate::ops::spawn::{Explored, PartBase, Pumped, SpawnRequest, spawn_on_item};
 
@@ -930,24 +931,22 @@ fn spawn_child(
         .map_err(unnamed)?;
     let stem = format!("{}-{}", prepared.request.project, prepared.request.slug);
     let file = write_new(&incoming, &stem, &prepared.brief).map_err(unnamed)?;
-    let holds = store
-        .backlog_plan(child.id)
-        .map(|plan| super::super::holds::plan_holds(&plan))
-        .map_err(anyhow::Error::from)
-        .map_err(named)?;
-    let allowed = store
-        .item_allow_ask(child.id)
-        .map_err(anyhow::Error::from)
-        .map_err(unnamed)?;
     let request = SpawnRequest {
-        holds,
+        holds: TaskHolds::default(),
         request: prepared.request,
         brief: &file,
         depends_on: None,
         permission_mode: PermissionMode::Auto,
-        allow_ask: &allowed,
+        allow_ask: &[],
         epic: prepared.explore.then_some(Explored::Epic(epic.id)),
         base: prepared.part.as_ref().map(PartStart::base),
+    };
+    let (holds, allowed) =
+        item_defaults(store, &request, Some(child.id), MoveVia::Spawn).map_err(named)?;
+    let request = SpawnRequest {
+        holds,
+        allow_ask: &allowed,
+        ..request
     };
     let spawned = spawn_on_item(store, env, &request);
     std::fs::remove_file(&file).ok();

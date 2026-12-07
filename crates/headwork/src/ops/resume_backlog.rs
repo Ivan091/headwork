@@ -419,16 +419,14 @@ fn respawn(
         .with_context(|| format!("creating {}", incoming.display()))?;
     let stem = format!("{}-{}", plan.request.project, plan.request.slug);
     let file = write_new(&incoming, &stem, &plan.brief)?;
-    let holds = super::holds::plan_holds(&store.backlog_plan(item.id)?);
-    let allowed = store.item_allow_ask(item.id)?;
     let request = SpawnRequest {
-        holds,
+        holds: headwork_core::backlog::TaskHolds::default(),
         base: plan.part.as_ref().map(PartStart::base),
         request: plan.request,
         brief: &file,
         depends_on: None,
         permission_mode: PermissionMode::Auto,
-        allow_ask: &allowed,
+        allow_ask: &[],
         epic: plan.epic.map(spawn::Explored::Epic),
     };
     let spawned = spawn_linked(store, env, git, &request, Some(item.id), via);

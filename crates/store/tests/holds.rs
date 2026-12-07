@@ -26,8 +26,8 @@ fn store() -> (Store, Config) {
 }
 
 fn create(store: &mut Store, config: &Config, slug: &str, holds: &TaskHolds) -> Task {
-    let task = store
-        .create_task(
+    store
+        .create_task_held(
             config,
             &NewTask {
                 request: TaskRequest {
@@ -48,11 +48,36 @@ fn create(store: &mut Store, config: &Config, slug: &str, holds: &TaskHolds) -> 
                 permission_mode: PermissionMode::Auto,
                 shape: headwork_core::TaskShape::Plain,
             },
+            holds,
             Actor::Orchestrator,
         )
-        .unwrap();
-    store.set_task_holds(task.id, holds).unwrap();
-    task
+        .unwrap()
+}
+
+#[test]
+fn create_task_held_writes_the_holds_with_the_task() {
+    let (mut store, config) = store();
+    let first = create(
+        &mut store,
+        &config,
+        "first",
+        &TaskHolds::new(true, Some("cars")),
+    );
+    let by_migration = create(
+        &mut store,
+        &config,
+        "migrating",
+        &TaskHolds::new(true, None),
+    );
+    let by_scene = create(
+        &mut store,
+        &config,
+        "scened",
+        &TaskHolds::new(false, Some("cars")),
+    );
+    store.start_task(first.id, Actor::Tick).unwrap();
+    assert_held(&mut store, &by_migration, &first);
+    assert_held(&mut store, &by_scene, &first);
 }
 
 fn refusals(store: &Store, task: &Task) -> usize {

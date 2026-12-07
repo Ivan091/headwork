@@ -27,7 +27,7 @@ Read the code the step touches first: a subagent on Sonnet for anything more tha
 ## 2. Per step: the flags
 
 Confirm the step line against the code: project, slug, `model` by the ladder, `effort` (`medium` unless the step is
-delicate), `review` (the item's plan sets it; pass it only to change it), `ask_close` (only when the user said "ask me before closing"), `after`, `touches` (checked against live tasks), and the item's id as `backlog`. Read the item's stored status first
+delicate), `review` (the item's plan sets it; pass it only to change it), `ask_close` (only when the user said "ask me before closing"), `after`, `touches` (checked against live tasks), `migration` and `scene` (a task with no item plan), and the item's id as `backlog`. Read the item's stored status first
 (`backlog_list`): spawn only an item in `backlog` that was analyzed or whose plan step stands in for the analysis, never
 one `blocked` (`depends`, `decision`, `event`, `paused`, `dep_paused`; a paused item is never spawned) or already `in_progress`; the spawn moves it to `in_progress` and links
 the task, and the task's end finishes or blocks it. A step that covers part of one item gets an
@@ -36,9 +36,11 @@ item of its own first (`backlog_add`, then `backlog_edit` the old one), so closi
 ## 3. Check before spawning
 
 Grooming's ordering rules (its section 3), now against what actually runs on `board` and `status`: the live session
-count (uncapped unless a cap key is set; `many-sessions` warns past 20), store migrations, the `[gates]` line (`cpu` and
+count (uncapped unless a cap key is set; `many-sessions` warns past 20), the `[gates]` line (`cpu` and
 `gpu` slots held and waited for), plus any live task editing the same files. A conflict gets `after` on that task, or
-the step moves a wave. Order between items is an item dependency (`backlog_depend`), which holds the dependent
+the step moves a wave. Store migrations and me-sim scenes are not checked by hand: headwork holds the second start (docs/backlog.md,
+section 21). An item-linked spawn takes the item's plan; pass `migration` and `scene` on the MCP `spawn` of a task with no item
+plan. Use `after` only for real ordering. Order between items is an item dependency (`backlog_depend`), which holds the dependent
 `blocked` `depends` and frees it by itself. An epic is not spawned by hand: the user's start (after the analysis
 review) hands it to the epic runner, which starts its children in dependency order. A stage started by hand
 (`spawn` with `backlog`) of an epic child takes the same integration branch and base as the runner's start, so link the

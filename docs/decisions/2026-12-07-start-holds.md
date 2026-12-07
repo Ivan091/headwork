@@ -14,8 +14,9 @@ The conflict checks of `headwork:planning` and the orchestrator's relays for lea
   linked, so a hold read through the item link would miss the first start.
 - The pure rule is `core::backlog::start_hold(candidate, live)`. A candidate is held by another live task (not queued,
   not closed) of the same project when both plan a store migration and they are not children of one integration epic
-  (that epic already holds its one migration on its integration branch), or when both name the same scene. A lead never
-  holds its own part, so a lead may run scene parts on scenes other than its own and a part on its lead's scene.
+  (that epic already holds its one migration on its integration branch), or when both name the same scene. A lead and its
+  parts never hold each other, so a part may work on its lead's scene. This follows the scene rule ("no second live agent on one
+  me-sim scene", `added.md`); two parts of one lead on one scene do hold each other.
 - The guard sits in the store's `start_task`, beside the slot guard, as `Refusal::Held`: every start goes through it
   (the queue, the night runner, the epic runner, the dashboard's Start and Start now, a CLI spawn). A held task stays
   queued and starts in the first pump after its holder closes. The `refused` event of a hold is logged once while the

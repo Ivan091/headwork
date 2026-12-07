@@ -29,10 +29,10 @@ impl TaskHolds {
     }
 }
 
-/// A task's facts for [`start_hold`].
+/// A live task's facts for [`start_hold`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HoldFacts {
-    /// The task's id; a candidate that is not a task yet (a planned item) uses `0`.
+    /// The task's id.
     pub id: i64,
     /// The lead the task is a part of.
     pub parent: Option<i64>,
@@ -44,6 +44,33 @@ pub struct HoldFacts {
     pub holds: TaskHolds,
     /// The epic it is a child of while that epic runs on an integration branch.
     pub integration_epic: Option<i64>,
+}
+
+/// What wants to start: a task that is queued or just spawned, or a planned item that is no task yet.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HoldCandidate {
+    /// The task's id; `None` for a planned item that is not a task yet.
+    pub task: Option<i64>,
+    /// The lead the task is a part of.
+    pub parent: Option<i64>,
+    /// The project.
+    pub project: String,
+    /// What it plans.
+    pub holds: TaskHolds,
+    /// The epic it is a child of while that epic runs on an integration branch.
+    pub integration_epic: Option<i64>,
+}
+
+impl From<&HoldFacts> for HoldCandidate {
+    fn from(facts: &HoldFacts) -> Self {
+        Self {
+            task: Some(facts.id),
+            parent: facts.parent,
+            project: facts.project.clone(),
+            holds: facts.holds.clone(),
+            integration_epic: facts.integration_epic,
+        }
+    }
 }
 
 /// What a start is held for.
@@ -89,11 +116,11 @@ impl fmt::Display for StartHold {
 /// The candidate itself, its lead and its parts never hold it. Two tasks that are children of one integration epic do not
 /// hold each other's migration: that epic keeps its one migration on its integration branch.
 #[must_use]
-pub fn start_hold(candidate: &HoldFacts, live: &[HoldFacts]) -> Option<StartHold> {
+pub fn start_hold(candidate: &HoldCandidate, live: &[HoldFacts]) -> Option<StartHold> {
     live.iter()
-        .filter(|other| other.id != candidate.id)
+        .filter(|other| candidate.task != Some(other.id))
         .filter(|other| other.project == candidate.project)
-        .filter(|other| other.parent != Some(candidate.id))
+        .filter(|other| candidate.task.is_none_or(|id| other.parent != Some(id)))
         .filter(|other| candidate.parent.is_none_or(|lead| other.id != lead))
         .find_map(|other| {
             let kind = hold_kind(candidate, other)?;
@@ -105,7 +132,7 @@ pub fn start_hold(candidate: &HoldFacts, live: &[HoldFacts]) -> Option<StartHold
         })
 }
 
-fn hold_kind(candidate: &HoldFacts, other: &HoldFacts) -> Option<HoldKind> {
+fn hold_kind(candidate: &HoldCandidate, other: &HoldFacts) -> Option<HoldKind> {
     let same_epic = matches!(
         (candidate.integration_epic, other.integration_epic),
         (Some(a), Some(b)) if a == b

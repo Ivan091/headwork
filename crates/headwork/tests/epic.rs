@@ -897,6 +897,31 @@ fn an_epic_explorer_plans_children_orders_them_and_finishes_the_epic_when_none_i
     );
     w.worker_ok(
         &explorer,
+        "plan_edit",
+        &json!({ "id": second, "scene": "sand" }),
+    );
+    w.worker_ok(
+        &explorer,
+        "plan_edit",
+        &json!({ "id": second, "review": 2 }),
+    );
+    assert_eq!(
+        w.store.backlog_plan(second).unwrap().scene.as_deref(),
+        Some("sand"),
+        "an edit that names no scene keeps it"
+    );
+    w.worker_ok(
+        &explorer,
+        "plan_edit",
+        &json!({ "id": second, "scene": "  " }),
+    );
+    assert_eq!(
+        w.store.backlog_plan(second).unwrap().scene,
+        None,
+        "a blank scene clears it"
+    );
+    w.worker_ok(
+        &explorer,
         "plan_undepend",
         &json!({ "id": second, "on": outside }),
     );

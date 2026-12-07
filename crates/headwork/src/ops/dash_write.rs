@@ -1747,12 +1747,13 @@ fn act(
             id,
             edit,
             allow_ask,
-        } => {
-            if let Some(commands) = allow_ask {
-                backlog::set_allow_ask(store, env, *id, commands)?;
-            }
-            changed(&backlog::edit(store, env, *id, edit)?)
-        }
+        } => changed(&backlog::edit_with_allow_ask(
+            store,
+            env,
+            *id,
+            edit,
+            allow_ask.as_deref(),
+        )?),
         WriteAction::Depend { id, on } => changed(&backlog::depend(store, env, *id, on)?),
         WriteAction::Undepend { id, on } => changed(&backlog::undepend(store, env, *id, *on)?),
         WriteAction::Block { id, reason, note } => {

@@ -1098,6 +1098,29 @@ fn the_cli_analyze_reports_each_item_in_text_and_json_and_later_parks_an_item_in
 }
 
 #[test]
+fn the_cli_sets_keeps_and_clears_an_items_scene() {
+    let m = Machine::new();
+    m.ok(&["backlog", "add", "me-sim", "Scene me"]);
+    let scene = || {
+        Store::open(&m.dir.path().join("home").join("state.db"))
+            .unwrap()
+            .backlog_plan(1)
+            .unwrap()
+            .scene
+    };
+    m.ok(&["backlog", "edit", "1", "--scene", "sand"]);
+    assert_eq!(scene().as_deref(), Some("sand"));
+    m.ok(&["backlog", "edit", "1", "--text", "Scene me again"]);
+    assert_eq!(
+        scene().as_deref(),
+        Some("sand"),
+        "an edit without --scene keeps it"
+    );
+    m.ok(&["backlog", "edit", "1", "--scene", ""]);
+    assert_eq!(scene(), None, "an empty --scene clears it");
+}
+
+#[test]
 fn the_cli_marks_an_item_groomed_and_unmarks_it_and_refuses_a_done_one() {
     let m = Machine::new();
     m.ok(&["backlog", "add", "me-sim", "Plan me"]);

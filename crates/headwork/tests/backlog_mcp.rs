@@ -278,6 +278,34 @@ fn no_item_tool_takes_allowed_commands() {
 }
 
 #[test]
+fn spawn_refuses_a_migration_that_is_not_a_boolean_and_a_scene_that_is_not_a_clean_string() {
+    let mut w = world();
+    let long = "s".repeat(101);
+    for (extra, expected) in [
+        (
+            json!({ "migration": "true" }),
+            "`migration` must be true or false",
+        ),
+        (json!({ "scene": 12 }), "`scene` must be a string"),
+        (json!({ "scene": long }), "at most 100 characters"),
+        (
+            json!({ "scene": "sa
+nd" }),
+            "no control characters",
+        ),
+    ] {
+        let mut args = json!({ "project": "demo", "slug": "held", "brief": "# Task
+" });
+        args.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        let (is_error, text) = w.tool("spawn", &args);
+        assert!(is_error && text.contains(expected), "{extra}: {text}");
+    }
+    assert!(w.store.find_task("demo-held").unwrap().is_none());
+}
+
+#[test]
 fn spawn_takes_an_integer_item_id_and_refuses_a_string_or_an_unknown_id() {
     let mut w = world();
     let id = w.add("demo", "Do the work");

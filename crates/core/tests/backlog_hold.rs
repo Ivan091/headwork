@@ -2,7 +2,7 @@
 
 #![expect(clippy::expect_used, reason = "tests fail loudly")]
 
-use headwork_core::backlog::{HoldFacts, HoldKind, TaskHolds, start_hold};
+use headwork_core::backlog::{HoldCandidate, HoldFacts, HoldKind, TaskHolds, start_hold};
 
 fn facts(id: i64, project: &str, migration: bool, scene: Option<&str>) -> HoldFacts {
     HoldFacts {
@@ -16,7 +16,7 @@ fn facts(id: i64, project: &str, migration: bool, scene: Option<&str>) -> HoldFa
 }
 
 fn kind(candidate: &HoldFacts, live: &[HoldFacts]) -> Option<HoldKind> {
-    start_hold(candidate, live).map(|hold| hold.kind)
+    start_hold(&HoldCandidate::from(candidate), live).map(|hold| hold.kind)
 }
 
 #[test]
@@ -138,21 +138,53 @@ fn a_lead_and_its_parts_do_not_hold_each_other() {
 fn the_candidate_itself_is_ignored_and_the_text_names_the_holder() {
     let candidate = facts(1, "p", true, Some("sand"));
     assert_eq!(
-        start_hold(&candidate, std::slice::from_ref(&candidate)),
+        start_hold(
+            &HoldCandidate::from(&candidate),
+            std::slice::from_ref(&candidate)
+        ),
         None
     );
-    let hold = start_hold(&candidate, &[facts(2, "p", true, None)]).expect("held");
+    let hold = start_hold(
+        &HoldCandidate::from(&candidate),
+        &[facts(2, "p", true, None)],
+    )
+    .expect("held");
     assert_eq!(
         hold.to_string(),
         "held: task p-t2 holds a planned store migration in project p; this task starts when it closes"
     );
     let hold = start_hold(
-        &facts(1, "p", false, Some("sand")),
+        &HoldCandidate::from(&facts(1, "p", false, Some("sand"))),
         &[facts(2, "p", false, Some("sand"))],
     )
     .expect("held");
     assert_eq!(
         hold.to_string(),
         "held: task p-t2 works on scene sand in project p; this task starts when it closes"
+    );
+}
+
+#[test]
+fn a_planned_item_is_held_by_a_live_task_and_never_confused_with_task_zero() {
+    let item = HoldCandidate {
+        task: None,
+        parent: None,
+        project: "p".to_owned(),
+        holds: TaskHolds::new(true, None),
+        integration_epic: None,
+    };
+    let mut zero = facts(0, "p", true, None);
+    assert_eq!(
+        start_hold(&item, std::slice::from_ref(&zero)).map(|hold| hold.kind),
+        Some(HoldKind::Migration),
+        "a task with id 0 still holds an item"
+    );
+    zero.parent = Some(0);
+    let mut child = facts(5, "p", true, None);
+    child.parent = Some(0);
+    assert_eq!(
+        start_hold(&item, &[zero, child]).map(|hold| hold.kind),
+        Some(HoldKind::Migration),
+        "a task whose parent is 0 holds an item"
     );
 }

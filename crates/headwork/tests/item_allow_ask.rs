@@ -101,6 +101,10 @@ macro_rules! env_of {
 }
 
 fn add_item(w: &mut World, text: &str) -> i64 {
+    add_planned(w, text, None)
+}
+
+fn add_planned(w: &mut World, text: &str, migration: Option<bool>) -> i64 {
     let env = env_of!(w, Actor::User);
     backlog::add(
         &mut w.store,
@@ -119,6 +123,7 @@ fn add_item(w: &mut World, text: &str) -> i64 {
                     task_kind: Some("code".to_owned()),
                     model: Some("sonnet".to_owned()),
                     review: Some(1),
+                    migration,
                     ..ItemPlan::default()
                 },
                 ..ItemShape::default()
@@ -422,7 +427,9 @@ fn a_start_of_an_item_whose_kind_is_not_main_only_is_refused_not_dropped() {
         )
         .unwrap();
     let env = env_of!(w, Actor::User);
-    backlog::set_allow_ask(&mut w.store, &env, id, &allow(&[COMMAND])).unwrap();
+    w.store
+        .set_item_allow_ask(id, &allow(&[COMMAND]), Actor::User)
+        .unwrap();
     let error = backlog::start_now(
         &mut w.store,
         &env,
@@ -432,6 +439,65 @@ fn a_start_of_an_item_whose_kind_is_not_main_only_is_refused_not_dropped() {
     .unwrap_err();
     assert!(format!("{error:#}").contains("not main-only"), "{error:#}");
     assert!(w.store.backlog_item(id).unwrap().task.is_none());
+}
+
+#[test]
+fn allowed_commands_on_an_item_whose_kind_is_not_main_only_are_refused_when_set() {
+    let mut w = world();
+    let id = add_item(&mut w, "Publish the wheel video");
+    let env = env_of!(w, Actor::User);
+    let edit = headwork_store::BacklogEdit {
+        plan: ItemPlan {
+            task_kind: Some("explore".to_owned()),
+            ..ItemPlan::default()
+        },
+        ..headwork_store::BacklogEdit::default()
+    };
+    let error =
+        backlog::edit_with_allow_ask(&mut w.store, &env, id, &edit, Some(&allow(&[COMMAND])))
+            .unwrap_err();
+    let text = format!("{error:#}");
+    assert!(
+        text.contains("`explore`") && text.contains("main-only"),
+        "{text}"
+    );
+    assert_eq!(
+        w.store.item_allow_ask(id).unwrap(),
+        Vec::<String>::new(),
+        "the allowed commands stay empty"
+    );
+    assert_eq!(
+        w.store.backlog_plan(id).unwrap().task_kind.as_deref(),
+        Some("code"),
+        "the edit did not run"
+    );
+    w.store.edit_backlog_item(id, &edit, Actor::User).unwrap();
+    let error = backlog::set_allow_ask(&mut w.store, &env, id, &allow(&[COMMAND])).unwrap_err();
+    assert!(format!("{error:#}").contains("main-only"), "{error:#}");
+    backlog::set_allow_ask(&mut w.store, &env, id, &[]).unwrap();
+}
+
+#[test]
+fn a_refused_dashboard_edit_leaves_the_allowed_commands_unchanged() {
+    let mut w = world();
+    let id = add_item(&mut w, "Publish the wheel video");
+    let env = env_of!(w, Actor::User);
+    backlog::set_allow_ask(&mut w.store, &env, id, &allow(&[COMMAND])).unwrap();
+    let body =
+        serde_json::json!({ "allow_ask": ["scripts/publish.sh --all"], "night": true }).to_string();
+    let action = WriteAction::parse(
+        WritePath::of(&format!("/api/items/{id}/edit")).unwrap(),
+        body.as_bytes(),
+    )
+    .unwrap();
+    let answer = dash_write::run(
+        &mut w.store,
+        &env,
+        &headwork_adapters::git::FakeGit::new(),
+        &action,
+    );
+    assert_ne!(answer.status, 200, "{}", answer.body);
+    assert_eq!(w.store.item_allow_ask(id).unwrap(), allow(&[COMMAND]));
 }
 
 struct Machine {
@@ -447,7 +513,10 @@ impl Machine {
         std::fs::write(
             home.join("config.toml"),
             format!(
-                "[machine]\nhost = \"wmux\"\n\n[project.demo]\nmain = \"{}\"\nuser_only = [\"scripts/publish.sh\"]\n",
+                concat!(
+                    "[machine]\nhost = \"wmux\"\n\n[project.demo]\nmain = \"{}\"\n",
+                    "user_only = [\"scripts/publish.sh\"]\nmain_only = [\"code\"]\n",
+                ),
                 forward(&dir.path().join("demo"))
             ),
         )
@@ -546,4 +615,104 @@ fn the_cli_sets_them_for_the_user_and_refuses_a_managed_session() {
     );
     let shown = String::from_utf8(m.run(None, &["backlog", "show", "1", "--json"]).stdout).unwrap();
     assert!(!shown.contains(COMMAND), "{shown}");
+}
+
+#[test]
+fn a_refused_cli_edit_leaves_the_allowed_commands_unchanged() {
+    let m = Machine::new();
+    let added = m.run(None, &["backlog", "add", "demo", "Publish the wheel video"]);
+    assert!(added.status.success());
+    let set = m.run(None, &["backlog", "edit", "1", "--allow-ask", COMMAND]);
+    assert!(
+        set.status.success(),
+        "{}",
+        String::from_utf8_lossy(&set.stderr)
+    );
+    let refused = m.run(
+        None,
+        &[
+            "backlog",
+            "edit",
+            "1",
+            "--allow-ask",
+            "scripts/publish.sh --all",
+            "--night",
+            "on",
+        ],
+    );
+    assert!(!refused.status.success());
+    let shown = String::from_utf8(m.run(None, &["backlog", "show", "1", "--json"]).stdout).unwrap();
+    assert!(
+        shown.contains(COMMAND) && !shown.contains("--all"),
+        "{shown}"
+    );
+}
+
+fn spawn_for_item(
+    w: &mut World,
+    slug: &str,
+    item: i64,
+) -> (headwork_store::Task, Vec<headwork::ops::spawn::Pumped>) {
+    use headwork_core::{CloseMode, MergeMode, PermissionMode, ProjectName, Slug, TaskRequest};
+    let brief = w.home.root().join(format!("{slug}-brief.md"));
+    std::fs::write(&brief, "# Task\n\nSay ready.\n").unwrap();
+    let request = headwork::ops::spawn::SpawnRequest {
+        holds: headwork_core::backlog::TaskHolds::default(),
+        base: None,
+        request: TaskRequest {
+            project: ProjectName::new("demo").unwrap(),
+            slug: Slug::new(slug).unwrap(),
+            kind: "code".to_owned(),
+            model: None,
+            effort: None,
+            in_main: true,
+            keep: false,
+            close: CloseMode::Confirm,
+            review: None,
+            decision: None,
+            merge: MergeMode::Ask,
+        },
+        brief: &brief,
+        depends_on: None,
+        permission_mode: PermissionMode::Auto,
+        allow_ask: &[],
+        epic: None,
+    };
+    let env = env_of!(w, Actor::User);
+    let spawned = backlog::spawn_linked(
+        &mut w.store,
+        &env,
+        &headwork_adapters::git::FakeGit::new(),
+        &request,
+        Some(item),
+        headwork_core::backlog::MoveVia::Spawn,
+    )
+    .unwrap();
+    (spawned.task, spawned.pumped)
+}
+
+#[test]
+fn a_spawn_for_an_item_takes_its_planned_migration_and_allowed_commands() {
+    let mut w = world();
+    let first = add_planned(&mut w, "Add the first table", Some(true));
+    let second = add_planned(&mut w, "Add the second table", Some(true));
+    let env = env_of!(w, Actor::User);
+    backlog::set_allow_ask(&mut w.store, &env, first, &allow(&[COMMAND])).unwrap();
+    let (running, _) = spawn_for_item(&mut w, "first", first);
+    assert_ne!(
+        running.state,
+        headwork_core::TaskState::Queued,
+        "the first migration starts"
+    );
+    let brief = std::fs::read_to_string(w.home.brief_path(&running.name)).unwrap();
+    assert!(brief.contains(&format!("run `{COMMAND}`?")), "{brief}");
+    let (held, pumped) = spawn_for_item(&mut w, "second", second);
+    assert_eq!(held.state, headwork_core::TaskState::Queued, "{pumped:?}");
+    assert!(
+        pumped.iter().any(|line| matches!(
+            &line.outcome,
+            headwork::ops::spawn::Outcome::Waiting { reason } if reason.contains("start-held")
+        )),
+        "{pumped:?}"
+    );
 }
