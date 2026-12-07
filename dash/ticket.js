@@ -898,7 +898,50 @@
     if (opened.has(output.id)) {
       row.append(viewerOf(output, data));
     }
+    const proposal = proposalOf(output);
+    if (proposal && writable() && !output.superseded_by) {
+      row.append(button("Apply", "apply this proposal through the dashboard's own action", () => applyProposal(output, proposal)));
+    }
     return row;
+  }
+
+  function proposalOf(output) {
+    const meta = output.meta && output.meta.groom;
+    if (!meta || typeof meta.action !== "string") {
+      return null;
+    }
+    const ids = (list) => Array.isArray(list) && list.length > 0 && list.every((id) => Number.isInteger(id) && id > 0);
+    const item = Number.isInteger(meta.item) && meta.item > 0 ? meta.item : null;
+    if (meta.action === "cancel" && ids(meta.ids)) {
+      return { path: "/api/items/cancel", body: { ids: meta.ids, reason: meta.reason || null } };
+    }
+    if (meta.action === "depend" && item && ids(meta.on)) {
+      return { path: "/api/items/" + item + "/depend", body: { on: meta.on } };
+    }
+    if (meta.action === "edit" && item && meta.fields && typeof meta.fields === "object") {
+      return { path: "/api/items/" + item + "/edit", body: meta.fields };
+    }
+    if (meta.action === "order" && item) {
+      return { path: "/api/items/order", body: { id: item, before: Number.isInteger(meta.before) ? meta.before : null } };
+    }
+    return null;
+  }
+
+  async function applyProposal(output, proposal) {
+    if (window.confirm && !window.confirm("Apply: " + output.title + "?")) {
+      return;
+    }
+    try {
+      const reply = await window.headworkWrite(proposal.path, proposal.body);
+      if (reply.status >= 200 && reply.status < 300) {
+        say("applied: " + output.title, false);
+        document.dispatchEvent(new Event("dash-change"));
+      } else {
+        say(reply.body && reply.body.error ? reply.body.error : "refused (" + reply.status + ")", true);
+      }
+    } catch (error) {
+      say(error.message, true);
+    }
   }
 
   function reportsTab(data) {

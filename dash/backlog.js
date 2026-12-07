@@ -16,6 +16,7 @@
   let loading = false;
   let reloadAgain = false;
   let message = null;
+  let tonight = null;
 
   function make(tag, className, text) {
     const element = document.createElement(tag);
@@ -186,6 +187,11 @@
     }
     const moved = done.length ? "moved to To Do: " + done.map((id) => "#" + id).join(", ") : "none moved";
     return finish(done, { text: moved + (stopped ? "; stopped at " + stopped : ""), failed: stopped !== null }, "bar");
+  }
+
+  function startGroom() {
+    const project = filter.project || (data && data.items.length ? data.items[0].project : "");
+    return send("/api/groom", { project }, [], "bar");
   }
 
   function nightFlag(ids, on) {
@@ -548,6 +554,33 @@
     return bar;
   }
 
+  function tonightPanel() {
+    const box = make("div", "bl-tonight");
+    if (!tonight || !tonight.ready.length) {
+      box.append(make("span", "note", "nothing can run tonight"));
+    } else {
+      const count = tonight.ready.length;
+      box.append(make("strong", "", count + (count === 1 ? " item can run tonight" : " items can run tonight")));
+      const unflagged = tonight.ready.filter((item) => !item.flagged).map((item) => item.id);
+      tonight.ready.forEach((item) => {
+        box.append(make("span", "chip" + (item.flagged ? " on" : ""), "#" + item.id + " " + item.title));
+      });
+      if (writable() && unflagged.length) {
+        box.append(button("Flag all for night", "set the night flag of every candidate shown", () => nightFlag(unflagged, true)));
+      }
+      (tonight.chains || [])
+        .filter((chain) => chain.head_ready)
+        .forEach((chain) => {
+          const behind = chain.behind.map((id) => "#" + id).join(", ");
+          box.append(make("div", "bl-msg failed", "chain: #" + chain.head + " holds " + behind + " behind it; one stuck review stops them"));
+        });
+    }
+    if (writable()) {
+      box.append(button("Groom the backlog", "start a read-only explorer that proposes cancels, dependencies, epics and an order on a ticket", () => startGroom()));
+    }
+    return box;
+  }
+
   function selectionBar(items, startable) {
     const bar = make("div", "bl-selection");
     const ids = items.map((item) => item.id).filter((id) => selected.has(id));
@@ -598,6 +631,7 @@
     if (message) {
       root.append(make("div", "bl-msg" + (message.failed ? " failed" : ""), message.text));
     }
+    root.append(tonightPanel());
     root.append(controls(items.length));
     if (writable()) {
       root.append(selectionBar(items, startable));
@@ -629,6 +663,12 @@
         throw new Error(body.error || response.statusText);
       }
       data = body;
+      try {
+        const night = await fetch("/api/night/candidates", { cache: "no-store" });
+        tonight = night.ok ? await night.json() : null;
+      } catch (error) {
+        tonight = null;
+      }
       const present = new Set(body.items.map((item) => item.id));
       Array.from(selected).forEach((id) => {
         if (!present.has(id)) {

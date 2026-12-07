@@ -23,6 +23,7 @@ pub mod flags;
 pub mod flows;
 pub mod gate;
 pub mod graph;
+pub mod groom;
 pub mod helpers;
 pub mod hook;
 pub mod identity;

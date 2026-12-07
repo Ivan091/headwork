@@ -254,7 +254,7 @@ pub struct Started {
 }
 
 impl Started {
-    fn of(item: i64, plan: Option<String>, spawned: LinkedSpawn) -> Self {
+    pub(crate) fn of(item: i64, plan: Option<String>, spawned: LinkedSpawn) -> Self {
         Self {
             item,
             task: spawned.task.name.to_string(),

@@ -1567,3 +1567,46 @@ record of a refinement, whoever read it. Two readers run it:
 When no refinement read was logged for `refine_days` days (default 7) and open items exist, the digest shows
 `backlog refine due` (section 8, line 9), and the orchestrator spawns the explorer.
 
+## 21. Night candidates and the groom ticket
+
+Decision: `docs/decisions/2026-12-07-grooming-split.md`. Epic #223, child C7. Grooming no longer needs the orchestrator:
+the mechanical half is code, the judgement half is a ticket.
+
+### Night candidates
+
+`headwork_core::night_candidates::night_candidates` is a pure function over the open items, the ids analyzed, the projects
+this machine runs and today's date. An item is a candidate when it is top-level, owner agent, analyzed, past `not_before`,
+in a project headwork runs, in `backlog` or in its analysis review (blocked `decision`), and every dependency is done (a
+dependency missing from the open items counts as done). The night runner reads the same rule through `Store::night_candidates`
+and `ready`, so the list never promises what the runner would skip.
+
+A chain is an unfinished item (running, blocked, or itself a candidate) with all its own dependencies done and at least one
+otherwise eligible item waiting behind it, directly or through the next link. `head_ready` says the head is itself a
+candidate. The warning is the old grooming rule: one stuck review stops everything behind it.
+
+`ops::night::tonight` gathers the facts from the store and config. `GET /api/night/candidates` answers
+`{ready: [{id, project, title, flagged}], chains: [{head, head_ready, behind}]}`. The Backlog tab shows it as a "Tonight"
+line above the controls, with a chain warning and a Flag all for night button (the same `POST /api/items/night` as the
+multi-select).
+
+The tick stage `night_evening` pushes "N items can run tonight" (with the chain warning when a ready head holds others)
+once a day, from three hours before `[night] from_hour` up to it, only when at least one candidate is not flagged yet.
+It logs `night-candidates-pushed`.
+
+### The groom ticket
+
+`POST /api/groom` (`{project}`, behind the token like every write) adds an item "Groom the open backlog" in the project and
+starts an `explore` task on it (`ops::groom::start`; review 0). The explorer is read only: it reads the open backlog and the
+notes and stores each proposal as a `note` output on the ticket whose title starts `Proposal:` and whose `meta` is
+`{"groom": {"action": ..., ...}}`:
+
+| action | meta fields | applied through |
+|---|---|---|
+| `cancel` | `ids`, `reason` | `POST /api/items/cancel` |
+| `depend` | `item`, `on` | `POST /api/items/<item>/depend` |
+| `edit` | `item`, `fields` (for an epic: `{"parent": N}`) | `POST /api/items/<item>/edit` |
+| `order` | `item`, `before` (none: last) | `POST /api/items/order` |
+
+The ticket page shows an Apply button on each current proposal output; it asks to confirm, then posts the mapped write. The
+explorer never edits an item itself, and a proposal the page cannot map has no button.
+

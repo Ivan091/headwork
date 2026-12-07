@@ -265,6 +265,7 @@ pub fn tick(store: &mut Store, tick_env: &TickEnv<'_>) -> Result<TickReport> {
     run.stage("store_backup", Run::store_backup)?;
     run.stage("refine", Run::refine)?;
     run.stage("digest", Run::digest)?;
+    run.stage("night_evening", Run::night_evening)?;
     run.stage("push_outbox", Run::push_outbox)?;
     run.stage("usage", Run::usage)?;
     run.sweep(FindingId::TickError)?;
@@ -788,6 +789,17 @@ impl<'b> Run<'_, 'b> {
         let env = self.env();
         let actor = self.actor();
         super::digest::push_due(self.store, env.config, actor, |text| self.notify(text)).map(drop)
+    }
+
+    /// Pushes "N items can run tonight" once a day in the hours before night starts (`docs/backlog.md`, section 17).
+    fn night_evening(&mut self) -> Result<()> {
+        if !self.report.host_up || self.over_sandbox() {
+            return Ok(());
+        }
+        let env = self.env();
+        let actor = self.actor();
+        super::night::push_evening(self.store, env.config, actor, |text| self.notify(text))
+            .map(drop)
     }
 
     /// Pushes each new line of me-studio's push outbox (`[machine] push_outbox`, `docs/video-flow.md`) to the phone: the
