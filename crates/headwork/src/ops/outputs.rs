@@ -415,10 +415,14 @@ fn read_text(path: &str) -> Result<String> {
     std::fs::read_to_string(path).with_context(|| format!("reading {path}"))
 }
 
-/// Whether `path` lies in the home's `reports` folder, where a report is written when no `[hooks] brief_writable` root is set.
+/// Whether `path` lies in one of the home's fallback notes folders (`epics`, `ideas`, `reports`), where a plan, an analysis or
+/// a report is written when no `[hooks] brief_writable` root is set.
 #[must_use]
 pub fn home_report(env: &Env<'_>, path: &str) -> bool {
-    let roots = [GuardPath::new(&slashed(&env.home.root().join(REPORTS_DIR)))];
+    let roots: Vec<GuardPath> = super::epic::home_notes_dirs(env.home)
+        .iter()
+        .map(|dir| GuardPath::new(&slashed(dir)))
+        .collect();
     within_roots(&roots, path) && !crosses_symlink(&roots, path)
 }
 
@@ -457,8 +461,9 @@ pub fn within_roots(roots: &[GuardPath], path: &str) -> bool {
 
 /// Stores an output.
 ///
-/// A text kind given a path under `[hooks] brief_writable` and no body takes the file's text as its body, and the file counts as
-/// written by headwork; a text kind given both a body and a path under `[hooks] brief_writable` is exported there.
+/// A text kind given a path under `[hooks] brief_writable` (or the home's `epics`, `ideas` or `reports` folder) and no body
+/// takes the file's text as its body, and the file counts as written by headwork; a text kind given both a body and a path under
+/// `[hooks] brief_writable` is exported there.
 ///
 /// # Errors
 ///
@@ -469,9 +474,10 @@ pub fn add(store: &mut Store, env: &Env<'_>, request: &OutputRequest<'_>) -> Res
     let path = normal.as_deref();
     let read = match (request.body, path) {
         (None, Some(path)) if carries_text(request.kind) => {
-            if !exportable(env, path) {
+            if !exportable(env, path) && !home_report(env, path) {
                 bail!(
-                    "{path} is not under `[hooks] brief_writable`: give the text as `body`, or keep the file under a notes folder"
+                    "{path} is not under `[hooks] brief_writable` or the home's `epics`, `ideas` or `reports` folder: \
+                     give the text as `body`, or keep the file under a notes folder"
                 );
             }
             Some(read_text(path)?)
