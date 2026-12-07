@@ -11,7 +11,18 @@ check = 'test ! -e "${HEADWORK_HOME:-$HOME/.headwork}/sources.toml"'
 
 [[step]]
 kind = "agent"
-run = '''bash -c 'cd "${HEADWORK_HOME:-$HOME/.headwork}" && test -f sources.toml && d="config-sync.bak-$(date +%F)" && mkdir -p "$d" && for f in sources.toml config.origin.json config.toml.prev config-scratch config.toml.bak-*; do test -e "$f" && mv "$f" "$d/"; done; true' '''
+run = '''
+bash -c '
+cd "${HEADWORK_HOME:-$HOME/.headwork}" || exit 0
+test -f sources.toml || exit 0
+d="config-sync.bak-$(date +%F)"
+mkdir -p "$d"
+for f in sources.toml config.origin.json config.toml.prev config-scratch config.toml.bak-*; do
+    test -e "$f" && mv "$f" "$d/"
+done
+exit 0
+'
+'''
 
 [[step]]
 kind = "confirm"
