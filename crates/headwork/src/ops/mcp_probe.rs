@@ -227,8 +227,8 @@ pub fn unreachable_section(task: &str, lead: Option<&str>, error: &str, exe: &st
          will be missing from this session. Do this at once: `SendMessage` to {whom} the one line \"{task}: the headwork \
          MCP server is unreachable at start ({error})\", then stop: end your turn without working. If the tools are \
          missing later, {}. Until they are back, `{exe} report --status <progress|blocked|review|done> --summary \"...\" \
-         [--link URL] [--pr URL]`, `{exe} recap --write -` (the text on standard input) and `{exe} close <your own task>` \
-         do what `report`, `recap` and `done` do, for your own task only.",
+         [--link URL] [--pr URL]`, `{exe} recap --write -` (the text on standard input) do what `report` and `recap` \
+         do, for your own task only; `done` has no CLI form.",
         missing_instruction(exe, lead)
     )
 }

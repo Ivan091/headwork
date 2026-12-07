@@ -1551,7 +1551,9 @@ impl<'a> Server<'a> {
     ///
     /// Fails when the caller is not a managed session, the tool is not its role's, or the tool refuses.
     pub fn run_tool(&mut self, name: &str, args: &Value) -> Result<String> {
-        self.dispatch(name, args)
+        let reply = self.dispatch(name, args);
+        self.finish_pending()?;
+        reply
     }
 
     #[expect(clippy::too_many_lines, reason = "one arm per tool")]
