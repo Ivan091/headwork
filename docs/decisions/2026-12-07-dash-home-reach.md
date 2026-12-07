@@ -19,5 +19,14 @@ role-forgery review (`cargo_run_args` takes cargo's trailing words); tests now p
   (`HEADWORK_HOME=x; headwork dash`) counts as an export; after `unset` or `export -n` it does not, until an `export`.
 - PowerShell lines are read by the Bash reader as before; `$env:HEADWORK_HOME = 'x'` (with or without blanks) counts as
   an export when it comes before the dash.
-- Forms the rule does not read stay refused (it errs closed): `declare -x`, `typeset -x`, a sourced file. The rule is
-  still `Log`.
+- Groups and conditionals (review round 1): the commands of one `(...)`, `$(...)` or backtick group share one shell, so
+  `(export HEADWORK_HOME=x; headwork dash)` is open. A brace group counts as a shell of its own too, so a function body,
+  a piped or a backgrounded group reaches nothing after it; `{ export HEADWORK_HOME=x; }; headwork dash` is refused,
+  which errs closed. An `&&`/`||` element that may be skipped reaches only the `&&` run that follows it, so
+  `false && export HEADWORK_HOME=x; headwork dash` is refused. Commands inside a `${...}` come before the command holding
+  them, as they run first.
+- The shell of the line counts: on a Bash line only Bash forms set the home, with a case-sensitive name; on a PowerShell
+  line only `$env:` writes do (`$null` or an empty value, and `Remove-Item Env:HEADWORK_HOME`, remove it).
+- `timeout` left the gaps list because the reader unwraps it as a wrapper already.
+- Forms the rule does not read stay refused (it errs closed): `declare -x`, `typeset -x`, `if`/`for` bodies, a sourced
+  file. The rule is still `Log`.

@@ -3011,6 +3011,84 @@ fn a_worker_dash_opens_to_a_home_that_reaches_it() {
     assert_dash_rule(table, powershell);
 }
 
+/// The shells and conditionals the reader models decide whether an export reaches a `headwork dash` (#467, review round 1).
+#[test]
+fn a_worker_dash_reads_groups_conditionals_and_the_shell_of_the_line() {
+    let denied = Some(RuleId::WorkerDashWrite);
+    let table: &[(&str, Option<RuleId>)] = &[
+        (
+            "(export HEADWORK_HOME=/tmp/x; headwork dash --port 8799)",
+            None,
+        ),
+        (
+            "echo `export HEADWORK_HOME=/tmp/x; headwork dash --port 8799`",
+            None,
+        ),
+        ("echo $(export HEADWORK_HOME=/tmp/x && headwork dash)", None),
+        (
+            "unset HEADWORK_HOME; export HEADWORK_HOME=/tmp/x; headwork dash",
+            None,
+        ),
+        ("true && export HEADWORK_HOME=/tmp/x && headwork dash", None),
+        (
+            "export -n HEADWORK_HOME; export HEADWORK_HOME; headwork dash",
+            denied,
+        ),
+        (
+            "export HEADWORK_HOME=/tmp/x; HEADWORK_HOME=~/.headwork; headwork dash",
+            denied,
+        ),
+        ("export HEADWORK_HOME=~/.headwork; headwork dash", denied),
+        (
+            "{ export HEADWORK_HOME=/tmp/x; } | headwork dash --open",
+            denied,
+        ),
+        (
+            "{ export HEADWORK_HOME=/tmp/x; } & headwork dash --open",
+            denied,
+        ),
+        (
+            "true | { true; export HEADWORK_HOME=/tmp/x; }; headwork dash",
+            denied,
+        ),
+        (
+            "echo $(headwork dash --open); export HEADWORK_HOME=/tmp/x",
+            denied,
+        ),
+        ("export HEADWORK_HOME=${X:-$(headwork dash --open)}", denied),
+        (
+            "false && export HEADWORK_HOME=/tmp/x; headwork dash --open",
+            denied,
+        ),
+        (
+            "false && HEADWORK_HOME=/tmp/x; headwork dash --open",
+            denied,
+        ),
+        (
+            "true || export HEADWORK_HOME=/tmp/x && headwork dash --open",
+            denied,
+        ),
+        (
+            "f() { export HEADWORK_HOME=/tmp/x; }; headwork dash --open",
+            denied,
+        ),
+        ("$env:HEADWORK_HOME=/tmp/x; headwork dash --open", denied),
+        ("headwork_home=/tmp/x; headwork dash --open", denied),
+    ];
+    let powershell: &[(&str, Option<RuleId>)] = &[
+        (r"${env:HEADWORK_HOME}='C:\tmp\p'; headwork dash", None),
+        (r"$env:HEADWORK_HOME= 'C:\tmp\p'; headwork dash", None),
+        (r"$env:headwork_home=C:\tmp\p; headwork dash", None),
+        (r"HEADWORK_HOME=C:\tmp\p; headwork dash --open", denied),
+        (r"$env:HEADWORK_HOME = $null; headwork dash --open", denied),
+        (
+            r"$env:HEADWORK_HOME = 'C:\tmp\p'; Remove-Item Env:HEADWORK_HOME; headwork dash",
+            denied,
+        ),
+    ];
+    assert_dash_rule(table, powershell);
+}
+
 #[test]
 fn a_worker_or_an_explorer_never_uses_the_dashboards_write_api_or_reads_its_token() {
     let denied = Some(RuleId::WorkerDashWrite);

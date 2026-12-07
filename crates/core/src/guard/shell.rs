@@ -10,12 +10,12 @@
 //! read as they are. Redirections (`2>&1`, `>> log`, `&> /dev/null`, `< input`) are dropped with their targets, so they
 //! never read as arguments, and the `&` of `2>&1` does not end a command. Here-document bodies are data, not commands, and
 //! are skipped up to their terminator. Each command also knows the shell it runs in ([`SimpleCommand::reaches`]): a
-//! pipeline's commands, a backgrounded one (`&`), those in parentheses, `$(...)`, backticks or `${...}` and those a
-//! launcher starts run in a shell of their own. It is a pattern matcher for hooks, not a shell: what it cannot see stays allowed,
-//! except a launcher nested past [`MAX_DEPTH`] and `powershell -EncodedCommand`, which it reports as
-//! [`SimpleCommand::unreadable`] for the guard to refuse.
+//! pipeline's commands, a backgrounded one (`&`), a group in parentheses, braces, `$(...)`, backticks or `${...}` and
+//! those a launcher starts run in a shell of their own, and an and-or element that may be skipped is kept apart. It is a
+//! pattern matcher for hooks, not a shell: what it cannot see stays allowed, except a launcher nested past [`MAX_DEPTH`]
+//! and `powershell -EncodedCommand`, which it reports as [`SimpleCommand::unreadable`] for the guard to refuse.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::iter::Peekable;
 use std::str::Chars;
 
@@ -385,12 +385,16 @@ impl Reader {
     }
 
     fn line(&mut self, line: &str, escapes: Escapes, inherited: &Inherited) {
+        let mut numbers: BTreeMap<usize, usize> = BTreeMap::new();
         for written in split_marked(line, escapes) {
-            let scope = if written.own_shell {
-                self.shell(&inherited.scope)
-            } else {
-                inherited.scope.clone()
-            };
+            let mut scope = inherited.scope.clone();
+            for local in written.path {
+                let global = *numbers.entry(local).or_insert_with(|| {
+                    self.shells += 1;
+                    self.shells
+                });
+                scope.push(global);
+            }
             let inherited = Inherited {
                 scope,
                 ..inherited.clone()
@@ -831,16 +835,172 @@ enum Quote {
     Double,
 }
 
-/// One simple command's words as [`split_marked`] reads them, and whether it runs in a shell of its own: in a pipeline,
-/// backgrounded by `&`, or inside parentheses, a `$(...)`, backticks or a `${...}`.
+/// One simple command's words as [`split_marked`] reads them, and the path of shells it runs in, numbered within the line
+/// ([`Shells`]): empty for the line's own shell.
 #[derive(Debug)]
 struct Written {
     words: Vec<String>,
-    own_shell: bool,
+    path: Vec<usize>,
 }
 
-/// The commands and words [`split_marked`] has read so far, and what makes the command being read run in a shell of its
-/// own.
+/// A group that runs its commands in a shell of their own: parentheses (a subshell, `$(...)`), braces (counted as one
+/// too, so a function body, a piped or a backgrounded group never reaches past itself) and backticks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Group {
+    Paren,
+    Brace,
+    Backtick,
+}
+
+/// How the and-or element being read was joined to the one before it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Link {
+    /// It is the first element of its list: it always runs.
+    First,
+    /// After `&&`.
+    And,
+    /// After `||`.
+    Or,
+}
+
+/// What ends a command.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Separator {
+    /// `;`, a newline, a comment or a group's edge.
+    List,
+    /// `|` or `|&`.
+    Pipe,
+    /// A single `&`.
+    Background,
+    /// `&&`.
+    And,
+    /// `||`.
+    Or,
+}
+
+/// The shells [`split_marked`] numbers within one line, and where the command being read stands among them.
+///
+/// A command's path is the open groups' numbers, then the number of its and-or element when that element may not run
+/// (after `||`, or after `&&` past a `||`, see [`Shells::join`]), then a number of its own when it is a pipeline's command
+/// or backgrounded. A change of shell state made by one command is seen by a later one whose path starts with its path
+/// ([`SimpleCommand::reaches`]), so an `export` in a pipeline, a group or a skipped element reaches nothing after it.
+#[derive(Debug, Default)]
+struct Shells {
+    next: usize,
+    frames: Vec<Frame>,
+    base: Vec<usize>,
+    element: Option<usize>,
+    link: Option<Link>,
+    piped: bool,
+    joined: bool,
+}
+
+/// An open group: its kind and the state of the enclosing shell to restore when it closes.
+#[derive(Debug)]
+struct Frame {
+    group: Group,
+    base: Vec<usize>,
+    element: Option<usize>,
+    link: Option<Link>,
+}
+
+impl Shells {
+    const fn fresh(&mut self) -> usize {
+        self.next += 1;
+        self.next
+    }
+
+    /// The path a command gets, ended by `separator`.
+    fn path(&mut self, separator: Separator) -> Vec<usize> {
+        let mut path = self.base.clone();
+        path.extend(self.element);
+        if self.piped || matches!(separator, Separator::Pipe | Separator::Background) {
+            path.push(self.fresh());
+        }
+        path
+    }
+
+    /// Notes what `separator` does to the next command; `empty` when the command it ends had no words.
+    fn after(&mut self, separator: Separator, empty: bool) {
+        match separator {
+            Separator::Pipe => self.piped = true,
+            Separator::And | Separator::Or => {
+                self.join(separator);
+                self.piped = false;
+                self.joined = true;
+            }
+            Separator::List if empty && self.joined => {}
+            Separator::List | Separator::Background => {
+                self.element = None;
+                self.link = None;
+                self.piped = false;
+                self.joined = false;
+            }
+        }
+        if !empty {
+            self.joined = matches!(separator, Separator::And | Separator::Or);
+        }
+    }
+
+    /// Starts the next and-or element after `&&` or `||`. Its commands see the ones before only when every element
+    /// before it ran: after `&&` that follows the list's first element or an unbroken run of `&&`, it shares that run's
+    /// number; after `||`, or after `&&` past a `||`, it gets a number of its own, so nothing it changes reaches later
+    /// elements that may run without it.
+    fn join(&mut self, separator: Separator) {
+        let link = self.link.unwrap_or(Link::First);
+        let next = if separator == Separator::And {
+            Link::And
+        } else {
+            Link::Or
+        };
+        self.element = match (link, next) {
+            (Link::And, Link::And) => self.element,
+            _ => Some(self.fresh()),
+        };
+        self.link = Some(next);
+    }
+
+    fn open(&mut self, group: Group) {
+        let mut base = self.base.clone();
+        base.extend(self.element);
+        base.push(self.fresh());
+        self.frames.push(Frame {
+            group,
+            base: std::mem::replace(&mut self.base, base),
+            element: self.element.take(),
+            link: self.link.take(),
+        });
+        self.piped = false;
+        self.joined = false;
+    }
+
+    fn close(&mut self, group: Group) {
+        let Some(at) = self.frames.iter().rposition(|frame| frame.group == group) else {
+            return;
+        };
+        if let Some(frame) = self.frames.drain(at..).next() {
+            self.base = frame.base;
+            self.element = frame.element;
+            self.link = frame.link;
+        }
+        self.piped = false;
+        self.joined = false;
+    }
+
+    fn backtick(&mut self) {
+        if self
+            .frames
+            .iter()
+            .any(|frame| frame.group == Group::Backtick)
+        {
+            self.close(Group::Backtick);
+        } else {
+            self.open(Group::Backtick);
+        }
+    }
+}
+
+/// The commands and words [`split_marked`] has read so far, and the shells they run in.
 #[derive(Debug, Default)]
 struct Builder {
     commands: Vec<Written>,
@@ -848,19 +1008,7 @@ struct Builder {
     word: String,
     in_word: bool,
     redirect_target: bool,
-    nested: Vec<Written>,
-    apart: Apart,
-}
-
-/// What puts the command [`split_marked`] is reading in a shell of its own.
-#[derive(Debug, Default)]
-struct Apart {
-    /// How many parentheses (a subshell, `$(...)`) are open.
-    parens: usize,
-    /// Whether a backtick substitution is open.
-    backticks: bool,
-    /// Whether a `|` came before it, with no command since.
-    piped: bool,
+    shells: Shells,
 }
 
 impl Builder {
@@ -881,64 +1029,73 @@ impl Builder {
     }
 
     fn end_command(&mut self) {
-        self.end_command_alone(false);
+        self.end_by(Separator::List);
     }
 
-    /// Ends the command being read; `alone` when its own separator puts it in a shell of its own (`|`, a single `&`).
-    fn end_command_alone(&mut self, alone: bool) {
+    /// Ends the command being read at `separator`.
+    fn end_by(&mut self, separator: Separator) {
         self.end_word();
         self.redirect_target = false;
-        let words = std::mem::take(&mut self.words);
-        let own_shell = alone || self.apart.piped || self.apart.backticks || self.apart.parens > 0;
-        if !words.is_empty() {
-            self.apart.piped = false;
+        let words: Vec<String> = std::mem::take(&mut self.words)
+            .into_iter()
+            .filter(|word| word != "$")
+            .collect();
+        let empty = words.is_empty();
+        if !empty {
+            let path = self.shells.path(separator);
+            self.commands.push(Written { words, path });
         }
-        self.commands.push(Written { words, own_shell });
-    }
-
-    /// Ends the command before a `|` or `|&`: it and the next one run in pipeline shells.
-    fn pipe(&mut self) {
-        self.end_command_alone(true);
-        self.apart.piped = true;
+        self.shells.after(separator, empty);
     }
 
     /// Ends the command at an operator outside quotes (`;`, `&`, `&&`, `|`, `||`, `|&`, a parenthesis, a backtick, a
-    /// brace) and notes whether the next one runs in a shell of its own.
+    /// brace) and notes the shell the next one runs in.
     fn operator(&mut self, c: char, chars: &mut Peekable<Chars<'_>>) {
         match c {
-            '|' if chars.next_if_eq(&'|').is_some() => self.end_command(),
+            '|' if chars.next_if_eq(&'|').is_some() => self.end_by(Separator::Or),
             '|' => {
                 chars.next_if_eq(&'&');
-                self.pipe();
+                self.end_by(Separator::Pipe);
             }
-            '&' if chars.next_if_eq(&'&').is_some() => self.end_command(),
-            '&' => self.end_command_alone(true),
+            '&' if chars.next_if_eq(&'&').is_some() => self.end_by(Separator::And),
+            '&' => self.end_by(Separator::Background),
             '(' => {
                 self.end_command();
-                self.apart.parens += 1;
+                self.shells.open(Group::Paren);
             }
             ')' => {
                 self.end_command();
-                self.apart.parens = self.apart.parens.saturating_sub(1);
+                self.shells.close(Group::Paren);
+            }
+            '{' => {
+                self.end_command();
+                self.shells.open(Group::Brace);
+            }
+            '}' => {
+                self.end_command();
+                self.shells.close(Group::Brace);
             }
             '`' => {
                 self.end_command();
-                self.apart.backticks = !self.apart.backticks;
+                self.shells.backtick();
             }
             _ => self.end_command(),
         }
     }
 
-    /// Commands split from inside a substitution, each in a shell of its own.
+    /// Commands split from inside a `${...}` substitution, in a shell of their own, placed before the command whose word
+    /// holds it, since they run first.
     fn substituted(&mut self, inside: &str, escapes: Escapes) {
-        self.nested.extend(
-            split_marked(inside, escapes)
-                .into_iter()
-                .map(|written| Written {
-                    own_shell: true,
-                    ..written
-                }),
-        );
+        let mut base = self.shells.base.clone();
+        base.extend(self.shells.element);
+        base.push(self.shells.fresh());
+        let (inner, next) = split_numbered(inside, escapes, self.shells.next);
+        self.shells.next = next;
+        self.commands
+            .extend(inner.into_iter().map(|written| Written {
+                path: base.iter().copied().chain(written.path).collect(),
+                ..written
+            }));
     }
 
     /// Starts a redirection at its first `>` or `<`: digits read just before it are its descriptor, not a word.
@@ -952,22 +1109,9 @@ impl Builder {
         self.redirect_target = redirection(chars);
     }
 
-    fn finish(mut self) -> Vec<Written> {
+    fn finish(mut self) -> (Vec<Written>, usize) {
         self.end_command();
-        let nested = std::mem::take(&mut self.nested);
-        self.commands
-            .into_iter()
-            .chain(nested)
-            .map(|written| Written {
-                words: written
-                    .words
-                    .into_iter()
-                    .filter(|word| word != "$")
-                    .collect(),
-                ..written
-            })
-            .filter(|written| !written.words.is_empty())
-            .collect()
+        (self.commands, self.shells.next)
     }
 }
 
@@ -979,9 +1123,20 @@ fn split(line: &str, escapes: Escapes) -> Vec<Vec<String>> {
         .collect()
 }
 
-/// Splits a line into simple commands, each a list of words marked with whether it runs in a shell of its own.
+/// Splits a line into simple commands, each a list of words with the path of shells it runs in.
 fn split_marked(line: &str, escapes: Escapes) -> Vec<Written> {
-    let mut out = Builder::default();
+    split_numbered(line, escapes, 0).0
+}
+
+/// [`split_marked`] numbering shells after `first`; also gives the last number used.
+fn split_numbered(line: &str, escapes: Escapes, first: usize) -> (Vec<Written>, usize) {
+    let mut out = Builder {
+        shells: Shells {
+            next: first,
+            ..Shells::default()
+        },
+        ..Builder::default()
+    };
     let mut quote = Quote::None;
     let mut heredocs: Vec<Heredoc> = Vec::new();
     let mut chars = line.chars().peekable();
@@ -1297,7 +1452,23 @@ mod tests {
             ("export A=1; b", true),
             ("export A=1 && b", true),
             ("export A=1 || b", true),
-            ("{ export A=1; }; b", true),
+            ("{ export A=1; }; b", false),
+            ("(export A=1; b)", true),
+            ("`export A=1; b`", true),
+            ("$(export A=1 && b)", true),
+            ("{ export A=1; b; }", true),
+            ("x && export A=1 && b", true),
+            ("export A=1 && x || b", true),
+            ("x && export A=1; b", false),
+            ("x || export A=1; b", false),
+            ("x || export A=1 && b", false),
+            ("x && export A=1 || b", false),
+            ("x && export A=1 | b", false),
+            ("{ export A=1; } | b", false),
+            ("{ export A=1; } & b", false),
+            ("x | { x; export A=1; }; b", false),
+            ("f() { export A=1; }; b", false),
+            ("a &&\n export A=1 && b", true),
             ("export A=1; (b)", true),
             ("export A=1; bash -c 'b'", true),
             ("export A=1; $(b)", true),
@@ -1392,9 +1563,9 @@ mod tests {
         }
         assert_eq!(
             programs("echo ${x:-'}'}; git push --force")
-                .first()
-                .map(String::as_str),
-            Some("echo ${x:-'}'}"),
+                .into_iter()
+                .find(|command| command.starts_with("echo")),
+            Some(String::from("echo ${x:-'}'}")),
             "the expansion, quoted brace and all, stays in the word as written"
         );
     }
@@ -1413,18 +1584,18 @@ mod tests {
         );
         assert_eq!(
             programs("${!x}; git push --force"),
-            ["${!x}", "git push --force", "!x"],
+            ["!x", "${!x}", "git push --force"],
             "an indirect expansion hides nothing"
         );
         assert_eq!(
             programs("echo ${x:-$(git push --force)}"),
-            ["echo ${x:-$(git push --force)}", "x:-$", "git push --force"],
+            ["x:-$", "git push --force", "echo ${x:-$(git push --force)}"],
             "a command inside the default is seen"
         );
         assert_eq!(
             programs("echo ${a:-${b}}; git push --force"),
-            ["echo ${a:-${b}}", "git push --force", "a:-${b}"],
-            "nested braces close at the matching one"
+            ["a:-${b}", "echo ${a:-${b}}", "git push --force"],
+            "nested braces close at the matching one; a substitution's commands come first, as they run first"
         );
         assert_eq!(
             programs("echo ${x; git push --force"),
