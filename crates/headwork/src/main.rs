@@ -297,7 +297,7 @@ enum Command {
         #[arg(required_unless_present = "write", conflicts_with = "write")]
         name: Option<String>,
         /// The recap text, or `-` to read it from standard input.
-        #[arg(long)]
+        #[arg(long, allow_hyphen_values = true)]
         write: Option<String>,
     },
     /// Report progress for your own task (the CLI fallback of the `report` tool, for a session whose MCP server is
@@ -307,7 +307,7 @@ enum Command {
         #[arg(long)]
         status: String,
         /// What happened.
-        #[arg(long)]
+        #[arg(long, allow_hyphen_values = true)]
         summary: String,
         /// A link to show with the report; repeat for more.
         #[arg(long = "link")]
@@ -1793,7 +1793,8 @@ fn run(cli: Cli, out: &mut impl Write) -> Result<ExitCode> {
         } => {
             let body = if text == "-" {
                 let mut buffer = String::new();
-                io::Read::read_to_string(&mut io::stdin().lock(), &mut buffer)?;
+                io::Read::read_to_string(&mut io::stdin().lock(), &mut buffer)
+                    .context("reading the recap from standard input")?;
                 buffer
             } else {
                 text

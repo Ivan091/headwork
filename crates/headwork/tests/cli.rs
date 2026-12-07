@@ -823,12 +823,13 @@ fn mcp_missing_needs_a_known_session_and_records_a_failed_probe_on_its_task() {
 }
 
 #[test]
+#[expect(clippy::too_many_lines, reason = "one scenario over one store")]
 fn report_and_recap_write_work_from_the_cli_for_the_callers_own_task() {
     use headwork_core::{
         Actor, CloseMode, Config, Model, PermissionMode, ProjectName, Role, Slug, TaskRequest,
         TaskShape,
     };
-    use headwork_store::{NewSession, NewTask, Store};
+    use headwork_store::{EventFilter, NewSession, NewTask, Store};
 
     let home = home_with_fixture();
     let config = Config::parse_tuned(&fixture("config.toml"), "test").unwrap();
@@ -875,40 +876,172 @@ fn report_and_recap_write_work_from_the_cli_for_the_callers_own_task() {
         .unwrap();
     drop(store);
 
-    let run = |session: Option<&str>, args: &[&str]| {
+    let run_with = |session: Option<&str>, args: &[&str], input: Option<&str>| {
+        use std::io::Write as _;
         let mut command = Command::new(env!("CARGO_BIN_EXE_headwork"));
         command
             .args(args)
             .env("HEADWORK_HOME", home.path())
             .env("HEADWORK_CLAUDE_JSON", home.path().join(".claude.json"))
             .env("HEADWORK_CLAUDE_DIR", home.path().join(".claude"))
-            .env_remove("HEADWORK_SESSION");
+            .env_remove("HEADWORK_SESSION")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped());
         if let Some(session) = session {
             command.env("HEADWORK_SESSION", session);
         }
-        command.output().unwrap()
+        let mut child = command.spawn().unwrap();
+        let mut stdin = child.stdin.take().unwrap();
+        stdin
+            .write_all(input.unwrap_or_default().as_bytes())
+            .unwrap();
+        drop(stdin);
+        child.wait_with_output().unwrap()
+    };
+    let run = |session: Option<&str>, args: &[&str]| run_with(session, args, None);
+    let reports = || {
+        let store = Store::open(&home.path().join("state.db")).unwrap();
+        store
+            .events(EventFilter {
+                task: Some(task.id),
+                limit: 100,
+            })
+            .unwrap()
+            .into_iter()
+            .filter(|event| event.kind == "report")
+            .collect::<Vec<_>>()
+    };
+    let latest_recap = || {
+        let store = Store::open(&home.path().join("state.db")).unwrap();
+        store.latest_recap(task.id).unwrap().map(|recap| recap.body)
     };
 
     let unmanaged = run(None, &["report", "--status", "progress", "--summary", "x"]);
     assert!(!unmanaged.status.success(), "no session, no report");
-    let bad = run(
+    assert!(
+        stderr(&unmanaged).contains("not managed by headwork"),
+        "{}",
+        stderr(&unmanaged)
+    );
+    let unknown = run(
+        Some("nobody"),
+        &["report", "--status", "progress", "--summary", "x"],
+    );
+    assert!(!unknown.status.success(), "an unknown session has no task");
+    let bad_status = run(
+        Some("s-fb"),
+        &["report", "--status", "weird", "--summary", "x"],
+    );
+    assert!(
+        stderr(&bad_status).contains("`status` must be one of"),
+        "{}",
+        stderr(&bad_status)
+    );
+    let no_pr = run(
         Some("s-fb"),
         &["report", "--status", "review", "--summary", "x"],
     );
-    assert!(!bad.status.success(), "a review report needs --pr");
-    let done = run(
+    assert!(stderr(&no_pr).contains("needs `pr`"), "{}", stderr(&no_pr));
+    assert!(reports().is_empty(), "no refused report wrote an event");
+
+    let progress = run(
         Some("s-fb"),
-        &["report", "--status", "progress", "--summary", "halfway"],
+        &[
+            "report",
+            "--status",
+            "progress",
+            "--summary",
+            "--halfway",
+            "--link",
+            "https://example.com/a",
+            "--link",
+            "https://example.com/b",
+        ],
     );
-    assert!(done.status.success(), "{}", stderr(&done));
-    let recap = run(
+    assert!(progress.status.success(), "{}", stderr(&progress));
+    let events = reports();
+    assert_eq!(events.len(), 1, "one report event");
+    assert_eq!(
+        events[0].session_id.as_deref(),
+        Some("s-fb"),
+        "on the session"
+    );
+    assert_eq!(events[0].data["status"], serde_json::json!("progress"));
+    assert_eq!(events[0].data["summary"], serde_json::json!("--halfway"));
+    assert_eq!(
+        events[0].data["links"],
+        serde_json::json!(["https://example.com/a", "https://example.com/b"])
+    );
+    let store = Store::open(&home.path().join("state.db")).unwrap();
+    assert_eq!(
+        store.task(task.id).unwrap().last_report.as_deref(),
+        Some("--halfway"),
+        "the task's last report"
+    );
+    drop(store);
+
+    let pr = "https://github.com/Ivan091/me-sim/pull/5";
+    let review = run(
+        Some("s-fb"),
+        &[
+            "report",
+            "--status",
+            "review",
+            "--summary",
+            "up",
+            "--pr",
+            pr,
+        ],
+    );
+    assert!(review.status.success(), "{}", stderr(&review));
+    let store = Store::open(&home.path().join("state.db")).unwrap();
+    let prs = store.recorded_prs(task.id).unwrap();
+    assert_eq!(prs.len(), 1, "the pull request is recorded");
+    assert_eq!(prs[0].url, pr, "with its URL");
+    drop(store);
+
+    let invalid_pr = run(
+        Some("s-fb"),
+        &[
+            "report",
+            "--status",
+            "review",
+            "--summary",
+            "up",
+            "--pr",
+            "nope",
+        ],
+    );
+    assert!(!invalid_pr.status.success(), "an invalid pull request URL");
+
+    let neither = run(Some("s-fb"), &["recap"]);
+    assert!(!neither.status.success(), "recap needs a name or --write");
+    let both = run(Some("s-fb"), &["recap", "me-sim-fallback", "--write", "x"]);
+    assert!(!both.status.success(), "a name and --write conflict");
+    assert_eq!(latest_recap(), None, "nothing was written yet");
+
+    let direct = run(
         Some("s-fb"),
         &["recap", "--write", "next: finish the fallback"],
     );
-    assert!(recap.status.success(), "{}", stderr(&recap));
-    let store = Store::open(&home.path().join("state.db")).unwrap();
-    let stored = store.latest_recap(task.id).unwrap().unwrap();
-    assert_eq!(stored.body, "next: finish the fallback", "the recap text");
+    assert!(direct.status.success(), "{}", stderr(&direct));
+    assert_eq!(
+        latest_recap().as_deref(),
+        Some("next: finish the fallback"),
+        "the recap text"
+    );
+    let piped = run_with(
+        Some("s-fb"),
+        &["recap", "--write", "-"],
+        Some("from stdin\nsecond line\n"),
+    );
+    assert!(piped.status.success(), "{}", stderr(&piped));
+    assert_eq!(
+        latest_recap().as_deref(),
+        Some("from stdin\nsecond line\n"),
+        "the recap read from standard input"
+    );
 }
 
 mod wait {

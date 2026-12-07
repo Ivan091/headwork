@@ -372,7 +372,7 @@ event) and never fails the hook.
   full path (`ops/mcp_probe.rs` `missing_instruction`).
 - `headwork report --status S --summary T [--link U]... [--pr U]` and `headwork recap --write <text|->` are the CLI
   fallback of the `report` and `recap` tools: they run the same code as the MCP server for the session `HEADWORK_SESSION`
-  names (role from the store, own task only), and the unreachable-server section lists them next to `close <own task>`.
+  names (role from the store, own task only), and the unreachable-server section lists them (`done` has no CLI form, `docs/decisions/2026-12-07-cli-fallback-report-recap.md`).
   The Bash guard needs no row for them: neither word is an admin command.
 - For a reviewer part a failed `mcp-probe` makes the tick respawn the part once and fail the review the second time
   (`docs/review-flows.md`, section 15.1).
