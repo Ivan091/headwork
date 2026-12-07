@@ -86,13 +86,15 @@ const PLAN_MODEL_HELP: &str = concat!(
     "and review 3, else the default)."
 );
 
-/// The worker tools only an item's analyzer (`docs/backlog.md`, section 15) sees and may call; each call checks that its item is
-/// still under analysis.
+/// The help text of a plan's `migration` field.
 const MIGRATION_HELP: &str =
     "Whether the task adds a numbered store migration; a second such task of the project waits.";
+/// The help text of a plan's or part's `scene` field.
 const SCENE_HELP: &str =
     "The me-sim scene id the task works on; a second task on the same scene waits.";
 
+/// The worker tools only an item's analyzer (`docs/backlog.md`, section 15) sees and may call; each call checks that its item is
+/// still under analysis.
 const ANALYSIS_TOOLS: &[&str] = &["analysis_brief", "analysis_split", "analysis_finish"];
 
 /// The worker tools only a reviewer lead (a part of kind `review`) sees and may call.
