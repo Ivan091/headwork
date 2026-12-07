@@ -96,6 +96,8 @@ pub enum HostKind {
     Wmux,
     /// cmux on macOS.
     Cmux,
+    /// Zellij on Windows or macOS.
+    Zellij,
 }
 
 impl HostKind {
@@ -115,16 +117,32 @@ impl HostKind {
         match self {
             Self::Wmux => "wmux",
             Self::Cmux => "cmux",
+            Self::Zellij => "zellij",
         }
     }
 
-    /// The environment variable in which this host tells a program the surface it runs in.
+    /// The surface a program runs in, as this host tells it through the environment: the host's surface variable, or
+    /// for Zellij `<ZELLIJ_SESSION_NAME>:<ZELLIJ_PANE_ID>`. Empty values count as unset. `lookup` reads one variable.
     #[must_use]
-    pub const fn surface_var(self) -> &'static str {
+    pub fn surface_from_env(self, lookup: impl Fn(&str) -> Option<String>) -> Option<String> {
+        let read = |name: &str| lookup(name).filter(|value| !value.is_empty());
         match self {
-            Self::Wmux => "WMUX_SURFACE_ID",
-            Self::Cmux => "CMUX_SURFACE_ID",
+            Self::Wmux => read("WMUX_SURFACE_ID"),
+            Self::Cmux => read("CMUX_SURFACE_ID"),
+            Self::Zellij => {
+                let session = read("ZELLIJ_SESSION_NAME")?;
+                let pane = read("ZELLIJ_PANE_ID")?;
+                Some(format!("{session}:{pane}"))
+            }
         }
+    }
+
+    /// The surface this process runs in, whichever host tells it: the first host of the three that does.
+    #[must_use]
+    pub fn own_surface(lookup: impl Fn(&str) -> Option<String>) -> Option<String> {
+        [Self::Wmux, Self::Cmux, Self::Zellij]
+            .into_iter()
+            .find_map(|host| host.surface_from_env(&lookup))
     }
 }
 

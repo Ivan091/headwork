@@ -90,6 +90,7 @@ use headwork_adapters::host::TerminalHost;
 use headwork_adapters::host::cmux::{Cli as CmuxCli, Cmux};
 use headwork_adapters::host::fake::FakeHost;
 use headwork_adapters::host::wmux::{Cli as WmuxCli, Wmux};
+use headwork_adapters::host::zellij::{Cli as ZellijCli, Zellij};
 use headwork_adapters::worktree::Worktrees;
 use headwork_core::config::{HostKind, ProjectConfig, TaskVars};
 use headwork_core::{Actor, Config};
@@ -209,7 +210,7 @@ pub fn host_for(home: &Home, config: &Config) -> Result<Box<dyn TerminalHost>> {
     if home.is_sandbox() {
         return Ok(Box::new(FakeHost::new()));
     }
-    configured_host(config)
+    build_host(config, || Ok(home.root().to_path_buf()))
 }
 
 /// The terminal host the config names, whatever the home: for `doctor`, which never runs over a sandbox home.
@@ -218,7 +219,18 @@ pub fn host_for(home: &Home, config: &Config) -> Result<Box<dyn TerminalHost>> {
 ///
 /// Never fails today; a host this build cannot drive would.
 pub fn configured_host(config: &Config) -> Result<Box<dyn TerminalHost>> {
+    build_host(config, || Ok(Home::locate()?.root().to_path_buf()))
+}
+
+fn build_host(
+    config: &Config,
+    home_root: impl FnOnce() -> Result<PathBuf>,
+) -> Result<Box<dyn TerminalHost>> {
     match config.machine.host {
+        HostKind::Zellij => Ok(Box::new(Zellij::new(
+            ZellijCli::locate(config.machine.host_bin.as_deref().map(Path::new)),
+            home_root()?.join("host/zellij"),
+        ))),
         HostKind::Wmux => Ok(Box::new(Wmux::new(WmuxCli::locate(
             config.machine.host_bin.as_deref().map(Path::new),
         )))),

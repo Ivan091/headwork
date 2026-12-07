@@ -28,13 +28,67 @@ fn project(name: &str) -> ProjectName {
 }
 
 #[test]
-fn each_host_names_the_variable_that_tells_a_program_its_surface() {
-    for (host, var) in [
-        (HostKind::Wmux, "WMUX_SURFACE_ID"),
-        (HostKind::Cmux, "CMUX_SURFACE_ID"),
-    ] {
-        assert_eq!(host.surface_var(), var, "{host:?}");
-    }
+fn each_host_reads_the_surface_a_program_runs_in_from_its_own_variables() {
+    let env = |pairs: &'static [(&'static str, &'static str)]| {
+        move |name: &str| {
+            pairs
+                .iter()
+                .find(|(key, _)| *key == name)
+                .map(|(_, value)| (*value).to_owned())
+        }
+    };
+    let wmux = env(&[("WMUX_SURFACE_ID", "surf-1")]);
+    let cmux = env(&[("CMUX_SURFACE_ID", "UUID-1")]);
+    let zellij = env(&[("ZELLIJ_SESSION_NAME", "headwork"), ("ZELLIJ_PANE_ID", "5")]);
+    assert_eq!(
+        HostKind::Wmux.surface_from_env(wmux).as_deref(),
+        Some("surf-1"),
+        "wmux"
+    );
+    assert_eq!(
+        HostKind::Cmux.surface_from_env(cmux).as_deref(),
+        Some("UUID-1"),
+        "cmux"
+    );
+    assert_eq!(
+        HostKind::Zellij.surface_from_env(zellij).as_deref(),
+        Some("headwork:5"),
+        "zellij"
+    );
+    assert_eq!(
+        HostKind::Wmux.surface_from_env(cmux),
+        None,
+        "another host's variable"
+    );
+    assert_eq!(
+        HostKind::Zellij.surface_from_env(env(&[("ZELLIJ_PANE_ID", "5")])),
+        None,
+        "no session name"
+    );
+    assert_eq!(
+        HostKind::Wmux.surface_from_env(env(&[("WMUX_SURFACE_ID", "")])),
+        None,
+        "empty"
+    );
+    assert_eq!(
+        HostKind::own_surface(zellij).as_deref(),
+        Some("headwork:5"),
+        "any host"
+    );
+    assert_eq!(HostKind::own_surface(env(&[])), None, "outside every pane");
+}
+
+#[test]
+fn zellij_is_spelled_zellij_in_the_config() {
+    let config = Config::parse(
+        "[machine]
+host = \"zellij\"
+",
+        "minimal",
+    )
+    .unwrap();
+    assert_eq!(config.machine.host, HostKind::Zellij, "host");
+    assert_eq!(HostKind::Zellij.as_str(), "zellij", "spelling");
 }
 
 #[test]

@@ -18,7 +18,7 @@ const PLATFORM_UNINSTALL_HELP: &str =
     "Remove that scheduled task or launchd agent, and run no tick.";
 
 const ENUM_KEYS: &[(&str, &[&str])] = &[
-    ("machine.host", &["wmux", "cmux"]),
+    ("machine.host", &["wmux", "cmux", "zellij"]),
     ("machine.push", &["claude", "none"]),
     ("layout.mode", &["panes", "tabs", "workspaces"]),
     ("notify.push", &["all", "failures"]),

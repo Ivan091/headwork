@@ -24,7 +24,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, bail};
 use headwork_adapters::host::{SurfaceId, Target, TerminalHost};
 use headwork_core::backlog::{BacklogSection, render_backlog_section};
-use headwork_core::config::{CrashResume, ParkPolicy, ResumeOccasion};
+use headwork_core::config::{CrashResume, HostKind, ParkPolicy, ResumeOccasion};
 use headwork_core::exit::ExitMode;
 use headwork_core::lifecycle::Trigger;
 use headwork_core::{JobState, MachineMode, PermissionMode, PlaceKind, RecapKind, Role, TaskState};
@@ -997,7 +997,19 @@ pub fn would_close(store: &Store, env: &Env<'_>, surface: &str) -> Result<bool> 
 }
 
 /// The environment variables in which a terminal host tells a program the surface it runs in.
-pub const SURFACE_VARS: [&str; 2] = ["WMUX_SURFACE_ID", "CMUX_SURFACE_ID"];
+pub const SURFACE_VARS: [&str; 5] = [
+    "WMUX_SURFACE_ID",
+    "CMUX_SURFACE_ID",
+    "ZELLIJ",
+    "ZELLIJ_SESSION_NAME",
+    "ZELLIJ_PANE_ID",
+];
+
+/// The surface this process runs in, as whichever terminal host started it tells it, or `None` outside any pane.
+#[must_use]
+pub fn own_surface() -> Option<String> {
+    HostKind::own_surface(|name| std::env::var(name).ok())
+}
 
 /// Starts `headwork resume` again as a detached process with no surface of its own, so it outlives the surface it was
 /// started in when it closes that surface. Returns its process id.

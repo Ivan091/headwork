@@ -1,0 +1,808 @@
+//! The Zellij adapter: parsers and the layout against saved `list-panes` output, and the command lines it sends, through a
+//! recording runner.
+
+#![expect(
+    clippy::unwrap_used,
+    clippy::panic,
+    reason = "tests fail loudly on a bad fixture"
+)]
+
+use std::cell::RefCell;
+use std::collections::VecDeque;
+use std::path::{Path, PathBuf};
+
+use headwork_adapters::host::zellij::{
+    ListedPane, Runner, Zellij, pane_tree, parse_panes, parse_sessions, session_name,
+    variables_to_drop,
+};
+use headwork_adapters::host::{
+    AgentId, Choice, HostError, Key, PaneId, PaneTree, SurfaceId, Target, TerminalHost, WorkspaceId,
+};
+
+#[derive(Debug, Default)]
+struct Recorder {
+    answers: RefCell<VecDeque<Result<String, String>>>,
+    calls: RefCell<Vec<String>>,
+    attached: RefCell<Vec<String>>,
+}
+
+impl Recorder {
+    fn answering(answers: &[&str]) -> Self {
+        Self {
+            answers: RefCell::new(answers.iter().map(|a| Ok((*a).to_owned())).collect()),
+            ..Self::default()
+        }
+    }
+
+    fn then_failing(self, message: &str) -> Self {
+        self.answers.borrow_mut().push_back(Err(message.to_owned()));
+        self
+    }
+
+    fn then_answering(self, text: &str) -> Self {
+        self.answers.borrow_mut().push_back(Ok(text.to_owned()));
+        self
+    }
+
+    fn calls(&self) -> Vec<String> {
+        self.calls.borrow().clone()
+    }
+}
+
+impl Runner for &Recorder {
+    fn run(&self, pane: Option<&str>, args: &[&str]) -> Result<String, HostError> {
+        let line = args.join(" ");
+        let shown = pane.map_or_else(|| line.clone(), |pane| format!("[pane {pane}] {line}"));
+        self.calls.borrow_mut().push(shown);
+        match self.answers.borrow_mut().pop_front() {
+            Some(Err(message)) => Err(HostError::Failed {
+                command: line,
+                message,
+            }),
+            Some(Ok(text)) => Ok(text),
+            None => Ok(String::new()),
+        }
+    }
+
+    fn attach(&self, session: &str, cwd: &Path) -> Result<(), HostError> {
+        self.attached
+            .borrow_mut()
+            .push(format!("{session} in {}", cwd.display()));
+        Ok(())
+    }
+}
+
+fn host<'a>(recorder: &'a Recorder, labels: &Path) -> Zellij<&'a Recorder> {
+    Zellij::new(recorder, labels.to_path_buf()).with_shell(PathBuf::from("bash"))
+}
+
+fn json_pane(
+    id: u32,
+    title: &str,
+    command: Option<&str>,
+    geometry: (i32, i32, i32, i32),
+    status: &str,
+) -> String {
+    let (x, y, columns, rows) = geometry;
+    let command = command.map_or_else(|| "null".to_owned(), |c| format!("{c:?}"));
+    format!(
+        r#"{{"id":{id},"is_plugin":false,"is_floating":false,"exited":false,"title":{title:?},"pane_x":{x},"pane_y":{y},
+        "pane_columns":{columns},"pane_rows":{rows},"terminal_command":{command},"pane_cwd":"C:\\Code",
+        "attention":{{"status":{status:?},"text":"","detail":{{"kind":null}}}}}}"#
+    )
+}
+
+fn plugin() -> String {
+    r#"{"id":2,"is_plugin":true,"is_floating":false,"exited":false,"title":"tab-bar","pane_x":0,"pane_y":0,
+    "pane_columns":50,"pane_rows":1,"terminal_command":null,"attention":{"status":"Idle","text":"","detail":{}}}"#
+        .to_owned()
+}
+
+fn listing(panes: &[String]) -> String {
+    format!("[{}]", panes.join(","))
+}
+
+fn parsed(panes: &[String]) -> Vec<ListedPane> {
+    parse_panes(&listing(panes)).unwrap()
+}
+
+fn leaf(session: &str, surfaces: &[u32]) -> PaneTree {
+    PaneTree::Leaf {
+        pane: PaneId(format!("{session}:{}", surfaces.first().unwrap())),
+        surfaces: surfaces
+            .iter()
+            .map(|n| SurfaceId(format!("{session}:{n}")))
+            .collect(),
+    }
+}
+
+fn ws() -> WorkspaceId {
+    WorkspaceId("hw".to_owned())
+}
+
+fn surface(n: u32) -> SurfaceId {
+    SurfaceId(format!("hw:{n}"))
+}
+
+#[test]
+fn sessions_parse_without_the_exited_ones() {
+    let text =
+        "alpha [Created 2m ago] \nbeta [Created 1h ago] (EXITED - attach to resurrect)\ngamma\n";
+    assert_eq!(parse_sessions(text), ["alpha", "gamma"], "live only");
+    assert!(parse_sessions("").is_empty(), "none");
+}
+
+#[test]
+fn session_names_keep_kebab_characters_and_map_the_rest_to_a_dash() {
+    assert_eq!(session_name("me-sim"), "me-sim", "kebab");
+    assert_eq!(session_name("me sim/x:y"), "me-sim-x-y", "other characters");
+    assert_eq!(session_name(""), "headwork", "empty");
+}
+
+#[test]
+fn the_server_environment_loses_task_and_tool_variables_but_keeps_the_headwork_home() {
+    let names = [
+        "PATH",
+        "HOME",
+        "CLAUDECODE",
+        "CLAUDE_CONFIG_DIR",
+        "ZELLIJ",
+        "ZELLIJ_PANE_ID",
+        "ZELLIJ_SESSION_NAME",
+        "WMUX_SURFACE_ID",
+        "CMUX_SURFACE_ID",
+        "HEADWORK_TASK",
+        "HEADWORK_HOME",
+        "headwork_session",
+    ];
+    assert_eq!(
+        variables_to_drop(names),
+        [
+            "CLAUDECODE",
+            "CLAUDE_CONFIG_DIR",
+            "ZELLIJ",
+            "ZELLIJ_PANE_ID",
+            "ZELLIJ_SESSION_NAME",
+            "WMUX_SURFACE_ID",
+            "CMUX_SURFACE_ID",
+            "HEADWORK_TASK",
+            "headwork_session",
+        ],
+        "dropped"
+    );
+}
+
+#[test]
+fn one_pane_is_one_leaf_and_plugin_and_floating_panes_are_ignored() {
+    let floating = json_pane(9, "float", Some("x"), (5, 5, 10, 10), "Idle")
+        .replace("\"is_floating\":false", "\"is_floating\":true");
+    let panes = parsed(&[
+        plugin(),
+        json_pane(0, "bash", None, (0, 1, 50, 48), "Idle"),
+        floating,
+    ]);
+    assert_eq!(pane_tree("hw", &panes), Some(leaf("hw", &[0])), "one leaf");
+    assert_eq!(pane_tree("hw", &[]), None, "nothing");
+}
+
+#[test]
+fn panes_side_by_side_are_a_split_with_the_ratio_of_their_widths() {
+    let panes = parsed(&[
+        json_pane(0, "a", None, (0, 1, 20, 48), "Idle"),
+        json_pane(1, "b", Some("x"), (20, 1, 60, 48), "Idle"),
+    ]);
+    let PaneTree::Split { down, ratio, parts } = pane_tree("hw", &panes).unwrap() else {
+        panic!("a split");
+    };
+    assert!(!down, "side by side");
+    assert!((ratio - 0.25).abs() < 1e-9, "ratio {ratio}");
+    assert_eq!(parts, [leaf("hw", &[0]), leaf("hw", &[1])], "parts");
+}
+
+#[test]
+fn a_grid_is_cut_by_the_full_height_line_first_and_then_by_rows() {
+    let panes = parsed(&[
+        json_pane(0, "tl", None, (0, 1, 13, 24), "Idle"),
+        json_pane(9, "tm", Some("x"), (13, 1, 13, 24), "Idle"),
+        json_pane(8, "bl", Some("x"), (0, 25, 26, 24), "Idle"),
+        json_pane(1, "r1", Some("x"), (26, 1, 24, 24), "Idle"),
+        json_pane(10, "r2", Some("x"), (26, 25, 24, 24), "Idle"),
+    ]);
+    let tree = pane_tree("hw", &panes).unwrap();
+    let expected = PaneTree::Split {
+        down: false,
+        ratio: 0.52,
+        parts: vec![
+            PaneTree::Split {
+                down: true,
+                ratio: 0.5,
+                parts: vec![
+                    PaneTree::Split {
+                        down: false,
+                        ratio: 0.5,
+                        parts: vec![leaf("hw", &[0]), leaf("hw", &[9])],
+                    },
+                    leaf("hw", &[8]),
+                ],
+            },
+            PaneTree::Split {
+                down: true,
+                ratio: 0.5,
+                parts: vec![leaf("hw", &[1]), leaf("hw", &[10])],
+            },
+        ],
+    };
+    assert_eq!(tree, expected, "grid");
+    let order: Vec<String> = tree.cells().into_iter().map(|c| c.pane.0).collect();
+    assert_eq!(
+        order,
+        ["hw:0", "hw:9", "hw:8", "hw:1", "hw:10"],
+        "layout order"
+    );
+}
+
+#[test]
+fn panes_in_one_rectangle_are_one_leaf_with_several_surfaces() {
+    let panes = parsed(&[
+        json_pane(0, "a", None, (0, 1, 25, 48), "Idle"),
+        json_pane(5, "b", Some("x"), (0, 1, 25, 48), "Idle"),
+        json_pane(4, "c", Some("x"), (25, 1, 25, 48), "Idle"),
+        json_pane(11, "d", Some("x"), (0, 1, 25, 48), "Idle"),
+    ]);
+    let PaneTree::Split { parts, .. } = pane_tree("hw", &panes).unwrap() else {
+        panic!("a split");
+    };
+    assert_eq!(
+        parts,
+        [leaf("hw", &[0, 5, 11]), leaf("hw", &[4])],
+        "stack and neighbour"
+    );
+}
+
+#[test]
+fn collapsed_one_row_panes_join_the_expanded_pane_of_their_stack() {
+    let panes = parsed(&[
+        json_pane(0, "a", None, (0, 1, 25, 1), "Idle"),
+        json_pane(5, "b", Some("x"), (0, 2, 25, 1), "Idle"),
+        json_pane(7, "c", Some("x"), (0, 3, 25, 46), "Idle"),
+        json_pane(1, "d", Some("x"), (25, 1, 25, 48), "Idle"),
+    ]);
+    let PaneTree::Split { parts, .. } = pane_tree("hw", &panes).unwrap() else {
+        panic!("a split");
+    };
+    assert_eq!(parts, [leaf("hw", &[0, 5, 7]), leaf("hw", &[1])], "stack");
+}
+
+#[test]
+fn a_pane_above_a_stack_stays_apart_from_the_stack() {
+    let panes = parsed(&[
+        json_pane(1, "top", Some("x"), (0, 1, 50, 20), "Idle"),
+        json_pane(0, "s1", None, (0, 21, 50, 1), "Idle"),
+        json_pane(5, "s2", Some("x"), (0, 22, 50, 27), "Idle"),
+    ]);
+    let PaneTree::Split { down, parts, .. } = pane_tree("hw", &panes).unwrap() else {
+        panic!("a split");
+    };
+    assert!(down, "stacked top to bottom");
+    assert_eq!(
+        parts,
+        [leaf("hw", &[1]), leaf("hw", &[0, 5])],
+        "top and stack"
+    );
+}
+
+#[test]
+fn panes_no_line_separates_fall_back_to_equal_parts_side_by_side() {
+    let panes = parsed(&[
+        json_pane(0, "a", None, (0, 1, 30, 30), "Idle"),
+        json_pane(1, "b", Some("x"), (20, 10, 30, 30), "Idle"),
+    ]);
+    let PaneTree::Split { down, ratio, parts } = pane_tree("hw", &panes).unwrap() else {
+        panic!("a split");
+    };
+    assert!(!down, "side by side");
+    assert!((ratio - 0.5).abs() < 1e-9, "ratio");
+    assert_eq!(parts.len(), 2, "two leaves");
+}
+
+#[test]
+fn an_existing_session_is_not_created_again_and_a_new_one_is_made_in_the_folder() {
+    let labels = tempfile::tempdir().unwrap();
+    let existing = Recorder::answering(&["hw [Created 1m ago]\nother\n"]);
+    let (id, created) = host(&existing, labels.path())
+        .ensure_workspace("hw", Path::new("C:/Code"))
+        .unwrap();
+    assert_eq!((id.as_str(), created), ("hw", false), "found");
+    assert!(existing.attached.borrow().is_empty(), "nothing attached");
+
+    let ready = listing(&[plugin(), json_pane(0, "bash", None, (0, 1, 50, 48), "Idle")]);
+    let welcome = listing(&[
+        plugin(),
+        json_pane(0, "bash", None, (0, 1, 50, 48), "Idle"),
+        plugin()
+            .replace("\"id\":2", "\"id\":4")
+            .replace("\"is_floating\":false", "\"is_floating\":true"),
+    ]);
+    let fresh = Recorder::answering(&["other\n", &ready, &welcome]);
+    let (id, created) = host(&fresh, labels.path())
+        .ensure_workspace("my project", Path::new("C:/Code"))
+        .unwrap();
+    assert_eq!(
+        (id.as_str(), created),
+        ("my-project", true),
+        "created under a clean name"
+    );
+    assert_eq!(
+        fresh.calls().last().unwrap(),
+        "-s my-project action close-pane --pane-id plugin_4",
+        "the floating welcome plugin that blocks splits is closed"
+    );
+    assert_eq!(
+        fresh.attached.borrow().as_slice(),
+        ["my-project in C:/Code"],
+        "attached"
+    );
+
+    let none = Recorder::answering(&[]).then_failing("No active zellij sessions found.");
+    assert!(
+        host(&none, labels.path()).workspaces().unwrap().is_empty(),
+        "no session is no workspace"
+    );
+}
+
+#[test]
+fn spawn_runs_the_program_directly_with_the_label_and_keeps_the_label_in_a_file() {
+    let labels = tempfile::tempdir().unwrap();
+    let recorder = Recorder::answering(&["terminal_7\n"]);
+    let argv = vec![
+        "claude".to_owned(),
+        "--session-id".to_owned(),
+        "abc".to_owned(),
+    ];
+    let pane = host(&recorder, labels.path())
+        .spawn(
+            &ws(),
+            Path::new("C:/Code/x"),
+            "demo/sand",
+            &argv,
+            &Target::Tab,
+        )
+        .unwrap();
+    assert_eq!(
+        recorder.calls(),
+        [
+            "-s hw run --close-on-exit --no-focus --cwd C:/Code/x --name demo/sand -- claude --session-id abc"
+        ],
+        "a plain run"
+    );
+    assert_eq!(pane.agent, AgentId("hw:7".to_owned()), "agent");
+    assert_eq!(pane.surface, surface(7), "surface");
+    assert_eq!(pane.workspace, Some(ws()), "workspace");
+    assert_eq!(pane.command, "claude --session-id abc", "command");
+    assert!(pane.running && pane.pid.is_none(), "running without a pid");
+    let file = labels.path().join("hw").join("7.label");
+    assert_eq!(
+        std::fs::read_to_string(file).unwrap(),
+        "demo/sand",
+        "label file"
+    );
+}
+
+#[test]
+fn spawn_in_a_pane_stacks_or_replaces_through_the_pane_variable() {
+    let labels = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(labels.path().join("hw")).unwrap();
+    std::fs::write(labels.path().join("hw").join("0.label"), "shell").unwrap();
+    let recorder = Recorder::answering(&["terminal_3\n", "terminal_4\n"]);
+    let zellij = host(&recorder, labels.path());
+    let argv = vec!["x".to_owned()];
+    let pane = PaneId("hw:0".to_owned());
+    zellij
+        .spawn(
+            &ws(),
+            Path::new("C:/c"),
+            "a",
+            &argv,
+            &Target::Pane {
+                pane: pane.clone(),
+                replace_tab: false,
+            },
+        )
+        .unwrap();
+    zellij
+        .spawn(
+            &ws(),
+            Path::new("C:/c"),
+            "b",
+            &argv,
+            &Target::Pane {
+                pane,
+                replace_tab: true,
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        recorder.calls(),
+        [
+            "[pane 0] -s hw run --close-on-exit --no-focus --cwd C:/c --name a --stacked -- x",
+            "[pane 0] -s hw run --close-on-exit --no-focus --cwd C:/c --name b --in-place --close-replaced-pane -- x",
+        ],
+        "stacked, then in place"
+    );
+    assert!(
+        !labels.path().join("hw").join("0.label").exists(),
+        "the replaced pane's label is gone"
+    );
+    assert!(
+        labels.path().join("hw").join("4.label").exists(),
+        "the new pane's label"
+    );
+    let elsewhere = zellij.spawn(
+        &ws(),
+        Path::new("C:/c"),
+        "c",
+        &argv,
+        &Target::Pane {
+            pane: PaneId("other:1".to_owned()),
+            replace_tab: false,
+        },
+    );
+    assert!(
+        matches!(elsewhere, Err(HostError::Missing(_))),
+        "a pane of another session"
+    );
+}
+
+#[test]
+fn panes_read_the_label_file_else_the_title_and_prune_files_of_gone_panes() {
+    let labels = tempfile::tempdir().unwrap();
+    let dir = labels.path().join("hw");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("1.label"), "demo/sand\n").unwrap();
+    std::fs::write(dir.join("8.label"), "gone").unwrap();
+    let mut exited = json_pane(
+        2,
+        "plain title",
+        Some("cmd.exe /c echo hi"),
+        (25, 1, 25, 48),
+        "Idle",
+    );
+    exited = exited.replace("\"exited\":false", "\"exited\":true");
+    let listing = listing(&[
+        plugin(),
+        json_pane(0, "bash", None, (0, 1, 25, 48), "Idle"),
+        json_pane(
+            1,
+            "titled",
+            Some("claude --session-id abc"),
+            (25, 1, 25, 24),
+            "Working",
+        ),
+        exited,
+    ]);
+    let recorder = Recorder::answering(&["hw\n", &listing]);
+    let panes = host(&recorder, labels.path()).panes().unwrap();
+    assert_eq!(
+        panes.len(),
+        2,
+        "the session's own shell is not a started program"
+    );
+    let first = panes.first().unwrap();
+    assert_eq!(
+        (first.label.as_str(), first.running),
+        ("demo/sand", true),
+        "label file wins"
+    );
+    assert_eq!(first.surface, surface(1), "surface");
+    assert_eq!(first.command, "claude --session-id abc", "command");
+    let second = panes.get(1).unwrap();
+    assert_eq!(
+        (second.label.as_str(), second.running),
+        ("plain title", false),
+        "title, exited"
+    );
+    assert!(dir.join("1.label").exists(), "kept");
+    assert!(!dir.join("8.label").exists(), "pruned");
+}
+
+#[test]
+fn surface_states_map_attention_and_read_the_claude_session_id() {
+    let labels = tempfile::tempdir().unwrap();
+    let mut blocked = json_pane(
+        3,
+        "c",
+        Some("claude --resume 22222222"),
+        (0, 25, 25, 24),
+        "NeedsYou",
+    );
+    blocked = blocked.replace("\"text\":\"\"", "\"text\":\"Allow Bash?\"");
+    let listing = listing(&[
+        plugin(),
+        json_pane(0, "shell", None, (0, 1, 25, 24), "NewOutput"),
+        json_pane(
+            1,
+            "a",
+            Some("claude --session-id 11111111 --model x"),
+            (25, 1, 25, 24),
+            "Working",
+        ),
+        json_pane(2, "b", Some("cmd.exe /c ping"), (25, 25, 25, 24), "Quiet"),
+        blocked,
+    ]);
+    let recorder = Recorder::answering(&["hw\n", &listing]);
+    let states = host(&recorder, labels.path()).surface_states().unwrap();
+    let summary: Vec<(String, String, Option<String>, Option<String>)> = states
+        .into_iter()
+        .map(|s| (s.surface.0, s.state, s.session_id, s.blocked_reason))
+        .collect();
+    assert_eq!(
+        summary,
+        [
+            (
+                "hw:1".to_owned(),
+                "working".to_owned(),
+                Some("11111111".to_owned()),
+                None
+            ),
+            ("hw:2".to_owned(), "idle".to_owned(), None, None),
+            (
+                "hw:3".to_owned(),
+                "blocked".to_owned(),
+                Some("22222222".to_owned()),
+                Some("Allow Bash?".to_owned())
+            ),
+        ],
+        "states"
+    );
+}
+
+#[test]
+fn keys_and_text_map_to_zellij_actions() {
+    let labels = tempfile::tempdir().unwrap();
+    let recorder = Recorder::default();
+    let zellij = host(&recorder, labels.path());
+    let target = surface(4);
+    zellij.send_text(&target, "--help").unwrap();
+    zellij.send_key(&target, Key::Enter).unwrap();
+    zellij.send_key(&target, Key::Escape).unwrap();
+    zellij.send_key(&target, Key::Char('y')).unwrap();
+    zellij.send_key(&target, Key::Ctrl('C')).unwrap();
+    assert!(
+        zellij.send_key(&target, Key::Ctrl('1')).is_err(),
+        "no such Ctrl key"
+    );
+    zellij.rename_surface(&target, "new title").unwrap();
+    assert_eq!(
+        recorder.calls(),
+        [
+            "-s hw action write-chars --pane-id terminal_4 -- --help",
+            "-s hw action send-keys Enter --pane-id terminal_4",
+            "-s hw action send-keys Esc --pane-id terminal_4",
+            "-s hw action write-chars --pane-id terminal_4 -- y",
+            "-s hw action send-keys Ctrl c --pane-id terminal_4",
+            "-s hw action rename-pane --pane-id terminal_4 new title",
+        ],
+        "calls"
+    );
+}
+
+#[test]
+fn the_screen_is_the_last_lines_without_trailing_blanks() {
+    let labels = tempfile::tempdir().unwrap();
+    let recorder = Recorder::answering(&["one\ntwo  \nthree\n\n   \n\n"]);
+    let screen = host(&recorder, labels.path())
+        .read_screen(&surface(2), 2)
+        .unwrap();
+    assert_eq!(screen, "two\nthree", "last two");
+    assert_eq!(
+        recorder.calls(),
+        ["-s hw action dump-screen --full --pane-id terminal_2"],
+        "call"
+    );
+}
+
+#[test]
+fn a_blocked_title_round_trips_and_a_gone_pane_is_fine() {
+    let labels = tempfile::tempdir().unwrap();
+    let choices = [
+        Choice {
+            id: "good".to_owned(),
+            label: "Good".to_owned(),
+            key: "1".to_owned(),
+        },
+        Choice {
+            id: "drop".to_owned(),
+            label: "2 Drop".to_owned(),
+            key: "2".to_owned(),
+        },
+    ];
+    let shown = listing(&[
+        plugin(),
+        json_pane(3, "demo/sand", Some("claude"), (0, 1, 50, 48), "Idle"),
+    ]);
+    let recorder = Recorder::answering(&[&shown]);
+    host(&recorder, labels.path())
+        .show_blocked(&surface(3), "Merge it?", &choices)
+        .unwrap();
+    let calls = recorder.calls();
+    assert_eq!(
+        calls.get(1).unwrap(),
+        "-s hw action rename-pane --pane-id terminal_3 demo/sand \u{b7} needs you: Merge it? (1 Good \u{b7} 2 Drop)",
+        "title"
+    );
+    assert!(
+        calls
+            .get(2)
+            .unwrap()
+            .starts_with("[pane 3] -s hw prompt notify needs you: Merge it?"),
+        "notice: {calls:?}"
+    );
+
+    let blocked = listing(&[json_pane(
+        3,
+        "demo/sand \u{b7} needs you: Merge it? (1 Good)",
+        Some("claude"),
+        (0, 1, 50, 48),
+        "Idle",
+    )]);
+    let cleared = Recorder::answering(&[&blocked]);
+    host(&cleared, labels.path())
+        .clear_blocked(&surface(3))
+        .unwrap();
+    assert_eq!(
+        cleared.calls().get(1).unwrap(),
+        "-s hw action rename-pane --pane-id terminal_3 demo/sand",
+        "suffix stripped"
+    );
+
+    let plain = Recorder::answering(&[&shown]);
+    host(&plain, labels.path())
+        .clear_blocked(&surface(3))
+        .unwrap();
+    assert_eq!(plain.calls().len(), 1, "nothing to strip");
+
+    let missing = Recorder::answering(&[&listing(&[plugin()])]);
+    host(&missing, labels.path())
+        .show_blocked(&surface(3), "q", &[])
+        .unwrap();
+    assert_eq!(
+        missing.calls().len(),
+        1,
+        "a pane that is gone needs nothing"
+    );
+
+    let no_client = Recorder::answering(&[&shown])
+        .then_answering("")
+        .then_failing("No user is attached to this session");
+    host(&no_client, labels.path())
+        .show_blocked(&surface(3), "q", &[])
+        .unwrap();
+}
+
+#[test]
+fn closing_ends_the_pane_and_the_workspace_and_tolerates_what_is_gone() {
+    let labels = tempfile::tempdir().unwrap();
+    let dir = labels.path().join("hw");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("5.label"), "x").unwrap();
+    let recorder = Recorder::default();
+    let zellij = host(&recorder, labels.path());
+    zellij.close_surface(&surface(5)).unwrap();
+    zellij.kill_agent(&AgentId("hw:5".to_owned())).unwrap();
+    zellij.close_pane(&PaneId("hw:5".to_owned())).unwrap();
+    assert!(!dir.join("5.label").exists(), "label removed");
+    zellij.close_workspace(&ws()).unwrap();
+    assert!(!dir.exists(), "labels of the session removed");
+    assert_eq!(
+        recorder.calls(),
+        [
+            "-s hw action close-pane --pane-id terminal_5",
+            "-s hw action close-pane --pane-id terminal_5",
+            "-s hw action close-pane --pane-id terminal_5",
+            "kill-session hw",
+            "delete-session hw",
+        ],
+        "calls"
+    );
+    let gone = Recorder::answering(&[]).then_failing("No session named \"hw\" found.");
+    let outcome = host(&gone, labels.path()).kill_agent(&AgentId("hw:5".to_owned()));
+    assert!(
+        outcome.is_ok(),
+        "an already closed pane is fine: {outcome:?}"
+    );
+    let failing = Recorder::answering(&[]).then_failing("boom");
+    assert!(
+        host(&failing, labels.path())
+            .close_surface(&surface(5))
+            .is_err(),
+        "other failures surface"
+    );
+}
+
+#[test]
+fn a_split_goes_beside_the_first_pane_of_the_layout_in_its_working_folder() {
+    let labels = tempfile::tempdir().unwrap();
+    let listing = listing(&[
+        plugin(),
+        json_pane(1, "right", Some("x"), (25, 1, 25, 48), "Idle"),
+        json_pane(0, "left", None, (0, 1, 25, 48), "Idle"),
+    ]);
+    let recorder = Recorder::answering(&[&listing, &listing, "terminal_6\n"]);
+    let (pane, shell) = host(&recorder, labels.path())
+        .split(&surface(1), true)
+        .unwrap();
+    assert_eq!((pane.as_str(), shell.as_str()), ("hw:6", "hw:6"), "ids");
+    assert_eq!(
+        recorder.calls().last().unwrap(),
+        "[pane 0] -s hw run --close-on-exit --no-focus --cwd C:\\Code --name shell --direction down -- bash",
+        "split call"
+    );
+
+    let recorder = Recorder::answering(&[&listing, "terminal_7\n"]);
+    let (pane, _) = host(&recorder, labels.path())
+        .split_pane(&ws(), &PaneId("hw:1".to_owned()))
+        .unwrap();
+    assert_eq!(pane.as_str(), "hw:7", "new pane");
+    assert!(
+        recorder.calls().last().unwrap().starts_with(
+            "[pane 1] -s hw run --close-on-exit --no-focus --cwd C:\\Code --name shell --direction right"
+        ),
+        "{:?}",
+        recorder.calls()
+    );
+}
+
+#[test]
+fn surfaces_and_the_layout_come_from_list_panes() {
+    let labels = tempfile::tempdir().unwrap();
+    let listing = listing(&[
+        plugin(),
+        json_pane(0, "a", None, (0, 1, 25, 48), "Idle"),
+        json_pane(1, "b", Some("x"), (25, 1, 25, 48), "Idle"),
+    ]);
+    let recorder = Recorder::answering(&[&listing, &listing]);
+    let zellij = host(&recorder, labels.path());
+    assert_eq!(
+        zellij.surfaces(&ws()).unwrap(),
+        [surface(0), surface(1)],
+        "surfaces"
+    );
+    assert_eq!(zellij.layout(&ws()).unwrap().cells().len(), 2, "two cells");
+    assert_eq!(
+        recorder.calls(),
+        [
+            "-s hw action list-panes --json --all",
+            "-s hw action list-panes --json --all"
+        ],
+        "calls"
+    );
+}
+
+#[test]
+fn ping_needs_the_program_and_notify_without_a_session_is_fine() {
+    let labels = tempfile::tempdir().unwrap();
+    let up = Recorder::answering(&["zellij 0.46.1\n"]);
+    host(&up, labels.path()).ping().unwrap();
+    assert_eq!(up.calls(), ["--version"], "version");
+    let down = Recorder::answering(&[]).then_failing("nope");
+    assert!(
+        matches!(
+            host(&down, labels.path()).ping(),
+            Err(HostError::NotRunning)
+        ),
+        "not running"
+    );
+
+    let none = Recorder::answering(&[""]);
+    host(&none, labels.path()).notify("hi").unwrap();
+    assert_eq!(none.calls().len(), 1, "no session: only the listing");
+
+    let listing = listing(&[plugin(), json_pane(0, "a", None, (0, 1, 50, 48), "Idle")]);
+    let one = Recorder::answering(&["hw\n", &listing]);
+    host(&one, labels.path()).notify("hi").unwrap();
+    assert_eq!(
+        one.calls().last().unwrap(),
+        "[pane 0] -s hw prompt notify hi --title headwork --timeout 10s",
+        "notice"
+    );
+}

@@ -19,7 +19,7 @@ Cargo.toml              workspace: shared package settings, dependencies, lints,
 crates/
   core/                 headwork-core: lifecycle state machine, guards, config model; pure, no I/O
   store/                headwork-store: SQLite (rusqlite, bundled), numbered migrations, queries
-  adapters/             headwork-adapters: process trees (Job Objects), the terminal host (wmux, cmux, fake), the git host (gh,
+  adapters/             headwork-adapters: process trees (Job Objects), the terminal host (wmux, cmux, zellij, fake), the git host (gh,
                         fake), disks, the claude
                         runtime, worktrees, releases (curl, fake), timed runs
   headwork/             the binary: CLI (board, log, spawn, queue, close, import, launch, hook, mcp, tick, install) over a small
@@ -99,6 +99,7 @@ cargo run -p headwork -- orchestrator      # run the orchestrator session, recor
 ```
 
 On macOS the terminal host is cmux: `[machine] host = "cmux"`; `docs/cmux.md` maps every host operation to its cmux call.
+On either OS `[machine] host = "zellij"` selects Zellij; `docs/zellij.md` maps every host operation to its Zellij call.
 
 The binary reads `$HEADWORK_HOME` (default `~/.headwork`): `config.toml` and `state.db`. Build output stays in the
 repository's own `target/` on S:; C: has little free space.

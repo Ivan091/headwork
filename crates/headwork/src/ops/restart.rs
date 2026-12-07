@@ -357,9 +357,7 @@ pub fn would_end_itself(store: &Store, env: &Env<'_>, in_surface: bool) -> Resul
 /// Whether a surface variable of the terminal host is set: this process runs in a pane.
 #[must_use]
 pub fn in_surface() -> bool {
-    SURFACE_VARS
-        .iter()
-        .any(|var| std::env::var(var).is_ok_and(|value| !value.is_empty()))
+    super::resume::own_surface().is_some()
 }
 
 /// Starts the restart detached, appending its output to `<home>/restart.log`, and records the `detached` event.
