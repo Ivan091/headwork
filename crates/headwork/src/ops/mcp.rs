@@ -67,6 +67,17 @@ const TITLE_HELP: &str = concat!(
     "Set it: absent, it is cut from the first clause of the text.",
 );
 
+/// The tools that write an item's fields: none takes `allow_ask`, which only the user sets.
+const ITEM_FIELD_TOOLS: &[&str] = &[
+    "backlog_add",
+    "backlog_edit",
+    "plan_add",
+    "plan_edit",
+    "analysis_brief",
+    "analysis_split",
+    "analysis_finish",
+];
+
 /// The orchestrator tools an explorer (a task of kind `explore`, not a part) and a lead also see and may call.
 const EXPLORER_TOOLS: &[&str] = &["backlog_list", "backlog_add"];
 
@@ -1605,6 +1616,9 @@ impl<'a> Server<'a> {
             bail!("`{name}` is a reviewer lead's tool; your task is not a review");
         }
         self.check_explorer_tool(name, role)?;
+        if ITEM_FIELD_TOOLS.contains(&name) && args.get("allow_ask").is_some() {
+            bail!("{}", headwork_store::ALLOW_ASK_USER_ONLY);
+        }
         if SANDBOX_REFUSED_TOOLS.contains(&name) {
             super::sandbox::refuse_outside(self.env.home, &format!("the `{name}` tool"))?;
         }

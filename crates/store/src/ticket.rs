@@ -272,6 +272,8 @@ pub struct ItemView {
     pub results_read_at: Option<String>,
     /// How many unread results it stands for: its own, and an epic's children's (`docs/backlog.md`, "Unread results").
     pub unread: usize,
+    /// The user-only commands the user allowed its task to ask for.
+    pub allow_ask: Vec<String>,
 }
 
 const LINKED_IDS: &str = "SELECT task_id FROM item_tasks WHERE item_id = ?1
@@ -620,6 +622,7 @@ impl Store {
                         outputs: ItemOutputs::default(),
                         results_read_at: row.get(25)?,
                         unread: 0,
+                        allow_ask: Vec::new(),
                     })
                 },
             )
@@ -650,6 +653,7 @@ impl Store {
         view.reports = reports_of(conn, id)?;
         view.outputs = outputs_of(conn, id)?;
         view.unread = self.unread_count_of(id)?;
+        view.allow_ask = self.item_allow_ask(id)?;
         Ok(view)
     }
 }

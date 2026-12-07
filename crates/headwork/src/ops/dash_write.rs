@@ -922,6 +922,7 @@ struct EditBody {
     effort: Option<Effort>,
     migration: Option<bool>,
     scene: Option<String>,
+    allow_ask: Option<Vec<String>>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -1031,6 +1032,8 @@ pub enum WriteAction {
         id: i64,
         /// The change.
         edit: Box<BacklogEdit>,
+        /// The allowed commands to set, replacing the earlier ones; none leaves them.
+        allow_ask: Option<Vec<String>>,
     },
     /// Make an item depend on others.
     Depend {
@@ -1195,9 +1198,14 @@ impl WriteAction {
             }
             WritePath::Edit { id } => {
                 let edit: EditBody = serde_json::from_slice(body).map_err(bad)?;
+                let allow_ask = edit.allow_ask.clone();
+                for command in allow_ask.iter().flatten() {
+                    limit(command)?;
+                }
                 Ok(Self::Edit {
                     id,
                     edit: Box::new(edit.into_edit()?),
+                    allow_ask,
                 })
             }
             WritePath::Depend { id } => {
@@ -1735,7 +1743,16 @@ fn act(
                 .collect();
             cancelled(&outcomes)
         }
-        WriteAction::Edit { id, edit } => changed(&backlog::edit(store, env, *id, edit)?),
+        WriteAction::Edit {
+            id,
+            edit,
+            allow_ask,
+        } => {
+            if let Some(commands) = allow_ask {
+                backlog::set_allow_ask(store, env, *id, commands)?;
+            }
+            changed(&backlog::edit(store, env, *id, edit)?)
+        }
         WriteAction::Depend { id, on } => changed(&backlog::depend(store, env, *id, on)?),
         WriteAction::Undepend { id, on } => changed(&backlog::undepend(store, env, *id, *on)?),
         WriteAction::Block { id, reason, note } => {

@@ -239,6 +239,21 @@
     const notBefore = textField(item.not_before, "YYYY-MM-DD");
     const due = textField(item.due, "YYYY-MM-DD");
     const note = textField("", "add a note line");
+    const allowed = document.createElement("textarea");
+    allowed.rows = 2;
+    allowed.placeholder = "one user-only command per line";
+    allowed.disabled = true;
+    let allowedBefore = null;
+    fetch("/api/items/" + item.id, { cache: "no-store" })
+      .then((response) => (response.ok ? response.json() : null))
+      .then((view) => {
+        if (view && Array.isArray(view.allow_ask)) {
+          allowedBefore = view.allow_ask;
+          allowed.value = view.allow_ask.join("\n");
+          allowed.disabled = !writable();
+        }
+      })
+      .catch(() => {});
     const fields = make("div", "bl-fields");
     fields.append(
       labelled("text", text),
@@ -246,7 +261,8 @@
       labelled("owner", owner),
       labelled("not before", notBefore),
       labelled("due", due),
-      labelled("note", note)
+      labelled("note", note),
+      labelled("allowed commands", allowed)
     );
     const save = button("Save", "save the fields", () => {
       const body = {};
@@ -267,6 +283,10 @@
       }
       if (note.value.trim()) {
         body.append = note.value.trim();
+      }
+      const allowedNow = allowed.value.split("\n").map((line) => line.trim()).filter((line) => line !== "");
+      if (allowedBefore !== null && allowedNow.join("\n") !== allowedBefore.join("\n")) {
+        body.allow_ask = allowedNow;
       }
       if (!Object.keys(body).length) {
         notices.set(item.id, { text: "nothing changed", failed: false });

@@ -935,13 +935,17 @@ fn spawn_child(
         .map(|plan| super::super::holds::plan_holds(&plan))
         .map_err(anyhow::Error::from)
         .map_err(named)?;
+    let allowed = store
+        .item_allow_ask(child.id)
+        .map_err(anyhow::Error::from)
+        .map_err(unnamed)?;
     let request = SpawnRequest {
         holds,
         request: prepared.request,
         brief: &file,
         depends_on: None,
         permission_mode: PermissionMode::Auto,
-        allow_ask: &[],
+        allow_ask: &allowed,
         epic: prepared.explore.then_some(Explored::Epic(epic.id)),
         base: prepared.part.as_ref().map(PartStart::base),
     };
@@ -1106,7 +1110,7 @@ pub(crate) fn planned_request(
     let slug = free_slug(store, &project, slug_base)?;
     let allow_asks = plan.brief.as_deref().is_some_and(|brief| {
         !headwork_core::user_go::named_user_only(brief, &env.config.all_user_only()).is_empty()
-    });
+    }) || !store.item_allow_ask(defaults.item)?.is_empty();
     let facts = super::super::flags::table_facts(env.config, &project, &kind, allow_asks);
     let table = headwork_core::flags::defaults(&kind, planned_review, &facts);
     let planned_reason = match defaults.decided_by {

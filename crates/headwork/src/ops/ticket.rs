@@ -80,6 +80,9 @@ fn fields(view: &ItemView) -> Vec<String> {
     if view.respawns > 0 {
         lines.push(format!("respawns: {}", view.respawns));
     }
+    for command in &view.allow_ask {
+        lines.push(format!("allowed command: {command}"));
+    }
     field(&mut lines, "live task", view.task.as_deref());
     if let Some(parent) = view.parent_id {
         lines.push(format!("epic: #{parent}"));
@@ -498,6 +501,7 @@ mod tests {
             outputs: ItemOutputs::default(),
             results_read_at: None,
             unread: 0,
+            allow_ask: Vec::new(),
         }
     }
 

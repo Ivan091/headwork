@@ -17,9 +17,12 @@ use headwork_core::backlog::{
     clean_note, item_brief, item_slug, runner_brief,
 };
 use headwork_core::config::ProjectConfig;
-use headwork_core::{Actor, Config, DecidedBy, EXPLORE_KIND, ProjectName, TaskRequest, TaskState};
+use headwork_core::{
+    Actor, Config, DecidedBy, EXPLORE_KIND, ProjectName, TaskRequest, TaskState, user_go,
+};
 use headwork_store::{
-    BacklogEdit, BacklogFilter, BacklogMove, ImportCounts, ItemPlan, ItemShape, Store, Task, TaskId,
+    ALLOW_ASK_USER_ONLY, BacklogEdit, BacklogFilter, BacklogMove, ImportCounts, ItemPlan,
+    ItemShape, Store, Task, TaskId,
 };
 use serde::Serialize;
 use sha2::{Digest, Sha256};
@@ -1490,6 +1493,42 @@ pub fn edit_for(
     }
     let item = store.edit_backlog_item_for(id, &edit, env.actor, task)?;
     Ok(changed(&[item]))
+}
+
+/// Sets the user-only commands item `id`'s task may ask the user to allow.
+///
+/// They replace the earlier ones and none clears them. Only the user sets them, and each command must be one line
+/// without backticks that runs a configured user-only command.
+///
+/// # Errors
+///
+/// Fails when the actor is not the user, a command is malformed or runs no user-only command, the item is unknown, or the
+/// store fails.
+pub fn set_allow_ask(
+    store: &mut Store,
+    env: &Env<'_>,
+    id: i64,
+    commands: &[String],
+) -> Result<Change> {
+    if env.actor != Actor::User {
+        return Err(Refusal::guard(ALLOW_ASK_USER_ONLY.to_owned()).into());
+    }
+    let user_only = env.config.all_user_only();
+    let commands = commands
+        .iter()
+        .map(|command| user_go::check_allow_ask(command, &user_only))
+        .collect::<Result<Vec<_>, _>>()?;
+    let item = store.set_item_allow_ask(id, &commands, env.actor)?;
+    Ok(changed(&[item]))
+}
+
+/// Whether item `id` has allowed commands, so a start that carries them keeps the merge an ask.
+///
+/// # Errors
+///
+/// Fails when the item is unknown or the store fails.
+pub fn has_allow_ask(store: &Store, id: i64) -> Result<bool> {
+    Ok(!store.item_allow_ask(id)?.is_empty())
 }
 
 /// What spawning a task for a backlog item did.

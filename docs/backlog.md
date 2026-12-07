@@ -124,7 +124,7 @@ headwork backlog reopen <id>
 headwork backlog retry <id>          # the dashboard's Retry: respawn an item blocked task_lost or partial (section 15)
 headwork backlog relate <id> --see-also <id> | --duplicate-of <id>   # a note line on each item (section 18)
 headwork backlog refine [--apply] [--json]   # open items that need cleanup, by kind; --apply makes the safe kinds (section 20)
-headwork backlog edit <id> [--text T] [--title T] [--project P] [--section S|none] [--owner O] [--not-before D|none] [--due D|none] [--append T] [--night on|off] [--groomed on|off] [--parent EPIC | --no-parent] [--model M] [--review N] [--merge ask|auto] [--close C] [--effort E]   # the --model to --effort plan fields: the flag table fills those never set
+headwork backlog edit <id> [--text T] [--title T] [--project P] [--section S|none] [--owner O] [--not-before D|none] [--due D|none] [--append T] [--night on|off] [--groomed on|off] [--parent EPIC | --no-parent] [--model M] [--review N] [--merge ask|auto] [--close C] [--effort E] [--allow-ask "<cmd>"]... [--no-allow-ask]   # --allow-ask and --no-allow-ask are the user's alone (no managed session; the store refuses any other actor), each command one line without backticks that runs a configured user-only command, replacing the earlier ones; the item's task carries them as its first-action Allow ask; the --model to --effort plan fields: the flag table fills those never set
 headwork backlog integrate <epic>   # ship the finished stages of an integration epic, the rest to a follow-up epic (section 16)
 headwork backlog import [--file P] [--dry-run] [--json]
 headwork backlog export [--file P] [--json]
@@ -1504,6 +1504,21 @@ Phase P6 of the epic makes the ticket the place agents collaborate; a file under
 - **Guard.** `explore-no-report` no longer applies to an exploration spawned `--backlog <id>` or by the epic runner (the
   ticket holds the report); an exploration with no explicit item still needs a `Writes:` path. `done` still stores a
   `Writes:` report file as before.
+### Allowed commands
+
+`backlog_items.allow_ask` (migration 0051; a JSON array of strings, NULL when empty) holds the exact user-only commands the
+user allows the item's task to ask for (`docs/decisions/2026-12-07-start-holds.md`). Only the user sets it: `backlog edit
+<id> --allow-ask "<cmd>"` (repeatable, replacing the earlier ones) and `--no-allow-ask` with no managed `HEADWORK_SESSION`,
+and the `allow_ask` list of the dashboard's item edit. `Store::set_item_allow_ask` refuses any actor but the user with
+"allowed commands are set only by the user" and logs `item-allow-ask` (`item`, `commands`); no MCP tool takes the field, and
+`backlog_add`, `backlog_edit`, `plan_add`, `plan_edit` and the `analysis_*` tools refuse a call that names `allow_ask` with
+that message. Each command is checked when set with the spawn's own rule (`user_go::check_allow_ask`): one line, no
+backtick, not blank, and it runs a configured user-only command. The commands show on the ticket (`allow_ask` in the
+`ItemView` JSON, `allowed command:` lines in `backlog show`). A start of the item (`start_now`, `spawn_planned`, the epic
+runner's child spawn; never an analysis) passes them as the spawn's `--allow-ask`, so the task's first action is the `Allow`
+ask and a kind that is not main-only is refused by the existing `user_go` check; the flag table sees `allow_asks`, so the
+merge stays `ask`.
+
 ### Unread results
 
 A done item whose result the user has not looked at is unread (migration 0050, `backlog_items.results_read_at`). A result is a

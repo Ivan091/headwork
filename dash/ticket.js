@@ -400,6 +400,7 @@
     field(list, "Owner", data.owner === "user" ? "you" : "agent");
     field(list, "Model", model ? model + (effort ? " · " + effort : "") : "");
     field(list, "Review", review.join(" · "));
+    field(list, "Allowed commands", (data.allow_ask || []).map((command) => make("div", "", command)));
     field(list, "Epic", data.parent_id ? itemLink({ id: data.parent_id, text: "", status: "" }) : "");
     field(
       list,

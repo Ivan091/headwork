@@ -60,6 +60,12 @@ pub const EVENT_BACKLOG_UNDEPENDED: &str = "backlog-undepended";
 /// The event of an item put in another place of the backlog's order (`id`, `project`, `text`, `status`).
 pub const EVENT_BACKLOG_ORDERED: &str = "backlog-ordered";
 
+/// Why the store refuses an actor but the user that sets an item's allowed commands.
+pub const ALLOW_ASK_USER_ONLY: &str = "allowed commands are set only by the user";
+
+/// The event of an item's allowed commands set by the user (`item`, `commands`).
+pub const EVENT_ITEM_ALLOW_ASK: &str = "item-allow-ask";
+
 /// The event of an item's fields changed.
 pub const EVENT_BACKLOG_EDITED: &str = "backlog-edited";
 
@@ -2298,6 +2304,71 @@ impl Store {
         event(&tx, actor, task, EVENT_BACKLOG_EDITED, &item)?;
         tx.commit()?;
         Ok(item)
+    }
+
+    /// Sets the user-only commands the item's task may ask the user to allow.
+    ///
+    /// They replace the earlier ones and none clears them. It
+    /// logs [`EVENT_ITEM_ALLOW_ASK`]; only the user sets them.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError::BacklogRefused`] when `actor` is not the user, [`StoreError::UnknownBacklogItem`] when there is
+    /// none, or a write error.
+    pub fn set_item_allow_ask(
+        &mut self,
+        id: i64,
+        commands: &[String],
+        actor: Actor,
+    ) -> Result<BacklogItem, StoreError> {
+        if actor != Actor::User {
+            return Err(refused(id, ALLOW_ASK_USER_ONLY.to_owned()));
+        }
+        let tx = self.conn.transaction()?;
+        load(&tx, id)?;
+        let stored = (!commands.is_empty())
+            .then(|| serde_json::to_string(commands))
+            .transpose()
+            .map_err(|error| refused(id, format!("allowed commands do not serialize: {error}")))?;
+        tx.execute(
+            &format!("UPDATE backlog_items SET allow_ask = ?2, updated_at = {NOW} WHERE id = ?1"),
+            params![id, stored],
+        )?;
+        let item = load(&tx, id)?;
+        insert_event(
+            &tx,
+            actor,
+            None,
+            None,
+            EVENT_ITEM_ALLOW_ASK,
+            &serde_json::json!({ "item": id, "commands": commands }),
+        )?;
+        tx.commit()?;
+        Ok(item)
+    }
+
+    /// The commands the user allowed item `id`'s task to ask for, in the order set; empty when none.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError::UnknownBacklogItem`] when there is none, or a read error.
+    pub fn item_allow_ask(&self, id: i64) -> Result<Vec<String>, StoreError> {
+        let stored: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT allow_ask FROM backlog_items WHERE id = ?1",
+                params![id],
+                |row| row.get(0),
+            )
+            .optional()?
+            .ok_or(StoreError::UnknownBacklogItem(id))?;
+        stored.map_or_else(
+            || Ok(Vec::new()),
+            |json| {
+                serde_json::from_str(&json)
+                    .map_err(|error| refused(id, format!("stored allowed commands: {error}")))
+            },
+        )
     }
 
     /// Puts item `id` right before item `before`, or last when `before` is `None`, in the order the export, the board and

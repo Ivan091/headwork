@@ -1158,6 +1158,17 @@ enum BacklogAction {
         /// The me-sim scene the task works on, so a second task on the same scene waits.
         #[arg(long, value_name = "ID")]
         scene: Option<String>,
+        /// A user-only command the item's task asks the user to allow (repeatable; replaces the earlier ones); only the user
+        /// sets it.
+        #[arg(
+            long = "allow-ask",
+            value_name = "COMMAND",
+            conflicts_with = "no_allow_ask"
+        )]
+        allow_ask: Vec<String>,
+        /// Clear the item's allowed commands; only the user sets them.
+        #[arg(long)]
+        no_allow_ask: bool,
         /// Print JSON instead of text.
         #[arg(long)]
         json: bool,
@@ -3018,8 +3029,13 @@ fn backlog_change_command(
             effort,
             migration,
             scene,
+            allow_ask,
+            no_allow_ask,
             json,
         } => {
+            if no_allow_ask || !allow_ask.is_empty() {
+                act(&mut |env| list::set_allow_ask(store, env, id, &allow_ask))?;
+            }
             let plan = headwork_store::ItemPlan {
                 migration: migration.map(|word| word == "on"),
                 scene,

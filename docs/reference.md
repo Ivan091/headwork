@@ -535,6 +535,8 @@ Change an item
 - `--effort` (low|medium|high|xhigh|max): The planned effort; the flag table's when never set
 - `--migration` (on|off): Whether the task adds a numbered store migration (`on`), so a second such task of the project waits; `off` clears it
 - `--scene`: The me-sim scene the task works on, so a second task on the same scene waits
+- `--allow-ask`: A user-only command the item's task asks the user to allow (repeatable; replaces the earlier ones); only the user sets it
+- `--no-allow-ask`: Clear the item's allowed commands; only the user sets them
 - `--json`: Print JSON instead of text
 
 ### `headwork backlog import`

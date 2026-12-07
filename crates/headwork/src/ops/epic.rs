@@ -176,6 +176,11 @@ pub(crate) fn spawn_with_brief(
     } else {
         headwork_core::backlog::TaskHolds::default()
     };
+    let allowed = if via == MoveVia::Analyze {
+        Vec::new()
+    } else {
+        store.item_allow_ask(item)?
+    };
     let spawn = SpawnRequest {
         holds,
         base: None,
@@ -183,7 +188,7 @@ pub(crate) fn spawn_with_brief(
         brief: &file,
         depends_on: None,
         permission_mode: PermissionMode::Auto,
-        allow_ask: &[],
+        allow_ask: &allowed,
         epic: explored,
     };
     let spawned = spawn_linked(store, env, git, &spawn, Some(item), via);

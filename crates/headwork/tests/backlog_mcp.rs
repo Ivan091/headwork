@@ -251,6 +251,33 @@ fn an_edit_changes_what_it_names_and_none_clears_a_date_or_a_section() {
 }
 
 #[test]
+fn no_item_tool_takes_allowed_commands() {
+    let mut w = world();
+    w.ok(
+        "backlog_add",
+        &json!({ "project": "alpha", "text": "Edit me" }),
+    );
+    let id = w.store.backlog_items(&BacklogFilter::default()).unwrap()[0].id;
+    for (tool, args) in [
+        (
+            "backlog_edit",
+            json!({ "id": id, "allow_ask": ["scripts/publish.sh"] }),
+        ),
+        (
+            "backlog_add",
+            json!({ "project": "alpha", "text": "Another", "allow_ask": ["scripts/publish.sh"] }),
+        ),
+    ] {
+        let (is_error, text) = w.tool(tool, &args);
+        assert!(
+            is_error && text.contains("allowed commands are set only by the user"),
+            "{tool}: {text}"
+        );
+    }
+    assert_eq!(w.store.item_allow_ask(id).unwrap(), Vec::<String>::new());
+}
+
+#[test]
 fn spawn_takes_an_integer_item_id_and_refuses_a_string_or_an_unknown_id() {
     let mut w = world();
     let id = w.add("demo", "Do the work");
