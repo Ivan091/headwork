@@ -13,12 +13,13 @@ use std::process::{Command, Output};
 use headwork::home::Home;
 use headwork::ops::Env;
 use headwork::ops::backlog::{self, AddRequest};
-use headwork::ops::dash_write::{self, WriteAction, WritePath};
+use headwork::ops::dash_write::{self, ItemVerb, WriteAction, WritePath};
 use headwork_adapters::host::fake::FakeHost;
+use headwork_core::backlog::{BacklogActor, BlockReason, Target};
 use headwork_core::{Actor, Config, Role};
 use headwork_store::{
-    ALLOW_ASK_USER_ONLY, BacklogFilter, EVENT_ITEM_ALLOW_ASK, EventFilter, ItemPlan, ItemShape,
-    NewSession, Store, StoreError,
+    ALLOW_ASK_USER_ONLY, BacklogFilter, BacklogMove, EVENT_ITEM_ALLOW_ASK, EventFilter, ItemPlan,
+    ItemShape, NewSession, Store, StoreError,
 };
 
 const COMMAND: &str = "scripts/publish.sh --video wheel";
@@ -342,6 +343,65 @@ fn a_task_started_for_an_item_with_allowed_commands_asks_first_and_keeps_the_mer
         "ask",
         "allowed commands keep the merge an ask"
     );
+}
+
+#[test]
+fn a_respawn_of_a_lost_task_carries_the_items_allowed_commands() {
+    let mut w = world();
+    let id = add_item(&mut w, "Publish the wheel video");
+    let env = env_of!(w, Actor::User);
+    backlog::set_allow_ask(&mut w.store, &env, id, &allow(&[COMMAND])).unwrap();
+    backlog::start_now(
+        &mut w.store,
+        &env,
+        &headwork_adapters::git::FakeGit::new(),
+        id,
+    )
+    .unwrap();
+    let first = w.store.backlog_item(id).unwrap().task.unwrap().name;
+    let lost = BacklogMove::new(
+        Target::Blocked {
+            reason: BlockReason::TaskLost,
+            note: Some("gone".to_owned()),
+        },
+        BacklogActor::Headwork,
+        Actor::Tick,
+        true,
+    );
+    w.store.move_backlog_item(id, &lost).unwrap();
+    let action = WriteAction::Item {
+        id,
+        verb: ItemVerb::Retry,
+    };
+    let answer = dash_write::run(
+        &mut w.store,
+        &env,
+        &headwork_adapters::git::FakeGit::new(),
+        &action,
+    );
+    assert_eq!(answer.status, 200, "{}", answer.body);
+    let name = answer.body["respawned"]["task"].as_str().unwrap();
+    assert_ne!(name, first, "a new task");
+    let stored = w.store.find_task(name).unwrap().unwrap();
+    let brief = std::fs::read_to_string(&stored.brief_path).unwrap();
+    assert!(brief.contains("## First action"), "{brief}");
+    assert!(brief.contains(&format!("run `{COMMAND}`?")), "{brief}");
+    assert!(
+        stored.in_main,
+        "a user-only command runs in the main checkout"
+    );
+    let events = w
+        .store
+        .events(EventFilter {
+            task: Some(headwork_store::TaskId(stored.id.0)),
+            limit: 50,
+        })
+        .unwrap();
+    let logged = events
+        .iter()
+        .find(|event| event.kind == "allow-ask")
+        .expect("the allow-ask event");
+    assert_eq!(logged.data["commands"][0], COMMAND, "{logged:?}");
 }
 
 #[test]

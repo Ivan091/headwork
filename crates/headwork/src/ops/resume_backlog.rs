@@ -420,6 +420,7 @@ fn respawn(
     let stem = format!("{}-{}", plan.request.project, plan.request.slug);
     let file = write_new(&incoming, &stem, &plan.brief)?;
     let holds = super::holds::plan_holds(&store.backlog_plan(item.id)?);
+    let allowed = store.item_allow_ask(item.id)?;
     let request = SpawnRequest {
         holds,
         base: plan.part.as_ref().map(PartStart::base),
@@ -427,7 +428,7 @@ fn respawn(
         brief: &file,
         depends_on: None,
         permission_mode: PermissionMode::Auto,
-        allow_ask: &[],
+        allow_ask: &allowed,
         epic: plan.epic.map(spawn::Explored::Epic),
     };
     let spawned = spawn_linked(store, env, git, &request, Some(item.id), via);
