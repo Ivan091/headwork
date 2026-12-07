@@ -3370,8 +3370,8 @@ fn mcp_command() -> Result<ExitCode> {
         .sync_projects(&config)
         .context("recording the configured projects")?;
     let exe = std::env::current_exe().context("finding the headwork program")?;
-    let git = Gh::default();
-    let identity = Identity::resolve(&home, &store)?;
+    let git = git_host(&home);
+    let identity = Identity::resolve_serving(&store)?;
     serve_lines(io::stdin().lock(), io::stdout().lock(), |message| {
         if let Ok(fresh) = home.load_config()
             && fresh != config
@@ -3389,7 +3389,7 @@ fn mcp_command() -> Result<ExitCode> {
             exe: &exe,
             actor: Actor::User,
         };
-        let mut server = Server::new(&mut store, env, &git, identity.clone());
+        let mut server = Server::new(&mut store, env, git.as_ref(), identity.clone());
         let response = server.handle(message);
         server.finish_pending()?;
         Ok(response)
@@ -3737,32 +3737,52 @@ fn tick_command(
             return Ok(ExitCode::SUCCESS);
         }
     };
-    let git = Gh::default();
-    let disks = SystemDisks;
     let temp = std::env::temp_dir();
-    let updates = headwork::ops::update::Detached {
-        home: ctx.home,
-        exe: ctx.exe,
+    let report = if ctx.home.is_sandbox() {
+        let git = git_host(ctx.home);
+        let slots = headwork::ops::waiting::FakeSlots::default();
+        let branches = headwork_adapters::branch_diff::FakeBranchDiff::new();
+        ctx.with_actor(Actor::Tick, |env| {
+            tick(
+                store,
+                &TickEnv {
+                    env,
+                    git: git.as_ref(),
+                    disks: &headwork_adapters::disk::RoomyDisks,
+                    temp: &temp,
+                    limits: Limits::from_config(&ctx.config.watch),
+                    updates: &headwork::ops::update::NoUpdates,
+                    slots: &slots,
+                    branches: &branches,
+                },
+            )
+        })?
+    } else {
+        let git = Gh::default();
+        let updates = headwork::ops::update::Detached {
+            home: ctx.home,
+            exe: ctx.exe,
+        };
+        let slots = LiveSlots {
+            home: ctx.home,
+            exe: ctx.exe,
+        };
+        ctx.with_actor(Actor::Tick, |env| {
+            tick(
+                store,
+                &TickEnv {
+                    env,
+                    git: &git,
+                    disks: &SystemDisks,
+                    temp: &temp,
+                    limits: Limits::from_config(&ctx.config.watch),
+                    updates: &updates,
+                    slots: &slots,
+                    branches: &headwork_adapters::branch_diff::SystemBranchDiff,
+                },
+            )
+        })?
     };
-    let slots = LiveSlots {
-        home: ctx.home,
-        exe: ctx.exe,
-    };
-    let report = ctx.with_actor(Actor::Tick, |env| {
-        tick(
-            store,
-            &TickEnv {
-                env,
-                git: &git,
-                disks: &disks,
-                temp: &temp,
-                limits: Limits::from_config(&ctx.config.watch),
-                updates: &updates,
-                slots: &slots,
-                branches: &headwork_adapters::branch_diff::SystemBranchDiff,
-            },
-        )
-    })?;
     if json {
         json_out(out, &report)?;
     } else {

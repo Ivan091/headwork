@@ -21,7 +21,12 @@ These are the rules the user's machine already enforced.
 a line that changes `HEADWORK_HOME` for headwork (open only on a line whose headwork commands are all `headwork dash`);
 any line that writes `HEADWORK_SESSION` or `HEADWORK_ROLE`, whatever its program (reads stay open in Bash); in
 PowerShell any line that names one of the three; a shell fed from stdin on a line naming headwork; a launcher nested too
-deep to read; and `powershell -EncodedCommand`. `worker-hook-cli` refuses `headwork hook` run from a shell
+deep to read; and `powershell -EncodedCommand`. Over a sandbox home (`headwork dev init`) the rule opens two more
+things, both only for a headwork command that assigns a literal sandbox `HEADWORK_HOME` in its own words: `headwork mcp`
+runs (the binary serves it over the sandbox store with `--serve` and refuses the relay), and `HEADWORK_SESSION` may be
+set, each write counted against the line's text so a second one, an `env -u`, an assignment in a `bash -c`, an `export`
+or a command of assignments alone stays refused; `HEADWORK_ROLE` stays closed
+(`docs/decisions/2026-12-06-sandbox-mcp.md`). `worker-hook-cli` refuses `headwork hook` run from a shell
 (`docs/decisions/2026-12-04-role-from-the-store.md`).
 
 ## Log
@@ -30,7 +35,7 @@ deep to read; and `powershell -EncodedCommand`. `worker-hook-cli` refuses `headw
 |---|---|
 | `orchestrator-edit`, `orchestrator-git`, `orchestrator-build`, `orchestrator-delivery` | go with the orchestrator-only rules of #223 |
 | `worker-edit-outside`, `worker-default-branch`, `worker-force-push`, `worker-fable`, `subagent-opus`, `worker-long-job` | |
-| `worker-backlog-cli`, `worker-dash-write` | |
+| `worker-backlog-cli`, `worker-dash-write` | `worker-backlog-cli` does not fire on a `headwork backlog` command that itself assigns `HEADWORK_HOME` only to literal sandbox homes, on a line whose every `HEADWORK_HOME` write is one (`docs/decisions/2026-12-06-sandbox-tick.md`); a bare `headwork backlog` on the same line still counts |
 | `stop-wait-unwatched`, `reviewer-write`, `explore-write`, `explore-questions-unasked`, `review-unstarted`, `review-unfinished`, `epic-merge-hold`, `merge-ask-unanswered` | |
 | `merge-auto-deletes` | open decision: backlog #243 (level-3 auto-merge guard); level 3 stays `ask` until it is enforced |
 | `ask-push` | open decision: backlog #178 |

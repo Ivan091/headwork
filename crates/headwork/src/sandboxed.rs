@@ -128,6 +128,12 @@ pub(crate) const fn outside(command: &Command) -> Option<&'static str> {
         | Command::Usage {
             backfill: false, ..
         }
+        | Command::Mcp { serve: true }
+        | Command::Tick {
+            install: false,
+            uninstall: false,
+            ..
+        }
         | Command::Dev { .. } => None,
         Command::Backlog(args) => backlog_outside(args),
         Command::Config { action } => match action {
@@ -163,7 +169,10 @@ pub(crate) const fn outside(command: &Command) -> Option<&'static str> {
         Command::Close { .. } => Some("close"),
         Command::Answer { .. } => Some("answer"),
         Command::Import { .. } => Some("import"),
-        Command::Tick { .. } => Some("tick"),
+        Command::Tick { install: true, .. } => Some("tick --install"),
+        Command::Tick {
+            uninstall: true, ..
+        } => Some("tick --uninstall"),
         Command::Park { .. } => Some("park"),
         Command::Restart { .. } => Some("restart"),
         Command::Resume { .. } => Some("resume"),
@@ -172,7 +181,7 @@ pub(crate) const fn outside(command: &Command) -> Option<&'static str> {
         Command::SelfExit { .. } => Some("self-exit"),
         Command::Hook { .. } => Some("hook"),
         Command::McpMissing => Some("mcp-missing"),
-        Command::Mcp { .. } => Some("mcp"),
+        Command::Mcp { serve: false } => Some("mcp"),
         Command::Exited { .. } => Some("exited"),
         Command::Install { .. } => Some("install"),
         Command::Update { .. } => Some("update"),
@@ -311,8 +320,10 @@ mod tests {
             ("close demo-app-search", Some("close")),
             ("answer 1 1", Some("answer")),
             ("import", Some("import")),
-            ("tick", Some("tick")),
-            ("tick --install", Some("tick")),
+            ("tick", None),
+            ("tick --json", None),
+            ("tick --install", Some("tick --install")),
+            ("tick --uninstall", Some("tick --uninstall")),
             ("park", Some("park")),
             ("restart", Some("restart")),
             ("resume", Some("resume")),
@@ -325,7 +336,7 @@ mod tests {
             ("hook stop", Some("hook")),
             ("mcp-missing", Some("mcp-missing")),
             ("mcp", Some("mcp")),
-            ("mcp --serve", Some("mcp")),
+            ("mcp --serve", None),
             ("exited --session s --launcher-pid 2", Some("exited")),
             ("install", Some("install")),
             ("update", Some("update")),

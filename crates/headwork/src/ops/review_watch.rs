@@ -326,7 +326,9 @@ fn cause_of(
         return Ok(Some(Cause::NoMcp));
     }
     let minutes = u64::from(env.config.reviews.stall_after_min);
-    let alive = session.as_ref().is_some_and(park::session_alive);
+    let alive = session
+        .as_ref()
+        .is_some_and(|session| park::session_alive(env.home, session));
     let silent = match part.state {
         TaskState::Interrupted => store.task_age_s(part.id)? >= minutes * 60,
         TaskState::Working | TaskState::NeedsUser => !alive,

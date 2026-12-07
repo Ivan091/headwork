@@ -949,6 +949,10 @@ fn worker_admin_opens_headwork_home_for_a_sandbox_home_only() {
         "HEADWORK_HOME=target/headwork-dev/demo; headwork board",
         "HEADWORK_HOME=target/headwork-dev/a headwork board; HEADWORK_HOME=target/headwork-dev/b headwork log",
         r"HEADWORK_HOME=S:\\Code\\headwork\\target\\headwork-dev\\demo headwork board",
+        "HEADWORK_HOME=target/headwork-dev/demo HEADWORK_SESSION=demo-login headwork board",
+        "HEADWORK_HOME=target/headwork-dev/demo HEADWORK_SESSION=demo-login headwork mcp --serve",
+        "env HEADWORK_HOME=target/headwork-dev/demo HEADWORK_SESSION=demo-login target/debug/headwork mcp --serve",
+        "HEADWORK_SESSION=demo-login HEADWORK_HOME=/w/target/headwork-dev/demo headwork mcp --serve",
     ];
     let refused = [
         "HEADWORK_HOME=target/headwork-dev/demo headwork spawn p s b",
@@ -981,8 +985,19 @@ fn worker_admin_opens_headwork_home_for_a_sandbox_home_only() {
         "HEADWORK_HOME=target/headwork-dev/demo$(echo /../..) headwork board",
         "env HEADWORK_HOME=target/headwork-dev/[d]emo headwork board",
         "HEADWORK_HOME=target/headwork-dev/demo bash -c 'headwork board'",
-        "HEADWORK_HOME=target/headwork-dev/demo HEADWORK_SESSION=x headwork board",
         "export HEADWORK_HOME=target/headwork-dev/demo HEADWORK_ROLE=orchestrator && headwork board",
+        "HEADWORK_HOME=target/headwork-dev/demo HEADWORK_ROLE=orchestrator headwork mcp --serve",
+        "HEADWORK_HOME=target/headwork-dev/demo HEADWORK_SESSION=demo-login HEADWORK_ROLE=orchestrator headwork mcp --serve",
+        "HEADWORK_SESSION=demo-login headwork mcp --serve",
+        "HEADWORK_HOME=/tmp/h HEADWORK_SESSION=demo-login headwork mcp --serve",
+        "HEADWORK_HOME=target/headwork-dev/demo true; HEADWORK_SESSION=demo-login headwork mcp --serve",
+        "export HEADWORK_HOME=target/headwork-dev/demo; HEADWORK_SESSION=demo-login headwork mcp --serve",
+        "export HEADWORK_HOME=target/headwork-dev/demo HEADWORK_SESSION=demo-login; headwork mcp --serve",
+        "HEADWORK_HOME=target/headwork-dev/demo HEADWORK_SESSION=a headwork mcp --serve; HEADWORK_SESSION=c headwork board",
+        "HEADWORK_HOME=target/headwork-dev/demo HEADWORK_SESSION=a env -u HEADWORK_SESSION headwork board",
+        "HEADWORK_HOME=target/headwork-dev/demo HEADWORK_SESSION=a bash -c 'HEADWORK_SESSION=b headwork board'",
+        "HEADWORK_HOME=target/headwork-dev/demo HEADWORK_SESSION=a python -c 'import os'",
+        "HEADWORK_HOME=target/headwork-dev/demo env -u HEADWORK_SESSION headwork mcp --serve",
         "env -S 'HEADWORK_HOME=target/headwork-dev/demo headwork board'",
     ];
     let scope = worker("sand");
@@ -2693,6 +2708,62 @@ fn a_worker_or_an_explorer_never_writes_the_backlog_through_the_cli() {
         Decision::Allow,
         "the orchestrator's CLI is its own"
     );
+}
+
+#[test]
+fn the_backlog_cli_rule_stays_quiet_on_a_command_over_a_sandbox_home_only() {
+    let denied = Some(RuleId::WorkerBacklogCli);
+    let table: &[(&str, Option<RuleId>)] = &[
+        (
+            "HEADWORK_HOME=target/headwork-dev/demo headwork backlog done 3",
+            None,
+        ),
+        (
+            "HEADWORK_HOME=/w/target/headwork-dev/demo headwork backlog add demo \"x\"",
+            None,
+        ),
+        (
+            "env HEADWORK_HOME=target/headwork-dev/demo target/debug/headwork backlog start 3",
+            None,
+        ),
+        (
+            "HEADWORK_HOME=target/headwork-dev/a headwork backlog done 3; HEADWORK_HOME=target/headwork-dev/b headwork backlog done 4",
+            None,
+        ),
+        (
+            "HEADWORK_HOME=target/headwork-dev/demo headwork board; headwork backlog done 3",
+            denied,
+        ),
+        (
+            "HEADWORK_HOME=target/headwork-dev/demo headwork board && cd x && headwork backlog start 3",
+            denied,
+        ),
+        (
+            "HEADWORK_HOME=/tmp/h headwork backlog done 3",
+            Some(RuleId::WorkerAdmin),
+        ),
+        (
+            "HEADWORK_HOME=target/headwork-dev/demo HEADWORK_HOME=/tmp/h headwork backlog done 3",
+            Some(RuleId::WorkerAdmin),
+        ),
+        (
+            "$env:HEADWORK_HOME = 'target/headwork-dev/demo'; headwork backlog done 3",
+            Some(RuleId::WorkerAdmin),
+        ),
+    ];
+    let explorer = Scope {
+        explorer: true,
+        ..worker("sand")
+    };
+    for scope in [worker("sand"), explorer] {
+        for (command, expected) in table {
+            assert_eq!(
+                rule(&check_tool(&scope, &bash(command))),
+                *expected,
+                "{command}"
+            );
+        }
+    }
 }
 
 #[test]

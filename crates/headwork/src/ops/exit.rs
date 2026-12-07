@@ -9,6 +9,7 @@
 
 use std::time::Duration;
 
+use crate::home::Home;
 use anyhow::Result;
 use headwork_adapters::host::{HostError, Key, SurfaceId, TerminalHost};
 use headwork_core::exit::{EXIT_COMMAND, ExitInput, ExitMode, ExitStep, ladder};
@@ -50,14 +51,17 @@ impl ExitTarget<'static> {
     /// A session whose recorded `claude` still runs and whose pane is known; `None` otherwise, since there is no one to
     /// ask or nowhere to type.
     #[must_use]
-    pub fn of_session(task: Option<TaskId>, session: &SessionRow) -> Option<Self> {
-        let claude = session.claude().filter(session_procs::runs)?;
+    pub fn of_session(home: &Home, task: Option<TaskId>, session: &SessionRow) -> Option<Self> {
+        let table = session_procs::table(home);
+        let claude = session
+            .claude()
+            .filter(|record| table.liveness(record).is_alive())?;
         let surface = SurfaceId(session.host_surface.clone()?);
         Some(Self {
             task,
             session: session.id.clone(),
             surface,
-            gone: Box::new(move || !session_procs::runs(&claude)),
+            gone: Box::new(move || !table.liveness(&claude).is_alive()),
         })
     }
 }
@@ -243,10 +247,10 @@ pub fn ask_session(
     let Some(claude) = session.claude() else {
         return Ok(false);
     };
-    if !session_procs::runs(&claude) {
+    if !session_procs::runs(env.home, &claude) {
         return Ok(true);
     }
-    match ExitTarget::of_session(task, session) {
+    match ExitTarget::of_session(env.home, task, session) {
         Some(target) => Ok(ask_one(store, env, mode, &target)?.left()),
         None => Ok(false),
     }

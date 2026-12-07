@@ -29,6 +29,16 @@ impl Disks for SystemDisks {
     }
 }
 
+/// Disks with all the room there is, for a sandbox home: no volume is asked and none is ever reported low.
+#[derive(Debug, Clone, Copy)]
+pub struct RoomyDisks;
+
+impl Disks for RoomyDisks {
+    fn free_bytes(&self, _path: &Path) -> io::Result<u64> {
+        Ok(u64::MAX)
+    }
+}
+
 /// Disks in memory: a volume key maps to its free bytes.
 #[derive(Debug, Default)]
 pub struct FakeDisks {
