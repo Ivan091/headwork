@@ -141,6 +141,64 @@ const checkRow = (index) => {
     return;
   }
 
+  if (process.argv[3] === "edit") {
+    serve([idea(1, { deps: [2], not_before: "2026-12-20" }), idea(2), idea(3, { night_ok: true })], [1, 3], []);
+    const night = () => find((node) => node.tag === "input" && node.type === "checkbox" && node.title.startsWith("night flag #"));
+    results.nightBoxes = night().map((box) => box.checked);
+    night()[1].checked = true;
+    night()[1].handlers.change();
+    await settle();
+    results.nightOne = posted.splice(0);
+    checkRow(0);
+    checkRow(1);
+    probe.render();
+    acts("Flag night")[0].click();
+    await settle();
+    results.flagSelected = posted.splice(0);
+    checkRow(0);
+    checkRow(1);
+    probe.render();
+    acts("Clear night")[0].click();
+    await settle();
+    results.clearSelected = posted.splice(0);
+
+    probe.selected.clear();
+    probe.render();
+    acts("Edit")[0].click();
+    const field = (title) => find((node) => node.tag === "input" && node.placeholder === title)[0];
+    field("text").value = "new words";
+    field("YYYY-MM-DD").value = "";
+    acts("Save")[0].click();
+    await settle();
+    results.save = posted.splice(0);
+
+    acts("#2")[0].click();
+    await settle();
+    results.undepend = posted.splice(0);
+    field("#id").value = "#3";
+    acts("Add dependency")[0].click();
+    await settle();
+    results.depend = posted.splice(0);
+    acts("Block")[0].click();
+    results.blockWithoutNote = { posted: posted.length, messages: messages() };
+    field("why it waits").value = "after the release";
+    acts("Block")[0].click();
+    await settle();
+    results.block = posted.splice(0);
+
+    const dropRows = find((node) => node.className.startsWith("bl-row"));
+    dropRows[2].handlers.dragstart();
+    dropRows[0].handlers.drop({ preventDefault() {} });
+    await settle();
+    results.order = posted.splice(0);
+    dropRows[0].handlers.dragstart();
+    dropRows[0].handlers.drop({ preventDefault() {} });
+    await settle();
+    results.orderOntoItself = posted.length;
+    console.log(JSON.stringify(results));
+    return;
+  }
+
   probe.filter.stage = "analyzed";
   probe.render();
   results.analyzedOnly = rows();

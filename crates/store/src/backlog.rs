@@ -57,6 +57,9 @@ pub const EVENT_BACKLOG_DEPENDED: &str = "backlog-depended";
 /// The event of a dependency removed (`item`, `depends_on`).
 pub const EVENT_BACKLOG_UNDEPENDED: &str = "backlog-undepended";
 
+/// The event of an item put in another place of the backlog's order (`id`, `project`, `text`, `status`).
+pub const EVENT_BACKLOG_ORDERED: &str = "backlog-ordered";
+
 /// The event of an item's fields changed.
 pub const EVENT_BACKLOG_EDITED: &str = "backlog-edited";
 
@@ -2270,6 +2273,60 @@ impl Store {
         }
         let item = load(&tx, id)?;
         event(&tx, actor, task, EVENT_BACKLOG_EDITED, &item)?;
+        tx.commit()?;
+        Ok(item)
+    }
+
+    /// Puts item `id` right before item `before`, or last when `before` is `None`, in the order the export, the board and
+    /// the runners follow (`position`, then id), and logs [`EVENT_BACKLOG_ORDERED`]. The positions of the items it passes
+    /// move by one; the others stay.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError::UnknownBacklogItem`] when `id` or `before` is missing, [`StoreError::BacklogRefused`] when they
+    /// are one item, or a write error.
+    pub fn order_backlog_item(
+        &mut self,
+        id: i64,
+        before: Option<i64>,
+        by: Actor,
+    ) -> Result<BacklogItem, StoreError> {
+        if before == Some(id) {
+            return Err(refused(
+                id,
+                "an item cannot be put before itself".to_owned(),
+            ));
+        }
+        let tx = self.conn.transaction()?;
+        load(&tx, id)?;
+        if let Some(before) = before {
+            load(&tx, before)?;
+        }
+        let mut statement =
+            tx.prepare("SELECT id, position FROM backlog_items ORDER BY position, id")?;
+        let rows =
+            statement.query_map([], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)))?;
+        let mut order = Vec::new();
+        for row in rows {
+            order.push(row?);
+        }
+        drop(statement);
+        let at = order.iter().position(|(item, _)| *item == id).unwrap_or(0);
+        let (moved, _) = order.remove(at);
+        let to = before
+            .and_then(|before| order.iter().position(|(item, _)| *item == before))
+            .unwrap_or(order.len());
+        order.insert(to, (moved, 0));
+        for ((item, old), position) in order.iter().zip(1_i64..) {
+            if *item == moved || *old != position {
+                tx.execute(
+                    "UPDATE backlog_items SET position = ?2 WHERE id = ?1",
+                    params![item, position],
+                )?;
+            }
+        }
+        let item = load(&tx, id)?;
+        event(&tx, by, None, EVENT_BACKLOG_ORDERED, &item)?;
         tx.commit()?;
         Ok(item)
     }

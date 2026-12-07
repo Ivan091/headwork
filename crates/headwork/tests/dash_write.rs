@@ -770,6 +770,342 @@ fn drop_cancelled_deps_frees_an_item_blocked_for_a_cancelled_dependency() {
     last_event(&w, "drop-cancelled-deps", &[id]);
 }
 
+fn post(path: &str, body: &str) -> WriteAction {
+    WriteAction::parse(WritePath::of(path).unwrap(), body.as_bytes()).unwrap()
+}
+
+fn refused_body(path: &str, body: &str) -> u16 {
+    WriteAction::parse(WritePath::of(path).unwrap(), body.as_bytes())
+        .unwrap_err()
+        .status
+}
+
+#[test]
+fn edit_changes_the_fields_and_clears_a_date_with_null() {
+    let mut w = analysis_world();
+    let id = add_item(&mut w, "Old text");
+    let action = post(
+        &format!("/api/items/{id}/edit"),
+        r#"{"text":"New text","project":"demo","not_before":"2026-12-20","due":"2026-12-31","owner":"user",
+            "append":"a note","section":"Ideas","review":2,"model":"sonnet","effort":"medium"}"#,
+    );
+    let answer = write(&mut w, &action);
+    assert_eq!(answer.status, 200, "{}", answer.body);
+    let item = w.store.backlog_item(id).unwrap();
+    assert_eq!(item.draft.text, "New text");
+    assert_eq!(item.draft.not_before.unwrap().as_str(), "2026-12-20");
+    assert_eq!(item.draft.due.unwrap().as_str(), "2026-12-31");
+    assert_eq!(item.draft.section.as_deref(), Some("Ideas"));
+    assert!(item.draft.notes.contains(&"a note".to_owned()));
+    let plan = w.store.backlog_plan(id).unwrap();
+    assert_eq!(plan.review, Some(2));
+    assert_eq!(plan.model.as_deref(), Some("sonnet"));
+    last_event(&w, "edit", &[id]);
+
+    let cleared = write(
+        &mut w,
+        &post(
+            &format!("/api/items/{id}/edit"),
+            r#"{"not_before":null,"due":null,"section":null}"#,
+        ),
+    );
+    assert_eq!(cleared.status, 200, "{}", cleared.body);
+    let item = w.store.backlog_item(id).unwrap();
+    assert!(
+        item.draft.not_before.is_none() && item.draft.due.is_none() && item.draft.section.is_none()
+    );
+    assert_eq!(item.draft.text, "New text", "an absent field stays");
+}
+
+#[test]
+fn edit_moves_an_item_under_an_epic_and_out_again() {
+    let mut w = analysis_world();
+    let epic = add_shaped(
+        &mut w,
+        "An epic",
+        ItemShape {
+            kind: Some(ItemKind::Epic),
+            ..ItemShape::default()
+        },
+    );
+    let id = add_item(&mut w, "A child");
+    let into = write(
+        &mut w,
+        &post(
+            &format!("/api/items/{id}/edit"),
+            &format!(r#"{{"parent":{epic}}}"#),
+        ),
+    );
+    assert_eq!(into.status, 200, "{}", into.body);
+    assert_eq!(w.store.backlog_item(id).unwrap().parent, Some(epic));
+    let out = write(
+        &mut w,
+        &post(&format!("/api/items/{id}/edit"), r#"{"parent":null}"#),
+    );
+    assert_eq!(out.status, 200, "{}", out.body);
+    assert_eq!(w.store.backlog_item(id).unwrap().parent, None);
+}
+
+#[test]
+fn edit_bodies_are_checked() {
+    for body in [
+        r#"{"unknown":1}"#,
+        r#"{"not_before":"2026-13-40"}"#,
+        r#"{"review":9}"#,
+        r#"{"owner":"nobody"}"#,
+        r#"{"parent":0}"#,
+        r#"{"merge":"sometimes"}"#,
+    ] {
+        assert_eq!(refused_body("/api/items/3/edit", body), 400, "{body}");
+    }
+    let mut w = analysis_world();
+    let answer = write(&mut w, &post("/api/items/99/edit", r#"{"text":"x"}"#));
+    assert_eq!(answer.status, 409, "{}", answer.body);
+}
+
+#[test]
+fn depend_and_undepend_block_and_free_an_item() {
+    let mut w = analysis_world();
+    let dep = add_item(&mut w, "Dependency");
+    let id = add_item(&mut w, "Waiter");
+    let answer = write(
+        &mut w,
+        &post(
+            &format!("/api/items/{id}/depend"),
+            &format!(r#"{{"on":[{dep}]}}"#),
+        ),
+    );
+    assert_eq!(answer.status, 200, "{}", answer.body);
+    assert_eq!(w.store.backlog_item(id).unwrap().deps, vec![dep]);
+    assert_eq!(
+        status(&w, id).block().map(|block| block.reason),
+        Some(BlockReason::Depends)
+    );
+    last_event(&w, "depend", &[id]);
+
+    let own = write(
+        &mut w,
+        &post(
+            &format!("/api/items/{id}/depend"),
+            &format!(r#"{{"on":[{id}]}}"#),
+        ),
+    );
+    assert_eq!(own.status, 409, "{}", own.body);
+    let cycle = write(
+        &mut w,
+        &post(
+            &format!("/api/items/{dep}/depend"),
+            &format!(r#"{{"on":[{id}]}}"#),
+        ),
+    );
+    assert_eq!(cycle.status, 409, "{}", cycle.body);
+
+    let freed = write(
+        &mut w,
+        &post(
+            &format!("/api/items/{id}/undepend"),
+            &format!(r#"{{"on":{dep}}}"#),
+        ),
+    );
+    assert_eq!(freed.status, 200, "{}", freed.body);
+    assert_eq!(status(&w, id), BacklogStatus::Backlog);
+    last_event(&w, "undepend", &[id]);
+    let again = write(
+        &mut w,
+        &post(
+            &format!("/api/items/{id}/undepend"),
+            &format!(r#"{{"on":{dep}}}"#),
+        ),
+    );
+    assert_eq!(again.status, 409, "{}", again.body);
+    assert_eq!(refused_body("/api/items/1/depend", r#"{"on":[]}"#), 400);
+}
+
+#[test]
+fn block_takes_a_decision_or_an_event_with_a_note_and_unblock_returns() {
+    let mut w = analysis_world();
+    let id = add_item(&mut w, "Waits");
+    let answer = write(
+        &mut w,
+        &post(
+            &format!("/api/items/{id}/block"),
+            r#"{"reason":"event","note":"after the release"}"#,
+        ),
+    );
+    assert_eq!(answer.status, 200, "{}", answer.body);
+    let block = status(&w, id).block().cloned().unwrap();
+    assert_eq!(block.reason, BlockReason::Event);
+    assert_eq!(block.note.as_deref(), Some("after the release"));
+    last_event(&w, "block", &[id]);
+    assert_eq!(item_write(&mut w, id, ItemVerb::Unblock).status, 200);
+    assert_eq!(status(&w, id), BacklogStatus::Backlog);
+    let decision = write(
+        &mut w,
+        &post(
+            &format!("/api/items/{id}/block"),
+            r#"{"reason":"decision","note":"which one?"}"#,
+        ),
+    );
+    assert_eq!(decision.status, 200, "{}", decision.body);
+    assert_eq!(
+        status(&w, id).block().map(|block| block.reason),
+        Some(BlockReason::Decision)
+    );
+    assert_eq!(
+        refused_body("/api/items/1/block", r#"{"reason":"depends","note":"x"}"#),
+        400
+    );
+    assert_eq!(
+        refused_body("/api/items/1/block", r#"{"reason":"event","note":"  "}"#),
+        400
+    );
+    assert_eq!(
+        refused_body("/api/items/1/block", r#"{"reason":"event"}"#),
+        400
+    );
+}
+
+#[test]
+fn night_sets_the_flag_of_several_items_and_reports_each_refusal() {
+    let mut w = analysis_world();
+    let first = in_review(&mut w, "First analyzed");
+    let second = in_review(&mut w, "Second analyzed");
+    let idea = add_item(&mut w, "Never analyzed");
+    let on = write(
+        &mut w,
+        &WriteAction::Night {
+            ids: vec![first, second, idea],
+            on: true,
+        },
+    );
+    assert_eq!(on.status, 200, "{}", on.body);
+    assert!(w.store.backlog_item(first).unwrap().night_ok);
+    assert!(w.store.backlog_item(second).unwrap().night_ok);
+    assert!(!w.store.backlog_item(idea).unwrap().night_ok);
+    let results = on.body["results"].as_array().unwrap();
+    assert_eq!(results[2]["status"], 409, "{}", on.body);
+    let off = write(
+        &mut w,
+        &WriteAction::Night {
+            ids: vec![first, second],
+            on: false,
+        },
+    );
+    assert_eq!(off.status, 200, "{}", off.body);
+    assert!(!w.store.backlog_item(first).unwrap().night_ok);
+    let none = write(
+        &mut w,
+        &WriteAction::Night {
+            ids: vec![idea],
+            on: true,
+        },
+    );
+    assert_eq!(none.status, 409, "{}", none.body);
+    assert_eq!(
+        refused_body("/api/items/night", r#"{"ids":[],"on":true}"#),
+        400
+    );
+    assert_eq!(refused_body("/api/items/night", r#"{"ids":[1]}"#), 400);
+}
+
+fn order_of(w: &World) -> Vec<i64> {
+    w.store
+        .backlog_items(&BacklogFilter::default())
+        .unwrap()
+        .iter()
+        .map(|item| item.id)
+        .collect()
+}
+
+#[test]
+fn order_puts_an_item_before_another_or_last_and_the_night_runner_follows_it() {
+    let mut w = analysis_world();
+    let a = in_review(&mut w, "A analyzed");
+    let b = in_review(&mut w, "B analyzed");
+    let c = in_review(&mut w, "C analyzed");
+    assert_eq!(order_of(&w), vec![a, b, c]);
+    let flagged = write(
+        &mut w,
+        &WriteAction::Night {
+            ids: vec![a, b, c],
+            on: true,
+        },
+    );
+    assert_eq!(flagged.status, 200, "{}", flagged.body);
+    let night = |w: &World| -> Vec<i64> {
+        w.store
+            .night_candidates()
+            .unwrap()
+            .iter()
+            .map(|item| item.id)
+            .collect()
+    };
+    assert_eq!(night(&w), vec![a, b, c]);
+
+    let first = write(
+        &mut w,
+        &post("/api/items/order", &format!(r#"{{"id":{c},"before":{a}}}"#)),
+    );
+    assert_eq!(first.status, 200, "{}", first.body);
+    assert_eq!(order_of(&w), vec![c, a, b]);
+    assert_eq!(
+        night(&w),
+        vec![c, a, b],
+        "the night runner starts in the stored order"
+    );
+    last_event(&w, "order", &[c, a]);
+
+    let last = write(
+        &mut w,
+        &post(
+            "/api/items/order",
+            &format!(r#"{{"id":{c},"before":null}}"#),
+        ),
+    );
+    assert_eq!(last.status, 200, "{}", last.body);
+    assert_eq!(order_of(&w), vec![a, b, c]);
+    let middle = write(
+        &mut w,
+        &post("/api/items/order", &format!(r#"{{"id":{a},"before":{c}}}"#)),
+    );
+    assert_eq!(middle.status, 200, "{}", middle.body);
+    assert_eq!(order_of(&w), vec![b, a, c]);
+    let same = write(
+        &mut w,
+        &post("/api/items/order", &format!(r#"{{"id":{a},"before":{a}}}"#)),
+    );
+    assert_eq!(same.status, 409, "{}", same.body);
+    let unknown = write(
+        &mut w,
+        &post("/api/items/order", &format!(r#"{{"id":{a},"before":999}}"#)),
+    );
+    assert_eq!(unknown.status, 409, "{}", unknown.body);
+    assert_eq!(
+        order_of(&w),
+        vec![b, a, c],
+        "a refused order changes nothing"
+    );
+    assert_eq!(refused_body("/api/items/order", r#"{"id":0}"#), 400);
+    assert_eq!(refused_body("/api/items/order", r#"{"before":2}"#), 400);
+}
+
+#[test]
+fn the_new_paths_name_their_writes() {
+    for (path, ok) in [
+        ("/api/items/night", true),
+        ("/api/items/order", true),
+        ("/api/items/4/edit", true),
+        ("/api/items/4/depend", true),
+        ("/api/items/4/undepend", true),
+        ("/api/items/4/block", true),
+        ("/api/items/0/edit", false),
+        ("/api/items/4/edit/x", false),
+        ("/api/items/night/x", false),
+    ] {
+        assert_eq!(WritePath::of(path).is_some(), ok, "{path}");
+    }
+}
+
 struct Reply {
     status: u16,
     head: String,

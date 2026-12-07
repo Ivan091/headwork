@@ -6,6 +6,7 @@ crates/headwork/tests/backlog.rs 6
 crates/headwork/tests/backlog_mcp.rs 8
 crates/headwork/tests/cli.rs 1
 crates/headwork/tests/close_import.rs 1
+crates/headwork/tests/dash_write.rs 3
 crates/headwork/tests/digest.rs 2
 crates/headwork/tests/doctor.rs 4
 crates/headwork/tests/graph.rs 6

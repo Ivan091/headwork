@@ -8,6 +8,8 @@
   const filter = { project: "", owner: "", stage: "", text: "" };
   const selected = new Set();
   const notices = new Map();
+  const drawers = new Set();
+  let dragging = null;
   const draft = { project: "", text: "" };
   let data = null;
   let timer = null;
@@ -186,6 +188,120 @@
     return finish(done, { text: moved + (stopped ? "; stopped at " + stopped : ""), failed: stopped !== null }, "bar");
   }
 
+  function nightFlag(ids, on) {
+    return send("/api/items/night", { ids, on }, ids, "bar");
+  }
+
+  function order(id, before) {
+    if (id === before) {
+      return Promise.resolve(false);
+    }
+    return send("/api/items/order", { id, before }, [id], "item");
+  }
+
+  function labelled(label, field) {
+    const wrap = make("label", "bl-field");
+    wrap.append(make("span", "note", label), field);
+    return wrap;
+  }
+
+  function textField(value, placeholder) {
+    const field = document.createElement("input");
+    field.type = "text";
+    field.value = value || "";
+    field.placeholder = placeholder || "";
+    return field;
+  }
+
+  function dateOrNull(text) {
+    const value = text.trim();
+    return value === "" ? null : value;
+  }
+
+  function drawer(item) {
+    const box = make("div", "bl-drawer");
+    const text = textField(item.text, "text");
+    const project = dropdown("project", item.project, projects().map((name) => [name, name]), () => {});
+    const owner = dropdown("owner", item.owner, [["agent", "agent"], ["user", "you"]], () => {});
+    const notBefore = textField(item.not_before, "YYYY-MM-DD");
+    const due = textField(item.due, "YYYY-MM-DD");
+    const note = textField("", "add a note line");
+    const fields = make("div", "bl-fields");
+    fields.append(
+      labelled("text", text),
+      labelled("project", project),
+      labelled("owner", owner),
+      labelled("not before", notBefore),
+      labelled("due", due),
+      labelled("note", note)
+    );
+    const save = button("Save", "save the fields", () => {
+      const body = {};
+      if (text.value.trim() !== item.text) {
+        body.text = text.value.trim();
+      }
+      if (project.value !== item.project) {
+        body.project = project.value;
+      }
+      if (owner.value !== item.owner) {
+        body.owner = owner.value;
+      }
+      if (dateOrNull(notBefore.value) !== (item.not_before || null)) {
+        body.not_before = dateOrNull(notBefore.value);
+      }
+      if (dateOrNull(due.value) !== (item.due || null)) {
+        body.due = dateOrNull(due.value);
+      }
+      if (note.value.trim()) {
+        body.append = note.value.trim();
+      }
+      if (!Object.keys(body).length) {
+        notices.set(item.id, { text: "nothing changed", failed: false });
+        render();
+        return;
+      }
+      send(itemPath(item.id, "edit"), body, [item.id], "item");
+    });
+    const deps = make("div", "bl-deps");
+    deps.append(make("span", "note", "depends on"));
+    (item.deps || []).forEach((dep) => {
+      deps.append(button("#" + dep + " \u00d7", "remove this dependency", () => send(itemPath(item.id, "undepend"), { on: dep }, [item.id], "item")));
+    });
+    const dependOn = textField("", "#id");
+    deps.append(
+      dependOn,
+      button("Add dependency", "make it wait for that item", () => {
+        const id = Number.parseInt(dependOn.value.replace("#", ""), 10);
+        if (!Number.isInteger(id) || id <= 0) {
+          notices.set(item.id, { text: "give an item id", failed: true });
+          render();
+          return;
+        }
+        send(itemPath(item.id, "depend"), { on: [id] }, [item.id], "item");
+      })
+    );
+    const hold = make("div", "bl-hold");
+    const reason = dropdown("reason", "event", [["event", "waits for an event"], ["decision", "waits for a decision"]], () => {});
+    const why = textField("", "why it waits");
+    hold.append(
+      reason,
+      why,
+      button("Block", "block the item with this note", () => {
+        if (!why.value.trim()) {
+          notices.set(item.id, { text: "a block needs a note", failed: true });
+          render();
+          return;
+        }
+        send(itemPath(item.id, "block"), { reason: reason.value, note: why.value.trim() }, [item.id], "item");
+      })
+    );
+    if (item.status === "blocked") {
+      hold.append(button("Unblock", "take it back to where it was", () => send(itemPath(item.id, "unblock"), {}, [item.id], "item")));
+    }
+    box.append(fields, save, deps, hold);
+    return box;
+  }
+
   function button(text, title, handler) {
     const element = make("button", "bl-act", text);
     element.type = "button";
@@ -256,6 +372,27 @@
       }
       render();
     });
+    const night = document.createElement("input");
+    night.type = "checkbox";
+    night.checked = Boolean(item.night_ok);
+    night.disabled = !writable();
+    night.title = "night flag #" + item.id;
+    night.addEventListener("change", () => nightFlag([item.id], night.checked));
+    if (writable()) {
+      box.draggable = true;
+      box.addEventListener("dragstart", () => {
+        dragging = item.id;
+      });
+      box.addEventListener("dragover", (event) => event.preventDefault());
+      box.addEventListener("drop", (event) => {
+        event.preventDefault();
+        const moved = dragging;
+        dragging = null;
+        if (moved !== null) {
+          order(moved, item.id);
+        }
+      });
+    }
     const main = make("div", "bl-main");
     const head = make("div", "bl-line");
     head.append(make("span", "bl-id", "#" + item.id), make("span", "bl-text", item.text));
@@ -294,12 +431,25 @@
       const move = item.kind === "epic" ? "mark the epic groomed: it and its children move" : "mark it groomed: it moves";
       acts.append(button("To Do", move + " to the board's To Do", () => groom(item.id, "item")));
       acts.append(button("Cancel", "cancel this idea", () => cancel([item.id], "item")));
+      acts.append(
+        button("Edit", "edit its fields and dependencies", () => {
+          if (drawers.has(item.id)) {
+            drawers.delete(item.id);
+          } else {
+            drawers.add(item.id);
+          }
+          render();
+        })
+      );
     }
     const note = notices.get(item.id);
     if (note) {
       acts.append(make("span", "bl-msg" + (note.failed ? " failed" : ""), note.text));
     }
-    box.append(pick, main, acts);
+    if (writable() && drawers.has(item.id)) {
+      main.append(drawer(item));
+    }
+    box.append(pick, night, main, acts);
     return box;
   }
 
@@ -421,6 +571,8 @@
         bar.append(button("Start selected", "start the analyzed ones of the selection", () => startAll(ready)));
       }
       bar.append(button("To Do selected", "mark the selection groomed: it moves to the board's To Do", () => groomAll(ids)));
+      bar.append(button("Flag night", "set the night flag of the analyzed ones of the selection", () => nightFlag(ids, true)));
+      bar.append(button("Clear night", "clear the night flag of the selection", () => nightFlag(ids, false)));
       bar.append(button("Cancel selected", "cancel the selection", () => cancel(ids, "bar")));
     }
     return bar;

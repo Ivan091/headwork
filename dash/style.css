@@ -488,3 +488,37 @@ body[data-view="backlog"] #backlog-tab {
     min-height: 44px;
   }
 }
+
+#backlog-tab .bl-row[draggable="true"] {
+  cursor: grab;
+}
+
+#backlog-tab .bl-drawer {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 8px;
+  padding: 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+}
+
+#backlog-tab .bl-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 6px;
+}
+
+#backlog-tab .bl-field {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+#backlog-tab .bl-deps,
+#backlog-tab .bl-hold {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}

@@ -32,9 +32,9 @@ use headwork_adapters::release::ReleaseError;
 use headwork_adapters::timed::TimedError;
 use headwork_adapters::trust::TrustError;
 use headwork_adapters::worktree::WorktreeError;
-use headwork_core::backlog::{BlockReason, ItemStatus};
-use headwork_core::{Actor, ConfigError};
-use headwork_store::{BacklogEdit, ItemShape, Store, StoreError, TaskId};
+use headwork_core::backlog::{BacklogDate, BacklogOwner, BlockReason, ItemStatus};
+use headwork_core::{Actor, CloseMode, ConfigError, Effort, MergeMode, Model};
+use headwork_store::{BacklogEdit, ItemPlan, ItemShape, Store, StoreError, TaskId};
 use serde::{Deserialize, Serialize};
 
 use super::Env;
@@ -370,6 +370,30 @@ pub enum WritePath {
     Analyze,
     /// `POST /api/items/cancel`: cancel items.
     Cancel,
+    /// `POST /api/items/night`: set or clear the night flag of several items.
+    Night,
+    /// `POST /api/items/order`: put an item before another, or last.
+    Order,
+    /// `POST /api/items/<id>/edit`: change an item's fields.
+    Edit {
+        /// The item.
+        id: i64,
+    },
+    /// `POST /api/items/<id>/depend`: make an item depend on others.
+    Depend {
+        /// The item.
+        id: i64,
+    },
+    /// `POST /api/items/<id>/undepend`: remove one dependency.
+    Undepend {
+        /// The item.
+        id: i64,
+    },
+    /// `POST /api/items/<id>/block`: block an item for a decision or an event.
+    Block {
+        /// The item.
+        id: i64,
+    },
     /// `POST /api/tasks/<id>/cancel`: drop a task and close it.
     CancelTask {
         /// The task.
@@ -472,6 +496,8 @@ impl WritePath {
             "/api/items" => return Some(Self::Add),
             "/api/items/analyze" => return Some(Self::Analyze),
             "/api/items/cancel" => return Some(Self::Cancel),
+            "/api/items/night" => return Some(Self::Night),
+            "/api/items/order" => return Some(Self::Order),
             _ => {}
         }
         if let Some(rest) = path.strip_prefix("/api/tasks/") {
@@ -490,8 +516,13 @@ impl WritePath {
         }
         let (id, verb) = path.strip_prefix("/api/items/")?.split_once('/')?;
         let id = positive_id(id)?;
-        if verb == "reanalyze" {
-            return Some(Self::Reanalyze { id });
+        match verb {
+            "reanalyze" => return Some(Self::Reanalyze { id }),
+            "edit" => return Some(Self::Edit { id }),
+            "depend" => return Some(Self::Depend { id }),
+            "undepend" => return Some(Self::Undepend { id }),
+            "block" => return Some(Self::Block { id }),
+            _ => {}
         }
         if let Some(rest) = verb.strip_prefix("outputs/") {
             let (output, action) = rest.split_once('/')?;
@@ -671,6 +702,93 @@ struct AnswerBody {
 #[serde(deny_unknown_fields)]
 struct EmptyBody {}
 
+#[derive(Debug, Default)]
+enum Patch<T> {
+    #[default]
+    Keep,
+    Clear,
+    Set(T),
+}
+
+impl<'de, T: Deserialize<'de>> Deserialize<'de> for Patch<T> {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Ok(Option::<T>::deserialize(deserializer)?.map_or(Self::Clear, Self::Set))
+    }
+}
+
+impl<T> Patch<T> {
+    #[expect(
+        clippy::option_option,
+        reason = "BacklogEdit's own shape: absent stays, `Some(None)` clears"
+    )]
+    fn into_edit<U>(self, set: impl FnOnce(T) -> U) -> Option<Option<U>> {
+        match self {
+            Self::Keep => None,
+            Self::Clear => Some(None),
+            Self::Set(value) => Some(Some(set(value))),
+        }
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct EditBody {
+    text: Option<String>,
+    title: Option<String>,
+    project: Option<String>,
+    #[serde(default)]
+    section: Patch<String>,
+    owner: Option<BacklogOwner>,
+    #[serde(default)]
+    not_before: Patch<BacklogDate>,
+    #[serde(default)]
+    due: Patch<BacklogDate>,
+    append: Option<String>,
+    #[serde(default)]
+    parent: Patch<i64>,
+    night: Option<bool>,
+    brief: Option<String>,
+    task_kind: Option<String>,
+    model: Option<Model>,
+    review: Option<u8>,
+    merge: Option<MergeMode>,
+    close: Option<CloseMode>,
+    effort: Option<Effort>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DependBody {
+    on: Vec<i64>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct UndependBody {
+    on: i64,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BlockBody {
+    reason: BlockReason,
+    note: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NightBody {
+    ids: Vec<i64>,
+    on: bool,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OrderBody {
+    id: i64,
+    before: Option<i64>,
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ReopenBody {
@@ -732,6 +850,50 @@ pub enum WriteAction {
         /// The output.
         output: i64,
     },
+    /// Change an item's fields.
+    Edit {
+        /// The item.
+        id: i64,
+        /// The change.
+        edit: Box<BacklogEdit>,
+    },
+    /// Make an item depend on others.
+    Depend {
+        /// The item.
+        id: i64,
+        /// The dependencies.
+        on: Vec<i64>,
+    },
+    /// Remove one dependency of an item.
+    Undepend {
+        /// The item.
+        id: i64,
+        /// The dependency.
+        on: i64,
+    },
+    /// Block an item for a decision or an event.
+    Block {
+        /// The item.
+        id: i64,
+        /// Decision or event.
+        reason: BlockReason,
+        /// Why.
+        note: String,
+    },
+    /// Set or clear the night flag of several items.
+    Night {
+        /// The items.
+        ids: Vec<i64>,
+        /// The flag.
+        on: bool,
+    },
+    /// Put an item before another, or last.
+    Order {
+        /// The item.
+        id: i64,
+        /// The item it goes before; last when absent.
+        before: Option<i64>,
+    },
     /// One item, no body.
     Item {
         /// The item.
@@ -756,6 +918,12 @@ impl WriteAction {
             } => true,
             Self::Add { .. }
             | Self::Cancel { .. }
+            | Self::Edit { .. }
+            | Self::Depend { .. }
+            | Self::Undepend { .. }
+            | Self::Block { .. }
+            | Self::Night { .. }
+            | Self::Order { .. }
             | Self::ReopenFinding { .. }
             | Self::RereadOutput { .. }
             | Self::Item {
@@ -776,6 +944,10 @@ impl WriteAction {
     /// # Errors
     ///
     /// A [`Refused`] with 400 for a body that does not parse, has unknown fields, or passes a limit.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one arm per route, each a parse and its limits"
+    )]
     pub fn parse(path: WritePath, body: &[u8]) -> Result<Self, Refused> {
         let body = if body.iter().all(u8::is_ascii_whitespace) {
             b"{}".as_slice()
@@ -814,6 +986,60 @@ impl WriteAction {
                 Ok(Self::Cancel {
                     ids: ids(cancel.ids)?,
                     reason: words(cancel.reason)?,
+                })
+            }
+            WritePath::Night => {
+                let night: NightBody = serde_json::from_slice(body).map_err(bad)?;
+                Ok(Self::Night {
+                    ids: ids(night.ids)?,
+                    on: night.on,
+                })
+            }
+            WritePath::Order => {
+                let order: OrderBody = serde_json::from_slice(body).map_err(bad)?;
+                if order.id <= 0 || order.before.is_some_and(|before| before <= 0) {
+                    return Err(Refused::new(400, "item ids are positive"));
+                }
+                Ok(Self::Order {
+                    id: order.id,
+                    before: order.before,
+                })
+            }
+            WritePath::Edit { id } => {
+                let edit: EditBody = serde_json::from_slice(body).map_err(bad)?;
+                Ok(Self::Edit {
+                    id,
+                    edit: Box::new(edit.into_edit()?),
+                })
+            }
+            WritePath::Depend { id } => {
+                let depend: DependBody = serde_json::from_slice(body).map_err(bad)?;
+                Ok(Self::Depend {
+                    id,
+                    on: ids(depend.on)?,
+                })
+            }
+            WritePath::Undepend { id } => {
+                let undepend: UndependBody = serde_json::from_slice(body).map_err(bad)?;
+                if undepend.on <= 0 {
+                    return Err(Refused::new(400, "item ids are positive"));
+                }
+                Ok(Self::Undepend {
+                    id,
+                    on: undepend.on,
+                })
+            }
+            WritePath::Block { id } => {
+                let block: BlockBody = serde_json::from_slice(body).map_err(bad)?;
+                if !matches!(block.reason, BlockReason::Decision | BlockReason::Event) {
+                    return Err(Refused::new(400, "a block is for a decision or an event"));
+                }
+                let note = words(Some(block.note))?
+                    .ok_or_else(|| Refused::new(400, "a block needs a note"))?;
+                Ok(Self::Block {
+                    id,
+                    reason: block.reason,
+                    note,
                 })
             }
             WritePath::Reanalyze { id } => {
@@ -863,6 +1089,12 @@ impl WriteAction {
             Self::Add { .. } => "add",
             Self::Analyze { .. } => "analyze",
             Self::Cancel { .. } => "cancel",
+            Self::Edit { .. } => "edit",
+            Self::Depend { .. } => "depend",
+            Self::Undepend { .. } => "undepend",
+            Self::Block { .. } => "block",
+            Self::Night { .. } => "night",
+            Self::Order { .. } => "order",
             Self::CancelTask { .. } => "cancel-task",
             Self::Reanalyze { .. } => "reanalyze",
             Self::ReopenFinding { .. } => "reopen-finding",
@@ -874,10 +1106,71 @@ impl WriteAction {
     fn items(&self) -> Vec<i64> {
         match self {
             Self::Add { .. } | Self::ReopenFinding { .. } | Self::CancelTask { .. } => Vec::new(),
-            Self::Analyze { ids, .. } | Self::Cancel { ids, .. } => ids.clone(),
-            Self::Reanalyze { id, .. } | Self::Item { id, .. } => vec![*id],
+            Self::Analyze { ids, .. } | Self::Cancel { ids, .. } | Self::Night { ids, .. } => {
+                ids.clone()
+            }
+            Self::Reanalyze { id, .. }
+            | Self::Item { id, .. }
+            | Self::Edit { id, .. }
+            | Self::Depend { id, .. }
+            | Self::Undepend { id, .. }
+            | Self::Block { id, .. } => vec![*id],
+            Self::Order { id, before } => std::iter::once(*id).chain(*before).collect(),
             Self::RereadOutput { item, .. } => vec![*item],
         }
+    }
+}
+
+impl EditBody {
+    fn into_edit(self) -> Result<BacklogEdit, Refused> {
+        for text in [
+            &self.text,
+            &self.title,
+            &self.project,
+            &self.append,
+            &self.brief,
+            &self.task_kind,
+        ]
+        .into_iter()
+        .flatten()
+        {
+            limit(text)?;
+        }
+        if let Patch::Set(section) = &self.section {
+            limit(section)?;
+        }
+        if self.review.is_some_and(|review| review > 3) {
+            return Err(Refused::new(400, "the review level is 0 to 3"));
+        }
+        if matches!(self.parent, Patch::Set(parent) if parent <= 0) {
+            return Err(Refused::new(400, "item ids are positive"));
+        }
+        Ok(BacklogEdit {
+            text: self.text,
+            title: self.title,
+            project: self.project,
+            section: self
+                .section
+                .into_edit(|section| section.trim().to_owned())
+                .map(|section| section.filter(|section| !section.is_empty())),
+            owner: self.owner,
+            not_before: self.not_before.into_edit(|date| date),
+            due: self.due.into_edit(|date| date),
+            append: self.append,
+            added: None,
+            plan: ItemPlan {
+                brief: self.brief,
+                task_kind: self.task_kind,
+                model: self.model.map(|model| model.as_str().to_owned()),
+                review: self.review,
+                merge: self.merge,
+                close: self.close,
+                effort: self.effort,
+            },
+            night_ok: self.night,
+            groomed: None,
+            parent: self.parent.into_edit(|parent| parent),
+        })
     }
 }
 
@@ -1088,6 +1381,7 @@ const fn store_status(error: &StoreError) -> u16 {
     }
 }
 
+#[expect(clippy::too_many_lines, reason = "one arm per route")]
 fn act(
     store: &mut Store,
     env: &Env<'_>,
@@ -1142,6 +1436,39 @@ fn act(
                         },
                     },
                 )
+                .collect();
+            cancelled(&outcomes)
+        }
+        WriteAction::Edit { id, edit } => changed(&backlog::edit(store, env, *id, edit)?),
+        WriteAction::Depend { id, on } => changed(&backlog::depend(store, env, *id, on)?),
+        WriteAction::Undepend { id, on } => changed(&backlog::undepend(store, env, *id, *on)?),
+        WriteAction::Block { id, reason, note } => {
+            changed(&backlog::block(store, env, None, *id, *reason, Some(note))?)
+        }
+        WriteAction::Order { id, before } => changed(&backlog::order(store, env, *id, *before)?),
+        WriteAction::Night { ids, on } => {
+            let outcomes: Vec<ItemOutcome> = ids
+                .iter()
+                .map(|&id| {
+                    let edit = BacklogEdit {
+                        night_ok: Some(*on),
+                        ..BacklogEdit::default()
+                    };
+                    match backlog::edit(store, env, id, &edit) {
+                        Ok(change) => ItemOutcome {
+                            item: id,
+                            change: Some(change),
+                            refused: None,
+                            status: None,
+                        },
+                        Err(error) => ItemOutcome {
+                            item: id,
+                            change: None,
+                            refused: Some(format!("{error:#}")),
+                            status: Some(failure_status(&error)),
+                        },
+                    }
+                })
                 .collect();
             cancelled(&outcomes)
         }
