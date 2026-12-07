@@ -3714,6 +3714,8 @@ mod tests {
             "item_output_add",
             "item_output_show",
             "item_output_list",
+            "item_read",
+            "item_unread",
             "backlog_list",
             "backlog_add",
             "backlog_depend",
