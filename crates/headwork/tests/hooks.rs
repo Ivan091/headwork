@@ -6896,8 +6896,17 @@ fn an_exploration_spawn_needs_a_report_path_and_defaults_to_opus_and_silent() {
 }
 
 #[test]
-fn only_an_explorer_sees_and_calls_the_narrow_backlog_tools() {
-    let mut plain = world(EXPLORE, false);
+fn only_an_explorer_and_a_lead_see_and_call_the_backlog_tools() {
+    let mut lead = world(EXPLORE, false);
+    let identity = worker_identity(&lead);
+    let names = lead.tool_names(identity);
+    assert!(
+        names.contains(&"backlog_list".to_owned()) && names.contains(&"backlog_add".to_owned()),
+        "{names:?}"
+    );
+    let (is_error, text) = add_item(&mut lead, "Guard x.");
+    assert!(!is_error, "{text}");
+    let mut plain = world("", false);
     let identity = worker_identity(&plain);
     let names = plain.tool_names(identity);
     assert!(
@@ -6905,7 +6914,7 @@ fn only_an_explorer_sees_and_calls_the_narrow_backlog_tools() {
         "{names:?}"
     );
     let (is_error, text) = add_item(&mut plain, "Guard x.");
-    assert!(is_error && text.contains("explore"), "{text}");
+    assert!(is_error && text.contains("explorer"), "{text}");
     let mut explorer = explore_world();
     let identity = worker_identity(&explorer);
     let names = explorer.tool_names(identity.clone());
