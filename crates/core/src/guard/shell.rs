@@ -9,7 +9,9 @@
 //! its backslashes kept (cmd and PowerShell do not escape with them; cmd's `^` carets are dropped), and several words are
 //! read as they are. Redirections (`2>&1`, `>> log`, `&> /dev/null`, `< input`) are dropped with their targets, so they
 //! never read as arguments, and the `&` of `2>&1` does not end a command. Here-document bodies are data, not commands, and
-//! are skipped up to their terminator. It is a pattern matcher for hooks, not a shell: what it cannot see stays allowed,
+//! are skipped up to their terminator. Each command also knows the shell it runs in ([`SimpleCommand::reaches`]): a
+//! pipeline's commands, a backgrounded one (`&`), those in parentheses, `$(...)`, backticks or `${...}` and those a
+//! launcher starts run in a shell of their own. It is a pattern matcher for hooks, not a shell: what it cannot see stays allowed,
 //! except a launcher nested past [`MAX_DEPTH`] and `powershell -EncodedCommand`, which it reports as
 //! [`SimpleCommand::unreadable`] for the guard to refuse.
 
@@ -83,7 +85,26 @@ pub struct SimpleCommand {
     words: Vec<String>,
     env: Vec<String>,
     assignments: Vec<String>,
+    outer: Vec<String>,
+    scope: Vec<usize>,
     unreadable: Option<Unreadable>,
+}
+
+/// What a command a launcher or `bash -c` starts inherits: the variables set or removed for it, the `NAME=value` words
+/// among them, and the path of shells it runs in (see [`SimpleCommand::reaches`]).
+#[derive(Debug, Default, Clone)]
+struct Inherited {
+    env: Vec<String>,
+    assignments: Vec<String>,
+    scope: Vec<usize>,
+    depth: u8,
+}
+
+/// The commands read so far, and how many shells have been numbered.
+#[derive(Debug, Default)]
+struct Reader {
+    out: Vec<SimpleCommand>,
+    shells: usize,
 }
 
 /// Why the reader could not see what a command runs.
@@ -196,6 +217,22 @@ impl SimpleCommand {
             .filter_map(|word| word.split_once('='))
     }
 
+    /// The `NAME=value` words the launchers and `bash -c` that started this command wrote for it (`NAME=v bash -c '..'`,
+    /// `env NAME=v cmd /c ..`), outermost first, as name and value; [`SimpleCommand::own_assignments`] follow them.
+    pub fn inherited_assignments(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.outer.iter().filter_map(|word| word.split_once('='))
+    }
+
+    /// Whether a change of the shell's own state this command makes (an `export`, an assignment alone, an `unset`) is
+    /// still in effect when `later`, read after it on the same line, runs: this command runs in the shell that runs
+    /// `later` or in one that encloses it. A pipeline's commands, a backgrounded one, those in parentheses or a
+    /// substitution, and those a launcher or `bash -c` starts each run in a shell of their own, which `later` sees only
+    /// from inside.
+    #[must_use]
+    pub fn reaches(&self, later: &Self) -> bool {
+        later.scope.starts_with(&self.scope)
+    }
+
     /// Whether the command is a shell that reads its script from stdin: `bash`, `sh`, `zsh` or `dash` with no script and
     /// no `-c` (options only, valued ones such as `-o pipefail` and `+O extglob` included, or `-s` and the script's
     /// arguments; `--version` and `--help` read nothing), a bare `cmd`, `powershell` or `pwsh`, `pwsh -Command -` or
@@ -292,18 +329,18 @@ fn normalize_word(word: &str) -> String {
 /// Every simple command in a Bash command line, including those inside `bash -c`.
 #[must_use]
 pub fn commands(line: &str) -> Vec<SimpleCommand> {
-    let mut out = Vec::new();
-    collect(line, Escapes::Bash, &mut out, 0, &[]);
-    out
+    let mut reader = Reader::default();
+    reader.line(line, Escapes::Bash, &Inherited::default());
+    reader.out
 }
 
 /// Every simple command in a PowerShell line, read as [`commands`] reads Bash but with backslashes kept as written, since
 /// PowerShell does not escape with them (`C:\Users\me\headwork.exe`).
 #[must_use]
 pub fn powershell_commands(line: &str) -> Vec<SimpleCommand> {
-    let mut out = Vec::new();
-    collect(line, Escapes::Literal, &mut out, 0, &[]);
-    out
+    let mut reader = Reader::default();
+    reader.line(line, Escapes::Literal, &Inherited::default());
+    reader.out
 }
 
 /// Whether a backslash escapes the next character (Bash) or is an ordinary one (cmd, PowerShell).
@@ -320,41 +357,9 @@ enum Launched {
     Words(Vec<String>),
 }
 
-fn collect(
-    line: &str,
-    escapes: Escapes,
-    out: &mut Vec<SimpleCommand>,
-    depth: u8,
-    inherited: &[String],
-) {
-    for written in split(line, escapes) {
-        collect_words(&written, out, depth, inherited);
-    }
-}
-
-fn collect_words(
-    written: &[String],
-    out: &mut Vec<SimpleCommand>,
-    depth: u8,
-    inherited: &[String],
-) {
-    let Unwrapped {
-        mut words,
-        env: own,
-        assignments,
-    } = unwrap(written);
-    if words.is_empty() {
-        if !own.is_empty() {
-            out.push(SimpleCommand {
-                words,
-                env: own,
-                assignments,
-                unreadable: None,
-            });
-        }
-        return;
-    }
-    let env: Vec<String> = inherited.iter().cloned().chain(own).collect();
+/// Adds `-c` [`GIT_CONFIG_FROM_ENV`] to a `git` command whose stripped leading words (`written` past `words`) set a
+/// `GIT_CONFIG*` variable.
+fn mark_git_config(written: &[String], words: &mut Vec<String>) {
     let stripped = written
         .get(..written.len() - words.len())
         .unwrap_or_default();
@@ -370,62 +375,125 @@ fn collect_words(
             [String::from("-c"), format!("{GIT_CONFIG_FROM_ENV}=env")],
         );
     }
-    let name = words
-        .first()
-        .map_or_else(String::new, |program| base_name(program));
-    let args = words.get(1..).unwrap_or_default();
-    let unreadable = |reason: Unreadable, env: Vec<String>| SimpleCommand {
-        words: Vec::new(),
-        env,
-        assignments: assignments.clone(),
-        unreadable: Some(reason),
-    };
-    if matches!(name.as_str(), "powershell" | "pwsh") && powershell_encoded(args) {
-        out.push(unreadable(Unreadable::Encoded, env));
-        return;
+}
+
+impl Reader {
+    /// A new shell inside `outer`'s: its scope path is `outer`'s with a fresh number after it.
+    fn shell(&mut self, outer: &[usize]) -> Vec<usize> {
+        self.shells += 1;
+        outer.iter().copied().chain([self.shells]).collect()
     }
-    if let Some(launched) = launched(&name, &words) {
-        if depth >= MAX_DEPTH {
-            out.push(unreadable(Unreadable::TooDeep, env));
-            return;
+
+    fn line(&mut self, line: &str, escapes: Escapes, inherited: &Inherited) {
+        for written in split_marked(line, escapes) {
+            let scope = if written.own_shell {
+                self.shell(&inherited.scope)
+            } else {
+                inherited.scope.clone()
+            };
+            let inherited = Inherited {
+                scope,
+                ..inherited.clone()
+            };
+            self.words(&written.words, &inherited);
         }
-        match launched {
-            Launched::Line(text) => collect(&text, Escapes::Literal, out, depth + 1, &env),
-            Launched::Words(inner) => collect_words(&inner, out, depth + 1, &env),
-        }
-        return;
     }
-    if SHELLS.contains(&name.as_str()) {
-        let shell = ShellInvocation::read(args);
-        let operand = shell.operand.and_then(|at| args.get(at..));
-        if shell.command_string {
-            if let Some(script) = operand.and_then(<[String]>::first) {
-                if depth >= MAX_DEPTH {
-                    out.push(unreadable(Unreadable::TooDeep, env));
-                } else {
-                    collect(script, Escapes::Bash, out, depth + 1, &env);
-                }
+
+    fn words(&mut self, written: &[String], inherited: &Inherited) {
+        let depth = inherited.depth;
+        let Unwrapped {
+            mut words,
+            env: own,
+            assignments,
+        } = unwrap(written);
+        let outer = inherited.assignments.clone();
+        let scope = inherited.scope.clone();
+        if words.is_empty() {
+            if !own.is_empty() {
+                self.out.push(SimpleCommand {
+                    words,
+                    env: own,
+                    assignments,
+                    outer,
+                    scope,
+                    unreadable: None,
+                });
             }
             return;
         }
-        if let Some(script) = operand
-            && !shell.stdin_flag
-        {
-            out.push(SimpleCommand {
-                words: script.to_vec(),
-                env,
-                assignments,
-                unreadable: None,
-            });
+        let env: Vec<String> = inherited.env.iter().cloned().chain(own).collect();
+        mark_git_config(written, &mut words);
+        let name = words
+            .first()
+            .map_or_else(String::new, |program| base_name(program));
+        let args = words.get(1..).unwrap_or_default();
+        let unreadable = |reason: Unreadable, env: Vec<String>| SimpleCommand {
+            words: Vec::new(),
+            env,
+            assignments: assignments.clone(),
+            outer: outer.clone(),
+            scope: scope.clone(),
+            unreadable: Some(reason),
+        };
+        let launched_by = |reader: &mut Self, env: Vec<String>| Inherited {
+            env,
+            assignments: outer.iter().chain(&assignments).cloned().collect(),
+            scope: reader.shell(&scope),
+            depth: depth + 1,
+        };
+        if matches!(name.as_str(), "powershell" | "pwsh") && powershell_encoded(args) {
+            self.out.push(unreadable(Unreadable::Encoded, env));
             return;
         }
+        if let Some(launched) = launched(&name, &words) {
+            if depth >= MAX_DEPTH {
+                self.out.push(unreadable(Unreadable::TooDeep, env));
+                return;
+            }
+            let child = launched_by(self, env);
+            match launched {
+                Launched::Line(text) => self.line(&text, Escapes::Literal, &child),
+                Launched::Words(inner) => self.words(&inner, &child),
+            }
+            return;
+        }
+        if SHELLS.contains(&name.as_str()) {
+            let shell = ShellInvocation::read(args);
+            let operand = shell.operand.and_then(|at| args.get(at..));
+            if shell.command_string {
+                if let Some(script) = operand.and_then(<[String]>::first) {
+                    if depth >= MAX_DEPTH {
+                        self.out.push(unreadable(Unreadable::TooDeep, env));
+                    } else {
+                        let child = launched_by(self, env);
+                        self.line(script, Escapes::Bash, &child);
+                    }
+                }
+                return;
+            }
+            if let Some(script) = operand
+                && !shell.stdin_flag
+            {
+                self.out.push(SimpleCommand {
+                    words: script.to_vec(),
+                    env,
+                    assignments,
+                    outer,
+                    scope,
+                    unreadable: None,
+                });
+                return;
+            }
+        }
+        self.out.push(SimpleCommand {
+            words,
+            env,
+            assignments,
+            outer,
+            scope,
+            unreadable: None,
+        });
     }
-    out.push(SimpleCommand {
-        words,
-        env,
-        assignments,
-        unreadable: None,
-    });
 }
 
 /// What a launcher runs: `cmd /c ...` (switches such as `/c`, `//c`, `/s`, `/v:on` skipped, `^` carets dropped),
@@ -763,15 +831,36 @@ enum Quote {
     Double,
 }
 
-/// The commands and words [`split`] has read so far.
+/// One simple command's words as [`split_marked`] reads them, and whether it runs in a shell of its own: in a pipeline,
+/// backgrounded by `&`, or inside parentheses, a `$(...)`, backticks or a `${...}`.
+#[derive(Debug)]
+struct Written {
+    words: Vec<String>,
+    own_shell: bool,
+}
+
+/// The commands and words [`split_marked`] has read so far, and what makes the command being read run in a shell of its
+/// own.
 #[derive(Debug, Default)]
 struct Builder {
-    commands: Vec<Vec<String>>,
+    commands: Vec<Written>,
     words: Vec<String>,
     word: String,
     in_word: bool,
     redirect_target: bool,
-    nested: Vec<Vec<String>>,
+    nested: Vec<Written>,
+    apart: Apart,
+}
+
+/// What puts the command [`split_marked`] is reading in a shell of its own.
+#[derive(Debug, Default)]
+struct Apart {
+    /// How many parentheses (a subshell, `$(...)`) are open.
+    parens: usize,
+    /// Whether a backtick substitution is open.
+    backticks: bool,
+    /// Whether a `|` came before it, with no command since.
+    piped: bool,
 }
 
 impl Builder {
@@ -792,9 +881,64 @@ impl Builder {
     }
 
     fn end_command(&mut self) {
+        self.end_command_alone(false);
+    }
+
+    /// Ends the command being read; `alone` when its own separator puts it in a shell of its own (`|`, a single `&`).
+    fn end_command_alone(&mut self, alone: bool) {
         self.end_word();
         self.redirect_target = false;
-        self.commands.push(std::mem::take(&mut self.words));
+        let words = std::mem::take(&mut self.words);
+        let own_shell = alone || self.apart.piped || self.apart.backticks || self.apart.parens > 0;
+        if !words.is_empty() {
+            self.apart.piped = false;
+        }
+        self.commands.push(Written { words, own_shell });
+    }
+
+    /// Ends the command before a `|` or `|&`: it and the next one run in pipeline shells.
+    fn pipe(&mut self) {
+        self.end_command_alone(true);
+        self.apart.piped = true;
+    }
+
+    /// Ends the command at an operator outside quotes (`;`, `&`, `&&`, `|`, `||`, `|&`, a parenthesis, a backtick, a
+    /// brace) and notes whether the next one runs in a shell of its own.
+    fn operator(&mut self, c: char, chars: &mut Peekable<Chars<'_>>) {
+        match c {
+            '|' if chars.next_if_eq(&'|').is_some() => self.end_command(),
+            '|' => {
+                chars.next_if_eq(&'&');
+                self.pipe();
+            }
+            '&' if chars.next_if_eq(&'&').is_some() => self.end_command(),
+            '&' => self.end_command_alone(true),
+            '(' => {
+                self.end_command();
+                self.apart.parens += 1;
+            }
+            ')' => {
+                self.end_command();
+                self.apart.parens = self.apart.parens.saturating_sub(1);
+            }
+            '`' => {
+                self.end_command();
+                self.apart.backticks = !self.apart.backticks;
+            }
+            _ => self.end_command(),
+        }
+    }
+
+    /// Commands split from inside a substitution, each in a shell of its own.
+    fn substituted(&mut self, inside: &str, escapes: Escapes) {
+        self.nested.extend(
+            split_marked(inside, escapes)
+                .into_iter()
+                .map(|written| Written {
+                    own_shell: true,
+                    ..written
+                }),
+        );
     }
 
     /// Starts a redirection at its first `>` or `<`: digits read just before it are its descriptor, not a word.
@@ -808,25 +952,35 @@ impl Builder {
         self.redirect_target = redirection(chars);
     }
 
-    fn finish(mut self) -> Vec<Vec<String>> {
+    fn finish(mut self) -> Vec<Written> {
         self.end_command();
         let nested = std::mem::take(&mut self.nested);
         self.commands
             .into_iter()
             .chain(nested)
-            .map(|words| {
-                words
+            .map(|written| Written {
+                words: written
+                    .words
                     .into_iter()
                     .filter(|word| word != "$")
-                    .collect::<Vec<_>>()
+                    .collect(),
+                ..written
             })
-            .filter(|words| !words.is_empty())
+            .filter(|written| !written.words.is_empty())
             .collect()
     }
 }
 
 /// Splits a line into simple commands, each a list of words.
 fn split(line: &str, escapes: Escapes) -> Vec<Vec<String>> {
+    split_marked(line, escapes)
+        .into_iter()
+        .map(|written| written.words)
+        .collect()
+}
+
+/// Splits a line into simple commands, each a list of words marked with whether it runs in a shell of its own.
+fn split_marked(line: &str, escapes: Escapes) -> Vec<Written> {
     let mut out = Builder::default();
     let mut quote = Quote::None;
     let mut heredocs: Vec<Heredoc> = Vec::new();
@@ -901,7 +1055,7 @@ fn split(line: &str, escapes: Escapes) -> Vec<Vec<String>> {
                             inside.chars().for_each(|inner| out.push(inner));
                             out.push('}');
                             if !is_plain_name(&inside) {
-                                out.nested.extend(split(&inside, escapes));
+                                out.substituted(&inside, escapes);
                             }
                         }
                         Braced::Unclosed => {
@@ -910,11 +1064,11 @@ fn split(line: &str, escapes: Escapes) -> Vec<Vec<String>> {
                                 .filter(|c| !matches!(c, '\'' | '"'))
                                 .collect();
                             out.end_command();
-                            out.nested.extend(split(&rest, escapes));
+                            out.substituted(&rest, escapes);
                         }
                     }
                 }
-                ';' | '&' | '|' | '(' | ')' | '`' | '{' | '}' => out.end_command(),
+                ';' | '&' | '|' | '(' | ')' | '`' | '{' | '}' => out.operator(c, &mut chars),
                 c if c.is_whitespace() => out.end_word(),
                 c => out.push(c),
             },
@@ -1135,6 +1289,55 @@ mod tests {
 
     fn programs(line: &str) -> Vec<String> {
         commands(line).iter().map(SimpleCommand::text).collect()
+    }
+
+    #[test]
+    fn a_shell_state_change_reaches_only_its_own_and_enclosed_shells() {
+        let table: &[(&str, bool)] = &[
+            ("export A=1; b", true),
+            ("export A=1 && b", true),
+            ("export A=1 || b", true),
+            ("{ export A=1; }; b", true),
+            ("export A=1; (b)", true),
+            ("export A=1; bash -c 'b'", true),
+            ("export A=1; $(b)", true),
+            ("export A=1 | b", false),
+            ("export A=1 |& b", false),
+            ("export A=1 & b", false),
+            ("(export A=1); b", false),
+            ("$(export A=1); b", false),
+            ("`export A=1`; b", false),
+            ("bash -c 'export A=1'; b", false),
+            ("bash -c 'export A=1'; bash -c 'b'", false),
+        ];
+        for (line, expected) in table {
+            let read = commands(line);
+            let first = read.iter().find(|command| command.program() == "export");
+            let last = read.iter().find(|command| command.program() == "b");
+            assert!(
+                first
+                    .zip(last)
+                    .is_some_and(|(first, last)| first.reaches(last))
+                    == *expected,
+                "{line}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_launched_command_keeps_its_launchers_assignments() {
+        let read = commands("A=1 env B=2 bash -c 'C=3 b'");
+        let inner = read.iter().find(|command| command.program() == "b");
+        assert_eq!(
+            inner.map(|command| command.inherited_assignments().collect::<Vec<_>>()),
+            Some(vec![("A", "1"), ("B", "2")]),
+            "the launchers' words, outermost first"
+        );
+        assert_eq!(
+            inner.map(|command| command.own_assignments().collect::<Vec<_>>()),
+            Some(vec![("C", "3")]),
+            "its own words apart"
+        );
     }
 
     #[test]

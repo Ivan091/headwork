@@ -2859,6 +2859,158 @@ fn a_worker_runs_no_headwork_dash_over_the_users_home() {
     );
 }
 
+/// Checks each Bash line of `table` for a worker and an explorer, and each PowerShell line of `powershell` for a worker.
+fn assert_dash_rule(table: &[(&str, Option<RuleId>)], powershell: &[(&str, Option<RuleId>)]) {
+    let explorer = Scope {
+        explorer: true,
+        ..worker("sand")
+    };
+    for scope in [worker("sand"), explorer] {
+        for (command, expected) in table {
+            assert_eq!(
+                rule(&check_tool(&scope, &bash(command))),
+                *expected,
+                "{command}"
+            );
+        }
+    }
+    for (command, expected) in powershell {
+        assert_eq!(
+            rule(&check_tool(
+                &worker("sand"),
+                &ToolCall::PowerShell { command }
+            )),
+            *expected,
+            "PowerShell: {command}"
+        );
+    }
+}
+
+/// `cargo run` passes its trailing words to headwork with or without `--` (#467).
+#[test]
+fn a_worker_dash_through_cargo_run_counts_without_a_double_dash() {
+    let denied = Some(RuleId::WorkerDashWrite);
+    let table: &[(&str, Option<RuleId>)] = &[
+        ("cargo run -p headwork dash --open", denied),
+        ("cargo run dash --rotate-token", denied),
+        ("cargo run --release dash", denied),
+        ("cargo run --bin headwork dash --port 8799", denied),
+        ("cargo r -q -p headwork dash", denied),
+        ("cargo +stable run --color always dash --open", denied),
+        ("cargo run -p other dash --open", None),
+        (
+            "HEADWORK_HOME=/tmp/x cargo run -p headwork dash --open",
+            None,
+        ),
+        (
+            "export HEADWORK_HOME=/tmp/x && cargo run dash --port 8799",
+            None,
+        ),
+    ];
+    assert_dash_rule(table, &[]);
+}
+
+/// A throwaway `HEADWORK_HOME` elsewhere on the line opens no `headwork dash` it does not reach (#467).
+#[test]
+fn a_worker_dash_stays_closed_to_a_home_that_does_not_reach_it() {
+    let denied = Some(RuleId::WorkerDashWrite);
+    let table: &[(&str, Option<RuleId>)] = &[
+        (
+            "HEADWORK_HOME=/tmp/x true; headwork dash --rotate-token",
+            denied,
+        ),
+        (
+            "HEADWORK_HOME=/tmp/x echo hi && headwork dash --open",
+            denied,
+        ),
+        ("headwork dash --open; export HEADWORK_HOME=/tmp/x", denied),
+        (
+            "unset HEADWORK_HOME; HEADWORK_HOME=/tmp/x; headwork dash",
+            denied,
+        ),
+        (
+            "export -n HEADWORK_HOME; HEADWORK_HOME=/tmp/x; headwork dash",
+            denied,
+        ),
+        ("export HEADWORK_HOME=/tmp/x | headwork dash --open", denied),
+        (
+            "(export HEADWORK_HOME=/tmp/x); headwork dash --open",
+            denied,
+        ),
+        ("export HEADWORK_HOME=/tmp/x & headwork dash --open", denied),
+        ("HEADWORK_HOME=/tmp/x env -i headwork dash --open", denied),
+        (
+            "export HEADWORK_HOME=/tmp/x; env -u HEADWORK_HOME headwork dash",
+            denied,
+        ),
+        (
+            "bash -c 'export HEADWORK_HOME=/tmp/x'; headwork dash --open",
+            denied,
+        ),
+        ("echo HEADWORK_HOME=/tmp/x; headwork dash", denied),
+        (
+            "export HEADWORK_HOME=/tmp/x; unset HEADWORK_HOME; headwork dash",
+            denied,
+        ),
+        (
+            "export HEADWORK_HOME=/tmp/x; HEADWORK_HOME=~/.headwork headwork dash",
+            denied,
+        ),
+        (
+            "HEADWORK_HOME=/tmp/x headwork board; headwork dash --open",
+            denied,
+        ),
+    ];
+    let powershell: &[(&str, Option<RuleId>)] = &[
+        (
+            r"headwork dash --open; $env:HEADWORK_HOME = 'C:\tmp\preview'",
+            denied,
+        ),
+        (
+            r"Write-Host 'HEADWORK_HOME=C:\tmp\x'; headwork dash --open",
+            denied,
+        ),
+    ];
+    assert_dash_rule(table, powershell);
+}
+
+/// A throwaway `HEADWORK_HOME` that reaches the `headwork dash` opens it: in front of it, through a launcher, or set and
+/// exported earlier in its shell or an enclosing one (#467).
+#[test]
+fn a_worker_dash_opens_to_a_home_that_reaches_it() {
+    let table: &[(&str, Option<RuleId>)] = &[
+        ("HEADWORK_HOME=/tmp/x; headwork dash --open", None),
+        (
+            "export HEADWORK_HOME=/tmp/x; headwork dash --port 8799",
+            None,
+        ),
+        (
+            "HEADWORK_HOME=/tmp/x; export HEADWORK_HOME; headwork dash",
+            None,
+        ),
+        (
+            "export HEADWORK_HOME=/tmp/x; (headwork dash --port 8799)",
+            None,
+        ),
+        (
+            "HEADWORK_HOME=/tmp/x bash -c 'headwork dash --port 8799'",
+            None,
+        ),
+        ("export HEADWORK_HOME=/tmp/x; bash -c 'headwork dash'", None),
+    ];
+    let powershell: &[(&str, Option<RuleId>)] = &[
+        (
+            r"$env:HEADWORK_HOME='C:\tmp\preview'; headwork dash --port 8799",
+            None,
+        ),
+        (
+            r"$env:HEADWORK_HOME = 'C:\tmp\preview'; Write-Host x; headwork dash",
+            None,
+        ),
+    ];
+    assert_dash_rule(table, powershell);
+}
+
 #[test]
 fn a_worker_or_an_explorer_never_uses_the_dashboards_write_api_or_reads_its_token() {
     let denied = Some(RuleId::WorkerDashWrite);
@@ -3301,6 +3453,10 @@ fn a_worker_never_forges_its_identity_or_runs_the_mcp_server_from_its_shell() {
         ("export HEADWORK_HOME=/tmp/h && headwork board", denied),
         (
             "HEADWORK_HOME=/tmp/h headwork backlog done 3; headwork dash",
+            Some(RuleId::WorkerDashWrite),
+        ),
+        (
+            "HEADWORK_HOME=/tmp/h headwork backlog done 3; HEADWORK_HOME=/tmp/h headwork dash",
             denied,
         ),
         (

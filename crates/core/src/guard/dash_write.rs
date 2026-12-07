@@ -14,11 +14,17 @@
 //! - a `headwork dash` of any kind over the user's home folder, in Bash and in PowerShell alike:
 //!   `--tailnet` and `--open` print or open the kept token, `--rotate-token` turns the user's pages and phone links read
 //!   only, and a server on any port starts writable over the user's store and prints its token (on the user's own port, the
-//!   user's kept token). Two forms stay open: `headwork dash --help` (or `-h`) alone, and any `headwork dash` on a command
-//!   line that sets `HEADWORK_HOME` to a folder whose last segment is not `.headwork`, `.` or `..` and that does not name
-//!   `HEADWORK_HOME` again, so a preview runs over a throwaway home whose token and store are the worker's own
-//!   (`HEADWORK_HOME=$TMP/h headwork dash --port 8799`). The port plays no part, so a user's dashboard on any port is
-//!   covered.
+//!   user's kept token). Two forms stay open: `headwork dash --help` (or `-h`) alone, and a `headwork dash` that the line
+//!   gives a throwaway home: a `HEADWORK_HOME` whose last segment is not `.headwork`, `.` or `..` and that does not name
+//!   `HEADWORK_HOME` again, so a preview runs over a home whose token and store are the worker's own
+//!   (`HEADWORK_HOME=$TMP/h headwork dash --port 8799`). The home must reach the dash command: set in front of it (also by
+//!   `env` or a launcher, `HEADWORK_HOME=x bash -c 'headwork dash'`), or exported earlier in its own shell or one that
+//!   encloses it (`export HEADWORK_HOME=x; headwork dash`, `HEADWORK_HOME=x; headwork dash`, since a session starts with
+//!   the variable exported, `$env:HEADWORK_HOME = 'x'; headwork dash`). An assignment in front of another command
+//!   (`HEADWORK_HOME=x true; headwork dash`), one after the dash, in a pipeline, a subshell or a child shell, or one
+//!   undone by `unset`, `export -n`, `env -u` or `env -i` leaves the dash over the user's home. The port plays no part,
+//!   so a user's dashboard on any port is covered. `cargo run` counts as headwork whether or not its arguments follow a
+//!   `--` (`cargo run -p headwork dash --open`).
 //!
 //! Search and prose are left alone: `rg dash-token- crates` and a commit message that names the header do not match.
 //!
@@ -27,13 +33,13 @@
 //! reader finds in that line, `$env:HEADWORK_HOME = '..'` counting as setting the home.
 //!
 //! Gaps that remain: a host or path built at run time (`curl "$BASE/api/items"`), a script file that holds the URL, a
-//! `HEADWORK_HOME` value that leads to the user's home by another path (a symlink, a variable holding it), an assignment
-//! elsewhere on the line that does not reach the `headwork dash` (`HEADWORK_HOME=x true; headwork dash`), and launchers the
-//! Bash reader does not unwrap (`xargs`, `timeout`).
+//! `HEADWORK_HOME` value that leads to the user's home by another path (a symlink, a variable holding it), a home exported
+//! by a form the rule does not read (`declare -x`, `source` of a file), and launchers the Bash reader does not unwrap
+//! (`xargs`).
 //! The rule's mode in `RuleId::mode` is `Log` (it logs, never blocks). The routes are
 //! mirrored here from the server's own table (`WritePath::of` in the binary); a test there keeps the two equal.
 
-use super::shell::SimpleCommand;
+use super::shell::{ALL_VARIABLES, SimpleCommand};
 use super::{Decision, RuleId};
 
 /// The header that carries the token.
@@ -98,9 +104,13 @@ pub(super) fn check_dash_write(command: &SimpleCommand) -> Option<Decision> {
         .then(|| Decision::deny(RuleId::WorkerDashWrite, HINT))
 }
 
-/// Refuses a worker's `headwork dash` over the user's home folder: every form but `--help` or `-h` alone, unless `line`
-/// sets a throwaway home ([`sets_own_home`]); see the module documentation.
-pub(super) fn check_dash_cli(command: &SimpleCommand, line: &str) -> Option<Decision> {
+/// Refuses a worker's `headwork dash` over the user's home folder: every form but `--help` or `-h` alone, unless the
+/// home that reaches it ([`reaching_home`], from `earlier`, the commands read before it on the line) is a throwaway one
+/// ([`is_own_home`]); see the module documentation.
+pub(super) fn check_dash_cli(
+    command: &SimpleCommand,
+    earlier: &[SimpleCommand],
+) -> Option<Decision> {
     let args = super::headwork_args(command)?;
     let mut words = args
         .iter()
@@ -111,43 +121,137 @@ pub(super) fn check_dash_cli(command: &SimpleCommand, line: &str) -> Option<Deci
     }
     let rest: Vec<&str> = words.collect();
     let help_only = matches!(rest.as_slice(), ["--help" | "-h"]);
-    (!help_only && !sets_own_home(line)).then(|| Decision::deny(RuleId::WorkerDashWrite, DASH_HINT))
+    let own_home = reaching_home(command, earlier).is_some_and(|home| is_own_home(&home));
+    (!help_only && !own_home).then(|| Decision::deny(RuleId::WorkerDashWrite, DASH_HINT))
 }
 
-/// Whether `line` sets `HEADWORK_HOME` (`HEADWORK_HOME=..`, where a blank right after `=` is an empty value, or
-/// PowerShell's `$env:HEADWORK_HOME = ..`) to a value whose last path segment is not `.headwork`, `.` or `..` and that does
-/// not name `HEADWORK_HOME` itself; the name counts only as a whole word, so `MY_HEADWORK_HOME=..` does not.
-fn sets_own_home(line: &str) -> bool {
-    const NAME: &str = "headwork_home";
-    let lower = line.to_lowercase();
-    lower.match_indices(NAME).any(|(at, found)| {
-        let whole = lower
-            .get(..at)
-            .and_then(|before| before.chars().next_back())
-            .is_none_or(|ch| !(ch.is_alphanumeric() || ch == '_'));
-        if !whole {
-            return false;
+/// Refuses each `headwork dash` among `commands` (one line, read in order) that runs over the user's home.
+pub(super) fn check_dash_commands(commands: &[SimpleCommand]) -> Option<Decision> {
+    commands
+        .iter()
+        .enumerate()
+        .find_map(|(at, command)| check_dash_cli(command, commands.get(..at).unwrap_or_default()))
+}
+
+/// The value of `HEADWORK_HOME` in `command`'s environment, as far as the line shows; `None` when the line leaves it
+/// as the session started (the user's home), or unsets or unexports it.
+///
+/// The command's own assignments and its launchers' count first, the last one winning, unless `env -i` clears the
+/// environment after them or `env -u` removes the variable among them. Otherwise the earlier commands that
+/// [`SimpleCommand::reaches`] it count, in order. A session starts with `HEADWORK_HOME` exported, so an assignment alone
+/// (`HEADWORK_HOME=x;`) changes it as `export HEADWORK_HOME=x` and PowerShell's `$env:HEADWORK_HOME = 'x'` do;
+/// `unset HEADWORK_HOME` removes it and `export -n HEADWORK_HOME` unexports it, until an `export` brings it back. An
+/// assignment in front of another program changes only that program's environment.
+fn reaching_home(command: &SimpleCommand, earlier: &[SimpleCommand]) -> Option<String> {
+    let mut value: Option<String> = None;
+    let mut exported = true;
+    for before in earlier.iter().filter(|before| before.reaches(command)) {
+        if before.program().is_empty() {
+            if let Some((_, assigned)) = before
+                .own_assignments()
+                .filter(|(name, _)| is_home_name(name))
+                .last()
+            {
+                value = Some(assigned.to_owned());
+            }
+            continue;
         }
-        let rest = lower.get(at + found.len()..).unwrap_or_default();
-        let value = match rest.strip_prefix('=') {
-            Some(shell) => shell,
-            None => match rest.trim_start().strip_prefix('=') {
-                Some(powershell) => powershell.trim_start(),
-                None => return false,
-            },
-        };
-        let value: String = value
-            .trim_start_matches(['\'', '"'])
-            .chars()
-            .take_while(|ch| !ch.is_whitespace() && !"'\";|&)".contains(*ch))
-            .collect();
-        let last = value
-            .trim_end_matches(['/', '\\'])
-            .rsplit(['/', '\\'])
-            .next()
-            .unwrap_or_default();
-        !matches!(last, "" | "." | ".." | ".headwork") && !value.contains(NAME)
-    })
+        if let Some(assigned) = powershell_home(before) {
+            value = Some(assigned);
+            exported = true;
+            continue;
+        }
+        let args = before.args();
+        match before.program_name().as_str() {
+            "export" if args.iter().any(|word| word == "-n") => {
+                if args.iter().any(|word| is_home_name(word)) {
+                    exported = false;
+                }
+            }
+            "export" => {
+                for word in args {
+                    match word.split_once('=') {
+                        Some((name, assigned)) if is_home_name(name) => {
+                            value = Some(assigned.to_owned());
+                            exported = true;
+                        }
+                        None if is_home_name(word) => exported = true,
+                        _ => {}
+                    }
+                }
+            }
+            "unset" if args.iter().any(|word| is_home_name(word)) => {
+                value = None;
+                exported = false;
+            }
+            _ => {}
+        }
+    }
+    let exported = value.filter(|_| exported);
+    let written: Vec<&str> = command
+        .inherited_assignments()
+        .chain(command.own_assignments())
+        .filter(|(name, _)| is_home_name(name))
+        .map(|(_, value)| value)
+        .collect();
+    let changed = command.changed_env();
+    let touched = changed.iter().filter(|name| is_home_name(name)).count();
+    let cleared = changed.iter().any(|name| name == ALL_VARIABLES);
+    let cleared_after = changed
+        .iter()
+        .rev()
+        .take_while(|name| !is_home_name(name))
+        .any(|name| name == ALL_VARIABLES);
+    if cleared_after || touched > written.len() {
+        return None;
+    }
+    match written.last() {
+        Some(value) => Some((*value).to_owned()),
+        None if cleared => None,
+        None => exported,
+    }
+}
+
+/// The value a PowerShell `$env:HEADWORK_HOME = 'x'` (also `$env:HEADWORK_HOME='x'`, `${env:HEADWORK_HOME}`) sets, as
+/// the Bash reader splits it: the program, then `=` and the value, or `=` and the value in one word.
+fn powershell_home(command: &SimpleCommand) -> Option<String> {
+    let program = command.program();
+    let rest = ["$env:headwork_home", "${env:headwork_home}"]
+        .iter()
+        .find_map(|name| {
+            program
+                .get(..name.len())
+                .filter(|head| head.eq_ignore_ascii_case(name))
+                .and_then(|_| program.get(name.len()..))
+        })?;
+    let args = command.args();
+    let value = match rest.strip_prefix('=') {
+        Some("") => args.first()?.as_str(),
+        Some(value) => value,
+        None if rest.is_empty() => match args.first()?.strip_prefix('=')? {
+            "" => args.get(1)?.as_str(),
+            value => value,
+        },
+        None => return None,
+    };
+    Some(value.to_owned())
+}
+
+/// Whether a variable name is `HEADWORK_HOME`; PowerShell's names ignore case.
+const fn is_home_name(name: &str) -> bool {
+    name.eq_ignore_ascii_case(super::HOME_VARIABLE)
+}
+
+/// Whether a `HEADWORK_HOME` value names a throwaway home: its last path segment is not `.headwork`, `.` or `..` and it
+/// does not name `HEADWORK_HOME` itself.
+fn is_own_home(value: &str) -> bool {
+    let lower = value.to_lowercase();
+    let last = lower
+        .trim_end_matches(['/', '\\'])
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or_default();
+    !matches!(last, "" | "." | ".." | ".headwork") && !lower.contains("headwork_home")
 }
 
 /// Refuses a Read of a token file.
@@ -164,9 +268,7 @@ pub(super) fn check_powershell(line: &str) -> Option<Decision> {
     {
         return Some(Decision::deny(RuleId::WorkerDashWrite, HINT));
     }
-    super::shell::commands(line)
-        .iter()
-        .find_map(|command| check_dash_cli(command, line))
+    check_dash_commands(&super::shell::commands(line))
 }
 
 /// Whether a word is a path whose last segment is a token file: [`TOKEN_FILE_PREFIX`] and then a port digit, a glob or a

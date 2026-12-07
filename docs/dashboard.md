@@ -565,7 +565,8 @@ How it is wired:
 - The worker guard `worker-dash-write` matches loopback write URLs and token-file paths, and refuses a worker's
   `headwork dash` over the user's home in any form but `--help` (section 8a), so `--tailnet` cannot print the kept token
   to a worker on any port. A worker reaching the tailnet name would still need the token, which it is kept from reading.
-  Left open: a `HEADWORK_HOME` that reaches the user's home by another path (a symlink, a variable holding it).
+  The throwaway home must reach the dash command itself (backlog #467): `HEADWORK_HOME=x true; headwork dash` stays
+  refused. Left open: a `HEADWORK_HOME` that reaches the user's home by another path (a symlink, a variable holding it).
 
 What it adds and what stays open:
 
