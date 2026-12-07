@@ -262,6 +262,17 @@ macOS; pull requests run the `pr` tier, which does not count) concluded `success
 conclusion. Right after a merge the push run is still going, so wait for `gh run watch` on it, or rerun a failed one, before
 starting the release.
 
+### Master red
+
+`master-red.yml` runs when a `gate` run of `push` or `schedule` on master ends in failure (per-SHA concurrency, no cancel).
+The first failure re-runs the failed jobs once (`gh run rerun --failed`), which absorbs a flake. If the re-run (attempt 2) fails
+too, `scripts/master-red.sh` opens one `master-red` issue naming the commit, the failing jobs and tests, and the culprit pull
+request (`gh api repos/<repo>/commits/<sha>/pulls`), and comments on that pull request. A later failing run of the same
+commit adds nothing.
+
+Rule: merge nothing else into master until the issue is closed by a fix or a revert. To revert, branch from master and run
+`git revert -m 1 <merge sha>`, then ship it through a pull request like any change.
+
 A hand build plus `install` stays for trying a build before it merges (a later release replaces it only once one is
 published after it was installed):
 
