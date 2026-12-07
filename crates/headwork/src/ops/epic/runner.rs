@@ -32,7 +32,6 @@ use headwork_store::{
 
 use super::{DEFAULT_CHILD_KIND, epic_plan_file, free_slug, write_new};
 use crate::ops::Env;
-use crate::ops::backlog::export_after;
 use crate::ops::refusal::Refusal;
 use crate::ops::spawn::{Explored, PartBase, Pumped, SpawnRequest, spawn_on_item};
 
@@ -196,21 +195,11 @@ fn run_epic(
         match epic_step(&facts, &limits) {
             EpicStep::Hold => return Ok(()),
             EpicStep::ReplanRefused { reason } => {
-                if store
-                    .block_epic_replan_refused(epic.id, &replan_stuck_note(&reason), env.actor)?
-                    .is_some()
-                {
-                    drop(export_after(store, env));
-                }
+                store.block_epic_replan_refused(epic.id, &replan_stuck_note(&reason), env.actor)?;
                 return Ok(());
             }
             EpicStep::Churn { replans } => {
-                if store
-                    .block_epic_churn(epic.id, replans, env.actor)?
-                    .is_some()
-                {
-                    drop(export_after(store, env));
-                }
+                store.block_epic_churn(epic.id, replans, env.actor)?;
                 return Ok(());
             }
             EpicStep::Replan(trigger) => {
@@ -317,7 +306,6 @@ fn finish_integrated(store: &mut Store, env: &Env<'_>, epic: &BacklogItem) -> Re
     let finish = BacklogMove::new(Target::Done, BacklogActor::Headwork, env.actor, true)
         .with_reason(Some(MERGED_NOTE));
     store.move_backlog_item(epic.id, &finish)?;
-    drop(export_after(store, env));
     Ok(())
 }
 
@@ -366,7 +354,6 @@ fn with_integration_child(
     let Some(child) = super::add_early_integration_child(store, env, epic, &row)? else {
         return Ok(row);
     };
-    drop(export_after(store, env));
     Ok(EpicBranch {
         integration_item: Some(child.id),
         ..row
@@ -513,9 +500,6 @@ fn add_replan(
         |project, kind| child_skip(env.config, &epic.draft.project, project, kind),
         env.actor,
     )?;
-    if added.is_some() {
-        drop(export_after(store, env));
-    }
     Ok(added.is_some())
 }
 
@@ -601,7 +585,6 @@ fn start_child(
             )
         }
     };
-    drop(export_after(store, env));
     Ok(held)
 }
 
@@ -728,7 +711,7 @@ fn block_on_conflict(
     )
     .with_via(MoveVia::EpicSync);
     match store.move_backlog_item(id, &block) {
-        Ok(_) => drop(export_after(store, env)),
+        Ok(_) => {}
         Err(error) => log_error(
             store,
             env,

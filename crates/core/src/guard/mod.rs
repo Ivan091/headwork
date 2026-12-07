@@ -299,10 +299,6 @@ pub struct Scope {
     pub main_checkout: Option<GuardPath>,
     /// A worker may run `headwork install` and a plain `headwork update`: its project is headwork itself.
     pub may_install: bool,
-    /// Notes repositories the orchestrator may commit and push in.
-    pub orchestrator_repos: Vec<GuardPath>,
-    /// Folders inside those repositories that hold project checkouts, where the orchestrator still owns no git.
-    pub orchestrator_repo_excludes: Vec<GuardPath>,
     /// The session is a reviewer lead (a part of kind `review`): it reads, and writes nothing but the scratchpad.
     pub reviewer: bool,
     /// The session is an explorer (a task of kind `explore`): it changes no tracked file of its folder, and writes only
@@ -353,18 +349,6 @@ pub enum EpicPr {
         /// Why `gh pr merge` is refused for the task, when it is.
         hold: Option<String>,
     },
-}
-
-impl Scope {
-    fn in_orchestrator_repo(&self, folder: &GuardPath) -> bool {
-        self.orchestrator_repos
-            .iter()
-            .any(|repo| folder.is_within(repo))
-            && !self
-                .orchestrator_repo_excludes
-                .iter()
-                .any(|excluded| folder.is_within(excluded))
-    }
 }
 
 /// The first refusal among `denies` whose rule blocks, else the first refusal.
@@ -546,7 +530,7 @@ fn check_bash(scope: &Scope, role: Role, line: &str, background: bool) -> Decisi
             _ => {}
         }
         let decision = match role {
-            Role::Orchestrator => check_orchestrator_command(scope, command, cwd.as_deref()),
+            Role::Orchestrator => check_orchestrator_command(scope, command),
             Role::Worker => check_worker_command(
                 scope,
                 command,
@@ -596,11 +580,7 @@ fn user_only(scope: &Scope, command: &SimpleCommand) -> Option<Decision> {
         })
 }
 
-fn check_orchestrator_command(
-    scope: &Scope,
-    command: &SimpleCommand,
-    cwd: Option<&str>,
-) -> Decision {
+fn check_orchestrator_command(scope: &Scope, command: &SimpleCommand) -> Decision {
     if let Some(decision) = user_only(scope, command) {
         return decision;
     }
@@ -608,8 +588,6 @@ fn check_orchestrator_command(
     if name == "git"
         && let Some((sub, _)) = git_subcommand(command)
         && ORCHESTRATOR_GIT.contains(&sub.as_str())
-        && !git_folder(scope, command, cwd)
-            .is_some_and(|folder| scope.in_orchestrator_repo(&folder))
     {
         return Decision::deny(
             RuleId::OrchestratorGit,

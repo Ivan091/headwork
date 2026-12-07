@@ -1,7 +1,6 @@
 # The daily store backup
 
-The store (`~/.headwork/state.db`) holds the backlog, tasks, asks and the event log, and the exported `backlog.md` is only
-its mirror of the backlog. A tick stage copies the store once a day.
+The store (`~/.headwork/state.db`) holds the backlog, tasks, asks and the event log, and nothing else keeps them. A tick stage copies the store once a day.
 
 - The stage `store_backup` (`ops/tick.rs`, logic in `ops/store_backup.rs`) makes `daily-<millis>.db` in the backup folder (`[machine] backup_dir`, `S:/headwork-backups` on this machine so the copies sit on a drive other than the home's; `<home>/backups` when the key is absent) with
   `VACUUM INTO`, a consistent copy while other processes write the WAL database, never a raw file copy. The copy is written

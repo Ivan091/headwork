@@ -465,7 +465,7 @@ const TOOLS: &[ToolDef] = &[
     ToolDef {
         name: "backlog_list",
         description: concat!(
-            "The backlog list (kept in the store, exported to `backlog.md`): one line per item with its id, project, text, owner, ",
+            "The backlog list (kept in the store): one line per item with its id, project, text, owner, ",
             "status, dates and the task spawned for it. Open items (backlog, in progress, blocked) by default.",
         ),
         roles: BOTH,
@@ -489,8 +489,8 @@ const TOOLS: &[ToolDef] = &[
     ToolDef {
         name: "backlog_add",
         description: concat!(
-            "Add an item to the backlog list, last, and export `backlog.md`. Never edit `backlog.md` by hand. Text that starts with ",
-            "`For you` is the user's. Committing and pushing the regenerated file is the orchestrator's job; an explorer does not.",
+            "Add an item to the backlog list, last. Text that starts with ",
+            "`For you` is the user's.",
         ),
         roles: BOTH,
         schema: || {
@@ -519,7 +519,7 @@ const TOOLS: &[ToolDef] = &[
     ToolDef {
         name: "backlog_depend",
         description: concat!(
-            "Make a backlog item wait for others, and export `backlog.md`: it is blocked (`depends`) until each is done, and ",
+            "Make a backlog item wait for others: it is blocked (`depends`) until each is done, and ",
             "freed when the last is. Refused for itself, an item not in the backlog or blocked, a blocked item that does not ",
             "return to the backlog, a cancelled dependency, and a cycle.",
         ),
@@ -537,7 +537,7 @@ const TOOLS: &[ToolDef] = &[
     ToolDef {
         name: "backlog_relate",
         description: concat!(
-            "Relate two backlog items and export `backlog.md`: a note line on each, `See also #N` for `see-also`, or ",
+            "Relate two backlog items: a note line on each, `See also #N` for `see-also`, or ",
             "`Duplicate of #N` on `id` and `Duplicated by #M` on `to` for `duplicate`. Nothing else changes (cancel or merge ",
             "the copy yourself); a note already there is not added twice.",
         ),
@@ -556,7 +556,7 @@ const TOOLS: &[ToolDef] = &[
     ToolDef {
         name: "backlog_undepend",
         description: concat!(
-            "Remove a dependency of a backlog item, and export `backlog.md`; its dependency block is settled again: with ",
+            "Remove a dependency of a backlog item; its dependency block is settled again: with ",
             "nothing left to wait for the item goes back to what it was, else it is blocked for the dependency that still ",
             "waits (`dep_cancelled` while one is cancelled).",
         ),
@@ -574,7 +574,7 @@ const TOOLS: &[ToolDef] = &[
     ToolDef {
         name: "backlog_done",
         description: concat!(
-            "Mark a backlog item no live task works on done today, with a note, and export `backlog.md`. An item a task works on ",
+            "Mark a backlog item no live task works on done today, with a note. An item a task works on ",
             "is finished by headwork when the task merges or closes.",
         ),
         roles: ORCHESTRATOR,
@@ -591,7 +591,7 @@ const TOOLS: &[ToolDef] = &[
     ToolDef {
         name: "backlog_start",
         description: concat!(
-            "Start an analyzed backlog item: backlog to in progress, and export `backlog.md`. Refused for an item never ",
+            "Start an analyzed backlog item: backlog to in progress. Refused for an item never ",
             "analyzed (use `backlog_analyze`, or `spawn` with `backlog`), except a `For you` item, which only moves. An ",
             "analyzed plain item spawns its task from its stored plan (`spawned` names it); an analyzed epic moves and the ",
             "epic runner starts its ready children. Refused for an item whose project headwork does not run.",
@@ -623,8 +623,8 @@ const TOOLS: &[ToolDef] = &[
     ToolDef {
         name: "backlog_later",
         description: concat!(
-            "Park a backlog item blocked for a decision (an analysis under review) back in the backlog, its link ended, and ",
-            "export `backlog.md`. Refused while a live task works on it.",
+            "Park a backlog item blocked for a decision (an analysis under review) back in the backlog, its link ended. ",
+            "Refused while a live task works on it.",
         ),
         roles: ORCHESTRATOR,
         schema: || object(json!({ "id": { "type": "integer" } }), &["id"]),
@@ -636,7 +636,7 @@ const TOOLS: &[ToolDef] = &[
             "children (backlog or blocked) to a new follow-up epic, dependencies kept, so a feature ships in parts. Refused ",
             "while a stage is in progress or started on the epic branch, an open child holds the epic's migration, an explorer ",
             "is live, the epic's integration child has started or is done, or no stage is done. An unstarted integration ",
-            "child is kept (the moved children leave its dependencies). Exports `backlog.md`.",
+            "child is kept (the moved children leave its dependencies).",
         ),
         roles: ORCHESTRATOR,
         schema: || object(json!({ "epic": { "type": "integer" } }), &["epic"]),
@@ -644,7 +644,7 @@ const TOOLS: &[ToolDef] = &[
     ToolDef {
         name: "backlog_cancel",
         description: concat!(
-            "Cancel a backlog item the user no longer wants, relaying the user's reason, and export `backlog.md`. Refused for a ",
+            "Cancel a backlog item the user no longer wants, relaying the user's reason. Refused for a ",
             "done item, and while a live task works on it: drop the task first.",
         ),
         roles: ORCHESTRATOR,
@@ -682,7 +682,7 @@ const TOOLS: &[ToolDef] = &[
     ToolDef {
         name: "backlog_unblock",
         description: concat!(
-            "Take a blocked backlog item back to the status it had before its block, and export `backlog.md`. An item ",
+            "Take a blocked backlog item back to the status it had before its block. An item ",
             "blocked by its analysis is the user's start after the review: an epic's runner starts its children, a plain ",
             "item spawns its task from its stored plan (`spawned`).",
         ),
@@ -733,7 +733,7 @@ const TOOLS: &[ToolDef] = &[
             "(default `code`, one the runner starts: in `[epics] kinds`, never `review`, `silent`, main-only or an ",
             "`extra_writable` kind), model and review level. It stays in the epic's project. `after` names the items it ",
             "waits for (any item); with one not done it starts blocked (`depends`). Refused with the runner's own reason ",
-            "for a child it would never start. Exports `backlog.md`.",
+            "for a child it would never start.",
         ),
         roles: WORKER,
         schema: || {
@@ -759,7 +759,6 @@ const TOOLS: &[ToolDef] = &[
         description: concat!(
             "Change a child of your epic that is in the backlog or blocked and has no task yet: its text, brief, task kind, ",
             "model or review level, under `plan_add`'s rules (a kind the runner starts, no `Writes:` line). ",
-            "Exports `backlog.md`.",
         ),
         roles: WORKER,
         schema: || {
@@ -809,7 +808,7 @@ const TOOLS: &[ToolDef] = &[
     },
     ToolDef {
         name: "plan_cancel",
-        description: "Cancel a child of your epic that is in the backlog or blocked and no task works on. Exports `backlog.md`.",
+        description: "Cancel a child of your epic that is in the backlog or blocked and no task works on.",
         roles: WORKER,
         schema: || {
             object(
@@ -897,7 +896,7 @@ const TOOLS: &[ToolDef] = &[
     },
     ToolDef {
         name: "backlog_reopen",
-        description: "Take a done or cancelled backlog item back to the backlog, and export `backlog.md`.",
+        description: "Take a done or cancelled backlog item back to the backlog.",
         roles: ORCHESTRATOR,
         schema: || object(json!({ "id": { "type": "integer" } }), &["id"]),
     },
@@ -909,7 +908,7 @@ const TOOLS: &[ToolDef] = &[
     },
     ToolDef {
         name: "backlog_edit",
-        description: "Change an item (text, title, project, section, owner, dates, a note, night flag, groomed mark); export `backlog.md`.",
+        description: "Change an item (text, title, project, section, owner, dates, a note, night flag, groomed mark).",
         roles: ORCHESTRATOR,
         schema: || {
             object(

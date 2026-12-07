@@ -1,12 +1,12 @@
 # The backlog in the store
 
-Status: built (the store, `headwork backlog`, the orchestrator's tools, import, export, the spawn link, the "Needs you"
+Status: built (the store, `headwork backlog`, the orchestrator's tools, import, on-demand export, the spawn link, the "Needs you"
 digest of section 8, the stored statuses of section 10, and the idea flow's phases F1 and F2 of section 15: analyze,
 the analyzer's `analysis_*` tools and the `analysis-unfinished` guard, review, later, start from the plan).
 
 The user's backlog of deferred work used to be one Markdown file, `S:/Code/todo.md`, edited by hand by the
 orchestrator. A session that read it had to re-parse prose; two sessions could overwrite each other; nothing tied an item
-to the task that finished it. The list now lives in headwork's store and `backlog.md` is generated from it.
+to the task that finished it. The list now lives in headwork's store; `headwork backlog export --file` writes a `backlog.md` on demand.
 
 ## 1. The model
 
@@ -72,7 +72,7 @@ and dates.
 
 ## 3. Import
 
-`headwork backlog import [--file P] [--dry-run]` reads the file (default `[backlog] file`), matches each item to the store by
+`headwork backlog import [--file P] [--dry-run]` reads the file (`--file` is required), matches each item to the store by
 text, and adds the ones the store lacks.
 
 - Identity is the text with whitespace collapsed and a leading `For you:` or `For you (...):` removed. An item whose text a row already has,
@@ -87,9 +87,8 @@ text, and adds the ones the store lacks.
 
 ## 4. Export
 
-`headwork backlog export [--file P]` writes the store to the file. The same export runs after every change (CLI or tool),
-after a close that finished an item, and in every tick (a safety net: a store changed while no export was possible is
-written at the next tick).
+`headwork backlog export --file P` writes the store to the file, on demand only: no change, close or tick exports (the
+automatic export and the `[backlog] file` key were removed on 2026-12-07, `docs/decisions/2026-12-07-remove-backlog-export.md`).
 
 1. Render. When the content hashes to `backlog_files.export_hash` and the file exists, nothing is written (a file edited by
    hand stays until the store changes). The hash ignores the difference between `\n` and `\r\n`, so a Windows checkout
@@ -106,13 +105,8 @@ written at the next tick).
 The path is made absolute (and resolved when the file exists) before it is used as the key of `backlog_files`, so `--file
 backlog.md` and its absolute path are one record.
 
-headwork never commits `backlog.md`; the orchestrator commits and pushes it in code-home as before. With no `[backlog] file`
-and no `--file`, nothing is exported and the output says so. The key stays in `config.toml`, since the path differs per machine.
-
-A failed export never undoes a change: the change is in the store and the output carries `export failed: <why>`. After
-a close a failed export logs `backlog-export-failed` with the error and the close stands. In the tick a failed export is
-the stage's error (a `tick-error` finding) and the later stages run; a file that exists and was never imported stays
-quiet there, since setting `[backlog] file` is followed by the import step of the migration note.
+headwork never commits the file. Without `--file`, nothing is exported and the output says so. A failed export is the
+command's error.
 
 ## 5. Commands and tools
 
@@ -147,7 +141,7 @@ refuse what is left with the reason; the store refuses it too.
 
 The orchestrator has `backlog_list` (with `status`), `backlog_add`, `backlog_analyze`, `backlog_later`, `backlog_start`, `backlog_block`, `backlog_unblock`,
 `backlog_relate`, `backlog_cancel` (its `reason` is required), `backlog_done`, `backlog_reopen`, `backlog_retry` (the respawn of a lost item) and `backlog_edit` with the same filters and
-fields; each returns the item lines and the export outcome. Workers have none of them, except an explorer (a task of kind `explore`, not a part):
+fields; each returns the item lines. Workers have none of them, except an explorer (a task of kind `explore`, not a part):
 it has `backlog_list` and a narrow `backlog_add` that adds only what the user picked in its `Backlog` ask (`backlog-unasked`
 otherwise), logs `backlog-added` with its task and appends ` Source: <report>, task <name>` (`docs/decisions/2026-11-27-explore-kind.md`).
 An epic explorer (section 12) also has the `plan_*` tools: `plan_add` adds its epic's children with no pick cap, and
@@ -166,17 +160,16 @@ first, the answers in a `User's answers` section of the report, and only then th
   from `blocked` for `task_lost` or `partial` (a respawn). Anything else is refused by the guard before the task exists
   (a live task is one that is not closed, dropped or failed). A move refused after the task started leaves it running
   unlinked: the spawn output and the MCP result (`backlog_unlinked`) say so and why.
-- `backlog_list` shows the task and its state, and the export prints it in the status tag.
+- `backlog_list` shows the task and its state.
 - Where a task's state changes (`apply_in` in `crates/store/src/queries.rs`, the one place every path goes through:
   the finisher, the tick, `close --force`, a part's drop), the task-end table of section 10 moves every in-progress item
-  linked to it. The export follows every close (`ops::close`, after `Cleaned`; a no-op when nothing changed).
+  linked to it.
 - A hand finish or cancel of an item a live task holds is refused: the task finishes it, or is dropped first.
 
 ## 7. One machine
 
 The store is local to each machine. Two machines that both import the same `backlog.md` and then change items would
-diverge; the export is what git carries, and only one machine (today the PC that runs the orchestrator) writes it. The
-other machine, if it ever needs the list, reads the file or imports it once; it does not export.
+diverge; nothing exports the list for git to carry any more, so the store of one machine is the list.
 
 ## 8. "Needs you": what waits on the user
 
@@ -264,23 +257,6 @@ what remains is listed below.
 
 The spawn result carries `backlog_unlinked`; events are `backlog-*` with no alias. The earlier migration note `2026-11-26-todo-in-store` now uses the backlog names and points
 to `2026-11-26-todo-to-backlog`.
-
-### Moving the file
-
-The generated file keeps the name the machine's `[backlog] file` gives it. To move it (for example from `todo.md` to
-`backlog.md`, migration note `2026-11-26-todo-to-backlog`), point `[backlog] file` at the new name. `backlog_files`
-records, per path, when it was last exported as the configured file (`configured_at`; migration 0027 fills it from
-`exported_at` for the files exported before). An export of the configured file whose path never was the configured one,
-while another path was, is a move from the path configured most recently (`move_source` in `core/src/backlog.rs`). An
-export to `--file` never moves anything and never marks its path configured.
-
-A move first deals with the old file, then writes and records the new one, then logs `backlog-file-moved` with both names;
-the output says "moved from ...". The old file is never deleted. It stays as it was, or, with `[backlog] leave_pointer =
-true` (machine-only, default off), its text is copied to `<home>/backlog-backups` and replaced by one line naming the new
-file. A failure in that step writes nothing new, so the next export tries the move again; a file already holding the
-pointer is not copied a second time. The pointer's hash becomes the old file's last export, so pointing `[backlog] file`
-back at it later writes the list there without taking the pointer for a hand edit. A new file that already exists and
-was never imported (a copy) is refused as in section 4 until `headwork backlog import`; the next export then moves.
 
 ## 10. Stored statuses
 

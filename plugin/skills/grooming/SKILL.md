@@ -8,7 +8,7 @@ description: The orchestrator's backlog grooming, as in scrum. It sorts the open
 Grooming decides what is done and in which order. `headwork:planning` then gets each approved wave implemented, reading
 the wave table this skill writes. headwork's orchestrator rules own the tools and the flag vocabulary. This skill owns the
 order of the steps, the decision tables below and the plan note's format. Paths come from the machine profile. Its notes
-folder (a repository in `[hooks] orchestrator_repos`) holds the audits and plan notes. Its newest `plan-*.md` is the
+folder holds the audits and plan notes. Its newest `plan-*.md` is the
 previous run.
 
 A run is done when:
@@ -218,9 +218,7 @@ Then:
   later and reopen clear the mark by themselves.
 - Store the order: `backlog_depend` for every `#<id>` in a depends-on cell not yet stored, and `backlog_add` for what the
   reading surfaced (new findings, the user's typed ideas). Never write a class or wave label into an item's text.
-- Write `plan-<date>.md` in the notes folder (`plan-<date>b.md` for a second run that day) in the format below. Commit
-  and push it straight to the notes repository's `master` (code-home), and also commit and push the regenerated
-  `backlog.md` there if the store changed.
+- Write `plan-<date>.md` in the notes folder (`plan-<date>b.md` for a second run that day) in the format below.
 - Hand wave 1 to `headwork:planning` in the same turn. Groom again when the user asks, when a wave's last task finishes,
   or when a merge, a revert or a failure changes the order.
 

@@ -3953,20 +3953,12 @@ fn a_queued_task_on_a_gone_dependency_is_told_once_and_logged_once() {
     assert_eq!(state(&w, &dependent), TaskState::Queued, "still queued");
 }
 
-fn backlog_world(file: &str) -> World {
-    let text = format!("\n[backlog]\nfile = \"{file}\"\n");
-    world_extra(false, &text)
-}
-
 #[test]
-fn the_tick_exports_what_the_store_gained_while_no_export_ran() {
+fn the_tick_writes_no_backlog_file_even_where_a_retired_key_names_one() {
     let folder = tempfile::tempdir().unwrap();
     let file = folder.path().join("backlog.md");
-    std::fs::write(&file, "# Backlog\n").unwrap();
     let slashed = file.display().to_string().replace('\\', "/");
-    let mut w = backlog_world(&slashed);
-    headwork::ops::backlog::import(&mut w.store, &w.home, &w.config, None, false, Actor::User)
-        .unwrap();
+    let mut w = world_extra(false, &format!("\n[backlog]\nfile = \"{slashed}\"\n"));
     let pending = headwork_core::backlog::parse("## demo\n\n- [ ] Pending item\n")
         .items
         .remove(0);
@@ -3979,38 +3971,8 @@ fn the_tick_exports_what_the_store_gained_while_no_export_ran() {
         "{:?}",
         rules(&report)
     );
-    let written = std::fs::read_to_string(&file).unwrap();
-    assert!(written.contains("- [ ] Pending item"), "{written}");
-    assert_eq!(count(&w, "backlog-exported"), 1);
-    run_tick(&mut w);
-    assert_eq!(
-        count(&w, "backlog-exported"),
-        1,
-        "a second tick writes nothing"
-    );
-}
-
-#[test]
-fn a_failing_export_is_a_tick_error_and_the_later_stages_still_run() {
-    let folder = tempfile::tempdir().unwrap();
-    std::fs::write(folder.path().join("blocker"), "a file, not a folder").unwrap();
-    let file = folder.path().join("blocker").join("backlog.md");
-    let slashed = file.display().to_string().replace('\\', "/");
-    let mut w = backlog_world(&slashed);
-    let report = run_tick(&mut w);
-    assert!(
-        rules(&report).contains(&(FindingId::TickError, Status::Standing)),
-        "{:?}",
-        rules(&report)
-    );
-    assert!(
-        w.store
-            .open_finding_keys(FindingId::TickError)
-            .unwrap()
-            .contains(&"tick-error:stage:backlog".to_owned()),
-        "the finding names the stage"
-    );
-    assert!(report.usage.is_some(), "the stage after it ran");
+    assert!(!file.exists(), "the tick exports nothing");
+    assert_eq!(count(&w, "backlog-exported"), 0);
 }
 
 #[test]

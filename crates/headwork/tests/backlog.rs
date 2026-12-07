@@ -35,22 +35,34 @@ struct Machine {
 }
 
 impl Machine {
-    fn new(with_file: bool) -> Self {
+    fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
         let home = dir.path().join("home");
         std::fs::create_dir(&home).unwrap();
-        let file = forward(&dir.path().join("backlog.md"));
-        let item = if with_file {
-            format!("\n[backlog]\nfile = \"{file}\"\n")
-        } else {
-            String::new()
-        };
         std::fs::write(
             home.join("config.toml"),
-            format!("[machine]\nhost = \"wmux\"\n{item}"),
+            "[machine]
+host = \"wmux\"
+",
         )
         .unwrap();
         Self { dir }
+    }
+
+    fn import(&self) -> String {
+        self.ok(&["backlog", "import", "--file", &forward(&self.file())])
+    }
+
+    fn export(&self) -> String {
+        self.ok(&["backlog", "export", "--file", &forward(&self.file())])
+    }
+
+    fn run_import(&self) -> Output {
+        self.run(&["backlog", "import", "--file", &forward(&self.file())])
+    }
+
+    fn run_export(&self) -> Output {
+        self.run(&["backlog", "export", "--file", &forward(&self.file())])
     }
 
     fn home(&self) -> PathBuf {
@@ -149,9 +161,15 @@ impl Machine {
 
 #[test]
 fn the_fixture_imports_idempotently_and_the_dry_run_writes_nothing() {
-    let m = Machine::new(true);
+    let m = Machine::new();
     std::fs::write(m.file(), fixture()).unwrap();
-    let dry = m.ok(&["backlog", "import", "--dry-run"]);
+    let dry = m.ok(&[
+        "backlog",
+        "import",
+        "--dry-run",
+        "--file",
+        &forward(&m.file()),
+    ]);
     assert!(
         dry.contains(
             "18 added, 0 already in the store, 1 duplicate in the file, 3 lines not parsed"
@@ -166,9 +184,9 @@ fn the_fixture_imports_idempotently_and_the_dry_run_writes_nothing() {
         m.ok(&["backlog", "list", "--status", "all"])
             .contains("no matching")
     );
-    let real = m.ok(&["backlog", "import"]);
+    let real = m.import();
     assert!(real.starts_with("imported "), "{real}");
-    let again = m.ok(&["backlog", "import"]);
+    let again = m.import();
     assert!(
         again.contains("0 added, 18 already in the store, 1 duplicate in the file"),
         "{again}"
@@ -188,9 +206,9 @@ fn the_fixture_imports_idempotently_and_the_dry_run_writes_nothing() {
 
 #[test]
 fn export_refuses_a_file_that_was_never_imported_then_keeps_a_copy_of_the_original() {
-    let m = Machine::new(true);
+    let m = Machine::new();
     std::fs::write(m.file(), fixture()).unwrap();
-    let refused = m.run(&["backlog", "export"]);
+    let refused = m.run_export();
     assert!(!refused.status.success(), "refused");
     assert!(
         String::from_utf8_lossy(&refused.stdout).contains("run `headwork backlog import` first"),
@@ -198,8 +216,8 @@ fn export_refuses_a_file_that_was_never_imported_then_keeps_a_copy_of_the_origin
         String::from_utf8_lossy(&refused.stdout)
     );
     assert_eq!(std::fs::read_to_string(m.file()).unwrap(), fixture());
-    m.ok(&["backlog", "import"]);
-    let first = m.ok(&["backlog", "export"]);
+    m.import();
+    let first = m.export();
     assert!(first.contains("a copy is in"), "{first}");
     assert_eq!(m.backups(), 1);
     let written = std::fs::read_to_string(m.file()).unwrap();
@@ -212,17 +230,17 @@ fn export_refuses_a_file_that_was_never_imported_then_keeps_a_copy_of_the_origin
         !written.contains("Food connector"),
         "dropped items are not exported"
     );
-    let same = m.ok(&["backlog", "export"]);
+    let same = m.export();
     assert!(same.contains("up to date"), "{same}");
     assert_eq!(m.backups(), 1, "an unchanged export copies nothing");
 }
 
 #[test]
-fn a_change_exports_and_a_hand_edit_is_backed_up_before_it_is_overwritten() {
-    let m = Machine::new(true);
+fn an_export_follows_the_store_and_a_hand_edit_is_backed_up_before_it_is_overwritten() {
+    let m = Machine::new();
     std::fs::write(m.file(), fixture()).unwrap();
-    m.ok(&["backlog", "import"]);
-    m.ok(&["backlog", "export"]);
+    m.import();
+    m.export();
     let added = m.ok(&[
         "backlog",
         "add",
@@ -237,12 +255,13 @@ fn a_change_exports_and_a_hand_edit_is_backed_up_before_it_is_overwritten() {
         added.contains("[headwork] look at the digest (user"),
         "{added}"
     );
-    assert!(added.contains("exported to"), "{added}");
-    assert_eq!(
-        m.backups(),
-        1,
-        "the export that followed the import's original"
+    assert!(
+        !added.contains("exported to"),
+        "a change exports nothing: {added}"
     );
+    let exported = m.export();
+    assert!(exported.contains("exported to"), "{exported}");
+    assert_eq!(m.backups(), 1, "the import's original, copied once");
     let text = std::fs::read_to_string(m.file()).unwrap();
     assert!(
         text.contains("## headwork\n\n- [ ] For you: look at the digest (due 2026-12-24) (added "),
@@ -256,7 +275,8 @@ fn a_change_exports_and_a_hand_edit_is_backed_up_before_it_is_overwritten() {
         .unwrap()
         .trim_start_matches('#')
         .to_owned();
-    let done = m.ok(&["backlog", "done", &id, "--note", "looked"]);
+    m.ok(&["backlog", "done", &id, "--note", "looked"]);
+    let done = m.export();
     assert!(done.contains("a copy is in"), "{done}");
     assert_eq!(m.backups(), 2);
     let after = std::fs::read_to_string(m.file()).unwrap();
@@ -271,10 +291,11 @@ fn a_change_exports_and_a_hand_edit_is_backed_up_before_it_is_overwritten() {
 }
 
 #[test]
-fn without_a_file_every_change_works_and_says_nothing_is_exported() {
-    let m = Machine::new(false);
+fn every_change_works_and_writes_no_file() {
+    let m = Machine::new();
     let added = m.ok(&["backlog", "add", "me-sim", "Plain item"]);
-    assert!(added.contains("no backlog file is set"), "{added}");
+    assert!(!added.contains("exported"), "{added}");
+    assert!(!m.file().exists(), "no change writes a file");
     let list = m.ok(&["backlog"]);
     assert!(
         list.contains("[me-sim] Plain item (agent, added "),
@@ -282,6 +303,8 @@ fn without_a_file_every_change_works_and_says_nothing_is_exported() {
     );
     let failed = m.run(&["backlog", "import"]);
     assert!(!failed.status.success(), "import needs a file");
+    let nothing = m.ok(&["backlog", "export"]);
+    assert!(nothing.contains("no backlog file is given"), "{nothing}");
 }
 
 fn id_of(line: &str) -> String {
@@ -294,12 +317,12 @@ fn id_of(line: &str) -> String {
 
 #[test]
 fn a_deleted_file_is_written_again_and_a_hand_edit_stays_while_the_store_is_unchanged() {
-    let m = Machine::new(true);
+    let m = Machine::new();
     std::fs::write(m.file(), fixture()).unwrap();
-    m.ok(&["backlog", "import"]);
-    m.ok(&["backlog", "export"]);
+    m.import();
+    m.export();
     std::fs::remove_file(m.file()).unwrap();
-    let again = m.ok(&["backlog", "export"]);
+    let again = m.export();
     assert!(again.contains("exported to"), "{again}");
     assert!(!again.contains("a copy is in"), "{again}");
     assert!(m.file().exists());
@@ -308,19 +331,20 @@ fn a_deleted_file_is_written_again_and_a_hand_edit_stays_while_the_store_is_unch
         std::fs::read_to_string(m.file()).unwrap()
     );
     std::fs::write(m.file(), &edited).unwrap();
-    let same = m.ok(&["backlog", "export"]);
+    let same = m.export();
     assert!(same.contains("up to date"), "{same}");
     assert_eq!(std::fs::read_to_string(m.file()).unwrap(), edited);
 }
 
 #[test]
-fn a_file_headwork_created_itself_counts_as_imported_so_every_add_exports() {
-    let m = Machine::new(true);
+fn a_file_headwork_created_itself_counts_as_imported_so_every_export_rewrites_it() {
+    let m = Machine::new();
     assert!(!m.file().exists());
     for text in ["One", "Two"] {
-        let added = m.ok(&["backlog", "add", "me-sim", text]);
-        assert!(added.contains("exported to"), "{added}");
-        assert!(!added.contains("never imported"), "{added}");
+        m.ok(&["backlog", "add", "me-sim", text]);
+        let exported = m.export();
+        assert!(exported.contains("exported to"), "{exported}");
+        assert!(!exported.contains("never imported"), "{exported}");
     }
     let written = std::fs::read_to_string(m.file()).unwrap();
     assert!(
@@ -331,7 +355,7 @@ fn a_file_headwork_created_itself_counts_as_imported_so_every_add_exports() {
 
 #[test]
 fn a_relative_and_an_absolute_name_of_one_file_are_one_record() {
-    let m = Machine::new(false);
+    let m = Machine::new();
     std::fs::write(m.file(), fixture()).unwrap();
     let imported = m.run_in(m.dir.path(), &["backlog", "import", "--file", "backlog.md"]);
     assert!(imported.status.success(), "import");
@@ -352,7 +376,7 @@ fn a_relative_and_an_absolute_name_of_one_file_are_one_record() {
 
 #[test]
 fn an_item_that_cannot_be_written_is_refused_with_the_reason() {
-    let m = Machine::new(false);
+    let m = Machine::new();
     for (args, reason) in [
         (
             ["backlog", "add", "Done", "x"],
@@ -383,7 +407,7 @@ fn an_item_that_cannot_be_written_is_refused_with_the_reason() {
 
 #[test]
 fn an_added_text_reads_like_an_imported_line_so_a_later_import_finds_it() {
-    let m = Machine::new(true);
+    let m = Machine::new();
     let added = m.ok(&["backlog", "add", "me-sim", "Ship it (due 2026-12-01)"]);
     assert!(added.contains("] Ship it (agent"), "{added}");
     assert!(added.contains("due 2026-12-01"), "{added}");
@@ -395,9 +419,10 @@ fn an_added_text_reads_like_an_imported_line_so_a_later_import_finds_it() {
 
 #[test]
 fn the_owner_column_alone_decides_the_for_you_prefix() {
-    let m = Machine::new(true);
+    let m = Machine::new();
     let added = m.ok(&["backlog", "add", "me-sim", "For you (audit): pay the bill"]);
     assert!(added.contains("pay the bill (user"), "{added}");
+    m.export();
     assert!(
         std::fs::read_to_string(m.file())
             .unwrap()
@@ -406,6 +431,7 @@ fn the_owner_column_alone_decides_the_for_you_prefix() {
     let id = id_of(&added);
     let edited = m.ok(&["backlog", "edit", &id, "--owner", "agent"]);
     assert!(edited.contains("pay the bill (agent"), "{edited}");
+    m.export();
     let written = std::fs::read_to_string(m.file()).unwrap();
     assert!(written.contains("- [ ] pay the bill"), "{written}");
     assert!(!written.contains("For you"), "{written}");
@@ -415,9 +441,9 @@ fn the_owner_column_alone_decides_the_for_you_prefix() {
 
 #[test]
 fn a_file_that_is_not_utf8_is_not_imported_and_the_error_names_it() {
-    let m = Machine::new(true);
+    let m = Machine::new();
     std::fs::write(m.file(), [0x23, 0x20, 0xff, 0xfe, 0x0a]).unwrap();
-    let refused = m.run(&["backlog", "import"]);
+    let refused = m.run_import();
     assert!(!refused.status.success());
     let stderr = String::from_utf8_lossy(&refused.stderr);
     assert!(
@@ -454,18 +480,13 @@ fn git(dir: &Path, args: &[&str]) {
 }
 
 fn world() -> World {
-    world_at("backlog.md")
-}
-
-fn world_at(backlog_file: &str) -> World {
     let dir = tempfile::tempdir().unwrap();
     let main = dir.path().join("demo");
     std::fs::create_dir(&main).unwrap();
     git(&main, &["init", "-q", "-b", "master"]);
     git(&main, &["commit", "-q", "--allow-empty", "-m", "init"]);
-    let file = forward(&dir.path().join(backlog_file));
     let text = format!(
-        "[machine]\nhost = \"wmux\"\n\n[backlog]\nfile = \"{file}\"\n\n[project.demo]\nmain = \"{}\"\n\
+        "[machine]\nhost = \"wmux\"\n\n[project.demo]\nmain = \"{}\"\n\
          worktree_new = \"builtin\"\nworktree_remove = \"builtin\"\nworktree_path = \"{{main}}-{{slug}}\"\n\
          deliver = \"pr\"\nmerge = \"deliver\"\nallowed_repos = [\"acme/demo\"]\n\n[watch]\nexit_grace_s = 2\n",
         forward(&main)
@@ -479,7 +500,6 @@ fn world_at(backlog_file: &str) -> World {
     store.sync_projects(&config).unwrap();
     let brief = dir.path().join("brief.md");
     std::fs::write(&brief, "# Task\n").unwrap();
-    std::fs::write(dir.path().join("backlog.md"), "# Backlog\n").unwrap();
     World {
         dir,
         home,
@@ -527,10 +547,9 @@ fn request<'a>(brief: &'a Path, slug: &str) -> SpawnRequest<'a> {
 }
 
 #[test]
-fn a_task_spawned_for_an_item_finishes_it_when_the_task_closes_and_the_file_follows() {
+fn a_task_spawned_for_an_item_finishes_it_when_the_task_closes() {
     let mut w = world();
     let env = env!(w);
-    backlog::import(&mut w.store, &w.home, &w.config, None, false, Actor::User).unwrap();
     let change = backlog::add(
         &mut w.store,
         &env,
@@ -547,11 +566,7 @@ fn a_task_spawned_for_an_item_finishes_it_when_the_task_closes_and_the_file_foll
         },
     )
     .unwrap();
-    assert!(
-        matches!(change.export, Export::Written { .. }),
-        "{:?}",
-        change.export
-    );
+    assert!(!change.items.is_empty(), "{change:?}");
     let id = w.store.backlog_items(&BacklogFilter::default()).unwrap()[0].id;
     let refused = {
         let task = backlog::spawn_linked(
@@ -567,11 +582,6 @@ fn a_task_spawned_for_an_item_finishes_it_when_the_task_closes_and_the_file_foll
         assert_eq!(
             w.store.backlog_item(id).unwrap().task.map(|task| task.name),
             Some("demo-sand".to_owned())
-        );
-        let in_file = std::fs::read_to_string(w.dir.path().join("backlog.md")).unwrap();
-        assert!(
-            in_file.contains("[in progress: task demo-sand "),
-            "{in_file}"
         );
         let second = backlog::spawn_linked(
             &mut w.store,
@@ -596,15 +606,6 @@ fn a_task_spawned_for_an_item_finishes_it_when_the_task_closes_and_the_file_foll
         item.draft.done_note.as_deref(),
         Some("task demo-sand, no pull request")
     );
-    let in_file = std::fs::read_to_string(w.dir.path().join("backlog.md")).unwrap();
-    assert!(
-        in_file.contains("## Done (last 20)") && in_file.contains("- [x] Build the thing"),
-        "{in_file}"
-    );
-    assert!(
-        in_file.contains(": task demo-sand, no pull request)"),
-        "{in_file}"
-    );
     let kinds: Vec<String> = w
         .store
         .events(EventFilter {
@@ -617,10 +618,6 @@ fn a_task_spawned_for_an_item_finishes_it_when_the_task_closes_and_the_file_foll
         .collect();
     assert!(
         kinds.iter().any(|kind| kind == "backlog-moved"),
-        "{kinds:?}"
-    );
-    assert!(
-        kinds.iter().any(|kind| kind == "backlog-exported"),
         "{kinds:?}"
     );
 }
@@ -726,29 +723,6 @@ fn a_task_for_an_item_that_is_done_cancelled_or_unknown_is_refused_before_it_exi
     }
 }
 
-#[test]
-fn a_failing_export_after_a_close_is_logged_and_the_close_still_succeeds() {
-    let mut w = world_at("blocker/backlog.md");
-    std::fs::write(w.dir.path().join("blocker"), "a file, not a folder").unwrap();
-    let env = env!(w);
-    let spawned = backlog::spawn_linked(
-        &mut w.store,
-        &env,
-        &headwork_adapters::git::FakeGit::new(),
-        &request(&w.brief, "sand"),
-        None,
-        MoveVia::Spawn,
-    )
-    .unwrap();
-    let report = close(&mut w.store, &env, spawned.task.id, None).unwrap();
-    assert_eq!(report.state, TaskState::Closed, "{report:?}");
-    assert!(
-        kinds(&w).iter().any(|kind| kind == "backlog-export-failed"),
-        "{:?}",
-        kinds(&w)
-    );
-}
-
 #[cfg(windows)]
 #[test]
 fn an_export_that_keeps_failing_to_commit_makes_one_copy_and_one_event() {
@@ -756,30 +730,21 @@ fn an_export_that_keeps_failing_to_commit_makes_one_copy_and_one_event() {
 
     let mut w = world();
     let env = env!(w);
-    backlog::import(&mut w.store, &w.home, &w.config, None, false, Actor::User).unwrap();
-    add_item(&mut w.store, &env, "first");
     let file = w.dir.path().join("backlog.md");
+    std::fs::write(&file, "# Backlog\n").unwrap();
+    backlog::import(&mut w.store, Some(&file), false, Actor::User).unwrap();
+    add_item(&mut w.store, &env, "first");
+    let first = backlog::export(&mut w.store, &w.home, Some(&file), Actor::User).unwrap();
+    assert!(matches!(first, Export::Written { .. }), "{first:?}");
+    add_item(&mut w.store, &env, "second");
     std::fs::write(&file, "# Backlog\n\nedited by hand\n").unwrap();
     let _held = std::fs::OpenOptions::new()
         .read(true)
         .share_mode(1)
         .open(&file)
         .unwrap();
-    let second = AddRequest {
-        project: "demo".to_owned(),
-        text: "second".to_owned(),
-        title: None,
-        section: None,
-        owner: None,
-        not_before: None,
-        due: None,
-        notes: Vec::new(),
-        shape: ItemShape::default(),
-    };
-    let change = backlog::add(&mut w.store, &env, &second).unwrap();
-    assert!(matches!(change.export, Export::Failed { .. }), "{change:?}");
     for _ in 0..2 {
-        let failed = backlog::export(&mut w.store, &w.home, &w.config, None, Actor::User);
+        let failed = backlog::export(&mut w.store, &w.home, Some(&file), Actor::User);
         assert!(failed.is_err(), "{failed:?}");
     }
     let copies = std::fs::read_dir(w.home.root().join("backlog-backups"))
@@ -801,190 +766,9 @@ fn an_export_that_keeps_failing_to_commit_makes_one_copy_and_one_event() {
     );
 }
 
-fn moved_machine(leave_pointer: bool) -> (Machine, PathBuf) {
-    let m = Machine::new(false);
-    let old = m.dir.path().join("todo.md");
-    std::fs::write(&old, fixture()).unwrap();
-    let config = m.home().join("config.toml");
-    let base = "[machine]\nhost = \"wmux\"\n";
-    std::fs::write(
-        &config,
-        format!("{base}\n[todo]\nfile = \"{}\"\n", forward(&old)),
-    )
-    .unwrap();
-    m.ok(&["backlog", "import"]);
-    m.ok(&["backlog", "export"]);
-    std::fs::write(
-        &config,
-        format!(
-            "{base}\n[backlog]\nfile = \"{}\"\nleave_pointer = {leave_pointer}\n",
-            forward(&m.file())
-        ),
-    )
-    .unwrap();
-    (m, old)
-}
-
-#[test]
-fn an_export_to_a_new_file_moves_the_list_and_leaves_the_old_file_as_it_was() {
-    let (m, old) = moved_machine(false);
-    let before = std::fs::read_to_string(&old).unwrap();
-    let moved = m.ok(&["backlog", "export"]);
-    assert!(moved.contains("left as it was"), "{moved}");
-    assert_eq!(
-        std::fs::read_to_string(&old).unwrap(),
-        before,
-        "the old file is untouched"
-    );
-    assert_eq!(
-        std::fs::read_to_string(m.file()).unwrap(),
-        before,
-        "the new file holds the list"
-    );
-    assert!(
-        m.ok(&["log"]).contains("backlog-file-moved"),
-        "the move is logged"
-    );
-    let id = id_of(&m.ok(&["backlog", "add", "headwork", "a later item"]));
-    assert!(!id.is_empty(), "added");
-    assert!(
-        std::fs::read_to_string(m.file())
-            .unwrap()
-            .contains("a later item"),
-        "the new file follows"
-    );
-    assert_eq!(
-        std::fs::read_to_string(&old).unwrap(),
-        before,
-        "later exports leave the old file alone"
-    );
-}
-
-#[test]
-fn with_leave_pointer_the_old_file_keeps_one_pointer_line_and_its_text_is_backed_up() {
-    let (m, old) = moved_machine(true);
-    let before = std::fs::read_to_string(&old).unwrap();
-    let kept = m.backups();
-    let moved = m.ok(&["backlog", "export"]);
-    assert!(moved.contains("which now points here"), "{moved}");
-    let pointer = std::fs::read_to_string(&old).unwrap();
-    assert_eq!(pointer.lines().count(), 1, "{pointer}");
-    assert!(
-        pointer.contains("/backlog.md, generated by headwork"),
-        "{pointer}"
-    );
-    assert_eq!(m.backups(), kept + 1, "the old text is copied first");
-    let mut copies: Vec<PathBuf> = std::fs::read_dir(m.home().join("backlog-backups"))
-        .unwrap()
-        .map(|entry| entry.unwrap().path())
-        .collect();
-    copies.sort();
-    assert_eq!(
-        std::fs::read_to_string(copies.last().unwrap()).unwrap(),
-        before
-    );
-    m.ok(&["backlog", "add", "headwork", "a later item"]);
-    assert_eq!(
-        std::fs::read_to_string(&old).unwrap(),
-        pointer,
-        "the pointer is written once"
-    );
-    assert_eq!(m.backups(), kept + 1);
-}
-
-#[test]
-fn an_export_to_another_file_by_name_is_never_a_move() {
-    let m = Machine::new(true);
-    m.ok(&["backlog", "add", "headwork", "an item"]);
-    let preview = m.dir.path().join("preview.md");
-    let written = m.ok(&["backlog", "export", "--file", preview.to_str().unwrap()]);
-    assert!(!written.contains("moved"), "{written}");
-    let configured = std::fs::read_to_string(m.file()).unwrap();
-    m.ok(&["backlog", "add", "headwork", "a second item"]);
-    let after = std::fs::read_to_string(m.file()).unwrap();
-    assert!(after.contains("a second item"), "{after}");
-    assert_ne!(after, configured, "the configured file follows the store");
-    assert!(
-        !m.ok(&["log"]).contains("backlog-file-moved"),
-        "no move is logged"
-    );
-}
-
-#[test]
-fn a_pointer_that_cannot_be_written_stops_the_move_and_the_next_export_retries_it() {
-    let (m, old) = moved_machine(true);
-    let before = std::fs::read_to_string(&old).unwrap();
-    let blocker = m.home().join("backlog-backups");
-    std::fs::remove_dir_all(&blocker).unwrap();
-    std::fs::write(&blocker, "not a folder").unwrap();
-    let failed = m.run(&["backlog", "export"]);
-    assert!(!failed.status.success(), "the copy fails");
-    assert_eq!(
-        std::fs::read_to_string(&old).unwrap(),
-        before,
-        "the old file is as it was"
-    );
-    assert!(!m.file().exists(), "the new file waits for the move");
-    std::fs::remove_file(&blocker).unwrap();
-    let moved = m.ok(&["backlog", "export"]);
-    assert!(moved.contains("which now points here"), "{moved}");
-    assert_eq!(std::fs::read_to_string(&old).unwrap().lines().count(), 1);
-    assert!(
-        std::fs::read_to_string(m.file()).unwrap().contains("##"),
-        "the new file holds the list"
-    );
-}
-
-#[test]
-fn a_copied_new_file_is_imported_first_and_then_moved_with_the_pointer() {
-    let (m, old) = moved_machine(true);
-    std::fs::copy(&old, m.file()).unwrap();
-    let refused = m.run(&["backlog", "export"]);
-    assert!(
-        !refused.status.success(),
-        "a copy never imported is refused"
-    );
-    assert!(
-        String::from_utf8_lossy(&refused.stdout).contains("never imported"),
-        "{}",
-        String::from_utf8_lossy(&refused.stdout)
-    );
-    m.ok(&["backlog", "import"]);
-    let moved = m.ok(&["backlog", "export"]);
-    assert!(moved.contains("which now points here"), "{moved}");
-    assert_eq!(std::fs::read_to_string(&old).unwrap().lines().count(), 1);
-}
-
-#[test]
-fn pointing_back_at_the_old_file_overwrites_the_pointer_without_a_copy() {
-    let (m, old) = moved_machine(true);
-    m.ok(&["backlog", "export"]);
-    let kept = m.backups();
-    let config = m.home().join("config.toml");
-    std::fs::write(
-        &config,
-        format!(
-            "[machine]\nhost = \"wmux\"\n\n[backlog]\nfile = \"{}\"\n",
-            forward(&old)
-        ),
-    )
-    .unwrap();
-    let back = m.ok(&["backlog", "export"]);
-    assert!(!back.contains("a copy is in"), "{back}");
-    assert_eq!(
-        m.backups(),
-        kept,
-        "the pointer is not taken for a hand edit"
-    );
-    assert!(
-        std::fs::read_to_string(&old).unwrap().contains("##"),
-        "the list is back"
-    );
-}
-
 #[test]
 fn the_status_commands_move_an_item_through_the_guard() {
-    let m = Machine::new(false);
+    let m = Machine::new();
     let id = id_of(&m.ok(&["backlog", "add", "me-sim", "Move me"]));
     let refused = m.run(&["backlog", "start", &id]);
     assert!(
@@ -1072,7 +856,7 @@ fn the_status_commands_move_an_item_through_the_guard() {
 
 #[test]
 fn a_session_the_store_does_not_know_may_only_list_whatever_role_it_claims() {
-    let m = Machine::new(false);
+    let m = Machine::new();
     let id = id_of(&m.ok(&["backlog", "add", "me-sim", "Guarded"]));
     for role in [None, Some("bogus"), Some("worker"), Some("orchestrator")] {
         for args in [
@@ -1102,7 +886,7 @@ fn json_items(m: &Machine, extra: &[&str]) -> serde_json::Value {
 
 #[test]
 fn the_cli_adds_epics_children_and_dependencies_and_lists_them() {
-    let m = Machine::new(false);
+    let m = Machine::new();
     m.ok(&["backlog", "add", "demo", "the epic", "--epic"]);
     m.ok(&["backlog", "add", "demo", "first", "--parent", "1"]);
     m.ok(&[
@@ -1311,7 +1095,7 @@ fn the_cli_analyze_reports_each_item_in_text_and_json_and_later_parks_an_item_in
 
 #[test]
 fn the_cli_marks_an_item_groomed_and_unmarks_it_and_refuses_a_done_one() {
-    let m = Machine::new(false);
+    let m = Machine::new();
     m.ok(&["backlog", "add", "me-sim", "Plan me"]);
     m.ok(&["backlog", "add", "me-sim", "Finish me"]);
     let marked = m.ok(&["backlog", "edit", "1", "--groomed", "on"]);
@@ -1346,7 +1130,7 @@ fn the_cli_marks_an_item_groomed_and_unmarks_it_and_refuses_a_done_one() {
 
 #[test]
 fn the_cli_flags_an_item_for_the_night_lists_the_flagged_and_switches_night() {
-    let m = Machine::new(false);
+    let m = Machine::new();
     m.ok(&["backlog", "add", "me-sim", "Overnight work"]);
     m.ok(&["backlog", "add", "me-sim", "Daytime work"]);
     let raw = m.run(&["backlog", "edit", "1", "--night", "on"]);
@@ -1409,7 +1193,7 @@ fn the_cli_flags_an_item_for_the_night_lists_the_flagged_and_switches_night() {
 
 #[test]
 fn the_cli_relates_two_items_and_refuses_one_item_twice() {
-    let m = Machine::new(true);
+    let m = Machine::new();
     let first = id_of(&m.ok(&["backlog", "add", "me-sim", "First"]));
     let second = id_of(&m.ok(&["backlog", "add", "me-sim", "Second"]));
     m.ok(&["backlog", "relate", &first, "--duplicate-of", &second]);
@@ -1574,7 +1358,7 @@ fn ticket_store(m: &Machine) -> (Store, i64) {
 
 #[test]
 fn the_cli_shows_an_items_ticket_page_as_text_and_json() {
-    let m = Machine::new(false);
+    let m = Machine::new();
     m.ok(&["backlog", "list"]);
     let (store, id) = ticket_store(&m);
     drop(store);
@@ -1619,7 +1403,7 @@ fn the_cli_shows_an_items_ticket_page_as_text_and_json() {
 
 #[test]
 fn the_cli_stores_lists_and_shows_an_items_outputs() {
-    let m = Machine::new(false);
+    let m = Machine::new();
     m.ok(&["backlog", "list"]);
     let (store, id) = ticket_store(&m);
     drop(store);

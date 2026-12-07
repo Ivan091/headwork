@@ -2390,7 +2390,6 @@ mod tests {
     fn plain_change() -> Change {
         Change {
             items: vec!["#1 started".to_owned()],
-            export: backlog::Export::Unconfigured,
             spawned: None,
             spawn_failed: None,
             queue: Vec::new(),

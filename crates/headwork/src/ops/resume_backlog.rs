@@ -21,7 +21,7 @@ use headwork_store::{BacklogFilter, BacklogMove, Store, Task, TaskId};
 use serde::Serialize;
 
 use super::Env;
-use super::backlog::{export_after, spawn_linked};
+use super::backlog::spawn_linked;
 use super::epic::{
     self, DEFAULT_CHILD_KIND, PartStart, PlannedDefaults, Respawn, planned_request, write_new,
 };
@@ -74,7 +74,6 @@ pub fn settle(
         }
         out.pumped.push(line);
     }
-    drop(export_after(store, env));
     out
 }
 

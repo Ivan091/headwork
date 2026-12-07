@@ -59,8 +59,8 @@ and allows `--force-with-lease` only to the task's own recorded branch or the br
 `heavy_slots` and `heavy_gate` are retired: the `RETIRED_KEYS` table in `core/src/config.rs` strips them before the
 parse, `[gates]` sets the machine-wide slots, and the key is reported once per config hash (see "Retired config keys"
 in `docs/operations.md`);
-`[hooks] orchestrator_repos` names notes repositories the orchestrator may commit and push in (project checkouts inside
-them excluded); `orchestrator_writable` gives it the edits there. A worker may write paths outside its folder only
+`orchestrator_writable` gives the orchestrator the edits outside its folder (it owns no git; the `[hooks] orchestrator_repos`
+key was retired on 2026-12-07). A worker may write paths outside its folder only
 when granted (`core/src/guard/grants.rs`): its project's `extra_writable = [{ path, kinds }]` for its task kind, and
 under `[hooks] brief_writable` the files its brief lists on a `Writes:` line; in their repository it may then `add`,
 `rm`, `commit`, `push` (no force) and `pull` those paths only, whatever the branch.
@@ -239,16 +239,15 @@ Store migration numbers (`crates/store/migrations/`) are checked by `scripts/mig
 Migration notes (`docs/migrations.md`) tell another machine what a change asks of it: one TOML file per note in a repository's
 `migrations/`, read from the remote default branch (`adapters/src/notes.rs`: fetch in batch ssh mode, `git show`, never the working
 tree), parsed and checked by `core/src/migrate.rs`, recorded per machine in `migrations_applied` (migration 0023,
-`store/src/migrations.rs`) and run by `headwork migrate` (`ops/migrate.rs`: sources are the projects' main checkouts, and `[hooks] orchestrator_repos`). `doctor` check `migrations-pending`, the tick
+`store/src/migrations.rs`) and run by `headwork migrate` (`ops/migrate.rs`: sources are the projects' main checkouts). `doctor` check `migrations-pending`, the tick
 finding `migration-pending` and `update.json` notices (after `update`, once per note) surface pending notes;
 `scripts/check.sh` validates `migrations/` and, on a pull request, its `Migration:` line; `release.yml` lists new notes in the
 release. Every pull request body carries `Migration: migrations/<id>.toml` or `Migration: none (<reason>)`.
 The backlog (`docs/backlog.md`, migrations 0026, 0027, 0031, 0032, 0033 and 0034; it was the to-do list) lives in the store: `core/src/backlog.rs` parses and renders `backlog.md` (pure),
 `store/src/backlog.rs` holds the rows (`backlog_items`) and `backlog_files`, `ops/backlog.rs` imports, exports and changes items for `headwork backlog` and
-the orchestrator's `backlog_*` tools. `[backlog] file` (machine-only) names the generated file: an export writes it after every
-change, after a close and in each tick, refuses a file never imported, and copies a hand-edited one to `<home>/backlog-backups`
-first; pointing it at a new file moves the list there (`backlog-file-moved`, `configured_at`; the old file stays, with a pointer
-line under `[backlog] leave_pointer`). Each item has a stored status (`backlog`, `in_progress`, `blocked`, `done`, `cancelled`;
+the orchestrator's `backlog_*` tools. `headwork backlog export --file P` writes the generated file on demand only (nothing exports after a change, a close or in
+the tick; `[backlog] file` and `leave_pointer` were retired on 2026-12-07): it refuses a file never imported, and copies a
+hand-edited one to `<home>/backlog-backups` first. Each item has a stored status (`backlog`, `in_progress`, `blocked`, `done`, `cancelled`;
 section 10): moves go through the pure guard `core::backlog::transition` and `Store::move_backlog_item` (logs `backlog-moved`), adds through
 `transition(None, ...)`, and import is the one way in that skips the guard.
 Paused items (`docs/backlog.md`, section 10; `docs/decisions/2026-12-05-paused-items.md`; migration 0048): the block reasons `paused` and `dep_paused`, not a status. `backlog block --reason paused` (and the orchestrator's `backlog_block`) pauses; only `backlog unblock` by the user or orchestrator resumes (`PausedByUser` for others); the pause event keeps the earlier block (`from_blocked_reason`, `from_blocked_note`, `pause: true`) and `latest_block_event` and `newest_block_move` skip pause events; an epic's pause pauses its children (note `paused with epic #N`); `settle_dependency_block` turns direct dependants `dep_paused`; `migrate.rs` runs the `REBUILDS` with foreign keys off. Handlers skip these items; the kanban shows them in the Paused column.

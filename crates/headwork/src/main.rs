@@ -1152,7 +1152,7 @@ enum BacklogAction {
     },
     /// Read a `backlog.md` and add the items the store lacks (matched by text); never deletes, changes or rewrites anything.
     Import {
-        /// The file; `[backlog] file` when absent.
+        /// The file.
         #[arg(long)]
         file: Option<PathBuf>,
         /// Report what would be added and write nothing.
@@ -1164,7 +1164,7 @@ enum BacklogAction {
     },
     /// Write the store's items to `backlog.md` now, when the content changed since the last export.
     Export {
-        /// The file; `[backlog] file` when absent.
+        /// The file.
         #[arg(long)]
         file: Option<PathBuf>,
         /// Print JSON instead of text.
@@ -2653,7 +2653,6 @@ fn spawn_command(
     Ok(exit_for(&spawned.pumped))
 }
 
-#[expect(clippy::too_many_lines, reason = "one arm per backlog action")]
 fn backlog_command(
     store: &mut Store,
     ctx: &Ctx<'_>,
@@ -2696,14 +2695,7 @@ fn backlog_command(
             dry_run,
             json,
         } => {
-            let report = list::import(
-                store,
-                ctx.home,
-                ctx.config,
-                file.as_deref(),
-                dry_run,
-                Actor::User,
-            )?;
+            let report = list::import(store, file.as_deref(), dry_run, Actor::User)?;
             if json {
                 json_out(out, &report)?;
             } else {
@@ -2711,7 +2703,7 @@ fn backlog_command(
             }
         }
         BacklogAction::Export { file, json } => {
-            let done = list::export(store, ctx.home, ctx.config, file.as_deref(), Actor::User)?;
+            let done = list::export(store, ctx.home, file.as_deref(), Actor::User)?;
             if json {
                 json_out(out, &done)?;
             } else {

@@ -413,26 +413,6 @@ fn a_sandbox_project_outside_the_home_is_refused() {
     );
 }
 
-#[test]
-fn a_sandbox_backlog_writes_its_file_inside_the_home_whatever_the_config_says() {
-    let checkout = Checkout::new();
-    let home = checkout.init(&["demo", "--empty"]);
-    let elsewhere = checkout.dir.path().join("elsewhere.md");
-    let config = format!(
-        "{}\n[backlog]\nfile = \"{}\"\n",
-        std::fs::read_to_string(home.join("config.toml")).unwrap(),
-        elsewhere.display().to_string().replace('\\', "/")
-    );
-    std::fs::write(home.join("config.toml"), config).unwrap();
-    let add = checkout.run(Some(&home), &["backlog", "add", "demo-app", "An idea"]);
-    assert!(add.status.success(), "{}", stderr(&add));
-    assert!(!elsewhere.exists(), "nothing written outside the home");
-    assert!(
-        home.join("backlog.md").is_file(),
-        "the export went inside the home"
-    );
-}
-
 fn serve(
     checkout: &Checkout,
     home: &Path,

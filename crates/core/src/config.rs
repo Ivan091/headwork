@@ -573,9 +573,6 @@ pub struct HooksConfig {
     pub writable: Vec<String>,
     /// Folders the orchestrator may also write, such as the orchestrate skill's brief cache.
     pub orchestrator_writable: Vec<String>,
-    /// Notes repositories the orchestrator may commit and push in, such as the folder it runs in when that holds only
-    /// briefs and notes; give it write access with `orchestrator_writable` too.
-    pub orchestrator_repos: Vec<String>,
     /// Folders where a worker may write the files its brief lists on a `Writes:` line, and commit them in the
     /// repository that holds them, such as a notes folder where audits leave their reports.
     pub brief_writable: Vec<String>,
@@ -630,7 +627,6 @@ impl Default for HooksConfig {
                 "~/.claude/plans".to_owned(),
             ],
             orchestrator_writable: vec!["~/.claude/cache/orchestrate".to_owned()],
-            orchestrator_repos: Vec::new(),
             brief_writable: Vec::new(),
             push_window_secs: 120,
             push_settle_ms: 2000,
@@ -818,6 +814,21 @@ pub const RETIRED_KEYS: &[RetiredKey] = &[
         path: "todo",
         since: "2026-11-25",
         replacement: Some("backlog"),
+    },
+    RetiredKey {
+        path: "backlog.file",
+        since: "2026-12-07",
+        replacement: None,
+    },
+    RetiredKey {
+        path: "backlog.leave_pointer",
+        since: "2026-12-07",
+        replacement: None,
+    },
+    RetiredKey {
+        path: "hooks.orchestrator_repos",
+        since: "2026-12-07",
+        replacement: None,
     },
 ];
 
@@ -1578,14 +1589,10 @@ impl Default for UpdateConfig {
     }
 }
 
-/// `[backlog]`: the file the backlog list is exported to (`docs/backlog.md`).
+/// `[backlog]`: the backlog list's refinement (`docs/backlog.md`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct BacklogConfig {
-    /// The `backlog.md` to export to after every change; no export while this is unset. `~` is expanded.
-    pub file: Option<String>,
-    /// Write a one-line pointer into the previously imported file when the export moves to a new file.
-    pub leave_pointer: bool,
     /// Days after which an item with no task, notes or dates counts as stale in `backlog refine`.
     #[serde(skip_serializing)]
     pub stale_days: u32,
@@ -1601,8 +1608,6 @@ pub struct BacklogConfig {
 impl Default for BacklogConfig {
     fn default() -> Self {
         Self {
-            file: None,
-            leave_pointer: false,
             stale_days: crate::backlog::DEFAULT_STALE_DAYS,
             refine: true,
             refine_days: 7,

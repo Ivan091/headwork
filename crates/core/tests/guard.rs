@@ -60,8 +60,6 @@ fn worker(branch: &str) -> Scope {
         allowed_user_only: Vec::new(),
         main_checkout: Some(GuardPath::new(MAIN)),
         may_install: false,
-        orchestrator_repos: Vec::new(),
-        orchestrator_repo_excludes: Vec::new(),
         reviewer: false,
         explorer: false,
         epic_pr: EpicPr::NotEpic,
@@ -320,41 +318,20 @@ fn a_project_that_installs_lets_its_workers_run_a_plain_update_only() {
 }
 
 #[test]
-fn the_orchestrator_commits_in_its_notes_repository_but_not_in_projects_inside_it() {
+fn the_orchestrator_commits_nowhere_not_even_in_the_folder_it_runs_in() {
     let mut scope = orchestrator();
     scope.cwd = "S:/Code".to_owned();
-    let commit =
-        bash("git add briefs/x.md && git commit -q -m \"docs(briefs): add x\" && git push -q");
-    assert_eq!(
-        rule(&check_tool(&scope, &commit)),
-        Some(RuleId::OrchestratorGit),
-        "no repos configured"
-    );
-    scope.orchestrator_repos = vec![GuardPath::new("S:/Code")];
-    scope.orchestrator_repo_excludes = vec![GuardPath::new("S:/Code/me-sim")];
-    let table: &[(&str, Option<RuleId>)] = &[
-        (
-            "git add briefs/x.md && git commit -q -m \"docs(briefs): add x\" && git push -q",
-            None,
-        ),
-        ("git -C /s/Code commit -m x", None),
-        (
-            "cd S:/Code/me-sim/me-sim && git commit -m x",
-            Some(RuleId::OrchestratorGit),
-        ),
-        (
-            "git -C S:/Code/me-sim/me-sim-sand push",
-            Some(RuleId::OrchestratorGit),
-        ),
-        (
-            "cd S:/Elsewhere && git commit -m x",
-            Some(RuleId::OrchestratorGit),
-        ),
+    let table: &[&str] = &[
+        "git add briefs/x.md && git commit -q -m \"docs(briefs): add x\" && git push -q",
+        "git -C /s/Code commit -m x",
+        "cd S:/Code/me-sim/me-sim && git commit -m x",
+        "git -C S:/Code/me-sim/me-sim-sand push",
+        "cd S:/Elsewhere && git commit -m x",
     ];
-    for (command, want) in table {
+    for command in table {
         assert_eq!(
             rule(&check_tool(&scope, &bash(command))),
-            *want,
+            Some(RuleId::OrchestratorGit),
             "{command}"
         );
     }

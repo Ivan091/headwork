@@ -169,7 +169,7 @@ pub fn split(store: &mut Store, env: &Env<'_>, analyzer: &Analyzer<'_>) -> Resul
     let made = store.make_epic(item.id, analyzer.task.id, env.actor)?;
     Ok(Split {
         item: made.id,
-        change: changed(store, env, &[made]),
+        change: changed(&[made]),
         next: "the `plan_*` tools now reach it: add its children with `plan_add`, order them with `plan_depend`, check them \
                with `plan_list`, then call `analysis_finish` with verdict `epic`",
     })
@@ -293,7 +293,7 @@ pub fn finish(
     let left_open = finished.kept_open.len();
     let mut items = vec![finished.item];
     items.extend(finished.cancelled);
-    let mut change = changed(store, env, &items);
+    let mut change = changed(&items);
     if pick == GrillPick::Go {
         start_on_go(store, env, git, item.id, &mut change)?;
     }

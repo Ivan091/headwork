@@ -23,7 +23,7 @@ use headwork_core::{Actor, Config, MachineMode};
 use headwork_store::{BacklogMove, NightClaim, NightState, Store, TaskId};
 use serde::Serialize;
 
-use super::backlog::{export_after, planned_item_project, start_item};
+use super::backlog::{planned_item_project, start_item};
 use super::spawn::Pumped;
 use crate::ops::Env;
 
@@ -247,7 +247,6 @@ fn begin(
     item: &BacklogItem,
 ) -> Result<Option<Begun>> {
     if item.kind == ItemKind::Epic {
-        drop(export_after(store, env));
         return Ok(None);
     }
     let started = start_item(store, env, git, item.id)?
@@ -264,14 +263,10 @@ fn begin(
 
 /// Links item `id` to its started task `name`, as the reconcile's relink does; returns whether the link took.
 fn link_started(store: &mut Store, env: &Env<'_>, id: i64, name: &str) -> bool {
-    let linked = match store.find_task(name) {
+    match store.find_task(name) {
         Ok(Some(task)) => link(store, env, id, TaskId(task.id.0)).is_ok(),
         Ok(None) | Err(_) => false,
-    };
-    if linked {
-        drop(export_after(store, env));
     }
-    linked
 }
 
 /// Blocks claimed item `id` `task_lost` with `error` as its note and logs `night-start-failed`; a write that fails is
@@ -300,7 +295,6 @@ fn fail(store: &mut Store, env: &Env<'_>, id: i64, error: &str, failed: &mut boo
             failed,
         );
     }
-    drop(export_after(store, env));
 }
 
 fn lost(store: &mut Store, env: &Env<'_>, id: i64, note: &str) -> Result<()> {
@@ -331,9 +325,6 @@ fn reconcile(store: &mut Store, env: &Env<'_>, failed: &mut bool) -> Result<()> 
                 failed,
             );
         }
-    }
-    if !stale.is_empty() {
-        drop(export_after(store, env));
     }
     Ok(())
 }
