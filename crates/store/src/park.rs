@@ -295,11 +295,12 @@ fn read_recap(row: &rusqlite::Row<'_>) -> rusqlite::Result<RawRecap> {
 }
 
 impl Store {
-    /// Starts a park: a row with a deadline `deadline_s` seconds ahead, and the machine in `parking`.
+    /// Starts a park: a row with a deadline `deadline_s` seconds ahead, and the machine in `parking`. The machine moves
+    /// only from `normal`, checked and changed in one transaction, so two callers never both begin a park.
     ///
     /// # Errors
     ///
-    /// Returns the SQLite error.
+    /// Returns [`StoreError::ParkRefused`] when the machine is not `normal`, or the SQLite error.
     pub fn begin_park(&mut self, deadline_s: u64, actor: Actor) -> Result<ParkRow, StoreError> {
         let tx = self.conn.transaction()?;
         let seconds = i64::try_from(deadline_s).map_err(|_| StoreError::OutOfRange(i64::MAX))?;
@@ -310,12 +311,19 @@ impl Store {
             params![seconds],
         )?;
         let id = tx.last_insert_rowid();
-        tx.execute(
+        let moved = tx.execute(
             &format!(
-                "UPDATE machine SET mode = 'parking', park_id = ?1, updated_at = {NOW} WHERE id = 1"
+                "UPDATE machine SET mode = 'parking', park_id = ?1, updated_at = {NOW} WHERE id = 1 AND mode = 'normal'"
             ),
             params![id],
         )?;
+        if moved != 1 {
+            let mode: String =
+                tx.query_row("SELECT mode FROM machine WHERE id = 1", [], |row| {
+                    row.get(0)
+                })?;
+            return Err(StoreError::ParkRefused(mode));
+        }
         insert_event(
             &tx,
             actor,
@@ -331,6 +339,20 @@ impl Store {
         )?;
         tx.commit()?;
         Ok(row)
+    }
+
+    /// Gives a park whose process died a new deadline `deadline_s` seconds ahead, before a new process carries it on.
+    ///
+    /// # Errors
+    ///
+    /// Returns the SQLite error.
+    pub fn extend_park(&mut self, id: i64, deadline_s: u64) -> Result<(), StoreError> {
+        let seconds = i64::try_from(deadline_s).map_err(|_| StoreError::OutOfRange(i64::MAX))?;
+        self.conn.execute(
+            "UPDATE parks SET deadline = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '+' || ?2 || ' seconds') WHERE id = ?1",
+            params![id, seconds],
+        )?;
+        Ok(())
     }
 
     /// A park by id.

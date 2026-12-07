@@ -7,13 +7,14 @@
 //! passes on only the user's pick through its `answer` tool. Either way the answer names one of the ask's options, is
 //! recorded with who gave it, and is carried out at once.
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Result, bail};
 use headwork_core::{Actor, TaskState};
 use headwork_store::{AskId, Store, StoredAsk};
 use serde::Serialize;
 
 use super::Env;
 use super::close::{CloseReport, finish};
+use super::refusal::Refusal;
 use super::tick::{WORKTREE_TOPIC, carry_out_worktree_answer};
 
 /// What an answer did.
@@ -41,30 +42,35 @@ pub struct AnswerReport {
 /// longer waits, or `choice` names none of its options; also when the store or the close fails.
 pub fn answer(store: &mut Store, env: &Env<'_>, id: AskId, choice: &str) -> Result<AnswerReport> {
     if env.actor == Actor::Worker {
-        bail!("a worker does not answer the tick's asks: they wait on the user");
+        return Err(Refusal::guard(
+            "a worker does not answer the tick's asks: they wait on the user",
+        )
+        .into());
     }
-    let ask = store
-        .ask(id)?
-        .with_context(|| format!("no ask with id {}", id.0))?;
+    let Some(ask) = store.ask(id)? else {
+        return Err(Refusal::not_found(format!("no ask with id {}", id.0)).into());
+    };
     if let Some(session) = &ask.session {
-        bail!(
+        return Err(Refusal::wrong_state(format!(
             "ask {} was asked in session {session}'s own dialog; the user answers it there",
             id.0
-        );
+        ))
+        .into());
     }
     if !ask.state.is_waiting() {
-        bail!(
+        return Err(Refusal::wrong_state(format!(
             "ask {} is {}: it no longer waits on an answer",
-            id.0,
-            ask.state
-        );
+            id.0, ask.state
+        ))
+        .into());
     }
     let Some(option) = chosen(&ask, choice) else {
-        bail!(
+        return Err(Refusal::bad_input(format!(
             "`{choice}` is none of the options of ask {}: {}",
             id.0,
             numbered(&ask.options)
-        );
+        ))
+        .into());
     };
     store.answer_ask(id, &option, env.actor)?;
     let task = ask.task.map(|task| store.task(task)).transpose()?;

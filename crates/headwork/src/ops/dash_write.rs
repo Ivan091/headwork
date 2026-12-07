@@ -39,11 +39,13 @@ use serde::{Deserialize, Serialize};
 
 use super::Env;
 use super::backlog::{self, AddRequest, AnalyzeResult, Change};
+use super::dash_actions::{self, Acted, Action, ActionPath, BadBody};
+use super::detached::{Detach, SystemDetach};
 use super::output_view;
 use super::refusal::Refusal;
 use super::resume_backlog::{self, Retried};
 use super::review_reopen;
-use super::spawn::{Outcome, Pumped};
+use super::spawn::{Outcome, Pumped, pump};
 use super::unread;
 use crate::home::Home;
 
@@ -425,6 +427,8 @@ pub enum WritePath {
         /// What to do with it.
         verb: ItemVerb,
     },
+    /// A task or machine action (`docs/dashboard.md`, section 8c).
+    Action(ActionPath),
 }
 
 /// What a body-less write does with one item.
@@ -469,21 +473,46 @@ impl ItemVerb {
         }
     }
 
+    /// Every verb, in the order of its route word; the match of `word` names each, so a new verb needs a word and a place
+    /// here.
+    pub const ALL: [Self; Self::COUNT] = [
+        Self::Start,
+        Self::StartNow,
+        Self::Later,
+        Self::Retry,
+        Self::Unblock,
+        Self::Reopen,
+        Self::Groom,
+        Self::DropCancelledDeps,
+        Self::Read,
+        Self::Unread,
+    ];
+
+    /// The verb's place in [`Self::ALL`]. The match names every variant, so a new verb does not compile until it has
+    /// one. The test of `ALL` checks that each entry stands at its ordinal, which catches a clash or a gap; it cannot see a
+    /// variant left out of `ALL` with the ordinal `COUNT`, so a new verb also goes into `ALL` and raises `COUNT`.
+    /// Pure.
+    #[must_use]
+    pub const fn ordinal(self) -> usize {
+        match self {
+            Self::Start => 0,
+            Self::StartNow => 1,
+            Self::Later => 2,
+            Self::Retry => 3,
+            Self::Unblock => 4,
+            Self::Reopen => 5,
+            Self::Groom => 6,
+            Self::DropCancelledDeps => 7,
+            Self::Read => 8,
+            Self::Unread => 9,
+        }
+    }
+
+    /// How many verbs there are: one more than the largest [`Self::ordinal`].
+    pub const COUNT: usize = 10;
+
     fn of(word: &str) -> Option<Self> {
-        [
-            Self::Start,
-            Self::StartNow,
-            Self::Later,
-            Self::Retry,
-            Self::Unblock,
-            Self::Reopen,
-            Self::Groom,
-            Self::DropCancelledDeps,
-            Self::Read,
-            Self::Unread,
-        ]
-        .into_iter()
-        .find(|verb| verb.word() == word)
+        Self::ALL.into_iter().find(|verb| verb.word() == word)
     }
 }
 
@@ -498,6 +527,9 @@ impl WritePath {
     /// The write a URL path names, or `None` when it names none. A query string names none.
     #[must_use]
     pub fn of(path: &str) -> Option<Self> {
+        if let Some(action) = ActionPath::of(path) {
+            return Some(Self::Action(action));
+        }
         match path {
             "/api/items" => return Some(Self::Add),
             "/api/items/analyze" => return Some(Self::Analyze),
@@ -543,6 +575,120 @@ impl WritePath {
             verb: ItemVerb::of(verb)?,
         })
     }
+}
+
+impl WritePath {
+    /// The kind's place in [`Self::KINDS`]. The match names every variant, so a new kind does not compile until it has
+    /// one. The test of `KINDS` checks that each entry stands at its ordinal, which catches a clash or a gap; it cannot see a
+    /// variant left out of `KINDS` with the ordinal `COUNT`, so a new kind also goes into `KINDS` and raises `COUNT`.
+    /// Pure.
+    #[must_use]
+    pub const fn ordinal(self) -> usize {
+        match self {
+            Self::Add => 0,
+            Self::Analyze => 1,
+            Self::Cancel => 2,
+            Self::Groom => 3,
+            Self::Night => 4,
+            Self::Order => 5,
+            Self::Edit { .. } => 6,
+            Self::Depend { .. } => 7,
+            Self::Undepend { .. } => 8,
+            Self::Block { .. } => 9,
+            Self::CancelTask { .. } => 10,
+            Self::Reanalyze { .. } => 11,
+            Self::ReopenFinding { .. } => 12,
+            Self::RereadOutput { .. } => 13,
+            Self::Item { .. } => 14,
+            Self::Action(_) => 15,
+        }
+    }
+
+    /// How many kinds of write there are: one more than the largest [`Self::ordinal`].
+    pub const COUNT: usize = 16;
+
+    /// One write of every kind, at the place of its [`Self::ordinal`].
+    pub const KINDS: [Self; Self::COUNT] = [
+        Self::Add,
+        Self::Analyze,
+        Self::Cancel,
+        Self::Groom,
+        Self::Night,
+        Self::Order,
+        Self::Edit { id: 1 },
+        Self::Depend { id: 1 },
+        Self::Undepend { id: 1 },
+        Self::Block { id: 1 },
+        Self::CancelTask { id: 1 },
+        Self::Reanalyze { id: 1 },
+        Self::ReopenFinding { id: 1 },
+        Self::RereadOutput { item: 1, output: 1 },
+        Self::Item {
+            id: 1,
+            verb: ItemVerb::Start,
+        },
+        Self::Action(ActionPath::Clean),
+    ];
+
+    /// The URL path that names this write. The match names every variant, so a new one does not compile until it has
+    /// its path. Pure.
+    #[must_use]
+    pub fn sample(self) -> String {
+        match self {
+            Self::Add => "/api/items".to_owned(),
+            Self::Analyze => "/api/items/analyze".to_owned(),
+            Self::Cancel => "/api/items/cancel".to_owned(),
+            Self::Groom => "/api/groom".to_owned(),
+            Self::Night => "/api/items/night".to_owned(),
+            Self::Order => "/api/items/order".to_owned(),
+            Self::Edit { id } => format!("/api/items/{id}/edit"),
+            Self::Depend { id } => format!("/api/items/{id}/depend"),
+            Self::Undepend { id } => format!("/api/items/{id}/undepend"),
+            Self::Block { id } => format!("/api/items/{id}/block"),
+            Self::CancelTask { id } => format!("/api/tasks/{id}/cancel"),
+            Self::Reanalyze { id } => format!("/api/items/{id}/reanalyze"),
+            Self::ReopenFinding { id } => format!("/api/findings/{id}/reopen"),
+            Self::RereadOutput { item, output } => {
+                format!("/api/items/{item}/outputs/{output}/reread")
+            }
+            Self::Item { id, verb } => format!("/api/items/{id}/{}", verb.word()),
+            Self::Action(action) => action.sample(),
+        }
+    }
+}
+
+/// One path per write the server knows: every [`WritePath`] kind, every [`ItemVerb`] and every [`ActionPath`]. The
+/// guard's list of write paths must hold each of them.
+#[must_use]
+pub fn route_samples() -> Vec<String> {
+    let mut paths = Vec::new();
+    for kind in WritePath::KINDS {
+        match kind {
+            WritePath::Item { id, .. } => paths.extend(
+                ItemVerb::ALL
+                    .into_iter()
+                    .map(|verb| WritePath::Item { id, verb }),
+            ),
+            WritePath::Action(_) => {
+                paths.extend(ActionPath::ALL.into_iter().map(WritePath::Action));
+            }
+            WritePath::Add
+            | WritePath::Analyze
+            | WritePath::Cancel
+            | WritePath::Groom
+            | WritePath::Night
+            | WritePath::Order
+            | WritePath::Edit { .. }
+            | WritePath::Depend { .. }
+            | WritePath::Undepend { .. }
+            | WritePath::Block { .. }
+            | WritePath::CancelTask { .. }
+            | WritePath::Reanalyze { .. }
+            | WritePath::ReopenFinding { .. }
+            | WritePath::RereadOutput { .. } => paths.push(kind),
+        }
+    }
+    paths.into_iter().map(WritePath::sample).collect()
 }
 
 /// The request headers a write is admitted by.
@@ -926,6 +1072,8 @@ pub enum WriteAction {
         /// What to do with it.
         verb: ItemVerb,
     },
+    /// A task or machine action.
+    Action(Action),
 }
 
 impl WriteAction {
@@ -942,6 +1090,7 @@ impl WriteAction {
                 verb: ItemVerb::Start | ItemVerb::StartNow | ItemVerb::Unblock | ItemVerb::Retry,
                 ..
             } => true,
+            Self::Action(action) => action.spawns(),
             Self::Add { .. }
             | Self::Cancel { .. }
             | Self::Edit { .. }
@@ -1114,6 +1263,12 @@ impl WriteAction {
                 let _empty: EmptyBody = serde_json::from_slice(body).map_err(bad)?;
                 Ok(Self::Item { id, verb })
             }
+            WritePath::Action(path) => {
+                let words = |text| words(text).map_err(|refused| BadBody(refused.message));
+                Action::parse(path, body, words)
+                    .map(Self::Action)
+                    .map_err(|bad| Refused::new(400, bad.0))
+            }
         }
     }
 
@@ -1136,6 +1291,30 @@ impl WriteAction {
             Self::ReopenFinding { .. } => "reopen-finding",
             Self::RereadOutput { .. } => "reread-output",
             Self::Item { verb, .. } => verb.word(),
+            Self::Action(action) => action.name(),
+        }
+    }
+
+    /// The task the write names, for its event.
+    #[must_use]
+    pub const fn task(&self) -> Option<i64> {
+        match self {
+            Self::CancelTask { id } => Some(*id),
+            Self::Action(action) => action.task(),
+            Self::Add { .. }
+            | Self::Analyze { .. }
+            | Self::Cancel { .. }
+            | Self::Groom { .. }
+            | Self::Night { .. }
+            | Self::Order { .. }
+            | Self::Edit { .. }
+            | Self::Depend { .. }
+            | Self::Undepend { .. }
+            | Self::Block { .. }
+            | Self::Reanalyze { .. }
+            | Self::ReopenFinding { .. }
+            | Self::RereadOutput { .. }
+            | Self::Item { .. } => None,
         }
     }
 
@@ -1144,7 +1323,8 @@ impl WriteAction {
             Self::Add { .. }
             | Self::Groom { .. }
             | Self::ReopenFinding { .. }
-            | Self::CancelTask { .. } => Vec::new(),
+            | Self::CancelTask { .. }
+            | Self::Action(_) => Vec::new(),
             Self::Analyze { ids, .. } | Self::Cancel { ids, .. } | Self::Night { ids, .. } => {
                 ids.clone()
             }
@@ -1338,7 +1518,8 @@ pub struct WriteAnswer {
     pub body: serde_json::Value,
 }
 
-/// Runs `action` through the backlog ops with `env` (actor user), then logs [`EVENT_DASH_WRITE`].
+/// Runs `action` through the backlog ops, or the task and machine ops of [`dash_actions`], with `env` (actor user), then
+/// logs [`EVENT_DASH_WRITE`]. `detach` starts a park or a resume.
 ///
 /// A write over several items answers 200 when at least one was done; each item's own refusal is in its outcome and the
 /// event lists the refused ids.
@@ -1347,9 +1528,10 @@ pub fn run(
     store: &mut Store,
     env: &Env<'_>,
     git: &dyn GitHost,
+    detach: &dyn Detach,
     action: &WriteAction,
 ) -> WriteAnswer {
-    let (status, mut body) = match act(store, env, git, action) {
+    let (status, mut body) = match act(store, env, git, detach, action) {
         Ok(answer) => (answer.status, answer.body),
         Err(error) => (
             failure_status(&error),
@@ -1367,6 +1549,9 @@ pub fn run(
         "items": action.items(),
         "status": status,
     });
+    if let Some(task) = action.task() {
+        event["task"] = serde_json::json!(task);
+    }
     for key in ["error", "warning"] {
         if let Some(text) = body.get(key) {
             event[key] = text.clone();
@@ -1383,7 +1568,11 @@ pub fn run(
     if !refused.is_empty() {
         event["refused"] = serde_json::Value::Array(refused);
     }
-    if let Err(error) = store.append_event(Actor::User, None, None, EVENT_DASH_WRITE, &event) {
+    let task = action
+        .task()
+        .map(TaskId)
+        .filter(|task| store.task(*task).is_ok());
+    if let Err(error) = store.append_event(Actor::User, task, None, EVENT_DASH_WRITE, &event) {
         body["audit_failed"] = serde_json::Value::String(error.to_string());
     }
     WriteAnswer { status, body }
@@ -1448,6 +1637,7 @@ const fn store_status(error: &StoreError) -> u16 {
         | StoreError::UnknownBacklogItem(_)
         | StoreError::BacklogRefused { .. }
         | StoreError::BacklogAddRefused(_)
+        | StoreError::ParkRefused(_)
         | StoreError::NotQueued(_)
         | StoreError::NameTaken(_)
         | StoreError::UnknownRule(_)
@@ -1478,6 +1668,7 @@ fn act(
     store: &mut Store,
     env: &Env<'_>,
     git: &dyn GitHost,
+    detach: &dyn Detach,
     action: &WriteAction,
 ) -> Result<WriteAnswer> {
     if action.spawns() {
@@ -1570,20 +1761,20 @@ fn act(
             cancelled(&outcomes)
         }
         WriteAction::CancelTask { id } => {
-            let task = TaskId(*id);
-            let name = store.task(task)?.name.to_string();
-            store.drop_task(task, env.actor)?;
-            store.append_event(
-                env.actor,
-                Some(task),
-                None,
-                "drop-reason",
-                &serde_json::json!({ "user_words": "cancelled from the dashboard" }),
+            let report = super::close::drop_and_close(
+                store,
+                env,
+                TaskId(*id),
+                "cancelled from the dashboard",
             )?;
-            let report = super::close::close(store, env, task, None)?;
-            done(
-                &serde_json::json!({ "task": name, "state": report.state.to_string(), "pending": report.pending }),
-            )
+            let body = serde_json::json!({
+                "task": report.task,
+                "state": report.close.state.to_string(),
+                "pending": report.close.pending,
+                "parts": report.parts,
+                "dropped": report.dropped,
+            });
+            Ok(acted(Acted::of(&body)?.pumped(pump(store, env, git))))
         }
         WriteAction::ReopenFinding { id, note } => {
             let reopened = review_reopen::reopen(store, env, &[*id], note.as_deref())?;
@@ -1611,7 +1802,19 @@ fn act(
             };
             changed(&change)
         }
+        WriteAction::Action(action) => {
+            Ok(acted(dash_actions::act(store, env, git, detach, action)?))
+        }
     }
+}
+
+/// A task or machine action's answer: 200 with its warnings, 500 with the problems after it ran.
+fn acted(acted: Acted) -> WriteAnswer {
+    Aftermath {
+        problems: acted.problems,
+        warnings: acted.warnings,
+    }
+    .answer(acted.body, 200)
 }
 
 /// Marks an open item groomed.
@@ -1967,7 +2170,7 @@ impl Writes {
             actor: Actor::User,
         };
         let git = super::git_host(&home);
-        Ok(run(&mut store, &env, git.as_ref(), action))
+        Ok(run(&mut store, &env, git.as_ref(), &SystemDetach, action))
     }
 }
 
@@ -2004,6 +2207,22 @@ mod tests {
             content_type: Some("application/json"),
             token: Some(token),
             tailnet: None,
+        }
+    }
+
+    #[test]
+    fn the_lists_of_verbs_and_write_kinds_hold_every_one_once_at_its_ordinal() {
+        assert_eq!(ItemVerb::ALL.len(), ItemVerb::COUNT, "every verb is listed");
+        for (place, verb) in ItemVerb::ALL.into_iter().enumerate() {
+            assert_eq!(verb.ordinal(), place, "{verb:?} stands at its ordinal");
+        }
+        assert_eq!(
+            WritePath::KINDS.len(),
+            WritePath::COUNT,
+            "every kind is listed"
+        );
+        for (place, kind) in WritePath::KINDS.into_iter().enumerate() {
+            assert_eq!(kind.ordinal(), place, "{kind:?} stands at its ordinal");
         }
     }
 
@@ -2789,6 +3008,7 @@ mod tests {
                 reason: "no".to_owned(),
             },
             StoreError::BacklogAddRefused("no".to_owned()),
+            StoreError::ParkRefused("parking".to_owned()),
             StoreError::NotQueued("t".to_owned()),
             StoreError::NameTaken("t".to_owned()),
             StoreError::UnknownRule(1),

@@ -101,7 +101,7 @@ See `docs/decisions.md` (2026-11-18, folder trust).
 
 ## Restart: park, then resume
 
-`headwork restart` (below) does all of this in one go. Before restarting the computer, tell the orchestrator "park" (its MCP tool starts it), or run `headwork park` by hand: it waits
+`headwork restart` (below) does all of this in one go. Before restarting the computer, tell the orchestrator "park" (its MCP tool starts it), press Park in the dashboard's Machine panel (`docs/dashboard.md`, section 8c; Resume there after the restart), or run `headwork park` by hand; none needs an orchestrator session, and a finished park sends a notification saying whether it is safe to restart. It waits
 up to `--deadline` seconds (default 300) for each session's recap and each `checkpoint` job's next checkpoint, asks
 every worker to exit in one pass of the outside exit ladder (so the park takes one ladder however many workers run),
 then closes the panes, ends what stayed and prints "safe to restart". After the restart start wmux and run `headwork resume`; the panes come
@@ -120,6 +120,12 @@ schtasks /Create /SC ONLOGON /DELAY 0001:00 /RU "%USERNAME%" /TN "headwork resum
 `resume --logon` acts only when a park is left unresumed, a task is parked or interrupted (crash-interrupted ones are left to the orchestrator, which asks) or an orchestrator needs to come back: with nothing parked, or after a
 resume has run, it exits at once without waiting for the host, so the task is safe at every logon and safe to run twice. Closed
 and cancelled tasks are never parked, so it never brings them back.
+
+The park process holds `<home>/park.lock` for its whole run. It waits up to 3 s to take it, and when it cannot it refuses ("a park is
+already running"). A machine that is `parking` with the lock free is a stalled park (its process died): `headwork park` or the
+dashboard's Park carries it on with a new deadline. A detached start (the dashboard's Park, the orchestrator's `park` tool) first writes
+`<home>/park.starting`; for 30 s after it a free lock still counts as a park starting, not a stalled one, so a second click or tool call
+is refused, in any mode, instead of starting a second process. The park process removes the marker once it holds the lock. The detached runs append their output to `<home>/park.log` and `<home>/resume.log`.
 
 `--logon` leaves sessions a crash interrupted to the orchestrator; by hand they are resumed too.
 
@@ -438,7 +444,7 @@ command and subcommand, so a new one has to be placed. Allowed, because they sta
 | `restore` | lists the copies only |
 | `rule test` | decides with no git facts (`OfflineGit`: no branch, remotes or checks) |
 | `backlog` list, show, output list/add/backfill, add, depend, undepend, relate, done, later, cancel, block, refine, reopen, edit, import, export | as usual; a cancel of an item a live task works on is refused (it closes the task) |
-| `dash --port P` | serves the sandbox store; its writes that spawn (analyze, start, unblock, retry) are refused; it does not restart itself for a new build |
+| `dash --port P` | serves the sandbox store; its writes that act outside the store (analyze, start, unblock, retry, cancel task, and every task and machine action of `docs/dashboard.md` section 8c but `night`: answer, close, force-close, drop, clean, reap, park, resume) are refused; it does not restart itself for a new build |
 | `tick`, `tick --json` | reconciles the sandbox store on fakes, with the stages that reach outside it left out (below); `--install` and `--uninstall` are refused |
 | `mcp --serve` | serves the MCP tools over the sandbox store, on the fake hosts; the caller's role comes from `HEADWORK_SESSION` (below) |
 | `dev` | as everywhere |
@@ -488,5 +494,6 @@ store. Left out over a sandbox, because they read or act outside the store: work
 (`remove_worktree` leaves a worktree as present, `settle_worktree` decides nothing, and `Env::worktrees` refuses every
 other git call in a project's checkout, so a review that needs git reports an error), the `gates` stage (`$HEADWORK_GATE_DIR`
 can point it at the machine's slots), the `usage` ingest of transcripts, the `config` and `migrations` stages (the synced
-repository and the migration repositories), `queue` and `night_resumes` (they start sessions). The stages that write files
+repository and the migration repositories), the `reap` stage (it reads and ends machine processes),
+`queue` and `night_resumes` (they start sessions). The stages that write files
 (`store_backup`, `push_outbox`, the notices) resolve inside the home through `Home::confine`.

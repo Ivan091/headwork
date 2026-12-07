@@ -1,7 +1,9 @@
 //! The `worker-dash-write` rule: a worker or an explorer does not use the dashboard's loopback write API.
 //!
-//! `headwork dash` serves its writes (`POST /api/items`, `/api/items/analyze`, `/api/items/cancel` and
-//! `/api/items/<id>/<action>`, `/api/items/<id>/outputs/<output id>/reread`, `/api/findings/<id>/reopen`) on 127.0.0.1, behind a
+//! `headwork dash` serves its writes (`POST /api/items`, `/api/items/analyze`, `/api/items/cancel`, `/api/items/night`,
+//! `/api/items/order`, `/api/groom`, `/api/items/<id>/<action>`, `/api/items/<id>/outputs/<output id>/reread`,
+//! `/api/findings/<id>/reopen`, the task actions `/api/tasks/<id>/<action>`, `/api/asks/<id>/answer` and the machine
+//! actions `/api/clean`, `/api/reap`, `/api/park`, `/api/resume`, `/api/night`) on 127.0.0.1, behind a
 //! token kept across server runs in the `dash-token-<port>` file of the headwork home. Those writes are the user's, from
 //! the dashboard page; a worker changes the backlog only through its backlog tools. The rule refuses three things:
 //!
@@ -74,7 +76,7 @@ const FINDINGS_ROUTE: &str = "/api/findings";
 const FINDING_ACTION: &str = "reopen";
 
 /// The routes under [`ITEMS_ROUTE`] that take no id.
-const BULK_ACTIONS: &[&str] = &["analyze", "cancel"];
+const BULK_ACTIONS: &[&str] = &["analyze", "cancel", "night", "order"];
 
 /// The folder and action of an output's write route, `/api/items/<id>/outputs/<output id>/reread`.
 const OUTPUTS_FOLDER: &str = "outputs";
@@ -83,7 +85,46 @@ const OUTPUTS_FOLDER: &str = "outputs";
 const OUTPUT_ACTION: &str = "reread";
 
 /// The actions of a route with an id, `/api/items/<id>/<action>`.
-const ITEM_ACTIONS: &[&str] = &["start", "later", "retry", "unblock", "reopen", "reanalyze"];
+const ITEM_ACTIONS: &[&str] = &[
+    "start",
+    "start-now",
+    "later",
+    "retry",
+    "unblock",
+    "reopen",
+    "reanalyze",
+    "groom",
+    "drop-cancelled-deps",
+    "read",
+    "unread",
+    "edit",
+    "depend",
+    "undepend",
+    "block",
+];
+
+/// The folder of the task write routes, `/api/tasks/<id>/<action>`.
+const TASKS_ROUTE: &str = "/api/tasks";
+
+/// The actions of a task route.
+const TASK_ACTIONS: &[&str] = &["cancel", "close", "drop"];
+
+/// The folder of the ask write route, `/api/asks/<id>/answer`.
+const ASKS_ROUTE: &str = "/api/asks";
+
+/// The action of an ask route.
+const ASK_ACTION: &str = "answer";
+
+/// The write routes outside the item, finding, task and ask folders, which take no id: the groom ticket and the machine
+/// actions.
+const MACHINE_ROUTES: &[&str] = &[
+    "/api/groom",
+    "/api/clean",
+    "/api/reap",
+    "/api/park",
+    "/api/resume",
+    "/api/night",
+];
 
 /// Characters after [`TOKEN_FILE_PREFIX`] that make a word a token file's path: a port digit, a glob, a variable.
 const PORT_STARTS: &[char] = &['*', '?', '[', '$', '%', '{'];
@@ -369,7 +410,23 @@ fn loopback_paths(word: &str) -> Vec<String> {
 
 /// Whether a URL path is a route of the dashboard's write API.
 fn is_write_route(path: &str) -> bool {
-    is_item_route(path) || is_finding_route(path)
+    is_item_route(path)
+        || is_finding_route(path)
+        || MACHINE_ROUTES.contains(&path)
+        || is_id_route(path, TASKS_ROUTE, TASK_ACTIONS)
+        || is_id_route(path, ASKS_ROUTE, &[ASK_ACTION])
+}
+
+/// Whether `path` is `<folder>/<positive id>/<action>` with one of `actions`.
+fn is_id_route(path: &str, folder: &str, actions: &[&str]) -> bool {
+    let Some(rest) = path.strip_prefix(folder) else {
+        return false;
+    };
+    let mut parts = rest.split('/');
+    matches!(
+        (parts.next(), parts.next(), parts.next(), parts.next()),
+        (Some(""), Some(id), Some(action), None) if is_positive_id(id) && actions.contains(&action)
+    )
 }
 
 fn is_positive_id(id: &str) -> bool {
@@ -423,6 +480,13 @@ pub fn write_route_samples() -> Vec<String> {
     paths.push(format!(
         "{ITEMS_ROUTE}/7/{OUTPUTS_FOLDER}/9/{OUTPUT_ACTION}"
     ));
+    paths.extend(
+        TASK_ACTIONS
+            .iter()
+            .map(|action| format!("{TASKS_ROUTE}/7/{action}")),
+    );
+    paths.push(format!("{ASKS_ROUTE}/7/{ASK_ACTION}"));
+    paths.extend(MACHINE_ROUTES.iter().map(|route| (*route).to_owned()));
     paths
 }
 

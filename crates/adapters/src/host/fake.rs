@@ -28,6 +28,7 @@ struct State {
     leave_on_exit: Vec<SurfaceId>,
     states_fail_once_typed: bool,
     typed: bool,
+    notify_error: Option<&'static str>,
 }
 
 impl State {
@@ -185,6 +186,11 @@ impl FakeHost {
     /// Makes reading this surface's screen fail from now on, as a host that errors on one pane does.
     pub fn fail_screen(&self, surface: &SurfaceId) {
         self.state.borrow_mut().unreadable.push(surface.clone());
+    }
+
+    /// Makes `notify` fail from now on, as a host whose notification channel is down does.
+    pub fn fail_notify(&self) {
+        self.state.borrow_mut().notify_error = Some("the host does not take notifications");
     }
 
     /// Makes sending a key to this surface fail from now on, as a host whose pane takes text but refuses Enter does.
@@ -585,6 +591,12 @@ impl TerminalHost for FakeHost {
 
     fn notify(&self, text: &str) -> Result<(), HostError> {
         self.record(format!("notify {text}"));
+        if let Some(message) = self.state.borrow().notify_error {
+            return Err(HostError::Failed {
+                command: "notify".to_owned(),
+                message: message.to_owned(),
+            });
+        }
         Ok(())
     }
 }

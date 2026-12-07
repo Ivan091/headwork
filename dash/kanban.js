@@ -19,6 +19,7 @@
   const boardButton = byId("view-board");
   const historyButton = byId("view-history");
   const backlogButton = byId("view-backlog");
+  const machineButton = byId("view-machine");
   const unreadCircle = byId("unread-circle");
   const DEFAULT_CAP = 10;
   const CAP_STEP = 10;
@@ -59,6 +60,7 @@
     boardButton.classList.toggle("on", view === "board");
     historyButton.classList.toggle("on", view === "history");
     backlogButton.classList.toggle("on", view === "backlog");
+    machineButton.classList.toggle("on", view === "machine");
     try {
       localStorage.setItem("headwork-view", view);
     } catch (error) {
@@ -78,7 +80,7 @@
     if (itemHash()) {
       return "board";
     }
-    if (location.hash === "#board" || location.hash === "#backlog") {
+    if (location.hash === "#board" || location.hash === "#backlog" || location.hash === "#machine") {
       return location.hash.slice(1);
     }
     if (location.hash.startsWith("#history")) {
@@ -86,7 +88,7 @@
     }
     try {
       const saved = localStorage.getItem("headwork-view");
-      return (saved === "board" || saved === "backlog") && location.hash === "" ? saved : "graph";
+      return (saved === "board" || saved === "backlog" || saved === "machine") && location.hash === "" ? saved : "graph";
     } catch (error) {
       return "graph";
     }
@@ -390,15 +392,29 @@
 
   const OVER = ["closing", "closed", "dropped", "failed", "merged"];
 
-  async function cancelTask(task, key) {
-    if (window.confirm && !window.confirm("Cancel task " + task.name + "?")) {
+  const running = new Set();
+
+  function partsNote(task) {
+    const parts = task.parts || 0;
+    if (parts === 0) {
+      return "";
+    }
+    const asking = (task.asking_parts || []).length ? " (" + task.asking_parts.join(", ") + " waiting on you)" : "";
+    return " Its " + (parts === 1 ? "1 part is" : parts + " parts are") + " dropped too" + asking + ".";
+  }
+
+  async function taskAct(task, key, verb, body, done) {
+    const guard = verb + ":" + task.id;
+    if (running.has(guard)) {
       return;
     }
+    running.add(guard);
     notices.delete(key);
     try {
-      const reply = await window.headworkWrite("/api/tasks/" + encodeURIComponent(String(task.id)) + "/cancel", {});
+      const reply = await window.headworkWrite("/api/tasks/" + encodeURIComponent(String(task.id)) + "/" + verb, body);
       if (reply.status >= 200 && reply.status < 300) {
-        say(key, "task cancelled", false);
+        const warning = reply.body && reply.body.warning ? " (" + reply.body.warning + ")" : "";
+        say(key, done + warning, false);
         load();
       } else {
         const why = reply.body && reply.body.error ? reply.body.error : "refused (" + reply.status + ")";
@@ -406,11 +422,37 @@
       }
     } catch (error) {
       say(key, error.message, true);
+    } finally {
+      running.delete(guard);
     }
   }
 
-  function cancelTaskButton(task, key) {
-    return actButton("Cancel task", "drop " + task.name + " and close it", () => cancelTask(task, key));
+  function cancelTask(task, key) {
+    if (window.confirm && !window.confirm("Cancel task " + task.name + "?" + partsNote(task))) {
+      return Promise.resolve();
+    }
+    return taskAct(task, key, "cancel", {}, "task cancelled");
+  }
+
+  function forceCloseTask(task, key) {
+    const question = "Force close " + task.name + "? It finishes the close; a worktree the remove command refuses is kept on disk.";
+    if (window.confirm && !window.confirm(question)) {
+      return Promise.resolve();
+    }
+    return taskAct(task, key, "close", { force: true }, "task closed");
+  }
+
+  function appendTaskActions(row, task, key) {
+    if (!OVER.includes(task.state)) {
+      row.append(actButton("Close", "close " + task.name, () => taskAct(task, key, "close", {}, "task closed")));
+      row.append(actButton("Cancel task", "drop " + task.name + " and close it", () => cancelTask(task, key)));
+    }
+    if (task.state === "dropped") {
+      row.append(actButton("Close", "finish the close of " + task.name + " that was dropped", () => taskAct(task, key, "close", {}, "task closed")));
+    }
+    if (task.state === "closing") {
+      row.append(actButton("Force close", "finish the close of " + task.name + " stuck in closing", () => forceCloseTask(task, key)));
+    }
   }
 
   function actionsOf(card) {
@@ -439,8 +481,8 @@
     if (writable() && item.status !== "done" && item.status !== "cancelled" && !(item.status === "blocked" && item.blocked_reason === "dep_cancelled")) {
       row.append(actButton("Cancel item", "cancel this item", () => cancelItem(item.id)));
     }
-    if (writable() && card.task && card.task.id && !OVER.includes(card.task.state)) {
-      row.append(cancelTaskButton(card.task, item.id));
+    if (writable() && card.task && card.task.id) {
+      appendTaskActions(row, card.task, item.id);
     }
     if (note) {
       row.append(make("span", "kb-msg" + (note.failed ? " failed" : ""), note.text));
@@ -633,8 +675,8 @@
     element.append(chips);
     const key = "task-" + task.id;
     const row = make("div", "kb-acts");
-    if (writable() && !OVER.includes(task.state)) {
-      row.append(cancelTaskButton(task, key));
+    if (writable()) {
+      appendTaskActions(row, task, key);
     }
     const note = notices.get(key);
     if (note) {
@@ -930,6 +972,7 @@
   historyButton.addEventListener("click", () => setView("history"));
   document.addEventListener("dash-open-history", () => setView("history"));
   backlogButton.addEventListener("click", () => setView("backlog"));
+  machineButton.addEventListener("click", () => setView("machine"));
   unreadCircle.addEventListener("click", () => {
     unreadOpen = true;
     setView("board");

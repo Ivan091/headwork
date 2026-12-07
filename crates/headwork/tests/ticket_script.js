@@ -256,6 +256,29 @@ const buttons = () => find((node) => node.tag === "button" && node.className ===
   results.depPausedButtons = buttons().map((entry) => entry[0]);
   results.depPausedStatus = named("tk-facts")[0].children.map(text).filter((entry) => entry.includes("paused"));
 
+  const closing = { ...rich, tasks: rich.tasks.map((task) => ({ ...task, state: "closing" })) };
+  probe.open(7, closing);
+  results.closingButtons = buttons().map((entry) => entry[0]);
+  const closeWrites = writes.length;
+  sandbox.window.confirm = () => false;
+  await press("Force close");
+  results.forceCloseDeclined = writes.length - closeWrites;
+  sandbox.window.confirm = () => true;
+  await press("Force close");
+  results.forceCloseWrites = writes.slice(closeWrites).map((write) => [write.path, write.body]);
+  probe.open(7, rich);
+  await press("Close");
+  results.closeWrites = writes.slice(closeWrites + 1).map((write) => [write.path, write.body]);
+
+  const droppedWrites = writes.length;
+  const droppedTasks = rich.tasks.map((task) => ({ ...task, state: "dropped", is_live: false }));
+  probe.open(7, { ...rich, tasks: droppedTasks });
+  results.droppedButtons = buttons().map((entry) => entry[0]);
+  await press("Close");
+  results.droppedWrites = writes.slice(droppedWrites).map((write) => [write.path, write.body]);
+  probe.open(7, { ...rich, tasks: rich.tasks.map((task) => ({ ...task, state: "closed", is_live: false })) });
+  results.closedButtons = buttons().map((entry) => entry[0]);
+
   served = rich;
   probe.open(7, rich);
   probe.select("activity");

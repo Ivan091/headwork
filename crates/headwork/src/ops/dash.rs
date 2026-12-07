@@ -141,6 +141,16 @@ pub const ASSETS: &[Asset] = &[
         body: include_str!("../../../../dash/history.css"),
     },
     Asset {
+        path: "/machine.js",
+        content_type: "text/javascript; charset=utf-8",
+        body: include_str!("../../../../dash/machine.js"),
+    },
+    Asset {
+        path: "/machine.css",
+        content_type: "text/css; charset=utf-8",
+        body: include_str!("../../../../dash/machine.css"),
+    },
+    Asset {
         path: "/token.js",
         content_type: "text/javascript; charset=utf-8",
         body: include_str!("../../../../dash/token.js"),
@@ -172,6 +182,9 @@ pub enum Route {
     Range,
     /// The gate slots of each class, holders and waiters: `/api/gates`.
     Gates,
+    /// The Machine panel: mode, night switch, newest park and its resume summary, the tick's waiting asks:
+    /// `/api/machine` ([`super::dash_machine`]).
+    Machine,
     /// The backlog and the ids waiting on the user: `/api/backlog?state=&project=&owner=`.
     Backlog(BacklogQuery),
     /// What can run tonight, with its chain warnings: `/api/night/candidates`.
@@ -449,6 +462,13 @@ pub fn route_reached(method: &str, url: &str, reached: Option<Reach<'_>>) -> Rou
     }
     if path == "/api/gates" {
         return Route::Gates;
+    }
+    if path == "/api/machine" {
+        return if query.is_empty() {
+            Route::Machine
+        } else {
+            Route::BadRequest("no parameters".to_owned())
+        };
     }
     if path == "/api/backlog" {
         return backlog_query(query).map_or_else(Route::BadRequest, Route::Backlog);
@@ -873,9 +893,7 @@ pub fn answer(db: &Path, route: &Route) -> Answer {
             headers: Vec::new(),
         },
         Route::NotFound => Answer::error(404, "not found"),
-        Route::MethodNotAllowed => {
-            Answer::error(405, "GET only, except a POST to a backlog write route")
-        }
+        Route::MethodNotAllowed => Answer::error(405, "GET only, except a POST to a write route"),
         Route::Write(_) => Answer::error(405, "a write needs the server's write handler"),
         Route::BadHost => Answer::error(
             403,
@@ -906,6 +924,10 @@ pub fn answer(db: &Path, route: &Route) -> Answer {
             Some(Ok(home)) => Answer::json(200, &super::gate::status(&home)),
             Some(Err(error)) => Answer::error(500, &format!("{error:#}")),
             None => Answer::error(500, "the store has no home folder"),
+        },
+        Route::Machine => match super::dash_machine::machine(db) {
+            Ok(view) => Answer::json(200, &view),
+            Err(error) => Answer::error(500, &format!("{error:#}")),
         },
         Route::Backlog(query) => match backlog_answer(db, query) {
             Ok(reply) => Answer::json(200, &reply),
