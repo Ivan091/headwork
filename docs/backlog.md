@@ -1434,7 +1434,8 @@ Who stores what:
 - `item_output_add {kind, title, body | path, url, meta}` stores any output. A worker stores on the item its own task works on
   (the single item linked to it now, else the single one `item_tasks` linked it to; with several it names one of them
   as `id`, and an item it never worked on is refused); the orchestrator names any `id`. An export that fails after the row
-  is stored comes back as `export_error`. A text
+  is stored comes back as `export_error`. A path alone (no `body`) on a text kind is read when the file lies under a
+  `[hooks] brief_writable` root or in `<home>/epics`, `<home>/ideas` or `<home>/reports`; only the roots are ever exported. A text
   kind given only a `path` under `[hooks] brief_writable` stores that file's text (at most 512 KiB; elsewhere it is refused) and counts the file as written; `link`
   only points at its path or URL. A body given with a path under `[hooks] brief_writable` is exported there.
 - A `preview` or `render` points at a file by path (see "Previews and renders" below).
