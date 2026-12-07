@@ -6,6 +6,7 @@
     reason = "tests fail loudly on an unexpected error"
 )]
 
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -1674,12 +1675,12 @@ fn orchestrator_rules_keep_a_margin_under_the_hook_limit_with_long_paths() {
     assert!(text.len() < 9_400, "{}", text.len());
 }
 
-const SIZE_MARGIN_PERCENT: usize = 2;
+const SIZE_MARGIN_PERCENT: usize = 5;
 
 const EXPLORE_HOOKS: &str = "brief_writable = [\"C:/\", \"/\", \"\\\\\"]";
 
 #[test]
-fn every_role_text_stays_two_percent_under_the_hook_limit() {
+fn every_role_text_stays_five_percent_under_the_hook_limit() {
     let mut sizes: Vec<(String, usize)> = Vec::new();
     let orchestrator = world("", false);
     let files = RuleFiles::load(
@@ -1732,6 +1733,15 @@ fn every_role_text_stays_two_percent_under_the_hook_limit() {
         .map(|(label, len)| format!("{label} {len}"))
         .collect::<Vec<_>>()
         .join(", ");
+    let mut err = std::io::stderr().lock();
+    for (label, len) in &sizes {
+        let margin = i64::try_from(CONTEXT_LIMIT).unwrap() - i64::try_from(*len).unwrap();
+        writeln!(
+            err,
+            "rules size: {label:<30} {len:>5} bytes, margin {margin:>5} of {CONTEXT_LIMIT}"
+        )
+        .unwrap();
+    }
     assert!(
         sizes.iter().all(|(_, len)| *len <= limit),
         "a role's rules text is within {SIZE_MARGIN_PERCENT}% of the {CONTEXT_LIMIT}-byte hook limit (limit {limit}): {report}"
