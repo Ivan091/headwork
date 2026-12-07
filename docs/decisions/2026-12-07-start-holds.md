@@ -1,0 +1,46 @@
+# Start holds, lead proposals and the allowed-commands field (2026-12-07)
+
+Backlog #381 (#223 C8, rows 12 and 13 of `S:/Code/notes/ideas/223-vision-user-2026-11.md`; rescoped by grill decisions
+9, 13 and 14 in `notes/ideas/223-no-orchestrator-grill.md` and by R1 and R3 of `notes/ideas/45-vs-223-reconcile.md`).
+The conflict checks of `headwork:planning` and the orchestrator's relays for leads become code.
+
+## Holds
+
+- Two hard holds only (grill decision 9): a planned store migration, and a me-sim scene. No `Touches:` matching; the
+  shadow `touches` would-hold of R3 is #483's.
+- The facts live on the task, not only on the item: `tasks.migration` and `tasks.scene`, copied from the item's plan
+  (`backlog_items.migration`, `backlog_items.scene`) when its task is spawned, and settable on a CLI `spawn` and a
+  lead's `part_spawn` (`scene`). A spawn starts its task in the same queue pump that created it, before the item is
+  linked, so a hold read through the item link would miss the first start.
+- The pure rule is `core::backlog::start_hold(candidate, live)`. A candidate is held by another live task (not queued,
+  not closed) of the same project when both plan a store migration and they are not children of one integration epic
+  (that epic already holds its one migration on its integration branch), or when both name the same scene. A lead never
+  holds its own part, so a lead may run scene parts on scenes other than its own and a part on its lead's scene.
+- The guard sits in the store's `start_task`, beside the slot guard, as `Refusal::Held`: every start goes through it
+  (the queue, the night runner, the epic runner, the dashboard's Start and Start now, a CLI spawn). A held task stays
+  queued and starts in the first pump after its holder closes. The `refused` event of a hold is logged once while the
+  same hold repeats, as for a gone dependency.
+- The night and epic runners also check the item's plan before they claim it (`item-held`, logged once per holder), so a
+  held item takes no night or stage slot and the runner moves on to the next candidate.
+- Subagents are not seen by headwork; the `added.md` rule keeps covering them in prose.
+
+## Lead proposals
+
+- Leads get `backlog_add` and `backlog_list` (explorers had them alone). A lead's add is a proposal (R1 supersedes grill
+  decision 13): the item is added owner `agent`, blocked `decision` with a note naming the lead and its item, and the
+  event `item-proposed` is logged. Nothing starts until the user unblocks or starts it in the dashboard.
+- A lead may propose at most `PROPOSE_CAP` (5) items per task: the loop guard the grill left open.
+- The lead's own item does not wait on the proposal as a dependency: a dependency would block an item that is in
+  progress with a live task. The proposal's note names the lead's item instead, and a lead that cannot go on without it
+  blocks its own item with `item_block` (`event`).
+- An explorer keeps its pick-limited path; a lead that is an explorer adds as an explorer.
+
+## Allowed commands
+
+- `backlog_items.allow_ask` holds the exact user-only commands the user allows the item's task to ask for. Only the user
+  sets it: the CLI `backlog edit --allow-ask` / `--no-allow-ask` with no managed `HEADWORK_SESSION`, and the dashboard's
+  item edit. The store's setter refuses any actor but `user`; no MCP tool takes the field, and an agent's edit that names
+  it is refused.
+- Each command is checked when set (one line, no backticks, runs a user-only command). The item's task gets them as
+  `--allow-ask` at its spawn, so its first action is the `Allow` ask; a kind that is not main-only is refused there by
+  the existing `user_go` check, never dropped silently.
