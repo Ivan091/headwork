@@ -684,7 +684,6 @@ fn every_refused_mcp_tool_answers_with_the_sandbox_refusal_and_the_done_check_do
                 "clean",
                 "reap",
                 "update",
-                "config_sync",
                 "migrate_list",
                 "migrate_mark",
                 "park",

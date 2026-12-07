@@ -295,7 +295,7 @@ Run a note: its check, then its steps in order. Stops at the first confirm step 
 - `<note>`: `<repo>/<id>`, or the id when only one repository has it
 - `--from`: Go on from this step (0 is the pull before the steps), skipping the check
 - `--confirmed`: The user agreed to the step `--from` names, or did it
-- `--machine`: The machine's name for steps that use it, when this machine has no `sources.toml`
+- `--machine`: The machine's name for steps that use it, when `[machine] name` is not set in config.toml
 - `--json`: Print JSON instead of text
 
 ### `headwork migrate mark`
@@ -542,26 +542,18 @@ Write the store's items to `backlog.md` now, when the content changed since the 
 
 ### `headwork config`
 
-The effective config generated from the shared, machine and local layers (`docs/config-sync.md`)
+The hand-written `~/.headwork/config.toml`: validate it, show it with where each key comes from, print the reference
 
 
 ### `headwork config check`
 
-Merge and validate the sources without writing anything. Exits 1 on a problem
+Parse `config.toml` with the project overlays and detection. Exits 1 on a problem
 
-- `--json`: Print JSON instead of text
-
-### `headwork config sync`
-
-Pull the repository, merge the layers, validate the result and replace `config.toml` atomically
-
-- `--no-pull`: Do not run `git pull --ff-only` first
-- `--dry-run`: Validate and print the diff, write nothing
 - `--json`: Print JSON instead of text
 
 ### `headwork config show`
 
-Print the effective config, or each key with the layer it came from
+Print the config, or each key with where it came from: `file`, `detected` or `default`
 
 - `--origin`: One line per key: key, layer, value
 - `--defaults`: Every key the config accepts with its default; keys this machine sets are marked `set`
@@ -571,23 +563,6 @@ Print the effective config, or each key with the layer it came from
 
 Print `docs/reference.md`: every config key with its default and allowed values, every command and flag
 
-
-### `headwork config rollback`
-
-Put the previous `config.toml` back, keeping the replaced one as `config.toml.rolled-back`
-
-- `--json`: Print JSON instead of text
-
-### `headwork config adopt`
-
-Split today's `config.toml` into shared, machine and local files and set up `sources.toml`
-
-- `--machine`: This machine's name, the folder under `machines/` in the repository
-- `--repo`: The repository folder; the Claude folder when absent
-- `--write`: Write the files instead of printing them
-- `--force`: Overwrite files that exist
-- `--machine-in-repo`: Write the machine part into the repository (`machines/<machine>/headwork.toml`) instead of keeping it in `config.machine.toml` on this machine
-- `--json`: Print JSON instead of text
 
 ### `headwork dash`
 

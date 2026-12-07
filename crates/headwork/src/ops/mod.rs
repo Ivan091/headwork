@@ -6,7 +6,7 @@ pub mod backlog;
 pub mod board_json;
 pub mod clean;
 pub mod close;
-pub mod config_sync;
+pub mod config_file;
 pub mod dash;
 pub mod dash_analysis;
 pub mod dash_write;

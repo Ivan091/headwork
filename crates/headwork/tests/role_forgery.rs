@@ -384,37 +384,6 @@ fn a_real_worker_claiming_the_orchestrator_role_cannot_answer_an_ask() {
     );
 }
 
-#[test]
-fn a_real_worker_claiming_the_orchestrator_role_rolls_the_config_back_as_the_worker() {
-    let root = tempfile::tempdir().unwrap();
-    let home = home_with_config(root.path());
-    record_worker_s_mine(&home);
-    std::fs::write(home.join("sources.toml"), "").unwrap();
-    std::fs::copy(home.join("config.toml"), home.join("config.toml.prev")).unwrap();
-    let rolled = worker_claiming_orchestrator(&home, &["config", "rollback"]);
-    assert!(
-        rolled.status.success(),
-        "{}",
-        String::from_utf8_lossy(&rolled.stderr)
-    );
-    let store = Store::open(&home.join("state.db")).unwrap();
-    let events = store
-        .events(headwork_store::EventFilter {
-            task: None,
-            limit: 100,
-        })
-        .unwrap();
-    let logged = events
-        .iter()
-        .find(|event| event.kind == "config-rolled-back")
-        .unwrap();
-    assert_eq!(
-        logged.actor,
-        Actor::Worker,
-        "the rollback is logged as the worker's"
-    );
-}
-
 /// Makes the store at `home` one migration behind: the newest migration (`0050_item_results_read.sql`) adds one column
 /// to `backlog_items`, so dropping it and lowering `user_version` by one leaves a schema the migration applies to again.
 /// `Store::open_read_only` refuses it as behind; `Store::open` migrates it.
@@ -436,16 +405,14 @@ fn put_store_one_migration_behind(home: &Path) {
 }
 
 #[test]
-fn an_orchestrator_session_on_a_store_behind_a_migration_rolls_the_config_back_as_the_orchestrator_whatever_the_role_claims()
+fn an_orchestrator_session_on_a_store_behind_a_migration_adds_a_backlog_item_as_the_orchestrator_whatever_the_role_claims()
  {
     let root = tempfile::tempdir().unwrap();
     let home = home_with_config(root.path());
     record_session(&home, ORCHESTRATOR_ID, Role::Orchestrator);
     put_store_one_migration_behind(&home);
-    std::fs::write(home.join("sources.toml"), "").unwrap();
-    std::fs::copy(home.join("config.toml"), home.join("config.toml.prev")).unwrap();
     let rolled = headwork(&home)
-        .args(["config", "rollback"])
+        .args(["backlog", "add", "me-sim", "an item"])
         .env("HEADWORK_SESSION", ORCHESTRATOR_ID)
         .env("HEADWORK_ROLE", "worker")
         .output()
@@ -464,11 +431,11 @@ fn an_orchestrator_session_on_a_store_behind_a_migration_rolls_the_config_back_a
         .unwrap();
     let logged = events
         .iter()
-        .find(|event| event.kind == "config-rolled-back")
+        .find(|event| event.kind == "backlog-added")
         .unwrap();
     assert_eq!(
         logged.actor,
         Actor::Orchestrator,
-        "the rollback is logged as the orchestrator's, from the store the command migrated"
+        "the item is logged as the orchestrator's, from the store the command migrated"
     );
 }

@@ -1,0 +1,29 @@
+id = "2026-12-07-retire-config-sync"
+title = "Read ~/.headwork/config.toml as a hand-written file"
+since = "2026-12-07"
+requires = ["headwork"]
+why = """headwork no longer generates config.toml from shared, machine and local layers: config sync, adopt and rollback \
+are gone, and so are the config-stale and config-drift findings. config.toml, already the effective file, is now the \
+only config; edit it there. The files the sync kept beside it (sources.toml, config.origin.json, config.toml.prev, \
+config-scratch/, old config.toml.bak-* copies) move into a backup folder. See \
+docs/decisions/2026-12-07-retire-config-sync.md."""
+check = 'test ! -e "${HEADWORK_HOME:-$HOME/.headwork}/sources.toml"'
+
+[[step]]
+kind = "agent"
+run = '''
+bash -c '
+cd "${HEADWORK_HOME:-$HOME/.headwork}" || exit 0
+test -f sources.toml || exit 0
+d="config-sync.bak-$(date +%F)"
+mkdir -p "$d"
+for f in sources.toml config.origin.json config.toml.prev config-scratch config.toml.bak-*; do
+    test -e "$f" && mv "$f" "$d/"
+done
+exit 0
+'
+'''
+
+[[step]]
+kind = "confirm"
+run = "headwork config check"

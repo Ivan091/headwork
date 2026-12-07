@@ -861,10 +861,6 @@ text_enum!(
         GateHeldLong => "gate-held-long",
         /// A process has waited for a gate slot for longer than `[gates] starved_min` minutes.
         GateStarved => "gate-starved",
-        /// The config sources (the repository or the machine file) changed since the last `headwork config sync`.
-        ConfigStale => "config-stale",
-        /// `config.toml` was edited by hand after the last `headwork config sync` wrote it.
-        ConfigDrift => "config-drift",
         /// A migration note of a configured repository applies to this machine and is not applied or skipped yet.
         MigrationPending => "migration-pending",
         /// The epic runner blocked an epic for the user's decision after `[epics] max_replans` re-plans; it stands while
@@ -995,7 +991,6 @@ mod tests {
             FindingId::IdleSlot,
             FindingId::RulesStale,
             FindingId::MergedIdle,
-            FindingId::ConfigStale,
         ] {
             assert!(!failures.pushes(rule), "{rule} is digest-only");
             assert!(all.pushes(rule), "{rule} pushes by default");

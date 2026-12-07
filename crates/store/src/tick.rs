@@ -972,13 +972,34 @@ impl Store {
         still_open: &[String],
         actor: Actor,
     ) -> Result<Vec<String>, StoreError> {
+        self.resolve_rule_text(rule.as_str(), still_open, actor)
+    }
+
+    /// Resolves every open finding of a rule that no longer exists, named by its stored text, logging each. Returns the keys.
+    ///
+    /// # Errors
+    ///
+    /// Returns the SQLite error.
+    pub fn resolve_retired_findings(
+        &mut self,
+        rule: &str,
+        actor: Actor,
+    ) -> Result<Vec<String>, StoreError> {
+        self.resolve_rule_text(rule, &[], actor)
+    }
+
+    fn resolve_rule_text(
+        &mut self,
+        rule: &str,
+        still_open: &[String],
+        actor: Actor,
+    ) -> Result<Vec<String>, StoreError> {
         let tx = self.conn.transaction()?;
         let open: Vec<(String, Option<i64>)> = {
             let mut statement = tx.prepare(
                 "SELECT key, task_id FROM findings WHERE rule = ?1 AND resolved_at IS NULL ORDER BY id",
             )?;
-            let rows = statement
-                .query_map(params![rule.as_str()], |row| Ok((row.get(0)?, row.get(1)?)))?;
+            let rows = statement.query_map(params![rule], |row| Ok((row.get(0)?, row.get(1)?)))?;
             rows.collect::<Result<_, _>>()?
         };
         let mut resolved = Vec::new();

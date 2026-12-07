@@ -265,37 +265,6 @@ impl Home {
         );
     }
 
-    /// Where the repository and machine a synced config comes from are named (`docs/config-sync.md`).
-    #[must_use]
-    pub fn sources_path(&self) -> PathBuf {
-        self.root.join("sources.toml")
-    }
-
-    /// The untracked layer of a synced config: secrets and local tweaks.
-    #[must_use]
-    pub fn local_config_path(&self) -> PathBuf {
-        self.root.join("config.local.toml")
-    }
-
-    /// The machine layer kept on the machine: employer-internal repository names, paths and hostnames that must not reach
-    /// the shared repository. It takes the place of `machines/<machine>/headwork.toml` when it exists.
-    #[must_use]
-    pub fn machine_config_path(&self) -> PathBuf {
-        self.root.join("config.machine.toml")
-    }
-
-    /// The effective config before the last sync.
-    #[must_use]
-    pub fn prev_config_path(&self) -> PathBuf {
-        self.root.join("config.toml.prev")
-    }
-
-    /// Where each key of the last synced config came from.
-    #[must_use]
-    pub fn origin_path(&self) -> PathBuf {
-        self.root.join("config.origin.json")
-    }
-
     /// Adds each project's `.headwork.toml` where the main checkout has one.
     ///
     /// # Errors

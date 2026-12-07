@@ -200,7 +200,7 @@ pub fn doctor(d: &Doctor<'_>) -> DoctorReport {
             "fix the key named above; docs/design.md section 5 lists the keys, `headwork config show` prints those set",
         )),
     }
-    checks.extend(config_sync_checks(d));
+    checks.push(config_leftover_check(d));
     if config.is_ok() {
         checks.push(deprecated_keys_check(d));
         if let Ok(config) = &config {
@@ -246,116 +246,22 @@ pub fn doctor(d: &Doctor<'_>) -> DoctorReport {
     DoctorReport { checks }
 }
 
-fn missing_source(layout: &crate::ops::config_sync::Layout) -> Option<String> {
-    if !layout.repo.is_dir() {
-        return Some(slashed(&layout.repo));
-    }
-    if !layout.shared_file.is_file() {
-        return Some(slashed(&layout.shared_file));
-    }
-    (!layout.machine_file().is_file()).then(|| {
-        format!(
-            "{} (nor {})",
-            slashed(&layout.local_machine_file),
-            slashed(&layout.repo_machine_file)
-        )
-    })
-}
-
-fn machine_shadow(layout: &crate::ops::config_sync::Layout) -> Option<Check> {
-    layout.machine_files_shadow().then(|| {
+/// Warns while `~/.headwork` still holds the files of the retired config layer sync.
+fn config_leftover_check(d: &Doctor<'_>) -> Check {
+    let root = d.home.root();
+    let left: Vec<&str> = ["sources.toml", "config.origin.json", "config.toml.prev"]
+        .into_iter()
+        .filter(|name| root.join(name).exists())
+        .collect();
+    if left.is_empty() {
+        Check::ok("config-leftover", "no file of the retired config sync")
+    } else {
         Check::warn(
-            "config-machine-shadow",
-            format!(
-                "{} hides {}",
-                slashed(&layout.local_machine_file),
-                slashed(&layout.repo_machine_file)
-            ),
-            "remove one of the two machine files",
+            "config-leftover",
+            format!("{} remain from the retired config sync", left.join(", ")),
+            "apply the migration note `retire-config-sync`: `headwork migrate list`",
         )
-    })
-}
-
-/// The checks of a synced config: `config-sources` always, the rest when `sources.toml` exists.
-fn config_sync_checks(d: &Doctor<'_>) -> Vec<Check> {
-    use super::config_sync::{self, ProblemKind};
-    let inspection = match config_sync::inspect(d.home, d.platform) {
-        Ok(Some(inspection)) => inspection,
-        Ok(None) => {
-            return vec![Check::ok(
-                "config-sources",
-                "not synced (hand-written config)",
-            )];
-        }
-        Err(error) => {
-            return vec![Check::fail(
-                "config-sources",
-                format!("{error:#}"),
-                "fix sources.toml: `repo = \"<folder>\"` and `machine = \"<name>\"`",
-            )];
-        }
-    };
-    let layout = &inspection.layout;
-    let mut checks = Vec::new();
-    let missing = missing_source(layout);
-    checks.push(missing.map_or_else(
-        || {
-            Check::ok(
-                "config-sources",
-                format!(
-                    "synced from {} for machine {}",
-                    slashed(&layout.repo),
-                    layout.machine
-                ),
-            )
-        },
-        |path| {
-            Check::fail(
-                "config-sources",
-                format!("{path} is missing"),
-                "clone or pull the config repository, run `headwork config adopt` to write config.machine.toml, or fix sources.toml",
-            )
-        },
-    ));
-    checks.extend(machine_shadow(layout));
-    checks.push(inspection.stale().map_or_else(
-        || Check::ok("config-stale", "config.toml matches the sources"),
-        |reason| Check::warn("config-stale", reason, "run `headwork config sync`"),
-    ));
-    checks.push(inspection.drift(d.home).map_or_else(
-        || Check::ok("config-drift", "config.toml is what the last sync wrote"),
-        |reason| {
-            Check::warn(
-                "config-drift",
-                reason,
-                "put the change in the repository and run `headwork config sync`; the next sync overwrites the file",
-            )
-        },
-    ));
-    checks.push(match &inspection.candidate {
-        Err(problem) if problem.kind == ProblemKind::Secret => Check::fail(
-            "config-secret",
-            problem.message.clone(),
-            "move the secret to config.local.toml and remove it from the repository's history",
-        ),
-        Err(_) | Ok(_) => Check::ok("config-secret", "no secret in a tracked source"),
-    });
-    checks.push(match d.home.load_config() {
-        Ok(config) if !config_sync::host_suits(config.machine.host, d.platform) => Check::fail(
-            "config-host",
-            format!(
-                "machine.host = \"{}\" does not suit this OS",
-                config.machine.host.as_str()
-            ),
-            "set machine.host in the machine's file, then run `headwork config sync`",
-        ),
-        Ok(config) => Check::ok(
-            "config-host",
-            format!("host {} suits this OS", config.machine.host.as_str()),
-        ),
-        Err(_) => Check::ok("config-host", "no loadable config to check"),
-    });
-    checks
+    }
 }
 
 /// Trusts every project's main checkout in Claude Code's state file, so no worker stops at the trust prompt, and
@@ -522,7 +428,7 @@ fn plan_folder_check(config: &Config) -> Check {
             "plan-folder",
             "`[hooks] brief_writable` names no folder: an analysis or an epic's plan has nowhere to be written, \
              so Re-analyze and `backlog analyze` are refused",
-            "set `brief_writable` under `[hooks]` in the machine config to a folder for plan notes, then run `headwork config sync`",
+            "set `brief_writable` under `[hooks]` in `~/.headwork/config.toml`, then run `headwork config check`",
         )
     } else {
         Check::ok(

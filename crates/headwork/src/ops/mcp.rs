@@ -111,7 +111,6 @@ const SANDBOX_REFUSED_TOOLS: &[&str] = &[
     "clean",
     "reap",
     "update",
-    "config_sync",
     "migrate_list",
     "migrate_mark",
     "park",
@@ -434,25 +433,6 @@ const TOOLS: &[ToolDef] = &[
                 json!({
                     "to": { "type": "string", "description": "A release tag such as v0.1.7: install it, newer or older." },
                     "dry_run": { "type": "boolean", "description": "Say what an update would do and change nothing." },
-                }),
-                &[],
-            )
-        },
-    },
-    ToolDef {
-        name: "config_sync",
-        description: concat!(
-            "Regenerate this machine's config.toml from the shared, machine and local layers (`headwork config sync`): ",
-            "pull the config repository (`pull`, default true), merge, validate on a scratch home and replace the file ",
-            "atomically. A failure leaves config.toml as it was and says which file and key. `dry_run` validates and ",
-            "shows the diff and writes nothing. Use it after a config change merged in the repository.",
-        ),
-        roles: ORCHESTRATOR,
-        schema: || {
-            object(
-                json!({
-                    "pull": { "type": "boolean", "description": "Run `git pull --ff-only` in the repository first; default true." },
-                    "dry_run": { "type": "boolean", "description": "Validate and report the diff, write nothing." },
                 }),
                 &[],
             )
@@ -1691,7 +1671,6 @@ impl<'a> Server<'a> {
                 self.job_stop(&task, args)
             }
             "job_forget" => self.job_forget(&session, role, args),
-            "config_sync" => self.config_sync(args),
             "update" => self.update(args),
             "migrate_list" => self.migrate_list(args),
             "migrate_mark" => self.migrate_mark(args),
@@ -2456,29 +2435,6 @@ impl<'a> Server<'a> {
             backlog_id(args)?,
             &edit,
         )?)
-    }
-
-    fn config_sync(&self, args: &Value) -> Result<String> {
-        let dry_run = flag(args, "dry_run");
-        let options = super::config_sync::SyncOptions {
-            pull: args.get("pull").and_then(Value::as_bool).unwrap_or(true),
-            dry_run,
-        };
-        let log = super::config_sync::Logging {
-            store: Some(&*self.store),
-            actor: self.env.actor,
-        };
-        let report = super::config_sync::sync(
-            self.env.home,
-            self.env.exe,
-            options,
-            headwork_core::Platform::current(),
-            log,
-        )?;
-        if report.ok && !dry_run {
-            drop(super::migrate::announce(self.env.home, self.env.config));
-        }
-        to_text(&report)
     }
 
     fn update(&self, args: &Value) -> Result<String> {

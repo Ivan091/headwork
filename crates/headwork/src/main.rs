@@ -409,7 +409,7 @@ enum Command {
     /// The backlog list kept in the store and exported to `backlog.md` (`docs/backlog.md`): list, add, done, reopen, edit, import,
     /// export.
     Backlog(BacklogArgs),
-    /// The effective config generated from the shared, machine and local layers (`docs/config-sync.md`).
+    /// The hand-written `~/.headwork/config.toml`: validate it, show it with where each key comes from, print the reference.
     Config {
         #[command(subcommand)]
         action: ConfigAction,
@@ -1184,7 +1184,7 @@ enum MigrateAction {
         /// The user agreed to the step `--from` names, or did it.
         #[arg(long, requires = "from")]
         confirmed: bool,
-        /// The machine's name for steps that use it, when this machine has no `sources.toml`.
+        /// The machine's name for steps that use it, when `[machine] name` is not set in config.toml.
         #[arg(long)]
         machine: Option<String>,
         /// Print JSON instead of text.
@@ -1215,25 +1215,13 @@ enum MigrateAction {
 /// What `config` does.
 #[derive(Debug, Subcommand)]
 enum ConfigAction {
-    /// Merge and validate the sources without writing anything. Exits 1 on a problem.
+    /// Parse `config.toml` with the project overlays and detection. Exits 1 on a problem.
     Check {
         /// Print JSON instead of text.
         #[arg(long)]
         json: bool,
     },
-    /// Pull the repository, merge the layers, validate the result and replace `config.toml` atomically.
-    Sync {
-        /// Do not run `git pull --ff-only` first.
-        #[arg(long)]
-        no_pull: bool,
-        /// Validate and print the diff, write nothing.
-        #[arg(long)]
-        dry_run: bool,
-        /// Print JSON instead of text.
-        #[arg(long)]
-        json: bool,
-    },
-    /// Print the effective config, or each key with the layer it came from.
+    /// Print the config, or each key with where it came from: `file`, `detected` or `default`.
     Show {
         /// One line per key: key, layer, value.
         #[arg(long)]
@@ -1247,34 +1235,6 @@ enum ConfigAction {
     },
     /// Print `docs/reference.md`: every config key with its default and allowed values, every command and flag.
     Reference,
-    /// Put the previous `config.toml` back, keeping the replaced one as `config.toml.rolled-back`.
-    Rollback {
-        /// Print JSON instead of text.
-        #[arg(long)]
-        json: bool,
-    },
-    /// Split today's `config.toml` into shared, machine and local files and set up `sources.toml`.
-    Adopt {
-        /// This machine's name, the folder under `machines/` in the repository.
-        #[arg(long)]
-        machine: String,
-        /// The repository folder; the Claude folder when absent.
-        #[arg(long)]
-        repo: Option<PathBuf>,
-        /// Write the files instead of printing them.
-        #[arg(long)]
-        write: bool,
-        /// Overwrite files that exist.
-        #[arg(long)]
-        force: bool,
-        /// Write the machine part into the repository (`machines/<machine>/headwork.toml`) instead of keeping it in
-        /// `config.machine.toml` on this machine.
-        #[arg(long)]
-        machine_in_repo: bool,
-        /// Print JSON instead of text.
-        #[arg(long)]
-        json: bool,
-    },
 }
 
 /// What `rule` does.
@@ -1637,7 +1597,7 @@ fn run(cli: Cli, out: &mut impl Write) -> Result<ExitCode> {
         } => {
             return release_notes_command(&from_tag, &to, no_store, out);
         }
-        Command::Config { action } => return config_command(action, out),
+        Command::Config { action } => return config_command(&action, out),
         Command::Orchestrator {
             name,
             agent,
@@ -3494,13 +3454,6 @@ fn install_command(dir: &str, json: bool, out: &mut impl Write) -> Result<ExitCo
         );
     };
     let report = install(&source, &home.expand(dir), verify_installed)?;
-    let config = headwork::ops::config_sync::after_install(
-        &home,
-        &home
-            .expand(dir)
-            .join(headwork::ops::install::program_name()),
-        Identity::at(&home).actor(),
-    );
     let (sessions, backup) = if home.root().join("state.db").exists() {
         let store = home.open_store()?;
         let sessions = reload::classify(
@@ -3514,15 +3467,12 @@ fn install_command(dir: &str, json: bool, out: &mut impl Write) -> Result<ExitCo
     if json {
         json_out(
             out,
-            &serde_json::json!({ "install": report, "sessions": sessions, "backup": backup, "config": config }),
+            &serde_json::json!({ "install": report, "sessions": sessions, "backup": backup }),
         )?;
     } else {
         out.write_all(render::installed(&report, &sessions).as_bytes())?;
         if let Some(backup) = backup {
             writeln!(out, "{backup}")?;
-        }
-        if let Some(config) = config {
-            writeln!(out, "{config}")?;
         }
     }
     Ok(ExitCode::SUCCESS)
@@ -3877,119 +3827,29 @@ fn flow_check_command(name: Option<&str>, json: bool, out: &mut impl Write) -> R
     )
 }
 
-fn config_command(action: ConfigAction, out: &mut impl Write) -> Result<ExitCode> {
-    use headwork::ops::config_sync::{self as sync, AdoptOptions};
+fn config_command(action: &ConfigAction, out: &mut impl Write) -> Result<ExitCode> {
     let home = Home::locate()?;
-    let platform = Platform::current();
-    let exit = |ok: bool| {
-        if ok {
-            ExitCode::SUCCESS
-        } else {
-            ExitCode::FAILURE
-        }
-    };
     match action {
         ConfigAction::Check { json } => {
-            let report = sync::check(&home, platform);
-            if json {
+            let report = headwork::ops::config_file::check(&home, Platform::current());
+            if *json {
                 json_out(out, &report)?;
             } else {
                 out.write_all(report.to_string().as_bytes())?;
             }
-            Ok(exit(report.ok))
+            Ok(if report.ok {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::FAILURE
+            })
         }
-        ConfigAction::Sync {
-            no_pull,
-            dry_run,
-            json,
-        } => config_sync_command(&home, platform, !no_pull, dry_run, json, out),
         ConfigAction::Show {
             origin,
             defaults,
             json,
-        } => config_show(&home, (origin, defaults, json), out),
+        } => config_show(&home, (*origin, *defaults, *json), out),
         ConfigAction::Reference => reference_command(out),
-        ConfigAction::Rollback { json } => config_rollback_command(&home, json, out),
-        ConfigAction::Adopt {
-            machine,
-            repo,
-            write,
-            force,
-            machine_in_repo,
-            json,
-        } => {
-            let options = AdoptOptions {
-                machine,
-                repo,
-                write,
-                force,
-                machine_in_repo,
-            };
-            let report = sync::adopt(&home, &options, platform)?;
-            if json {
-                json_out(out, &report)?;
-            } else {
-                out.write_all(report.to_string().as_bytes())?;
-            }
-            Ok(ExitCode::SUCCESS)
-        }
     }
-}
-
-fn config_sync_command(
-    home: &Home,
-    platform: Platform,
-    pull: bool,
-    dry_run: bool,
-    json: bool,
-    out: &mut impl Write,
-) -> Result<ExitCode> {
-    use headwork::ops::config_sync::{self as sync, Logging, SyncOptions};
-    let exe = std::env::current_exe().context("finding the headwork program")?;
-    let store = home.open_store()?;
-    let actor = Identity::resolve(home, &store)?.actor();
-    let options = SyncOptions { pull, dry_run };
-    let log = Logging {
-        store: Some(&store),
-        actor,
-    };
-    let report = sync::sync(home, &exe, options, platform, log)?;
-    if report.ok && !dry_run {
-        drop(headwork::ops::migrate::announce(home, &home.load_config()?));
-    }
-    if json {
-        json_out(out, &report)?;
-    } else {
-        out.write_all(report.to_string().as_bytes())?;
-    }
-    Ok(if report.ok {
-        ExitCode::SUCCESS
-    } else {
-        ExitCode::FAILURE
-    })
-}
-
-fn config_rollback_command(home: &Home, json: bool, out: &mut impl Write) -> Result<ExitCode> {
-    use headwork::ops::config_sync::{self as sync, Logging};
-    require_synced(home)?;
-    let store = home.open_store()?;
-    let actor = Identity::resolve(home, &store)?.actor();
-    let log = Logging {
-        store: Some(&store),
-        actor,
-    };
-    let report = sync::rollback(home, log)?;
-    if json {
-        json_out(out, &report)?;
-    } else {
-        writeln!(
-            out,
-            "restored config.toml.prev as {}; the replaced file is {}",
-            report.restored.display(),
-            report.kept_as.display()
-        )?;
-    }
-    Ok(ExitCode::SUCCESS)
 }
 
 fn reference_command(out: &mut impl Write) -> Result<ExitCode> {
@@ -4002,9 +3862,8 @@ fn config_show(
     (origin, defaults, json): (bool, bool, bool),
     out: &mut impl Write,
 ) -> Result<ExitCode> {
-    require_synced(home)?;
     if defaults {
-        let keys = headwork::ops::config_sync::show_defaults(home)?;
+        let keys = headwork::ops::config_file::show_defaults(home)?;
         if json {
             json_out(out, &keys)?;
         } else {
@@ -4013,7 +3872,7 @@ fn config_show(
             }
         }
     } else if origin {
-        let keys = headwork::ops::config_sync::show_origins(home)?;
+        let keys = headwork::ops::config_file::show_origins(home)?;
         if json {
             json_out(out, &keys)?;
         } else {
@@ -4032,17 +3891,6 @@ fn config_show(
         }
     }
     Ok(ExitCode::SUCCESS)
-}
-
-fn require_synced(home: &Home) -> Result<()> {
-    if home.sources_path().exists() {
-        Ok(())
-    } else {
-        bail!(
-            "not synced: {} does not exist; `headwork config adopt --machine <name>` sets it up",
-            home.sources_path().display()
-        )
-    }
 }
 
 fn release_notes_command(
@@ -4312,11 +4160,7 @@ fn migrate_command(action: MigrateAction, out: &mut impl Write) -> Result<ExitCo
             if json {
                 json_out(out, entry)?;
             } else {
-                write!(
-                    out,
-                    "{}",
-                    notes::describe(entry, &n.store, &n.home, &n.config)
-                )?;
+                write!(out, "{}", notes::describe(entry, &n.store, &n.config))?;
             }
             Ok(ExitCode::SUCCESS)
         }

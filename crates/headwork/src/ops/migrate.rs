@@ -1,6 +1,6 @@
 //! Migration notes across the machine's repositories (`docs/migrations.md`).
 //!
-//! The sources are every configured project's main checkout, the config repository `sources.toml` names, and the
+//! The sources are every configured project's main checkout, and the
 //! `[hooks] orchestrator_repos` notes repositories. Each source's notes are read from its remote default branch, never
 //! the working tree. What the machine did with each note is kept in the store.
 
@@ -17,9 +17,6 @@ use serde::Serialize;
 
 use super::slashed;
 use crate::home::Home;
-
-/// The repository key of the config repository `sources.toml` names.
-pub const CONFIG_REPO: &str = "claude-config";
 
 /// The exit code `apply` gives when it stopped at a `confirm` step.
 pub const EXIT_CONFIRM: u8 = 3;
@@ -38,9 +35,9 @@ pub struct Source {
 
 /// Every repository this machine reads notes from, without repeats.
 ///
-/// Keys: a project's name; `claude-config` for the `sources.toml` repository; the lower-case folder name for each
-/// `orchestrator_repos` entry. A folder already listed is skipped. A key another repository took gets a suffix: `-config`
-/// for the config repository, `-notes` for an orchestrator repository, then `-2`, `-3`, so a key never names two
+/// Keys: a project's name; the lower-case folder name for each
+/// `orchestrator_repos` entry. A folder already listed is skipped. A key another repository took gets a suffix: `-notes`
+/// for an orchestrator repository, then `-2`, `-3`, so a key never names two
 /// repositories.
 #[must_use]
 pub fn sources(home: &Home, config: &Config) -> Vec<Source> {
@@ -67,9 +64,6 @@ pub fn sources(home: &Home, config: &Config) -> Vec<Source> {
     for (name, project) in &config.projects {
         add(name.to_string(), "", home.expand(&project.main));
     }
-    if let Ok(Some(layout)) = super::config_sync::Layout::load(home) {
-        add(CONFIG_REPO.to_owned(), "-config", layout.repo);
-    }
     for dir in &config.hooks.orchestrator_repos {
         let dir = home.expand(dir);
         let repo = dir.file_name().map_or_else(
@@ -83,13 +77,10 @@ pub fn sources(home: &Home, config: &Config) -> Vec<Source> {
 
 /// What the note filters are compared with on this machine.
 #[must_use]
-pub fn machine(home: &Home, config: &Config) -> Machine {
+pub fn machine(config: &Config) -> Machine {
     Machine {
         os: std::env::consts::OS.to_owned(),
-        name: super::config_sync::Layout::load(home)
-            .ok()
-            .flatten()
-            .map(|layout| layout.machine),
+        name: config.machine.name.clone(),
         projects: config.projects.keys().map(ToString::to_string).collect(),
     }
 }
@@ -227,7 +218,7 @@ impl fmt::Display for Report {
 ///
 /// Fails when the store cannot be read.
 pub fn report(store: &Store, home: &Home, config: &Config, fetch: bool) -> Result<Report> {
-    let here = machine(home, config);
+    let here = machine(config);
     let mut entries = Vec::new();
     let mut errors = Vec::new();
     for source in sources(home, config) {
@@ -303,7 +294,7 @@ fn stem_of(path: &Path) -> String {
 
 /// One note in full, with its steps as they would run on this machine.
 #[must_use]
-pub fn describe(entry: &Entry, store: &Store, home: &Home, config: &Config) -> String {
+pub fn describe(entry: &Entry, store: &Store, config: &Config) -> String {
     let mut lines = vec![
         format!("{}  [{}]", entry.address(), entry.standing.as_str()),
         entry.title.clone(),
@@ -324,7 +315,7 @@ pub fn describe(entry: &Entry, store: &Store, home: &Home, config: &Config) -> S
             .map(|problem| format!("problem: {problem}")),
     );
     if let Some(note) = entry.note() {
-        let name = machine(home, config).name;
+        let name = machine(config).name;
         let fields = [
             ("file", entry.file.clone()),
             ("since", note.since.clone().unwrap_or_default()),
@@ -454,7 +445,7 @@ impl fmt::Display for Outcome {
 /// What `apply` is asked to do.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ApplyOptions {
-    /// The machine's name for `{machine}` in the steps, when `sources.toml` does not give it.
+    /// The machine's name for `{machine}` in the steps, when `[machine] name` does not give it.
     pub machine: Option<String>,
     /// Start at this step (0 is the pull before the steps) instead of the check.
     pub from: Option<usize>,
@@ -544,13 +535,10 @@ pub fn apply(
             });
         }
     }
-    let name = options
-        .machine
-        .clone()
-        .or_else(|| machine(home, config).name);
+    let name = options.machine.clone().or_else(|| machine(config).name);
     if note.uses_machine() && name.is_none() {
         bail!(
-            "`{}` names the machine, and this one has no sources.toml to take it from: pass --machine <name>",
+            "`{}` names the machine, and this one sets no `[machine] name`: pass --machine <name>",
             entry.address()
         );
     }
@@ -790,30 +778,6 @@ pub fn pending(store: &Store, home: &Home, config: &Config, fetch: bool) -> Resu
         .iter()
         .map(|entry| entry.address())
         .collect())
-}
-
-/// Leaves a notice for the orchestrator about pending notes it was not told of, once each; used after `config sync`.
-///
-/// Does nothing while an update holds the lock: the update tells them itself.
-///
-/// # Errors
-///
-/// Fails when the store, the lock or `update.json` cannot be handled.
-pub fn announce(home: &Home, config: &Config) -> Result<()> {
-    let store = home.open_store()?;
-    let addresses = pending(&store, home, config, true)?;
-    if addresses.is_empty() {
-        return Ok(());
-    }
-    let Some(_lock) = super::update::UpdateLock::try_take(home)? else {
-        return Ok(());
-    };
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |since| u64::try_from(since.as_millis()).unwrap_or(0));
-    let mut state = super::update::UpdateState::load(home);
-    state.tell_migrations(now, &addresses);
-    state.save(home)
 }
 
 /// The line the orchestrator is told, for notes it was not told about yet; `None` when there are none.

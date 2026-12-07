@@ -10,9 +10,9 @@ user for the rest. The hand-written `briefs/mac-adopt-headwork-flow.md` and past
 
 | Repository | Runs or is read on other machines | Per-machine state that can need a step |
 |---|---|---|
-| headwork | yes (binary, plugin) | `~/.headwork` (config, store, `sources.toml`), the tick task (schtasks / launchd), the `headwork resume` logon task, the plugin entry in `settings.json`, the git hook path |
+| headwork | yes (binary, plugin) | `~/.headwork` (config, store), the tick task (schtasks / launchd), the `headwork resume` logon task, the plugin entry in `settings.json`, the git hook path |
 | claude_config (`~/.claude`) | yes | `install.sh` profile (sparse checkout, hooks path), live `settings.json` and `machine.md`, `machines/<m>/headwork.toml`, scheduled Claude tasks, the Box Mac's separate `claude-config-box` |
-| headwork shared config (`headwork/config.toml` in claude_config) | yes | covered by `headwork config sync`; only machine-only keys need a step |
+| headwork config (`~/.headwork/config.toml`, versioned in claude_config as `machines/<m>/headwork.toml`) | yes | a new or renamed key needs a step in `confirm` form; the file is hand-written |
 | me-studio | the machine that publishes | `%LOCALAPPDATA%\me-studio` (binary from `deploy.sh`, ledger, logs), schtasks "me-studio dashboard", hourly release task, Credential Manager logins |
 | me-sim | any machine that renders or trains | `~/.config/me-sim`, `C:/Users/User/me-sim-night/`, `S:/Youtube/` media, toolchains |
 | code-home (`S:/Code`) | read by orchestrators | `core.hooksPath hooks`; notes only |
@@ -30,8 +30,8 @@ A note is needed when a machine that only runs `git pull` (and headwork's autoup
 | Code, docs, tests, skills, `AGENTS.md`, rules | no | pull is enough |
 | headwork store migration | no | automatic, backed up (`backups/state-*.db`) |
 | A store migration that needs a data fix by hand | yes | agent |
-| Shared headwork config key added or changed | no | `config sync` carries it |
-| Machine-only config key added, renamed, required | yes | confirm (edit `~/.headwork/config.machine.toml`, or `machines/<m>/headwork.toml` by PR on a machine that has no local file) |
+| Shared headwork config key added or changed | yes | `confirm`: the user edits `config.toml` (`docs/decisions/2026-12-07-retire-config-sync.md`) |
+| Machine-only config key added, renamed, required | yes | confirm (edit `~/.headwork/config.toml`; claude-config's `sync-config` copies it back) |
 | Config key removed or renamed with the old one still read | no | `doctor` `config-keys` warns |
 | Plugin files (`hooks.json`, `.mcp.json`) | yes | agent (restart sessions; park and resume) |
 | Ignored files move (`_local/`) | yes | agent (`scripts/migrate_local.py`) |
@@ -56,7 +56,7 @@ A note is needed when a machine that only runs `git pull` (and headwork's autoup
 | GitHub issue label | no | no | optional: ship scripts add label `migration` so `gh pr list -l migration` finds them; not relied on |
 | Central index repository | yes | no (drifts) | no: headwork builds the index on the fly from every configured repository |
 
-Note format (`migrations/2026-11-25-config-sync-adopt.toml`):
+Note format (`migrations/2026-11-25-config-sync-adopt.toml`, since retired by `2026-12-07-retire-config-sync`):
 
 ```toml
 id = "2026-11-25-config-sync-adopt"
@@ -65,7 +65,7 @@ since = "v0.1.55"
 os = ["windows", "macos"]
 machines = []
 requires = ["headwork"]
-why = "Config moved to shared layers (docs/config-sync.md)."
+why = "Config moved to shared layers (retired 2026-12-07, docs/decisions/2026-12-07-retire-config-sync.md)."
 check = "headwork config check"
 
 [[step]]
@@ -84,7 +84,7 @@ say = "Run `headwork tick --install` after the Allow ask."
 
 Fields: `id` (the file name without `.toml`), `title`, `why`; optional `since` (a release tag or a date, for the reader
 only: headwork does not compare it with the installed release), `os` (`windows`, `macos`, `linux`; empty means all),
-`machines` (names from `sources.toml`; empty means every machine), `requires` (projects whose main checkout the machine
+`machines` (names from `[machine] name` in `config.toml`; empty means every machine), `requires` (projects whose main checkout the machine
 must have), `check` (a command that exits 0 when the note is already applied, so a fresh machine skips it; only `apply`
 runs it) and `pull` (default `true`; `false` skips the implicit `git pull --ff-only` of section 4, for a note that
 repairs a checkout a fast-forward cannot reach). A `[[step]]` is `agent` (idempotent, runs without asking), `confirm` (asks the
@@ -99,7 +99,7 @@ user first, with an optional `backup` that runs before it) or `user` (the user d
 - Source of truth is GitHub: the notes are read from each repository's default branch on GitHub, never from a
   local checkout. `headwork migrate` runs `git fetch` (SSH, batch mode, as `clean` does) in the local clone and reads
   `origin/<default>:migrations/` with `git show`, so a machine sees a new note before it pulls and whatever its
-  checkout is on. Repositories: every configured project, the claude_config repo from `sources.toml`,
+  checkout is on. Repositories: every configured project (claude-config is one),
   `orchestrator_repos` (code-home). headwork's own notes come from `Ivan091/headwork` the same way. A note's `since` is documentation only:
   headwork never compares it with the installed release, so a note can be pending before `update` installs the change
   it needs; the note's `check` decides, and only `apply` runs it.
@@ -114,8 +114,8 @@ user first, with an optional `backup` that runs before it) or `user` (the user d
   need the network or have side effects, and the tick only reads. A note whose `check` would pass stays pending until
   `apply` runs it, which records it applied without running a step; `mark` does the same by hand.
 - Surfacing: `doctor` check `migrations-pending` (warn); tick finding `migration-pending` (reports only, never runs
-  steps, like `config-stale`; a repository that cannot be fetched or read is a `tick-error` finding with the reason,
-  and one whose notes cannot be read keeps its standing findings); `update` and `config sync` leave a line in `update.json` notices, so the orchestrator's
+  steps, like the standing findings; a repository that cannot be fetched or read is a `tick-error` finding with the reason,
+  and one whose notes cannot be read keeps its standing findings); `update` leaves a line in `update.json` notices, so the orchestrator's
   next prompt says "2 migration notes pending: ...".
 - Who applies them: the orchestrator spawns one main-folder task per repository (`<project>-migrate`), which runs
   `headwork migrate apply`, asks the user for each confirm and user step, and reports. Without headwork (a bare new
@@ -142,12 +142,11 @@ The validator refuses a note that puts a login, secret, `schtasks`, `launchctl`,
 | headwork guard rule | a worker's `done` with a merged PR whose body lacks `Migration:` | **later**: shadow first, after the line exists everywhere |
 | `AGENTS.md` | the rule in one place; `migrate_local.py` becomes a step of a note | **yes** |
 
-## 7. How this fits config sync
+## 7. How this fits the config
 
-`config sync` stays the automatic channel for headwork config: shared changes need no note. Notes cover what sync
-cannot: a machine-only key each machine must add to its own machine file (`~/.headwork/config.machine.toml`, or `machines/<m>/headwork.toml`), a first `adopt`, a new
-secret in `config.local.toml`. A note's step may be `headwork config sync`. `migrate list` runs after `config sync`
-and `update`, so one notice covers both.
+The config is one hand-written `~/.headwork/config.toml` (the layer sync was retired,
+`docs/decisions/2026-12-07-retire-config-sync.md`), so a note covers every key a machine must add or change. A note's
+step may be `headwork config check`. `migrate list` runs after `update`.
 
 ## 8. Per repository: what changes, and the follow-up tasks
 
@@ -197,9 +196,9 @@ headwork migrate check [<path>] [--json]
 ```
 
 A note is addressed as `<repo>/<id>`; a bare id works while only one repository has it. Repository keys: a project's name;
-`claude-config` for the `sources.toml` repository; the lower-case folder name of each `orchestrator_repos` entry. A
+the lower-case folder name of each `orchestrator_repos` entry. A
 folder already listed is skipped. When a key is already taken by another folder it gets a suffix, in this order of
-sources: `-config` for the config repository, `-notes` for an orchestrator repository, then `-2`, `-3`, so one key never
+sources: `-notes` for an orchestrator repository, then `-2`, `-3`, so one key never
 names two repositories (a project named `notes` and an orchestrator folder `Notes` give `notes` and `notes-notes`).
 
 `apply` fetches first and refuses to run when the note's repository failed to fetch or read (an applied note must come from
