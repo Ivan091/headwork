@@ -1077,6 +1077,46 @@ fn a_path_only_text_output_outside_brief_writable_is_refused() {
 }
 
 #[test]
+fn a_path_only_plan_in_the_home_ideas_folder_is_stored_without_brief_writable() {
+    let mut w = world();
+    let id = w.add("beta", "Plan it");
+    let dir = w.home.root().join("ideas");
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join(format!("{id}-plan-it.md"));
+    std::fs::write(&file, "the plan text").unwrap();
+    let (is_error, text) = w.tool(
+        "item_output_add",
+        &json!({ "id": id, "kind": "plan", "title": "P", "path": file.display().to_string().replace('\\', "/") }),
+    );
+    assert!(!is_error, "{text}");
+    let outputs = w.store.item_outputs(id).unwrap().current;
+    assert_eq!(outputs.len(), 1, "one output is stored");
+    assert_eq!(outputs[0].body, "the plan text");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_symlink_in_the_home_ideas_folder_is_refused() {
+    let mut w = world();
+    let id = w.add("beta", "Plan it");
+    let dir = w.home.root().join("ideas");
+    std::fs::create_dir_all(&dir).unwrap();
+    let target = w.dir.path().join("secret.md");
+    std::fs::write(&target, "secret").unwrap();
+    let link = dir.join(format!("{id}-link.md"));
+    std::os::unix::fs::symlink(&target, &link).unwrap();
+    let (is_error, text) = w.tool(
+        "item_output_add",
+        &json!({ "id": id, "kind": "plan", "title": "P", "path": link.display().to_string() }),
+    );
+    assert!(is_error, "{text}");
+    assert!(
+        w.store.item_outputs(id).unwrap().current.is_empty(),
+        "nothing was stored"
+    );
+}
+
+#[test]
 fn a_worker_with_several_items_names_one_or_stores_on_the_live_one() {
     let mut w = world();
     let live = w.spawn_plain(
