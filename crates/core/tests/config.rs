@@ -126,13 +126,8 @@ file = \"S:/x/backlog.md\"
         "hooks.root_writable"
     );
     assert_eq!(
-        config.backlog.file.as_deref(),
-        Some("S:/x/backlog.md"),
-        "todo.file"
-    );
-    assert_eq!(
         retired_paths(&text),
-        ["hooks.root_writable", "todo"],
+        ["hooks.root_writable", "todo", "backlog.file"],
         "every old key"
     );
     assert!(
@@ -150,8 +145,31 @@ file = \"S:/x/todo.md\"
 [backlog]
 file = \"S:/x/backlog.md\"
 ";
-    let config = Config::parse(text, "both").unwrap();
-    assert_eq!(config.backlog.file.as_deref(), Some("S:/x/backlog.md"));
+    Config::parse(text, "both").unwrap();
+    assert_eq!(retired_paths(text), ["todo", "backlog.file"]);
+}
+
+#[test]
+fn the_backlog_export_and_notes_repository_keys_load_as_retired() {
+    let text = "[machine]
+host = \"wmux\"
+[backlog]
+file = \"S:/x/backlog.md\"
+leave_pointer = true
+[hooks]
+orchestrator_repos = [\"S:/Code\"]
+";
+    let config = Config::parse(text, "retired").unwrap();
+    assert_eq!(config.backlog.stale_days, 14, "the rest of [backlog] stays");
+    assert_eq!(
+        retired_paths(text),
+        [
+            "backlog.file",
+            "backlog.leave_pointer",
+            "hooks.orchestrator_repos"
+        ],
+        "each key is named"
+    );
 }
 
 #[test]
@@ -206,6 +224,7 @@ fn every_retired_key_path_is_stripped_before_parsing_and_reported() {
     for entry in headwork_core::config::RETIRED_KEYS
         .iter()
         .chain(headwork_core::config::TUNING_KEYS)
+        .filter(|entry| entry.path != "todo")
     {
         let concrete = entry.path.replace('*', "me-sim");
         let (section, key) = concrete.rsplit_once('.').unwrap_or((entry.path, "file"));

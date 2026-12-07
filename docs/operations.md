@@ -381,7 +381,7 @@ event) and never fails the hook.
 
 `RETIRED_KEYS` in `crates/core/src/config.rs` lists every config key that is no longer read (`project.*.heavy_slots`,
 `project.*.heavy_gate`, the session caps `machine.max_workers`, `machine.max_children`, `machine.idle_overflow`,
-`project.*.max_workers`, `project.*.max_children` and `leads.max_parts`, `machine.notify_ntfy`, `reviews.unsettled_timeout_min`
+`project.*.max_workers`, `project.*.max_children` and `leads.max_parts`, `machine.notify_ntfy`, `backlog.file`, `backlog.leave_pointer`, `hooks.orchestrator_repos`, `reviews.unsettled_timeout_min`
 and `reviews.unsettled_fallback`) or has a new spelling (`hooks.root_writable`, the `[todo]` section), each with the date it
 was retired. `Config::parse` strips them from the merged table before
 checking it, so a config that still holds one keeps loading; a
@@ -421,8 +421,8 @@ symbolic links. Either one being a sandbox path makes a sandbox, and the home is
 a sandbox that resolves to a folder that is not one (`target/headwork-dev/evil -> ~/.headwork`) is refused for every
 command. Over a sandbox Claude Code's state file and the user's Claude folder are `<home>/.claude.json` and
 `<home>/claude`, and the config is confined (`Home::confine`): a project whose main checkout lies outside the home is
-refused, and the backlog file, the notes folder exports write to (`[hooks] brief_writable`), the gate slots and the store
-copies are `<home>/backlog.md`, `<home>/notes`, `<home>/gates` and `<home>/backups`, whatever the config says; no push
+refused, and the notes folder exports write to (`[hooks] brief_writable`), the gate slots and the store
+copies are `<home>/notes`, `<home>/gates` and `<home>/backups`, whatever the config says; no push
 outbox is read.
 
 **What runs there.** `main.rs` asks `sandboxed::outside` before any command runs, a match with no catch-all over every
@@ -489,4 +489,4 @@ store. Left out over a sandbox, because they read or act outside the store: work
 other git call in a project's checkout, so a review that needs git reports an error), the `gates` stage (`$HEADWORK_GATE_DIR`
 can point it at the machine's slots), the `usage` ingest of transcripts, the `config` and `migrations` stages (the synced
 repository and the migration repositories), `queue` and `night_resumes` (they start sessions). The stages that write files
-(`store_backup`, the backlog export, `push_outbox`, the notices) resolve inside the home through `Home::confine`.
+(`store_backup`, `push_outbox`, the notices) resolve inside the home through `Home::confine`.

@@ -260,7 +260,6 @@ pub fn tick(store: &mut Store, tick_env: &TickEnv<'_>) -> Result<TickReport> {
     run.stage("update", Run::update)?;
     run.stage("config", Run::retired_config_findings)?;
     run.stage("migrations", Run::migrations)?;
-    run.stage("backlog", Run::backlog)?;
     run.stage("epics", Run::epics)?;
     run.stage("night", Run::night)?;
     run.stage("store_backup", Run::store_backup)?;
@@ -422,25 +421,6 @@ impl<'b> Run<'_, 'b> {
             self.store.resolve_retired_findings(rule, actor)?;
         }
         Ok(())
-    }
-
-    /// Writes the backlog list to its file when the store changed since the last export (a safety net for changes made while
-    /// no export was possible). A failed export is the stage's error, so it becomes a `tick-error` finding and the later
-    /// stages still run. A file that exists and was never imported stays quiet here on purpose: setting `[backlog] file` is
-    /// followed by the import step of the migration note, `headwork backlog export` and every backlog command report it loudly,
-    /// and a tick finding would nag a machine that set the key on purpose before importing. An export that finds the lock
-    /// held by another one is quiet too: the next tick tries again.
-    fn backlog(&mut self) -> Result<()> {
-        let env = self.env();
-        let (home, config, actor) = (env.home, env.config, self.actor());
-        match super::backlog::export(self.store, home, config, None, actor)? {
-            super::backlog::Export::Failed { error } => bail!("{error}"),
-            super::backlog::Export::Unconfigured
-            | super::backlog::Export::Unchanged
-            | super::backlog::Export::Written { .. }
-            | super::backlog::Export::Busy
-            | super::backlog::Export::NotImported { .. } => Ok(()),
-        }
     }
 
     /// Keeps the standing finding `epic-runner-error` for each epic in progress whose runner step failed last, and
@@ -1066,9 +1046,6 @@ impl<'b> Run<'_, 'b> {
             }
             match self.store.retry_launch(id, actor, &failure) {
                 Ok(LaunchRetry::Requeued { relinked }) => {
-                    if !relinked.is_empty() {
-                        drop(super::backlog::export_after(self.store, self.env()));
-                    }
                     self.applied(
                         FindingId::LaunchRetry,
                         Some(id),

@@ -436,19 +436,24 @@ fn show_tells_how_a_settled_note_was_settled() {
 }
 
 #[test]
-fn repository_keys_never_name_two_checkouts() {
+fn two_projects_on_one_checkout_are_one_source() {
     use headwork::home::Home;
     use headwork::ops::migrate::sources;
     let dir = tempfile::tempdir().unwrap();
     let home = Home::at(Some(dir.path().join("home"))).unwrap();
+    let main = format!("{}/p/notes", forward(dir.path()));
+    let project = |name: &str| {
+        format!(
+            "[project.{name}]\nmain = \"{main}\"\nworktree_new = \"builtin\"\nworktree_remove = \"builtin\"\n"
+        ) + &format!(
+            "worktree_path = \"{{main}}-{{slug}}\"\ndeliver = \"pr\"\nmerge = \"deliver\"\nallowed_repos = [\"acme/{name}\"]\n"
+        )
+    };
     let config = headwork_core::Config::parse_tuned(
         &format!(
-            "[machine]\nhost = \"wmux\"\n\n[hooks]\norchestrator_repos = [\"{0}/a/Notes\", \"{0}/b/notes\", \"{0}/c/demo\"]\n\n\
-             [project.notes]\nmain = \"{0}/p/notes\"\nworktree_new = \"builtin\"\nworktree_remove = \"builtin\"\n\
-             worktree_path = \"{{main}}-{{slug}}\"\ndeliver = \"pr\"\nmerge = \"deliver\"\nallowed_repos = [\"acme/notes\"]\n\n\
-             [project.demo]\nmain = \"{0}/p/demo\"\nworktree_new = \"builtin\"\nworktree_remove = \"builtin\"\n\
-             worktree_path = \"{{main}}-{{slug}}\"\ndeliver = \"pr\"\nmerge = \"deliver\"\nallowed_repos = [\"acme/demo\"]\n",
-            forward(dir.path())
+            "[machine]\nhost = \"wmux\"\n\n{}\n{}",
+            project("notes"),
+            project("demo")
         ),
         "test",
     )
@@ -457,15 +462,5 @@ fn repository_keys_never_name_two_checkouts() {
         .into_iter()
         .map(|source| source.repo)
         .collect();
-    assert_eq!(
-        keys,
-        [
-            "demo",
-            "notes",
-            "notes-notes",
-            "notes-notes-2",
-            "demo-notes"
-        ],
-        "{keys:?}"
-    );
+    assert_eq!(keys, ["demo"], "{keys:?}");
 }

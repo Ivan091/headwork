@@ -478,7 +478,7 @@ fn file_backlog_item(store: &mut Store, env: &Env<'_>, plan: &Plan) -> Result<i6
         Err(error) => return Err(error),
     };
     let id = item.id;
-    backlog::changed(store, env, &[item]);
+    backlog::changed(&[item]);
     Ok(id)
 }
 

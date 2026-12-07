@@ -153,9 +153,9 @@ fn the_list_shows_open_items_by_default_and_filters_by_project_owner_and_status(
 }
 
 #[test]
-fn an_added_item_goes_last_with_its_fields_and_says_what_the_export_did() {
+fn an_added_item_goes_last_with_its_fields() {
     let mut w = world();
-    let change = w.ok(
+    w.ok(
         "backlog_add",
         &json!({
             "project": "alpha",
@@ -166,7 +166,6 @@ fn an_added_item_goes_last_with_its_fields_and_says_what_the_export_did() {
             "notes": ["- a note"],
         }),
     );
-    assert_eq!(change["export"]["export"], "unconfigured");
     let item = w
         .store
         .backlog_items(&BacklogFilter::default())

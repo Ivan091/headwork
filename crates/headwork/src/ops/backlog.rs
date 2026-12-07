@@ -37,15 +37,6 @@ use crate::home::Home;
 /// The event an export logs when it replaced a file edited by hand since the last export; it names the copy.
 pub const EVENT_EXPORT_OVERWROTE: &str = "backlog-export-overwrote";
 
-/// The event an export logs when it wrote a file used for the first time while another file was used before.
-///
-/// It names both and whether the old one got the pointer line. Before stored statuses (2026-11-27) it was `backlog-moved`,
-/// which now names an item's move.
-pub const EVENT_BACKLOG_FILE_MOVED: &str = "backlog-file-moved";
-
-/// The event a close logs when the export that followed it failed; the close itself stands.
-pub const EVENT_EXPORT_FAILED: &str = "backlog-export-failed";
-
 /// The folder in the home folder that holds the copies of overwritten files. The folder `todo-backups` of earlier builds is
 /// left where it is: never listed, pruned, moved or deleted.
 pub const BACKLOG_BACKUP_DIR: &str = "backlog-backups";
@@ -57,7 +48,7 @@ pub const BACKLOG_BACKUPS_KEPT: usize = 10;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "export", rename_all = "snake_case")]
 pub enum Export {
-    /// No file is set: neither `[backlog] file` nor `--file`.
+    /// No file is given: `--file` is required.
     Unconfigured,
     /// The content equals the last export; nothing was written.
     Unchanged,
@@ -67,8 +58,6 @@ pub enum Export {
         path: String,
         /// The copy of the file as it was, when someone had edited it since the last export.
         backup: Option<String>,
-        /// The file used before, when this export was the first to this file.
-        moved: Option<Moved>,
     },
     /// The file exists and was never imported, so nothing was written.
     NotImported {
@@ -89,24 +78,15 @@ impl Export {
     #[must_use]
     pub fn summary(&self) -> String {
         match self {
-            Self::Unconfigured => {
-                "no backlog file is set ([backlog] file), nothing exported".to_owned()
-            }
+            Self::Unconfigured => "no backlog file is given (--file), nothing exported".to_owned(),
             Self::Unchanged => "the backlog file is up to date".to_owned(),
-            Self::Written {
-                path,
-                backup,
-                moved,
-            } => {
+            Self::Written { path, backup } => {
                 let mut line = format!("exported to {path}");
                 if let Some(backup) = backup {
                     line.push_str(
                         "; the file differed from the last export (edited by hand, or never exported), a copy is in ",
                     );
                     line.push_str(backup);
-                }
-                if let Some(moved) = moved {
-                    line.push_str(&moved.summary());
                 }
                 line
             }
@@ -117,30 +97,6 @@ impl Export {
             }
             Self::Busy => "another export is running; nothing exported".to_owned(),
             Self::Failed { error } => format!("export failed: {error}"),
-        }
-    }
-}
-
-/// The file an export moved away from: the one used before, left in place.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct Moved {
-    /// The file used before.
-    pub from: String,
-    /// Whether it now holds the pointer line (`[backlog] leave_pointer`).
-    pub pointer: bool,
-    /// The copy of its text taken before the pointer replaced it.
-    pub backup: Option<String>,
-}
-
-impl Moved {
-    fn summary(&self) -> String {
-        match (&self.backup, self.pointer) {
-            (Some(backup), true) => format!(
-                "; moved from {}, which now points here (its text is in {backup})",
-                self.from
-            ),
-            (None, true) => format!("; moved from {}, which now points here", self.from),
-            (_, false) => format!("; moved from {}, left as it was", self.from),
         }
     }
 }
@@ -218,13 +174,11 @@ pub struct AddRequest {
     pub shape: ItemShape,
 }
 
-/// Items a change touched and what the export after it did.
+/// Items a change touched.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Change {
     /// The items, one line each.
     pub items: Vec<String>,
-    /// The export that followed.
-    pub export: Export,
     /// The task a start spawned from the item's stored plan.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub spawned: Option<Started>,
@@ -241,7 +195,7 @@ pub struct Change {
 }
 
 impl Change {
-    /// The change as text: the item lines, what a start spawned, then the export outcome.
+    /// The change as text: the item lines, what a start spawned, then what the queue pump started.
     #[must_use]
     pub fn text(&self) -> String {
         let mut out = String::new();
@@ -267,8 +221,6 @@ impl Change {
             out.push_str(text);
             out.push('\n');
         }
-        out.push_str(&self.export.summary());
-        out.push('\n');
         out
     }
 }
@@ -372,15 +324,13 @@ fn absolute(path: &Path) -> PathBuf {
     }
 }
 
-/// The file the backlog list is exported to and imported from: `file` when given, else `[backlog] file`.
+/// The file the backlog list is exported to and imported from: `file` when given.
 ///
 /// The path is made absolute, and resolved when it exists, so that every way of naming one file is the same record in the
 /// store.
 #[must_use]
-pub fn target(home: &Home, config: &Config, file: Option<&Path>) -> Option<PathBuf> {
-    file.map(Path::to_path_buf)
-        .or_else(|| config.backlog.file.as_deref().map(|path| home.expand(path)))
-        .map(|path| absolute(&path))
+pub fn target(file: Option<&Path>) -> Option<PathBuf> {
+    file.map(absolute)
 }
 
 fn backup_copies(dir: &Path) -> Result<Vec<PathBuf>> {
@@ -503,27 +453,20 @@ fn take_export_lock(home: &Home, wait: Duration, stale: Duration) -> Result<Opti
 /// # Errors
 ///
 /// Fails when the store, the file or the copy fails.
-pub fn export(
-    store: &mut Store,
-    home: &Home,
-    config: &Config,
-    file: Option<&Path>,
-    actor: Actor,
-) -> Result<Export> {
+pub fn export(store: &mut Store, home: &Home, file: Option<&Path>, actor: Actor) -> Result<Export> {
     let wait = EXPORT_LOCK_WAIT;
     let stale = EXPORT_LOCK_STALE;
-    export_locked(store, home, config, file, actor, (wait, stale))
+    export_locked(store, home, file, actor, (wait, stale))
 }
 
 fn export_locked(
     store: &mut Store,
     home: &Home,
-    config: &Config,
     file: Option<&Path>,
     actor: Actor,
     (wait, stale): (Duration, Duration),
 ) -> Result<Export> {
-    let Some(path) = target(home, config, file) else {
+    let Some(path) = target(file) else {
         return Ok(Export::Unconfigured);
     };
     let Some(_lock) = take_export_lock(home, wait, stale)? else {
@@ -533,12 +476,6 @@ fn export_locked(
     let text = backlog::render(&store.backlog_items(&BacklogFilter::default())?);
     let new_hash = hash(&text);
     let record = store.backlog_file(&key)?;
-    let configured = file.is_none();
-    let source = if configured {
-        move_source(store, &key)?
-    } else {
-        None
-    };
     let file_exists = path.exists();
     let on_disk_hash = if file_exists {
         let bytes = std::fs::read(&path).with_context(|| format!("reading {}", path.display()))?;
@@ -558,24 +495,9 @@ fn export_locked(
         new_hash: &new_hash,
     };
     match backlog::plan_export(&facts) {
-        ExportPlan::Unchanged => {
-            let Some(from) = source else {
-                return Ok(Export::Unchanged);
-            };
-            let moved = point_away(home, config, from, &key)?;
-            store.record_backlog_export(&key, &new_hash, configured, actor)?;
-            finish_move(store, &moved, &key, actor)?;
-            Ok(Export::Written {
-                path: key,
-                backup: None,
-                moved: Some(moved),
-            })
-        }
+        ExportPlan::Unchanged => Ok(Export::Unchanged),
         ExportPlan::NotImported => Ok(Export::NotImported { path: key }),
         ExportPlan::Write { back_up } => {
-            let moved = source
-                .map(|from| point_away(home, config, from, &key))
-                .transpose()?;
             if let Some(parent) = path
                 .parent()
                 .filter(|parent| !parent.as_os_str().is_empty())
@@ -601,99 +523,16 @@ fn export_locked(
                 None
             };
             staged.commit()?;
-            store.record_backlog_export(&key, &new_hash, configured, actor)?;
-            if let Some(moved) = &moved {
-                finish_move(store, moved, &key, actor)?;
-            }
-            Ok(Export::Written {
-                path: key,
-                backup,
-                moved,
-            })
+            store.record_backlog_export(&key, &new_hash, false, actor)?;
+            Ok(Export::Written { path: key, backup })
         }
     }
 }
 
-/// The file an export of the configured file to `key` moves away from ([`backlog::move_source`]).
-fn move_source(store: &Store, key: &str) -> Result<Option<String>> {
-    let files = store.backlog_files()?;
-    let configured: Vec<(&str, &str)> = files
-        .iter()
-        .filter_map(|file| Some((file.path.as_str(), file.configured_at.as_deref()?)))
-        .collect();
-    Ok(backlog::move_source(key, &configured).map(str::to_owned))
-}
-
-/// The first half of a move to `key`, done before the new file is written or recorded: the file used before is left in
-/// place, and given the pointer line when `[backlog] leave_pointer` is on and it exists, after a copy of its text goes to
-/// the backup folder. A file that already holds the pointer is left as it is, so a move that failed later is retried
-/// without a second copy.
-fn point_away(home: &Home, config: &Config, from: String, key: &str) -> Result<Moved> {
-    let old_path = PathBuf::from(&from);
-    let mut moved = Moved {
-        from,
-        pointer: false,
-        backup: None,
-    };
-    if config.backlog.leave_pointer && old_path.is_file() {
-        let line = backlog::pointer_line(key);
-        let bytes =
-            std::fs::read(&old_path).with_context(|| format!("reading {}", old_path.display()))?;
-        let text = String::from_utf8_lossy(&bytes);
-        if text != line {
-            let staged = stage_file(&old_path, &line)?;
-            let aside = copy_aside(home, &old_path, &hash(&text))?;
-            staged.commit()?;
-            moved.backup = Some(slashed(&aside.copy));
-        }
-        moved.pointer = true;
-    }
-    Ok(moved)
-}
-
-/// The second half of a move, once the new file is recorded: the pointer's hash becomes the old file's last export, so
-/// pointing `[backlog] file` back at it overwrites the pointer without a copy, and `backlog-file-moved` is logged.
-fn finish_move(store: &Store, moved: &Moved, key: &str, actor: Actor) -> Result<()> {
-    if moved.pointer {
-        store.record_backlog_pointer(&moved.from, &hash(&backlog::pointer_line(key)))?;
-    }
-    store.append_event(
-        actor,
-        None,
-        None,
-        EVENT_BACKLOG_FILE_MOVED,
-        &serde_json::json!({ "from": moved.from, "to": key, "pointer": moved.pointer, "backup": moved.backup }),
-    )?;
-    Ok(())
-}
-
-/// The export that follows a change: a failure comes back as [`Export::Failed`], never as an error, because the change
-/// it follows is already stored.
-pub fn export_after(store: &mut Store, env: &Env<'_>) -> Export {
-    export(store, env.home, env.config, None, env.actor).unwrap_or_else(|error| Export::Failed {
-        error: format!("{error:#}"),
-    })
-}
-
-/// Called after every close: exports (a no-op when nothing changed, so a close that finished no item writes nothing). A
-/// failed export logs `backlog-export-failed` with the error and never fails the close.
-pub fn after_close(store: &mut Store, env: &Env<'_>) {
-    if let Export::Failed { error } = export_after(store, env) {
-        drop(store.append_event(
-            env.actor,
-            None,
-            None,
-            EVENT_EXPORT_FAILED,
-            &serde_json::json!({ "error": error }),
-        ));
-    }
-}
-
-/// The change of `items`, with the export that follows it.
-pub(super) fn changed(store: &mut Store, env: &Env<'_>, items: &[BacklogItem]) -> Change {
+/// The change of `items`.
+pub(super) fn changed(items: &[BacklogItem]) -> Change {
     Change {
         items: items.iter().map(BacklogItem::line).collect(),
-        export: export_after(store, env),
         spawned: None,
         spawn_failed: None,
         queue: Vec::new(),
@@ -706,20 +545,15 @@ pub(super) fn changed(store: &mut Store, env: &Env<'_>, items: &[BacklogItem]) -
 ///
 /// # Errors
 ///
-/// Fails when no file is given or set, it cannot be read or is not valid UTF-8, or the store fails.
+/// Fails when no file is given, it cannot be read or is not valid UTF-8, or the store fails.
 pub fn import(
     store: &mut Store,
-    home: &Home,
-    config: &Config,
     file: Option<&Path>,
     dry_run: bool,
     actor: Actor,
 ) -> Result<ImportReport> {
-    let Some(path) = target(home, config, file) else {
-        return Err(Refusal::bad_input(
-            "no backlog file: set [backlog] file in the config or pass --file",
-        )
-        .into());
+    let Some(path) = target(file) else {
+        return Err(Refusal::bad_input("no backlog file: pass --file").into());
     };
     let bytes = std::fs::read(&path).with_context(|| format!("reading {}", path.display()))?;
     let text = String::from_utf8(bytes)
@@ -764,7 +598,7 @@ pub fn add_for(
     task: Option<TaskId>,
 ) -> Result<Change> {
     let item = add_item_for(store, env, request, mover, task)?;
-    Ok(changed(store, env, &[item]))
+    Ok(changed(&[item]))
 }
 
 /// [`add_for`] without the export: the item it added.
@@ -828,7 +662,7 @@ pub fn depend(store: &mut Store, env: &Env<'_>, id: i64, deps: &[i64]) -> Result
         );
     }
     let item = store.add_backlog_dependencies(id, deps, env.actor, None)?;
-    Ok(changed(store, env, &[item]))
+    Ok(changed(&[item]))
 }
 
 /// Removes the dependency of `id` on `dep` and exports; the item's dependency block is settled again: unblocked when nothing
@@ -844,7 +678,7 @@ pub fn undepend(store: &mut Store, env: &Env<'_>, id: i64, dep: i64) -> Result<C
         );
     }
     let item = store.remove_backlog_dependency(id, dep, env.actor, None)?;
-    Ok(changed(store, env, &[item]))
+    Ok(changed(&[item]))
 }
 
 /// Relates two items as `relation` says and exports: a note line on each, none added twice.
@@ -863,7 +697,7 @@ pub fn relate(
         return Err(Refusal::guard("a worker does not relate items: ask the orchestrator").into());
     }
     let items = store.relate_backlog_items(id, other, relation, env.actor)?;
-    Ok(changed(store, env, &<[BacklogItem; 2]>::from(items)))
+    Ok(changed(&<[BacklogItem; 2]>::from(items)))
 }
 
 /// Who moves an item for the guard, from who acts.
@@ -910,7 +744,7 @@ pub fn move_item(
             .with_reason(reason.map(str::trim).filter(|reason| !reason.is_empty()))
     };
     let item = store.move_backlog_item(id, &request)?;
-    Ok(changed(store, env, &[item]))
+    Ok(changed(&[item]))
 }
 
 /// Drops the live task of an item about to be cancelled, through the checked drop and close, so the cancel that follows
@@ -1033,7 +867,7 @@ fn spawn_item(
 ) -> Result<Change> {
     let started = spawn_planned(store, env, git, item)?;
     let item = store.backlog_item(item.id)?;
-    let mut change = changed(store, env, &[item]);
+    let mut change = changed(&[item]);
     change.spawned = Some(started);
     Ok(change)
 }
@@ -1401,7 +1235,7 @@ pub fn block_by_text(
     let request = BacklogMove::new(target, BacklogActor::Headwork, env.actor, has_project)
         .with_via(MoveVia::Refine);
     let item = store.move_backlog_item(id, &request)?;
-    Ok(changed(store, env, &[item]))
+    Ok(changed(&[item]))
 }
 
 /// Takes a blocked item back to the status it had before its block.
@@ -1467,7 +1301,6 @@ pub(crate) fn start_analyzed(
         Ok(started) => {
             change.items = started.items;
             change.spawned = started.spawned;
-            change.export = started.export;
         }
         Err(error) => change.spawn_failed = Some(format!("{error:#}")),
     }
@@ -1537,7 +1370,7 @@ pub fn edit_for(
         .into());
     }
     let item = store.edit_backlog_item_for(id, &edit, env.actor, task)?;
-    Ok(changed(store, env, &[item]))
+    Ok(changed(&[item]))
 }
 
 /// What spawning a task for a backlog item did.
@@ -1643,7 +1476,7 @@ pub fn spawn_linked(
     let mut unlinked = None;
     match item {
         Some(id) => match store.move_backlog_item(id, &link(Some(TaskId(task.id.0)))) {
-            Ok(_) => drop(export_after(store, env)),
+            Ok(_) => {}
             Err(error) => {
                 unlinked = Some(format!(
                     "task {} runs without a link to backlog item {id}: {error}",
@@ -1652,7 +1485,7 @@ pub fn spawn_linked(
             }
         },
         None => match auto_item(store, env, request, &task) {
-            Ok(_) => drop(export_after(store, env)),
+            Ok(_) => {}
             Err(error) => {
                 unlinked = Some(format!(
                     "task {} runs without a backlog item of its own: {error:#}",
@@ -1745,9 +1578,7 @@ fn release_claim(store: &mut Store, env: &Env<'_>, id: i64, error: &anyhow::Erro
         env.actor,
         true,
     );
-    if store.move_backlog_item(id, &block).is_ok() {
-        drop(export_after(store, env));
-    }
+    drop(store.move_backlog_item(id, &block));
 }
 
 /// The stage cap a start by hand of `item` as a task of `kind` is checked against: its epic project's `max_parallel_for`,

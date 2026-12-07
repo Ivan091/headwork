@@ -895,7 +895,6 @@ pub fn scope_for(
             }
             scope.scripts.sort();
             scope.scripts.dedup();
-            (scope.orchestrator_repos, scope.orchestrator_repo_excludes) = notes_repos(env);
         }
         Role::Worker => {
             if let Some(task) = task {
@@ -1111,34 +1110,6 @@ fn extra_writable_of(
         grants.extend(brief_grants(&brief, &roots, places));
     }
     grants
-}
-
-/// The notes repositories the orchestrator may commit in, and the project folders inside them it may not.
-fn notes_repos(env: &HookEnv<'_>) -> (Vec<GuardPath>, Vec<GuardPath>) {
-    let repos: Vec<GuardPath> = env
-        .config
-        .hooks
-        .orchestrator_repos
-        .iter()
-        .map(|dir| GuardPath::new(&slashed(&env.home.expand(dir))))
-        .collect();
-    let excludes = env
-        .config
-        .projects
-        .values()
-        .map(|project| project_folder(&env.home.expand(&project.main), &repos))
-        .collect();
-    (repos, excludes)
-}
-
-/// The folder that holds a project's checkouts inside a notes repository: the folder above its main checkout, where
-/// task worktrees sit beside it, unless that is a notes repository itself; then the main checkout alone.
-fn project_folder(main: &Path, repos: &[GuardPath]) -> GuardPath {
-    let checkout = GuardPath::new(&slashed(main));
-    main.parent()
-        .map(|parent| GuardPath::new(&slashed(parent)))
-        .filter(|parent| !repos.iter().any(|repo| repo == parent))
-        .unwrap_or(checkout)
 }
 
 fn first_word(command: &str) -> Option<String> {

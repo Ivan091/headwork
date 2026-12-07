@@ -100,7 +100,7 @@ user first, with an optional `backup` that runs before it) or `user` (the user d
   local checkout. `headwork migrate` runs `git fetch` (SSH, batch mode, as `clean` does) in the local clone and reads
   `origin/<default>:migrations/` with `git show`, so a machine sees a new note before it pulls and whatever its
   checkout is on. Repositories: every configured project (claude-config is one),
-  `orchestrator_repos` (code-home). headwork's own notes come from `Ivan091/headwork` the same way. A note's `since` is documentation only:
+  headwork's own notes come from `Ivan091/headwork` the same way. A note's `since` is documentation only:
   headwork never compares it with the installed release, so a note can be pending before `update` installs the change
   it needs; the note's `check` decides, and only `apply` runs it.
 - A note whose commit is not in the local `HEAD` yet gets an implicit first agent step: `git pull --ff-only` in that
@@ -195,10 +195,8 @@ headwork migrate mark <note> applied|skipped --reason "..."
 headwork migrate check [<path>] [--json]
 ```
 
-A note is addressed as `<repo>/<id>`; a bare id works while only one repository has it. Repository keys: a project's name;
-the lower-case folder name of each `orchestrator_repos` entry. A
-folder already listed is skipped. When a key is already taken by another folder it gets a suffix, in this order of
-sources: `-notes` for an orchestrator repository, then `-2`, `-3`, so one key never
+A note is addressed as `<repo>/<id>`; a bare id works while only one repository has it. Repository keys: a project's name. A
+folder already listed is skipped. When a key is already taken by another folder it gets a suffix `-2`, `-3`, so one key never
 names two repositories (a project named `notes` and an orchestrator folder `Notes` give `notes` and `notes-notes`).
 
 `apply` fetches first and refuses to run when the note's repository failed to fetch or read (an applied note must come from

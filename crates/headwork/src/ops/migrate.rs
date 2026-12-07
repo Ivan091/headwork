@@ -1,7 +1,6 @@
 //! Migration notes across the machine's repositories (`docs/migrations.md`).
 //!
-//! The sources are every configured project's main checkout, and the
-//! `[hooks] orchestrator_repos` notes repositories. Each source's notes are read from its remote default branch, never
+//! The sources are every configured project's main checkout. Each source's notes are read from its remote default branch, never
 //! the working tree. What the machine did with each note is kept in the store.
 
 use std::collections::BTreeSet;
@@ -35,10 +34,8 @@ pub struct Source {
 
 /// Every repository this machine reads notes from, without repeats.
 ///
-/// Keys: a project's name; the lower-case folder name for each
-/// `orchestrator_repos` entry. A folder already listed is skipped. A key another repository took gets a suffix: `-notes`
-/// for an orchestrator repository, then `-2`, `-3`, so a key never names two
-/// repositories.
+/// Keys: a project's name. A folder already listed is skipped. A key another repository took gets a suffix `-2`, `-3`, so a
+/// key never names two repositories.
 #[must_use]
 pub fn sources(home: &Home, config: &Config) -> Vec<Source> {
     let mut found: Vec<Source> = Vec::new();
@@ -63,14 +60,6 @@ pub fn sources(home: &Home, config: &Config) -> Vec<Source> {
     };
     for (name, project) in &config.projects {
         add(name.to_string(), "", home.expand(&project.main));
-    }
-    for dir in &config.hooks.orchestrator_repos {
-        let dir = home.expand(dir);
-        let repo = dir.file_name().map_or_else(
-            || "notes".to_owned(),
-            |n| n.to_string_lossy().to_lowercase(),
-        );
-        add(repo, "-notes", dir);
     }
     found
 }

@@ -295,7 +295,7 @@ impl Home {
         Ok((self.confine(config)?, droppable))
     }
 
-    /// The config of a sandbox home with every folder it writes to moved inside the home: the backlog file, the notes
+    /// The config of a sandbox home with every folder it writes to moved inside the home: the notes
     /// folder exports write to, the gate slots and the store copies; no push outbox is read. A project whose main
     /// checkout lies outside the home is refused. Any other home's config is left as it is.
     fn confine(&self, mut config: Config) -> Result<Config> {
@@ -314,7 +314,6 @@ impl Home {
             }
         }
         let inside = |name: &str| crate::ops::slashed(&self.root.join(name));
-        config.backlog.file = Some(inside("backlog.md"));
         config.hooks.brief_writable = vec![inside("notes")];
         config.gates.dir = Some(inside("gates"));
         config.machine.backup_dir = Some(inside("backups"));

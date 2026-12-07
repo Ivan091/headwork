@@ -578,7 +578,7 @@ pub fn add(
     let waiting = store
         .open_integration_child(explorer.epic)?
         .is_some_and(|integration| integration.deps.contains(&item.id));
-    let mut change = changed(store, env, &[item]);
+    let mut change = changed(&[item]);
     if waiting {
         change.integration = Some(
             "the epic's integration child now waits on this child too: it merges the epic once every child is done".to_owned(),
@@ -654,7 +654,7 @@ pub fn depend(
     explorer.child(store, id)?;
     explorer.not_on_itself(on)?;
     let item = store.add_backlog_dependencies(id, on, env.actor, Some(explorer.task.id))?;
-    Ok(changed(store, env, &[item]))
+    Ok(changed(&[item]))
 }
 
 /// Removes a child's dependency on `on`, and exports.
@@ -672,7 +672,7 @@ pub fn undepend(
     explorer.in_progress(store)?;
     explorer.child(store, id)?;
     let item = store.remove_backlog_dependency(id, on, env.actor, Some(explorer.task.id))?;
-    Ok(changed(store, env, &[item]))
+    Ok(changed(&[item]))
 }
 
 /// Cancels a child of the explorer's epic in the backlog or blocked, through the status guard; it never drops a task.
@@ -691,7 +691,7 @@ pub fn cancel(
     explorer.child(store, id)?;
     let reason = reason.map(str::trim).filter(|reason| !reason.is_empty());
     let item = store.move_backlog_item(id, &explorer.moving(env, Target::Cancelled, reason))?;
-    Ok(changed(store, env, &[item]))
+    Ok(changed(&[item]))
 }
 
 /// Finishes the explorer's epic: in progress to done, its link ended; refused while a child is open, naming them.
@@ -724,7 +724,7 @@ pub fn finish(
                 OWN_CHILD_NOTE,
                 env.actor,
             )?;
-            let mut change = changed(store, env, std::slice::from_ref(&integration));
+            let mut change = changed(std::slice::from_ref(&integration));
             change.integration = Some(format!(
                 "epic #{} already merges into its default branch through child #{} ({}): your own child is finished",
                 explorer.epic,
@@ -755,7 +755,7 @@ pub fn finish(
         &explorer.moving(env, Target::Done, note),
         OWN_CHILD_NOTE,
     )?;
-    Ok(changed(store, env, &[item]))
+    Ok(changed(&[item]))
 }
 
 /// What an epic's integration child is made of: its draft, its plan and the default branch it merges into.
@@ -868,7 +868,7 @@ fn add_integration_child(
         OWN_CHILD_NOTE,
         env.actor,
     )?;
-    let mut change = changed(store, env, std::slice::from_ref(&child));
+    let mut change = changed(std::slice::from_ref(&child));
     change.integration = Some(format!(
         "epic #{} merges into {} through child #{}: it starts once every other child is done",
         epic.id, spec.default, child.id
@@ -900,7 +900,7 @@ pub fn integrate_now(store: &mut Store, env: &Env<'_>, epic_id: i64) -> Result<C
         store.integrate_epic_now(epic_id, (&spec.draft, spec.plan), &follow_up, env.actor)?;
     let mut items = vec![done.integration.clone()];
     items.extend(done.follow_up.clone());
-    let mut change = changed(store, env, &items);
+    let mut change = changed(&items);
     let child = done.integration.id;
     let kept = if done.reused {
         " (its own, not started)"
