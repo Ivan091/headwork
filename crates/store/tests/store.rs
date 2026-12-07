@@ -3059,41 +3059,6 @@ fn a_started_wait_is_live_until_it_ends() {
 }
 
 #[test]
-fn last_event_data_is_the_newest_events_details() {
-    let store = Store::open_in_memory().unwrap();
-    assert_eq!(
-        store.last_event_data("probe").unwrap(),
-        None,
-        "no event of the kind yet"
-    );
-    for n in 1..=2 {
-        store
-            .append_event(
-                Actor::Tick,
-                None,
-                None,
-                "probe",
-                &serde_json::json!({ "n": n }),
-            )
-            .unwrap();
-    }
-    store
-        .append_event(
-            Actor::Tick,
-            None,
-            None,
-            "other",
-            &serde_json::json!({ "n": 3 }),
-        )
-        .unwrap();
-    assert_eq!(
-        store.last_event_data("probe").unwrap(),
-        Some(serde_json::json!({ "n": 2 })),
-        "the newest event of the kind"
-    );
-}
-
-#[test]
 fn a_park_begins_only_from_normal() {
     let (mut store, _) = store();
     let first = store.begin_park(300, Actor::User).unwrap();

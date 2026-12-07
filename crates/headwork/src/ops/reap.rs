@@ -45,8 +45,6 @@ pub struct Reaped {
     pub pid: u32,
     /// Its program.
     pub image: String,
-    /// When it started, so a pid another program took later is told apart.
-    pub started: u64,
     /// Why it was chosen.
     pub why: Reason,
     /// What became of it.
@@ -64,9 +62,6 @@ pub struct ReapReport {
     pub spared: Vec<Verdict<Spare>>,
     /// Git Bash's process list was read; without it no shell was judged orphaned.
     pub shells_judged: bool,
-    /// The `(pid, started)` of the held processes the plan still chose, left alone this run.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub held: Vec<(u32, u64)>,
 }
 
 impl ReapReport {
@@ -112,70 +107,13 @@ pub fn reap_snapshot(
         shells_known,
         parents_kept: cfg!(windows),
     });
-    let (withheld, chosen): (Vec<_>, Vec<_>) = decided
-        .end
-        .into_iter()
-        .partition(|verdict| hold.contains(&(verdict.pid, verdict.started)));
-    let ended = end(store, env, None, chosen, options.dry_run)?;
+    let ended = end(store, env, None, decided.end, options.dry_run)?;
     Ok(ReapReport {
         dry_run: options.dry_run,
         ended,
         spared: decided.spare,
         shells_judged: shells_known,
-        held: withheld
-            .into_iter()
-            .map(|verdict| (verdict.pid, verdict.started))
-            .collect(),
     })
-}
-
-/// Runs the tick's `reap`: [`SystemReaper`] in production, [`NoReaper`] over a sandbox home and in tests, so a test never
-/// ends a process of the machine it runs on.
-pub trait Reaper: std::fmt::Debug {
-    /// Ends what the reap's rules prove safe to end, except the processes in `hold` (`(pid, started)`).
-    ///
-    /// # Errors
-    ///
-    /// Fails when the store fails.
-    fn reap(&self, store: &mut Store, env: &Env<'_>, hold: &[(u32, u64)]) -> Result<ReapReport>;
-}
-
-/// The real reap over the system's process table.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct SystemReaper;
-
-impl Reaper for SystemReaper {
-    fn reap(&self, store: &mut Store, env: &Env<'_>, hold: &[(u32, u64)]) -> Result<ReapReport> {
-        reap_holding(store, env, ReapOptions::default(), hold)
-    }
-}
-
-/// A reap that reads no process and ends none, answering an empty report; it counts its calls.
-#[derive(Debug, Default)]
-pub struct NoReaper {
-    calls: std::sync::atomic::AtomicU32,
-}
-
-impl NoReaper {
-    /// How many times the tick asked it to reap.
-    #[must_use]
-    pub fn calls(&self) -> u32 {
-        self.calls.load(std::sync::atomic::Ordering::Relaxed)
-    }
-}
-
-impl Reaper for NoReaper {
-    fn reap(&self, _store: &mut Store, _env: &Env<'_>, _hold: &[(u32, u64)]) -> Result<ReapReport> {
-        self.calls
-            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        Ok(ReapReport {
-            dry_run: false,
-            ended: Vec::new(),
-            spared: Vec::new(),
-            shells_judged: false,
-            held: Vec::new(),
-        })
-    }
 }
 
 /// Ends what the sessions of a closing task left running once its tree is gone, without waiting for them to settle.
@@ -320,7 +258,6 @@ fn end(
         ended.push(Reaped {
             pid: verdict.pid,
             image: verdict.image,
-            started: verdict.started,
             why: verdict.why,
             outcome,
         });

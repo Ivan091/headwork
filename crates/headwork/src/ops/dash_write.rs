@@ -494,19 +494,20 @@ impl ItemVerb {
     pub const fn ordinal(self) -> usize {
         match self {
             Self::Start => 0,
-            Self::Later => 1,
-            Self::Retry => 2,
-            Self::Unblock => 3,
-            Self::Reopen => 4,
-            Self::Groom => 5,
-            Self::DropCancelledDeps => 6,
-            Self::Read => 7,
-            Self::Unread => 8,
+            Self::StartNow => 1,
+            Self::Later => 2,
+            Self::Retry => 3,
+            Self::Unblock => 4,
+            Self::Reopen => 5,
+            Self::Groom => 6,
+            Self::DropCancelledDeps => 7,
+            Self::Read => 8,
+            Self::Unread => 9,
         }
     }
 
     /// How many verbs there are: one more than the largest [`Self::ordinal`].
-    pub const COUNT: usize = 9;
+    pub const COUNT: usize = 10;
 
     fn of(word: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|verb| verb.word() == word)
@@ -583,23 +584,37 @@ impl WritePath {
             Self::Add => 0,
             Self::Analyze => 1,
             Self::Cancel => 2,
-            Self::CancelTask { .. } => 3,
-            Self::Reanalyze { .. } => 4,
-            Self::ReopenFinding { .. } => 5,
-            Self::RereadOutput { .. } => 6,
-            Self::Item { .. } => 7,
-            Self::Action(_) => 8,
+            Self::Groom => 3,
+            Self::Night => 4,
+            Self::Order => 5,
+            Self::Edit { .. } => 6,
+            Self::Depend { .. } => 7,
+            Self::Undepend { .. } => 8,
+            Self::Block { .. } => 9,
+            Self::CancelTask { .. } => 10,
+            Self::Reanalyze { .. } => 11,
+            Self::ReopenFinding { .. } => 12,
+            Self::RereadOutput { .. } => 13,
+            Self::Item { .. } => 14,
+            Self::Action(_) => 15,
         }
     }
 
     /// How many kinds of write there are: one more than the largest [`Self::ordinal`].
-    pub const COUNT: usize = 9;
+    pub const COUNT: usize = 16;
 
     /// One write of every kind, at the place of its [`Self::ordinal`].
     pub const KINDS: [Self; Self::COUNT] = [
         Self::Add,
         Self::Analyze,
         Self::Cancel,
+        Self::Groom,
+        Self::Night,
+        Self::Order,
+        Self::Edit { id: 1 },
+        Self::Depend { id: 1 },
+        Self::Undepend { id: 1 },
+        Self::Block { id: 1 },
         Self::CancelTask { id: 1 },
         Self::Reanalyze { id: 1 },
         Self::ReopenFinding { id: 1 },
@@ -619,6 +634,13 @@ impl WritePath {
             Self::Add => "/api/items".to_owned(),
             Self::Analyze => "/api/items/analyze".to_owned(),
             Self::Cancel => "/api/items/cancel".to_owned(),
+            Self::Groom => "/api/groom".to_owned(),
+            Self::Night => "/api/items/night".to_owned(),
+            Self::Order => "/api/items/order".to_owned(),
+            Self::Edit { id } => format!("/api/items/{id}/edit"),
+            Self::Depend { id } => format!("/api/items/{id}/depend"),
+            Self::Undepend { id } => format!("/api/items/{id}/undepend"),
+            Self::Block { id } => format!("/api/items/{id}/block"),
             Self::CancelTask { id } => format!("/api/tasks/{id}/cancel"),
             Self::Reanalyze { id } => format!("/api/items/{id}/reanalyze"),
             Self::ReopenFinding { id } => format!("/api/findings/{id}/reopen"),
@@ -649,6 +671,13 @@ pub fn route_samples() -> Vec<String> {
             WritePath::Add
             | WritePath::Analyze
             | WritePath::Cancel
+            | WritePath::Groom
+            | WritePath::Night
+            | WritePath::Order
+            | WritePath::Edit { .. }
+            | WritePath::Depend { .. }
+            | WritePath::Undepend { .. }
+            | WritePath::Block { .. }
             | WritePath::CancelTask { .. }
             | WritePath::Reanalyze { .. }
             | WritePath::ReopenFinding { .. }
@@ -1271,6 +1300,13 @@ impl WriteAction {
             Self::Add { .. }
             | Self::Analyze { .. }
             | Self::Cancel { .. }
+            | Self::Groom { .. }
+            | Self::Night { .. }
+            | Self::Order { .. }
+            | Self::Edit { .. }
+            | Self::Depend { .. }
+            | Self::Undepend { .. }
+            | Self::Block { .. }
             | Self::Reanalyze { .. }
             | Self::ReopenFinding { .. }
             | Self::RereadOutput { .. }

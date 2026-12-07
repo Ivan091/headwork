@@ -2,8 +2,7 @@
 
 Backlog #374 (epic #223, child C4; plan `S:/Code/notes/ideas/223-vision-user-2026-11.md`, rows 6 to 8). The operations
 only the orchestrator ran (answer a tick ask, close, force-close, drop, `clean`, `reap`, `park`, `resume`, the night
-switch) are dashboard routes now (`docs/dashboard.md`, section 8c), and the tick runs `reap` itself. Choices the brief left
-open:
+switch) are dashboard routes now (`docs/dashboard.md`, section 8c). Choices the brief left open:
 
 - **One module beside the backlog writes.** The routes live in `ops/dash_actions.rs` and reach `dash_write` as one
   `WritePath::Action` and `WriteAction::Action` variant each, so admission, the write lock, the `dash-write` event and the
@@ -35,18 +34,9 @@ open:
   notifies (`park::parked_notice`: sessions parked, safe to restart or not), resume already notified with its summary
   path, and `GET /api/machine` shows the newest park and the text of its resume summary (only a `.md` file directly in the
   home's `recaps` folder, by the store's path, cut at 256 KiB).
-- **The tick reaps whatever `[hooks] enforce` says.** Ending processes is enforcement elsewhere in the tick, but `reap`'s
-  own rules (`core::reap`) are the proof of safety the brief asks for: only processes of ended sessions' trees and
-  orphaned `tail`/`bash` idle past 10 minutes, never `claude`, headwork, me-studio, a registered job or what they started,
-  each killed only while it is still the process the snapshot saw. The orchestrator ran the same op on request without
-  enforcement, and this machine runs with `enforce = false`, so gating it would leave the stage dead. It runs as stage
-  `reap` after `closing`, is left out over a sandbox home and while the machine is not `normal`, and runs through a
-  `Reaper` seam (`SystemReaper` in production, `NoReaper` in tests and over a sandbox), so a test never ends a process of
-  the machine it runs on. The op logs each end as `reaped`; a tick that ended or failed to end any logs `tick-reaped`.
-  What the rules spare (busy shells, shells that run other programs, protected trees) is listed by the Reap button's dry
-  run and left alone: the button runs the same rules. A process whose end fails is held back by pid and start time on the
-  next ticks (the `held` list of the newest `tick-reaped`), so a process the tick cannot end is not tried and logged every
-  run; a new failure notifies once.
+- **The tick's reap went to #481.** The brief's tick `reap` was split out into its own child (#481), which merged a
+  shadow-first `reap` stage (`docs/decisions/2026-12-07-reap-as-tick-stage.md`) while this change was in review; this
+  change keeps only the dashboard's Reap button over the same op, and dropped its own stage on the rebase.
 - **A dry run's failure is a warning.** A `clean` dry run over a project that cannot be read answers 200 with a warning,
   so the page can still list and confirm; only a real run's failure is 500, its body keeping the report the page shows.
 - **One drop op.** `close::drop_and_close` serves Cancel task, the drop route and the orchestrator's `drop`. A task already

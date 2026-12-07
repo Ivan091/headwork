@@ -2796,7 +2796,7 @@ fn spawn_shape(
         .0
 }
 
-fn post(w: &mut World, path: &str, body: &str, detach: &RecordDetach) -> WriteAnswer {
+fn act(w: &mut World, path: &str, body: &str, detach: &RecordDetach) -> WriteAnswer {
     post_with_git(
         w,
         path,
@@ -2965,7 +2965,7 @@ fn action_bodies_are_checked_before_anything_runs() {
         ("/api/night", r#"{"mode":"auto"}"#, "mode is on or off"),
         ("/api/night", "{}", "mode is required"),
     ] {
-        let answer = post(&mut w, path, body, &detach);
+        let answer = act(&mut w, path, body, &detach);
         assert_eq!(answer.status, 400, "{path} {why}: {}", answer.body);
     }
     assert!(
@@ -2980,7 +2980,7 @@ fn answer_keep_on_a_tick_worktree_ask_closes_the_dropped_task_and_logs_the_write
     let mut w = analysis_world();
     let (task, ask) = dropped_closing_with_ask(&mut w, "sand");
     let detach = RecordDetach::default();
-    let answer = post(
+    let answer = act(
         &mut w,
         &format!("/api/asks/{}/answer", ask.0),
         r#"{"choice":"1"}"#,
@@ -3017,7 +3017,7 @@ fn answer_keep_on_a_tick_worktree_ask_closes_the_dropped_task_and_logs_the_write
 fn answering_an_unknown_ask_a_non_option_or_a_session_dialog_is_409() {
     let mut w = analysis_world();
     let detach = RecordDetach::default();
-    let unknown = post(
+    let unknown = act(
         &mut w,
         "/api/asks/9999/answer",
         r#"{"choice":"1"}"#,
@@ -3028,7 +3028,7 @@ fn answering_an_unknown_ask_a_non_option_or_a_session_dialog_is_409() {
 
     let (task, ask) = dropped_closing_with_ask(&mut w, "sand");
     let path = format!("/api/asks/{}/answer", ask.0);
-    let wrong = post(&mut w, &path, r#"{"choice":"Maybe"}"#, &detach);
+    let wrong = act(&mut w, &path, r#"{"choice":"Maybe"}"#, &detach);
     assert_eq!(wrong.status, 409, "{}", wrong.body);
     assert!(
         error_of(&wrong).contains("none of the options"),
@@ -3057,7 +3057,7 @@ fn answering_an_unknown_ask_a_non_option_or_a_session_dialog_is_409() {
             Actor::Hook,
         )
         .unwrap();
-    let own = post(
+    let own = act(
         &mut w,
         &format!("/api/asks/{}/answer", dialog.0),
         r#"{"choice":"1"}"#,
@@ -3078,7 +3078,7 @@ fn answering_an_unknown_ask_a_non_option_or_a_session_dialog_is_409() {
 fn close_ends_a_working_task_and_logs_the_write_with_its_task() {
     let mut w = analysis_world();
     let task = spawn_lead(&mut w, "sand");
-    let answer = post(
+    let answer = act(
         &mut w,
         &format!("/api/tasks/{}/close", task.id.0),
         "{}",
@@ -3103,7 +3103,7 @@ fn close_ends_a_working_task_and_logs_the_write_with_its_task() {
 fn force_close_of_a_task_not_in_closing_is_409_and_logged_as_force_close() {
     let mut w = analysis_world();
     let task = spawn_lead(&mut w, "sand");
-    let answer = post(
+    let answer = act(
         &mut w,
         &format!("/api/tasks/{}/close", task.id.0),
         r#"{"force":true}"#,
@@ -3131,7 +3131,7 @@ fn force_close_of_a_task_not_in_closing_is_409_and_logged_as_force_close() {
 #[test]
 fn close_of_an_unknown_task_is_409() {
     let mut w = analysis_world();
-    let answer = post(
+    let answer = act(
         &mut w,
         "/api/tasks/9999/close",
         "{}",
@@ -3145,7 +3145,7 @@ fn drop_of_a_lead_drops_its_part_closes_the_lead_and_lists_the_part() {
     let mut w = analysis_world();
     let lead = spawn_lead(&mut w, "sand");
     let part = spawn_part(&mut w, "sand-review", &lead);
-    let answer = post(
+    let answer = act(
         &mut w,
         &format!("/api/tasks/{}/drop", lead.id.0),
         r#"{"reason":"  not  needed "}"#,
@@ -3207,11 +3207,11 @@ fn dropping_a_task_that_is_over_is_409() {
     let mut w = analysis_world();
     let task = spawn_lead(&mut w, "sand");
     let path = format!("/api/tasks/{}/drop", task.id.0);
-    let first = post(&mut w, &path, "{}", &RecordDetach::default());
+    let first = act(&mut w, &path, "{}", &RecordDetach::default());
     assert_eq!(first.status, 200, "{}", first.body);
-    let again = post(&mut w, &path, "{}", &RecordDetach::default());
+    let again = act(&mut w, &path, "{}", &RecordDetach::default());
     assert_eq!(again.status, 409, "{}", again.body);
-    let unknown = post(
+    let unknown = act(
         &mut w,
         "/api/tasks/9999/drop",
         "{}",
@@ -3234,11 +3234,11 @@ fn clean_and_reap_dry_runs_answer_200_change_nothing_and_log_their_own_names() {
         .unwrap()
         .len();
     let detach = RecordDetach::default();
-    let clean = post(&mut w, "/api/clean", r#"{"dry_run":true}"#, &detach);
+    let clean = act(&mut w, "/api/clean", r#"{"dry_run":true}"#, &detach);
     assert_eq!(clean.status, 200, "{}", clean.body);
     assert_eq!(clean.body["dry_run"], true, "{}", clean.body);
     assert_eq!(last_dash_event(&w)["action"], "clean-dry-run");
-    let reap = post(&mut w, "/api/reap", r#"{"dry_run":true}"#, &detach);
+    let reap = act(&mut w, "/api/reap", r#"{"dry_run":true}"#, &detach);
     assert_eq!(reap.status, 200, "{}", reap.body);
     assert_eq!(reap.body["dry_run"], true, "{}", reap.body);
     assert_eq!(last_dash_event(&w)["action"], "reap-dry-run");
@@ -3273,7 +3273,7 @@ fn park_and_resume_start_the_detached_commands_and_log_detached() {
         db: Some(w.home.store_path()),
         ..RecordDetach::default()
     };
-    let park = post(&mut w, "/api/park", r#"{"deadline_s":120}"#, &detach);
+    let park = act(&mut w, "/api/park", r#"{"deadline_s":120}"#, &detach);
     assert_eq!(park.status, 200, "{}", park.body);
     assert_eq!(park.body["started"], "park", "{}", park.body);
     assert_eq!(park.body["pid"], 4242, "{}", park.body);
@@ -3290,7 +3290,7 @@ fn park_and_resume_start_the_detached_commands_and_log_detached() {
     assert_eq!(last_dash_event(&w)["action"], "park");
     let record = w.store.current_park().unwrap().expect("a park record");
     w.store.finish_park(record.id, Actor::Orchestrator).unwrap();
-    let resume = post(&mut w, "/api/resume", "{}", &detach);
+    let resume = act(&mut w, "/api/resume", "{}", &detach);
     assert_eq!(resume.status, 200, "{}", resume.body);
     assert_eq!(resume.body["started"], "resume", "{}", resume.body);
     assert_eq!(last_dash_event(&w)["action"], "resume");
@@ -3337,10 +3337,10 @@ fn events_of(w: &World, kind: &str) -> usize {
 fn a_second_park_click_is_409_and_starts_nothing() {
     let mut w = analysis_world();
     let detach = RecordDetach::default();
-    let first = post(&mut w, "/api/park", "{}", &detach);
+    let first = act(&mut w, "/api/park", "{}", &detach);
     assert_eq!(first.status, 200, "{}", first.body);
     let running = hold_park_lock(&w);
-    let second = post(&mut w, "/api/park", "{}", &detach);
+    let second = act(&mut w, "/api/park", "{}", &detach);
     assert_eq!(second.status, 409, "{}", second.body);
     assert_eq!(detach.started.borrow().len(), 1, "nothing more started");
     assert_eq!(events_of(&w, "park-begun"), 1, "one park record");
@@ -3385,13 +3385,13 @@ fn a_stalled_park_starts_again_without_a_new_record_and_a_running_one_is_409() {
     let mut w = analysis_world();
     let detach = RecordDetach::default();
     let record = w.store.begin_park(0, Actor::Orchestrator).unwrap();
-    let again = post(&mut w, "/api/park", r#"{"deadline_s":60}"#, &detach);
+    let again = act(&mut w, "/api/park", r#"{"deadline_s":60}"#, &detach);
     assert_eq!(again.status, 200, "{}", again.body);
     assert_eq!(detach.started.borrow().len(), 1, "one process started");
     assert_eq!(events_of(&w, "park-begun"), 1, "no new park record");
     assert_eq!(w.store.current_park().unwrap().unwrap().id, record.id);
     let running = hold_park_lock(&w);
-    let third = post(&mut w, "/api/park", "{}", &detach);
+    let third = act(&mut w, "/api/park", "{}", &detach);
     assert_eq!(third.status, 409, "{}", third.body);
     assert!(
         error_of(&third).contains("a park is running"),
@@ -3401,7 +3401,7 @@ fn a_stalled_park_starts_again_without_a_new_record_and_a_running_one_is_409() {
     assert_eq!(detach.started.borrow().len(), 1, "nothing more started");
     assert_eq!(events_of(&w, "detached"), 1, "nothing more detached");
     drop(running);
-    let fourth = post(&mut w, "/api/park", "{}", &detach);
+    let fourth = act(&mut w, "/api/park", "{}", &detach);
     assert_eq!(fourth.status, 200, "{}", fourth.body);
     assert_eq!(
         detach.started.borrow().len(),
@@ -3421,7 +3421,7 @@ fn a_failed_detached_event_after_the_process_started_is_a_warning_and_the_park_s
         ))
         .unwrap();
     let detach = RecordDetach::default();
-    let park = post(&mut w, "/api/park", "{}", &detach);
+    let park = act(&mut w, "/api/park", "{}", &detach);
     assert_eq!(park.status, 200, "{}", park.body);
     assert!(
         park.body["warning"]
@@ -3447,7 +3447,7 @@ fn a_park_whose_process_does_not_start_leaves_the_machine_normal() {
         fail: true,
         ..RecordDetach::default()
     };
-    let park = post(&mut w, "/api/park", "{}", &detach);
+    let park = act(&mut w, "/api/park", "{}", &detach);
     assert_eq!(park.status, 500, "{}", park.body);
     assert!(error_of(&park).contains("did not start"), "{}", park.body);
     assert_eq!(
@@ -3466,13 +3466,13 @@ fn park_while_parked_and_resume_while_parking_are_409_and_start_nothing() {
     w.store
         .set_machine_mode(headwork_core::MachineMode::Parked, Actor::Orchestrator)
         .unwrap();
-    let park = post(&mut w, "/api/park", "{}", &detach);
+    let park = act(&mut w, "/api/park", "{}", &detach);
     assert_eq!(park.status, 409, "{}", park.body);
     assert!(error_of(&park).contains("parked"), "{}", park.body);
     w.store
         .set_machine_mode(headwork_core::MachineMode::Parking, Actor::Orchestrator)
         .unwrap();
-    let resume = post(&mut w, "/api/resume", "{}", &detach);
+    let resume = act(&mut w, "/api/resume", "{}", &detach);
     assert_eq!(resume.status, 409, "{}", resume.body);
     assert!(
         error_of(&resume).contains("still running"),
@@ -3489,13 +3489,13 @@ fn park_while_parked_and_resume_while_parking_are_409_and_start_nothing() {
 fn night_on_and_off_change_the_switch_and_log_their_names() {
     let mut w = analysis_world();
     let detach = RecordDetach::default();
-    let on = post(&mut w, "/api/night", r#"{"mode":"on"}"#, &detach);
+    let on = act(&mut w, "/api/night", r#"{"mode":"on"}"#, &detach);
     assert_eq!(on.status, 200, "{}", on.body);
     assert_eq!(last_dash_event(&w)["action"], "night-on");
     let held = headwork::ops::night::status(&w.store, &w.config).unwrap();
     assert!(held.active, "{held:?}");
     assert_eq!(held.by, "switch", "{held:?}");
-    let off = post(&mut w, "/api/night", r#"{"mode":"off"}"#, &detach);
+    let off = act(&mut w, "/api/night", r#"{"mode":"off"}"#, &detach);
     assert_eq!(off.status, 200, "{}", off.body);
     assert_eq!(last_dash_event(&w)["action"], "night-off");
     let held = headwork::ops::night::status(&w.store, &w.config).unwrap();
@@ -3591,7 +3591,7 @@ fn a_drop_of_an_already_dropped_task_closes_it_without_a_second_drop_reason() {
             &serde_json::json!({ "user_words": "first try" }),
         )
         .unwrap();
-    let answer = post(
+    let answer = act(
         &mut w,
         &format!("/api/tasks/{}/drop", task.id.0),
         r#"{"reason":"again"}"#,
@@ -3620,7 +3620,7 @@ fn a_task_cancel_answers_the_close_and_the_parts_and_runs_the_queue() {
     let mut w = analysis_world();
     let lead = spawn_lead(&mut w, "sand");
     let part = spawn_part(&mut w, "sand-review", &lead);
-    let answer = post(
+    let answer = act(
         &mut w,
         &format!("/api/tasks/{}/cancel", lead.id.0),
         "{}",
@@ -3653,7 +3653,7 @@ fn world_without_main_checkout() -> World {
 #[test]
 fn a_clean_dry_run_over_an_unreadable_project_is_200_with_a_warning() {
     let mut w = world_without_main_checkout();
-    let answer = post(
+    let answer = act(
         &mut w,
         "/api/clean",
         r#"{"dry_run":true}"#,
@@ -3671,7 +3671,7 @@ fn a_clean_dry_run_over_an_unreadable_project_is_200_with_a_warning() {
 #[test]
 fn a_real_clean_over_an_unreadable_project_is_500_and_keeps_the_report() {
     let mut w = world_without_main_checkout();
-    let answer = post(
+    let answer = act(
         &mut w,
         "/api/clean",
         r#"{"dry_run":false,"gc":true}"#,
@@ -3697,7 +3697,7 @@ fn close_on_a_task_that_ended_dropped_but_not_closed_closes_it() {
         headwork_core::TaskState::Dropped,
         "dropped, not closed"
     );
-    let answer = post(
+    let answer = act(
         &mut w,
         &format!("/api/tasks/{}/close", task.id.0),
         "{}",
@@ -3717,7 +3717,7 @@ fn close_on_a_task_that_ended_dropped_but_not_closed_closes_it() {
 #[test]
 fn a_real_clean_with_gc_over_a_quiet_main_checkout_runs_git_gc() {
     let mut w = analysis_world();
-    let answer = post(
+    let answer = act(
         &mut w,
         "/api/clean",
         r#"{"dry_run":false,"gc":true}"#,

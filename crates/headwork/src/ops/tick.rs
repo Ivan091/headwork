@@ -4,9 +4,7 @@
 //! Recording what happened is bookkeeping and always runs: a spawn that timed out, a pane that vanished, a pull
 //! request that merged, the queue, answers to the tick's own asks. Ending things (processes, merged tasks past their
 //! grace, runaway writers) is enforcement and runs only with `hooks.enforce`; in shadow mode the tick reports each as
-//! a `shadow` finding and acts on none. The `reap` stage is the exception: its own rules decide what is safe to end, so it
-//! runs whatever `hooks.enforce` says (`docs/decisions/2026-12-07-dashboard-task-actions.md`). A finding that stands is
-//! logged once and cleared when it ends.
+//! a `shadow` finding and acts on none. A finding that stands is logged once and cleared when it ends.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -152,15 +150,7 @@ pub struct TickEnv<'a> {
     pub slots: &'a dyn super::waiting::SlotProbe,
     /// The files a part's branch adds against its base; [`headwork_adapters::branch_diff::SystemBranchDiff`] in production.
     pub branches: &'a dyn BranchDiff,
-    /// Ends what ended sessions left running and orphaned idle shells; [`super::reap::SystemReaper`] in production.
-    pub reaper: &'a dyn super::reap::Reaper,
 }
-
-/// Event: the tick's reap ended processes, or failed to end one.
-///
-/// Carries `{ended: [pid], failed: [pid], held: [{pid, started}]}`; `held` are the processes whose end failed, which the
-/// next ticks leave alone while the plan still chooses them.
-pub const EVENT_TICK_REAPED: &str = "tick-reaped";
 
 /// Event: the tick took away a gate slot or waiter file whose process is gone.
 pub const EVENT_GATE_REAPED: &str = "gate-reaped";
@@ -255,7 +245,6 @@ pub fn tick(store: &mut Store, tick_env: &TickEnv<'_>) -> Result<TickReport> {
     run.stage("merged_grace", Run::merged_grace)?;
     run.stage("merged_idle", Run::merged_idle)?;
     run.stage("closing", Run::closing)?;
-    run.stage("reap", Run::reap)?;
     run.stage("parts", Run::parts)?;
     run.stage("reviews", Run::reviews)?;
     run.stage("gates", Run::gates)?;
@@ -3233,88 +3222,6 @@ impl<'b> Run<'_, 'b> {
             }
         }
         self.sweep(FindingId::DeadDependency)
-    }
-
-    /// Ends what ended sessions left running and orphaned `tail` and `bash` idle past the reap's limit, through
-    /// [`TickEnv::reaper`]: the rules of [`headwork_core::reap`] decide what is safe (never `claude`, headwork,
-    /// me-studio, a registered job or what they started), so it runs whatever `[hooks] enforce` says, as autoupdate does
-    /// (`docs/decisions/2026-12-07-dashboard-task-actions.md`). Left out over a sandbox home and while the machine is not
-    /// `normal`, so a park or resume never loses a process to it. The op logs each end as `reaped`; a tick that ended or
-    /// failed to end any logs one [`EVENT_TICK_REAPED`], and a failure not seen before sends one notification; a process
-    /// whose end failed is held back on the next ticks, so it is not tried and told again every run. What the rules spare
-    /// is left for `headwork reap` or the dashboard's Reap button, whose dry run lists it.
-    fn reap(&mut self) -> Result<()> {
-        if self.over_sandbox() || self.store.machine_mode()? != MachineMode::Normal {
-            return Ok(());
-        }
-        let hold = self.reap_held()?;
-        let report = self.t.reaper.reap(self.store, self.env(), &hold)?;
-        let ended: Vec<u32> = report
-            .ended
-            .iter()
-            .filter(|reaped| matches!(reaped.outcome, super::reap::Outcome::Ended))
-            .map(|reaped| reaped.pid)
-            .collect();
-        let failures: Vec<(&super::reap::Reaped, &str)> = report
-            .ended
-            .iter()
-            .filter_map(|reaped| match &reaped.outcome {
-                super::reap::Outcome::Failed { error } => Some((reaped, error.as_str())),
-                super::reap::Outcome::Ended
-                | super::reap::Outcome::WouldEnd
-                | super::reap::Outcome::Gone => None,
-            })
-            .collect();
-        if ended.is_empty() && failures.is_empty() {
-            return Ok(());
-        }
-        let withheld: Vec<serde_json::Value> = report
-            .held
-            .iter()
-            .copied()
-            .chain(
-                failures
-                    .iter()
-                    .map(|(reaped, _)| (reaped.pid, reaped.started)),
-            )
-            .map(|(pid, started)| serde_json::json!({ "pid": pid, "started": started }))
-            .collect();
-        let failed: Vec<u32> = failures.iter().map(|(reaped, _)| reaped.pid).collect();
-        let actor = self.actor();
-        self.store.append_event(
-            actor,
-            None,
-            None,
-            EVENT_TICK_REAPED,
-            &serde_json::json!({ "ended": ended, "failed": failed, "held": withheld }),
-        )?;
-        for (reaped, error) in failures {
-            self.notify(&format!(
-                "headwork could not end {} (pid {}): {error}; `headwork reap --dry-run` lists it",
-                reaped.image, reaped.pid
-            ));
-        }
-        Ok(())
-    }
-
-    /// The `(pid, started)` the newest [`EVENT_TICK_REAPED`] holds back.
-    fn reap_held(&self) -> Result<Vec<(u32, u64)>> {
-        Ok(self
-            .store
-            .last_event_data(EVENT_TICK_REAPED)?
-            .and_then(|data| {
-                data.get("held")
-                    .and_then(serde_json::Value::as_array)
-                    .cloned()
-            })
-            .unwrap_or_default()
-            .iter()
-            .filter_map(|entry| {
-                let pid = entry.get("pid")?.as_u64()?;
-                let started = entry.get("started")?.as_u64()?;
-                Some((u32::try_from(pid).ok()?, started))
-            })
-            .collect())
     }
 
     fn queue(&mut self) -> Result<()> {

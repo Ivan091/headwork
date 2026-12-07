@@ -12,7 +12,6 @@ use std::time::{Duration, Instant};
 use headwork::home::Home;
 use headwork::ops::Env;
 use headwork::ops::lost::{self, Lost, LostCause};
-use headwork::ops::reap::{Outcome, ReapReport, Reaped, Reaper};
 use headwork::ops::rules::RuleFiles;
 use headwork::ops::spawn::{SpawnRequest, spawn_shaped};
 use headwork::ops::tick::{
@@ -53,91 +52,6 @@ struct World {
     updates: FakeStarter,
     slots: headwork::ops::waiting::FakeSlots,
     branches: headwork_adapters::branch_diff::FakeBranchDiff,
-    reaper: ScriptedReaper,
-}
-
-/// A reaper that answers a configured list of outcomes and records the hold it was given.
-#[derive(Debug, Default)]
-struct ScriptedReaper {
-    answers: std::cell::RefCell<Vec<Reaped>>,
-    holds: std::cell::RefCell<Vec<Vec<(u32, u64)>>>,
-}
-
-impl ScriptedReaper {
-    fn answer(&self, ended: Vec<Reaped>) {
-        *self.answers.borrow_mut() = ended;
-    }
-
-    fn calls(&self) -> usize {
-        self.holds.borrow().len()
-    }
-
-    fn last_hold(&self) -> Vec<(u32, u64)> {
-        self.holds.borrow().last().cloned().unwrap_or_default()
-    }
-}
-
-impl Reaper for ScriptedReaper {
-    fn reap(
-        &self,
-        _store: &mut Store,
-        _env: &Env<'_>,
-        hold: &[(u32, u64)],
-    ) -> anyhow::Result<ReapReport> {
-        self.holds.borrow_mut().push(hold.to_vec());
-        let answers = self.answers.borrow();
-        let (withheld, ended): (Vec<Reaped>, Vec<Reaped>) = answers
-            .iter()
-            .cloned()
-            .partition(|reaped| hold.contains(&(reaped.pid, reaped.started)));
-        Ok(ReapReport {
-            dry_run: false,
-            ended,
-            spared: Vec::new(),
-            shells_judged: false,
-            held: withheld
-                .iter()
-                .map(|reaped| (reaped.pid, reaped.started))
-                .collect(),
-        })
-    }
-}
-
-fn reaped(pid: u32, outcome: Outcome) -> Reaped {
-    Reaped {
-        pid,
-        image: "bash.exe".to_owned(),
-        started: u64::from(pid) * 10,
-        why: headwork_core::reap::Reason::Orphan,
-        outcome,
-    }
-}
-
-fn denied() -> Outcome {
-    Outcome::Failed {
-        error: "access denied".to_owned(),
-    }
-}
-
-fn reap_events(w: &World) -> Vec<serde_json::Value> {
-    w.store
-        .events(EventFilter {
-            task: None,
-            limit: 10_000,
-        })
-        .unwrap()
-        .into_iter()
-        .filter(|e| e.kind == "tick-reaped")
-        .map(|e| e.data)
-        .collect()
-}
-
-fn could_not_end_notices(w: &World) -> usize {
-    w.host
-        .calls()
-        .iter()
-        .filter(|c| c.starts_with("notify") && c.contains("could not end"))
-        .count()
 }
 
 /// Records the updates the tick starts instead of starting them.
@@ -248,7 +162,6 @@ fn world_extra(enforce: bool, extra: &str) -> World {
         updates: FakeStarter::default(),
         slots: headwork::ops::waiting::FakeSlots::default(),
         branches: headwork_adapters::branch_diff::FakeBranchDiff::new(),
-        reaper: ScriptedReaper::default(),
     }
 }
 
@@ -321,7 +234,6 @@ fn run_tick(w: &mut World) -> TickReport {
             updates: &w.updates,
             slots: &w.slots,
             branches: &w.branches,
-            reaper: &w.reaper,
         },
     )
     .unwrap()
@@ -8615,56 +8527,4 @@ fn the_reap_stage_names_an_orphaned_idle_shell_in_shadow_and_ends_nothing() {
             .is_empty(),
         "resolved once the process is gone"
     );
-}
-
-#[test]
-fn the_reap_stage_logs_ended_and_failed_once_and_holds_the_failure_back() {
-    let mut w = world();
-    w.reaper
-        .answer(vec![reaped(7, Outcome::Ended), reaped(9, denied())]);
-    run_tick(&mut w);
-    assert!(w.reaper.last_hold().is_empty(), "nothing held at first");
-    let events = reap_events(&w);
-    assert_eq!(events.len(), 1, "one event for the first reap: {events:?}");
-    assert_eq!(
-        events[0],
-        serde_json::json!({ "ended": [7], "failed": [9], "held": [{ "pid": 9, "started": 90 }] }),
-        "the payload names what ended, failed and is held"
-    );
-    assert!(
-        notified(&w, "could not end bash.exe (pid 9): access denied"),
-        "{:?}",
-        w.host.calls()
-    );
-    w.reaper.answer(vec![reaped(9, denied())]);
-    run_tick(&mut w);
-    assert_eq!(
-        w.reaper.last_hold(),
-        vec![(9, 90)],
-        "the failed process is held"
-    );
-    assert_eq!(reap_events(&w).len(), 1, "nothing new, nothing logged");
-    assert_eq!(could_not_end_notices(&w), 1, "no second notification");
-    w.reaper
-        .answer(vec![reaped(9, denied()), reaped(11, denied())]);
-    run_tick(&mut w);
-    let events = reap_events(&w);
-    assert_eq!(events.len(), 2, "a new failure is logged");
-    assert_eq!(
-        events[1],
-        serde_json::json!({
-            "ended": [],
-            "failed": [11],
-            "held": [{ "pid": 9, "started": 90 }, { "pid": 11, "started": 110 }]
-        }),
-        "the old hold stays and the new failure joins it"
-    );
-    assert_eq!(
-        could_not_end_notices(&w),
-        2,
-        "one notification for the new failure"
-    );
-    run_tick(&mut w);
-    assert_eq!(w.reaper.last_hold(), vec![(9, 90), (11, 110)], "both held");
-    assert_eq!(reap_events(&w).len(), 2, "quiet again");
 }

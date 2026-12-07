@@ -590,13 +590,9 @@ and closes no pane of it, the resume opens none. The user hears of them from hea
 notification (sessions parked, safe to restart or not; `park::parked_notice`), the resume sends one naming its summary
 file `recaps/park-<id>.md`, and the Machine panel shows the mode and that summary.
 
-**The tick reaps.** Stage `reap` (after `closing`) runs `headwork reap` for what its rules prove safe, the processes of
-ended sessions' trees and orphaned idle `tail` and `bash`, whatever `[hooks] enforce` says; it is left out over a sandbox
-home and while the machine is not `normal`. Each end is a `reaped` event, and a tick that ended or failed to end any logs
-`tick-reaped` (`{ended, failed, held}`). A process whose end failed is held back by its pid and start time on the next ticks
-(`held`, carried from the newest `tick-reaped`), so it is not tried, logged and told again every run; a failure not seen
-before sends one notification. What the rules spare, and what the tick holds back, stays for the Reap button, whose dry
-run lists it with the reason.
+**The tick's reap is not here.** The tick has its own `reap` stage, shadow first under `[hooks] enforce`
+(`docs/decisions/2026-12-07-reap-as-tick-stage.md`, #481); the Reap button runs the same op on the user's click, its dry
+run listing what it would end and what it spares, with the reason.
 
 ## 8b. From the phone, over Tailscale
 

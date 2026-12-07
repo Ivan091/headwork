@@ -3785,7 +3785,6 @@ fn tick_command(
                     updates: &headwork::ops::update::NoUpdates,
                     slots: &slots,
                     branches: &branches,
-                    reaper: &headwork::ops::reap::NoReaper::default(),
                 },
             )
         })?
@@ -3811,7 +3810,6 @@ fn tick_command(
                     updates: &updates,
                     slots: &slots,
                     branches: &headwork_adapters::branch_diff::SystemBranchDiff,
-                    reaper: &headwork::ops::reap::SystemReaper,
                 },
             )
         })?

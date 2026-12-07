@@ -1179,12 +1179,12 @@ impl Store {
 }
 
 impl Store {
-    /// The details of the newest event of `kind`, when there is one and they are JSON.
+    /// The `id` field of the newest event of `kind`, when there is one; the cursor of the push outbox.
     ///
     /// # Errors
     ///
     /// Returns a read error.
-    pub fn last_event_data(&self, kind: &str) -> Result<Option<serde_json::Value>, StoreError> {
+    pub fn last_event_id_field(&self, kind: &str) -> Result<Option<String>, StoreError> {
         let data: Option<String> = self
             .conn
             .query_row(
@@ -1193,20 +1193,13 @@ impl Store {
                 |row| row.get(0),
             )
             .optional()?;
-        Ok(data.and_then(|data| serde_json::from_str(&data).ok()))
-    }
-
-    /// The `id` field of the newest event of `kind`, when there is one; the cursor of the push outbox.
-    ///
-    /// # Errors
-    ///
-    /// Returns a read error.
-    pub fn last_event_id_field(&self, kind: &str) -> Result<Option<String>, StoreError> {
-        Ok(self.last_event_data(kind)?.and_then(|value| {
-            value
-                .get("id")
-                .and_then(serde_json::Value::as_str)
-                .map(str::to_owned)
-        }))
+        Ok(data
+            .and_then(|data| serde_json::from_str::<serde_json::Value>(&data).ok())
+            .and_then(|value| {
+                value
+                    .get("id")
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::to_owned)
+            }))
     }
 }
