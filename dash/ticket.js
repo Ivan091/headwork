@@ -470,6 +470,15 @@
         row.append(button("Unblock", "put it back where it was", () => act("unblock", {}, "unblocked")));
       }
     }
+    if (data.status === "backlog" && data.owner !== "user" && data.kind !== "epic" && !data.parent_id) {
+      row.append(
+        button("Start now", "start its task at once with no analysis, from its flags or the defaults", () => {
+          if (window.confirm("Start #" + data.id + " now with no analysis?" + String.fromCharCode(10) + "Its flags come from its plan, else the flag table's defaults.")) {
+            act("start-now", {}, "started");
+          }
+        }),
+      );
+    }
     if (data.status === "done" || data.status === "cancelled") {
       row.append(button("Reopen", "take it back to the backlog", () => act("reopen", {}, "reopened")));
     }

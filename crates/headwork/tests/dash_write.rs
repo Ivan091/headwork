@@ -230,6 +230,7 @@ fn add_creates_the_item_and_logs_the_write() {
         text: "A new idea".to_owned(),
         notes: Vec::new(),
         section: None,
+        plan: ItemPlan::default(),
     };
     let answer = write(&mut w, &action);
     assert_eq!(answer.status, 200, "{}", answer.body);
@@ -323,6 +324,168 @@ fn start_on_an_item_under_review_unblocks_it_and_spawns_from_the_plan() {
         answer.body
     );
     last_event(&w, "start", &[id]);
+}
+
+fn flagged(kind: &str) -> ItemShape {
+    ItemShape {
+        plan: ItemPlan {
+            task_kind: Some(kind.to_owned()),
+            model: Some("sonnet".to_owned()),
+            review: Some(2),
+            ..ItemPlan::default()
+        },
+        ..ItemShape::default()
+    }
+}
+
+#[test]
+fn add_stores_the_flags_the_user_chose_as_the_item_s_plan() {
+    let mut w = analysis_world();
+    let action = WriteAction::parse(
+        WritePath::Add,
+        br#"{"project":"demo","text":"Small fix","kind":"code","model":"opus","review":3,"close":"silent","merge":"ask"}"#,
+    )
+    .unwrap();
+    let answer = write(&mut w, &action);
+    assert_eq!(answer.status, 200, "{}", answer.body);
+    let id = w
+        .store
+        .backlog_items(&BacklogFilter::default())
+        .unwrap()
+        .last()
+        .unwrap()
+        .id;
+    let plan = w.store.backlog_plan(id).unwrap();
+    assert_eq!(plan.task_kind.as_deref(), Some("code"), "{plan:?}");
+    assert_eq!(plan.model.as_deref(), Some("opus"), "{plan:?}");
+    assert_eq!(plan.review, Some(3), "{plan:?}");
+}
+
+#[test]
+fn start_now_spawns_an_item_never_analyzed_from_the_user_s_flags_and_links_it() {
+    let mut w = analysis_world();
+    let id = add_shaped(&mut w, "Rename the flag", flagged("code"));
+    let answer = item_write(&mut w, id, ItemVerb::StartNow);
+    assert_eq!(answer.status, 200, "{}", answer.body);
+    assert_eq!(status(&w, id), BacklogStatus::InProgress);
+    let item = w.store.backlog_item(id).unwrap();
+    let task = item.task.expect("the item is linked to its task");
+    assert!(task.name.contains("rename"), "{}", task.name);
+    let stored = w.store.find_task(&task.name).unwrap().unwrap();
+    assert_eq!(stored.kind, "code");
+    assert_eq!(stored.model.to_string(), "sonnet");
+    let moved = w
+        .store
+        .events(EventFilter {
+            task: None,
+            limit: 500,
+        })
+        .unwrap()
+        .into_iter()
+        .filter(|event| event.kind == "backlog-moved" && event.data["item"] == id)
+        .map(|event| event.data)
+        .next_back()
+        .expect("the move into progress");
+    assert_eq!(moved["reason"], backlog::START_NOW_REASON, "{moved}");
+    assert_eq!(moved["kind"], "start", "{moved}");
+    let created = w
+        .store
+        .events(EventFilter {
+            task: Some(headwork_store::TaskId(task.id)),
+            limit: 50,
+        })
+        .unwrap()
+        .into_iter()
+        .find(|event| event.kind == "task-created")
+        .expect("the task's creation event")
+        .data;
+    assert_eq!(created["decided_by"], "user", "{created}");
+    assert_eq!(created["review"], 2, "{created}");
+    last_event(&w, "start-now", &[id]);
+    assert!(
+        !w.store.analysis_logged(id).unwrap(),
+        "no analysis was made"
+    );
+}
+
+#[test]
+fn start_now_takes_the_flag_table_for_a_ticket_with_no_flags() {
+    let mut w = analysis_world();
+    let id = add_item(&mut w, "Plain request");
+    let answer = item_write(&mut w, id, ItemVerb::StartNow);
+    assert_eq!(answer.status, 200, "{}", answer.body);
+    let task = w.store.backlog_item(id).unwrap().task.unwrap();
+    let stored = w.store.find_task(&task.name).unwrap().unwrap();
+    assert_eq!(stored.kind, "code");
+}
+
+#[test]
+fn start_now_refuses_what_it_must_not_start() {
+    let mut w = analysis_world();
+    let review = add_shaped(&mut w, "Needs a plan", flagged("review"));
+    let answer = item_write(&mut w, review, ItemVerb::StartNow);
+    assert_eq!(answer.status, 409, "{}", answer.body);
+    assert!(
+        answer.body["error"]
+            .as_str()
+            .unwrap()
+            .contains("start_now_kinds"),
+        "{}",
+        answer.body
+    );
+    assert_eq!(status(&w, review), BacklogStatus::Backlog);
+
+    let epic = add_shaped(
+        &mut w,
+        "An epic",
+        ItemShape {
+            kind: Some(ItemKind::Epic),
+            ..ItemShape::default()
+        },
+    );
+    let answer = item_write(&mut w, epic, ItemVerb::StartNow);
+    assert_eq!(answer.status, 409, "{}", answer.body);
+    assert_eq!(status(&w, epic), BacklogStatus::Backlog);
+
+    let child = add_shaped(
+        &mut w,
+        "A child",
+        ItemShape {
+            parent: Some(epic),
+            ..ItemShape::default()
+        },
+    );
+    let answer = item_write(&mut w, child, ItemVerb::StartNow);
+    assert_eq!(answer.status, 409, "{}", answer.body);
+
+    let analyzed = in_review(&mut w, "Already weighed");
+    let answer = item_write(&mut w, analyzed, ItemVerb::StartNow);
+    assert_eq!(answer.status, 409, "{}", answer.body);
+
+    let started = add_item(&mut w, "Started once");
+    assert_eq!(item_write(&mut w, started, ItemVerb::StartNow).status, 200);
+    let again = item_write(&mut w, started, ItemVerb::StartNow);
+    assert_eq!(again.status, 409, "{}", again.body);
+    for event in dash_events(&w)
+        .iter()
+        .filter(|event| event["action"] == "start-now")
+    {
+        assert!(event["status"] == 409 || event["status"] == 200, "{event}");
+    }
+}
+
+#[test]
+fn start_now_follows_the_configured_kinds() {
+    let mut w = analysis_world();
+    let text = std::fs::read_to_string(w.home.config_path()).unwrap();
+    let text = format!("{text}\n[dispatch]\nstart_now_kinds = [\"explore\"]\n");
+    w.config = Config::parse_tuned(&text, "test").unwrap();
+    let code = add_shaped(&mut w, "A code task", flagged("code"));
+    let answer = item_write(&mut w, code, ItemVerb::StartNow);
+    assert_eq!(answer.status, 409, "{}", answer.body);
+    let explore = add_shaped(&mut w, "A question", flagged("explore"));
+    let answer = item_write(&mut w, explore, ItemVerb::StartNow);
+    assert_eq!(answer.status, 200, "{}", answer.body);
 }
 
 #[test]

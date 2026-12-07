@@ -54,6 +54,9 @@ pub const EVENT_BRANCH_SYNCED: &str = "epic-branch-synced";
 /// Why a review planned for a child was chosen, in its spawn's flag decision.
 const PLANNED_REVIEW: &str = "planned by the epic explorer";
 
+/// Why a review level was chosen, in the spawn's flag decision, when the user set it before a "Start now".
+const USER_PLANNED_REVIEW: &str = "set by the user before Start now";
+
 /// Runs one pass over every epic in progress and returns the starts as queue lines. Does nothing unless the machine is
 /// in `normal` mode; an error is logged as [`EVENT_RUNNER_ERROR`], never returned.
 pub fn run(store: &mut Store, env: &Env<'_>, git: &dyn GitHost) -> Vec<Pumped> {
@@ -1048,6 +1051,8 @@ pub(crate) struct PlannedDefaults<'a> {
     pub(crate) merge: Option<MergeMode>,
     /// The backlog item the task starts from, named in a `flags-refused` event.
     pub(crate) item: i64,
+    /// Who the flag decision of a planned review is recorded as: the user for a start of the user's own flags.
+    pub(crate) decided_by: DecidedBy,
 }
 
 /// The request for a task of a backlog item from its stored plan: the planned kind, model, review level, close mode,
@@ -1092,13 +1097,17 @@ pub(crate) fn planned_request(
     });
     let facts = super::super::flags::table_facts(env.config, &project, &kind, allow_asks);
     let table = headwork_core::flags::defaults(&kind, planned_review, &facts);
+    let planned_reason = match defaults.decided_by {
+        DecidedBy::User => USER_PLANNED_REVIEW,
+        DecidedBy::Judged => PLANNED_REVIEW,
+    };
     let decision = match (plan.review, table.review) {
-        (Some(_), _) => Some(PLANNED_REVIEW),
-        (None, Some(_)) => Some(headwork_core::flags::TABLE_REASON),
+        (Some(_), _) => Some((defaults.decided_by, planned_reason)),
+        (None, Some(_)) => Some((DecidedBy::Judged, headwork_core::flags::TABLE_REASON)),
         (None, None) => None,
     }
-    .map(|reason| FlagDecision {
-        decided_by: DecidedBy::Judged,
+    .map(|(decided_by, reason)| FlagDecision {
+        decided_by,
         reason: reason.to_owned(),
     });
     let (merge, refused) = facts
@@ -1159,6 +1168,7 @@ fn prepare(
         in_main: false,
         merge: None,
         item: child.id,
+        decided_by: DecidedBy::Judged,
     };
     let slug_base = child_slug(epic.id, child.id, &child.draft.text);
     let request = planned_request(

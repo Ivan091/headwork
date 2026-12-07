@@ -16,7 +16,7 @@ use headwork_core::backlog::{
     LinkedState, NotRespawned, Respawned, ResumeAction, ResumeFacts, ResumeStanding, RetryFacts,
     RetryPlan, StillBlocked, Target, block_note_from_error, resume_action, retry_refusal,
 };
-use headwork_core::{PermissionMode, TaskRequest};
+use headwork_core::{DecidedBy, PermissionMode, TaskRequest};
 use headwork_store::{BacklogFilter, BacklogMove, Store, Task, TaskId};
 use serde::Serialize;
 
@@ -505,6 +505,7 @@ fn item_plan(store: &Store, env: &Env<'_>, item: &BacklogItem, old: Option<&Task
         in_main: old.is_some_and(|task| task.in_main),
         merge: old.map(|task| task.merge),
         item: item.id,
+        decided_by: DecidedBy::Judged,
     };
     let base = old.map_or_else(
         || format!("backlog-{}", item.id),

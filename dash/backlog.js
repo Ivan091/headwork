@@ -10,7 +10,14 @@
   const notices = new Map();
   const drawers = new Set();
   let dragging = null;
-  const draft = { project: "", text: "" };
+  const FLAGS = [
+    ["kind", "kind", [["", "kind: default"], ["code", "code"], ["explore", "explore"]]],
+    ["model", "model", [["", "model: default"], ["opus", "opus"], ["sonnet", "sonnet"], ["haiku", "haiku"]]],
+    ["review", "review level", [["", "review: default"], ["0", "review 0"], ["1", "review 1"], ["2", "review 2"], ["3", "review 3"]]],
+    ["close", "how it closes", [["", "close: default"], ["auto-when-clean", "auto when clean"], ["silent", "silent"], ["confirm", "confirm"]]],
+    ["merge", "who merges", [["", "merge: default"], ["ask", "ask"], ["auto", "auto"]]],
+  ];
+  const draft = { project: "", text: "", notes: "", kind: "", model: "", review: "", close: "", merge: "" };
   let data = null;
   let timer = null;
   let loading = false;
@@ -427,6 +434,8 @@
       }
       if (startable.has(item.id)) {
         acts.append(button("Start", "start it from its analysis", () => start(item.id, "item")));
+      } else if (item.owner !== "user" && item.kind !== "epic" && item.status === "backlog" && !analyzed.has(item.id)) {
+        acts.append(button("Start now", "start its task at once with no analysis, from its flags or the defaults", () => startNow(item.id, "item", null)));
       }
       const move = item.kind === "epic" ? "mark the epic groomed: it and its children move" : "mark it groomed: it moves";
       acts.append(button("To Do", move + " to the board's To Do", () => groom(item.id, "item")));
@@ -477,6 +486,68 @@
     return Array.from(names).sort();
   }
 
+  function flagBody() {
+    const body = {};
+    FLAGS.forEach(([name]) => {
+      if (draft[name] !== "") {
+        body[name] = name === "review" ? Number(draft[name]) : draft[name];
+      }
+    });
+    return body;
+  }
+
+  function addBody(words, flags) {
+    const body = Object.assign({ project: draft.project, text: words }, flags);
+    if (draft.notes.trim()) {
+      body.notes = [draft.notes.trim()];
+    }
+    return body;
+  }
+
+  function flagWords(body) {
+    const words = FLAGS.map(([name]) => name + " " + (body[name] === undefined ? "default" : body[name]));
+    return words.join(", ") + " (a default is the flag table's)";
+  }
+
+  function addedId(reply) {
+    const lines = reply.body && Array.isArray(reply.body.items) ? reply.body.items : [];
+    const found = /^#(\d+)/.exec(lines[0] || "");
+    return found ? Number(found[1]) : null;
+  }
+
+  function startNow(id, owner, flags) {
+    const words = flags ? "Start #" + id + " now with no analysis?\n" + flagWords(flags) : "Start #" + id + " now with no analysis?\nIts flags come from its plan, else the flag table's defaults.";
+    if (window.confirm && !window.confirm(words)) {
+      return Promise.resolve(false);
+    }
+    return send(itemPath(id, "start-now"), {}, [id], owner);
+  }
+
+  async function addAndStart(words) {
+    const flags = flagBody();
+    if (window.confirm && !window.confirm("Add this idea and start it now with no analysis?\nproject " + draft.project + ": " + words + "\n" + flagWords(flags))) {
+      return;
+    }
+    message = null;
+    let reply;
+    try {
+      reply = await window.headworkWrite("/api/items", addBody(words, flags));
+    } catch (error) {
+      await finish([], { text: error.message, failed: true }, "bar");
+      return;
+    }
+    const added = outcome(reply);
+    const id = addedId(reply);
+    if (added.failed || id === null) {
+      await finish([], added.failed ? added : { text: "added, but its number was not read: start it from the list", failed: true }, "bar");
+      return;
+    }
+    draft.text = "";
+    draft.notes = "";
+    const started = await post(itemPath(id, "start-now"), {});
+    await finish([id], started.failed ? { text: "#" + id + " added, not started: " + started.text, failed: true } : { text: "#" + id + " started", failed: false }, "bar");
+  }
+
   function addBox() {
     const form = make("form", "bl-add");
     const names = projects();
@@ -495,21 +566,55 @@
     text.addEventListener("input", () => {
       draft.text = text.value;
     });
+    const notes = document.createElement("input");
+    notes.type = "text";
+    notes.placeholder = "Notes (optional)";
+    notes.autocomplete = "off";
+    notes.maxLength = 2000;
+    notes.value = draft.notes;
+    notes.addEventListener("input", () => {
+      draft.notes = notes.value;
+    });
     const submit = make("button", "bl-act", "Add idea");
     submit.type = "submit";
-    form.append(project, text, submit);
-    form.addEventListener("submit", async (event) => {
-      event.preventDefault();
+    const now = make("button", "bl-act", "Add and start now");
+    now.type = "button";
+    now.title = "add it and start its task at once, with no analysis";
+    form.append(project, text, notes, submit, now);
+    const flags = make("div", "bl-flags");
+    FLAGS.forEach(([name, title, choices]) => {
+      flags.append(dropdown(title, draft[name], choices, (value) => {
+        draft[name] = value;
+      }));
+    });
+    form.append(flags);
+    const checked = () => {
       const words = draft.text.trim();
       if (!words || !draft.project) {
         message = { text: words ? "pick a project" : "write the idea first", failed: true };
         render();
+        return null;
+      }
+      return words;
+    };
+    now.addEventListener("click", async (event) => {
+      event.preventDefault();
+      const words = checked();
+      if (words !== null) {
+        await addAndStart(words);
+      }
+    });
+    form.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const words = checked();
+      if (words === null) {
         return;
       }
       message = null;
-      const result = await post("/api/items", { project: draft.project, text: words });
+      const result = await post("/api/items", addBody(words, flagBody()));
       if (!result.failed) {
         draft.text = "";
+        draft.notes = "";
         result.text = result.text === "done" ? "idea added" : result.text;
       }
       await finish([], result, "bar");

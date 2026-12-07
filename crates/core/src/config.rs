@@ -373,6 +373,9 @@ pub struct Config {
     /// The epic runner (`docs/backlog.md`, section 13).
     #[serde(default)]
     pub epics: EpicsConfig,
+    /// The dashboard's dispatch of tickets (`docs/backlog.md`, section 15).
+    #[serde(default)]
+    pub dispatch: DispatchConfig,
     /// Projects by name.
     #[serde(default, rename = "project")]
     pub projects: BTreeMap<ProjectName, ProjectConfig>,
@@ -1748,6 +1751,30 @@ impl Default for EpicsConfig {
             kinds: vec!["code".to_owned(), EXPLORE_KIND.to_owned()],
             integration: true,
             integration_review: 1,
+        }
+    }
+}
+
+/// `[dispatch]`: what the user may start at once from the dashboard (`docs/decisions/2026-12-07-start-now.md`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct DispatchConfig {
+    /// The task kinds "Start now" may spawn for a ticket never analyzed; any other kind is refused.
+    pub start_now_kinds: Vec<String>,
+}
+
+impl DispatchConfig {
+    /// Whether "Start now" may spawn a task of `kind`.
+    #[must_use]
+    pub fn allows_start_now(&self, kind: &str) -> bool {
+        self.start_now_kinds.iter().any(|own| own == kind)
+    }
+}
+
+impl Default for DispatchConfig {
+    fn default() -> Self {
+        Self {
+            start_now_kinds: vec!["code".to_owned(), EXPLORE_KIND.to_owned()],
         }
     }
 }

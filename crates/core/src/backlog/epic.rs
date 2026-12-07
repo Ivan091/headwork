@@ -229,8 +229,13 @@ pub fn item_brief(brief: &ItemBrief<'_>) -> String {
         analysis,
         analysis_output,
     } = *brief;
-    let mut out =
-        format!("Goal: {text}\n\nBacklog item #{id}, started by the user after its analysis.");
+    let mut out = if analysis.is_none() && analysis_output.is_none() {
+        format!(
+            "Goal: {text}\n\nBacklog item #{id}, started by the user at once, with no analysis made."
+        )
+    } else {
+        format!("Goal: {text}\n\nBacklog item #{id}, started by the user after its analysis.")
+    };
     if let Some(path) = analysis {
         let _infallible = write!(
             out,
