@@ -36,3 +36,53 @@ fn the_backlog_tab_without_the_token_offers_no_buttons() {
     assert_eq!(got["startButtons"], 0, "no Start");
     assert_eq!(got["toDoButtons"], 0, "no To Do");
 }
+
+#[test]
+fn the_backlog_tab_edits_flags_night_and_reorders_through_its_controls() {
+    let got = run("edit");
+    assert_eq!(
+        got["nightBoxes"],
+        serde_json::json!([false, false, true]),
+        "night boxes"
+    );
+    assert_eq!(
+        got["nightOne"],
+        serde_json::json!([{ "path": "/api/items/night", "body": { "ids": [2], "on": true } }])
+    );
+    assert_eq!(
+        got["flagSelected"][0]["body"],
+        serde_json::json!({ "ids": [1, 2], "on": true })
+    );
+    assert_eq!(
+        got["clearSelected"][0]["body"],
+        serde_json::json!({ "ids": [1, 2], "on": false })
+    );
+    assert_eq!(
+        got["save"],
+        serde_json::json!([{ "path": "/api/items/1/edit", "body": { "text": "new words", "not_before": null } }])
+    );
+    assert_eq!(
+        got["undepend"][0],
+        serde_json::json!({ "path": "/api/items/1/undepend", "body": { "on": 2 } })
+    );
+    assert_eq!(
+        got["depend"][0],
+        serde_json::json!({ "path": "/api/items/1/depend", "body": { "on": [3] } })
+    );
+    assert_eq!(
+        got["blockWithoutNote"]["posted"], 0,
+        "a block without a note posts nothing"
+    );
+    assert_eq!(
+        got["block"][0],
+        serde_json::json!({ "path": "/api/items/1/block", "body": { "reason": "event", "note": "after the release" } })
+    );
+    assert_eq!(
+        got["order"],
+        serde_json::json!([{ "path": "/api/items/order", "body": { "id": 3, "before": 1 } }])
+    );
+    assert_eq!(
+        got["orderOntoItself"], 0,
+        "dropping a row on itself posts nothing"
+    );
+}

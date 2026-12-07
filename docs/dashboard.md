@@ -181,7 +181,7 @@ messages pulse and nodes appear in the order they happened.
 ## 7a. The board
 
 `graph | board | history` buttons at the left of the header switch the page between the graph, the kanban board and the History tab (`#board` in
-the URL, remembered in localStorage). The board reads the store only; its buttons (section 7b) write through the token-guarded routes of section 8a. Its code is `core/src/kanban.rs`
+the URL, remembered in localStorage). The board reads the store only; its buttons (section 7b) write through the token-guarded routes of section 8a. Item editing (fields, dependencies, block, night flag, order) is in the Backlog tab, section 7d. Its code is `core/src/kanban.rs`
 (pure: items, tasks and the waiting ids in, columns out), `ops/kanban.rs` (the facts from the read-only store and the
 status lines of `ops/status.rs`) and the page files `dash/kanban.js` and `dash/kanban.css`; `app.js` only dispatches a
 `dash-change` event on each stream `change` and exposes `dashSelect`.
@@ -350,6 +350,7 @@ input has focus).
 - **For a selection**: a checkbox per row and one for every idea shown; Analyze selected sends one `ids` list of the
   agent's items, Start selected starts the startable ones one by one and stops at the first refusal, Cancel selected sends
   one `ids` list after a confirm. A selection ends in one message: the refusals with their reasons, or what was started.
+- **Item editing** (`docs/decisions/2026-12-07-dashboard-item-editing.md`): an Edit button opens a drawer under the row: text, project, owner, not before, due and a note line (Save sends only what changed, a cleared date as `null`, to `POST /api/items/<id>/edit`), the dependencies as `#N ×` buttons (`undepend`) with an Add dependency box (`depend`), and a block box (reason, note: `block`; Unblock when blocked). A night checkbox per row sets that item's flag; Flag night and Clear night act on the selection (`POST /api/items/night`; a never analyzed item is refused with its reason). Rows are draggable: dropping one on another puts it before that row (`POST /api/items/order`), and the night runner starts flagged items in that order. The board's cards keep opening the ticket panel (7e).
 - Writes go through `headworkWrite` (token and header, section 8a). Without the page's token the tab is read only: no Add
   box, checkboxes or buttons, and a line says to open the page with `headwork dash --open`. A refusal or failure is shown
   beside the row or under the Add box with the server's own text; a successful write reloads the list, so an idea sent
@@ -428,6 +429,12 @@ The idea flow's buttons (`docs/backlog.md`, section 15; phase F3 of the proposal
 | `/api/items/analyze` | `{ids: [..], note?}` | `backlog analyze` |
 | `/api/items/cancel` | `{ids: [..], reason?}` | `backlog cancel`, each id on its own |
 | `/api/items/<id>/outputs/<output id>/reread` | `{}` | `output_view::reread`: reads the file the output's stored path names through the viewer's checks (inside a `[hooks] brief_writable` root, `.md` or `.txt`, no symlink, at most 512 KiB, UTF-8) and, when its text differs from the output's body, stores it as a newer output of the same kind, title, task, URL and facts that replaces it (created by `user`); `{output, changed}` answers with the id of the current output; 409 for an output of another item, a replaced one, a kind that points at a file or carries no text, no path, a missing file or one a check refuses |
+| `/api/items/<id>/edit` | `{text?, title?, project?, section?, owner?, not_before?, due?, append?, parent?, night?, brief?, task_kind?, model?, review?, merge?, close?, effort?}` | `backlog edit`; an absent field stays, `null` clears `section`, `not_before`, `due` and `parent`; dates are `YYYY-MM-DD`, `review` 0 to 3; an unknown project, a night flag on an item never analyzed and a bad parent are 409 |
+| `/api/items/<id>/depend` | `{on: [ids]}` | `backlog depend`, all or nothing; itself, a cancelled item and a cycle are 409 |
+| `/api/items/<id>/undepend` | `{on: id}` | `backlog undepend`; the item is unblocked when nothing else is waited for |
+| `/api/items/<id>/block` | `{reason: "decision" \| "event", note}` | `backlog block`; the note is required, and no other reason is the user's to give; `unblock` takes it back |
+| `/api/items/night` | `{ids: [..], on}` | the night flag of each id on its own (the night fill's multi-select), `results` per item as for cancel: 200 when one was set, a refused id (never analyzed) says why |
+| `/api/items/order` | `{id, before?}` | `ops::backlog::order`: puts `id` right before `before`, or last, in `position` (section 7d, `docs/backlog.md`); an unknown id or `before == id` is 409 |
 | `/api/items/<id>/start` | `{}` | `ops::backlog::start_or_approve`: `backlog unblock` of an analysis under review, else `backlog start` (refused for an idea never analyzed) |
 | `/api/items/<id>/reanalyze` | `{note?, answers?: [{n, answer}]}` | `backlog analyze` with the note and answers as one note line (its guard takes an idea or a blocked item) |
 | `/api/items/<id>/later` | `{}` | `backlog later` |

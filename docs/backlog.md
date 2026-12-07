@@ -28,7 +28,7 @@ migration 0031 replaced `state` with the stored status (section 10) (`crates/sto
 | `added`, `not_before`, `due` | `YYYY-MM-DD` or none |
 | `done_on`, `done_note` | When an item was done or cancelled, and what was said |
 | `task_id` | The task spawned for it |
-| `position` | The export order: an import keeps file order, a new item goes last |
+| `position` | The backlog's order, followed by the export, the board, an epic's children and the night list: an import keeps file order, a new item goes last, the dashboard's order route moves one before another (`backlog-ordered`) |
 
 `backlog_files` holds one row per `backlog.md` path: `imported_at`, and the `export_hash` and `exported_at` of the last export.
 
@@ -1263,7 +1263,7 @@ turn the window off), or while the switch says so; a switch in force wins over t
 A night pick needs an item in `backlog` or in an analysis block; a paused or `dep_paused` item is never picked (section 10, Paused).
 
 While night is on and the machine is in `normal` mode, `spawn::pump` (queue, then the night runner, then the epic runner;
-so the tick, `headwork queue`, a close's finish and resume all run it) starts ready flagged items in id order. Ready:
+so the tick, `headwork queue`, a close's finish and resume all run it) starts ready flagged items in the backlog's order (`position`, then id; the user sets it by drag in the dashboard, `POST /api/items/order`). Ready:
 top-level, owner agent, analyzed, past `not_before`, in a project headwork runs, and in `backlog` or in Review (blocked
 `decision` by its analysis: the flag approves the analysis). An item that is not ready is left alone and never claimed.
 An item of a project this machine's config does not run is skipped silently every pass on purpose: the backlog is shared

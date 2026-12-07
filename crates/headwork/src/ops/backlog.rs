@@ -681,6 +681,22 @@ pub fn undepend(store: &mut Store, env: &Env<'_>, id: i64, dep: i64) -> Result<C
     Ok(changed(&[item]))
 }
 
+/// Puts item `id` right before item `before`, or last, in the backlog's order: the order of the export, the board and the
+/// night runner's starts.
+///
+/// # Errors
+///
+/// Fails when a worker asks, an item is unknown, both are one item, or the store fails.
+pub fn order(store: &mut Store, env: &Env<'_>, id: i64, before: Option<i64>) -> Result<Change> {
+    if backlog_actor(env.actor) == BacklogActor::Worker {
+        return Err(
+            Refusal::guard("a worker does not order the backlog: ask the orchestrator").into(),
+        );
+    }
+    let item = store.order_backlog_item(id, before, env.actor)?;
+    Ok(changed(&[item]))
+}
+
 /// Relates two items as `relation` says and exports: a note line on each, none added twice.
 ///
 /// # Errors

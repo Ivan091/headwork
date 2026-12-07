@@ -160,7 +160,8 @@ impl Store {
         Ok(u8::try_from(hour).unwrap_or(0))
     }
 
-    /// The flagged items the night runner may start, in id order: top-level, an agent's, in `backlog` or blocked `decision`,
+    /// The flagged items the night runner may start, in the backlog's order (`position`, then id): top-level, an
+    /// agent's, in `backlog` or blocked `decision`,
     /// and past their `not_before`.
     ///
     /// # Errors
@@ -169,7 +170,7 @@ impl Store {
     pub fn night_candidates(&self) -> Result<Vec<BacklogItem>, StoreError> {
         let mut statement = self.conn.prepare(&format!(
             "SELECT {COLUMNS} FROM backlog_items t LEFT JOIN tasks k ON k.id = t.task_id
-             WHERE {CANDIDATE} ORDER BY t.id"
+             WHERE {CANDIDATE} ORDER BY t.position, t.id"
         ))?;
         let rows = statement.query_map([], RawBacklogItem::read)?;
         let mut items = Vec::new();
