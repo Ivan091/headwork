@@ -291,10 +291,30 @@ enum Command {
         #[command(subcommand)]
         action: ReviewAction,
     },
-    /// Show a task's newest recap.
+    /// Show a task's newest recap; with `--write`, store your own session's recap (the CLI fallback of the `recap` tool).
     Recap {
-        /// A task, as `<project>-<slug>` or `<project>/<slug>`.
-        name: String,
+        /// A task, as `<project>-<slug>` or `<project>/<slug>`; not with `--write`, which writes the caller's own.
+        #[arg(required_unless_present = "write", conflicts_with = "write")]
+        name: Option<String>,
+        /// The recap text, or `-` to read it from standard input.
+        #[arg(long)]
+        write: Option<String>,
+    },
+    /// Report progress for your own task (the CLI fallback of the `report` tool, for a session whose MCP server is
+    /// unreachable).
+    Report {
+        /// One of `progress`, `review`, `blocked` or `done`, as the `report` tool takes.
+        #[arg(long)]
+        status: String,
+        /// What happened.
+        #[arg(long)]
+        summary: String,
+        /// A link to show with the report; repeat for more.
+        #[arg(long = "link")]
+        links: Vec<String>,
+        /// The pull request URL; required for status `review`.
+        #[arg(long)]
+        pr: Option<String>,
     },
     /// Finish closing a task once a process is gone: what a closing launcher leaves behind.
     #[command(hide = true)]
@@ -1697,6 +1717,7 @@ fn run(cli: Cli, out: &mut impl Write) -> Result<ExitCode> {
         | Command::Read { .. }
         | Command::Unread { .. }
         | Command::Recap { .. }
+        | Command::Report { .. }
         | Command::Review { .. }
         | Command::Digest { .. }
         | Command::Night { .. }
@@ -1767,7 +1788,41 @@ fn run(cli: Cli, out: &mut impl Write) -> Result<ExitCode> {
                     json,
                 },
         } => reopen_command(&mut store, &ctx, &findings, note.as_deref(), json, out),
-        Command::Recap { name } => recap_command(&store, ctx.config, &name, out),
+        Command::Recap {
+            write: Some(text), ..
+        } => {
+            let body = if text == "-" {
+                let mut buffer = String::new();
+                io::Read::read_to_string(&mut io::stdin().lock(), &mut buffer)?;
+                buffer
+            } else {
+                text
+            };
+            tool_command(
+                &mut store,
+                &ctx,
+                "recap",
+                &serde_json::json!({ "text": body }),
+                out,
+            )
+        }
+        Command::Recap {
+            name: Some(name), ..
+        } => recap_command(&store, ctx.config, &name, out),
+        Command::Recap { name: None, .. } => bail!("name a task, or pass --write"),
+        Command::Report {
+            status,
+            summary,
+            links,
+            pr,
+        } => {
+            let mut args =
+                serde_json::json!({ "status": status, "summary": summary, "links": links });
+            if let Some(pr) = pr {
+                args["pr"] = serde_json::json!(pr);
+            }
+            tool_command(&mut store, &ctx, "report", &args, out)
+        }
         Command::Digest { json } => digest_command(&store, &ctx, json, out),
         Command::Night { mode, json } => night_command(&store, &ctx, mode.as_deref(), json, out),
         Command::Read { id, .. } => {
@@ -2147,6 +2202,28 @@ fn night_command(
     } else {
         out.write_all(status.text().as_bytes())?;
     }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn tool_command(
+    store: &mut Store,
+    ctx: &Ctx<'_>,
+    tool: &str,
+    args: &serde_json::Value,
+    out: &mut impl Write,
+) -> Result<ExitCode> {
+    let identity = Identity::resolve(ctx.home, store)?;
+    let git = git_host(ctx.home);
+    let host = host_for(ctx.home, ctx.config)?;
+    let env = Env {
+        home: ctx.home,
+        config: ctx.config,
+        host: host.as_ref(),
+        exe: ctx.exe,
+        actor: Actor::User,
+    };
+    let reply = Server::new(store, env, git.as_ref(), identity).run_tool(tool, args)?;
+    writeln!(out, "{reply}")?;
     Ok(ExitCode::SUCCESS)
 }
 

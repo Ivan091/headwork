@@ -881,6 +881,8 @@ fn worker_admin_table() {
         ("headwork --version", None),
         ("headwork spawn --help", None),
         ("headwork close me-sim-sand", None),
+        ("headwork report --status progress --summary done", None),
+        ("headwork recap --write -", None),
         ("headwork close me-sim/sand --json", None),
         ("headwork close me-sim-other", Some(RuleId::WorkerAdmin)),
         (

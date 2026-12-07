@@ -1544,6 +1544,16 @@ impl<'a> Server<'a> {
         }
     }
 
+    /// Runs one tool for the calling session as the MCP server would, the way the CLI fallback for `report` and `recap`
+    /// does when the server is unreachable: the same role check, the same store writes, the reply text.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the caller is not a managed session, the tool is not its role's, or the tool refuses.
+    pub fn run_tool(&mut self, name: &str, args: &Value) -> Result<String> {
+        self.dispatch(name, args)
+    }
+
     #[expect(clippy::too_many_lines, reason = "one arm per tool")]
     fn dispatch(&mut self, name: &str, args: &Value) -> Result<String> {
         let Some((session, role)) = self.identity.managed() else {

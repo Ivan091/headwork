@@ -68,6 +68,7 @@ const fn explicit_home(command: &Command) -> Option<&PathBuf> {
         | Command::Night { .. }
         | Command::Review { .. }
         | Command::Recap { .. }
+        | Command::Report { .. }
         | Command::Hook { .. }
         | Command::McpMissing
         | Command::Mcp { .. }
@@ -114,6 +115,7 @@ pub(crate) const fn outside(command: &Command) -> Option<&'static str> {
         | Command::Unread { .. }
         | Command::Night { .. }
         | Command::Recap { .. }
+        | Command::Report { .. }
         | Command::ShadowReport { .. }
         | Command::Flow {
             action: FlowAction::Check { .. },
