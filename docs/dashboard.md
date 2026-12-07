@@ -515,13 +515,15 @@ What the token adds beyond the origin checks: a request with no `Origin` (any no
 machine) needs it. What it does not stop: the user's own processes, which can read the file, and could open the store
 anyway. That includes headwork's own worker sessions, which the guard keeps off `headwork backlog` writes
 (`worker-backlog-cli`) and, with `worker-dash-write`, off a loopback write to `/api/items` or to `/api/findings/<id>/reopen`, off any command naming a
-`dash-token-*` file, and off any `headwork dash` over the user's home folder: every form but `--help` alone, unless the
-same command line sets `HEADWORK_HOME` to a throwaway folder (not one ending in `.headwork`), so `--tailnet`, `--open`,
-`--rotate-token` and a server on any port, which would print, open, rotate or serve with the user's kept token, are refused,
-while `HEADWORK_HOME=$TMP/h headwork dash --port 8799` previews over a home of the worker's own
+`dash-token-*` file, and off any `headwork dash` over the user's home folder: every form but `--help` alone, unless a
+throwaway `HEADWORK_HOME` (not one ending in `.headwork`) reaches that dash command, set in front of it or of its launcher,
+or exported earlier in its own shell or one that encloses it, not in a pipeline, a group, a skipped `&&`/`||` element or
+after it (`docs/decisions/2026-12-07-dash-home-reach.md`), so `--tailnet`, `--open`, `--rotate-token` and a server on any
+port, which would print, open, rotate or serve with the user's kept token, are refused, while
+`HEADWORK_HOME=$TMP/h headwork dash --port 8799` previews over a home of the worker's own
 (`core/src/guard/dash_write.rs`; shadow until `worker-dash-write` is in `[hooks] enforce_rules` or `[hooks] enforce` is on; the
 orchestrator and unmanaged sessions are not covered; a Read of a token file is guarded too, and a PowerShell call gets all
-three checks, `$env:HEADWORK_HOME = '..'` counting as the throwaway home). `dash/token.js` runs first: it
+three checks, `$env:HEADWORK_HOME = '..'` counting as the throwaway home only when it comes before the dash). `dash/token.js` runs first: it
 moves the token into the tab's `sessionStorage`, takes it out of the address bar, and offers `headworkWrite(path, body)`
 and `headworkCanWrite()`; a tab opened without it stays read only.
 
@@ -565,7 +567,8 @@ How it is wired:
 - The worker guard `worker-dash-write` matches loopback write URLs and token-file paths, and refuses a worker's
   `headwork dash` over the user's home in any form but `--help` (section 8a), so `--tailnet` cannot print the kept token
   to a worker on any port. A worker reaching the tailnet name would still need the token, which it is kept from reading.
-  Left open: a `HEADWORK_HOME` that reaches the user's home by another path (a symlink, a variable holding it).
+  The throwaway home must reach the dash command itself (backlog #467): `HEADWORK_HOME=x true; headwork dash` stays
+  refused. Left open: a `HEADWORK_HOME` that reaches the user's home by another path (a symlink, a variable holding it).
 
 What it adds and what stays open:
 

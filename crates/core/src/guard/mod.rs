@@ -525,11 +525,10 @@ fn check_bash(scope: &Scope, role: Role, line: &str, background: bool) -> Decisi
     };
     let mut denies = Vec::new();
     if role == Role::Worker {
-        denies.extend(dash_write::check_token_file(line).or_else(|| {
-            parsed
-                .iter()
-                .find_map(|command| dash_write::check_dash_cli(command, line))
-        }));
+        denies.extend(
+            dash_write::check_token_file(line)
+                .or_else(|| dash_write::check_dash_commands(&parsed, dash_write::Shell::Bash)),
+        );
         denies.extend(check_stdin_shell(&parsed, line));
         denies.extend(written_session(line, home.sessions));
         denies.extend(unaccounted_home(&parsed, line, home));
