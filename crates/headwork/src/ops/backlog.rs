@@ -17,7 +17,7 @@ use headwork_core::backlog::{
     clean_note, item_brief, item_slug, runner_brief,
 };
 use headwork_core::config::ProjectConfig;
-use headwork_core::{Actor, Config, EXPLORE_KIND, ProjectName, TaskRequest, TaskState};
+use headwork_core::{Actor, Config, DecidedBy, EXPLORE_KIND, ProjectName, TaskRequest, TaskState};
 use headwork_store::{
     BacklogEdit, BacklogFilter, BacklogMove, ImportCounts, ItemPlan, ItemShape, Store, Task, TaskId,
 };
@@ -907,6 +907,93 @@ pub fn start_or_approve(
     }
 }
 
+/// The reason the `backlog-moved` event of a [`start_now`] carries: the user's go in place of an analysis.
+pub const START_NOW_REASON: &str = "start now: the user's go, no analysis";
+
+/// The dashboard's "Start now": the user's go on an item never analyzed, with no analysis in between.
+///
+/// It spawns a plain task for the item from the user's own fields (the plan stored when the ticket was added or edited:
+/// kind, model, review, close mode, merge mode, effort) and the flag table for every flag left out
+/// (`docs/decisions/2026-12-07-start-now.md`). The brief is the stored one, else [`item_brief`] with no analysis. The
+/// task is linked by a move of [`MoveVia::StartNow`], and a planned review is recorded as decided by the user. An item
+/// that was analyzed keeps its own path ([`start_or_approve`]).
+///
+/// # Errors
+///
+/// A [`Refusal`] when the item is an epic, an epic's child, the user's own item, not in the backlog, already analyzed, of
+/// a kind `[dispatch] start_now_kinds` does not list, or in a project headwork does not run; else as [`spawn_linked`].
+pub fn start_now(store: &mut Store, env: &Env<'_>, git: &dyn GitHost, id: i64) -> Result<Change> {
+    let item = store.backlog_item(id)?;
+    if let Some(parent) = item.parent {
+        return Err(Refusal::guard(format!(
+            "#{id} belongs to epic #{parent}: its runner starts it"
+        ))
+        .into());
+    }
+    if item.kind == ItemKind::Epic {
+        return Err(Refusal::guard(format!(
+            "#{id} is an epic: analyze it first, its runner starts its parts"
+        ))
+        .into());
+    }
+    if item.draft.owner == BacklogOwner::User {
+        return Err(Refusal::guard(format!(
+            "#{id} is for you, not for an agent: there is no task to start"
+        ))
+        .into());
+    }
+    if item.draft.status.kind() != ItemStatus::Backlog {
+        return Err(Refusal::wrong_state(format!(
+            "#{id} is {}: Start now takes an item in the backlog",
+            item.draft.status.kind()
+        ))
+        .into());
+    }
+    if store.analysis_logged(id)? {
+        return Err(Refusal::wrong_state(format!(
+            "#{id} was analyzed: Start takes it from its plan"
+        ))
+        .into());
+    }
+    let plan = store.backlog_plan(id)?;
+    let kind = plan.task_kind.as_deref().unwrap_or(DEFAULT_CHILD_KIND);
+    if !env.config.dispatch.allows_start_now(kind) {
+        return Err(Refusal::guard(format!(
+            "a `{kind}` task is not started at once: analyze #{id} first, or list `{kind}` in \
+             `[dispatch] start_now_kinds` (now {})",
+            env.config.dispatch.start_now_kinds.join(", ")
+        ))
+        .into());
+    }
+    planned_item_project(env.config, &item.draft.project)?;
+    let request = planned_item_request_by(store, env, &item, &plan, DecidedBy::User)?;
+    let brief = plan
+        .brief
+        .filter(|brief| !brief.trim().is_empty())
+        .unwrap_or_else(|| {
+            item_brief(&ItemBrief {
+                id,
+                text: &item.draft.text,
+                notes: &item.draft.notes,
+                project: &item.draft.project,
+                analysis: None,
+                analysis_output: None,
+            })
+        });
+    let brief = runner_brief(&brief, None);
+    let spawned = spawn_with_brief(
+        store,
+        env,
+        git,
+        request,
+        &brief,
+        (id, None, MoveVia::StartNow),
+    )?;
+    let mut change = changed(&[store.backlog_item(id)?]);
+    change.spawned = Some(Started::of(id, None, spawned));
+    Ok(change)
+}
+
 /// Spawns the task of analyzed top-level item `item` from its stored plan, with the epic runner's request builder.
 ///
 /// It takes the planned kind (`code` when unset), model and review level (`planned_request`), the stored brief (else one
@@ -985,6 +1072,21 @@ pub(crate) fn planned_item_request(
     item: &BacklogItem,
     plan: &ItemPlan,
 ) -> Result<TaskRequest> {
+    planned_item_request_by(store, env, item, plan, DecidedBy::Judged)
+}
+
+/// [`planned_item_request`] whose planned review is recorded as decided by `decided_by`.
+///
+/// # Errors
+///
+/// As [`planned_item_request`].
+fn planned_item_request_by(
+    store: &Store,
+    env: &Env<'_>,
+    item: &BacklogItem,
+    plan: &ItemPlan,
+    decided_by: DecidedBy,
+) -> Result<TaskRequest> {
     let kind = plan
         .task_kind
         .clone()
@@ -996,6 +1098,7 @@ pub(crate) fn planned_item_request(
         in_main,
         merge: None,
         item: item.id,
+        decided_by,
     };
     planned_request(
         store,
@@ -1439,6 +1542,7 @@ pub fn spawn_linked(
         };
         let start = BacklogMove {
             link: task,
+            reason: (via == MoveVia::StartNow).then_some(START_NOW_REASON),
             ..BacklogMove::new(Target::InProgress, mover, env.actor, true).with_via(via)
         };
         match cap {

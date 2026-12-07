@@ -102,6 +102,7 @@ const find = (predicate) => {
   return found;
 };
 const acts = (prefix) => find((node) => node.className === "bl-act" && node.textContent.startsWith(prefix));
+const exact = (text) => find((node) => node.className === "bl-act" && node.textContent === text);
 const rows = () => find((node) => node.className.startsWith("bl-row")).length;
 const messages = () => find((node) => node.className.startsWith("bl-msg")).map((node) => node.textContent);
 const textBox = () => find((node) => node.tag === "input" && node.placeholder === "Add an idea")[0];
@@ -132,7 +133,7 @@ const checkRow = (index) => {
   );
   results.rows = rows();
   results.analyzeButtons = acts("Analyze").length;
-  results.startButtons = acts("Start").length;
+  results.startButtons = exact("Start").length;
   results.toDoButtons = acts("To Do").length;
   results.analyzedBadges = find((node) => node.className === "chip analyzed").length;
 
@@ -216,7 +217,7 @@ const checkRow = (index) => {
   probe.filter.owner = "";
   probe.render();
 
-  acts("Start")[0].click();
+  exact("Start")[0].click();
   await settle();
   results.startPosted = posted.slice();
   results.startMessages = messages();
@@ -292,6 +293,35 @@ const checkRow = (index) => {
   find((node) => node.className === "bl-add")[0].handlers.submit({ preventDefault() {} });
   await settle();
   results.addDone = { posted: posted.slice(), kept: textBox().value, messages: messages() };
+
+  serve([idea(1), idea(2), idea(3, { owner: "user" }), idea(4, { kind: "epic" })], [2], [2]);
+  results.startNow = { buttons: exact("Start now").length };
+  exact("Start now")[0].click();
+  await settle();
+  results.startNow.posted = posted.slice();
+  state.confirm = false;
+  posted.length = 0;
+  exact("Start now")[0].click();
+  await settle();
+  results.startNow.declined = posted.length;
+  state.confirm = true;
+
+  serve([], [], []);
+  textBox().value = "small fix";
+  textBox().handlers.input();
+  const flag = (title, value) => {
+    const box = find((node) => node.tag === "select" && node.title === title)[0];
+    box.value = value;
+    box.handlers.change();
+  };
+  flag("kind", "explore");
+  flag("model", "sonnet");
+  flag("review level", "2");
+  state.replies["/api/items"] = { status: 200, body: { items: ["#7 [demo] small fix (agent)"] } };
+  find((node) => node.className === "bl-act" && node.textContent === "Add and start now")[0].handlers.click({ preventDefault() {} });
+  await settle();
+  results.addAndStart = { posted: posted.slice(), kept: textBox().value, messages: messages() };
+  delete state.replies["/api/items"];
 
   const epic = (id, extra) => idea(id, { kind: "epic", ...extra });
   const nestedItems = [

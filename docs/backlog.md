@@ -1040,8 +1040,20 @@ headwork backlog analyze <id>... [--note N] [--json]   # spawn an analyzer for e
 headwork backlog later <id> [--json]                    # Review back to the backlog
 headwork backlog unblock <id>                           # from Review: start the item
 headwork backlog start <id>                             # an analyzed item in the backlog: start it
+headwork backlog start --now <id>                       # an item never analyzed: spawn its task at once (Start now)
 ```
 
+#### Start now
+
+`backlog start --now` (the dashboard's `Start now`, `docs/dashboard.md`, section 8a) is the user's go on an item that was
+never analyzed. It takes a plain top-level item of an agent in the backlog and refuses an epic, an epic's child, the user's
+own item and one already analyzed (a plain `start` takes that one from its plan, unchanged). The task kind is the plan's, else
+`code`, and must be listed in `[dispatch] start_now_kinds` (default `["code", "explore"]`); any other kind is a typed
+`Refusal` (409 in the dashboard), so an operational or review task is never spawned without an analysis. The flags are the
+user's own, stored on the ticket when it was added or edited (`model`, `review`, `close`, `merge`), and the flag table's
+(`core::flags::defaults`) for each left out. The brief is the stored one, else `item_brief` with no analysis. The move into
+progress is `MoveVia::StartNow` with the reason `start now: the user's go, no analysis`, and a planned review is recorded in
+the task's flag decision as decided by `user`. The analyzed path is not changed.
 The orchestrator's `backlog_analyze` `{ids: [int], note?: string}` and `backlog_later` `{id}` return the same JSON as the
 CLI's `--json`.
 

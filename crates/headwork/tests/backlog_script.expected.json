@@ -107,6 +107,38 @@
             "idea added"
         ]
     },
+    "startNow": {
+        "buttons": 1,
+        "posted": [
+            {
+                "path": "/api/items/1/start-now",
+                "body": {}
+            }
+        ],
+        "declined": 0
+    },
+    "addAndStart": {
+        "posted": [
+            {
+                "path": "/api/items",
+                "body": {
+                    "project": "demo",
+                    "text": "small fix",
+                    "kind": "explore",
+                    "model": "sonnet",
+                    "review": 2
+                }
+            },
+            {
+                "path": "/api/items/7/start-now",
+                "body": {}
+            }
+        ],
+        "kept": "",
+        "messages": [
+            "#7 started"
+        ]
+    },
     "nested": {
         "rows": 3,
         "children": 2,

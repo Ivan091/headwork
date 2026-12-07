@@ -989,10 +989,15 @@ enum BacklogAction {
     },
     /// Start an analyzed item: backlog to in progress. Refused for an item never analyzed (`backlog analyze` first, or
     /// `spawn --backlog`), except a `For you` item, which only moves. An analyzed plain item spawns its task from its
-    /// stored plan; an analyzed epic moves and the epic runner starts its ready children.
+    /// stored plan; an analyzed epic moves and the epic runner starts its ready children. With `--now` the item needs no
+    /// analysis: its task spawns from the flags stored on it and the flag table, for a kind `[dispatch] start_now_kinds`
+    /// lists (the dashboard's Start now).
     Start {
         /// The item's id.
         id: i64,
+        /// Start an item never analyzed at once, as the dashboard's Start now does.
+        #[arg(long)]
+        now: bool,
         /// Print JSON instead of text.
         #[arg(long)]
         json: bool,
@@ -2947,8 +2952,14 @@ fn backlog_change_command(
             act(&mut |env| list::finish(store, env, id, note.as_deref()))?,
             json,
         ),
-        BacklogAction::Start { id, json } => (
-            act(&mut |env| list::start(store, env, &*git_host(env.home), id))?,
+        BacklogAction::Start { id, now, json } => (
+            act(&mut |env| {
+                if now {
+                    list::start_now(store, env, &*git_host(env.home), id)
+                } else {
+                    list::start(store, env, &*git_host(env.home), id)
+                }
+            })?,
             json,
         ),
         BacklogAction::Cancel { id, reason, json } => (

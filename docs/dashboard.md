@@ -425,7 +425,8 @@ The idea flow's buttons (`docs/backlog.md`, section 15; phase F3 of the proposal
 
 | Route | Body | Runs |
 |---|---|---|
-| `/api/items` | `{project, text, notes?, section?}` | `backlog add` |
+| `/api/items` | `{project, text, notes?, section?, kind?, model?, review?, close?, merge?}` | `backlog add`; the flags the user chose are stored as the item's plan (`ItemPlan`), each checked against its words (`model` opus, sonnet, haiku or fable; `review` 0 to 3; `close` confirm, silent or auto-when-clean; `merge` ask or auto; `kind` a lowercase word) with 400 for a bad one; a flag left out is the flag table's at the start. The answer's `items[0]` begins with `#<id>` |
+| `/api/items/<id>/start-now` | `{}` | `ops::backlog::start_now` (`headwork backlog start --now`): the user's go on an item never analyzed. It spawns a plain task from the item's own text and the stored plan, the flag table for every flag left out, the brief from `core::backlog::item_brief` with no analysis, linked by a move of `MoveVia::StartNow` whose `backlog-moved` event has the reason `start now: the user's go, no analysis`; a planned review is recorded as decided by `user`. Refused with 409 (a typed `Refusal`) for a kind `[dispatch] start_now_kinds` (default `code`, `explore`) does not list, an epic, an epic's child, the user's own item, an item not in the backlog and an item already analyzed (its `start` takes it from its plan) |
 | `/api/items/analyze` | `{ids: [..], note?}` | `backlog analyze` |
 | `/api/items/cancel` | `{ids: [..], reason?}` | `backlog cancel`, each id on its own |
 | `/api/items/<id>/outputs/<output id>/reread` | `{}` | `output_view::reread`: reads the file the output's stored path names through the viewer's checks (inside a `[hooks] brief_writable` root, `.md` or `.txt`, no symlink, at most 512 KiB, UTF-8) and, when its text differs from the output's body, stores it as a newer output of the same kind, title, task, URL and facts that replaces it (created by `user`); `{output, changed}` answers with the id of the current output; 409 for an output of another item, a replaced one, a kind that points at a file or carries no text, no path, a missing file or one a check refuses |
@@ -447,6 +448,11 @@ The idea flow's buttons (`docs/backlog.md`, section 15; phase F3 of the proposal
 | `/api/items/<id>/read` | `{}` | `ops::unread::read` (actor user): marks the item's results read, an epic's children with it; logged as a `dash-write` of action `read`, and the store logs `item-read`. The ticket's `Mark read` button, and opening a report, plan or decision output on an unread item |
 | `/api/items/<id>/unread` | `{}` | `ops::unread::unread` (actor user): clears the mark; logged as action `unread`, and the store logs `item-unread` (the ticket's `Mark unread` button) |
 | `/api/findings/<id>/reopen` | `{note?}` | `ops::review_reopen::reopen`, the op of `headwork review reopen` (`docs/review-flows.md`, section 19), for one finding the review decided without the user; logged as a `dash-write` event of action `reopen-finding` with no items; the op's refusals (unknown finding, one that cannot move, a drop on a finished review) are 409 with its text |
+
+The page's new-ticket form (the Backlog tab) sends the first row, with the flag drop-downs; its `Add and start now` button and
+the `Start now` button of an idea or ticket never analyzed ask for a `window.confirm` that lists the flags (a default is the
+flag table's), then send the add and the `start-now` write, so the user sees what runs before it does. Both writes follow the
+admission, the write lock and the `dash-write` event below like any other (`docs/decisions/2026-12-07-start-now.md`).
 
 A write answers:
 

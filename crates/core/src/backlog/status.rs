@@ -410,6 +410,9 @@ pub enum MoveVia {
     /// A task is spawned and linked in the same operation: `spawn --backlog`, the epic runner, a respawn, a start from the
     /// stored plan.
     Spawn,
+    /// The user's "Start now" of an item never analyzed (`docs/backlog.md`, section 15): a task is spawned from the item's
+    /// own text and the flags the user set, linked in the same operation. It is the user's go in place of an analysis.
+    StartNow,
     /// An analyzer (an `explore` task, `backlog analyze`) is spawned and linked.
     Analyze,
     /// The analysis is ready for the user's review: the analyzer ended, or (F2) the analyzer says so.

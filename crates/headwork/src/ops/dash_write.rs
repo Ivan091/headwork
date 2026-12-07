@@ -431,6 +431,8 @@ pub enum ItemVerb {
     /// The user's start: the unblock of an analysis under review, else `backlog start` (an idea never analyzed is
     /// refused by the guard).
     Start,
+    /// The user's go on an item never analyzed: its task spawns at once from the flags stored on it.
+    StartNow,
     /// Park an analysis under review back in the backlog.
     Later,
     /// Respawn the task of an item whose task was lost or ended partial.
@@ -453,6 +455,7 @@ impl ItemVerb {
     const fn word(self) -> &'static str {
         match self {
             Self::Start => "start",
+            Self::StartNow => "start-now",
             Self::Later => "later",
             Self::Retry => "retry",
             Self::Unblock => "unblock",
@@ -467,6 +470,7 @@ impl ItemVerb {
     fn of(word: &str) -> Option<Self> {
         [
             Self::Start,
+            Self::StartNow,
             Self::Later,
             Self::Retry,
             Self::Unblock,
@@ -667,6 +671,11 @@ struct AddBody {
     #[serde(default)]
     notes: Vec<String>,
     section: Option<String>,
+    kind: Option<String>,
+    model: Option<String>,
+    review: Option<u8>,
+    close: Option<String>,
+    merge: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -809,6 +818,8 @@ pub enum WriteAction {
         notes: Vec<String>,
         /// A subheading.
         section: Option<String>,
+        /// The flags the user chose, stored as the item's plan; a flag left out is the flag table's.
+        plan: ItemPlan,
     },
     /// Analyze items.
     Analyze {
@@ -913,7 +924,7 @@ impl WriteAction {
             | Self::Reanalyze { .. }
             | Self::CancelTask { .. }
             | Self::Item {
-                verb: ItemVerb::Start | ItemVerb::Unblock | ItemVerb::Retry,
+                verb: ItemVerb::Start | ItemVerb::StartNow | ItemVerb::Unblock | ItemVerb::Retry,
                 ..
             } => true,
             Self::Add { .. }
@@ -967,11 +978,13 @@ impl WriteAction {
                 for line in add.notes.iter().chain(std::iter::once(&add.text)) {
                     limit(line)?;
                 }
+                let plan = plan_of(&add)?;
                 Ok(Self::Add {
                     project: add.project,
                     text: add.text,
                     notes: add.notes,
                     section: add.section,
+                    plan,
                 })
             }
             WritePath::Analyze => {
@@ -1172,6 +1185,59 @@ impl EditBody {
             parent: self.parent.into_edit(|parent| parent),
         })
     }
+}
+
+/// A flag field's word, trimmed; none when it is absent or blank.
+fn word(text: Option<&String>) -> Option<&str> {
+    text.map(String::as_str)
+        .map(str::trim)
+        .filter(|word| !word.is_empty())
+}
+
+/// The plan a new ticket's flag fields name: each field checked against its vocabulary, a field left out unset.
+fn plan_of(add: &AddBody) -> Result<ItemPlan, Refused> {
+    let bad =
+        |what: &str, error: &dyn std::fmt::Display| Refused::new(400, format!("{what}: {error}"));
+    let kind = add
+        .kind
+        .as_deref()
+        .map(str::trim)
+        .filter(|kind| !kind.is_empty());
+    if let Some(kind) = kind
+        && (kind.len() > 32
+            || !kind.bytes().all(|byte| {
+                byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-' || byte == b'_'
+            }))
+    {
+        return Err(Refused::new(400, "kind is a lowercase word"));
+    }
+    let model = word(add.model.as_ref())
+        .map(|text| text.parse::<Model>().map_err(|error| bad("model", &error)))
+        .transpose()?;
+    if add.review.is_some_and(|level| level > 3) {
+        return Err(Refused::new(400, "review is a level from 0 to 3"));
+    }
+    let close = word(add.close.as_ref())
+        .map(|text| {
+            text.parse::<CloseMode>()
+                .map_err(|error| bad("close", &error))
+        })
+        .transpose()?;
+    let merge = word(add.merge.as_ref())
+        .map(|text| {
+            text.parse::<MergeMode>()
+                .map_err(|error| bad("merge", &error))
+        })
+        .transpose()?;
+    Ok(ItemPlan {
+        brief: None,
+        task_kind: kind.map(str::to_owned),
+        model: model.map(|model| model.to_string()),
+        review: add.review,
+        merge,
+        close,
+        effort: None,
+    })
 }
 
 fn limit(text: &str) -> Result<(), Refused> {
@@ -1397,6 +1463,7 @@ fn act(
             text,
             notes,
             section,
+            plan,
         } => {
             let request = AddRequest {
                 project: project.clone(),
@@ -1407,7 +1474,10 @@ fn act(
                 not_before: None,
                 due: None,
                 notes: notes.clone(),
-                shape: ItemShape::default(),
+                shape: ItemShape {
+                    plan: plan.clone(),
+                    ..ItemShape::default()
+                },
             };
             done(&backlog::add(store, env, &request)?)
         }
@@ -1503,6 +1573,7 @@ fn act(
             let id = *id;
             let change = match verb {
                 ItemVerb::Start => backlog::start_or_approve(store, env, git, id)?,
+                ItemVerb::StartNow => backlog::start_now(store, env, git, id)?,
                 ItemVerb::Later => backlog::later(store, env, id)?,
                 ItemVerb::Unblock => backlog::unblock(store, env, git, id)?,
                 ItemVerb::Reopen => backlog::reopen(store, env, id)?,
@@ -2252,6 +2323,57 @@ mod tests {
     }
 
     #[test]
+    fn an_add_carries_the_flags_the_user_chose_as_a_checked_plan() {
+        let flagged = WriteAction::parse(
+            WritePath::Add,
+            br#"{"project":"demo","text":"An idea","kind":"explore","model":"sonnet","review":2,"close":"silent","merge":"ask"}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            flagged,
+            WriteAction::Add {
+                project: "demo".to_owned(),
+                text: "An idea".to_owned(),
+                notes: Vec::new(),
+                section: None,
+                plan: ItemPlan {
+                    brief: None,
+                    task_kind: Some("explore".to_owned()),
+                    model: Some("sonnet".to_owned()),
+                    review: Some(2),
+                    merge: Some(MergeMode::Ask),
+                    close: Some(CloseMode::Silent),
+                    effort: None,
+                },
+            }
+        );
+        for body in [
+            br#"{"project":"demo","text":"x","model":"gpt"}"#.as_slice(),
+            br#"{"project":"demo","text":"x","review":4}"#,
+            br#"{"project":"demo","text":"x","close":"never"}"#,
+            br#"{"project":"demo","text":"x","merge":"maybe"}"#,
+            br#"{"project":"demo","text":"x","kind":"Code Now"}"#,
+        ] {
+            let refused = WriteAction::parse(WritePath::Add, body).unwrap_err();
+            assert_eq!(refused.status, 400, "{}", String::from_utf8_lossy(body));
+        }
+        assert_eq!(
+            WritePath::of("/api/items/7/start-now"),
+            Some(WritePath::Item {
+                id: 7,
+                verb: ItemVerb::StartNow
+            })
+        );
+        assert!(
+            WriteAction::Item {
+                id: 7,
+                verb: ItemVerb::StartNow
+            }
+            .spawns()
+        );
+    }
+
+    #[test]
     fn bodies_parse_strictly_with_their_limits() {
         let add = WriteAction::parse(
             WritePath::Add,
@@ -2265,6 +2387,7 @@ mod tests {
                 text: "An idea".to_owned(),
                 notes: vec!["why".to_owned()],
                 section: None,
+                plan: ItemPlan::default(),
             },
             "add"
         );
