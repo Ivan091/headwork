@@ -8493,3 +8493,38 @@ fn an_opus_task_that_used_the_ladder_is_blocked_failed_with_one_push() {
         1
     );
 }
+
+#[cfg(windows)]
+#[test]
+fn the_reap_stage_names_an_orphaned_idle_shell_in_shadow_and_ends_nothing() {
+    let mut w = world();
+    let orphan = headwork_core::reap::Proc {
+        pid: 4_000_000_100,
+        parent: Some(4_000_000_999),
+        image: "tail.exe".to_owned(),
+        started: 1000,
+        cpu_ms: 0,
+        cwd: None,
+    };
+    w.slots.set_processes(vec![orphan]);
+    let report = run_tick(&mut w);
+    assert!(
+        rules(&report).contains(&(FindingId::ReapStray, Status::Shadow)),
+        "{:?}",
+        report.lines
+    );
+    assert_eq!(
+        w.store.open_finding_keys(FindingId::ReapStray).unwrap(),
+        ["reap-stray:4000000100"],
+    );
+    assert_eq!(count(&w, "reaped"), 0, "shadow ends nothing");
+    w.slots.set_processes(Vec::new());
+    run_tick(&mut w);
+    assert!(
+        w.store
+            .open_finding_keys(FindingId::ReapStray)
+            .unwrap()
+            .is_empty(),
+        "resolved once the process is gone"
+    );
+}

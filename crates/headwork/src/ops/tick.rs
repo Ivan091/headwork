@@ -250,6 +250,7 @@ pub fn tick(store: &mut Store, tick_env: &TickEnv<'_>) -> Result<TickReport> {
     run.stage("gates", Run::gates)?;
     run.stage("disks", Run::disks)?;
     run.stage("runaway", Run::runaway)?;
+    run.stage("reap", Run::reap)?;
     run.stage("stuck", Run::stuck)?;
     run.stage("ladder", Run::ladder)?;
     run.stage("many_sessions", Run::many_sessions)?;
@@ -2247,6 +2248,49 @@ impl<'b> Run<'_, 'b> {
             }
         }
         Ok(())
+    }
+
+    /// Finds what ended sessions left running and orphaned idle `tail` and `bash` (`headwork reap`). Under `hooks.enforce`
+    /// it ends them and tells each as an applied `reap-stray` finding; otherwise each stands as a shadow finding
+    /// `reap-stray:<pid>` and nothing is ended.
+    fn reap(&mut self) -> Result<()> {
+        if self.over_sandbox() {
+            return Ok(());
+        }
+        let (procs, shells_known) = self.t.slots.snapshot();
+        let options = super::reap::ReapOptions {
+            dry_run: !self.enforce,
+        };
+        let report =
+            super::reap::reap_snapshot(self.store, self.env(), options, &procs, shells_known)?;
+        for reaped in report.ended {
+            let detail = serde_json::json!({
+                "pid": reaped.pid,
+                "image": reaped.image,
+                "why": reaped.why,
+                "outcome": reaped.outcome,
+            });
+            match reaped.outcome {
+                super::reap::Outcome::WouldEnd => {
+                    self.standing(
+                        &format!("reap-stray:{}", reaped.pid),
+                        FindingId::ReapStray,
+                        None,
+                        Status::Shadow,
+                        &detail,
+                        None,
+                    )?;
+                }
+                super::reap::Outcome::Ended => {
+                    self.applied(FindingId::ReapStray, None, detail)?;
+                }
+                super::reap::Outcome::Gone => {}
+                super::reap::Outcome::Failed { error } => {
+                    self.error(&format!("reap:{}", reaped.pid), None, &error)?;
+                }
+            }
+        }
+        self.sweep(FindingId::ReapStray)
     }
 
     fn runaway(&mut self) -> Result<()> {

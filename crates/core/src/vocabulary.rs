@@ -881,6 +881,9 @@ text_enum!(
         /// A task whose pull request merged is still open after `[watch] merged_idle_min` minutes, because the tick's
         /// merged-grace close cannot take it (an ask, a job, a live part, a missing go, `keep`), key `merged-idle:<task>`.
         MergedIdle => "merged-idle",
+        /// A process an ended session left running, or an orphaned idle `tail` or `bash`, was found by the `reap` stage; under
+        /// `hooks.enforce` the tick ended it, otherwise it stands as a shadow finding, key `reap-stray:<pid>`.
+        ReapStray => "reap-stray",
     }
 );
 
