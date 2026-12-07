@@ -3069,6 +3069,66 @@ fn a_worker_dash_reads_groups_conditionals_and_the_shell_of_the_line() {
 }
 
 #[test]
+fn a_worker_never_posts_to_the_dashboards_task_and_machine_actions_but_may_read_the_machine() {
+    let denied = Some(RuleId::WorkerDashWrite);
+    let table: &[(&str, Option<RuleId>)] = &[
+        (
+            "curl -X POST http://127.0.0.1:8740/api/tasks/4/close",
+            denied,
+        ),
+        (
+            "curl -X POST -d '{\"force\":true}' http://127.0.0.1:8740/api/tasks/4/close",
+            denied,
+        ),
+        (
+            "curl -X POST http://127.0.0.1:8740/api/tasks/4/drop",
+            denied,
+        ),
+        (
+            "curl -X POST -d '{\"choice\":\"1\"}' http://127.0.0.1:8740/api/asks/3/answer",
+            denied,
+        ),
+        ("curl -X POST http://127.0.0.1:8740/api/park", denied),
+        ("curl -X POST http://127.0.0.1:8740/api/resume", denied),
+        (
+            "curl -X POST -d '{\"dry_run\":false}' http://127.0.0.1:8740/api/reap",
+            denied,
+        ),
+        (
+            "curl -X POST -d '{\"dry_run\":false}' http://127.0.0.1:8740/api/clean",
+            denied,
+        ),
+        (
+            "curl -X POST -d '{\"mode\":\"on\"}' http://127.0.0.1:8740/api/night",
+            denied,
+        ),
+        ("curl http://127.0.0.1:8740/api/machine", None),
+        ("curl -s http://localhost:8740/api/machine", None),
+    ];
+    let explorer = Scope {
+        explorer: true,
+        ..worker("sand")
+    };
+    for scope in [worker("sand"), explorer] {
+        for (command, expected) in table {
+            let rule = match check_tool(&scope, &bash(command)) {
+                Decision::Allow => None,
+                Decision::Deny(verdict) => Some(verdict.rule),
+            };
+            assert_eq!(rule, *expected, "{command}");
+        }
+    }
+    assert_eq!(
+        check_tool(
+            &orchestrator(),
+            &bash("curl -X POST http://127.0.0.1:8740/api/park")
+        ),
+        Decision::Allow,
+        "the orchestrator is not a worker"
+    );
+}
+
+#[test]
 fn a_worker_or_an_explorer_never_uses_the_dashboards_write_api_or_reads_its_token() {
     let denied = Some(RuleId::WorkerDashWrite);
     let table: &[(&str, Option<RuleId>)] = &[

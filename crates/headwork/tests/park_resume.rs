@@ -4173,3 +4173,96 @@ fn a_detached_restart_appends_to_the_log_and_records_the_event() {
     );
     assert_eq!(w.events_of("detached"), 1, "the detached event");
 }
+
+fn notices(w: &World, prefix: &str) -> Vec<String> {
+    w.host
+        .calls()
+        .into_iter()
+        .filter_map(|call| call.strip_prefix("notify ").map(str::to_owned))
+        .filter(|text| text.starts_with(prefix))
+        .collect()
+}
+
+#[test]
+fn a_park_and_resume_with_no_orchestrator_notify_and_leave_the_summary_for_the_machine_panel() {
+    let mut w = world();
+    assert!(
+        w.store.live_orchestrator_session().unwrap().is_none(),
+        "no orchestrator session is in the store"
+    );
+    let (sand, session, _pid) = w.working("sand");
+    w.store
+        .add_recap(
+            &NewRecap {
+                task_id: Some(sand.id),
+                session_id: Some(&session),
+                kind: RecapKind::Session,
+                body: "Next: compare the clips.",
+            },
+            Actor::Worker,
+        )
+        .unwrap();
+    let env = env!(w);
+    let parked = park(&mut w.store, &env, quick(5_000)).unwrap();
+    assert!(parked.orchestrator.is_none(), "{parked:?}");
+    assert!(parked.safe_to_restart, "{parked:?}");
+    assert_eq!(w.store.machine_mode().unwrap(), MachineMode::Parked);
+    let parked_notices = notices(&w, "headwork park");
+    assert_eq!(parked_notices.len(), 1, "{parked_notices:?}");
+    assert!(
+        parked_notices[0].contains(&format!("park {}", parked.park))
+            && parked_notices[0].contains("safe to restart"),
+        "{parked_notices:?}"
+    );
+    assert!(
+        notices(&w, "headwork resumed").is_empty(),
+        "no resume notice yet"
+    );
+
+    let resumed = resume_report(&mut w, &[&session]);
+    assert!(resumed.orchestrator.is_none(), "{resumed:?}");
+    assert_eq!(resumed.park, Some(parked.park));
+    assert!(
+        resumed
+            .tasks
+            .iter()
+            .any(|task| matches!(task.outcome, TaskOutcome::Fresh { .. })),
+        "the worker comes back: {resumed:?}"
+    );
+    let summary = w.home.recaps_dir().join(format!("park-{}.md", parked.park));
+    assert_eq!(
+        resumed.summary,
+        summary.display().to_string().replace('\\', "/"),
+        "the summary sits in recaps"
+    );
+    assert!(summary.is_file(), "{}", summary.display());
+    let written = std::fs::read_to_string(&summary).unwrap();
+    let resumed_notices = notices(&w, "headwork resumed");
+    assert_eq!(resumed_notices.len(), 1, "{resumed_notices:?}");
+    assert!(
+        resumed_notices[0].contains("1 session(s)")
+            && resumed_notices[0].contains(&format!("park-{}.md", parked.park)),
+        "{resumed_notices:?}"
+    );
+    assert_eq!(w.store.machine_mode().unwrap(), MachineMode::Normal);
+
+    let route = headwork::ops::dash::route("GET", "/api/machine", Some("127.0.0.1:8740"), 8740);
+    let answer = headwork::ops::dash::answer(&w.home.store_path(), &route);
+    assert_eq!(
+        answer.status,
+        200,
+        "{}",
+        String::from_utf8_lossy(&answer.body)
+    );
+    let view: serde_json::Value = serde_json::from_slice(&answer.body).unwrap();
+    assert_eq!(view["mode"], "normal", "{view}");
+    assert_eq!(view["park"]["id"], parked.park, "{view}");
+    assert_eq!(view["park"]["summary_text"], written.as_str(), "{view}");
+    assert!(
+        view["park"]["summary_text"]
+            .as_str()
+            .unwrap()
+            .contains("sand"),
+        "the summary names the resumed task: {view}"
+    );
+}

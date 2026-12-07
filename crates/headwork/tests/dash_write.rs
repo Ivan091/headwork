@@ -2728,3 +2728,650 @@ fn dash_refuses_to_start_when_the_token_file_exists_but_cannot_be_read() {
     );
     assert!(!dash::is_serving(port), "nothing was started");
 }
+
+fn spawn_lead(w: &mut World, slug: &str) -> headwork_store::Task {
+    spawn_shape(w, slug, headwork_core::TaskShape::Lead)
+}
+
+fn spawn_part(w: &mut World, slug: &str, lead: &headwork_store::Task) -> headwork_store::Task {
+    spawn_shape(w, slug, headwork_core::TaskShape::Part { parent: lead.id })
+}
+
+fn spawn_shape(
+    w: &mut World,
+    slug: &str,
+    shape: headwork_core::TaskShape<headwork_store::TaskId>,
+) -> headwork_store::Task {
+    let brief = w.home.root().join(format!("{slug}-brief.md"));
+    std::fs::write(&brief, "# Brief\n").unwrap();
+    let env = env!(w);
+    let request = headwork::ops::spawn::SpawnRequest {
+        base: None,
+        request: headwork_core::TaskRequest {
+            project: headwork_core::ProjectName::new("demo").unwrap(),
+            slug: headwork_core::Slug::new(slug).unwrap(),
+            kind: "code".to_owned(),
+            model: Some(headwork_core::Model::Sonnet),
+            effort: None,
+            in_main: false,
+            keep: false,
+            close: headwork_core::CloseMode::Confirm,
+            review: None,
+            decision: None,
+            merge: headwork_core::MergeMode::Ask,
+        },
+        brief: &brief,
+        depends_on: None,
+        permission_mode: headwork_core::PermissionMode::Auto,
+        allow_ask: &[],
+        epic: None,
+    };
+    headwork::ops::spawn::spawn_shaped(&mut w.store, &env, &request, shape)
+        .unwrap()
+        .0
+}
+
+fn post(w: &mut World, path: &str, body: &str, detach: &RecordDetach) -> WriteAnswer {
+    let path = WritePath::of(path).unwrap();
+    match WriteAction::parse(path, body.as_bytes()) {
+        Ok(action) => write_detached(w, &action, detach),
+        Err(refused) => WriteAnswer {
+            status: refused.status,
+            body: serde_json::json!({ "error": refused.message }),
+        },
+    }
+}
+
+fn task_state(w: &World, id: headwork_store::TaskId) -> headwork_core::TaskState {
+    w.store.task(id).unwrap().state
+}
+
+fn last_dash_event(w: &World) -> serde_json::Value {
+    dash_events(w).pop().expect("a dash-write event")
+}
+
+fn error_of(answer: &WriteAnswer) -> String {
+    answer.body["error"].as_str().unwrap_or_default().to_owned()
+}
+
+fn worktree_ask_of(w: &mut World, task: &headwork_store::Task) -> headwork_store::AskId {
+    w.store
+        .open_topic_ask(
+            task.id,
+            "worktree",
+            "worktree could not be removed: boom; keep or delete?",
+            &[
+                headwork::ops::tick::KEEP_WORKTREE.to_owned(),
+                headwork::ops::tick::DELETE_WORKTREE.to_owned(),
+            ],
+            Actor::Tick,
+        )
+        .unwrap()
+}
+
+fn dropped_closing_with_ask(
+    w: &mut World,
+    slug: &str,
+) -> (headwork_store::Task, headwork_store::AskId) {
+    let task = spawn_lead(w, slug);
+    w.store
+        .transition(task.id, &Trigger::Drop, Actor::Orchestrator)
+        .unwrap();
+    w.store
+        .transition(task.id, &Trigger::BeginClosing, Actor::Orchestrator)
+        .unwrap();
+    let ask = worktree_ask_of(w, &task);
+    (task, ask)
+}
+
+#[test]
+fn every_action_route_is_refused_before_admission_and_logs_nothing() {
+    let w = analysis_world();
+    let token = Token::random();
+    let hex = token.hex();
+    let writes = Writes::new(token, w.home.root().to_path_buf());
+    let routes = [
+        ("/api/asks/3/answer", r#"{"choice":"1"}"#),
+        ("/api/tasks/4/close", "{}"),
+        ("/api/tasks/4/drop", "{}"),
+        ("/api/clean", r#"{"dry_run":true}"#),
+        ("/api/reap", r#"{"dry_run":true}"#),
+        ("/api/park", "{}"),
+        ("/api/resume", "{}"),
+        ("/api/night", r#"{"mode":"on"}"#),
+    ];
+    for (path, body) in routes {
+        let route = WritePath::of(path).unwrap();
+        let good = page_headers(&hex);
+        let wrong = "0".repeat(64);
+        let cases = [
+            (
+                "foreign origin",
+                WriteHeaders {
+                    origin: Some("http://evil.example"),
+                    ..good
+                },
+                403,
+            ),
+            (
+                "cross-site",
+                WriteHeaders {
+                    fetch_site: Some("cross-site"),
+                    ..good
+                },
+                403,
+            ),
+            (
+                "form content type",
+                WriteHeaders {
+                    content_type: Some("application/x-www-form-urlencoded"),
+                    ..good
+                },
+                415,
+            ),
+            (
+                "no token",
+                WriteHeaders {
+                    token: None,
+                    ..good
+                },
+                403,
+            ),
+            (
+                "wrong token",
+                WriteHeaders {
+                    token: Some(wrong.as_str()),
+                    ..good
+                },
+                403,
+            ),
+        ];
+        for (name, headers, status) in cases {
+            let answer = writes.answer(route, &headers, 8740, body.as_bytes());
+            assert_eq!(answer.status, status, "{path} {name}: {}", answer.body);
+        }
+    }
+    assert!(
+        dash_events(&w).is_empty(),
+        "a refused request logs no event"
+    );
+}
+
+#[test]
+fn action_bodies_are_checked_before_anything_runs() {
+    let mut w = analysis_world();
+    let detach = RecordDetach::default();
+    for (path, body, why) in [
+        ("/api/clean", "{}", "dry_run is required"),
+        ("/api/reap", "{}", "dry_run is required"),
+        ("/api/clean", r#"{"dry_run":true,"x":1}"#, "unknown field"),
+        ("/api/reap", r#"{"dry_run":true,"x":1}"#, "unknown field"),
+        ("/api/tasks/4/close", r#"{"x":1}"#, "unknown field"),
+        ("/api/tasks/4/drop", r#"{"x":1}"#, "unknown field"),
+        ("/api/asks/3/answer", "{}", "choice is required"),
+        ("/api/asks/3/answer", r#"{"choice":"  "}"#, "a blank choice"),
+        (
+            "/api/park",
+            r#"{"deadline_s":5}"#,
+            "deadline below the floor",
+        ),
+        (
+            "/api/park",
+            r#"{"deadline_s":99999}"#,
+            "deadline above the ceiling",
+        ),
+        ("/api/resume", r#"{"x":1}"#, "resume takes no fields"),
+        ("/api/night", r#"{"mode":"auto"}"#, "mode is on or off"),
+        ("/api/night", "{}", "mode is required"),
+    ] {
+        let answer = post(&mut w, path, body, &detach);
+        assert_eq!(answer.status, 400, "{path} {why}: {}", answer.body);
+    }
+    assert!(
+        dash_events(&w).is_empty(),
+        "a 400 is refused before the write"
+    );
+    assert!(detach.started.borrow().is_empty(), "nothing started");
+}
+
+#[test]
+fn answer_keep_on_a_tick_worktree_ask_closes_the_dropped_task_and_logs_the_write() {
+    let mut w = analysis_world();
+    let (task, ask) = dropped_closing_with_ask(&mut w, "sand");
+    let detach = RecordDetach::default();
+    let answer = post(
+        &mut w,
+        &format!("/api/asks/{}/answer", ask.0),
+        r#"{"choice":"1"}"#,
+        &detach,
+    );
+    assert_eq!(answer.status, 200, "{}", answer.body);
+    assert_eq!(
+        answer.body["answer"],
+        headwork::ops::tick::KEEP_WORKTREE,
+        "{}",
+        answer.body
+    );
+    assert_eq!(
+        answer.body["task"],
+        task.name.to_string(),
+        "{}",
+        answer.body
+    );
+    assert!(
+        w.store.waiting_tick_asks().unwrap().is_empty(),
+        "the ask no longer waits"
+    );
+    assert_eq!(
+        task_state(&w, task.id),
+        headwork_core::TaskState::Closed,
+        "keeping the worktree finishes the close"
+    );
+    let event = last_dash_event(&w);
+    assert_eq!(event["action"], "answer", "{event}");
+    assert_eq!(event["status"], 200, "{event}");
+}
+
+#[test]
+fn answering_an_unknown_ask_a_non_option_or_a_session_dialog_is_409() {
+    let mut w = analysis_world();
+    let detach = RecordDetach::default();
+    let unknown = post(
+        &mut w,
+        "/api/asks/9999/answer",
+        r#"{"choice":"1"}"#,
+        &detach,
+    );
+    assert_eq!(unknown.status, 409, "{}", unknown.body);
+    assert!(error_of(&unknown).contains("no ask"), "{}", unknown.body);
+
+    let (task, ask) = dropped_closing_with_ask(&mut w, "sand");
+    let path = format!("/api/asks/{}/answer", ask.0);
+    let wrong = post(&mut w, &path, r#"{"choice":"Maybe"}"#, &detach);
+    assert_eq!(wrong.status, 409, "{}", wrong.body);
+    assert!(
+        error_of(&wrong).contains("none of the options"),
+        "{}",
+        wrong.body
+    );
+    assert_eq!(
+        w.store.waiting_tick_asks().unwrap(),
+        vec![ask],
+        "the refused answer left the ask waiting"
+    );
+
+    let session = w.store.session_of(task.id).unwrap().unwrap();
+    let dialog = w
+        .store
+        .open_ask(
+            &headwork_store::NewAsk {
+                task_id: Some(task.id),
+                session_id: Some(session.id),
+                kind: headwork_core::AskKind::Question,
+                batched: false,
+                question: "Ship it?".to_owned(),
+                options: vec!["Yes".to_owned(), "No".to_owned()],
+                header: None,
+            },
+            Actor::Hook,
+        )
+        .unwrap();
+    let own = post(
+        &mut w,
+        &format!("/api/asks/{}/answer", dialog.0),
+        r#"{"choice":"1"}"#,
+        &detach,
+    );
+    assert_eq!(own.status, 409, "{}", own.body);
+    assert!(error_of(&own).contains("own dialog"), "{}", own.body);
+    let event = last_dash_event(&w);
+    assert_eq!(event["action"], "answer", "{event}");
+    assert_eq!(event["status"], 409, "{event}");
+    assert!(
+        event["error"].as_str().unwrap().contains("own dialog"),
+        "{event}"
+    );
+}
+
+#[test]
+fn close_ends_a_working_task_and_logs_the_write_with_its_task() {
+    let mut w = analysis_world();
+    let task = spawn_lead(&mut w, "sand");
+    let answer = post(
+        &mut w,
+        &format!("/api/tasks/{}/close", task.id.0),
+        "{}",
+        &RecordDetach::default(),
+    );
+    assert_eq!(answer.status, 200, "{}", answer.body);
+    assert!(
+        matches!(
+            task_state(&w, task.id),
+            headwork_core::TaskState::Closing | headwork_core::TaskState::Closed
+        ),
+        "{:?}",
+        task_state(&w, task.id)
+    );
+    let event = last_dash_event(&w);
+    assert_eq!(event["action"], "close", "{event}");
+    assert_eq!(event["task"], task.id.0, "{event}");
+    assert_eq!(event["status"], 200, "{event}");
+}
+
+#[test]
+fn force_close_of_a_task_not_in_closing_is_409_and_logged_as_force_close() {
+    let mut w = analysis_world();
+    let task = spawn_lead(&mut w, "sand");
+    let answer = post(
+        &mut w,
+        &format!("/api/tasks/{}/close", task.id.0),
+        r#"{"force":true}"#,
+        &RecordDetach::default(),
+    );
+    assert_eq!(answer.status, 409, "{}", answer.body);
+    assert!(
+        error_of(&answer).contains("stuck in closing"),
+        "{}",
+        answer.body
+    );
+    let event = last_dash_event(&w);
+    assert_eq!(event["action"], "force-close", "{event}");
+    assert_eq!(event["task"], task.id.0, "{event}");
+    assert_eq!(event["status"], 409, "{event}");
+    assert!(
+        !matches!(
+            task_state(&w, task.id),
+            headwork_core::TaskState::Closing | headwork_core::TaskState::Closed
+        ),
+        "the refusal changed nothing"
+    );
+}
+
+#[test]
+fn close_of_an_unknown_task_is_409() {
+    let mut w = analysis_world();
+    let answer = post(
+        &mut w,
+        "/api/tasks/9999/close",
+        "{}",
+        &RecordDetach::default(),
+    );
+    assert_eq!(answer.status, 409, "{}", answer.body);
+}
+
+#[test]
+fn drop_of_a_lead_drops_its_part_closes_the_lead_and_lists_the_part() {
+    let mut w = analysis_world();
+    let lead = spawn_lead(&mut w, "sand");
+    let part = spawn_part(&mut w, "sand-review", &lead);
+    let answer = post(
+        &mut w,
+        &format!("/api/tasks/{}/drop", lead.id.0),
+        r#"{"reason":"  not  needed "}"#,
+        &RecordDetach::default(),
+    );
+    assert_eq!(answer.status, 200, "{}", answer.body);
+    assert_eq!(
+        answer.body["parts"],
+        serde_json::json!([part.name.to_string()]),
+        "{}",
+        answer.body
+    );
+    assert_eq!(
+        answer.body["dropped"],
+        serde_json::json!([part.name.to_string()]),
+        "{}",
+        answer.body
+    );
+    assert!(
+        matches!(
+            task_state(&w, lead.id),
+            headwork_core::TaskState::Closing | headwork_core::TaskState::Closed
+        ),
+        "{:?}",
+        task_state(&w, lead.id)
+    );
+    assert!(
+        matches!(
+            task_state(&w, part.id),
+            headwork_core::TaskState::Dropped
+                | headwork_core::TaskState::Closing
+                | headwork_core::TaskState::Closed
+        ),
+        "{:?}",
+        task_state(&w, part.id)
+    );
+    let reasons: Vec<_> = w
+        .store
+        .events(EventFilter {
+            task: Some(lead.id),
+            limit: 500,
+        })
+        .unwrap()
+        .into_iter()
+        .filter(|event| event.kind == "drop-reason")
+        .collect();
+    assert_eq!(reasons.len(), 1, "one drop reason is recorded");
+    assert_eq!(
+        reasons[0].data["user_words"], "not needed",
+        "folded to one line"
+    );
+    let event = last_dash_event(&w);
+    assert_eq!(event["action"], "drop", "{event}");
+    assert_eq!(event["task"], lead.id.0, "{event}");
+}
+
+#[test]
+fn dropping_a_task_that_is_over_is_409() {
+    let mut w = analysis_world();
+    let task = spawn_lead(&mut w, "sand");
+    let path = format!("/api/tasks/{}/drop", task.id.0);
+    let first = post(&mut w, &path, "{}", &RecordDetach::default());
+    assert_eq!(first.status, 200, "{}", first.body);
+    let again = post(&mut w, &path, "{}", &RecordDetach::default());
+    assert_eq!(again.status, 409, "{}", again.body);
+    let unknown = post(
+        &mut w,
+        "/api/tasks/9999/drop",
+        "{}",
+        &RecordDetach::default(),
+    );
+    assert_eq!(unknown.status, 409, "{}", unknown.body);
+}
+
+#[test]
+fn clean_and_reap_dry_runs_answer_200_change_nothing_and_log_their_own_names() {
+    let mut w = analysis_world();
+    let task = spawn_lead(&mut w, "sand");
+    let before = w.store.task(task.id).unwrap().state;
+    let events_before = w
+        .store
+        .events(EventFilter {
+            task: None,
+            limit: 10_000,
+        })
+        .unwrap()
+        .len();
+    let detach = RecordDetach::default();
+    let clean = post(&mut w, "/api/clean", r#"{"dry_run":true}"#, &detach);
+    assert_eq!(clean.status, 200, "{}", clean.body);
+    assert_eq!(clean.body["dry_run"], true, "{}", clean.body);
+    assert_eq!(last_dash_event(&w)["action"], "clean-dry-run");
+    let reap = post(&mut w, "/api/reap", r#"{"dry_run":true}"#, &detach);
+    assert_eq!(reap.status, 200, "{}", reap.body);
+    assert_eq!(reap.body["dry_run"], true, "{}", reap.body);
+    assert_eq!(last_dash_event(&w)["action"], "reap-dry-run");
+    assert_eq!(
+        w.store.task(task.id).unwrap().state,
+        before,
+        "no task changed"
+    );
+    let events_after = w
+        .store
+        .events(EventFilter {
+            task: None,
+            limit: 10_000,
+        })
+        .unwrap()
+        .len();
+    assert_eq!(
+        events_after,
+        events_before + 2,
+        "only the two dash-write events were added"
+    );
+    assert!(
+        Path::new(&w.store.worktree_of(task.id).unwrap().unwrap().path).exists(),
+        "the worktree stays"
+    );
+}
+
+#[test]
+fn park_and_resume_start_the_detached_commands_and_log_detached() {
+    let mut w = analysis_world();
+    let detach = RecordDetach::default();
+    let park = post(&mut w, "/api/park", r#"{"deadline_s":120}"#, &detach);
+    assert_eq!(park.status, 200, "{}", park.body);
+    assert_eq!(
+        park.body,
+        serde_json::json!({ "started": "park", "pid": 4242 })
+    );
+    assert_eq!(last_dash_event(&w)["action"], "park");
+    let resume = post(&mut w, "/api/resume", "{}", &detach);
+    assert_eq!(resume.status, 200, "{}", resume.body);
+    assert_eq!(
+        resume.body,
+        serde_json::json!({ "started": "resume", "pid": 4242 })
+    );
+    assert_eq!(last_dash_event(&w)["action"], "resume");
+    let started = detach.started.borrow().clone();
+    assert_eq!(started.len(), 2, "{started:?}");
+    for (argv, word) in started.iter().zip(["park", "resume"]) {
+        assert!(argv.iter().any(|arg| arg == word), "{word}: {argv:?}");
+        assert!(argv.iter().any(|arg| arg == "--home"), "{word}: {argv:?}");
+    }
+    assert!(
+        started[0].iter().any(|arg| arg == "120"),
+        "the deadline is passed on: {:?}",
+        started[0]
+    );
+    let detached: Vec<_> = w
+        .store
+        .events(EventFilter {
+            task: None,
+            limit: 500,
+        })
+        .unwrap()
+        .into_iter()
+        .filter(|event| event.kind == "detached")
+        .collect();
+    assert_eq!(detached.len(), 2, "one detached event per start");
+    assert_eq!(detached[0].data["command"], "park");
+    assert_eq!(detached[0].data["via"], "dashboard");
+    assert_eq!(detached[1].data["command"], "resume");
+}
+
+#[test]
+fn park_while_parked_and_resume_while_parking_are_409_and_start_nothing() {
+    let mut w = analysis_world();
+    let detach = RecordDetach::default();
+    w.store
+        .set_machine_mode(headwork_core::MachineMode::Parked, Actor::Orchestrator)
+        .unwrap();
+    let park = post(&mut w, "/api/park", "{}", &detach);
+    assert_eq!(park.status, 409, "{}", park.body);
+    assert!(error_of(&park).contains("parked"), "{}", park.body);
+    w.store
+        .set_machine_mode(headwork_core::MachineMode::Parking, Actor::Orchestrator)
+        .unwrap();
+    let resume = post(&mut w, "/api/resume", "{}", &detach);
+    assert_eq!(resume.status, 409, "{}", resume.body);
+    assert!(
+        error_of(&resume).contains("still running"),
+        "{}",
+        resume.body
+    );
+    assert!(detach.started.borrow().is_empty(), "nothing started");
+    let event = last_dash_event(&w);
+    assert_eq!(event["action"], "resume", "{event}");
+    assert_eq!(event["status"], 409, "{event}");
+}
+
+#[test]
+fn night_on_and_off_change_the_switch_and_log_their_names() {
+    let mut w = analysis_world();
+    let detach = RecordDetach::default();
+    let on = post(&mut w, "/api/night", r#"{"mode":"on"}"#, &detach);
+    assert_eq!(on.status, 200, "{}", on.body);
+    assert_eq!(last_dash_event(&w)["action"], "night-on");
+    let held = headwork::ops::night::status(&w.store, &w.config).unwrap();
+    assert!(held.active, "{held:?}");
+    assert_eq!(held.by, "switch", "{held:?}");
+    let off = post(&mut w, "/api/night", r#"{"mode":"off"}"#, &detach);
+    assert_eq!(off.status, 200, "{}", off.body);
+    assert_eq!(last_dash_event(&w)["action"], "night-off");
+    let held = headwork::ops::night::status(&w.store, &w.config).unwrap();
+    assert!(!held.active, "{held:?}");
+    assert_eq!(held.by, "switch", "{held:?}");
+}
+
+fn machine_view(w: &World) -> serde_json::Value {
+    let route = dash::route("GET", "/api/machine", Some("127.0.0.1:8740"), 8740);
+    let answer = dash::answer(&w.home.store_path(), &route);
+    assert_eq!(
+        answer.status,
+        200,
+        "{}",
+        String::from_utf8_lossy(&answer.body)
+    );
+    serde_json::from_slice(&answer.body).unwrap()
+}
+
+#[test]
+fn the_machine_route_shows_the_mode_a_waiting_tick_ask_and_the_parks_summary() {
+    let mut w = analysis_world();
+    let quiet = machine_view(&w);
+    assert_eq!(quiet["mode"], "normal", "{quiet}");
+    assert_eq!(quiet["asks"], serde_json::json!([]), "{quiet}");
+    assert!(quiet["park"].is_null(), "{quiet}");
+
+    let (task, ask) = dropped_closing_with_ask(&mut w, "sand");
+    let park = w.store.begin_park(60, Actor::Orchestrator).unwrap();
+    w.store.finish_park(park.id, Actor::Orchestrator).unwrap();
+    let recaps = w.home.recaps_dir();
+    std::fs::create_dir_all(&recaps).unwrap();
+    let summary = recaps.join(format!("{}.md", park.id));
+    std::fs::write(&summary, "# Resumed\n\nAll back.\n").unwrap();
+    w.store
+        .finish_resume(
+            Some(park.id),
+            &summary.display().to_string().replace('\\', "/"),
+            Actor::User,
+        )
+        .unwrap();
+
+    let view = machine_view(&w);
+    assert_eq!(view["mode"], "normal", "{view}");
+    assert_eq!(view["asks"][0]["id"], ask.0, "{view}");
+    assert_eq!(view["asks"][0]["task"], task.name.to_string(), "{view}");
+    assert_eq!(view["asks"][0]["task_id"], task.id.0, "{view}");
+    assert_eq!(view["asks"][0]["topic"], "worktree", "{view}");
+    assert_eq!(
+        view["asks"][0]["options"],
+        serde_json::json!([
+            headwork::ops::tick::KEEP_WORKTREE,
+            headwork::ops::tick::DELETE_WORKTREE
+        ]),
+        "{view}"
+    );
+    assert_eq!(view["park"]["id"], park.id, "{view}");
+    assert_eq!(
+        view["park"]["summary_text"], "# Resumed\n\nAll back.\n",
+        "{view}"
+    );
+    assert_eq!(view["park"]["summary_truncated"], false, "{view}");
+
+    w.store
+        .set_machine_mode(headwork_core::MachineMode::Parked, Actor::Orchestrator)
+        .unwrap();
+    assert_eq!(machine_view(&w)["mode"], "parked");
+}
