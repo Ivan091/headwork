@@ -15,6 +15,8 @@ is `Log`. The config warning lists the entries that are now redundant, so they c
 `worker-global-skill`, `worker-push-repo`, `worker-read-only`, `stop-plain-question`, `user-only`, `stop-unfinished`.
 These are the rules the user's machine already enforced.
 
+`heavy-ungated` joined them with backlog #178 (`docs/decisions/2026-12-07-promote-heavy-ungated.md`).
+
 `worker-admin` and `worker-hook-cli` joined them with backlog #458 (M2, the role-forgery hole; the user's decision of
 2026-12-04): `worker-admin` refuses the orchestrator's CLI commands, `headwork mcp` among them, also behind a launcher
 (`cmd /c`, `powershell -Command`, `Start-Process`, `iex`, `bash -lc`) or a wrapper (`nice`, `timeout`, `stdbuf`, ...);
@@ -40,4 +42,3 @@ or a command of assignments alone stays refused; `HEADWORK_ROLE` stays closed
 | `merge-auto-deletes` | open decision: backlog #243 (level-3 auto-merge guard); level 3 stays `ask` until it is enforced |
 | `ask-push` | open decision: backlog #178 |
 | `worker-git-outside` | open decision: backlog #354 |
-| `heavy-ungated` | open decision: backlog #178 and #354; most hits are quick commands, tune before enforcing |
