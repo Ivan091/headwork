@@ -95,15 +95,20 @@ pub fn held(root: &Path) -> Result<bool> {
 
 /// Records that a detached park is being started now, so [`running`] counts it until it holds the lock.
 ///
+/// The marker's time is set explicitly: an empty rewrite of an existing file does not always move it on Windows.
+///
 /// # Errors
 ///
-/// Fails when the marker cannot be written.
+/// Fails when the marker cannot be written or its time set.
 pub fn mark_starting(root: &Path) -> Result<()> {
     let path = root.join(STARTING_FILE);
-    std::fs::write(&path, b"").with_context(|| format!("writing {}", path.display()))
+    let file = File::create(&path).with_context(|| format!("writing {}", path.display()))?;
+    file.set_modified(std::time::SystemTime::now())
+        .with_context(|| format!("setting the time of {}", path.display()))
 }
 
-/// Takes back [`mark_starting`] after the process did not start. A marker already gone is no error.
+/// Takes back [`mark_starting`]: after the process did not start, and by the park once it holds the lock. A marker
+/// already gone is no error.
 ///
 /// # Errors
 ///
@@ -208,6 +213,25 @@ mod tests {
         clear_starting(dir.path()).unwrap();
         assert!(!running(dir.path()).unwrap(), "cleared");
         clear_starting(dir.path()).unwrap();
+    }
+
+    #[test]
+    fn marking_again_over_an_old_marker_counts_as_running() {
+        let dir = home();
+        mark_starting(dir.path()).unwrap();
+        let old = std::time::SystemTime::now() - Duration::from_secs(600);
+        File::options()
+            .write(true)
+            .open(dir.path().join(STARTING_FILE))
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
+        assert!(!running(dir.path()).unwrap(), "an old marker is stalled");
+        mark_starting(dir.path()).unwrap();
+        assert!(
+            running(dir.path()).unwrap(),
+            "marked again: a park is starting"
+        );
     }
 
     #[test]

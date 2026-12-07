@@ -9,9 +9,9 @@
 //! as a dry run or for real, the dry run being what the page lists in its confirm; `park` and `resume` start the same
 //! detached `headwork park` or `headwork resume` the orchestrator's tools start, so the write lock is never held for the
 //! minutes a park waits. Park first begins the park in the store from `normal` (a compare-and-set, taken back when the
-//! process does not start), so a second click is refused at once; from `parking` it carries on a stalled park only when
-//! no park runs or is starting ([`super::park_lock::running`]), with a new deadline. The night switch is set. Every
-//! refusal of an op is a typed [`super::refusal::Refusal`], answered 409.
+//! process does not start), so a second click is refused at once. In either mode it refuses while a park runs or is
+//! starting ([`super::park_lock::running`]); from `parking` with none, it carries the stalled park on with a new
+//! deadline. The night switch is set. Every refusal of an op is a typed [`super::refusal::Refusal`], answered 409.
 
 use anyhow::{Context, Result};
 use headwork_adapters::git::GitHost;
@@ -510,9 +510,9 @@ pub fn act(
 }
 
 /// Starts a park, or carries a stalled one on. Stricter than the op: [`super::park::park`] carries on any `parking`
-/// machine whose `park.lock` it gets, but the dashboard starts a process only when no live park process holds that
-/// lock (a park inside its deadline has one, and a second click must not start another), and refuses with a 409 when
-/// one does.
+/// machine whose `park.lock` it gets, but the dashboard starts a process only when no park runs or is starting
+/// ([`park_lock::running`]: a live process holds that lock, or a park was started within the grace), and refuses with a
+/// 409 when one does.
 ///
 /// From `normal` the park is recorded here, under the write lock, before its process starts (a compare-and-set, so
 /// two clicks never both begin one), and a second click then sees `parking`; the detached `headwork park` takes the
@@ -528,6 +528,11 @@ fn park(
     if let Some(why) = park_refusal(mode) {
         return Err(Refusal::wrong_state(why).into());
     }
+    if park_lock::running(env.home.root())? {
+        return Err(
+            Refusal::wrong_state("a park is running or starting: wait for it to finish").into(),
+        );
+    }
     let seconds = deadline_s.unwrap_or_else(|| ParkOptions::default().deadline.as_secs());
     let args = serde_json::json!({ "deadline_s": seconds });
     if mode == MachineMode::Normal {
@@ -540,11 +545,6 @@ fn park(
                 Err(error)
             }
         };
-    }
-    if park_lock::running(env.home.root())? {
-        return Err(
-            Refusal::wrong_state("a park is running or starting: wait for it to finish").into(),
-        );
     }
     let record = store
         .current_park()?

@@ -210,6 +210,7 @@ pub fn park(store: &mut Store, env: &Env<'_>, opts: ParkOptions) -> Result<ParkR
     let Some(_lock) = park_lock::acquire(env.home.root(), park_lock::PARK_LOCK_WAIT)? else {
         return Err(Refusal::wrong_state(PARK_RUNNING).into());
     };
+    park_lock::clear_starting(env.home.root())?;
     let mode = store.machine_mode()?;
     if let Some(why) = headwork_core::vocabulary::park_refusal(mode) {
         return Err(Refusal::wrong_state(why).into());

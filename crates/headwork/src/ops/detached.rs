@@ -93,10 +93,11 @@ pub fn start(
     let pid = match detach.detach(&mut process, &log) {
         Ok(pid) => pid,
         Err(error) => {
-            if parking {
-                super::park_lock::clear_starting(env.home.root())?;
+            let error = error.context(format!("`headwork {command}` did not start"));
+            if parking && let Err(clear) = super::park_lock::clear_starting(env.home.root()) {
+                return Err(error.context(format!("its start marker stayed: {clear:#}")));
             }
-            return Err(error.context(format!("`headwork {command}` did not start")));
+            return Err(error);
         }
     };
     let mut data = serde_json::json!({ "command": command, "pid": pid });

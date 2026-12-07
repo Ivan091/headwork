@@ -125,7 +125,7 @@ The park process holds `<home>/park.lock` for its whole run. It waits up to 3 s 
 already running"). A machine that is `parking` with the lock free is a stalled park (its process died): `headwork park` or the
 dashboard's Park carries it on with a new deadline. A detached start (the dashboard's Park, the orchestrator's `park` tool) first writes
 `<home>/park.starting`; for 30 s after it a free lock still counts as a park starting, not a stalled one, so a second click or tool call
-is refused instead of starting a second process. The detached runs append their output to `<home>/park.log` and `<home>/resume.log`.
+is refused, in any mode, instead of starting a second process. The park process removes the marker once it holds the lock. The detached runs append their output to `<home>/park.log` and `<home>/resume.log`.
 
 `--logon` leaves sessions a crash interrupted to the orchestrator; by hand they are resumed too.
 
