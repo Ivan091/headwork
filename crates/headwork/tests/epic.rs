@@ -2776,6 +2776,44 @@ Writes: {notes}/x.md"
 }
 
 #[test]
+fn an_explorer_report_never_overwrites_a_plan_held_at_its_writes_file() {
+    let mut w = world();
+    let notes = w.notes();
+    let plan = format!("{notes}/x.md");
+    let item = spawn_on_item(
+        &mut w,
+        "look",
+        "explore",
+        &format!(
+            "Look.
+Writes: {plan}"
+        ),
+    );
+    let (is_error, text) = w.worker(
+        "demo-look",
+        "item_output_add",
+        &json!({ "kind": "plan", "title": "Plan", "body": "# Plan
+", "path": plan }),
+    );
+    assert!(!is_error, "{text}");
+    let (is_error, text) = w.worker(
+        "demo-look",
+        "item_output_add",
+        &json!({ "kind": "report", "title": "Findings", "body": "# F
+" }),
+    );
+    assert!(!is_error, "{text}");
+    assert_eq!(
+        std::fs::read_to_string(&plan)
+            .unwrap()
+            .replace("\r\n", "\n"),
+        "# Plan\n",
+        "the plan file is untouched"
+    );
+    assert_ne!(report_paths(&w, item), [Some(plan)]);
+}
+
+#[test]
 fn an_explorer_keeps_an_explicit_report_path_under_notes() {
     let mut w = world();
     let notes = w.notes();
