@@ -1190,8 +1190,7 @@ fn block(
             ..
         }) if actor == BacklogActor::Headwork
             && current.is_dependency()
-            && reason.is_dependency()
-            && *current != reason =>
+            && reason.is_dependency() =>
         {
             *before
         }
