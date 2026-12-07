@@ -495,7 +495,7 @@ fn enforce_rules_name_known_rules_and_enforce_only_those() {
     assert!(config.hooks.enforces(RuleId::WorkerEditOutside), "listed");
     assert!(config.hooks.enforces(RuleId::WorkerFable), "old spelling");
     assert!(
-        !config.hooks.enforces(RuleId::HeavyUngated),
+        !config.hooks.enforces(RuleId::AskPush),
         "unlisted keeps its mode in code"
     );
     assert!(
@@ -504,11 +504,11 @@ fn enforce_rules_name_known_rules_and_enforce_only_those() {
     );
     let all = Config::parse("[machine]\nhost = \"wmux\"\n[hooks]\nenforce = true\n", "t").unwrap();
     assert!(
-        all.hooks.enforces(RuleId::HeavyUngated),
+        all.hooks.enforces(RuleId::AskPush),
         "enforce covers every rule"
     );
     assert!(
-        !machine().hooks.enforces(RuleId::HeavyUngated),
+        !machine().hooks.enforces(RuleId::AskPush),
         "a logging rule is not enforced by default"
     );
     assert!(
@@ -987,7 +987,6 @@ fn rule_modes_in_code_keep_the_users_open_decisions_logging() {
         RuleId::MergeAutoDeletes,
         RuleId::AskPush,
         RuleId::WorkerGitOutside,
-        RuleId::HeavyUngated,
     ] {
         assert_eq!(rule.mode(), RuleMode::Log, "{rule}");
     }
@@ -995,5 +994,5 @@ fn rule_modes_in_code_keep_the_users_open_decisions_logging() {
         .iter()
         .filter(|rule| rule.mode() == RuleMode::Enforce)
         .count();
-    assert_eq!(enforced, 12, "the rules the machine already enforced");
+    assert_eq!(enforced, 13, "the rules the machine already enforced");
 }

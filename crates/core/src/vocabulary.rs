@@ -739,8 +739,7 @@ pub enum RuleMode {
 
 impl RuleId {
     /// The rule's mode, set here and promoted by a reviewed change once `headwork shadow-report` shows it fires only on real
-    /// breaches. `merge-auto-deletes`, `ask-push`, `worker-git-outside` and `heavy-ungated` stay `Log` until the user decides
-    /// (backlog #243, #178, #354).
+    /// breaches. `merge-auto-deletes`, `ask-push` and `worker-git-outside` stay `Log` until the user decides (backlog #354).
     #[must_use]
     pub const fn mode(self) -> RuleMode {
         match self {
@@ -755,6 +754,7 @@ impl RuleId {
             | Self::UserOnly
             | Self::StopUnfinished
             | Self::WorkerAdmin
+            | Self::HeavyUngated
             | Self::WorkerHookCli => RuleMode::Enforce,
             Self::OrchestratorEdit
             | Self::OrchestratorGit
@@ -766,7 +766,6 @@ impl RuleId {
             | Self::WorkerFable
             | Self::SubagentOpus
             | Self::WorkerLongJob
-            | Self::HeavyUngated
             | Self::WorkerBacklogCli
             | Self::WorkerDashWrite
             | Self::WorkerGitOutside
