@@ -282,7 +282,7 @@ findings `gate-held-long` (a live `cpu` holder past `held_long_min`) and `gate-s
 one per holder or waiter, cleared when it ends. `board` prints `Gates: cpu 2/3 (...) · 1 waiting · gpu 0/2` (a `gates` field in the MCP board; only when the
 slot folder exists), `status` ends a task's line with `waiting for cpu` (a lead counts its parts), and the "Needs you" digest
 lists gate findings at once. The guard rule `heavy-ungated` (`core/src/guard/heavy.rs`) denies a worker's ungated cargo
-build, test, clippy or bench and `check.sh`, with the hint `headwork gate run cpu -- <the command>`; its mode in code is `Log`
+build, test, clippy or bench and `check.sh`, with the hint `headwork gate run cpu -- <the command>`; its mode in code is `Enforce`
 (`docs/headwork-guard-rules.md`).
 The daily store backup (`docs/store-backup.md`, `ops/store_backup.rs`): the tick stage `store_backup` copies `state.db` with `VACUUM INTO` to `daily-<millis>.db` in the backup folder (`[machine] backup_dir`, else `<home>/backups`) once a day, keeps seven, logs `store-backup` or `store-backup-failed` only; `doctor` check `store-backup` warns past two days; `headwork restore [<copy>]` lists the copies or puts one back.
 The video flow (`docs/video-flow.md`, `core/src/video_flow.rs`, `ops/done_check.rs`): the tick stage `push_outbox` pushes each new line of me-studio's
