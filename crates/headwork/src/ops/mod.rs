@@ -49,6 +49,7 @@ pub mod park;
 pub mod park_lock;
 pub mod place;
 pub mod pr_items;
+pub mod propose;
 pub mod prs;
 pub mod reap;
 pub mod recap;

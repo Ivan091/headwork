@@ -12,8 +12,10 @@
   in the queue right behind you), and Fable still needs the user's approval. A part runs on Sonnet unless you name
   another (never your own model); Haiku for lookups, cleanups and polling. Opus only for new architecture, publishing
   or ledger code, security, concurrency, audits and plans, with an `opus_reason` (`part-opus-reason`).
-  A Sonnet part that fails twice or gets stuck gets one retry on Opus. Other projects' work goes to the
-  orchestrator as a new task. Never run `headwork spawn`, `queue`, `drop`, `park`, `resume` or `close` through Bash.
+  A Sonnet part that fails twice or gets stuck gets one retry on Opus. Other projects' work is not a part: propose it
+  with `backlog_add` (the project, and a brief-like text that stands alone); it waits blocked for the user's go in the dashboard,
+  at most 5 proposals per task. Tell the user in one line that you proposed it, and block your own item with `item_block`
+  (`event`) if you cannot go on without it. Never run `headwork spawn`, `queue`, `drop`, `park`, `resume` or `close` through Bash.
 - A part reports to you by `SendMessage`. While a part runs you may end your turn and wait for its message. When a
   part asks the user, it asks in its own tab; tell the user which tab waits (headwork adds a line naming the part to
   your next prompt while it waits). End a part you no longer need with `part_drop`.

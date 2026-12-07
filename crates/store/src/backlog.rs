@@ -1937,6 +1937,20 @@ impl Store {
         Ok((count, u64::try_from(added).unwrap_or(0)))
     }
 
+    /// How many events of type `kind` the task logged.
+    ///
+    /// # Errors
+    ///
+    /// Returns a read error.
+    pub fn task_event_count(&self, task: TaskId, kind: &str) -> Result<u64, StoreError> {
+        let count: i64 = self.conn.query_row(
+            "SELECT count(*) FROM events WHERE task_id = ?1 AND type = ?2",
+            params![task.0, kind],
+            |row| row.get(0),
+        )?;
+        Ok(u64::try_from(count).unwrap_or(0))
+    }
+
     /// Moves an item's status through the guard ([`transition`]) and logs `backlog-moved` in the same transaction.
     ///
     /// # Errors

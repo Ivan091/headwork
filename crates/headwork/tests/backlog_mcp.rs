@@ -1262,3 +1262,172 @@ fn the_orchestrator_marks_results_read_and_unread_and_a_worker_cannot() {
         assert!(is_error, "{name}: {text}");
     }
 }
+
+fn lead_task(
+    w: &mut World,
+    slug: &str,
+    shape: headwork_core::TaskShape<headwork_store::TaskId>,
+) -> headwork_store::Task {
+    w.store
+        .create_task(
+            &w.config,
+            &headwork_store::NewTask {
+                request: headwork_core::TaskRequest {
+                    project: headwork_core::ProjectName::new("demo").unwrap(),
+                    slug: headwork_core::Slug::new(slug).unwrap(),
+                    kind: "task".to_owned(),
+                    model: Some(headwork_core::Model::Sonnet),
+                    effort: None,
+                    in_main: false,
+                    keep: false,
+                    close: headwork_core::CloseMode::Silent,
+                    review: None,
+                    decision: None,
+                    merge: headwork_core::MergeMode::Ask,
+                },
+                brief_path: format!("briefs/demo-{slug}.md"),
+                depends_on: None,
+                permission_mode: headwork_core::PermissionMode::Auto,
+                shape,
+            },
+            Actor::Orchestrator,
+        )
+        .unwrap()
+}
+
+fn worker_tool_names(w: &mut World, task: &str) -> Vec<String> {
+    w.worker_tool(task, "backlog_list", &json!({}));
+    let env = Env {
+        home: &w.home,
+        config: &w.config,
+        host: &w.host,
+        exe: Path::new("S:/bin/headwork.exe"),
+        actor: Actor::Worker,
+    };
+    let identity = Identity::recorded(format!("session-{task}"), Role::Worker);
+    let message = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" });
+    let reply = Server::new(&mut w.store, env, &w.prs, identity)
+        .handle(&message)
+        .unwrap();
+    reply["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|tool| tool["name"].as_str().map(str::to_owned))
+        .collect()
+}
+
+#[test]
+fn a_lead_sees_the_backlog_tools_and_a_part_and_a_plain_worker_do_not() {
+    let mut w = world();
+    let lead = lead_task(&mut w, "lead", headwork_core::TaskShape::Lead);
+    lead_task(
+        &mut w,
+        "lead-part",
+        headwork_core::TaskShape::Part { parent: lead.id },
+    );
+    lead_task(&mut w, "plain", headwork_core::TaskShape::Plain);
+    let names = worker_tool_names(&mut w, "demo-lead");
+    assert!(names.contains(&"backlog_add".to_owned()), "{names:?}");
+    assert!(names.contains(&"backlog_list".to_owned()), "{names:?}");
+    assert!(!names.contains(&"backlog_depend".to_owned()), "{names:?}");
+    for task in ["demo-lead-part", "demo-plain"] {
+        let names = worker_tool_names(&mut w, task);
+        assert!(
+            !names.contains(&"backlog_add".to_owned()),
+            "{task}: {names:?}"
+        );
+        assert!(
+            !names.contains(&"backlog_list".to_owned()),
+            "{task}: {names:?}"
+        );
+    }
+    let (is_error, text) = w.worker_tool(
+        "demo-lead-part",
+        "backlog_add",
+        &json!({ "project": "demo", "text": "x" }),
+    );
+    assert!(is_error && text.contains("a lead's"), "{text}");
+    let (is_error, _) = w.worker_tool(
+        "demo-plain",
+        "backlog_add",
+        &json!({ "project": "demo", "text": "x" }),
+    );
+    assert!(is_error);
+}
+
+#[test]
+fn a_leads_add_is_a_blocked_proposal_that_names_the_lead_and_logs_item_proposed() {
+    let mut w = world();
+    lead_task(&mut w, "lead", headwork_core::TaskShape::Lead);
+    let (is_error, text) = w.worker_tool(
+        "demo-lead",
+        "backlog_add",
+        &json!({ "project": "other-project", "text": "Do the follow-up in the other project" }),
+    );
+    assert!(!is_error, "{text}");
+    let item = w
+        .store
+        .backlog_items(&BacklogFilter::default())
+        .unwrap()
+        .pop()
+        .unwrap();
+    assert_eq!(item.draft.owner, BacklogOwner::Agent);
+    assert_eq!(item.draft.project, "other-project");
+    let block = item.draft.status.block().unwrap().clone();
+    assert_eq!(block.reason, BlockReason::Decision);
+    let note = block.note.unwrap();
+    assert!(
+        note.contains("Proposed by lead demo-lead") && note.contains("waits for the user's go"),
+        "{note}"
+    );
+    let lead = w.store.find_task("demo-lead").unwrap().unwrap();
+    assert_eq!(
+        w.store.task_event_count(lead.id, "item-proposed").unwrap(),
+        1
+    );
+}
+
+#[test]
+fn a_proposal_is_a_plain_item_for_an_agent() {
+    let mut w = world();
+    lead_task(&mut w, "lead", headwork_core::TaskShape::Lead);
+    for arguments in [
+        json!({ "project": "demo", "text": "x", "epic": true }),
+        json!({ "project": "demo", "text": "x", "parent": 1 }),
+        json!({ "project": "demo", "text": "x", "after": [1] }),
+        json!({ "project": "demo", "text": "x", "owner": "user" }),
+    ] {
+        let (is_error, text) = w.worker_tool("demo-lead", "backlog_add", &arguments);
+        assert!(is_error && text.contains("proposal"), "{arguments}: {text}");
+    }
+    let left = w.store.backlog_items(&BacklogFilter::default()).unwrap();
+    assert_eq!(left.len(), 0, "{left:?}");
+}
+
+#[test]
+fn the_sixth_proposal_of_a_task_is_refused_naming_the_cap() {
+    let mut w = world();
+    lead_task(&mut w, "lead", headwork_core::TaskShape::Lead);
+    for n in 0..headwork_core::backlog::PROPOSE_CAP {
+        let (is_error, text) = w.worker_tool(
+            "demo-lead",
+            "backlog_add",
+            &json!({ "project": "demo", "text": format!("Item {n}") }),
+        );
+        assert!(!is_error, "{text}");
+    }
+    let (is_error, text) = w.worker_tool(
+        "demo-lead",
+        "backlog_add",
+        &json!({ "project": "demo", "text": "One too many" }),
+    );
+    assert!(is_error && text.contains("at most 5"), "{text}");
+    assert_eq!(
+        w.store
+            .backlog_items(&BacklogFilter::default())
+            .unwrap()
+            .len(),
+        5
+    );
+}

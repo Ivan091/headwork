@@ -1374,6 +1374,17 @@ pub const fn adds_left(picked: u64, added: u64) -> u64 {
     picked.saturating_sub(added)
 }
 
+/// How many items one lead may propose in its task (`docs/decisions/2026-12-07-start-holds.md`, "Lead proposals").
+pub const PROPOSE_CAP: usize = 5;
+
+/// How many more proposals a lead may make after `proposed` of them.
+#[must_use]
+pub fn proposals_left(proposed: u64) -> u64 {
+    u64::try_from(PROPOSE_CAP)
+        .unwrap_or(u64::MAX)
+        .saturating_sub(proposed)
+}
+
 #[cfg(test)]
 #[expect(
     clippy::unwrap_used,
@@ -1938,6 +1949,13 @@ mod tests {
             written.find("item 25").unwrap_or(0) < written.find("item 24").unwrap_or(0),
             "newest first"
         );
+    }
+
+    #[test]
+    fn proposals_stop_at_the_cap() {
+        for (proposed, want) in [(0, 5), (4, 1), (5, 0), (9, 0)] {
+            assert_eq!(proposals_left(proposed), want, "{proposed} proposed");
+        }
     }
 
     #[test]

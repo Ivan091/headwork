@@ -67,7 +67,7 @@ const TITLE_HELP: &str = concat!(
     "Set it: absent, it is cut from the first clause of the text.",
 );
 
-/// The orchestrator tools an explorer (a task of kind `explore`, not a part) also sees and may call.
+/// The orchestrator tools an explorer (a task of kind `explore`, not a part) and a lead also see and may call.
 const EXPLORER_TOOLS: &[&str] = &["backlog_list", "backlog_add"];
 
 /// The worker tools only an epic explorer (an explorer linked to an epic, `docs/backlog.md`, section 12) sees and may call.
@@ -499,7 +499,8 @@ const TOOLS: &[ToolDef] = &[
         name: "backlog_add",
         description: concat!(
             "Add an item to the backlog list, last. Text that starts with ",
-            "`For you` is the user's.",
+            "`For you` is the user's. A lead's add is a proposal: a plain item for an agent, added blocked for the user's go ",
+            "(they unblock or start it in the dashboard), at most 5 per task; full brief-like text and the project it belongs to.",
         ),
         roles: BOTH,
         schema: || {
@@ -1144,7 +1145,7 @@ const TOOLS: &[ToolDef] = &[
                     "scene": { "type": "string", "description": SCENE_HELP },
                     "project": {
                         "type": "string",
-                        "description": "Only your own project; another project's work goes to the orchestrator as a new task.",
+                        "description": "Only your own project; another project's work is proposed with `backlog_add`.",
                     },
                     "ask_close": {
                         "type": "boolean",
@@ -1525,7 +1526,7 @@ impl<'a> Server<'a> {
         let lead = self.is_lead();
         let under_review = self.is_reviewed();
         let reviewer = self.is_reviewer();
-        let sees_backlog = role == Role::Orchestrator || self.is_explorer();
+        let sees_backlog = role == Role::Orchestrator || self.is_explorer() || lead;
         let plans = self.epic_explorer().ok().flatten().is_some();
         let analyzes = self.analyzer_task().ok().flatten().is_some();
         TOOLS
@@ -1800,9 +1801,13 @@ impl<'a> Server<'a> {
     }
 
     fn check_explorer_tool(&self, name: &str, role: Role) -> Result<()> {
-        if role == Role::Worker && EXPLORER_TOOLS.contains(&name) && !self.is_explorer() {
+        if role == Role::Worker
+            && EXPLORER_TOOLS.contains(&name)
+            && !self.is_explorer()
+            && !self.is_lead()
+        {
             bail!(
-                "`{name}` is an orchestrator's tool, and an explorer's (a task of kind `explore`); your task is neither"
+                "`{name}` is an orchestrator's tool, an explorer's (a task of kind `explore`) and a lead's; your task is none of them"
             );
         }
         Ok(())
@@ -2207,7 +2212,12 @@ impl<'a> Server<'a> {
         };
         if let Some((session, Role::Worker)) = self.identity.managed() {
             let task = self.own_task(session)?;
-            return to_text(&super::explore::add(self.store, &self.env, &task, request)?);
+            if super::explore::is_explorer(&task) {
+                return to_text(&super::explore::add(self.store, &self.env, &task, request)?);
+            }
+            return to_text(&super::propose::propose(
+                self.store, &self.env, &task, &request,
+            )?);
         }
         to_text(&super::backlog::add(self.store, &self.env, &request)?)
     }
