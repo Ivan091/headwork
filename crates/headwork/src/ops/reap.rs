@@ -80,13 +80,28 @@ impl ReapReport {
 ///
 /// Fails when the store fails.
 pub fn reap(store: &mut Store, env: &Env<'_>, options: ReapOptions) -> Result<ReapReport> {
+    let (procs, shells_known) = proc::snapshot();
+    reap_snapshot(store, env, options, &procs, shells_known)
+}
+
+/// [`reap`] over a snapshot of the machine's processes already taken; the tick's `reap` stage takes it through its probe.
+///
+/// # Errors
+///
+/// Fails when the store fails.
+pub fn reap_snapshot(
+    store: &mut Store,
+    env: &Env<'_>,
+    options: ReapOptions,
+    procs: &[headwork_core::reap::Proc],
+    shells_known: bool,
+) -> Result<ReapReport> {
     let now = now();
     let sessions = ended_sessions(store, |_| true)?;
     let jobs = live_jobs(store)?;
-    let (procs, shells_known) = proc::snapshot();
     let decided = plan(&Facts {
         now,
-        procs: &procs,
+        procs,
         sessions: &sessions,
         jobs: &jobs,
         shells_known,

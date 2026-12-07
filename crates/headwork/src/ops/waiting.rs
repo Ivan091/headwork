@@ -22,6 +22,12 @@ pub trait SlotProbe: fmt::Debug {
     /// The machine's processes, with the parents the system recorded.
     fn processes(&self) -> Vec<Proc>;
 
+    /// Every process with its CPU time and working folder, and whether Git Bash's own process list was read; what the
+    /// tick's `reap` stage decides on. Without that list no shell counts as orphaned.
+    fn snapshot(&self) -> (Vec<Proc>, bool) {
+        (self.processes(), false)
+    }
+
     /// Starts `headwork queue` detached, so a freed slot is taken without waiting for the tick.
     ///
     /// # Errors
@@ -42,6 +48,10 @@ pub struct LiveSlots<'a> {
 impl SlotProbe for LiveSlots<'_> {
     fn processes(&self) -> Vec<Proc> {
         proc::processes()
+    }
+
+    fn snapshot(&self) -> (Vec<Proc>, bool) {
+        proc::snapshot()
     }
 
     fn pump(&self) -> Result<()> {
@@ -237,6 +247,13 @@ impl FakeSlots {
         }
     }
 
+    /// Replaces the machine's processes.
+    pub fn set_processes(&self, procs: Vec<Proc>) {
+        if let Ok(mut held) = self.procs.lock() {
+            *held = procs;
+        }
+    }
+
     /// How many queue runs were asked for.
     #[must_use]
     pub fn pumps(&self) -> u32 {
@@ -253,6 +270,10 @@ impl SlotProbe for FakeSlots {
             .lock()
             .map(|procs| procs.clone())
             .unwrap_or_default()
+    }
+
+    fn snapshot(&self) -> (Vec<Proc>, bool) {
+        (self.processes(), true)
     }
 
     fn pump(&self) -> Result<()> {
