@@ -1,6 +1,8 @@
-//! `GET /api/machine` (`docs/dashboard.md`, section 8c): what the dashboard's Machine panel shows beside its task and
-//! machine actions, read only: the machine mode, the night switch, the newest park with the text of its resume summary,
-//! and the asks the tick raised that wait on the user, each with its options for the Answer buttons.
+//! `GET /api/machine` (`docs/dashboard.md`, section 8c), read only.
+//!
+//! What the dashboard's Machine panel shows beside its task and machine actions: the machine mode, the night switch, the
+//! newest park with the text of its resume summary, and the asks the tick raised that wait on the user, each with its
+//! options for the Answer buttons.
 
 use std::io::Read as _;
 use std::path::{Component, Path};
@@ -83,24 +85,22 @@ pub fn machine(db: &Path) -> Result<MachineView> {
         Ok(status) => (Some(status), None),
         Err(error) => (None, Some(format!("{error:#}"))),
     };
-    let park = store
-        .current_park()?
-        .map(|park| {
-            let (summary_text, summary_truncated) = park
-                .recap_path
-                .as_deref()
-                .and_then(|path| summary_text(&home.recaps_dir(), Path::new(path)))
-                .map_or((None, false), |(text, cut)| (Some(text), cut));
-            ParkView {
-                id: park.id,
-                started_at: park.started_at,
-                finished_at: park.finished_at,
-                resumed_at: park.resumed_at,
-                summary: park.recap_path,
-                summary_text,
-                summary_truncated,
-            }
-        });
+    let park = store.current_park()?.map(|park| {
+        let (summary_text, summary_truncated) = park
+            .recap_path
+            .as_deref()
+            .and_then(|path| summary_text(&home.recaps_dir(), Path::new(path)))
+            .map_or((None, false), |(text, cut)| (Some(text), cut));
+        ParkView {
+            id: park.id,
+            started_at: park.started_at,
+            finished_at: park.finished_at,
+            resumed_at: park.resumed_at,
+            summary: park.recap_path,
+            summary_text,
+            summary_truncated,
+        }
+    });
     let mut asks = Vec::new();
     for id in store.waiting_tick_asks()? {
         let Some(ask) = store.ask(id)? else {
@@ -128,7 +128,9 @@ pub fn machine(db: &Path) -> Result<MachineView> {
 /// The text of the summary at `path`, cut at [`SUMMARY_MAX`], and whether it was cut: only a `.md` file directly in
 /// `recaps` (lexically, no `..`), never a path a request named. `None` when it is elsewhere or cannot be read.
 fn summary_text(recaps: &Path, path: &Path) -> Option<(String, bool)> {
-    let inside = path.parent().is_some_and(|parent| same_path(parent, recaps))
+    let inside = path
+        .parent()
+        .is_some_and(|parent| same_path(parent, recaps))
         && path.extension().is_some_and(|ext| ext == "md")
         && path
             .components()
@@ -179,12 +181,20 @@ mod tests {
         );
         let outside = dir.path().join("7.md");
         std::fs::write(&outside, "x").unwrap();
-        assert_eq!(summary_text(&recaps, &outside), None, "a file outside recaps is not read");
+        assert_eq!(
+            summary_text(&recaps, &outside),
+            None,
+            "a file outside recaps is not read"
+        );
         let text = recaps.join("7.txt");
         std::fs::write(&text, "x").unwrap();
         assert_eq!(summary_text(&recaps, &text), None, "only Markdown is read");
         let climbing = recaps.join("..").join("recaps").join("7.md");
-        assert_eq!(summary_text(&recaps, &climbing), None, "a path with .. is not read");
+        assert_eq!(
+            summary_text(&recaps, &climbing),
+            None,
+            "a path with .. is not read"
+        );
     }
 
     #[test]

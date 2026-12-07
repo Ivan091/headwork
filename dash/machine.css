@@ -1,0 +1,80 @@
+body[data-view="machine"] #graph,
+body[data-view="machine"] #board,
+body[data-view="machine"] #timeline,
+body[data-view="machine"] #scope,
+body[data-view="machine"] #layout,
+body[data-view="machine"] #fit,
+body[data-view="machine"] #legend-toggle,
+body[data-view="machine"] #unfocus,
+body[data-view="machine"] #gates-toggle,
+body[data-view="machine"] #search,
+body[data-view="machine"] header label,
+body[data-view="machine"] #focus,
+body[data-view="machine"] #replay-task {
+  display: none;
+}
+
+#machine {
+  display: none;
+}
+
+body[data-view="machine"] #machine {
+  display: block;
+  flex: 1;
+  min-width: 0;
+  overflow: auto;
+  padding: 10px 14px;
+  font-size: 13px;
+}
+
+#machine .mc-box {
+  max-width: 980px;
+  margin-bottom: 12px;
+  padding: 8px 12px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--surface);
+}
+
+#machine h3 {
+  margin: 0 0 6px;
+  font-size: 14px;
+}
+
+#machine .mc-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 6px 0;
+}
+
+#machine .mc-ask {
+  margin: 8px 0;
+  padding-top: 6px;
+  border-top: 1px solid var(--line);
+}
+
+#machine .mc-ask-head {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+#machine .mc-msg {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+#machine .mc-msg.failed {
+  color: var(--red);
+}
+
+#machine .note {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+#machine button:disabled {
+  cursor: not-allowed;
+  opacity: 0.5;
+}

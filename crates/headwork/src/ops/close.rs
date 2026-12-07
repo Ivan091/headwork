@@ -203,7 +203,9 @@ pub fn close_forced(
 ) -> Result<CloseReport> {
     super::sandbox::refuse_outside(env.home, "closing a task")?;
     if env.actor == Actor::Worker {
-        return Err(Refusal::guard("a worker does not force-close a task: ask the orchestrator").into());
+        return Err(
+            Refusal::guard("a worker does not force-close a task: ask the orchestrator").into(),
+        );
     }
     let task = store.task(id)?;
     if task.state != TaskState::Closing {

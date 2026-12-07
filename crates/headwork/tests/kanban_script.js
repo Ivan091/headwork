@@ -429,5 +429,47 @@ results.morningColumn = find((node) => node.className.startsWith("kb-card")).map
   probe.render();
   circle.click();
   results.circleOpensTheStrip = [circle.hidden, circle.textContent, find((node) => node.className === "kb-strip kb-unread").map((node) => node.open === true)];
+  const taskCalls = [];
+  const confirms = [];
+  sandbox.window.headworkCanWrite = () => true;
+  sandbox.window.headworkWrite = async (path, body) => {
+    taskCalls.push([path, body]);
+    return path.includes("/91/") ? { status: 409, body: { error: "its pull requests are open" } } : { status: 200, body: { warning: "a worktree stayed" } };
+  };
+  sandbox.window.confirm = (question) => {
+    confirms.push(question);
+    return true;
+  };
+  const taskOf = (id, state, extra) => ({ ...loose, id, name: "task-" + id, state, ...extra });
+  probe.setBoard({
+    ...staged,
+    unlinked: [taskOf(90, "working", { parts: 2, asking_parts: ["task-90-a"] }), taskOf(91, "closing"), taskOf(92, "closed")],
+  });
+  probe.render();
+  const rowLabels = () => {
+    const rows = [];
+    find((node) => node.className === "kb-strip kb-unlinked").forEach((strip) => strip.walk((row) => row.className === "kb-acts" && rows.push(row.children.filter((node) => node.className === "kb-act").map((node) => node.textContent))));
+    return rows;
+  };
+  results.taskButtons = rowLabels();
+  const settleTasks = () => new Promise((resolve) => setImmediate(resolve));
+  const pressTask = async (text, index) => {
+    find((node) => node.className === "kb-act" && node.textContent === text)[index || 0].click();
+    await settleTasks();
+  };
+  await pressTask("Close");
+  await pressTask("Cancel task");
+  await pressTask("Force close");
+  results.taskCalls = taskCalls.slice();
+  results.taskConfirms = confirms.slice();
+  results.taskNotices = find((node) => node.className.startsWith("kb-msg")).map((node) => node.textContent).slice(-2);
+  sandbox.window.confirm = () => false;
+  taskCalls.length = 0;
+  await pressTask("Force close");
+  await pressTask("Cancel task");
+  results.declinedTaskCalls = taskCalls.length;
+  sandbox.window.headworkCanWrite = () => false;
+  probe.render();
+  results.readOnlyTaskButtons = rowLabels();
   process.stdout.write(JSON.stringify(results));
 })();

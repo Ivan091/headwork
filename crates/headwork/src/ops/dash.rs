@@ -141,6 +141,16 @@ pub const ASSETS: &[Asset] = &[
         body: include_str!("../../../../dash/history.css"),
     },
     Asset {
+        path: "/machine.js",
+        content_type: "text/javascript; charset=utf-8",
+        body: include_str!("../../../../dash/machine.js"),
+    },
+    Asset {
+        path: "/machine.css",
+        content_type: "text/css; charset=utf-8",
+        body: include_str!("../../../../dash/machine.css"),
+    },
+    Asset {
         path: "/token.js",
         content_type: "text/javascript; charset=utf-8",
         body: include_str!("../../../../dash/token.js"),
@@ -883,9 +893,7 @@ pub fn answer(db: &Path, route: &Route) -> Answer {
             headers: Vec::new(),
         },
         Route::NotFound => Answer::error(404, "not found"),
-        Route::MethodNotAllowed => {
-            Answer::error(405, "GET only, except a POST to a write route")
-        }
+        Route::MethodNotAllowed => Answer::error(405, "GET only, except a POST to a write route"),
         Route::Write(_) => Answer::error(405, "a write needs the server's write handler"),
         Route::BadHost => Answer::error(
             403,

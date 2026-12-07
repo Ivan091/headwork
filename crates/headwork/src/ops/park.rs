@@ -278,7 +278,9 @@ pub fn parked_notice(park: i64, sessions: &[ParkedSession], safe: bool) -> Strin
         "safe to restart".to_owned()
     } else {
         let stuck = sessions.iter().filter(|s| s.problem.is_some()).count();
-        format!("not safe to restart yet: {stuck} session(s) or a job did not stop; `headwork board` shows what is left")
+        format!(
+            "not safe to restart yet: {stuck} session(s) or a job did not stop; `headwork board` shows what is left"
+        )
     };
     format!(
         "headwork park {park}: parked {} session(s); {verdict}",

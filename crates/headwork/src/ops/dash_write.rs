@@ -1654,9 +1654,9 @@ fn act(
             };
             changed(&change)
         }
-        WriteAction::Action(action) => Ok(acted(dash_actions::act(
-            store, env, git, detach, action,
-        )?)),
+        WriteAction::Action(action) => {
+            Ok(acted(dash_actions::act(store, env, git, detach, action)?))
+        }
     }
 }
 

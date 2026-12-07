@@ -1,6 +1,8 @@
-//! The dashboard's task and machine actions (`docs/dashboard.md`, section 8c): the operations only the orchestrator ran
-//! before, each a `POST` route behind the admission, write lock and [`super::dash_write::EVENT_DASH_WRITE`] event of
-//! section 8a, each calling the op the CLI and the orchestrator's tools call, as the user.
+//! The dashboard's task and machine actions (`docs/dashboard.md`, section 8c).
+//!
+//! These are the operations only the orchestrator ran before, each a `POST` route behind the admission, write lock and
+//! [`super::dash_write::EVENT_DASH_WRITE`] event of section 8a, each calling the op the CLI and the orchestrator's tools
+//! call, as the user.
 //!
 //! An ask the tick raised is answered by one of its options ([`super::answer::answer`]); a task is closed, force-closed
 //! ([`super::close::close`], [`super::close::close_forced`]) or dropped with its parts and closed; `clean` and `reap` run
@@ -421,29 +423,7 @@ pub fn act(
             Ok(acted.pumped(pump(store, env, git)))
         }
         Action::Drop { task, reason } => {
-            let id = TaskId(*task);
-            let parts = store.parts(id)?;
-            let dropped = store.drop_task(id, env.actor)?;
-            store.append_event(
-                env.actor,
-                Some(id),
-                None,
-                "drop-reason",
-                &serde_json::json!({
-                    "user_words": reason.as_deref().unwrap_or("dropped from the dashboard"),
-                }),
-            )?;
-            let report = super::close::close(store, env, id, None)?;
-            let names = |ids: &[TaskId]| -> Result<Vec<String>> {
-                ids.iter()
-                    .map(|part| Ok(store.task(*part)?.name.to_string()))
-                    .collect()
-            };
-            let body = serde_json::json!({
-                "close": report,
-                "parts": names(&parts)?,
-                "dropped": names(&dropped)?,
-            });
+            let body = drop_task(store, env, TaskId(*task), reason.as_deref())?;
             Ok(Acted::of(&body)?.pumped(pump(store, env, git)))
         }
         Action::Clean { dry_run, gc } => {
@@ -473,23 +453,9 @@ pub fn act(
             }
             Ok(acted)
         }
-        Action::Park { deadline_s } => {
-            let mode = store.machine_mode()?;
-            if mode != MachineMode::Normal {
-                return Err(Refusal::wrong_state(format!(
-                    "the machine is {mode}: a park starts only from normal"
-                ))
-                .into());
-            }
-            let args = deadline_s.map_or_else(
-                || serde_json::json!({}),
-                |seconds| serde_json::json!({ "deadline_s": seconds }),
-            );
-            started(store, env, detach, "park", &args)
-        }
+        Action::Park { deadline_s } => park(store, env, detach, *deadline_s),
         Action::Resume => {
-            let mode = store.machine_mode()?;
-            if mode == MachineMode::Parking {
+            if store.machine_mode()? == MachineMode::Parking {
                 return Err(Refusal::wrong_state(
                     "a park is still running: resume once it has finished",
                 )
@@ -497,10 +463,60 @@ pub fn act(
             }
             started(store, env, detach, "resume", &serde_json::json!({}))
         }
-        Action::Night { mode } => Acted::of(&super::night::set(
-            store, env.config, env.actor, *mode,
-        )?),
+        Action::Night { mode } => {
+            Acted::of(&super::night::set(store, env.config, env.actor, *mode)?)
+        }
     }
+}
+
+/// Drops a task and its parts, records the user's reason, and closes it: `{close, parts, dropped}`.
+fn drop_task(
+    store: &mut Store,
+    env: &Env<'_>,
+    id: TaskId,
+    reason: Option<&str>,
+) -> Result<serde_json::Value> {
+    let parts = store.parts(id)?;
+    let dropped = store.drop_task(id, env.actor)?;
+    store.append_event(
+        env.actor,
+        Some(id),
+        None,
+        "drop-reason",
+        &serde_json::json!({ "user_words": reason.unwrap_or("dropped from the dashboard") }),
+    )?;
+    let report = super::close::close(store, env, id, None)?;
+    let names = |ids: &[TaskId]| -> Result<Vec<String>> {
+        ids.iter()
+            .map(|part| Ok(store.task(*part)?.name.to_string()))
+            .collect()
+    };
+    Ok(serde_json::json!({
+        "close": report,
+        "parts": names(&parts)?,
+        "dropped": names(&dropped)?,
+    }))
+}
+
+/// Starts a park when the machine is `normal`.
+fn park(
+    store: &Store,
+    env: &Env<'_>,
+    detach: &dyn Detach,
+    deadline_s: Option<u64>,
+) -> Result<Acted> {
+    let mode = store.machine_mode()?;
+    if mode != MachineMode::Normal {
+        return Err(Refusal::wrong_state(format!(
+            "the machine is {mode}: a park starts only from normal"
+        ))
+        .into());
+    }
+    let args = deadline_s.map_or_else(
+        || serde_json::json!({}),
+        |seconds| serde_json::json!({ "deadline_s": seconds }),
+    );
+    started(store, env, detach, "park", &args)
 }
 
 /// Starts the detached `headwork park` or `headwork resume` and logs [`EVENT_DETACHED`].
@@ -528,6 +544,10 @@ fn started(
 mod tests {
     use super::*;
 
+    #[expect(
+        clippy::unnecessary_wraps,
+        reason = "the parser takes a fallible check, as the server's is"
+    )]
     fn words(text: Option<String>) -> Result<Option<String>, BadBody> {
         Ok(text
             .map(|text| text.split_whitespace().collect::<Vec<_>>().join(" "))
@@ -563,9 +583,11 @@ mod tests {
     #[test]
     fn bodies_parse_strictly() {
         let parse = |path, body: &str| Action::parse(path, body.as_bytes(), words);
-        assert_eq!(
-            parse(ActionPath::Clean, "{}").unwrap_err().0.contains("dry_run"),
-            true,
+        assert!(
+            parse(ActionPath::Clean, "{}")
+                .unwrap_err()
+                .0
+                .contains("dry_run"),
             "clean needs dry_run named"
         );
         assert!(parse(ActionPath::Reap, "{}").is_err(), "reap needs dry_run");
@@ -601,7 +623,10 @@ mod tests {
             },
             "a choice is folded to one line"
         );
-        assert!(parse(ActionPath::Night, r#"{"mode":"auto"}"#).is_err(), "night is on or off");
+        assert!(
+            parse(ActionPath::Night, r#"{"mode":"auto"}"#).is_err(),
+            "night is on or off"
+        );
         assert!(
             parse(ActionPath::Park, r#"{"deadline_s":5}"#).is_err(),
             "a park deadline below the floor is refused"
@@ -613,15 +638,43 @@ mod tests {
             },
             "a park deadline in range is kept"
         );
-        assert!(parse(ActionPath::Resume, r#"{"x":1}"#).is_err(), "resume takes no fields");
+        assert!(
+            parse(ActionPath::Resume, r#"{"x":1}"#).is_err(),
+            "resume takes no fields"
+        );
     }
 
     #[test]
     fn names_tell_a_dry_run_and_a_force_from_the_real_thing() {
-        assert_eq!(Action::Clean { dry_run: true, gc: false }.name(), "clean-dry-run", "dry clean");
+        assert_eq!(
+            Action::Clean {
+                dry_run: true,
+                gc: false
+            }
+            .name(),
+            "clean-dry-run",
+            "dry clean"
+        );
         assert_eq!(Action::Reap { dry_run: false }.name(), "reap", "reap");
-        assert_eq!(Action::Close { task: 1, force: true }.name(), "force-close", "force");
-        assert!(!Action::Night { mode: NightSwitch::On }.spawns(), "night stays in the store");
-        assert!(Action::Reap { dry_run: true }.spawns(), "a reap reads the machine");
+        assert_eq!(
+            Action::Close {
+                task: 1,
+                force: true
+            }
+            .name(),
+            "force-close",
+            "force"
+        );
+        assert!(
+            !Action::Night {
+                mode: NightSwitch::On
+            }
+            .spawns(),
+            "night stays in the store"
+        );
+        assert!(
+            Action::Reap { dry_run: true }.spawns(),
+            "a reap reads the machine"
+        );
     }
 }

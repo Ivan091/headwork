@@ -42,7 +42,10 @@ pub struct AnswerReport {
 /// longer waits, or `choice` names none of its options; also when the store or the close fails.
 pub fn answer(store: &mut Store, env: &Env<'_>, id: AskId, choice: &str) -> Result<AnswerReport> {
     if env.actor == Actor::Worker {
-        return Err(Refusal::guard("a worker does not answer the tick's asks: they wait on the user").into());
+        return Err(Refusal::guard(
+            "a worker does not answer the tick's asks: they wait on the user",
+        )
+        .into());
     }
     let Some(ask) = store.ask(id)? else {
         return Err(Refusal::not_found(format!("no ask with id {}", id.0)).into());

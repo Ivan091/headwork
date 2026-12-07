@@ -487,7 +487,14 @@
     }
     const working = (data.tasks || []).find((task) => task.is_live);
     if (working) {
-      row.append(button("Cancel task", "drop " + working.name + " and close it", () => cancelTask(working)));
+      const parts = card && card.task && card.task.id === working.task_id ? card.task : null;
+      if (working.state !== "closing") {
+        row.append(button("Close", "close " + working.name, () => taskAct(working, "close", {}, "task closed")));
+      }
+      row.append(button("Cancel task", "drop " + working.name + " and close it", () => cancelTask(working, parts)));
+      if (working.state === "closing") {
+        row.append(button("Force close", "finish the close of " + working.name + " stuck in closing", () => forceCloseTask(working)));
+      }
     }
     return row;
   }
@@ -511,15 +518,29 @@
     }
   }
 
-  async function cancelTask(task) {
-    if (window.confirm && !window.confirm("Cancel task " + task.name + "?")) {
+  const running = new Set();
+
+  function partsNote(task) {
+    const count = task ? task.parts || 0 : 0;
+    if (count === 0) {
+      return "";
+    }
+    const asking = (task.asking_parts || []).length ? " (" + task.asking_parts.join(", ") + " waiting on you)" : "";
+    return " Its " + (count === 1 ? "1 part is" : count + " parts are") + " dropped too" + asking + ".";
+  }
+
+  async function taskAct(task, verb, body, done) {
+    const guard = verb + ":" + task.task_id;
+    if (running.has(guard)) {
       return;
     }
+    running.add(guard);
     state.notice = null;
     try {
-      const reply = await window.headworkWrite("/api/tasks/" + encodeURIComponent(String(task.task_id)) + "/cancel", {});
+      const reply = await window.headworkWrite("/api/tasks/" + encodeURIComponent(String(task.task_id)) + "/" + verb, body);
       if (reply.status >= 200 && reply.status < 300) {
-        say("task cancelled", false);
+        const warning = reply.body && reply.body.warning ? " (" + reply.body.warning + ")" : "";
+        say(done + warning, false);
         load();
         document.dispatchEvent(new Event("dash-change"));
       } else {
@@ -527,7 +548,24 @@
       }
     } catch (error) {
       say(error.message, true);
+    } finally {
+      running.delete(guard);
     }
+  }
+
+  function cancelTask(task, parts) {
+    if (window.confirm && !window.confirm("Cancel task " + task.name + "?" + partsNote(parts))) {
+      return Promise.resolve();
+    }
+    return taskAct(task, "cancel", {}, "task cancelled");
+  }
+
+  function forceCloseTask(task) {
+    const question = "Force close " + task.name + "? It finishes the close; a worktree the remove command refuses is kept on disk.";
+    if (window.confirm && !window.confirm(question)) {
+      return Promise.resolve();
+    }
+    return taskAct(task, "close", { force: true }, "task closed");
   }
 
   function startQuestion(data) {

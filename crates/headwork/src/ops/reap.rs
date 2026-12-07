@@ -153,7 +153,8 @@ impl NoReaper {
 
 impl Reaper for NoReaper {
     fn reap(&self, _store: &mut Store, _env: &Env<'_>) -> Result<ReapReport> {
-        self.calls.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.calls
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         Ok(ReapReport {
             dry_run: false,
             ended: Vec::new(),
