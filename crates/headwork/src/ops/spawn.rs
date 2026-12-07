@@ -117,11 +117,7 @@ pub fn spawn(
     env: &Env<'_>,
     new: &SpawnRequest<'_>,
 ) -> Result<(Task, Vec<Pumped>)> {
-    let shape = if env.config.leads.enabled {
-        TaskShape::Lead
-    } else {
-        TaskShape::Plain
-    };
+    let shape = TaskShape::Lead;
     spawn_shaped(store, env, new, shape)
 }
 
@@ -135,11 +131,7 @@ pub fn spawn_on_item(
     env: &Env<'_>,
     new: &SpawnRequest<'_>,
 ) -> Result<(Task, Vec<Pumped>)> {
-    let shape = if env.config.leads.enabled {
-        TaskShape::Lead
-    } else {
-        TaskShape::Plain
-    };
+    let shape = TaskShape::Lead;
     spawn_checked(store, env, new, shape, true)
 }
 

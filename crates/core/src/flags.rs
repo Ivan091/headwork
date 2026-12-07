@@ -132,18 +132,17 @@ pub enum PlannedReview {
 
 /// Whether a planned review starts now.
 ///
-/// It does when the task can be reviewed (a lead or a part, see [`crate::TaskShape::review_host`]), reviews are enabled
-/// and a level is planned. Both moments start it, in whichever order they come; the caller clears the plan as it
-/// requests the review, so the second moment finds none. A disabled review config leaves the plan stored and ignored.
+/// It does when the task can be reviewed (a lead or a part, see [`crate::TaskShape::review_host`]) and a level is
+/// planned. Both moments start it, in whichever order they come; the caller clears the plan as it requests the
+/// review, so the second moment finds none.
 #[must_use]
 pub const fn planned_review(
     reviewable: bool,
-    reviews_enabled: bool,
     plan: Option<Level>,
     moment: PlanMoment,
 ) -> PlannedReview {
-    match (reviewable, reviews_enabled, plan, moment) {
-        (true, true, Some(level), PlanMoment::FirstPullRequest | PlanMoment::Done) => {
+    match (reviewable, plan, moment) {
+        (true, Some(level), PlanMoment::FirstPullRequest | PlanMoment::Done) => {
             PlannedReview::Request(level)
         }
         _ => PlannedReview::None,
@@ -275,27 +274,19 @@ mod tests {
         let table = [
             (
                 true,
-                true,
                 level,
                 FirstPullRequest,
                 PlannedReview::Request(Level::Standard),
             ),
-            (
-                true,
-                true,
-                level,
-                Done,
-                PlannedReview::Request(Level::Standard),
-            ),
-            (false, true, level, Done, PlannedReview::None),
-            (true, false, level, Done, PlannedReview::None),
-            (true, true, None, Done, PlannedReview::None),
+            (true, level, Done, PlannedReview::Request(Level::Standard)),
+            (false, level, Done, PlannedReview::None),
+            (true, None, Done, PlannedReview::None),
         ];
-        for (reviewable, enabled, plan, moment, want) in table {
+        for (reviewable, plan, moment, want) in table {
             assert_eq!(
-                planned_review(reviewable, enabled, plan, moment),
+                planned_review(reviewable, plan, moment),
                 want,
-                "{reviewable} {enabled} {plan:?} {moment:?}"
+                "{reviewable} {plan:?} {moment:?}"
             );
         }
     }

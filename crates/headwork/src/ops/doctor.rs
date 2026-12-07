@@ -368,11 +368,7 @@ fn flows_check(d: &Doctor<'_>, config: &Config) -> Check {
             "a built-in flow is broken: run `headwork update`; `headwork flow check` shows each problem"
         }
     };
-    if config.reviews.enabled {
-        Check::fail("flows", detail, fix)
-    } else {
-        Check::warn("flows", detail, fix)
-    }
+    Check::fail("flows", detail, fix)
 }
 
 fn rules_folder_check(d: &Doctor<'_>, config: &Config, store: Option<&Store>) -> Check {

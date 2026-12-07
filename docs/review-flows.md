@@ -308,11 +308,6 @@ Rules:
 
 ## 10. Config
 
-```toml
-[reviews]
-enabled = false
-```
-
 Everything else is a constant in code (`ReviewsConfig::default`): the reviewer lead's model (`sonnet`), the default flow
 (`code`), 6 nodes at once per review, the `doubt` severity floor, at most 20 findings per round and 40 per task, 30 minutes
 before a silent reviewer part is replaced and 10 before one that never called `review_next` is. Section 13 explains the

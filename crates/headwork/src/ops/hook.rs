@@ -654,9 +654,6 @@ fn review_trigger(store: &mut Store, call: &Call<'_>, prompt: &str) -> Result<St
     let Some(task) = call.task.filter(|task| super::review::reviewable(task)) else {
         return Ok(String::new());
     };
-    if !config.reviews.enabled {
-        return Ok(String::new());
-    }
     let command = match parse_command(prompt) {
         ParsedCommand::Other => return Ok(String::new()),
         ParsedCommand::NearMiss(hint) => {
@@ -1995,7 +1992,7 @@ fn stop(store: &Store, call: &Call<'_>) -> Result<HookReply> {
                 .max(call.env.config.hooks.stop_presence_secs),
         )?,
         review_requested: match call.task {
-            Some(task) if super::review::reviewable(task) && call.env.config.reviews.enabled => {
+            Some(task) if super::review::reviewable(task) => {
                 store.open_review(task.id)?.is_some_and(|review| {
                     review.state == ReviewState::Requested && review.task_id == task.id
                 })

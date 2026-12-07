@@ -13,7 +13,7 @@ use headwork::ops::Env;
 use headwork::ops::close::close_surface_or_workspace;
 use headwork::ops::launch::{StartMode, claude_command, exited, orchestrator_agent};
 use headwork::ops::place::IDLE_LABEL;
-use headwork::ops::spawn::{Outcome, SpawnRequest, pump, spawn};
+use headwork::ops::spawn::{Outcome, SpawnRequest, pump, spawn_shaped};
 use headwork_adapters::host::fake::FakeHost;
 use headwork_adapters::host::{PaneId, SurfaceId, Target, TerminalHost, WorkspaceId};
 use headwork_core::{
@@ -31,6 +31,7 @@ struct World {
     store: Store,
     host: FakeHost,
     brief: PathBuf,
+    shape: TaskShape<headwork_store::TaskId>,
 }
 
 fn git(dir: &Path, args: &[&str]) {
@@ -87,6 +88,11 @@ main_only = ["probe"]
     let brief = dir.path().join("brief.md");
     std::fs::write(&brief, "# Task\n\nSay ready.\n").unwrap();
     World {
+        shape: if extra.contains("[leads]") {
+            TaskShape::Lead
+        } else {
+            TaskShape::Plain
+        },
         dir,
         home,
         config,
@@ -134,7 +140,7 @@ impl World {
             exe: Path::new(EXE),
             actor: Actor::User,
         };
-        spawn(&mut self.store, &env, &request).unwrap()
+        spawn_shaped(&mut self.store, &env, &request, self.shape).unwrap()
     }
 }
 
@@ -178,7 +184,7 @@ fn spawn_refuses_to_overwrite_a_different_brief_and_accepts_the_same_text() {
         exe: Path::new(EXE),
         actor: Actor::User,
     };
-    let refused = spawn(&mut w.store, &env, &request).unwrap_err();
+    let refused = spawn_shaped(&mut w.store, &env, &request, TaskShape::Plain).unwrap_err();
     assert!(
         refused.to_string().contains("already exists") && refused.to_string().contains("new slug"),
         "{refused}"
@@ -855,7 +861,7 @@ fn a_spawn_without_an_effort_stores_the_level_the_settings_give_its_model() {
         exe: Path::new(EXE),
         actor: Actor::User,
     };
-    let (task, _) = spawn(&mut w.store, &env, &request).unwrap();
+    let (task, _) = spawn_shaped(&mut w.store, &env, &request, TaskShape::Plain).unwrap();
     assert_eq!(
         task.effort,
         Some(Effort::Xhigh),
@@ -893,7 +899,7 @@ fn a_spawn_naming_no_model_or_effort_takes_the_flag_table_s() {
     strict.request.effort = None;
     strict.request.review = Some(headwork_core::review::Level::Strict);
     strict.request.decision.clone_from(&decision);
-    let (task, _) = spawn(&mut w.store, &env, &strict).unwrap();
+    let (task, _) = spawn_shaped(&mut w.store, &env, &strict, TaskShape::Plain).unwrap();
     assert_eq!(
         (task.model, task.effort),
         (Model::Opus, Some(Effort::High)),
@@ -904,7 +910,7 @@ fn a_spawn_naming_no_model_or_effort_takes_the_flag_table_s() {
     light.request.effort = None;
     light.request.review = Some(headwork_core::review::Level::Light);
     light.request.decision = decision;
-    let (task, _) = spawn(&mut w.store, &env, &light).unwrap();
+    let (task, _) = spawn_shaped(&mut w.store, &env, &light, TaskShape::Plain).unwrap();
     assert_eq!(
         (task.model, task.effort),
         (w.config.models.default, Some(Effort::Low)),
@@ -1024,7 +1030,7 @@ fn try_spawn(
         exe: Path::new(EXE),
         actor: Actor::User,
     };
-    spawn(&mut w.store, &env, &request)
+    spawn_shaped(&mut w.store, &env, &request, TaskShape::Plain)
 }
 
 const PUBLISH: &str = "user_only = [\"scripts/publish.sh\"]";
@@ -1145,7 +1151,7 @@ fn the_main_checkout_refusal_names_the_main_only_kinds() {
         exe: Path::new(EXE),
         actor: Actor::User,
     };
-    let error = spawn(&mut w.store, &env, &request).unwrap_err();
+    let error = spawn_shaped(&mut w.store, &env, &request, TaskShape::Plain).unwrap_err();
     let text = format!("{error:#}");
     assert!(
         text.contains("kind `publish` is not main-only")
