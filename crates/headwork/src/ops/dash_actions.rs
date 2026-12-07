@@ -23,6 +23,7 @@ use super::Env;
 use super::clean::{self, CleanOptions};
 use super::detached::{self, Detach};
 use super::park::ParkOptions;
+use super::park_lock;
 use super::reap::{self, ReapOptions};
 use super::refusal::Refusal;
 use super::spawn::{Outcome, Pumped, pump};
@@ -100,8 +101,27 @@ impl ActionPath {
 }
 
 impl ActionPath {
-    /// One action of every kind, for [`Self::sample`]. Add a variant here when [`Self::sample`] fails to compile for it.
-    pub const ALL: [Self; 8] = [
+    /// The action's place in [`Self::ALL`]. The match names every variant, so a new action does not compile until it has
+    /// one, and the test of `ALL` fails until it stands at that place. Pure.
+    #[must_use]
+    pub const fn ordinal(self) -> usize {
+        match self {
+            Self::Answer { .. } => 0,
+            Self::Close { .. } => 1,
+            Self::Drop { .. } => 2,
+            Self::Clean => 3,
+            Self::Reap => 4,
+            Self::Park => 5,
+            Self::Resume => 6,
+            Self::Night => 7,
+        }
+    }
+
+    /// How many actions there are: one more than the largest [`Self::ordinal`].
+    pub const COUNT: usize = 8;
+
+    /// One action of every kind, at the place of its [`Self::ordinal`].
+    pub const ALL: [Self; Self::COUNT] = [
         Self::Answer { ask: 1 },
         Self::Close { task: 1 },
         Self::Drop { task: 1 },
@@ -486,12 +506,14 @@ pub fn act(
 }
 
 /// Starts a park, or carries a stalled one on. Stricter than the op: [`super::park::park`] carries on any `parking`
-/// machine, but the dashboard does so only when the park's deadline passed, since a park still inside its deadline has
-/// a live process and a second click must not start another.
+/// machine whose `park.lock` it gets, but the dashboard starts a process only when no live park process holds that
+/// lock (a park inside its deadline has one, and a second click must not start another), and refuses with a 409 when
+/// one does.
 ///
-/// From `normal` the park is recorded here, under the write lock, before its process starts, so a second click sees
-/// `parking` at once; the detached `headwork park` finds the machine `parking` and carries on that record. When the
-/// process does not start the record is taken back.
+/// From `normal` the park is recorded here, under the write lock, before its process starts (a compare-and-set, so
+/// two clicks never both begin one), and a second click then sees `parking`; the detached `headwork park` takes the
+/// lock and carries on that record. The record is taken back only when the process did not start. Two processes that
+/// race for the lock end with the second refusing.
 fn park(
     store: &mut Store,
     env: &Env<'_>,
@@ -515,15 +537,12 @@ fn park(
             }
         };
     }
+    if park_lock::held(env.home.root())? {
+        return Err(Refusal::wrong_state("a park is running: wait for it to finish").into());
+    }
     let record = store
         .current_park()?
         .context("the machine is parking but no park is recorded")?;
-    if !store.park_deadline_passed(record.id)? {
-        return Err(Refusal::wrong_state(
-            "a park is already running: start another only once its deadline has passed",
-        )
-        .into());
-    }
     store.extend_park(record.id, seconds)?;
     started(store, env, detach, "park", &args)
 }
@@ -537,7 +556,9 @@ fn started(
     args: &serde_json::Value,
 ) -> Result<Acted> {
     let started = detached::start(store, env, detach, command, args, Some("dashboard"))?;
-    Acted::of(&started)
+    let mut acted = Acted::of(&started)?;
+    acted.warnings.extend(started.warning);
+    Ok(acted)
 }
 
 #[cfg(test)]
@@ -579,6 +600,18 @@ mod tests {
         for (path, expected) in table {
             assert_eq!(ActionPath::of(path), expected, "{path}");
         }
+    }
+
+    #[test]
+    fn the_list_of_actions_holds_every_action_once_at_its_ordinal() {
+        for (place, action) in ActionPath::ALL.into_iter().enumerate() {
+            assert_eq!(action.ordinal(), place, "{action:?} stands at its ordinal");
+        }
+        assert_eq!(
+            ActionPath::ALL.len(),
+            ActionPath::COUNT,
+            "the count matches the list"
+        );
     }
 
     #[test]

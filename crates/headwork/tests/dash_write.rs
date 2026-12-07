@@ -171,14 +171,17 @@ fn write(w: &mut World, action: &WriteAction) -> WriteAnswer {
 }
 
 fn write_detached(w: &mut World, action: &WriteAction, detach: &RecordDetach) -> WriteAnswer {
+    write_with_git(w, action, detach, &headwork_adapters::git::FakeGit::new())
+}
+
+fn write_with_git(
+    w: &mut World,
+    action: &WriteAction,
+    detach: &RecordDetach,
+    git: &headwork_adapters::git::FakeGit,
+) -> WriteAnswer {
     let env = env!(w);
-    dash_write::run(
-        &mut w.store,
-        &env,
-        &headwork_adapters::git::FakeGit::new(),
-        detach,
-        action,
-    )
+    dash_write::run(&mut w.store, &env, git, detach, action)
 }
 
 fn item_write(w: &mut World, id: i64, verb: ItemVerb) -> WriteAnswer {
@@ -2794,9 +2797,25 @@ fn spawn_shape(
 }
 
 fn post(w: &mut World, path: &str, body: &str, detach: &RecordDetach) -> WriteAnswer {
+    post_with_git(
+        w,
+        path,
+        body,
+        detach,
+        &headwork_adapters::git::FakeGit::new(),
+    )
+}
+
+fn post_with_git(
+    w: &mut World,
+    path: &str,
+    body: &str,
+    detach: &RecordDetach,
+    git: &headwork_adapters::git::FakeGit,
+) -> WriteAnswer {
     let path = WritePath::of(path).unwrap();
     match WriteAction::parse(path, body.as_bytes()) {
-        Ok(action) => write_detached(w, &action, detach),
+        Ok(action) => write_with_git(w, &action, detach, git),
         Err(refused) => WriteAnswer {
             status: refused.status,
             body: serde_json::json!({ "error": refused.message }),
@@ -3320,35 +3339,105 @@ fn a_second_park_click_is_409_and_starts_nothing() {
     let detach = RecordDetach::default();
     let first = post(&mut w, "/api/park", "{}", &detach);
     assert_eq!(first.status, 200, "{}", first.body);
+    let running = hold_park_lock(&w);
     let second = post(&mut w, "/api/park", "{}", &detach);
     assert_eq!(second.status, 409, "{}", second.body);
     assert_eq!(detach.started.borrow().len(), 1, "nothing more started");
     assert_eq!(events_of(&w, "park-begun"), 1, "one park record");
+    drop(running);
+}
+
+fn hold_park_lock(w: &World) -> headwork::ops::park_lock::ParkLock {
+    headwork::ops::park_lock::acquire(w.home.root(), Duration::ZERO)
+        .unwrap()
+        .expect("the park lock is free")
 }
 
 #[test]
-fn a_stalled_park_starts_again_without_a_new_record_and_is_then_running_again() {
+fn a_park_is_stalled_when_no_process_holds_the_lock_whatever_the_deadline() {
     let mut w = analysis_world();
-    let detach = RecordDetach::default();
-    let record = w.store.begin_park(0, Actor::Orchestrator).unwrap();
+    w.store.begin_park(3600, Actor::Orchestrator).unwrap();
     assert_eq!(
         machine_view(&w)["park"]["stalled"],
         true,
-        "{}",
+        "a free lock inside the deadline is a dead process: {}",
         machine_view(&w)
     );
+    let lock = hold_park_lock(&w);
+    let id = w.store.current_park().unwrap().unwrap().id;
+    w.store.extend_park(id, 0).unwrap();
+    assert_eq!(
+        machine_view(&w)["park"]["stalled"],
+        false,
+        "a held lock is a live process even after the deadline: {}",
+        machine_view(&w)
+    );
+    drop(lock);
+    assert_eq!(
+        machine_view(&w)["park"]["stalled"],
+        true,
+        "the lock is free again"
+    );
+}
+
+#[test]
+fn a_stalled_park_starts_again_without_a_new_record_and_a_running_one_is_409() {
+    let mut w = analysis_world();
+    let detach = RecordDetach::default();
+    let record = w.store.begin_park(0, Actor::Orchestrator).unwrap();
     let again = post(&mut w, "/api/park", r#"{"deadline_s":60}"#, &detach);
     assert_eq!(again.status, 200, "{}", again.body);
     assert_eq!(detach.started.borrow().len(), 1, "one process started");
     assert_eq!(events_of(&w, "park-begun"), 1, "no new park record");
     assert_eq!(w.store.current_park().unwrap().unwrap().id, record.id);
-    assert_eq!(
-        machine_view(&w)["park"]["stalled"],
-        false,
-        "the deadline moved"
-    );
+    let running = hold_park_lock(&w);
     let third = post(&mut w, "/api/park", "{}", &detach);
     assert_eq!(third.status, 409, "{}", third.body);
+    assert!(
+        error_of(&third).contains("a park is running"),
+        "{}",
+        third.body
+    );
+    assert_eq!(detach.started.borrow().len(), 1, "nothing more started");
+    assert_eq!(events_of(&w, "detached"), 1, "nothing more detached");
+    drop(running);
+    let fourth = post(&mut w, "/api/park", "{}", &detach);
+    assert_eq!(fourth.status, 200, "{}", fourth.body);
+    assert_eq!(
+        detach.started.borrow().len(),
+        2,
+        "a free lock starts one more"
+    );
+}
+
+#[test]
+fn a_failed_detached_event_after_the_process_started_is_a_warning_and_the_park_stays() {
+    let mut w = analysis_world();
+    rusqlite::Connection::open(w.home.store_path())
+        .unwrap()
+        .execute_batch(concat!(
+            "CREATE TRIGGER no_detached_log BEFORE INSERT ON events WHEN NEW.type = 'detached' ",
+            "BEGIN SELECT RAISE(ABORT, 'events are full'); END;"
+        ))
+        .unwrap();
+    let detach = RecordDetach::default();
+    let park = post(&mut w, "/api/park", "{}", &detach);
+    assert_eq!(park.status, 200, "{}", park.body);
+    assert!(
+        park.body["warning"]
+            .as_str()
+            .unwrap()
+            .contains("not logged"),
+        "{}",
+        park.body
+    );
+    assert_eq!(detach.started.borrow().len(), 1, "the process started");
+    assert_eq!(
+        w.store.machine_mode().unwrap(),
+        headwork_core::MachineMode::Parking,
+        "the park was not taken back under the running process"
+    );
+    assert_eq!(events_of(&w, "park-start-failed"), 0, "no abort");
 }
 
 #[test]
@@ -3593,6 +3682,102 @@ fn a_real_clean_over_an_unreadable_project_is_500_and_keeps_the_report() {
     assert!(answer.body["projects"].is_array(), "{}", answer.body);
     assert!(
         answer.body["projects"][0]["error"].is_string(),
+        "{}",
+        answer.body
+    );
+}
+
+#[test]
+fn close_on_a_task_that_ended_dropped_but_not_closed_closes_it() {
+    let mut w = analysis_world();
+    let task = spawn_lead(&mut w, "sand");
+    w.store.drop_task(task.id, Actor::User).unwrap();
+    assert_eq!(
+        task_state(&w, task.id),
+        headwork_core::TaskState::Dropped,
+        "dropped, not closed"
+    );
+    let answer = post(
+        &mut w,
+        &format!("/api/tasks/{}/close", task.id.0),
+        "{}",
+        &RecordDetach::default(),
+    );
+    assert_eq!(answer.status, 200, "{}", answer.body);
+    assert!(
+        matches!(
+            task_state(&w, task.id),
+            headwork_core::TaskState::Closing | headwork_core::TaskState::Closed
+        ),
+        "{:?}",
+        task_state(&w, task.id)
+    );
+}
+
+#[test]
+fn a_real_clean_with_gc_over_a_quiet_main_checkout_runs_git_gc() {
+    let mut w = analysis_world();
+    let answer = post(
+        &mut w,
+        "/api/clean",
+        r#"{"dry_run":false,"gc":true}"#,
+        &RecordDetach::default(),
+    );
+    assert_eq!(answer.status, 200, "{}", answer.body);
+    assert_eq!(
+        answer.body["projects"][0]["gc"],
+        serde_json::json!({ "gc": "ran" }),
+        "{}",
+        answer.body
+    );
+    assert_eq!(events_of(&w, "git-gc"), 1, "the run is logged");
+}
+
+#[test]
+fn a_close_whose_dependency_refresh_fails_is_200_with_the_warning() {
+    let mut w = analysis_world();
+    let first = spawn_lead(&mut w, "sand");
+    let waiting = spawn_lead(&mut w, "wait");
+    w.store
+        .record_pr(
+            first.id,
+            &headwork_store::PrSeen {
+                repo: "acme/demo",
+                number: 7,
+                url: "https://github.com/acme/demo/pull/7",
+                state: "open",
+            },
+            Actor::User,
+        )
+        .unwrap();
+    let db = rusqlite::Connection::open(w.home.store_path()).unwrap();
+    let changed = db
+        .execute(
+            "UPDATE tasks SET state = 'queued', depends_on = ?1 WHERE id = ?2",
+            [first.id.0, waiting.id.0],
+        )
+        .unwrap();
+    assert_eq!(changed, 1, "the second task waits on the first");
+    db.execute_batch(concat!(
+        "CREATE TRIGGER no_lookup_log BEFORE INSERT ON events WHEN NEW.type = 'pr-lookup-error' ",
+        "BEGIN SELECT RAISE(ABORT, 'events are full'); END;"
+    ))
+    .unwrap();
+    let git = headwork_adapters::git::FakeGit::new();
+    git.set_lookups_down(true);
+    let answer = post_with_git(
+        &mut w,
+        &format!("/api/tasks/{}/close", first.id.0),
+        "{}",
+        &RecordDetach::default(),
+        &git,
+    );
+    assert_eq!(answer.status, 200, "{}", answer.body);
+    assert!(
+        answer.body["warning"]
+            .as_str()
+            .unwrap()
+            .contains("dependencies were not refreshed"),
         "{}",
         answer.body
     );

@@ -496,6 +496,11 @@
         row.append(button("Force close", "finish the close of " + working.name + " stuck in closing", () => forceCloseTask(working)));
       }
     }
+    (data.tasks || [])
+      .filter((task) => task.state === "dropped")
+      .forEach((task) => {
+        row.append(button("Close", "finish the close of " + task.name + " that was dropped", () => taskAct(task, "close", {}, "task closed")));
+      });
     return row;
   }
 

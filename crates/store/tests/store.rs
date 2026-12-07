@@ -3092,3 +3092,28 @@ fn last_event_data_is_the_newest_events_details() {
         "the newest event of the kind"
     );
 }
+
+#[test]
+fn a_park_begins_only_from_normal() {
+    let (mut store, _) = store();
+    let first = store.begin_park(300, Actor::User).unwrap();
+    let again = store.begin_park(300, Actor::User);
+    assert!(
+        matches!(&again, Err(StoreError::ParkRefused(mode)) if mode == "parking"),
+        "{again:?}"
+    );
+    assert_eq!(
+        store.current_park().unwrap().unwrap().id,
+        first.id,
+        "the refused begin left no second park row and kept the machine's"
+    );
+    assert_eq!(store.machine_mode().unwrap(), MachineMode::Parking);
+    store.finish_park(first.id, Actor::User).unwrap();
+    assert!(
+        matches!(
+            store.begin_park(300, Actor::User),
+            Err(StoreError::ParkRefused(_))
+        ),
+        "parked is refused too"
+    );
+}

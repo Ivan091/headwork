@@ -447,6 +447,9 @@
       row.append(actButton("Close", "close " + task.name, () => taskAct(task, key, "close", {}, "task closed")));
       row.append(actButton("Cancel task", "drop " + task.name + " and close it", () => cancelTask(task, key)));
     }
+    if (task.state === "dropped") {
+      row.append(actButton("Close", "finish the close of " + task.name + " that was dropped", () => taskAct(task, key, "close", {}, "task closed")));
+    }
     if (task.state === "closing") {
       row.append(actButton("Force close", "finish the close of " + task.name + " stuck in closing", () => forceCloseTask(task, key)));
     }

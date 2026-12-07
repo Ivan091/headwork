@@ -174,7 +174,7 @@ pub fn drop_and_close(
     };
     let close = close(store, env, id, None).with_context(|| {
         format!(
-            "{} (and its parts) was dropped, but closing it failed: press Close again",
+            "{} (and its parts) was dropped, but closing it failed: press Close on the task",
             task.name
         )
     })?;

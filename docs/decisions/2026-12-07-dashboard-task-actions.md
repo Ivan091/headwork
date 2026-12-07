@@ -18,11 +18,18 @@ open:
   (`ops/detached.rs`, one `detached` event for both callers, surface variables removed, output appended to
   `<home>/park.log` or `resume.log`), through a `Detach` seam that tests replace. A park waits up to its deadline (300 s),
   and no write may hold the lock that long. So that two clicks never start two parks, the route records the park itself
-  under the write lock (`begin_park`) before it starts the process, which carries that park on (the op's branch for a
-  park already `parking`); a second Park is refused while the park runs, and allowed only when its deadline passed (its
-  process died), to carry it on. A start that fails takes the park back (`abort_park`). This is stricter than the op,
-  which carries on any `parking` park; the mode rules both share (`park_refusal`, `resume_refusal` in `core`) are one
-  table.
+  under the write lock (`begin_park`, a compare-and-set that moves the machine only from `normal`, else a typed 409
+  refusal) before it starts the process, which carries that park on (the op's branch for a park already `parking`).
+  Liveness is a lock, not a clock: the one live `headwork park` process holds an OS file lock `<home>/park.lock` from
+  before it begins or joins a park until after its last step (the system frees it when the process dies), so a park
+  process that cannot get it within a few seconds refuses with "a park is already running", and the dashboard shows a
+  park as `stalled` only when the machine is `parking` and the lock is free. A second Park while the lock is held is
+  409; with it free (a process that died, or one that has not taken the lock yet) the route starts a process that
+  carries the park on, and two such processes race for the lock, the second refusing. A start that fails takes the park
+  back (`abort_park`), and only a failed spawn does: an event that cannot be logged after the process started is a
+  warning beside the 200, never a reason to undo a park whose process runs. This is stricter than the op, which carries
+  on any `parking` park whose lock it gets; the mode rules both share (`park_refusal`, `resume_refusal` in `core`) are
+  one table.
 - **Park and resume need no orchestrator.** Both already skipped it when none lives (`begin_orchestrator` finds no live or
   unmanaged session; `orchestrator_to_resume` answers none). What was missing was hearing about it: a finished park now
   notifies (`park::parked_notice`: sessions parked, safe to restart or not), resume already notified with its summary

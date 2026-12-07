@@ -443,7 +443,7 @@ results.morningColumn = find((node) => node.className.startsWith("kb-card")).map
   const taskOf = (id, state, extra) => ({ ...loose, id, name: "task-" + id, state, ...extra });
   probe.setBoard({
     ...staged,
-    unlinked: [taskOf(90, "working", { parts: 2, asking_parts: ["task-90-a"] }), taskOf(91, "closing"), taskOf(92, "closed")],
+    unlinked: [taskOf(90, "working", { parts: 2, asking_parts: ["task-90-a"] }), taskOf(91, "closing"), taskOf(92, "closed"), taskOf(93, "dropped")],
   });
   probe.render();
   const rowLabels = () => {
@@ -460,6 +460,7 @@ results.morningColumn = find((node) => node.className.startsWith("kb-card")).map
   await pressTask("Close");
   await pressTask("Cancel task");
   await pressTask("Force close");
+  await pressTask("Close", 1);
   results.taskCalls = taskCalls.slice();
   results.taskConfirms = confirms.slice();
   results.taskNotices = find((node) => node.className.startsWith("kb-msg")).map((node) => node.textContent).slice(-2);

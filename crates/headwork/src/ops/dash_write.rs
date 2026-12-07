@@ -475,7 +475,7 @@ impl ItemVerb {
 
     /// Every verb, in the order of its route word; the match of `word` names each, so a new verb needs a word and a place
     /// here.
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; Self::COUNT] = [
         Self::Start,
         Self::StartNow,
         Self::Later,
@@ -487,6 +487,26 @@ impl ItemVerb {
         Self::Read,
         Self::Unread,
     ];
+
+    /// The verb's place in [`Self::ALL`]. The match names every variant, so a new verb does not compile until it has
+    /// one, and the test of `ALL` fails until it stands at that place. Pure.
+    #[must_use]
+    pub const fn ordinal(self) -> usize {
+        match self {
+            Self::Start => 0,
+            Self::Later => 1,
+            Self::Retry => 2,
+            Self::Unblock => 3,
+            Self::Reopen => 4,
+            Self::Groom => 5,
+            Self::DropCancelledDeps => 6,
+            Self::Read => 7,
+            Self::Unread => 8,
+        }
+    }
+
+    /// How many verbs there are: one more than the largest [`Self::ordinal`].
+    pub const COUNT: usize = 9;
 
     fn of(word: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|verb| verb.word() == word)
@@ -555,6 +575,42 @@ impl WritePath {
 }
 
 impl WritePath {
+    /// The kind's place in [`Self::KINDS`]. The match names every variant, so a new kind does not compile until it has
+    /// one, and the test of `KINDS` fails until it stands at that place. Pure.
+    #[must_use]
+    pub const fn ordinal(self) -> usize {
+        match self {
+            Self::Add => 0,
+            Self::Analyze => 1,
+            Self::Cancel => 2,
+            Self::CancelTask { .. } => 3,
+            Self::Reanalyze { .. } => 4,
+            Self::ReopenFinding { .. } => 5,
+            Self::RereadOutput { .. } => 6,
+            Self::Item { .. } => 7,
+            Self::Action(_) => 8,
+        }
+    }
+
+    /// How many kinds of write there are: one more than the largest [`Self::ordinal`].
+    pub const COUNT: usize = 9;
+
+    /// One write of every kind, at the place of its [`Self::ordinal`].
+    pub const KINDS: [Self; Self::COUNT] = [
+        Self::Add,
+        Self::Analyze,
+        Self::Cancel,
+        Self::CancelTask { id: 1 },
+        Self::Reanalyze { id: 1 },
+        Self::ReopenFinding { id: 1 },
+        Self::RereadOutput { item: 1, output: 1 },
+        Self::Item {
+            id: 1,
+            verb: ItemVerb::Start,
+        },
+        Self::Action(ActionPath::Clean),
+    ];
+
     /// The URL path that names this write. The match names every variant, so a new one does not compile until it has
     /// its path. Pure.
     #[must_use]
@@ -579,21 +635,26 @@ impl WritePath {
 /// guard's list of write paths must hold each of them.
 #[must_use]
 pub fn route_samples() -> Vec<String> {
-    let mut paths = vec![
-        WritePath::Add,
-        WritePath::Analyze,
-        WritePath::Cancel,
-        WritePath::CancelTask { id: 1 },
-        WritePath::Reanalyze { id: 1 },
-        WritePath::ReopenFinding { id: 1 },
-        WritePath::RereadOutput { item: 1, output: 1 },
-    ];
-    paths.extend(
-        ItemVerb::ALL
-            .into_iter()
-            .map(|verb| WritePath::Item { id: 1, verb }),
-    );
-    paths.extend(ActionPath::ALL.into_iter().map(WritePath::Action));
+    let mut paths = Vec::new();
+    for kind in WritePath::KINDS {
+        match kind {
+            WritePath::Item { id, .. } => paths.extend(
+                ItemVerb::ALL
+                    .into_iter()
+                    .map(|verb| WritePath::Item { id, verb }),
+            ),
+            WritePath::Action(_) => {
+                paths.extend(ActionPath::ALL.into_iter().map(WritePath::Action));
+            }
+            WritePath::Add
+            | WritePath::Analyze
+            | WritePath::Cancel
+            | WritePath::CancelTask { .. }
+            | WritePath::Reanalyze { .. }
+            | WritePath::ReopenFinding { .. }
+            | WritePath::RereadOutput { .. } => paths.push(kind),
+        }
+    }
     paths.into_iter().map(WritePath::sample).collect()
 }
 
@@ -1536,6 +1597,7 @@ const fn store_status(error: &StoreError) -> u16 {
         | StoreError::UnknownBacklogItem(_)
         | StoreError::BacklogRefused { .. }
         | StoreError::BacklogAddRefused(_)
+        | StoreError::ParkRefused(_)
         | StoreError::NotQueued(_)
         | StoreError::NameTaken(_)
         | StoreError::UnknownRule(_)
@@ -2105,6 +2167,22 @@ mod tests {
             content_type: Some("application/json"),
             token: Some(token),
             tailnet: None,
+        }
+    }
+
+    #[test]
+    fn the_lists_of_verbs_and_write_kinds_hold_every_one_once_at_its_ordinal() {
+        assert_eq!(ItemVerb::ALL.len(), ItemVerb::COUNT, "every verb is listed");
+        for (place, verb) in ItemVerb::ALL.into_iter().enumerate() {
+            assert_eq!(verb.ordinal(), place, "{verb:?} stands at its ordinal");
+        }
+        assert_eq!(
+            WritePath::KINDS.len(),
+            WritePath::COUNT,
+            "every kind is listed"
+        );
+        for (place, kind) in WritePath::KINDS.into_iter().enumerate() {
+            assert_eq!(kind.ordinal(), place, "{kind:?} stands at its ordinal");
         }
     }
 
@@ -2890,6 +2968,7 @@ mod tests {
                 reason: "no".to_owned(),
             },
             StoreError::BacklogAddRefused("no".to_owned()),
+            StoreError::ParkRefused("parking".to_owned()),
             StoreError::NotQueued("t".to_owned()),
             StoreError::NameTaken("t".to_owned()),
             StoreError::UnknownRule(1),

@@ -73,6 +73,9 @@ pub enum StoreError {
     /// A stored number does not fit.
     #[error("stored number {0} is out of range")]
     OutOfRange(i64),
+    /// A park cannot begin: the machine is not `normal`.
+    #[error("a park cannot begin: the machine is {0}")]
+    ParkRefused(String),
     /// A task meant to be queued is not.
     #[error("task `{0}` is not queued")]
     NotQueued(String),

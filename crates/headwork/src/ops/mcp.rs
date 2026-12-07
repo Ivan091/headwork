@@ -2519,12 +2519,16 @@ impl<'a> Server<'a> {
             args,
             None,
         )?;
-        to_text(&json!({
+        let mut answer = json!({
             "started": started.started,
             "pid": started.pid,
             "log": started.log,
             "read": "`board` shows the machine mode",
-        }))
+        });
+        if let Some(warning) = started.warning {
+            answer["warning"] = json!(warning);
+        }
+        to_text(&answer)
     }
 
     fn store_report(&mut self, task: &Task) -> Option<String> {

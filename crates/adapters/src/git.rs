@@ -607,6 +607,7 @@ pub struct FakeGit {
     prs: RefCell<HashMap<String, PrInfo>>,
     texts: RefCell<HashMap<String, String>>,
     texts_down: std::cell::Cell<bool>,
+    lookups_down: std::cell::Cell<bool>,
     checks: RefCell<HashMap<i64, Vec<CheckInfo>>>,
 }
 
@@ -634,6 +635,12 @@ impl FakeGit {
         self.texts_down.set(down);
     }
 
+    /// Makes every lookup of a pull request by its branch or its URL fail (`down`) or work again, as a host that cannot
+    /// be reached.
+    pub fn set_lookups_down(&self, down: bool) {
+        self.lookups_down.set(down);
+    }
+
     /// Sets the pull request of a branch.
     pub fn set(&self, branch: &str, pr: PrInfo) {
         self.prs.borrow_mut().insert(branch.to_owned(), pr);
@@ -646,10 +653,22 @@ impl GitHost for FakeGit {
     }
 
     fn pr_for_branch(&self, _dir: &Path, branch: &str) -> Result<Option<PrInfo>, GitHostError> {
+        if self.lookups_down.get() {
+            return Err(GitHostError::Failed {
+                command: "pr list".to_owned(),
+                message: "host unreachable".to_owned(),
+            });
+        }
         Ok(self.prs.borrow().get(branch).cloned())
     }
 
     fn pr_by_url(&self, url: &str) -> Result<Option<PrInfo>, GitHostError> {
+        if self.lookups_down.get() {
+            return Err(GitHostError::Failed {
+                command: "pr view".to_owned(),
+                message: "host unreachable".to_owned(),
+            });
+        }
         Ok(self.prs.borrow().values().find(|pr| pr.url == url).cloned())
     }
 

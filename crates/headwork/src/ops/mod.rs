@@ -45,6 +45,7 @@ pub mod night;
 pub mod output_view;
 pub mod outputs;
 pub mod park;
+pub mod park_lock;
 pub mod place;
 pub mod pr_items;
 pub mod prs;

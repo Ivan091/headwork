@@ -13,6 +13,7 @@ use headwork_store::Store;
 use serde::Serialize;
 
 use super::night::{self, NightStatus};
+use super::park_lock;
 use crate::home::Home;
 
 /// The most of a resume summary the panel shows, in bytes.
@@ -43,7 +44,7 @@ pub struct ParkView {
     pub started_at: String,
     /// When its process stops waiting and forces what is left.
     pub deadline: String,
-    /// The machine is `parking` and the deadline passed: the park's process died, and Park carries it on.
+    /// The machine is `parking` and no live process holds `park.lock`: the park's process died, and Park carries it on.
     pub stalled: bool,
     /// When everything was stopped.
     pub finished_at: Option<String>,
@@ -92,10 +93,7 @@ pub fn machine(db: &Path) -> Result<MachineView> {
     };
     let mode = store.machine_mode()?;
     let current = store.current_park()?;
-    let stalled = match &current {
-        Some(park) => mode == MachineMode::Parking && store.park_deadline_passed(park.id)?,
-        None => false,
-    };
+    let stalled = current.is_some() && mode == MachineMode::Parking && !park_lock::held(root)?;
     let park = current.map(|park| {
         let (summary_text, summary_truncated) = park
             .recap_path

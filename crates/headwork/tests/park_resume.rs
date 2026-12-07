@@ -4266,3 +4266,47 @@ fn a_park_and_resume_with_no_orchestrator_notify_and_leave_the_summary_for_the_m
         "the summary names the resumed task: {view}"
     );
 }
+
+#[test]
+fn a_second_park_while_another_process_holds_the_park_lock_is_refused_and_leaves_the_machine_alone()
+{
+    let mut w = world();
+    let record = w.store.begin_park(60, Actor::User).unwrap();
+    let lock = headwork::ops::park_lock::acquire(w.home.root(), Duration::ZERO)
+        .unwrap()
+        .unwrap();
+    let env = env!(w);
+    let error = park(&mut w.store, &env, quick(400)).unwrap_err();
+    assert!(
+        error
+            .downcast_ref::<headwork::ops::refusal::Refusal>()
+            .is_some(),
+        "a typed refusal: {error:#}"
+    );
+    assert!(
+        format!("{error:#}").contains("a park is already running"),
+        "{error:#}"
+    );
+    assert_eq!(
+        w.store.machine_mode().unwrap(),
+        MachineMode::Parking,
+        "the running park's record is untouched"
+    );
+    assert!(
+        w.store
+            .park(record.id)
+            .unwrap()
+            .unwrap()
+            .finished_at
+            .is_none(),
+        "the park was not finished by the refused run"
+    );
+    drop(lock);
+    let env = env!(w);
+    let report = park(&mut w.store, &env, quick(400)).unwrap();
+    assert_eq!(report.park, record.id, "a free lock carries the park on");
+    assert!(
+        !headwork::ops::park_lock::held(w.home.root()).unwrap(),
+        "the park released the lock when it returned"
+    );
+}

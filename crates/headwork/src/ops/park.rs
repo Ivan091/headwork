@@ -21,7 +21,11 @@ use serde::Serialize;
 
 use super::close::{close_pane, wait_until};
 use super::exit::ExitTarget;
-use super::{Env, jobs, recap};
+use super::refusal::Refusal;
+use super::{Env, jobs, park_lock, recap};
+
+/// Why a second park process does not run beside the live one.
+pub const PARK_RUNNING: &str = "a park is already running";
 
 /// What a session is told when a park begins.
 pub const PARK_PROMPT: &str = "headwork: the machine is about to restart. Reach a safe point now and call the \
@@ -195,11 +199,17 @@ struct Target {
 
 /// Parks the machine.
 ///
+/// The run holds `park.lock` from before it reads the machine mode until it returns, so a `parking` machine whose lock
+/// is free is a park whose process died, and this run carries it on; a held lock is a park that is running.
+///
 /// # Errors
 ///
-/// Fails when the machine is not in `normal` (or `parking`, to carry on a park that was cut short), or the store
-/// fails.
+/// Fails with a [`Refusal`] when another park process holds the lock or the machine is not in `normal` (or `parking`,
+/// to carry on a park that was cut short), or when the store fails.
 pub fn park(store: &mut Store, env: &Env<'_>, opts: ParkOptions) -> Result<ParkReport> {
+    let Some(_lock) = park_lock::acquire(env.home.root(), park_lock::PARK_LOCK_WAIT)? else {
+        return Err(Refusal::wrong_state(PARK_RUNNING).into());
+    };
     let mode = store.machine_mode()?;
     if let Some(why) = headwork_core::vocabulary::park_refusal(mode) {
         bail!("{why}");

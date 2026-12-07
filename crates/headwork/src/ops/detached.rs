@@ -60,6 +60,9 @@ pub struct Started {
     pub pid: u32,
     /// The file its output is appended to.
     pub log: PathBuf,
+    /// What went wrong after the process started (the event could not be logged); the process runs all the same.
+    #[serde(skip)]
+    pub warning: Option<String>,
 }
 
 /// Starts the detached `headwork <command>` with `args` as its flags and logs [`EVENT_DETACHED`] (`command`, `pid`, and
@@ -67,7 +70,8 @@ pub struct Started {
 ///
 /// # Errors
 ///
-/// Fails, naming the command, when the process does not start; or when the event cannot be logged.
+/// Fails, naming the command, only when the process does not start. The process runs once it started, so an event that
+/// cannot be logged then is the [`Started::warning`], never an error the caller could undo the start on.
 pub fn start(
     store: &Store,
     env: &Env<'_>,
@@ -85,11 +89,19 @@ pub fn start(
     if let Some(via) = via {
         data["via"] = Value::String(via.to_owned());
     }
-    store.append_event(env.actor, None, None, EVENT_DETACHED, &data)?;
+    let warning = store
+        .append_event(env.actor, None, None, EVENT_DETACHED, &data)
+        .err()
+        .map(|error| {
+            format!(
+                "`headwork {command}` started (pid {pid}) but its event was not logged: {error}"
+            )
+        });
     Ok(Started {
         started: command,
         pid,
         log,
+        warning,
     })
 }
 
