@@ -12,12 +12,12 @@ use toml::{Table, Value};
 
 use crate::home::Home;
 
-/// Whether a terminal host runs on an OS: wmux on Windows, cmux on macOS, either elsewhere.
+/// Whether a terminal host runs on an OS: wmux on Windows, cmux on macOS, either elsewhere; Zellij on all of them.
 #[must_use]
 pub const fn host_suits(host: HostKind, platform: Platform) -> bool {
     match platform {
-        Platform::Windows => matches!(host, HostKind::Wmux),
-        Platform::MacOs => matches!(host, HostKind::Cmux),
+        Platform::Windows => matches!(host, HostKind::Wmux | HostKind::Zellij),
+        Platform::MacOs => matches!(host, HostKind::Cmux | HostKind::Zellij),
         Platform::Unix => true,
     }
 }

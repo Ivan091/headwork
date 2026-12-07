@@ -2077,9 +2077,7 @@ fn resume_command(
         wait_for_host: std::time::Duration::from_secs(wait),
         claude_dir,
     };
-    let own_surface = resume::SURFACE_VARS
-        .iter()
-        .find_map(|var| std::env::var(var).ok().filter(|value| !value.is_empty()));
+    let own_surface = resume::own_surface();
     if let Some(surface) = own_surface {
         let detached = standalone(home, Actor::User, |store, env| {
             if resume::would_close(store, env, &surface)? {

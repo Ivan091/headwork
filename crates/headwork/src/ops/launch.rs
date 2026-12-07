@@ -471,9 +471,10 @@ pub fn launch_orchestrator(home: &Home, start: &OrchestratorStart) -> Result<Opt
     store.set_session_dir(&id, &super::slashed(&dir))?;
     store.set_session_mode(&id, start.mode, Actor::User)?;
     if start.origin == OrchestratorOrigin::New
-        && let Some(surface) = std::env::var(config.machine.host.surface_var())
-            .ok()
-            .filter(|surface| !surface.is_empty())
+        && let Some(surface) = config
+            .machine
+            .host
+            .surface_from_env(|name| std::env::var(name).ok())
     {
         store.set_session_surface(&id, &surface, Actor::User)?;
     }

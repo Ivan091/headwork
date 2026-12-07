@@ -796,9 +796,7 @@ fn end_orchestrator(
 /// Whether this process runs inside the orchestrator `session`: in its surface, or under one of its processes, so
 /// ending the orchestrator would end it too.
 fn runs_inside(env: &Env<'_>, session: &SessionRow) -> bool {
-    let own_surface = super::resume::SURFACE_VARS
-        .iter()
-        .find_map(|var| std::env::var(var).ok().filter(|value| !value.is_empty()));
+    let own_surface = super::resume::own_surface();
     if let Some(own) = own_surface
         && orchestrator_surface(env, session).is_some_and(|surface| surface.as_str() == own)
     {

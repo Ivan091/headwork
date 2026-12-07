@@ -31,7 +31,7 @@ pub const SYSTEM_PATH: &[&str] = &[
 ];
 
 /// The programs the tick runs, whose folders go first on the agent's `PATH`.
-pub const TICK_PROGRAMS: &[&str] = &["git", "gh", "cmux", "claude"];
+pub const TICK_PROGRAMS: &[&str] = &["git", "gh", "cmux", "zellij", "claude"];
 
 /// How often `bootstrap` is tried after a `bootout`, which launchd finishes a moment later.
 const BOOTSTRAP_TRIES: u32 = 5;
