@@ -1,19 +1,16 @@
 #ticket {
-  position: absolute;
-  top: 0;
-  right: 0;
-  bottom: 0;
+  position: relative;
+  flex: none;
   z-index: 30;
   display: flex;
   flex-direction: column;
-  width: 520px;
-  max-width: 100vw;
+  width: var(--side-w, 520px);
+  max-width: 85vw;
   box-sizing: border-box;
   padding: 12px 14px;
   overflow: hidden;
   border-left: 1px solid var(--line);
   background: var(--surface);
-  box-shadow: -4px 0 16px rgba(0, 0, 0, 0.12);
 }
 
 #ticket[hidden] {
@@ -21,7 +18,7 @@
 }
 
 #ticket.wide {
-  width: min(1100px, 96vw);
+  width: min(1100px, 85vw);
 }
 
 .tk-head {

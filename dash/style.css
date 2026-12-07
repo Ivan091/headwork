@@ -110,8 +110,9 @@ main {
 }
 
 #panel {
-  width: 360px;
-  max-width: 45vw;
+  flex: none;
+  width: var(--side-w, 360px);
+  max-width: 85vw;
   overflow: auto;
   padding: 12px 14px;
   border-left: 1px solid var(--line);
@@ -201,7 +202,33 @@ button.on {
   color: var(--green);
 }
 
+#divider {
+  display: none;
+  flex: none;
+  width: 6px;
+  margin: 0 -3px;
+  z-index: 40;
+  cursor: col-resize;
+  touch-action: none;
+  background: transparent;
+}
+
+#divider:hover,
+#divider.dragging {
+  background: var(--blue);
+  opacity: 0.5;
+}
+
+main:has(#ticket:not([hidden])) #divider,
+main:has(#panel:not([hidden])) #divider {
+  display: block;
+}
+
 @media (max-width: 720px) {
+  #divider {
+    display: none !important;
+  }
+
   main {
     flex-direction: column;
   }
