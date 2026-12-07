@@ -11,7 +11,9 @@ use std::process::{Command, Output};
 
 use headwork::home::Home;
 use headwork::ops::Env;
-use headwork::ops::backlog::{self, AddRequest, Export};
+#[cfg(windows)]
+use headwork::ops::backlog::Export;
+use headwork::ops::backlog::{self, AddRequest};
 use headwork::ops::close::close;
 use headwork::ops::spawn::SpawnRequest;
 use headwork_adapters::host::fake::FakeHost;
@@ -622,6 +624,7 @@ fn a_task_spawned_for_an_item_finishes_it_when_the_task_closes() {
     );
 }
 
+#[cfg(windows)]
 fn kinds(w: &World) -> Vec<String> {
     w.store
         .events(EventFilter {
