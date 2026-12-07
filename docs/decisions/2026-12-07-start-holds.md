@@ -20,6 +20,8 @@ The conflict checks of `headwork:planning` and the orchestrator's relays for lea
   (the queue, the night runner, the epic runner, the dashboard's Start and Start now, a CLI spawn). A held task stays
   queued and starts in the first pump after its holder closes. The `refused` event of a hold is logged once while the
   same hold repeats, as for a gone dependency.
+- `start_task` reads the hold inside an immediate transaction, so two processes starting two migration tasks of one
+  project at once cannot both pass: the second waits for the first's write and then sees it live.
 - The night and epic runners also check the item's plan before they claim it (`item-held`, logged once per holder), so a
   held item takes no night or stage slot and the runner moves on to the next candidate.
 - Subagents are not seen by headwork; the `added.md` rule keeps covering them in prose.

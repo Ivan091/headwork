@@ -7,7 +7,7 @@ use headwork_core::{
     PermissionMode, ProjectConfig, ProjectName, Refusal, Role, SessionState, Slug, Step, TaskName,
     TaskRequest, TaskShape, TaskState, Trigger, admit, apply,
 };
-use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
+use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehavior, params};
 
 use crate::records::{
     AskId, AskRow, Board, BoardTask, EventRecord, PrRow, ProjectRow, Task, TaskId,
@@ -744,10 +744,14 @@ impl Store {
     pub fn start_task(&mut self, id: TaskId, actor: Actor) -> Result<Step, StoreError> {
         let facts = self.start_facts(id)?;
         let trigger = Trigger::Start(facts);
-        let queued = load_task(&self.conn, id)?;
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let queued = load_task(&tx, id)?;
         if queued.state == TaskState::Queued
-            && let Some(hold) = crate::holds::hold_of_task(&self.conn, id)?
+            && let Some(hold) = crate::holds::hold_of_task(&tx, id)?
         {
+            drop(tx);
             return Err(log_refusal(
                 &self.conn,
                 &queued,
@@ -756,7 +760,6 @@ impl Store {
                 Refusal::Held(hold),
             )?);
         }
-        let tx = self.conn.transaction()?;
         match apply_in(&tx, id, &trigger, actor)? {
             Ok(step) => {
                 if matches!(facts.slot, SlotClaim::Review)
