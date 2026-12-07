@@ -1253,9 +1253,103 @@ fn order_puts_an_item_before_another_or_last_and_the_night_runner_follows_it() {
 }
 
 #[test]
+fn tonight_lists_the_analyzed_items_and_the_flag_shows() {
+    let mut w = analysis_world();
+    let first = in_review(&mut w, "First analyzed");
+    let _idea = add_item(&mut w, "Never analyzed");
+    let found = headwork::ops::night::tonight(&w.store, &w.config).unwrap();
+    assert_eq!(found.ready.len(), 1);
+    assert_eq!(found.ready[0].id, first);
+    assert!(!found.ready[0].flagged);
+    assert_eq!(found.line().unwrap(), "1 item can run tonight");
+    let on = write(
+        &mut w,
+        &WriteAction::Night {
+            ids: vec![first],
+            on: true,
+        },
+    );
+    assert_eq!(on.status, 200, "{}", on.body);
+    let found = headwork::ops::night::tonight(&w.store, &w.config).unwrap();
+    assert!(found.ready[0].flagged);
+}
+
+#[test]
+fn the_evening_push_goes_once_and_only_for_unflagged_candidates() {
+    let mut w = analysis_world();
+    in_review(&mut w, "First analyzed");
+    let mut config = w.config.clone();
+    config.night.from_hour = w.store.local_hour().unwrap() + 1;
+    let mut sent = Vec::new();
+    let pushed = headwork::ops::night::push_evening(&w.store, &config, Actor::Tick, |text| {
+        sent.push(text.to_owned());
+    })
+    .unwrap();
+    assert_eq!(pushed.as_deref(), Some("1 item can run tonight"));
+    assert_eq!(sent.len(), 1);
+    let mut second = 0;
+    let again = headwork::ops::night::push_evening(&w.store, &config, Actor::Tick, |_| second += 1)
+        .unwrap();
+    assert_eq!((again, second), (None, 0), "the push goes once a day");
+}
+
+#[test]
+fn the_evening_push_stays_quiet_when_every_candidate_is_flagged() {
+    let mut w = analysis_world();
+    let first = in_review(&mut w, "First analyzed");
+    let on = write(
+        &mut w,
+        &WriteAction::Night {
+            ids: vec![first],
+            on: true,
+        },
+    );
+    assert_eq!(on.status, 200, "{}", on.body);
+    let mut config = w.config.clone();
+    config.night.from_hour = w.store.local_hour().unwrap() + 1;
+    let mut sent = 0;
+    let pushed =
+        headwork::ops::night::push_evening(&w.store, &config, Actor::Tick, |_| sent += 1).unwrap();
+    assert_eq!((pushed, sent), (None, 0), "nothing left to flag");
+}
+
+#[test]
+fn a_groom_ticket_starts_a_read_only_explorer_on_its_own_item() {
+    let mut w = analysis_world();
+    let answer = write(
+        &mut w,
+        &WriteAction::Groom {
+            project: "demo".to_owned(),
+        },
+    );
+    assert_eq!(answer.status, 200, "{}", answer.body);
+    let started = &answer.body["spawned"];
+    assert!(started.is_object(), "{}", answer.body);
+    let id = started["item"].as_i64().unwrap();
+    let item = w.store.backlog_item(id).unwrap();
+    assert_eq!(item.draft.text, headwork::ops::groom::GROOM_TEXT);
+    assert_eq!(status(&w, id), BacklogStatus::InProgress);
+    let task = w
+        .store
+        .find_task(started["task"].as_str().unwrap())
+        .unwrap()
+        .unwrap();
+    assert_eq!(task.kind, "explore");
+    let refused = write(
+        &mut w,
+        &WriteAction::Groom {
+            project: "nowhere".to_owned(),
+        },
+    );
+    assert_ne!(refused.status, 200, "{}", refused.body);
+    assert_eq!(refused_body("/api/groom", "{}"), 400);
+}
+
+#[test]
 fn the_new_paths_name_their_writes() {
     for (path, ok) in [
         ("/api/items/night", true),
+        ("/api/groom", true),
         ("/api/items/order", true),
         ("/api/items/4/edit", true),
         ("/api/items/4/depend", true),

@@ -19,8 +19,12 @@ use headwork_core::backlog::{
     item_slug,
 };
 use headwork_core::night::{NightPhase, NightSwitch, night_active};
+use headwork_core::night_candidates::{NightCandidates, night_candidates};
 use headwork_core::{Actor, Config, MachineMode};
-use headwork_store::{BacklogMove, NightClaim, NightState, Store, TaskId};
+use headwork_store::{
+    BacklogFilter, BacklogMove, EVENT_NIGHT_CANDIDATES_PUSHED, NightClaim, NightState, Store,
+    TaskId,
+};
 use serde::Serialize;
 
 use super::backlog::{planned_item_project, start_item};
@@ -73,6 +77,68 @@ pub fn run(store: &mut Store, env: &Env<'_>, git: &dyn GitHost) -> Vec<Pumped> {
         ));
     }
     out
+}
+
+/// The items that can run tonight and the chains that would stop the night, by the runner's own readiness rule.
+///
+/// # Errors
+///
+/// Returns the store's failure.
+pub fn tonight(store: &Store, config: &Config) -> Result<NightCandidates> {
+    let open = store.backlog_items(&BacklogFilter {
+        statuses: ItemStatus::OPEN.to_vec(),
+        ..BacklogFilter::default()
+    })?;
+    let mut analyzed = std::collections::BTreeSet::new();
+    for item in &open {
+        if store.item_analyzed(item.id)? {
+            analyzed.insert(item.id);
+        }
+    }
+    let today = store.backlog_today()?;
+    Ok(night_candidates(
+        &open,
+        &analyzed,
+        &|project| planned_item_project(config, project).is_ok(),
+        today.as_str(),
+    ))
+}
+
+/// Pushes "N items can run tonight" once a day.
+///
+/// It goes from three hours before `[night] from_hour` up to it, when a candidate is not flagged yet. Logs
+/// `night-candidates-pushed`; returns the text sent.
+///
+/// # Errors
+///
+/// Returns the store's failure.
+pub fn push_evening(
+    store: &Store,
+    config: &Config,
+    actor: Actor,
+    notify: impl FnOnce(&str),
+) -> Result<Option<String>> {
+    let until = config.night.from_hour;
+    let from = until.saturating_sub(3);
+    if from >= until || !store.night_candidates_push_due(from, until)? {
+        return Ok(None);
+    }
+    let found = tonight(store, config)?;
+    if found.ready.iter().all(|candidate| candidate.flagged) {
+        return Ok(None);
+    }
+    let Some(line) = found.line() else {
+        return Ok(None);
+    };
+    notify(&line);
+    store.append_event(
+        actor,
+        None,
+        None,
+        EVENT_NIGHT_CANDIDATES_PUSHED,
+        &serde_json::json!({ "ready": found.ready.len(), "chains": found.chains.len() }),
+    )?;
+    Ok(Some(line))
 }
 
 /// Logs `night-error` unless the same error was logged since the last error-free pass; marks the pass `failed` either way.

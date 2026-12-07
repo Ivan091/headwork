@@ -370,6 +370,8 @@ pub enum WritePath {
     Analyze,
     /// `POST /api/items/cancel`: cancel items.
     Cancel,
+    /// `POST /api/groom`: add a groom ticket and start its explorer.
+    Groom,
     /// `POST /api/items/night`: set or clear the night flag of several items.
     Night,
     /// `POST /api/items/order`: put an item before another, or last.
@@ -500,6 +502,7 @@ impl WritePath {
             "/api/items" => return Some(Self::Add),
             "/api/items/analyze" => return Some(Self::Analyze),
             "/api/items/cancel" => return Some(Self::Cancel),
+            "/api/groom" => return Some(Self::Groom),
             "/api/items/night" => return Some(Self::Night),
             "/api/items/order" => return Some(Self::Order),
             _ => {}
@@ -680,6 +683,12 @@ struct AddBody {
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+struct GroomBody {
+    project: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct AnalyzeBody {
     ids: Vec<i64>,
     note: Option<String>,
@@ -835,6 +844,11 @@ pub enum WriteAction {
         /// The user's reason.
         reason: Option<String>,
     },
+    /// Add a groom ticket in `project` and start its explorer.
+    Groom {
+        /// The project.
+        project: String,
+    },
     /// Drop a task, whatever it works on, and close it.
     CancelTask {
         /// The task.
@@ -921,6 +935,7 @@ impl WriteAction {
     pub const fn spawns(&self) -> bool {
         match self {
             Self::Analyze { .. }
+            | Self::Groom { .. }
             | Self::Reanalyze { .. }
             | Self::CancelTask { .. }
             | Self::Item {
@@ -999,6 +1014,13 @@ impl WriteAction {
                 Ok(Self::Cancel {
                     ids: ids(cancel.ids)?,
                     reason: words(cancel.reason)?,
+                })
+            }
+            WritePath::Groom => {
+                let groom: GroomBody = serde_json::from_slice(body).map_err(bad)?;
+                limit(&groom.project)?;
+                Ok(Self::Groom {
+                    project: groom.project,
                 })
             }
             WritePath::Night => {
@@ -1102,6 +1124,7 @@ impl WriteAction {
             Self::Add { .. } => "add",
             Self::Analyze { .. } => "analyze",
             Self::Cancel { .. } => "cancel",
+            Self::Groom { .. } => "groom-ticket",
             Self::Edit { .. } => "edit",
             Self::Depend { .. } => "depend",
             Self::Undepend { .. } => "undepend",
@@ -1118,7 +1141,10 @@ impl WriteAction {
 
     fn items(&self) -> Vec<i64> {
         match self {
-            Self::Add { .. } | Self::ReopenFinding { .. } | Self::CancelTask { .. } => Vec::new(),
+            Self::Add { .. }
+            | Self::Groom { .. }
+            | Self::ReopenFinding { .. }
+            | Self::CancelTask { .. } => Vec::new(),
             Self::Analyze { ids, .. } | Self::Cancel { ids, .. } | Self::Night { ids, .. } => {
                 ids.clone()
             }
@@ -1481,6 +1507,7 @@ fn act(
             };
             done(&backlog::add(store, env, &request)?)
         }
+        WriteAction::Groom { project } => changed(&super::groom::start(store, env, git, project)?),
         WriteAction::Analyze { ids, note } => {
             analyzed(&backlog::analyze(store, env, git, ids, note.as_deref())?)
         }

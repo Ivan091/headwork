@@ -21,6 +21,7 @@ pub mod lifecycle;
 pub mod migrate;
 pub mod names;
 pub mod night;
+pub mod night_candidates;
 pub mod platform;
 pub mod process;
 pub mod reap;

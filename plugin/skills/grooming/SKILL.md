@@ -5,6 +5,13 @@ description: The orchestrator's backlog grooming, as in scrum. It sorts the open
 
 # Grooming the backlog
 
+This skill is used only while the orchestrator lives (epic #223 retires it). What code does now without it: the night
+candidates, with the chain warning, are computed by the night runner's own readiness rule (`GET /api/night/candidates`,
+`headwork_core::night_candidates`, the evening line "N items can run tonight") and the user flags them with the
+dashboard's multi-select; the judgement part of grooming (drops, dependencies, epics, order) is the `groom` ticket the user
+starts from the dashboard (`docs/backlog.md`, section 21), whose proposals the user applies with buttons. Section 7 below
+is the orchestrator's fallback; read the candidates from the code, do not recompute them.
+
 Grooming decides what is done and in which order. `headwork:planning` then gets each approved wave implemented, reading
 the wave table this skill writes. headwork's orchestrator rules own the tools and the flag vocabulary. This skill owns the
 order of the steps, the decision tables below and the plan note's format. Paths come from the machine profile. Its notes
@@ -247,30 +254,17 @@ Later: wave 2 <ids>, wave 3 <ids>.
 ## 7. Night fill
 
 When: at the first grooming within three hours before `[night] from_hour` (`headwork night --json` gives the window),
-when the user says good night, bed or sleep, or when the user asks. The night list keeps the machine working while they
-sleep (`docs/decisions/2026-11-29-night-list.md`). headwork starts flagged items on its own once night is on, at most
-`[night] max_running` at a time, in id order.
+when the user says good night, bed or sleep, or when the user asks.
 
-- Read `backlog_list` with `night: true`. Clear the flag (`backlog_edit` with `night_ok: false`) on any item the day made
-  stale.
-- A candidate must be all of these:
-  - owner agent;
-  - analyzed, or in Review (the flag approves the analysis);
-  - past `not_before`;
-  - top-level: flag the epic, not its child;
-  - free of open dependencies;
-  - outside any chain still waiting on a merge. An item whose dependency is `in_progress` or in review is not ready, and
-    neither is the next link of that chain.
-- Prefer one candidate per active project (a project with a running task or open items), then more. Keep candidates with
-  disjoint touches and at most one store migration per project.
-- The Night question takes 4 options at most. Propose the best 4 candidates across projects. When there are more, add a
-  second `Night` question in the same ask in place of a lower-order one, or in a second ask.
-- When the candidates form a single chain (each depends on the same unfinished item), say so in the question: one stuck
-  review then stops the whole night. Name the chain. When nothing is ready, say "none ready" and why in the note's Night
-  section, and send no Night question.
+- Read the candidates from `GET /api/night/candidates` (the dashboard's Backlog tab shows the same list) instead of
+  filtering by hand: it applies the night runner's readiness rule (owner agent, analyzed, top-level, past `not_before`, no
+  open dependency, a project this machine runs) and lists each chain in `chains`.
+- Clear the flag (`backlog_edit` with `night_ok: false`) on any flagged item the day made stale.
+- The Night question takes 4 options at most: propose the best 4 candidates across projects, preferring one per active
+  project and disjoint touches. Say a chain in the question when `chains` names one with `head_ready`: one stuck review
+  stops the night. When nothing is ready, say "none ready" and why in the note's Night section, and send no question.
 - The pick is the approval: set `night_ok: true` with `backlog_edit` on exactly the picked items, never on others.
-- Tell the user, in the last line of the turn, when night starts (the hour, or that they may run `headwork night on` now)
-  and that `headwork night off` skips one night.
+- Tell the user, in the last line of the turn, when night starts and that `headwork night off` skips one night.
 
 ## Worked example (plan-2026-12-01, wave 1, in this format)
 
