@@ -351,7 +351,7 @@
     }
     if (can) {
       box.append(line(
-        button("park", "Park", "every session writes a recap, panes close", park, data.mode !== "normal" && !stalled()),
+        button("park", "Park", "every session writes a recap, panes close", park, Boolean(data.park_running) || (data.mode !== "normal" && !stalled())),
         button("resume", "Resume", "bring the panes back with their recaps", resume, data.mode === "parking"),
         noticeOf("park"),
         noticeOf("resume"),

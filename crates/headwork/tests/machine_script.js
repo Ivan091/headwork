@@ -150,6 +150,12 @@ const reapDry = {
   results.markdown = find((node) => node.className === "md").map((node) => node.textContent);
   results.parkEnabled = buttons().filter((node) => node.textContent === "Park").map((node) => node.disabled);
 
+  machine.park_running = true;
+  probe.render();
+  results.parkRunningDisabled = buttons().filter((node) => node.textContent === "Park").map((node) => node.disabled);
+  machine.park_running = false;
+  probe.render();
+
   machine.mode = "parking";
   probe.render();
   results.parkingDisabled = buttons().filter((node) => ["Park", "Resume"].includes(node.textContent)).map((node) => [node.textContent, node.disabled]);

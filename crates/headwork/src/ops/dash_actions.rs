@@ -8,9 +8,8 @@
 //! ([`super::close::close`], [`super::close::close_forced`]) or dropped with its parts and closed; `clean` and `reap` run
 //! as a dry run or for real, the dry run being what the page lists in its confirm; `park` and `resume` start the same
 //! detached `headwork park` or `headwork resume` the orchestrator's tools start, so the write lock is never held for the
-//! minutes a park waits. Park first begins the park in the store from `normal` (a compare-and-set, taken back when the
-//! process does not start), so a second click is refused at once. In either mode it refuses while a park runs or is
-//! starting ([`super::park_lock::running`]); from `parking` with none, it carries the stalled park on with a new
+//! minutes a park waits; the process begins the park itself, as `headwork park` does. In either mode Park refuses while
+//! a park runs or is starting ([`super::park_lock::running`]); from `parking` with none, it carries the stalled park on with a new
 //! deadline. The night switch is set. Every refusal of an op is a typed [`super::refusal::Refusal`], answered 409.
 
 use anyhow::{Context, Result};
@@ -514,10 +513,11 @@ pub fn act(
 /// ([`park_lock::running`]: a live process holds that lock, or a park was started within the grace), and refuses with a
 /// 409 when one does.
 ///
-/// From `normal` the park is recorded here, under the write lock, before its process starts (a compare-and-set, so
-/// two clicks never both begin one), and a second click then sees `parking`; the detached `headwork park` takes the
-/// lock and carries on that record. The record is taken back only when the process did not start. Two processes that
-/// race for the lock end with the second refusing.
+/// From `normal` it only starts the detached `headwork park`, which takes the lock and begins the park itself (the
+/// store's compare-and-set from `normal`), as `headwork park` by hand does; the start marker makes a second click a 409
+/// until the process holds the lock. A process that dies before it begins leaves the machine `normal`, so nothing is
+/// taken back. From a stalled `parking` it moves the deadline and starts a process that carries the park on. Two
+/// processes that race for the lock end with the second refusing.
 fn park(
     store: &mut Store,
     env: &Env<'_>,
@@ -536,15 +536,7 @@ fn park(
     let seconds = deadline_s.unwrap_or_else(|| ParkOptions::default().deadline.as_secs());
     let args = serde_json::json!({ "deadline_s": seconds });
     if mode == MachineMode::Normal {
-        let previous = store.current_park()?.map(|park| park.id);
-        let record = store.begin_park(seconds, env.actor)?;
-        return match started(store, env, detach, "park", &args) {
-            Ok(acted) => Ok(acted),
-            Err(error) => {
-                store.abort_park(record.id, previous, &format!("{error:#}"), env.actor)?;
-                Err(error)
-            }
-        };
+        return started(store, env, detach, "park", &args);
     }
     let record = store
         .current_park()?

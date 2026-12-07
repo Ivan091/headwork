@@ -3284,11 +3284,22 @@ fn park_and_resume_start_the_detached_commands_and_log_detached() {
     );
     assert_eq!(
         *detach.modes.borrow(),
-        ["parking"],
-        "the machine was parking before the process started"
+        ["normal"],
+        "the process, not the dashboard, begins the park"
     );
     assert_eq!(last_dash_event(&w)["action"], "park");
-    let record = w.store.current_park().unwrap().expect("a park record");
+    assert_eq!(
+        events_of(&w, "park-begun"),
+        0,
+        "the dashboard records no park"
+    );
+    assert_eq!(
+        machine_view(&w)["park_running"],
+        true,
+        "{}",
+        machine_view(&w)
+    );
+    let record = w.store.begin_park(120, Actor::Orchestrator).unwrap();
     w.store.finish_park(record.id, Actor::Orchestrator).unwrap();
     let resume = act(&mut w, "/api/resume", "{}", &detach);
     assert_eq!(resume.status, 200, "{}", resume.body);
@@ -3343,7 +3354,12 @@ fn a_second_park_click_is_409_and_starts_nothing() {
     let second = act(&mut w, "/api/park", "{}", &detach);
     assert_eq!(second.status, 409, "{}", second.body);
     assert_eq!(detach.started.borrow().len(), 1, "nothing more started");
-    assert_eq!(events_of(&w, "park-begun"), 1, "one park record");
+    assert_eq!(
+        events_of(&w, "park-begun"),
+        0,
+        "the dashboard records no park"
+    );
+    assert_eq!(events_of(&w, "park-start-failed"), 0);
     drop(running);
 }
 
@@ -3358,7 +3374,7 @@ fn backdate_park_marker(w: &World) {
 }
 
 #[test]
-fn a_double_click_on_park_starts_one_process_and_the_first_one_is_not_stalled() {
+fn a_double_click_on_park_starts_one_process_and_the_marker_shows_it_running() {
     let mut w = analysis_world();
     let detach = RecordDetach::default();
     let first = act(&mut w, "/api/park", "{}", &detach);
@@ -3371,32 +3387,46 @@ fn a_double_click_on_park_starts_one_process_and_the_first_one_is_not_stalled() 
         second.body
     );
     assert_eq!(detach.started.borrow().len(), 1, "one process started");
-    assert_eq!(events_of(&w, "park-begun"), 1, "one park record");
     assert_eq!(
-        machine_view(&w)["park"]["stalled"],
-        false,
-        "a park starting is not stalled: {}",
+        events_of(&w, "park-begun"),
+        0,
+        "the dashboard records no park"
+    );
+    assert_eq!(events_of(&w, "park-start-failed"), 0);
+    assert_eq!(
+        w.store.machine_mode().unwrap(),
+        headwork_core::MachineMode::Normal
+    );
+    assert_eq!(
+        machine_view(&w)["park_running"],
+        true,
+        "a park starting is running: {}",
         machine_view(&w)
     );
 }
 
 #[test]
-fn a_starting_marker_older_than_the_grace_with_no_lock_is_a_stalled_park_a_click_carries_on() {
+fn a_click_from_normal_after_the_starting_marker_went_stale_starts_again() {
     let mut w = analysis_world();
     let detach = RecordDetach::default();
     let first = act(&mut w, "/api/park", "{}", &detach);
     assert_eq!(first.status, 200, "{}", first.body);
     backdate_park_marker(&w);
     assert_eq!(
-        machine_view(&w)["park"]["stalled"],
-        true,
+        machine_view(&w)["park_running"],
+        false,
         "{}",
         machine_view(&w)
     );
     let second = act(&mut w, "/api/park", "{}", &detach);
     assert_eq!(second.status, 200, "{}", second.body);
     assert_eq!(detach.started.borrow().len(), 2, "a second process started");
-    assert_eq!(events_of(&w, "park-begun"), 1, "no new park record");
+    assert_eq!(
+        events_of(&w, "park-begun"),
+        0,
+        "the dashboard records no park"
+    );
+    assert_eq!(events_of(&w, "park-start-failed"), 0);
 }
 
 #[test]
@@ -3503,7 +3533,7 @@ fn a_stalled_park_starts_again_without_a_new_record_and_a_running_one_is_409() {
 }
 
 #[test]
-fn a_failed_detached_event_after_the_process_started_is_a_warning_and_the_park_stays() {
+fn a_failed_detached_event_after_the_process_started_is_a_warning_and_the_start_stays() {
     let mut w = analysis_world();
     rusqlite::Connection::open(w.home.store_path())
         .unwrap()
@@ -3526,8 +3556,8 @@ fn a_failed_detached_event_after_the_process_started_is_a_warning_and_the_park_s
     assert_eq!(detach.started.borrow().len(), 1, "the process started");
     assert_eq!(
         w.store.machine_mode().unwrap(),
-        headwork_core::MachineMode::Parking,
-        "the park was not taken back under the running process"
+        headwork_core::MachineMode::Normal,
+        "the dashboard did not begin a park"
     );
     assert_eq!(events_of(&w, "park-start-failed"), 0, "no abort");
 }
@@ -3547,7 +3577,7 @@ fn a_park_whose_process_does_not_start_leaves_the_machine_normal() {
         headwork_core::MachineMode::Normal
     );
     assert!(w.store.current_park().unwrap().is_none(), "no park left");
-    assert_eq!(events_of(&w, "park-start-failed"), 1);
+    assert_eq!(events_of(&w, "park-start-failed"), 0);
     assert_eq!(events_of(&w, "detached"), 0, "nothing started");
 }
 

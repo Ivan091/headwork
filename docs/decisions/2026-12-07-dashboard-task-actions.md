@@ -16,27 +16,26 @@ switch) are dashboard routes now (`docs/dashboard.md`, section 8c). Choices the 
 - **Park and resume start detached**, the same `headwork park|resume --home <home>` the orchestrator's tools start
   (`ops/detached.rs`, one `detached` event for both callers, surface variables removed, output appended to
   `<home>/park.log` or `resume.log`), through a `Detach` seam that tests replace. A park waits up to its deadline (300 s),
-  and no write may hold the lock that long. So that two clicks never start two parks, the route records the park itself
-  under the write lock (`begin_park`, a compare-and-set that moves the machine only from `normal`, else a typed 409
-  refusal) before it starts the process, which carries that park on (the op's branch for a park already `parking`).
-  Liveness is a lock, not a clock: the one live `headwork park` process holds an OS file lock `<home>/park.lock` from
-  before it begins or joins a park until after its last step (the system frees it when the process dies), so a park
-  process that cannot get it within a few seconds refuses with "a park is already running", and the dashboard shows a
-  park as `stalled` only when the machine is `parking` and the lock is free. A second Park while the lock is held is
-  409; with it free (a process that died, or one that has not taken the lock yet) the route starts a process that
-  carries the park on, and two such processes race for the lock, the second refusing. A start that fails takes the park
-  back (`abort_park`), and only a failed spawn does: an event that cannot be logged after the process started is a
-  warning beside the 200, never a reason to undo a park whose process runs. This is stricter than the op, which carries
-  on any `parking` park whose lock it gets; the mode rules both share (`park_refusal`, `resume_refusal` in `core`) are
-  one table.
-- **A start grace for a detached park.** Between `begin_park` and the new process taking `park.lock` the lock is free, so a
-  second click or tool call would see a stalled park and start a second process. The starter (`detached::start`, for the
+  and no write may hold the lock that long. Liveness is the lock plus a 30 s start marker: the one live `headwork park`
+  process holds an OS file lock `<home>/park.lock` from before it begins or joins a park until after its last step (the
+  system frees it when the process dies), and `<home>/park.starting` covers the gap before it takes the lock. A park
+  process that cannot get the lock within a few seconds refuses with "a park is already running", and the dashboard shows
+  a park as `stalled` only when the machine is `parking` with the lock free and no young marker. The dashboard does not
+  begin the park: from `normal` it only starts the process, which begins the park itself (the store's compare-and-set), as
+  `headwork park` by hand does. So a process that dies at startup leaves `normal` and nothing needs taking back. This
+  replaced a dashboard-side `begin_park` and `abort_park`, which could take back a park another process had carried on and
+  could leave the machine stuck in `parking`. A second Park while the lock is held or the marker is young is 409; from a
+  stalled `parking` the route moves the deadline and starts a process that carries the park on, and two such processes
+  race for the lock, the second refusing. An event that cannot be logged after the process started is a warning beside
+  the 200. This is stricter than the op, which carries on any `parking` park whose lock it gets; the mode rules both
+  share (`park_refusal`, `resume_refusal` in `core`) are one table.
+- **A start grace for a detached park.** Between the start and the new process taking `park.lock` the lock is free, so a
+  second click or tool call would start a second process. The starter (`detached::start`, for the
   dashboard and the orchestrator's `park` tool) writes `<home>/park.starting` first, and for 30 s (`PARK_START_GRACE`) a free
   lock still counts as a park starting (dashboard 409 "a park is running or starting"); the marker is removed when the process
   fails to start. A marker with a grace, not the dashboard holding the lock, since a lock cannot pass to another process. The
   `park` tool refuses before it starts anything when the machine is `parked` or `resuming`, or a park runs or is starting
-  (`park_admissible`), and answers `{started, pid, log, read, warning?}`. `abort_park` takes a failed start back only while the
-  machine is still `parking` in that park; else it leaves it and logs `park-start-failed` with `taken_back: false`.
+  (`park_admissible`), and answers `{started, pid, log, read, warning?}`.
 - **Park and resume need no orchestrator.** Both already skipped it when none lives (`begin_orchestrator` finds no live or
   unmanaged session; `orchestrator_to_resume` answers none). What was missing was hearing about it: a finished park now
   notifies (`park::parked_notice`: sessions parked, safe to restart or not), resume already notified with its summary
@@ -54,6 +53,9 @@ switch) are dashboard routes now (`docs/dashboard.md`, section 8c). Choices the 
   `/api/tasks/<id>/drop` is the same op with the caller's `reason` recorded as the drop's words (the brief names drop as an
   action of its own, and the orchestrator's `drop` tool takes words); it answers the parts the drop took along so a caller
   can tell what changed. Both, and the orchestrator's `drop`, run one op, `close::drop_and_close`.
+- **Routes added on the rebase onto master.** Master's new write routes (groom, night, order, start-now, edit, depend,
+  undepend, block) are in the worker guard and in `WritePath` and `ItemVerb`. Exhaustiveness tests hold the lists
+  together: the route's `route_samples` must equal the guard's `write_route_samples`.
 - **The worker guard covers the new routes** (`worker-dash-write`): `/api/tasks/<id>/{cancel,close,drop}`,
   `/api/asks/<id>/answer` and the five machine routes; the item actions `groom`, `drop-cancelled-deps`, `read` and
   `unread`, which it had missed, are covered too.

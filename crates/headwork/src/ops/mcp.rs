@@ -1335,7 +1335,8 @@ const TOOLS: &[ToolDef] = &[
         description: "Park the machine before a restart: every session writes a recap, jobs stop at a checkpoint, the \
                       panes close, and last it closes you (`/exit`, so your Remote Control session is archived) \
                       unless `keep_orchestrator`; the resume opens a new orchestrator from your recap. It runs in the \
-                      background and answers `{started, pid, log}`: read `board` for the machine mode and the `log` \
+                      background and answers `{started, pid, log, read}`, plus `warning` when the start's event could \
+                      not be logged: read `board` for the machine mode and the `log` \
                       file for the run's output. It is refused when the machine is parked or resuming, or while \
                       another park runs or is starting. Write your own recap first, in the same turn: the \
                       park takes it as yours; without one it asks you for it. The park notice and the \

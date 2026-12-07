@@ -494,5 +494,6 @@ store. Left out over a sandbox, because they read or act outside the store: work
 (`remove_worktree` leaves a worktree as present, `settle_worktree` decides nothing, and `Env::worktrees` refuses every
 other git call in a project's checkout, so a review that needs git reports an error), the `gates` stage (`$HEADWORK_GATE_DIR`
 can point it at the machine's slots), the `usage` ingest of transcripts, the `config` and `migrations` stages (the synced
-repository and the migration repositories), `queue` and `night_resumes` (they start sessions). The stages that write files
+repository and the migration repositories), the `reap` stage (it reads and ends machine processes),
+`queue` and `night_resumes` (they start sessions). The stages that write files
 (`store_backup`, `push_outbox`, the notices) resolve inside the home through `Home::confine`.

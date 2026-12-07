@@ -29,6 +29,9 @@ pub struct MachineView {
     /// Why `night` is missing.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub night_error: Option<String>,
+    /// A park runs or is starting ([`super::park_lock::running`]); Park would be refused. A park started from `normal`
+    /// shows here before its process begins it and the mode moves to `parking`.
+    pub park_running: bool,
     /// The newest park, when the machine was ever parked.
     pub park: Option<ParkView>,
     /// The asks the tick raised that wait on an answer, oldest first.
@@ -94,7 +97,8 @@ pub fn machine(db: &Path) -> Result<MachineView> {
     };
     let mode = store.machine_mode()?;
     let current = store.current_park()?;
-    let stalled = current.is_some() && mode == MachineMode::Parking && !park_lock::running(root)?;
+    let park_running = park_lock::running(root)?;
+    let stalled = current.is_some() && mode == MachineMode::Parking && !park_running;
     let park = current.map(|park| {
         let (summary_text, summary_truncated) = park
             .recap_path
@@ -132,6 +136,7 @@ pub fn machine(db: &Path) -> Result<MachineView> {
         mode: mode.to_string(),
         night,
         night_error,
+        park_running,
         park,
         asks,
     })

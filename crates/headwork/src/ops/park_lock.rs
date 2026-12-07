@@ -139,7 +139,10 @@ pub fn running_within(root: &Path, grace: Duration) -> Result<bool> {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
         Err(error) => return Err(error).with_context(|| format!("reading {}", path.display())),
     };
-    Ok(modified.elapsed().map_or(true, |age| age < grace))
+    Ok(match modified.elapsed() {
+        Ok(age) => age < grace,
+        Err(ahead) => ahead.duration() < grace,
+    })
 }
 
 /// [`running_within`] with [`PARK_START_GRACE`].

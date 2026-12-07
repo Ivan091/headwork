@@ -15,6 +15,9 @@
   "parkEnabled": [
     false
   ],
+  "parkRunningDisabled": [
+    true
+  ],
   "parkingDisabled": [
     [
       "Park",
