@@ -13,6 +13,7 @@ use headwork_adapters::git::GitHost;
 use std::path::Path;
 
 use anyhow::{Context, Result, ensure};
+use headwork_core::backlog::TaskHolds;
 use headwork_core::config::{EXPLORE_KIND, TaskVars};
 use headwork_core::lifecycle::Trigger;
 use headwork_core::user_go::{self, GoFacts};
@@ -43,6 +44,8 @@ pub struct SpawnRequest<'a> {
     pub epic: Option<Explored>,
     /// The base of a part of an integration epic, recorded before the task's worktree is made.
     pub base: Option<PartBase<'a>>,
+    /// What the task plans that can collide with another task: a store migration, a me-sim scene (start holds).
+    pub holds: TaskHolds,
 }
 
 /// The item an explorer is spawned for, recorded on its task (`tasks.epic_id`).
@@ -286,7 +289,8 @@ fn spawn_checked(
     Ok((store.task(task.id)?, pumped))
 }
 
-/// Records what a task is for: the epic an explorer plans, and the base a part of an integration epic starts from.
+/// Records what a task is for: the epic an explorer plans, the base a part of an integration epic starts from, and its
+/// start holds.
 fn record_origin(
     store: &mut Store,
     env: &Env<'_>,
@@ -299,6 +303,7 @@ fn record_origin(
     if let Some(base) = new.base {
         store.record_task_base(task, base.epic, base.branch, base.dep_item)?;
     }
+    store.set_task_holds(task, &new.holds)?;
     Ok(())
 }
 

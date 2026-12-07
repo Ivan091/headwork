@@ -419,7 +419,9 @@ fn respawn(
         .with_context(|| format!("creating {}", incoming.display()))?;
     let stem = format!("{}-{}", plan.request.project, plan.request.slug);
     let file = write_new(&incoming, &stem, &plan.brief)?;
+    let holds = super::holds::plan_holds(&store.backlog_plan(item.id)?);
     let request = SpawnRequest {
+        holds,
         base: plan.part.as_ref().map(PartStart::base),
         request: plan.request,
         brief: &file,

@@ -171,7 +171,13 @@ pub(crate) fn spawn_with_brief(
             Explored::Epic(id)
         }
     });
+    let holds = if epic.is_none() {
+        super::holds::plan_holds(&store.backlog_plan(item)?)
+    } else {
+        headwork_core::backlog::TaskHolds::default()
+    };
     let spawn = SpawnRequest {
+        holds,
         base: None,
         request,
         brief: &file,
@@ -400,6 +406,10 @@ pub struct PlanFields {
     pub model: Option<String>,
     /// The review level.
     pub review: Option<u64>,
+    /// Whether the task adds a numbered store migration.
+    pub migration: Option<bool>,
+    /// The me-sim scene the task works on.
+    pub scene: Option<String>,
 }
 
 impl PlanFields {
@@ -463,6 +473,13 @@ impl PlanFields {
             merge: None,
             close: None,
             effort: None,
+            migration: self.migration,
+            scene: self
+                .scene
+                .as_deref()
+                .map(str::trim)
+                .filter(|scene| !scene.is_empty())
+                .map(str::to_owned),
         })
     }
 }
@@ -814,6 +831,8 @@ pub(crate) fn integration_spec(
         merge: None,
         close: None,
         effort: None,
+        migration: None,
+        scene: None,
     };
     Ok(IntegrationSpec {
         draft,

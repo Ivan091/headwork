@@ -357,6 +357,7 @@ fn a_child_s_plan_is_stored_at_add_and_changed_field_by_field() {
                 merge: None,
                 close: Some(headwork_core::CloseMode::Confirm),
                 effort: Some(headwork_core::Effort::High),
+                ..ItemPlan::default()
             },
             ..ItemShape::default()
         },
@@ -371,6 +372,7 @@ fn a_child_s_plan_is_stored_at_add_and_changed_field_by_field() {
             merge: None,
             close: Some(headwork_core::CloseMode::Confirm),
             effort: Some(headwork_core::Effort::High),
+            ..ItemPlan::default()
         }
     );
     store

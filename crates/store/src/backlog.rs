@@ -140,6 +140,10 @@ pub struct ItemPlan {
     pub close: Option<CloseMode>,
     /// The planned effort; the flag table's when absent.
     pub effort: Option<Effort>,
+    /// Whether the task adds a numbered store migration (`docs/backlog.md`, holds).
+    pub migration: Option<bool>,
+    /// The me-sim scene the task works on.
+    pub scene: Option<String>,
 }
 
 /// A move of an item's status, checked by [`transition`].
@@ -553,9 +557,9 @@ fn insert(
         &format!(
             "INSERT INTO backlog_items (project, section, text, notes, status, owner, added, not_before, due, done_on, done_note,
                                 position, blocked_reason, blocked_note, status_before_block, kind, parent_id, brief, task_kind,
-                                model, review, title, merge, close, effort, created_at, updated_at)
+                                model, review, title, merge, close, effort, migration, scene, created_at, updated_at)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22,
-                     ?23, ?24, ?25, {NOW}, {NOW})"
+                     ?23, ?24, ?25, ?26, ?27, {NOW}, {NOW})"
         ),
         params![
             draft.project,
@@ -583,6 +587,8 @@ fn insert(
             plan.merge.map(MergeMode::as_str),
             plan.close.map(CloseMode::as_str),
             plan.effort.map(Effort::as_str),
+            plan.migration.unwrap_or(false),
+            plan.scene.as_deref().map(str::trim).filter(|scene| !scene.is_empty()),
         ],
     )?;
     Ok(tx.last_insert_rowid())
@@ -2243,7 +2249,8 @@ impl Store {
                 "UPDATE backlog_items SET brief = coalesce(?2, brief), task_kind = coalesce(?3, task_kind),
                                           model = coalesce(?4, model), review = coalesce(?5, review),
                                           merge = coalesce(?6, merge), close = coalesce(?7, close),
-                                          effort = coalesce(?8, effort), updated_at = {NOW}
+                                          effort = coalesce(?8, effort), migration = coalesce(?9, migration),
+                                          scene = coalesce(?10, scene), updated_at = {NOW}
                  WHERE id = ?1"
             ),
             params![
@@ -2254,7 +2261,9 @@ impl Store {
                 plan.review,
                 plan.merge.map(MergeMode::as_str),
                 plan.close.map(CloseMode::as_str),
-                plan.effort.map(Effort::as_str)
+                plan.effort.map(Effort::as_str),
+                plan.migration,
+                plan.scene.as_deref().map(str::trim).filter(|scene| !scene.is_empty())
             ],
         )?;
         if let Some(night_ok) = edit.night_ok {
@@ -2331,7 +2340,7 @@ impl Store {
         Ok(item)
     }
 
-    /// The brief, task kind, model, review level, merge mode, close mode and effort stored for an item.
+    /// The brief, task kind, model, review level, merge mode, close mode, effort, migration flag and scene stored for an item.
     ///
     /// # Errors
     ///
@@ -2339,7 +2348,7 @@ impl Store {
     pub fn backlog_plan(&self, id: i64) -> Result<ItemPlan, StoreError> {
         self.conn
             .query_row(
-                "SELECT brief, task_kind, model, review, merge, close, effort FROM backlog_items WHERE id = ?1",
+                "SELECT brief, task_kind, model, review, merge, close, effort, migration, scene FROM backlog_items WHERE id = ?1",
                 params![id],
                 |row| {
                     Ok(ItemPlan {
@@ -2350,6 +2359,8 @@ impl Store {
                         merge: parsed_column(row, 4)?,
                         close: parsed_column(row, 5)?,
                         effort: parsed_column(row, 6)?,
+                        migration: row.get::<_, bool>(7)?.then_some(true),
+                        scene: row.get(8)?,
                     })
                 },
             )

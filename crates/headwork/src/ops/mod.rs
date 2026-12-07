@@ -28,6 +28,7 @@ pub mod gate;
 pub mod graph;
 pub mod groom;
 pub mod helpers;
+pub mod holds;
 pub mod hook;
 pub mod identity;
 pub mod import;

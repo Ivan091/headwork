@@ -148,6 +148,7 @@ impl World {
 
     fn working(&mut self, slug: &str) -> (Task, String, u32) {
         let request = SpawnRequest {
+            holds: headwork_core::backlog::TaskHolds::default(),
             base: None,
             request: TaskRequest {
                 project: ProjectName::new("demo").unwrap(),
@@ -495,6 +496,7 @@ fn spawn_park_resume_round_trip() {
             &mut w.store,
             &env,
             &SpawnRequest {
+                holds: headwork_core::backlog::TaskHolds::default(),
                 base: None,
                 request: TaskRequest {
                     project: ProjectName::new("demo").unwrap(),
@@ -3352,6 +3354,7 @@ fn failed_task(w: &mut World, slug: &str) -> Task {
 
 fn spawned_task(w: &mut World, slug: &str) -> Task {
     let request = SpawnRequest {
+        holds: headwork_core::backlog::TaskHolds::default(),
         base: None,
         request: TaskRequest {
             project: ProjectName::new("demo").unwrap(),

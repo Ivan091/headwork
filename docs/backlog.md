@@ -1622,3 +1622,23 @@ notes and stores each proposal as a `note` output on the ticket whose title star
 The ticket page shows an Apply button on each current proposal output; it asks to confirm, then posts the mapped write. The
 explorer never edits an item itself, and a proposal the page cannot map has no button.
 
+## 22. Start holds
+
+Two plan facts keep tasks of one project from colliding: `migration` (the task adds a numbered store migration) and
+`scene` (the me-sim scene id it works on). The analyzer and an epic's explorer plan them with `analysis_brief`,
+`plan_add` and `plan_edit`; `backlog edit --migration on|off --scene ID` and the dashboard's item forms set them too.
+They are stored on the item (`backlog_items.migration`, `backlog_items.scene`) and copied to the task row
+(`tasks.migration`, `tasks.scene`) at its spawn, before the queue pump, from the item's plan (start now, the start of an
+analyzed item, an epic child, a respawn), from `spawn --migration --scene ID`, the MCP `spawn` (`migration`, `scene`) or
+a lead's `part_spawn` (`scene`).
+
+- The rule is `core::backlog::start_hold`. A candidate is held by another live task (neither queued nor over) of the
+  same project when both plan a migration, unless both are children of one epic that runs on an integration branch (that
+  epic keeps its one migration on the branch), or when both name the same scene (compared trimmed). A lead and its parts
+  never hold each other; two parts of one lead on one scene do.
+- The guard is `Store::start_task`: it refuses as `Refusal::Held` (`start-held: held: task X holds ...`), so every start
+  path is covered (the queue, the night and epic runners, a CLI spawn, the dashboard). A held task stays `queued` and
+  starts in the first pump after its holder closes. The `refused` event is logged once while the same hold repeats.
+- The night and epic runners check an item's plan before they claim it. A held item takes no night or stage slot and the
+  runner moves on; `item-held` (`item`, `holder`, `hold`) is logged once per item and holder.
+- Subagents are not seen by headwork; the rules keep covering them in prose (`docs/decisions/2026-12-07-start-holds.md`).

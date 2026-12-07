@@ -53,6 +53,7 @@ use headwork::ops::{Env, git_host, host_for};
 use headwork_adapters::disk::SystemDisks;
 use headwork_adapters::git::Gh;
 use headwork_adapters::release::Curl;
+use headwork_core::backlog::TaskHolds;
 use headwork_core::guard::{ToolCall, check_tool};
 use headwork_core::watch::Limits;
 use headwork_core::{
@@ -1151,6 +1152,12 @@ enum BacklogAction {
         /// The planned effort; the flag table's when never set.
         #[arg(long, value_parser = one_of::<Effort>())]
         effort: Option<Effort>,
+        /// Whether the task adds a numbered store migration (`on`), so a second such task of the project waits; `off` clears it.
+        #[arg(long, value_name = "on|off", value_parser = ["on", "off"])]
+        migration: Option<String>,
+        /// The me-sim scene the task works on, so a second task on the same scene waits.
+        #[arg(long, value_name = "ID")]
+        scene: Option<String>,
         /// Print JSON instead of text.
         #[arg(long)]
         json: bool,
@@ -1402,6 +1409,12 @@ struct SpawnArgs {
     /// worker's first action is the `Allow` ask for it, and it runs the command only after the user's tap.
     #[arg(long = "allow-ask", value_name = "COMMAND")]
     allow_ask: Vec<String>,
+    /// The task adds a numbered store migration: it does not start while another live task of the project plans one.
+    #[arg(long)]
+    migration: bool,
+    /// The me-sim scene the task works on: it does not start while another live task of the project works on it.
+    #[arg(long, value_name = "ID")]
+    scene: Option<String>,
     /// The backlog item (its id from `headwork backlog`) this task comes from: it moves to in progress, linked to the task,
     /// and is done when the task merges or closes. Taken from the backlog, from in progress with no live task, or blocked as
     /// `task_lost` or `partial` (a respawn).
@@ -2625,6 +2638,7 @@ fn spawn_command(
         permission_mode: PermissionMode::Auto,
         allow_ask: &args.allow_ask,
         epic: None,
+        holds: TaskHolds::new(args.migration, args.scene.as_deref()),
     };
     let spawned = ctx.with_env(|env| {
         reap(store, env)?;
@@ -3002,9 +3016,13 @@ fn backlog_change_command(
             merge,
             close,
             effort,
+            migration,
+            scene,
             json,
         } => {
             let plan = headwork_store::ItemPlan {
+                migration: migration.map(|word| word == "on"),
+                scene,
                 model: model.map(|model| model.as_str().to_owned()),
                 review,
                 merge,

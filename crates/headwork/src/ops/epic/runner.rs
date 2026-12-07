@@ -482,6 +482,8 @@ fn add_replan(
             merge: None,
             close: None,
             effort: None,
+            migration: None,
+            scene: None,
         },
     };
     let causes: Vec<ReplanRow> = trigger
@@ -533,6 +535,10 @@ fn start_child(
 ) -> Result<bool> {
     if let Some(why) = integration_hold(store, env, git, epic, id)? {
         skip_once(store, env, epic.id, id, &why)?;
+        return Ok(false);
+    }
+    let item = store.backlog_item(id)?;
+    if super::super::holds::item_held(store, env, &item)?.is_some() {
         return Ok(false);
     }
     let max_parallel = env.config.epics.max_parallel_for(
@@ -924,7 +930,13 @@ fn spawn_child(
         .map_err(unnamed)?;
     let stem = format!("{}-{}", prepared.request.project, prepared.request.slug);
     let file = write_new(&incoming, &stem, &prepared.brief).map_err(unnamed)?;
+    let holds = store
+        .backlog_plan(child.id)
+        .map(|plan| super::super::holds::plan_holds(&plan))
+        .map_err(anyhow::Error::from)
+        .map_err(named)?;
     let request = SpawnRequest {
+        holds,
         request: prepared.request,
         brief: &file,
         depends_on: None,

@@ -179,6 +179,7 @@ fn world_flagged(
     std::fs::write(&brief, brief_text).unwrap();
     let host = FakeHost::new();
     let request = SpawnRequest {
+        holds: headwork_core::backlog::TaskHolds::default(),
         base: None,
         request: TaskRequest {
             project: ProjectName::new("demo").unwrap(),

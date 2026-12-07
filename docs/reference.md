@@ -91,6 +91,8 @@ Create a task and start it in its own pane when a slot is free; otherwise it wai
 - `--merge` (ask|auto): Whether the worker merges its own pull request once the review passed and the gate is green: `ask` or `auto` (needs a `--review` and no `--allow-ask`; at 3 also an enforced `merge-auto-deletes` and `deliver = "pr"`); absent, the flag table's: `auto` at review 1 or 2 where it may stand and the kind is no `done_check` kind, else `ask`
 - `--after`: Start only after this task is merged
 - `--allow-ask`: A user-only command the user asked this worker to run, exactly as the user asked for it; repeatable. The worker's first action is the `Allow` ask for it, and it runs the command only after the user's tap
+- `--migration`: The task adds a numbered store migration: it does not start while another live task of the project plans one
+- `--scene`: The me-sim scene the task works on: it does not start while another live task of the project works on it
 - `--backlog`: The backlog item (its id from `headwork backlog`) this task comes from: it moves to in progress, linked to the task, and is done when the task merges or closes. Taken from the backlog, from in progress with no live task, or blocked as `task_lost` or `partial` (a respawn)
 - `--json`: Print JSON instead of text
 
@@ -531,6 +533,8 @@ Change an item
 - `--merge` (ask|auto): The planned merge mode; the flag table's when never set
 - `--close` (confirm|silent|auto-when-clean): The planned close mode; the flag table's when never set
 - `--effort` (low|medium|high|xhigh|max): The planned effort; the flag table's when never set
+- `--migration` (on|off): Whether the task adds a numbered store migration (`on`), so a second such task of the project waits; `off` clears it
+- `--scene`: The me-sim scene the task works on, so a second task on the same scene waits
 - `--json`: Print JSON instead of text
 
 ### `headwork backlog import`

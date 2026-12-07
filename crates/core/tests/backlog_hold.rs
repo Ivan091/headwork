@@ -64,11 +64,14 @@ fn children_of_one_integration_epic_do_not_hold_each_other() {
         "holder outside an epic"
     );
     assert_eq!(
-        kind(&facts(1, "p", true, None), &[{
-            let mut inside = facts(2, "p", true, None);
-            inside.integration_epic = Some(7);
-            inside
-        }]),
+        kind(
+            &facts(1, "p", true, None),
+            &[{
+                let mut inside = facts(2, "p", true, None);
+                inside.integration_epic = Some(7);
+                inside
+            }]
+        ),
         Some(HoldKind::Migration),
         "candidate outside an epic"
     );
@@ -93,7 +96,10 @@ fn scenes_hold_when_equal() {
         "holder names none"
     );
     assert_eq!(
-        kind(&facts(1, "p", false, None), &[facts(2, "p", false, Some("sand"))]),
+        kind(
+            &facts(1, "p", false, None),
+            &[facts(2, "p", false, Some("sand"))]
+        ),
         None,
         "candidate names none"
     );
@@ -109,8 +115,16 @@ fn a_lead_and_its_parts_do_not_hold_each_other() {
     let lead = facts(1, "p", true, Some("sand"));
     let mut part = facts(2, "p", true, Some("sand"));
     part.parent = Some(1);
-    assert_eq!(kind(&part, std::slice::from_ref(&lead)), None, "part vs lead");
-    assert_eq!(kind(&lead, std::slice::from_ref(&part)), None, "lead vs part");
+    assert_eq!(
+        kind(&part, std::slice::from_ref(&lead)),
+        None,
+        "part vs lead"
+    );
+    assert_eq!(
+        kind(&lead, std::slice::from_ref(&part)),
+        None,
+        "lead vs part"
+    );
     let mut sibling = facts(3, "p", false, Some("sand"));
     sibling.parent = Some(1);
     assert_eq!(
@@ -123,13 +137,20 @@ fn a_lead_and_its_parts_do_not_hold_each_other() {
 #[test]
 fn the_candidate_itself_is_ignored_and_the_text_names_the_holder() {
     let candidate = facts(1, "p", true, Some("sand"));
-    assert_eq!(start_hold(&candidate, std::slice::from_ref(&candidate)), None);
+    assert_eq!(
+        start_hold(&candidate, std::slice::from_ref(&candidate)),
+        None
+    );
     let hold = start_hold(&candidate, &[facts(2, "p", true, None)]).expect("held");
     assert_eq!(
         hold.to_string(),
         "held: task p-t2 holds a planned store migration in project p; this task starts when it closes"
     );
-    let hold = start_hold(&facts(1, "p", false, Some("sand")), &[facts(2, "p", false, Some("sand"))]).expect("held");
+    let hold = start_hold(
+        &facts(1, "p", false, Some("sand")),
+        &[facts(2, "p", false, Some("sand"))],
+    )
+    .expect("held");
     assert_eq!(
         hold.to_string(),
         "held: task p-t2 works on scene sand in project p; this task starts when it closes"

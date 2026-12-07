@@ -526,6 +526,7 @@ macro_rules! env {
 
 fn request<'a>(brief: &'a Path, slug: &str) -> SpawnRequest<'a> {
     SpawnRequest {
+        holds: headwork_core::backlog::TaskHolds::default(),
         base: None,
         request: TaskRequest {
             project: ProjectName::new("demo").unwrap(),

@@ -262,7 +262,9 @@ fn log_refusal(
     let data = serde_json::json!({
         "trigger": trigger.name(), "state": task.state, "reason": refusal.to_string(),
     });
-    if !(refusal == Refusal::DependencyGone && last_refusal_is(conn, task.id, &data)?) {
+    if !(matches!(refusal, Refusal::DependencyGone | Refusal::Held(_))
+        && last_refusal_is(conn, task.id, &data)?)
+    {
         insert_event(conn, actor, Some(task.id), None, "refused", &data)?;
     }
     Ok(StoreError::Refused {
@@ -742,6 +744,18 @@ impl Store {
     pub fn start_task(&mut self, id: TaskId, actor: Actor) -> Result<Step, StoreError> {
         let facts = self.start_facts(id)?;
         let trigger = Trigger::Start(facts);
+        let queued = load_task(&self.conn, id)?;
+        if queued.state == TaskState::Queued
+            && let Some(hold) = crate::holds::hold_of_task(&self.conn, id)?
+        {
+            return Err(log_refusal(
+                &self.conn,
+                &queued,
+                &trigger,
+                actor,
+                Refusal::Held(hold),
+            )?);
+        }
         let tx = self.conn.transaction()?;
         match apply_in(&tx, id, &trigger, actor)? {
             Ok(step) => {

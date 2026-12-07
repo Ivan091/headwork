@@ -476,6 +476,74 @@ fn the_runner_starts_children_in_order_re_plans_a_lost_one_and_blocks_on_churn()
 }
 
 #[test]
+fn a_child_held_by_a_live_task_is_not_claimed_and_logs_item_held_once() {
+    let mut rig = world_with(
+        "max_parallel = 3
+max_replans = 1
+",
+        "",
+    );
+    let epic = rig.add(
+        "Held epic",
+        &ItemShape {
+            kind: Some(ItemKind::Epic),
+            ..ItemShape::default()
+        },
+    );
+    let on_scene = |rig: &mut World, text: &str| {
+        rig.add(
+            text,
+            &ItemShape {
+                parent: Some(epic),
+                plan: ItemPlan {
+                    brief: Some(format!(
+                        "Goal: {text}
+
+Done when tests pass."
+                    )),
+                    task_kind: Some("code".to_owned()),
+                    scene: Some("sand".to_owned()),
+                    ..ItemPlan::default()
+                },
+                ..ItemShape::default()
+            },
+        )
+    };
+    let first = on_scene(&mut rig, "First on sand");
+    let second = on_scene(&mut rig, "Second on sand");
+    let free = rig.child(epic, "Free piece", &[]);
+    let start = BacklogMove::new(Target::InProgress, BacklogActor::User, Actor::User, true)
+        .with_via(MoveVia::Spawn);
+    rig.store.move_backlog_item(epic, &start).unwrap();
+    for _ in 0..2 {
+        rig.pump();
+    }
+    assert_eq!(
+        rig.status(first),
+        BacklogStatus::InProgress,
+        "the first starts"
+    );
+    assert_eq!(
+        rig.status(second),
+        BacklogStatus::Backlog,
+        "the second is not claimed"
+    );
+    assert_eq!(
+        rig.status(free),
+        BacklogStatus::InProgress,
+        "the runner moves on"
+    );
+    assert_eq!(
+        rig.task_of(first).unwrap().epic,
+        None,
+        "a plain child is no explorer"
+    );
+    let held = rig.events("item-held");
+    assert_eq!(held.len(), 1, "{held:?}");
+    assert_eq!(held[0]["item"], serde_json::json!(second), "{held:?}");
+}
+
+#[test]
 fn a_plan_complete_re_plan_explorer_finishes_the_epic_though_its_own_child_is_open() {
     let mut rig = world();
     let epic = rig.epic("Finished epic");
@@ -651,6 +719,7 @@ fn a_stale_claim_is_linked_to_its_task_or_blocked_as_never_linked() {
         actor: Actor::Tick,
     };
     let request = SpawnRequest {
+        holds: headwork_core::backlog::TaskHolds::default(),
         base: None,
         request: headwork_core::TaskRequest {
             project: headwork_core::ProjectName::new("demo").unwrap(),
@@ -745,6 +814,7 @@ max_replans = 1
                 merge: None,
                 close: Some(headwork_core::CloseMode::Confirm),
                 effort: Some(headwork_core::Effort::High),
+                ..ItemPlan::default()
             },
             ..ItemShape::default()
         },
@@ -897,6 +967,7 @@ kinds = [\"code\", \"explore\"]
             merge,
             close: None,
             effort: None,
+            ..ItemPlan::default()
         },
         ..ItemShape::default()
     };
@@ -1187,6 +1258,7 @@ fn reconcile_links_only_a_task_with_the_runner_s_own_name() {
         actor: Actor::Tick,
     };
     let request = SpawnRequest {
+        holds: headwork_core::backlog::TaskHolds::default(),
         base: None,
         request: headwork_core::TaskRequest {
             project: headwork_core::ProjectName::new("demo").unwrap(),
@@ -2020,6 +2092,7 @@ Done when tests pass.
             ),
         )?;
         let request = SpawnRequest {
+            holds: headwork_core::backlog::TaskHolds::default(),
             base: None,
             request: headwork_core::TaskRequest {
                 project: headwork_core::ProjectName::new("demo")?,

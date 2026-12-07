@@ -825,6 +825,8 @@ struct AddBody {
     review: Option<u8>,
     close: Option<String>,
     merge: Option<String>,
+    migration: Option<bool>,
+    scene: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -918,6 +920,8 @@ struct EditBody {
     merge: Option<MergeMode>,
     close: Option<CloseMode>,
     effort: Option<Effort>,
+    migration: Option<bool>,
+    scene: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -1385,6 +1389,8 @@ impl EditBody {
                 merge: self.merge,
                 close: self.close,
                 effort: self.effort,
+                migration: self.migration,
+                scene: self.scene.map(|scene| scene.trim().to_owned()),
             },
             night_ok: self.night,
             groomed: None,
@@ -1443,6 +1449,8 @@ fn plan_of(add: &AddBody) -> Result<ItemPlan, Refused> {
         merge,
         close,
         effort: None,
+        migration: add.migration,
+        scene: word(add.scene.as_ref()).map(str::to_owned),
     })
 }
 
@@ -2590,6 +2598,8 @@ mod tests {
                     merge: Some(MergeMode::Ask),
                     close: Some(CloseMode::Silent),
                     effort: None,
+                    migration: None,
+                    scene: None,
                 },
             }
         );

@@ -11,6 +11,7 @@ mod error;
 mod graph;
 mod grill;
 mod history;
+mod holds;
 mod hooks;
 mod integration;
 mod leftovers;
@@ -60,6 +61,7 @@ pub use error::StoreError;
 pub use graph::{EventMark, EventRange, SpendOf};
 pub use grill::{EVENT_ANALYSIS_ANSWERED, EVENT_ANALYSIS_PICKED, GoAnswer, GrillReply};
 pub use history::{HISTORY_LIMIT_MAX, HistoryCursor, HistoryFilter, HistoryPage, HistoryRow};
+pub use holds::EVENT_ITEM_HELD;
 pub use hooks::{
     EVENT_DENY, EVENT_PROMPT, EVENT_READDRESSED, EVENT_TOOL, EVENT_TOOL_PRE,
     EVENT_USER_ONLY_ALLOWED, EVENT_WOULD_DENY, HookSession, RulesVersion, SupersedeReason,

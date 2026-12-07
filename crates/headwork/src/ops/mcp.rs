@@ -10,7 +10,7 @@ use std::io::{BufRead, Write};
 
 use anyhow::{Context, Result, anyhow, bail};
 use headwork_adapters::git::GitHost;
-use headwork_core::backlog::BacklogOwner;
+use headwork_core::backlog::{BacklogOwner, TaskHolds};
 use headwork_core::backlog::{ItemStatus, OutputKind, Target, TaskOutcome};
 use headwork_core::config::ParkPolicy;
 use headwork_core::gate::GateClass;
@@ -88,6 +88,11 @@ const PLAN_MODEL_HELP: &str = concat!(
 
 /// The worker tools only an item's analyzer (`docs/backlog.md`, section 15) sees and may call; each call checks that its item is
 /// still under analysis.
+const MIGRATION_HELP: &str =
+    "Whether the task adds a numbered store migration; a second such task of the project waits.";
+const SCENE_HELP: &str =
+    "The me-sim scene id the task works on; a second task on the same scene waits.";
+
 const ANALYSIS_TOOLS: &[&str] = &["analysis_brief", "analysis_split", "analysis_finish"];
 
 /// The worker tools only a reviewer lead (a part of kind `review`) sees and may call.
@@ -293,6 +298,8 @@ const TOOLS: &[ToolDef] = &[
                         "description": SPAWN_MERGE_HELP
                     },
                     "after": { "type": "string", "description": "Name of a task that must be merged first." },
+                    "migration": { "type": "boolean", "description": MIGRATION_HELP },
+                    "scene": { "type": "string", "description": SCENE_HELP },
                     "backlog": {
                         "type": "integer",
                         "description": concat!(
@@ -745,6 +752,8 @@ const TOOLS: &[ToolDef] = &[
                     "kind": { "type": "string", "description": "The task kind, one the runner starts; `code` when absent." },
                     "model": { "type": "string", "description": PLAN_MODEL_HELP },
                     "review": { "type": "integer", "minimum": 0, "maximum": 3, "description": "The planned review level." },
+                    "migration": { "type": "boolean", "description": MIGRATION_HELP },
+                    "scene": { "type": "string", "description": SCENE_HELP },
                     "after": { "type": "array", "items": { "type": "integer" }, "description": "Item ids it depends on." },
                     "project": { "type": "string", "description": "The epic's project, the only one allowed; the epic's when absent." },
                     "section": { "type": "string", "description": "The epic's section when absent." },
@@ -758,7 +767,7 @@ const TOOLS: &[ToolDef] = &[
         name: "plan_edit",
         description: concat!(
             "Change a child of your epic that is in the backlog or blocked and has no task yet: its text, brief, task kind, ",
-            "model or review level, under `plan_add`'s rules (a kind the runner starts, no `Writes:` line). ",
+            "model, review level, `migration` or `scene`, under `plan_add`'s rules (a kind the runner starts, no `Writes:` line). ",
         ),
         roles: WORKER,
         schema: || {
@@ -770,6 +779,8 @@ const TOOLS: &[ToolDef] = &[
                     "kind": { "type": "string" },
                     "model": { "type": "string" },
                     "review": { "type": "integer", "minimum": 0, "maximum": 3 },
+                    "migration": { "type": "boolean", "description": MIGRATION_HELP },
+                    "scene": { "type": "string", "description": SCENE_HELP },
                 }),
                 &["id"],
             )
@@ -842,7 +853,9 @@ const TOOLS: &[ToolDef] = &[
         description: concat!(
             "Store the plan of the item you analyze when one task does it: the brief its task starts from (it stands alone: ",
             "a `Goal:` line, what to change, how to tell it is done; no `Writes:` line), its task kind (default `code`), ",
-            "model and review level, under `plan_add`'s rules. Refused for an epic. Then `analysis_finish` with verdict ",
+            "model, review level, whether it adds a store `migration` and the me-sim `scene` it works on (a second task of the ",
+            "project with a planned migration, or on the same scene, waits while one runs), under `plan_add`'s rules. ",
+            "Refused for an epic. Then `analysis_finish` with verdict ",
             "`single`.",
         ),
         roles: WORKER,
@@ -853,6 +866,8 @@ const TOOLS: &[ToolDef] = &[
                     "kind": { "type": "string", "description": "The task kind; `code` when absent." },
                     "model": { "type": "string", "description": PLAN_MODEL_HELP },
                     "review": { "type": "integer", "minimum": 0, "maximum": 3, "description": "The planned review level." },
+                    "migration": { "type": "boolean", "description": MIGRATION_HELP },
+                    "scene": { "type": "string", "description": SCENE_HELP },
                 }),
                 &["brief"],
             )
@@ -1124,6 +1139,7 @@ const TOOLS: &[ToolDef] = &[
                         "type": "string",
                         "description": "Another part of yours (its word or full name) whose pull request must merge first.",
                     },
+                    "scene": { "type": "string", "description": SCENE_HELP },
                     "project": {
                         "type": "string",
                         "description": "Only your own project; another project's work goes to the orchestrator as a new task.",
@@ -1886,6 +1902,8 @@ impl<'a> Server<'a> {
                             .ok_or_else(|| anyhow!("`review` must be 0, 1, 2 or 3"))?,
                     ),
                 },
+                migration: migration_arg(args)?,
+                scene: optional("scene"),
             })
         };
         match name {
@@ -2787,7 +2805,14 @@ impl<'a> Server<'a> {
         std::fs::create_dir_all(&incoming).context("creating the incoming briefs folder")?;
         let file = incoming.join(format!("{project}-{slug}.md"));
         std::fs::write(&file, brief).with_context(|| format!("writing {}", file.display()))?;
+        let holds = TaskHolds::new(
+            args.get("migration")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+            args.get("scene").and_then(Value::as_str),
+        );
         let request = SpawnRequest {
+            holds,
             base: None,
             request: TaskRequest {
                 project,
@@ -2888,7 +2913,9 @@ impl<'a> Server<'a> {
         std::fs::create_dir_all(&incoming).context("creating the incoming briefs folder")?;
         let file = incoming.join(format!("{project}-{slug}.md"));
         std::fs::write(&file, brief).with_context(|| format!("writing {}", file.display()))?;
+        let holds = TaskHolds::new(false, args.get("scene").and_then(Value::as_str));
         let request = SpawnRequest {
+            holds,
             base: None,
             request: TaskRequest {
                 project,
@@ -3405,7 +3432,20 @@ fn plan_fields(args: &Value) -> Result<super::epic::PlanFields> {
                     .ok_or_else(|| anyhow!("`review` must be 0, 1, 2 or 3"))?,
             ),
         },
+        migration: migration_arg(args)?,
+        scene: optional("scene"),
     })
+}
+
+/// The optional boolean `migration` of a tool call.
+fn migration_arg(args: &Value) -> Result<Option<bool>> {
+    match args.get("migration") {
+        None | Some(Value::Null) => Ok(None),
+        Some(value) => value
+            .as_bool()
+            .map(Some)
+            .ok_or_else(|| anyhow!("`migration` must be true or false")),
+    }
 }
 
 /// A list of item ids under `key`; empty when absent.
