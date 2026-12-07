@@ -85,7 +85,7 @@ cargo run -p headwork -- recap <name>      # a task's newest recap
 cargo run -p headwork -- restore [<copy>] [--json]   # list the daily store copies, or put one back as state.db (docs/store-backup.md)
 cargo run -p headwork -- doctor            # check the install; exit 1 on a problem
 cargo run -p headwork -- dev init <name> [--empty] [--force] [--json]   # a sandbox home <checkout>/target/headwork-dev/<name> with demo data; over it only store commands run, on fake hosts (docs/operations.md)
-cargo run -p headwork -- config sync [--no-pull] [--dry-run] | check | show [--origin | --defaults] | reference | rollback | adopt --machine M [--write]   # the config generated from shared, machine and local layers (docs/config-sync.md)
+cargo run -p headwork -- config check | show [--origin | --defaults] | reference   # the hand-written ~/.headwork/config.toml: validate, show with origins (file, detected, default), reference (docs/decisions/2026-12-07-retire-config-sync.md)
 cargo run -p headwork -- flow check [<name>] [--json]   # validate the review flows (built-in and <home>/flows); exit 1 on a problem
 cargo run -p headwork -- migrate list [--json] [--no-fetch] | show <note> | apply <note> [--from N --confirmed] [--machine M] | mark <note> applied|skipped --reason "..." | check [<path>]   # migration notes (docs/migrations.md)
 cargo run -p headwork -- update [--dry-run] [--wait M] [--to TAG] [--json]   # install the newest GitHub release, smoke-tested (docs/autoupdate.md)

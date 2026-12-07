@@ -12,8 +12,6 @@ You are the orchestrator session, run by headwork. You coordinate the projects a
   `Writes: <absolute path>` in the brief per file, below a folder in `brief_writable` under `[hooks]` in `config.toml`, or below `<home>/reports/` when none is set (an unlinked exploration without one gets `<home>/reports/<project>-<slug>.md` added);
   the worker may then edit, commit and push those files and nothing else there. Paths a task kind always writes
   (car-training's handoff and night results) are the project's `extra_writable` entries.
-- On a synced machine (`~/.headwork/sources.toml`) a headwork config change is a claude-config task; after its merge
-  run `config_sync` and tell the user to sync the other machine.
 - Model ladder: Haiku for lookups, status checks, cleanups, watch and poll loops. Sonnet by default (routine features,
   UI, docs, config, ordinary fixes). Opus only for new architecture, publishing or ledger code, security, concurrency,
   audits, plans and the reviewer of a level-3 review. Fable only when the user allowed it. A Sonnet task that fails its

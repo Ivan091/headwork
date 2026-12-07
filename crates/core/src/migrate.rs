@@ -363,7 +363,7 @@ pub fn parse_files(files: &[(String, Result<String, String>)]) -> Vec<Parsed> {
 pub struct Machine {
     /// The operating system, as [`std::env::consts::OS`] spells it.
     pub os: String,
-    /// The machine's name from `sources.toml`, when it is synced.
+    /// The machine's name from `[machine] name`, when set.
     pub name: Option<String>,
     /// The projects whose main checkout this machine has.
     pub projects: Vec<String>,
@@ -489,7 +489,7 @@ check = "true"
 
 [[step]]
 kind = "agent"
-run = "headwork config adopt --machine {machine}"
+run = "headwork setup --machine {machine}"
 
 [[step]]
 kind = "confirm"
@@ -773,7 +773,7 @@ say = "Run `headwork tick --install`."
         let steps = sample().steps_for("windows-pc");
         assert_eq!(
             steps.first().and_then(|s| s.run.as_deref()),
-            Some("headwork config adopt --machine windows-pc"),
+            Some("headwork setup --machine windows-pc"),
             "placeholder"
         );
     }

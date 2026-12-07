@@ -3789,7 +3789,7 @@ fn a_worker_line_never_writes_the_session_or_role_whatever_the_program() {
         ("taskset -c 0-3 headwork mcp", denied),
         ("env -P /usr/bin headwork mcp", denied),
         (
-            "export HEADWORK_HOME=/tmp/fake; headwork dash --help; nice headwork config sync",
+            "export HEADWORK_HOME=/tmp/fake; headwork dash --help; nice headwork config check",
             denied,
         ),
         ("echo $HEADWORK_SESSION", None),

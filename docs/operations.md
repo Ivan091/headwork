@@ -71,7 +71,7 @@ push = "failures"
 - `failures`: only failures push (`FindingId::is_failure`): spawn timeout, pane lost, a worktree that cannot be removed,
   disk stop, runaway file, dead dependency, trust prompt, failed review, tick error or hang, failed update, starved gate,
   and epic or night runner trouble. Every other finding (`stuck`, `idle-slot`, `merged-idle`, `rules-stale`,
-  `config-stale`, ...) is digest-only: it still stands, still shows on the board and in the "Needs you" digest after
+  ...) is digest-only: it still stands, still shows on the board and in the "Needs you" digest after
   `finding_hours`, but pushes nothing.
 - Under both, asks and their reminders, the daily digest push (`push`), the night stall push for a chain, the
   push outbox and the update-failed notice are unchanged. A stuck session that needs action still wakes the orchestrator.
@@ -380,7 +380,7 @@ event) and never fails the hook.
 `project.*.max_workers`, `project.*.max_children` and `leads.max_parts`, `machine.notify_ntfy`, `reviews.unsettled_timeout_min`
 and `reviews.unsettled_fallback`) or has a new spelling (`hooks.root_writable`, the `[todo]` section), each with the date it
 was retired. `Config::parse` strips them from the merged table before
-checking it, so a shared layer that still holds one keeps loading, and `config sync` does the same through that parse; a
+checking it, so a config that still holds one keeps loading; a
 renamed key moves its value to the new key unless that is set. A list entry stays for one release window, then goes
 (backlog B15), after which the key is a plain unknown-key error.
 
@@ -442,8 +442,7 @@ command and subcommand, so a new one has to be placed. Allowed, because they sta
 Refused, with an error naming the command and saying it acts outside the store: `spawn`, `queue`, `close`, `answer`,
 `import`, `tick --install` and `tick --uninstall` (each by its own name), `park`, `restart`, `resume`, `retitle`, `finish`, `self-exit`, `exited`, `launch`,
 `orchestrator`, `hook`, `mcp` without `--serve` (the relay), `mcp-missing`, `install`, `update`, `migrate`, `gate`, `wait`, `release-notes`, `doctor`,
-`clean`, `reap`, `leftovers`, `job forget`, `config check` (it runs `git` in the synced repository), `config sync`,
-`rollback` and `adopt`, `restore <copy>`, `usage --backfill`, `backlog start`, `unblock`, `analyze`, `retry` and
+`clean`, `reap`, `leftovers`, `job forget`, `config check` (it loads the project overlays), `restore <copy>`, `usage --backfill`, `backlog start`, `unblock`, `analyze`, `retry` and
 `integrate` (they spawn, or ask git in a project's checkout), `backlog import --file` and `export --file`, and `dash` on
 the default port, with `--open` or with `--takeover`.
 
@@ -466,7 +465,7 @@ a test that walks the tool table, so a new tool has to be placed:
   which does not refresh liveness by pid.
 - Host tools reach the fake terminal host, which runs nothing: `helper_tab`.
 - Refused with the sandbox message before they run, whatever the role: `spawn`, `part_spawn`, `part_drop`, `queue`, `close`,
-  `drop`, `answer`, `clean`, `reap`, `update`, `config_sync`, `migrate_list`, `migrate_mark`, `park`, `resume`,
+  `drop`, `answer`, `clean`, `reap`, `update`, `migrate_list`, `migrate_mark`, `park`, `resume`,
   `job_register`, `job_start`, `job_stop`, `job_forget`, `worktree_add`, `backlog_start`, `backlog_analyze`,
   `backlog_unblock`, `backlog_retry`, `backlog_integrate`, `item_unblock` and every `review_*` tool (they run `git worktree` in the project's checkout, which a sandbox's project folder resolves to the enclosing repository). `done` runs its checks and then stops at the
   close it would start, which refuses, as does the done check's command.

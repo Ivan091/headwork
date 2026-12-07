@@ -107,8 +107,7 @@ The path is made absolute (and resolved when the file exists) before it is used 
 backlog.md` and its absolute path are one record.
 
 headwork never commits `backlog.md`; the orchestrator commits and pushes it in code-home as before. With no `[backlog] file`
-and no `--file`, nothing is exported and the output says so. The key is machine-only (`machines/<name>/headwork.toml`,
-`docs/config-sync.md`), since the path differs per machine.
+and no `--file`, nothing is exported and the output says so. The key stays in `config.toml`, since the path differs per machine.
 
 A failed export never undoes a change: the change is in the store and the output carries `export failed: <why>`. After
 a close a failed export logs `backlog-export-failed` with the error and the close stands. In the tick a failed export is

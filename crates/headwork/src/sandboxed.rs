@@ -139,9 +139,6 @@ pub(crate) const fn outside(command: &Command) -> Option<&'static str> {
         Command::Config { action } => match action {
             ConfigAction::Show { .. } | ConfigAction::Reference => None,
             ConfigAction::Check { .. } => Some("config check"),
-            ConfigAction::Sync { .. } => Some("config sync"),
-            ConfigAction::Rollback { .. } => Some("config rollback"),
-            ConfigAction::Adopt { .. } => Some("config adopt"),
         },
         Command::Dash {
             port,
@@ -278,9 +275,6 @@ mod tests {
             ("config show", None),
             ("config reference", None),
             ("config check", Some("config check")),
-            ("config sync", Some("config sync")),
-            ("config rollback", Some("config rollback")),
-            ("config adopt --machine m", Some("config adopt")),
             ("rule test ls", None),
             ("dev init demo", None),
             ("dash --port 8799", None),

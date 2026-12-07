@@ -404,6 +404,9 @@ pub struct MachineConfig {
     /// absent.
     #[serde(default)]
     pub backup_dir: Option<String>,
+    /// This machine's name, which migration notes filter their `machines` by; `migrate apply --machine` gives it when absent.
+    #[serde(default)]
+    pub name: Option<String>,
 }
 
 /// `[watch]`.

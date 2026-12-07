@@ -239,9 +239,8 @@ Store migration numbers (`crates/store/migrations/`) are checked by `scripts/mig
 Migration notes (`docs/migrations.md`) tell another machine what a change asks of it: one TOML file per note in a repository's
 `migrations/`, read from the remote default branch (`adapters/src/notes.rs`: fetch in batch ssh mode, `git show`, never the working
 tree), parsed and checked by `core/src/migrate.rs`, recorded per machine in `migrations_applied` (migration 0023,
-`store/src/migrations.rs`) and run by `headwork migrate` (`ops/migrate.rs`: sources are the projects' main checkouts, the
-claude_config repository of `sources.toml` and `[hooks] orchestrator_repos`). `doctor` check `migrations-pending`, the tick
-finding `migration-pending` and `update.json` notices (after `update` and `config sync`, once per note) surface pending notes;
+`store/src/migrations.rs`) and run by `headwork migrate` (`ops/migrate.rs`: sources are the projects' main checkouts, and `[hooks] orchestrator_repos`). `doctor` check `migrations-pending`, the tick
+finding `migration-pending` and `update.json` notices (after `update`, once per note) surface pending notes;
 `scripts/check.sh` validates `migrations/` and, on a pull request, its `Migration:` line; `release.yml` lists new notes in the
 release. Every pull request body carries `Migration: migrations/<id>.toml` or `Migration: none (<reason>)`.
 The backlog (`docs/backlog.md`, migrations 0026, 0027, 0031, 0032, 0033 and 0034; it was the to-do list) lives in the store: `core/src/backlog.rs` parses and renders `backlog.md` (pure),
@@ -326,7 +325,6 @@ the table lists where the spelling differs.
 |---|---|---|
 | Night list | `backlog_edit` `night_ok: true/false` | `backlog edit --night on\|off` |
 | Sub-bullets | `notes: [..]` | `--note N`, repeated |
-| Pull first | `config_sync` `pull` (default true) | `config sync --no-pull` |
 | Allow-ask | `allow_ask: [..]` | `--allow-ask CMD`, repeated; both refuse `merge: auto` through `MergeFacts::of_spawn` |
 | Usage grouping | `usage` `by`, same values as the CLI, `delegation` included | `usage --by` |
 | Board | `board` | `board --json`: the same object (`ops::board_json::board_value`): tasks with their effort, projects, asks, `gates`, `rc_leftovers` |

@@ -1888,7 +1888,6 @@ fn mcp_tools_follow_the_role() {
             "clean",
             "reap",
             "update",
-            "config_sync",
             "migrate_list",
             "migrate_mark",
             "backlog_list",

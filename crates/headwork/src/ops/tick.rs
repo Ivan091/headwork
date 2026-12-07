@@ -47,6 +47,9 @@ use super::{Env, slashed};
 use headwork_core::removal::RemovalDecision;
 
 /// Seconds a finding must have stood quiet before a changed actionable cause is told.
+/// The rules of findings an older build raised and this one no longer does.
+const RETIRED_FINDINGS: [&str; 2] = ["config-stale", "config-drift"];
+
 const CAUSE_CHANGE_QUIET_S: u64 = 1800;
 
 /// Seconds a launch failure must stand before the tick retries it, so a host that is only slow can settle.
@@ -255,7 +258,7 @@ pub fn tick(store: &mut Store, tick_env: &TickEnv<'_>) -> Result<TickReport> {
     run.stage("queue", Run::queue)?;
     run.stage("dead_dependencies", Run::dead_dependencies)?;
     run.stage("update", Run::update)?;
-    run.stage("config", Run::config)?;
+    run.stage("config", Run::retired_config_findings)?;
     run.stage("migrations", Run::migrations)?;
     run.stage("backlog", Run::backlog)?;
     run.stage("epics", Run::epics)?;
@@ -408,40 +411,17 @@ impl<'b> Run<'_, 'b> {
         .map(drop)
     }
 
-    /// Runs one stage of the tick. A stage that fails is recorded as a `tick-error` finding and the next stage runs
-    /// anyway, so one bad pane or host call never skips the asks, the queue, the update poll or the tick's record. A
-    /// failure to record it, which means the store itself is gone, ends the tick.
-    /// Reports a synced config that fell behind its sources or was edited by hand; never pulls or writes (`docs/config-sync.md`).
-    fn config(&mut self) -> Result<()> {
+    /// Resolves the open `config-stale` and `config-drift` findings an older build raised; the rules are retired
+    /// (`docs/decisions/2026-12-07-retire-config-sync.md`).
+    fn retired_config_findings(&mut self) -> Result<()> {
         if self.over_sandbox() {
             return Ok(());
         }
-        let home = self.env().home;
-        if let Some(inspection) =
-            super::config_sync::inspect(home, headwork_core::Platform::current())?
-        {
-            for (key, rule, reason) in [
-                ("config-stale", FindingId::ConfigStale, inspection.stale()),
-                (
-                    "config-drift",
-                    FindingId::ConfigDrift,
-                    inspection.drift(home),
-                ),
-            ] {
-                if let Some(reason) = reason {
-                    self.standing(
-                        key,
-                        rule,
-                        None,
-                        Status::Standing,
-                        &serde_json::json!({ "reason": reason }),
-                        None,
-                    )?;
-                }
-            }
+        let actor = self.actor();
+        for rule in RETIRED_FINDINGS {
+            self.store.resolve_retired_findings(rule, actor)?;
         }
-        self.sweep(FindingId::ConfigStale)?;
-        self.sweep(FindingId::ConfigDrift)
+        Ok(())
     }
 
     /// Writes the backlog list to its file when the store changed since the last export (a safety net for changes made while
