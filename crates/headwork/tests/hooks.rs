@@ -19,7 +19,7 @@ use headwork::ops::rules::{
     EXPLORER_PART_HEADING, EXPLORER_RULES, MERGE_WHEN_CLEAN_HEADING, ORCHESTRATOR_RULES,
     PLAIN_LEAD_HEADING, RuleFiles, WORKER_RULES, platform_words,
 };
-use headwork::ops::spawn::{SpawnRequest, spawn};
+use headwork::ops::spawn::{SpawnRequest, spawn_shaped};
 use headwork::ops::update::{Notice, UpdateState};
 use headwork::ops::waiting::FakeSlots;
 use headwork_adapters::git::{FakeGit, PrInfo, PrState};
@@ -207,7 +207,12 @@ fn world_flagged(
         exe: Path::new(EXE),
         actor: Actor::User,
     };
-    let (task, _) = spawn(&mut store, &env, &request).unwrap();
+    let shape = if text.contains("[leads]") {
+        headwork_core::TaskShape::Lead
+    } else {
+        headwork_core::TaskShape::Plain
+    };
+    let (task, _) = spawn_shaped(&mut store, &env, &request, shape).unwrap();
     let session = store.session_of(task.id).unwrap().unwrap().id;
     World {
         dir,
@@ -3008,14 +3013,6 @@ impl World {
 }
 
 #[test]
-fn with_leads_enabled_a_spawned_task_is_a_lead_and_without_it_plain() {
-    let w = world(LEADS, false);
-    assert_eq!(w.task.shape, headwork_core::TaskShape::Lead, "lead");
-    let w = world("", false);
-    assert_eq!(w.task.shape, headwork_core::TaskShape::Plain, "plain");
-}
-
-#[test]
 fn a_lead_may_not_finish_while_a_part_is_not_closed() {
     let mut w = world_flagged(LEADS, "", false, "task", CloseMode::Confirm, None);
     w.start();
@@ -4601,7 +4598,7 @@ fn the_user_s_review_command_in_a_lead_s_tab_requests_a_review() {
 }
 
 #[test]
-fn a_review_command_from_another_session_or_with_reviews_off_does_nothing() {
+fn a_review_command_from_another_session_does_nothing() {
     let mut w = world(REVIEWS, false);
     w.start();
     let message = json!({
@@ -4615,23 +4612,6 @@ fn a_review_command_from_another_session_or_with_reviews_off_does_nothing() {
         w.store.open_review(w.task.id).unwrap().is_none(),
         "a message is not the user's word"
     );
-    let mut off = world(LEADS, false);
-    off.start();
-    off.hook(
-        HookEvent::UserPromptSubmit,
-        &json!({ "prompt": "review 2" }),
-    );
-    assert!(
-        off.store.open_review(off.task.id).unwrap().is_none(),
-        "reviews are off"
-    );
-    let names = off.tool_names(worker_identity(&off));
-    assert!(
-        names.contains(&"review_start".to_owned()),
-        "the tool is listed for a lead: {names:?}"
-    );
-    let (is_error, text) = off.tool(worker_identity(&off), "review_start", &json!({}));
-    assert!(is_error && text.contains("reviews are off"), "{text}");
 }
 
 #[test]
@@ -5637,27 +5617,6 @@ fn a_level_one_round_without_late_commits_ends_after_one_round() {
     assert!(!review.late_commits, "{review:?}");
     let (is_error, text) = w.tool(me, "review_finish", &json!({}));
     assert!(!is_error, "{text}");
-}
-
-#[test]
-fn a_planned_review_is_ignored_while_reviews_are_disabled() {
-    let mut w = world_flagged(
-        LEADS,
-        "",
-        false,
-        "task",
-        CloseMode::Silent,
-        Some(Level::Light),
-    );
-    w.start();
-    w.reported();
-    let (is_error, text) = w.tool(worker_identity(&w), "done", &json!({ "summary": "built" }));
-    assert!(!is_error, "{text}");
-    assert!(w.store.open_review(w.task.id).unwrap().is_none());
-    assert_eq!(
-        w.store.task(w.task.id).unwrap().review_plan,
-        Some(Level::Light)
-    );
 }
 
 #[test]

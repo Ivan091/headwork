@@ -805,6 +805,16 @@ pub const RETIRED_KEYS: &[RetiredKey] = &[
         replacement: None,
     },
     RetiredKey {
+        path: "leads.enabled",
+        since: "2026-12-07",
+        replacement: None,
+    },
+    RetiredKey {
+        path: "reviews.enabled",
+        since: "2026-12-07",
+        replacement: None,
+    },
+    RetiredKey {
         path: "todo",
         since: "2026-11-25",
         replacement: Some("backlog"),
@@ -1397,9 +1407,6 @@ pub const DEFAULT_PART_TITLE: &str = "{part}";
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct LeadsConfig {
-    /// New top-level tasks are leads. Off by default until the lead's placement and `part_spawn` are built
-    /// (`docs/decisions.md`, 2026-11-21).
-    pub enabled: bool,
     /// The title of a part's tab. `{part}` is the part's own slug after its lead's, `{name}` the full task name,
     /// `{role}`, `{model}` and `{effort}` as in `[layout] title`.
     #[serde(skip_serializing)]
@@ -1422,8 +1429,6 @@ pub const DEFAULT_FLOW: &str = "code";
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct ReviewsConfig {
-    /// The trigger works and the review tools are offered. Off until the review loop is built.
-    pub enabled: bool,
     /// The model the reviewer lead runs: it coordinates; the flow's nodes carry the judgement.
     #[serde(skip_serializing)]
     pub lead_model: Model,
@@ -1485,7 +1490,6 @@ impl ReviewsConfig {
 impl Default for ReviewsConfig {
     fn default() -> Self {
         Self {
-            enabled: false,
             lead_model: Model::Sonnet,
             flows: BTreeMap::new(),
             parallel: NonZeroU32::new(6).unwrap_or(NonZeroU32::MIN),
@@ -1543,7 +1547,6 @@ impl LeadsConfig {
 impl Default for LeadsConfig {
     fn default() -> Self {
         Self {
-            enabled: false,
             part_title: DEFAULT_PART_TITLE.to_owned(),
             ask_before_close: true,
         }

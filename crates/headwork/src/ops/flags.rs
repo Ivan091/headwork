@@ -38,7 +38,7 @@ pub fn merge_facts(
                 .as_ref()
                 .is_some_and(|check| check.kinds.iter().any(|checked| checked == kind))
         }),
-        reviews_run: config.leads.enabled && config.reviews.enabled,
+        reviews_run: true,
     }
 }
 
@@ -213,7 +213,6 @@ pub fn start_planned(
 ) -> Result<PlannedOutcome> {
     let PlannedReview::Request(level) = planned_review(
         task.shape.review_host(task.id).is_some(),
-        config.reviews.enabled,
         task.review_plan,
         moment,
     ) else {
@@ -467,15 +466,6 @@ command = [\"check\"]
         assert!(
             !merge_facts(&checked, &project, "scene", false).done_check,
             "a kind the check does not list"
-        );
-        let mut off = checked;
-        off.reviews.enabled = false;
-        let scene = merge_facts(&off, &project, "scene", false);
-        assert!(!scene.reviews_run, "reviews disabled");
-        assert_eq!(
-            scene.unnamed_mode(Some(Level::Light)),
-            MergeMode::Ask,
-            "a review that cannot start vets nothing"
         );
     }
 

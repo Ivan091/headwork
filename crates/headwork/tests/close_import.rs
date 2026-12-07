@@ -17,7 +17,7 @@ use headwork::ops::helpers::add as add_helper;
 use headwork::ops::import::{
     Sources, config_section, import, missing_projects, read_transcript, repo_of_remote, worker_name,
 };
-use headwork::ops::spawn::{Outcome, Pumped, SpawnRequest, pump, spawn};
+use headwork::ops::spawn::{Outcome, Pumped, SpawnRequest, pump, spawn_shaped};
 use headwork_adapters::host::fake::{FAKE_PID_BASE, FakeHost};
 use headwork_adapters::host::{SurfaceId, SurfaceState};
 use headwork_core::config::ParkPolicy;
@@ -140,7 +140,13 @@ fn spawn_task(w: &mut World, slug: &str, in_main: bool, keep: bool) -> (Task, Ve
         epic: None,
     };
     let env = env!(w);
-    spawn(&mut w.store, &env, &request).unwrap()
+    spawn_shaped(
+        &mut w.store,
+        &env,
+        &request,
+        headwork_core::TaskShape::Plain,
+    )
+    .unwrap()
 }
 
 fn event_kinds(store: &Store, task: &Task) -> Vec<String> {

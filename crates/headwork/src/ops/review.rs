@@ -79,9 +79,6 @@ pub fn start(store: &mut Store, env: &Env<'_>, lead: &Task) -> Result<Started> {
 ///
 /// As [`start`], except that [`StartMode::Auto`] never refuses uncommitted changes.
 pub fn start_in(store: &mut Store, env: &Env<'_>, lead: &Task, mode: StartMode) -> Result<Started> {
-    if !env.config.reviews.enabled {
-        bail!("reviews are off (`[reviews] enabled = false`)");
-    }
     let review = match store.open_review(lead.id)? {
         Some(review) if review.task_id == lead.id && review.state == ReviewState::Requested => {
             review

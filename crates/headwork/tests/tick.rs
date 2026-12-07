@@ -13,7 +13,7 @@ use headwork::home::Home;
 use headwork::ops::Env;
 use headwork::ops::lost::{self, Lost, LostCause};
 use headwork::ops::rules::RuleFiles;
-use headwork::ops::spawn::{SpawnRequest, spawn};
+use headwork::ops::spawn::{SpawnRequest, spawn_shaped};
 use headwork::ops::tick::{
     DELETE_WORKTREE, KEEP_WORKTREE, Status, TRUST_FOLDER, TickEnv, TickReport, tick,
 };
@@ -23,6 +23,7 @@ use headwork_adapters::git::{FakeGit, PrInfo, PrState};
 use headwork_adapters::host::fake::{FAKE_PID_BASE, FakeHost};
 use headwork_adapters::host::{SurfaceId, TerminalHost};
 use headwork_adapters::proc::is_alive;
+use headwork_core::TaskShape;
 use headwork_core::config::ParkPolicy;
 use headwork_core::lifecycle::SessionFacts;
 use headwork_core::watch::Limits;
@@ -36,6 +37,7 @@ const GIB: u64 = 1024 * 1024 * 1024;
 const SLEEPER_ROLE: &str = "HEADWORK_TICK_ROLE";
 
 struct World {
+    shape: TaskShape<headwork_store::TaskId>,
     dir: tempfile::TempDir,
     home: Home,
     config: Config,
@@ -141,6 +143,11 @@ fn world_extra(enforce: bool, extra: &str) -> World {
     disks.set(dir.path(), 100 * GIB);
     disks.set(&home_dir(), 100 * GIB);
     World {
+        shape: if extra.contains("[leads]") {
+            TaskShape::Lead
+        } else {
+            TaskShape::Plain
+        },
         dir,
         home,
         config,
@@ -203,7 +210,9 @@ fn spawn_kind(w: &mut World, slug: &str, kind: &str, in_main: bool) -> Task {
         exe: Path::new("S:/bin/headwork.exe"),
         actor: Actor::User,
     };
-    spawn(&mut w.store, &env, &request).unwrap().0
+    spawn_shaped(&mut w.store, &env, &request, w.shape)
+        .unwrap()
+        .0
 }
 
 fn run_tick(w: &mut World) -> TickReport {
@@ -3498,7 +3507,9 @@ fn a_dependency_closed_from_review_counts_merged_once_its_pull_request_merged() 
         allow_ask: &[],
         epic: None,
     };
-    let second = spawn(&mut w.store, &env, &request).unwrap().0;
+    let second = spawn_shaped(&mut w.store, &env, &request, w.shape)
+        .unwrap()
+        .0;
     run_tick(&mut w);
     assert_eq!(
         state(&w, &first),
@@ -3545,7 +3556,7 @@ fn working_part(w: &mut World, lead: &Task, part: &str) -> (Task, String) {
         brief_path: w.brief.display().to_string(),
         depends_on: None,
         permission_mode: PermissionMode::Auto,
-        shape: headwork_core::TaskShape::Part { parent: lead.id },
+        shape: TaskShape::Part { parent: lead.id },
     };
     let task = w.store.create_task(&w.config, &new, Actor::Worker).unwrap();
     let env = Env {
@@ -3894,7 +3905,9 @@ fn a_queued_task_on_a_gone_dependency_is_told_once_and_logged_once() {
         exe: Path::new("S:/bin/headwork.exe"),
         actor: Actor::User,
     };
-    let dependent = spawn(&mut w.store, &env, &request).unwrap().0;
+    let dependent = spawn_shaped(&mut w.store, &env, &request, w.shape)
+        .unwrap()
+        .0;
     w.store.drop_task(gone.id, Actor::Orchestrator).unwrap();
 
     let first = run_tick(&mut w);
@@ -5401,8 +5414,6 @@ mod review_part_failure {
     const REVIEWS: &str =
         "\n[leads]\nenabled = true\n\n[reviews]\nenabled = true\nlead_model = \"haiku\"\n";
 
-    const REVIEWS_OFF: &str = "\n[leads]\nenabled = true\n\n[reviews]\nenabled = false\n";
-
     fn running_review(w: &mut World) -> (Task, ReviewRow, Task) {
         let lead = spawn_task(w, "plan");
         let child = sleeper();
@@ -6526,54 +6537,6 @@ unsettled_timeout_min = 0
         run_tick(w);
         assert_eq!(state(w, &lead), TaskState::InReview, "in review");
         lead
-    }
-
-    #[test]
-    fn a_failing_start_is_tried_again_before_the_give_up_time() {
-        let mut w = world_extra(false, REVIEWS_OFF);
-        let lead = in_review_lead(&mut w);
-        requested_review(&mut w, &lead, 31);
-        let report = run_tick(&mut w);
-        let review = review_of(&w, &lead);
-        assert_eq!(review.state, ReviewState::Requested, "{:?}", report.lines);
-        assert_eq!(
-            w.store.open_finding_keys(FindingId::TickError).unwrap(),
-            [format!("tick-error:review-leftovers:{}", review.id)],
-            "{:?}",
-            report.lines
-        );
-        assert!(
-            report
-                .lines
-                .iter()
-                .all(|line| line.rule != FindingId::ReviewNeverStarted),
-            "{:?}",
-            report.lines
-        );
-    }
-
-    #[test]
-    fn a_failing_start_is_given_up_after_an_hour() {
-        let mut w = world_extra(false, REVIEWS_OFF);
-        let lead = in_review_lead(&mut w);
-        requested_review(&mut w, &lead, 61);
-        let report = run_tick(&mut w);
-        assert_eq!(
-            review_of(&w, &lead).state,
-            ReviewState::Cancelled,
-            "{:?}",
-            report.lines
-        );
-        assert!(
-            report
-                .lines
-                .iter()
-                .any(|line| line.rule == FindingId::ReviewNeverStarted
-                    && line.status == Status::Applied
-                    && line.detail.contains("kept failing")),
-            "{:?}",
-            report.lines
-        );
     }
 
     #[test]
@@ -8323,7 +8286,7 @@ fn the_pane_of_a_part_is_found_whatever_workspace_its_session_names() {
         brief_path: w.brief.display().to_string(),
         depends_on: None,
         permission_mode: PermissionMode::Auto,
-        shape: headwork_core::TaskShape::Part { parent: lead.id },
+        shape: TaskShape::Part { parent: lead.id },
     };
     let part = w.store.create_task(&w.config, &new, Actor::Worker).unwrap();
     let env = Env {

@@ -57,8 +57,7 @@ the part (`review`), since the workspace title already names the task: `part_tit
 `headwork-lead-groups-plan`, `review`, `render`.
 
 This placement holds for lead tasks whatever `[layout] mode` says, because a task's sessions must stay together. The
-`panes` grid and `tabs` mode stay for tasks spawned with `lead = 0` (none, once leads are on) and for an install with
-`[leads] enabled = false`.
+`panes` grid and `tabs` mode stay for tasks spawned with `lead = 0` (none now that leads are always on).
 
 ### The hosts
 
@@ -107,7 +106,6 @@ Config, `[leads]`:
 
 ```toml
 [leads]
-enabled = true      # top-level tasks are leads; placement of section 2
 part_title = "{part}"   # a part's tab title
 ask_before_close = true # a lead asks the user (an ask headed `Close`) before its task closes
 ```

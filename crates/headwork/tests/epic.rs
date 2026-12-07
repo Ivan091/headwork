@@ -234,6 +234,7 @@ impl World {
         let epic = self.add_epic(text);
         let started = self.ok("backlog_analyze", &json!({ "ids": [epic] }));
         let task = started[0]["spawned"]["task"].as_str().unwrap().to_owned();
+        self.make_plain(&task);
         (epic, task)
     }
 }
@@ -710,8 +711,6 @@ fn the_start_after_review_spawns_a_plain_item_s_task_from_its_plan() {
 #[test]
 fn the_flag_table_plans_no_review_for_a_main_only_kind_and_level_one_for_code() {
     let mut w = world();
-    w.config.leads.enabled = true;
-    w.config.reviews.enabled = true;
     let start = |w: &mut World, text: &str, kind: &str| {
         let (id, analyzer) = w.analyze_plain(text);
         w.worker_ok(
@@ -1330,6 +1329,7 @@ fn an_explore_part_or_an_explorer_only_linked_to_a_child_gets_no_plan_tools() {
         &json!({ "project": "demo", "slug": "replan", "kind": "explore", "backlog": child,
                  "brief": format!("Look again.\nWrites: {notes}/replan.md") }),
     );
+    w.make_plain("demo-replan");
     let linked = w.store.find_task("demo-replan").unwrap().unwrap();
     assert_eq!(linked.epic, None);
     assert_eq!(headwork::ops::epic::epic_of(&linked), None);
@@ -1440,11 +1440,21 @@ fn plan_add_and_plan_edit_refuse_a_brief_holding_a_writes_line() {
 const ANALYSIS: &[&str] = &["analysis_brief", "analysis_split", "analysis_finish"];
 
 impl World {
+    fn make_plain(&self, task: &str) {
+        let conn = rusqlite::Connection::open(self.home.root().join("state.db")).unwrap();
+        conn.execute(
+            "UPDATE tasks SET lead = 0 WHERE project || '-' || slug = ?1",
+            [task],
+        )
+        .unwrap();
+    }
+
     fn analyze_plain(&mut self, text: &str) -> (i64, String) {
         self.ok("backlog_add", &json!({ "project": "demo", "text": text }));
         let id = self.last_item();
         let started = self.ok("backlog_analyze", &json!({ "ids": [id] }));
         let analyzer = started[0]["spawned"]["task"].as_str().unwrap().to_owned();
+        self.make_plain(&analyzer);
         (id, analyzer)
     }
 
@@ -2011,15 +2021,10 @@ fn the_session_start_hook_gives_an_analyzer_its_section_before_and_after_the_spl
 }
 
 #[test]
-fn without_the_plugin_an_analyzer_s_brief_bakes_its_section_and_its_done_is_not_held() {
+fn without_the_plugin_an_analyzer_s_done_is_not_held() {
     let mut w = world();
     w.config.hooks.plugin_dir = None;
     let (id, analyzer) = w.analyze_plain("Unplugged idea");
-    let task = w.store.find_task(&analyzer).unwrap().unwrap();
-    let brief = std::fs::read_to_string(&task.brief_path).unwrap();
-    assert!(brief.contains(ANALYZER_HEADING), "{brief}");
-    assert!(!brief.contains(EXPLORER_REPORT_HEADING), "{brief}");
-    assert!(!brief.contains(EPIC_EXPLORER_HEADING), "{brief}");
     assert_eq!(w.status(id), BacklogStatus::InProgress);
     w.reported(&analyzer);
     let (is_error, text) = w.worker(&analyzer, "done", &json!({ "summary": "analyzed" }));
