@@ -39,12 +39,14 @@ ${failing:-none found in the failed log, read the run}
 
 Culprit pull request: ${pr:+#}${pr:-none found}
 
-Merge nothing else into master until this is fixed or reverted (\`git revert -m 1 $sha\` on a branch, through a pull request). See docs/operations.md, \"Master red\"."
+Merge nothing else into master until this is fixed or reverted
+(\`git revert -m 1 $sha\` on a branch, through a pull request). See docs/operations.md, \"Master red\"."
 
 gh label create master-red --repo "$repo" --color B60205 --description "the full gate is red on master" --force
 issue_url="$(gh issue create --repo "$repo" --label master-red --title "master red at $short" --body "$body")"
 echo "$issue_url"
 
 if [ -n "$pr" ]; then
-    gh pr comment "$pr" --repo "$repo" --body "The full gate is red on master after this merge (\`$short\`): $issue_url. Fix forward or revert it."
+    comment="The full gate is red on master after this merge (\`$short\`): $issue_url. Fix forward or revert it."
+    gh pr comment "$pr" --repo "$repo" --body "$comment"
 fi
