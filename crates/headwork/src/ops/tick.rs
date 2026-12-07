@@ -150,7 +150,12 @@ pub struct TickEnv<'a> {
     pub slots: &'a dyn super::waiting::SlotProbe,
     /// The files a part's branch adds against its base; [`headwork_adapters::branch_diff::SystemBranchDiff`] in production.
     pub branches: &'a dyn BranchDiff,
+    /// Ends what ended sessions left running and orphaned idle shells; [`super::reap::SystemReaper`] in production.
+    pub reaper: &'a dyn super::reap::Reaper,
 }
+
+/// Event: the tick's reap ended processes, or failed to end one: `{ended: [pid], failed: [pid]}`.
+pub const EVENT_TICK_REAPED: &str = "tick-reaped";
 
 /// Event: the tick took away a gate slot or waiter file whose process is gone.
 pub const EVENT_GATE_REAPED: &str = "gate-reaped";
@@ -245,6 +250,7 @@ pub fn tick(store: &mut Store, tick_env: &TickEnv<'_>) -> Result<TickReport> {
     run.stage("merged_grace", Run::merged_grace)?;
     run.stage("merged_idle", Run::merged_idle)?;
     run.stage("closing", Run::closing)?;
+    run.stage("reap", Run::reap)?;
     run.stage("parts", Run::parts)?;
     run.stage("reviews", Run::reviews)?;
     run.stage("gates", Run::gates)?;
@@ -3222,6 +3228,45 @@ impl<'b> Run<'_, 'b> {
             }
         }
         self.sweep(FindingId::DeadDependency)
+    }
+
+    /// Ends what ended sessions left running and orphaned `tail` and `bash` idle past the reap's limit, through
+    /// [`TickEnv::reaper`]: the rules of [`headwork_core::reap`] decide what is safe (never `claude`, headwork,
+    /// me-studio, a registered job or what they started), so it runs whatever `[hooks] enforce` says, as autoupdate does
+    /// (`docs/decisions/2026-12-07-dashboard-task-actions.md`). Left out over a sandbox home and while the machine is not
+    /// `normal`, so a park or resume never loses a process to it. The op logs each end as `reaped`; a tick that ended or
+    /// failed to end any logs one [`EVENT_TICK_REAPED`]. What the rules spare is left for `headwork reap` or the
+    /// dashboard's Reap button, whose dry run lists it.
+    fn reap(&mut self) -> Result<()> {
+        if self.over_sandbox() || self.store.machine_mode()? != MachineMode::Normal {
+            return Ok(());
+        }
+        let report = self.t.reaper.reap(self.store, self.env())?;
+        let pids = |ended: bool| -> Vec<u32> {
+            report
+                .ended
+                .iter()
+                .filter(|reaped| match &reaped.outcome {
+                    super::reap::Outcome::Ended => ended,
+                    super::reap::Outcome::Failed { .. } => !ended,
+                    super::reap::Outcome::WouldEnd | super::reap::Outcome::Gone => false,
+                })
+                .map(|reaped| reaped.pid)
+                .collect()
+        };
+        let (ended, failed) = (pids(true), pids(false));
+        if ended.is_empty() && failed.is_empty() {
+            return Ok(());
+        }
+        let actor = self.actor();
+        self.store.append_event(
+            actor,
+            None,
+            None,
+            EVENT_TICK_REAPED,
+            &serde_json::json!({ "ended": ended, "failed": failed }),
+        )?;
+        Ok(())
     }
 
     fn queue(&mut self) -> Result<()> {

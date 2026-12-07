@@ -52,6 +52,7 @@ struct World {
     updates: FakeStarter,
     slots: headwork::ops::waiting::FakeSlots,
     branches: headwork_adapters::branch_diff::FakeBranchDiff,
+    reaper: headwork::ops::reap::NoReaper,
 }
 
 /// Records the updates the tick starts instead of starting them.
@@ -162,6 +163,7 @@ fn world_extra(enforce: bool, extra: &str) -> World {
         updates: FakeStarter::default(),
         slots: headwork::ops::waiting::FakeSlots::default(),
         branches: headwork_adapters::branch_diff::FakeBranchDiff::new(),
+        reaper: headwork::ops::reap::NoReaper::default(),
     }
 }
 
@@ -234,6 +236,7 @@ fn run_tick(w: &mut World) -> TickReport {
             updates: &w.updates,
             slots: &w.slots,
             branches: &w.branches,
+            reaper: &w.reaper,
         },
     )
     .unwrap()

@@ -12,7 +12,7 @@
 //! took within ten minutes is linked to the live task named for it, else blocked the same way, at the start of the next
 //! pass.
 
-use anyhow::{Result, anyhow, bail};
+use anyhow::{Result, anyhow};
 use headwork_adapters::git::GitHost;
 use headwork_core::backlog::{
     BacklogActor, BacklogItem, BlockReason, ItemKind, ItemStatus, Target, block_note_from_error,
@@ -506,7 +506,10 @@ pub fn status(store: &Store, config: &Config) -> Result<NightStatus> {
 /// Fails when a worker switches night (the orchestrator or the user does) or when the store fails.
 pub fn set(store: &Store, config: &Config, actor: Actor, mode: NightSwitch) -> Result<NightStatus> {
     if actor == Actor::Worker {
-        bail!("night is switched by the orchestrator or the user, not by a worker");
+        return Err(super::refusal::Refusal::guard(
+            "night is switched by the orchestrator or the user, not by a worker",
+        )
+        .into());
     }
     let held = store.set_night_switch(mode, config.night.until_hour)?;
     store.append_event(

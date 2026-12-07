@@ -39,6 +39,7 @@ use serde::{Deserialize, Serialize};
 
 use super::Env;
 use super::backlog::{self, AddRequest, AnalyzeResult, Change};
+use super::dash_actions::{self, Acted, Action, ActionPath, BadBody, Detach, SystemDetach};
 use super::output_view;
 use super::refusal::Refusal;
 use super::resume_backlog::{self, Retried};
@@ -425,6 +426,8 @@ pub enum WritePath {
         /// What to do with it.
         verb: ItemVerb,
     },
+    /// A task or machine action (`docs/dashboard.md`, section 8c).
+    Action(ActionPath),
 }
 
 /// What a body-less write does with one item.
@@ -498,6 +501,9 @@ impl WritePath {
     /// The write a URL path names, or `None` when it names none. A query string names none.
     #[must_use]
     pub fn of(path: &str) -> Option<Self> {
+        if let Some(action) = ActionPath::of(path) {
+            return Some(Self::Action(action));
+        }
         match path {
             "/api/items" => return Some(Self::Add),
             "/api/items/analyze" => return Some(Self::Analyze),
@@ -926,6 +932,8 @@ pub enum WriteAction {
         /// What to do with it.
         verb: ItemVerb,
     },
+    /// A task or machine action.
+    Action(Action),
 }
 
 impl WriteAction {
@@ -942,6 +950,7 @@ impl WriteAction {
                 verb: ItemVerb::Start | ItemVerb::StartNow | ItemVerb::Unblock | ItemVerb::Retry,
                 ..
             } => true,
+            Self::Action(action) => action.spawns(),
             Self::Add { .. }
             | Self::Cancel { .. }
             | Self::Edit { .. }
@@ -1114,6 +1123,12 @@ impl WriteAction {
                 let _empty: EmptyBody = serde_json::from_slice(body).map_err(bad)?;
                 Ok(Self::Item { id, verb })
             }
+            WritePath::Action(path) => {
+                let words = |text| words(text).map_err(|refused| BadBody(refused.message));
+                Action::parse(path, body, words)
+                    .map(Self::Action)
+                    .map_err(|bad| Refused::new(400, bad.0))
+            }
         }
     }
 
@@ -1136,6 +1151,23 @@ impl WriteAction {
             Self::ReopenFinding { .. } => "reopen-finding",
             Self::RereadOutput { .. } => "reread-output",
             Self::Item { verb, .. } => verb.word(),
+            Self::Action(action) => action.name(),
+        }
+    }
+
+    /// The task the write names, for its event.
+    #[must_use]
+    pub const fn task(&self) -> Option<i64> {
+        match self {
+            Self::CancelTask { id } => Some(*id),
+            Self::Action(action) => action.task(),
+            Self::Add { .. }
+            | Self::Analyze { .. }
+            | Self::Cancel { .. }
+            | Self::Reanalyze { .. }
+            | Self::ReopenFinding { .. }
+            | Self::RereadOutput { .. }
+            | Self::Item { .. } => None,
         }
     }
 
@@ -1144,7 +1176,8 @@ impl WriteAction {
             Self::Add { .. }
             | Self::Groom { .. }
             | Self::ReopenFinding { .. }
-            | Self::CancelTask { .. } => Vec::new(),
+            | Self::CancelTask { .. }
+            | Self::Action(_) => Vec::new(),
             Self::Analyze { ids, .. } | Self::Cancel { ids, .. } | Self::Night { ids, .. } => {
                 ids.clone()
             }
@@ -1338,7 +1371,8 @@ pub struct WriteAnswer {
     pub body: serde_json::Value,
 }
 
-/// Runs `action` through the backlog ops with `env` (actor user), then logs [`EVENT_DASH_WRITE`].
+/// Runs `action` through the backlog ops, or the task and machine ops of [`dash_actions`], with `env` (actor user), then
+/// logs [`EVENT_DASH_WRITE`]. `detach` starts a park or a resume.
 ///
 /// A write over several items answers 200 when at least one was done; each item's own refusal is in its outcome and the
 /// event lists the refused ids.
@@ -1347,9 +1381,10 @@ pub fn run(
     store: &mut Store,
     env: &Env<'_>,
     git: &dyn GitHost,
+    detach: &dyn Detach,
     action: &WriteAction,
 ) -> WriteAnswer {
-    let (status, mut body) = match act(store, env, git, action) {
+    let (status, mut body) = match act(store, env, git, detach, action) {
         Ok(answer) => (answer.status, answer.body),
         Err(error) => (
             failure_status(&error),
@@ -1367,6 +1402,9 @@ pub fn run(
         "items": action.items(),
         "status": status,
     });
+    if let Some(task) = action.task() {
+        event["task"] = serde_json::json!(task);
+    }
     for key in ["error", "warning"] {
         if let Some(text) = body.get(key) {
             event[key] = text.clone();
@@ -1383,7 +1421,11 @@ pub fn run(
     if !refused.is_empty() {
         event["refused"] = serde_json::Value::Array(refused);
     }
-    if let Err(error) = store.append_event(Actor::User, None, None, EVENT_DASH_WRITE, &event) {
+    let task = action
+        .task()
+        .map(TaskId)
+        .filter(|task| store.task(*task).is_ok());
+    if let Err(error) = store.append_event(Actor::User, task, None, EVENT_DASH_WRITE, &event) {
         body["audit_failed"] = serde_json::Value::String(error.to_string());
     }
     WriteAnswer { status, body }
@@ -1478,6 +1520,7 @@ fn act(
     store: &mut Store,
     env: &Env<'_>,
     git: &dyn GitHost,
+    detach: &dyn Detach,
     action: &WriteAction,
 ) -> Result<WriteAnswer> {
     if action.spawns() {
@@ -1611,7 +1654,19 @@ fn act(
             };
             changed(&change)
         }
+        WriteAction::Action(action) => Ok(acted(dash_actions::act(
+            store, env, git, detach, action,
+        )?)),
     }
+}
+
+/// A task or machine action's answer: 200 with its warnings, 500 with the problems after it ran.
+fn acted(acted: Acted) -> WriteAnswer {
+    Aftermath {
+        problems: acted.problems,
+        warnings: acted.warnings,
+    }
+    .answer(acted.body, 200)
 }
 
 /// Marks an open item groomed.
@@ -1967,7 +2022,7 @@ impl Writes {
             actor: Actor::User,
         };
         let git = super::git_host(&home);
-        Ok(run(&mut store, &env, git.as_ref(), action))
+        Ok(run(&mut store, &env, git.as_ref(), &SystemDetach, action))
     }
 }
 

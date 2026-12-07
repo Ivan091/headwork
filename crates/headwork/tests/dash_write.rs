@@ -16,6 +16,7 @@ use headwork::home::Home;
 use headwork::ops::Env;
 use headwork::ops::backlog::{self, AddRequest};
 use headwork::ops::dash::{self, DashOptions};
+use headwork::ops::dash_actions::Detach;
 use headwork::ops::dash_write::{
     self, EVENT_DASH_WRITE, ItemVerb, Token, WriteAction, WriteAnswer, WriteHeaders, WritePath,
     Writes,
@@ -133,12 +134,34 @@ fn add_shaped(w: &mut World, text: &str, shape: ItemShape) -> i64 {
         .id
 }
 
+/// Records the detached commands a park or resume would start, and starts nothing.
+#[derive(Debug, Default)]
+struct RecordDetach {
+    started: std::cell::RefCell<Vec<Vec<String>>>,
+}
+
+impl Detach for RecordDetach {
+    fn detach(&self, command: &mut Command) -> anyhow::Result<u32> {
+        let argv = command
+            .get_args()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
+        self.started.borrow_mut().push(argv);
+        Ok(4242)
+    }
+}
+
 fn write(w: &mut World, action: &WriteAction) -> WriteAnswer {
+    write_detached(w, action, &RecordDetach::default())
+}
+
+fn write_detached(w: &mut World, action: &WriteAction, detach: &RecordDetach) -> WriteAnswer {
     let env = env!(w);
     dash_write::run(
         &mut w.store,
         &env,
         &headwork_adapters::git::FakeGit::new(),
+        detach,
         action,
     )
 }
@@ -712,6 +735,7 @@ fn a_refused_analysis_says_why_in_error() {
         &mut w.store,
         &env,
         &headwork_adapters::git::FakeGit::new(),
+        &RecordDetach::default(),
         &WriteAction::Reanalyze { id, note: None },
     );
     assert_eq!(refused.status, 409, "{}", refused.body);
@@ -2277,6 +2301,16 @@ fn the_guards_write_routes_are_the_servers() {
         "/api/findings/-3/reopen",
         "/api/findingsx/4/reopen",
         "/api/findings/99999999999999999999/reopen",
+        "/api/tasks/4",
+        "/api/tasks/4/close/x",
+        "/api/tasks/0/drop",
+        "/api/tasks/4/start",
+        "/api/asks/4",
+        "/api/asks/0/answer",
+        "/api/asks/4/close",
+        "/api/clean/x",
+        "/api/parks",
+        "/api/machine",
     ] {
         assert_eq!(is_write_path(path), WritePath::of(path).is_some(), "{path}");
     }

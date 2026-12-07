@@ -3589,7 +3589,7 @@ fn registration(args: &Value) -> Result<Registration> {
 
 /// The detached `headwork park` or `headwork resume` the orchestrator's tools start: the tool's arguments as flags,
 /// and no surface variables, so the run does not count as running in the orchestrator's pane.
-fn detached_command(
+pub(crate) fn detached_command(
     exe: &std::path::Path,
     home: &std::path::Path,
     command: &str,

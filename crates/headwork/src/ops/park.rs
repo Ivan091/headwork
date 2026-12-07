@@ -260,6 +260,7 @@ pub fn park(store: &mut Store, env: &Env<'_>, opts: ParkOptions) -> Result<ParkR
         parked.end = end_orchestrator(store, env, target, opts.keep_orchestrator)?;
     }
     let orchestrator = parked_orchestrator;
+    drop(env.host.notify(&parked_notice(record.id, &sessions, safe)));
     Ok(ParkReport {
         park: record.id,
         sessions,
@@ -267,6 +268,22 @@ pub fn park(store: &mut Store, env: &Env<'_>, opts: ParkOptions) -> Result<ParkR
         jobs: parked_jobs,
         safe_to_restart: safe,
     })
+}
+
+/// The notification a finished park sends, so the user hears of it with no orchestrator session to tell them: how many
+/// sessions were parked and whether it is safe to restart. Pure.
+#[must_use]
+pub fn parked_notice(park: i64, sessions: &[ParkedSession], safe: bool) -> String {
+    let verdict = if safe {
+        "safe to restart".to_owned()
+    } else {
+        let stuck = sessions.iter().filter(|s| s.problem.is_some()).count();
+        format!("not safe to restart yet: {stuck} session(s) or a job did not stop; `headwork board` shows what is left")
+    };
+    format!(
+        "headwork park {park}: parked {} session(s); {verdict}",
+        sessions.len()
+    )
 }
 
 /// Asks every worker whose `claude` still runs to exit, in one pass of the [`ExitMode::Outside`] ladder: each step is

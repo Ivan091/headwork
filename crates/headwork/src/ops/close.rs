@@ -35,6 +35,7 @@ use headwork_store::{
 use serde::Serialize;
 
 use super::hook::{Git, GitProbe};
+use super::refusal::Refusal;
 use super::session_procs;
 use super::{Env, slashed};
 
@@ -115,10 +116,11 @@ pub fn close(
 ) -> Result<CloseReport> {
     super::sandbox::refuse_outside(env.home, "closing a task")?;
     if env.actor == Actor::Worker {
-        bail!(
+        return Err(Refusal::guard(
             "a worker does not force-close a task: finish your own task with `done` or `headwork close <your name>`, \
-             and ask the orchestrator to close anything else"
-        );
+             and ask the orchestrator to close anything else",
+        )
+        .into());
     }
     close_now(store, env, id, own_session)
 }
@@ -201,45 +203,47 @@ pub fn close_forced(
 ) -> Result<CloseReport> {
     super::sandbox::refuse_outside(env.home, "closing a task")?;
     if env.actor == Actor::Worker {
-        bail!("a worker does not force-close a task: ask the orchestrator");
+        return Err(Refusal::guard("a worker does not force-close a task: ask the orchestrator").into());
     }
     let task = store.task(id)?;
     if task.state != TaskState::Closing {
-        bail!(
+        return Err(Refusal::wrong_state(format!(
             "`force` is for a task stuck in closing; {} is {}: close it without `force`",
-            task.name,
-            task.state
-        );
+            task.name, task.state
+        ))
+        .into());
     }
     let found = super::prs::lookup(store, env, git, &task)?;
     if found.seen.is_empty() && !store.was_dropped(id)? {
-        bail!(
+        return Err(Refusal::wrong_state(format!(
             "`force` closes only a task whose pull requests are all merged, or a dropped one with none, and {} has none \
              and was not dropped: close it without `force`",
             task.name
-        );
+        ))
+        .into());
     }
     if let Some(pr) = found
         .seen
         .iter()
         .find(|pr| pr.state != headwork_adapters::git::PrState::Merged)
     {
-        bail!(
+        return Err(Refusal::wrong_state(format!(
             "`force` closes only a task whose pull requests are all merged; {} is {}",
             pr.url,
             pr.state.as_str()
-        );
+        ))
+        .into());
     }
     if let Some(job) = store
         .open_jobs(Some(id))?
         .iter()
         .find(|job| super::jobs::liveness(job).is_none_or(|now| now.is_alive()))
     {
-        bail!(
+        return Err(Refusal::wrong_state(format!(
             "`force` closes only a task with no live job; job {} (`{}`) still runs: stop it first",
-            job.id,
-            job.label
-        );
+            job.id, job.label
+        ))
+        .into());
     }
     store.append_event(
         env.actor,
