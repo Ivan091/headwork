@@ -121,6 +121,12 @@ schtasks /Create /SC ONLOGON /DELAY 0001:00 /RU "%USERNAME%" /TN "headwork resum
 resume has run, it exits at once without waiting for the host, so the task is safe at every logon and safe to run twice. Closed
 and cancelled tasks are never parked, so it never brings them back.
 
+The park process holds `<home>/park.lock` for its whole run. It waits up to 3 s to take it, and when it cannot it refuses ("a park is
+already running"). A machine that is `parking` with the lock free is a stalled park (its process died): `headwork park` or the
+dashboard's Park carries it on with a new deadline. A detached start (the dashboard's Park, the orchestrator's `park` tool) first writes
+`<home>/park.starting`; for 30 s after it a free lock still counts as a park starting, not a stalled one, so a second click or tool call
+is refused instead of starting a second process. The detached runs append their output to `<home>/park.log` and `<home>/resume.log`.
+
 `--logon` leaves sessions a crash interrupted to the orchestrator; by hand they are resumed too.
 
 Night resume: while night is active and the machine mode is normal (checked again before each task, so a park stops it), the tick resumes an

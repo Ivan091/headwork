@@ -489,7 +489,9 @@ impl ItemVerb {
     ];
 
     /// The verb's place in [`Self::ALL`]. The match names every variant, so a new verb does not compile until it has
-    /// one, and the test of `ALL` fails until it stands at that place. Pure.
+    /// one. The test of `ALL` checks that each entry stands at its ordinal, which catches a clash or a gap; it cannot see a
+    /// variant left out of `ALL` with the ordinal `COUNT`, so a new verb also goes into `ALL` and raises `COUNT`.
+    /// Pure.
     #[must_use]
     pub const fn ordinal(self) -> usize {
         match self {
@@ -577,7 +579,9 @@ impl WritePath {
 
 impl WritePath {
     /// The kind's place in [`Self::KINDS`]. The match names every variant, so a new kind does not compile until it has
-    /// one, and the test of `KINDS` fails until it stands at that place. Pure.
+    /// one. The test of `KINDS` checks that each entry stands at its ordinal, which catches a clash or a gap; it cannot see a
+    /// variant left out of `KINDS` with the ordinal `COUNT`, so a new kind also goes into `KINDS` and raises `COUNT`.
+    /// Pure.
     #[must_use]
     pub const fn ordinal(self) -> usize {
         match self {

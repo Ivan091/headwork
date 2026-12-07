@@ -10,7 +10,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use crate::home::Home;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
 use headwork_adapters::host::{Key, SurfaceId};
 use headwork_core::config::ParkPolicy;
 use headwork_core::exit::ExitMode;
@@ -212,7 +212,7 @@ pub fn park(store: &mut Store, env: &Env<'_>, opts: ParkOptions) -> Result<ParkR
     };
     let mode = store.machine_mode()?;
     if let Some(why) = headwork_core::vocabulary::park_refusal(mode) {
-        bail!("{why}");
+        return Err(Refusal::wrong_state(why).into());
     }
     let record = if mode == MachineMode::Normal {
         store.begin_park(opts.deadline.as_secs(), env.actor)?

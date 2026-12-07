@@ -1335,7 +1335,9 @@ const TOOLS: &[ToolDef] = &[
         description: "Park the machine before a restart: every session writes a recap, jobs stop at a checkpoint, the \
                       panes close, and last it closes you (`/exit`, so your Remote Control session is archived) \
                       unless `keep_orchestrator`; the resume opens a new orchestrator from your recap. It runs in the \
-                      background; read `board` for the machine mode. Write your own recap first, in the same turn: the \
+                      background and answers `{started, pid, log}`: read `board` for the machine mode and the `log` \
+                      file for the run's output. It is refused when the machine is parked or resuming, or while \
+                      another park runs or is starting. Write your own recap first, in the same turn: the \
                       park takes it as yours; without one it asks you for it. The park notice and the \
                       mechanical recap name each backlog item in progress with its task: put them in your recap, so \
                       the resume's `## Backlog` section reads against it.",
@@ -1701,7 +1703,10 @@ impl<'a> Server<'a> {
                 to_text(&json!({ "unread": [item.id] }))
             }
             backlog if backlog.starts_with("backlog_") => self.backlog_tool(backlog, args),
-            "park" => self.start_detached("park", args),
+            "park" => {
+                self.park_admissible()?;
+                self.start_detached("park", args)
+            }
             "resume" => self.start_detached("resume", args),
             other => bail!("unknown tool `{other}`"),
         }
@@ -2508,6 +2513,20 @@ impl<'a> Server<'a> {
                 error.as_deref().unwrap_or("no reason given")
             ),
         }
+    }
+
+    /// Refuses a park the machine's mode does not allow, or one while another runs or is starting
+    /// ([`super::park_lock::running`]), before any process starts, as the dashboard's Park does.
+    fn park_admissible(&self) -> Result<()> {
+        if let Some(why) = headwork_core::vocabulary::park_refusal(self.store.machine_mode()?) {
+            bail!("{why}");
+        }
+        if super::park_lock::running(self.env.home.root())? {
+            bail!(
+                "a park is running or starting: wait for it to finish; `board` shows the machine mode"
+            );
+        }
+        Ok(())
     }
 
     fn start_detached(&self, command: &'static str, args: &Value) -> Result<String> {

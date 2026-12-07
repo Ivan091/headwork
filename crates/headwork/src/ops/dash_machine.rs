@@ -44,7 +44,8 @@ pub struct ParkView {
     pub started_at: String,
     /// When its process stops waiting and forces what is left.
     pub deadline: String,
-    /// The machine is `parking` and no live process holds `park.lock`: the park's process died, and Park carries it on.
+    /// The machine is `parking`, no live process holds `park.lock` and no park was started in the last
+    /// [`super::park_lock::PARK_START_GRACE`]: the park's process died, and Park carries it on.
     pub stalled: bool,
     /// When everything was stopped.
     pub finished_at: Option<String>,
@@ -93,7 +94,7 @@ pub fn machine(db: &Path) -> Result<MachineView> {
     };
     let mode = store.machine_mode()?;
     let current = store.current_park()?;
-    let stalled = current.is_some() && mode == MachineMode::Parking && !park_lock::held(root)?;
+    let stalled = current.is_some() && mode == MachineMode::Parking && !park_lock::running(root)?;
     let park = current.map(|park| {
         let (summary_text, summary_truncated) = park
             .recap_path

@@ -68,6 +68,10 @@ pub struct Started {
 /// Starts the detached `headwork <command>` with `args` as its flags and logs [`EVENT_DETACHED`] (`command`, `pid`, and
 /// `via` when the caller names itself).
 ///
+/// A park writes its start marker first ([`super::park_lock::mark_starting`]), so
+/// the window before the process takes the park lock reads as a park starting, and takes it back when the process does
+/// not start.
+///
 /// # Errors
 ///
 /// Fails, naming the command, only when the process does not start. The process runs once it started, so an event that
@@ -82,9 +86,19 @@ pub fn start(
 ) -> Result<Started> {
     let mut process = detached_command(env.exe, env.home.root(), command, args);
     let log = env.home.root().join(format!("{command}.log"));
-    let pid = detach
-        .detach(&mut process, &log)
-        .with_context(|| format!("`headwork {command}` did not start"))?;
+    let parking = command == "park";
+    if parking {
+        super::park_lock::mark_starting(env.home.root())?;
+    }
+    let pid = match detach.detach(&mut process, &log) {
+        Ok(pid) => pid,
+        Err(error) => {
+            if parking {
+                super::park_lock::clear_starting(env.home.root())?;
+            }
+            return Err(error.context(format!("`headwork {command}` did not start")));
+        }
+    };
     let mut data = serde_json::json!({ "command": command, "pid": pid });
     if let Some(via) = via {
         data["via"] = Value::String(via.to_owned());

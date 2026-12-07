@@ -341,8 +341,10 @@ impl Store {
         Ok(row)
     }
 
-    /// Takes back a park whose process did not start: the row goes, the machine is `normal` again and points at
-    /// `previous`, the park it was last in, and a `park-start-failed` event records why.
+    /// Takes back a park whose process did not start: while the machine is still `parking` in park `id`, the row goes,
+    /// the machine is `normal` again and points at `previous`, the park it was last in. When the machine has moved on
+    /// (another process carried the park on), the machine and the row are left as they are. Either way a
+    /// `park-start-failed` event records why, and whether it was taken back. Returns whether it was.
     ///
     /// # Errors
     ///
@@ -353,25 +355,29 @@ impl Store {
         previous: Option<i64>,
         why: &str,
         actor: Actor,
-    ) -> Result<(), StoreError> {
+    ) -> Result<bool, StoreError> {
         let tx = self.conn.transaction()?;
-        tx.execute(
+        let moved = tx.execute(
             &format!(
-                "UPDATE machine SET mode = 'normal', park_id = ?1, updated_at = {NOW} WHERE id = 1"
+                "UPDATE machine SET mode = 'normal', park_id = ?1, updated_at = {NOW} \
+                 WHERE id = 1 AND mode = 'parking' AND park_id = ?2"
             ),
-            params![previous],
+            params![previous, id],
         )?;
-        tx.execute("DELETE FROM parks WHERE id = ?1", params![id])?;
+        let taken_back = moved == 1;
+        if taken_back {
+            tx.execute("DELETE FROM parks WHERE id = ?1", params![id])?;
+        }
         insert_event(
             &tx,
             actor,
             None,
             None,
             "park-start-failed",
-            &serde_json::json!({ "park": id, "error": why }),
+            &serde_json::json!({ "park": id, "error": why, "taken_back": taken_back }),
         )?;
         tx.commit()?;
-        Ok(())
+        Ok(taken_back)
     }
 
     /// Gives a park whose process died a new deadline `deadline_s` seconds ahead, before a new process carries it on.

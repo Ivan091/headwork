@@ -4310,3 +4310,24 @@ fn a_second_park_while_another_process_holds_the_park_lock_is_refused_and_leaves
         "the park released the lock when it returned"
     );
 }
+
+#[test]
+fn a_parked_notice_the_host_refuses_is_logged_and_the_park_still_finishes() {
+    let mut w = world();
+    w.host.fail_notify();
+    let env = env!(w);
+    let report = park(&mut w.store, &env, quick(200)).unwrap();
+    assert!(report.safe_to_restart, "{report:?}");
+    assert_eq!(w.store.machine_mode().unwrap(), MachineMode::Parked);
+    let failed = w
+        .store
+        .events(EventFilter {
+            task: None,
+            limit: 1000,
+        })
+        .unwrap()
+        .into_iter()
+        .filter(|event| event.kind == "park-notify-failed")
+        .count();
+    assert_eq!(failed, 1, "the refused notice is an event");
+}

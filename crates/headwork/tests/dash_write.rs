@@ -3347,6 +3347,97 @@ fn a_second_park_click_is_409_and_starts_nothing() {
     drop(running);
 }
 
+fn backdate_park_marker(w: &World) {
+    let path = w.home.root().join("park.starting");
+    std::fs::File::options()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_modified(std::time::SystemTime::now() - Duration::from_secs(60))
+        .unwrap();
+}
+
+#[test]
+fn a_double_click_on_park_starts_one_process_and_the_first_one_is_not_stalled() {
+    let mut w = analysis_world();
+    let detach = RecordDetach::default();
+    let first = act(&mut w, "/api/park", "{}", &detach);
+    assert_eq!(first.status, 200, "{}", first.body);
+    let second = act(&mut w, "/api/park", "{}", &detach);
+    assert_eq!(second.status, 409, "{}", second.body);
+    assert!(
+        error_of(&second).contains("running or starting"),
+        "{}",
+        second.body
+    );
+    assert_eq!(detach.started.borrow().len(), 1, "one process started");
+    assert_eq!(events_of(&w, "park-begun"), 1, "one park record");
+    assert_eq!(
+        machine_view(&w)["park"]["stalled"],
+        false,
+        "a park starting is not stalled: {}",
+        machine_view(&w)
+    );
+}
+
+#[test]
+fn a_starting_marker_older_than_the_grace_with_no_lock_is_a_stalled_park_a_click_carries_on() {
+    let mut w = analysis_world();
+    let detach = RecordDetach::default();
+    let first = act(&mut w, "/api/park", "{}", &detach);
+    assert_eq!(first.status, 200, "{}", first.body);
+    backdate_park_marker(&w);
+    assert_eq!(
+        machine_view(&w)["park"]["stalled"],
+        true,
+        "{}",
+        machine_view(&w)
+    );
+    let second = act(&mut w, "/api/park", "{}", &detach);
+    assert_eq!(second.status, 200, "{}", second.body);
+    assert_eq!(detach.started.borrow().len(), 2, "a second process started");
+    assert_eq!(events_of(&w, "park-begun"), 1, "no new park record");
+}
+
+#[test]
+fn a_park_whose_process_does_not_start_leaves_no_starting_marker() {
+    let mut w = analysis_world();
+    let detach = RecordDetach {
+        fail: true,
+        ..RecordDetach::default()
+    };
+    let park = act(&mut w, "/api/park", "{}", &detach);
+    assert_eq!(park.status, 500, "{}", park.body);
+    assert!(
+        !w.home.root().join("park.starting").exists(),
+        "the marker was taken back"
+    );
+    assert_eq!(
+        w.store.machine_mode().unwrap(),
+        headwork_core::MachineMode::Normal
+    );
+    let again = act(&mut w, "/api/park", "{}", &RecordDetach::default());
+    assert_eq!(
+        again.status, 200,
+        "a new click is not held off: {}",
+        again.body
+    );
+}
+
+#[test]
+fn a_park_click_while_parking_with_no_park_recorded_is_500_and_starts_nothing() {
+    let mut w = analysis_world();
+    let detach = RecordDetach::default();
+    w.store
+        .set_machine_mode(headwork_core::MachineMode::Parking, Actor::Orchestrator)
+        .unwrap();
+    assert!(w.store.current_park().unwrap().is_none());
+    let park = act(&mut w, "/api/park", "{}", &detach);
+    assert_eq!(park.status, 500, "{}", park.body);
+    assert!(detach.started.borrow().is_empty(), "nothing started");
+    assert_eq!(events_of(&w, "detached"), 0);
+}
+
 fn hold_park_lock(w: &World) -> headwork::ops::park_lock::ParkLock {
     headwork::ops::park_lock::acquire(w.home.root(), Duration::ZERO)
         .unwrap()
@@ -3401,6 +3492,7 @@ fn a_stalled_park_starts_again_without_a_new_record_and_a_running_one_is_409() {
     assert_eq!(detach.started.borrow().len(), 1, "nothing more started");
     assert_eq!(events_of(&w, "detached"), 1, "nothing more detached");
     drop(running);
+    backdate_park_marker(&w);
     let fourth = act(&mut w, "/api/park", "{}", &detach);
     assert_eq!(fourth.status, 200, "{}", fourth.body);
     assert_eq!(
@@ -3620,6 +3712,15 @@ fn a_task_cancel_answers_the_close_and_the_parts_and_runs_the_queue() {
     let mut w = analysis_world();
     let lead = spawn_lead(&mut w, "sand");
     let part = spawn_part(&mut w, "sand-review", &lead);
+    let waiting = spawn_lead(&mut w, "wait");
+    let changed = rusqlite::Connection::open(w.home.store_path())
+        .unwrap()
+        .execute(
+            "UPDATE tasks SET state = 'queued' WHERE id = ?1",
+            [waiting.id.0],
+        )
+        .unwrap();
+    assert_eq!(changed, 1, "the second task waits in the queue");
     let answer = act(
         &mut w,
         &format!("/api/tasks/{}/cancel", lead.id.0),
@@ -3642,6 +3743,11 @@ fn a_task_cancel_answers_the_close_and_the_parts_and_runs_the_queue() {
         answer.body
     );
     assert_eq!(drop_reasons(&w, lead.id), 1);
+    assert_ne!(
+        task_state(&w, waiting.id),
+        headwork_core::TaskState::Queued,
+        "the queue pump started the task that waited behind the cancelled one"
+    );
 }
 
 fn world_without_main_checkout() -> World {

@@ -29,6 +29,14 @@ switch) are dashboard routes now (`docs/dashboard.md`, section 8c). Choices the 
   warning beside the 200, never a reason to undo a park whose process runs. This is stricter than the op, which carries
   on any `parking` park whose lock it gets; the mode rules both share (`park_refusal`, `resume_refusal` in `core`) are
   one table.
+- **A start grace for a detached park.** Between `begin_park` and the new process taking `park.lock` the lock is free, so a
+  second click or tool call would see a stalled park and start a second process. The starter (`detached::start`, for the
+  dashboard and the orchestrator's `park` tool) writes `<home>/park.starting` first, and for 30 s (`PARK_START_GRACE`) a free
+  lock still counts as a park starting (dashboard 409 "a park is running or starting"); the marker is removed when the process
+  fails to start. A marker with a grace, not the dashboard holding the lock, since a lock cannot pass to another process. The
+  `park` tool refuses before it starts anything when the machine is `parked` or `resuming`, or a park runs or is starting
+  (`park_admissible`), and answers `{started, pid, log, read, warning?}`. `abort_park` takes a failed start back only while the
+  machine is still `parking` in that park; else it leaves it and logs `park-start-failed` with `taken_back: false`.
 - **Park and resume need no orchestrator.** Both already skipped it when none lives (`begin_orchestrator` finds no live or
   unmanaged session; `orchestrator_to_resume` answers none). What was missing was hearing about it: a finished park now
   notifies (`park::parked_notice`: sessions parked, safe to restart or not), resume already notified with its summary

@@ -8,8 +8,10 @@
 //! ([`super::close::close`], [`super::close::close_forced`]) or dropped with its parts and closed; `clean` and `reap` run
 //! as a dry run or for real, the dry run being what the page lists in its confirm; `park` and `resume` start the same
 //! detached `headwork park` or `headwork resume` the orchestrator's tools start, so the write lock is never held for the
-//! minutes a park waits; and the night switch is set. Every refusal of an op is a typed
-//! [`super::refusal::Refusal`], answered 409.
+//! minutes a park waits. Park first begins the park in the store from `normal` (a compare-and-set, taken back when the
+//! process does not start), so a second click is refused at once; from `parking` it carries on a stalled park only when
+//! no park runs or is starting ([`super::park_lock::running`]), with a new deadline. The night switch is set. Every
+//! refusal of an op is a typed [`super::refusal::Refusal`], answered 409.
 
 use anyhow::{Context, Result};
 use headwork_adapters::git::GitHost;
@@ -102,7 +104,9 @@ impl ActionPath {
 
 impl ActionPath {
     /// The action's place in [`Self::ALL`]. The match names every variant, so a new action does not compile until it has
-    /// one, and the test of `ALL` fails until it stands at that place. Pure.
+    /// one. The test of `ALL` checks that each entry stands at its ordinal, which catches a clash or a gap; it cannot see a
+    /// variant left out of `ALL` with the ordinal `COUNT`, so a new action also goes into `ALL` and raises `COUNT`.
+    /// Pure.
     #[must_use]
     pub const fn ordinal(self) -> usize {
         match self {
@@ -537,8 +541,10 @@ fn park(
             }
         };
     }
-    if park_lock::held(env.home.root())? {
-        return Err(Refusal::wrong_state("a park is running: wait for it to finish").into());
+    if park_lock::running(env.home.root())? {
+        return Err(
+            Refusal::wrong_state("a park is running or starting: wait for it to finish").into(),
+        );
     }
     let record = store
         .current_park()?

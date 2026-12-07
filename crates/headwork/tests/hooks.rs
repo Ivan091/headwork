@@ -8969,3 +8969,40 @@ fn a_path_output_stored_by_the_task_meets_the_review_file_rule_without_send_user
         "the stored file counts"
     );
 }
+
+fn detached_events(w: &World) -> usize {
+    w.store
+        .events(EventFilter {
+            task: None,
+            limit: 10_000,
+        })
+        .unwrap()
+        .into_iter()
+        .filter(|event| event.kind == "detached")
+        .count()
+}
+
+#[test]
+fn the_park_tool_refuses_while_parked_or_while_a_park_runs_or_starts_and_starts_nothing() {
+    let mut w = world("", false);
+    w.store
+        .set_machine_mode(headwork_core::MachineMode::Parked, Actor::Orchestrator)
+        .unwrap();
+    let (is_error, text) = w.tool(orchestrator_identity(), "park", &json!({}));
+    assert!(is_error, "{text}");
+    assert!(text.contains("parked"), "{text}");
+    w.store
+        .set_machine_mode(headwork_core::MachineMode::Normal, Actor::Orchestrator)
+        .unwrap();
+    headwork::ops::park_lock::mark_starting(w.home.root()).unwrap();
+    let (is_error, text) = w.tool(orchestrator_identity(), "park", &json!({}));
+    assert!(is_error && text.contains("running or starting"), "{text}");
+    std::fs::remove_file(w.home.root().join("park.starting")).unwrap();
+    let lock = headwork::ops::park_lock::acquire(w.home.root(), std::time::Duration::ZERO)
+        .unwrap()
+        .unwrap();
+    let (is_error, text) = w.tool(orchestrator_identity(), "park", &json!({}));
+    assert!(is_error && text.contains("running or starting"), "{text}");
+    drop(lock);
+    assert_eq!(detached_events(&w), 0, "nothing was started");
+}
