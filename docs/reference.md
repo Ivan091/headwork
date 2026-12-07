@@ -234,9 +234,19 @@ Reverse findings decided without you: a kept finding is dropped, an accepted dis
 
 ### `headwork recap`
 
-Show a task's newest recap
+Show a task's newest recap; with `--write`, store your own session's recap (the CLI fallback of the `recap` tool)
 
-- `<name>`: A task, as `<project>-<slug>` or `<project>/<slug>`
+- `<name>`: A task, as `<project>-<slug>` or `<project>/<slug>`; not with `--write`, which writes the caller's own
+- `--write`: The recap text, or `-` to read it from standard input
+
+### `headwork report`
+
+Report progress for your own task (the CLI fallback of the `report` tool, for a session whose MCP server is unreachable)
+
+- `--status`: One of `progress`, `review`, `blocked` or `done`, as the `report` tool takes
+- `--summary`: What happened
+- `--link`: A link to show with the report; repeat for more
+- `--pr`: The pull request URL; required for status `review`
 
 ### `headwork install`
 
