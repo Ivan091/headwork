@@ -744,7 +744,9 @@ fn a_split_goes_beside_the_first_pane_of_the_layout_in_its_working_folder() {
         .unwrap();
     assert_eq!(pane.as_str(), "hw:7", "new pane");
     assert!(
-        recorder.calls().last().unwrap().starts_with("[pane 1] -s hw run --close-on-exit --no-focus --cwd C:\\Code --name shell --direction right"),
+        recorder.calls().last().unwrap().starts_with(
+            "[pane 1] -s hw run --close-on-exit --no-focus --cwd C:\\Code --name shell --direction right"
+        ),
         "{:?}",
         recorder.calls()
     );
