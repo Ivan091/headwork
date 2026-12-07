@@ -1451,6 +1451,29 @@ fn a_dependant_stays_gated_through_a_reopen_of_its_cancelled_dependency() {
 }
 
 #[test]
+fn a_depends_note_moves_to_the_first_open_dependency_when_one_finishes() {
+    let (mut store, _) = store();
+    let (a, b, c) = (
+        add(&mut store, "a"),
+        add(&mut store, "b"),
+        add(&mut store, "c"),
+    );
+    depend(&mut store, c, a).unwrap();
+    depend(&mut store, c, b).unwrap();
+    assert_eq!(
+        status_of(&store, c),
+        blocked_for(BlockReason::Depends, &format!("#{a}"), ReturnTo::Backlog)
+    );
+    by_user(&mut store, a, Target::Done, None).unwrap();
+    assert_eq!(
+        status_of(&store, c),
+        blocked_for(BlockReason::Depends, &format!("#{b}"), ReturnTo::Backlog)
+    );
+    by_user(&mut store, b, Target::Done, None).unwrap();
+    assert_eq!(status_of(&store, c), BacklogStatus::Backlog);
+}
+
+#[test]
 fn removing_the_cancelled_edge_with_an_open_one_left_swaps_back_to_depends() {
     let (mut store, _) = store();
     let (x, y, z) = (

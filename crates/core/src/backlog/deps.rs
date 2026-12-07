@@ -229,7 +229,9 @@ impl WaitingDependencies {
 pub fn dependency_block(status: &BacklogStatus, waiting: &WaitingDependencies) -> Option<Target> {
     let held = match status {
         BacklogStatus::Backlog => None,
-        BacklogStatus::Blocked(block) if block.reason.is_dependency() => Some(block.reason),
+        BacklogStatus::Blocked(block) if block.reason.is_dependency() => {
+            Some((block.reason, block.note.as_deref()))
+        }
         BacklogStatus::Blocked(_)
         | BacklogStatus::InProgress
         | BacklogStatus::Done
@@ -252,10 +254,12 @@ pub fn dependency_block(status: &BacklogStatus, waiting: &WaitingDependencies) -
                 .map(|dep| (BlockReason::Depends, format!("#{dep}")))
         });
     match (wanted, held) {
-        (Some((reason, note)), current) if current != Some(reason) => Some(Target::Blocked {
-            reason,
-            note: Some(note),
-        }),
+        (Some((reason, note)), current) if current != Some((reason, Some(note.as_str()))) => {
+            Some(Target::Blocked {
+                reason,
+                note: Some(note),
+            })
+        }
         (None, Some(_)) => Some(Target::Unblock),
         _ => None,
     }
@@ -357,7 +361,16 @@ mod tests {
     fn blocked(reason: BlockReason) -> BacklogStatus {
         BacklogStatus::Blocked(Block {
             reason,
-            note: None,
+            note: match reason {
+                BlockReason::Depends => Some("#1".to_owned()),
+                BlockReason::DepCancelled => Some("#1 cancelled".to_owned()),
+                BlockReason::DepPaused => Some("#2 paused".to_owned()),
+                BlockReason::TaskLost
+                | BlockReason::Partial
+                | BlockReason::Decision
+                | BlockReason::Event
+                | BlockReason::Paused => None,
+            },
             before: ReturnTo::Backlog,
         })
     }
@@ -401,6 +414,11 @@ mod tests {
             (&depends, vec![], Some(Target::Unblock)),
             (&depends, vec![(1, S::Done)], Some(Target::Unblock)),
             (&depends, vec![(1, S::Backlog)], None),
+            (
+                &depends,
+                vec![(1, S::Done), (2, S::Backlog)],
+                Some(block_to(BlockReason::Depends, "#2")),
+            ),
             (
                 &depends,
                 vec![(1, S::Cancelled)],

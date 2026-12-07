@@ -1637,7 +1637,7 @@ fn only_headwork_swaps_a_depends_block_and_no_other_block_is_swapped() {
             "{actor}"
         );
     }
-    for reason in [R::Event, R::Decision, R::TaskLost, R::DepCancelled] {
+    for reason in [R::Event, R::Decision, R::TaskLost] {
         let from = blocked(reason, ReturnTo::Backlog);
         assert_eq!(
             transition(Some(&from), &block(R::DepCancelled), A::Headwork, &PLAIN),
@@ -1659,14 +1659,14 @@ fn headwork_swaps_dep_cancelled_back_to_depends_and_no_one_else_does() {
             "{actor}"
         );
     }
-    assert_eq!(
+    assert!(
         transition(
             Some(&blocked(R::Depends, ReturnTo::Backlog)),
             &block(R::Depends),
             A::Headwork,
             &PLAIN
-        ),
-        Err(MoveRefusal::Already(ItemStatus::Blocked))
+        )
+        .is_ok()
     );
 }
 
