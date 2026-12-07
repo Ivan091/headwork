@@ -638,7 +638,8 @@ pub fn store_plan(
 
 /// The file a body-only `report` of an exploration on `item` is exported to.
 ///
-/// The `Writes:` file of its brief when it has one, else
+/// The `Writes:` file of its brief when it has one (not for an analyzer, whose file is its plan, nor when the item holds
+/// a non-report output at that path), else
 /// `<first [hooks] brief_writable root>/reports/<item id>-<slug of the title>.md` (so reports with other titles do not
 /// replace each other, and one with the same title is a new version); `<home>/reports/...` when no root is set (never
 /// committed); `None` for a task that is not an exploration.
@@ -647,6 +648,7 @@ pub fn store_plan(
 ///
 /// Fails when the store does.
 pub fn explorer_report_path(
+    store: &Store,
     env: &Env<'_>,
     task: &Task,
     item: i64,
@@ -655,7 +657,18 @@ pub fn explorer_report_path(
     if !super::explore::is_explorer(task) {
         return Ok(None);
     }
-    if let Some(path) = report_path(env, task).and_then(|path| normal_path(env.home, &path)) {
+    let analyzer = store.is_analyzer(item, task.id)?;
+    let held = store.item_outputs(item)?.current;
+    let writes = report_path(env, task)
+        .and_then(|path| normal_path(env.home, &path))
+        .filter(|path| {
+            !analyzer
+                && !held.iter().any(|output| {
+                    output.kind != OutputKind::Report.as_str()
+                        && output.path.as_deref() == Some(path.as_str())
+                })
+        });
+    if let Some(path) = writes {
         return Ok(Some(path));
     }
     let root = env.config.hooks.brief_writable.first().map_or_else(

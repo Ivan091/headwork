@@ -2574,7 +2574,7 @@ impl<'a> Server<'a> {
         let default_path = match (kind, optional("path"), optional("body")) {
             (OutputKind::Report, None, Some(_)) if role != Role::Orchestrator => {
                 let task = self.own_task(session)?;
-                super::outputs::explorer_report_path(&self.env, &task, item, &title)?
+                super::outputs::explorer_report_path(self.store, &self.env, &task, item, &title)?
             }
             _ => None,
         };
