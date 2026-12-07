@@ -4,7 +4,7 @@
 //! `headwork launch --fresh`: a new Claude session under the same name that starts from the task's brief and its
 //! recap, never the old conversation, so the context stays small. The orchestrator comes back the same way. What a
 //! session knew therefore travels in its recap (`park`, `recap`). Jobs that asked to be restarted run again, and a
-//! summary for the orchestrator is written to `recaps/<park-id>.md`.
+//! summary for the orchestrator is written to `recaps/park-<id>.md`.
 //!
 //! Every session, the orchestrator too, comes back in the permission mode it was last in: the last `permissionMode`
 //! its transcript records (the user may have switched it with shift+tab), else the one its hooks last reported, else

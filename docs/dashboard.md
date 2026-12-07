@@ -20,7 +20,7 @@ user's answers are in section 11 and are worked into the sections above.
 ## 2. Shape: `headwork dash`, a page served by the binary
 
 `headwork dash [--port 8740] [--open]` serves one page on `127.0.0.1` only. Every `GET` reads `state.db` through a second
-connection with `query_only`; the only writes are the backlog's `POST` routes of section 8a, each behind the dashboard's token. No Node, no build step, no extra service; the page
+connection with `query_only`; the only writes are the `POST` routes of sections 8a and 8c, each behind the dashboard's token. No Node, no build step, no extra service; the page
 ships inside the binary.
 
 Open by default: starting the orchestrator (`headwork orchestrator`, `resume`) runs `ops::dash::ensure`. With `enabled`
@@ -128,7 +128,7 @@ short labels the caller gave the `Agent` call, never prompts or output. A nested
 
 ## 6. Endpoints
 
-All `GET`, JSON (except the page, its scripts, an output's file and an output's text), read only (the writes are in section 8a):
+All `GET`, JSON (except the page, its scripts, an output's file and an output's text), read only (the writes are in sections 8a and 8c):
 
 | Path | Returns |
 |---|---|
@@ -140,6 +140,7 @@ All `GET`, JSON (except the page, its scripts, an output's file and an output's 
 | `/api/stream` | server-sent events: the same changes as `/api/events`, pushed as they land |
 | `/api/night/candidates` | the items that can run tonight with the chain warnings (`docs/backlog.md`, section 21) |
 | `/api/gates` | the cpu and gpu slots, holders and waiters, read from the slot folders |
+| `/api/machine` | the Machine panel (section 8c): `mode` (`normal`, `parking`, `parked`, `resuming`); `night`, the night status of `headwork night` (null with `night_error` when the config did not load); `park`, the newest park (`id`, `started_at`, `finished_at`, `resumed_at`, `summary`: its resume summary file, `summary_text`: that file's text, cut at 256 KiB with `summary_truncated`, read only when the store's path names a `.md` file directly in the home's `recaps` folder); `asks`, the asks the tick raised that wait on an answer, oldest first, each `{id, task, task_id, topic, question, options}` (`ops/dash_machine.rs`); no parameters, `GET` only |
 | `/api/backlog?status=&project=&owner=` | the backlog items (status `open` by default: backlog, in progress and blocked; or one status, or `all`; the old `state` with `dropped` for cancelled is read for one release), each with `status`, `blocked_reason`, `blocked_note` and `status_before_block`, `waiting`: the ids of the open items that wait on the user by the "Needs you" digest's own rule (`core::digest::waiting_items`), and `today`; `analyzed`: the ids of the `backlog` items with an analysis logged (`Store::analysis_logged`), and `startable`: the ids of the `backlog` items a start accepts (`Store::item_analyzed`: analyzed, an epic's child or the user's own); and `epics`: every epic's `id`, `name`, `color` and `done`, ranked among all epics as `/api/kanban` ranks them (the Backlog tab colours epic rows by it); the Backlog tab polls it every 30 s while open |
 | `/api/items/<id>/outputs/<output id>/file` | the file a `preview` or `render` output of that item points at, with its media type (`image/png`, `image/jpeg`, `image/gif`, `image/webp`, `video/mp4`, `video/webm`, `video/quicktime`); only an output the store records for that item and only of those two kinds, never a path from the request; 404 for no such output, `{"error":"missing","missing":true}` with 404 when the file is gone, 415 for an extension that is not an image or video, 413 above 256 MiB; `GET` only |
 | `/api/items/<id>/outputs/<output id>/view` | the text of an output of that item (every kind but `preview` and `render`), read only, as `text/plain; charset=utf-8`: its stored body; only when the body is blank and the kind carries text read from a file (not `link`), the file its stored path names. A file is read, for the fallback or to compare it, only when the path is absolute, has no `..` and no UNC or device prefix, ends in `.md` or `.txt` and lies lexically inside a `[hooks] brief_writable` root (`outputs::within_roots`, the exports' own rule) before anything touches the disk, then is a regular file and no symlink, canonicalizes (links and junctions resolved) strictly inside a canonicalized root, and is at most 512 KiB of UTF-8. `X-Headwork-Source` is `store` or `disk`; `X-Headwork-Disk` says how the named file compares with this output's text by SHA-256 (CRLF read as LF): `none` (no path), `same`, `changed` (edited since, or rewritten by a newer output), `missing`, `unreadable` (locked, denied or another I/O error), `unknown` (the config did not load), `not-served` (a file the checks refuse). Never a path from the request; 404 for no such text output on that item (another item's, a preview or render) or one with no text to show, `{"error":"missing","missing":true}` with 404 when the file is not found, 403 for a file a check refuses, 413 above 512 KiB, 415 for a file that is not UTF-8, 500 for an unreadable file (with the I/O error) or a config that did not load; `GET` only (`ops/output_view.rs`) |
@@ -407,7 +408,8 @@ eight levels are shown as plain text.
 - Binds `127.0.0.1` only; a `--bind` other than loopback is refused. The phone reaches it through `tailscale serve`,
   which forwards to that loopback port (section 8b); nothing else listens off loopback.
 - Reads go through a `query_only` connection; the only writes are the backlog routes of section 8a, which never touch a
-  task except through the backlog's own ops.
+  task except through the backlog's own ops, and the task and machine actions of section 8c, each through the op the CLI
+  runs.
 - No message bodies, prompts or transcripts are ever served, only what the store already holds (reports, recaps,
   ask questions, finding summaries) plus the new message summaries.
 - A preview or render is served only by output id: the path comes from the store row of that item, a kind that points at a
@@ -552,6 +554,44 @@ cannot fill the store, and neither does a 503; an admitted write that fails befo
 terminal host or the headwork program cannot be found or opened, answers 500 without an event, since the store it would log to may be what failed. The
 server sends a write's response before it releases the lock (`dash_write::HeldAnswer`), and an update's restart takes the lock before it exits. No route reaches a task other than through those ops: a start or retry spawns the item's
 task, an analyze its analyzer, and a cancel drops the item's own live task first, as `backlog cancel` does.
+
+## 8c. Task and machine actions
+
+What only the orchestrator could do (epic #223, child C4; `docs/decisions/2026-12-07-dashboard-task-actions.md`) are
+routes too, `POST`, JSON in and out (`ops/dash_actions.rs`), with section 8a's admission, write lock, body limits, status
+mapping and `dash-write` event; the event's `action` names a dry run and a force apart (`clean-dry-run`, `reap-dry-run`,
+`force-close`) and carries `task` for a close or a drop. Each runs the op of the CLI as the user and, for a task action, the
+queue pump after it (a pane the pump could not open, or the pump failing, is a `warning`). All but `night` act outside the
+store and are refused over a sandbox home.
+
+| Route | Body | Runs |
+|---|---|---|
+| `/api/asks/<id>/answer` | `{choice}` | `ops::answer::answer` (`headwork answer`): `choice` is an option's number from 1 or its whole text; the answer is recorded as the user's and carried out at once (a closing task's worktree kept or deleted, the close finished). 409 for an unknown ask, one asked in a session's own dialog, one that no longer waits, or a choice that names none of its options |
+| `/api/tasks/<id>/close` | `{force?}` | `ops::close::close` (`headwork close`), a lead's parts first; with `force`, `close_forced` (`headwork close --force`): only a task stuck in `closing` whose pull requests are all merged, or a dropped one with none, with no live job (409 otherwise, with the reason). Then the dependencies are refreshed |
+| `/api/tasks/<id>/drop` | `{reason?}` | drops the task and its parts (`Store::drop_task`), records the reason as a `drop-reason` event (`dropped from the dashboard` when none), and closes it; answers `{close, parts, dropped}`. 409 for a task that is over. `/api/tasks/<id>/cancel` (section 8a) stays the board's Cancel task |
+| `/api/clean` | `{dry_run, gc?}` | `ops::clean::clean` (`headwork clean [--dry-run] [--gc]`), answering its report; `dry_run` is required, so `{}` is 400. A failed removal or `git gc` is 500 with the report |
+| `/api/reap` | `{dry_run}` | `ops::reap::reap` (`headwork reap [--dry-run]`), answering its report (`ended`, `spared`, `shells_judged`); `dry_run` is required. A kill that failed is 500 with the report |
+| `/api/park` | `{deadline_s?}` | starts the detached `headwork park [--deadline N] --home <home>` the orchestrator's `park` tool starts (`mcp::detached_command`) and logs `detached`; `deadline_s` is 30 to 3,600. Answers `{started: "park", pid}`; 409 unless the machine is `normal` |
+| `/api/resume` | `{}` | starts the detached `headwork resume --home <home>` and logs `detached`; answers `{started: "resume", pid}`; 409 while a park runs |
+| `/api/night` | `{mode}` | `ops::night::set` (`headwork night on\|off`): holds night on or off until `[night] until_hour`; answers the night status |
+
+The page's Machine panel reads `GET /api/machine` (section 6) and offers these: the mode, the night switch, Park and
+Resume, the newest park with its resume summary rendered through `dash/markdown.js`, the tick's waiting asks with one
+button per option, and Clean and Reap. The destructive ones confirm in the page and list what changes: Clean and Reap post
+the dry run first, show what it would remove or end, and post `dry_run: false` only on the user's OK (nothing is posted
+when the dry run lists nothing); an answer whose option deletes a worktree names the task and its uncommitted changes;
+Drop lists the parts it takes along; Force close says a worktree the remove command refuses is kept on disk. A task's card
+and ticket carry Close (and Force close while it is `closing`) beside Cancel task.
+
+**Park and resume with no orchestrator.** Both skip the orchestrator when none lives: the park asks no one for its recap
+and closes no pane of it, the resume opens none. The user hears of them from headwork itself: a finished park sends a host
+notification (sessions parked, safe to restart or not; `park::parked_notice`), the resume sends one naming its summary
+file `recaps/park-<id>.md`, and the Machine panel shows the mode and that summary.
+
+**The tick reaps.** Stage `reap` (after `closing`) runs `headwork reap` for what its rules prove safe, the processes of
+ended sessions' trees and orphaned idle `tail` and `bash`, whatever `[hooks] enforce` says; it is left out over a sandbox
+home and while the machine is not `normal`. Each end is a `reaped` event, and a tick that ended or failed to end any logs
+`tick-reaped` (`{ended, failed}`). What the rules spare stays for the Reap button, whose dry run lists it with the reason.
 
 ## 8b. From the phone, over Tailscale
 

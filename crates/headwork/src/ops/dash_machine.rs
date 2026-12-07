@@ -42,7 +42,7 @@ pub struct ParkView {
     pub finished_at: Option<String>,
     /// When the resume finished.
     pub resumed_at: Option<String>,
-    /// The resume's summary file (`recaps/<park id>.md` under the home folder).
+    /// The resume's summary file (`recaps/park-<id>.md` under the home folder).
     pub summary: Option<String>,
     /// Its text, cut at [`SUMMARY_MAX`], when it is a Markdown file in the home's `recaps` folder and could be read.
     pub summary_text: Option<String>,

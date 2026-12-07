@@ -103,7 +103,10 @@ offers no command to archive one, so an ended session that did not (an ignored `
 code) stays listed there. `headwork leftovers [--all] [--json]` lists them within `leftover_days` (7; 0 is all time),
 `headwork leftovers clear` records the user's `rc-archived` event after they archived them by hand, `doctor` check
 `rc-leftovers` warns with the count, and `board` (and the MCP board's `rc_leftovers`) shows the count.
-`headwork reap` (`ops/reap.rs`, pure decisions in `core/src/reap.rs`) ends what ended sessions left running (the
+The tick runs the same reap as stage `reap` whatever `[hooks] enforce` says (left out over a sandbox home and while the
+machine is not `normal`, through the `Reaper` seam of `TickEnv`), and the dashboard runs it, with a dry run first, from
+its Machine panel (`docs/dashboard.md`, section 8c), as it does `clean`, `park`, `resume`, the night switch, `answer`,
+`close` and a drop. `headwork reap` (`ops/reap.rs`, pure decisions in `core/src/reap.rs`) ends what ended sessions left running (the
 processes their launcher and `claude` started, rebuilt from parent links and start times; on unix also those `launchd`
 adopted that run in the task's worktrees, which `close` ends at once) and, on Windows only, orphaned `tail` and
 `bash` idle for over 10 minutes (on unix every `launchd` job looks orphaned), never `claude`, `me-studio`, `headwork`
