@@ -15,6 +15,7 @@ use crate::{TaskState, UnknownWord};
 mod analysis;
 mod deps;
 mod epic;
+mod hold;
 mod integration;
 mod named;
 mod outputs;
@@ -43,6 +44,7 @@ pub use epic::{
     is_github_origin, item_brief, item_slug, plan_file_name, replan_brief, replan_stuck_note,
     runner_brief, short_slug, waits_reason,
 };
+pub use hold::{HoldFacts, HoldKind, StartHold, TaskHolds, start_hold};
 pub use integration::{
     BranchProgress, GateRun, INTEGRATION_REVIEW_REASON, IntegrationFacts, MergeChecks, MergeFacts,
     becomes_integration, branch_section, epic_branch_name, gate_passed, integration_brief,
