@@ -333,6 +333,53 @@ impl Store {
         Ok(row)
     }
 
+    /// Takes back a park whose process did not start: the row goes, the machine is `normal` again and points at
+    /// `previous`, the park it was last in, and a `park-start-failed` event records why.
+    ///
+    /// # Errors
+    ///
+    /// Returns the SQLite error.
+    pub fn abort_park(
+        &mut self,
+        id: i64,
+        previous: Option<i64>,
+        why: &str,
+        actor: Actor,
+    ) -> Result<(), StoreError> {
+        let tx = self.conn.transaction()?;
+        tx.execute(
+            &format!(
+                "UPDATE machine SET mode = 'normal', park_id = ?1, updated_at = {NOW} WHERE id = 1"
+            ),
+            params![previous],
+        )?;
+        tx.execute("DELETE FROM parks WHERE id = ?1", params![id])?;
+        insert_event(
+            &tx,
+            actor,
+            None,
+            None,
+            "park-start-failed",
+            &serde_json::json!({ "park": id, "error": why }),
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Gives a park whose process died a new deadline `deadline_s` seconds ahead, before a new process carries it on.
+    ///
+    /// # Errors
+    ///
+    /// Returns the SQLite error.
+    pub fn extend_park(&mut self, id: i64, deadline_s: u64) -> Result<(), StoreError> {
+        let seconds = i64::try_from(deadline_s).map_err(|_| StoreError::OutOfRange(i64::MAX))?;
+        self.conn.execute(
+            "UPDATE parks SET deadline = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '+' || ?2 || ' seconds') WHERE id = ?1",
+            params![id, seconds],
+        )?;
+        Ok(())
+    }
+
     /// A park by id.
     ///
     /// # Errors

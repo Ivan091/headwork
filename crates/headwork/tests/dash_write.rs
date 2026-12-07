@@ -16,11 +16,11 @@ use headwork::home::Home;
 use headwork::ops::Env;
 use headwork::ops::backlog::{self, AddRequest};
 use headwork::ops::dash::{self, DashOptions};
-use headwork::ops::dash_actions::Detach;
 use headwork::ops::dash_write::{
     self, EVENT_DASH_WRITE, ItemVerb, Token, WriteAction, WriteAnswer, WriteHeaders, WritePath,
     Writes,
 };
+use headwork::ops::detached::Detach;
 use headwork_adapters::host::fake::FakeHost;
 use headwork_core::backlog::{
     BacklogActor, BacklogStatus, BlockReason, ItemKind, ItemStatus, MoveVia, OutputKind, Target,
@@ -32,7 +32,7 @@ use headwork_store::{
 };
 
 struct World {
-    _dir: tempfile::TempDir,
+    dir: tempfile::TempDir,
     home: Home,
     config: Config,
     store: Store,
@@ -84,7 +84,7 @@ fn analysis_world() -> World {
     let mut store = home.open_store().unwrap();
     store.sync_projects(&config).unwrap();
     World {
-        _dir: dir,
+        dir,
         home,
         config,
         store,
@@ -134,19 +134,34 @@ fn add_shaped(w: &mut World, text: &str, shape: ItemShape) -> i64 {
         .id
 }
 
-/// Records the detached commands a park or resume would start, and starts nothing.
+/// Records the detached commands a park or resume would start, and starts nothing. With `db` it also records the
+/// machine mode the store was in when each command started; with `fail` it refuses to start.
 #[derive(Debug, Default)]
 struct RecordDetach {
     started: std::cell::RefCell<Vec<Vec<String>>>,
+    logs: std::cell::RefCell<Vec<PathBuf>>,
+    modes: std::cell::RefCell<Vec<String>>,
+    db: Option<PathBuf>,
+    fail: bool,
 }
 
 impl Detach for RecordDetach {
-    fn detach(&self, command: &mut Command) -> anyhow::Result<u32> {
+    fn detach(&self, command: &mut Command, log: &Path) -> anyhow::Result<u32> {
+        if self.fail {
+            anyhow::bail!("no such program");
+        }
         let argv = command
             .get_args()
             .map(|arg| arg.to_string_lossy().into_owned())
             .collect();
         self.started.borrow_mut().push(argv);
+        self.logs.borrow_mut().push(log.to_path_buf());
+        if let Some(db) = &self.db {
+            let store = Store::open_read_only(db)?;
+            self.modes
+                .borrow_mut()
+                .push(store.machine_mode()?.to_string());
+        }
         Ok(4242)
     }
 }
@@ -2281,6 +2296,13 @@ fn the_guards_write_routes_are_the_servers() {
         assert!(WritePath::of(&path).is_some(), "{path}");
         assert!(is_write_path(&path), "{path}");
     }
+    for path in dash_write::route_samples() {
+        assert!(WritePath::of(&path).is_some(), "{path}");
+        assert!(
+            is_write_path(&path),
+            "the guard does not know the server's {path}"
+        );
+    }
     for path in [
         "/api/items/",
         "/api/items/4",
@@ -3228,20 +3250,30 @@ fn clean_and_reap_dry_runs_answer_200_change_nothing_and_log_their_own_names() {
 #[test]
 fn park_and_resume_start_the_detached_commands_and_log_detached() {
     let mut w = analysis_world();
-    let detach = RecordDetach::default();
+    let detach = RecordDetach {
+        db: Some(w.home.store_path()),
+        ..RecordDetach::default()
+    };
     let park = post(&mut w, "/api/park", r#"{"deadline_s":120}"#, &detach);
     assert_eq!(park.status, 200, "{}", park.body);
+    assert_eq!(park.body["started"], "park", "{}", park.body);
+    assert_eq!(park.body["pid"], 4242, "{}", park.body);
+    assert!(
+        park.body["log"].as_str().unwrap().ends_with("park.log"),
+        "{}",
+        park.body
+    );
     assert_eq!(
-        park.body,
-        serde_json::json!({ "started": "park", "pid": 4242 })
+        *detach.modes.borrow(),
+        ["parking"],
+        "the machine was parking before the process started"
     );
     assert_eq!(last_dash_event(&w)["action"], "park");
+    let record = w.store.current_park().unwrap().expect("a park record");
+    w.store.finish_park(record.id, Actor::Orchestrator).unwrap();
     let resume = post(&mut w, "/api/resume", "{}", &detach);
     assert_eq!(resume.status, 200, "{}", resume.body);
-    assert_eq!(
-        resume.body,
-        serde_json::json!({ "started": "resume", "pid": 4242 })
-    );
+    assert_eq!(resume.body["started"], "resume", "{}", resume.body);
     assert_eq!(last_dash_event(&w)["action"], "resume");
     let started = detach.started.borrow().clone();
     assert_eq!(started.len(), 2, "{started:?}");
@@ -3268,6 +3300,74 @@ fn park_and_resume_start_the_detached_commands_and_log_detached() {
     assert_eq!(detached[0].data["command"], "park");
     assert_eq!(detached[0].data["via"], "dashboard");
     assert_eq!(detached[1].data["command"], "resume");
+}
+
+fn events_of(w: &World, kind: &str) -> usize {
+    w.store
+        .events(EventFilter {
+            task: None,
+            limit: 10_000,
+        })
+        .unwrap()
+        .into_iter()
+        .filter(|event| event.kind == kind)
+        .count()
+}
+
+#[test]
+fn a_second_park_click_is_409_and_starts_nothing() {
+    let mut w = analysis_world();
+    let detach = RecordDetach::default();
+    let first = post(&mut w, "/api/park", "{}", &detach);
+    assert_eq!(first.status, 200, "{}", first.body);
+    let second = post(&mut w, "/api/park", "{}", &detach);
+    assert_eq!(second.status, 409, "{}", second.body);
+    assert_eq!(detach.started.borrow().len(), 1, "nothing more started");
+    assert_eq!(events_of(&w, "park-begun"), 1, "one park record");
+}
+
+#[test]
+fn a_stalled_park_starts_again_without_a_new_record_and_is_then_running_again() {
+    let mut w = analysis_world();
+    let detach = RecordDetach::default();
+    let record = w.store.begin_park(0, Actor::Orchestrator).unwrap();
+    assert_eq!(
+        machine_view(&w)["park"]["stalled"],
+        true,
+        "{}",
+        machine_view(&w)
+    );
+    let again = post(&mut w, "/api/park", r#"{"deadline_s":60}"#, &detach);
+    assert_eq!(again.status, 200, "{}", again.body);
+    assert_eq!(detach.started.borrow().len(), 1, "one process started");
+    assert_eq!(events_of(&w, "park-begun"), 1, "no new park record");
+    assert_eq!(w.store.current_park().unwrap().unwrap().id, record.id);
+    assert_eq!(
+        machine_view(&w)["park"]["stalled"],
+        false,
+        "the deadline moved"
+    );
+    let third = post(&mut w, "/api/park", "{}", &detach);
+    assert_eq!(third.status, 409, "{}", third.body);
+}
+
+#[test]
+fn a_park_whose_process_does_not_start_leaves_the_machine_normal() {
+    let mut w = analysis_world();
+    let detach = RecordDetach {
+        fail: true,
+        ..RecordDetach::default()
+    };
+    let park = post(&mut w, "/api/park", "{}", &detach);
+    assert_eq!(park.status, 500, "{}", park.body);
+    assert!(error_of(&park).contains("did not start"), "{}", park.body);
+    assert_eq!(
+        w.store.machine_mode().unwrap(),
+        headwork_core::MachineMode::Normal
+    );
+    assert!(w.store.current_park().unwrap().is_none(), "no park left");
+    assert_eq!(events_of(&w, "park-start-failed"), 1);
+    assert_eq!(events_of(&w, "detached"), 0, "nothing started");
 }
 
 #[test]
@@ -3374,4 +3474,126 @@ fn the_machine_route_shows_the_mode_a_waiting_tick_ask_and_the_parks_summary() {
         .set_machine_mode(headwork_core::MachineMode::Parked, Actor::Orchestrator)
         .unwrap();
     assert_eq!(machine_view(&w)["mode"], "parked");
+}
+
+fn drop_reasons(w: &World, task: headwork_store::TaskId) -> usize {
+    w.store
+        .events(EventFilter {
+            task: Some(task),
+            limit: 500,
+        })
+        .unwrap()
+        .into_iter()
+        .filter(|event| event.kind == "drop-reason")
+        .count()
+}
+
+#[test]
+fn a_drop_of_an_already_dropped_task_closes_it_without_a_second_drop_reason() {
+    let mut w = analysis_world();
+    let task = spawn_lead(&mut w, "sand");
+    w.store.drop_task(task.id, Actor::User).unwrap();
+    w.store
+        .append_event(
+            Actor::User,
+            Some(task.id),
+            None,
+            "drop-reason",
+            &serde_json::json!({ "user_words": "first try" }),
+        )
+        .unwrap();
+    let answer = post(
+        &mut w,
+        &format!("/api/tasks/{}/drop", task.id.0),
+        r#"{"reason":"again"}"#,
+        &RecordDetach::default(),
+    );
+    assert_eq!(answer.status, 200, "{}", answer.body);
+    assert_eq!(
+        answer.body["dropped"],
+        serde_json::json!([]),
+        "{}",
+        answer.body
+    );
+    assert!(
+        matches!(
+            task_state(&w, task.id),
+            headwork_core::TaskState::Closing | headwork_core::TaskState::Closed
+        ),
+        "{:?}",
+        task_state(&w, task.id)
+    );
+    assert_eq!(drop_reasons(&w, task.id), 1, "no second drop-reason");
+}
+
+#[test]
+fn a_task_cancel_answers_the_close_and_the_parts_and_runs_the_queue() {
+    let mut w = analysis_world();
+    let lead = spawn_lead(&mut w, "sand");
+    let part = spawn_part(&mut w, "sand-review", &lead);
+    let answer = post(
+        &mut w,
+        &format!("/api/tasks/{}/cancel", lead.id.0),
+        "{}",
+        &RecordDetach::default(),
+    );
+    assert_eq!(answer.status, 200, "{}", answer.body);
+    assert_eq!(
+        answer.body["task"],
+        lead.name.to_string(),
+        "{}",
+        answer.body
+    );
+    assert!(answer.body.get("state").is_some(), "{}", answer.body);
+    assert!(answer.body.get("pending").is_some(), "{}", answer.body);
+    assert_eq!(
+        answer.body["parts"],
+        serde_json::json!([part.name.to_string()]),
+        "{}",
+        answer.body
+    );
+    assert_eq!(drop_reasons(&w, lead.id), 1);
+}
+
+fn world_without_main_checkout() -> World {
+    let w = analysis_world();
+    std::fs::remove_dir_all(w.dir.path().join("demo")).unwrap();
+    w
+}
+
+#[test]
+fn a_clean_dry_run_over_an_unreadable_project_is_200_with_a_warning() {
+    let mut w = world_without_main_checkout();
+    let answer = post(
+        &mut w,
+        "/api/clean",
+        r#"{"dry_run":true}"#,
+        &RecordDetach::default(),
+    );
+    assert_eq!(answer.status, 200, "{}", answer.body);
+    assert!(answer.body["warning"].is_string(), "{}", answer.body);
+    assert!(
+        answer.body["projects"][0]["error"].is_string(),
+        "the project's error is in the report: {}",
+        answer.body
+    );
+}
+
+#[test]
+fn a_real_clean_over_an_unreadable_project_is_500_and_keeps_the_report() {
+    let mut w = world_without_main_checkout();
+    let answer = post(
+        &mut w,
+        "/api/clean",
+        r#"{"dry_run":false,"gc":true}"#,
+        &RecordDetach::default(),
+    );
+    assert_eq!(answer.status, 500, "{}", answer.body);
+    assert!(answer.body["error"].is_string(), "{}", answer.body);
+    assert!(answer.body["projects"].is_array(), "{}", answer.body);
+    assert!(
+        answer.body["projects"][0]["error"].is_string(),
+        "{}",
+        answer.body
+    );
 }

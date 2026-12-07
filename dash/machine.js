@@ -48,9 +48,25 @@
   }
 
   /**
-   * Posts `body` to `path` for the button `key`, ignoring a second click while it runs. Resolves to the reply, or to
-   * `null` when the write was not sent or threw; the notice under the button carries the reason.
+   * Posts `body` to `path` without touching the busy guard. Resolves to the reply, or to `null` when the write was not
+   * sent, threw or was refused; the notice under the button `key` carries the reason. A refusal whose body `holdsReport`
+   * accepts is returned for the caller to read.
    */
+  async function post(key, path, body, holdsReport) {
+    try {
+      const reply = await window.headworkWrite(path, body);
+      if (!succeeded(reply) && !(holdsReport && reply.body && holdsReport(reply.body))) {
+        say(key, reasonOf(reply), true);
+        return null;
+      }
+      return reply;
+    } catch (error) {
+      say(key, error.message, true);
+      return null;
+    }
+  }
+
+  /** Posts `body` to `path` for the button `key`, ignoring a second click while it runs. */
   async function write(key, path, body) {
     if (busy.has(key)) {
       return null;
@@ -59,15 +75,7 @@
     notices.delete(key);
     render();
     try {
-      const reply = await window.headworkWrite(path, body);
-      if (!succeeded(reply)) {
-        say(key, reasonOf(reply), true);
-        return null;
-      }
-      return reply;
-    } catch (error) {
-      say(key, error.message, true);
-      return null;
+      return await post(key, path, body);
     } finally {
       busy.delete(key);
       render();
@@ -91,15 +99,34 @@
     return act("night", "/api/night", { mode: mode }, "night " + mode);
   }
 
+  function startedText(noun, reply) {
+    const body = reply.body || {};
+    const pid = body.pid === undefined ? "" : " (pid " + body.pid + ")";
+    return noun + " started" + pid + (body.log ? "; its output goes to " + body.log : "");
+  }
+
+  async function startProcess(key, path, noun) {
+    const reply = await write(key, path, {});
+    if (reply) {
+      say(key, withWarning(startedText(noun, reply), reply), false);
+      render();
+      await load();
+    }
+  }
+
+  function stalled() {
+    return Boolean(data && data.park && data.park.stalled);
+  }
+
   function park() {
-    if (!ask(PARK_QUESTION)) {
+    if (!ask(stalled() ? PARK_QUESTION + ". The last park stopped before it finished: this carries it on" : PARK_QUESTION)) {
       return Promise.resolve();
     }
-    return act("park", "/api/park", {}, "parking started");
+    return startProcess("park", "/api/park", "park");
   }
 
   function resume() {
-    return act("resume", "/api/resume", {}, "resume started");
+    return startProcess("resume", "/api/resume", "resume");
   }
 
   const WOULD_CLEAN = ["would_remove", "would_prune"];
@@ -141,6 +168,22 @@
       });
   }
 
+  /** What a real clean did, from its own reply: worktrees removed or pruned, branches deleted, gc runs, lock files. */
+  function cleanDone(report) {
+    let count = 0;
+    (report.projects || []).forEach((project) => {
+      count += (project.worktrees || []).filter((worktree) => worktree.outcome && ["removed", "pruned"].includes(worktree.outcome.outcome)).length;
+      count += (project.branches || []).filter((branch) => branch.outcome && branch.outcome.outcome === "deleted").length;
+      count += project.gc && project.gc.gc === "ran" ? 1 : 0;
+    });
+    return count + ((report.locks && report.locks.removed) || 0);
+  }
+
+  /** What a real reap did, from its own reply: the processes it ended. */
+  function reapDone(report) {
+    return (report.ended || []).filter((entry) => entry.outcome && entry.outcome.outcome === "ended").length;
+  }
+
   function failuresOf(report) {
     const failed = [];
     (report.projects || []).forEach((project) => {
@@ -152,6 +195,14 @@
           failed.push(worktree.path + ": " + worktree.outcome.error);
         }
       });
+      (project.branches || []).forEach((branch) => {
+        if (branch.outcome && branch.outcome.outcome === "failed") {
+          failed.push("branch " + branch.branch + ": " + branch.outcome.error);
+        }
+      });
+      if (project.gc && project.gc.gc === "failed") {
+        failed.push("git gc in " + project.project + ": " + project.gc.error);
+      }
     });
     ((report.locks && report.locks.errors) || []).forEach((error) => failed.push(error));
     (report.ended || []).forEach((entry) => {
@@ -164,39 +215,64 @@
 
   /**
    * Posts the dry run to `path`, lists what it would change in a confirm and posts the real run only when the user
-   * agrees; says "nothing to <noun>" and posts nothing more when the dry run lists nothing.
+   * agrees; says "nothing to <noun>" and posts nothing more when the dry run lists nothing. The busy guard stays held
+   * from the dry run through the apply. A refused apply whose body holds the report shows its error and its failures.
    */
-  async function sweep(key, path, noun, linesOf) {
-    const dry = await write(key, path, { dry_run: true });
+  async function sweep(key, path, noun, spec) {
+    if (busy.has(key)) {
+      return;
+    }
+    busy.add(key);
+    notices.delete(key);
+    render();
+    try {
+      await sweepSteps(key, path, noun, spec);
+    } finally {
+      busy.delete(key);
+      render();
+    }
+  }
+
+  async function sweepSteps(key, path, noun, spec) {
+    const dry = await post(key, path, { dry_run: true });
     if (!dry) {
       return;
     }
-    const lines = linesOf(dry.body || {});
+    const lines = spec.lines(dry.body || {});
     if (lines.length === 0) {
-      say(key, "nothing to " + noun, false);
-      render();
+      say(key, withWarning("nothing to " + noun, dry), false);
       return;
     }
-    if (!ask(noun.charAt(0).toUpperCase() + noun.slice(1) + " will do this:\n" + lines.join("\n"))) {
+    const warning = dry.body && dry.body.warning ? "\nWarning: " + dry.body.warning : "";
+    if (!ask(noun.charAt(0).toUpperCase() + noun.slice(1) + " will do this:\n" + lines.join("\n") + warning)) {
       say(key, "cancelled, nothing changed", false);
-      render();
       return;
     }
-    const done = await write(key, path, { dry_run: false });
-    if (done) {
-      const failed = failuresOf(done.body || {});
-      say(key, failed.length ? "partly failed: " + failed.join("; ") : noun + " done: " + lines.length + " change" + (lines.length === 1 ? "" : "s"), failed.length > 0);
-      render();
-      await load();
+    const done = await post(key, path, { dry_run: false }, spec.holds);
+    if (!done) {
+      return;
     }
+    const report = done.body || {};
+    const failed = failuresOf(report);
+    const listed = failed.length ? ": " + failed.join("; ") : "";
+    if (!succeeded(done)) {
+      say(key, reasonOf(done) + listed, true);
+    } else if (failed.length) {
+      say(key, "partly failed" + listed, true);
+    } else {
+      const count = spec.count(report);
+      say(key, noun + " done: " + count + " change" + (count === 1 ? "" : "s"), false);
+    }
+    render();
+    await load();
   }
 
   function clean() {
-    return sweep("clean", "/api/clean", "clean", cleanLines);
+    return sweep("clean", "/api/clean", "clean", { lines: cleanLines, count: cleanDone, holds: (body) => Array.isArray(body.projects) });
   }
 
   function reap() {
-    return sweep("reap", "/api/reap", "reap", reapLines);
+    return sweep("reap", "/api/reap", "reap", { lines: reapLines, count: reapDone, holds: (body) => Array.isArray(body.ended) });
   }
 
   /** The question that guards an answer; only an option naming a delete asks, naming the task and what is lost. */
@@ -270,9 +346,12 @@
     const box = make("section", "mc-box");
     box.append(make("h3", "", "Park and resume"));
     box.append(make("div", "", "mode: " + data.mode));
+    if (stalled()) {
+      box.append(make("div", "note", "the park stopped before it finished: Park again to carry it on"));
+    }
     if (can) {
       box.append(line(
-        button("park", "Park", "every session writes a recap, panes close", park, data.mode !== "normal"),
+        button("park", "Park", "every session writes a recap, panes close", park, data.mode !== "normal" && !stalled()),
         button("resume", "Resume", "bring the panes back with their recaps", resume, data.mode === "parking"),
         noticeOf("park"),
         noticeOf("resume"),
@@ -370,6 +449,7 @@
         throw new Error(body.error || response.statusText);
       }
       data = body;
+      notices.delete("load");
       render();
     } catch (error) {
       if (data) {

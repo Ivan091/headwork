@@ -15,9 +15,14 @@ open:
 - **`dry_run` is required** in the `clean` and `reap` bodies, so a bare `{}` or a page bug never applies them; the page
   posts the dry run, lists what it would change in a confirm, and posts the apply only on the user's OK.
 - **Park and resume start detached**, the same `headwork park|resume --home <home>` the orchestrator's tools start
-  (`mcp::detached_command`, surface variables removed), through a `Detach` seam that tests replace. A park waits up to its
-  deadline (300 s), and no write may hold the lock that long. The route refuses a park unless the machine is `normal`
-  and a resume while it is `parking`, before anything starts; the op checks again.
+  (`ops/detached.rs`, one `detached` event for both callers, surface variables removed, output appended to
+  `<home>/park.log` or `resume.log`), through a `Detach` seam that tests replace. A park waits up to its deadline (300 s),
+  and no write may hold the lock that long. So that two clicks never start two parks, the route records the park itself
+  under the write lock (`begin_park`) before it starts the process, which carries that park on (the op's branch for a
+  park already `parking`); a second Park is refused while the park runs, and allowed only when its deadline passed (its
+  process died), to carry it on. A start that fails takes the park back (`abort_park`). This is stricter than the op,
+  which carries on any `parking` park; the mode rules both share (`park_refusal`, `resume_refusal` in `core`) are one
+  table.
 - **Park and resume need no orchestrator.** Both already skipped it when none lives (`begin_orchestrator` finds no live or
   unmanaged session; `orchestrator_to_resume` answers none). What was missing was hearing about it: a finished park now
   notifies (`park::parked_notice`: sessions parked, safe to restart or not), resume already notified with its summary
@@ -32,10 +37,18 @@ open:
   `Reaper` seam (`SystemReaper` in production, `NoReaper` in tests and over a sandbox), so a test never ends a process of
   the machine it runs on. The op logs each end as `reaped`; a tick that ended or failed to end any logs `tick-reaped`.
   What the rules spare (busy shells, shells that run other programs, protected trees) is listed by the Reap button's dry
-  run and left alone: the button runs the same rules.
-- **Drop keeps the old route.** `POST /api/tasks/<id>/cancel` (the board's Cancel task) stays as it was;
-  `/api/tasks/<id>/drop` takes the user's `reason` as the drop's words and answers the parts the drop took along, so the
-  page's confirm can list them.
+  run and left alone: the button runs the same rules. A process whose end fails is held back by pid and start time on the
+  next ticks (the `held` list of the newest `tick-reaped`), so a process the tick cannot end is not tried and logged every
+  run; a new failure notifies once.
+- **A dry run's failure is a warning.** A `clean` dry run over a project that cannot be read answers 200 with a warning,
+  so the page can still list and confirm; only a real run's failure is 500, its body keeping the report the page shows.
+- **One drop op.** `close::drop_and_close` serves Cancel task, the drop route and the orchestrator's `drop`. A task already
+  dropped is only closed, so a retry after a failed close writes no second `drop-reason`.
+- **Drop keeps the old route.** `POST /api/tasks/<id>/cancel` (the board's Cancel task) stays the page's button; its
+  confirm lists the parts from the board's `parts` and `asking_parts`, since a confirm runs before any reply.
+  `/api/tasks/<id>/drop` is the same op with the caller's `reason` recorded as the drop's words (the brief names drop as an
+  action of its own, and the orchestrator's `drop` tool takes words); it answers the parts the drop took along so a caller
+  can tell what changed. Both, and the orchestrator's `drop`, run one op, `close::drop_and_close`.
 - **The worker guard covers the new routes** (`worker-dash-write`): `/api/tasks/<id>/{cancel,close,drop}`,
   `/api/asks/<id>/answer` and the five machine routes; the item actions `groom`, `drop-cancelled-deps`, `read` and
   `unread`, which it had missed, are covered too.

@@ -11,17 +11,18 @@
 //! minutes a park waits; and the night switch is set. Every refusal of an op is a typed
 //! [`super::refusal::Refusal`], answered 409.
 
-use std::process::Command;
-
-use anyhow::Result;
+use anyhow::{Context, Result};
 use headwork_adapters::git::GitHost;
 use headwork_core::MachineMode;
 use headwork_core::night::NightSwitch;
+use headwork_core::vocabulary::{park_refusal, resume_refusal};
 use headwork_store::{AskId, Store, TaskId};
 use serde::{Deserialize, Serialize};
 
 use super::Env;
 use super::clean::{self, CleanOptions};
+use super::detached::{self, Detach};
+use super::park::ParkOptions;
 use super::reap::{self, ReapOptions};
 use super::refusal::Refusal;
 use super::spawn::{Outcome, Pumped, pump};
@@ -31,9 +32,6 @@ pub const PARK_DEADLINE_MIN: u64 = 30;
 
 /// The longest park deadline the dashboard takes, in seconds.
 pub const PARK_DEADLINE_MAX: u64 = 3600;
-
-/// The event a detached park or resume start logs, as the orchestrator's tools log it.
-pub const EVENT_DETACHED: &str = "detached";
 
 /// A task or machine action a path names.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -97,6 +95,36 @@ impl ActionPath {
             "close" => Some(Self::Close { task }),
             "drop" => Some(Self::Drop { task }),
             _ => None,
+        }
+    }
+}
+
+impl ActionPath {
+    /// One action of every kind, for [`Self::sample`]. Add a variant here when [`Self::sample`] fails to compile for it.
+    pub const ALL: [Self; 8] = [
+        Self::Answer { ask: 1 },
+        Self::Close { task: 1 },
+        Self::Drop { task: 1 },
+        Self::Clean,
+        Self::Reap,
+        Self::Park,
+        Self::Resume,
+        Self::Night,
+    ];
+
+    /// The URL path that names this action. The match names every variant, so a new one does not compile until it has
+    /// its path. Pure.
+    #[must_use]
+    pub fn sample(self) -> String {
+        match self {
+            Self::Answer { ask } => format!("/api/asks/{ask}/answer"),
+            Self::Close { task } => format!("/api/tasks/{task}/close"),
+            Self::Drop { task } => format!("/api/tasks/{task}/drop"),
+            Self::Clean => "/api/clean".to_owned(),
+            Self::Reap => "/api/reap".to_owned(),
+            Self::Park => "/api/park".to_owned(),
+            Self::Resume => "/api/resume".to_owned(),
+            Self::Night => "/api/night".to_owned(),
         }
     }
 }
@@ -324,26 +352,6 @@ impl Action {
     }
 }
 
-/// Starts a detached process and returns its id: the system's in the server, a fake in tests.
-pub trait Detach: std::fmt::Debug {
-    /// Starts `command` detached from the caller.
-    ///
-    /// # Errors
-    ///
-    /// Fails when the process does not start.
-    fn detach(&self, command: &mut Command) -> Result<u32>;
-}
-
-/// Starts processes detached through [`headwork_adapters::proc::spawn_detached`].
-#[derive(Debug, Clone, Copy, Default)]
-pub struct SystemDetach;
-
-impl Detach for SystemDetach {
-    fn detach(&self, command: &mut Command) -> Result<u32> {
-        Ok(headwork_adapters::proc::spawn_detached(command)?.0)
-    }
-}
-
 /// What an action answers: its status, its body as JSON, and the failures after it ran that turn a 200 into a 500 or
 /// ride along it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -357,7 +365,7 @@ pub struct Acted {
 }
 
 impl Acted {
-    fn of(value: &impl Serialize) -> Result<Self> {
+    pub(super) fn of(value: &impl Serialize) -> Result<Self> {
         Ok(Self {
             body: serde_json::to_value(value)?,
             problems: Vec::new(),
@@ -365,9 +373,20 @@ impl Acted {
         })
     }
 
+    /// A report that says something failed: a problem (500) for a real run, a warning beside a 200 for a dry run, which
+    /// only lists what a real run would do and must stay readable to be confirmed.
+    fn failure(&mut self, dry_run: bool, text: &str) {
+        let list = if dry_run {
+            &mut self.warnings
+        } else {
+            &mut self.problems
+        };
+        list.push(text.to_owned());
+    }
+
     /// The queue pump after a task action: a pane it could not open, or the pump failing, is a warning, since the
     /// action itself was done.
-    fn pumped(mut self, pumped: Result<Vec<Pumped>>) -> Self {
+    pub(super) fn pumped(mut self, pumped: Result<Vec<Pumped>>) -> Self {
         match pumped {
             Ok(queue) => {
                 for started in queue {
@@ -423,8 +442,9 @@ pub fn act(
             Ok(acted.pumped(pump(store, env, git)))
         }
         Action::Drop { task, reason } => {
-            let body = drop_task(store, env, TaskId(*task), reason.as_deref())?;
-            Ok(Acted::of(&body)?.pumped(pump(store, env, git)))
+            let words = reason.as_deref().unwrap_or("dropped from the dashboard");
+            let report = super::close::drop_and_close(store, env, TaskId(*task), words)?;
+            Ok(Acted::of(&report)?.pumped(pump(store, env, git)))
         }
         Action::Clean { dry_run, gc } => {
             let report = clean::clean(
@@ -437,9 +457,10 @@ pub fn act(
             )?;
             let mut acted = Acted::of(&report)?;
             if report.failed() {
-                acted
-                    .problems
-                    .push("a removal or `git gc` failed: see the report".to_owned());
+                acted.failure(
+                    *dry_run,
+                    "a project could not be read or a removal or `git gc` failed: see the report",
+                );
             }
             Ok(acted)
         }
@@ -447,19 +468,14 @@ pub fn act(
             let report = reap::reap(store, env, ReapOptions { dry_run: *dry_run })?;
             let mut acted = Acted::of(&report)?;
             if report.failed() {
-                acted
-                    .problems
-                    .push("a process could not be ended: see the report".to_owned());
+                acted.failure(*dry_run, "a process could not be ended: see the report");
             }
             Ok(acted)
         }
         Action::Park { deadline_s } => park(store, env, detach, *deadline_s),
         Action::Resume => {
-            if store.machine_mode()? == MachineMode::Parking {
-                return Err(Refusal::wrong_state(
-                    "a park is still running: resume once it has finished",
-                )
-                .into());
+            if let Some(why) = resume_refusal(store.machine_mode()?) {
+                return Err(Refusal::wrong_state(why).into());
             }
             started(store, env, detach, "resume", &serde_json::json!({}))
         }
@@ -469,57 +485,50 @@ pub fn act(
     }
 }
 
-/// Drops a task and its parts, records the user's reason, and closes it: `{close, parts, dropped}`.
-fn drop_task(
-    store: &mut Store,
-    env: &Env<'_>,
-    id: TaskId,
-    reason: Option<&str>,
-) -> Result<serde_json::Value> {
-    let parts = store.parts(id)?;
-    let dropped = store.drop_task(id, env.actor)?;
-    store.append_event(
-        env.actor,
-        Some(id),
-        None,
-        "drop-reason",
-        &serde_json::json!({ "user_words": reason.unwrap_or("dropped from the dashboard") }),
-    )?;
-    let report = super::close::close(store, env, id, None)?;
-    let names = |ids: &[TaskId]| -> Result<Vec<String>> {
-        ids.iter()
-            .map(|part| Ok(store.task(*part)?.name.to_string()))
-            .collect()
-    };
-    Ok(serde_json::json!({
-        "close": report,
-        "parts": names(&parts)?,
-        "dropped": names(&dropped)?,
-    }))
-}
-
-/// Starts a park when the machine is `normal`.
+/// Starts a park, or carries a stalled one on. Stricter than the op: [`super::park::park`] carries on any `parking`
+/// machine, but the dashboard does so only when the park's deadline passed, since a park still inside its deadline has
+/// a live process and a second click must not start another.
+///
+/// From `normal` the park is recorded here, under the write lock, before its process starts, so a second click sees
+/// `parking` at once; the detached `headwork park` finds the machine `parking` and carries on that record. When the
+/// process does not start the record is taken back.
 fn park(
-    store: &Store,
+    store: &mut Store,
     env: &Env<'_>,
     detach: &dyn Detach,
     deadline_s: Option<u64>,
 ) -> Result<Acted> {
     let mode = store.machine_mode()?;
-    if mode != MachineMode::Normal {
-        return Err(Refusal::wrong_state(format!(
-            "the machine is {mode}: a park starts only from normal"
-        ))
+    if let Some(why) = park_refusal(mode) {
+        return Err(Refusal::wrong_state(why).into());
+    }
+    let seconds = deadline_s.unwrap_or_else(|| ParkOptions::default().deadline.as_secs());
+    let args = serde_json::json!({ "deadline_s": seconds });
+    if mode == MachineMode::Normal {
+        let previous = store.current_park()?.map(|park| park.id);
+        let record = store.begin_park(seconds, env.actor)?;
+        return match started(store, env, detach, "park", &args) {
+            Ok(acted) => Ok(acted),
+            Err(error) => {
+                store.abort_park(record.id, previous, &format!("{error:#}"), env.actor)?;
+                Err(error)
+            }
+        };
+    }
+    let record = store
+        .current_park()?
+        .context("the machine is parking but no park is recorded")?;
+    if !store.park_deadline_passed(record.id)? {
+        return Err(Refusal::wrong_state(
+            "a park is already running: start another only once its deadline has passed",
+        )
         .into());
     }
-    let args = deadline_s.map_or_else(
-        || serde_json::json!({}),
-        |seconds| serde_json::json!({ "deadline_s": seconds }),
-    );
+    store.extend_park(record.id, seconds)?;
     started(store, env, detach, "park", &args)
 }
 
-/// Starts the detached `headwork park` or `headwork resume` and logs [`EVENT_DETACHED`].
+/// Starts the detached `headwork park` or `headwork resume`: `{started, pid, log}`.
 fn started(
     store: &Store,
     env: &Env<'_>,
@@ -527,16 +536,8 @@ fn started(
     command: &'static str,
     args: &serde_json::Value,
 ) -> Result<Acted> {
-    let mut process = super::mcp::detached_command(env.exe, env.home.root(), command, args);
-    let pid = detach.detach(&mut process)?;
-    store.append_event(
-        env.actor,
-        None,
-        None,
-        EVENT_DETACHED,
-        &serde_json::json!({ "command": command, "pid": pid, "via": "dashboard" }),
-    )?;
-    Acted::of(&serde_json::json!({ "started": command, "pid": pid }))
+    let started = detached::start(store, env, detach, command, args, Some("dashboard"))?;
+    Acted::of(&started)
 }
 
 #[cfg(test)]
@@ -578,6 +579,53 @@ mod tests {
         for (path, expected) in table {
             assert_eq!(ActionPath::of(path), expected, "{path}");
         }
+    }
+
+    #[test]
+    fn every_listed_action_has_a_path_that_names_it() {
+        for path in ActionPath::ALL {
+            assert_eq!(ActionPath::of(&path.sample()), Some(path), "{path:?}");
+        }
+    }
+
+    fn acted() -> Acted {
+        Acted::of(&serde_json::json!({})).unwrap()
+    }
+
+    #[test]
+    fn a_pump_that_fails_or_whose_pane_fails_is_a_warning_and_never_a_problem() {
+        let failed = acted().pumped(Err(anyhow::anyhow!("store gone")));
+        assert!(failed.problems.is_empty(), "{failed:?}");
+        assert_eq!(failed.warnings.len(), 1, "{failed:?}");
+        assert!(failed.warnings[0].contains("store gone"), "{failed:?}");
+        let pane = acted().pumped(Ok(vec![Pumped {
+            name: "demo-next".to_owned(),
+            outcome: Outcome::Failed {
+                error: "no pane".to_owned(),
+            },
+        }]));
+        assert!(pane.problems.is_empty(), "{pane:?}");
+        assert_eq!(pane.warnings.len(), 1, "{pane:?}");
+        assert!(pane.warnings[0].contains("demo-next"), "{pane:?}");
+        let quiet = acted().pumped(Ok(Vec::new()));
+        assert!(
+            quiet.warnings.is_empty() && quiet.problems.is_empty(),
+            "{quiet:?}"
+        );
+    }
+
+    #[test]
+    fn a_failed_dry_run_is_a_warning_and_a_failed_real_run_a_problem() {
+        let mut dry = acted();
+        dry.failure(true, "x");
+        assert_eq!((dry.problems.len(), dry.warnings.len()), (0, 1), "{dry:?}");
+        let mut real = acted();
+        real.failure(false, "x");
+        assert_eq!(
+            (real.problems.len(), real.warnings.len()),
+            (1, 0),
+            "{real:?}"
+        );
     }
 
     #[test]

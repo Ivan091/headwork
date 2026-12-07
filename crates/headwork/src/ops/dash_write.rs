@@ -39,12 +39,13 @@ use serde::{Deserialize, Serialize};
 
 use super::Env;
 use super::backlog::{self, AddRequest, AnalyzeResult, Change};
-use super::dash_actions::{self, Acted, Action, ActionPath, BadBody, Detach, SystemDetach};
+use super::dash_actions::{self, Acted, Action, ActionPath, BadBody};
+use super::detached::{Detach, SystemDetach};
 use super::output_view;
 use super::refusal::Refusal;
 use super::resume_backlog::{self, Retried};
 use super::review_reopen;
-use super::spawn::{Outcome, Pumped};
+use super::spawn::{Outcome, Pumped, pump};
 use super::unread;
 use crate::home::Home;
 
@@ -472,21 +473,23 @@ impl ItemVerb {
         }
     }
 
+    /// Every verb, in the order of its route word; the match of `word` names each, so a new verb needs a word and a place
+    /// here.
+    pub const ALL: [Self; 10] = [
+        Self::Start,
+        Self::StartNow,
+        Self::Later,
+        Self::Retry,
+        Self::Unblock,
+        Self::Reopen,
+        Self::Groom,
+        Self::DropCancelledDeps,
+        Self::Read,
+        Self::Unread,
+    ];
+
     fn of(word: &str) -> Option<Self> {
-        [
-            Self::Start,
-            Self::StartNow,
-            Self::Later,
-            Self::Retry,
-            Self::Unblock,
-            Self::Reopen,
-            Self::Groom,
-            Self::DropCancelledDeps,
-            Self::Read,
-            Self::Unread,
-        ]
-        .into_iter()
-        .find(|verb| verb.word() == word)
+        Self::ALL.into_iter().find(|verb| verb.word() == word)
     }
 }
 
@@ -549,6 +552,49 @@ impl WritePath {
             verb: ItemVerb::of(verb)?,
         })
     }
+}
+
+impl WritePath {
+    /// The URL path that names this write. The match names every variant, so a new one does not compile until it has
+    /// its path. Pure.
+    #[must_use]
+    pub fn sample(self) -> String {
+        match self {
+            Self::Add => "/api/items".to_owned(),
+            Self::Analyze => "/api/items/analyze".to_owned(),
+            Self::Cancel => "/api/items/cancel".to_owned(),
+            Self::CancelTask { id } => format!("/api/tasks/{id}/cancel"),
+            Self::Reanalyze { id } => format!("/api/items/{id}/reanalyze"),
+            Self::ReopenFinding { id } => format!("/api/findings/{id}/reopen"),
+            Self::RereadOutput { item, output } => {
+                format!("/api/items/{item}/outputs/{output}/reread")
+            }
+            Self::Item { id, verb } => format!("/api/items/{id}/{}", verb.word()),
+            Self::Action(action) => action.sample(),
+        }
+    }
+}
+
+/// One path per write the server knows: every [`WritePath`] kind, every [`ItemVerb`] and every [`ActionPath`]. The
+/// guard's list of write paths must hold each of them.
+#[must_use]
+pub fn route_samples() -> Vec<String> {
+    let mut paths = vec![
+        WritePath::Add,
+        WritePath::Analyze,
+        WritePath::Cancel,
+        WritePath::CancelTask { id: 1 },
+        WritePath::Reanalyze { id: 1 },
+        WritePath::ReopenFinding { id: 1 },
+        WritePath::RereadOutput { item: 1, output: 1 },
+    ];
+    paths.extend(
+        ItemVerb::ALL
+            .into_iter()
+            .map(|verb| WritePath::Item { id: 1, verb }),
+    );
+    paths.extend(ActionPath::ALL.into_iter().map(WritePath::Action));
+    paths.into_iter().map(WritePath::sample).collect()
 }
 
 /// The request headers a write is admitted by.
@@ -1613,20 +1659,20 @@ fn act(
             cancelled(&outcomes)
         }
         WriteAction::CancelTask { id } => {
-            let task = TaskId(*id);
-            let name = store.task(task)?.name.to_string();
-            store.drop_task(task, env.actor)?;
-            store.append_event(
-                env.actor,
-                Some(task),
-                None,
-                "drop-reason",
-                &serde_json::json!({ "user_words": "cancelled from the dashboard" }),
+            let report = super::close::drop_and_close(
+                store,
+                env,
+                TaskId(*id),
+                "cancelled from the dashboard",
             )?;
-            let report = super::close::close(store, env, task, None)?;
-            done(
-                &serde_json::json!({ "task": name, "state": report.state.to_string(), "pending": report.pending }),
-            )
+            let body = serde_json::json!({
+                "task": report.task,
+                "state": report.close.state.to_string(),
+                "pending": report.close.pending,
+                "parts": report.parts,
+                "dropped": report.dropped,
+            });
+            Ok(acted(Acted::of(&body)?.pumped(pump(store, env, git))))
         }
         WriteAction::ReopenFinding { id, note } => {
             let reopened = review_reopen::reopen(store, env, &[*id], note.as_deref())?;

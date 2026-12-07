@@ -2511,18 +2511,20 @@ impl<'a> Server<'a> {
     }
 
     fn start_detached(&self, command: &'static str, args: &Value) -> Result<String> {
-        let mut process = detached_command(self.env.exe, self.env.home.root(), command, args);
-        let (pid, _) = headwork_adapters::proc::spawn_detached(&mut process)?;
-        self.store.append_event(
-            self.env.actor,
+        let started = super::detached::start(
+            &*self.store,
+            &self.env,
+            &super::detached::SystemDetach,
+            command,
+            args,
             None,
-            None,
-            "detached",
-            &json!({ "command": command, "pid": pid }),
         )?;
-        to_text(
-            &json!({ "started": command, "pid": pid, "read": "`board` shows the machine mode" }),
-        )
+        to_text(&json!({
+            "started": started.started,
+            "pid": started.pid,
+            "log": started.log,
+            "read": "`board` shows the machine mode",
+        }))
     }
 
     fn store_report(&mut self, task: &Task) -> Option<String> {
@@ -2955,17 +2957,9 @@ impl<'a> Server<'a> {
     fn drop_task(&mut self, args: &Value) -> Result<String> {
         let task = self.named(args)?;
         let words = text(args, "user_words")?;
-        self.store.drop_task(task.id, self.env.actor)?;
-        self.store.append_event(
-            self.env.actor,
-            Some(task.id),
-            None,
-            "drop-reason",
-            &json!({ "user_words": words }),
-        )?;
-        let report = close(self.store, &self.env, task.id, None)?;
+        let report = super::close::drop_and_close(self.store, &self.env, task.id, &words)?;
         pump(self.store, &self.env, self.git)?;
-        to_text(&report)
+        to_text(&report.close)
     }
 
     fn close_task(&mut self, args: &Value) -> Result<String> {
@@ -3587,38 +3581,13 @@ fn registration(args: &Value) -> Result<Registration> {
     })
 }
 
-/// The detached `headwork park` or `headwork resume` the orchestrator's tools start: the tool's arguments as flags,
-/// and no surface variables, so the run does not count as running in the orchestrator's pane.
-pub(crate) fn detached_command(
-    exe: &std::path::Path,
-    home: &std::path::Path,
-    command: &str,
-    args: &Value,
-) -> std::process::Command {
-    let mut process = std::process::Command::new(exe);
-    process.arg(command);
-    if command == "park"
-        && let Some(seconds) = args.get("deadline_s").and_then(Value::as_u64)
-    {
-        process.args(["--deadline", &seconds.to_string()]);
-    }
-    if command == "park" && args.get("keep_orchestrator").and_then(Value::as_bool) == Some(true) {
-        process.arg("--keep-orchestrator");
-    }
-    for var in super::resume::SURFACE_VARS {
-        process.env_remove(var);
-    }
-    process.arg("--home").arg(home).current_dir(home);
-    process
-}
-
 #[cfg(test)]
 mod tests {
     #![expect(clippy::unwrap_used, reason = "tests")]
 
     use super::{
         BacklogOwner, Effort, GateClass, MergeMode, Model, ParkPolicy, SANDBOX_HOST_TOOLS,
-        SANDBOX_REFUSED_TOOLS, TOOLS, TaskOutcome, Value, Words, detached_command, parse_pr,
+        SANDBOX_REFUSED_TOOLS, TOOLS, TaskOutcome, Value, Words, parse_pr,
     };
 
     fn enum_sets(value: &Value, found: &mut Vec<(String, Vec<String>)>) {
@@ -3739,60 +3708,6 @@ mod tests {
                 );
             }
         }
-    }
-
-    fn args_of(command: &std::process::Command) -> Vec<String> {
-        command
-            .get_args()
-            .map(|arg| arg.to_string_lossy().into_owned())
-            .collect()
-    }
-
-    #[test]
-    fn the_park_tool_passes_its_arguments_as_flags_and_drops_the_surface_variables() {
-        let exe = std::path::Path::new("S:/bin/headwork.exe");
-        let home = std::path::Path::new("S:/home");
-        let cases = [
-            (serde_json::json!({}), vec!["park", "--home", "S:/home"]),
-            (
-                serde_json::json!({ "deadline_s": 30, "keep_orchestrator": true }),
-                vec![
-                    "park",
-                    "--deadline",
-                    "30",
-                    "--keep-orchestrator",
-                    "--home",
-                    "S:/home",
-                ],
-            ),
-            (
-                serde_json::json!({ "keep_orchestrator": false }),
-                vec!["park", "--home", "S:/home"],
-            ),
-        ];
-        for (args, expected) in cases {
-            let command = detached_command(exe, home, "park", &args);
-            assert_eq!(args_of(&command), expected, "{args}");
-            for var in super::super::resume::SURFACE_VARS {
-                assert!(
-                    command
-                        .get_envs()
-                        .any(|(key, value)| key == var && value.is_none()),
-                    "{var} is removed"
-                );
-            }
-        }
-        let resume = detached_command(
-            exe,
-            home,
-            "resume",
-            &serde_json::json!({ "keep_orchestrator": true }),
-        );
-        assert_eq!(
-            args_of(&resume),
-            ["resume", "--home", "S:/home"],
-            "park flags only for park"
-        );
     }
 
     #[test]

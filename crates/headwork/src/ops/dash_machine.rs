@@ -8,6 +8,7 @@ use std::io::Read as _;
 use std::path::{Component, Path};
 
 use anyhow::{Context, Result};
+use headwork_core::MachineMode;
 use headwork_store::Store;
 use serde::Serialize;
 
@@ -40,6 +41,10 @@ pub struct ParkView {
     pub id: i64,
     /// When it began.
     pub started_at: String,
+    /// When its process stops waiting and forces what is left.
+    pub deadline: String,
+    /// The machine is `parking` and the deadline passed: the park's process died, and Park carries it on.
+    pub stalled: bool,
     /// When everything was stopped.
     pub finished_at: Option<String>,
     /// When the resume finished.
@@ -85,7 +90,13 @@ pub fn machine(db: &Path) -> Result<MachineView> {
         Ok(status) => (Some(status), None),
         Err(error) => (None, Some(format!("{error:#}"))),
     };
-    let park = store.current_park()?.map(|park| {
+    let mode = store.machine_mode()?;
+    let current = store.current_park()?;
+    let stalled = match &current {
+        Some(park) => mode == MachineMode::Parking && store.park_deadline_passed(park.id)?,
+        None => false,
+    };
+    let park = current.map(|park| {
         let (summary_text, summary_truncated) = park
             .recap_path
             .as_deref()
@@ -94,6 +105,8 @@ pub fn machine(db: &Path) -> Result<MachineView> {
         ParkView {
             id: park.id,
             started_at: park.started_at,
+            deadline: park.deadline,
+            stalled,
             finished_at: park.finished_at,
             resumed_at: park.resumed_at,
             summary: park.recap_path,
@@ -117,7 +130,7 @@ pub fn machine(db: &Path) -> Result<MachineView> {
         });
     }
     Ok(MachineView {
-        mode: store.machine_mode()?.to_string(),
+        mode: mode.to_string(),
         night,
         night_error,
         park,

@@ -1,1 +1,234 @@
-{"buttons":["Night on","Night off","Park","Resume","Keep it","Delete it","Clean","Reap"],"markdown":["# Resumed\nall back"],"parkEnabled":[false],"parkingDisabled":[["Park",true],["Resume",true]],"parkConfirm":["Park the machine: every session writes a recap, panes close"],"parkWrites":[["/api/park",{}]],"parkDeclinedWrites":0,"resumeConfirms":0,"resumeWrites":[["/api/resume",{}]],"nightWrites":[["/api/night",{"mode":"on"}],["/api/night",{"mode":"off"}]],"keepConfirms":0,"keepWrites":[["/api/asks/11/answer",{"choice":"1"}]],"deleteDeclined":[["Answer \"Delete it\" for demo-slug? Its worktree and its uncommitted changes are deleted."],0],"deleteAccepted":[1,[["/api/asks/11/answer",{"choice":"2"}]]],"cleanDeclined":[[["/api/clean",{"dry_run":true}]],["Clean will do this:\nremove worktree S:/Code/demo/demo-old (old) - demo, task demo-old\ndelete branch stale - demo, task demo-stale"]],"cleanApplied":[["/api/clean",{"dry_run":true}],["/api/clean",{"dry_run":false}]],"cleanEmpty":[[["/api/clean",{"dry_run":true}]],0,true],"reapDeclined":[[["/api/reap",{"dry_run":true}]],["Reap will do this:\nend pid 321 tail.exe - orphaned shell\nend pid 322 node.exe - session demo-old ended"]],"reapApplied":[["/api/reap",{"dry_run":true}],["/api/reap",{"dry_run":false}]],"reapEmpty":[[["/api/reap",{"dry_run":true}]],0,true],"refused":true,"readOnlyButtons":[]}
+{
+  "buttons": [
+    "Night on",
+    "Night off",
+    "Park",
+    "Resume",
+    "Keep it",
+    "Delete it",
+    "Clean",
+    "Reap"
+  ],
+  "markdown": [
+    "# Resumed\nall back"
+  ],
+  "parkEnabled": [
+    false
+  ],
+  "parkingDisabled": [
+    [
+      "Park",
+      true
+    ],
+    [
+      "Resume",
+      true
+    ]
+  ],
+  "parkConfirm": [
+    "Park the machine: every session writes a recap, panes close"
+  ],
+  "parkWrites": [
+    [
+      "/api/park",
+      {}
+    ]
+  ],
+  "parkDeclinedWrites": 0,
+  "resumeConfirms": 0,
+  "resumeWrites": [
+    [
+      "/api/resume",
+      {}
+    ]
+  ],
+  "nightWrites": [
+    [
+      "/api/night",
+      {
+        "mode": "on"
+      }
+    ],
+    [
+      "/api/night",
+      {
+        "mode": "off"
+      }
+    ]
+  ],
+  "keepConfirms": 0,
+  "keepWrites": [
+    [
+      "/api/asks/11/answer",
+      {
+        "choice": "1"
+      }
+    ]
+  ],
+  "deleteDeclined": [
+    [
+      "Answer \"Delete it\" for demo-slug? Its worktree and its uncommitted changes are deleted."
+    ],
+    0
+  ],
+  "deleteAccepted": [
+    1,
+    [
+      [
+        "/api/asks/11/answer",
+        {
+          "choice": "2"
+        }
+      ]
+    ]
+  ],
+  "cleanDeclined": [
+    [
+      [
+        "/api/clean",
+        {
+          "dry_run": true
+        }
+      ]
+    ],
+    [
+      "Clean will do this:\nremove worktree S:/Code/demo/demo-old (old) - demo, task demo-old\ndelete branch stale - demo, task demo-stale"
+    ]
+  ],
+  "cleanApplied": [
+    [
+      "/api/clean",
+      {
+        "dry_run": true
+      }
+    ],
+    [
+      "/api/clean",
+      {
+        "dry_run": false
+      }
+    ]
+  ],
+  "cleanEmpty": [
+    [
+      [
+        "/api/clean",
+        {
+          "dry_run": true
+        }
+      ]
+    ],
+    0,
+    true
+  ],
+  "reapDeclined": [
+    [
+      [
+        "/api/reap",
+        {
+          "dry_run": true
+        }
+      ]
+    ],
+    [
+      "Reap will do this:\nend pid 321 tail.exe - orphaned shell\nend pid 322 node.exe - session demo-old ended"
+    ]
+  ],
+  "reapApplied": [
+    [
+      "/api/reap",
+      {
+        "dry_run": true
+      }
+    ],
+    [
+      "/api/reap",
+      {
+        "dry_run": false
+      }
+    ]
+  ],
+  "reapEmpty": [
+    [
+      [
+        "/api/reap",
+        {
+          "dry_run": true
+        }
+      ]
+    ],
+    0,
+    true
+  ],
+  "cleanFailed": [
+    [
+      "night off",
+      "park started",
+      "resume started",
+      "answered: Delete it",
+      "1 removal failed: S:/Code/demo/demo-old: locked by a process; lock demo.lock: access denied",
+      "nothing to reap"
+    ],
+    1
+  ],
+  "reapFailed": [
+    "night off",
+    "park started",
+    "resume started",
+    "answered: Delete it",
+    "1 removal failed: S:/Code/demo/demo-old: locked by a process; lock demo.lock: access denied",
+    "1 kill failed: pid 321: access denied"
+  ],
+  "cleanWarned": [
+    [
+      "Clean will do this:\nremove worktree S:/Code/demo/demo-old (old) - demo, task demo-old\ndelete branch stale - demo, task demo-stale\nWarning: a project could not be read"
+    ],
+    [
+      [
+        "/api/clean",
+        {
+          "dry_run": true
+        }
+      ],
+      [
+        "/api/clean",
+        {
+          "dry_run": false
+        }
+      ]
+    ]
+  ],
+  "cleanDone": [
+    "night off",
+    "park started",
+    "resume started",
+    "answered: Delete it",
+    "clean done: 1 change",
+    "1 kill failed: pid 321: access denied"
+  ],
+  "betweenClicks": [
+    true,
+    2
+  ],
+  "stalledPark": [
+    [
+      false
+    ],
+    [
+      "the park stopped before it finished: Park again to carry it on"
+    ]
+  ],
+  "stalledConfirm": [
+    "Park the machine: every session writes a recap, panes close. The last park stopped before it finished: this carries it on"
+  ],
+  "startMessage": [
+    "night off",
+    "park started (pid 77); its output goes to C:/h/logs/park.log",
+    "resume started",
+    "answered: Delete it",
+    "clean done: 0 changes",
+    "1 kill failed: pid 321: access denied"
+  ],
+  "refused": true,
+  "readOnlyButtons": []
+}

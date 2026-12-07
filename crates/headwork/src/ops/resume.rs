@@ -178,9 +178,8 @@ pub fn resume(
     git: &dyn GitHost,
     opts: &ResumeOptions,
 ) -> Result<ResumeReport> {
-    match store.machine_mode()? {
-        MachineMode::Parking => bail!("a park is still running; wait for it to finish"),
-        MachineMode::Normal | MachineMode::Parked | MachineMode::Resuming => {}
+    if let Some(why) = headwork_core::vocabulary::resume_refusal(store.machine_mode()?) {
+        bail!("{why}");
     }
     if opts.logon && nothing_parked(store, env)? {
         return Ok(ResumeReport::nothing_parked());

@@ -40,6 +40,7 @@ const written = [];
 const confirms = [];
 let answerConfirm = true;
 let replies = [];
+let machineLoads = 0;
 const machine = {
   mode: "normal",
   night: { active: false, by: "window", switch: null, local_hour: 14, from_hour: 22, until_hour: 6 },
@@ -83,7 +84,7 @@ const sandbox = {
       },
     },
   },
-  fetch: async () => ({ ok: true, json: async () => machine }),
+  fetch: async () => (machineLoads += 1, { ok: true, json: async () => machine }),
   setInterval: () => 0,
   clearInterval() {},
   console,
@@ -216,6 +217,93 @@ const reapDry = {
   replies = [{ status: 200, body: { dry_run: true, ended: [], spared: [], shells_judged: true } }];
   await press("Reap");
   results.reapEmpty = [written.slice(), confirms.length, messages().includes("nothing to reap")];
+  reset();
+
+  const cleanFailed = {
+    dry_run: false,
+    projects: [
+      {
+        project: "demo",
+        worktrees: [
+          { path: "S:/Code/demo/demo-old", branch: "old", owner: "task demo-old", outcome: { outcome: "failed", error: "locked by a process" } },
+          { path: "S:/Code/demo/demo-gone", branch: "gone", owner: "task demo-gone", outcome: { outcome: "removed" } },
+        ],
+        branches: [{ branch: "stale", owner: "task demo-stale", outcome: { outcome: "deleted" } }],
+        gc: null,
+      },
+    ],
+    locks: { removed: 0, errors: ["lock demo.lock: access denied"] },
+    error: "1 removal failed",
+  };
+  replies = [{ status: 200, body: cleanDry }, { status: 500, body: cleanFailed }];
+  machineLoads = 0;
+  await press("Clean");
+  results.cleanFailed = [messages(), machineLoads];
+  reset();
+
+  const reapFailed = {
+    dry_run: false,
+    ended: [
+      { pid: 321, image: "tail.exe", why: { kind: "orphan" }, outcome: { outcome: "failed", error: "access denied" } },
+      { pid: 322, image: "node.exe", why: { kind: "session", name: "demo-old" }, outcome: { outcome: "ended" } },
+    ],
+    error: "1 kill failed",
+  };
+  replies = [{ status: 200, body: reapDry }, { status: 500, body: reapFailed }];
+  await press("Reap");
+  results.reapFailed = messages();
+  reset();
+
+  replies = [{ status: 200, body: { ...cleanDry, warning: "a project could not be read" } }, { status: 200, body: { dry_run: false, projects: [] } }];
+  await press("Clean");
+  results.cleanWarned = [confirms.slice(), written.slice()];
+  reset();
+
+  replies = [{ status: 200, body: { ...cleanDry, dry_run: false, projects: [{ project: "demo", worktrees: [{ path: "p", outcome: { outcome: "removed" } }], branches: [] }] } }];
+  replies.unshift({ status: 200, body: cleanDry });
+  await press("Clean");
+  results.cleanDone = messages();
+  reset();
+
+  let release;
+  const gate = new Promise((resolve) => {
+    release = resolve;
+  });
+  const realWrite = sandbox.window.headworkWrite;
+  sandbox.window.headworkWrite = async (path, body) => {
+    const reply = await realWrite(path, body);
+    if (body.dry_run === true) {
+      await gate;
+    }
+    return reply;
+  };
+  replies = [{ status: 200, body: cleanDry }, { status: 200, body: { dry_run: false, projects: [] } }];
+  const first = buttons().filter((node) => node.textContent === "Clean")[0];
+  first.click();
+  await new Promise((resolve) => setImmediate(resolve));
+  const secondDisabled = buttons().filter((node) => node.textContent === "Clean")[0].disabled;
+  first.click();
+  release();
+  await new Promise((resolve) => setImmediate(resolve));
+  await new Promise((resolve) => setImmediate(resolve));
+  await new Promise((resolve) => setImmediate(resolve));
+  results.betweenClicks = [secondDisabled, written.length];
+  sandbox.window.headworkWrite = realWrite;
+  reset();
+
+  machine.mode = "parking";
+  machine.park = { ...machine.park, stalled: true, deadline: "2026-12-06T21:30:00Z" };
+  probe.render();
+  results.stalledPark = [
+    buttons().filter((node) => node.textContent === "Park").map((node) => node.disabled),
+    find((node) => node.textContent.startsWith("the park stopped")).map((node) => node.textContent),
+  ];
+  replies = [{ status: 200, body: { started: "park", pid: 77, log: "C:/h/logs/park.log" } }];
+  await press("Park");
+  results.stalledConfirm = confirms.slice();
+  results.startMessage = messages();
+  machine.mode = "normal";
+  machine.park = { ...machine.park, stalled: false };
   reset();
 
   replies = [{ status: 409, body: { error: "the machine is not normal" } }];

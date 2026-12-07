@@ -12,6 +12,7 @@ pub mod dash_actions;
 pub mod dash_analysis;
 pub mod dash_machine;
 pub mod dash_write;
+pub mod detached;
 pub mod dev;
 pub mod dev_seed;
 pub mod digest;

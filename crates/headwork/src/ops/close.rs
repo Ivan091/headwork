@@ -125,6 +125,67 @@ pub fn close(
     close_now(store, env, id, own_session)
 }
 
+/// What a drop and its close did.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct DropReport {
+    /// The task, as `<project>-<slug>`.
+    pub task: String,
+    /// Its parts, closed ones included.
+    pub parts: Vec<String>,
+    /// The parts this call dropped with the task, none when it was dropped already.
+    pub dropped: Vec<String>,
+    /// Where the close ended.
+    pub close: CloseReport,
+}
+
+/// Drops a task with its parts, records the user's words as the `drop-reason`, and closes it.
+///
+/// A task already dropped (an earlier drop whose close failed) skips the drop and its second `drop-reason`, and goes
+/// straight to the close, so a retry is not refused.
+///
+/// # Errors
+///
+/// Fails with the drop's refusal, or with the close's error with the note that the drop was committed.
+pub fn drop_and_close(
+    store: &mut Store,
+    env: &Env<'_>,
+    id: TaskId,
+    words: &str,
+) -> Result<DropReport> {
+    let names = |store: &Store, ids: &[TaskId]| -> Result<Vec<String>> {
+        ids.iter()
+            .map(|task| Ok(store.task(*task)?.name.to_string()))
+            .collect()
+    };
+    let task = store.task(id)?;
+    let parts = names(store, &store.parts(id)?)?;
+    let dropped = if task.state == TaskState::Dropped {
+        Vec::new()
+    } else {
+        let ids = store.drop_task(id, env.actor)?;
+        store.append_event(
+            env.actor,
+            Some(id),
+            None,
+            "drop-reason",
+            &serde_json::json!({ "user_words": words }),
+        )?;
+        names(store, &ids)?
+    };
+    let close = close(store, env, id, None).with_context(|| {
+        format!(
+            "{} (and its parts) was dropped, but closing it failed: press Close again",
+            task.name
+        )
+    })?;
+    Ok(DropReport {
+        task: task.name.to_string(),
+        parts,
+        dropped,
+        close,
+    })
+}
+
 /// Closes a part its lead dropped, for the lead's `part_drop`: the one close a worker may run on another task.
 ///
 /// # Errors

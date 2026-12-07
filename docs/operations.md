@@ -438,7 +438,7 @@ command and subcommand, so a new one has to be placed. Allowed, because they sta
 | `restore` | lists the copies only |
 | `rule test` | decides with no git facts (`OfflineGit`: no branch, remotes or checks) |
 | `backlog` list, show, output list/add/backfill, add, depend, undepend, relate, done, later, cancel, block, refine, reopen, edit, import, export | as usual; a cancel of an item a live task works on is refused (it closes the task) |
-| `dash --port P` | serves the sandbox store; its writes that spawn (analyze, start, unblock, retry) are refused; it does not restart itself for a new build |
+| `dash --port P` | serves the sandbox store; its writes that act outside the store (analyze, start, unblock, retry, cancel task, and every task and machine action of `docs/dashboard.md` section 8c but `night`: answer, close, force-close, drop, clean, reap, park, resume) are refused; it does not restart itself for a new build |
 | `tick`, `tick --json` | reconciles the sandbox store on fakes, with the stages that reach outside it left out (below); `--install` and `--uninstall` are refused |
 | `mcp --serve` | serves the MCP tools over the sandbox store, on the fake hosts; the caller's role comes from `HEADWORK_SESSION` (below) |
 | `dev` | as everywhere |
@@ -477,7 +477,7 @@ a test that walks the tool table, so a new tool has to be placed:
 
 **The tick over a sandbox** (`docs/decisions/2026-12-06-sandbox-tick.md`). `headwork tick` runs there so the reconciliation
 can be tried on a throwaway store. `tick_command` picks the fakes `tests/tick.rs` uses: `git_host` (`FakeGit`, no pull
-requests), `FakeSlots` (no process of a session's tree), `FakeBranchDiff`, `NoUpdates` (the update poll runs and is recorded,
+requests), `FakeSlots` (no process of a session's tree), `FakeBranchDiff`, `NoReaper` (the `reap` stage reads no process and ends none), `NoUpdates` (the update poll runs and is recorded,
 and no program starts) and `RoomyDisks` (every volume has room, nothing is asked of the machine's disks). The process table
 is the one seam in the library, and it is chosen by the home's path, never by a flag: `ops/session_procs.rs` `table(home)`
 gives `SystemProcesses` for an ordinary home and `NoProcesses` over a sandbox, where every recorded pid is gone and nothing
@@ -488,5 +488,6 @@ store. Left out over a sandbox, because they read or act outside the store: work
 (`remove_worktree` leaves a worktree as present, `settle_worktree` decides nothing, and `Env::worktrees` refuses every
 other git call in a project's checkout, so a review that needs git reports an error), the `gates` stage (`$HEADWORK_GATE_DIR`
 can point it at the machine's slots), the `usage` ingest of transcripts, the `config` and `migrations` stages (the synced
-repository and the migration repositories), `queue` and `night_resumes` (they start sessions). The stages that write files
+repository and the migration repositories), `queue` and `night_resumes` (they start sessions), and `reap` (it ends processes of the machine; it is also left out while the
+machine is not `normal`). The stages that write files
 (`store_backup`, `push_outbox`, the notices) resolve inside the home through `Home::confine`.

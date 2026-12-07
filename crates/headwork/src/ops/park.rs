@@ -200,15 +200,16 @@ struct Target {
 /// Fails when the machine is not in `normal` (or `parking`, to carry on a park that was cut short), or the store
 /// fails.
 pub fn park(store: &mut Store, env: &Env<'_>, opts: ParkOptions) -> Result<ParkReport> {
-    let record = match store.machine_mode()? {
-        MachineMode::Normal => store.begin_park(opts.deadline.as_secs(), env.actor)?,
-        MachineMode::Parking => store
+    let mode = store.machine_mode()?;
+    if let Some(why) = headwork_core::vocabulary::park_refusal(mode) {
+        bail!("{why}");
+    }
+    let record = if mode == MachineMode::Normal {
+        store.begin_park(opts.deadline.as_secs(), env.actor)?
+    } else {
+        store
             .current_park()?
-            .context("the machine is parking but no park is recorded")?,
-        MachineMode::Parked => {
-            bail!("the machine is already parked; run `headwork resume` after the restart")
-        }
-        MachineMode::Resuming => bail!("a resume is running; wait for it to finish"),
+            .context("the machine is parking but no park is recorded")?
     };
     let began = SystemTime::now();
     let limit = Instant::now() + opts.deadline;
@@ -260,7 +261,18 @@ pub fn park(store: &mut Store, env: &Env<'_>, opts: ParkOptions) -> Result<ParkR
         parked.end = end_orchestrator(store, env, target, opts.keep_orchestrator)?;
     }
     let orchestrator = parked_orchestrator;
-    drop(env.host.notify(&parked_notice(record.id, &sessions, safe)));
+    if let Err(error) = env
+        .host
+        .notify(&parked_notice(record.id, &sessions, &parked_jobs))
+    {
+        store.append_event(
+            env.actor,
+            None,
+            None,
+            "park-notify-failed",
+            &serde_json::json!({ "park": record.id, "error": error.to_string() }),
+        )?;
+    }
     Ok(ParkReport {
         park: record.id,
         sessions,
@@ -270,16 +282,27 @@ pub fn park(store: &mut Store, env: &Env<'_>, opts: ParkOptions) -> Result<ParkR
     })
 }
 
-/// The notification a finished park sends, so the user hears of it with no orchestrator session to tell them: how many
-/// sessions were parked and whether it is safe to restart. Pure.
+/// The notification a finished park sends.
+///
+/// It reaches the user with no orchestrator session to tell them: how many sessions were parked and whether it is safe
+/// to restart, naming how many sessions and how many jobs did not stop. Pure.
 #[must_use]
-pub fn parked_notice(park: i64, sessions: &[ParkedSession], safe: bool) -> String {
-    let verdict = if safe {
+pub fn parked_notice(park: i64, sessions: &[ParkedSession], jobs: &[ParkedJob]) -> String {
+    let stuck_sessions = sessions.iter().filter(|s| s.problem.is_some()).count();
+    let stuck_jobs = jobs.iter().filter(|j| j.left_running).count();
+    let verdict = if stuck_sessions == 0 && stuck_jobs == 0 {
         "safe to restart".to_owned()
     } else {
-        let stuck = sessions.iter().filter(|s| s.problem.is_some()).count();
+        let mut parts = Vec::new();
+        if stuck_sessions > 0 {
+            parts.push(format!("{stuck_sessions} session(s)"));
+        }
+        if stuck_jobs > 0 {
+            parts.push(format!("{stuck_jobs} job(s)"));
+        }
         format!(
-            "not safe to restart yet: {stuck} session(s) or a job did not stop; `headwork board` shows what is left"
+            "not safe to restart yet: {} did not stop; `headwork board` shows what is left",
+            parts.join(" and ")
         )
     };
     format!(
@@ -995,4 +1018,52 @@ fn log_closed(store: &Store, env: &Env<'_>, id: &str, end: &OrchestratorEnd) -> 
         &serde_json::to_value(end)?,
     )?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn session(problem: Option<&str>) -> ParkedSession {
+        ParkedSession {
+            name: "demo-a".to_owned(),
+            was: TaskState::Working,
+            recap: RecapSource::Session,
+            handoff: String::new(),
+            snapshot: None,
+            open_question: None,
+            problem: problem.map(str::to_owned),
+        }
+    }
+
+    fn job(left_running: bool) -> ParkedJob {
+        ParkedJob {
+            label: "render".to_owned(),
+            outcome: String::new(),
+            left_running,
+        }
+    }
+
+    #[test]
+    fn the_notice_names_what_did_not_stop() {
+        let safe = parked_notice(3, &[session(None)], &[job(false)]);
+        assert!(safe.ends_with("safe to restart"), "{safe}");
+        let stuck_session = parked_notice(3, &[session(Some("pane"))], &[job(false)]);
+        assert!(
+            stuck_session.contains("not safe to restart yet: 1 session(s) did not stop"),
+            "{stuck_session}"
+        );
+        assert!(!stuck_session.contains("job(s)"), "{stuck_session}");
+        let stuck_job = parked_notice(3, &[session(None)], &[job(true), job(false)]);
+        assert!(
+            stuck_job.contains("not safe to restart yet: 1 job(s) did not stop"),
+            "{stuck_job}"
+        );
+        assert!(!stuck_job.contains("session(s) did"), "{stuck_job}");
+        let both = parked_notice(3, &[session(Some("x"))], &[job(true)]);
+        assert!(
+            both.contains("1 session(s) and 1 job(s) did not stop"),
+            "{both}"
+        );
+    }
 }

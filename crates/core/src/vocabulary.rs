@@ -233,6 +233,28 @@ text_enum!(
     }
 );
 
+/// Why a park cannot start or carry on in `mode`, or `None` when it can (`normal` begins one, `parking` carries one on).
+/// Pure.
+#[must_use]
+pub const fn park_refusal(mode: MachineMode) -> Option<&'static str> {
+    match mode {
+        MachineMode::Normal | MachineMode::Parking => None,
+        MachineMode::Parked => {
+            Some("the machine is already parked; run `headwork resume` after the restart")
+        }
+        MachineMode::Resuming => Some("a resume is running; wait for it to finish"),
+    }
+}
+
+/// Why a resume cannot start in `mode`, or `None` when it can. Pure.
+#[must_use]
+pub const fn resume_refusal(mode: MachineMode) -> Option<&'static str> {
+    match mode {
+        MachineMode::Parking => Some("a park is still running; wait for it to finish"),
+        MachineMode::Normal | MachineMode::Parked | MachineMode::Resuming => None,
+    }
+}
+
 text_enum!(
     /// A Claude model a session may run.
     Model, "model" {
@@ -973,6 +995,32 @@ text_enum!(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_park_starts_from_normal_and_carries_on_from_parking_only() {
+        let table = [
+            (MachineMode::Normal, false),
+            (MachineMode::Parking, false),
+            (MachineMode::Parked, true),
+            (MachineMode::Resuming, true),
+        ];
+        for (mode, refused) in table {
+            assert_eq!(park_refusal(mode).is_some(), refused, "park in {mode}");
+        }
+    }
+
+    #[test]
+    fn a_resume_is_refused_only_while_parking() {
+        let table = [
+            (MachineMode::Normal, false),
+            (MachineMode::Parking, true),
+            (MachineMode::Parked, false),
+            (MachineMode::Resuming, false),
+        ];
+        for (mode, refused) in table {
+            assert_eq!(resume_refusal(mode).is_some(), refused, "resume in {mode}");
+        }
+    }
 
     #[test]
     fn only_failures_push_under_the_failures_policy() {
