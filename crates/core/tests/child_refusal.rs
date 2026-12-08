@@ -7,12 +7,9 @@ use headwork_core::backlog::child_refusal;
 const CONFIG: &str = "[machine]
 host = \"wmux\"
 
-[epics]
-kinds = [\"code\", \"docs\", \"explore\"]
-
 [project.alpha]
 main = \"S:/alpha\"
-main_only = [\"docs\"]
+main_only = [\"code\"]
 
 [project.beta]
 main = \"S:/beta\"
@@ -22,11 +19,11 @@ main = \"S:/beta\"
 fn a_child_of_any_project_headwork_runs_may_start_and_its_own_project_decides_its_kind() {
     let config = Config::parse(CONFIG, "test").unwrap();
     let cases = [
-        ("alpha", Some("code"), None),
+        ("alpha", Some("explore"), None),
         ("beta", Some("code"), None),
         ("beta", None, None),
-        ("beta", Some("docs"), None),
-        ("alpha", Some("docs"), Some("main-only")),
+        ("beta", Some("explore"), None),
+        ("alpha", Some("code"), Some("main-only")),
         ("gamma", Some("code"), Some("not a project headwork runs")),
         ("beta", Some("review"), Some("never started")),
         ("beta", Some("scene"), Some("[epics] kinds")),
