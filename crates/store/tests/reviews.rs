@@ -863,7 +863,6 @@ fn the_ask_header_column_exists_and_holds_the_header() {
                 task_id: None,
                 session_id: None,
                 kind: AskKind::Question,
-                batched: false,
                 question: "Which?".to_owned(),
                 options: vec!["a".to_owned(), "b".to_owned()],
                 header: Some("Approach".to_owned()),

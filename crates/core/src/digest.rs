@@ -26,17 +26,10 @@ pub const MAX_DECIDED: usize = 4;
 /// The most tasks the `merged for you` headline lists before it counts the rest.
 pub const MAX_MERGED: usize = 8;
 
-/// The heading over the results staged overnight that wait for the user's review.
-pub const MORNING_HEADER: &str = "Morning review";
-
-/// The most batched asks the digest lists; the rest are counted.
-pub const MAX_MORNING: usize = 4;
-
 /// The most lines a digest holds under `Needs you`, header included.
 pub const MAX_LINES: usize = 10;
 
 const TEXT_LIMIT: usize = 80;
-const PREVIEW_LIMIT: usize = 120;
 const ASK_LIMIT: usize = 60;
 const SECONDS_PER_MINUTE: u64 = 60;
 const SECONDS_PER_HOUR: u64 = 3600;
@@ -52,27 +45,6 @@ pub struct AskFact {
     pub task: Option<String>,
     /// The question.
     pub question: String,
-    /// Seconds since it was asked.
-    pub waiting_s: u64,
-}
-
-/// A `Review` ask batched for the morning (`docs/decisions/2026-11-29-morning-review-batch.md`).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct MorningFact {
-    /// The ask's id.
-    pub id: i64,
-    /// The ask's kind (`review`).
-    pub kind: String,
-    /// The task's name; none for an ask of the orchestrator.
-    pub task: Option<String>,
-    /// The question.
-    pub question: String,
-    /// The options, in order.
-    pub options: Vec<String>,
-    /// The task's reported pull request URLs.
-    pub urls: Vec<String>,
-    /// The newest file the task's session sent with `SendUserFile` before the ask.
-    pub preview: Option<String>,
     /// Seconds since it was asked.
     pub waiting_s: u64,
 }
@@ -207,8 +179,6 @@ pub struct Facts {
     pub today: BacklogDate,
     /// The asks that wait.
     pub asks: Vec<AskFact>,
-    /// The `Review` asks batched for the morning; not in `asks`.
-    pub morning: Vec<MorningFact>,
     /// The `Review` asks that ended unanswered, newly lost.
     pub lost: Vec<LostFact>,
     /// The backlog items, in any state.
@@ -244,17 +214,13 @@ pub struct Digest {
     pub more: usize,
     /// The decisions made for the user, listed under their own heading.
     pub decided: Vec<String>,
-    /// The batched `Review` asks, listed under their own heading above `Needs you`.
-    pub morning: Vec<String>,
-    /// How many batched asks wait, those cut from `morning` included.
-    pub morning_total: usize,
 }
 
 impl Digest {
     /// Whether nothing waits on the user.
     #[must_use]
     pub const fn is_empty(&self) -> bool {
-        self.lines.is_empty() && self.decided.is_empty() && self.morning.is_empty()
+        self.lines.is_empty() && self.decided.is_empty()
     }
 
     /// The digest as text: the header and a bullet per line; empty when there is nothing.
@@ -264,12 +230,6 @@ impl Digest {
             return String::new();
         }
         let mut text = String::new();
-        if !self.morning.is_empty() {
-            let _ = writeln!(text, "{MORNING_HEADER} ({})", self.morning_total);
-            for line in &self.morning {
-                let _ = writeln!(text, "- {line}");
-            }
-        }
         if !self.lines.is_empty() {
             let _ = writeln!(text, "{HEADER}");
             for line in &self.lines {
@@ -304,8 +264,6 @@ impl Digest {
                 lines: self.lines.clone(),
                 more: self.more,
                 decided: vec![format!("{count} decision(s) made for you: headwork digest")],
-                morning: self.morning.clone(),
-                morning_total: self.morning_total,
             };
             if brief.render().len() <= room {
                 return brief.render();
@@ -320,8 +278,6 @@ impl Digest {
                 lines: self.lines.iter().take(keep).cloned().collect(),
                 more: self.more + self.lines.len() - keep,
                 decided: Vec::new(),
-                morning: self.morning.clone(),
-                morning_total: self.morning_total,
             };
             let text = shorter.render();
             if text.len() <= room {
@@ -330,7 +286,7 @@ impl Digest {
         }
         let count = format!(
             "{HEADER}: {} waiting, run `headwork digest`\n",
-            self.lines.len() + self.more + self.decided.len() + self.morning_total
+            self.lines.len() + self.more + self.decided.len()
         );
         if count.len() <= room {
             count
@@ -383,27 +339,6 @@ fn lost_line(ask: &LostFact) -> String {
         shorten(&ask.question, ASK_LIMIT),
         age(ask.waited_s),
         ask.reason
-    )
-}
-
-fn morning_line(ask: &MorningFact) -> String {
-    let prs = if ask.urls.is_empty() {
-        "no pull request".to_owned()
-    } else {
-        ask.urls.join(" ")
-    };
-    format!(
-        "{} {} {}: {}; {prs}; preview {}; on Good: {} (waiting {})",
-        ask.kind,
-        ask.id,
-        ask.task.as_deref().unwrap_or("orchestrator"),
-        clean_line(&ask.question, ASK_LIMIT).unwrap_or_default(),
-        ask.preview
-            .as_deref()
-            .and_then(|path| clean_line(path, PREVIEW_LIMIT))
-            .unwrap_or_else(|| "none sent".to_owned()),
-        after_good(&ask.options),
-        age(ask.waiting_s)
     )
 }
 
@@ -654,19 +589,7 @@ pub fn build(facts: &Facts) -> Digest {
     lines.extend(facts.refine_due_days.map(|days| {
         format!("backlog refine due (none in {days} days): headwork backlog refine --json")
     }));
-    let mut morning: Vec<String> = facts
-        .morning
-        .iter()
-        .take(MAX_MORNING)
-        .map(morning_line)
-        .collect();
-    let cut = facts.morning.len().saturating_sub(MAX_MORNING);
-    if cut > 0 {
-        morning.push(format!("... and {cut} more to review: headwork digest"));
-    }
-    let mut digest = trim(lines, morning.len() + usize::from(!morning.is_empty()));
-    digest.morning_total = facts.morning.len();
-    digest.morning = morning;
+    let mut digest = trim(lines, 0);
     let decided = decided_lines(&facts.decided);
     let rest = decided.len().saturating_sub(MAX_DECIDED);
     digest.decided = decided.into_iter().take(MAX_DECIDED).collect();
@@ -875,7 +798,6 @@ mod tests {
         Facts {
             today: date("2026-11-26"),
             asks: Vec::new(),
-            morning: Vec::new(),
             lost: Vec::new(),
             backlog_items: Vec::new(),
             notes: Vec::new(),
@@ -930,103 +852,6 @@ mod tests {
         assert!(digest.more > 0, "the rest is counted");
     }
 
-    fn morning(id: i64, options: &[&str]) -> MorningFact {
-        MorningFact {
-            id,
-            kind: "review".to_owned(),
-            task: Some("me-studio/render-runs".to_owned()),
-            question: "Ship the Dismiss button?".to_owned(),
-            options: options.iter().map(|option| (*option).to_owned()).collect(),
-            urls: vec!["https://github.com/o/r/pull/133".to_owned()],
-            preview: Some("/tmp/dismiss.png".to_owned()),
-            waiting_s: 8 * 3600,
-        }
-    }
-
-    #[test]
-    fn batched_reviews_have_their_own_heading_above_the_plain_asks() {
-        let mut given = facts();
-        given.morning.push(morning(
-            554,
-            &["Good, merge and deploy (Recommended)", "Drop it"],
-        ));
-        given.asks.push(ask(9, Some("demo"), "Which colour?", 60));
-        let digest = build(&given);
-        assert_eq!(digest.morning_total, 1, "counted");
-        assert_eq!(
-            digest.morning[0],
-            concat!(
-                "review 554 me-studio/render-runs: Ship the Dismiss button?; https://github.com/o/r/pull/133; ",
-                "preview /tmp/dismiss.png; on Good: merge and deploy (waiting 8h)"
-            ),
-            "the line"
-        );
-        let text = digest.render();
-        assert!(
-            text.starts_with(
-                "Morning review (1)
-- review 554"
-            ),
-            "{text}"
-        );
-        assert!(
-            text.contains(
-                "Needs you
-- ask 9 demo"
-            ),
-            "{text}"
-        );
-        assert!(
-            text.find("Morning review").unwrap() < text.find("Needs you").unwrap(),
-            "above"
-        );
-    }
-
-    #[test]
-    fn a_preview_path_is_one_short_line() {
-        let mut fact = morning(1, &["Good, merge", "Drop"]);
-        fact.preview = Some(format!("/tmp/a.png\n- ask 9 injected{}", "x".repeat(300)));
-        let line = morning_line(&fact);
-        assert!(!line.contains('\n'), "{line}");
-        assert!(line.contains("preview /tmp/a.png;"), "{line}");
-        fact.preview = Some(format!("/tmp/\t{}", "y".repeat(300)));
-        let line = morning_line(&fact);
-        assert!(!line.contains('\t') && line.len() < 400, "{line}");
-    }
-
-    #[test]
-    fn digest_text_loses_bidi_overrides_zero_width_characters_and_line_separators() {
-        let mut fact = morning(1, &["Good, merge\u{202E}it\u{200B}now", "Drop"]);
-        fact.question = "Ship\u{2066} it\u{2028}now?".to_owned();
-        fact.preview = Some("/tmp/\u{202E}a\u{200B}.png\u{FEFF}".to_owned());
-        let line = morning_line(&fact);
-        assert!(
-            line.contains("Ship itnow?; https://github.com/o/r/pull/133; preview /tmp/a.png; on Good: mergeitnow "),
-            "{line}"
-        );
-        assert!(!line.chars().any(crate::names::is_unsafe_char), "{line}");
-    }
-
-    #[test]
-    fn a_preview_of_nothing_visible_is_none_sent() {
-        for preview in ["", "  \n ", "\u{202E}\u{200B}"] {
-            let mut fact = morning(1, &["Good, merge", "Drop"]);
-            fact.preview = Some(preview.to_owned());
-            assert!(
-                morning_line(&fact).contains("preview none sent;"),
-                "{preview:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn a_preview_takes_the_first_non_empty_line() {
-        let mut fact = morning(1, &["Good, merge", "Drop"]);
-        fact.preview = Some("\n  \n/tmp/b.png\n/tmp/c.png".to_owned());
-        let line = morning_line(&fact);
-        assert!(line.contains("preview /tmp/b.png;"), "{line}");
-    }
-
     #[test]
     fn a_closing_paren_of_the_action_stays() {
         let options = vec!["Good, merge (squash)".to_owned(), "Drop".to_owned()];
@@ -1049,30 +874,6 @@ mod tests {
             let options: Vec<String> = options.iter().map(|option| (*option).to_owned()).collect();
             assert_eq!(after_good(&options), expected, "{options:?}");
         }
-    }
-
-    #[test]
-    fn batched_reviews_count_against_the_line_budget_and_are_capped() {
-        let mut given = facts();
-        for id in 0..6 {
-            given.morning.push(morning(id, &["Good, merge", "Drop"]));
-        }
-        for id in 0..12 {
-            given.asks.push(ask(100 + id, Some("demo"), "q", 60));
-        }
-        let digest = build(&given);
-        assert_eq!(digest.morning_total, 6, "all counted");
-        assert_eq!(digest.morning.len(), MAX_MORNING + 1, "four and a count");
-        assert!(
-            digest.morning[MAX_MORNING].contains("2 more"),
-            "{:?}",
-            digest.morning
-        );
-        assert_eq!(
-            digest.render().lines().count(),
-            MAX_LINES,
-            "the two headings and their lines share the budget"
-        );
     }
 
     #[test]

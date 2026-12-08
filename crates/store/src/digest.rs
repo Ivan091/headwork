@@ -5,10 +5,8 @@ use std::collections::BTreeMap;
 
 use headwork_core::FindingId;
 use headwork_core::digest::{
-    AskFact, ClosedFact, DecidedFact, FindingFact, LostFact, MergedFact, MorningFact, NoteFact,
-    PrFact,
+    AskFact, ClosedFact, DecidedFact, FindingFact, LostFact, MergedFact, NoteFact, PrFact,
 };
-use headwork_core::kanban::MorningReview;
 use headwork_core::stuck::StuckVerdict;
 use rusqlite::params;
 
@@ -92,7 +90,7 @@ impl Store {
         let mut statement = self.conn.prepare(&format!(
             "SELECT a.id, t.project || '-' || t.slug, a.question, {}
              FROM asks a LEFT JOIN tasks t ON t.id = a.task_id
-             WHERE a.state IN ('pending', 'open') AND a.batched_at IS NULL AND (t.id IS NULL OR t.state <> 'closed')
+             WHERE a.state IN ('pending', 'open') AND (t.id IS NULL OR t.state <> 'closed')
              ORDER BY a.id",
             age_of("a.created_at")
         ))?;
@@ -103,85 +101,6 @@ impl Store {
                 question: row.get(2)?,
                 waiting_s: seconds(row.get(3)?),
             })
-        })?;
-        Ok(rows.collect::<Result<_, _>>()?)
-    }
-
-    /// The asks batched for the morning that still wait on the user, oldest first, each with the task's open pull request
-    /// URLs and the newest file its session sent with `SendUserFile` before the ask.
-    ///
-    /// # Errors
-    ///
-    /// Returns a read error.
-    pub fn digest_morning(&self) -> Result<Vec<MorningFact>, StoreError> {
-        let mut statement = self.conn.prepare(&format!(
-            "SELECT a.id, a.kind, t.project || '-' || t.slug, a.question, a.options, {},
-                    (SELECT group_concat(url, char(10)) FROM
-                        (SELECT p.url FROM prs p WHERE p.task_id = a.task_id AND p.state = 'open' ORDER BY p.id)),
-                    (SELECT json_extract(e.data, '$.paths[0]') FROM events e
-                      WHERE e.session_id = a.session_id AND e.type = ?1 AND json_extract(e.data, '$.tool') = 'SendUserFile'
-                        AND json_extract(e.data, '$.paths[0]') IS NOT NULL AND e.at <= a.created_at
-                      ORDER BY e.id DESC LIMIT 1)
-             FROM asks a LEFT JOIN tasks t ON t.id = a.task_id
-             WHERE a.state IN ('pending', 'open') AND a.batched_at IS NOT NULL AND (t.id IS NULL OR t.state <> 'closed')
-             ORDER BY a.id",
-            age_of("a.created_at")
-        ))?;
-        let rows = statement.query_map(params![crate::EVENT_TOOL], |row| {
-            Ok((
-                MorningFact {
-                    id: row.get(0)?,
-                    kind: row.get(1)?,
-                    task: row.get(2)?,
-                    question: row.get(3)?,
-                    options: Vec::new(),
-                    urls: Vec::new(),
-                    preview: row.get(7)?,
-                    waiting_s: seconds(row.get(5)?),
-                },
-                row.get::<_, String>(4)?,
-                row.get::<_, Option<String>>(6)?,
-            ))
-        })?;
-        let mut facts = Vec::new();
-        for row in rows {
-            let (mut fact, options, urls) = row?;
-            fact.options = serde_json::from_str(&options)?;
-            fact.urls = urls
-                .map(|urls| urls.lines().map(str::to_owned).collect())
-                .unwrap_or_default();
-            facts.push(fact);
-        }
-        Ok(facts)
-    }
-
-    /// The batched `Review` asks that still wait on the user, each with the id of the top-level task that holds it (a part's
-    /// ask counts for its lead), oldest first; the board's morning marks.
-    ///
-    /// # Errors
-    ///
-    /// Returns a read error.
-    pub fn morning_marks(&self) -> Result<Vec<(i64, MorningReview)>, StoreError> {
-        let mut statement = self.conn.prepare(&format!(
-            "SELECT COALESCE(t.parent_id, t.id), a.id, {},
-                    (SELECT json_extract(e.data, '$.paths[0]') FROM events e
-                      WHERE e.session_id = a.session_id AND e.type = ?1 AND json_extract(e.data, '$.tool') = 'SendUserFile'
-                        AND json_extract(e.data, '$.paths[0]') IS NOT NULL AND e.at <= a.created_at
-                      ORDER BY e.id DESC LIMIT 1)
-             FROM asks a JOIN tasks t ON t.id = a.task_id
-             WHERE a.state IN ('pending', 'open') AND a.batched_at IS NOT NULL AND t.state <> 'closed'
-             ORDER BY a.id",
-            age_of("a.created_at")
-        ))?;
-        let rows = statement.query_map(params![crate::EVENT_TOOL], |row| {
-            Ok((
-                row.get(0)?,
-                MorningReview {
-                    ask: row.get(1)?,
-                    waiting_s: seconds(row.get(2)?),
-                    preview: row.get(3)?,
-                },
-            ))
         })?;
         Ok(rows.collect::<Result<_, _>>()?)
     }

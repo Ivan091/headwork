@@ -7,7 +7,6 @@ use headwork_core::{Actor, AskKind, AskState, FindingId, PrFacts, TaskState};
 use rusqlite::{OptionalExtension, params};
 use serde::Serialize;
 
-use crate::digest::EVENT_DIGEST_PUSHED;
 use crate::queries::insert_event;
 use crate::records::{AskId, TaskId};
 use crate::{EVENT_PROMPT, EVENT_TOOL, NOW, Store, StoreError};
@@ -78,15 +77,6 @@ pub struct WaitingAsk {
     pub age_s: u64,
     /// Seconds since the user was last reminded, none when never.
     pub since_notified_s: Option<u64>,
-    /// When the ask was batched for the morning, none for an ordinary ask.
-    pub batched: Option<BatchedAt>,
-}
-
-/// When an ask was batched for the morning, as SQLite's clock sees it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-pub struct BatchedAt {
-    /// Whether a `digest-pushed` event exists at or after the moment the ask was batched.
-    pub digest_pushed: bool,
 }
 
 /// A pull request of a task, as the git host reports it.
@@ -528,34 +518,30 @@ impl Store {
     pub fn overdue_asks(&self, older_than_s: u64) -> Result<Vec<WaitingAsk>, StoreError> {
         let limit = i64::try_from(older_than_s).unwrap_or(i64::MAX);
         let sql = format!(
-            "SELECT id, task_id, question, {}, CASE WHEN notified_at IS NULL THEN NULL ELSE {} END,
-                    CASE WHEN batched_at IS NULL THEN NULL ELSE EXISTS (
-                        SELECT 1 FROM events WHERE type = ?2 AND at >= asks.batched_at) END
+            "SELECT id, task_id, question, {}, CASE WHEN notified_at IS NULL THEN NULL ELSE {} END
              FROM asks WHERE state = 'open' AND {} >= ?1 ORDER BY id",
             age_of("created_at"),
             age_of("notified_at"),
             age_of("created_at"),
         );
         let mut statement = self.conn.prepare(&sql)?;
-        let rows = statement.query_map(params![limit, EVENT_DIGEST_PUSHED], |row| {
+        let rows = statement.query_map(params![limit], |row| {
             Ok((
                 row.get::<_, i64>(0)?,
                 row.get::<_, Option<i64>>(1)?,
                 row.get::<_, String>(2)?,
                 row.get::<_, i64>(3)?,
                 row.get::<_, Option<i64>>(4)?,
-                row.get::<_, Option<bool>>(5)?,
             ))
         })?;
         rows.map(|row| {
-            let (id, task, question, age, since, batched) = row?;
+            let (id, task, question, age, since) = row?;
             Ok(WaitingAsk {
                 id: AskId(id),
                 task_id: task.map(TaskId),
                 question,
                 age_s: seconds(age),
                 since_notified_s: since.map(seconds),
-                batched: batched.map(|digest_pushed| BatchedAt { digest_pushed }),
             })
         })
         .collect()

@@ -79,9 +79,8 @@ finds no push looks again every 50 ms for up to `push_settle_ms` (2000, at most 
 An ask whose first question is headed `Review` (`core/src/guard/ask.rs::is_review_header`, the one test for the stored kind and the
 `ask-review-file` rule, on the first question only) is raised and reminded like any ask: since 2026-12-08 Review asks are no longer
 batched for a morning push (`docs/decisions/2026-12-08-stored-go-item-runner.md`; the batching was `docs/decisions/2026-11-29-morning-review-batch.md`).
-The `asks.batched_at` column (migration 0039) and the digest's `Morning review` reader stay, unused, until a follow-up. The hook's
-`tool-used` event of `SendUserFile` carries the `paths` sent (at most 8, 512 characters each), which the
-digest reads as the preview (`$.paths[0]` of the newest such event before the ask, unsafe characters dropped).
+Migration 0053 dropped the `asks.batched_at` column and the digest, kanban and `ask-opened` event readers of it went too. The hook's
+`tool-used` event of `SendUserFile` carries the `paths` sent (at most 8, 512 characters each).
 `headwork clean` (`ops/clean.rs`, pure decisions in `core/src/clean.rs`; it also sweeps close locks, see above) removes the worktrees of merged (session
 ended) and closed tasks through the project's own `worktree_remove`, and Claude Code agent worktrees inside main
 checkouts (`.claude/worktrees/agent-*`) whose locking agent is gone and whose branch is merged (branch deleted with

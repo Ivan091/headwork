@@ -236,14 +236,6 @@
     if (task.findings) {
       chips.append(chip(task.findings + " findings", "overdue"));
     }
-    (task.morning || []).forEach((review) => {
-      const minutes = Math.round(review.waiting_s / 60);
-      const waited = minutes >= 60 ? Math.round(minutes / 60) + "h" : minutes + "m";
-      chips.append(chip("morning review", "status-review", "a Review ask batched for the morning, waiting " + waited));
-      if (review.preview) {
-        chips.append(chip("preview " + review.preview, "preview", review.preview));
-      }
-    });
     if (task.waiting_for) {
       chips.append(chip("waiting for " + task.waiting_for));
     }
@@ -336,9 +328,6 @@
   }
 
   function needsYouReason(card) {
-    if (card.task && (card.task.morning || []).length) {
-      return "the task holds a Review ask batched for the morning";
-    }
     return "this item or its task waits on you";
   }
 

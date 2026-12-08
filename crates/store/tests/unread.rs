@@ -96,8 +96,8 @@ fn ids(store: &Store) -> Vec<i64> {
 }
 
 #[test]
-fn the_migration_is_the_fifty_second() {
-    assert_eq!(MIGRATIONS.len(), 52);
+fn the_migration_is_the_fifty_third() {
+    assert_eq!(MIGRATIONS.len(), 53);
 }
 
 #[test]
@@ -228,7 +228,6 @@ fn open_ask(store: &mut Store, worker: Option<&Task>) -> AskId {
                 task_id: worker.map(|task| task.id),
                 session_id: None,
                 kind: AskKind::Question,
-                batched: false,
                 question: "Go?".to_owned(),
                 options: vec!["Go".to_owned(), "Stop".to_owned()],
                 header: None,

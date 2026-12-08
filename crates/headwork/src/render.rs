@@ -1693,7 +1693,6 @@ mod tests {
             task_id: Some(sand.id),
             session_id: None,
             kind: AskKind::Review,
-            batched: false,
             question: "Ship it?".to_owned(),
             options: vec!["Good, ship it".to_owned(), "Drop it".to_owned()],
             header: None,

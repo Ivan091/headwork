@@ -378,7 +378,6 @@ fn item_view_gathers_what_every_linked_task_left_behind() {
                 task_id: Some(worker.id),
                 session_id: None,
                 kind: AskKind::Question,
-                batched: false,
                 question: "Which way?".to_owned(),
                 options: vec!["left".to_owned(), "right".to_owned()],
                 header: None,

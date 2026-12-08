@@ -64,17 +64,6 @@ pub struct CardReview {
     pub findings: u32,
 }
 
-/// A `Review` ask batched for the morning that the task holds (`docs/dashboard.md`, section 7a).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct MorningReview {
-    /// The ask's id.
-    pub ask: i64,
-    /// The newest file the task's session sent with `SendUserFile` before the ask.
-    pub preview: Option<String>,
-    /// Seconds since it was asked.
-    pub waiting_s: u64,
-}
-
 /// The checks and the conflicts of one open pull request, for a card's badge.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct PrBadge {
@@ -125,8 +114,6 @@ pub struct TaskCard {
     pub waiting_for: Option<String>,
     /// Whether it closes without asking the user.
     pub silent: bool,
-    /// The `Review` asks batched for the morning that the task or one of its parts holds, oldest first.
-    pub morning: Vec<MorningReview>,
     /// The dependency that is gone, for a queued task.
     pub dead_dependency: Option<String>,
     /// When it last changed.
@@ -353,8 +340,6 @@ pub struct Kanban {
     pub recent_total: usize,
     /// Why the caller could not read the Finished strip, shown in place of it.
     pub recent_error: Option<String>,
-    /// Why the morning review marks are missing, when the store could not read them.
-    pub morning_error: Option<String>,
     /// The lanes that hold a card, by name.
     pub lanes: Vec<Lane>,
     /// Every epic with its colour.
@@ -741,7 +726,6 @@ pub fn build(
         recent: Vec::new(),
         recent_total: 0,
         recent_error: None,
-        morning_error: None,
         lanes,
         epics: tags,
         waiting: waiting.to_vec(),
@@ -1017,7 +1001,6 @@ mod tests {
             findings: 0,
             waiting_for: None,
             silent: false,
-            morning: Vec::new(),
             dead_dependency: None,
             updated_at: String::new(),
         }
