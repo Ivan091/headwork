@@ -1648,8 +1648,8 @@ explorer never edits an item itself, and a proposal the page cannot map has no b
 Two plan facts keep tasks of one project from colliding: `migration` (the task adds a numbered store migration) and
 `scene` (the me-sim scene id it works on). The analyzer and an epic's explorer plan them with `analysis_brief`,
 `plan_add` and `plan_edit`; `backlog edit --migration on|off --scene ID` and the dashboard's JSON routes (`POST /api/items` and
-`/api/items/<id>/edit`) set them too; the dashboard has no form field for them. A scene has one rule in core for every path (CLI,
-dashboard, MCP, store): trimmed, at most 100 characters, no control characters; blank is none on adds and spawns and clears
+`/api/items/<id>/edit`) set them too; the dashboard has no form field for them. A scene has one rule in core (`check_scene`, `parse_scene`)
+for every input path (CLI, dashboard, MCP; the store only trims): trimmed, at most 100 characters, no control characters; blank is none on adds and spawns and clears
 it on edits (`--scene ""`, `""` in `plan_edit` or the edit
 route). `--migration off` (or `false`) clears the migration. Migration 0051 added both columns.
 They are stored on the item (`backlog_items.migration`, `backlog_items.scene`) and copied to the task row

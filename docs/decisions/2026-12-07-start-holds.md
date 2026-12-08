@@ -23,7 +23,8 @@ The conflict checks of `headwork:planning` and the orchestrator's relays for lea
   parts never hold each other. This is a deliberate exception to the scene rule ("at most one agent on one me-sim scene",
   `~/.headwork/rules/added.md`): the lead hands its scene to its part and coordinates instead of editing it, so the two do
   not work the scene at once. Two parts of one lead on one scene do hold each other.
-- A scene has one rule in core for every path (CLI, dashboard, MCP, store): trimmed; blank is none on adds and spawns and
+- A scene has one rule in core (`check_scene`, `parse_scene`) for every input path (CLI, dashboard, MCP); the store
+  below them only trims: trimmed; blank is none on adds and spawns and
   clears on edits; at most 100 characters; no control characters.
 - The guard sits in the store's `start_task`, beside the slot guard, as `Refusal::Held`: every start goes through it
   (the queue, the night runner, the epic runner, the dashboard's Start and Start now, a CLI spawn). A held task stays
