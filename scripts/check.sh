@@ -142,7 +142,11 @@ if [[ "$quick" == false ]]; then
   step "cargo test --doc"
   cargo test --workspace --locked --doc
   step "rules text sizes"
-  cargo test -p headwork --locked --test hooks every_role_text_stays -- --nocapture 2>&1 | grep -E '^rules size:'
+  sizes=$(cargo test -p headwork --locked --test hooks every_role_text_stays -- --nocapture 2>&1) || {
+    printf '%s\n' "$sizes"
+    exit 1
+  }
+  printf '%s\n' "$sizes" | grep -E '^rules size:'
 fi
 
 if [[ "$quick" == true ]]; then
