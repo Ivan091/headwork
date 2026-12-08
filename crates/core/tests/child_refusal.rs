@@ -1,4 +1,5 @@
 //! The one rule that decides whether the epic runner starts a child (`child_refusal`): any project headwork runs, a kind
+//! its own project allows.
 #![expect(clippy::unwrap_used, reason = "tests fail loudly on a bad config")]
 
 use headwork_core::Config;

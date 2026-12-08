@@ -2750,3 +2750,29 @@ fn a_child_of_another_project_in_an_integration_epic_runs_outside_the_epic_branc
     assert!(rig.store.task_base(task.id).unwrap().is_none());
     assert!(!World::brief_of(&task).contains("## Branch"));
 }
+
+#[test]
+fn an_integration_epic_gives_its_own_part_the_branch_and_its_foreign_child_none_in_one_batch() {
+    let mut rig = cross_world("max_parallel = 3\nintegration = true\n", "");
+    let epic = rig.epic("Mixed epic");
+    let own = rig.child(epic, "Own piece", &[]);
+    let away = rig.child(epic, "Other piece", &[]);
+    rig.move_to(away, "other");
+    let pumped = rig.pump();
+    assert_eq!(started(&pumped).len(), 2, "{pumped:?}");
+    let name = epic_branch_of(&rig, epic);
+    let own_task = rig.task_of(own).unwrap();
+    assert_eq!(
+        rig.store
+            .task_base(own_task.id)
+            .unwrap()
+            .unwrap()
+            .base_branch,
+        name
+    );
+    assert!(World::brief_of(&own_task).contains("## Branch"));
+    let away_task = rig.task_of(away).unwrap();
+    assert!(rig.store.task_base(away_task.id).unwrap().is_none());
+    assert!(!World::brief_of(&away_task).contains("## Branch"));
+    assert!(rig.events("epic-branch-synced").is_empty());
+}

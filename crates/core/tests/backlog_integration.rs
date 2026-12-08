@@ -1367,3 +1367,26 @@ fn a_child_of_another_project_waits_for_no_epic_branch_dependency() {
         }
     );
 }
+
+#[test]
+fn an_open_child_of_another_project_holds_the_epic_open_until_it_is_done() {
+    let integration = child(2, BacklogStatus::Done, Vec::new());
+    let foreign = |status| EpicChild {
+        foreign: true,
+        ..child(3, status, Vec::new())
+    };
+    let facts_with = |status| EpicFacts {
+        integration: true,
+        integration_item: Some(2),
+        ..facts(vec![integration.clone(), foreign(status)])
+    };
+    assert_ne!(
+        epic_step(&facts_with(BacklogStatus::InProgress), &LIMITS),
+        EpicStep::Finish,
+        "a running foreign child keeps the epic open"
+    );
+    assert_eq!(
+        epic_step(&facts_with(BacklogStatus::Done), &LIMITS),
+        EpicStep::Finish
+    );
+}
