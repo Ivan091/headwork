@@ -793,6 +793,9 @@ fn orchestrator_to_resume(
     park: Option<i64>,
     was_parked: bool,
 ) -> Result<Option<OrchestratorPlan>> {
+    if !env.config.orchestrator.enabled {
+        return Ok(None);
+    }
     let live = store.live_orchestrator_session()?;
     if live
         .as_ref()

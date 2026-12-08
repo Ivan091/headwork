@@ -1489,3 +1489,38 @@ fn item_nodes_serialize_with_kind_and_state() {
     assert_eq!(json["kind"], "epic");
     assert_eq!(json["state"], "backlog");
 }
+
+#[test]
+fn without_the_orchestrator_its_node_and_edges_are_gone() {
+    let graph = build(&facts(), None, Scope::All);
+    assert!(
+        graph.node(ORCHESTRATOR_NODE).is_some(),
+        "drawn while it is on"
+    );
+    assert!(
+        graph
+            .edges
+            .iter()
+            .any(|edge| edge.source == ORCHESTRATOR_NODE || edge.target == ORCHESTRATOR_NODE),
+        "the fixture has orchestrator edges"
+    );
+    let others: Vec<String> = graph
+        .nodes
+        .iter()
+        .filter(|node| node.id != ORCHESTRATOR_NODE)
+        .map(|node| node.id.clone())
+        .collect();
+    let off = graph.without_orchestrator();
+    assert!(
+        off.node(ORCHESTRATOR_NODE).is_none(),
+        "no orchestrator node"
+    );
+    assert!(
+        off.edges
+            .iter()
+            .all(|edge| edge.source != ORCHESTRATOR_NODE && edge.target != ORCHESTRATOR_NODE),
+        "no edge to or from it"
+    );
+    let kept: Vec<String> = off.nodes.iter().map(|node| node.id.clone()).collect();
+    assert_eq!(kept, others, "every other node stays");
+}

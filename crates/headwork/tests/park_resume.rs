@@ -4259,3 +4259,80 @@ fn a_parked_notice_the_host_refuses_is_logged_and_the_park_still_finishes() {
         .count();
     assert_eq!(failed, 1, "the refused notice is an event");
 }
+
+#[test]
+fn with_the_orchestrator_off_park_and_resume_leave_a_running_orchestrator_alone() {
+    let mut w = world_with("\n[orchestrator]\nenabled = false\n");
+    let (sand, sand_session, _) = w.working("sand");
+    let (orchestrator, root_pid, _) = w.orchestrator();
+    let surface = w.seen_in("Workspace 1", &orchestrator);
+    let env = env!(w);
+    let report = park(&mut w.store, &env, quick(400)).unwrap();
+    assert!(
+        report.orchestrator.is_none(),
+        "no orchestrator parked: {report:?}"
+    );
+    assert!(
+        !w.host
+            .calls()
+            .iter()
+            .any(|c| c.starts_with(&format!("send {surface} "))),
+        "the orchestrator is not asked for a recap: {:?}",
+        w.host.calls()
+    );
+    assert_eq!(w.events_of("orchestrator-asked"), 0, "no ask logged");
+    assert!(
+        is_alive(root_pid).unwrap(),
+        "its processes are left running"
+    );
+    assert_eq!(w.state(&sand), TaskState::Parked, "the worker is parked");
+    let claude_dir = claude_dir_with(&w, &[&sand_session]);
+    let env = env!(w);
+    let opts = ResumeOptions {
+        logon: true,
+        wait_for_host: Duration::ZERO,
+        claude_dir,
+    };
+    let report = resume(
+        &mut w.store,
+        &env,
+        &headwork_adapters::git::FakeGit::new(),
+        &opts,
+    )
+    .unwrap();
+    assert!(
+        report.orchestrator.is_none(),
+        "none brought back: {report:?}"
+    );
+    assert_eq!(orchestrator_panes(&w), 0, "no orchestrator pane opens");
+}
+
+#[test]
+fn with_the_orchestrator_off_launching_it_refuses_with_a_pointer_to_the_dashboard() {
+    let w = world_with("\n[orchestrator]\nenabled = false\n");
+    std::fs::create_dir_all(w.home.root()).unwrap();
+    std::fs::write(
+        w.home.root().join("config.toml"),
+        format!(
+            "[machine]\nhost = \"wmux\"\n\n[orchestrator]\nenabled = {}\n",
+            w.config.orchestrator.enabled
+        ),
+    )
+    .unwrap();
+    let start = OrchestratorStart {
+        name: "orchestrator".to_owned(),
+        agent: None,
+        prompt: "NEW PROMPT".to_owned(),
+        model: None,
+        effort: None,
+        mode: PermissionMode::Auto,
+        origin: OrchestratorOrigin::New,
+    };
+    let error = headwork::ops::launch::launch_orchestrator(&w.home, &start)
+        .unwrap_err()
+        .to_string();
+    assert_eq!(error, headwork::ops::launch::ORCHESTRATOR_OFF);
+    assert!(error.contains("headwork dash"), "{error}");
+    let sessions = w.store.live_orchestrator_session().unwrap();
+    assert!(sessions.is_none(), "no session recorded");
+}

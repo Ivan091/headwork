@@ -99,6 +99,30 @@ worker still shows the trust dialog, the tick raises a `trust` ask, a blocked st
 dialog (`1` yes, `2` no), a notification and a `trust-prompt` finding, and holds the spawn timeout until the dialog is gone.
 See `docs/decisions.md` (2026-11-18, folder trust).
 
+## Running with no orchestrator
+
+`[orchestrator] enabled = false` in `config.toml` runs headwork with no orchestrator session
+(`docs/decisions/2026-12-08-orchestrator-off.md`, which maps each standing orchestrator rule to the code that replaced it).
+The dashboard is where tickets are made, analyzed, started and answered, from the PC or the phone over the tailnet
+(`docs/dashboard.md`, sections 8a to 8c); the tick's notifications are how failures reach the user.
+
+- `headwork orchestrator` refuses and points at the dashboard.
+- The tick starts `headwork dash` on the dashboard port when nothing serves it, without opening a browser (event
+  `dash-started`; a server that will not start is a `tick-error` finding). A `headwork restart` ends the dashboard, and the
+  first tick after it starts it again.
+- What the tick told the orchestrator (a spawn that timed out, a launch it retried, a lost session, a close after the
+  merge grace, a failed review respawn, a stall) goes to the notifier under its finding, so `[notify] push` decides what
+  pushes; the me-studio push outbox goes out as the host notification alone.
+- Park and resume leave the orchestrator out; the graph draws no orchestrator node.
+- Workers' rules name `headwork` where they named the orchestrator and gain a "No orchestrator" section: the report on
+  the ticket counts, and a `SendMessage` to `orchestrator`, `root` or `headwork` is refused (event `message-unsent`, the
+  message kept in it).
+- `headwork doctor` checks `notifier` (the terminal host answers) and `dash` (a dashboard serves the port and accepts the
+  saved write token); either failing fails doctor.
+
+Set `enabled = true` to go back: the next tick and session start render the rules with the orchestrator's address again,
+`headwork orchestrator` starts, and park and resume take it in. Nothing is stored differently while it is off.
+
 ## Restart: park, then resume
 
 `headwork restart` (below) does all of this in one go. Before restarting the computer, tell the orchestrator "park" (its MCP tool starts it), press Park in the dashboard's Machine panel (`docs/dashboard.md`, section 8c; Resume there after the restart), or run `headwork park` by hand; none needs an orchestrator session, and a finished park sends a notification saying whether it is safe to restart. It waits
@@ -493,6 +517,6 @@ store. Left out over a sandbox, because they read or act outside the store: work
 (`remove_worktree` leaves a worktree as present, `settle_worktree` decides nothing, and `Env::worktrees` refuses every
 other git call in a project's checkout, so a review that needs git reports an error), the `gates` stage (`$HEADWORK_GATE_DIR`
 can point it at the machine's slots), the `usage` ingest of transcripts, the `config` and `migrations` stages (the synced
-repository and the migration repositories), the `reap` stage (it reads and ends machine processes),
-`queue` and `auto_resumes` (they start sessions). The stages that write files
+repository and the migration repositories), the `reap` stage (it reads and ends machine processes), the `dash` stage (it
+starts a server), `queue` and `auto_resumes` (they start sessions). The stages that write files
 (`store_backup`, `push_outbox`, the notices) resolve inside the home through `Home::confine`.

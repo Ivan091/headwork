@@ -623,12 +623,16 @@ struct OrchestratorTarget {
 ///
 /// A recap it wrote in the turn that started the park (the `park` tool asks for one first) is that recap, and it is
 /// not asked again. Otherwise it gets the park notice in its pane; when that cannot be done, the reason is logged
-/// (`orchestrator-unasked`) and it gets a mechanical recap at the end.
+/// (`orchestrator-unasked`) and it gets a mechanical recap at the end. With `[orchestrator] enabled` false the park leaves
+/// the orchestrator out: none is recorded, asked or closed.
 fn begin_orchestrator(
     store: &mut Store,
     env: &Env<'_>,
     park: i64,
 ) -> Result<Option<OrchestratorTarget>> {
+    if !env.config.orchestrator.enabled {
+        return Ok(None);
+    }
     let Some(session) = store
         .live_orchestrator_session()?
         .filter(|session| session_alive(env.home, session))

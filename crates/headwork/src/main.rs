@@ -2485,7 +2485,11 @@ fn graph_command(
     if query.at.is_none() {
         ctx.reconcile_lost(store)?;
     }
-    let graph = headwork::ops::graph::graph(store, query)?;
+    let graph = headwork::ops::graph::graph(
+        store,
+        query,
+        headwork::ops::graph::Orchestrator::of(ctx.config),
+    )?;
     if json {
         json_out(out, &graph)?;
     } else {
@@ -3861,6 +3865,7 @@ fn tick_command(
                     updates: &headwork::ops::update::NoUpdates,
                     slots: &slots,
                     branches: &branches,
+                    dash: &headwork::ops::dash::SystemDash,
                 },
             )
         })?
@@ -3886,6 +3891,7 @@ fn tick_command(
                     updates: &updates,
                     slots: &slots,
                     branches: &headwork_adapters::branch_diff::SystemBranchDiff,
+                    dash: &headwork::ops::dash::SystemDash,
                 },
             )
         })?
@@ -4126,6 +4132,7 @@ fn doctor_command(
         disks: &SystemDisks,
         host: headwork::ops::configured_host,
         platform: Platform::current(),
+        dash: headwork::ops::doctor::DashProbe::SYSTEM,
     });
     if json {
         json_out(out, &report)?;
