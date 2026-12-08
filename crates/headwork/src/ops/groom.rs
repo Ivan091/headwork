@@ -6,12 +6,13 @@
 use anyhow::Result;
 use headwork_adapters::git::GitHost;
 use headwork_core::EXPLORE_KIND;
-use headwork_core::backlog::{BacklogOwner, MoveVia};
+use headwork_core::backlog::{BacklogItem, BacklogOwner, MoveVia};
 use headwork_store::{ItemPlan, ItemShape, Store};
 
 use super::Env;
 use super::backlog::{
-    AddRequest, Change, Started, add_item_for, backlog_actor, planned_item_request,
+    AddRequest, Change, LinkedSpawn, Started, add_item_for, backlog_actor, cancel,
+    planned_item_request,
 };
 use super::epic::spawn_with_brief;
 
@@ -70,16 +71,18 @@ pub fn start(store: &mut Store, env: &Env<'_>, git: &dyn GitHost, project: &str)
         shape: ItemShape::default(),
     };
     let item = add_item_for(store, env, &request, backlog_actor(env.actor), None)?;
-    let task = planned_item_request(store, env, &item, &plan)?;
-    let brief = groom_brief(item.id, project);
-    let spawned = spawn_with_brief(
-        store,
-        env,
-        git,
-        task,
-        &brief,
-        (item.id, None, MoveVia::Spawn),
-    )?;
+    let spawned = match spawn_groom(store, env, git, &item, &plan, project) {
+        Ok(spawned) => spawned,
+        Err(error) => {
+            drop(cancel(
+                store,
+                env,
+                item.id,
+                Some("the groom explorer did not start"),
+            ));
+            return Err(error);
+        }
+    };
     let item = store.backlog_item(item.id)?;
     Ok(Change {
         items: vec![item.line()],
@@ -88,4 +91,24 @@ pub fn start(store: &mut Store, env: &Env<'_>, git: &dyn GitHost, project: &str)
         queue: Vec::new(),
         integration: None,
     })
+}
+
+fn spawn_groom(
+    store: &mut Store,
+    env: &Env<'_>,
+    git: &dyn GitHost,
+    item: &BacklogItem,
+    plan: &ItemPlan,
+    project: &str,
+) -> Result<LinkedSpawn> {
+    let task = planned_item_request(store, env, item, plan)?;
+    let brief = groom_brief(item.id, project);
+    spawn_with_brief(
+        store,
+        env,
+        git,
+        task,
+        &brief,
+        (item.id, None, MoveVia::Spawn),
+    )
 }

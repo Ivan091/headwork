@@ -1366,6 +1366,28 @@ fn a_groom_ticket_starts_a_read_only_explorer_on_its_own_item() {
 }
 
 #[test]
+fn a_groom_ticket_whose_explorer_cannot_start_is_cancelled_not_left_open() {
+    let mut w = analysis_world();
+    std::fs::write(w.home.root().join("incoming"), "not a folder").unwrap();
+    let refused = write(
+        &mut w,
+        &WriteAction::Groom {
+            project: "demo".to_owned(),
+        },
+    );
+    assert_ne!(refused.status, 200, "{}", refused.body);
+    let open = w
+        .store
+        .backlog_items(&BacklogFilter::default())
+        .unwrap()
+        .into_iter()
+        .filter(|item| item.draft.text == headwork::ops::groom::GROOM_TEXT)
+        .collect::<Vec<_>>();
+    assert_eq!(open.len(), 1, "{open:?}");
+    assert_eq!(open[0].draft.status, BacklogStatus::Cancelled);
+}
+
+#[test]
 fn the_new_paths_name_their_writes() {
     for (path, ok) in [
         ("/api/items/go", true),
