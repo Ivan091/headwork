@@ -376,8 +376,8 @@ pub enum WritePath {
     Cancel,
     /// `POST /api/groom`: add a groom ticket and start its explorer.
     Groom,
-    /// `POST /api/items/night`: set or clear the night flag of several items.
-    Night,
+    /// `POST /api/items/go`: set or clear the go of several items.
+    Go,
     /// `POST /api/items/order`: put an item before another, or last.
     Order,
     /// `POST /api/items/<id>/edit`: change an item's fields.
@@ -542,7 +542,7 @@ impl WritePath {
             "/api/items/analyze" => return Some(Self::Analyze),
             "/api/items/cancel" => return Some(Self::Cancel),
             "/api/groom" => return Some(Self::Groom),
-            "/api/items/night" => return Some(Self::Night),
+            "/api/items/go" => return Some(Self::Go),
             "/api/items/order" => return Some(Self::Order),
             _ => {}
         }
@@ -596,7 +596,7 @@ impl WritePath {
             Self::Analyze => 1,
             Self::Cancel => 2,
             Self::Groom => 3,
-            Self::Night => 4,
+            Self::Go => 4,
             Self::Order => 5,
             Self::Edit { .. } => 6,
             Self::Depend { .. } => 7,
@@ -620,7 +620,7 @@ impl WritePath {
         Self::Analyze,
         Self::Cancel,
         Self::Groom,
-        Self::Night,
+        Self::Go,
         Self::Order,
         Self::Edit { id: 1 },
         Self::Depend { id: 1 },
@@ -646,7 +646,7 @@ impl WritePath {
             Self::Analyze => "/api/items/analyze".to_owned(),
             Self::Cancel => "/api/items/cancel".to_owned(),
             Self::Groom => "/api/groom".to_owned(),
-            Self::Night => "/api/items/night".to_owned(),
+            Self::Go => "/api/items/go".to_owned(),
             Self::Order => "/api/items/order".to_owned(),
             Self::Edit { id } => format!("/api/items/{id}/edit"),
             Self::Depend { id } => format!("/api/items/{id}/depend"),
@@ -683,7 +683,7 @@ pub fn route_samples() -> Vec<String> {
             | WritePath::Analyze
             | WritePath::Cancel
             | WritePath::Groom
-            | WritePath::Night
+            | WritePath::Go
             | WritePath::Order
             | WritePath::Edit { .. }
             | WritePath::Depend { .. }
@@ -926,7 +926,7 @@ struct EditBody {
     append: Option<String>,
     #[serde(default)]
     parent: Patch<i64>,
-    night: Option<bool>,
+    go: Option<bool>,
     brief: Option<String>,
     task_kind: Option<String>,
     model: Option<Model>,
@@ -960,7 +960,7 @@ struct BlockBody {
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct NightBody {
+struct GoBody {
     ids: Vec<i64>,
     on: bool,
 }
@@ -1072,8 +1072,8 @@ pub enum WriteAction {
         /// Why.
         note: String,
     },
-    /// Set or clear the night flag of several items.
-    Night {
+    /// Set or clear the go of several items.
+    Go {
         /// The items.
         ids: Vec<i64>,
         /// The flag.
@@ -1118,15 +1118,15 @@ impl WriteAction {
             | Self::Item {
                 verb: ItemVerb::Start | ItemVerb::StartNow | ItemVerb::Unblock | ItemVerb::Retry,
                 ..
-            } => true,
-            Self::Action(action) => action.spawns(),
+            }
+            | Self::Action(_) => true,
             Self::Add { .. }
             | Self::Cancel { .. }
             | Self::Edit { .. }
             | Self::Depend { .. }
             | Self::Undepend { .. }
             | Self::Block { .. }
-            | Self::Night { .. }
+            | Self::Go { .. }
             | Self::Order { .. }
             | Self::ReopenFinding { .. }
             | Self::RereadOutput { .. }
@@ -1202,11 +1202,11 @@ impl WriteAction {
                     project: groom.project,
                 })
             }
-            WritePath::Night => {
-                let night: NightBody = serde_json::from_slice(body).map_err(bad)?;
-                Ok(Self::Night {
-                    ids: ids(night.ids)?,
-                    on: night.on,
+            WritePath::Go => {
+                let go: GoBody = serde_json::from_slice(body).map_err(bad)?;
+                Ok(Self::Go {
+                    ids: ids(go.ids)?,
+                    on: go.on,
                 })
             }
             WritePath::Order => {
@@ -1329,7 +1329,7 @@ impl WriteAction {
             Self::Depend { .. } => "depend",
             Self::Undepend { .. } => "undepend",
             Self::Block { .. } => "block",
-            Self::Night { .. } => "night",
+            Self::Go { .. } => "go",
             Self::Order { .. } => "order",
             Self::CancelTask { .. } => "cancel-task",
             Self::Reanalyze { .. } => "reanalyze",
@@ -1351,7 +1351,7 @@ impl WriteAction {
             | Self::Analyze { .. }
             | Self::Cancel { .. }
             | Self::Groom { .. }
-            | Self::Night { .. }
+            | Self::Go { .. }
             | Self::Order { .. }
             | Self::Edit { .. }
             | Self::Depend { .. }
@@ -1372,7 +1372,7 @@ impl WriteAction {
             | Self::ReopenFinding { .. }
             | Self::CancelTask { .. }
             | Self::Action(_) => Vec::new(),
-            Self::Analyze { ids, .. } | Self::Cancel { ids, .. } | Self::Night { ids, .. } => {
+            Self::Analyze { ids, .. } | Self::Cancel { ids, .. } | Self::Go { ids, .. } => {
                 ids.clone()
             }
             Self::StartDeps { id, ids } => std::iter::once(*id)
@@ -1444,7 +1444,7 @@ impl EditBody {
                 migration: self.migration,
                 scene,
             },
-            night_ok: self.night,
+            go: self.go,
             groomed: None,
             parent: self.parent.into_edit(|parent| parent),
         })
@@ -1811,12 +1811,12 @@ fn act(
             changed(&backlog::block(store, env, None, *id, *reason, Some(note))?)
         }
         WriteAction::Order { id, before } => changed(&backlog::order(store, env, *id, *before)?),
-        WriteAction::Night { ids, on } => {
+        WriteAction::Go { ids, on } => {
             let outcomes: Vec<ItemOutcome> = ids
                 .iter()
                 .map(|&id| {
                     let edit = BacklogEdit {
-                        night_ok: Some(*on),
+                        go: Some(*on),
                         ..BacklogEdit::default()
                     };
                     match backlog::edit(store, env, id, &edit) {
@@ -3149,10 +3149,9 @@ mod tests {
         })
         .context("spawning");
         assert_eq!(failure_status(&host), 500, "host");
-        let config = anyhow::Error::from(ConfigError::NightHour {
-            key: "from_hour",
-            hour: 25,
-        })
+        let config = anyhow::Error::from(ConfigError::UpdateProject(
+            headwork_core::ProjectName::headwork(),
+        ))
         .context("loading");
         assert_eq!(failure_status(&config), 500, "config");
     }

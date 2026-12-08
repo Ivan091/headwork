@@ -1165,15 +1165,12 @@ fn the_cli_marks_an_item_groomed_and_unmarks_it_and_refuses_a_done_one() {
 }
 
 #[test]
-fn the_cli_flags_an_item_for_the_night_lists_the_flagged_and_switches_night() {
+fn the_cli_gives_an_item_the_go_and_lists_the_items_with_it() {
     let m = Machine::new();
-    m.ok(&["backlog", "add", "me-sim", "Overnight work"]);
-    m.ok(&["backlog", "add", "me-sim", "Daytime work"]);
-    let raw = m.run(&["backlog", "edit", "1", "--night", "on"]);
-    assert!(
-        !raw.status.success(),
-        "an item never analyzed takes no flag"
-    );
+    m.ok(&["backlog", "add", "me-sim", "Stored go work"]);
+    m.ok(&["backlog", "add", "me-sim", "Waiting work"]);
+    let raw = m.run(&["backlog", "edit", "1", "--go", "on"]);
+    assert!(!raw.status.success(), "an item never analyzed takes no go");
     let why = String::from_utf8_lossy(&raw.stderr);
     assert!(why.contains("backlog analyze"), "{why}");
     Store::open(&m.dir.path().join("home").join("state.db"))
@@ -1186,45 +1183,32 @@ fn the_cli_flags_an_item_for_the_night_lists_the_flagged_and_switches_night() {
             &serde_json::json!({ "item": 1, "kind": "analysis" }),
         )
         .unwrap();
-    let edited = m.ok(&["backlog", "edit", "1", "--night", "on"]);
-    assert!(edited.contains("night"), "{edited}");
-    let listed = m.ok(&["backlog", "list", "--night"]);
+    let edited = m.ok(&["backlog", "edit", "1", "--go", "on"]);
+    assert!(edited.contains("go"), "{edited}");
+    let listed = m.ok(&["backlog", "list", "--go"]);
     assert!(
-        listed.contains("Overnight work") && listed.contains("night"),
+        listed.contains("Stored go work") && listed.contains("go"),
         "{listed}"
     );
-    assert!(!listed.contains("Daytime work"), "{listed}");
+    assert!(!listed.contains("Waiting work"), "{listed}");
     let json: serde_json::Value =
         serde_json::from_str(&m.ok(&["backlog", "list", "--json"])).unwrap();
-    assert_eq!(json[0]["night_ok"], serde_json::json!(true), "{json}");
-    assert_eq!(json[1]["night_ok"], serde_json::json!(false), "{json}");
-    m.ok(&["backlog", "edit", "1", "--night", "off"]);
+    assert!(json[0]["go_at"].is_string(), "{json}");
+    assert!(json[1]["go_at"].is_null(), "{json}");
+    m.ok(&["backlog", "edit", "1", "--go", "off"]);
     assert!(
-        m.ok(&["backlog", "list", "--night"])
-            .contains("no matching"),
+        m.ok(&["backlog", "list", "--go"]).contains("no matching"),
         "off clears it"
     );
     assert!(
-        !m.run(&["backlog", "edit", "1", "--night", "maybe"])
+        !m.run(&["backlog", "edit", "1", "--go", "maybe"])
             .status
             .success()
     );
-
-    let on = m.ok(&["night", "on"]);
     assert!(
-        on.contains("night is on") && on.contains("switched on until"),
-        "{on}"
+        !m.run(&["night", "on"]).status.success(),
+        "the night command is gone"
     );
-    let shown: serde_json::Value = serde_json::from_str(&m.ok(&["night", "--json"])).unwrap();
-    assert_eq!(shown["active"], serde_json::json!(true), "{shown}");
-    assert_eq!(shown["by"], "switch", "{shown}");
-    let off = m.ok(&["night", "off"]);
-    assert!(
-        off.contains("night is off") && off.contains("switched off until"),
-        "{off}"
-    );
-    let shown: serde_json::Value = serde_json::from_str(&m.ok(&["night", "--json"])).unwrap();
-    assert_eq!(shown["active"], serde_json::json!(false), "{shown}");
 }
 
 #[test]

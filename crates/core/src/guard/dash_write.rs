@@ -1,9 +1,9 @@
 //! The `worker-dash-write` rule: a worker or an explorer does not use the dashboard's loopback write API.
 //!
-//! `headwork dash` serves its writes (`POST /api/items`, `/api/items/analyze`, `/api/items/cancel`, `/api/items/night`,
+//! `headwork dash` serves its writes (`POST /api/items`, `/api/items/analyze`, `/api/items/cancel`, `/api/items/go`,
 //! `/api/items/order`, `/api/groom`, `/api/items/<id>/<action>`, `/api/items/<id>/outputs/<output id>/reread`,
 //! `/api/findings/<id>/reopen`, the task actions `/api/tasks/<id>/<action>`, `/api/asks/<id>/answer` and the machine
-//! actions `/api/clean`, `/api/reap`, `/api/park`, `/api/resume`, `/api/night`) on 127.0.0.1, behind a
+//! actions `/api/clean`, `/api/reap`, `/api/park`, `/api/resume`) on 127.0.0.1, behind a
 //! token kept across server runs in the `dash-token-<port>` file of the headwork home. Those writes are the user's, from
 //! the dashboard page; a worker changes the backlog only through its backlog tools. The rule refuses three things:
 //!
@@ -76,7 +76,7 @@ const FINDINGS_ROUTE: &str = "/api/findings";
 const FINDING_ACTION: &str = "reopen";
 
 /// The routes under [`ITEMS_ROUTE`] that take no id.
-const BULK_ACTIONS: &[&str] = &["analyze", "cancel", "night", "order"];
+const BULK_ACTIONS: &[&str] = &["analyze", "cancel", "go", "order"];
 
 /// The folder and action of an output's write route, `/api/items/<id>/outputs/<output id>/reread`.
 const OUTPUTS_FOLDER: &str = "outputs";
@@ -124,7 +124,6 @@ const MACHINE_ROUTES: &[&str] = &[
     "/api/reap",
     "/api/park",
     "/api/resume",
-    "/api/night",
 ];
 
 /// Characters after [`TOKEN_FILE_PREFIX`] that make a word a token file's path: a port digit, a glob, a variable.

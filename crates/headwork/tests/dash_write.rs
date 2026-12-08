@@ -1224,46 +1224,46 @@ fn block_takes_a_decision_or_an_event_with_a_note_and_unblock_returns() {
 }
 
 #[test]
-fn night_sets_the_flag_of_several_items_and_reports_each_refusal() {
+fn go_sets_the_go_of_several_items_and_reports_each_refusal() {
     let mut w = analysis_world();
     let first = in_review(&mut w, "First analyzed");
     let second = in_review(&mut w, "Second analyzed");
     let idea = add_item(&mut w, "Never analyzed");
     let on = write(
         &mut w,
-        &WriteAction::Night {
+        &WriteAction::Go {
             ids: vec![first, second, idea],
             on: true,
         },
     );
     assert_eq!(on.status, 200, "{}", on.body);
-    assert!(w.store.backlog_item(first).unwrap().night_ok);
-    assert!(w.store.backlog_item(second).unwrap().night_ok);
-    assert!(!w.store.backlog_item(idea).unwrap().night_ok);
+    assert!(w.store.backlog_item(first).unwrap().go_at.is_some());
+    assert!(w.store.backlog_item(second).unwrap().go_at.is_some());
+    assert!(w.store.backlog_item(idea).unwrap().go_at.is_none());
     let results = on.body["results"].as_array().unwrap();
     assert_eq!(results[2]["status"], 409, "{}", on.body);
     let off = write(
         &mut w,
-        &WriteAction::Night {
+        &WriteAction::Go {
             ids: vec![first, second],
             on: false,
         },
     );
     assert_eq!(off.status, 200, "{}", off.body);
-    assert!(!w.store.backlog_item(first).unwrap().night_ok);
+    assert!(w.store.backlog_item(first).unwrap().go_at.is_none());
     let none = write(
         &mut w,
-        &WriteAction::Night {
+        &WriteAction::Go {
             ids: vec![idea],
             on: true,
         },
     );
     assert_eq!(none.status, 409, "{}", none.body);
     assert_eq!(
-        refused_body("/api/items/night", r#"{"ids":[],"on":true}"#),
+        refused_body("/api/items/go", r#"{"ids":[],"on":true}"#),
         400
     );
-    assert_eq!(refused_body("/api/items/night", r#"{"ids":[1]}"#), 400);
+    assert_eq!(refused_body("/api/items/go", r#"{"ids":[1]}"#), 400);
 }
 
 fn order_of(w: &World) -> Vec<i64> {
@@ -1276,7 +1276,7 @@ fn order_of(w: &World) -> Vec<i64> {
 }
 
 #[test]
-fn order_puts_an_item_before_another_or_last_and_the_night_runner_follows_it() {
+fn order_puts_an_item_before_another_or_last_and_the_flagged_ones_keep_the_order() {
     let mut w = analysis_world();
     let a = in_review(&mut w, "A analyzed");
     let b = in_review(&mut w, "B analyzed");
@@ -1284,21 +1284,12 @@ fn order_puts_an_item_before_another_or_last_and_the_night_runner_follows_it() {
     assert_eq!(order_of(&w), vec![a, b, c]);
     let flagged = write(
         &mut w,
-        &WriteAction::Night {
+        &WriteAction::Go {
             ids: vec![a, b, c],
             on: true,
         },
     );
     assert_eq!(flagged.status, 200, "{}", flagged.body);
-    let night = |w: &World| -> Vec<i64> {
-        w.store
-            .night_candidates()
-            .unwrap()
-            .iter()
-            .map(|item| item.id)
-            .collect()
-    };
-    assert_eq!(night(&w), vec![a, b, c]);
 
     let first = write(
         &mut w,
@@ -1306,11 +1297,6 @@ fn order_puts_an_item_before_another_or_last_and_the_night_runner_follows_it() {
     );
     assert_eq!(first.status, 200, "{}", first.body);
     assert_eq!(order_of(&w), vec![c, a, b]);
-    assert_eq!(
-        night(&w),
-        vec![c, a, b],
-        "the night runner starts in the stored order"
-    );
     last_event(&w, "order", &[c, a]);
 
     let last = write(
@@ -1348,67 +1334,6 @@ fn order_puts_an_item_before_another_or_last_and_the_night_runner_follows_it() {
 }
 
 #[test]
-fn tonight_lists_the_analyzed_items_and_the_flag_shows() {
-    let mut w = analysis_world();
-    let first = in_review(&mut w, "First analyzed");
-    let _idea = add_item(&mut w, "Never analyzed");
-    let found = headwork::ops::night::tonight(&w.store, &w.config).unwrap();
-    assert_eq!(found.ready.len(), 1);
-    assert_eq!(found.ready[0].id, first);
-    assert!(!found.ready[0].flagged);
-    assert_eq!(found.line().unwrap(), "1 item can run tonight");
-    let on = write(
-        &mut w,
-        &WriteAction::Night {
-            ids: vec![first],
-            on: true,
-        },
-    );
-    assert_eq!(on.status, 200, "{}", on.body);
-    let found = headwork::ops::night::tonight(&w.store, &w.config).unwrap();
-    assert!(found.ready[0].flagged);
-}
-
-#[test]
-fn the_evening_push_goes_once_and_only_for_unflagged_candidates() {
-    let mut w = analysis_world();
-    in_review(&mut w, "First analyzed");
-    let mut config = w.config.clone();
-    config.night.from_hour = w.store.local_hour().unwrap() + 1;
-    let mut sent = Vec::new();
-    let pushed = headwork::ops::night::push_evening(&w.store, &config, Actor::Tick, |text| {
-        sent.push(text.to_owned());
-    })
-    .unwrap();
-    assert_eq!(pushed.as_deref(), Some("1 item can run tonight"));
-    assert_eq!(sent.len(), 1);
-    let mut second = 0;
-    let again = headwork::ops::night::push_evening(&w.store, &config, Actor::Tick, |_| second += 1)
-        .unwrap();
-    assert_eq!((again, second), (None, 0), "the push goes once a day");
-}
-
-#[test]
-fn the_evening_push_stays_quiet_when_every_candidate_is_flagged() {
-    let mut w = analysis_world();
-    let first = in_review(&mut w, "First analyzed");
-    let on = write(
-        &mut w,
-        &WriteAction::Night {
-            ids: vec![first],
-            on: true,
-        },
-    );
-    assert_eq!(on.status, 200, "{}", on.body);
-    let mut config = w.config.clone();
-    config.night.from_hour = w.store.local_hour().unwrap() + 1;
-    let mut sent = 0;
-    let pushed =
-        headwork::ops::night::push_evening(&w.store, &config, Actor::Tick, |_| sent += 1).unwrap();
-    assert_eq!((pushed, sent), (None, 0), "nothing left to flag");
-}
-
-#[test]
 fn a_groom_ticket_starts_a_read_only_explorer_on_its_own_item() {
     let mut w = analysis_world();
     let answer = write(
@@ -1443,7 +1368,7 @@ fn a_groom_ticket_starts_a_read_only_explorer_on_its_own_item() {
 #[test]
 fn the_new_paths_name_their_writes() {
     for (path, ok) in [
-        ("/api/items/night", true),
+        ("/api/items/go", true),
         ("/api/groom", true),
         ("/api/items/order", true),
         ("/api/items/4/edit", true),
@@ -1452,7 +1377,7 @@ fn the_new_paths_name_their_writes() {
         ("/api/items/4/block", true),
         ("/api/items/0/edit", false),
         ("/api/items/4/edit/x", false),
-        ("/api/items/night/x", false),
+        ("/api/items/go/x", false),
     ] {
         assert_eq!(WritePath::of(path).is_some(), ok, "{path}");
     }
@@ -2933,7 +2858,6 @@ fn every_action_route_is_refused_before_admission_and_logs_nothing() {
         ("/api/reap", r#"{"dry_run":true}"#),
         ("/api/park", "{}"),
         ("/api/resume", "{}"),
-        ("/api/night", r#"{"mode":"on"}"#),
     ];
     for (path, body) in routes {
         let route = WritePath::of(path).unwrap();
@@ -3016,8 +2940,6 @@ fn action_bodies_are_checked_before_anything_runs() {
             "deadline above the ceiling",
         ),
         ("/api/resume", r#"{"x":1}"#, "resume takes no fields"),
-        ("/api/night", r#"{"mode":"auto"}"#, "mode is on or off"),
-        ("/api/night", "{}", "mode is required"),
     ] {
         let answer = act(&mut w, path, body, &detach);
         assert_eq!(answer.status, 400, "{path} {why}: {}", answer.body);
@@ -3659,24 +3581,6 @@ fn park_while_parked_and_resume_while_parking_are_409_and_start_nothing() {
     let event = last_dash_event(&w);
     assert_eq!(event["action"], "resume", "{event}");
     assert_eq!(event["status"], 409, "{event}");
-}
-
-#[test]
-fn night_on_and_off_change_the_switch_and_log_their_names() {
-    let mut w = analysis_world();
-    let detach = RecordDetach::default();
-    let on = act(&mut w, "/api/night", r#"{"mode":"on"}"#, &detach);
-    assert_eq!(on.status, 200, "{}", on.body);
-    assert_eq!(last_dash_event(&w)["action"], "night-on");
-    let held = headwork::ops::night::status(&w.store, &w.config).unwrap();
-    assert!(held.active, "{held:?}");
-    assert_eq!(held.by, "switch", "{held:?}");
-    let off = act(&mut w, "/api/night", r#"{"mode":"off"}"#, &detach);
-    assert_eq!(off.status, 200, "{}", off.body);
-    assert_eq!(last_dash_event(&w)["action"], "night-off");
-    let held = headwork::ops::night::status(&w.store, &w.config).unwrap();
-    assert!(!held.active, "{held:?}");
-    assert_eq!(held.by, "switch", "{held:?}");
 }
 
 fn machine_view(w: &World) -> serde_json::Value {

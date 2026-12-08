@@ -1,16 +1,15 @@
 ---
 name: grooming
-description: The orchestrator's backlog grooming, as in scrum. It sorts the open backlog items by their stored status, owner and dependencies, proposes drops, orders the work in waves (a table with project, model, effort, review, dependencies, touches and why per item), puts the user's decisions and the night picks in one batched ask, writes the plan note, and hands the approved waves to headwork:planning. Use it in the orchestrator session when the user asks for a plan or what to do next, when the "Needs you" digest shows backlog items no task owns, at the first grooming within three hours of night, or before the user goes to bed.
+description: The orchestrator's backlog grooming, as in scrum. It sorts the open backlog items by their stored status, owner and dependencies, proposes drops, orders the work in waves (a table with project, model, effort, review, dependencies, touches and why per item), puts the user's decisions in one batched ask, writes the plan note, and hands the approved waves to headwork:planning. Use it in the orchestrator session when the user asks for a plan or what to do next, when the "Needs you" digest shows backlog items no task owns.
 ---
 
 # Grooming the backlog
 
-This skill is used only while the orchestrator lives (epic #223 retires it). What code does now without it: the night
-candidates, with the chain warning, are computed by the night runner's own readiness rule (`GET /api/night/candidates`,
-`headwork_core::night_candidates`, the evening line "N items can run tonight") and the user flags them with the
-dashboard's multi-select; the judgement part of grooming (drops, dependencies, epics, order) is the `groom` ticket the user
-starts from the dashboard (`docs/backlog.md`, section 21), whose proposals the user applies with buttons. Section 7 below
-is the orchestrator's fallback; read the candidates from the code, do not recompute them.
+This skill is used only while the orchestrator lives (epic #223 retires it). What code does now without it: the item runner
+starts the items the user gave a go (`docs/backlog.md`, section 17), and the judgement part of grooming (drops,
+dependencies, epics, order) is the `groom` ticket the user starts from the dashboard (`docs/backlog.md`, section 21),
+whose proposals the user applies with buttons. The go is the user's alone: the orchestrator never sets it (`backlog_edit`
+has no go field) and never asks for it here.
 
 Grooming decides what is done and in which order. `headwork:planning` then gets each approved wave implemented, reading
 the wave table this skill writes. headwork's orchestrator rules own the tools and the flag vocabulary. This skill owns the
@@ -22,8 +21,7 @@ A run is done when:
 
 - the plan note is written, committed and pushed;
 - the user's picks are applied in the store;
-- the approved wave is handed to planning;
-- the night flags are set, when night is near.
+- the approved wave is handed to planning.
 
 Nothing else is asked.
 
@@ -56,7 +54,7 @@ Goal: one picture of what is open, what runs and what changed since the last pla
 
 | Read | Command or tool | Take from it |
 |---|---|---|
-| Open items | `backlog_list` (open by default); `backlog_list` `status: all` only to look up a done or cancelled id | id, project, status and block reason, owner, `not_before`, dependencies, epic, `night` |
+| Open items | `backlog_list` (open by default); `backlog_list` `status: all` only to look up a done or cancelled id | id, project, status and block reason, owner, `not_before`, dependencies, epic |
 | One item in doubt | `item_show` `id` | its plan or analysis output, the tasks and pull requests on it, notes |
 | What runs | `status`, then `board` | live tasks per project, the item each works on, what waits on the user |
 | What waits on the user | `headwork digest` | Review items, `For you` items due, migration notes, waiting pull requests |
@@ -174,7 +172,7 @@ table fills in the rest. Only the user's words change them: "ask me before closi
 ## 5. Ask once
 
 Goal: every decision the user owns, in one `AskUserQuestion`. Send the plan note first with `SendUserFile`, so the user
-decides with it open, and send one `PushNotification` with the ask's first question (none at night).
+decides with it open, and send one `PushNotification` with the ask's first question.
 
 The ask holds at most 4 questions, and each question has 2 to 4 options. More decisions mean a second ask, sent right
 after, never a meta-question. Fill the questions in this order and stop at 4:
@@ -185,7 +183,6 @@ after, never a meta-question. Fill the questions in this order and stop at 4:
 | 2 | Review items | `Review` | one option per item: `Start #<id>`; multiSelect; items not picked go `backlog_later` only if the user says so, else stay in Review |
 | 3 | Ideas to analyze | `Analyze` | one option per idea (`#<id> <project>: <text>`), at most 4, the best first; multiSelect |
 | 4 | Drops, step 0 findings, `dep_cancelled`, `task_lost` | `Drops` | one option per item, naming the evidence (`Drop #284: superseded by #357`); multiSelect |
-| (in 4's place near night) | Night picks | `Night` | step 7 |
 
 Rules for every question:
 
@@ -247,24 +244,8 @@ Later: wave 2 <ids>, wave 3 <ids>.
 ## Review (waits on the user)
 ## Waiting (item: what it waits for)
 ## For you
-## Night (flagged: <ids>, or "none ready: <why>")
 ## Decisions <date> (the user's picks, applied)
 ```
-
-## 7. Night fill
-
-When: at the first grooming within three hours before `[night] from_hour` (`headwork night --json` gives the window),
-when the user says good night, bed or sleep, or when the user asks.
-
-- Read the candidates from `GET /api/night/candidates` (the dashboard's Backlog tab shows the same list) instead of
-  filtering by hand: it applies the night runner's readiness rule (owner agent, analyzed, top-level, past `not_before`, no
-  open dependency, a project this machine runs) and lists each chain in `chains`.
-- Clear the flag (`backlog_edit` with `night_ok: false`) on any flagged item the day made stale.
-- The Night question takes 4 options at most: propose the best 4 candidates across projects, preferring one per active
-  project and disjoint touches. Say a chain in the question when `chains` names one with `head_ready`: one stuck review
-  stops the night. When nothing is ready, say "none ready" and why in the note's Night section, and send no question.
-- The pick is the approval: set `night_ok: true` with `backlog_edit` on exactly the picked items, never on others.
-- Tell the user, in the last line of the turn, when night starts and that `headwork night off` skips one night.
 
 ## Worked example (plan-2026-12-01, wave 1, in this format)
 
@@ -278,5 +259,4 @@ The run read: #343 and #344 are shadow-rule follow-ups of #193, #283 is lost rev
 | #283 | headwork | lost-review-asks | Sonnet | medium | 1 | - | `ops/digest.rs`, `tests/digest.rs` | 3: a review ask lost at a restart shows in the digest |
 
 #280 touches the same guard code as #343 and #344, so it goes to wave 2 with `#343`, `#344` in its depends-on. The ask:
-`Wave 1` (Go wave 1), `Analyze` (#306, #308), `Drops` (Drop #332: PR #595 closed, no other room). It had no Review and
-no Night question: night was more than three hours away.
+`Wave 1` (Go wave 1), `Analyze` (#306, #308), `Drops` (Drop #332: PR #595 closed, no other room). It had no Review question.

@@ -43,7 +43,6 @@ let replies = [];
 let machineLoads = 0;
 const machine = {
   mode: "normal",
-  night: { active: false, by: "window", switch: null, local_hour: 14, from_hour: 22, until_hour: 6 },
   park: {
     id: 4,
     started_at: "2026-12-06T21:00:00Z",
@@ -174,11 +173,6 @@ const reapDry = {
   await press("Resume");
   results.resumeConfirms = confirms.length;
   results.resumeWrites = written.slice();
-  reset();
-
-  await press("Night on");
-  await press("Night off");
-  results.nightWrites = written.slice();
   reset();
 
   await press("Keep it");

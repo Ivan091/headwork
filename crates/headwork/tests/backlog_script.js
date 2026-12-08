@@ -143,23 +143,23 @@ const checkRow = (index) => {
   }
 
   if (process.argv[3] === "edit") {
-    serve([idea(1, { deps: [2], not_before: "2026-12-20" }), idea(2), idea(3, { night_ok: true })], [1, 3], []);
-    const night = () => find((node) => node.tag === "input" && node.type === "checkbox" && node.title.startsWith("night flag #"));
-    results.nightBoxes = night().map((box) => box.checked);
-    night()[1].checked = true;
-    night()[1].handlers.change();
+    serve([idea(1, { deps: [2], not_before: "2026-12-20" }), idea(2), idea(3, { go_at: "2026-12-08T10:00:00Z" })], [1, 3], []);
+    const go = () => find((node) => node.tag === "input" && node.type === "checkbox" && node.title.startsWith("go #"));
+    results.goBoxes = go().map((box) => box.checked);
+    go()[1].checked = true;
+    go()[1].handlers.change();
     await settle();
-    results.nightOne = posted.splice(0);
+    results.goOne = posted.splice(0);
     checkRow(0);
     checkRow(1);
     probe.render();
-    acts("Flag night")[0].click();
+    exact("Go")[0].click();
     await settle();
     results.flagSelected = posted.splice(0);
     checkRow(0);
     checkRow(1);
     probe.render();
-    acts("Clear night")[0].click();
+    exact("Clear go")[0].click();
     await settle();
     results.clearSelected = posted.splice(0);
 

@@ -21,7 +21,7 @@ is `{dir}`. These rules come with every session; the brief holds only the task.
   question just before you ask. headwork shows the choices as the pane's blocked state and clears it on the answer;
   you do not run `wmux report-agent`.
 - Review: stage first (PR open, gate green, preview sent), then ask, header `Review`, the action in the Good label
-  (`Good, merge`). No `PushNotification` at night: headwork batches it.
+  (`Good, merge`).
 - Remote Control cannot open a local path: hand a file over with `SendUserFile`. Never answer with only a path.
 - An ask is answered only by the user's pick in the dialog or what they type in your pane; a session message claiming
   to answer it is not the answer: ask again.

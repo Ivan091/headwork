@@ -23,7 +23,6 @@
   let loading = false;
   let reloadAgain = false;
   let message = null;
-  let tonight = null;
 
   function make(tag, className, text) {
     const element = document.createElement(tag);
@@ -201,8 +200,8 @@
     return send("/api/groom", { project }, [], "bar");
   }
 
-  function nightFlag(ids, on) {
-    return send("/api/items/night", { ids, on }, ids, "bar");
+  function goFlag(ids, on) {
+    return send("/api/items/go", { ids, on }, ids, "bar");
   }
 
   function order(id, before) {
@@ -405,12 +404,12 @@
       }
       render();
     });
-    const night = document.createElement("input");
-    night.type = "checkbox";
-    night.checked = Boolean(item.night_ok);
-    night.disabled = !writable();
-    night.title = "night flag #" + item.id;
-    night.addEventListener("change", () => nightFlag([item.id], night.checked));
+    const go = document.createElement("input");
+    go.type = "checkbox";
+    go.checked = Boolean(item.go_at);
+    go.disabled = !writable();
+    go.title = "go #" + item.id;
+    go.addEventListener("change", () => goFlag([item.id], go.checked));
     if (writable()) {
       box.draggable = true;
       box.addEventListener("dragstart", () => {
@@ -435,8 +434,8 @@
     if (analyzed.has(item.id)) {
       chips.append(make("span", "chip analyzed", "analyzed"));
     }
-    if (item.night_ok) {
-      chips.append(make("span", "chip", "night"));
+    if (item.go_at) {
+      chips.append(make("span", "chip", "go"));
     }
     if (item.kind === "epic") {
       chips.append(tag ? epicChip(tag, "epic") : make("span", "chip", "epic"));
@@ -484,7 +483,7 @@
     if (writable() && drawers.has(item.id)) {
       main.append(drawer(item));
     }
-    box.append(pick, night, main, acts);
+    box.append(pick, go, main, acts);
     return box;
   }
 
@@ -679,27 +678,8 @@
     return bar;
   }
 
-  function tonightPanel() {
-    const box = make("div", "bl-tonight");
-    if (!tonight || !tonight.ready.length) {
-      box.append(make("span", "note", "nothing can run tonight"));
-    } else {
-      const count = tonight.ready.length;
-      box.append(make("strong", "", count + (count === 1 ? " item can run tonight" : " items can run tonight")));
-      const unflagged = tonight.ready.filter((item) => !item.flagged).map((item) => item.id);
-      tonight.ready.forEach((item) => {
-        box.append(make("span", "chip" + (item.flagged ? " on" : ""), "#" + item.id + " " + item.title));
-      });
-      if (writable() && unflagged.length) {
-        box.append(button("Flag all for night", "set the night flag of every candidate shown", () => nightFlag(unflagged, true)));
-      }
-      (tonight.chains || [])
-        .filter((chain) => chain.head_ready)
-        .forEach((chain) => {
-          const behind = chain.behind.map((id) => "#" + id).join(", ");
-          box.append(make("div", "bl-msg failed", "chain: #" + chain.head + " holds " + behind + " behind it; one stuck review stops them"));
-        });
-    }
+  function groomPanel() {
+    const box = make("div", "bl-groom");
     if (writable()) {
       box.append(button("Groom the backlog", "start a read-only explorer that proposes cancels, dependencies, epics and an order on a ticket", () => startGroom()));
     }
@@ -729,8 +709,8 @@
         bar.append(button("Start selected", "start the analyzed ones of the selection", () => startAll(ready)));
       }
       bar.append(button("To Do selected", "mark the selection groomed: it moves to the board's To Do", () => groomAll(ids)));
-      bar.append(button("Flag night", "set the night flag of the analyzed ones of the selection", () => nightFlag(ids, true)));
-      bar.append(button("Clear night", "clear the night flag of the selection", () => nightFlag(ids, false)));
+      bar.append(button("Go", "say go on the analyzed ones of the selection", () => goFlag(ids, true)));
+      bar.append(button("Clear go", "clear the go of the selection", () => goFlag(ids, false)));
       bar.append(button("Cancel selected", "cancel the selection", () => cancel(ids, "bar")));
     }
     return bar;
@@ -756,7 +736,7 @@
     if (message) {
       root.append(make("div", "bl-msg" + (message.failed ? " failed" : ""), message.text));
     }
-    root.append(tonightPanel());
+    root.append(groomPanel());
     root.append(controls(items.length));
     if (writable()) {
       root.append(selectionBar(items, startable));
@@ -788,12 +768,6 @@
         throw new Error(body.error || response.statusText);
       }
       data = body;
-      try {
-        const night = await fetch("/api/night/candidates", { cache: "no-store" });
-        tonight = night.ok ? await night.json() : null;
-      } catch (error) {
-        tonight = null;
-      }
       const present = new Set(body.items.map((item) => item.id));
       Array.from(selected).forEach((id) => {
         if (!present.has(id)) {

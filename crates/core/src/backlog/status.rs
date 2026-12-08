@@ -65,7 +65,7 @@ text_enum!(
 
 impl BlockReason {
     /// Whether the block puts the item in the Paused column: paused itself, or waiting on a paused dependency. No
-    /// automatic handler (grooming, planning, night, resume, refine, the epic runner) picks or moves such an item, and the
+    /// automatic handler (grooming, planning, the item runner, resume, refine, the epic runner) picks or moves such an item, and the
     /// digest's "Needs you" leaves it out.
     #[must_use]
     pub const fn is_pause(self) -> bool {
@@ -497,6 +497,34 @@ impl MoveKind {
             | Self::Unfinish
             | Self::Unlink
             | Self::Analyze
+            | Self::Analysis => false,
+        }
+    }
+
+    /// Whether a move of this kind ends the user's go on the item (`docs/backlog.md`, section 17), so the store clears its
+    /// `go_at` with the move.
+    ///
+    /// A finish or a cancel ends it (the work is over), a reopen or a later (back in the backlog for another day), and an
+    /// analyze (a new analysis needs a new go). A start, a block and its respawn keep it, so a running item with the go still
+    /// counts toward the item runner's limit and a failed start keeps its go for the Retry.
+    #[must_use]
+    pub const fn ends_go(self) -> bool {
+        match self {
+            Self::Finish
+            | Self::MergeFinish
+            | Self::Cancel
+            | Self::Reopen
+            | Self::Later
+            | Self::Analyze => true,
+            Self::Add
+            | Self::Start
+            | Self::EarlyStart
+            | Self::Relink
+            | Self::Respawn
+            | Self::Block
+            | Self::Unblock
+            | Self::Unfinish
+            | Self::Unlink
             | Self::Analysis => false,
         }
     }

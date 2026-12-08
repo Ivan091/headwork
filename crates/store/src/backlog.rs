@@ -112,7 +112,7 @@ const TODAY: &str = "date('now', 'localtime')";
 
 pub(crate) const COLUMNS: &str = "t.id, t.project, t.section, t.text, t.notes, t.status, t.owner, t.added, t.not_before, t.due, \
                        t.done_on, t.done_note, t.task_id, k.project, k.slug, k.state, t.position, t.blocked_reason, \
-                       t.blocked_note, t.status_before_block, t.kind, t.parent_id, t.night_ok, t.title, t.groomed, t.results_read_at";
+                       t.blocked_note, t.status_before_block, t.kind, t.parent_id, t.go_at, t.title, t.groomed, t.results_read_at";
 
 /// Which items to list; an absent field matches everything.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -125,8 +125,8 @@ pub struct BacklogFilter {
     pub statuses: Vec<ItemStatus>,
     /// Only the children of this epic.
     pub epic: Option<i64>,
-    /// Only the items with the night flag.
-    pub night: bool,
+    /// Only the items with the user's go.
+    pub go: bool,
 }
 
 /// An item blocked `task_lost`, with the task it lost.
@@ -289,8 +289,8 @@ pub struct BacklogEdit {
     pub added: Option<BacklogDate>,
     /// The brief, task kind, model and review level to set; a field that is `None` stays.
     pub plan: ItemPlan,
-    /// The new night flag.
-    pub night_ok: Option<bool>,
+    /// The user's go: `true` sets it now, `false` takes it back.
+    pub go: Option<bool>,
     /// The new groomed mark (`docs/backlog.md`, "The groomed mark"); refused on a done or cancelled item.
     pub groomed: Option<bool>,
     /// The new epic; `Some(None)` takes the item out of its epic.
@@ -338,7 +338,7 @@ pub(crate) struct RawBacklogItem {
     position: i64,
     kind: String,
     parent: Option<i64>,
-    night_ok: bool,
+    go_at: Option<String>,
     title: String,
     groomed: bool,
     results_read_at: Option<String>,
@@ -366,7 +366,7 @@ impl RawBacklogItem {
             position: row.get(16)?,
             kind: row.get(20)?,
             parent: row.get(21)?,
-            night_ok: row.get(22)?,
+            go_at: row.get(22)?,
             title: row.get(23)?,
             groomed: row.get(24)?,
             results_read_at: row.get(25)?,
@@ -408,7 +408,7 @@ impl RawBacklogItem {
             } else {
                 self.title
             },
-            night_ok: self.night_ok,
+            go_at: self.go_at,
             groomed: self.groomed,
             results_read_at: self.results_read_at,
             draft: BacklogDraft {
@@ -962,8 +962,8 @@ pub(crate) fn check(
 }
 
 /// Writes an allowed move and its `backlog-moved` event, applying the move's link and date effects ([`ItemMove`]); a move that
-/// ends the night approval ([`headwork_core::night::ends_night_approval`]) of a flagged item clears `night_ok` with it and
-/// says so with `night_cleared: true` in the event.
+/// ends the user's go ([`headwork_core::backlog::MoveKind::ends_go`]) of an item with one clears `go_at` with it and says so
+/// with `go_cleared: true` in the event.
 pub(crate) fn write_move(
     tx: &Transaction<'_>,
     before: &BacklogItem,
@@ -1069,10 +1069,10 @@ pub(crate) fn write_move_logged(
     if let Some(task) = task {
         link_item_task(tx, id, TaskId(task), Some(step.kind))?;
     }
-    let night_cleared = before.night_ok && headwork_core::night::ends_night_approval(step.kind);
-    if night_cleared {
+    let go_cleared = before.go_at.is_some() && step.kind.ends_go();
+    if go_cleared {
         tx.execute(
-            "UPDATE backlog_items SET night_ok = 0 WHERE id = ?1",
+            "UPDATE backlog_items SET go_at = NULL WHERE id = ?1",
             params![id],
         )?;
     }
@@ -1086,8 +1086,8 @@ pub(crate) fn write_move_logged(
         "blocked_reason": step.to.block().map(|block| block.reason),
         "task": task.or(old_task),
     });
-    if night_cleared && let Some(fields) = data.as_object_mut() {
-        fields.insert("night_cleared".to_owned(), serde_json::Value::Bool(true));
+    if go_cleared && let Some(fields) = data.as_object_mut() {
+        fields.insert("go_cleared".to_owned(), serde_json::Value::Bool(true));
     }
     let groomed_cleared = before.groomed && step.kind.ends_grooming();
     if groomed_cleared {
@@ -1847,7 +1847,7 @@ impl Store {
         let mut statement = self.conn.prepare(&format!(
             "SELECT {COLUMNS} FROM backlog_items t LEFT JOIN tasks k ON k.id = t.task_id
              WHERE (?1 IS NULL OR t.project = ?1) AND (?2 IS NULL OR t.owner = ?2) AND (?3 IS NULL OR t.parent_id = ?3)
-               AND (?4 = 0 OR t.night_ok = 1)
+               AND (?4 = 0 OR t.go_at IS NOT NULL)
              ORDER BY t.position, t.id"
         ))?;
         let rows = statement.query_map(
@@ -1855,7 +1855,7 @@ impl Store {
                 filter.project,
                 filter.owner.map(BacklogOwner::as_str),
                 filter.epic,
-                filter.night
+                filter.go
             ],
             RawBacklogItem::read,
         )?;
@@ -2404,12 +2404,12 @@ impl Store {
                 plan.scene.as_deref().map(str::trim)
             ],
         )?;
-        if let Some(night_ok) = edit.night_ok {
+        if let Some(go) = edit.go {
             tx.execute(
                 &format!(
-                    "UPDATE backlog_items SET night_ok = ?2, updated_at = {NOW} WHERE id = ?1"
+                    "UPDATE backlog_items SET go_at = CASE WHEN ?2 THEN coalesce(go_at, {NOW}) END, updated_at = {NOW} WHERE id = ?1"
                 ),
-                params![id, night_ok],
+                params![id, go],
             )?;
         }
         if let Some(groomed) = edit.groomed {

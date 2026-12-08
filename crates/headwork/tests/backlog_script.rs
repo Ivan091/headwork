@@ -38,16 +38,16 @@ fn the_backlog_tab_without_the_token_offers_no_buttons() {
 }
 
 #[test]
-fn the_backlog_tab_edits_flags_night_and_reorders_through_its_controls() {
+fn the_backlog_tab_edits_flags_go_and_reorders_through_its_controls() {
     let got = run("edit");
     assert_eq!(
-        got["nightBoxes"],
+        got["goBoxes"],
         serde_json::json!([false, false, true]),
-        "night boxes"
+        "go boxes"
     );
     assert_eq!(
-        got["nightOne"],
-        serde_json::json!([{ "path": "/api/items/night", "body": { "ids": [2], "on": true } }])
+        got["goOne"],
+        serde_json::json!([{ "path": "/api/items/go", "body": { "ids": [2], "on": true } }])
     );
     assert_eq!(
         got["flagSelected"][0]["body"],

@@ -185,13 +185,13 @@ fn an_edit_that_leaves_the_mark_out_keeps_it() {
         .edit_backlog_item(
             id,
             &BacklogEdit {
-                night_ok: Some(true),
+                go: Some(true),
                 ..BacklogEdit::default()
             },
             Actor::User,
         )
         .unwrap();
-    assert!(groomed(&store, id), "the night edit keeps the mark");
+    assert!(groomed(&store, id), "the go edit keeps the mark");
 }
 
 #[test]

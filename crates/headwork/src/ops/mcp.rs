@@ -499,7 +499,7 @@ const TOOLS: &[ToolDef] = &[
                     "project": { "type": "string" },
                     "owner": { "type": "string", "enum": BacklogOwner::WORDS },
                     "epic": { "type": "integer", "description": "Only the children of this epic." },
-                    "night": { "type": "boolean", "description": "Only the items on the night list." },
+                    "go": { "type": "boolean", "description": "Only the items the user said go to." },
                     "status": {
                         "type": "string",
                         "enum": ["open", "backlog", "in_progress", "blocked", "done", "cancelled", "all"],
@@ -941,7 +941,7 @@ const TOOLS: &[ToolDef] = &[
     },
     ToolDef {
         name: "backlog_edit",
-        description: "Change an item (text, title, project, section, owner, dates, a note, night flag, groomed mark).",
+        description: "Change an item (text, title, project, section, owner, dates, a note, groomed mark; the go is the user's alone).",
         roles: ORCHESTRATOR,
         schema: || {
             object(
@@ -955,7 +955,6 @@ const TOOLS: &[ToolDef] = &[
                     "not_before": { "type": "string", "description": "YYYY-MM-DD, or `none` to clear it." },
                     "due": { "type": "string", "description": "YYYY-MM-DD, or `none` to clear it." },
                     "append": { "type": "string", "description": "A note line to add." },
-                    "night_ok": { "type": "boolean", "description": "Put the item on the night list (true) or take it off (false)." },
                     "groomed": { "type": "boolean", "description": "Groomed: in an approved wave (true) or not (false); open items only." },
                     "parent": { "type": "integer", "description": "Make the item a child of this epic; 0 takes it out of its epic." },
                 }),
@@ -2182,7 +2181,7 @@ impl<'a> Server<'a> {
             word("owner").map(str::parse).transpose()?,
             word("status"),
             optional_integer(args, "epic")?,
-            flag(args, "night"),
+            flag(args, "go"),
         )?;
         to_text(
             &items
@@ -2489,7 +2488,7 @@ impl<'a> Server<'a> {
             append: optional("append").map(str::to_owned),
             added: None,
             plan: headwork_store::ItemPlan::default(),
-            night_ok: args.get("night_ok").and_then(Value::as_bool),
+            go: None,
             groomed: args.get("groomed").and_then(Value::as_bool),
             parent: args
                 .get("parent")

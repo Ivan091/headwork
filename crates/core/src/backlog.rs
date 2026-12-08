@@ -407,8 +407,9 @@ pub struct BacklogItem {
     pub deps: Vec<i64>,
     /// The short title, at most [`MAX_TITLE`] characters; `text` stays the description.
     pub title: String,
-    /// Whether the user approved starting it on the night list (`docs/decisions/2026-11-29-night-list.md`); not exported.
-    pub night_ok: bool,
+    /// When the user said go: the item runner starts it once it is ready, at any hour (`docs/backlog.md`, section 17); none
+    /// without a go. Not exported.
+    pub go_at: Option<String>,
     /// Whether grooming put it in an approved wave, or the user marked it by hand: an open item with it stands in the
     /// board's To Do column (`docs/backlog.md`, "The groomed mark"); not exported.
     pub groomed: bool,
@@ -453,8 +454,8 @@ impl BacklogItem {
                 facts.push(format!("{label} {date}"));
             }
         }
-        if self.night_ok {
-            facts.push("night".to_owned());
+        if self.go_at.is_some() {
+            facts.push("go".to_owned());
         }
         if self.groomed {
             facts.push("groomed".to_owned());
@@ -1585,7 +1586,7 @@ mod tests {
             parent: None,
             deps: Vec::new(),
             title: derive_title(&draft.text),
-            night_ok: false,
+            go_at: None,
             groomed: false,
             results_read_at: None,
             draft: draft.clone(),

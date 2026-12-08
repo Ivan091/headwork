@@ -1,6 +1,6 @@
 //! `GET /api/machine` (`docs/dashboard.md`, section 8c), read only.
 //!
-//! What the dashboard's Machine panel shows beside its task and machine actions: the machine mode, the night switch, the
+//! What the dashboard's Machine panel shows beside its task and machine actions: the machine mode, the
 //! newest park with the text of its resume summary, and the asks the tick raised that wait on the user, each with its
 //! options for the Answer buttons.
 
@@ -12,7 +12,6 @@ use headwork_core::MachineMode;
 use headwork_store::Store;
 use serde::Serialize;
 
-use super::night::{self, NightStatus};
 use super::park_lock;
 use crate::home::Home;
 
@@ -24,11 +23,6 @@ pub const SUMMARY_MAX: u64 = 256 * 1024;
 pub struct MachineView {
     /// `normal`, `parking`, `parked` or `resuming`.
     pub mode: String,
-    /// The night switch and window, when the config loaded.
-    pub night: Option<NightStatus>,
-    /// Why `night` is missing.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub night_error: Option<String>,
     /// A park runs or is starting ([`super::park_lock::running`]); Park would be refused. A park started from `normal`
     /// shows here before its process begins it and the mode moves to `parking`.
     pub park_running: bool,
@@ -83,18 +77,11 @@ pub struct TickAsk {
 ///
 /// # Errors
 ///
-/// Fails when the store cannot be read; a config that does not load leaves only `night` out.
+/// Fails when the store cannot be read.
 pub fn machine(db: &Path) -> Result<MachineView> {
     let store = Store::open_read_only(db)?;
     let root = db.parent().context("the store has no home folder")?;
     let home = Home::at(Some(root.to_path_buf()))?;
-    let (night, night_error) = match home
-        .load_config()
-        .and_then(|config| night::status(&store, &config))
-    {
-        Ok(status) => (Some(status), None),
-        Err(error) => (None, Some(format!("{error:#}"))),
-    };
     let mode = store.machine_mode()?;
     let current = store.current_park()?;
     let park_running = park_lock::running(root)?;
@@ -134,8 +121,6 @@ pub fn machine(db: &Path) -> Result<MachineView> {
     }
     Ok(MachineView {
         mode: mode.to_string(),
-        night,
-        night_error,
         park_running,
         park,
         asks,

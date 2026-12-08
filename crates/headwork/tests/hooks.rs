@@ -1061,24 +1061,6 @@ fn an_ask_that_has_or_needs_no_push_does_not_wait() {
         started.elapsed() < LONG_SETTLE,
         "the user at the pane: no wait"
     );
-
-    let mut w = settling_world("enforce = true\npush_window_secs = 0\nstop_presence_secs = 0");
-    w.store
-        .set_night_switch(headwork_core::night::NightSwitch::On, 7)
-        .unwrap();
-    w.post("SendUserFile", &json!({}));
-    let review = ask_input(&["Good, merge (Recommended)", "Drop it"], "Review");
-    let started = std::time::Instant::now();
-    assert_eq!(
-        w.pre("AskUserQuestion", &review).exit,
-        0,
-        "batched for the morning"
-    );
-    assert!(
-        started.elapsed() < LONG_SETTLE,
-        "a batched review ask: no wait"
-    );
-    assert!(w.denies().is_empty(), "{:?}", w.denies());
 }
 
 fn age_pre_pushes(w: &World, seconds: u32) {
@@ -8034,30 +8016,9 @@ fn denied_rules(w: &World) -> Vec<String> {
 }
 
 #[test]
-fn a_review_ask_at_night_is_batched_and_needs_no_push() {
+fn a_review_ask_is_never_batched_and_needs_its_push() {
     let mut w = world("enforce = true", false);
     w.start();
-    w.store
-        .set_night_switch(headwork_core::night::NightSwitch::On, 7)
-        .unwrap();
-    w.post("SendUserFile", &json!({}));
-    let reply = w.pre(
-        "AskUserQuestion",
-        &ask_input(&["Good, merge (Recommended)", "Drop it"], "Review"),
-    );
-    assert_eq!(reply.exit, 0, "allowed without a push");
-    assert!(denied_rules(&w).is_empty(), "{:?}", denied_rules(&w));
-    let ask = w.store.open_ask_of(&w.session).unwrap().unwrap();
-    assert!(w.store.ask_batched(ask).unwrap(), "batched");
-}
-
-#[test]
-fn a_review_ask_by_day_is_not_batched_and_needs_its_push() {
-    let mut w = world("enforce = true", false);
-    w.start();
-    w.store
-        .set_night_switch(headwork_core::night::NightSwitch::Off, 7)
-        .unwrap();
     w.post("SendUserFile", &json!({}));
     let options = ask_input(&["Good, merge (Recommended)", "Drop it"], "Review");
     assert_eq!(w.pre("AskUserQuestion", &options).exit, 2, "no push first");
@@ -8069,12 +8030,9 @@ fn a_review_ask_by_day_is_not_batched_and_needs_its_push() {
 }
 
 #[test]
-fn a_question_at_night_is_not_batched_and_still_needs_its_push() {
+fn a_question_is_not_batched_and_needs_its_push() {
     let mut w = world("enforce = true", false);
     w.start();
-    w.store
-        .set_night_switch(headwork_core::night::NightSwitch::On, 7)
-        .unwrap();
     let options = ask_input(&["Ship it (Recommended)", "Drop it"], "Ship");
     assert_eq!(w.pre("AskUserQuestion", &options).exit, 2, "no push first");
     assert_eq!(denied_rules(&w), ["ask-push"], "the rule");
@@ -8123,12 +8081,9 @@ fn opened_ask_event(w: &World) -> Value {
 }
 
 #[test]
-fn an_ask_whose_first_question_is_not_a_review_is_not_batched_at_night() {
+fn an_ask_whose_first_question_is_not_a_review_is_not_batched() {
     let mut w = world("enforce = true", false);
     w.start();
-    w.store
-        .set_night_switch(headwork_core::night::NightSwitch::On, 7)
-        .unwrap();
     w.post("SendUserFile", &json!({}));
     let input = two_questions("Ship", "Review");
     assert_eq!(w.pre("AskUserQuestion", &input).exit, 2, "no push first");
@@ -8143,29 +8098,26 @@ fn an_ask_whose_first_question_is_not_a_review_is_not_batched_at_night() {
 }
 
 #[test]
-fn an_ask_whose_first_question_is_a_review_is_batched_at_night_with_the_review_kind() {
+fn an_ask_whose_first_question_is_a_review_has_the_review_kind_and_is_not_batched() {
     let mut w = world("enforce = true", false);
     w.start();
-    w.store
-        .set_night_switch(headwork_core::night::NightSwitch::On, 7)
-        .unwrap();
     w.post("SendUserFile", &json!({}));
-    let reply = w.pre("AskUserQuestion", &two_questions("Review", "Other"));
-    assert_eq!(reply.exit, 0, "allowed without a push");
+    let input = two_questions("Review", "Other");
+    assert_eq!(w.pre("AskUserQuestion", &input).exit, 2, "no push first");
+    assert_eq!(denied_rules(&w), ["ask-push"], "the rule");
+    w.post("PushNotification", &json!({}));
+    assert_eq!(w.pre("AskUserQuestion", &input).exit, 0, "after the push");
     let ask = w.store.open_ask_of(&w.session).unwrap().unwrap();
-    assert!(w.store.ask_batched(ask).unwrap(), "batched");
+    assert!(!w.store.ask_batched(ask).unwrap(), "not batched");
     let data = opened_ask_event(&w);
     assert_eq!(data["kind"], "review", "{data}");
-    assert_eq!(data["batched"], true, "{data}");
+    assert!(data.get("batched").is_none(), "{data}");
 }
 
 #[test]
 fn the_review_file_is_demanded_for_a_first_question_review_only() {
     let mut w = world("enforce = true", false);
     w.start();
-    w.store
-        .set_night_switch(headwork_core::night::NightSwitch::Off, 7)
-        .unwrap();
     w.post("PushNotification", &json!({}));
     let second = two_questions("Ship", "Review");
     assert_eq!(w.pre("AskUserQuestion", &second).exit, 0, "no file needed");
@@ -8753,14 +8705,6 @@ fn a_keep_task_a_present_user_or_an_ask_excuse_the_unwatched_stop() {
     assert_eq!(unwatched_stops(&present), 0, "the user is at the pane");
 }
 
-/// A project-table suffix that turns the night window off, for a test whose `Review` ask must not be batched for the
-/// morning whatever the hour it runs at.
-const NIGHT_OFF: &str = "
-[night]
-from_hour = 0
-until_hour = 0
-";
-
 fn superseded_reasons(w: &World) -> Vec<String> {
     w.events()
         .iter()
@@ -8771,7 +8715,7 @@ fn superseded_reasons(w: &World) -> Vec<String> {
 
 #[test]
 fn a_superseded_ask_records_why_the_user_typed_past_it_or_the_session_asked_again() {
-    let mut w = world_in("", NIGHT_OFF, false);
+    let mut w = world_in("", "", false);
     w.start();
     w.pre(
         "AskUserQuestion",
@@ -8935,7 +8879,7 @@ fn only_a_review_ask_with_a_file_still_there_attaches_a_preview() {
 fn a_file_sent_before_the_file_window_is_not_attached() {
     use headwork_core::backlog::{BacklogActor, MoveVia, Target};
     use headwork_store::{BacklogMove, ItemShape};
-    let mut w = world_in("file_window_secs = 0", NIGHT_OFF, false);
+    let mut w = world_in("file_window_secs = 0", "", false);
     w.start();
     let item = epic_item(&mut w, "Shots", &ItemShape::default());
     w.store
@@ -9083,9 +9027,6 @@ fn an_auto_task_may_not_merge_a_deleting_pull_request_without_a_review_answer() 
 fn a_path_output_stored_by_the_task_meets_the_review_file_rule_without_send_user_file() {
     let mut w = world("enforce = true", false);
     w.start();
-    w.store
-        .set_night_switch(headwork_core::night::NightSwitch::Off, 7)
-        .unwrap();
     w.post("PushNotification", &json!({}));
     let first = two_questions("Review", "Other");
     assert_eq!(w.pre("AskUserQuestion", &first).exit, 2, "no file yet");

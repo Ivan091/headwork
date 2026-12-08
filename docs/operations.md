@@ -70,10 +70,10 @@ push = "failures"
 - `all` (the default): every finding that carries a notice pushes, as before.
 - `failures`: only failures push (`FindingId::is_failure`): spawn timeout, pane lost, a worktree that cannot be removed,
   disk stop, runaway file, dead dependency, trust prompt, failed review, tick error or hang, failed update, starved gate,
-  and epic or night runner trouble. Every other finding (`stuck`, `idle-slot`, `merged-idle`, `rules-stale`,
+  and epic or item runner trouble. Every other finding (`stuck`, `idle-slot`, `merged-idle`, `rules-stale`,
   ...) is digest-only: it still stands, still shows on the board and in the "Needs you" digest after
   `finding_hours`, but pushes nothing.
-- Under both, asks and their reminders, the daily digest push (`push`), the night stall push for a chain, the
+- Under both, asks and their reminders, the daily digest push (`push`), the stall push for a chain, the
   push outbox and the update-failed notice are unchanged. A stuck session that needs action still wakes the orchestrator.
 
 The policy comes from the flow audit of 2026-12-02 (section 5, backlog #393).
@@ -129,11 +129,10 @@ is refused, in any mode, instead of starting a second process. The park process 
 
 `--logon` leaves sessions a crash interrupted to the orchestrator; by hand they are resumed too.
 
-Night resume: while night is active and the machine mode is normal (checked again before each task, so a park stops it), the tick resumes an
+Automatic resume, at any hour: while the machine mode is normal (checked again before each task, so a park stops it), the tick resumes an
 `interrupted` task whose newest interrupt came from `process-lost`, not from a session the user ended, 10 minutes after it became
-interrupted and at most once per 12 h (event `night-resume`). The retired `machine.resume_after_crash` no longer changes it: it always
-allow it: `ask` does not stop the night resume, because the user asked for unattended overnight recovery and nobody is there to answer
-at night. A task with no free room (no slot, full overflow, project or part cap, busy main-only kind) is left silently and tried on a
+interrupted and at most once per 12 h (event `auto-resume`). The retired `machine.resume_after_crash` no longer changes it: `ask` does not stop the resume, because the user asked for unattended
+recovery and nobody may be there to answer. A task with no free room (no slot, full overflow, project or part cap, busy main-only kind) is left silently and tried on a
 later tick. Launch retry: a task that failed at its first start on a host timeout is requeued once, 60 s to 1 h later
 (`docs/internals.md`).
 
@@ -439,12 +438,12 @@ command and subcommand, so a new one has to be placed. Allowed, because they sta
 | `board`, `status`, `graph` | do not reconcile lost sessions (that reads the process table by the store's pids) |
 | `log`, `digest`, `recap`, `shadow-report`, `review show`, `flow check`, `config show`, `config reference` | as usual |
 | `jobs` | lists; does not refresh the jobs' liveness by their pids |
-| `night`, `night on\|off`, `review reopen` | as usual; a reopen tells the lead through the fake host |
+| `review reopen` | as usual; a reopen tells the lead through the fake host |
 | `usage` | reports what is stored; reads no transcripts (`--backfill` is refused) |
 | `restore` | lists the copies only |
 | `rule test` | decides with no git facts (`OfflineGit`: no branch, remotes or checks) |
 | `backlog` list, show, output list/add/backfill, add, depend, undepend, relate, done, later, cancel, block, refine, reopen, edit, import, export | as usual; a cancel of an item a live task works on is refused (it closes the task) |
-| `dash --port P` | serves the sandbox store; its writes that act outside the store (analyze, start, unblock, retry, cancel task, and every task and machine action of `docs/dashboard.md` section 8c but `night`: answer, close, force-close, drop, clean, reap, park, resume) are refused; it does not restart itself for a new build |
+| `dash --port P` | serves the sandbox store; its writes that act outside the store (analyze, start, unblock, retry, cancel task, and every task and machine action of `docs/dashboard.md` section 8c: answer, close, force-close, drop, clean, reap, park, resume) are refused; it does not restart itself for a new build |
 | `tick`, `tick --json` | reconciles the sandbox store on fakes, with the stages that reach outside it left out (below); `--install` and `--uninstall` are refused |
 | `mcp --serve` | serves the MCP tools over the sandbox store, on the fake hosts; the caller's role comes from `HEADWORK_SESSION` (below) |
 | `dev` | as everywhere |
@@ -495,5 +494,5 @@ store. Left out over a sandbox, because they read or act outside the store: work
 other git call in a project's checkout, so a review that needs git reports an error), the `gates` stage (`$HEADWORK_GATE_DIR`
 can point it at the machine's slots), the `usage` ingest of transcripts, the `config` and `migrations` stages (the synced
 repository and the migration repositories), the `reap` stage (it reads and ends machine processes),
-`queue` and `night_resumes` (they start sessions). The stages that write files
+`queue` and `auto_resumes` (they start sessions). The stages that write files
 (`store_backup`, `push_outbox`, the notices) resolve inside the home through `Home::confine`.

@@ -876,10 +876,6 @@ fn worker_admin_table() {
         ("headwork reap --json", Some(RuleId::WorkerAdmin)),
         ("headwork reap --dry-run", None),
         ("headwork.exe reap --dry-run --json", None),
-        ("headwork night", None),
-        ("headwork night --json", None),
-        ("headwork night on", Some(RuleId::WorkerAdmin)),
-        ("headwork night off --json", Some(RuleId::WorkerAdmin)),
         ("headwork root", Some(RuleId::WorkerAdmin)),
         ("headwork.exe queue --order a,b", Some(RuleId::WorkerAdmin)),
         (
@@ -3098,10 +3094,6 @@ fn a_worker_never_posts_to_the_dashboards_task_and_machine_actions_but_may_read_
             "curl -X POST -d '{\"dry_run\":false}' http://127.0.0.1:8740/api/clean",
             denied,
         ),
-        (
-            "curl -X POST -d '{\"mode\":\"on\"}' http://127.0.0.1:8740/api/night",
-            denied,
-        ),
         ("curl http://127.0.0.1:8740/api/machine", None),
         ("curl -s http://localhost:8740/api/machine", None),
     ];
@@ -4073,4 +4065,12 @@ fn a_worker_line_never_writes_the_session_or_role_whatever_the_program() {
         ("timeout 5 headwork board", None),
         ("sudo -P ls", None),
     ]);
+}
+
+#[test]
+fn the_review_header_ignores_case_and_padding_only() {
+    use headwork_core::guard::ask::is_review_header;
+    assert!(is_review_header(" REVIEW "), "padded");
+    assert!(!is_review_header("Reviews"), "longer");
+    assert!(!is_review_header(""), "empty");
 }

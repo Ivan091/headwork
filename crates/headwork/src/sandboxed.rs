@@ -65,7 +65,6 @@ const fn explicit_home(command: &Command) -> Option<&PathBuf> {
         | Command::Digest { .. }
         | Command::Read { .. }
         | Command::Unread { .. }
-        | Command::Night { .. }
         | Command::Review { .. }
         | Command::Recap { .. }
         | Command::Report { .. }
@@ -97,9 +96,9 @@ const fn explicit_home(command: &Command) -> Option<&PathBuf> {
 /// The name of `command` when it acts outside the store, so it does not run over a sandbox home; `None` for one that
 /// stays inside it. Pure.
 ///
-/// Allowed: reading the store (`board`, `status`, `graph`, `log`, `digest`, `recap`, `jobs`, `night`, `review show`,
+/// Allowed: reading the store (`board`, `status`, `graph`, `log`, `digest`, `recap`, `jobs`, `review show`,
 /// `shadow-report`, `usage` from what is stored, `restore` listing, `flow check`, `config show` and `reference`, `rule
-/// test`), changing it (`backlog` but the subcommands that spawn or ask git, `review reopen`, `night on|off`), the
+/// test`), changing it (`backlog` but the subcommands that spawn or ask git, `review reopen`), the
 /// dashboard off the default port without `--open` or `--takeover`, and `dev`. Over a sandbox home those run on the fake
 /// terminal and git hosts, as the user, with every folder they write to inside the home.
 #[must_use]
@@ -113,7 +112,6 @@ pub(crate) const fn outside(command: &Command) -> Option<&'static str> {
         | Command::Digest { .. }
         | Command::Read { .. }
         | Command::Unread { .. }
-        | Command::Night { .. }
         | Command::Recap { .. }
         | Command::Report { .. }
         | Command::ShadowReport { .. }
@@ -262,8 +260,6 @@ mod tests {
             ("graph --json", None),
             ("log", None),
             ("digest", None),
-            ("night", None),
-            ("night on", None),
             ("recap demo-app-search", None),
             ("jobs", None),
             ("shadow-report", None),

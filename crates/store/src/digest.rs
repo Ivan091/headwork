@@ -23,9 +23,6 @@ pub const EVENT_REVIEW_UNSETTLED: &str = "review-unsettled";
 /// The event that records the daily push of the digest.
 pub const EVENT_DIGEST_PUSHED: &str = "digest-pushed";
 
-/// The event that records the evening push of the night candidates.
-pub const EVENT_NIGHT_CANDIDATES_PUSHED: &str = "night-candidates-pushed";
-
 /// The event of a task that closed without the user's go because it was clean (`prs`: its pull request URLs).
 pub const EVENT_AUTO_CLOSED: &str = "auto-closed";
 
@@ -560,27 +557,6 @@ impl Store {
                 AND NOT EXISTS (SELECT 1 FROM events WHERE type = ?2
                                 AND date(at, 'localtime') = date('now', 'localtime'))",
             params![hour, EVENT_DIGEST_PUSHED],
-            |row| row.get(0),
-        )?)
-    }
-
-    /// Whether the evening push of the night candidates is due: the local hour is from `from_hour` up to but not including
-    /// `until_hour`, and no `night-candidates-pushed` event carries today's local date.
-    ///
-    /// # Errors
-    ///
-    /// Returns a read error.
-    pub fn night_candidates_push_due(
-        &self,
-        from_hour: u8,
-        until_hour: u8,
-    ) -> Result<bool, StoreError> {
-        Ok(self.conn.query_row(
-            "SELECT CAST(strftime('%H', 'now', 'localtime') AS INTEGER) >= ?1
-                AND CAST(strftime('%H', 'now', 'localtime') AS INTEGER) < ?2
-                AND NOT EXISTS (SELECT 1 FROM events WHERE type = ?3
-                                AND date(at, 'localtime') = date('now', 'localtime'))",
-            params![from_hour, until_hour, EVENT_NIGHT_CANDIDATES_PUSHED],
             |row| row.get(0),
         )?)
     }

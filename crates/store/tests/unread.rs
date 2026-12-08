@@ -96,8 +96,8 @@ fn ids(store: &Store) -> Vec<i64> {
 }
 
 #[test]
-fn the_migration_is_the_fifty_first() {
-    assert_eq!(MIGRATIONS.len(), 51);
+fn the_migration_is_the_fifty_second() {
+    assert_eq!(MIGRATIONS.len(), 52);
 }
 
 #[test]

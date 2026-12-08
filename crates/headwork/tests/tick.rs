@@ -6628,179 +6628,47 @@ unsettled_timeout_min = 0
 }
 
 #[test]
-fn a_failing_night_runner_stands_as_a_finding_until_a_pass_goes_through() {
+fn a_failing_item_runner_stands_as_a_finding_until_a_pass_goes_through() {
     let mut w = world();
     let conn = rusqlite::Connection::open(w.home.root().join("state.db")).unwrap();
     run_tick(&mut w);
     assert!(
         w.store
-            .open_finding_keys(FindingId::NightError)
+            .open_finding_keys(FindingId::ItemRunnerError)
             .unwrap()
             .is_empty(),
         "nothing fails"
     );
-    conn.execute_batch("ALTER TABLE night_switch RENAME TO night_switch_off")
+    conn.execute_batch("ALTER TABLE backlog_items RENAME COLUMN go_at TO go_at_off")
         .unwrap();
     run_tick(&mut w);
     run_tick(&mut w);
-    assert_eq!(count(&w, "night-error"), 1, "the same error is logged once");
     assert_eq!(
-        w.store.open_finding_keys(FindingId::NightError).unwrap(),
-        ["night-error"]
+        count(&w, "item-runner-error"),
+        1,
+        "the same error is logged once"
     );
-    conn.execute_batch("ALTER TABLE night_switch_off RENAME TO night_switch")
-        .unwrap();
-    w.store
-        .set_night_switch(headwork_core::night::NightSwitch::On, 7)
+    assert_eq!(
+        w.store
+            .open_finding_keys(FindingId::ItemRunnerError)
+            .unwrap(),
+        ["item-runner-error"]
+    );
+    conn.execute_batch("ALTER TABLE backlog_items RENAME COLUMN go_at_off TO go_at")
         .unwrap();
     run_tick(&mut w);
-    assert_eq!(count(&w, "night-ok"), 1, "a clean night pass clears it");
+    assert_eq!(count(&w, "item-runner-ok"), 1, "a clean pass clears it");
     assert!(
         w.store
-            .open_finding_keys(FindingId::NightError)
+            .open_finding_keys(FindingId::ItemRunnerError)
             .unwrap()
             .is_empty(),
         "swept once a pass goes through"
     );
 }
 
-const NIGHT_OVER: &str = "\n[night]\nfrom_hour = 0\nuntil_hour = 0\n";
-
-fn batched_world(extra: &str) -> World {
-    let mut w = world_extra(false, extra);
-    let (task, session) = working(&mut w, "sand");
-    open_ask(&mut w, &task, &session);
-    w.limits.ask_remind = 0;
-    w
-}
-
 fn db(w: &World) -> rusqlite::Connection {
     rusqlite::Connection::open(w.home.store_path()).unwrap()
-}
-
-fn batch_the_open_asks_at(w: &World, offset: &str) {
-    db(w)
-        .execute(
-            &format!(
-                "UPDATE asks SET batched_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '{offset}') WHERE state = 'open'"
-            ),
-            [],
-        )
-        .unwrap();
-}
-
-fn digest_pushed_at(w: &World, offset: &str) {
-    db(w)
-        .execute(
-            &format!(
-                "INSERT INTO events (at, actor, type, data) VALUES ({}, 'tick', 'digest-pushed', '{{}}')",
-                format_args!("strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '{offset}')")
-            ),
-            [],
-        )
-        .unwrap();
-}
-
-fn reminded(w: &World) -> bool {
-    notified(w, "for your answer: Which one?")
-}
-
-#[test]
-fn a_batched_ask_is_held_while_night_is_active() {
-    let mut w = batched_world(NIGHT_OVER);
-    batch_the_open_asks_at(&w, "-2 days");
-    digest_pushed_at(&w, "-1 day");
-    w.store
-        .set_night_switch(headwork_core::night::NightSwitch::On, 7)
-        .unwrap();
-    run_tick(&mut w);
-    assert_eq!(count(&w, "finding"), 0, "no reminder");
-    assert!(!reminded(&w), "{:?}", w.host.calls());
-}
-
-#[test]
-fn a_batched_ask_is_held_after_night_until_the_digest_that_lists_it_is_pushed() {
-    let hour = Store::open_in_memory().unwrap().local_hour().unwrap();
-    let mut w = batched_world(&format!(
-        "{NIGHT_OVER}
-[digest]
-push_hour = {hour}
-"
-    ));
-    batch_the_open_asks_at(&w, "+1 hour");
-    digest_pushed_at(&w, "0 seconds");
-    run_tick(&mut w);
-    let same_hour = Store::open_in_memory().unwrap().local_hour().unwrap() == hour;
-    if same_hour {
-        assert_eq!(
-            count(&w, "finding"),
-            0,
-            "held: the push was before the batch"
-        );
-        assert!(!reminded(&w), "{:?}", w.host.calls());
-    }
-    digest_pushed_at(&w, "+2 hours");
-    let report = run_tick(&mut w);
-    assert_eq!(
-        rules(&report),
-        [(FindingId::AskStale, Status::Applied)],
-        "released by the later push"
-    );
-    assert!(reminded(&w), "{:?}", w.host.calls());
-}
-
-#[test]
-fn a_batched_ask_is_announced_at_nights_end_when_the_push_hour_is_inside_the_night_window() {
-    let hour = Store::open_in_memory().unwrap().local_hour().unwrap();
-    let from = (hour + 2) % 24;
-    let until = (hour + 3) % 24;
-    let mut w = batched_world(&format!(
-        "
-[night]
-from_hour = {from}
-until_hour = {until}
-[digest]
-push_hour = {from}
-"
-    ));
-    batch_the_open_asks_at(&w, "+1 hour");
-    let report = run_tick(&mut w);
-    assert_eq!(
-        rules(&report),
-        [(FindingId::AskStale, Status::Applied)],
-        "reminded"
-    );
-    assert!(reminded(&w), "{:?}", w.host.calls());
-}
-
-#[test]
-fn a_batched_ask_is_announced_at_once_when_night_is_switched_off_by_hand() {
-    let mut w = batched_world("");
-    batch_the_open_asks_at(&w, "+1 hour");
-    digest_pushed_at(&w, "0 seconds");
-    w.store
-        .set_night_switch(headwork_core::night::NightSwitch::Off, 7)
-        .unwrap();
-    let report = run_tick(&mut w);
-    assert_eq!(
-        rules(&report),
-        [(FindingId::AskStale, Status::Applied)],
-        "reminded"
-    );
-    assert!(reminded(&w), "{:?}", w.host.calls());
-}
-
-#[test]
-fn a_batched_ask_is_announced_after_night_when_the_digest_push_is_off() {
-    let mut w = batched_world(&format!("{NIGHT_OVER}\n[digest]\npush = false\n"));
-    batch_the_open_asks_at(&w, "+1 hour");
-    let report = run_tick(&mut w);
-    assert_eq!(
-        rules(&report),
-        [(FindingId::AskStale, Status::Applied)],
-        "reminded"
-    );
-    assert!(reminded(&w), "{:?}", w.host.calls());
 }
 
 mod nudges {
@@ -7548,13 +7416,10 @@ fn an_informational_stall_stays_silent_for_the_orchestrator() {
 }
 
 #[test]
-fn at_night_only_a_stall_that_blocks_a_chain_asks_for_a_push() {
+fn a_stall_that_blocks_a_chain_asks_for_a_push() {
     for blocks in [false, true] {
         let mut w = world();
         let orchestrator = wake_pane(&mut w);
-        w.store
-            .set_night_switch(headwork_core::night::NightSwitch::On, 7)
-            .unwrap();
         w.limits.stuck_after = 0;
         let (task, _) = working(&mut w, "sand");
         if blocks {
@@ -7591,9 +7456,6 @@ fn a_project_with_push_none_gets_no_push_line_for_a_stall() {
 ",
     );
     let orchestrator = wake_pane(&mut w);
-    w.store
-        .set_night_switch(headwork_core::night::NightSwitch::On, 7)
-        .unwrap();
     w.limits.stuck_after = 0;
     let (task, _) = working(&mut w, "sand");
     let next = spawn_task(&mut w, "next");
@@ -8060,24 +7922,17 @@ fn interrupted_for(w: &World, task: &Task, seconds: u32) {
     );
 }
 
-fn night_on(w: &World) {
-    w.store
-        .set_night_switch(headwork_core::night::NightSwitch::On, 7)
-        .unwrap();
-}
-
 #[test]
-fn a_task_lost_at_night_is_resumed_once_per_night() {
+fn a_lost_task_is_resumed_at_any_hour_once_per_cap() {
     let mut w = world();
-    night_on(&w);
     let task = lost_task(&mut w, "sand");
-    assert_eq!(count(&w, "night-resume"), 0, "settling for ten minutes");
+    assert_eq!(count(&w, "auto-resume"), 0, "settling for ten minutes");
     interrupted_for(&w, &task, 700);
     let report = run_tick(&mut w);
     assert_eq!(state(&w, &task), TaskState::Spawning, "resumed");
-    assert_eq!(count(&w, "night-resume"), 1, "logged");
+    assert_eq!(count(&w, "auto-resume"), 1, "logged");
     assert!(
-        rules(&report).contains(&(FindingId::NightResume, Status::Applied)),
+        rules(&report).contains(&(FindingId::AutoResume, Status::Applied)),
         "{:?}",
         report.lines
     );
@@ -8096,34 +7951,20 @@ fn a_task_lost_at_night_is_resumed_once_per_night() {
     assert_eq!(state(&w, &task), TaskState::Interrupted, "lost again");
     interrupted_for(&w, &task, 700);
     run_tick(&mut w);
-    assert_eq!(state(&w, &task), TaskState::Interrupted, "once per night");
-    assert_eq!(count(&w, "night-resume"), 1, "no second resume");
-}
-
-#[test]
-fn a_task_lost_by_day_waits_for_the_user() {
-    let mut w = world();
-    w.store
-        .set_night_switch(headwork_core::night::NightSwitch::Off, 7)
-        .unwrap();
-    let task = lost_task(&mut w, "sand");
-    interrupted_for(&w, &task, 700);
-    run_tick(&mut w);
-    assert_eq!(state(&w, &task), TaskState::Interrupted, "not at night");
-    assert_eq!(count(&w, "night-resume"), 0);
+    assert_eq!(state(&w, &task), TaskState::Interrupted, "once per cap");
+    assert_eq!(count(&w, "auto-resume"), 1, "no second resume");
 }
 
 #[test]
 fn a_lost_task_is_not_resumed_while_the_machine_parks_or_is_parked() {
     for mode in [MachineMode::Parking, MachineMode::Parked] {
         let mut w = world();
-        night_on(&w);
         let task = lost_task(&mut w, "sand");
         interrupted_for(&w, &task, 700);
         w.store.set_machine_mode(mode, Actor::User).unwrap();
         run_tick(&mut w);
         assert_eq!(state(&w, &task), TaskState::Interrupted, "{mode:?}");
-        assert_eq!(count(&w, "night-resume"), 0, "{mode:?}");
+        assert_eq!(count(&w, "auto-resume"), 0, "{mode:?}");
     }
 }
 
@@ -8279,33 +8120,28 @@ fn the_pane_of_a_part_is_found_whatever_workspace_its_session_names() {
     assert_eq!(retries[0].data["skipped"], "pane exists", "{retries:?}");
 }
 
-fn night_events(w: &World) -> Vec<headwork_store::EventRecord> {
-    events_named(w, "night-resume")
+fn auto_resume_events(w: &World) -> Vec<headwork_store::EventRecord> {
+    events_named(w, "auto-resume")
 }
 
 #[test]
-fn a_night_resume_that_fails_to_open_is_logged_and_starts_the_cap() {
+fn an_auto_resume_that_fails_to_open_is_logged_and_starts_the_cap() {
     let mut w = world();
-    night_on(&w);
     let task = lost_task(&mut w, "sand");
     interrupted_for(&w, &task, 700);
     std::fs::remove_dir_all(w.dir.path().join("demo-sand")).unwrap();
     run_tick(&mut w);
     assert_eq!(state(&w, &task), TaskState::Failed, "the folder is gone");
-    let events = night_events(&w);
+    let events = auto_resume_events(&w);
     assert_eq!(events.len(), 1, "{events:?}");
     assert_eq!(events[0].data["outcome"], "failed", "{events:?}");
-    let age = w
-        .store
-        .seconds_since_event(task.id, "night-resume")
-        .unwrap();
+    let age = w.store.seconds_since_event(task.id, "auto-resume").unwrap();
     assert!(age.is_some_and(|age| age < 60), "the cap started: {age:?}");
 }
 
 #[test]
-fn a_night_resume_that_drops_a_task_with_an_ended_item_is_logged() {
+fn an_auto_resume_that_drops_a_task_with_an_ended_item_is_logged() {
     let mut w = world();
-    night_on(&w);
     let ids = add_demo_items(&mut w, &["Sand"]);
     let (task, _) = working(&mut w, "sand");
     link_item(&mut w, ids[0], &task);
@@ -8321,16 +8157,15 @@ fn a_night_resume_that_drops_a_task_with_an_ended_item_is_logged() {
     );
     interrupted_for(&w, &task, 700);
     run_tick(&mut w);
-    let events = night_events(&w);
+    let events = auto_resume_events(&w);
     assert_eq!(events.len(), 1, "{events:?}");
     assert_eq!(events[0].data["outcome"], "dropped", "{events:?}");
     assert_ne!(state(&w, &task), TaskState::Interrupted, "dropped");
 }
 
 #[test]
-fn a_session_the_user_ended_is_not_resumed_at_night() {
+fn a_session_the_user_ended_is_not_resumed() {
     let mut w = world();
-    night_on(&w);
     let (task, session) = working(&mut w, "sand");
     w.store
         .set_session_state(&session, SessionState::Ended, Actor::Hook)
@@ -8340,13 +8175,12 @@ fn a_session_the_user_ended_is_not_resumed_at_night() {
     interrupted_for(&w, &task, 700);
     run_tick(&mut w);
     assert_eq!(state(&w, &task), TaskState::Interrupted, "left to the user");
-    assert_eq!(count(&w, "night-resume"), 0);
+    assert_eq!(count(&w, "auto-resume"), 0);
 }
 
 #[test]
 fn a_lead_is_resumed_before_its_part_and_a_part_waits_for_a_lead_that_is_not_back() {
     let mut w = world_extra(false, LEADS);
-    night_on(&w);
     let (lead, _) = working(&mut w, "plan");
     let (part, _) = working_part(&mut w, &lead, "part");
     close_pane(&w, &lead);
@@ -8362,19 +8196,18 @@ fn a_lead_is_resumed_before_its_part_and_a_part_waits_for_a_lead_that_is_not_bac
         TaskState::Interrupted,
         "its lead is not back"
     );
-    assert_eq!(count(&w, "night-resume"), 0, "no trace");
+    assert_eq!(count(&w, "auto-resume"), 0, "no trace");
     interrupted_for(&w, &lead, 700);
     run_tick(&mut w);
     assert_eq!(state(&w, &lead), TaskState::Spawning, "the lead first");
     assert_eq!(state(&w, &part), TaskState::Spawning, "then the part");
-    let order: Vec<_> = night_events(&w).iter().map(|e| e.task_id).collect();
+    let order: Vec<_> = auto_resume_events(&w).iter().map(|e| e.task_id).collect();
     assert_eq!(order, vec![Some(lead.id), Some(part.id)]);
 }
 
 #[test]
-fn a_night_resume_waits_ten_minutes_and_may_repeat_after_twelve_hours() {
+fn an_auto_resume_waits_ten_minutes_and_may_repeat_after_twelve_hours() {
     let mut w = world();
-    night_on(&w);
     let task = lost_task(&mut w, "sand");
     interrupted_for(&w, &task, 590);
     run_tick(&mut w);
@@ -8397,17 +8230,17 @@ fn a_night_resume_waits_ten_minutes_and_may_repeat_after_twelve_hours() {
     interrupted_for(&w, &task, 700);
     sql_for(
         &w,
-        "UPDATE events SET at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-11 hours') WHERE type = 'night-resume'",
+        "UPDATE events SET at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-11 hours') WHERE type = 'auto-resume'",
     );
     run_tick(&mut w);
     assert_eq!(state(&w, &task), TaskState::Interrupted, "within the cap");
     sql_for(
         &w,
-        "UPDATE events SET at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-13 hours') WHERE type = 'night-resume'",
+        "UPDATE events SET at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-13 hours') WHERE type = 'auto-resume'",
     );
     run_tick(&mut w);
     assert_eq!(state(&w, &task), TaskState::Spawning, "after the cap");
-    assert_eq!(count(&w, "night-resume"), 2);
+    assert_eq!(count(&w, "auto-resume"), 2);
 }
 
 fn age_findings_minutes(w: &World, minutes: u32) {

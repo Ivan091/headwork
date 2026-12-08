@@ -440,7 +440,7 @@ fn restore_one(
 /// Brings one interrupted task back as a crash resume does.
 ///
 /// It runs outside a whole-machine resume: the task is dropped when its backlog items ended, skipped while its lead is not
-/// back, else a new session starts from its brief and recap. The tick's night recovery uses it, with the machine mode it
+/// back, else a new session starts from its brief and recap. The tick's automatic recovery uses it, with the machine mode it
 /// read, which the resume guard checks.
 ///
 /// # Errors

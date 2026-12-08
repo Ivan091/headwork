@@ -182,13 +182,11 @@ pub enum Route {
     Range,
     /// The gate slots of each class, holders and waiters: `/api/gates`.
     Gates,
-    /// The Machine panel: mode, night switch, newest park and its resume summary, the tick's waiting asks:
+    /// The Machine panel: mode, newest park and its resume summary, the tick's waiting asks:
     /// `/api/machine` ([`super::dash_machine`]).
     Machine,
     /// The backlog and the ids waiting on the user: `/api/backlog?state=&project=&owner=`.
     Backlog(BacklogQuery),
-    /// What can run tonight, with its chain warnings: `/api/night/candidates`.
-    NightCandidates,
     /// The kanban board: `/api/kanban?project=&recent_days=<n>`.
     Kanban(KanbanQuery),
     /// What the Review panel shows for an item: `/api/items/<id>/analysis`.
@@ -473,9 +471,6 @@ pub fn route_reached(method: &str, url: &str, reached: Option<Reach<'_>>) -> Rou
     if path == "/api/backlog" {
         return backlog_query(query).map_or_else(Route::BadRequest, Route::Backlog);
     }
-    if path == "/api/night/candidates" {
-        return Route::NightCandidates;
-    }
     if path == "/api/kanban" {
         return kanban_query(query).map_or_else(Route::BadRequest, Route::Kanban);
     }
@@ -732,16 +727,6 @@ pub struct BacklogAnswer {
     pub epics: Vec<EpicTag>,
 }
 
-fn night_candidates_answer(db: &Path) -> Result<headwork_core::night_candidates::NightCandidates> {
-    let root = db
-        .parent()
-        .ok_or_else(|| anyhow::anyhow!("the store has no home folder"))?;
-    let home = crate::home::Home::at(Some(root.to_path_buf()))?;
-    let config = home.load_config()?;
-    let store = Store::open_read_only(db)?;
-    super::night::tonight(&store, &config)
-}
-
 fn backlog_answer(db: &Path, query: &BacklogQuery) -> Result<BacklogAnswer> {
     let store = Store::open_read_only(db)?;
     let today = store.backlog_today()?;
@@ -931,10 +916,6 @@ pub fn answer(db: &Path, route: &Route) -> Answer {
         },
         Route::Backlog(query) => match backlog_answer(db, query) {
             Ok(reply) => Answer::json(200, &reply),
-            Err(error) => Answer::error(500, &format!("{error:#}")),
-        },
-        Route::NightCandidates => match night_candidates_answer(db) {
-            Ok(found) => Answer::json(200, &found),
             Err(error) => Answer::error(500, &format!("{error:#}")),
         },
         Route::Kanban(query) => match kanban_answer(db, query) {
@@ -2212,7 +2193,6 @@ mod tests {
         let table = [
             ("/api/range", Route::Range),
             ("/api/gates", Route::Gates),
-            ("/api/night/candidates", Route::NightCandidates),
             ("/api/backlog", Route::Backlog(BacklogQuery::default())),
             ("/api/stream", Route::Stream),
             (
