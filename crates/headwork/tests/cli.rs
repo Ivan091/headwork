@@ -278,29 +278,37 @@ fn tick_runs_in_shadow_mode_on_an_empty_store() {
 enabled = false
 ";
     std::fs::write(home.path().join("config.toml"), config).unwrap();
+    let out_path = home.path().join("tick.out");
+    let err_path = home.path().join("tick.err");
     let mut child = Command::new(env!("CARGO_BIN_EXE_headwork"))
         .args(["tick", "--json"])
         .env("HEADWORK_HOME", home.path())
         .env("HEADWORK_CLAUDE_JSON", home.path().join(".claude.json"))
         .env("HEADWORK_CLAUDE_DIR", home.path().join(".claude"))
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
+        .stdout(std::fs::File::create(&out_path).unwrap())
+        .stderr(std::fs::File::create(&err_path).unwrap())
         .spawn()
         .unwrap();
     let started = std::time::Instant::now();
-    while child.try_wait().unwrap().is_none() {
+    let status = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break status;
+        }
         if started.elapsed() > std::time::Duration::from_secs(90) {
-            child.kill().unwrap();
-            let log = headwork(home.path(), &["log"]);
+            drop(child.kill());
             panic!(
-                "tick hangs: {} {}",
-                String::from_utf8_lossy(&log.stdout),
-                String::from_utf8_lossy(&log.stderr)
+                "tick hangs: out={} err={}",
+                std::fs::read_to_string(&out_path).unwrap_or_default(),
+                std::fs::read_to_string(&err_path).unwrap_or_default()
             );
         }
         std::thread::sleep(std::time::Duration::from_millis(200));
-    }
-    let output = child.wait_with_output().unwrap();
+    };
+    let output = Output {
+        status,
+        stdout: std::fs::read(&out_path).unwrap(),
+        stderr: std::fs::read(&err_path).unwrap(),
+    };
     assert!(output.status.success(), "{}", stderr(&output));
     let json: serde_json::Value = serde_json::from_str(&stdout(&output)).unwrap();
     assert_eq!(json["enforce"], false, "shadow by default");
