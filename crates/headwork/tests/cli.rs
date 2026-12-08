@@ -271,7 +271,11 @@ fn tick_runs_in_shadow_mode_on_an_empty_store() {
         .replace(
             "roots = [\"~/.claude/projects\", \"{temp}\", \"S:/Code\"]",
             "roots = []",
-        );
+        )
+        + "
+[dash]
+enabled = false
+";
     std::fs::write(home.path().join("config.toml"), config).unwrap();
     let output = headwork(home.path(), &["tick", "--json"]);
     assert!(output.status.success(), "{}", stderr(&output));
