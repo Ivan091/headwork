@@ -284,6 +284,8 @@ pub struct ItemView {
     pub unread: usize,
     /// The user-only commands the user allowed its task to ask for.
     pub allow_ask: Vec<String>,
+    /// Why the epic runner skipped this child while it still has no task, so the user starts it by hand; none otherwise.
+    pub stalled: Option<String>,
 }
 
 const LINKED_IDS: &str = "SELECT task_id FROM item_tasks WHERE item_id = ?1
@@ -637,6 +639,7 @@ impl Store {
                         results_read_at: row.get(25)?,
                         unread: 0,
                         allow_ask: Vec::new(),
+                        stalled: None,
                     })
                 },
             )
@@ -668,6 +671,11 @@ impl Store {
         view.outputs = outputs_of(conn, id)?;
         view.unread = self.unread_count_of(id)?;
         view.allow_ask = self.item_allow_ask(id)?;
+        view.stalled = self
+            .skipped_epic_children()?
+            .into_iter()
+            .find(|skipped| skipped.item == id)
+            .map(|skipped| skipped.reason);
         Ok(view)
     }
 }

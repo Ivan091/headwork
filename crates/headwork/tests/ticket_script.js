@@ -370,6 +370,25 @@ const buttons = () => find((node) => node.tag === "button" && node.className ===
   results.readOnlyOpenWrites = markWrites().slice(guardBefore);
 
   sandbox.window.headworkCanWrite = () => true;
+  sandbox.window.confirm = () => true;
+  const stalledWrites = [];
+  sandbox.window.headworkWrite = async (path, body) => {
+    stalledWrites.push(path);
+    return { status: 200, body: {} };
+  };
+  const stalledChild = { ...base, status: "backlog", parent_id: 9, stalled: "not in the epic's project" };
+  served = stalledChild;
+  probe.open(7, stalledChild);
+  results.stalledButtons = buttons().map((entry) => entry[0]).filter((label) => label === "Start");
+  await press("Start");
+  await settle();
+  results.stalledWrites = stalledWrites;
+  const plainChild = { ...base, status: "backlog", parent_id: 9, stalled: null };
+  served = plainChild;
+  probe.open(7, plainChild);
+  results.plainChildButtons = buttons().map((entry) => entry[0]).filter((label) => label === "Start");
+
+  sandbox.window.headworkCanWrite = () => true;
   const waitsWrites = [];
   sandbox.window.headworkWrite = async (path, body) => {
     waitsWrites.push([path, body]);

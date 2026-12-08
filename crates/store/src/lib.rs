@@ -27,6 +27,7 @@ mod release;
 mod reports;
 mod reviews;
 mod sessions;
+mod stalled;
 mod tick;
 mod ticket;
 mod unread;
@@ -95,6 +96,7 @@ pub use reviews::{
     ReviewSummary,
 };
 pub use sessions::{EndedSession, Launched, LivePids, Place};
+pub use stalled::{EVENT_CHILD_SKIPPED, StalledItem};
 pub use tick::{
     EVENT_FINDING_TOLD, KindEvent, LaunchFailure, OpenFinding, PrSeen, SessionClock, StoredAsk,
     TopicAsk, WaitingAsk,

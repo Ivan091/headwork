@@ -892,6 +892,11 @@ text_enum!(
         /// `epic-runner-error:pass`. It stands until a pass of that epic, or a whole pass, goes through, so it covers
         /// errors that repeat; a one-shot spawn failure shows as the child's `task_lost` block.
         EpicRunnerError => "epic-runner-error",
+        /// An epic child the runner skipped (`epic-child-skipped`) is still open with no task while its epic runs, key
+        /// `epic-child-stalled:<item>`; the user starts it on the ticket.
+        EpicChildStalled => "epic-child-stalled",
+        /// An item a live task has held for longer than a day is still open with no task, key `item-held-long:<item>`.
+        ItemHeldLong => "item-held-long",
         /// The item runner's newest pass failed (an `item-runner-error` event not followed by `item-runner-ok`), key
         /// `item-runner-error`.
         ItemRunnerError => "item-runner-error",
@@ -932,6 +937,7 @@ impl FindingId {
                 | Self::GateStarved
                 | Self::EpicChurn
                 | Self::EpicRunnerError
+                | Self::EpicChildStalled
                 | Self::ItemRunnerError
         )
     }

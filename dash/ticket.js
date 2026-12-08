@@ -562,6 +562,15 @@
         row.append(button("Unblock", "put it back where it was", () => act("unblock", {}, "unblocked")));
       }
     }
+    if (data.stalled !== null && data.stalled !== undefined && data.status !== "done" && data.status !== "cancelled") {
+      row.append(
+        button("Start", "the epic's runner skipped it (" + data.stalled + "): start its task from its plan", () => {
+          if (window.confirm("Start #" + data.id + "?" + String.fromCharCode(10) + "The epic's runner skipped it: " + data.stalled)) {
+            act("start", {}, "started");
+          }
+        }),
+      );
+    }
     if (data.status === "backlog" && data.owner !== "user" && data.kind !== "epic" && !data.parent_id) {
       row.append(
         button("Start now", "start its task at once with no analysis, from its flags or the defaults", () => {

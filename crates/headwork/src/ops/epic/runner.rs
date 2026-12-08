@@ -42,7 +42,7 @@ pub const EVENT_RUNNER_ERROR: &str = headwork_store::EVENT_EPIC_RUNNER_ERROR;
 
 /// The event of a ready child the runner may not start (`item`, `epic`, `project`, `reason` from [`child_refusal`]),
 /// once per child.
-pub const EVENT_CHILD_SKIPPED: &str = "epic-child-skipped";
+pub const EVENT_CHILD_SKIPPED: &str = headwork_store::EVENT_CHILD_SKIPPED;
 
 /// The event of a pass that started nothing because `[watch] many_sessions` left no room (`reason`, `live`, `limit`).
 pub const EVENT_HELD: &str = "epic-held";

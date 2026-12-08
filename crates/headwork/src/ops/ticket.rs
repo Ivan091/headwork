@@ -80,6 +80,11 @@ fn fields(view: &ItemView) -> Vec<String> {
     if view.respawns > 0 {
         lines.push(format!("respawns: {}", view.respawns));
     }
+    field(
+        &mut lines,
+        "skipped by its epic's runner",
+        view.stalled.as_deref(),
+    );
     for command in &view.allow_ask {
         lines.push(format!("allowed command: {command}"));
     }
@@ -524,6 +529,7 @@ mod tests {
             results_read_at: None,
             unread: 0,
             allow_ask: Vec::new(),
+            stalled: None,
         }
     }
 
