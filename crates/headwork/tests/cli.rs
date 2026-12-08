@@ -314,6 +314,25 @@ enabled = false
     assert_eq!(json["enforce"], false, "shadow by default");
     assert_eq!(json["host_up"], false, "the host is not there");
     assert!(home.path().join("tick.lock").exists(), "the lock file");
+    if cfg!(windows) {
+        std::thread::sleep(std::time::Duration::from_secs(2));
+        let left = Command::new("powershell")
+            .args([
+                "-NoProfile",
+                "-Command",
+                concat!(
+                    "Get-CimInstance Win32_Process -Filter \"Name='headwork.exe'\" | ",
+                    "ForEach-Object { $_.ProcessId.ToString() + ' ' + $_.CommandLine }"
+                ),
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            left.stdout.is_empty(),
+            "left: {}",
+            String::from_utf8_lossy(&left.stdout)
+        );
+    }
 }
 
 #[test]
