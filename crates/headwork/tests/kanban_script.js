@@ -180,7 +180,15 @@ const analyzing = [stageCard(11, "in_progress", {}, { analyzer: true, stage_labe
 const progress = [
   stageCard(12, "in_progress", {}, { stage_label: "working" }),
   stageCard(13, "backlog", {}, { planned: true, stage_label: "groomed" }),
-  stageCard(17, "blocked", { blocked_reason: "depends" }, { planned: true, stage_label: "waits for #6" }),
+  stageCard(17, "blocked", { blocked_reason: "depends" }, {
+    planned: true,
+    stage_label: "waits for 2 (1 working, 1 idea)",
+    deps: [
+      { id: 6, status: "in_progress", title: "Build the base", label: "working", action: null, skip: null },
+      { id: 7, status: "backlog", title: "Sketch it", label: "idea", action: { kind: "analyze" }, skip: null },
+      { id: 8, status: "done", title: "Finished one", label: "done", action: null, skip: null },
+    ],
+  }),
 ];
 const review = [
   stageCard(14, "blocked", { blocked_reason: "decision", blocked_note: "analysis ready: epic" }, { analysis_ready: true }),
@@ -282,6 +290,7 @@ results.morningColumn = find((node) => node.className.startsWith("kb-card")).map
     return out;
   };
   results.plannedDependencyChips = chipsOfCard(17);
+  results.plannedChipTitles = find((node) => node.className === "chip stage" && node.title && node.title.includes("#6")).map((node) => node.title);
   results.cancelledDependencyChips = chipsOfCard(19);
   results.stageLabels = texts("chip stage");
   results.needsYouCards = find((node) => node.className.startsWith("kb-col"))[2].children.length;

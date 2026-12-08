@@ -1017,6 +1017,19 @@ enum BacklogAction {
         #[arg(long)]
         json: bool,
     },
+    /// Start the dependencies of an item that waits, each on its own: what its state allows (analyze an idea, start an
+    /// analyzed item, approve an analysis, retry a lost task, start the epic of a child). Without `--only` it runs the ready
+    /// frontier minus the paused and the held.
+    StartDeps {
+        /// The item that waits.
+        id: i64,
+        /// Start only these dependencies, which must stand on the item's frontier; a paused one is resumed.
+        #[arg(long, value_delimiter = ',')]
+        only: Option<Vec<i64>>,
+        /// Print JSON instead of text.
+        #[arg(long)]
+        json: bool,
+    },
     /// Park an item blocked for a decision (an analysis under review) back in the backlog.
     Later {
         /// The item's id.
@@ -2743,6 +2756,7 @@ fn backlog_command(
         BacklogAction::Show { id, json } => {
             let mut view = store.item_view(id)?;
             headwork::ops::outputs::mark_missing(&mut view.outputs);
+            headwork::ops::dep_view::annotate(store, &mut view)?;
             headwork::ops::review_reopen::annotate(store, &mut view.reviews)?;
             if json {
                 json_out(out, &view)?;
@@ -2804,6 +2818,9 @@ fn backlog_command(
                 out.write_all(list::analyze_text(&results).as_bytes())?;
             }
         }
+        BacklogAction::StartDeps { id, only, json } => {
+            backlog_start_deps_command(store, ctx, id, only.as_deref(), json, out)?;
+        }
         changing @ (BacklogAction::Add { .. }
         | BacklogAction::Done { .. }
         | BacklogAction::Start { .. }
@@ -2816,6 +2833,26 @@ fn backlog_command(
         | BacklogAction::Edit { .. }) => backlog_change_command(store, ctx, changing, out)?,
     }
     Ok(ExitCode::SUCCESS)
+}
+
+fn backlog_start_deps_command(
+    store: &mut Store,
+    ctx: &Ctx<'_>,
+    id: i64,
+    only: Option<&[i64]>,
+    json: bool,
+    out: &mut impl Write,
+) -> Result<()> {
+    use headwork::ops::backlog as list;
+    let actor = Identity::resolve(ctx.home, store)?.actor();
+    let results = ctx.with_actor(actor, |env| {
+        list::start_deps(store, env, &*git_host(env.home), id, only)
+    })?;
+    if json {
+        json_out(out, &results)
+    } else {
+        Ok(out.write_all(list::start_deps_text(&results).as_bytes())?)
+    }
 }
 
 fn backlog_output_command(
@@ -3111,6 +3148,7 @@ fn backlog_change_command(
         | BacklogAction::Undepend { .. }
         | BacklogAction::Relate { .. }
         | BacklogAction::Analyze { .. }
+        | BacklogAction::StartDeps { .. }
         | BacklogAction::Retry { .. }
         | BacklogAction::Import { .. }
         | BacklogAction::Export { .. } => {
@@ -3164,6 +3202,7 @@ fn backlog_order_command(
         | BacklogAction::Done { .. }
         | BacklogAction::Start { .. }
         | BacklogAction::Analyze { .. }
+        | BacklogAction::StartDeps { .. }
         | BacklogAction::Later { .. }
         | BacklogAction::Integrate { .. }
         | BacklogAction::Cancel { .. }

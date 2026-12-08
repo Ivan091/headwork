@@ -457,6 +457,8 @@ pub enum ItemVerb {
     Read,
     /// Mark the results of a finished item unread.
     Unread,
+    /// Start the dependencies of an item that waits, all or the ones its body chooses.
+    StartDeps,
 }
 
 impl ItemVerb {
@@ -472,6 +474,7 @@ impl ItemVerb {
             Self::DropCancelledDeps => "drop-cancelled-deps",
             Self::Read => "read",
             Self::Unread => "unread",
+            Self::StartDeps => "start-deps",
         }
     }
 
@@ -488,6 +491,7 @@ impl ItemVerb {
         Self::DropCancelledDeps,
         Self::Read,
         Self::Unread,
+        Self::StartDeps,
     ];
 
     /// The verb's place in [`Self::ALL`]. The match names every variant, so a new verb does not compile until it has
@@ -507,11 +511,12 @@ impl ItemVerb {
             Self::DropCancelledDeps => 7,
             Self::Read => 8,
             Self::Unread => 9,
+            Self::StartDeps => 10,
         }
     }
 
     /// How many verbs there are: one more than the largest [`Self::ordinal`].
-    pub const COUNT: usize = 10;
+    pub const COUNT: usize = 11;
 
     fn of(word: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|verb| verb.word() == word)
@@ -870,6 +875,13 @@ struct AnswerBody {
 #[serde(deny_unknown_fields)]
 struct EmptyBody {}
 
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StartDepsBody {
+    #[serde(default)]
+    ids: Option<Vec<i64>>,
+}
+
 #[derive(Debug, Default)]
 enum Patch<T> {
     #[default]
@@ -1074,6 +1086,13 @@ pub enum WriteAction {
         /// The item it goes before; last when absent.
         before: Option<i64>,
     },
+    /// Start the dependencies of an item (`ids` absent: the whole frontier minus the paused and the held).
+    StartDeps {
+        /// The item that waits.
+        id: i64,
+        /// The dependencies the user chose.
+        ids: Option<Vec<i64>>,
+    },
     /// One item, no body.
     Item {
         /// The item.
@@ -1092,6 +1111,7 @@ impl WriteAction {
     pub const fn spawns(&self) -> bool {
         match self {
             Self::Analyze { .. }
+            | Self::StartDeps { .. }
             | Self::Groom { .. }
             | Self::Reanalyze { .. }
             | Self::CancelTask { .. }
@@ -1117,7 +1137,8 @@ impl WriteAction {
                     | ItemVerb::Groom
                     | ItemVerb::DropCancelledDeps
                     | ItemVerb::Read
-                    | ItemVerb::Unread,
+                    | ItemVerb::Unread
+                    | ItemVerb::StartDeps,
                 ..
             } => false,
         }
@@ -1273,6 +1294,16 @@ impl WriteAction {
                 let _empty: EmptyBody = serde_json::from_slice(body).map_err(bad)?;
                 Ok(Self::RereadOutput { item, output })
             }
+            WritePath::Item {
+                id,
+                verb: ItemVerb::StartDeps,
+            } => {
+                let chosen: StartDepsBody = serde_json::from_slice(body).map_err(bad)?;
+                Ok(Self::StartDeps {
+                    id,
+                    ids: chosen.ids.map(ids).transpose()?,
+                })
+            }
             WritePath::Item { id, verb } => {
                 let _empty: EmptyBody = serde_json::from_slice(body).map_err(bad)?;
                 Ok(Self::Item { id, verb })
@@ -1304,6 +1335,7 @@ impl WriteAction {
             Self::Reanalyze { .. } => "reanalyze",
             Self::ReopenFinding { .. } => "reopen-finding",
             Self::RereadOutput { .. } => "reread-output",
+            Self::StartDeps { .. } => ItemVerb::StartDeps.word(),
             Self::Item { verb, .. } => verb.word(),
             Self::Action(action) => action.name(),
         }
@@ -1328,6 +1360,7 @@ impl WriteAction {
             | Self::Reanalyze { .. }
             | Self::ReopenFinding { .. }
             | Self::RereadOutput { .. }
+            | Self::StartDeps { .. }
             | Self::Item { .. } => None,
         }
     }
@@ -1342,6 +1375,9 @@ impl WriteAction {
             Self::Analyze { ids, .. } | Self::Cancel { ids, .. } | Self::Night { ids, .. } => {
                 ids.clone()
             }
+            Self::StartDeps { id, ids } => std::iter::once(*id)
+                .chain(ids.iter().flatten().copied())
+                .collect(),
             Self::Reanalyze { id, .. }
             | Self::Item { id, .. }
             | Self::Edit { id, .. }
@@ -1828,6 +1864,10 @@ fn act(
             *item,
             *output,
         )?),
+        WriteAction::StartDeps { id, ids } => {
+            let results = backlog::start_deps(store, env, git, *id, ids.as_deref())?;
+            started_deps(&results)
+        }
         WriteAction::Item { id, verb } => {
             let id = *id;
             let change = match verb {
@@ -1840,6 +1880,9 @@ fn act(
                 ItemVerb::DropCancelledDeps => drop_cancelled_dependencies(store, env, id)?,
                 ItemVerb::Retry => return retried(&resume_backlog::retry(store, env, git, id)?),
                 ItemVerb::Read | ItemVerb::Unread => return mark_results(store, env, id, *verb),
+                ItemVerb::StartDeps => {
+                    return Err(Refusal::bad_input("start-deps takes its own action").into());
+                }
             };
             changed(&change)
         }
@@ -2009,6 +2052,18 @@ fn analyzed(analyses: &[AnalyzeResult]) -> Result<WriteAnswer> {
     }
     let status = if own.is_empty() { 409 } else { 200 };
     Ok(after.answer(results(analyses)?, status))
+}
+
+fn started_deps(outcomes: &[backlog::StartDepResult]) -> Result<WriteAnswer> {
+    let status = if outcomes.iter().any(|outcome| outcome.started) {
+        200
+    } else {
+        409
+    };
+    Ok(WriteAnswer {
+        status,
+        body: results(outcomes)?,
+    })
 }
 
 fn results(value: &(impl Serialize + ?Sized)) -> Result<serde_json::Value> {

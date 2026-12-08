@@ -1635,6 +1635,7 @@ impl<'a> Server<'a> {
             "item_show" => {
                 let mut view = self.store.item_view(backlog_id(args)?)?;
                 super::outputs::mark_missing(&mut view.outputs);
+                super::dep_view::annotate(self.store, &mut view)?;
                 super::review_reopen::annotate(self.store, &mut view.reviews)?;
                 let mut shown = serde_json::to_value(&view)?;
                 shown["outputs"] =

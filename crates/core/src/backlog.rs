@@ -13,6 +13,7 @@ use crate::vocabulary::text_enum;
 use crate::{TaskState, UnknownWord};
 
 mod analysis;
+mod dep_action;
 mod deps;
 mod epic;
 mod hold;
@@ -31,6 +32,7 @@ pub use analysis::{
     VerdictRefusal, check_verdict, meta_digest, plan_meta, plan_view, previous_digest, ready_note,
     render_answers, render_plan, verdict_line,
 };
+pub use dep_action::{DepAction, DepFacts, DepParent, DepState, DepWork, dep_action, dep_frontier};
 pub use deps::{
     DepNode, DepRefusal, ItemKind, KindRefusal, MakeEpicFacts, ParentFacts, WaitingDependencies,
     check_dependency, check_make_epic, check_parent, dependency_block, would_cycle,

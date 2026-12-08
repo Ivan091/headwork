@@ -229,6 +229,7 @@ const fn backlog_outside(args: &BacklogArgs) -> Option<&'static str> {
         BacklogAction::Start { .. } => Some("backlog start"),
         BacklogAction::Unblock { .. } => Some("backlog unblock"),
         BacklogAction::Analyze { .. } => Some("backlog analyze"),
+        BacklogAction::StartDeps { .. } => Some("backlog start-deps"),
         BacklogAction::Retry { .. } => Some("backlog retry"),
         BacklogAction::Integrate { .. } => Some("backlog integrate"),
     }

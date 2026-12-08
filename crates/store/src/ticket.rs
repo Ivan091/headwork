@@ -3,6 +3,7 @@
 
 use std::collections::BTreeMap;
 
+use headwork_core::backlog::DepAction;
 use headwork_core::{ChecksState, Mergeable, ReviewDecision};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
@@ -26,6 +27,12 @@ pub struct ItemRef {
     pub task: Option<String>,
     /// That task's state word.
     pub task_state: Option<String>,
+    /// For a dependency: where it stands in a few words, filled by the server.
+    pub label: Option<String>,
+    /// For a dependency: what starts it, filled by the server.
+    pub action: Option<DepAction>,
+    /// For a dependency: why "start all" leaves it out, filled by the server.
+    pub skip: Option<String>,
 }
 
 /// A task that worked on the ticket.
@@ -250,6 +257,9 @@ pub struct ItemView {
     pub task: Option<String>,
     /// The items it waits for.
     pub deps: Vec<ItemRef>,
+    /// The ready frontier of its dependencies: the transitive ones not done that wait for nothing open themselves, filled
+    /// by the server.
+    pub frontier: Vec<ItemRef>,
     /// The items that wait for it.
     pub dependents: Vec<ItemRef>,
     /// The children of an epic.
@@ -299,6 +309,9 @@ fn item_refs(conn: &Connection, sql: &str, id: i64) -> Result<Vec<ItemRef>, Stor
             status: row.get(2)?,
             task_state: row.get(3)?,
             task: optional_name(row.get(4)?, row.get(5)?),
+            label: None,
+            action: None,
+            skip: None,
         })
     })?;
     Ok(rows.collect::<Result<_, _>>()?)
@@ -611,6 +624,7 @@ impl Store {
                         task_id: row.get(20)?,
                         task: optional_name(row.get(21)?, row.get(22)?),
                         deps: Vec::new(),
+                        frontier: Vec::new(),
                         dependents: Vec::new(),
                         children: Vec::new(),
                         tasks: Vec::new(),

@@ -1144,6 +1144,176 @@ pub(crate) fn planned_item_project<'c>(
         })
 }
 
+/// What `backlog start-deps` did for one dependency.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct StartDepResult {
+    /// The dependency.
+    pub item: i64,
+    /// What was run for it: `Analyze`, `Start`, `Approve`, `Retry`, `Start epic #N` or `Resume`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub action: Option<String>,
+    /// Whether it was started.
+    pub started: bool,
+    /// What happened, in words, for a dependency that was started.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+    /// Why it was not started.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub refused: Option<String>,
+}
+
+impl StartDepResult {
+    /// The result as a text line.
+    #[must_use]
+    pub fn text(&self) -> String {
+        let verb = self.action.as_deref().unwrap_or("nothing");
+        match (&self.refused, &self.note) {
+            (Some(why), _) => format!(
+                "#{} {verb}: refused: {why}
+",
+                self.item
+            ),
+            (None, Some(note)) => format!(
+                "#{} {verb}: {note}
+",
+                self.item
+            ),
+            (None, None) => format!(
+                "#{} {verb}
+",
+                self.item
+            ),
+        }
+    }
+}
+
+/// The text of several start-deps results, one dependency after another.
+#[must_use]
+pub fn start_deps_text(results: &[StartDepResult]) -> String {
+    results.iter().map(StartDepResult::text).collect()
+}
+
+/// Starts the dependencies of `item` that stand on its ready frontier.
+///
+/// Each runs on its own ([`super::dep_view::frontier`]): what its state allows ([`headwork_core::backlog::DepAction`]) runs
+/// through the op that action names, and one refusal does not stop the others.
+///
+/// Without `ids` it runs the whole frontier minus the paused and the held. With `ids` it runs just those, in that order; a
+/// paused one is resumed, a held one is refused. Two children of one epic start the epic once.
+///
+/// # Errors
+///
+/// A [`Refusal`] before anything runs when the item is unknown or an id is not on its frontier; each dependency's own failure
+/// is its result's refusal.
+pub fn start_deps(
+    store: &mut Store,
+    env: &Env<'_>,
+    git: &dyn GitHost,
+    item: i64,
+    ids: Option<&[i64]>,
+) -> Result<Vec<StartDepResult>> {
+    store.backlog_item(item)?;
+    let frontier = super::dep_view::frontier(store, item)?;
+    let chosen: Vec<&super::dep_view::FrontierDep> = match ids {
+        None => frontier
+            .iter()
+            .filter(|dep| dep.state.action.is_some() && dep.state.skip.is_none())
+            .collect(),
+        Some(ids) => ids
+            .iter()
+            .map(|id| {
+                frontier
+                    .iter()
+                    .find(|dep| dep.item.id == *id)
+                    .ok_or_else(|| {
+                        Refusal::bad_input(format!(
+                            "#{id} is not on the frontier of #{item}: only a dependency that waits for nothing open itself is started"
+                        ))
+                    })
+            })
+            .collect::<Result<_, _>>()?,
+    };
+    let mut epics_started: Vec<i64> = Vec::new();
+    let mut results = Vec::with_capacity(chosen.len());
+    for dep in chosen {
+        let id = dep.item.id;
+        let action = dep.state.action;
+        let verb = action.map(backlog::DepAction::verb);
+        let held = dep.state.skip.as_deref().filter(|skip| *skip != "paused");
+        let outcome = match (action, held) {
+            (None, _) => Err(anyhow::anyhow!(
+                "nothing starts it: it is {}",
+                dep.state.label
+            )),
+            (Some(_), Some(held)) => Err(anyhow::anyhow!("it is {held}")),
+            (Some(action), None) => run_dep_action(store, env, git, id, action, &mut epics_started),
+        };
+        results.push(match outcome {
+            Ok(note) => StartDepResult {
+                item: id,
+                action: verb,
+                started: true,
+                note,
+                refused: None,
+            },
+            Err(error) => StartDepResult {
+                item: id,
+                action: verb,
+                started: false,
+                note: None,
+                refused: Some(format!("{error:#}")),
+            },
+        });
+    }
+    Ok(results)
+}
+
+fn run_dep_action(
+    store: &mut Store,
+    env: &Env<'_>,
+    git: &dyn GitHost,
+    id: i64,
+    action: backlog::DepAction,
+    epics_started: &mut Vec<i64>,
+) -> Result<Option<String>> {
+    use backlog::DepAction;
+    match action {
+        DepAction::Analyze => {
+            let result = analyze(store, env, git, &[id], None)?
+                .pop()
+                .ok_or_else(|| anyhow::anyhow!("no analyzer result"))?;
+            match (result.spawned, result.refused) {
+                (Some(started), _) => Ok(Some(format!("analyzer {} started", started.task))),
+                (None, why) => Err(anyhow::anyhow!(
+                    why.unwrap_or_else(|| "not analyzed".to_owned())
+                )),
+            }
+        }
+        DepAction::Start | DepAction::Approve => {
+            let change = start_or_approve(store, env, git, id)?;
+            Ok(change
+                .spawned
+                .map(|started| format!("task {} started", started.task)))
+        }
+        DepAction::Retry => {
+            let retried = super::resume_backlog::retry(store, env, git, id)?;
+            Ok(Some(retried.text().trim().to_owned()))
+        }
+        DepAction::StartEpic(epic) => {
+            if epics_started.contains(&epic) {
+                return Ok(Some(format!("epic #{epic} was started above")));
+            }
+            start(store, env, git, epic)?;
+            epics_started.push(epic);
+            Ok(Some(format!("epic #{epic} started")))
+        }
+        DepAction::Resume => {
+            unblock(store, env, git, id)?;
+            Ok(Some("resumed".to_owned()))
+        }
+    }
+}
+
 /// What `backlog analyze` did for one item.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct AnalyzeResult {

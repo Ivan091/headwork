@@ -1062,6 +1062,7 @@ fn item_answer(db: &Path, id: i64) -> Result<Option<headwork_store::ItemView>> {
     match store.item_view(id) {
         Ok(mut view) => {
             super::outputs::mark_missing(&mut view.outputs);
+            super::dep_view::annotate(&store, &mut view)?;
             super::review_reopen::annotate(&store, &mut view.reviews)?;
             Ok(Some(view))
         }

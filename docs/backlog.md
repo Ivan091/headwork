@@ -485,6 +485,28 @@ children (`plan_add`, `plan_depend`, `plan_cancel`) and finishes the epic (`plan
 (section 13) starts the children as their dependencies finish; in an integration epic (section 16) a child may start before its
 dependency is done.
 
+### Starting the dependencies
+
+`core::backlog::dep_action` names what each dependency is and what starts it (`docs/decisions/2026-12-08-start-dependencies.md`):
+
+| The dependency | Label | Action |
+|---|---|---|
+| idea, never analyzed | `idea` | Analyze |
+| analysis ready (blocked `decision` after an analysis) | `analysis ready` | Approve (`start_or_approve`) |
+| analyzed, in the backlog | `analyzed` | Start |
+| analyzing, working, queued, PR open, merged and closing, parked | the stage | none: it is moving |
+| blocked `depends` itself | `waits` | none: its own dependencies come first (the frontier) |
+| blocked `task_lost`, `partial` | `task lost`, `partial` | Retry |
+| paused | `paused` | Resume, by choice only |
+| blocked `dep_cancelled`, `dep_paused`, `decision`, `event`; cancelled; done; `For you` | the reason | none |
+| child of an epic not started | `in epic #P (not started)` | Start epic #P |
+| child of a started epic | `epic #P runs it` | none (#512) |
+
+`core::backlog::dep_frontier` is the item's transitive not-done dependencies that wait for nothing open themselves. A dependency
+with a future `not_before` and a paused one are left out of the default selection. `headwork backlog start-deps <id> [--only
+<ids>]` and `POST /api/items/<id>/start-deps` run each frontier dependency's action on its own and answer one result per
+dependency.
+
 ### The bridge to the task `depends_on`
 
 `tasks.depends_on` (`spawn --after`, "merged first") stays for ad-hoc tasks. For backlog work the item graph is the order: an

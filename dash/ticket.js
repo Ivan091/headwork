@@ -312,8 +312,99 @@
 
   function refLine(ref) {
     const row = make("div", "tk-ref");
-    row.append(itemLink(ref), make("span", "", " " + clip(ref.text || "", 90)), make("span", "tk-dim", " · " + ref.status.replace("_", " ")));
+    row.append(itemLink(ref), make("span", "", " " + clip(ref.text || "", 90)), make("span", "tk-dim", " · " + depWord(ref)));
     return row;
+  }
+
+  /** The state of a dependency in words: the server's label, else the raw status. */
+  function depWord(ref) {
+    return ref.label || ref.status.replace("_", " ");
+  }
+
+  function actionWord(action) {
+    const words = { analyze: "Analyze", start: "Start", approve: "Approve", retry: "Retry", resume: "Resume" };
+    return action.kind === "start_epic" ? "Start epic #" + action.epic : words[action.kind] || action.kind;
+  }
+
+  function startable(dep) {
+    return Boolean(dep.action) && !dep.skip;
+  }
+
+  function chosenDeps(data) {
+    const off = state.waitsOff || new Set();
+    return data.frontier.filter((dep) => startable(dep) && !off.has(dep.id));
+  }
+
+  async function startDeps(data) {
+    const chosen = chosenDeps(data);
+    if (!chosen.length) {
+      return;
+    }
+    const lines = chosen.map((dep) => "#" + dep.id + " " + clip(dep.text || "", 60) + " - " + actionWord(dep.action));
+    if (window.confirm && !window.confirm("Start these dependencies of #" + data.id + "?\n" + lines.join("\n"))) {
+      return;
+    }
+    state.notice = null;
+    state.waitsResults = null;
+    try {
+      const reply = await window.headworkWrite(ticketUrl(data.id) + "/start-deps", { ids: chosen.map((dep) => dep.id) });
+      state.waitsResults = reply.body && reply.body.results ? reply.body.results : null;
+      if (reply.status >= 200 && reply.status < 300) {
+        say("dependencies started", false);
+        load();
+        document.dispatchEvent(new Event("dash-change"));
+      } else {
+        say(reply.body && reply.body.error ? reply.body.error : "none started (" + reply.status + ")", true);
+      }
+    } catch (error) {
+      say(error.message, true);
+    }
+  }
+
+  /** The "Waits for" block: the ready frontier with a checkbox per dependency that has an action. Needs the token. */
+  function waitsBlock(data) {
+    if (!writable() || !data.frontier || !data.frontier.length) {
+      return null;
+    }
+    const box = make("div", "tk-waits");
+    box.append(make("div", "tk-waits-title", "Waits for"));
+    const off = state.waitsOff || (state.waitsOff = new Set());
+    const go = button("", "start the checked dependencies", () => startDeps(data), "tk-btn");
+    const count = () => {
+      const n = chosenDeps(data).length;
+      go.textContent = "Start selected (" + n + ")";
+      go.disabled = n === 0;
+    };
+    data.frontier.forEach((dep) => {
+      const row = make("label", "tk-wait");
+      const input = make("input");
+      input.type = "checkbox";
+      input.disabled = !startable(dep);
+      input.checked = startable(dep) && !off.has(dep.id);
+      input.addEventListener("change", () => {
+        if (input.checked) {
+          off.delete(dep.id);
+        } else {
+          off.add(dep.id);
+        }
+        count();
+      });
+      row.append(input, make("span", "", " #" + dep.id + " " + clip(dep.text || "", 70)), make("span", "tk-dim", " · " + depWord(dep)));
+      if (dep.action) {
+        row.append(make("span", "tk-dim", " · " + actionWord(dep.action)));
+      }
+      if (dep.skip) {
+        row.append(make("span", "tk-dim", " (" + dep.skip + ")"));
+      }
+      box.append(row);
+    });
+    count();
+    box.append(go);
+    (state.waitsResults || []).forEach((result) => {
+      const text = "#" + result.item + " " + (result.action || "nothing") + ": " + (result.refused ? "refused: " + result.refused : result.note || "started");
+      box.append(make("div", "tk-wait-result" + (result.refused ? " failed" : ""), text));
+    });
+    return box;
   }
 
   function stageOf(data, card) {
@@ -407,7 +498,7 @@
       "Depends",
       data.deps.map((dep) => {
         const link = itemLink(dep);
-        link.textContent = "#" + dep.id + (dep.status === "done" ? " ✓" : dep.status === "cancelled" ? " ✕" : " " + dep.status.replace("_", " "));
+        link.textContent = "#" + dep.id + (dep.status === "done" ? " ✓" : dep.status === "cancelled" ? " ✕" : " " + depWord(dep));
         return link;
       }),
     );
@@ -1247,6 +1338,10 @@
       }, "tk-tab" + (state.tab === key ? " on" : ""));
       bar.append(tab);
     });
+    const waits = waitsBlock(data);
+    if (waits) {
+      main.append(waits);
+    }
     main.append(bar, tabs.find((tab) => tab[0] === state.tab)[2](data));
     body.append(main, sidebarOf(data, card));
     root.append(body);
