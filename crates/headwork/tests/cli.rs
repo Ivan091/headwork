@@ -72,7 +72,7 @@ fn board_json_is_machine_readable() {
 }
 
 #[test]
-fn graph_json_draws_the_user_and_the_orchestrator_on_an_empty_store() {
+fn graph_json_draws_the_user_on_an_empty_store() {
     let home = home_with_fixture();
     let output = headwork(home.path(), &["graph", "--json"]);
     assert!(output.status.success(), "{}", stderr(&output));
@@ -83,7 +83,7 @@ fn graph_json_draws_the_user_and_the_orchestrator_on_an_empty_store() {
         .iter()
         .filter_map(|node| node["id"].as_str())
         .collect();
-    assert_eq!(ids, ["orchestrator", "user"], "the two fixed nodes");
+    assert_eq!(ids, ["user"], "the one fixed node");
     assert!(json["edges"].as_array().unwrap().is_empty(), "no edges");
     let text = stdout(&headwork(home.path(), &["graph", "--at", "1h"]));
     assert!(
@@ -232,18 +232,18 @@ fn a_broken_hook_input_never_blocks() {
 }
 
 #[test]
-fn rule_test_decides_a_command_as_the_orchestrator() {
+fn rule_test_decides_a_command_without_a_task() {
     let home = home_with_fixture();
     let output = headwork(home.path(), &["rule", "test", "git push origin master"]);
     assert_eq!(output.status.code(), Some(1), "denied");
     assert!(
-        stdout(&output).starts_with("deny orchestrator-git (orchestrator, shadow): "),
+        stdout(&output).starts_with("deny worker-git-outside (worker, shadow): "),
         "{}",
         stdout(&output)
     );
     let output = headwork(home.path(), &["rule", "test", "git status && gh pr list"]);
     assert!(output.status.success(), "{}", stdout(&output));
-    assert_eq!(stdout(&output), "allow (orchestrator, shadow)\n", "allowed");
+    assert_eq!(stdout(&output), "allow (worker, shadow)\n", "allowed");
     let output = headwork(
         home.path(),
         &["rule", "test", "scripts/publish-now.sh", "--json"],
@@ -255,11 +255,7 @@ fn rule_test_decides_a_command_as_the_orchestrator() {
         &["rule", "test", "--edit", "S:/Code/me-sim/me-sim/src/a.rs"],
     );
     assert_eq!(output.status.code(), Some(1), "an edit outside the home");
-    assert!(
-        stdout(&output).starts_with("deny orchestrator-edit (orchestrator, shadow): "),
-        "{}",
-        stdout(&output)
-    );
+    assert!(stdout(&output).starts_with("deny "), "{}", stdout(&output));
 }
 
 #[test]
@@ -638,46 +634,6 @@ fn usage_by_delegation_splits_main_session_from_subagents() {
     assert!(text.contains("unmanaged"), "{text}");
     assert!(text.contains("50%") && text.contains("25%"), "{text}");
     assert!(text.contains("2000k"), "{text}");
-}
-
-#[test]
-fn park_close_orchestrator_runs_only_the_closer_and_needs_after() {
-    let home = home_with_fixture();
-    let mut finished = Command::new(env!("CARGO_BIN_EXE_headwork"))
-        .arg("--version")
-        .stdout(std::process::Stdio::null())
-        .spawn()
-        .unwrap();
-    let gone = finished.id();
-    finished.wait().unwrap();
-    let after = gone.to_string();
-    let output = headwork(
-        home.path(),
-        &[
-            "park",
-            "--close-orchestrator",
-            "nobody",
-            "--after",
-            &after,
-            "--json",
-        ],
-    );
-    assert!(output.status.success(), "{}", stderr(&output));
-    let text = stdout(&output);
-    assert!(
-        text.contains("\"how\": \"gone\""),
-        "an unknown session is gone: {text}"
-    );
-    assert!(!text.contains("safe_to_restart"), "no park runs: {text}");
-    let board = stdout(&headwork(home.path(), &["board"]));
-    assert!(
-        board.starts_with("machine normal"),
-        "the machine was not parked: {board}"
-    );
-
-    let output = headwork(home.path(), &["park", "--close-orchestrator", "nobody"]);
-    assert!(!output.status.success(), "the closer needs --after");
-    assert!(stderr(&output).contains("--after"), "{}", stderr(&output));
 }
 
 #[test]
@@ -1108,9 +1064,7 @@ mod wait {
             shape: headwork_core::TaskShape::Plain,
             holds: headwork_core::backlog::TaskHolds::default(),
         };
-        store
-            .create_task(config, &request, Actor::Orchestrator)
-            .unwrap()
+        store.create_task(config, &request, Actor::User).unwrap()
     }
 
     fn set(home: &Path, sql: &str) {
@@ -1506,9 +1460,7 @@ fn review_show_prints_a_findings_history_from_open_to_fix_accepted() {
             shape: TaskShape::Lead,
             holds: headwork_core::backlog::TaskHolds::default(),
         };
-        let task = store
-            .create_task(&config, &request, Actor::Orchestrator)
-            .unwrap();
+        let task = store.create_task(&config, &request, Actor::User).unwrap();
         let review = store
             .request_review(task.id, "code", Level::Strict, "", Actor::Hook)
             .unwrap();

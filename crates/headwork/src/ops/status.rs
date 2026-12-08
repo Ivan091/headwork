@@ -1,7 +1,7 @@
 //! `status`: one line per top-level task, rolled up from its parts (`docs/leads.md`, section 4).
 //!
 //! The words are `working`, `needs you`, `in review <PR URLs>`, `finished`, `failed` and the rest of [`TaskStatus`].
-//! It is what the orchestrator tells the user unless asked for more. The roll-up itself is [`headwork_core::status`].
+//! It is what the user is told unless asked for more. The roll-up itself is [`headwork_core::status`].
 
 use std::fmt::Write as _;
 
@@ -42,7 +42,7 @@ pub struct StatusLine {
     pub asking_parts: Vec<String>,
     /// For a queued task, the dependency that is gone (name and state): it never merges.
     pub dead_dependency: Option<String>,
-    /// The line as the orchestrator says it.
+    /// The line as it is told.
     pub line: String,
     /// The tokens the task and its parts spent (`docs/usage.md`).
     pub tokens: u64,

@@ -137,8 +137,129 @@ impl World {
     }
 
     fn tool(&mut self, name: &str, arguments: &Value) -> (bool, String) {
-        let identity = Identity::recorded("root-session", Role::Orchestrator);
-        self.call(identity, Actor::Orchestrator, name, arguments)
+        match self.user_operation(name, arguments) {
+            Some(Ok(text)) => (false, text),
+            Some(Err(error)) => (true, error.to_string()),
+            None => {
+                let identity = Identity::recorded("root-session", Role::Worker);
+                self.call(identity, Actor::User, name, arguments)
+            }
+        }
+    }
+
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one arm for each backlog move the harness makes as the user"
+    )]
+    fn user_operation(&mut self, name: &str, args: &Value) -> Option<anyhow::Result<String>> {
+        use headwork::ops::backlog as ops;
+        let env = Env {
+            home: &self.home,
+            config: &self.config,
+            host: &self.host,
+            exe: Path::new(EXE),
+            actor: Actor::User,
+        };
+        let id = |key: &str| args.get(key).and_then(Value::as_i64);
+        let missing = || anyhow::anyhow!("an item id is missing");
+        let result: anyhow::Result<String> = match name {
+            "backlog_analyze" => {
+                let ids: Vec<i64> = args["ids"]
+                    .as_array()
+                    .map(|ids| ids.iter().filter_map(Value::as_i64).collect())
+                    .unwrap_or_default();
+                let note = args.get("note").and_then(Value::as_str);
+                ops::analyze(&mut self.store, &env, &self.prs, &ids, note)
+                    .and_then(|done| Ok(serde_json::to_string_pretty(&done)?))
+            }
+            "backlog_start" => id("id").ok_or_else(missing).and_then(|id| {
+                Ok(serde_json::to_string_pretty(&ops::start(
+                    &mut self.store,
+                    &env,
+                    &self.prs,
+                    id,
+                )?)?)
+            }),
+            "backlog_unblock" => id("id").ok_or_else(missing).and_then(|id| {
+                Ok(serde_json::to_string_pretty(&ops::unblock(
+                    &mut self.store,
+                    &env,
+                    &self.prs,
+                    id,
+                )?)?)
+            }),
+            "backlog_later" => id("id").ok_or_else(missing).and_then(|id| {
+                Ok(serde_json::to_string_pretty(&ops::later(
+                    &mut self.store,
+                    &env,
+                    id,
+                )?)?)
+            }),
+            "backlog_done" => id("id").ok_or_else(missing).and_then(|id| {
+                let note = args.get("note").and_then(Value::as_str);
+                Ok(serde_json::to_string_pretty(&ops::finish(
+                    &mut self.store,
+                    &env,
+                    id,
+                    note,
+                )?)?)
+            }),
+            "backlog_integrate" => id("epic").ok_or_else(missing).and_then(|id| {
+                Ok(serde_json::to_string_pretty(
+                    &headwork::ops::epic::integrate_now(&mut self.store, &env, id)?,
+                )?)
+            }),
+            "backlog_edit" => id("id").ok_or_else(missing).and_then(|item| {
+                let mut edit = headwork_store::BacklogEdit {
+                    append: args
+                        .get("append")
+                        .and_then(Value::as_str)
+                        .map(str::to_owned),
+                    ..headwork_store::BacklogEdit::default()
+                };
+                if let Some(parent) = id("parent") {
+                    edit.parent = Some((parent != 0).then_some(parent));
+                }
+                Ok(serde_json::to_string_pretty(&ops::edit(
+                    &mut self.store,
+                    &env,
+                    item,
+                    &edit,
+                )?)?)
+            }),
+            "backlog_add" => {
+                let optional = |key: &str| args.get(key).and_then(Value::as_str);
+                let request = headwork::ops::backlog::AddRequest {
+                    project: optional("project").unwrap_or_default().to_owned(),
+                    text: optional("text").unwrap_or_default().to_owned(),
+                    title: optional("title").map(str::to_owned),
+                    section: optional("section").map(str::to_owned),
+                    owner: optional("owner").map(|owner| owner.parse().unwrap()),
+                    not_before: None,
+                    due: None,
+                    notes: Vec::new(),
+                    shape: headwork_store::ItemShape {
+                        kind: args
+                            .get("epic")
+                            .and_then(Value::as_bool)
+                            .unwrap_or(false)
+                            .then_some(headwork_core::backlog::ItemKind::Epic),
+                        parent: id("parent"),
+                        after: args
+                            .get("after")
+                            .and_then(Value::as_array)
+                            .map(|ids| ids.iter().filter_map(Value::as_i64).collect())
+                            .unwrap_or_default(),
+                        plan: headwork_store::ItemPlan::default(),
+                    },
+                };
+                ops::add(&mut self.store, &env, &request)
+                    .and_then(|change| Ok(serde_json::to_string_pretty(&change)?))
+            }
+            "spawn" => spawn_as_user(&mut self.store, &env, &self.prs, args),
+            _ => return None,
+        };
+        Some(result)
     }
 
     fn ok(&mut self, name: &str, arguments: &Value) -> Value {
@@ -373,8 +494,6 @@ fn analyze_refuses_each_item_on_its_own_and_a_bare_start_of_an_idea_is_refused()
         !is_error && text.contains("may not move an item from in_progress"),
         "a live analyzer refuses a second one: {text}"
     );
-    let (is_error, text) = w.tool("backlog_analyze", &json!({ "ids": [] }));
-    assert!(is_error && text.contains("at least one"), "{text}");
     w.ok("backlog_start", &json!({ "id": mine }));
     assert_eq!(
         w.status(mine),
@@ -526,7 +645,7 @@ fn an_epic_s_analysis_works_without_a_brief_writable_folder() {
 fn close_task(w: &mut World, name: &str) {
     let task = w.store.find_task(name).unwrap().unwrap();
     w.store
-        .transition(task.id, &Trigger::ForceClose, Actor::Orchestrator)
+        .transition(task.id, &Trigger::ForceClose, Actor::User)
         .unwrap();
     w.store
         .transition(
@@ -839,8 +958,6 @@ fn only_an_epic_explorer_sees_and_calls_the_plan_tools() {
         let (is_error, text) = w.worker(task, "plan_list", &json!({}));
         assert!(is_error && text.contains("epic explorer"), "{task}: {text}");
     }
-    let (is_error, text) = w.tool("plan_list", &json!({}));
-    assert!(is_error && text.contains("worker"), "{text}");
 }
 
 #[test]
@@ -1118,7 +1235,7 @@ fn the_end_of_the_explorer_s_task_leaves_its_epic_in_progress_for_a_later_explor
         BacklogStatus::InProgress,
         "an epic is never blocked partial by its explorer"
     );
-    w.store.drop_task(task.id, Actor::Orchestrator).unwrap();
+    w.store.drop_task(task.id, Actor::User).unwrap();
     assert_eq!(
         w.status(epic).block().map(|block| block.reason),
         Some(BlockReason::TaskLost),
@@ -1131,7 +1248,7 @@ fn an_epic_explorer_s_rules_give_the_epic_section_instead_of_the_report_one() {
     let mut w = world();
     let (_, explorer) = w.spin_up("Ruled epic");
     let task = w.store.find_task(&explorer).unwrap().unwrap();
-    let files = RuleFiles::load(&w.home, &w.config, &[], "orchestrator").unwrap();
+    let files = RuleFiles::load(&w.home, &w.config, &[]).unwrap();
     let dir = w.dir.path().join("demo");
     let render = |epic| {
         files.render(
@@ -1154,10 +1271,6 @@ fn an_epic_explorer_s_rules_give_the_epic_section_instead_of_the_report_one() {
         "{epic_rules}"
     );
     assert!(epic_rules.contains("plan_finish"), "{epic_rules}");
-    assert!(
-        epic_rules.contains("send `orchestrator` one line"),
-        "{epic_rules}"
-    );
     let plain_rules = render(false);
     assert!(
         plain_rules.contains(EXPLORER_REPORT_HEADING),
@@ -1174,7 +1287,7 @@ fn a_re_analysis_after_a_lost_analyzer_gets_a_task_name_of_its_own() {
     let mut w = world();
     let (epic, first) = w.spin_up("Lost once");
     let task = w.store.find_task(&first).unwrap().unwrap();
-    w.store.drop_task(task.id, Actor::Orchestrator).unwrap();
+    w.store.drop_task(task.id, Actor::User).unwrap();
     assert_eq!(
         w.status(epic).block().map(|block| block.reason),
         Some(BlockReason::TaskLost)
@@ -1268,10 +1381,16 @@ fn plan_add_refuses_bad_dependencies_other_projects_and_kinds_and_takes_section_
     let (epic, explorer) = w.spin_up("Add guard");
     w.ok("backlog_add", &json!({ "project": "demo", "text": "Gone" }));
     let gone = w.last_item();
-    w.ok(
-        "backlog_cancel",
-        &json!({ "id": gone, "reason": "the user said no" }),
-    );
+    {
+        let env = Env {
+            home: &w.home,
+            config: &w.config,
+            host: &w.host,
+            exe: Path::new(EXE),
+            actor: Actor::User,
+        };
+        headwork::ops::backlog::cancel(&mut w.store, &env, gone, Some("the user said no")).unwrap();
+    }
     let count = |w: &World| {
         w.store
             .backlog_items(&headwork_store::BacklogFilter {
@@ -1408,7 +1527,7 @@ fn an_explore_part_or_an_explorer_only_linked_to_a_child_gets_no_plan_tools() {
         .create_task(
             &w.config,
             &new_task("lead", "task", TaskShape::Lead),
-            Actor::Orchestrator,
+            Actor::User,
         )
         .unwrap();
     let part = w
@@ -1416,12 +1535,10 @@ fn an_explore_part_or_an_explorer_only_linked_to_a_child_gets_no_plan_tools() {
         .create_task(
             &w.config,
             &new_task("lead-part", "explore", TaskShape::Part { parent: lead.id }),
-            Actor::Orchestrator,
+            Actor::User,
         )
         .unwrap();
-    w.store
-        .set_task_epic(part.id, epic, Actor::Orchestrator)
-        .unwrap();
+    w.store.set_task_epic(part.id, epic, Actor::User).unwrap();
     let part = w.store.task(part.id).unwrap();
     assert_eq!(
         headwork::ops::epic::epic_of(&part),
@@ -1433,7 +1550,7 @@ fn an_explore_part_or_an_explorer_only_linked_to_a_child_gets_no_plan_tools() {
         !names.iter().any(|name| name.starts_with("plan_")),
         "{names:?}"
     );
-    let files = RuleFiles::load(&w.home, &w.config, &[], "orchestrator").unwrap();
+    let files = RuleFiles::load(&w.home, &w.config, &[]).unwrap();
     let dir = w.dir.path().join("demo");
     let rules = files.render(
         Role::Worker,
@@ -1904,7 +2021,7 @@ fn an_analyzer_gets_the_analyzer_rules_section_and_a_plain_explorer_does_not() {
     let mut w = world();
     let (_, analyzer) = w.analyze_plain("Ruled idea");
     let task = w.store.find_task(&analyzer).unwrap().unwrap();
-    let files = RuleFiles::load(&w.home, &w.config, &[], "orchestrator").unwrap();
+    let files = RuleFiles::load(&w.home, &w.config, &[]).unwrap();
     let dir = w.dir.path().join("demo");
     let render = |epic, analyzer| {
         files.render(
@@ -2070,15 +2187,15 @@ fn the_session_start_hook_gives_an_analyzer_its_section_before_and_after_the_spl
         .create_task(
             &w.config,
             &new_task("replanner", "explore", TaskShape::Plain),
-            Actor::Orchestrator,
+            Actor::User,
         )
         .unwrap();
     let folder = format!("{}/demo-replanner", w.notes());
     w.store
-        .record_worktree(explorer.id, &folder, "replanner", Actor::Orchestrator)
+        .record_worktree(explorer.id, &folder, "replanner", Actor::User)
         .unwrap();
     w.store
-        .set_task_epic(explorer.id, epic, Actor::Orchestrator)
+        .set_task_epic(explorer.id, epic, Actor::User)
         .unwrap();
     let rules = w.session_start("demo-replanner");
     assert!(rules.contains(EPIC_EXPLORER_HEADING), "{rules}");
@@ -2256,7 +2373,7 @@ fn backlog_integrate_refuses_an_epic_without_a_branch_and_moves_its_open_childre
     w.store
         .record_partial_outcome(&task, "session", Some("planned"), Actor::Worker)
         .unwrap();
-    w.store.drop_task(task.id, Actor::Orchestrator).unwrap();
+    w.store.drop_task(task.id, Actor::User).unwrap();
     w.store
         .move_backlog_item(
             epic,
@@ -2584,7 +2701,7 @@ fn an_explorers_done_with_no_backlog_item_stores_nothing_and_logs_no_failure() {
     request.brief_path = brief;
     let created = w
         .store
-        .create_task(&w.config, &request, Actor::Orchestrator)
+        .create_task(&w.config, &request, Actor::User)
         .unwrap();
     assert!(
         w.store
@@ -2601,7 +2718,7 @@ fn an_explorers_done_with_no_backlog_item_stores_nothing_and_logs_no_failure() {
         machine: headwork_core::MachineMode::Normal,
     };
     w.store
-        .transition(created.id, &Trigger::Start(free), Actor::Orchestrator)
+        .transition(created.id, &Trigger::Start(free), Actor::User)
         .unwrap();
     w.reported("demo-orphan");
     let (is_error, text) = w.worker("demo-orphan", "done", &json!({ "summary": "looked" }));
@@ -2954,22 +3071,6 @@ fn an_unlinked_exploration_with_a_writable_folder_still_needs_a_writes_line() {
     assert!(is_error && text.contains("explore-no-report"), "{text}");
 }
 
-#[test]
-fn an_orchestrators_body_only_report_gets_no_default_path_and_no_file() {
-    let mut w = world();
-    w.ok(
-        "backlog_add",
-        &json!({ "project": "demo", "text": "Weigh the cache" }),
-    );
-    let item = w.last_item();
-    let stored = w.ok(
-        "item_output_add",
-        &json!({ "id": item, "kind": "report", "title": "Findings", "body": "# Findings\n" }),
-    );
-    assert!(stored["output"]["path"].is_null(), "{stored}");
-    assert!(!Path::new(&format!("{}/reports", w.notes())).exists());
-}
-
 fn small_reject() -> Value {
     json!({ "summary": "Small.", "verdict": "reject", "estimate": "S" })
 }
@@ -3314,4 +3415,70 @@ fn a_go_whose_spawn_fails_still_finishes_the_analysis_and_says_so() {
     w.reported(&analyzer);
     let (is_error, text) = w.worker(&analyzer, "done", &json!({ "summary": "analyzed" }));
     assert!(!is_error, "the analyzer may close: {text}");
+}
+
+fn spawn_as_user(
+    store: &mut Store,
+    env: &Env<'_>,
+    git: &FakeGit,
+    args: &Value,
+) -> anyhow::Result<String> {
+    use headwork_core::{PermissionMode, ProjectName, Slug, TaskRequest};
+    let text = |key: &str| args.get(key).and_then(Value::as_str);
+    let project = ProjectName::new(text("project").unwrap_or_default().to_owned())?;
+    let slug = Slug::new(text("slug").unwrap_or_default().to_owned())?;
+    let kind = text("kind").unwrap_or("task").to_owned();
+    let in_main = env
+        .config
+        .project(&project)
+        .is_some_and(|config| config.is_main_only(&kind));
+    let flags = headwork::ops::flags::resolve(
+        &kind,
+        None,
+        None,
+        None,
+        headwork::ops::flags::merge_facts(env.config, &project, &kind, false),
+    )?;
+    let incoming = env.home.root().join("incoming");
+    std::fs::create_dir_all(&incoming)?;
+    let file = incoming.join(format!("{project}-{slug}.md"));
+    std::fs::write(&file, text("brief").unwrap_or_default())?;
+    let request = headwork::ops::spawn::SpawnRequest {
+        holds: headwork_core::backlog::TaskHolds::default(),
+        base: None,
+        request: TaskRequest {
+            project,
+            slug,
+            kind,
+            model: None,
+            effort: None,
+            in_main,
+            keep: false,
+            close: flags.close,
+            review: flags.review,
+            decision: None,
+            merge: flags.merge,
+        },
+        brief: &file,
+        depends_on: None,
+        permission_mode: PermissionMode::Auto,
+        allow_ask: &[],
+        epic: None,
+    };
+    headwork::ops::close::reap(store, env)?;
+    let result = headwork::ops::backlog::spawn_linked(
+        store,
+        env,
+        git,
+        &request,
+        args.get("backlog").and_then(Value::as_i64),
+        headwork_core::backlog::MoveVia::Spawn,
+    );
+    std::fs::remove_file(&file).ok();
+    let spawned = result?;
+    Ok(serde_json::to_string_pretty(&json!({
+        "task": spawned.task.name.to_string(),
+        "queue": spawned.pumped.len(),
+        "backlog_unlinked": spawned.unlinked,
+    }))?)
 }

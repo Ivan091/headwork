@@ -161,7 +161,7 @@ impl Detach for NoDetach {
 fn the_store_takes_allowed_commands_from_the_user_only() {
     let mut w = world();
     let id = add_item(&mut w, "Publish the wheel video");
-    for actor in [Actor::Orchestrator, Actor::Worker, Actor::Tick, Actor::Hook] {
+    for actor in [Actor::Worker, Actor::Tick, Actor::Hook] {
         let error = w
             .store
             .set_item_allow_ask(id, &allow(&[COMMAND]), actor)
@@ -614,7 +614,7 @@ fn the_cli_sets_them_for_the_user_and_refuses_a_managed_session() {
         "{}",
         String::from_utf8_lossy(&added.stderr)
     );
-    for role in [Role::Orchestrator, Role::Worker] {
+    for role in [Role::Worker, Role::Worker] {
         let refused = m.run(
             Some(role),
             &["backlog", "edit", "1", "--allow-ask", COMMAND],

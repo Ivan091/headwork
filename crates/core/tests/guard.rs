@@ -10,24 +10,8 @@ use headwork_core::wait::WaitTarget;
 use headwork_core::{Role, RuleId, TaskState};
 
 const WORKTREE: &str = "S:/Code/me-sim/me-sim-sand";
-const HOME: &str = "C:/Users/User/.headwork";
 const TEMP: &str = "C:/Users/User/AppData/Local/Temp";
 const USER: &str = "C:/Users/User";
-
-fn orchestrator() -> Scope {
-    Scope {
-        role: Some(Role::Orchestrator),
-        cwd: "S:/Code".to_owned(),
-        writable: vec![GuardPath::new(HOME), GuardPath::new(TEMP)],
-        scripts: vec![
-            "scripts/ship.sh".to_owned(),
-            "scripts/worktree.sh".to_owned(),
-        ],
-        user_only: vec!["scripts/publish-now.sh".to_owned()],
-        default_branches: DEFAULT_BRANCHES.iter().map(|b| (*b).to_owned()).collect(),
-        ..Scope::default()
-    }
-}
 
 fn worker(branch: &str) -> Scope {
     Scope {
@@ -51,7 +35,6 @@ fn worker(branch: &str) -> Scope {
             ("fork".to_owned(), "someone/me-sim".to_owned()),
         ],
         fable_allowed: false,
-        scripts: Vec::new(),
         task_name: Some("me-sim-sand".to_owned()),
         places: Places {
             home: Some(USER.to_owned()),
@@ -317,26 +300,6 @@ fn a_project_that_installs_lets_its_workers_run_a_plain_update_only() {
     }
 }
 
-#[test]
-fn the_orchestrator_commits_nowhere_not_even_in_the_folder_it_runs_in() {
-    let mut scope = orchestrator();
-    scope.cwd = "S:/Code".to_owned();
-    let table: &[&str] = &[
-        "git add briefs/x.md && git commit -q -m \"docs(briefs): add x\" && git push -q",
-        "git -C /s/Code commit -m x",
-        "cd S:/Code/me-sim/me-sim && git commit -m x",
-        "git -C S:/Code/me-sim/me-sim-sand push",
-        "cd S:/Elsewhere && git commit -m x",
-    ];
-    for command in table {
-        assert_eq!(
-            rule(&check_tool(&scope, &bash(command))),
-            Some(RuleId::OrchestratorGit),
-            "{command}"
-        );
-    }
-}
-
 fn rule(decision: &Decision) -> Option<RuleId> {
     decision.verdict().map(|verdict| verdict.rule)
 }
@@ -345,53 +308,6 @@ const fn bash(command: &str) -> ToolCall<'_> {
     ToolCall::Bash {
         command,
         background: false,
-    }
-}
-
-#[test]
-fn orchestrator_bash_table() {
-    let table: &[(&str, Option<RuleId>)] = &[
-        ("git status", None),
-        ("git log --oneline -5", None),
-        ("gh pr view 12 --json state", None),
-        ("gh pr list", None),
-        ("headwork board", None),
-        ("wmux read-screen --surface s", None),
-        ("git commit -m x", Some(RuleId::OrchestratorGit)),
-        (
-            "git -C S:/Code/me-sim/me-sim push",
-            Some(RuleId::OrchestratorGit),
-        ),
-        (
-            "cd me-sim && git merge feature",
-            Some(RuleId::OrchestratorGit),
-        ),
-        ("gh pr merge 12 --squash", Some(RuleId::OrchestratorGit)),
-        ("gh pr create --fill", Some(RuleId::OrchestratorGit)),
-        ("cargo build --release", Some(RuleId::OrchestratorBuild)),
-        (
-            "rtk bypass mvnd -B test-compile",
-            Some(RuleId::OrchestratorBuild),
-        ),
-        ("bash -c 'npm install'", Some(RuleId::OrchestratorBuild)),
-        (
-            "scripts/ship.sh -m 'feat: x'",
-            Some(RuleId::OrchestratorDelivery),
-        ),
-        (
-            "bash S:/Code/me-sim/me-sim/scripts/worktree.sh new x",
-            Some(RuleId::OrchestratorDelivery),
-        ),
-        ("./scripts/publish-now.sh", Some(RuleId::UserOnly)),
-        ("echo 'git commit' > notes.txt", None),
-    ];
-    let scope = orchestrator();
-    for (command, expected) in table {
-        assert_eq!(
-            rule(&check_tool(&scope, &bash(command))),
-            *expected,
-            "{command}"
-        );
     }
 }
 
@@ -876,7 +792,6 @@ fn worker_admin_table() {
         ("headwork reap --json", Some(RuleId::WorkerAdmin)),
         ("headwork reap --dry-run", None),
         ("headwork.exe reap --dry-run --json", None),
-        ("headwork root", Some(RuleId::WorkerAdmin)),
         ("headwork.exe queue --order a,b", Some(RuleId::WorkerAdmin)),
         (
             "C:/Users/User/.local/bin/headwork.exe park",
@@ -1149,25 +1064,21 @@ fn user_only_matches_a_program_by_its_base_name() {
 #[test]
 fn reading_a_script_is_not_running_it() {
     let table: &[(Role, &str, Option<RuleId>)] = &[
-        (Role::Orchestrator, "cat scripts/publish-now.sh", None),
-        (Role::Orchestrator, "wc -l scripts/publish-now.sh", None),
+        (Role::Worker, "cat scripts/publish-now.sh", None),
+        (Role::Worker, "wc -l scripts/publish-now.sh", None),
         (
-            Role::Orchestrator,
+            Role::Worker,
             "grep -n upload ./scripts/publish-now.sh",
             None,
         ),
         (
-            Role::Orchestrator,
+            Role::Worker,
             "sed -n 1,60p S:/Code/me-sim/me-sim/scripts/worktree.sh | grep new",
             None,
         ),
+        (Role::Worker, "grep -n branch scripts/worktree.sh", None),
         (
-            Role::Orchestrator,
-            "grep -n branch scripts/worktree.sh",
-            None,
-        ),
-        (
-            Role::Orchestrator,
+            Role::Worker,
             "cat <<'EOF' > plan.md\ncargo build --release\nEOF",
             None,
         ),
@@ -1185,7 +1096,6 @@ fn reading_a_script_is_not_running_it() {
     ];
     for (role, command, expected) in table {
         let scope = match role {
-            Role::Orchestrator => orchestrator(),
             Role::Worker => worker("sand"),
         };
         assert_eq!(
@@ -1200,19 +1110,9 @@ fn reading_a_script_is_not_running_it() {
 fn write_table() {
     let table: &[(Role, &str, Option<RuleId>)] = &[
         (
-            Role::Orchestrator,
-            "C:/Users/User/.headwork/briefs/x.md",
-            None,
-        ),
-        (
-            Role::Orchestrator,
+            Role::Worker,
             "C:\\Users\\User\\AppData\\Local\\Temp\\claude\\pad\\a.txt",
             None,
-        ),
-        (
-            Role::Orchestrator,
-            "S:/Code/me-sim/me-sim/src/lib.rs",
-            Some(RuleId::OrchestratorEdit),
         ),
         (Role::Worker, "S:/Code/me-sim/me-sim-sand/src/lib.rs", None),
         (Role::Worker, "src/lib.rs", None),
@@ -1239,7 +1139,6 @@ fn write_table() {
     ];
     for (role, path, expected) in table {
         let scope = match role {
-            Role::Orchestrator => orchestrator(),
             Role::Worker => worker("sand"),
         };
         let call = ToolCall::Write { tool: "Edit", path };
@@ -1290,11 +1189,6 @@ fn skills_and_agents() {
         ..worker("sand")
     };
     assert_eq!(rule(&check_tool(&allowed, &fable)), None, "approved fable");
-    assert_eq!(
-        rule(&check_tool(&orchestrator(), &fable)),
-        None,
-        "the orchestrator may"
-    );
     let agent = |model: Option<&'static str>, reason: bool| ToolCall::Agent {
         tool: "Agent",
         model,
@@ -1326,11 +1220,6 @@ fn skills_and_agents() {
         rule(&check_tool(&reviewer, &agent(Some("opus"), false))),
         None,
         "review part"
-    );
-    assert_eq!(
-        rule(&check_tool(&orchestrator(), &agent(Some("opus"), false))),
-        None,
-        "orchestrator opus"
     );
 }
 
@@ -1553,7 +1442,7 @@ fn stop_table() {
         ),
         (
             StopFacts {
-                role: Role::Orchestrator,
+                role: Role::Worker,
                 task: None,
                 last_message: Some("Want me to spawn it?**"),
                 ..base
@@ -1563,7 +1452,7 @@ fn stop_table() {
         ),
         (
             StopFacts {
-                role: Role::Orchestrator,
+                role: Role::Worker,
                 task: None,
                 ..base
             },
@@ -1774,7 +1663,7 @@ fn stop_while_waiting_unwatched() {
         ),
         (
             StopFacts {
-                role: Role::Orchestrator,
+                role: Role::Worker,
                 task: None,
                 ..unwatched
             },
@@ -1875,8 +1764,6 @@ fn the_unwatched_stop_names_the_exact_command() {
         "{reason}"
     );
 }
-
-const NOTES: &str = "S:/Code/notes";
 
 fn car_training() -> Scope {
     Scope {
@@ -2010,23 +1897,6 @@ fn a_refusal_in_a_granted_repository_says_why() {
     assert!(
         reason.contains("s:/code/todo.md is not one of the paths"),
         "{reason}"
-    );
-}
-
-#[test]
-fn the_orchestrator_gains_nothing_from_worker_grants() {
-    let scope = Scope {
-        extra_writable: vec![GuardPath::new(NOTES)],
-        ..orchestrator()
-    };
-    let call = ToolCall::Write {
-        tool: "Edit",
-        path: "S:/Code/notes/a.md",
-    };
-    assert_eq!(
-        rule(&check_tool(&scope, &call)),
-        Some(RuleId::OrchestratorEdit),
-        "only orchestrator_writable counts"
     );
 }
 
@@ -2543,7 +2413,6 @@ fn the_heavy_rule_names_the_gate_command_and_leaves_the_orchestrator_and_reviewe
     };
     let rule_of = |scope: &Scope| verdict(scope).map(|(rule, _)| rule);
     assert_eq!(rule_of(&reviewer), Some(RuleId::ReviewerWrite));
-    assert_eq!(rule_of(&orchestrator()), Some(RuleId::OrchestratorBuild));
 }
 
 #[test]
@@ -2578,11 +2447,6 @@ fn a_worker_or_an_explorer_never_runs_a_hook_from_its_shell() {
             assert_eq!(rule, *expected, "{command}");
         }
     }
-    assert_eq!(
-        check_tool(&orchestrator(), &bash("headwork hook post-tool-use")),
-        Decision::Allow,
-        "the rule is a worker's"
-    );
     assert_eq!(
         "worker-hook-cli".parse::<RuleId>(),
         Ok(RuleId::WorkerHookCli)
@@ -2675,14 +2539,6 @@ fn a_worker_or_an_explorer_never_writes_the_backlog_through_the_cli() {
             assert_eq!(rule, *expected, "{command}");
         }
     }
-    assert_eq!(
-        check_tool(
-            &orchestrator(),
-            &bash("headwork backlog cancel 3 --reason x")
-        ),
-        Decision::Allow,
-        "the orchestrator's CLI is its own"
-    );
 }
 
 #[test]
@@ -2827,11 +2683,6 @@ fn a_worker_runs_no_headwork_dash_over_the_users_home() {
         };
         assert_eq!(rule, *expected, "PowerShell: {command}");
     }
-    assert_eq!(
-        check_tool(&orchestrator(), &bash("headwork dash --rotate-token")),
-        Decision::Allow,
-        "the orchestrator's CLI is its own"
-    );
 }
 
 /// Checks each Bash line of `table` for a worker and an explorer, and each PowerShell line of `powershell` for a worker.
@@ -3110,14 +2961,6 @@ fn a_worker_never_posts_to_the_dashboards_task_and_machine_actions_but_may_read_
             assert_eq!(rule, *expected, "{command}");
         }
     }
-    assert_eq!(
-        check_tool(
-            &orchestrator(),
-            &bash("curl -X POST http://127.0.0.1:8740/api/park")
-        ),
-        Decision::Allow,
-        "the orchestrator is not a worker"
-    );
 }
 
 #[test]
@@ -3198,16 +3041,6 @@ fn a_worker_or_an_explorer_never_uses_the_dashboards_write_api_or_reads_its_toke
             assert_eq!(rule, *expected, "{command}");
         }
     }
-    for command in [
-        "curl -X POST http://127.0.0.1:8740/api/items",
-        "cat ~/.headwork/dash-token-8740",
-    ] {
-        assert_eq!(
-            check_tool(&orchestrator(), &bash(command)),
-            Decision::Allow,
-            "{command}"
-        );
-    }
     assert_eq!(
         "worker-dash-write".parse::<RuleId>().ok(),
         Some(RuleId::WorkerDashWrite)
@@ -3271,24 +3104,6 @@ fn the_read_tool_and_powershell_are_guarded_like_bash_for_the_dashboards_write_a
             );
         }
     }
-    assert_eq!(
-        check_tool(
-            &orchestrator(),
-            &ToolCall::Read {
-                path: "C:/Users/User/.headwork/dash-token-8740"
-            }
-        ),
-        Decision::Allow
-    );
-    assert_eq!(
-        check_tool(
-            &orchestrator(),
-            &ToolCall::PowerShell {
-                command: "Invoke-RestMethod -Method Post http://127.0.0.1:8740/api/items"
-            }
-        ),
-        Decision::Allow
-    );
 }
 
 #[test]
@@ -3735,17 +3550,6 @@ fn powershell_workers_are_held_to_the_admin_identity_and_hook_rules() {
         Some(RuleId::WorkerAdmin),
         "{braced}"
     );
-}
-
-#[test]
-fn the_orchestrator_is_not_held_to_the_worker_identity_rules() {
-    for command in ["headwork mcp", "HEADWORK_SESSION=x headwork board"] {
-        assert_eq!(
-            check_tool(&orchestrator(), &bash(command)),
-            Decision::Allow,
-            "{command}"
-        );
-    }
 }
 
 #[test]

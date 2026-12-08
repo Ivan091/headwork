@@ -61,7 +61,7 @@ const DASH_HINT: &str = "`headwork dash` over the user's home folder prints, ope
 /// The refusal's text.
 const HINT: &str = "the dashboard's write API and its token belong to the user's browser page, not to a session: change the \
                     backlog with your backlog tools (`backlog_add` for an explorer's picked items), or report what should \
-                    change to the orchestrator; `headwork backlog list` stays open to you";
+                    change in your report; `headwork backlog list` stays open to you";
 
 /// Ways to name this machine's loopback address in a URL.
 const LOOPBACK_HOSTS: &[&str] = &["127.0.0.1", "localhost", "[::1]", "0.0.0.0", "127.1"];

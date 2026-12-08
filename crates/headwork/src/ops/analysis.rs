@@ -32,11 +32,11 @@ use super::outputs::ANALYSIS_PLAN_TITLE;
 
 /// What the analyzer does once `analysis_finish` carried out the pick.
 pub const NEXT_AFTER_FINISH: &str = "commit and push the plan file, send the finished plan file again with SendUserFile, send \
-     the orchestrator one line, then call `done`";
+     your lead one line, then call `done`";
 
 /// What the analyzer does once `analysis_finish` carried out the pick and the plan file is home-local: nothing is committed.
 pub const NEXT_AFTER_FINISH_HOME: &str = "the plan file lies in headwork's home and is stored on the ticket: push nothing, send \
-     the finished plan file again with SendUserFile, send the orchestrator one line, then call `done`";
+     the finished plan file again with SendUserFile, send your lead one line, then call `done`";
 
 /// The title of the item's `decision` output that holds the grill's answers and pick, rebuilt from the events after each
 /// answered ask, so it replaces its older copy ([`Replaces::SameTitle`]).
@@ -410,7 +410,7 @@ fn next_after(
     let (cancelled, left_open) = children;
     let done = match pick {
         GrillPick::Go if spawn_failed => {
-            "the item is started, but its task was not spawned (`spawn_failed`): tell the orchestrator; `backlog start` \
+            "the item is started, but its task was not spawned (`spawn_failed`): tell the user; `backlog start` \
              spawns its task from the plan"
                 .to_owned()
         }

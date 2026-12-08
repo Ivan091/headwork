@@ -76,7 +76,7 @@ pub struct NewTask {
 pub struct NewSession {
     /// The Claude session id.
     pub id: String,
-    /// The task, none for the orchestrator.
+    /// The task, none for a session without a task.
     pub task_id: Option<TaskId>,
     /// The role.
     pub role: Role,
@@ -1214,9 +1214,7 @@ impl Store {
             &data,
         )?;
         match crate::outputs::record_decision(&tx, id.0, actor) {
-            Ok(Some(decision))
-                if matches!(actor, Actor::Hook | Actor::User | Actor::Orchestrator) =>
-            {
+            Ok(Some(decision)) if matches!(actor, Actor::Hook | Actor::User) => {
                 crate::unread::mark_read_by_answer(
                     &tx,
                     decision.item_id,

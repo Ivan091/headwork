@@ -3,12 +3,11 @@
 use serde::{Deserialize, Serialize};
 
 use crate::digest::age;
-use crate::names::is_orchestrator_address;
 use crate::vocabulary::{ReviewState, TaskState};
 use crate::watch::idle_prompt;
 use crate::{ChecksState, Mergeable};
 
-/// Seconds after which a stall that needs an action is told to the orchestrator again.
+/// Seconds after which a stall that needs an action is told to the user again.
 pub const ESCALATED_RETELL_S: u64 = 3600;
 
 /// A review as the quiet session sees it.
@@ -115,7 +114,7 @@ pub struct StuckVerdict {
     pub next_action: String,
     /// Whether the finding only waits and tells nobody until it has stood a long time.
     pub informational: bool,
-    /// Whether the stall needs an action: its notice is a message that wakes the orchestrator.
+    /// Whether the stall needs an action: its notice is told again until acted on.
     #[serde(default)]
     pub needs_action: bool,
     /// The word of the actionable cause the user was last told of, kept so a cause that flips back is not told again.
@@ -130,20 +129,13 @@ impl StuckVerdict {
     /// The nudge line due for `cause` on this look, when every condition holds.
     ///
     /// The cause has a nudge, it was not nudged yet in this episode, the task is `working` or `in_review` (a merged task
-    /// is closed by the tick, a closing one is being ended), the session is not the orchestrator, and the screen shows the
+    /// is closed by the tick, a closing one is being ended), and the screen shows the
     /// idle prompt.
     #[must_use]
-    pub fn nudge_due(
-        &self,
-        cause: &StuckCause,
-        state: TaskState,
-        name: &str,
-        screen: &str,
-    ) -> Option<String> {
+    pub fn nudge_due(&self, cause: &StuckCause, state: TaskState, screen: &str) -> Option<String> {
         let line = cause.nudge()?;
         let due = matches!(state, TaskState::Working | TaskState::InReview)
             && !self.nudged.iter().any(|done| done == cause.word())
-            && !is_orchestrator_address(name)
             && idle_prompt(screen);
         due.then_some(line)
     }
@@ -237,9 +229,9 @@ impl StuckCause {
         )
     }
 
-    /// Whether the stall needs an action the orchestrator can take: a dead or never started review, a review whose
+    /// Whether the stall needs an action: a dead or never started review, a review whose
     /// result or findings the lead has not picked up, a merged pull request, or a turn ended with nothing pending.
-    /// Such a notice wakes the orchestrator and is told again after [`ESCALATED_RETELL_S`].
+    /// Such a notice is told again after [`ESCALATED_RETELL_S`].
     #[must_use]
     pub const fn needs_action(&self) -> bool {
         matches!(
@@ -836,18 +828,16 @@ mod tests {
                 false,
             ),
             ("queued", false, TaskState::Queued, "demo-sand", IDLE, false),
-            ("orchestrator", false, work, "orchestrator", IDLE, false),
-            ("root", false, work, "root", IDLE, false),
             ("busy", false, work, "demo-sand", BUSY, false),
             ("draft", false, work, "demo-sand", "> half typed", false),
             ("no prompt", false, work, "demo-sand", "output only", false),
         ];
-        for (label, was_nudged, state, name, screen, want) in rows {
+        for (label, was_nudged, state, _, screen, want) in rows {
             let mut verdict = pr.verdict();
             if was_nudged {
                 verdict.nudged = vec!["pr-merged".to_owned()];
             }
-            let got = verdict.nudge_due(&pr, state, name, screen);
+            let got = verdict.nudge_due(&pr, state, screen);
             assert_eq!(got, want.then(|| due.clone()).flatten(), "{label}");
         }
     }
@@ -857,7 +847,7 @@ mod tests {
         let own_job = StuckCause::OwnJob;
         let got = own_job
             .verdict()
-            .nudge_due(&own_job, TaskState::Working, "demo-sand", "> ");
+            .nudge_due(&own_job, TaskState::Working, "> ");
         assert_eq!(got, None, "no line");
     }
 
@@ -882,7 +872,7 @@ mod tests {
     }
 
     #[test]
-    fn only_stalls_with_an_action_for_the_orchestrator_need_action() {
+    fn only_stalls_with_an_action_need_action() {
         let acting = [
             StuckCause::ReviewNeverStarted(1),
             StuckCause::ReviewFindingsWait(1),

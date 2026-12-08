@@ -1,6 +1,6 @@
 //! Unread results (`docs/backlog.md`, "Unread results"): which done items hold a result the user has not looked at.
 //!
-//! A result is a current `report`, `plan` or `decision` output that an `explore` task or the orchestrator stored. An item is
+//! A result is a current `report`, `plan` or `decision` output that an `explore` task stored. An item is
 //! unread while it is done and holds one created after the item's `results_read_at` mark (never marked: any). A cancelled
 //! item never counts, an epic's count adds its children's. Pure: the store gathers the facts.
 
@@ -19,8 +19,6 @@ pub struct ResultOutput {
     pub created_at: String,
     /// Whether an `explore` task stored it.
     pub by_explore_task: bool,
-    /// Whether the orchestrator stored it.
-    pub by_orchestrator: bool,
 }
 
 impl ResultOutput {
@@ -30,7 +28,7 @@ impl ResultOutput {
         matches!(
             self.kind,
             OutputKind::Report | OutputKind::Plan | OutputKind::Decision
-        ) && (self.by_explore_task || self.by_orchestrator)
+        ) && self.by_explore_task
     }
 }
 
@@ -125,19 +123,12 @@ mod tests {
         }
     }
 
-    fn output(
-        item: i64,
-        kind: OutputKind,
-        at: &str,
-        explore: bool,
-        orchestrator: bool,
-    ) -> ResultOutput {
+    fn output(item: i64, kind: OutputKind, at: &str, explore: bool) -> ResultOutput {
         ResultOutput {
             item,
             kind,
             created_at: at.to_owned(),
             by_explore_task: explore,
-            by_orchestrator: orchestrator,
         }
     }
 
@@ -146,7 +137,7 @@ mod tests {
 
     #[test]
     fn a_done_item_with_a_report_from_an_explorer_is_unread_until_marked() {
-        let outputs = [output(1, OutputKind::Report, EARLY, true, false)];
+        let outputs = [output(1, OutputKind::Report, EARLY, true)];
         let never = unread_items(&[item(1, BacklogStatus::Done, None)], &outputs);
         assert_eq!(never.len(), 1, "never marked");
         assert_eq!(never[0].kind, "report");
@@ -166,9 +157,9 @@ mod tests {
     #[test]
     fn only_done_items_count_and_cancelled_never_do() {
         let outputs = [
-            output(1, OutputKind::Report, EARLY, true, false),
-            output(2, OutputKind::Report, EARLY, true, false),
-            output(3, OutputKind::Report, EARLY, true, false),
+            output(1, OutputKind::Report, EARLY, true),
+            output(2, OutputKind::Report, EARLY, true),
+            output(3, OutputKind::Report, EARLY, true),
         ];
         let items = [
             item(1, BacklogStatus::InProgress, None),
@@ -183,21 +174,17 @@ mod tests {
     }
 
     #[test]
-    fn only_results_of_explorers_and_the_orchestrator_qualify() {
+    fn only_results_of_explorers_qualify() {
         let items = [item(1, BacklogStatus::Done, None)];
-        for (kind, explore, orchestrator, counts) in [
-            (OutputKind::Report, false, false, false),
-            (OutputKind::PrSummary, true, false, false),
-            (OutputKind::Note, true, true, false),
-            (OutputKind::Plan, true, false, true),
-            (OutputKind::Decision, false, true, true),
+        for (kind, explore, counts) in [
+            (OutputKind::Report, false, false),
+            (OutputKind::PrSummary, true, false),
+            (OutputKind::Note, true, false),
+            (OutputKind::Plan, true, true),
+            (OutputKind::Decision, false, false),
         ] {
-            let found = unread_items(&items, &[output(1, kind, EARLY, explore, orchestrator)]);
-            assert_eq!(
-                !found.is_empty(),
-                counts,
-                "{kind:?} explore={explore} orchestrator={orchestrator}"
-            );
+            let found = unread_items(&items, &[output(1, kind, EARLY, explore)]);
+            assert_eq!(!found.is_empty(), counts, "{kind:?} explore={explore}");
         }
     }
 
@@ -205,14 +192,8 @@ mod tests {
     fn the_newest_qualifying_output_is_the_one_reported() {
         let items = [item(1, BacklogStatus::Done, Some(EARLY))];
         let outputs = [
-            output(
-                1,
-                OutputKind::Report,
-                "2026-12-02T00:00:00.000Z",
-                true,
-                false,
-            ),
-            output(1, OutputKind::Plan, LATE, true, false),
+            output(1, OutputKind::Report, "2026-12-02T00:00:00.000Z", true),
+            output(1, OutputKind::Plan, LATE, true),
         ];
         let found = unread_items(&items, &outputs);
         assert_eq!(found[0].kind, "plan");
@@ -228,8 +209,8 @@ mod tests {
         let mut second = item(3, BacklogStatus::Done, None);
         second.parent = Some(1);
         let outputs = [
-            output(2, OutputKind::Report, EARLY, true, false),
-            output(3, OutputKind::Report, EARLY, true, false),
+            output(2, OutputKind::Report, EARLY, true),
+            output(3, OutputKind::Report, EARLY, true),
         ];
         let items = [epic.clone(), first, second];
         let found = unread_items(&items, &outputs);

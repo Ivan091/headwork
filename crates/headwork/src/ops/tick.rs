@@ -67,7 +67,7 @@ const AUTO_RESUME_SETTLE_S: u64 = 600;
 /// Seconds after one automatic resume of a task during which the tick resumes it no more.
 const AUTO_RESUME_CAP_S: u64 = 12 * 3600;
 
-/// The event of a notice for the user held while the host did not answer and the orchestrator is off, with its `rule`
+/// The event of a notice for the user held while the host did not answer, with its `rule`
 /// and `text`.
 pub const EVENT_NOTICE_HELD: &str = "notice-held";
 
@@ -160,7 +160,7 @@ pub struct TickEnv<'a> {
     pub slots: &'a dyn super::waiting::SlotProbe,
     /// The files a part's branch adds against its base; [`headwork_adapters::branch_diff::SystemBranchDiff`] in production.
     pub branches: &'a dyn BranchDiff,
-    /// Keeps the dashboard running while the orchestrator is off; [`super::dash::SystemDash`] in production.
+    /// Keeps the dashboard running; [`super::dash::SystemDash`] in production.
     pub dash: &'a dyn super::dash::DashStarter,
 }
 
@@ -369,13 +369,14 @@ impl<'b> Run<'_, 'b> {
         Ok(is_new)
     }
 
-    /// Leaves `text` as a notice the orchestrator's next prompt carries; with `[orchestrator] enabled` false it goes to the
-    /// notifier instead, as a finding of `rule` (`[notify] push` decides whether it pushes). While the host does not answer,
-    /// a notice that would push is held as an [`EVENT_NOTICE_HELD`] event and sent by [`Self::held_notices`] once it does.
-    fn tell_orchestrator(&mut self, rule: FindingId, text: String) -> Result<bool> {
-        if self.env().config.orchestrator.enabled {
-            return self.leave_notice(text);
-        }
+    /// Tells the user `text` through the notifier, as a finding of `rule` (`[notify] push` decides whether it pushes). While
+    /// the host does not answer, a notice that would push is held as an [`EVENT_NOTICE_HELD`] event and sent by
+    /// [`Self::held_notices`] once it does.
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "callers hand over the formatted notice"
+    )]
+    fn tell_user(&self, rule: FindingId, text: String) -> Result<bool> {
         if self.report.host_up {
             self.notify_finding(rule, &text);
         } else if self.env().config.notify.pushes(rule) {
@@ -391,11 +392,11 @@ impl<'b> Run<'_, 'b> {
         Ok(true)
     }
 
-    /// Sends the notices held while the host did not answer, oldest first, once it does and the orchestrator is off. The
+    /// Sends the notices held while the host did not answer, oldest first, once it does. The
     /// cursor is the id of the last held event sent, kept as [`EVENT_NOTICE_SENT`]; it moves after each notification, so a
     /// notice is sent once.
     fn held_notices(&mut self) -> Result<()> {
-        if self.env().config.orchestrator.enabled || !self.report.host_up {
+        if !self.report.host_up {
             return Ok(());
         }
         let after = self
@@ -420,22 +421,6 @@ impl<'b> Run<'_, 'b> {
             )?;
         }
         Ok(())
-    }
-
-    /// Leaves `text` as a notice the orchestrator's next prompt carries.
-    fn leave_notice(&mut self, text: String) -> Result<bool> {
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |since| u64::try_from(since.as_millis()).unwrap_or(0));
-        if super::update::leave_tick_notice(self.env().home, now, text)? {
-            return Ok(true);
-        }
-        self.error(
-            "tick-notice",
-            None,
-            "the update lock stayed taken: the notice was not left",
-        )?;
-        Ok(false)
     }
 
     fn retell_due(&self, key: &str, rule: FindingId) -> Result<bool> {
@@ -894,11 +879,9 @@ impl<'b> Run<'_, 'b> {
     }
 
     /// Pushes each new line of me-studio's push outbox (`[machine] push_outbox`, `docs/video-flow.md`) to the phone: the
-    /// host notification and a notice the orchestrator's next prompt carries, which it pushes with `PushNotification`. The
-    /// cursor is the id of the last line sent, kept as the event `push-outbox-sent`; it moves only after the host
-    /// notification and the notice both went out, so a failure retries that line at the next tick: delivery is at least
-    /// once, a line may be told twice, never lost. A missing file is quiet; a host that is down sends nothing and moves nothing.
-    /// With `[orchestrator] enabled` false the host notification alone is the delivery.
+    /// host notification. The cursor is the id of the last line sent, kept as the event `push-outbox-sent`; it moves only
+    /// after the host notification went out, so a failure retries that line at the next tick: delivery is at least once, a
+    /// line may be told twice, never lost. A missing file is quiet; a host that is down sends nothing and moves nothing.
     fn push_outbox(&mut self) -> Result<()> {
         let env = self.env();
         let Some(path) = env.config.machine.push_outbox.as_deref() else {
@@ -924,11 +907,6 @@ impl<'b> Run<'_, 'b> {
                     "the push of outbox line {} failed: {error}; it is retried by the next tick",
                     entry.id
                 );
-            }
-            if self.env().config.orchestrator.enabled
-                && !self.leave_notice(format!("Push to the user's phone: {text}"))?
-            {
-                return Ok(());
             }
             self.store.append_event(
                 actor,
@@ -1030,12 +1008,12 @@ impl<'b> Run<'_, 'b> {
         Ok(super::exit::ask_one(self.store, self.env(), ExitMode::Outside, &target)?.left())
     }
 
-    /// Starts the dashboard when the orchestrator is off, `[dash] enabled` holds and nothing serves its port: with no
-    /// orchestrator session to start it, the dashboard is how the user makes, starts and answers tickets. It opens no
-    /// browser. A server that does not start is a `tick-error` finding, cleared once a page is served.
+    /// Starts the dashboard when `[dash] enabled` holds and nothing serves its port: the dashboard is how the user makes,
+    /// starts and answers tickets. It opens no browser. A server that does not start is a `tick-error` finding, cleared once
+    /// a page is served.
     fn dash(&mut self) -> Result<()> {
         let env = self.env();
-        if env.config.orchestrator.enabled || !env.config.dash.enabled || self.over_sandbox() {
+        if !env.config.dash.enabled || self.over_sandbox() {
             return Ok(());
         }
         let port = env.config.dash.port;
@@ -1057,7 +1035,7 @@ impl<'b> Run<'_, 'b> {
             "dash",
             None,
             &format!(
-                "the orchestrator is off and no dashboard serves port {port}, and `headwork dash` did not start; run it by hand"
+                "no dashboard serves port {port}, and `headwork dash` did not start; run it by hand"
             ),
         )
     }
@@ -1076,7 +1054,7 @@ impl<'b> Run<'_, 'b> {
 
     fn rules(&mut self) -> Result<()> {
         let env = self.env();
-        let files = rules::current(self.store, env.home, env.config, env.host)?;
+        let files = rules::current(self.store, env.home, env.config)?;
         let actor = self.actor();
         self.store.observe_rules(files.hash(), actor)?;
         for (task, session, seen) in self.store.sessions_behind_rules()? {
@@ -1128,7 +1106,7 @@ impl<'b> Run<'_, 'b> {
                 serde_json::json!({ "after_s": age }),
             )?;
             let name = self.name(id)?;
-            self.tell_orchestrator(
+            self.tell_user(
                 FindingId::SpawnTimeout,
                 format!("the tick failed {name}: its session did not start within {age} s."),
             )?;
@@ -1138,7 +1116,7 @@ impl<'b> Run<'_, 'b> {
 
     /// A task whose first launch failed on a host timeout may have had its pane opened all the same, so it is put back in
     /// the queue once, after `LAUNCH_RETRY_AFTER_S`, when no pane for it exists. A pane that exists counts as the attempt
-    /// and is told to the orchestrator. Resumes (`state_before_park` set) and failures older than `LAUNCH_RETRY_UNTIL_S`
+    /// and is told to the user. Resumes (`state_before_park` set) and failures older than `LAUNCH_RETRY_UNTIL_S`
     /// are left alone.
     fn launch_retries(&mut self) -> Result<()> {
         if !self.report.host_up {
@@ -1177,7 +1155,7 @@ impl<'b> Run<'_, 'b> {
                     Some(id),
                     serde_json::json!({ "skipped": "pane exists" }),
                 )?;
-                self.tell_orchestrator(FindingId::LaunchRetry, format!(
+                self.tell_user(FindingId::LaunchRetry, format!(
                     "a pane for {name} exists though its launch timed out on the host; the tick did not retry it, \
                      someone should look."
                 ))?;
@@ -1190,7 +1168,7 @@ impl<'b> Run<'_, 'b> {
                         Some(id),
                         serde_json::json!({ "after_s": failure.failed_age_s, "relinked": relinked }),
                     )?;
-                    self.tell_orchestrator(
+                    self.tell_user(
                         FindingId::LaunchRetry,
                         format!("the tick retried the launch of {name} after a host timeout."),
                     )?;
@@ -1201,7 +1179,7 @@ impl<'b> Run<'_, 'b> {
                         Some(id),
                         serde_json::json!({ "skipped": "item respawned" }),
                     )?;
-                    self.tell_orchestrator(FindingId::LaunchRetry, format!(
+                    self.tell_user(FindingId::LaunchRetry, format!(
                         "{name} failed its launch on a host timeout, but its backlog item was respawned since; the tick \
                          did not retry it."
                     ))?;
@@ -1295,7 +1273,7 @@ impl<'b> Run<'_, 'b> {
             self.store
                 .append_event(self.actor(), Some(id), None, EVENT_AUTO_RESUME, &detail)?;
             self.applied(FindingId::AutoResume, Some(id), detail)?;
-            self.tell_orchestrator(
+            self.tell_user(
                 FindingId::AutoResume,
                 format!(
                     "the tick {word} {} after its session was lost.",
@@ -1502,7 +1480,7 @@ impl<'b> Run<'_, 'b> {
                     serde_json::json!({ "from": state, "lost": cause.as_str() }),
                 )?;
                 let name = self.name(id)?;
-                self.tell_orchestrator(FindingId::PaneLost, format!(
+                self.tell_user(FindingId::PaneLost, format!(
                     "the tick marked {name} interrupted: its session was lost ({}) while it was {state}.",
                     cause.as_str()
                 ))?;
@@ -1748,7 +1726,7 @@ impl<'b> Run<'_, 'b> {
                 Some(id),
                 serde_json::json!({ "age_s": age }),
             )?;
-            self.tell_orchestrator(FindingId::MergedGrace, format!(
+            self.tell_user(FindingId::MergedGrace, format!(
                 "the tick began closing {} after its pull request merged and the grace ran out.",
                 task.name
             ))?;
@@ -1927,9 +1905,6 @@ impl<'b> Run<'_, 'b> {
                     detail["respawn_error"] = serde_json::json!(error);
                     self.applied(FindingId::ReviewFailed, Some(action.lead.id), detail)?;
                     self.tell_lead(&action.lead, &text);
-                    if self.env().config.orchestrator.enabled {
-                        self.leave_notice(text)?;
-                    }
                 }
                 super::review_watch::Outcome::Stalled => {
                     let rule = if action.review.respawns == 0 {
@@ -2957,7 +2932,7 @@ impl<'b> Run<'_, 'b> {
     }
 
     /// Types the cause's nudge line into a quiet session's pane, once per cause per episode (the words already nudged
-    /// ride in the finding's detail), only while the screen shows the idle prompt, and never into the orchestrator. In
+    /// ride in the finding's detail), only while the screen shows the idle prompt, and never into a session that is not a task's. In
     /// shadow mode it logs a `would-nudge` event instead; under `hooks.enforce` it sends the line and logs `nudge`.
     /// The verdict a `stuck` finding of this session would carry on this look, with the words already nudged in the
     /// episode carried over from the open finding's detail. A detail that does not parse starts the memory afresh.
@@ -2991,9 +2966,7 @@ impl<'b> Run<'_, 'b> {
         screen: &str,
     ) -> Result<bool> {
         let (cause, verdict) = self.stuck_verdict(id, session, busy)?;
-        Ok(verdict
-            .nudge_due(&cause, state, &self.name(id)?, screen)
-            .is_some())
+        Ok(verdict.nudge_due(&cause, state, screen).is_some())
     }
 
     /// Types the nudge due for the cause into the session's pane (see `StuckVerdict::nudge_due`) and returns whether it
@@ -3009,7 +2982,7 @@ impl<'b> Run<'_, 'b> {
         verdict: &mut StuckVerdict,
         (surface, screen): (&SurfaceId, &str),
     ) -> Result<bool> {
-        let Some(line) = verdict.nudge_due(cause, state, &self.name(id)?, screen) else {
+        let Some(line) = verdict.nudge_due(cause, state, screen) else {
             return Ok(false);
         };
         let word = cause.word();
@@ -3084,11 +3057,7 @@ impl<'b> Run<'_, 'b> {
                 && quiet.is_some_and(|quiet| quiet >= CAUSE_CHANGE_QUIET_S)
             {
                 verdict.told = Some(verdict.word.clone());
-                if verdict.needs_action {
-                    self.wake_orchestrator(id, &notice, true)?;
-                } else {
-                    self.notify_finding(FindingId::Stuck, &notice);
-                }
+                self.notify_finding(FindingId::Stuck, &notice);
                 self.store
                     .note_finding_told(&key, FindingId::Stuck, Some(id), actor)?;
             }
@@ -3105,7 +3074,7 @@ impl<'b> Run<'_, 'b> {
         )?;
         if is_new {
             if verdict.needs_action {
-                self.wake_orchestrator(id, &notice, true)?;
+                self.notify_finding(FindingId::Stuck, &notice);
             }
             return Ok(());
         }
@@ -3117,7 +3086,7 @@ impl<'b> Run<'_, 'b> {
                 .finding_quiet_s(&key)?
                 .is_some_and(|quiet| quiet >= ESCALATED_RETELL_S)
         {
-            self.wake_orchestrator(id, &format!("Still open: {notice}"), false)?;
+            self.notify_finding(FindingId::Stuck, &format!("Still open: {notice}"));
             self.store
                 .note_finding_told(&key, FindingId::Stuck, Some(id), actor)?;
         }
@@ -3145,50 +3114,6 @@ impl<'b> Run<'_, 'b> {
             self.seen.entry(FindingId::Stuck).or_default().push(key);
         }
         Ok(())
-    }
-
-    /// Delivers a stall notice that needs an action as a message typed into the orchestrator's pane, so an idle
-    /// orchestrator wakes; without a live pane it is left as a notice for its next prompt. A stall that blocks a
-    /// dependency chain asks for one phone push, told once when the stall is first raised or changes cause (`first`).
-    fn wake_orchestrator(&mut self, id: TaskId, text: &str, first: bool) -> Result<()> {
-        self.notify_finding(FindingId::Stuck, text);
-        if !self.env().config.orchestrator.enabled {
-            return Ok(());
-        }
-        let push = first && self.stall_pushes(id);
-        let text = if push {
-            format!("Push to the user's phone: {text}")
-        } else {
-            text.to_owned()
-        };
-        if !self.type_into_orchestrator(&format!("headwork: {text}")) {
-            self.tell_orchestrator(FindingId::Stuck, text)?;
-        }
-        Ok(())
-    }
-
-    fn type_into_orchestrator(&self, text: &str) -> bool {
-        if !self.report.host_up {
-            return false;
-        }
-        let Some(surface) = self
-            .store
-            .live_orchestrator_session()
-            .ok()
-            .flatten()
-            .and_then(|session| super::park::orchestrator_surface(self.env(), &session))
-        else {
-            return false;
-        };
-        let host = self.env().host;
-        host.send_text(&surface, text).is_ok() && host.send_key(&surface, Key::Enter).is_ok()
-    }
-
-    fn stall_pushes(&self, id: TaskId) -> bool {
-        let config = self.env().config;
-        let project = self.store.task(id).ok().map(|task| task.project().clone());
-        config.effective_push(project.as_ref()) != headwork_core::config::PushMode::None
-            && self.store.blocks_dependents(id).unwrap_or(false)
     }
 
     fn free_idle_slot(
@@ -3233,9 +3158,9 @@ impl<'b> Run<'_, 'b> {
             None,
         )?;
         if first {
-            self.wake_orchestrator(id, &notice, true)?;
+            self.notify_finding(FindingId::Stuck, &notice);
         } else if self.report.host_up && self.retell_due(&key, FindingId::IdleSlot)? {
-            self.wake_orchestrator(id, &format!("Still open: {notice}"), false)?;
+            self.notify_finding(FindingId::Stuck, &format!("Still open: {notice}"));
             let actor = self.actor();
             self.store
                 .note_finding_told(&key, FindingId::IdleSlot, Some(id), actor)?;
@@ -3252,8 +3177,7 @@ impl<'b> Run<'_, 'b> {
             }
             let who = match ask.task_id {
                 Some(id) => self.name(id)?,
-                None if self.env().config.orchestrator.enabled => "orchestrator".to_owned(),
-                None => headwork_core::NO_ORCHESTRATOR_ADDRESS.to_owned(),
+                None => "headwork".to_owned(),
             };
             self.notify(&format!(
                 "{who} has waited {} min for your answer: {}",

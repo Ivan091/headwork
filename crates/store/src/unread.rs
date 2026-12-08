@@ -20,7 +20,7 @@ pub const EVENT_ITEM_UNREAD: &str = "item-unread";
 
 fn result_outputs(conn: &Connection) -> Result<Vec<ResultOutput>, StoreError> {
     let mut statement = conn.prepare(
-        "SELECT o.item_id, o.kind, o.created_at, COALESCE(k.kind = ?1, 0), o.created_by = 'orchestrator'
+        "SELECT o.item_id, o.kind, o.created_at, COALESCE(k.kind = ?1, 0)
          FROM item_outputs o LEFT JOIN tasks k ON k.id = o.task_id
          WHERE o.superseded_by IS NULL AND o.kind IN ('report', 'plan', 'decision')
            AND o.item_id IN (SELECT id FROM backlog_items WHERE status = 'done')",
@@ -31,18 +31,16 @@ fn result_outputs(conn: &Connection) -> Result<Vec<ResultOutput>, StoreError> {
             row.get::<_, String>(1)?,
             row.get::<_, String>(2)?,
             row.get::<_, bool>(3)?,
-            row.get::<_, bool>(4)?,
         ))
     })?;
     let mut outputs = Vec::new();
     for row in rows {
-        let (item, kind, created_at, by_explore_task, by_orchestrator) = row?;
+        let (item, kind, created_at, by_explore_task) = row?;
         outputs.push(ResultOutput {
             item,
             kind: kind.parse::<OutputKind>()?,
             created_at,
             by_explore_task,
-            by_orchestrator,
         });
     }
     Ok(outputs)

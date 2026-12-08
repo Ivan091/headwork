@@ -188,7 +188,7 @@ pub fn analysis_brief(brief: &AnalysisBrief<'_>) -> String {
          Then call `analysis_finish` (summary, verdict, estimate, at most 5 questions left for later): it writes the fixed \
          headings and acts on the pick: Go starts the item (a plain item's task spawned from its plan, an epic's runner \
          once you close; refused with verdict `reject`), Park puts it back in the backlog, Drop cancels it (an epic with \
-         its open children). {after}, send the orchestrator one line, then finish with `done` (refused before \
+         its open children). {after}, finish with `done` (refused before \
          `analysis_finish`). No `Backlog` ask, no `Close` ask.\n\nProject: {project}\n\n\
          Writes: {plan_path}\n",
         after = if exported {

@@ -3,7 +3,7 @@
 //!
 //! An ask a session put through its `AskUserQuestion` dialog is answered in that dialog and recorded by its hook. An
 //! ask the tick raised has no dialog: its session may be gone, as when a dropped task's worktree holds changes. The
-//! user answers it with `headwork answer <id> <choice>`, or tells the orchestrator, which asks with its own dialog and
+//! user answers it with `headwork answer <id> <choice>`, and
 //! passes on only the user's pick through its `answer` tool. Either way the answer names one of the ask's options, is
 //! recorded with who gave it, and is carried out at once.
 
@@ -26,7 +26,7 @@ pub struct AnswerReport {
     pub task: Option<String>,
     /// The option chosen, in full.
     pub answer: String,
-    /// Who answered: the user at the CLI, or the orchestrator passing on the user's pick.
+    /// Who answered: the user, at the CLI or on the dashboard.
     pub by: Actor,
     /// The close the answer let finish, when it was a closing task's worktree ask.
     pub close: Option<CloseReport>,

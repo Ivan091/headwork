@@ -70,9 +70,7 @@ fn task_closing(
         shape,
         holds: headwork_core::backlog::TaskHolds::default(),
     };
-    store
-        .create_task(config, &new, Actor::Orchestrator)
-        .unwrap()
+    store.create_task(config, &new, Actor::User).unwrap()
 }
 
 fn session(store: &mut Store, id: &str, task: Option<TaskId>, role: Role) {
@@ -279,7 +277,7 @@ fn migration_0020_seeds_agents_from_the_usage_rows_already_read() {
     );
 }
 
-/// A lead with a part, the orchestrator, a message, a report with a pull request, an ask and a subagent.
+/// a lead with a part, a message, a report with a pull request, an ask and a subagent.
 fn populate(store: &mut Store, config: &Config) -> (Task, Task) {
     let lead = task(store, config, "big", TaskShape::Lead);
     store.start_task(lead.id, Actor::Tick).unwrap();
@@ -299,7 +297,7 @@ fn populate(store: &mut Store, config: &Config) -> (Task, Task) {
         "big-review",
         TaskShape::Part { parent: lead.id },
     );
-    session(store, "orch", None, Role::Orchestrator);
+    session(store, "orch", None, Role::Worker);
     session(store, "lead", Some(lead.id), Role::Worker);
     session(store, "part", Some(part.id), Role::Worker);
     store
@@ -370,11 +368,7 @@ fn the_facts_draw_a_lead_its_part_and_their_talk() {
         "a SendMessage without a `to` draws nothing"
     );
     assert!(!facts.transitions.is_empty(), "transitions read");
-    assert_eq!(
-        facts.tasks[0].created_by,
-        Actor::Orchestrator,
-        "who created it"
-    );
+    assert_eq!(facts.tasks[0].created_by, Actor::User, "who created it");
     let graph = build(&facts, None, Scope::Live);
     let lead_box = format!("task:{}", lead.id.0);
     let part_box = format!("task:{}", part.id.0);
@@ -389,9 +383,8 @@ fn the_facts_draw_a_lead_its_part_and_their_talk() {
     let edges = [
         (EdgeKind::Message, part_box.as_str(), lead_box.as_str()),
         (EdgeKind::PartOf, part_box.as_str(), lead_box.as_str()),
-        (EdgeKind::Report, lead_box.as_str(), "orchestrator"),
         (EdgeKind::Called, lead_box.as_str(), "agent:a1"),
-        (EdgeKind::Spawned, "orchestrator", lead_box.as_str()),
+        (EdgeKind::Spawned, "user", lead_box.as_str()),
     ];
     for (kind, source, target) in edges {
         assert!(
@@ -798,7 +791,7 @@ fn a_tasks_close_mode_is_read_and_drawn_as_a_silent_badge() {
     );
     assert_eq!(
         fact(quiet.id).created_by,
-        Actor::Orchestrator,
+        Actor::User,
         "later columns still line up"
     );
     assert!(!fact(quiet.id).queued_at.is_empty(), "queued_at still read");

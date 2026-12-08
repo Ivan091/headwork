@@ -837,7 +837,7 @@ fn the_link_after_an_early_claim_relinks_whatever_the_dependencies_and_only_for_
         ),
         Err(MoveRefusal::TaskWorks("headwork-x".to_owned()))
     );
-    for actor in [A::User, A::Orchestrator] {
+    for actor in [A::User, A::User] {
         assert!(
             transition(
                 Some(&BacklogStatus::InProgress),
@@ -853,7 +853,7 @@ fn the_link_after_an_early_claim_relinks_whatever_the_dependencies_and_only_for_
 
 #[test]
 fn an_early_start_is_refused_to_anyone_but_headwork_and_from_any_other_status() {
-    for actor in [A::User, A::Orchestrator, A::Explorer, A::Worker] {
+    for actor in [A::User, A::User, A::Explorer, A::Worker] {
         let facts = MoveFacts {
             linked_to_actor: true,
             in_actor_epic: true,

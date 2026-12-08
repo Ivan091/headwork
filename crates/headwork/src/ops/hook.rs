@@ -18,7 +18,6 @@ use headwork_core::MergeMode;
 use headwork_core::backlog::MergeChecks;
 use headwork_core::config::{
     Delivery, EXPLORE_KIND, PUSH_SETTLE_MS_MAX, ProjectConfig, PushMode, REVIEW_KIND,
-    WorktreeCommand,
 };
 use headwork_core::guard::ask::is_review_header;
 use headwork_core::guard::ask::{AskFacts, Precondition, Question, check_ask};
@@ -34,11 +33,11 @@ use headwork_core::review::{ParsedCommand, parse_command};
 use headwork_core::wait::{CheckFact, WaitTarget, WaitedOn, first_unwatched};
 use headwork_core::{
     Actor, AskKind, Config, PermissionMode, PullState, ReviewState, Role, RuleId, SessionState,
-    TaskState, is_orchestrator_address,
+    TaskState,
 };
 use headwork_store::{
-    EVENT_DENY, EVENT_PROMPT, EVENT_READDRESSED, EVENT_TOOL, EVENT_TOOL_PRE, EVENT_WOULD_DENY,
-    HookSession, NewAsk, ReviewError, Store, StoreError, Task,
+    EVENT_DENY, EVENT_PROMPT, EVENT_TOOL, EVENT_TOOL_PRE, EVENT_WOULD_DENY, HookSession, NewAsk,
+    ReviewError, Store, StoreError, Task,
 };
 use serde_json::{Value, json};
 
@@ -349,7 +348,7 @@ fn task_dir(store: &Store, env: &HookEnv<'_>, task: &Task) -> Result<Option<Path
 
 fn rules_for(store: &mut Store, call: &Call<'_>) -> Result<(String, i64)> {
     let env = call.env;
-    let files = rules::current(store, env.home, env.config, env.host)?;
+    let files = rules::current(store, env.home, env.config)?;
     let version = store.observe_rules(files.hash(), Actor::Hook)?;
     let dir = call
         .task
@@ -397,11 +396,6 @@ fn session_start(store: &mut Store, call: &Call<'_>) -> Result<HookReply> {
     }
     let (text, version) = rules_for(store, call)?;
     store.set_rules_seen(&call.session.id, call.session.task_id, version, text.len())?;
-    let text = if call.session.role == Role::Orchestrator {
-        super::digest::after_rules(store, call.env.config, &call.session.id, Actor::Hook, text)
-    } else {
-        text
-    };
     let text = format!(
         "{text}{}{}",
         item_line(store, call),
@@ -414,10 +408,7 @@ fn session_start(store: &mut Store, call: &Call<'_>) -> Result<HookReply> {
 /// and saying that `item_show` holds their history: empty without a task or an item. A store failure is noted and never
 /// fails the hook.
 fn item_line(store: &Store, call: &Call<'_>) -> String {
-    let Some(task) = call
-        .task
-        .filter(|_| call.session.role != Role::Orchestrator)
-    else {
+    let Some(task) = call.task else {
         return String::new();
     };
     let found = store.task_items(task.id.0).and_then(|items| {
@@ -451,7 +442,7 @@ fn item_line(store: &Store, call: &Call<'_>) -> String {
     }
 }
 
-/// The MCP probe's section of a task session's start context: empty for the orchestrator, for a session without a task,
+/// The MCP probe's section of a task session's start context: empty for a session without a task,
 /// while `[hooks] mcp_probe` is off and for a start that kept the process (`compact`, `clear`). A store failure is noted
 /// and never fails the hook.
 fn mcp_section(store: &Store, call: &Call<'_>) -> String {
@@ -459,9 +450,7 @@ fn mcp_section(store: &Store, call: &Call<'_>) -> String {
     let Some(task) = call.task.filter(|_| hooks.mcp_probe) else {
         return String::new();
     };
-    if call.session.role == Role::Orchestrator
-        || !matches!(call.text("source"), None | Some("startup" | "resume"))
-    {
+    if !matches!(call.text("source"), None | Some("startup" | "resume")) {
         return String::new();
     }
     let mut command = super::mcp_probe::plugin_command(hooks.mcp_probe_command.as_deref());
@@ -582,18 +571,10 @@ fn prompt(store: &mut Store, call: &Call<'_>) -> Result<HookReply> {
         waiting.push_str(&review_trigger(store, call, text)?);
         waiting.push_str(&flag_prompt(store, call, text)?);
     }
-    if call.session.role == Role::Orchestrator {
-        waiting.push_str(&update_notices(call.env.home));
-        waiting.push_str(&super::digest::with_first_prompt(
-            store,
-            call.env.config,
-            &call.session.id,
-            Actor::Hook,
-        ));
-    } else if !text.starts_with("<cross-session-message") && !notification {
+    if !text.starts_with("<cross-session-message") && !notification {
         waiting.push_str(&context_nudge(store, call)?);
     }
-    let files = rules::current(store, call.env.home, call.env.config, call.env.host)?;
+    let files = rules::current(store, call.env.home, call.env.config)?;
     let version = store.observe_rules(files.hash(), Actor::Hook)?;
     if call.session.rules_seen >= version {
         if waiting.is_empty() {
@@ -763,7 +744,7 @@ headwork: the user set this task to {words}.
     );
     match mode {
         MergeMode::Auto => {
-            let files = rules::current(store, call.env.home, call.env.config, call.env.host)?;
+            let files = rules::current(store, call.env.home, call.env.config)?;
             reply.push_str(&files.worker_section(rules::MERGE_WHEN_CLEAN_HEADING));
         }
         MergeMode::Ask => reply.push_str(
@@ -819,21 +800,6 @@ fn waiting_parts(store: &Store, task: Option<&Task>) -> Result<String> {
     Ok(text)
 }
 
-/// For the orchestrator, one line per notice `headwork update` left (a failure worth telling, an install that changed
-/// plugin files or migrated the store), each told once; the orchestrator pushes it to the user. A notice that cannot be
-/// read now waits for the next prompt.
-fn update_notices(home: &Home) -> String {
-    let mut text = String::new();
-    for notice in super::update::take_notice_entries(home).unwrap_or_default() {
-        text.push_str("\nheadwork ");
-        text.push_str(notice.source.as_deref().unwrap_or("update"));
-        text.push_str(": ");
-        text.push_str(&notice.text);
-        text.push_str(" Tell the user with a push notification.");
-    }
-    text
-}
-
 /// Where Claude Code puts the worktrees of `Agent` subagents started with `isolation: "worktree"`, under the main
 /// checkout; a worker may write them for its project.
 const SUBAGENT_WORKTREES: &str = ".claude/worktrees";
@@ -873,28 +839,6 @@ pub fn scope_for(
         ..Scope::default()
     };
     match role {
-        Role::Orchestrator => {
-            writable.push(GuardPath::new(&slashed(env.home.root())));
-            writable.extend(
-                config
-                    .hooks
-                    .orchestrator_writable
-                    .iter()
-                    .map(|dir| GuardPath::new(&slashed(&env.home.expand(dir)))),
-            );
-            for project in config.projects.values() {
-                if let Delivery::Command(command) = &project.deliver {
-                    scope.scripts.extend(first_word(command));
-                }
-                for worktree in [&project.worktree_new, &project.worktree_remove] {
-                    if let WorktreeCommand::Command(command) = worktree {
-                        scope.scripts.extend(first_word(command));
-                    }
-                }
-            }
-            scope.scripts.sort();
-            scope.scripts.dedup();
-        }
         Role::Worker => {
             if let Some(task) = task {
                 if let Some(dir) = task_dir(store, env, task)? {
@@ -1111,10 +1055,6 @@ fn extra_writable_of(
     grants
 }
 
-fn first_word(command: &str) -> Option<String> {
-    command.split_whitespace().next().map(str::to_owned)
-}
-
 fn tool_call<'a>(name: &'a str, input: &'a Value) -> ToolCall<'a> {
     let text = |key: &str| input.get(key).and_then(Value::as_str);
     match name {
@@ -1263,102 +1203,7 @@ fn pre_tool(store: &mut Store, call: &Call<'_>) -> Result<HookReply> {
         open_ask(store, call, tool_input)?;
         free_slot_while_asking(store, call)?;
     }
-    if tool == "SendMessage"
-        && reply.exit == 0
-        && let Some(unsent) = unsent_without_orchestrator(store, call, tool_input)?
-    {
-        return Ok(unsent);
-    }
-    if tool == "SendMessage"
-        && reply.exit == 0
-        && let Some(input) = readdress(store, call, tool_input)?
-    {
-        return Ok(HookReply {
-            stdout: Some(
-                json!({
-                    "hookSpecificOutput": {
-                        "hookEventName": HookEvent::PreToolUse.claude_name(),
-                        "permissionDecision": "allow",
-                        "permissionDecisionReason": "headwork: sent to the orchestrator's current address",
-                        "updatedInput": input,
-                    }
-                })
-                .to_string(),
-            ),
-            ..reply
-        });
-    }
     Ok(reply)
-}
-
-/// The event of a session message to the orchestrator or to `headwork` stopped while `[orchestrator] enabled` is false,
-/// with its `to` and `message`.
-pub const EVENT_UNSENT: &str = "message-unsent";
-
-/// Why such a message is stopped: what the session does instead.
-pub const UNSENT_REASON: &str = "headwork: the orchestrator is off, so no session takes this message; it is kept in the \
-     event log and was not sent. Your report on the ticket (`item_output_add`, kind `report`) and the `report` tool reach \
-     the user through the dashboard and the notifier. A lead proposes other work with `backlog_add`; any other \
-     worker names it in its report.";
-
-/// Stops a session message to `orchestrator`, `root` or `headwork` while the orchestrator is off: no session would take
-/// it. The message is logged as [`EVENT_UNSENT`] and the call is refused with [`UNSENT_REASON`].
-fn unsent_without_orchestrator(
-    store: &Store,
-    call: &Call<'_>,
-    tool_input: &Value,
-) -> Result<Option<HookReply>> {
-    if call.env.config.orchestrator.enabled {
-        return Ok(None);
-    }
-    let Some(to) = tool_input.get("to").and_then(Value::as_str) else {
-        return Ok(None);
-    };
-    let bare = headwork_core::names::bare_address(to);
-    if !is_orchestrator_address(bare) && bare != headwork_core::NO_ORCHESTRATOR_ADDRESS {
-        return Ok(None);
-    }
-    store.append_event(
-        Actor::Hook,
-        call.session.task_id,
-        Some(&call.session.id),
-        EVENT_UNSENT,
-        &json!({ "to": to, "message": tool_input.get("message") }),
-    )?;
-    Ok(Some(HookReply {
-        stdout: None,
-        stderr: Some(UNSENT_REASON.to_owned()),
-        exit: 2,
-    }))
-}
-
-/// A session message to `orchestrator` or `root`, the orchestrator's old name, goes to the orchestrator's live address
-/// when that is the other one: workers told one name keep reaching an orchestrator started under the other. Returns
-/// the tool input with `to` replaced, or none when nothing changes.
-fn readdress(store: &Store, call: &Call<'_>, tool_input: &Value) -> Result<Option<Value>> {
-    let Some(to) = tool_input.get("to").and_then(Value::as_str) else {
-        return Ok(None);
-    };
-    let bare = headwork_core::names::bare_address(to);
-    if !is_orchestrator_address(bare) {
-        return Ok(None);
-    }
-    let address = rules::orchestrator_address(store, call.env.host)?;
-    if address == bare {
-        return Ok(None);
-    }
-    store.append_event(
-        Actor::Hook,
-        call.session.task_id,
-        Some(&call.session.id),
-        EVENT_READDRESSED,
-        &json!({ "from": to, "to": address }),
-    )?;
-    let mut input = tool_input.clone();
-    if let Some(fields) = input.as_object_mut() {
-        fields.insert("to".to_owned(), Value::String(address));
-    }
-    Ok(Some(input))
 }
 
 /// How old a `PushNotification` of the current turn may be and still count for an ask, in seconds.

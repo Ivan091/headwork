@@ -49,7 +49,7 @@ fn create(store: &mut Store, config: &Config, slug: &str, holds: &TaskHolds) -> 
                 shape: headwork_core::TaskShape::Plain,
                 holds: holds.clone(),
             },
-            Actor::Orchestrator,
+            Actor::User,
         )
         .unwrap()
 }
@@ -99,9 +99,7 @@ fn close(store: &mut Store, task: &Task) {
         worktree: WorktreeEnd::Removed,
     };
     for trigger in [Trigger::Drop, Trigger::BeginClosing] {
-        store
-            .transition(task.id, &trigger, Actor::Orchestrator)
-            .unwrap();
+        store.transition(task.id, &trigger, Actor::User).unwrap();
     }
     store
         .transition(task.id, &Trigger::Cleaned(clean), Actor::Tick)
@@ -216,8 +214,8 @@ fn epic(store: &mut Store, text: &str) -> i64 {
     store
         .add_backlog_item_shaped(
             &draft,
-            Actor::Orchestrator,
-            BacklogActor::Orchestrator,
+            Actor::User,
+            BacklogActor::User,
             None,
             &ItemShape {
                 kind: Some(ItemKind::Epic),

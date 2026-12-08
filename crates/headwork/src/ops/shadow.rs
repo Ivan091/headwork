@@ -20,7 +20,7 @@ const SAMPLES: usize = 3;
 pub struct Sample {
     /// When.
     pub at: String,
-    /// The task, none for the orchestrator.
+    /// The task, none for a session no task owns.
     pub task: Option<String>,
     /// The tool.
     pub tool: String,
@@ -129,10 +129,7 @@ pub fn shadow_report(
         if !hits.tools.contains(&tool) {
             hits.tools.push(tool.clone());
         }
-        let task = event
-            .task
-            .clone()
-            .unwrap_or_else(|| "orchestrator".to_owned());
+        let task = event.task.clone().unwrap_or_else(|| "headwork".to_owned());
         if !hits.tasks.contains(&task) {
             hits.tasks.push(task);
         }

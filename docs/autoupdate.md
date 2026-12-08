@@ -26,7 +26,7 @@ are free and release files download over plain HTTPS without a login.
 
 What goes wrong with that:
 
-- It depends on the worker remembering it. A pull request merged by hand, by the orchestrator, or by a worker that
+- It depends on the worker remembering it. A pull request merged by hand, by the user, or by a worker that
   ended first is never installed; the installed build silently falls behind master. The Mac has to build its own.
 - Two workers merging close together race on the build and the install.
 - The only check of a new build is that `--version` prints `headwork ` (`verify_installed` in `main.rs`). A build that
@@ -135,7 +135,7 @@ moves. After an install, the update fast-forwards the main checkout to the relea
 `git merge --ff-only <sha>`, with `GIT_TERMINAL_PROMPT=0`, `ssh -o BatchMode=yes -o ConnectTimeout=10` and a timeout).
 When the checkout is not on `master`, is dirty, has local commits, or `index.lock` is taken, that step is skipped
 quietly with the event `checkout-not-forwarded` and retried at the next update. When the release changed files under
-`plugin/`, the orchestrator is told (below). Shipping the plugin inside the release, and pointing the marketplace at
+`plugin/`, the user is told (below). Shipping the plugin inside the release, and pointing the marketplace at
 `~/.headwork/plugin`, would take the checkout out of the path; it changes `settings.json` and can come later.
 
 ### The store backup belongs in the store
@@ -151,7 +151,7 @@ first after a swap, and the update alike, and replaces the hand-made `state.db.p
 |---|---|---|
 | The tick | every `poll_min` minutes (default 15) it asks GitHub; when a newer release is there and the decision says go, it starts `headwork update` detached and returns | the tick scheduled (`tick --install` after the user's `Allow`); not scheduled on this machine today |
 | A task of the project closes | after the `Cleaned` transition in `finish` of any task of `project`, `finish` starts `headwork update --wait 30` detached (`spawn_detached`) | nothing new; works without the tick |
-| By hand | `headwork update`, or the orchestrator's MCP tool `update` | nothing |
+| By hand | `headwork update` | nothing |
 
 With releases the tick is the natural trigger, and every machine, the Mac too, updates by it. A merged fix reaches the
 machines only after a manual release. The close trigger's `--wait 30` waits for a release a merge no longer produces, so
@@ -179,8 +179,7 @@ build before it merges.
 ### The guard
 
 `update` joins `ADMIN_COMMANDS` (`core/src/guard/mod.rs`), lifted like `install` for workers of an `install = true`
-project for plain `update` only; `--to` stays the orchestrator's and the user's. The orchestrator's MCP tool `update`
-starts the same detached command. This goes into `docs/decisions.md` with the change.
+project for plain `update` only; `--to` stays the user's. (The orchestrator's MCP tool `update` was removed on 2026-12-08.) This goes into `docs/decisions.md` with the change.
 
 ### Decisions in `core`
 
@@ -200,9 +199,8 @@ No migration (a migration would itself break pinned launchers, decisions 2026-11
 `<home>/update.json`, written atomically: last poll, `ETag`, last failure. Findings the user must see go through the
 tick's `findings` table (`raise_finding`), which already deduplicates them. Events keep the history: `update-started`,
 `update-skipped` (only for a reason worth reading), `update-failed`, `update-installed`, `checkout-not-forwarded`,
-and `update-triggered` (what started a detached update: `close`, `tick` or `orchestrator`, with its arguments and pid
-or the reason it did not start). Downloads older than the newest three releases are deleted. What the orchestrator is
-still to be told waits in `update.json` as `notices` (at most ten), taken once by its next prompt.
+and `update-triggered` (what started a detached update: `close`, `tick` or the user's command, with its arguments and pid
+or the reason it did not start). Downloads older than the newest three releases are deleted. The `update.json` `notices` the orchestrator took at its next prompt went with it on 2026-12-08: the notifier and the dashboard carry what they said.
 
 ### Reporting
 
@@ -210,13 +208,11 @@ The binary itself cannot push to the phone: `[machine] push = "claude"` means th
 So:
 
 - **Failure:** `update-failed`, a host notification (`host.notify`, as the tick does), a standing finding
-  `update-failed` until a later release installs, the `doctor` check `update` as a warning, and one line in the
-  orchestrator's next prompt, so the orchestrator pushes it. The old build keeps running; nothing was installed.
+  `update-failed` until a later release installs, the `doctor` check `update` as a warning, and the notifier tells the user. The old build keeps running; nothing was installed.
 - **Transient failures** say nothing until the third attempt fails.
 - **A failed release run on GitHub** is GitHub's to report (its e-mail on a failed workflow); the machines just see
   no new release.
-- **Success:** `update-installed`, and a line in the orchestrator's next prompt only when plugin files changed
-  ("sessions started before <tag> keep the old hooks until park and resume") or a migration ran.
+- **Success:** `update-installed`, and, when plugin files changed ("sessions started before <tag> keep the old hooks until park and resume") or a migration ran, a host notification.
 - `headwork doctor`, new check `update`: enabled or not, the installed version, the newest release, the last result.
 
 ### Windows and macOS
@@ -270,7 +266,7 @@ user's step in the repository settings, after the rewrite.
 
 ## Conventions that change, together with turning it on
 
-- Workers stop building and installing after a merge; the orchestrator's briefs and notes that ask for `cargo build`
+- Workers stop building and installing after a merge; the briefs and notes that ask for `cargo build`
   plus `install` change in the same step as `enabled = true`.
 - `CLAUDE.md` "Update the installed binary after a merge" becomes "every merge is released by Actions and installed by
   `headwork update` (tick, close, or by hand)"; "There is no CI on GitHub" changes with the workflow.
@@ -292,16 +288,15 @@ Each a pull request through `scripts/check.sh`:
    download seam and fake releases. Built: `crates/core/src/update.rs` (the decision, versions, back-off, UTC times),
    `crates/adapters/src/release.rs` (`ReleaseSource`: `curl` and a fake) and `timed.rs`, `crates/headwork/src/ops/update.rs`
    (the runner, `--after`, the checkout step, the `doctor` check's summary), `Store::copy_to`; tests in
-   `crates/headwork/tests/update.rs`. The host notification, the standing `update-failed` finding and the
-   orchestrator's prompt line under "Reporting" came with step 6.
+   `crates/headwork/tests/update.rs`. The host notification and the standing `update-failed` finding came with step 6 (so did the orchestrator's prompt line, since removed).
 6. **Turn it on:** the guard lift, the close trigger, the MCP tool, the convention change, then `[update]` in the live
    config with `enabled = true`, after the user's go; the tick trigger once the user schedules the tick (after the
    breakaway trial). Built: `update` in `ADMIN_COMMANDS` with `plain_update` (`core/src/guard/mod.rs`), the close
    trigger (`update_after_close` in `ops/close.rs`), the tick trigger (`Run::update` in `ops/tick.rs`, the decision
-   `poll_due` in `core/src/update.rs`, the start through `TickEnv::updates`), the orchestrator's MCP tool `update`
-   (`ops/mcp.rs`), `trigger` and `Detached` (`ops/update.rs`), and the reporting: the finding `update-failed`
-   (`FindingId::UpdateFailed`), the host notification, and the notices for the orchestrator's next prompt
-   (`take_notices`, read by the `UserPromptSubmit` hook). `CLAUDE.md` says how updates arrive now. Left to the user:
+   `poll_due` in `core/src/update.rs`, the start through `TickEnv::updates`), the MCP tool `update` (removed on
+   2026-12-08), `trigger` and `Detached` (`ops/update.rs`), and the reporting: the finding `update-failed`
+   (`FindingId::UpdateFailed`), the host notification, and the notices for the next prompt
+   (`take_notices`, removed on 2026-12-08). `CLAUDE.md` says how updates arrive now. Left to the user:
    `[update] enabled = true` in `~/.headwork/config.toml`, and `headwork tick --install` for the tick trigger.
 
 Steps 1 and 2 need nothing from the user and can start at once.

@@ -17,9 +17,9 @@ use anyhow::Result;
 use headwork::home::Home;
 use headwork::ops::install::program_name;
 use headwork::ops::update::{
-    Builds, Clock, Forward, Notice, PENDING_FILE, STATE_FILE, Started, ThisBuild, TriggeredBy,
-    UpdateEnv, UpdateLock, UpdateOptions, UpdateReport, UpdateStarter, UpdateState, after,
-    close_args, doctor_summary, expected_hash, forward_checkout, take_notices, trigger, update,
+    Builds, Clock, Forward, PENDING_FILE, STATE_FILE, Started, ThisBuild, TriggeredBy, UpdateEnv,
+    UpdateLock, UpdateOptions, UpdateReport, UpdateStarter, UpdateState, after, close_args,
+    doctor_summary, expected_hash, forward_checkout, trigger, update,
 };
 use headwork_adapters::disk::FakeDisks;
 use headwork_adapters::host::fake::FakeHost;
@@ -1055,9 +1055,6 @@ fn a_deterministic_failure_is_told_once_and_stands_until_a_later_release_install
         ["update-failed:v0.1.6"],
         "a standing finding"
     );
-    let notices = rig.state().notices;
-    assert_eq!(notices.len(), 1, "a notice for the orchestrator");
-    assert!(notices[0].text.contains("failed at hash"), "{notices:?}");
     clock.advance(600);
     let again = rig.run(&clock, plain());
     assert!(
@@ -1066,10 +1063,6 @@ fn a_deterministic_failure_is_told_once_and_stands_until_a_later_release_install
     );
     assert_eq!(rig.notified().len(), 1, "told once");
     assert_eq!(rig.findings("finding").len(), 1, "raised once");
-    assert_eq!(rig.state().notices.len(), 1, "no second notice");
-    let taken = take_notices(&rig.home).unwrap();
-    assert_eq!(taken.len(), 1, "taken: {taken:?}");
-    assert!(take_notices(&rig.home).unwrap().is_empty(), "taken once");
     publish(
         &rig.releases,
         "v0.1.7",
@@ -1098,10 +1091,6 @@ fn a_deterministic_failure_is_told_once_and_stands_until_a_later_release_install
         ["update-failed:v0.1.6"],
         "the new build clears the finding"
     );
-    assert!(
-        rig.state().notices.is_empty(),
-        "an install that changed no plugin files and ran no migration says nothing"
-    );
 }
 
 #[test]
@@ -1117,7 +1106,6 @@ fn transient_failures_are_told_from_the_third_and_only_once() {
         rig.run(&clock, plain());
         let told = usize::from(attempt >= 3);
         assert_eq!(rig.notified().len(), told, "attempt {attempt}");
-        assert_eq!(rig.state().notices.len(), told, "attempt {attempt}");
         assert_eq!(rig.findings("finding").len(), told, "attempt {attempt}");
         clock.advance(61);
     }
@@ -1142,109 +1130,6 @@ fn transient_failures_are_told_from_the_third_and_only_once() {
         ["update-failed:transient"],
         "GitHub answering again with nothing to install clears it"
     );
-}
-
-#[test]
-fn an_install_that_migrates_or_changes_plugin_files_leaves_one_notice() {
-    let rig = Rig::new(&line("0.1.6", "bbb222"));
-    let clock = FakeClock::new(&rig.releases);
-    let text = format!("0.1.6 (bbb222, schema {})", schema());
-    let older = format!("0.1.5 (aaa111, schema {})", schema() - 1);
-    after(
-        &rig.env(&clock),
-        &older,
-        ThisBuild {
-            text: &text,
-            release: Version::from_tag("v0.1.6"),
-            commit: Some("bbb222"),
-        },
-    )
-    .unwrap();
-    let notices = rig.state().notices;
-    assert_eq!(notices.len(), 1, "{notices:?}");
-    assert!(
-        notices[0].text.starts_with("v0.1.6 is installed")
-            && notices[0]
-                .text
-                .contains(&format!("from schema {} to {}", schema() - 1, schema())),
-        "{notices:?}"
-    );
-    assert!(rig.notified().is_empty(), "a success sends no notification");
-    assert_eq!(take_notices(&rig.home).unwrap().len(), 1, "told");
-    assert!(take_notices(&rig.home).unwrap().is_empty(), "once");
-}
-
-#[test]
-fn notices_wait_while_an_update_holds_the_lock_and_keep_the_newest() {
-    let rig = Rig::new(&line("0.1.6", "bbb222"));
-    let notices = (0..12)
-        .map(|n| Notice {
-            at: "2026-11-22T12:00:00Z".to_owned(),
-            text: format!("notice {n}"),
-            source: None,
-        })
-        .collect();
-    UpdateState {
-        notices,
-        ..UpdateState::default()
-    }
-    .save(&rig.home)
-    .unwrap();
-    let held = UpdateLock::try_take(&rig.home).unwrap().unwrap();
-    assert!(
-        take_notices(&rig.home).unwrap().is_empty(),
-        "an update runs: they wait"
-    );
-    drop(held);
-    let taken = take_notices(&rig.home).unwrap();
-    assert_eq!(taken.len(), 12, "all of them once the lock is free");
-    assert!(rig.state().notices.is_empty(), "emptied");
-    let clock = FakeClock::new(&rig.releases);
-    for minor in 0..12 {
-        let older = format!("0.1.5 (aaa111, schema {})", schema() - 1);
-        let text = format!("0.1.{} (bbb222, schema {})", 6 + minor, schema());
-        after(
-            &rig.env(&clock),
-            &older,
-            ThisBuild {
-                text: &text,
-                release: None,
-                commit: None,
-            },
-        )
-        .unwrap();
-    }
-    let kept = rig.state().notices;
-    assert_eq!(kept.len(), 10, "the newest ten are kept");
-    assert!(kept[9].text.contains("0.1.17"), "{kept:?}");
-}
-
-#[test]
-fn notices_are_taken_when_the_lock_is_released_within_the_grace() {
-    let rig = Rig::new(&line("0.1.6", "bbb222"));
-    UpdateState {
-        notices: vec![Notice {
-            at: "2026-11-22T12:00:00Z".to_owned(),
-            text: "waited for".to_owned(),
-            source: None,
-        }],
-        ..UpdateState::default()
-    }
-    .save(&rig.home)
-    .unwrap();
-    let held = UpdateLock::try_take(&rig.home).unwrap().unwrap();
-    let releaser = std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_millis(100));
-        drop(held);
-    });
-    let taken = take_notices(&rig.home).unwrap();
-    releaser.join().unwrap();
-    assert_eq!(
-        taken,
-        vec!["waited for".to_owned()],
-        "the wait outlasted the holder"
-    );
-    assert!(rig.state().notices.is_empty(), "emptied");
 }
 
 #[derive(Debug, Default)]
@@ -1293,9 +1178,9 @@ fn a_trigger_starts_a_detached_update_and_logs_it_even_when_the_start_fails() {
     let failed = trigger(
         &store,
         &failing,
-        Actor::Orchestrator,
+        Actor::User,
         None,
-        TriggeredBy::Orchestrator,
+        TriggeredBy::Mcp,
         vec!["update".to_owned()],
     )
     .unwrap();
@@ -1309,7 +1194,7 @@ fn a_trigger_starts_a_detached_update_and_logs_it_even_when_the_start_fails() {
     assert_eq!(events[0]["by"], "close", "by");
     assert_eq!(events[0]["pid"], 77, "pid");
     assert_eq!(events[0]["note"], "inside the caller's job", "note");
-    assert_eq!(events[1]["by"], "orchestrator", "by");
+    assert_eq!(events[1]["by"], "mcp", "by");
     assert_eq!(events[1]["error"], "no such program", "error");
 }
 
@@ -1324,41 +1209,4 @@ fn doctor_says_the_tick_polls_only_when_a_tick_is_running() {
         unscheduled.contains("only the close of a task"),
         "{unscheduled}"
     );
-}
-
-#[test]
-fn migration_notes_are_told_once_and_the_record_survives_a_reload() {
-    let dir = tempfile::tempdir().unwrap();
-    let home = Home::at(Some(dir.path().join("home"))).unwrap();
-    std::fs::create_dir_all(home.root()).unwrap();
-    let pending = |items: &[&str]| items.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
-
-    let mut state = UpdateState::load(&home);
-    state.tell_migrations(1_000, &pending(&["demo/a", "demo/b"]));
-    assert_eq!(state.notices.len(), 1, "one notice for both");
-    assert!(
-        state.notices[0]
-            .text
-            .contains("2 migration note(s) pending: demo/a, demo/b"),
-        "{}",
-        state.notices[0].text
-    );
-    state.save(&home).unwrap();
-
-    let mut reloaded = UpdateState::load(&home);
-    assert_eq!(reloaded.migrations_told, ["demo/a", "demo/b"], "persisted");
-    reloaded.tell_migrations(2_000, &pending(&["demo/a", "demo/b"]));
-    assert_eq!(reloaded.notices.len(), 1, "told already: no second notice");
-
-    reloaded.tell_migrations(3_000, &pending(&["demo/a", "demo/c"]));
-    assert_eq!(reloaded.notices.len(), 2, "a new note is told");
-    assert!(
-        reloaded.notices[1]
-            .text
-            .contains("1 migration note(s) pending: demo/c"),
-        "{}",
-        reloaded.notices[1].text
-    );
-    reloaded.tell_migrations(4_000, &[]);
-    assert_eq!(reloaded.notices.len(), 2, "nothing pending, nothing told");
 }

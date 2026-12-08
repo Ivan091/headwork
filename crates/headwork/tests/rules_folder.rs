@@ -25,11 +25,11 @@ fn a_missing_folder_is_written_and_then_clean() {
         body: "be brief".to_owned(),
         version: 1,
     }];
-    let files = RuleFiles::load(&home, &config, &added, "orchestrator").unwrap();
+    let files = RuleFiles::load(&home, &config, &added).unwrap();
     assert!(!files.folder_problems().is_empty(), "folder is missing");
     files.sync_folder().unwrap();
     assert!(files.folder_problems().is_empty(), "folder is complete");
-    for name in ["orchestrator.md", "worker.md", "added.md"] {
+    for name in ["worker.md", "added.md"] {
         assert!(
             dir.path().join("home/rules").join(name).is_file(),
             "{name} exists"
@@ -57,9 +57,9 @@ fn setup() -> (tempfile::TempDir, Home, Config) {
 #[test]
 fn every_role_file_is_written_and_no_added_file_without_added_rules() {
     let (dir, home, config) = setup();
-    let files = RuleFiles::load(&home, &config, &[], "orchestrator").unwrap();
+    let files = RuleFiles::load(&home, &config, &[]).unwrap();
     files.sync_folder().unwrap();
-    for name in ["orchestrator.md", "worker.md", "lead.md", "reviewer.md"] {
+    for name in ["worker.md", "lead.md", "reviewer.md"] {
         assert!(
             dir.path().join("home/rules").join(name).is_file(),
             "{name} exists"
@@ -75,14 +75,14 @@ fn every_role_file_is_written_and_no_added_file_without_added_rules() {
 fn a_new_rule_refreshes_added_md_and_an_edited_role_file_stays() {
     let (dir, home, config) = setup();
     let first = [rule(1, "be brief")];
-    RuleFiles::load(&home, &config, &first, "orchestrator")
+    RuleFiles::load(&home, &config, &first)
         .unwrap()
         .sync_folder()
         .unwrap();
     let worker = dir.path().join("home/rules/worker.md");
     std::fs::write(&worker, "my own worker rules").unwrap();
     let second = [rule(1, "be brief"), rule(2, "be kind")];
-    let files = RuleFiles::load(&home, &config, &second, "orchestrator").unwrap();
+    let files = RuleFiles::load(&home, &config, &second).unwrap();
     assert_eq!(
         files.folder_problems(),
         ["added.md"],
@@ -103,13 +103,13 @@ fn the_pointer_names_added_md_only_when_rules_were_added() {
     std::fs::create_dir_all(dir.path().join("home/rules")).unwrap();
     std::fs::write(dir.path().join("home/rules/worker.md"), "x".repeat(11_000)).unwrap();
     let exe = std::path::Path::new("headwork");
-    let none = RuleFiles::load(&home, &config, &[], "orchestrator").unwrap();
+    let none = RuleFiles::load(&home, &config, &[]).unwrap();
     let text = none.render(headwork_core::Role::Worker, &config, exe, None);
     assert!(
         text.contains("worker.md") && !text.contains("added.md"),
         "{text}"
     );
-    let some = RuleFiles::load(&home, &config, &[rule(1, "a")], "orchestrator").unwrap();
+    let some = RuleFiles::load(&home, &config, &[rule(1, "a")]).unwrap();
     let text = some.render(headwork_core::Role::Worker, &config, exe, None);
     assert!(text.contains("added.md"), "{text}");
 }
@@ -121,7 +121,7 @@ fn worker_file(dir: &tempfile::TempDir) -> std::path::PathBuf {
 #[test]
 fn a_copy_headwork_wrote_is_replaced_when_the_built_in_changes() {
     let (dir, home, config) = setup();
-    RuleFiles::load(&home, &config, &[], "orchestrator")
+    RuleFiles::load(&home, &config, &[])
         .unwrap()
         .sync_folder()
         .unwrap();
@@ -136,7 +136,7 @@ fn a_copy_headwork_wrote_is_replaced_when_the_built_in_changes() {
         ),
     )
     .unwrap();
-    let files = RuleFiles::load(&home, &config, &[], "orchestrator").unwrap();
+    let files = RuleFiles::load(&home, &config, &[]).unwrap();
     assert!(
         files.overrides().is_empty(),
         "a managed copy is no override"
@@ -158,19 +158,19 @@ fn a_copy_headwork_wrote_is_replaced_when_the_built_in_changes() {
         headwork::ops::rules::WORKER_RULES,
         "the copy is refreshed"
     );
-    let again = RuleFiles::load(&home, &config, &[], "orchestrator").unwrap();
+    let again = RuleFiles::load(&home, &config, &[]).unwrap();
     assert!(again.folder_problems().is_empty(), "nothing is stale now");
 }
 
 #[test]
 fn a_hand_edited_copy_stays_an_override_and_is_named() {
     let (dir, home, config) = setup();
-    RuleFiles::load(&home, &config, &[], "orchestrator")
+    RuleFiles::load(&home, &config, &[])
         .unwrap()
         .sync_folder()
         .unwrap();
     std::fs::write(worker_file(&dir), "my own worker rules").unwrap();
-    let files = RuleFiles::load(&home, &config, &[], "orchestrator").unwrap();
+    let files = RuleFiles::load(&home, &config, &[]).unwrap();
     assert_eq!(files.overrides(), ["worker.md"], "the override is named");
     assert!(files.folder_problems().is_empty(), "it is not stale");
     files.sync_folder().unwrap();
@@ -192,7 +192,7 @@ fn a_copy_without_a_record_is_an_override() {
     let (dir, home, config) = setup();
     std::fs::create_dir_all(dir.path().join("home/rules")).unwrap();
     std::fs::write(worker_file(&dir), "written by an older headwork").unwrap();
-    let files = RuleFiles::load(&home, &config, &[], "orchestrator").unwrap();
+    let files = RuleFiles::load(&home, &config, &[]).unwrap();
     assert_eq!(
         files.overrides(),
         ["worker.md"],
@@ -212,7 +212,7 @@ fn every_role_file_follows_the_record_and_an_equal_unrecorded_copy_is_recorded()
     ] {
         std::fs::write(rules.join(name), text).unwrap();
     }
-    let files = RuleFiles::load(&home, &config, &[], "orchestrator").unwrap();
+    let files = RuleFiles::load(&home, &config, &[]).unwrap();
     assert!(
         files.overrides().is_empty(),
         "copies equal to the built-in are no override"
@@ -222,32 +222,6 @@ fn every_role_file_follows_the_record_and_an_equal_unrecorded_copy_is_recorded()
     for name in ["lead.md", "reviewer.md", "explorer.md"] {
         assert!(record.contains(name), "{name} recorded: {record}");
     }
-}
-
-#[test]
-fn a_legacy_root_file_is_kept_in_the_role_file_headwork_writes() {
-    let (dir, home, config) = setup();
-    let rules = dir.path().join("home/rules");
-    std::fs::create_dir_all(&rules).unwrap();
-    std::fs::write(rules.join("root.md"), "legacy orchestrator rules").unwrap();
-    let files = RuleFiles::load(&home, &config, &[], "orchestrator").unwrap();
-    files.sync_folder().unwrap();
-    assert_eq!(
-        std::fs::read_to_string(rules.join("orchestrator.md")).unwrap(),
-        "legacy orchestrator rules"
-    );
-    let again = RuleFiles::load(&home, &config, &[], "orchestrator").unwrap();
-    let text = again.render(
-        headwork_core::Role::Orchestrator,
-        &config,
-        std::path::Path::new("headwork"),
-        None,
-    );
-    assert!(
-        text.contains("legacy orchestrator rules"),
-        "the legacy text still applies"
-    );
-    assert!(again.overrides().is_empty(), "no override");
 }
 
 #[test]

@@ -42,7 +42,7 @@ fn a_settled_note_is_read_back_for_its_repository_only() {
             Settled::Skipped,
             "",
             "not needed",
-            Actor::Orchestrator,
+            Actor::User,
         )
         .unwrap();
     store
@@ -52,7 +52,7 @@ fn a_settled_note_is_read_back_for_its_repository_only() {
             Settled::Skipped,
             "",
             "other repo",
-            Actor::Orchestrator,
+            Actor::User,
         )
         .unwrap();
     let headwork = store.settled_migrations("headwork").unwrap();
@@ -73,7 +73,7 @@ fn a_settled_note_is_read_back_for_its_repository_only() {
 fn settling_again_replaces_the_record() {
     let mut store = Store::open_in_memory().unwrap();
     store
-        .settle_migration("r", "a", Settled::Skipped, "", "first", Actor::Orchestrator)
+        .settle_migration("r", "a", Settled::Skipped, "", "first", Actor::User)
         .unwrap();
     store
         .settle_migration("r", "a", Settled::Applied, "done", "second", Actor::Worker)

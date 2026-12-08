@@ -1,4 +1,4 @@
-//! The backlog list in the store and its `backlog.md` (`docs/backlog.md`): the changes the CLI and the orchestrator's tools make,
+//! The backlog list in the store and its `backlog.md` (`docs/backlog.md`): the changes the CLI and the tools make,
 //! the import of the file, and the export that writes it back.
 //!
 //! The store is the source; the file is a copy git carries. An export never writes a file that was not imported first
@@ -664,14 +664,12 @@ pub(super) fn draft_of(store: &Store, request: &AddRequest) -> Result<BacklogDra
 ///
 /// # Errors
 ///
-/// Fails when a worker asks (only the user and the orchestrator order the backlog), the dependency guard refuses (itself, an
+/// Fails when a worker asks (only the user order the backlog), the dependency guard refuses (itself, an
 /// item not in the backlog or blocked, a blocked item that does not return to the backlog, a cancelled dependency, a
 /// cycle) or the store fails; nothing changes then.
 pub fn depend(store: &mut Store, env: &Env<'_>, id: i64, deps: &[i64]) -> Result<Change> {
     if backlog_actor(env.actor) == BacklogActor::Worker {
-        return Err(
-            Refusal::guard("a worker does not change dependencies: ask the orchestrator").into(),
-        );
+        return Err(Refusal::guard("a worker does not change dependencies: ask the user").into());
     }
     let item = store.add_backlog_dependencies(id, deps, env.actor, None)?;
     Ok(changed(&[item]))
@@ -685,9 +683,7 @@ pub fn depend(store: &mut Store, env: &Env<'_>, id: i64, deps: &[i64]) -> Result
 /// Fails when a worker asks, `id` does not depend on `dep`, or the store fails.
 pub fn undepend(store: &mut Store, env: &Env<'_>, id: i64, dep: i64) -> Result<Change> {
     if backlog_actor(env.actor) == BacklogActor::Worker {
-        return Err(
-            Refusal::guard("a worker does not change dependencies: ask the orchestrator").into(),
-        );
+        return Err(Refusal::guard("a worker does not change dependencies: ask the user").into());
     }
     let item = store.remove_backlog_dependency(id, dep, env.actor, None)?;
     Ok(changed(&[item]))
@@ -701,9 +697,7 @@ pub fn undepend(store: &mut Store, env: &Env<'_>, id: i64, dep: i64) -> Result<C
 /// Fails when a worker asks, an item is unknown, both are one item, or the store fails.
 pub fn order(store: &mut Store, env: &Env<'_>, id: i64, before: Option<i64>) -> Result<Change> {
     if backlog_actor(env.actor) == BacklogActor::Worker {
-        return Err(
-            Refusal::guard("a worker does not order the backlog: ask the orchestrator").into(),
-        );
+        return Err(Refusal::guard("a worker does not order the backlog: ask the user").into());
     }
     let item = store.order_backlog_item(id, before, env.actor)?;
     Ok(changed(&[item]))
@@ -722,7 +716,7 @@ pub fn relate(
     relation: Relation,
 ) -> Result<Change> {
     if backlog_actor(env.actor) == BacklogActor::Worker {
-        return Err(Refusal::guard("a worker does not relate items: ask the orchestrator").into());
+        return Err(Refusal::guard("a worker does not relate items: ask the user").into());
     }
     let items = store.relate_backlog_items(id, other, relation, env.actor)?;
     Ok(changed(&<[BacklogItem; 2]>::from(items)))
@@ -731,8 +725,7 @@ pub fn relate(
 /// Who moves an item for the guard, from who acts.
 ///
 /// The actor comes from the store's row of `HEADWORK_SESSION` ([`Identity`](super::identity::Identity)): the CLI with no
-/// session is the user, the orchestrator's tools and the CLI it runs are the orchestrator, a worker, or a session the store
-/// does not know, is a worker, and the tick and hooks are headwork.
+/// session is the user, a worker, or a session the store does not know, is a worker, and the tick and hooks are headwork.
 #[must_use]
 pub const fn backlog_actor(actor: Actor) -> BacklogActor {
     BacklogActor::from_actor(actor, false)
@@ -776,9 +769,8 @@ pub fn move_item(
 }
 
 /// Drops the live task of an item about to be cancelled, through the checked drop and close, so the cancel that follows
-/// finds no live task. Nothing is dropped when the cancel itself would be refused (the item is not open, or the
-/// orchestrator gave no reason). A close that fails after the drop leaves the item blocked as `task_lost`, and a second
-/// cancel finishes the job.
+/// finds no live task. Nothing is dropped when the cancel itself would be refused (the item is not open).
+/// A close that fails after the drop leaves the item blocked as `task_lost`, and a second cancel finishes the job.
 fn drop_live_task(
     store: &mut Store,
     env: &Env<'_>,
@@ -800,12 +792,6 @@ fn drop_live_task(
         .into());
     }
     let reason = reason.map(str::trim).filter(|reason| !reason.is_empty());
-    if env.actor == Actor::Orchestrator && reason.is_none() {
-        return Err(Refusal::guard(
-            "the orchestrator cancels an item only with a reason (the user's words)",
-        )
-        .into());
-    }
     let id = TaskId(task.id);
     store.drop_task(id, env.actor)?;
     store.append_event(
@@ -828,8 +814,7 @@ pub fn finish(store: &mut Store, env: &Env<'_>, id: i64, note: Option<&str>) -> 
     move_item(store, env, None, id, Target::Done, note)
 }
 
-/// Cancels an item today with a reason, and exports; refused while a live task works on it, and for the orchestrator
-/// without a reason.
+/// Cancels an item today with a reason, and exports; refused while a live task works on it, and without a reason where one is needed.
 ///
 /// # Errors
 ///
@@ -1508,7 +1493,7 @@ pub fn later(store: &mut Store, env: &Env<'_>, id: i64) -> Result<Change> {
     move_item(store, env, None, id, Target::Backlog, None)
 }
 
-/// Blocks an item for `reason` (the user and the orchestrator give `decision` or `event`) with a note.
+/// Blocks an item for `reason` (the user give `decision` or `event`) with a note.
 ///
 /// # Errors
 ///

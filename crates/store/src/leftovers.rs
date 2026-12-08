@@ -95,7 +95,7 @@ mod tests {
                 &NewSession {
                     id: id.to_owned(),
                     task_id: None,
-                    role: Role::Orchestrator,
+                    role: Role::Worker,
                     rc_name: format!("rc-{id}"),
                     host: "wmux".to_owned(),
                     host_workspace: None,

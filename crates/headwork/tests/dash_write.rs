@@ -202,7 +202,7 @@ fn analyzer_of(answer: &WriteAnswer) -> String {
 fn close_analyzer(w: &mut World, name: &str) {
     let task = w.store.find_task(name).unwrap().unwrap();
     w.store
-        .transition(task.id, &Trigger::ForceClose, Actor::Orchestrator)
+        .transition(task.id, &Trigger::ForceClose, Actor::User)
         .unwrap();
     w.store
         .transition(
@@ -901,20 +901,31 @@ fn read_and_unread_move_the_mark_and_log_the_write() {
     let id = add_item(&mut w, "Explored");
     let env = env!(w);
     backlog::finish(&mut w.store, &env, id, Some("done")).unwrap();
+    let groomed = write(
+        &mut w,
+        &WriteAction::Groom {
+            project: "demo".to_owned(),
+        },
+    );
+    let explorer = w
+        .store
+        .find_task(groomed.body["spawned"]["task"].as_str().unwrap())
+        .unwrap()
+        .unwrap();
     w.store
         .add_output(
             &NewOutput {
                 item_id: id,
-                task_id: None,
+                task_id: Some(explorer.id.0),
                 kind: OutputKind::Report,
                 title: "findings",
                 body: "body",
                 url: None,
                 path: None,
                 meta: None,
-                created_by: "orchestrator",
+                created_by: "explorer",
             },
-            Actor::Orchestrator,
+            Actor::User,
         )
         .unwrap();
     assert_eq!(
@@ -2857,10 +2868,10 @@ fn dropped_closing_with_ask(
 ) -> (headwork_store::Task, headwork_store::AskId) {
     let task = spawn_lead(w, slug);
     w.store
-        .transition(task.id, &Trigger::Drop, Actor::Orchestrator)
+        .transition(task.id, &Trigger::Drop, Actor::User)
         .unwrap();
     w.store
-        .transition(task.id, &Trigger::BeginClosing, Actor::Orchestrator)
+        .transition(task.id, &Trigger::BeginClosing, Actor::User)
         .unwrap();
     let ask = worktree_ask_of(w, &task);
     (task, ask)
@@ -3296,8 +3307,8 @@ fn park_and_resume_start_the_detached_commands_and_log_detached() {
         "{}",
         machine_view(&w)
     );
-    let record = w.store.begin_park(120, Actor::Orchestrator).unwrap();
-    w.store.finish_park(record.id, Actor::Orchestrator).unwrap();
+    let record = w.store.begin_park(120, Actor::User).unwrap();
+    w.store.finish_park(record.id, Actor::User).unwrap();
     let resume = act(&mut w, "/api/resume", "{}", &detach);
     assert_eq!(resume.status, 200, "{}", resume.body);
     assert_eq!(resume.body["started"], "resume", "{}", resume.body);
@@ -3456,7 +3467,7 @@ fn a_park_click_while_parking_with_no_park_recorded_is_500_and_starts_nothing() 
     let mut w = analysis_world();
     let detach = RecordDetach::default();
     w.store
-        .set_machine_mode(headwork_core::MachineMode::Parking, Actor::Orchestrator)
+        .set_machine_mode(headwork_core::MachineMode::Parking, Actor::User)
         .unwrap();
     assert!(w.store.current_park().unwrap().is_none());
     let park = act(&mut w, "/api/park", "{}", &detach);
@@ -3474,7 +3485,7 @@ fn hold_park_lock(w: &World) -> headwork::ops::park_lock::ParkLock {
 #[test]
 fn a_park_is_stalled_when_no_process_holds_the_lock_whatever_the_deadline() {
     let mut w = analysis_world();
-    w.store.begin_park(3600, Actor::Orchestrator).unwrap();
+    w.store.begin_park(3600, Actor::User).unwrap();
     assert_eq!(
         machine_view(&w)["park"]["stalled"],
         true,
@@ -3502,7 +3513,7 @@ fn a_park_is_stalled_when_no_process_holds_the_lock_whatever_the_deadline() {
 fn a_stalled_park_starts_again_without_a_new_record_and_a_running_one_is_409() {
     let mut w = analysis_world();
     let detach = RecordDetach::default();
-    let record = w.store.begin_park(0, Actor::Orchestrator).unwrap();
+    let record = w.store.begin_park(0, Actor::User).unwrap();
     let again = act(&mut w, "/api/park", r#"{"deadline_s":60}"#, &detach);
     assert_eq!(again.status, 200, "{}", again.body);
     assert_eq!(detach.started.borrow().len(), 1, "one process started");
@@ -3583,13 +3594,13 @@ fn park_while_parked_and_resume_while_parking_are_409_and_start_nothing() {
     let mut w = analysis_world();
     let detach = RecordDetach::default();
     w.store
-        .set_machine_mode(headwork_core::MachineMode::Parked, Actor::Orchestrator)
+        .set_machine_mode(headwork_core::MachineMode::Parked, Actor::User)
         .unwrap();
     let park = act(&mut w, "/api/park", "{}", &detach);
     assert_eq!(park.status, 409, "{}", park.body);
     assert!(error_of(&park).contains("parked"), "{}", park.body);
     w.store
-        .set_machine_mode(headwork_core::MachineMode::Parking, Actor::Orchestrator)
+        .set_machine_mode(headwork_core::MachineMode::Parking, Actor::User)
         .unwrap();
     let resume = act(&mut w, "/api/resume", "{}", &detach);
     assert_eq!(resume.status, 409, "{}", resume.body);
@@ -3625,8 +3636,8 @@ fn the_machine_route_shows_the_mode_a_waiting_tick_ask_and_the_parks_summary() {
     assert!(quiet["park"].is_null(), "{quiet}");
 
     let (task, ask) = dropped_closing_with_ask(&mut w, "sand");
-    let park = w.store.begin_park(60, Actor::Orchestrator).unwrap();
-    w.store.finish_park(park.id, Actor::Orchestrator).unwrap();
+    let park = w.store.begin_park(60, Actor::User).unwrap();
+    w.store.finish_park(park.id, Actor::User).unwrap();
     let recaps = w.home.recaps_dir();
     std::fs::create_dir_all(&recaps).unwrap();
     let summary = recaps.join(format!("{}.md", park.id));
@@ -3661,7 +3672,7 @@ fn the_machine_route_shows_the_mode_a_waiting_tick_ask_and_the_parks_summary() {
     assert_eq!(view["park"]["summary_truncated"], false, "{view}");
 
     w.store
-        .set_machine_mode(headwork_core::MachineMode::Parked, Actor::Orchestrator)
+        .set_machine_mode(headwork_core::MachineMode::Parked, Actor::User)
         .unwrap();
     assert_eq!(machine_view(&w)["mode"], "parked");
 }

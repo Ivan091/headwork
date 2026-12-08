@@ -37,8 +37,8 @@ fn add(store: &mut Store, text: &str) -> i64 {
     store
         .add_backlog_item_shaped(
             &draft(text),
-            Actor::Orchestrator,
-            BacklogActor::Orchestrator,
+            Actor::User,
+            BacklogActor::User,
             None,
             &ItemShape::default(),
         )
@@ -92,7 +92,7 @@ fn task(store: &mut Store, config: &Config, slug: &str, kind: &str) -> Task {
                 shape: headwork_core::TaskShape::Plain,
                 holds: headwork_core::backlog::TaskHolds::default(),
             },
-            Actor::Orchestrator,
+            Actor::User,
         )
         .unwrap()
 }
@@ -212,26 +212,19 @@ fn a_later_takes_the_mark_off_and_says_so_in_the_event() {
     let (mut store, config) = store();
     let id = add(&mut store, "decide");
     let analyzer = task(&mut store, &config, "groomed-later", "explore");
-    store
-        .set_task_epic(analyzer.id, id, Actor::Orchestrator)
-        .unwrap();
+    store.set_task_epic(analyzer.id, id, Actor::User).unwrap();
     store
         .move_backlog_item(
             id,
             &BacklogMove {
                 link: Some(analyzer.id),
-                ..BacklogMove::new(
-                    Target::InProgress,
-                    BacklogActor::Orchestrator,
-                    Actor::Orchestrator,
-                    true,
-                )
-                .with_via(MoveVia::Analyze)
+                ..BacklogMove::new(Target::InProgress, BacklogActor::User, Actor::User, true)
+                    .with_via(MoveVia::Analyze)
             },
         )
         .unwrap();
     store
-        .transition(analyzer.id, &Trigger::ForceClose, Actor::Orchestrator)
+        .transition(analyzer.id, &Trigger::ForceClose, Actor::User)
         .unwrap();
     store
         .transition(

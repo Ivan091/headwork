@@ -32,7 +32,7 @@ pub struct NewOutput<'a> {
     pub path: Option<&'a str>,
     /// Free facts, a JSON object.
     pub meta: Option<&'a serde_json::Value>,
-    /// Who stored it: a task name, `orchestrator` or `user`.
+    /// Who stored it: a task name or `user`.
     pub created_by: &'a str,
 }
 

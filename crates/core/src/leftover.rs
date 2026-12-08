@@ -30,7 +30,7 @@ pub struct EndedFacts {
     pub session: String,
     /// The Remote Control name.
     pub rc_name: String,
-    /// The task name, none for the orchestrator.
+    /// The task name, none for a session without a task.
     pub task: Option<String>,
     /// The role word.
     pub role: String,
@@ -100,7 +100,7 @@ pub struct Leftover {
     pub session: String,
     /// The Remote Control name, as the app lists it.
     pub rc_name: String,
-    /// The task name, none for the orchestrator.
+    /// The task name, none for a session without a task.
     pub task: Option<String>,
     /// The role word.
     pub role: String,

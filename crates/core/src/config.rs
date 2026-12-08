@@ -152,7 +152,7 @@ pub enum PushMode {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum CrashResume {
-    /// The orchestrator asks the user.
+    /// Asks the user (a finding the dashboard shows); the tick resumes it by itself.
     #[default]
     Ask,
     /// Resume at logon.
@@ -173,7 +173,7 @@ pub enum ResumeOccasion {
 impl CrashResume {
     /// Whether a task whose session was lost to a crash is resumed by itself on `occasion`.
     ///
-    /// At logon only `always` resumes it; `ask` leaves it to the orchestrator to ask the user. From the tick `always` and
+    /// At logon only `always` resumes it; `ask` leaves it to the user. From the tick `always` and
     /// `ask` both do, since the user asked for unattended recovery; `never` does not.
     #[must_use]
     pub const fn allows(self, occasion: ResumeOccasion) -> bool {
@@ -356,7 +356,7 @@ pub struct Config {
     /// Installing releases with `headwork update` (`docs/autoupdate.md`).
     #[serde(default)]
     pub update: UpdateConfig,
-    /// The agent-graph page that starts with the orchestrator (`docs/dashboard.md`).
+    /// The agent-graph page the tick starts (`docs/dashboard.md`).
     #[serde(default)]
     pub dash: DashConfig,
     /// Token usage: how long per-response rows stay and the price table for the estimate (`docs/usage.md`).
@@ -386,9 +386,6 @@ pub struct Config {
     /// The dashboard's dispatch of tickets (`docs/backlog.md`, section 15).
     #[serde(default)]
     pub dispatch: DispatchConfig,
-    /// Whether headwork runs with an orchestrator session (`docs/decisions/2026-12-08-orchestrator-off.md`).
-    #[serde(default)]
-    pub orchestrator: OrchestratorConfig,
     /// Projects by name.
     #[serde(default, rename = "project")]
     pub projects: BTreeMap<ProjectName, ProjectConfig>,
@@ -453,7 +450,7 @@ pub struct WatchConfig {
     #[serde(skip_serializing)]
     pub idle_free_review_min: u32,
     /// Minutes a `working` session may sit quiet with nothing pending (no ask, job, part, background work, shell or open
-    /// pull request) before the tick frees its worker slot and tells the orchestrator to park the task as a backlog
+    /// pull request) before the tick frees its worker slot and parks the task as a backlog
     /// item; 0 turns it off. A session is judged quiet only after `stuck_after_min`, so the effective wait is the larger of
     /// the two.
     #[serde(skip_serializing)]
@@ -587,8 +584,6 @@ pub struct HooksConfig {
     pub plugin_dir: Option<String>,
     /// Folders every managed session may write besides its own (Claude's memory and plans).
     pub writable: Vec<String>,
-    /// Folders the orchestrator may also write, such as the orchestrate skill's brief cache.
-    pub orchestrator_writable: Vec<String>,
     /// Folders where a worker may write the files its brief lists on a `Writes:` line, and commit them in the
     /// repository that holds them, such as a notes folder where audits leave their reports.
     pub brief_writable: Vec<String>,
@@ -642,7 +637,6 @@ impl Default for HooksConfig {
                 "~/.claude/projects".to_owned(),
                 "~/.claude/plans".to_owned(),
             ],
-            orchestrator_writable: vec!["~/.claude/cache/orchestrate".to_owned()],
             brief_writable: Vec::new(),
             push_window_secs: 120,
             push_settle_ms: 2000,
@@ -769,7 +763,7 @@ pub const RETIRED_KEYS: &[RetiredKey] = &[
     RetiredKey {
         path: "hooks.root_writable",
         since: "2026-11-25",
-        replacement: Some("hooks.orchestrator_writable"),
+        replacement: None,
     },
     RetiredKey {
         path: "machine.max_workers",
@@ -848,6 +842,16 @@ pub const RETIRED_KEYS: &[RetiredKey] = &[
     },
     RetiredKey {
         path: "night",
+        since: "2026-12-08",
+        replacement: None,
+    },
+    RetiredKey {
+        path: "orchestrator",
+        since: "2026-12-08",
+        replacement: None,
+    },
+    RetiredKey {
+        path: "hooks.orchestrator_writable",
         since: "2026-12-08",
         replacement: None,
     },
@@ -1764,27 +1768,6 @@ impl Default for EpicsConfig {
     }
 }
 
-/// `[orchestrator]`: whether headwork runs with an orchestrator session (`docs/decisions/2026-12-08-orchestrator-off.md`).
-///
-/// Off, `headwork orchestrator` refuses, the tick tells the user through the notifier alone and keeps the dashboard
-/// running, park and resume leave the orchestrator out, the graph draws no orchestrator node, and a top-level task reports
-/// to `headwork`: its report on the ticket. On is the behaviour before the switch.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields, default)]
-pub struct OrchestratorConfig {
-    /// Whether the orchestrator session is part of the flow.
-    pub enabled: bool,
-}
-
-impl Default for OrchestratorConfig {
-    fn default() -> Self {
-        Self { enabled: true }
-    }
-}
-
-/// The address a top-level task reports to while the orchestrator is off: no session, the report on its ticket.
-pub const NO_ORCHESTRATOR_ADDRESS: &str = "headwork";
-
 /// `[dispatch]`: what starts without a plan the user approved.
 ///
 /// "Start now" from the dashboard (`docs/decisions/2026-12-07-start-now.md`), and the analysis runner's analyzers
@@ -1872,15 +1855,14 @@ impl Default for GatesConfig {
     }
 }
 
-/// `[dash]`: the agent-graph page (`docs/dashboard.md`) that starts with the orchestrator.
+/// `[dash]`: the agent-graph page (`docs/dashboard.md`) the tick starts.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct DashConfig {
-    /// Whether starting the orchestrator (or, with `[orchestrator] enabled` false, the tick) also starts `headwork dash`
-    /// when nothing listens on `port`.
+    /// Whether the tick also starts `headwork dash` when nothing listens on `port`.
     #[serde(skip_serializing)]
     pub enabled: bool,
-    /// Whether starting the orchestrator opens the page in the default browser.
+    /// Whether starting the page opens it in the default browser.
     #[serde(skip_serializing)]
     pub open: bool,
     /// The loopback port the page is served on.

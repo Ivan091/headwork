@@ -1,11 +1,11 @@
 # The backlog in the store
 
-Status: built (the store, `headwork backlog`, the orchestrator's tools, import, on-demand export, the spawn link, the "Needs you"
+Status: built (the store, `headwork backlog`, the dashboard, import, on-demand export, the spawn link, the "Needs you"
 digest of section 8, the stored statuses of section 10, and the idea flow's phases F1 and F2 of section 15: analyze,
 the analyzer's `analysis_*` tools and the `analysis-unfinished` guard, review, later, start from the plan).
 
 The user's backlog of deferred work used to be one Markdown file, `S:/Code/todo.md`, edited by hand by the
-orchestrator. A session that read it had to re-parse prose; two sessions could overwrite each other; nothing tied an item
+old orchestrator session. A session that read it had to re-parse prose; two sessions could overwrite each other; nothing tied an item
 to the task that finished it. The list now lives in headwork's store; `headwork backlog export --file` writes a `backlog.md` on demand.
 
 ## 1. The model
@@ -139,9 +139,7 @@ and does not start with `#`, and each note is one line (a leading `- ` is droppe
 as an import reads a line (date groups become the fields, a `For you:` prefix the owner; an explicit option wins) and
 refuse what is left with the reason; the store refuses it too.
 
-The orchestrator has `backlog_list` (with `status`), `backlog_add`, `backlog_analyze`, `backlog_later`, `backlog_start`, `backlog_block`, `backlog_unblock`,
-`backlog_relate`, `backlog_cancel` (its `reason` is required), `backlog_done`, `backlog_reopen`, `backlog_retry` (the respawn of a lost item) and `backlog_edit` with the same filters and
-fields; each returns the item lines. Workers have none of them, except an explorer (a task of kind `explore`, not a part):
+The user changes items in the dashboard or with `headwork backlog` (the orchestrator's `backlog_*` MCP tools were removed on 2026-12-08). Workers have no `backlog_*` tool, except an explorer (a task of kind `explore`, not a part):
 it has `backlog_list` and a narrow `backlog_add` that adds only what the user picked in its `Backlog` ask (`backlog-unasked`
 otherwise), logs `backlog-added` with its task and appends ` Source: <report>, task <name>` (`docs/decisions/2026-11-27-explore-kind.md`).
 It may also create one epic for its picks (`epic`, once per pick, not counted against them, related `See also` to its own item) and
@@ -182,8 +180,7 @@ when nothing waits. In order:
 
 Paused and `dep_paused` items never show here, whatever their owner or date (section 10, Paused).
 
-1. `ask <id> <task>: <first words> (waiting 3h)`: asks pending or open, oldest first; an ask of the orchestrator says
-   `orchestrator`.
+1. `ask <id> <task>: <first words> (waiting 3h)`: asks pending or open, oldest first.
 2. `backlog #<id>: <text, 80 characters> (due D)` or `(from D)`: open items whose due date is today or past, or whose
    `not_before` is today or past, by date.
 3. `migration note <source>/<id>: <title>`: the notes the tick last found pending (its standing `migration-pending`
@@ -219,11 +216,8 @@ the one who can review or merge it; a session that still works on it is not wait
 
 Where it shows:
 
-- At the orchestrator's session start, after its rules. The rules fill most of the hook's 10,000 characters, so a digest
-  that does not fit whole is cut (fewer lines, then a one-line count), logged as `digest-deferred`, and handed over
-  complete with the session's first prompt (`digest-delivered`).
-- On top of `board` and `status` (the commands, not `--json`, and the orchestrator's tools of the same names), above
-  `headwork recap <name>`, in the orchestrator's mechanical recap a park stores, and at the top of the summary
+- On top of `board` and `status` (the commands, not `--json`), above
+  `headwork recap <name>`, in the mechanical recap a park stores, and at the top of the summary
   `resume` writes (`recaps/park-<id>.md`).
 - Once a day, as a host notification: the tick's `digest` stage, when `push` is on (default), the local hour
   is `push_hour` (default 9) or later, the digest is not empty and no `digest-pushed` event carries today's
@@ -264,42 +258,42 @@ skips the guard (section 3). A move is written by one store call, `Store::move_b
 | `done` | Finished |
 | `cancelled` | Not wanted any more; kept in the store, never exported (it replaces `dropped`) |
 
-Actors: the user (the CLI with no `HEADWORK_SESSION`), the orchestrator (its tools, or the CLI in its session: the role is
-the store's row of the session `HEADWORK_SESSION` names, never `HEADWORK_ROLE`; an unknown session acts as a worker),
+Actors: the user (the CLI with no `HEADWORK_SESSION`; the role is the store's row of the session `HEADWORK_SESSION` names,
+never `HEADWORK_ROLE`; an unknown session acts as a worker; the stored word `orchestrator` reads as the user),
 an explorer (an epic explorer's `plan_*` tools, section 12: its epic's children, and its epic itself only for `plan_finish`;
 an exploration adding its picks with `backlog_add` adds plain items), a worker (its own linked item only; an item's
 analyzer also blocks its item for review with `analysis_finish`, section 15) and headwork (close, tick, hooks).
 
 | From | To | Who |
 |---|---|---|
-| (new) | `backlog` | user, orchestrator, explorer (`plan_add` for its epic's children, `backlog_add` for picks), headwork |
+| (new) | `backlog` | user, explorer (`plan_add` for its epic's children, `backlog_add` for picks), headwork |
 | (new) | `blocked` (`depends`) | explorer, on its epic's children (a `plan_add` with an open dependency is added, then settled to `depends`) |
-| `backlog` | `in_progress` | user (`backlog start`), orchestrator (`backlog_start`, `spawn --backlog`), headwork; refused for an item whose project headwork does not run; a bare start (`via plain`) by the user or the orchestrator of an item never analyzed is refused (`NotAnalyzed`), a spawn (`via spawn`) and headwork pass (section 15) |
-| `backlog`, `blocked` (`decision`, `task_lost`, `partial`) | `in_progress` | user, orchestrator: `backlog analyze` (`via analyze`, move kind `analyze`, section 15); headwork, the analysis runner, only from `backlog` and only for an item never analyzed (section 17a) |
+| `backlog` | `in_progress` | user (`backlog start`), headwork; refused for an item whose project headwork does not run; a bare start (`via plain`) by the user of an item never analyzed is refused (`NotAnalyzed`), a spawn (`via spawn`) and headwork pass (section 15) |
+| `backlog`, `blocked` (`decision`, `task_lost`, `partial`) | `in_progress` | user: `backlog analyze` (`via analyze`, move kind `analyze`, section 15); headwork, the analysis runner, only from `backlog` and only for an item never analyzed (section 17a) |
 | `in_progress` | `blocked` (`decision`) | headwork at the end of the item's analyzer, a worker on its own item (`via analysis`, move kind `analysis`, the link ended, section 15) |
-| `blocked` (`decision`) by an analysis (the newest move into the block is of kind `analysis`) | `backlog` | user and orchestrator (`backlog later`, `backlog_later`), refused while a live task is linked; the link ended (move kind `later`, section 15); any other `decision` block (the runner's churn block, a worker's or a hand block) is refused |
+| `blocked` (`decision`) by an analysis (the newest move into the block is of kind `analysis`) | `backlog` | user (`backlog later`, `backlog_later`), refused while a live task is linked; the link ended (move kind `later`, section 15); any other `decision` block (the runner's churn block, a worker's or a hand block) is refused |
 | `in_progress` (an epic) | `done` | its explorer (`plan_finish`), only while none of its children is open; the link to the explorer ends |
-| `in_progress` (no live task) | `in_progress` | user, orchestrator, headwork: a new task linked |
+| `in_progress` (no live task) | `in_progress` | user, headwork: a new task linked |
 | `in_progress` | `done` | headwork: the task-end table |
 | `backlog`, `in_progress`, `blocked` (not an epic, no live task) | `done` | headwork (`via named_by_pr`): a pull request of the item's project merged and names it as `backlog #N` in its title, body or a commit message (the tick reads each merged pull request once, event `pr-names-read`, and notes `named by merged pull request <url>`); `backlog reopen` undoes it |
 | `done` (linked to a live task) | `in_progress` | headwork: the task, merged, opened another pull request; refused when the move names another task or the item's project has no task path |
 | `done`, `blocked` (linked to a task that is over) | the same | headwork: the link ends (`Unlink`) |
 | `in_progress` (an epic linked to the ending task) | the same | headwork: its explorer merged or closed, the link ends (`Unlink`, section 12) |
-| `backlog`, `in_progress`, `blocked` with no live task | `done` | user (`backlog done`), orchestrator (`backlog_done`) An epic may be marked done this way too, also while a child is open; the board then hides it (`docs/dashboard.md`, section 7a) |
-| `in_progress` | `blocked` | worker on its own item (`item_block`) and the user and orchestrator (`decision`, `event`); headwork (`task_lost`, `partial`); headwork (`decision`) on an epic, the runner's churn cap (section 13) |
-| `backlog` | `blocked` | user and orchestrator (`decision`, `event`); explorer (`depends`, its epic's children); headwork (`depends`, `dep_cancelled`) |
+| `backlog`, `in_progress`, `blocked` with no live task | `done` | user (`backlog done`) An epic may be marked done this way too, also while a child is open; the board then hides it (`docs/dashboard.md`, section 7a) |
+| `in_progress` | `blocked` | worker on its own item (`item_block`) and the user (`decision`, `event`); headwork (`task_lost`, `partial`); headwork (`decision`) on an epic, the runner's churn cap (section 13) |
+| `backlog` | `blocked` | user (`decision`, `event`); explorer (`depends`, its epic's children); headwork (`depends`, `dep_cancelled`) |
 | `blocked` (`depends`) | `blocked` (`dep_cancelled`), and back | headwork only, keeping the status before the block (section 11) |
-| any open item with no live task | `blocked` (`paused`) | user (`backlog block --reason paused --note "<why>"`), orchestrator (`backlog_block`); never a worker (`item_block` does not offer it); a blocked item may be paused too, and its earlier block is kept in the event (see Paused) |
-| `blocked` (`paused`) | the block before the pause, else the status before | user (`backlog unblock`), orchestrator (`backlog_unblock`); a worker's `item_unblock` and headwork are refused (`PausedByUser`) |
+| any open item with no live task | `blocked` (`paused`) | user (`backlog block --reason paused --note "<why>"`); never a worker (`item_block` does not offer it); a blocked item may be paused too, and its earlier block is kept in the event (see Paused) |
+| `blocked` (`paused`) | the block before the pause, else the status before | user (`backlog unblock`); a worker's `item_unblock` and headwork are refused (`PausedByUser`) |
 | `blocked` (`depends`, `dep_cancelled`) | `blocked` (`dep_paused`), and back | headwork only, keeping the status before the block (section 11) |
-| `blocked` | the status before | user (`backlog unblock`), orchestrator (`backlog_unblock`), worker on its own item (`item_unblock`), headwork (none of them lifts a `paused` block, see the row above); from an analysis block it is the user's start after the review (section 15) |
-| `blocked` (`task_lost`, `partial`) | `in_progress` | user, orchestrator, headwork: a respawn |
-| `backlog`, `in_progress`, `blocked` with no live task | `cancelled` | user (`backlog cancel`), orchestrator (`backlog_cancel`, with a reason); explorer on its epic's `backlog` and `blocked` children (`plan_cancel`) |
-| `done`, `cancelled` | `backlog` | user and orchestrator (`backlog reopen`, `backlog_reopen`), clearing `done_on` and `done_note` and ending the link (a done item may still be linked to its merged task) |
+| `blocked` | the status before | user (`backlog unblock`), worker on its own item (`item_unblock`), headwork (none of them lifts a `paused` block, see the row above); from an analysis block it is the user's start after the review (section 15) |
+| `blocked` (`task_lost`, `partial`) | `in_progress` | user, headwork: a respawn |
+| `backlog`, `in_progress`, `blocked` with no live task | `cancelled` | user (`backlog cancel`); explorer on its epic's `backlog` and `blocked` children (`plan_cancel`) |
+| `done`, `cancelled` | `backlog` | user (`backlog reopen`, `backlog_reopen`), clearing `done_on` and `done_note` and ending the link (a done item may still be linked to its merged task) |
 
 Refused: a worker touching an item its task is not linked to; an explorer outside its epic; anyone but headwork
 finishing an item a live task works on; a cancel while a live task works on it, at the store (the ops-level cancel drops the
-task first, see below); `cancelled` on a `done` item; the orchestrator cancelling without a reason; a move to the status the item already has (headwork turning a `depends` block
+task first, see below); `cancelled` on a `done` item; a cancel without a reason; a move to the status the item already has (headwork turning a `depends` block
 into `dep_cancelled` or back is a move to another block, not to the same one); a start or respawn, by anyone, while the item
 has a dependency that is not done, a cancelled one or a paused one (`#N (paused)`); a pause of an item a live task works on (`TaskWorks`), or of an epic while a live task works on a child (`ChildrenWork`); an unblock of a `paused` block by a worker or headwork (`PausedByUser`).
 
@@ -341,8 +335,8 @@ An item the user puts off on purpose is blocked with the reason `paused` (decisi
 stored status for it: the item stays `blocked`, with a note and the status to return to (`status_before_block`). `BlockReason::is_pause()` and
 `BacklogStatus::is_paused()` tell it.
 
-- **Pausing**: `backlog block <id> --reason paused --note "<why>"` or the orchestrator's `backlog_block`. Only the user and the orchestrator
-  pause. Any open item may be paused: in `backlog`, in progress with no live task, or blocked for any reason. A live task on the item refuses it (`TaskWorks`).
+- **Pausing**: `backlog block <id> --reason paused --note "<why>"`; only the user
+  may pause. Any open item may be paused: in `backlog`, in progress with no live task, or blocked for any reason. A live task on the item refuses it (`TaskWorks`).
 - **A blocked item that is paused**: the pause's `backlog-moved` event records `from_blocked_reason` and `from_blocked_note`. The unpause puts
   that block back, so a paused review is a review again and a paused lost task is a lost task again. Any other item returns to `status_before_block`.
   The pause and restore events carry `pause: true`, and the lookups of the newest move into a block (`latest_block_event`, `newest_block_move`)
@@ -351,7 +345,7 @@ stored status for it: the item stays `blocked`, with a note and the status to re
   refuses it (`ChildrenWork`) and the whole move rolls back. Unpausing the epic resumes exactly the children with that note; a child paused on its own stays paused.
 - **Dependants**: an item that depends on a paused item goes from `depends` to `dep_paused` (note `#N paused`), by `settle_dependency_block`
   (section 11). A cancelled dependency beats a paused one, which beats an open one. Only direct dependants switch; an item waiting on a `dep_paused` item stays `depends`.
-- **Resume**: `backlog unblock` (`backlog_unblock`, or the dashboard's Resume button) is the only way back, by the user or the orchestrator. A
+- **Resume**: `backlog unblock` (`backlog_unblock`, or the dashboard's Resume button) is the only way back, by the user. A
   worker's `item_unblock` and headwork are refused (`PausedByUser`). There is no wake-up date.
 - **Left alone**: no automatic handler touches a paused or `dep_paused` item. The guard refuses a start, an analysis, an early start and a respawn
   from them; the item runner, the resume, the epic runner and `backlog refine` skip them; the digest never shows them. One exception: a merged
@@ -365,13 +359,12 @@ stored status for it: the item stays `blocked`, with a note and the status to re
 (decision: `docs/decisions/2026-12-05-board-five-columns.md`). It says that grooming has put the item in a wave the user approved, and it
 makes the card a To Do card on the board; an item without it is an idea, no card, listed in the dashboard's Backlog tab (`docs/dashboard.md`, sections 7a and 7d). `BacklogItem` serialises it as `groomed: bool`.
 
-- **Set**: when the user approves a wave, the orchestrator calls `backlog_edit` with `groomed: true` for each item of the approved
-  wave or waves (`headwork:grooming`, step 6). By hand: `headwork backlog edit <id> --groomed on|off`, or `backlog_edit` `groomed`.
+- **Set**: by the user: `headwork backlog edit <id> --groomed on|off` (the orchestrator's grooming skill, which set it for an approved wave, was removed on 2026-12-08).
   The dashboard's Backlog tab has a To Do button per idea (`POST /api/items/<id>/groom`, `docs/dashboard.md`, section 8a) that sets it.
   Refused on a done or cancelled item.
 - **Cleared**: by `unblock`, `later` and `reopen` (the item is sent back to grooming), and by finish, merge-finish and cancel, so no
   done or cancelled item keeps it. The `backlog-moved` event then says `groomed_cleared: true`. An item dropped from a wave, or sent
-  back, gets `groomed: false` from the orchestrator.
+  back, gets `groomed: false` from the user.
 - **Epics**: grooming an epic (the mark on the epic) puts its open children in To Do as `planned` cards (`waits for #N` while a
   dependency is open), like the children of a started epic; the children follow their epic and carry no mark of their own. The Backlog tab
   lists an ungroomed backlog epic's children nested under it.
@@ -391,7 +384,7 @@ makes the card a To Do card on the board; an item without it is an idea, no card
   task running and says so in `backlog_unlinked`.
 - **Cancel drops the task**: `backlog cancel` and `backlog_cancel` on an item with a live task first drop and close the
   task through the checked drop (`ops::backlog::drop_live_task`; nothing is dropped when the cancel itself would be
-  refused: the item is not open, or the orchestrator gave no reason), then cancel the item. A close that fails after
+  refused: the item is not open, or no reason was given), then cancel the item. A close that fails after
   the drop leaves the item blocked as `task_lost`; cancelling it again finishes the job.
 - **Digest** (section 8): blocked items with the reason `decision`, `task_lost`, `partial` or `dep_cancelled` (never `paused` or `dep_paused`) show as
   `blocked #<id> (<reason>): <text> - <note>` after the dated items, and are in the digest's "Needs you"; `depends`
@@ -444,7 +437,7 @@ So the changes read as:
 | a dependency is unpaused | back to `depends`, or freed when nothing else it waits for is open, cancelled or paused |
 | a dependency is reopened or unfinished | blocked `depends` again: a done dependency reopened re-blocks its dependants in `backlog` (this replaces "reopening does not re-block"), and a cancelled one reopened turns `dep_cancelled` into `depends` while it is open; dependants already started or finished are left alone |
 | remove a dependency (`backlog-undepended`) | settled again: the last cancelled edge gone with open ones left gives `depends`; nothing left to wait for frees it |
-| the user or orchestrator unblocks a `depends`, `dep_cancelled` or `dep_paused` block by hand while an edge is open, cancelled or paused | refused (`MoveRefusal::Dependencies`, naming the waiting ids such as `#4 (open), #3 (cancelled), #5 (paused)`), with no event; finish the dependency or remove the edge |
+| the user unblocks a `depends`, `dep_cancelled` or `dep_paused` block by hand while an edge is open, cancelled or paused | refused (`MoveRefusal::Dependencies`, naming the waiting ids such as `#4 (open), #3 (cancelled), #5 (paused)`), with no event; finish the dependency or remove the edge |
 | a `decision`, `event` or other block with an open or cancelled edge is unblocked by hand | lifted, then settled at once to `depends` or `dep_cancelled`, so the item cannot start |
 
 A start, respawn or relink (an item in progress whose task is no longer live, linked to a new task) is refused for any actor
@@ -456,7 +449,7 @@ or blocked with `backlog` as the status to return to: a block out of `in_progres
 `decision`) takes none.
 
 A block that is not `depends`, `dep_cancelled` or `dep_paused` is never lifted by a dependency: a `decision` or `event` block stays until it is lifted by hand, and then the dependencies are settled.
-The user and the orchestrator change dependencies (`backlog depend`, `backlog undepend`, `backlog add --after`, and the
+The user change dependencies (`backlog depend`, `backlog undepend`, `backlog add --after`, and the
 tools `backlog_depend`, `backlog_undepend`, `backlog_add` with `after`); an epic explorer orders its own epic's children
 (`plan_add` with `after`, `plan_depend`, `plan_undepend`, section 12); any other worker is refused, and an exploration's
 `backlog_add` adds plain items, plus one epic for its picks and that epic as `parent`; never a dependency.
@@ -587,7 +580,7 @@ with `partial` never blocks its epic.
 
 The file on the brief's `Writes:` line, under the first `[hooks] brief_writable` root, so the existing grant lets the
 explorer write, commit and push it (`explore-write`). It holds the goal, the children in order with why, the dependency
-graph and open questions; the explorer sends it with `SendUserFile` and tells the orchestrator
+graph and open questions; the explorer sends it with `SendUserFile` and reports
 `finished: plan <path>, N children`.
 
 ## 13. The epic runner (P5)
@@ -600,7 +593,7 @@ section 10. Decisions: `docs/decisions/2026-11-28-epic-runner.md`. Migration 003
 
 `spawn::pump` is `pump_queue` (the queue, as before), then `ops::items::run` (the item runner, section 17), then
 `ops::epic::run`, so every caller of `pump` runs it: the tick's `queue` stage, a close's finish, `headwork queue`, resume
-and the orchestrator's tools. An epic the item runner starts gets its children in the same pass. A spawn (`spawn_shaped`)
+and the dashboard. An epic the item runner starts gets its children in the same pass. A spawn (`spawn_shaped`)
 calls only `pump_queue`, so the runner's own spawns never re-enter it. It does nothing while the machine is not in `normal`
 mode, and its starts come back as `Pumped` lines like any queued start. An error never fails the pump: it is logged as
 `epic-runner-error` (`epic`, `child` when known, `error`), the same error of an epic only once until a pass of that epic
@@ -733,10 +726,10 @@ back to normal (`ops/resume_backlog.rs`, pure decisions in `core/src/backlog/res
 
 ### Park
 
-The orchestrator's park notice (`park::orchestrator_park_prompt`) ends with one sentence naming every item in progress with
-its task and state, so its recap is shaped by the work; the mechanical orchestrator recap (`recap::orchestrator_mechanical`)
-gains a `## Backlog in progress` section, and the MCP `park` tool says the recap names them. The notice lists at most 20
-items, then "and N more"; when the store cannot be read it says so, with the error, instead of leaving the sentence out.
+The park notice (a session's recap request) ends with one sentence naming every item in progress with
+its task and state, so its recap is shaped by the work; the mechanical recap gains a `## Backlog in progress` section. The
+notice lists at most 20 items, then "and N more"; when the store cannot be read it says so, with the error, instead of
+leaving the sentence out. (The orchestrator's own notice and recap went with it on 2026-12-08.)
 
 ### Resume
 
@@ -756,8 +749,8 @@ Resume handles items in progress only; a paused or `dep_paused` item is never re
    current park has not been resumed, even when an earlier resume failed half-way and left the machine `resuming`; since
    this resume began when there is no such park; `Store::items_lost_since`, by the item's newest block `backlog-moved`
    event) follows decision D3: an epic child, or an
-   item with a stored brief, whose `respawns` is 0 is respawned once, unless its lost task was dropped on purpose, by the user or
-   the orchestrator (the cause is the recorded drop, `Store::task_was_dropped`, an event of the task's transition to
+   item with a stored brief, whose `respawns` is 0 is respawned once, unless its lost task was dropped on purpose, by the user
+   (the cause is the recorded drop, `Store::task_was_dropped`, an event of the task's transition to
    `dropped`, not the task's state now: a drop moves on to closing and closed): it then stays blocked, is listed as "its task was dropped on purpose; not
    respawned" and keeps its `respawns`. A respawn covers a task that failed, or one that ended otherwise and was blocked
    by step 3. The brief is the child's runner brief or the stored
@@ -772,13 +765,12 @@ Resume handles items in progress only; a paused or `dep_paused` item is never re
    "respawn spent" (in an epic the runner then re-plans, outside one the digest lists it).
 5. The queue and the epic runner run once, so children whose dependencies finished during the park start.
 6. `## Backlog` is appended to `recaps/park-<id>.md` (or `crash-<stamp>.md`): back in progress, respawned, still blocked
-   (with the note and why no task was started), started by the runner, dropped because the item ended, and errors. Then
-   the orchestrator is resumed with the file. Nothing in this step fails the resume; errors are listed in the section,
-   and a failed append is logged as `resume-summary-error` while the orchestrator is resumed all the same.
+   (with the note and why no task was started), started by the runner, dropped because the item ended, and errors. The dashboard's Machine panel
+   shows the file (`GET /api/machine`). Nothing in this step fails the resume; errors are listed in the section,
+   and a failed append is logged as `resume-summary-error` while the resume goes on all the same.
    `ResumeReport.backlog` carries the same lists.
 
-The orchestrator's rules say to read `## Backlog` after a resume and to spawn a "needs a respawn" item only on the
-user's word. Respawn applies at resume only; a task lost during normal running keeps its `task_lost` block (and its
+The user reads `## Backlog` after a resume and starts a "needs a respawn" item only by their own word (the dashboard's Retry). Respawn applies at resume only; a task lost during normal running keeps its `task_lost` block (and its
 epic's re-plan) as before (`docs/decisions/2026-11-28-resume-respawn.md`).
 
 The request of a respawned plain item and of a runner child is built by one function (`planned_request` in
@@ -809,16 +801,13 @@ An item is **analyzed** (`Store::item_analyzed`, the guard fact `MoveFacts::anal
 user's own (`For you`: it is never analyzed, and the user starts it to say they work on it). Analyzed stays true for good:
 the event stays in the log, so a later, a text edit, a cancel and a reopen all keep it.
 
-### Stages as the orchestrator reads them (idea flow F6)
+### Stages (idea flow F6)
 
 The board's columns map onto the rows above: To Do (groomed, and the planned children of a started epic), In progress (analyzing,
 queued, working, pull request open, merged and closing), Needs you (blocked `decision` and the other blocks that wait on the user and can be acted on from the page),
 On hold (blocks that wait on something else, parked and task-less items) and Paused (paused and `dep_paused`); an open item not groomed is an idea, listed in the
-Backlog tab and no card; Done leaves the board. The orchestrator rule: it adds the user's ideas with `backlog_add`, and analyzes (`backlog_analyze`) or
-starts one only on the user's word. Since 2026-12-08 the analysis runner (section 17a) analyzes each new agent idea by itself, one at a time; the
-orchestrator does not duplicate it. The analyzer itself pushes the user and asks at its grill (below), so the orchestrator
-pushes nothing when `analysis_finish` lands; the skills `headwork:grooming` and `headwork:planning` hold the steps, the
-rule keeps one line, as the hook limit leaves it little room.
+Backlog tab and no card; Done leaves the board. Ideas are started only on the user's word (the dashboard or `headwork backlog`); since 2026-12-08 the analysis runner (section 17a) analyzes each new agent idea by itself, one at a time. The analyzer itself pushes
+the user and asks at its grill (below), so nothing else pushes when `analysis_finish` lands.
 
 ### Why a move is made: `MoveVia`
 
@@ -836,12 +825,12 @@ rule keeps one line, as the hook limit leaves it little room.
 
 | From | To | Who | Kind |
 |---|---|---|---|
-| `backlog`; `blocked` (`decision`, `task_lost`, `partial`) | `in_progress` with `via analyze` | user, orchestrator; refused with `TaskWorks` while a live task is linked, `NoProject`, `Dependencies` as a start | `analyze` (links the analyzer) |
+| `backlog`; `blocked` (`decision`, `task_lost`, `partial`) | `in_progress` with `via analyze` | user; refused with `TaskWorks` while a live task is linked, `NoProject`, `Dependencies` as a start | `analyze` (links the analyzer) |
 | `backlog`, never analyzed | `in_progress` with `via analyze` | headwork: the analysis runner (section 17a); an analyzed item and a re-analysis from a block are `NotAllowed` to it; `TaskWorks`, `NoProject`, `Dependencies` as above | `analyze` |
-| `backlog` (never analyzed) | `in_progress` with `via plain` | user, orchestrator: refused, `NotAnalyzed` ("it was never analyzed: run `backlog analyze` first, or spawn a task for it with `spawn --backlog`") | |
+| `backlog` (never analyzed) | `in_progress` with `via plain` | user: refused, `NotAnalyzed` ("it was never analyzed: run `backlog analyze` first, or spawn a task for it with `spawn --backlog`") | |
 | `backlog` | `in_progress` with `via spawn`, or by headwork | as section 10 | `start` |
 | `in_progress` | `blocked` (`decision`) with `via analysis` | headwork when the ending task is the one linked to it (`linked_to_actor`), the analyzer on its own item (`analysis_finish`) | `analysis` (ends the link) |
-| `blocked` (`decision`) by an analysis (`MoveFacts::analysis_block`: the newest move into the block is of kind `analysis`, `Store::analysis_blocked`) | `backlog` | user, orchestrator; refused with `TaskWorks` while a live task is linked; any other `decision` block (the runner's churn block, a worker's or a hand block) is `NotAllowed` | `later` (ends the link) |
+| `blocked` (`decision`) by an analysis (`MoveFacts::analysis_block`: the newest move into the block is of kind `analysis`, `Store::analysis_blocked`) | `backlog` | user; refused with `TaskWorks` while a live task is linked; any other `decision` block (the runner's churn block, a worker's or a hand block) is `NotAllowed` | `later` (ends the link) |
 | `blocked` (`decision`) by its own analysis (`analysis_block`, and the block's move names the acting task: `MoveFacts::made_analysis_block`) | `backlog` with `via grill` | the analyzer (`Worker`), a Park at the grill; refused with `TaskWorks` while a live task is linked | `later` |
 | the same | back to its status before the block (`unblock`, `in_progress`) with `via grill` | the analyzer (`Worker`), a Go at the grill, only while the acting task's newest pick on the item since its analyze move is Go (`MoveFacts::grill_go`, read from the `analysis-picked` events in the move's own transaction), else `GoNotPicked`; `TaskWorks` as above | `unblock` |
 | the same | `cancelled` with `via grill` | the analyzer (`Worker`), a Drop at the grill, with a reason that is not empty (`ReasonRequired`); `TaskWorks` as above | `cancel` |
@@ -858,7 +847,7 @@ blocked `task_lost` or `partial` still passes. The analysis block and a later en
 
 ### The analyzer
 
-`backlog analyze <id>... [--note N]` and the orchestrator's `backlog_analyze` `{ids, note?}` analyze each item on its own
+`backlog analyze <id>... [--note N]` (and the dashboard's Analyze) analyze each item on its own
 (`ops::backlog::analyze`); one refusal does not stop the others, and each result names the spawned task and the plan file,
 or the refusal. Refused before anything moves: an item of an epic (`#N belongs to epic #P's plan`), the user's own item
 (`For you`) and an item of a project headwork does not run; then the guard (`via analyze`, checked before the spawn and made after it). A `note` (a re-analysis,
@@ -875,7 +864,7 @@ the spawn, then `spawn_linked`). Its brief (`core::backlog::analysis_brief`) has
 only, read only on code; a previous analysis may be in the file (update it); `analysis_finish` writes the fixed headings
 and the analyzer writes free sections; one task: `analysis_brief`; several: `analysis_split`, then `plan_add` and
 `plan_depend`, never `plan_finish`; not worth doing: verdict `reject`; then the grill (below), `analysis_finish`, commit and
-push the plan file (only under a root; the home file is never committed), `SendUserFile` of the finished file, one line to the orchestrator, `done` (refused before `analysis_finish`); no `Backlog` or `Close` ask.
+push the plan file (only under a root; the home file is never committed), `SendUserFile` of the finished file, `done` (refused before `analysis_finish`); no `Backlog` or `Close` ask.
 
 **Stored first.** The store is the source of truth for an analysis; the plan file is its draft. `analysis_finish` renders the
 file, then stores it as the item's `plan` output (title `Analysis plan`) with the fixed fields in its `meta`: `summary`, `verdict`
@@ -905,7 +894,7 @@ analyzer's tool").
 kind policy: any kind the item's start spawns passes (`ops::backlog::planned_item_project`, shared with `spawn_planned`; a
 main-only kind runs in the main checkout, `kinds` does not apply); kind `code` when absent. Refused for an epic ("plan its children with `plan_add`") |
 | `analysis_split` `{}` | `Store::make_epic`: the item becomes an epic once and never back; a stored brief stays. The `plan_*` tools reach the analyzer from then on |
-| `analysis_finish` `{summary, verdict, estimate, questions?}` | checks the report (`core::backlog::AnalysisReport`: summary and estimate not empty, at most 5 questions left for later, none empty, no `## ` line) and the verdict (`check_verdict`), refuses with `grill-unasked:` until the user's pick at the grill is recorded, refuses Go with verdict `reject`, writes the plan file (with `## Answers`), then in one transaction (`Store::finish_analysis`) cancels an epic's open children for a Drop, blocks the item `decision` with the note `analysis ready: <verdict line>, <pick>` by a `Worker` move `via analysis` and, for Go, unblocks it to `in_progress`, for Park, moves it to `backlog` (`later`) or, for Drop, cancels it (reason `dropped at the grill`), all `via grill`; exports; and after a Go starts it as the user's start from Review does (below). Returns the item, the verdict line, the plan file, the pick, the new status, `spawned` after a Go of a plain item, `spawn_failed` when its spawn failed, and `next` (where the item went, then "commit and push the plan file, send the finished plan file again with SendUserFile, send the orchestrator one line, then call `done`") |
+| `analysis_finish` `{summary, verdict, estimate, questions?}` | checks the report (`core::backlog::AnalysisReport`: summary and estimate not empty, at most 5 questions left for later, none empty, no `## ` line) and the verdict (`check_verdict`), refuses with `grill-unasked:` until the user's pick at the grill is recorded, refuses Go with verdict `reject`, writes the plan file (with `## Answers`), then in one transaction (`Store::finish_analysis`) cancels an epic's open children for a Drop, blocks the item `decision` with the note `analysis ready: <verdict line>, <pick>` by a `Worker` move `via analysis` and, for Go, unblocks it to `in_progress`, for Park, moves it to `backlog` (`later`) or, for Drop, cancels it (reason `dropped at the grill`), all `via grill`; exports; and after a Go starts it as the user's start from Review does (below). Returns the item, the verdict line, the plan file, the pick, the new status, `spawned` after a Go of a plain item, `spawn_failed` when its spawn failed, and `next` (where the item went, then "commit and push the plan file, send the finished plan file again with SendUserFile, then call `done`") |
 
 Verdict checks (`core::backlog::check_verdict` on the item's kind, whether a brief that is not empty is stored, and its
 children not cancelled): `single` needs a plain item with a stored brief ("call `analysis_brief` first"; an epic: "it is an
@@ -977,7 +966,7 @@ and `CloseFacts`, from `ops::analysis::unfinished`: the task is the analyzer of 
 `Store::analysis_unfinished`, and the plugin is loaded, `launch::plugin_loaded`) refuses the analyzer's own `done` and
 `headwork close <name>` (`ops::close::own_steps`) and the tick's merged-grace close until `analysis_finish` blocked the
 item. There is no `partial` escape. The merged-grace case never holds in practice, since a merge already blocks the item
-(below). A force close or a drop by the user or the orchestrator stays unguarded, and the analyzer's end then puts the item
+(below). A force close or a drop by the user stays unguarded, and the analyzer's end then puts the item
 in Review, or blocks it `task_lost` for a re-analysis, as below. Without the plugin a session has no MCP tools, so no
 `analysis_finish`: the guard does not hold there, the analyzer closes with `headwork close` and its end puts the item in
 Review. Its rules, baked into the brief at the spawn, are already the analyzer's section: the spawn request carries
@@ -1040,7 +1029,7 @@ an analyzed plain top-level item blocked `task_lost` or `partial`: the resume's 
 for a dropped task (the user's retry overrides a drop), counted all the same. Who may be retried is the pure guard
 `core::backlog::retry_refusal`: it refuses an item not blocked by a lost or partial task, an epic's child (its runner
 respawns it), an epic, an item whose lost task was its analyzer (re-analyze it) and an item never analyzed whose lost task's brief file is gone. An item never analyzed (a task spawned straight from a brief with `spawn --backlog`) is retried from that brief: with no stored plan, `item_plan` reads the lost task's `brief_path`. The dashboard's Start is `ops::backlog::start_or_approve`: the unblock above for an analysis under review, else
-`backlog start`. Retry is `headwork backlog retry <id>` and the orchestrator's `backlog_retry`; they call the same op and refuse as it
+`backlog start`. Retry is `headwork backlog retry <id>` and the dashboard's Retry; they call the same op and refuse as it
 does. An op's refusals are a typed `ops::refusal::Refusal`, which the dashboard answers as 409; an error of any other type is a 500.
 
 ### Item to epic
@@ -1051,16 +1040,13 @@ acting task is its analyzer, and refuses with a named reason otherwise (`Already
 `NotItsAnalyzer`); it logs `backlog-kind` (`item`, `from: "item"`, `to: "epic"`, `task`). The analyzer's `analysis_split`
 calls it.
 
-### The orchestrator and its skills
+### The orchestrator and its skills (removed)
 
-`rules/orchestrator.md` and the skills `headwork:grooming` and `headwork:planning` follow this model: they read the stored
-status, owner and dependencies (no class table), order items with `backlog_depend` and epics, and never analyze or start
-on their own: ideas are added with `backlog_add`, and `backlog_analyze` and `backlog_start` run on the user's word (the
-analysis runner, section 17a, analyzes new ideas by itself; the orchestrator does not duplicate it). The
-analyzer tells the user itself at its grill (section 15, "The grill"), so the orchestrator pushes nothing when an analysis
-lands; grooming only batches the Start, Later, Re-analyze or Cancel choice for Review items in its one ask
-(`plugin/skills/grooming/SKILL.md`, section 2; `docs/decisions/2026-11-29-skills-follow-backlog-v2.md`,
-`docs/decisions/2026-12-03-analyzer-grill.md`).
+The orchestrator session and its skills `headwork:grooming` and `headwork:planning` were removed on 2026-12-08
+(`docs/decisions/2026-12-08-remove-orchestrator.md`). What they did runs in code or on the dashboard: the user adds,
+analyzes, starts and orders items there or with `headwork backlog`, and the analysis runner (section 17a) analyzes new
+ideas by itself. The analyzer tells the user itself at its grill (section 15, "The grill"); see
+`docs/decisions/2026-12-03-analyzer-grill.md`.
 
 ### CLI and tools
 
@@ -1083,8 +1069,7 @@ user's own, stored on the ticket when it was added or edited (`model`, `review`,
 (`core::flags::defaults`) for each left out. The brief is the stored one, else `item_brief` with no analysis. The move into
 progress is `MoveVia::StartNow` with the reason `start now: the user's go, no analysis`, and a planned review is recorded in
 the task's flag decision as decided by `user`. The analyzed path is not changed.
-The orchestrator's `backlog_analyze` `{ids: [int], note?: string}` and `backlog_later` `{id}` return the same JSON as the
-CLI's `--json`.
+The dashboard's analyze and later actions return the same JSON as the CLI's `--json`.
 
 ## 16. The epic integration branch
 
@@ -1186,7 +1171,7 @@ decides whether they are rebased elsewhere or cancelled. Like every guard rule, 
 
 ### One store migration per epic
 
-The grooming rule "one store migration in flight per project" holds for tasks outside epics. An integration epic holds one for its
+The rule "one store migration in flight per project" holds for tasks outside epics. An integration epic holds one for its
 whole epic. The project names its migrations folder with `migrations` (a project key, also an overlay key: `.headwork.toml` may set
 it when the machine config does not; headwork's is `crates/store/migrations`). The tick records, for each live part, whether its
 branch adds a file there against its base (`task_bases.adds_migration`). The first part seen adding one holds the epic's migration
@@ -1274,7 +1259,7 @@ replaced. Decisions: `docs/decisions/2026-11-30-per-project-epic-mode.md` and
 ### Risks accepted
 
 Rework: a finding on a predecessor can invalidate a dependent's work; the rebase notice and the merge hold keep it out of the epic
-branch until the predecessor is done. One large release: a bad final merge breaks the running orchestrator; the integration review
+branch until the predecessor is done. One large release: a bad final merge breaks the running headwork; the integration review
 and the full CI are the guard, and `headwork update --to <tag>` rolls back.
 
 ## 17. The go and the item runner
@@ -1285,7 +1270,7 @@ Migration 0052 adds `backlog_items.go_at`, carries every item the old night flag
 
 An item with a go (`go_at`, the time the user said go) is one the user approved to start without anyone. There is no
 night, window or switch: the go is one stored fact. Only the user sets it: `backlog edit <id> --go on|off` in their own
-terminal, or the dashboard's Go. It is refused from the orchestrator, from workers and over MCP (`backlog_edit` has no
+terminal, or the dashboard's Go. It is refused from workers and over MCP (`backlog_edit` has no
 go field). Setting it on an item never analyzed is refused, naming `backlog analyze`: such an item can never start, and
 its analysis would clear the go anyway. `backlog list --go` (the `go` filter of `backlog_list`) shows only items with a
 go, a list line carries the fact `go`, and the JSON carries `go_at`. It is never exported to `backlog.md`.
@@ -1427,7 +1412,7 @@ Three edits a backlog refinement needs (backlog #318, epic #315), none of which 
   `See also #<other>` on `<id>` and `See also #<id>` on `<other>`; `--duplicate-of <other>` (`relation` `duplicate`) writes
   `Duplicate of #<other>` on `<id>` and `Duplicated by #<id>` on `<other>`. The links are note lines, so they show in the
   export and the item's notes and need no table; a line an item already holds is not added twice, and each changed item logs
-  `backlog-edited`. A duplicate is not cancelled or merged by the link: cancel it with `backlog cancel`. The orchestrator only;
+  `backlog-edited`. A duplicate is not cancelled or merged by the link: cancel it with `backlog cancel`. The user only;
   a worker is refused.
 
 ## 19. Tickets
@@ -1453,7 +1438,7 @@ newest recap per task and last reports.
   `dash/ticket.js` merges them (recap bodies are cut to 10 lines). Reports are the current outputs without the `decision` and
   `review_summary` kinds, each with a `view:` URL on `[dash] port` (the `/view` route for text, `/file` for a preview or
   render). The page ends with `panel: http://127.0.0.1:<port>/#item=<id>`.
-- The MCP tool `item_show {id}`: read only, any item of any project, for the orchestrator and every worker; it returns the
+- The MCP tool `item_show {id}`: read only, any item of any project, for every worker; it returns the
   JSON with `outputs` trimmed (section 19, "Reading them"). `headwork backlog show --json` and the dashboard keep full bodies.
 - The dashboard route `GET /api/items/<id>`: the same JSON, 404 for an unknown item; `/api/items/<id>/analysis` is unchanged.
 
@@ -1483,14 +1468,14 @@ Who stores what:
   carries it as a warning.
 - A task of any other kind (not a part, not an analyzer) stores every `.md` or `.txt` file its brief lists on `Writes:` lines
   under `[hooks] brief_writable` at `done`, on the item its brief names in its first line as `Backlog #<id>`, else on its single
-  item: a `plan` when the file name contains `plan`, else a `report` titled after the file. This is how the orchestrator's plan
-  and audit files reach their ticket.
+  item: a `plan` when the file name contains `plan`, else a `report` titled after the file. This is how a plan
+  or audit file reaches its ticket.
 - `headwork backlog output backfill [--apply] [--json]` links, once, the notes files that item texts and notes name, and the
   `Writes:` files of the briefs of explorations linked to an item. It lists what it would store; `--apply` stores it. A file the
   item already holds as an output is left alone, so it can run again.
 - `item_output_add {kind, title, body | path, url, meta}` stores any output. A worker stores on the item its own task works on
   (the single item linked to it now, else the single one `item_tasks` linked it to; with several it names one of them
-  as `id`, and an item it never worked on is refused); the orchestrator names any `id`. An export that fails after the row
+  as `id`, and an item it never worked on is refused); the user names any `id` (CLI or dashboard). An export that fails after the row
   is stored comes back as `export_error`. A path alone (no `body`) on a text kind is read when the file lies under a
   `[hooks] brief_writable` root or in `<home>/epics`, `<home>/ideas` or `<home>/reports`; only the roots are ever exported. A text
   kind given only a `path` under `[hooks] brief_writable` stores that file's text (at most 512 KiB; elsewhere it is refused) and counts the file as written; `link`
@@ -1530,7 +1515,7 @@ stored trimmed, with `~` expanded and forward slashes.
 The agent-facing MCP reads disclose progressively: `item_show` shows each current output as its facts plus `body_chars` (the
 body's size in characters) and an `excerpt` (its first 400 characters, cut at a character boundary), each replaced output as
 facts and `body_chars` only, and an epic's children's outputs as id, kind, title and item id. `item_output_show {id}` returns one
-output in full by its output id, for the orchestrator and every worker, as `item_show` is read. `item_output_add` answers with the
+output in full by its output id, for every worker, as `item_show` is read. `item_output_add` answers with the
 stored output's facts, `body_chars`, the `replaced` id and the export result, never the body. `item_output_list` keeps full bodies.
 `headwork backlog output add <id> --kind K --title T [--body B | --body-file F] [--path P] [--url U] [--meta JSON]` stores
 one from the CLI.
@@ -1544,7 +1529,7 @@ Migration 0042 adds `reviews.summary` (the final text) and `reviews.outcome` (`c
   the item the asking task works on (the single item linked now, else the single one `item_tasks` linked it to; none or
   several stores nothing). Title: the question on one line; body: question, options and `Answer: <choice>`; `meta`: `ask`,
   `kind`, `topic`, `options`, `answer`, `channel` (`dialog` for an ask asked in a session's own dialog, else the answering
-  actor: `user`, `hook`, `orchestrator`) and `answered_at`. Only `question` and `review` asks count; permission and tool asks
+  actor: `user`, `hook`) and `answered_at`. Only `question` and `review` asks count; permission and tool asks
   and answers that headwork settled itself (`headwork: ...`) leave none. One row per ask, and decisions never replace one
   another by title. Long-form decisions stay in `docs/decisions/*.md`; a session that records one stores a `decision` output
   with `item_output_add {kind: "decision", path: "docs/decisions/<file>.md"}`, so the ticket only indexes it.
@@ -1560,7 +1545,7 @@ Migration 0042 adds `reviews.summary` (the final text) and `reviews.outcome` (`c
 Phase P6 of the epic makes the ticket the place agents collaborate; a file under `notes/` is an export.
 
 - **Read.** A task session linked to an item gets one line at SessionStart naming the item (and its epic) and telling it to
-  call `item_show` (`hook::item_line`; no dump). The worker, explorer, lead, reviewer and orchestrator rules say to start
+  call `item_show` (`hook::item_line`; no dump). The worker, explorer, lead and reviewer rules say to start
   with `item_show` and read earlier reports, plans, decisions and review outcomes there. The analyzer and re-plan briefs
   name the item id and `item_show` instead of a notes path to read.
 - **Write.** Agents attach reports, plans, previews and notes with `item_output_add`. An explorer's `report` output with a
@@ -1596,7 +1581,7 @@ table sees `allow_asks`, so the merge stays `ask`.
 ### Unread results
 
 A done item whose result the user has not looked at is unread (migration 0050, `backlog_items.results_read_at`). A result is a
-current `report`, `plan` or `decision` output stored by an `explore` task or by the orchestrator; code tasks' reports never
+current `report`, `plan` or `decision` output stored by an `explore` task; code tasks' reports never
 count. The item is unread while such an output is newer than its mark (never marked: any). Migration 0050 marks the items done
 more than three days earlier read. A cancelled item never counts, and an epic stands for its own results plus its children's.
 `headwork_core::backlog::unread_items` is the pure rule.
@@ -1604,13 +1589,11 @@ more than three days earlier read. A cancelled item never counts, and an epic st
 - `headwork read <id>` marks an item (an epic's children with it) read, `headwork read --all` every unread result,
   `headwork unread <id>` clears the mark. Workers refuse both; each logs `item-read` or `item-unread`.
 - Answering counts as reading: when the user's answer to an ask (the dialog pick the hook records, `headwork answer`, or the
-  orchestrator's `answer` tool passing it on) stores a `decision` output on the item its task works on, `Store::answer_ask`
+  the dashboard's Answer button) stores a `decision` output on the item its task works on, `Store::answer_ask`
   marks that item read in the same transaction (never its epic or children) and logs `item-read` with
   `{item, by: "ask", ask}`. The mark is the later of the answer time and the decision's `created_at`, so the user's own answer
   never leaves the item unread; a report stored afterwards does. The tick's settled answers (`headwork: ...`, actor `tick`)
   and permission or tool asks mark nothing. There is no setting: `headwork unread <id>` undoes it.
-- The orchestrator's MCP tools `item_read` (`id`, or `all: true`) and `item_unread` (`id`) do for the user what `headwork read`
-  and `headwork unread` do, as actor `orchestrator`, and reply with the items whose mark changed. Workers do not see them.
 - `backlog show` and `item_show` carry `results_read_at` and `unread`; `backlog list --unread` lists the unread items whatever
   their status; the digest has a line `unread #<id> <title>: <kind> <age>` inside its ten-line cap; `headwork board` ends with
   `unread results: N`; `/api/kanban` has an `unread` list (item, kind, created_at, title, project).
@@ -1648,30 +1631,22 @@ only the tick's daily run logs `backlog-refine-ran`; the plain `refine` reads th
 first the host cannot answer, saying `partial`.
 
 The tick runs the apply once a day, from the hour of `push_hour` on and before the digest push (stage `refine`;
-`refine = true`, the default; `stale_days`, default 14). `--json` is for the grooming skill (its step 0 is backlog #320), which puts the
-proposals into its one batched ask.
+`refine = true`, the default; `stale_days`, default 14). `--json` prints the proposals for a reader that checks them.
 
-### Judgement: grooming step 0 and the weekly explorer
+### Judgement
 
 The unsafe kinds need judgement. A plain `backlog refine` (not `--apply`) logs `backlog-refine-reviewed`; that event is the
-record of a refinement, whoever read it. Two readers run it:
-
-- **Grooming step 0** (`plugin/skills/grooming/SKILL.md`) reads `backlog refine --json` first, checks each proposal against the
-  code, and batches the proposals, oldest first, into the one ask of grooming with its other decisions (at most four
-  questions). The answers are applied with `backlog done`, `cancel`, `edit --parent`, `edit --project`, `relate` and `edit`.
-- **The weekly explorer** runs the fixed brief `plugin/skills/grooming/refine-explorer-brief.md`: the same read, each finding
-  checked against the code and merged pull requests of every project read only, the proposals with evidence written to the
-  explorer's notes path, and one batched ask. It also runs a judgement pass over the whole open backlog, report only: duplicates
-  (`cancel as duplicate of #N`), items that are one piece of work (`merge into #N`), clusters that should become an epic
-  (`new epic <name>`) and items that belong in an existing epic (`move into epic #N`), each a separate proposal grouped by
-  project. The orchestrator applies only what the user approves, with `backlog edit --parent`, `cancel` and `add --epic`.
+record of a refinement, whoever read it. The grooming skill's step 0 and the weekly refine explorer (both were the
+orchestrator's) were removed on 2026-12-08: the judgement pass over the whole open backlog (duplicates, items that are one
+piece of work, clusters that should become an epic, items that belong in an existing epic) is the groom ticket of section 21,
+which the user starts, and its proposals are applied only on the user's approval.
 
 When no refinement read was logged for `refine_days` days (default 7) and open items exist, the digest shows
-`backlog refine due` (section 8, line 9), and the orchestrator spawns the explorer.
+`backlog refine due` (section 8, line 9); the user starts a groom ticket.
 
 ## 21. The groom ticket
 
-Decision: `docs/decisions/2026-12-07-grooming-split.md`. Epic #223, child C7. Grooming no longer needs the orchestrator:
+Decision: `docs/decisions/2026-12-07-grooming-split.md`. Epic #223, child C7. Grooming needs no orchestrator (removed on 2026-12-08):
 the mechanical half is code, the judgement half is a ticket.
 
 ### The groom ticket

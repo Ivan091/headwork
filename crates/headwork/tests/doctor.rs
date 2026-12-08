@@ -161,16 +161,24 @@ fn status(report: &DoctorReport, id: &str) -> Status {
 #[test]
 fn a_complete_install_is_healthy() {
     let install = install();
-    let report = run(&install, &FakeProbe::default());
+    let exe = std::env::current_exe().unwrap();
+    let report = doctor(&Doctor {
+        home: &install.home,
+        exe: &exe,
+        claude_dir: &install.claude,
+        probe: &FakeProbe::default(),
+        disks: &install.disks,
+        host: fake_host,
+        platform: Platform::Windows,
+        dash: DashProbe {
+            accepted: |_, _| Some(headwork::ops::dash_write::Token::random()),
+            serving: |_| true,
+        },
+    });
     assert!(report.healthy(), "{:?}", report.checks);
     assert_eq!(status(&report, "plugin"), Status::Ok, "plugin");
     assert_eq!(status(&report, "hooks"), Status::Ok, "hooks");
     assert_eq!(status(&report, "enforce"), Status::Ok, "enforce");
-    assert_eq!(
-        status(&report, "orchestrator"),
-        Status::Warn,
-        "no orchestrator session yet"
-    );
 }
 
 #[test]
@@ -351,7 +359,7 @@ fn windows_reports_whether_the_tick_task_runs_the_windowless_launcher() {
 }
 
 #[test]
-fn an_orchestrator_session_in_the_store_satisfies_the_orchestrator_check() {
+fn claude_processes_are_counted_and_the_unrecorded_ones_listed() {
     let install = install();
     let mut store = install.home.open_store().unwrap();
     store
@@ -359,7 +367,7 @@ fn an_orchestrator_session_in_the_store_satisfies_the_orchestrator_check() {
             &NewSession {
                 id: "root-1".to_owned(),
                 task_id: None,
-                role: Role::Orchestrator,
+                role: Role::Worker,
                 rc_name: "root".to_owned(),
                 host: "wmux".to_owned(),
                 host_workspace: None,
@@ -376,7 +384,6 @@ fn an_orchestrator_session_in_the_store_satisfies_the_orchestrator_check() {
         ..FakeProbe::default()
     };
     let report = run(&install, &probe);
-    assert_eq!(status(&report, "orchestrator"), Status::Ok, "root");
     let processes = report.checks.iter().find(|c| c.id == "processes").unwrap();
     assert!(
         processes.detail.contains("2 ") && processes.detail.contains(": 99"),
@@ -890,29 +897,9 @@ const NO_DASH: DashProbe = DashProbe {
     serving: |_| false,
 };
 
-fn switch_orchestrator_off(install: &Install) {
-    let path = install.home.root().join("config.toml");
-    let text = std::fs::read_to_string(&path).unwrap();
-    write(&path, &format!("{text}\n[orchestrator]\nenabled = false\n"));
-}
-
 #[test]
-fn with_the_orchestrator_on_doctor_checks_no_notifier_or_dashboard() {
+fn doctor_checks_the_notifier_and_the_dashboard() {
     let install = install();
-    let report = run(&install, &FakeProbe::default());
-    assert!(
-        report
-            .checks
-            .iter()
-            .all(|check| check.id != "notifier" && check.id != "dash"),
-        "today's checks only"
-    );
-}
-
-#[test]
-fn with_the_orchestrator_off_doctor_checks_the_notifier_and_the_dashboard() {
-    let install = install();
-    switch_orchestrator_off(&install);
     let report = run(&install, &FakeProbe::default());
     assert_eq!(
         status(&report, "notifier"),
@@ -929,11 +916,6 @@ fn with_the_orchestrator_off_doctor_checks_the_notifier_and_the_dashboard() {
         "{}",
         detail(&report, "dash")
     );
-    assert_eq!(
-        status(&report, "orchestrator"),
-        Status::Ok,
-        "no session is what off means"
-    );
     assert!(!report.healthy(), "a missing dashboard fails doctor");
 }
 
@@ -942,9 +924,8 @@ fn silent_host(_config: &Config) -> anyhow::Result<Box<dyn TerminalHost>> {
 }
 
 #[test]
-fn with_the_orchestrator_off_a_host_that_does_not_answer_fails_the_notifier() {
+fn a_host_that_does_not_answer_fails_the_notifier() {
     let install = install();
-    switch_orchestrator_off(&install);
     let exe = std::env::current_exe().unwrap();
     let report = doctor(&Doctor {
         home: &install.home,
@@ -960,34 +941,8 @@ fn with_the_orchestrator_off_a_host_that_does_not_answer_fails_the_notifier() {
 }
 
 #[test]
-fn an_orchestrator_session_while_it_is_off_warns() {
+fn a_dashboard_that_accepts_the_token_passes() {
     let install = install();
-    switch_orchestrator_off(&install);
-    let mut store = install.home.open_store().unwrap();
-    store
-        .record_session(
-            &NewSession {
-                id: "o-1".to_owned(),
-                task_id: None,
-                role: Role::Orchestrator,
-                rc_name: "orchestrator".to_owned(),
-                host: "wmux".to_owned(),
-                host_workspace: None,
-                host_surface: None,
-            },
-            Actor::User,
-        )
-        .unwrap();
-    store.session_launched("o-1", 10, 11, "job").unwrap();
-    drop(store);
-    let report = run(&install, &FakeProbe::default());
-    assert_eq!(status(&report, "orchestrator"), Status::Warn);
-}
-
-#[test]
-fn with_the_orchestrator_off_a_dashboard_that_accepts_the_token_passes() {
-    let install = install();
-    switch_orchestrator_off(&install);
     let exe = std::env::current_exe().unwrap();
     let report = doctor(&Doctor {
         home: &install.home,

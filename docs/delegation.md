@@ -4,6 +4,8 @@ Analysis of 2026-11-23, from `usage` rows since 2026-11-09 (27k responses, about
 estimate, never a bill). Question: should the orchestrator, leads and workers hand more of their work to other agents,
 and would that save money?
 
+Note of 2026-12-08: this is an analysis of its date. The orchestrator it measures and advises on was removed on 2026-12-08 (`docs/decisions/2026-12-08-remove-orchestrator.md`); its tables and rules (`rules/orchestrator.md`) are history, and the leads and workers it covers remain.
+
 ## How delegation works today
 
 | Who | What the rules say | What happens |

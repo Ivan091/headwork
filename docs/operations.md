@@ -41,7 +41,7 @@ empty pane is cut ahead of time. A worker that closes takes its pane away and th
 next worker splits that half back into quarters. When both workers of a row close, the other row grows into two
 columns; then the next worker splits the left column, and the right one is never cut into narrow strips, so further
 workers stack until the workspace empties. The workspace closes with its last worker. A pane that still holds a session
-(a stacked worker, the orchestrator) stays. `mode = "tabs"` keeps every worker a tab. Workers already open are never
+(a stacked worker) stays. `mode = "tabs"` keeps every worker a tab. Workers already open are never
 moved (wmux cannot move a surface). The pure choice is `core/src/layout.rs`. `headwork board` prints each session's
 pane, or that it is a tab. Why it works this way is in `docs/decisions.md` (2026-11-14, split panes; 2026-11-16, panes
 close with their worker; 2026-11-19, a grid of quarters). Run the real check with
@@ -74,7 +74,7 @@ push = "failures"
   ...) is digest-only: it still stands, still shows on the board and in the "Needs you" digest after
   `finding_hours`, but pushes nothing.
 - Under both, asks and their reminders, the daily digest push (`push`), the stall push for a chain, the
-  push outbox and the update-failed notice are unchanged. A stuck session that needs action still wakes the orchestrator.
+  push outbox and the update-failed notice are unchanged. A stuck session that needs action goes to the notifier as the `stuck` finding.
 
 The policy comes from the flow audit of 2026-12-02 (section 5, backlog #393).
 
@@ -99,33 +99,30 @@ worker still shows the trust dialog, the tick raises a `trust` ask, a blocked st
 dialog (`1` yes, `2` no), a notification and a `trust-prompt` finding, and holds the spawn timeout until the dialog is gone.
 See `docs/decisions.md` (2026-11-18, folder trust).
 
-## Running with no orchestrator
+## No orchestrator
 
-`[orchestrator] enabled = false` in `config.toml` runs headwork with no orchestrator session
-(`docs/decisions/2026-12-08-orchestrator-off.md`, which maps each standing orchestrator rule to the code that replaced it).
-The dashboard is where tickets are made, analyzed, started and answered, from the PC or the phone over the tailnet
-(`docs/dashboard.md`, sections 8a to 8c); the tick's notifications are how failures reach the user.
+The orchestrator session was removed on 2026-12-08 (`docs/decisions/2026-12-08-remove-orchestrator.md`; the switch that
+preceded it is `docs/decisions/2026-12-08-orchestrator-off.md`, which maps each standing orchestrator rule to the code
+that replaced it). The dashboard is where tickets are made, analyzed, started and answered, from the PC or the phone over
+the tailnet (`docs/dashboard.md`, sections 8a to 8c); the tick's notifications are how failures reach the user.
 
-- `headwork orchestrator` refuses and points at the dashboard.
-- The tick starts `headwork dash` on the dashboard port when nothing serves it, without opening a browser (event
-  `dash-started`; a server that will not start is a `tick-error` finding). A `headwork restart` ends the dashboard, and the
-  first tick after it starts it again.
-- What the tick told the orchestrator (a spawn that timed out, a launch it retried, a lost session, a close after the
-  merge grace, a failed review respawn, a stall) goes to the notifier under its finding, so `[notify] push` decides what
-  pushes; the me-studio push outbox goes out as the host notification alone.
-- Park and resume leave the orchestrator out; the graph draws no orchestrator node.
-- Workers' rules name `headwork` where they named the orchestrator and gain a "No orchestrator" section: the report on
-  the ticket counts, and a `SendMessage` to `orchestrator`, `root` or `headwork` is refused (event `message-unsent`, the
-  message kept in it).
+- The tick starts `headwork dash` on the dashboard port when `[dash] enabled` holds and nothing serves it, without opening
+  a browser (event `dash-started`; a server that will not start is a `tick-error` finding). A `headwork restart` ends the
+  dashboard, and the first tick after it starts it again.
+- What the tick reports (a spawn that timed out, a launch it retried, a lost session, a close after the merge grace, a
+  failed review respawn, a stall) goes to the notifier under its finding, so `[notify] push` decides what pushes; the
+  me-studio push outbox goes out as the host notification alone.
+- Workers' rules name `headwork` where a parent is named and carry a "No orchestrator" section: the report on the ticket
+  and the `report` tool are what reach the user.
 - `headwork doctor` checks `notifier` (the terminal host answers) and `dash` (a dashboard serves the port and accepts the
   saved write token); either failing fails doctor.
-
-Set `enabled = true` to go back: the next tick and session start render the rules with the orchestrator's address again,
-`headwork orchestrator` starts, and park and resume take it in. Nothing is stored differently while it is off.
+- The retired keys `[orchestrator]`, `hooks.orchestrator_writable` and `hooks.orchestrator_repos` are ignored with one
+  warning; migration note `migrations/2026-12-08-remove-orchestrator.toml` asks the user to delete them and the orphaned
+  `~/.headwork/rules/orchestrator.md`.
 
 ## Restart: park, then resume
 
-`headwork restart` (below) does all of this in one go. Before restarting the computer, tell the orchestrator "park" (its MCP tool starts it), press Park in the dashboard's Machine panel (`docs/dashboard.md`, section 8c; Resume there after the restart), or run `headwork park` by hand; none needs an orchestrator session, and a finished park sends a notification saying whether it is safe to restart. It waits
+`headwork restart` (below) does all of this in one go. Before restarting the computer, press Park in the dashboard's Machine panel (`docs/dashboard.md`, section 8c; Resume there after the restart), or run `headwork park` by hand; a finished park sends a notification saying whether it is safe to restart. It waits
 up to `--deadline` seconds (default 300) for each session's recap and each `checkpoint` job's next checkpoint, asks
 every worker to exit in one pass of the outside exit ladder (so the park takes one ladder however many workers run),
 then closes the panes, ends what stayed and prints "safe to restart". After the restart start wmux and run `headwork resume`; the panes come
@@ -133,7 +130,7 @@ back as new Claude sessions with an empty context (resume never continues the ol
 the session knew: its own, or a mechanical one from the store, and after a crash the handoff file is built at resume),
 with the same names and Remote Control, the permission mode each was last in (its transcript's last `permissionMode`,
 else the one its hooks reported), registered jobs restart, and
-`<home>/recaps/park-<id>.md` is the summary for the orchestrator. Nothing installs a logon task: creating it is the user's
+`<home>/recaps/park-<id>.md` is the summary of the park. Nothing installs a logon task: creating it is the user's
 step (migration note `migrations/2026-11-29-resume-logon-task.toml`), and `headwork park` prints the exact command at the end of
 its summary. Run once, it resumes at every logon:
 
@@ -141,17 +138,17 @@ its summary. Run once, it resumes at every logon:
 schtasks /Create /SC ONLOGON /DELAY 0001:00 /RU "%USERNAME%" /TN "headwork resume" /TR "\"<path to headwork.exe>\" resume --logon --wait 180" /F
 ```
 
-`resume --logon` acts only when a park is left unresumed, a task is parked or interrupted (crash-interrupted ones are left to the orchestrator, which asks) or an orchestrator needs to come back: with nothing parked, or after a
+`resume --logon` acts only when a park is left unresumed, or a task is parked or interrupted (crash-interrupted ones are left to the user): with nothing parked, or after a
 resume has run, it exits at once without waiting for the host, so the task is safe at every logon and safe to run twice. Closed
 and cancelled tasks are never parked, so it never brings them back.
 
 The park process holds `<home>/park.lock` for its whole run. It waits up to 3 s to take it, and when it cannot it refuses ("a park is
 already running"). A machine that is `parking` with the lock free is a stalled park (its process died): `headwork park` or the
-dashboard's Park carries it on with a new deadline. A detached start (the dashboard's Park, the orchestrator's `park` tool) first writes
+dashboard's Park carries it on with a new deadline. A detached start (the dashboard's Park) first writes
 `<home>/park.starting`; for 30 s after it a free lock still counts as a park starting, not a stalled one, so a second click or tool call
 is refused, in any mode, instead of starting a second process. The park process removes the marker once it holds the lock. The detached runs append their output to `<home>/park.log` and `<home>/resume.log`.
 
-`--logon` leaves sessions a crash interrupted to the orchestrator; by hand they are resumed too.
+`--logon` leaves sessions a crash interrupted to the user; by hand they are resumed too.
 
 Automatic resume, at any hour: while the machine mode is normal (checked again before each task, so a park stops it), the tick resumes an
 `interrupted` task whose newest interrupt came from `process-lost`, not from a session the user ended, 10 minutes after it became
@@ -160,26 +157,14 @@ recovery and nobody may be there to answer. A task with no free room (no slot, f
 later tick. Launch retry: a task that failed at its first start on a host timeout is requeued once, 60 s to 1 h later
 (`docs/internals.md`).
 
-The orchestrator (started with `headwork orchestrator`, which records the pane it runs in) is parked and resumed too:
-park takes the recap it wrote in the turn that started the park, else asks it for one in its pane and waits (event
-`orchestrator-asked`, or `orchestrator-unasked` with the reason), and closes it as its very last step, after every worker:
-the own exit ladder in its pane (plainly, then after Escape, then Ctrl+C twice), up to `exit_grace_s` each, then
-its processes ended and its pane closed, so Claude Code archives its Remote Control session (`ParkedOrchestrator.end`, events `exit-asked`,
-`orchestrator-closed`). A park that runs inside the orchestrator (in its pane, or under its `claude`, as the `park` tool's
-run does) hands that step to a detached `headwork park --close-orchestrator <id> --after <pid>` that waits for the park to
-exit first; `park --keep-orchestrator` (tool argument `keep_orchestrator`) leaves it for the restart. Resume opens a new orchestrator session in an `orchestrator` workspace in the folder it ran in, with
-its recorded name and the recap in the summary (a mechanical one from the board and the log when it wrote none), at logon too and after a crash. An orchestrator that still runs is left
-alone. An orchestrator conversation the store knows that runs outside headwork (wmux reopens Claude panes after a reboot
-with a plain `claude --resume <id>`, so the store saw it end) is found by its session id in the host's surface states:
-park records it with a mechanical recap (it has no `recap` tool), and resume, after a park or a crash, closes that pane
-and opens a new session under headwork from the mechanical recap. A `headwork resume` started inside a pane it is about to close (such an
-orchestrator running it through Bash) goes on as a detached process. See `docs/decisions.md` (2026-11-14, the root
-parks and resumes; 2026-11-21, an orchestrator running outside headwork) and `docs/decisions/2026-11-27-park-closes-orchestrator.md`.
+The orchestrator is gone, so park and resume handle workers and jobs only. See `docs/decisions.md` (2026-11-14, the root
+parks and resumes; 2026-11-21, an orchestrator running outside headwork) and `docs/decisions/2026-11-27-park-closes-orchestrator.md`
+for how it once worked. A `headwork resume` started inside a pane it is about to close goes on as a detached process.
 
 ## Restart in one command
 
 `headwork restart [--deadline 300] [--wait 120]` is park, stop, resume in one run (decision
-`docs/decisions/2026-12-03-restart-command.md`). It parks every session and job (the orchestrator last, from its recap),
+`docs/decisions/2026-12-03-restart-command.md`). It parks every session and job (from their recaps),
 ends the `headwork tick` and `headwork dash` processes of this home (never itself or its ancestors; MCP servers and
 launchers went with the park) and a running scheduled tick (`schtasks /End`), so no `headwork.exe` and no tick lock stays
 held, names what still holds the folder of a parked or interrupted task, starts the tick again (`schtasks /Run`, only when
@@ -187,7 +172,7 @@ the task exists; the macOS launch agent comes back on its own interval) and resu
 ended and not started again: it runs in a terminal. Ending the scheduled tick can cut it mid-action; the next tick
 reconciles the store with the panes, and the event `restart-stopped-processes` records what was ended.
 
-Run in a terminal pane, or under the orchestrator's `claude`, it goes on detached, because the park closes that pane:
+Run in a terminal pane, or under a session's `claude`, it goes on detached, because the park closes that pane:
 the command returns at once and the report is appended to `<home>/restart.log` (as JSON of the report). A park that is
 not safe stops the restart before anything is ended: the machine stays parked and `headwork resume` undoes it. After the
 first process is ended every step runs whatever the one before came to: a daemon that would not end, a failed `schtasks`
@@ -258,7 +243,7 @@ epic is done its branch can be deleted on origin. A park keeps the branches and 
 
 Milestone 7 installed headwork for real, with `hooks.enforce = false` (shadow mode). `headwork doctor` checks all of it
 (binary, PATH, config, store, wmux, gh, claude, plugin entry, hooks file, enforce switch, disk, deprecated config keys,
-orchestrator session, claude processes) and exits 1 on a problem; `headwork shadow-report` lists the would-deny events by rule id.
+claude processes) and exits 1 on a problem; `headwork shadow-report` lists the would-deny events by rule id.
 
 What changed in the live setup:
 
@@ -278,12 +263,10 @@ A release is made by hand (`gh workflow run release.yml --ref master`, then `gh 
 things start it, each as a detached process logged `update-triggered`: the close of any task of `project`
 (`finish` starts `headwork update --wait 30`, which waits for that merge's release), the tick when its poll is due
 (every `poll_min` minutes, when the tick is scheduled; the decision is `poll_due` in `core/src/update.rs`),
-and by hand: `headwork update`, or the orchestrator's MCP tool `update`. `--to <tag>` installs a given release, newer
-or older (a rollback), and is the orchestrator's and the user's only. Workers no longer build or install after a merge.
+and by hand: `headwork update`. `--to <tag>` installs a given release, newer
+or older (a rollback), and is the user's only. Workers no longer build or install after a merge.
 A failure worth telling (deterministic at once, transient from its third attempt) raises the standing finding
-`update-failed` until a later release installs, sends a host notification and leaves a line for the orchestrator's next
-prompt (`update.json` `notices`, taken by the `UserPromptSubmit` hook), which pushes it to the user; an install that
-changed plugin files or migrated the store leaves a line too. Each is told once.
+`update-failed` until a later release installs, and sends a host notification; the notifier and the dashboard carry it (no `update.json` notice is written any more). Each is told once.
 
 The release's first job, `full-gate`, lists the `gate.yml` runs of the commit being released (`gh run list --workflow gate.yml
 --commit <sha>`) and fails the release unless one with event `push` or `schedule` (any but `pull_request`; both run `check.sh --tier full`, on Windows and
@@ -325,44 +308,13 @@ the undo path back to them. Spawning, closing and listing go through `headwork s
 `enabledPlugins."headwork@headwork"` from `~/.claude/settings.json` (then `sync-config`). New sessions load no plugin.
 The binary, `~/.headwork` and the PATH copy can stay; remove them with `rm -r ~/.headwork ~/.local/bin/headwork.exe`.
 
-**The orchestrator as a store session:** `headwork orchestrator` starts `claude --agent <agent> --remote-control
-orchestrator -n orchestrator` here, records it as the store's orchestrator session and gives it its identity. `--name`
-changes the name; the agent is `orchestrator` (user or launch-folder `.claude/agents`), `root` only when just `~/.claude/agents/root.md` exists, and
-`--agent` overrides both.
-
-**Root and children became orchestrator and workers (2026-11-14).** The coordinating session was called the root and the
-sessions it spawns children; `docs/decisions.md` (2026-11-14, orchestrator and workers) lists every renamed name. What
-still takes the old names:
-
-| Old | New | The old one |
-|---|---|---|
-| session name `root` | `orchestrator` | an address: a worker's `SendMessage` to `root` or `orchestrator` goes to the live orchestrator's name (`PreToolUse` hook) |
-| `HEADWORK_ROLE=root`, `child` | `orchestrator`, `worker` | no longer read: the role comes from the store's row of `HEADWORK_SESSION` (`docs/decisions/2026-12-04-role-from-the-store.md`) |
-| roles, actors, rule ids (`root-git`, `child-edit-outside`, ...) in the store | `orchestrator-git`, `worker-edit-outside`, ... | migration 0009 rewrites them; the old spellings still parse |
-| `hooks.root_writable` | `orchestrator_writable` | a retired key, still read; `headwork doctor` warns (check `config-keys`) |
-| rules files `root.md`, `child.md` in the rules folder | `orchestrator.md`, `worker.md` | read when the new file is missing |
-| rule scopes `root`, `child` (`rule_add`) | `orchestrator`, `worker` | accepted and stored as the new word |
-
-The rules a worker gets name the orchestrator's live address: the store's live orchestrator session (`rc_name`), else
-the `-n` name of an unmanaged `claude -n orchestrator` or `-n root` that wmux runs, else `orchestrator`. The address is
-part of the rules hash, so when it changes every running worker is told the new one at its next prompt.
-
-Moving the running root (a store session named `root`, launched by a hot-reload build) to the new name:
-
-1. Install this build (`target/release/headwork.exe install`). Migration 0009 runs at the first store open. Nothing
-   changes for the running sessions: the root stays `root`, the rules keep naming `root`, and `headwork doctor` shows
-   check `orchestrator` as ok.
-2. When the root is idle, end it and start it again under the new name from `S:/Code`: `headwork orchestrator`. Until the config task adds `~/.claude/agents/orchestrator.md`
-   it runs the `root` agent, and with that file the `orchestrator` agent, with no change here. Its earlier
-   conversation does not come along; give it a recap first or let it read `HANDOFF.md`.
-3. From then on the rules name `orchestrator`; every running worker gets them at its next prompt. A worker started
-   with this build (plugin `hooks.json` with `SendMessage` in the `PreToolUse` matcher) that still writes to `root`
-   is sent on to `orchestrator` by its hook. A worker started before this build has no such hook: a `SendMessage` to
-   `root` it sends before its next prompt fails, and it reaches `orchestrator` after that prompt. Restart the root when
-   few workers run, or tell those workers the new name.
+**The orchestrator is gone (2026-12-08).** It started with `headwork orchestrator` and was a store session; the command, the
+role and the agent file are removed (`docs/decisions/2026-12-08-remove-orchestrator.md`). In older stores the words
+`orchestrator` and `root` still parse (as the user for actors, `worker` for roles). The rename from root and children (2026-11-14) is in
+`docs/decisions.md`.
 
 **The shadow week** runs from 2026-11-14 to 2026-11-21. Managed sessions (workers spawned through the wrappers, and
-the orchestrator once it starts with `headwork orchestrator`) log every would-deny in the store. On 2026-11-21 read
+the old orchestrator session) log every would-deny in the store. On 2026-11-21 read
 `headwork shadow-report`; step 2 (`[hooks] enforce = true`, tick scheduled) waits for the user to review it. Do not
 turn enforcement on before that.
 
@@ -378,7 +330,7 @@ since it is policy, not a deny, `docs/review-flows.md` section 16);
 ## The MCP probe
 
 A worker, lead, part or reviewer session whose plugin cannot start `headwork mcp` runs without the headwork tools and idles
-(reviews 103 and 104). The `SessionStart` hook of a task's session (never the orchestrator's) therefore starts the command
+(reviews 103 and 104). The `SessionStart` hook of a task's session therefore starts the command
 the plugin's `.mcp.json` runs, `$HEADWORK_EXE` else `headwork`, with `mcp`, on the hook's own environment, sends
 `initialize`, `notifications/initialized` and `tools/list`, waits for the answer and ends the child
 (`ops/mcp_probe.rs`): its stdin is closed first so the relay closes its inner server, it gets about a second to exit, then it
@@ -391,7 +343,7 @@ event) and never fails the hook.
 
 - The result is an `mcp-probe` event on the task and session, `{ "ok": bool, "tools": n, "error": "..." }`, and one section
   of the injected context: "headwork MCP server: reachable (N tools)." or, when not, the error, a warning that the headwork
-  tools will be missing, the order to `SendMessage` the lead (for a part) and `orchestrator` one line, "<task>: the headwork
+  tools will be missing, the order to `SendMessage` the lead (for a part) one line, "<task>: the headwork
   MCP server is unreachable at start (<error>)", and then end its turn.
 - The switch is `mcp_probe` (default true); `mcp_probe_command` names the program instead of `$HEADWORK_EXE`.
   The test harnesses of the hook and epic tests set `mcp_probe = false` so no test starts a real `headwork`.
@@ -410,7 +362,7 @@ event) and never fails the hook.
 
 `RETIRED_KEYS` in `crates/core/src/config.rs` lists every config key that is no longer read (`project.*.heavy_slots`,
 `project.*.heavy_gate`, the session caps `machine.max_workers`, `machine.max_children`, `machine.idle_overflow`,
-`project.*.max_workers`, `project.*.max_children` and `leads.max_parts`, `machine.notify_ntfy`, `backlog.file`, `backlog.leave_pointer`, `hooks.orchestrator_repos`, `reviews.unsettled_timeout_min`
+`project.*.max_workers`, `project.*.max_children` and `leads.max_parts`, `machine.notify_ntfy`, `backlog.file`, `backlog.leave_pointer`, `hooks.orchestrator_repos`, `hooks.orchestrator_writable`, `[orchestrator]`, `reviews.unsettled_timeout_min`
 and `reviews.unsettled_fallback`) or has a new spelling (`hooks.root_writable`, the `[todo]` section), each with the date it
 was retired. `Config::parse` strips them from the merged table before
 checking it, so a config that still holds one keeps loading; a
@@ -474,7 +426,7 @@ command and subcommand, so a new one has to be placed. Allowed, because they sta
 
 Refused, with an error naming the command and saying it acts outside the store: `spawn`, `queue`, `close`, `answer`,
 `import`, `tick --install` and `tick --uninstall` (each by its own name), `park`, `restart`, `resume`, `retitle`, `finish`, `self-exit`, `exited`, `launch`,
-`orchestrator`, `hook`, `mcp` without `--serve` (the relay), `mcp-missing`, `install`, `update`, `migrate`, `gate`, `wait`, `release-notes`, `doctor`,
+`hook`, `mcp` without `--serve` (the relay), `mcp-missing`, `install`, `update`, `migrate`, `gate`, `wait`, `release-notes`, `doctor`,
 `clean`, `reap`, `leftovers`, `job forget`, `config check` (it loads the project overlays), `restore <copy>`, `usage --backfill`, `backlog start`, `unblock`, `analyze`, `retry` and
 `integrate` (they spawn, or ask git in a project's checkout), `backlog import --file` and `export --file`, and `dash` on
 the default port, with `--open` or with `--takeover`.
@@ -482,13 +434,13 @@ the default port, with `--open` or with `--takeover`.
 **What the sandbox fakes.** `host_for` returns the fake terminal host and `git_host` the fake git host
 (`headwork_adapters::git::FakeGit`, no pull requests), so no pane is touched and nothing asks GitHub. The actor is the
 user: `Identity::resolve` and `Identity::at` skip `HEADWORK_SESSION`, since the store's sessions are made up, so a session
-row naming itself orchestrator grants nothing. As a second line, starting queued tasks, spawning and closing refuse over a
+row naming itself anything grants nothing. As a second line, starting queued tasks, spawning and closing refuse over a
 sandbox (`ops/sandbox.rs` `refuse_outside`), for any path to them the allowlist missed.
 
 **The MCP server over a sandbox** (`docs/decisions/2026-12-06-sandbox-mcp.md`). `headwork mcp --serve` runs there so the
 tools can be tried live. It is the one exception to "the actor is the user": the server takes the caller's role from
-`HEADWORK_SESSION`, looked up in the sandbox store (`Identity::resolve_serving`), so a seeded worker (`demo-login`),
-orchestrator (`demo-orchestrator`) or analyzer session can try `report`, `done`, `plan_*` and `analysis_*`. `HEADWORK_ROLE`
+`HEADWORK_SESSION`, looked up in the sandbox store (`Identity::resolve_serving`), so a seeded worker (`demo-login`)
+or analyzer session can try `report`, `done`, `plan_*` and `analysis_*`. `HEADWORK_ROLE`
 is never read, and no session, or one the store does not know, sees no tools. Every other command keeps the user as the
 actor. The tools sort into three classes (`SANDBOX_REFUSED_TOOLS`, `SANDBOX_HOST_TOOLS` and the store tools), kept apart by
 a test that walks the tool table, so a new tool has to be placed:

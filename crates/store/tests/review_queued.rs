@@ -54,9 +54,7 @@ fn create(
         shape,
         holds: headwork_core::backlog::TaskHolds::default(),
     };
-    store
-        .create_task(config, &request, Actor::Orchestrator)
-        .unwrap()
+    store.create_task(config, &request, Actor::User).unwrap()
 }
 
 fn fixture() -> Fixture {

@@ -113,8 +113,7 @@ host = \"wmux\"
             command.env("HEADWORK_ROLE", role);
             let id = format!("session-{role}");
             let known = match role {
-                "worker" => Some(Role::Worker),
-                "orchestrator" => Some(Role::Orchestrator),
+                "worker" | "orchestrator" => Some(Role::Worker),
                 _ => None,
             };
             if let Some(known) = known {
@@ -813,16 +812,6 @@ fn the_status_commands_move_an_item_through_the_guard() {
     );
     let unblocked = m.ok(&["backlog", "unblock", &id]);
     assert!(!unblocked.contains("blocked"), "{unblocked}");
-    let as_orchestrator = m.run_as(
-        m.dir.path(),
-        Some("orchestrator"),
-        &["backlog", "cancel", &id],
-    );
-    assert!(
-        String::from_utf8_lossy(&as_orchestrator.stderr).contains("only with a reason"),
-        "{}",
-        String::from_utf8_lossy(&as_orchestrator.stderr)
-    );
     let as_worker = m.run_as(
         m.dir.path(),
         Some("worker"),
@@ -1021,11 +1010,7 @@ fn the_cli_analyze_reports_each_item_in_text_and_json_and_later_parks_an_item_in
     let analyzer = spawned[0].spawned.as_ref().unwrap().task.clone();
     let task = w.store.find_task(&analyzer).unwrap().unwrap();
     w.store
-        .transition(
-            task.id,
-            &headwork_core::Trigger::ForceClose,
-            Actor::Orchestrator,
-        )
+        .transition(task.id, &headwork_core::Trigger::ForceClose, Actor::User)
         .unwrap();
     w.store
         .transition(
@@ -1256,8 +1241,8 @@ fn ticket_store(m: &Machine) -> (Store, i64) {
     let id = store
         .add_backlog_item_shaped(
             &draft,
-            Actor::Orchestrator,
-            BacklogActor::Orchestrator,
+            Actor::User,
+            BacklogActor::User,
             None,
             &ItemShape::default(),
         )
@@ -1287,7 +1272,7 @@ fn ticket_store(m: &Machine) -> (Store, i64) {
                     shape: headwork_core::TaskShape::Plain,
                     holds: headwork_core::backlog::TaskHolds::default(),
                 },
-                Actor::Orchestrator,
+                Actor::User,
             )
             .unwrap()
     };
@@ -1297,22 +1282,14 @@ fn ticket_store(m: &Machine) -> (Store, i64) {
     let reviewer = make("review-part");
     let start = |via, link| BacklogMove {
         link,
-        ..BacklogMove::new(
-            Target::InProgress,
-            BacklogActor::Orchestrator,
-            Actor::Orchestrator,
-            true,
-        )
-        .with_via(via)
+        ..BacklogMove::new(Target::InProgress, BacklogActor::User, Actor::User, true).with_via(via)
     };
-    store
-        .set_task_epic(analyzer.id, id, Actor::Orchestrator)
-        .unwrap();
+    store.set_task_epic(analyzer.id, id, Actor::User).unwrap();
     store
         .move_backlog_item(id, &start(MoveVia::Analyze, Some(analyzer.id)))
         .unwrap();
     store
-        .transition(analyzer.id, &Trigger::ForceClose, Actor::Orchestrator)
+        .transition(analyzer.id, &Trigger::ForceClose, Actor::User)
         .unwrap();
     store
         .transition(
@@ -1335,7 +1312,7 @@ fn ticket_store(m: &Machine) -> (Store, i64) {
         .move_backlog_item(id, &start(MoveVia::Spawn, Some(worker.id)))
         .unwrap();
     store
-        .count_respawn(id, Some(worker.id), respawned.id, Actor::Orchestrator)
+        .count_respawn(id, Some(worker.id), respawned.id, Actor::User)
         .unwrap();
     store
         .record_pr(

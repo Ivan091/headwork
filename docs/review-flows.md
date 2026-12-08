@@ -73,7 +73,7 @@ start sessions (a spawn takes about 20 seconds); the lead's tool call does. The 
 lead's stop while a requested review has not started.
 
 A review starts only from a `requested` row: `review_start` is refused without one (`review-unrequested`). The row comes
-from the user's word or from a plan: since 2026-11-23 the orchestrator or a lead may plan a level per task at spawn
+from the user's word or from a plan: since 2026-11-23 the user or a lead may plan a level per task at spawn
 (`review`, with `decided_by` and a reason), and headwork requests it at the lead's first pull request report or at its
 `done` (`review-planned`), exactly as the user's command would, and starts it at once (`StartMode::Auto`): the committed
 `HEAD` is pinned even while the lead's tree is dirty (it may still be fixing CI), the report's `note` says the part
@@ -84,8 +84,8 @@ lead's own `review_start` keeps the `review-dirty` refusal. The user's words win
 review report or `done`, `review N` in its tab requests one, and it calls `review_start` and `review_resolve` itself. Its
 reviewer runs as another part of the same lead (`TaskShape::review_host`), since parts start no parts. Either moment
 may come first, and the tick may already have moved the task to `in_review` from the pull request it found: the plan is
-cleared as the review is requested, so the later moment finds none and nothing starts twice. A reviewer part's tab and
-the orchestrator's do not take the command; a later `review N` while one runs is refused with the running one's state
+cleared as the review is requested, so the later moment finds none and nothing starts twice. A reviewer part's tab
+does not take the command; a later `review N` while one runs is refused with the running one's state
 (`review-running`).
 
 ## 4. Levels
@@ -438,7 +438,7 @@ new one takes them again with `review_next`; finished nodes and findings stay.
 The second time, or when the replacement cannot start, the review moves to `failed` (trigger `fail`, event
 `review-fail`, `finished_at` set); a dead part that still holds a session (an interrupted one) is then dropped and closed, so a resume
 never relaunches it on a finished review. One message goes to the implementing lead (typed into its live pane, else left in the
-event log) and to the orchestrator (a tick notice): "headwork: review N of LEAD failed: its reviewer part PART failed at
+event log) and to the user (the standing `review-failed` finding, through the notifier): "headwork: review N of LEAD failed: its reviewer part PART failed at
 launch after headwork had already replaced it once. The review is over; your `done` no longer waits on it. Ask the user whether to request a new review
 (`review <level>` in your tab) or go on without one." A standing finding `review-failed:<review id>` tells the user,
 while the lead is still open and has no newer review; it clears when either changes.
@@ -567,7 +567,7 @@ The choice of an enum over a free word, and of a new `asks.header` column (migra
 ## 19. Reopen (2026-12-02, #292)
 
 `headwork review reopen <finding>... [--note N] [--json]` reverses a finding the review decided without the user, in one step,
-for the user or the orchestrator (a lead or reviewer is refused). The moves reuse existing resolutions (no CHECK change):
+for the user (a lead or reviewer is refused). The moves reuse existing resolutions (no CHECK change):
 
 | From | To | Meaning |
 |---|---|---|

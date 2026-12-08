@@ -62,8 +62,8 @@ fn item(w: &mut World) -> i64 {
     w.store
         .add_backlog_item_shaped(
             &draft,
-            Actor::Orchestrator,
-            BacklogActor::Orchestrator,
+            Actor::User,
+            BacklogActor::User,
             None,
             &ItemShape::default(),
         )

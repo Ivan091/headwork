@@ -23,7 +23,7 @@
 - Picks that belong together: add one epic first (`backlog_add` with `epic`, once, no pick used), then each item with
   `parent` set to it; no other epic.
 - Write `Added: #id, ...` and `Declined: ...` into the report (or `No backlog candidates: <why>` and no ask), commit it,
-  send `{orchestrator}` one line "finished: report <path>, N items added", then call `done`. An exploration closes
+  `report` one line "finished: report <path>, N items added", then call `done`. An exploration closes
   silently, with no `Close` ask.
 - Parts you start are explorations too and report their findings to you; only you ask and add.
 
@@ -43,8 +43,8 @@
 - No `Backlog` ask: the user already approved the epic. Call `plan_finish` only when the epic needs no more work
   (every child done, or nothing to do at all; your own re-plan child does not count); otherwise, once your task ends,
   the epic runner starts each ready child as its dependencies finish (docs/backlog.md, section 13). While any explorer
-  of the epic is live, nothing of it starts. Never ask the orchestrator to spawn the children.
-- Send the plan file with `SendUserFile`, send `{orchestrator}` one line "finished: plan <path>, N children", then call
+  of the epic is live, nothing of it starts. Never ask anyone to spawn the children.
+- Send the plan file with `SendUserFile`, `report` one line "finished: plan <path>, N children", then call
   `done` (outcome `done`). An exploration closes silently, with no `Close` ask.
 
 ## You analyze an idea
@@ -66,7 +66,7 @@
   task, or an epic's runner once you close; refused with `reject`), Park puts it back in the backlog, Drop cancels it
   (refused before the pick, `grill-unasked`).
 - Commit and push the plan file only when it lies under a notes root; a plan file in headwork's home (`<home>/ideas/`) is stored
-  on the ticket and never committed. Send the finished file again with `SendUserFile`, send `{orchestrator}` one line
+  on the ticket and never committed. Send the finished file again with `SendUserFile`, `report` one line
   "finished: analysis <path>, <verdict>, <pick>", then call `done` (refused before `analysis_finish`, rule
   `analysis-unfinished`). No `Backlog` ask, no `Close` ask.
 

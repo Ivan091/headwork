@@ -212,7 +212,7 @@ pub fn add(
     if !request.shape.after.is_empty() || (makes_epic && request.shape.parent.is_some()) {
         bail!(
             "an exploration adds plain items and one epic for its picks: a dependency and an epic's parent are \
-             the orchestrator's"
+             the user's"
         );
     }
     if request.shape.parent.is_some() && request.shape.parent != epic {

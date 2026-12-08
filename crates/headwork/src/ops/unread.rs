@@ -20,7 +20,7 @@ pub enum ReadTarget {
 fn refuse_worker(actor: Actor) -> Result<()> {
     if backlog_actor(actor) == BacklogActor::Worker {
         return Err(Refusal::guard(
-            "a worker does not mark results read or unread: the user checks them, the orchestrator may on their behalf",
+            "a worker does not mark results read or unread: the user checks them",
         )
         .into());
     }

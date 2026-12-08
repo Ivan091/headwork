@@ -47,7 +47,6 @@ const fn explicit_home(command: &Command) -> Option<&PathBuf> {
         | Command::Finish { home, .. }
         | Command::SelfExit { home, .. }
         | Command::Exited { home, .. }
-        | Command::Orchestrator { home, .. }
         | Command::Launch { home, .. } => home.as_ref(),
         Command::Board { .. }
         | Command::Status { .. }
@@ -190,7 +189,6 @@ pub(crate) const fn outside(command: &Command) -> Option<&'static str> {
         Command::Clean { .. } => Some("clean"),
         Command::Reap { .. } => Some("reap"),
         Command::Leftovers { .. } => Some("leftovers"),
-        Command::Orchestrator { .. } => Some("orchestrator"),
         Command::Launch { .. } => Some("launch"),
     }
 }
@@ -342,7 +340,6 @@ mod tests {
             ("clean --dry-run", Some("clean")),
             ("reap --dry-run", Some("reap")),
             ("leftovers", Some("leftovers")),
-            ("orchestrator", Some("orchestrator")),
             ("launch --task 1", Some("launch")),
         ];
         for (args, expected) in table {

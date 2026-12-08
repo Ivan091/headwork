@@ -17,11 +17,10 @@ use headwork::ops::identity::Identity;
 use headwork::ops::mcp::Server;
 use headwork::ops::rules::{
     ASK_BEFORE_CLOSE_HEADING, CLOSE_WHEN_CLEAN_HEADING, CLOSING_HEADING, CONTEXT_LIMIT,
-    EXPLORER_PART_HEADING, EXPLORER_RULES, MERGE_WHEN_CLEAN_HEADING, ORCHESTRATOR_RULES,
-    PLAIN_LEAD_HEADING, RuleFiles, WORKER_RULES, platform_words,
+    EXPLORER_PART_HEADING, EXPLORER_RULES, MERGE_WHEN_CLEAN_HEADING, PLAIN_LEAD_HEADING, RuleFiles,
+    WORKER_RULES, platform_words,
 };
 use headwork::ops::spawn::{SpawnRequest, spawn_shaped};
-use headwork::ops::update::{Notice, UpdateState};
 use headwork::ops::waiting::FakeSlots;
 use headwork_adapters::git::{FakeGit, PrInfo, PrState};
 use headwork_adapters::host::fake::FakeHost;
@@ -402,7 +401,7 @@ fn the_built_in_rules_send_reports_with_send_user_file() {
 
 #[test]
 fn the_built_in_rules_name_the_programs_of_their_platform() {
-    for rules in [ORCHESTRATOR_RULES, WORKER_RULES] {
+    for rules in [WORKER_RULES] {
         let windows = platform_words(rules, Platform::Windows);
         assert!(windows.contains("`tail.exe` or `bash.exe`"), "{windows}");
         assert!(windows.contains("`taskkill`"), "{windows}");
@@ -424,18 +423,6 @@ fn the_built_in_rules_name_the_programs_of_their_platform() {
             }
         }
     }
-    let windows = platform_words(ORCHESTRATOR_RULES, Platform::Windows);
-    assert!(
-        windows.contains("creates the Windows scheduled task \"headwork tick\""),
-        "{windows}"
-    );
-    let mac = platform_words(ORCHESTRATOR_RULES, Platform::MacOs);
-    assert!(
-        mac.contains("loads the launchd agent `com.headwork.tick`"),
-        "{mac}"
-    );
-    let unix = platform_words(ORCHESTRATOR_RULES, Platform::Unix);
-    assert!(unix.contains("has no scheduler for it yet"), "{unix}");
 }
 
 fn record_context(w: &mut World, id: &str, at: &str, cache_read: u64) {
@@ -1604,7 +1591,7 @@ fn a_session_end_during_close_leaves_the_task_closing() {
     let mut w = world("", true);
     w.start();
     w.store
-        .transition(w.task.id, &Trigger::ForceClose, Actor::Orchestrator)
+        .transition(w.task.id, &Trigger::ForceClose, Actor::User)
         .unwrap();
     w.hook(HookEvent::SessionEnd, &json!({ "reason": "other" }));
     assert_eq!(w.state(), TaskState::Closing, "close owns the task");
@@ -1616,46 +1603,12 @@ fn a_session_end_during_close_leaves_the_task_closing() {
 }
 
 #[test]
-fn the_mcp_board_never_shows_a_task_whose_session_ended_as_working() {
-    let mut w = world("", true);
-    w.start();
-    let session = w.session.clone();
-    w.store
-        .set_session_state(&session, SessionState::Ended, Actor::Hook)
-        .unwrap();
-    let (is_error, text) = w.tool(orchestrator_identity(), "board", &json!({}));
-    assert!(!is_error, "{text}");
-    let board: Value = serde_json::from_str(&text).unwrap();
-    assert_eq!(board["tasks"][0]["state"], "interrupted", "{text}");
-    assert_eq!(w.state(), TaskState::Interrupted, "recorded");
-}
-
-#[test]
 fn unknown_sessions_are_left_alone() {
     let mut w = world("enforce = true", false);
     w.session = "not-managed".to_owned();
     let reply = w.pre("Bash", &json!({ "command": "git push origin master" }));
     assert_eq!(reply, HookReply::default(), "allowed");
     assert!(w.denies().is_empty(), "nothing logged");
-}
-
-#[test]
-fn root_rules_name_the_binary_and_fit_the_hook_limit() {
-    let w = world("", false);
-    let files = RuleFiles::load(&w.home, &w.config, &[], "orchestrator").unwrap();
-    let text = files.render(Role::Orchestrator, &w.config, Path::new(EXE), None);
-    assert!(text.contains(&format!("\"{EXE}\" spawn")), "{text}");
-    assert!(text.len() < 10_000, "{}", text.len());
-}
-
-#[test]
-fn orchestrator_rules_keep_a_margin_under_the_hook_limit_with_long_paths() {
-    let w = world("", false);
-    let files = RuleFiles::load(&w.home, &w.config, &[], "orchestrator").unwrap();
-    let long_exe = format!("S:/{}/headwork.exe", "d".repeat(80));
-    let text = files.render(Role::Orchestrator, &w.config, Path::new(&long_exe), None);
-    assert!(text.contains(&format!("\"{long_exe}\" spawn")), "{text}");
-    assert!(text.len() < 9_400, "{}", text.len());
 }
 
 const SIZE_MARGIN_PERCENT: usize = 5;
@@ -1665,27 +1618,6 @@ const EXPLORE_HOOKS: &str = "brief_writable = [\"C:/\", \"/\", \"\\\\\"]";
 #[test]
 fn every_role_text_stays_five_percent_under_the_hook_limit() {
     let mut sizes: Vec<(String, usize)> = Vec::new();
-    let orchestrator = world("", false);
-    let files = RuleFiles::load(
-        &orchestrator.home,
-        &orchestrator.config,
-        &[],
-        "orchestrator",
-    )
-    .unwrap();
-    let long_exe = format!("S:/{}/headwork.exe", "d".repeat(80));
-    for (label, exe) in [
-        ("orchestrator", EXE),
-        ("orchestrator with long paths", long_exe.as_str()),
-    ] {
-        let text = files.render(
-            Role::Orchestrator,
-            &orchestrator.config,
-            Path::new(exe),
-            None,
-        );
-        sizes.push((label.to_owned(), text.len()));
-    }
     for (label, hooks, kind, part) in [
         ("worker", "", "task", false),
         ("lead", LEADS, "task", false),
@@ -1694,7 +1626,7 @@ fn every_role_text_stays_five_percent_under_the_hook_limit() {
         ("part of a lead", LEADS, "task", true),
     ] {
         let mut w = world_of(hooks, "", false, kind);
-        let files = RuleFiles::load(&w.home, &w.config, &[], "orchestrator").unwrap();
+        let files = RuleFiles::load(&w.home, &w.config, &[]).unwrap();
         let task = if part {
             part_session(&mut w, "part-sizes")
         } else {
@@ -1736,10 +1668,25 @@ fn worker_identity(w: &World) -> Identity {
 }
 
 fn orchestrator_identity() -> Identity {
-    Identity::recorded("root-session", Role::Orchestrator)
+    Identity::recorded("root-session", Role::Worker)
 }
 
 impl World {
+    fn user_drop(&mut self, name: &str, words: &str) -> (bool, String) {
+        let env = Env {
+            home: &self.home,
+            config: &self.config,
+            host: &self.host,
+            exe: Path::new(EXE),
+            actor: Actor::User,
+        };
+        let id = self.store.find_task(name).unwrap().unwrap().id;
+        match headwork::ops::close::drop_and_close(&mut self.store, &env, id, words) {
+            Ok(_) => (false, String::new()),
+            Err(error) => (true, error.to_string()),
+        }
+    }
+
     fn server(&mut self, identity: Identity) -> Server<'_> {
         let env = Env {
             home: &self.home,
@@ -1866,62 +1813,10 @@ fn mcp_tools_follow_the_role() {
         ],
         "child"
     );
-    let root = w.tool_names(orchestrator_identity());
-    assert_eq!(
-        root,
-        [
-            "board",
-            "status",
-            "usage",
-            "inbox",
-            "item_show",
-            "item_output_add",
-            "item_output_show",
-            "item_output_list",
-            "spawn",
-            "drop",
-            "close",
-            "answer",
-            "queue",
-            "clean",
-            "reap",
-            "update",
-            "migrate_list",
-            "migrate_mark",
-            "backlog_list",
-            "backlog_add",
-            "backlog_depend",
-            "backlog_relate",
-            "backlog_undepend",
-            "backlog_done",
-            "backlog_start",
-            "backlog_analyze",
-            "backlog_later",
-            "backlog_integrate",
-            "backlog_cancel",
-            "backlog_block",
-            "backlog_unblock",
-            "backlog_reopen",
-            "backlog_retry",
-            "backlog_edit",
-            "item_read",
-            "item_unread",
-            "rules",
-            "rule_add",
-            "rule_retire",
-            "recap",
-            "job_status",
-            "job_forget",
-            "park",
-            "resume"
-        ],
-        "root"
-    );
     assert!(w.tool_names(Identity::user()).is_empty(), "unmanaged");
 }
 
 const WORKER_TOOLS_BUDGET: usize = 7_700;
-const ORCHESTRATOR_TOOLS_BUDGET: usize = 23_700;
 
 fn listed_bytes(w: &mut World, identity: Identity) -> usize {
     let message = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" });
@@ -1937,11 +1832,6 @@ fn mcp_tool_list_stays_within_its_byte_budget() {
     assert!(
         worker <= WORKER_TOOLS_BUDGET,
         "worker tools/list is {worker} bytes, budget {WORKER_TOOLS_BUDGET}"
-    );
-    let orchestrator = listed_bytes(&mut w, orchestrator_identity());
-    assert!(
-        orchestrator <= ORCHESTRATOR_TOOLS_BUDGET,
-        "orchestrator tools/list is {orchestrator} bytes, budget {ORCHESTRATOR_TOOLS_BUDGET}"
     );
 }
 
@@ -1978,19 +1868,11 @@ fn mcp_report_schema_is_golden() {
 }
 
 #[test]
-fn mcp_calls_check_the_role_again() {
+fn mcp_calls_refuse_unknown_tools_and_unmanaged_callers() {
     let mut w = world("", false);
     let child = worker_identity(&w);
     let (is_error, text) = w.tool(child.clone(), "spawn", &json!({}));
-    assert!(
-        is_error && text.contains("tool of the orchestrator role"),
-        "{text}"
-    );
-    let (is_error, text) = w.tool(orchestrator_identity(), "report", &json!({}));
-    assert!(
-        is_error && text.contains("tool of the worker role"),
-        "{text}"
-    );
+    assert!(is_error && text.contains("unknown tool"), "{text}");
     let (is_error, text) = w.tool(Identity::user(), "board", &json!({}));
     assert!(is_error && text.contains("not managed"), "{text}");
     let forged = Identity::recorded("no-such-session", Role::Worker);
@@ -2002,17 +1884,6 @@ fn mcp_calls_check_the_role_again() {
     assert!(is_error && text.contains("no task"), "{text}");
     let (is_error, _) = w.tool(child, "nope", &json!({}));
     assert!(is_error, "unknown tool");
-}
-
-#[test]
-fn mcp_board_and_inbox_answer_both_roles() {
-    let mut w = world("", false);
-    w.start();
-    let (is_error, text) = w.tool(orchestrator_identity(), "board", &json!({}));
-    assert!(!is_error && text.contains("demo-sand"), "{text}");
-    let identity = worker_identity(&w);
-    let (is_error, text) = w.tool(identity, "inbox", &json!({}));
-    assert!(!is_error && text.trim() == "[]", "{text}");
 }
 
 #[test]
@@ -2089,51 +1960,6 @@ fn a_review_report_naming_a_foreign_repository_is_refused_by_the_lifecycle() {
     );
     assert!(!is_error && text.contains("note"), "{text}");
     assert_eq!(w.state(), TaskState::Working, "state");
-}
-
-#[test]
-fn rule_add_reaches_running_sessions_and_rule_retire_takes_it_back() {
-    let mut w = world("", false);
-    w.start();
-    let prompt = json!({ "prompt": "hello" });
-    assert_eq!(
-        w.hook(HookEvent::UserPromptSubmit, &prompt).stdout,
-        None,
-        "unchanged"
-    );
-    let (is_error, text) = w.tool(
-        orchestrator_identity(),
-        "rule_add",
-        &json!({ "scope": "child", "text": "Always say KUMQUAT." }),
-    );
-    assert!(!is_error && text.contains("\"rules_version\": 2"), "{text}");
-    let pushed = context(&w.hook(HookEvent::UserPromptSubmit, &prompt));
-    assert!(
-        pushed.contains("KUMQUAT") && pushed.contains("version 2"),
-        "{pushed}"
-    );
-    assert_eq!(
-        w.hook(HookEvent::UserPromptSubmit, &prompt).stdout,
-        None,
-        "pushed once"
-    );
-    let (_, listed) = w.tool(orchestrator_identity(), "rules", &json!({}));
-    assert!(listed.contains("KUMQUAT"), "{listed}");
-    let (is_error, text) = w.tool(orchestrator_identity(), "rule_retire", &json!({ "id": 1 }));
-    assert!(!is_error && text.contains("\"rules_version\": 3"), "{text}");
-    let pushed = context(&w.hook(HookEvent::UserPromptSubmit, &prompt));
-    assert!(
-        !pushed.contains("KUMQUAT") && pushed.contains("version 3"),
-        "{pushed}"
-    );
-    let (is_error, _) = w.tool(orchestrator_identity(), "rule_retire", &json!({ "id": 1 }));
-    assert!(is_error, "already retired");
-    let (is_error, text) = w.tool(
-        orchestrator_identity(),
-        "rule_add",
-        &json!({ "scope": "nowhere", "text": "x" }),
-    );
-    assert!(is_error && text.contains("unknown scope"), "{text}");
 }
 
 #[test]
@@ -2433,7 +2259,7 @@ fn done_after_a_later_pull_request_closed_unmerged_does_not_read_as_merged() {
 }
 
 #[test]
-fn only_the_user_and_the_orchestrator_force_close() {
+fn only_the_user_force_closes() {
     let mut w = world("", false);
     w.start();
     let env = Env {
@@ -2449,15 +2275,17 @@ fn only_the_user_and_the_orchestrator_force_close() {
         "a worker never force-closes"
     );
     assert_eq!(w.state(), TaskState::Working, "untouched");
-    let (is_error, text) = w.tool(
-        orchestrator_identity(),
-        "close",
-        &json!({ "name": "demo-sand" }),
-    );
-    assert!(!is_error, "{text}");
+    let user = Env {
+        home: &w.home,
+        config: &w.config,
+        host: &w.host,
+        exe: Path::new(EXE),
+        actor: Actor::User,
+    };
+    headwork::ops::close::close(&mut w.store, &user, w.task.id, None).unwrap();
     assert!(
         w.transitions()
-            .contains(&("force-close".to_owned(), Actor::Orchestrator)),
+            .contains(&("force-close".to_owned(), Actor::User)),
         "the orchestrator's force-close is recorded as its own: {:?}",
         w.transitions()
     );
@@ -2467,11 +2295,7 @@ fn only_the_user_and_the_orchestrator_force_close() {
 fn drop_records_the_users_words_and_closes() {
     let mut w = world("", false);
     w.start();
-    let (is_error, text) = w.tool(
-        orchestrator_identity(),
-        "drop",
-        &json!({ "name": "demo-sand", "user_words": "not needed any more" }),
-    );
+    let (is_error, text) = w.user_drop("demo-sand", "not needed any more");
     assert!(!is_error, "{text}");
     let state = w.state();
     assert!(
@@ -2482,37 +2306,6 @@ fn drop_records_the_users_words_and_closes() {
         event.kind == "drop-reason" && event.data["user_words"] == "not needed any more"
     });
     assert!(words, "the user's words are logged");
-}
-
-#[test]
-fn the_root_writes_a_recap_of_its_own_session_and_a_park_keeps_it() {
-    let mut w = world("", false);
-    let (is_error, text) = w.tool(
-        orchestrator_identity(),
-        "recap",
-        &json!({ "text": "Watching sand." }),
-    );
-    assert!(!is_error, "{text}");
-    let recap = w
-        .store
-        .latest_session_recap("root-session")
-        .unwrap()
-        .unwrap();
-    assert_eq!(recap.task_id, None, "no task");
-    assert_eq!(recap.park_id, None, "not a park");
-    let park = w.store.begin_park(60, Actor::User).unwrap();
-    let (is_error, text) = w.tool(
-        orchestrator_identity(),
-        "recap",
-        &json!({ "text": "Parking." }),
-    );
-    assert!(!is_error && text.contains("reopens you"), "{text}");
-    let parked = w
-        .store
-        .orchestrator_park_recap(park.id, "root-session")
-        .unwrap()
-        .unwrap();
-    assert_eq!(parked.body, "Parking.", "the park's recap");
 }
 
 #[test]
@@ -2550,15 +2343,8 @@ fn a_child_writes_a_recap_and_registers_a_job_that_blocks_done() {
     assert_eq!(job["state"], "running", "{job}");
     let (_, status) = w.tool(identity.clone(), "job_status", &json!({}));
     assert!(status.contains("train"), "{status}");
-    let (is_error, text) = w.tool(identity.clone(), "done", &json!({ "summary": "x" }));
+    let (is_error, text) = w.tool(identity, "done", &json!({ "summary": "x" }));
     assert!(is_error && text.contains("still runs"), "{text}");
-    let (_, root_status) = w.tool(orchestrator_identity(), "job_status", &json!({}));
-    assert!(
-        root_status.contains("train"),
-        "the orchestrator sees every job: {root_status}"
-    );
-    let (is_error, text) = w.tool(identity, "park", &json!({}));
-    assert!(is_error && text.contains("orchestrator role"), "{text}");
 }
 
 #[test]
@@ -2589,69 +2375,6 @@ fn job_start_runs_the_command_detached_and_logs_to_the_job_log() {
             .contains("git version"),
         "output in the log"
     );
-}
-
-#[test]
-fn a_message_to_either_orchestrator_address_reaches_the_live_one() {
-    let mut w = world("", false);
-    let text = context(&w.start());
-    assert!(text.contains("the session named `orchestrator`"), "{text}");
-    let message = |to: &str| json!({ "to": to, "message": "done" });
-    assert_eq!(
-        w.pre("SendMessage", &message("orchestrator")),
-        HookReply::default(),
-        "the default address goes through unchanged"
-    );
-    assert_eq!(
-        w.pre("SendMessage", &message("orchestrator [ab12]")),
-        HookReply::default(),
-        "the live address with a ref goes through unchanged, ref and all"
-    );
-    assert!(
-        !w.events().iter().any(|event| event.kind == "readdressed"),
-        "nothing readdressed"
-    );
-    let readdressed = |reply: &HookReply| -> Value {
-        let body: Value = serde_json::from_str(reply.stdout.as_deref().unwrap()).unwrap();
-        body["hookSpecificOutput"]["updatedInput"].clone()
-    };
-    let reply = w.pre("SendMessage", &message("root"));
-    assert_eq!(
-        readdressed(&reply),
-        message("orchestrator"),
-        "root is an alias"
-    );
-    w.store
-        .record_session(
-            &NewSession {
-                id: "old-root".to_owned(),
-                task_id: None,
-                role: Role::Orchestrator,
-                rc_name: "root".to_owned(),
-                host: "wmux".to_owned(),
-                host_workspace: None,
-                host_surface: None,
-            },
-            Actor::User,
-        )
-        .unwrap();
-    let reply = w.pre("SendMessage", &message("orchestrator"));
-    assert_eq!(
-        readdressed(&reply),
-        message("root"),
-        "an orchestrator still named root gets the new name's messages"
-    );
-    assert_eq!(
-        w.pre("SendMessage", &message("me-sim-x")),
-        HookReply::default(),
-        "messages to workers are left alone"
-    );
-    let moved = w
-        .events()
-        .iter()
-        .filter(|event| event.kind == "readdressed")
-        .count();
-    assert_eq!(moved, 2, "each readdress logged");
 }
 
 #[test]
@@ -3016,11 +2739,7 @@ fn a_lead_may_not_finish_while_a_part_is_not_closed() {
     let (is_error, text) = w.tool(identity.clone(), "done", &json!({ "summary": "built" }));
     assert!(is_error && text.contains("lead-parts-live"), "{text}");
     assert_eq!(w.state(), TaskState::Working, "the lead keeps working");
-    let (is_error, text) = w.tool(
-        orchestrator_identity(),
-        "drop",
-        &json!({ "name": part.name.to_string(), "user_words": "not needed" }),
-    );
+    let (is_error, text) = w.user_drop(&part.name.to_string(), "not needed");
     assert!(!is_error, "{text}");
     assert_eq!(
         w.store.task(part.id).unwrap().state,
@@ -3602,7 +3321,7 @@ fn dropping_a_lead_drops_and_closes_its_parts_first() {
         config: &w.config,
         host: &w.host,
         exe: Path::new(EXE),
-        actor: Actor::Orchestrator,
+        actor: Actor::User,
     };
     let pumped = headwork::ops::spawn::pump(&mut w.store, &env, &FakeGit::new()).unwrap();
     assert_eq!(pumped.len(), 2, "{pumped:?}");
@@ -3620,11 +3339,7 @@ fn dropping_a_lead_drops_and_closes_its_parts_first() {
         ),
         "the second part starts too: {pumped:?}"
     );
-    let (is_error, text) = w.tool(
-        orchestrator_identity(),
-        "drop",
-        &json!({ "name": w.task.name.to_string(), "user_words": "stop it all" }),
-    );
+    let (is_error, text) = w.user_drop(&w.task.name.to_string(), "stop it all");
     assert!(!is_error, "{text}");
     for (id, what) in [
         (running.id, "running part"),
@@ -3673,17 +3388,6 @@ fn only_a_lead_sees_and_calls_the_part_tools() {
         &json!({ "slug": "review", "brief": "Review it." }),
     );
     assert!(is_error && text.contains("not a lead"), "{text}");
-    let names = w.tool_names(orchestrator_identity());
-    assert!(
-        !names.iter().any(|name| name.starts_with("part_")),
-        "{names:?}"
-    );
-    let (is_error, text) = w.tool(
-        orchestrator_identity(),
-        "part_spawn",
-        &json!({ "slug": "review", "brief": "Review it." }),
-    );
-    assert!(is_error && text.contains("worker"), "{text}");
 }
 
 #[test]
@@ -3971,79 +3675,6 @@ merge = \"deliver\"
     };
     let (_, text) = w.tool(worker_identity(&w), "board", &json!({}));
     assert_eq!(projects(&text), ["demo"], "the lead's board");
-    let (_, text) = w.tool(orchestrator_identity(), "board", &json!({}));
-    let mut all = projects(&text);
-    all.sort();
-    assert_eq!(
-        all,
-        ["demo", "other"],
-        "the orchestrator's board lists every project"
-    );
-}
-
-#[test]
-fn a_leads_board_and_inbox_show_only_the_lead_and_its_parts() {
-    let mut w = world(LEADS, false);
-    w.start();
-    w.store
-        .append_event(
-            Actor::Hook,
-            None,
-            None,
-            "backlog-refine-reviewed",
-            &json!({}),
-        )
-        .unwrap();
-    let (is_error, text) = part_spawn(&mut w, &json!({ "slug": "review", "brief": "Review it." }));
-    assert!(!is_error, "{text}");
-    let (is_error, text) = w.tool(
-        orchestrator_identity(),
-        "spawn",
-        &json!({ "project": "demo", "slug": "other", "brief": "Something else." }),
-    );
-    assert!(!is_error, "{text}");
-    let names = |text: &str| -> Vec<String> {
-        let board: Value = serde_json::from_str(text).unwrap();
-        board["tasks"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|task| task["name"].as_str().unwrap().to_owned())
-            .collect()
-    };
-    let (_, text) = w.tool(worker_identity(&w), "board", &json!({}));
-    let mut lead = names(&text);
-    lead.sort();
-    assert_eq!(lead, ["demo-sand", "demo-sand-review"], "the lead's board");
-    let (_, text) = w.tool(orchestrator_identity(), "board", &json!({}));
-    assert!(
-        names(&text).contains(&"demo-other".to_owned()),
-        "the orchestrator's board is the machine's"
-    );
-    let other = part_named(&w, "other");
-    w.store
-        .open_ask(
-            &headwork_store::NewAsk {
-                task_id: Some(other.id),
-                session_id: None,
-                kind: headwork_core::AskKind::Tool,
-                question: "Other?".to_owned(),
-                options: vec!["1".to_owned(), "2".to_owned()],
-                header: None,
-            },
-            Actor::Hook,
-        )
-        .unwrap();
-    let (_, text) = w.tool(worker_identity(&w), "inbox", &json!({}));
-    assert!(
-        !text.contains("Other?"),
-        "another task's ask stays out: {text}"
-    );
-    let (_, text) = w.tool(orchestrator_identity(), "inbox", &json!({}));
-    assert!(
-        text.contains("Other?"),
-        "the orchestrator's inbox has it: {text}"
-    );
 }
 
 #[test]
@@ -4081,10 +3712,6 @@ fn the_rules_follow_the_tasks_shape() {
         "a lead drops the plain section"
     );
     assert!(
-        lead_rules.contains("short report to the session named `orchestrator`"),
-        "a lead reports to the orchestrator"
-    );
-    assert!(
         !lead_rules.contains("{parent}") && !lead_rules.contains("{orchestrator}"),
         "{lead_rules}"
     );
@@ -4114,10 +3741,9 @@ fn the_rules_follow_the_tasks_shape() {
     w.session = w.store.session_of(part.id).unwrap().unwrap().id;
     let part_rules = context(&w.start());
     assert!(
-        part_rules.contains("short report to the session named `demo-sand`"),
+        part_rules.contains("Your lead is the session `demo-sand`"),
         "a part reports to its lead: {part_rules}"
     );
-    assert!(part_rules.contains("tell `demo-sand`"), "{part_rules}");
     assert!(
         !part_rules.contains("You are the lead"),
         "a part is no lead"
@@ -4136,24 +3762,9 @@ fn the_rules_follow_the_tasks_shape() {
         !plain_rules.contains("You are the lead"),
         "a plain worker is no lead"
     );
-    assert!(
-        plain_rules.contains("short report to the session named `orchestrator`"),
-        "{plain_rules}"
-    );
     for text in [&lead_rules, &part_rules, &plain_rules] {
         assert!(text.len() < 10_000, "{}", text.len());
     }
-}
-
-#[test]
-fn the_orchestrator_rules_dispatch() {
-    let w = world("", false);
-    let files = RuleFiles::load(&w.home, &w.config, &[], "orchestrator").unwrap();
-    let text = files.render(Role::Orchestrator, &w.config, Path::new(EXE), None);
-    assert!(text.contains("## Dispatching"), "{text}");
-    assert!(!text.contains("Briefing a lead"), "{text}");
-    assert!(text.contains("Never relay an ask's text"), "{text}");
-    assert!(text.contains("finishes or fails"), "{text}");
 }
 
 #[test]
@@ -4181,18 +3792,6 @@ fn a_lead_hears_on_its_next_prompt_which_part_waits_for_the_user() {
         text.contains("part `demo-sand-review` waits for the user in its tab"),
         "{text}"
     );
-    let (is_error, status) = w.tool(orchestrator_identity(), "status", &json!({}));
-    assert!(!is_error, "{status}");
-    assert!(
-        status.contains("\"line\": \"demo-sand: needs you (in demo-sand-review)\""),
-        "rolled up into the lead's line: {status}"
-    );
-    assert!(status.contains("\"status\": \"needs-you\""), "{status}");
-    assert!(
-        w.tool_names(orchestrator_identity())
-            .contains(&"status".to_owned()),
-        "the orchestrator's tool"
-    );
     assert!(
         !w.tool_names(worker_identity(&w))
             .contains(&"status".to_owned()),
@@ -4214,42 +3813,6 @@ fn all_events(w: &World, kind: &str) -> Vec<Value> {
 }
 
 #[test]
-fn the_update_tool_starts_a_detached_update_for_the_orchestrator_only() {
-    let mut w = world("", false);
-    let (is_error, text) = w.tool(
-        orchestrator_identity(),
-        "update",
-        &json!({ "to": "v0.1.7" }),
-    );
-    assert!(is_error, "{EXE} does not exist: {text}");
-    assert!(text.contains("update --to v0.1.7"), "{text}");
-    let triggered = all_events(&w, "update-triggered");
-    assert_eq!(triggered.len(), 1, "{triggered:?}");
-    assert_eq!(triggered[0]["by"], "orchestrator", "by");
-    assert_eq!(
-        triggered[0]["args"],
-        json!(["update", "--to", "v0.1.7"]),
-        "args"
-    );
-    let (is_error, text) = w.tool(
-        orchestrator_identity(),
-        "update",
-        &json!({ "to": "latest" }),
-    );
-    assert!(is_error && text.contains("not a release tag"), "{text}");
-    let (is_error, text) = w.tool(worker_identity(&w), "update", &json!({}));
-    assert!(
-        is_error && text.contains("tool of the orchestrator role"),
-        "{text}"
-    );
-    assert_eq!(
-        all_events(&w, "update-triggered").len(),
-        1,
-        "neither a bad tag nor a worker starts anything"
-    );
-}
-
-#[test]
 fn the_update_tools_dry_run_starts_nothing() {
     let mut w = world("", false);
     w.tool(
@@ -4260,66 +3823,6 @@ fn the_update_tools_dry_run_starts_nothing() {
     assert!(
         all_events(&w, "update-triggered").is_empty(),
         "a dry run answers in-process"
-    );
-}
-
-#[test]
-fn update_notices_reach_the_orchestrators_next_prompt_once() {
-    let mut w = world("", false);
-    UpdateState {
-        notices: vec![Notice {
-            at: "2026-11-22T12:00:00Z".to_owned(),
-            text: "update to v0.1.9 failed at smoke (deterministic, attempt 1): boom; the installed build runs on"
-                .to_owned(),
-            source: None,
-        }],
-        ..UpdateState::default()
-    }
-    .save(&w.home)
-    .unwrap();
-    assert!(
-        headwork::ops::update::leave_tick_notice(
-            &w.home,
-            1_000,
-            "the tick failed demo-sand.".to_owned()
-        )
-        .unwrap(),
-        "left"
-    );
-    w.start();
-    w.hook(HookEvent::UserPromptSubmit, &json!({ "prompt": "go" }));
-    assert_eq!(
-        UpdateState::load(&w.home).notices.len(),
-        2,
-        "a worker's prompt leaves the notices"
-    );
-    w.store
-        .record_session(
-            &NewSession {
-                id: "orch".to_owned(),
-                task_id: None,
-                role: Role::Orchestrator,
-                rc_name: "orchestrator".to_owned(),
-                host: "wmux".to_owned(),
-                host_workspace: None,
-                host_surface: None,
-            },
-            Actor::User,
-        )
-        .unwrap();
-    w.session = "orch".to_owned();
-    let text = context(&w.hook(HookEvent::UserPromptSubmit, &json!({ "prompt": "hi" })));
-    assert!(
-        text.contains("headwork update: update to v0.1.9 failed at smoke")
-            && text.contains("headwork tick: the tick failed demo-sand.")
-            && text.contains("Tell the user with a push notification."),
-        "{text}"
-    );
-    assert!(UpdateState::load(&w.home).notices.is_empty(), "taken");
-    let again = w.hook(HookEvent::UserPromptSubmit, &json!({ "prompt": "more" }));
-    assert!(
-        again.stdout.is_none_or(|out| !out.contains("v0.1.9")),
-        "told once"
     );
 }
 
@@ -5816,7 +5319,7 @@ fn merge_auto_in_a_prompt_is_refused_with_allowed_asks_and_leaves_an_auto_task_a
     w.start();
     w.store
         .append_event(
-            Actor::Orchestrator,
+            Actor::User,
             Some(w.task.id),
             None,
             headwork_store::EVENT_ALLOW_ASK,
@@ -5891,55 +5394,6 @@ fn a_keep_task_on_merge_auto_gets_the_merge_section() {
 }
 
 #[test]
-fn spawn_tools_store_the_merge_mode_and_refuse_a_brief_that_carries_a_go() {
-    let mut w = world(LEADS, false);
-    w.start();
-    let (is_error, text) = w.tool(
-        orchestrator_identity(),
-        "spawn",
-        &json!({
-            "project": "demo", "slug": "merging", "brief": "Do it.",
-            "review": 2, "merge": "auto"
-        }),
-    );
-    assert!(!is_error, "{text}");
-    let task = w.store.find_task("demo-merging").unwrap().unwrap();
-    assert_eq!(task.merge, MergeMode::Auto);
-    let created = w
-        .store
-        .events(EventFilter {
-            task: Some(task.id),
-            limit: 50,
-        })
-        .unwrap()
-        .into_iter()
-        .find(|event| event.kind == "task-created")
-        .unwrap();
-    assert_eq!(created.data["merge"], "auto", "{}", created.data);
-    let (is_error, text) = w.tool(
-        orchestrator_identity(),
-        "spawn",
-        &json!({
-            "project": "demo", "slug": "plain", "brief": "Do it.",
-            "merge": "auto"
-        }),
-    );
-    assert!(is_error && text.contains("planned review"), "{text}");
-    let (is_error, text) = w.tool(
-        orchestrator_identity(),
-        "spawn",
-        &json!({
-            "project": "demo", "slug": "go", "brief": "Run `scripts/publish.sh`.",
-            "review": 2, "merge": "auto"
-        }),
-    );
-    assert!(
-        is_error && text.contains("keeps the `Review` ask"),
-        "a brief naming a user-only command keeps the Review ask: {text}"
-    );
-}
-
-#[test]
 fn a_part_that_carries_a_go_cannot_be_spawned_on_merge_auto() {
     let mut w = world_of(LEADS, "main_only = [\"publish\"]", false, "publish");
     w.start();
@@ -5971,72 +5425,12 @@ fn a_part_that_carries_a_go_cannot_be_spawned_on_merge_auto() {
     assert_eq!(part_named(&w, "sand-plain").merge, MergeMode::Auto);
 }
 
-#[test]
-fn the_orchestrators_session_start_ends_with_the_digest_within_the_hook_limit() {
-    let mut w = world("", false);
-    w.store
-        .add_backlog_item(
-            &digest_backlog_item("Review the invented draft"),
-            Actor::Orchestrator,
-        )
-        .unwrap();
-    w.store
-        .record_session(
-            &NewSession {
-                id: "orch".to_owned(),
-                task_id: None,
-                role: Role::Orchestrator,
-                rc_name: "orchestrator".to_owned(),
-                host: "wmux".to_owned(),
-                host_workspace: None,
-                host_surface: None,
-            },
-            Actor::User,
-        )
-        .unwrap();
-    let worker = context(&w.start());
-    assert!(!worker.contains("Needs you"), "a worker gets no digest");
-    w.session = "orch".to_owned();
-    let text = context(&w.start());
-    assert!(text.len() <= 10_000, "{}", text.len());
-    let prompt = w.hook(HookEvent::UserPromptSubmit, &json!({ "prompt": "hi" }));
-    let first = prompt.stdout.unwrap_or_default();
-    let at_start = text.contains("Review the invented draft");
-    let at_prompt = first.contains("Review the invented draft");
-    assert!(
-        at_start != at_prompt,
-        "the digest comes with the start when it fits, else with the first prompt, never both: {at_start} {at_prompt}"
-    );
-}
-
 fn digest_backlog_item(text: &str) -> headwork_core::backlog::BacklogDraft {
     let mut draft = headwork_core::backlog::parse(&format!("## demo\n\n- [ ] For you: {text}\n"))
         .items
         .remove(0);
     draft.status = headwork_core::backlog::BacklogStatus::Backlog;
     draft
-}
-
-#[test]
-fn the_orchestrators_board_and_status_tools_start_with_the_digest_and_a_workers_board_does_not() {
-    let mut w = world("", false);
-    w.store
-        .add_backlog_item(
-            &digest_backlog_item("Sign the invented form"),
-            Actor::Orchestrator,
-        )
-        .unwrap();
-    for tool in ["board", "status"] {
-        let (is_error, text) = w.tool(orchestrator_identity(), tool, &json!({}));
-        assert!(!is_error, "{text}");
-        assert!(
-            text.starts_with("Needs you\n- [Backlog] backlog #1: Sign the invented form\n"),
-            "{tool}: {text}"
-        );
-    }
-    let worker = Identity::recorded(w.session.clone(), Role::Worker);
-    let (is_error, text) = w.tool(worker, "board", &json!({}));
-    assert!(!is_error && !text.contains("Needs you"), "{text}");
 }
 
 fn record_spend(w: &mut World, session: &str, id: &str, tokens: Tokens) {
@@ -6212,13 +5606,7 @@ fn a_reviews_summary_counts_nodes_and_findings_over_its_rounds_and_ends_with_the
     );
     let review = w.store.open_review(w.task.id).unwrap().unwrap();
     w.store
-        .move_review(
-            review.id,
-            ReviewTrigger::Cancel,
-            false,
-            false,
-            Actor::Orchestrator,
-        )
+        .move_review(review.id, ReviewTrigger::Cancel, false, false, Actor::User)
         .unwrap();
     assert!(
         w.store.review_summary(w.task.id).unwrap().is_none(),
@@ -6835,48 +6223,6 @@ fn add_item(w: &mut World, text: &str) -> (bool, String) {
 }
 
 #[test]
-fn an_exploration_spawn_needs_a_report_path_and_defaults_to_opus_and_silent() {
-    let mut w = explore_world();
-    assert_eq!(w.task.close, CloseMode::Silent, "silent close");
-    let (is_error, text) = w.tool(
-        orchestrator_identity(),
-        "spawn",
-        &json!({ "project": "demo", "slug": "bare", "kind": "explore", "brief": "Look around." }),
-    );
-    assert!(
-        is_error && text.contains("explore-no-report") && text.contains("Writes:"),
-        "{text}"
-    );
-    let notes = w
-        .dir
-        .path()
-        .join("notes")
-        .display()
-        .to_string()
-        .replace('\\', "/");
-    let elsewhere = format!("Look around.\nWrites: {notes}\nWrites: S:/Elsewhere/x.md");
-    let (is_error, text) = w.tool(
-        orchestrator_identity(),
-        "spawn",
-        &json!({ "project": "demo", "slug": "bare", "kind": "explore", "brief": elsewhere }),
-    );
-    assert!(
-        is_error && text.contains("explore-no-report"),
-        "the folder itself and other folders: {text}"
-    );
-    let brief = format!("Look around.\nWrites: {notes}/found.md");
-    let (is_error, text) = w.tool(
-        orchestrator_identity(),
-        "spawn",
-        &json!({ "project": "demo", "slug": "ok", "kind": "explore", "brief": brief }),
-    );
-    assert!(!is_error, "{text}");
-    let task = w.store.find_task("demo-ok").unwrap().unwrap();
-    assert_eq!(task.model, Model::Opus, "built-in model of the kind");
-    assert_eq!(task.close, CloseMode::Silent);
-}
-
-#[test]
 fn only_an_explorer_and_a_lead_see_and_call_the_backlog_tools() {
     let mut lead = world(EXPLORE, false);
     let identity = worker_identity(&lead);
@@ -6911,11 +6257,6 @@ fn only_an_explorer_and_a_lead_see_and_call_the_backlog_tools() {
     assert!(is_error, "{text}");
     let (is_error, text) = explorer.tool(identity, "backlog_list", &json!({}));
     assert!(!is_error, "{text}");
-    let orchestrator = explorer.tool_names(orchestrator_identity());
-    assert!(
-        orchestrator.contains(&"backlog_done".to_owned()),
-        "the orchestrator keeps all four"
-    );
 }
 
 #[test]
@@ -7284,7 +6625,7 @@ fn an_explorers_epic_is_related_to_its_own_item_and_a_new_pick_allows_a_new_epic
             .unwrap()
             .extend(extra.as_object().unwrap().clone());
         let (is_error, text) = w.tool(identity.clone(), "backlog_add", &arguments);
-        assert!(is_error && text.contains("orchestrator"), "{extra}: {text}");
+        assert!(is_error && text.contains("the user's"), "{extra}: {text}");
     }
     let (is_error, text) = w.tool(identity.clone(), "backlog_add", &epic_args);
     assert!(!is_error, "{text}");
@@ -8741,13 +8082,8 @@ fn a_review_ask_attaches_the_file_it_sent_as_a_preview_once_and_quotes_its_id() 
             item,
             &BacklogMove {
                 link: Some(w.task.id),
-                ..BacklogMove::new(
-                    Target::InProgress,
-                    BacklogActor::Orchestrator,
-                    Actor::Orchestrator,
-                    true,
-                )
-                .with_via(MoveVia::Spawn)
+                ..BacklogMove::new(Target::InProgress, BacklogActor::User, Actor::User, true)
+                    .with_via(MoveVia::Spawn)
             },
         )
         .unwrap();
@@ -8822,13 +8158,8 @@ fn only_a_review_ask_with_a_file_still_there_attaches_a_preview() {
             item,
             &BacklogMove {
                 link: Some(w.task.id),
-                ..BacklogMove::new(
-                    Target::InProgress,
-                    BacklogActor::Orchestrator,
-                    Actor::Orchestrator,
-                    true,
-                )
-                .with_via(MoveVia::Spawn)
+                ..BacklogMove::new(Target::InProgress, BacklogActor::User, Actor::User, true)
+                    .with_via(MoveVia::Spawn)
             },
         )
         .unwrap();
@@ -8875,13 +8206,8 @@ fn a_file_sent_before_the_file_window_is_not_attached() {
             item,
             &BacklogMove {
                 link: Some(w.task.id),
-                ..BacklogMove::new(
-                    Target::InProgress,
-                    BacklogActor::Orchestrator,
-                    Actor::Orchestrator,
-                    true,
-                )
-                .with_via(MoveVia::Spawn)
+                ..BacklogMove::new(Target::InProgress, BacklogActor::User, Actor::User, true)
+                    .with_via(MoveVia::Spawn)
             },
         )
         .unwrap();
@@ -9020,7 +8346,7 @@ fn a_path_output_stored_by_the_task_meets_the_review_file_rule_without_send_user
     assert_eq!(denied_rules(&w), ["ask-review-file"], "the rule");
     let item = w
         .store
-        .add_backlog_item(&digest_backlog_item("Shown"), Actor::Orchestrator)
+        .add_backlog_item(&digest_backlog_item("Shown"), Actor::User)
         .unwrap()
         .id;
     w.store
@@ -9044,78 +8370,4 @@ fn a_path_output_stored_by_the_task_meets_the_review_file_rule_without_send_user
         0,
         "the stored file counts"
     );
-}
-
-fn detached_events(w: &World) -> usize {
-    w.store
-        .events(EventFilter {
-            task: None,
-            limit: 10_000,
-        })
-        .unwrap()
-        .into_iter()
-        .filter(|event| event.kind == "detached")
-        .count()
-}
-
-#[test]
-fn the_park_tool_refuses_while_parked_or_while_a_park_runs_or_starts_and_starts_nothing() {
-    let mut w = world("", false);
-    w.store
-        .set_machine_mode(headwork_core::MachineMode::Parked, Actor::Orchestrator)
-        .unwrap();
-    let (is_error, text) = w.tool(orchestrator_identity(), "park", &json!({}));
-    assert!(is_error, "{text}");
-    assert!(text.contains("parked"), "{text}");
-    w.store
-        .set_machine_mode(headwork_core::MachineMode::Normal, Actor::Orchestrator)
-        .unwrap();
-    headwork::ops::park_lock::mark_starting(w.home.root()).unwrap();
-    let (is_error, text) = w.tool(orchestrator_identity(), "park", &json!({}));
-    assert!(is_error && text.contains("running or starting"), "{text}");
-    std::fs::remove_file(w.home.root().join("park.starting")).unwrap();
-    let lock = headwork::ops::park_lock::acquire(w.home.root(), std::time::Duration::ZERO)
-        .unwrap()
-        .unwrap();
-    let (is_error, text) = w.tool(orchestrator_identity(), "park", &json!({}));
-    assert!(is_error && text.contains("running or starting"), "{text}");
-    drop(lock);
-    assert_eq!(detached_events(&w), 0, "nothing was started");
-}
-
-#[test]
-fn with_the_orchestrator_off_rules_name_headwork_and_a_message_to_it_is_refused() {
-    let mut w = world_in("", "\n[orchestrator]\nenabled = false\n", false);
-    let text = context(&w.start());
-    assert!(text.contains("the session named `headwork`"), "{text}");
-    assert!(text.contains("## No orchestrator"), "{text}");
-    assert!(!text.contains("the session named `orchestrator`"), "{text}");
-    let message = |to: &str| json!({ "to": to, "message": "done" });
-    for to in ["orchestrator", "root", "headwork", "orchestrator [ab12]"] {
-        let reply = w.pre("SendMessage", &message(to));
-        assert_eq!(reply.exit, 2, "{to}: refused");
-        assert_eq!(
-            reply.stderr.as_deref(),
-            Some(headwork::ops::hook::UNSENT_REASON),
-            "{to}: says what to do instead"
-        );
-    }
-    assert_eq!(
-        w.pre("SendMessage", &message("me-sim-x")),
-        HookReply::default(),
-        "messages to workers are left alone"
-    );
-    let unsent = w
-        .events()
-        .iter()
-        .filter(|event| event.kind == headwork::ops::hook::EVENT_UNSENT)
-        .count();
-    assert_eq!(unsent, 4, "each stopped message logged");
-}
-
-#[test]
-fn with_the_orchestrator_on_the_rules_have_no_section_about_its_absence() {
-    let mut w = world("", false);
-    let text = context(&w.start());
-    assert!(!text.contains("## No orchestrator"), "{text}");
 }

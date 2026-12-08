@@ -8,7 +8,7 @@ use headwork::ops::doctor::{DoctorReport, Status};
 use headwork::ops::flows::{FlowReport, Origin as FlowOrigin};
 use headwork::ops::import::ImportReport;
 use headwork::ops::install::InstallReport;
-use headwork::ops::park::{OrchestratorEnd, ParkReport, RecapSource};
+use headwork::ops::park::{ParkReport, RecapSource};
 use headwork::ops::reap::{Outcome as ReapOutcome, ReapReport};
 use headwork::ops::reload::{self, Freshness, SessionBuild};
 use headwork::ops::restart::RestartReport;
@@ -590,25 +590,10 @@ pub(crate) fn parked(report: &ParkReport) -> String {
             let _ = writeln!(text, "    problem: {problem}");
         }
     }
-    if let Some(orchestrator) = &report.orchestrator {
-        let recap = match orchestrator.recap {
-            RecapSource::Session => "own recap",
-            RecapSource::Mechanical => "mechanical recap",
-        };
-        let _ = writeln!(
-            text,
-            "  orchestrator {} {} ({recap}); the resume brings it back",
-            orchestrator.session,
-            orchestrator_end(&orchestrator.end)
-        );
-        if let Some(problem) = &orchestrator.problem {
-            let _ = writeln!(text, "    note: {problem}");
-        }
-    }
     for job in &report.jobs {
         let _ = writeln!(text, "  job {}: {}", job.label, job.outcome);
     }
-    if report.sessions.is_empty() && report.jobs.is_empty() && report.orchestrator.is_none() {
+    if report.sessions.is_empty() && report.jobs.is_empty() {
         text.push_str("  nothing was running\n");
     }
     text.push_str(if report.safe_to_restart {
@@ -632,19 +617,6 @@ pub(crate) fn logon_task_command() -> String {
     let head =
         "  schtasks /Create /SC ONLOGON /DELAY 0001:00 /RU \"%USERNAME%\" /TN \"headwork resume\"";
     format!("{head} /TR \"\\\"{exe}\\\" resume --logon --wait 180\" /F")
-}
-
-/// What became of the orchestrator at the end of a park, as words.
-#[must_use]
-pub(crate) fn orchestrator_end(end: &OrchestratorEnd) -> String {
-    match end {
-        OrchestratorEnd::Kept => "left running".to_owned(),
-        OrchestratorEnd::Gone => "no longer running".to_owned(),
-        OrchestratorEnd::Exited => "closed on /exit".to_owned(),
-        OrchestratorEnd::Ended => "ended after it ignored /exit".to_owned(),
-        OrchestratorEnd::Detached { pid } => format!("closing once the park exits (pid {pid})"),
-        OrchestratorEnd::Failed { problem } => format!("not closed: {problem}"),
-    }
 }
 
 /// What a restart did.
@@ -701,9 +673,6 @@ pub(crate) fn resumed(report: &ResumeReport) -> String {
         .park
         .map_or_else(|| "none (crash)".to_owned(), |id| id.to_string());
     let _ = writeln!(text, "resume of park {park}");
-    if let Some(orchestrator) = &report.orchestrator {
-        let _ = writeln!(text, "  orchestrator: {}", outcome_line(orchestrator));
-    }
     for task in &report.tasks {
         let line = outcome_line(&task.outcome);
         let _ = writeln!(text, "  {}: {line}", task.name);
@@ -722,7 +691,7 @@ pub(crate) fn resumed(report: &ResumeReport) -> String {
             &report.backlog,
         ));
     }
-    let _ = writeln!(text, "summary for the orchestrator: {}", report.summary);
+    let _ = writeln!(text, "summary: {}", report.summary);
     text
 }
 
@@ -1341,9 +1310,7 @@ mod tests {
             shape: headwork_core::TaskShape::Plain,
             holds: headwork_core::backlog::TaskHolds::default(),
         };
-        store
-            .create_task(config, &new, Actor::Orchestrator)
-            .unwrap()
+        store.create_task(config, &new, Actor::User).unwrap()
     }
 
     #[test]
@@ -1369,9 +1336,7 @@ mod tests {
             shape: headwork_core::TaskShape::Plain,
             holds: headwork_core::backlog::TaskHolds::default(),
         };
-        store
-            .create_task(&config, &new, Actor::Orchestrator)
-            .unwrap();
+        store.create_task(&config, &new, Actor::User).unwrap();
         let text = super::board(
             &store.board(false).unwrap(),
             &headwork_core::usage::UsageConfig::default(),
@@ -1420,9 +1385,7 @@ mod tests {
             shape,
             holds: headwork_core::backlog::TaskHolds::default(),
         };
-        store
-            .create_task(config, &new, Actor::Orchestrator)
-            .unwrap()
+        store.create_task(config, &new, Actor::User).unwrap()
     }
 
     #[test]
@@ -1729,7 +1692,7 @@ mod tests {
         let sand = task(&mut store, &config, "me-sim", "sand");
         assert!(
             store
-                .transition(sand.id, &Trigger::Park, Actor::Orchestrator)
+                .transition(sand.id, &Trigger::Park, Actor::User)
                 .is_err(),
             "queued cannot park"
         );
@@ -1743,7 +1706,7 @@ mod tests {
                 .unwrap(),
         );
         assert!(
-            text.contains("orchestrator me-sim-sand  refused          park refused in queued:"),
+            text.contains("user         me-sim-sand  refused          park refused in queued:"),
             "{text}"
         );
         assert!(

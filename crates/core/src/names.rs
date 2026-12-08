@@ -1,4 +1,4 @@
-//! Validated names: project names, task slugs and the task names built from them, and the orchestrator's address.
+//! Validated names: project names, task slugs and the task names built from them, and session addresses.
 
 use std::fmt;
 use std::str::FromStr;
@@ -178,12 +178,6 @@ impl fmt::Display for TaskName {
     }
 }
 
-/// The address the orchestrator session answers to: its session and Remote Control name.
-pub const ORCHESTRATOR_ADDRESS: &str = "orchestrator";
-
-/// The orchestrator's address until 2026-11-14, when it was called the orchestrator; still an alias of the orchestrator.
-pub const LEGACY_ORCHESTRATOR_ADDRESS: &str = "root";
-
 /// Whether a character in agent-written text could change how the text around it shows.
 ///
 /// That is a control character, a bidirectional override or isolate, a zero-width character, the byte-order mark, or a
@@ -223,12 +217,6 @@ pub fn bare_address(address: &str) -> &str {
         .trim()
 }
 
-/// Whether a session message to `name` means the orchestrator.
-#[must_use]
-pub fn is_orchestrator_address(name: &str) -> bool {
-    name == ORCHESTRATOR_ADDRESS || name == LEGACY_ORCHESTRATOR_ADDRESS
-}
-
 /// The session name a `claude` command line sets with `-n` or `--name`, before any `--`.
 #[must_use]
 pub fn session_name_in(command: &str) -> Option<&str> {
@@ -250,30 +238,6 @@ pub fn session_name_in(command: &str) -> Option<&str> {
         }
     }
     None
-}
-
-/// Where messages to the orchestrator go.
-///
-/// The managed orchestrator's name when the store has one running, else the name of an unmanaged one found among the
-/// running command lines (`-n orchestrator` before `-n root`), else [`ORCHESTRATOR_ADDRESS`].
-#[must_use]
-pub fn orchestrator_address<'a>(
-    managed: Option<&str>,
-    running: impl IntoIterator<Item = &'a str>,
-) -> String {
-    if let Some(name) = managed {
-        return name.to_owned();
-    }
-    let names: Vec<&str> = running
-        .into_iter()
-        .filter_map(session_name_in)
-        .filter(|name| is_orchestrator_address(name))
-        .collect();
-    if names.contains(&LEGACY_ORCHESTRATOR_ADDRESS) && !names.contains(&ORCHESTRATOR_ADDRESS) {
-        LEGACY_ORCHESTRATOR_ADDRESS.to_owned()
-    } else {
-        ORCHESTRATOR_ADDRESS.to_owned()
-    }
 }
 
 #[cfg(test)]
@@ -364,39 +328,17 @@ mod tests {
     }
 
     #[test]
-    fn finds_the_orchestrator_address() {
-        let root = "claude --agent root --remote-control root -n root";
-        let worker = "claude --remote-control me-sim-x -n me-sim-x -- \"tell -n root\"";
+    fn reads_the_session_name_of_a_claude_command_line() {
+        assert_eq!(session_name_in("wmux -n me-sim-x"), None, "only claude");
         assert_eq!(
-            orchestrator_address(Some("boss"), [root]),
-            "boss",
-            "the store wins"
-        );
-        assert_eq!(
-            orchestrator_address(None, [worker, root]),
-            "root",
-            "an unmanaged root"
-        );
-        assert_eq!(
-            orchestrator_address(None, [root, "claude -n orchestrator"]),
-            "orchestrator",
-            "the new name before the old one"
-        );
-        assert_eq!(
-            orchestrator_address(None, [worker]),
-            "orchestrator",
-            "the default"
-        );
-        assert_eq!(session_name_in("wmux -n root"), None, "only claude");
-        assert_eq!(
-            session_name_in("C:/bin/claude.exe --name=\"root\""),
-            Some("root"),
+            session_name_in("C:/bin/claude.exe --name=\"me-sim-x\""),
+            Some("me-sim-x"),
             "long form"
         );
-        assert!(
-            is_orchestrator_address("root") && is_orchestrator_address("orchestrator"),
-            "both addresses"
+        assert_eq!(
+            session_name_in("claude --remote-control me-sim-x -n me-sim-x -- \"tell -n root\""),
+            Some("me-sim-x"),
+            "short form before the prompt"
         );
-        assert!(!is_orchestrator_address("me-sim-x"), "a worker");
     }
 }

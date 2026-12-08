@@ -1,7 +1,7 @@
 //! The agent graph (`docs/dashboard.md`, sections 3 to 6): the store's facts in, nodes and edges out.
 //!
 //! [`build`] draws the graph as it stood at one instant. A task (one node holding its lead's, part's or worker's
-//! sessions) and the orchestrator are drawn while they exist at the instant; the satellites of a drawn task (helpers,
+//! sessions) is drawn while they exist at the instant; the satellites of a drawn task (helpers,
 //! jobs, pull requests, reviews and their nodes) are drawn from their start on, ended ones in their end state, and so
 //! are subagents, except that the live view of now keeps only those still running under a live session. Past states
 //! come from the store's logs: task `transition`, `pr-state`, `job-state`, `job-started`, `job-forgotten` and
@@ -30,8 +30,6 @@ use crate::vocabulary::{
 
 /// The id of the one node that stands for the user.
 pub(crate) const USER_NODE: &str = "user";
-/// The id of the one node that stands for every orchestrator session.
-pub(crate) const ORCHESTRATOR_NODE: &str = "orchestrator";
 
 /// A task as the graph needs it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -58,8 +56,8 @@ pub struct TaskFact {
     pub lead: bool,
     /// Whether it closes without asking the user (`silent`) or asks first (`confirm`).
     pub close: crate::CloseMode,
-    /// The actor of its `task-created` event: `user` for a CLI `headwork spawn` (whoever typed it), `orchestrator`
-    /// for the orchestrator's MCP `spawn`, `worker` for a lead's `part_spawn`.
+    /// The actor of its `task-created` event: `user` for a CLI `headwork spawn` or a dashboard start (whoever
+    /// did it), `worker` for a lead's `part_spawn`.
     pub created_by: Actor,
     /// When it was queued: its start.
     pub queued_at: String,
@@ -72,7 +70,7 @@ pub struct TaskFact {
 pub struct SessionFact {
     /// The Claude session id.
     pub id: String,
-    /// Its task, none for the orchestrator.
+    /// Its task, none for a session without one.
     pub task: Option<i64>,
     /// The role.
     pub role: Role,
@@ -243,17 +241,6 @@ pub struct ReceivedFact {
     pub at: String,
 }
 
-/// A `report` a worker made to the orchestrator.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ReportFact {
-    /// The reporting session.
-    pub session: String,
-    /// The status reported.
-    pub status: String,
-    /// When.
-    pub at: String,
-}
-
 /// A finding the tick raised about a task (`findings` table), such as a stuck session or a stray tab.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FindingFact {
@@ -367,8 +354,6 @@ pub struct Facts {
     pub messages: Vec<MessageFact>,
     /// Every session message its receiver logged, oldest first.
     pub received: Vec<ReceivedFact>,
-    /// Every report, oldest first.
-    pub reports: Vec<ReportFact>,
     /// Every task transition, oldest first.
     pub transitions: Vec<Change<TaskState>>,
     /// Every logged pull request state change, oldest first.
@@ -399,7 +384,7 @@ pub enum Scope {
     Live,
     /// Every task that existed at the instant.
     All,
-    /// One task, with its parts and its lead; the orchestrator's own subagents and asks are left out.
+    /// One task, with its parts and its lead.
     Task(i64),
 }
 
@@ -408,8 +393,6 @@ text_enum!(
     NodeKind, "node kind" {
         /// The user.
         User => "user",
-        /// Every orchestrator session, as one node.
-        Orchestrator => "orchestrator",
         /// A lead task, with the sessions it went through.
         Lead => "lead",
         /// A plain task, with the sessions it went through.
@@ -442,7 +425,7 @@ text_enum!(
 text_enum!(
     /// What an edge means.
     EdgeKind, "edge kind" {
-        /// Who made a top-level task: the orchestrator, or the user node for a CLI spawn.
+        /// Who made a top-level task: the user node.
         Spawned => "spawned",
         /// From a part to its lead.
         PartOf => "part-of",
@@ -454,8 +437,6 @@ text_enum!(
         Opened => "opened",
         /// Session messages, counted.
         Message => "message",
-        /// Reports to the orchestrator, counted.
-        Report => "report",
         /// Asks to the user, counted; an open one runs through its ask node.
         Asked => "asked",
         /// A review looks at a task.
@@ -488,8 +469,6 @@ text_enum!(
 pub enum Status {
     /// A task.
     Task(TaskState),
-    /// The orchestrator (`live` while one of its sessions is).
-    Session(SessionState),
     /// A subagent.
     Agent(AgentState),
     /// A job.
@@ -512,7 +491,6 @@ impl Status {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Task(state) => state.as_str(),
-            Self::Session(state) => state.as_str(),
             Self::Agent(state) => state.as_str(),
             Self::Job(state) => state.as_str(),
             Self::Pull(state) => state.as_str(),
@@ -536,8 +514,6 @@ impl Serialize for Status {
 pub enum Shape {
     /// The user.
     User,
-    /// Every orchestrator session: `live` while one of them is.
-    Orchestrator(SessionState),
     /// A lead task.
     Lead(TaskState),
     /// A plain task.
@@ -572,7 +548,6 @@ impl Shape {
     pub const fn kind(self) -> NodeKind {
         match self {
             Self::User => NodeKind::User,
-            Self::Orchestrator(_) => NodeKind::Orchestrator,
             Self::Lead(_) => NodeKind::Lead,
             Self::Worker(_) => NodeKind::Worker,
             Self::Part(_) => NodeKind::Part,
@@ -594,7 +569,6 @@ impl Shape {
     pub const fn state(self) -> Option<Status> {
         match self {
             Self::User | Self::Helper | Self::External => None,
-            Self::Orchestrator(state) => Some(Status::Session(state)),
             Self::Lead(state) | Self::Worker(state) | Self::Part(state) => {
                 Some(Status::Task(state))
             }
@@ -627,7 +601,7 @@ impl Serialize for Shape {
 pub struct Node {
     /// Unique across the graph, such as `task:12` or `agent:<id>`; never agent-written text.
     pub id: String,
-    /// What it stands for and its state. A task has its task state; the orchestrator is `live` or `ended`.
+    /// What it stands for and its state. A task has its task state.
     #[serde(flatten)]
     pub shape: Shape,
     /// The text drawn on it.
@@ -641,7 +615,7 @@ pub struct Node {
     /// More to show on click.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub details: BTreeMap<String, String>,
-    /// Tokens spent so far, in the view of now, for a task (its own), a session, the orchestrator and a subagent.
+    /// Tokens spent so far, in the view of now, for a task (its own), a session and a subagent.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tokens: Option<u64>,
     /// Counts drawn on the node: `silent` (1) on a task that closes without asking, open tick `findings` on a
@@ -711,15 +685,6 @@ impl Graph {
     /// The edges of this kind.
     pub fn edges_of(&self, kind: EdgeKind) -> impl Iterator<Item = &Edge> {
         self.edges.iter().filter(move |edge| edge.kind == kind)
-    }
-
-    /// The graph with no orchestrator node and no edge to or from it, as drawn while `[orchestrator] enabled` is false.
-    #[must_use]
-    pub fn without_orchestrator(mut self) -> Self {
-        self.nodes.retain(|node| node.id != ORCHESTRATOR_NODE);
-        self.edges
-            .retain(|edge| edge.source != ORCHESTRATOR_NODE && edge.target != ORCHESTRATOR_NODE);
-        self
     }
 }
 

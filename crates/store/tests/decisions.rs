@@ -34,13 +34,7 @@ fn draft(text: &str) -> BacklogDraft {
 
 fn shaped(store: &mut Store, text: &str, shape: &ItemShape) -> i64 {
     store
-        .add_backlog_item_shaped(
-            &draft(text),
-            Actor::Orchestrator,
-            BacklogActor::Orchestrator,
-            None,
-            shape,
-        )
+        .add_backlog_item_shaped(&draft(text), Actor::User, BacklogActor::User, None, shape)
         .unwrap()
         .id
 }
@@ -73,7 +67,7 @@ fn task(store: &mut Store, config: &Config, slug: &str) -> Task {
                 shape: headwork_core::TaskShape::Plain,
                 holds: headwork_core::backlog::TaskHolds::default(),
             },
-            Actor::Orchestrator,
+            Actor::User,
         )
         .unwrap()
 }
@@ -84,13 +78,8 @@ fn link(store: &mut Store, item: i64, worker: &Task) {
             item,
             &BacklogMove {
                 link: Some(worker.id),
-                ..BacklogMove::new(
-                    Target::InProgress,
-                    BacklogActor::Orchestrator,
-                    Actor::Orchestrator,
-                    true,
-                )
-                .with_via(MoveVia::Spawn)
+                ..BacklogMove::new(Target::InProgress, BacklogActor::User, Actor::User, true)
+                    .with_via(MoveVia::Spawn)
             },
         )
         .unwrap();

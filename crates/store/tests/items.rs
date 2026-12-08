@@ -28,8 +28,8 @@ fn add(store: &mut Store, text: &str) -> i64 {
     store
         .add_backlog_item_shaped(
             &draft(text),
-            Actor::Orchestrator,
-            BacklogActor::Orchestrator,
+            Actor::User,
+            BacklogActor::User,
             None,
             &ItemShape::default(),
         )

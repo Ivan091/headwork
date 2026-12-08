@@ -52,7 +52,7 @@ fn task_after(store: &mut Store, config: &Config, slug: &str, after: Option<Task
                 shape: headwork_core::TaskShape::Plain,
                 holds: headwork_core::backlog::TaskHolds::default(),
             },
-            Actor::Orchestrator,
+            Actor::User,
         )
         .unwrap()
 }

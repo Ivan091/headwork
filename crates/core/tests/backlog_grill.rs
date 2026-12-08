@@ -222,7 +222,7 @@ fn the_analyzer_starts_its_own_analysis_block_only_after_the_user_s_go() {
         (review(), Target::InProgress, A::Worker, GO),
         (review(), Target::Done, A::Worker, GO),
         (review(), Target::Unblock, A::User, GO),
-        (review(), Target::Unblock, A::Orchestrator, GO),
+        (review(), Target::Unblock, A::User, GO),
         (review(), Target::Unblock, A::Headwork, GO),
         (review(), Target::Unblock, A::Explorer, GO),
     ];
@@ -308,8 +308,8 @@ fn every_other_grill_move_is_refused() {
         (BacklogStatus::Done, Target::Cancelled, A::Worker, DROPPED),
         (review(), Target::Backlog, A::User, DROPPED),
         (review(), Target::Cancelled, A::User, DROPPED),
-        (review(), Target::Backlog, A::Orchestrator, DROPPED),
-        (review(), Target::Cancelled, A::Orchestrator, DROPPED),
+        (review(), Target::Backlog, A::User, DROPPED),
+        (review(), Target::Cancelled, A::User, DROPPED),
         (review(), Target::Backlog, A::Headwork, DROPPED),
         (review(), Target::Cancelled, A::Explorer, DROPPED),
     ];
@@ -350,7 +350,7 @@ fn without_the_grill_the_analyzer_never_parks_or_drops() {
 fn any_actor() -> impl Strategy<Value = A> {
     prop_oneof![
         Just(A::User),
-        Just(A::Orchestrator),
+        Just(A::User),
         Just(A::Explorer),
         Just(A::Worker),
         Just(A::Headwork),
@@ -494,7 +494,7 @@ fn a_dropped_epic_s_child_is_cancelled_only_by_the_analyzer_with_a_reason() {
         ),
         Err(MoveRefusal::NotLinked)
     );
-    for actor in [A::User, A::Orchestrator, A::Explorer, A::Headwork] {
+    for actor in [A::User, A::User, A::Explorer, A::Headwork] {
         assert!(
             transition(
                 Some(&BacklogStatus::Backlog),

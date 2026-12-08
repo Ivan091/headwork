@@ -99,7 +99,7 @@ impl CloseReport {
     }
 }
 
-/// Force-closes a task, as the user or the orchestrator.
+/// Force-closes a task, as the user.
 ///
 /// Every state that is not over goes to `closing` at once. `own_session` is the session the caller runs in, from
 /// `HEADWORK_SESSION`: closing that session ends the caller, so the launcher finishes the close. A worker never
@@ -118,7 +118,7 @@ pub fn close(
     if env.actor == Actor::Worker {
         return Err(Refusal::guard(
             "a worker does not force-close a task: finish your own task with `done` or `headwork close <your name>`, \
-             and ask the orchestrator to close anything else",
+             and ask the user to close anything else",
         )
         .into());
     }
@@ -231,7 +231,7 @@ fn close_now(
     end_closing(store, env, id, own_session, OwnExit::Detached)
 }
 
-/// Closes every part of a lead that is not closing or closed yet, before the lead itself: the orchestrator's close of
+/// Closes every part of a lead that is not closing or closed yet, before the lead itself: a force-close of
 /// a lead, and a lead's drop, end its parts first.
 fn close_parts(store: &mut Store, env: &Env<'_>, lead: TaskId) -> Result<()> {
     for part in store.parts(lead)? {
@@ -250,7 +250,7 @@ fn close_parts(store: &mut Store, env: &Env<'_>, lead: TaskId) -> Result<()> {
 ///
 /// The close runs once more, and a worktree the remove command still refuses is recorded `kept` instead of blocking,
 /// left on disk for `headwork clean` or the user, never deleted. A pane or a process that is still there keeps
-/// refusing. Only the orchestrator or the user forces.
+/// refusing. Only the user forces.
 ///
 /// # Errors
 ///
@@ -264,9 +264,7 @@ pub fn close_forced(
 ) -> Result<CloseReport> {
     super::sandbox::refuse_outside(env.home, "closing a task")?;
     if env.actor == Actor::Worker {
-        return Err(
-            Refusal::guard("a worker does not force-close a task: ask the orchestrator").into(),
-        );
+        return Err(Refusal::guard("a worker does not force-close a task: ask the user").into());
     }
     let task = store.task(id)?;
     if task.state != TaskState::Closing {
@@ -326,7 +324,7 @@ pub fn close_forced(
 /// A merged pull request moves it through `in_review` and
 /// `merged` to `closing`, a task without one (or whose pull request was closed unmerged) finishes from `working`, and
 /// a dropped task begins closing. Every step is checked before any is applied: an open pull request, an ask waiting
-/// on the user, a running job or a missing report to the orchestrator refuses the close and leaves the task as it was.
+/// on the user, a running job or a missing report refuses the close and leaves the task as it was.
 ///
 /// # Errors
 ///

@@ -79,7 +79,7 @@ pub struct Root {
 /// A session that ended, with the processes that held its tree.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EndedSession {
-    /// Its name: the task's, or the orchestrator's.
+    /// Its name: the task's.
     pub name: String,
     /// The launcher and `claude`, as recorded.
     pub roots: Vec<Root>,

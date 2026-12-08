@@ -261,7 +261,7 @@ pub struct Board {
     pub projects: Vec<ProjectRow>,
     /// Tasks, by project and queue order.
     pub tasks: Vec<BoardTask>,
-    /// Asks without a task, such as the orchestrator's.
+    /// Asks without a task.
     pub other_asks: Vec<AskRow>,
     /// The tick findings that stand, oldest first.
     pub findings: Vec<crate::OpenFinding>,

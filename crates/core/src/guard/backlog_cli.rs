@@ -48,7 +48,7 @@ pub(super) fn check_backlog_cli(args: &[String]) -> Option<Decision> {
         Decision::deny(
             RuleId::WorkerBacklogCli,
             format!(
-                "`headwork backlog {sub}` is not a listing: the backlog is the orchestrator's, so report what should change, \
+                "`headwork backlog {sub}` is not a listing: the backlog is the user's, so report what should change, \
                  or use your backlog tools; `headwork backlog list` stays open to you"
             ),
         )

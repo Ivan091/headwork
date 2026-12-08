@@ -88,7 +88,7 @@ fn allowed_rows() -> Vec<Row> {
     use BacklogStatus as S;
     let in_review = blocked(R::Decision, ReturnTo::InProgress);
     let mut rows = Vec::new();
-    for actor in [A::User, A::Orchestrator] {
+    for actor in [A::User, A::User] {
         for from in [
             S::Backlog,
             blocked(R::Decision, ReturnTo::InProgress),
@@ -238,7 +238,7 @@ fn refused_rows() -> Vec<(BacklogStatus, Target, A, MoveFacts<'static>, MoveRefu
         (
             S::Backlog,
             Target::InProgress,
-            A::Orchestrator,
+            A::User,
             FRESH,
             MoveRefusal::NotAnalyzed,
         ),
@@ -334,7 +334,7 @@ fn refused_rows() -> Vec<(BacklogStatus, Target, A, MoveFacts<'static>, MoveRefu
         (
             S::Backlog,
             Target::InProgress,
-            A::Orchestrator,
+            A::User,
             MoveFacts {
                 open_dependencies: 1,
                 ..ANALYZE
@@ -411,12 +411,12 @@ fn refused_rows() -> Vec<(BacklogStatus, Target, A, MoveFacts<'static>, MoveRefu
         (
             in_review.clone(),
             Target::Backlog,
-            A::Orchestrator,
+            A::User,
             MoveFacts {
                 is_epic: true,
                 ..FRESH
             },
-            not(A::Orchestrator, "blocked", "backlog"),
+            not(A::User, "blocked", "backlog"),
         ),
         (
             in_review,
@@ -435,9 +435,9 @@ fn refused_rows() -> Vec<(BacklogStatus, Target, A, MoveFacts<'static>, MoveRefu
         (
             blocked(R::TaskLost, ReturnTo::InProgress),
             Target::Backlog,
-            A::Orchestrator,
+            A::User,
             FRESH,
-            not(A::Orchestrator, "blocked", "backlog"),
+            not(A::User, "blocked", "backlog"),
         ),
     ]
 }
@@ -489,7 +489,7 @@ fn analyze_links_the_analyzer_while_analysis_and_later_end_the_link() {
     let later = transition(
         Some(&blocked(R::Decision, ReturnTo::InProgress)),
         &Target::Backlog,
-        A::Orchestrator,
+        A::User,
         &IN_REVIEW,
     );
     assert_eq!(
@@ -640,7 +640,7 @@ fn an_item_becomes_an_epic_only_once_for_its_analyzer_while_under_analysis() {
 fn any_actor() -> impl Strategy<Value = A> {
     prop_oneof![
         Just(A::User),
-        Just(A::Orchestrator),
+        Just(A::User),
         Just(A::Explorer),
         Just(A::Worker),
         Just(A::Headwork),
@@ -659,7 +659,7 @@ fn any_via() -> impl Strategy<Value = MoveVia> {
 
 proptest! {
     #[test]
-    fn only_the_user_the_orchestrator_or_headwork_on_a_fresh_idea_analyzes_and_no_bare_start_skips_the_analysis(
+    fn only_the_user_or_headwork_on_a_fresh_idea_analyzes_and_no_bare_start_skips_the_analysis(
         actor in any_actor(),
         via in any_via(),
         analyzed in any::<bool>(),
@@ -682,17 +682,17 @@ proptest! {
         if let Ok(step) = &found {
             prop_assert!(
                 step.kind != MoveKind::Analyze
-                    || matches!(actor, A::User | A::Orchestrator)
+                    || matches!(actor, A::User)
                     || (actor == A::Headwork && !analyzed),
                 "{actor} analyzed"
             );
             prop_assert!(
-                analyzed || via != MoveVia::Plain || !matches!(actor, A::User | A::Orchestrator),
+                analyzed || via != MoveVia::Plain || !matches!(actor, A::User),
                 "a bare start of an unanalyzed item by {actor} passed"
             );
             prop_assert!(!live && project && open == 0, "a start passed a live task, no project or a dependency");
         }
-        if matches!(actor, A::User | A::Orchestrator) && via == MoveVia::Plain && !analyzed {
+        if matches!(actor, A::User) && via == MoveVia::Plain && !analyzed {
             prop_assert_eq!(found, Err(MoveRefusal::NotAnalyzed));
         }
     }

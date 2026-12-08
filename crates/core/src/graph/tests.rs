@@ -27,7 +27,7 @@ fn task(
         depends_on: None,
         lead,
         close: crate::CloseMode::Confirm,
-        created_by: Actor::Orchestrator,
+        created_by: Actor::User,
         queued_at: at.to_owned(),
         last_report: None,
     }
@@ -82,14 +82,6 @@ fn received(session: &str, from: &str, at: &str) -> ReceivedFact {
     }
 }
 
-fn report(status: &str, at: &str) -> ReportFact {
-    ReportFact {
-        session: "s1".to_owned(),
-        status: status.to_owned(),
-        at: at.to_owned(),
-    }
-}
-
 fn ask(
     id: i64,
     task: i64,
@@ -129,7 +121,7 @@ fn agent(id: &str, session: &str, first: Option<&str>, last: Option<&str>) -> Ag
     }
 }
 
-/// A lead (1) with a part (2), a closed plain task (3), the orchestrator, and one of everything else.
+/// A lead (1) with a part (2), a closed plain task (3), and one of everything else.
 fn facts() -> Facts {
     Facts {
         tasks: vec![
@@ -145,7 +137,6 @@ fn facts() -> Facts {
             task(3, "headwork-old", TaskState::Closed, None, false, "T00"),
         ],
         sessions: vec![
-            session("o1", None, Role::Orchestrator, "orchestrator", "T00", None),
             session("s1", Some(1), Role::Worker, "headwork-lead", "T02", None),
             session(
                 "s2",
@@ -213,15 +204,12 @@ fn facts() -> Facts {
         messages: vec![
             message("s2", "headwork-lead", Some("first"), "T05"),
             message("s2", "headwork-lead [ab12]", Some("second"), "T06"),
-            message("s1", "root", None, "T06"),
             message("s1", "stranger", None, "T06"),
         ],
         received: vec![
             received("s1", "headwork-lead-review", "T05"),
             received("s1", "headwork-lead-review", "T06"),
-            received("o1", "headwork-lead", "T06"),
         ],
-        reports: vec![report("progress", "T02"), report("review", "T06")],
         transitions: vec![
             change(1, Some(TaskState::Queued), TaskState::Working, "T02"),
             change(3, Some(TaskState::Working), TaskState::Closed, "T05"),
@@ -246,7 +234,6 @@ fn every_node_kind_is_drawn_now() {
     let graph = build(&facts(), None, Scope::Live);
     let table = [
         ("user", NodeKind::User),
-        ("orchestrator", NodeKind::Orchestrator),
         ("task:1", NodeKind::Lead),
         ("task:2", NodeKind::Part),
         ("agent:a1", NodeKind::Subagent),
@@ -273,11 +260,6 @@ fn every_node_kind_is_drawn_now() {
 fn a_shape_is_written_as_its_kind_and_state() {
     let table = [
         (Shape::User, "user", None),
-        (
-            Shape::Orchestrator(SessionState::Live),
-            "orchestrator",
-            Some("live"),
-        ),
         (Shape::Lead(TaskState::Working), "lead", Some("working")),
         (Shape::Worker(TaskState::Closed), "worker", Some("closed")),
         (Shape::Part(TaskState::InReview), "part", Some("in_review")),
@@ -322,15 +304,13 @@ fn every_edge_kind_is_drawn_now() {
     let stranger = external_node("stranger");
     let graph = build(&facts(), None, Scope::Live);
     let table = [
-        (EdgeKind::Spawned, "orchestrator", "task:1"),
+        (EdgeKind::Spawned, "user", "task:1"),
         (EdgeKind::PartOf, "task:2", "task:1"),
         (EdgeKind::Called, "task:1", "agent:a1"),
         (EdgeKind::Opened, "task:1", "helper:h1"),
         (EdgeKind::Opened, "task:1", "job:7"),
         (EdgeKind::Message, "task:2", "task:1"),
-        (EdgeKind::Message, "task:1", "orchestrator"),
         (EdgeKind::Message, "task:1", stranger.as_str()),
-        (EdgeKind::Report, "task:1", "orchestrator"),
         (EdgeKind::Asked, "task:1", "user"),
         (EdgeKind::Asked, "task:2", "ask:5"),
         (EdgeKind::Asked, "ask:5", "user"),
@@ -365,12 +345,6 @@ fn a_message_between_sessions_counts_once_from_its_receiver_with_the_senders_sum
         (sent.weight, sent.label.as_deref()),
         (2, Some("second")),
         "two arrivals, the last summary"
-    );
-    let reported = edge(&graph, EdgeKind::Report, "task:1", "orchestrator").unwrap();
-    assert_eq!(
-        (reported.weight, reported.label.as_deref()),
-        (2, Some("review")),
-        "two reports, the last status"
     );
 }
 
@@ -634,89 +608,6 @@ fn an_ask_without_a_header_takes_the_start_of_its_question() {
 }
 
 #[test]
-fn the_orchestrator_is_one_node_across_restarts_and_knows_only_its_sessions_so_far() {
-    let mut facts = facts();
-    facts.sessions[0].ended_at = Some("T03".to_owned());
-    facts.sessions.push(session(
-        "o2",
-        None,
-        Role::Orchestrator,
-        "orch-2",
-        "T04",
-        None,
-    ));
-    facts.received.push(received("s1", "orchestrator", "T02"));
-    let graph = build(&facts, None, Scope::Live);
-    assert_eq!(
-        graph
-            .nodes
-            .iter()
-            .filter(|node| node.kind() == NodeKind::Orchestrator)
-            .count(),
-        1,
-        "one node"
-    );
-    assert_eq!(
-        graph.node(ORCHESTRATOR_NODE).unwrap().label,
-        "orch-2",
-        "the newest live session names it"
-    );
-    assert!(
-        edge(&graph, EdgeKind::Message, "orchestrator", "task:1").is_some(),
-        "the old session's talk"
-    );
-    let between = build(&facts, Some("T03"), Scope::Live);
-    let node = between.node(ORCHESTRATOR_NODE).unwrap();
-    assert_eq!(
-        (node.label.as_str(), node.state().map(Status::as_str)),
-        ("orchestrator", Some("ended")),
-        "o1 only"
-    );
-    assert_eq!(
-        node.details.get("sessions").map(String::as_str),
-        Some("o1"),
-        "o2 had not started"
-    );
-}
-
-#[test]
-fn the_orchestrator_is_ended_now_when_every_session_ended() {
-    let mut facts = facts();
-    facts.sessions[0].ended_at = Some("T05".to_owned());
-    assert_eq!(
-        state(&build(&facts, None, Scope::Live), ORCHESTRATOR_NODE),
-        Some("ended"),
-        "now"
-    );
-    assert_eq!(
-        state(&build(&facts, Some("T04"), Scope::Live), ORCHESTRATOR_NODE),
-        Some("live"),
-        "before it ended"
-    );
-}
-
-#[test]
-fn a_message_to_the_orchestrators_own_name_reaches_it() {
-    let mut facts = facts();
-    facts.sessions[0].rc_name = "boss".to_owned();
-    facts
-        .messages
-        .push(message("s1", "boss", Some("hello"), "T07"));
-    facts.received.push(received("o1", "headwork-lead", "T07"));
-    let graph = build(&facts, None, Scope::Live);
-    let sent = edge(&graph, EdgeKind::Message, "task:1", ORCHESTRATOR_NODE).unwrap();
-    assert_eq!(
-        sent.label.as_deref(),
-        Some("hello"),
-        "by its name, with the summary"
-    );
-    assert!(
-        graph.node(&external_node("boss")).is_none(),
-        "not a stranger"
-    );
-}
-
-#[test]
 fn a_message_to_something_known_but_not_drawn_is_left_out() {
     let mut facts = facts();
     facts
@@ -853,10 +744,6 @@ fn a_task_the_user_spawned_is_spawned_from_the_user() {
         edge(&graph, EdgeKind::Spawned, USER_NODE, "task:1").is_some(),
         "from the user"
     );
-    assert!(
-        edge(&graph, EdgeKind::Spawned, ORCHESTRATOR_NODE, "task:1").is_none(),
-        "not the orchestrator"
-    );
 }
 
 #[test]
@@ -869,33 +756,6 @@ fn a_live_part_brings_its_closed_lead() {
         edge(&graph, EdgeKind::PartOf, "task:2", "task:1").is_some(),
         "its part hangs off it by a line"
     );
-}
-
-#[test]
-fn a_task_scope_leaves_out_the_orchestrators_subagents_and_asks() {
-    let mut facts = facts();
-    facts.agents.push(agent("a2", "o1", Some("T01"), None));
-    facts.asks.push(AskFact {
-        id: 6,
-        task: None,
-        session: Some("o1".to_owned()),
-        header: Some("Spawn".to_owned()),
-        question: "Go?".to_owned(),
-        state: AskState::Open,
-        created_at: "T02".to_owned(),
-        closed_at: None,
-    });
-    let live = build(&facts, None, Scope::Live);
-    assert!(
-        live.node("agent:a2").is_some() && live.node("ask:6").is_some(),
-        "live draws them"
-    );
-    let one = build(&facts, None, Scope::Task(1));
-    assert!(
-        one.node("agent:a2").is_none() && one.node("ask:6").is_none(),
-        "task scope leaves them out"
-    );
-    assert!(one.node("agent:a1").is_some(), "its own subagent stays");
 }
 
 #[test]
@@ -1143,7 +1003,6 @@ fn the_view_of_now_carries_tokens_and_every_view_its_badges() {
     let mut facts = facts();
     facts.spend.tasks.insert(1, 1000);
     facts.spend.sessions.insert("s1".to_owned(), 600);
-    facts.spend.sessions.insert("o1".to_owned(), 50);
     facts.spend.agents.insert("a1".to_owned(), 70);
     facts.findings.push(FindingFact {
         task: 1,
@@ -1187,11 +1046,7 @@ fn the_view_of_now_carries_tokens_and_every_view_its_badges() {
             .node(id)
             .and_then(|node| node.badges.get(name).copied())
     };
-    let table = [
-        ("task:1", Some(1000)),
-        ("orchestrator", Some(50)),
-        ("agent:a1", Some(70)),
-    ];
+    let table = [("task:1", Some(1000)), ("agent:a1", Some(70))];
     for (id, expected) in table {
         assert_eq!(tokens(&now, id), expected, "tokens of {id}");
     }
@@ -1488,39 +1343,4 @@ fn item_nodes_serialize_with_kind_and_state() {
     let json = serde_json::to_value(graph.node("item:6").unwrap()).unwrap();
     assert_eq!(json["kind"], "epic");
     assert_eq!(json["state"], "backlog");
-}
-
-#[test]
-fn without_the_orchestrator_its_node_and_edges_are_gone() {
-    let graph = build(&facts(), None, Scope::All);
-    assert!(
-        graph.node(ORCHESTRATOR_NODE).is_some(),
-        "drawn while it is on"
-    );
-    assert!(
-        graph
-            .edges
-            .iter()
-            .any(|edge| edge.source == ORCHESTRATOR_NODE || edge.target == ORCHESTRATOR_NODE),
-        "the fixture has orchestrator edges"
-    );
-    let others: Vec<String> = graph
-        .nodes
-        .iter()
-        .filter(|node| node.id != ORCHESTRATOR_NODE)
-        .map(|node| node.id.clone())
-        .collect();
-    let off = graph.without_orchestrator();
-    assert!(
-        off.node(ORCHESTRATOR_NODE).is_none(),
-        "no orchestrator node"
-    );
-    assert!(
-        off.edges
-            .iter()
-            .all(|edge| edge.source != ORCHESTRATOR_NODE && edge.target != ORCHESTRATOR_NODE),
-        "no edge to or from it"
-    );
-    let kept: Vec<String> = off.nodes.iter().map(|node| node.id.clone()).collect();
-    assert_eq!(kept, others, "every other node stays");
 }

@@ -137,8 +137,8 @@ impl World {
             .store
             .add_backlog_item_shaped(
                 draft,
-                Actor::Orchestrator,
-                BacklogActor::Orchestrator,
+                Actor::User,
+                BacklogActor::User,
                 None,
                 &ItemShape {
                     kind: Some(kind),
@@ -716,28 +716,27 @@ fn the_go_is_refused_on_an_item_never_analyzed() {
 #[test]
 fn the_go_is_refused_to_anyone_but_the_user() {
     let mut w = world(ITEMS);
-    let id = w.flagged("Orchestrator go", true);
+    let id = w.flagged("User go", true);
     w.set_flag(id, false);
-    for actor in [Actor::Orchestrator, Actor::Worker] {
-        let env = Env {
-            home: &w.home,
-            config: &w.config,
-            host: &w.host,
-            exe: Path::new(EXE),
-            actor,
-        };
-        let on = BacklogEdit {
-            go: Some(true),
-            ..BacklogEdit::default()
-        };
-        let error = headwork::ops::backlog::edit(&mut w.store, &env, id, &on).unwrap_err();
-        assert!(
-            error.to_string().contains("only the user"),
-            "{actor:?}: {error:#}"
-        );
-        assert!(
-            w.store.backlog_item(id).unwrap().go_at.is_none(),
-            "{actor:?}: still off"
-        );
-    }
+    let actor = Actor::Worker;
+    let env = Env {
+        home: &w.home,
+        config: &w.config,
+        host: &w.host,
+        exe: Path::new(EXE),
+        actor,
+    };
+    let on = BacklogEdit {
+        go: Some(true),
+        ..BacklogEdit::default()
+    };
+    let error = headwork::ops::backlog::edit(&mut w.store, &env, id, &on).unwrap_err();
+    assert!(
+        error.to_string().contains("only the user"),
+        "{actor:?}: {error:#}"
+    );
+    assert!(
+        w.store.backlog_item(id).unwrap().go_at.is_none(),
+        "{actor:?}: still off"
+    );
 }

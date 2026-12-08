@@ -39,13 +39,7 @@ fn draft(text: &str) -> BacklogDraft {
 
 fn shaped(store: &mut Store, text: &str, shape: &ItemShape) -> BacklogItem {
     store
-        .add_backlog_item_shaped(
-            &draft(text),
-            Actor::Orchestrator,
-            BacklogActor::Orchestrator,
-            None,
-            shape,
-        )
+        .add_backlog_item_shaped(&draft(text), Actor::User, BacklogActor::User, None, shape)
         .unwrap()
 }
 
@@ -97,7 +91,7 @@ fn task(store: &mut Store, config: &Config, slug: &str) -> Task {
                 shape: headwork_core::TaskShape::Plain,
                 holds: headwork_core::backlog::TaskHolds::default(),
             },
-            Actor::Orchestrator,
+            Actor::User,
         )
         .unwrap()
 }
@@ -135,9 +129,7 @@ fn by_explorer(
 
 fn close(store: &mut Store, task: &Task, first: &[Trigger]) {
     for trigger in first {
-        store
-            .transition(task.id, trigger, Actor::Orchestrator)
-            .unwrap();
+        store.transition(task.id, trigger, Actor::User).unwrap();
     }
     store
         .transition(
@@ -308,7 +300,7 @@ fn the_end_of_the_explorer_s_task_leaves_its_epic_in_progress_and_unlinked() {
         Some(again.id.0),
         "a later explorer relinks the epic"
     );
-    store.drop_task(again.id, Actor::Orchestrator).unwrap();
+    store.drop_task(again.id, Actor::User).unwrap();
     assert_eq!(
         store.backlog_item(big).unwrap().draft.status,
         BacklogStatus::Blocked(Block {
@@ -325,7 +317,7 @@ fn a_partial_outcome_never_blocks_the_epic() {
     let (mut store, config) = store();
     let big = epic(&mut store, "Big epic");
     let plain = store
-        .add_backlog_item(&draft("Plain item"), Actor::Orchestrator)
+        .add_backlog_item(&draft("Plain item"), Actor::User)
         .unwrap()
         .id;
     let explorer = task(&mut store, &config, "explorer");

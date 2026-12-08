@@ -51,9 +51,7 @@ fn task(store: &mut Store, config: &Config, slug: &str, shape: TaskShape<TaskId>
         shape,
         holds: headwork_core::backlog::TaskHolds::default(),
     };
-    store
-        .create_task(config, &new, Actor::Orchestrator)
-        .unwrap()
+    store.create_task(config, &new, Actor::User).unwrap()
 }
 
 fn session(store: &mut Store, id: &str, task: Option<TaskId>, role: Role) {
@@ -198,7 +196,6 @@ fn roles_come_from_the_session_and_task_shape() {
     session(&mut store, "lead", Some(lead.id), Role::Worker);
     session(&mut store, "part", Some(part.id), Role::Worker);
     session(&mut store, "plain", Some(plain.id), Role::Worker);
-    session(&mut store, "orch", None, Role::Orchestrator);
     let cases = [
         (
             "lead",
@@ -221,19 +218,12 @@ fn roles_come_from_the_session_and_task_shape() {
                 role: UsageRole::Worker,
             }),
         ),
-        (
-            "orch",
-            Some(UsageTag {
-                task: None,
-                role: UsageRole::Orchestrator,
-            }),
-        ),
         ("stranger", None),
     ];
     for (id, expected) in cases {
         assert_eq!(store.usage_tag(id).unwrap(), expected, "{id}");
     }
-    for (index, id) in ["lead", "part", "orch", "stranger"].iter().enumerate() {
+    for (index, id) in ["lead", "part", "stranger"].iter().enumerate() {
         record(
             &mut store,
             id,
@@ -250,17 +240,13 @@ fn roles_come_from_the_session_and_task_shape() {
     let roles = keys(&store, &query(UsageGroup::Role));
     let mut names: Vec<_> = roles.iter().map(|(key, _, _)| key.as_str()).collect();
     names.sort_unstable();
-    assert_eq!(
-        names,
-        ["lead", "orchestrator", "part", "unmanaged"],
-        "one line per role"
-    );
+    assert_eq!(names, ["lead", "part", "unmanaged"], "one line per role");
     let projects = keys(&store, &query(UsageGroup::Project));
     let mut names: Vec<_> = projects.iter().map(|(key, _, _)| key.as_str()).collect();
     names.sort_unstable();
     assert_eq!(
         names,
-        ["me-sim", "orchestrator", "unmanaged"],
+        ["me-sim", "unmanaged"],
         "taskless rows group by role"
     );
     let tree = UsageQuery {

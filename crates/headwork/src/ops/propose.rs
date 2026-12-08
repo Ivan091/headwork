@@ -28,12 +28,10 @@ pub fn propose(
         );
     }
     if request.shape != ItemShape::default() {
-        bail!(
-            "a proposal is a plain item: an epic, a parent and dependencies are the orchestrator's"
-        );
+        bail!("a proposal is a plain item: an epic, a parent and dependencies are the user's");
     }
     if request.owner == Some(BacklogOwner::User) {
-        bail!("a proposal is for an agent to do: the owner `user` is the orchestrator's to set");
+        bail!("a proposal is for an agent to do: the owner `user` is the user's to set");
     }
     let lead_item = store.task_items(task.id.0)?.single();
     let request = AddRequest {

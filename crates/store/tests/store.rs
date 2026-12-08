@@ -58,11 +58,7 @@ fn request(project: &str, slug: &str, kind: &str) -> NewTask {
 
 fn create(store: &mut Store, config: &Config, project: &str, slug: &str) -> Task {
     store
-        .create_task(
-            config,
-            &request(project, slug, "scene"),
-            Actor::Orchestrator,
-        )
+        .create_task(config, &request(project, slug, "scene"), Actor::User)
         .unwrap()
 }
 
@@ -236,16 +232,6 @@ fn migration_9_renames_root_and_child_in_a_store_that_holds_them() {
     let store = Store::open(&path).unwrap();
     let latest = i64::try_from(MIGRATIONS.len()).unwrap();
     assert_eq!(store.schema_version().unwrap(), latest, "migrated");
-    let orchestrator = store.live_orchestrator_session().unwrap().unwrap();
-    assert_eq!(
-        orchestrator.rc_name, "root",
-        "the old orchestrator keeps its name"
-    );
-    assert_eq!(
-        store.park_orchestrator(1).unwrap().as_deref(),
-        Some("r"),
-        "parks"
-    );
     drop(store);
     let conn = rusqlite::Connection::open(&path).unwrap();
     let strings = |sql: &str| -> Vec<String> {
@@ -361,7 +347,7 @@ fn creating_tasks_checks_admission() {
     let again = store.create_task(
         &config,
         &request("me-sim", "sand-cascade", "scene"),
-        Actor::Orchestrator,
+        Actor::User,
     );
     assert!(
         matches!(
@@ -374,7 +360,7 @@ fn creating_tasks_checks_admission() {
     let training = store.create_task(
         &config,
         &request("me-sim", "train", "car-training"),
-        Actor::Orchestrator,
+        Actor::User,
     );
     assert!(
         matches!(
@@ -384,7 +370,7 @@ fn creating_tasks_checks_admission() {
         "main-only"
     );
 
-    let unknown = store.create_task(&config, &request("nope", "x", "fix"), Actor::Orchestrator);
+    let unknown = store.create_task(&config, &request("nope", "x", "fix"), Actor::User);
     assert!(
         matches!(
             unknown,
@@ -404,15 +390,10 @@ fn a_closed_task_frees_its_name() {
         worktree: WorktreeEnd::Removed,
     };
     for trigger in [Trigger::Drop, Trigger::BeginClosing] {
-        store
-            .transition(task.id, &trigger, Actor::Orchestrator)
-            .unwrap();
+        store.transition(task.id, &trigger, Actor::User).unwrap();
     }
-    let while_closing = store.create_task(
-        &config,
-        &request("me-sim", "sand", "scene"),
-        Actor::Orchestrator,
-    );
+    let while_closing =
+        store.create_task(&config, &request("me-sim", "sand", "scene"), Actor::User);
     assert!(
         while_closing.is_err(),
         "a closing task still holds its name"
@@ -434,13 +415,9 @@ fn main_only_kinds_run_one_at_a_time() {
     let (mut store, config) = store();
     let mut training = request("me-sim", "train-a", "car-training");
     training.request.in_main = true;
-    let first = store
-        .create_task(&config, &training, Actor::Orchestrator)
-        .unwrap();
+    let first = store.create_task(&config, &training, Actor::User).unwrap();
     training.request.slug = Slug::new("train-b").unwrap();
-    let second = store
-        .create_task(&config, &training, Actor::Orchestrator)
-        .unwrap();
+    let second = store.create_task(&config, &training, Actor::User).unwrap();
     store.start_task(first.id, Actor::Tick).unwrap();
     let refused = store.start_task(second.id, Actor::Tick).unwrap_err();
     assert!(
@@ -461,9 +438,7 @@ fn dependencies_wait_for_the_merge() {
     let engine = create(&mut store, &config, "me-sim", "engine");
     let mut scene = request("me-sim", "scene", "scene");
     scene.depends_on = Some(engine.id);
-    let scene = store
-        .create_task(&config, &scene, Actor::Orchestrator)
-        .unwrap();
+    let scene = store.create_task(&config, &scene, Actor::User).unwrap();
     let refused = store.start_task(scene.id, Actor::Tick).unwrap_err();
     assert!(
         matches!(
@@ -499,9 +474,7 @@ fn fable_waits_for_the_users_approval() {
     let (mut store, config) = store();
     let mut fable = request("me-sim", "deep", "scene");
     fable.request.model = Some(Model::Fable);
-    let task = store
-        .create_task(&config, &fable, Actor::Orchestrator)
-        .unwrap();
+    let task = store.create_task(&config, &fable, Actor::User).unwrap();
     let ask = task.fable_ask.unwrap();
     let board = store.board(false).unwrap();
     let pending = &board.tasks.first().unwrap().asks;
@@ -655,10 +628,10 @@ fn a_closing_task_whose_session_ended_frees_its_slot() {
         .transition(task.id, &Trigger::SessionStarted(LIVE), Actor::Hook)
         .unwrap();
     store
-        .transition(task.id, &Trigger::Drop, Actor::Orchestrator)
+        .transition(task.id, &Trigger::Drop, Actor::User)
         .unwrap();
     store
-        .transition(task.id, &Trigger::BeginClosing, Actor::Orchestrator)
+        .transition(task.id, &Trigger::BeginClosing, Actor::User)
         .unwrap();
     assert_eq!(
         store.board(false).unwrap().live_workers,
@@ -679,13 +652,9 @@ fn a_closing_task_whose_session_ended_frees_its_slot() {
 fn parking_blocks_new_tasks() {
     let (mut store, config) = store();
     store
-        .set_machine_mode(MachineMode::Parking, Actor::Orchestrator)
+        .set_machine_mode(MachineMode::Parking, Actor::User)
         .unwrap();
-    let refused = store.create_task(
-        &config,
-        &request("me-sim", "late", "scene"),
-        Actor::Orchestrator,
-    );
+    let refused = store.create_task(&config, &request("me-sim", "late", "scene"), Actor::User);
     assert!(
         matches!(
             refused,
@@ -830,49 +799,6 @@ fn an_ended_session_carries_its_tasks_folders() {
             .collect::<Vec<_>>(),
         [("me-sim-sand", vec!["S:/w/sand".to_owned()])],
         "the task's worktree"
-    );
-}
-
-#[test]
-fn an_orchestrator_session_is_found_by_id_in_any_state_and_a_workers_is_not() {
-    let (mut store, _, worker) = hook_world();
-    let id = "0b6c1d2e-0000-4000-8000-0000000000bb";
-    store
-        .record_session(
-            &NewSession {
-                id: id.to_owned(),
-                task_id: None,
-                role: Role::Orchestrator,
-                rc_name: "orchestrator".to_owned(),
-                host: "wmux".to_owned(),
-                host_workspace: None,
-                host_surface: None,
-            },
-            Actor::User,
-        )
-        .unwrap();
-    store.session_launched(id, 100, 101, "job").unwrap();
-    store.session_ended(id, Some(0)).unwrap();
-    assert!(
-        store.live_orchestrator_session().unwrap().is_none(),
-        "it ended"
-    );
-    assert_eq!(
-        store
-            .orchestrator_session(id)
-            .unwrap()
-            .map(|s| s.id)
-            .as_deref(),
-        Some(id),
-        "found though it ended"
-    );
-    assert!(
-        store.orchestrator_session(&worker).unwrap().is_none(),
-        "a worker's session"
-    );
-    assert!(
-        store.orchestrator_session("unknown").unwrap().is_none(),
-        "an unknown id"
     );
 }
 
@@ -1206,84 +1132,6 @@ fn a_park_collects_the_recap_a_session_writes_during_it() {
 }
 
 #[test]
-fn a_park_adopts_only_the_recap_the_orchestrator_wrote_in_its_latest_turn() {
-    let (mut store, _) = store();
-    let session = "orchestrator-1";
-    store
-        .record_session(
-            &NewSession {
-                id: session.to_owned(),
-                task_id: None,
-                role: Role::Orchestrator,
-                rc_name: "orchestrator".to_owned(),
-                host: "wmux".to_owned(),
-                host_workspace: None,
-                host_surface: None,
-            },
-            Actor::User,
-        )
-        .unwrap();
-    let recap = |body| NewRecap {
-        task_id: None,
-        session_id: Some(session),
-        kind: RecapKind::Session,
-        body,
-    };
-    let prompt = |store: &mut Store| {
-        store
-            .append_event(
-                Actor::Hook,
-                None,
-                Some(session),
-                "prompt",
-                &serde_json::json!({}),
-            )
-            .unwrap();
-    };
-    store
-        .add_recap(&recap("before any prompt"), Actor::Orchestrator)
-        .unwrap();
-    let first = store.begin_park(300, Actor::User).unwrap();
-    assert_eq!(
-        store
-            .adopt_orchestrator_recap(first.id, session, Actor::User)
-            .unwrap(),
-        None,
-        "no turn of its own is known, so nothing is adopted"
-    );
-    store.finish_park(first.id, Actor::User).unwrap();
-    store
-        .finish_resume(Some(first.id), "recaps/park-1.md", Actor::User)
-        .unwrap();
-
-    std::thread::sleep(std::time::Duration::from_millis(20));
-    prompt(&mut store);
-    let id = store
-        .add_recap(&recap("this turn"), Actor::Orchestrator)
-        .unwrap();
-    let second = store.begin_park(300, Actor::User).unwrap();
-    assert_eq!(
-        store
-            .adopt_orchestrator_recap(second.id, session, Actor::User)
-            .unwrap(),
-        Some(id),
-        "the recap of the turn that started the park"
-    );
-    let found = store
-        .orchestrator_park_recap(second.id, session)
-        .unwrap()
-        .unwrap();
-    assert_eq!(found.body, "this turn", "attached to the park");
-    assert_eq!(
-        store
-            .adopt_orchestrator_recap(second.id, session, Actor::User)
-            .unwrap(),
-        None,
-        "a recap already in a park is not adopted again"
-    );
-}
-
-#[test]
 fn a_session_records_the_surface_it_runs_in() {
     let (mut store, _) = store();
     store
@@ -1291,7 +1139,7 @@ fn a_session_records_the_surface_it_runs_in() {
             &NewSession {
                 id: "orchestrator-1".to_owned(),
                 task_id: None,
-                role: Role::Orchestrator,
+                role: Role::Worker,
                 rc_name: "orchestrator".to_owned(),
                 host: "wmux".to_owned(),
                 host_workspace: None,
@@ -1403,9 +1251,7 @@ fn forgetting_a_job_ends_it_once_and_logs_why() {
         )
         .unwrap();
     assert!(
-        store
-            .forget_job(id, "pid reused", Actor::Orchestrator)
-            .unwrap(),
+        store.forget_job(id, "pid reused", Actor::User).unwrap(),
         "forgotten"
     );
     let job = store.job(id).unwrap().unwrap();
@@ -1439,9 +1285,7 @@ fn a_task_keeps_its_effort_and_none_shows_a_question_mark() {
     assert_eq!(plain.effort_label(), "?", "label");
     let mut new = request("me-sim", "deep", "scene");
     new.request.effort = Some(Effort::High);
-    let deep = store
-        .create_task(&config, &new, Actor::Orchestrator)
-        .unwrap();
+    let deep = store.create_task(&config, &new, Actor::User).unwrap();
     assert_eq!(deep.effort, Some(Effort::High), "stored");
     assert_eq!(deep.effort_label(), "high", "label");
     let loaded = store.find_task("me-sim-deep").unwrap().unwrap();
@@ -1527,7 +1371,7 @@ fn concurrent_writers_wait_for_each_other_instead_of_failing() {
                     } else {
                         MachineMode::Normal
                     };
-                    store.set_machine_mode(mode, Actor::Orchestrator)?;
+                    store.set_machine_mode(mode, Actor::User)?;
                 }
                 Ok(())
             })
@@ -1561,7 +1405,7 @@ fn shaped(
         shape,
         ..request(project, slug, "scene")
     };
-    store.create_task(config, &new, Actor::Orchestrator)
+    store.create_task(config, &new, Actor::User)
 }
 
 fn lead_with_parts(store: &mut Store, config: &Config, parts: &[&str]) -> (Task, Vec<Task>) {
@@ -1692,7 +1536,7 @@ fn a_part_goes_only_under_a_live_lead_of_its_own_project() {
         matches!(error, StoreError::NotALead { .. }),
         "parts start no parts: {error}"
     );
-    store.drop_task(lead.id, Actor::Orchestrator).unwrap();
+    store.drop_task(lead.id, Actor::User).unwrap();
     let error = shaped(
         &mut store,
         &config,
@@ -1739,7 +1583,7 @@ fn a_lead_counts_its_parts_until_they_are_closed() {
     );
     for trigger in [Trigger::Drop, Trigger::BeginClosing] {
         store
-            .transition(parts[0].id, &trigger, Actor::Orchestrator)
+            .transition(parts[0].id, &trigger, Actor::User)
             .unwrap();
     }
     assert_eq!(
@@ -1769,7 +1613,7 @@ fn a_lead_counts_its_parts_until_they_are_closed() {
 fn dropping_a_lead_drops_its_live_parts_and_a_part_drops_alone() {
     let (mut store, config) = store();
     let (lead, parts) = lead_with_parts(&mut store, &config, &["a", "b", "c"]);
-    let dropped = store.drop_task(parts[2].id, Actor::Orchestrator).unwrap();
+    let dropped = store.drop_task(parts[2].id, Actor::User).unwrap();
     assert!(dropped.is_empty(), "a part has no parts");
     assert_eq!(
         store.task(lead.id).unwrap().state,
@@ -1777,9 +1621,9 @@ fn dropping_a_lead_drops_its_live_parts_and_a_part_drops_alone() {
         "the lead stays"
     );
     store
-        .transition(parts[2].id, &Trigger::BeginClosing, Actor::Orchestrator)
+        .transition(parts[2].id, &Trigger::BeginClosing, Actor::User)
         .unwrap();
-    let dropped = store.drop_task(lead.id, Actor::Orchestrator).unwrap();
+    let dropped = store.drop_task(lead.id, Actor::User).unwrap();
     assert_eq!(
         dropped,
         vec![parts[0].id, parts[1].id],
@@ -1797,7 +1641,7 @@ fn dropping_a_lead_drops_its_live_parts_and_a_part_drops_alone() {
         TaskState::Closing,
         "left closing"
     );
-    let error = store.drop_task(lead.id, Actor::Orchestrator).unwrap_err();
+    let error = store.drop_task(lead.id, Actor::User).unwrap_err();
     assert!(
         matches!(error, StoreError::Refused { .. }),
         "twice: {error}"
@@ -2274,15 +2118,13 @@ fn a_dropped_dependency_is_gone_and_its_refusal_is_logged_once() {
     let engine = create(&mut store, &config, "me-sim", "engine");
     let mut scene = request("me-sim", "scene", "scene");
     scene.depends_on = Some(engine.id);
-    let scene = store
-        .create_task(&config, &scene, Actor::Orchestrator)
-        .unwrap();
+    let scene = store.create_task(&config, &scene, Actor::User).unwrap();
     assert_eq!(
         store.gone_dependency(&scene).unwrap(),
         None,
         "a live dependency is not gone"
     );
-    store.drop_task(engine.id, Actor::Orchestrator).unwrap();
+    store.drop_task(engine.id, Actor::User).unwrap();
     for _ in 0..3 {
         let refused = store.start_task(scene.id, Actor::Tick).unwrap_err();
         assert!(

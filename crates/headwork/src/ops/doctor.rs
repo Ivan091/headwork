@@ -191,7 +191,7 @@ pub struct Doctor<'a> {
     pub host: HostFactory,
     /// The operating system, which decides the tick scheduler checked.
     pub platform: Platform,
-    /// The dashboard, asked while the orchestrator is off.
+    /// The dashboard.
     pub dash: DashProbe,
 }
 
@@ -250,9 +250,7 @@ pub fn doctor(d: &Doctor<'_>) -> DoctorReport {
             checks.push(leftovers_check(config, store));
         }
     }
-    if let Ok(config) = &config
-        && !config.orchestrator.enabled
-    {
+    if let Ok(config) = &config {
         let host_up = checks
             .iter()
             .any(|check| check.id == "host" && check.status == Status::Ok);
@@ -260,7 +258,7 @@ pub fn doctor(d: &Doctor<'_>) -> DoctorReport {
         checks.push(dash_check(config, d.home.root(), d.dash));
     }
     if let Some(store) = &store {
-        checks.extend(store_checks(d, store, config.as_ref().ok()));
+        checks.extend(store_checks(d, store));
         let enforce = config.as_ref().is_ok_and(|config| config.hooks.enforce);
         checks.push(tick_check(store, enforce));
         checks.push(tick_hung_check(d));
@@ -404,7 +402,7 @@ fn rules_folder_check(d: &Doctor<'_>, config: &Config, store: Option<&Store>) ->
     let added = store
         .and_then(|store| store.active_rules().ok())
         .unwrap_or_default();
-    let files = match super::rules::RuleFiles::load(d.home, config, &added, "orchestrator") {
+    let files = match super::rules::RuleFiles::load(d.home, config, &added) {
         Ok(files) => files,
         Err(error) => {
             return Check::fail(
@@ -995,45 +993,40 @@ fn migrations_check(d: &Doctor<'_>, config: &Config, store: &Store) -> Check {
     }
 }
 
-/// With the orchestrator off, the tick's host notifications are how the user hears of failures: the host must answer.
+/// The tick's host notifications are how the user hears of failures: the host must answer.
 fn notifier_check(config: &Config, host_up: bool) -> Check {
     if host_up {
         Check::ok(
             "notifier",
-            format!(
-                "the orchestrator is off; the tick notifies through {}",
-                config.machine.host.as_str()
-            ),
+            format!("the tick notifies through {}", config.machine.host.as_str()),
         )
     } else {
         Check::fail(
             "notifier",
             format!(
-                "the orchestrator is off and {} does not answer, so no notification reaches you",
+                "{} does not answer, so no notification reaches you",
                 config.machine.host.as_str()
             ),
-            "start the terminal host (see the `host` check), or set `[orchestrator] enabled = true`",
+            "start the terminal host (see the `host` check)",
         )
     }
 }
 
-/// With the orchestrator off, the dashboard is where the user makes, starts and answers tickets: it must be served with a
+/// The dashboard is where the user makes, starts and answers tickets: it must be served with a
 /// write token the server accepts.
 fn dash_check(config: &Config, home: &Path, probe: DashProbe) -> Check {
     let port = config.dash.port;
     if !config.dash.enabled {
         return Check::fail(
             "dash",
-            "the orchestrator is off and `[dash] enabled` is false, so nothing starts the dashboard",
-            "set `[dash] enabled = true`, or `[orchestrator] enabled = true`",
+            "`[dash] enabled` is false, so nothing starts the dashboard",
+            "set `[dash] enabled = true`",
         );
     }
     if (probe.accepted)(home, port).is_some() {
         return Check::ok(
             "dash",
-            format!(
-                "the orchestrator is off; the dashboard serves port {port} and accepts the saved write token"
-            ),
+            format!("the dashboard serves port {port} and accepts the saved write token"),
         );
     }
     let found = if (probe.serving)(port) {
@@ -1043,40 +1036,14 @@ fn dash_check(config: &Config, home: &Path, probe: DashProbe) -> Check {
     };
     Check::fail(
         "dash",
-        format!("the orchestrator is off and {found}: the dashboard is read only or gone"),
+        format!("{found}: the dashboard is read only or gone"),
         "run `headwork dash` (the tick starts one within its next run when nothing serves the port), or stop the server \
          on that port so headwork can start its own",
     )
 }
 
-fn store_checks(d: &Doctor<'_>, store: &Store, config: Option<&Config>) -> Vec<Check> {
-    let mut checks = Vec::new();
-    let off = config.is_some_and(|config| !config.orchestrator.enabled);
-    checks.push(match store.live_orchestrator_session() {
-        Ok(Some(root)) if off => Check::warn(
-            "orchestrator",
-            format!(
-                "orchestrator session {} runs though `[orchestrator] enabled` is false",
-                root.rc_name
-            ),
-            "end that session, or set `[orchestrator] enabled = true`",
-        ),
-        Ok(None) if off => Check::ok("orchestrator", "off by config: no orchestrator session"),
-        Ok(Some(root)) => Check::ok(
-            "orchestrator",
-            format!("orchestrator session {} is in the store", root.rc_name),
-        ),
-        Ok(None) => Check::warn(
-            "orchestrator",
-            "no live orchestrator session in the store: the orchestrator runs unmanaged",
-            "start the orchestrator with `headwork orchestrator`",
-        ),
-        Err(error) => Check::warn("orchestrator", format!("{error}"), "check the store"),
-    });
-    checks.push(orphans(d, store));
-    checks.push(builds(store));
-    checks.push(shadow_count(store));
-    checks
+fn store_checks(d: &Doctor<'_>, store: &Store) -> Vec<Check> {
+    vec![orphans(d, store), builds(store), shadow_count(store)]
 }
 
 /// A tick older than this counts as not running; the tick is meant to run every minute.
@@ -1312,11 +1279,7 @@ mod tests {
     use crate::ops::dash_write::Token;
 
     fn off_config() -> Config {
-        Config::parse_tuned(
-            "[machine]\nhost = \"wmux\"\n\n[orchestrator]\nenabled = false\n",
-            "test",
-        )
-        .unwrap()
+        Config::parse_tuned("[machine]\nhost = \"wmux\"\n", "test").unwrap()
     }
 
     #[expect(clippy::unnecessary_wraps, reason = "the probe's signature")]
@@ -1378,9 +1341,6 @@ mod tests {
         let config = Config::parse_tuned(
             "[machine]
 host = \"wmux\"
-
-[orchestrator]
-enabled = false
 
 [dash]
 enabled = false

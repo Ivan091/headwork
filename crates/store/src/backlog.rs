@@ -1926,7 +1926,7 @@ impl Store {
     /// Adds the proposal of a lead in one immediate transaction: the agent item (as [`Store::add_backlog_item_shaped`]
     /// adds it, with its title), its move to blocked `decision` with the note naming the lead, and the
     /// [`EVENT_ITEM_PROPOSED`] event. The lead's cap ([`PROPOSE_CAP`]) is checked inside it, so two proposals at once
-    /// cannot both pass it. Everything is logged by `proposal.by` and moved as [`BacklogActor::Orchestrator`], the one guard
+    /// cannot both pass it. Everything is logged by `proposal.by` and moved as [`BacklogActor::User`], the guard
     /// role that may block for a decision and add.
     ///
     /// # Errors
@@ -1953,7 +1953,7 @@ impl Store {
             &tx,
             proposal.draft,
             proposal.by,
-            BacklogActor::Orchestrator,
+            BacklogActor::User,
             Some(lead.id),
             proposal.shape,
         )?;
@@ -1976,7 +1976,7 @@ impl Store {
                 reason: BlockReason::Decision,
                 note: Some(note),
             },
-            BacklogActor::Orchestrator,
+            BacklogActor::User,
             proposal.by,
             proposal.has_project,
         );

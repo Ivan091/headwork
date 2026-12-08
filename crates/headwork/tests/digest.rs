@@ -1,5 +1,4 @@
-//! The "Needs you" digest: the `digest` command, where it shows (board, status, recap), the daily push, and what the
-//! orchestrator's start does when its rules leave no room.
+//! The "Needs you" digest: the `digest` command, where it shows (board, status, recap), and the daily push.
 
 #![expect(
     clippy::unwrap_used,
@@ -9,7 +8,7 @@
 use std::path::PathBuf;
 use std::process::{Command, Output};
 
-use headwork::ops::digest::{self, EVENT_DEFERRED, EVENT_DELIVERED};
+use headwork::ops::digest;
 use headwork_core::{Actor, Config};
 use headwork_store::{EVENT_DIGEST_PUSHED, EventFilter, Store};
 
@@ -140,37 +139,6 @@ fn due_and_user_items_show_on_the_digest_the_board_and_the_status() {
 }
 
 #[test]
-fn a_digest_that_does_not_fit_the_rules_is_deferred_and_delivered_once_with_the_first_prompt() {
-    let m = Machine::new("");
-    m.add_user_item("Look at the invented plan");
-    let store = m.store();
-    let config = m.config();
-    let at_start = digest::after_rules(&store, &config, "orch", Actor::Hook, "r".repeat(9_990));
-    assert!(at_start.len() <= 10_000, "{}", at_start.len());
-    assert!(
-        !at_start.contains("invented plan"),
-        "no room for the line itself"
-    );
-    assert!(kinds(&store).contains(&EVENT_DEFERRED.to_owned()), "logged");
-    let first = digest::with_first_prompt(&store, &config, "orch", Actor::Hook);
-    assert!(first.contains("Look at the invented plan"), "{first}");
-    assert!(
-        kinds(&store).contains(&EVENT_DELIVERED.to_owned()),
-        "logged"
-    );
-    assert_eq!(
-        digest::with_first_prompt(&store, &config, "orch", Actor::Hook),
-        "",
-        "once"
-    );
-    assert_eq!(
-        digest::with_first_prompt(&store, &config, "another", Actor::Hook),
-        "",
-        "only a session whose start deferred it"
-    );
-}
-
-#[test]
 fn the_push_goes_out_once_a_day_through_the_notification_and_is_logged() {
     let m = Machine::new("\n[digest]\npush_hour = 0\n");
     let store = m.store();
@@ -274,7 +242,7 @@ fn lost_review_asks_show_within_three_days_with_their_reason_and_older_or_reason
     let digest = m.ok(&["digest"]);
     assert!(
         digest.contains(
-            "lost review 1 orchestrator: Typed past (waited 5h, ended: the user typed past it)"
+            "lost review 1 headwork: Typed past (waited 5h, ended: the user typed past it)"
         ),
         "the command lists it: {digest}"
     );

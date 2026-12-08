@@ -173,12 +173,7 @@ file = \"S:/x/backlog.md\"
 ",
         fixture("config.toml")
     );
-    let config = Config::parse(&text, "old keys").unwrap();
-    assert_eq!(
-        config.hooks.orchestrator_writable,
-        ["~/old"],
-        "hooks.root_writable"
-    );
+    Config::parse(&text, "old keys").unwrap();
     assert_eq!(
         retired_paths(&text),
         ["hooks.root_writable", "todo", "backlog.file"],

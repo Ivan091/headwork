@@ -1,0 +1,14 @@
+id = "2026-12-08-remove-orchestrator"
+title = "Remove the orchestrator: drop its config keys and rules file"
+since = "2026-12-08"
+requires = ["headwork"]
+why = """The orchestrator session is gone: headwork no longer runs, parks, resumes or guards one, and the `orchestrator` \
+command, its rules file and its MCP tools are removed. The `[orchestrator]` table (enabled) and the keys \
+`hooks.orchestrator_writable` and `hooks.orchestrator_repos` in ~/.headwork/config.toml are ignored with one warning; \
+delete them. ~/.headwork/rules/orchestrator.md is no longer read; delete it if it is there. See \
+docs/decisions/2026-12-08-remove-orchestrator.md."""
+check = 'test ! -f ~/.headwork/rules/orchestrator.md && ! grep -qs orchestrator ~/.headwork/config.toml'
+
+[[step]]
+kind = "confirm"
+run = "headwork config check"

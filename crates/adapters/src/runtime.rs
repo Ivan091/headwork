@@ -4,8 +4,8 @@ use headwork_core::{Effort, Model, PermissionMode};
 
 /// The Claude session id, read by hooks and the MCP server.
 pub const ENV_SESSION: &str = "HEADWORK_SESSION";
-/// `orchestrator` or `worker`, set by the launcher for older binaries; headwork never reads it, the role comes from the
-/// store's row of the session.
+/// `worker`, set by the launcher for older binaries; headwork never reads it, the role comes from the store's row of
+/// the session.
 pub const ENV_ROLE: &str = "HEADWORK_ROLE";
 /// The task's id.
 pub const ENV_TASK: &str = "HEADWORK_TASK";
@@ -35,8 +35,6 @@ pub struct ClaudeLaunch<'a> {
     pub effort: Option<Effort>,
     /// The permission mode.
     pub permission_mode: PermissionMode,
-    /// An agent definition, such as `orchestrator`.
-    pub agent: Option<&'a str>,
     /// A plugin folder to load for this session only (`--plugin-dir`).
     pub plugin_dir: Option<&'a str>,
     /// The first prompt.
@@ -70,9 +68,6 @@ impl ClaudeLaunch<'_> {
         ]);
         if let Some(effort) = self.effort {
             argv.extend(["--effort".to_owned(), effort.as_str().to_owned()]);
-        }
-        if let Some(agent) = self.agent {
-            argv.extend(["--agent".to_owned(), agent.to_owned()]);
         }
         if let Some(dir) = self.plugin_dir {
             argv.extend(["--plugin-dir".to_owned(), dir.to_owned()]);

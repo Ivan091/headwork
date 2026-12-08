@@ -39,13 +39,7 @@ fn draft(text: &str) -> BacklogDraft {
 
 fn add(store: &mut Store, text: &str, shape: &ItemShape) -> i64 {
     store
-        .add_backlog_item_shaped(
-            &draft(text),
-            Actor::Orchestrator,
-            BacklogActor::Orchestrator,
-            None,
-            shape,
-        )
+        .add_backlog_item_shaped(&draft(text), Actor::User, BacklogActor::User, None, shape)
         .unwrap()
         .id
 }
@@ -89,7 +83,7 @@ fn task(store: &mut Store, config: &Config, slug: &str) -> Task {
                 shape: headwork_core::TaskShape::Plain,
                 holds: headwork_core::backlog::TaskHolds::default(),
             },
-            Actor::Orchestrator,
+            Actor::User,
         )
         .unwrap()
 }
@@ -97,21 +91,13 @@ fn task(store: &mut Store, config: &Config, slug: &str) -> Task {
 fn start(via: MoveVia, link: Option<TaskId>) -> BacklogMove<'static> {
     BacklogMove {
         link,
-        ..BacklogMove::new(
-            Target::InProgress,
-            BacklogActor::Orchestrator,
-            Actor::Orchestrator,
-            true,
-        )
-        .with_via(via)
+        ..BacklogMove::new(Target::InProgress, BacklogActor::User, Actor::User, true).with_via(via)
     }
 }
 
 fn analyze(store: &mut Store, config: &Config, id: i64, slug: &str) -> Task {
     let analyzer = task(store, config, slug);
-    store
-        .set_task_epic(analyzer.id, id, Actor::Orchestrator)
-        .unwrap();
+    store.set_task_epic(analyzer.id, id, Actor::User).unwrap();
     store
         .move_backlog_item(id, &start(MoveVia::Analyze, Some(analyzer.id)))
         .unwrap();
@@ -120,9 +106,7 @@ fn analyze(store: &mut Store, config: &Config, id: i64, slug: &str) -> Task {
 
 fn close(store: &mut Store, task: &Task, first: &[Trigger]) {
     for trigger in first {
-        store
-            .transition(task.id, trigger, Actor::Orchestrator)
-            .unwrap();
+        store.transition(task.id, trigger, Actor::User).unwrap();
     }
     store
         .transition(
@@ -293,7 +277,7 @@ fn a_dropped_analyzer_loses_its_item_and_a_re_analysis_takes_it_back() {
     let (mut store, config) = store();
     let id = plain(&mut store, "Lost idea");
     let analyzer = analyze(&mut store, &config, id, "idea-3");
-    store.drop_task(analyzer.id, Actor::Orchestrator).unwrap();
+    store.drop_task(analyzer.id, Actor::User).unwrap();
     let item = store.backlog_item(id).unwrap();
     assert_eq!(
         item.draft.status.block().map(|block| block.reason),
@@ -455,12 +439,10 @@ fn an_analyzer_s_item_is_recorded_on_its_task_for_a_plain_item_but_never_for_a_c
     );
     let id = plain(&mut store, "Loose");
     let analyzer = task(&mut store, &config, "idea-8");
-    store
-        .set_task_epic(analyzer.id, id, Actor::Orchestrator)
-        .unwrap();
+    store.set_task_epic(analyzer.id, id, Actor::User).unwrap();
     assert_eq!(store.task(analyzer.id).unwrap().epic, Some(id));
     let other = task(&mut store, &config, "idea-9");
-    let refused = store.set_task_epic(other.id, child, Actor::Orchestrator);
+    let refused = store.set_task_epic(other.id, child, Actor::User);
     assert!(
         matches!(&refused, Err(StoreError::BacklogRefused { reason, .. }) if reason.contains("not an epic")),
         "{refused:?}"
@@ -476,12 +458,7 @@ fn a_churn_block_is_no_analysis_block_and_refuses_a_later() {
         .unwrap();
     store.block_epic_churn(id, 3, Actor::Tick).unwrap().unwrap();
     assert!(!store.analysis_blocked(id).unwrap());
-    let later = BacklogMove::new(
-        Target::Backlog,
-        BacklogActor::Orchestrator,
-        Actor::Orchestrator,
-        true,
-    );
+    let later = BacklogMove::new(Target::Backlog, BacklogActor::User, Actor::User, true);
     assert!(
         refusal(store.move_backlog_item(id, &later)).contains("may not move"),
         "a churn block is the runner's, not a review"

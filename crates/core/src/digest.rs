@@ -41,7 +41,7 @@ const HOURS_BEFORE_DAYS: u64 = 48;
 pub struct AskFact {
     /// The ask's id.
     pub id: i64,
-    /// The task's name; none for an ask of the orchestrator.
+    /// The task's name; none for an ask without a task.
     pub task: Option<String>,
     /// The question.
     pub question: String,
@@ -54,7 +54,7 @@ pub struct AskFact {
 pub struct LostFact {
     /// The ask's id.
     pub id: i64,
-    /// The task's name; none for an ask of the orchestrator.
+    /// The task's name; none for an ask without a task.
     pub task: Option<String>,
     /// The question.
     pub question: String,
@@ -325,7 +325,7 @@ fn ask_line(ask: &AskFact) -> String {
     format!(
         "ask {} {}: {} (waiting {})",
         ask.id,
-        ask.task.as_deref().unwrap_or("orchestrator"),
+        ask.task.as_deref().unwrap_or("headwork"),
         shorten(&ask.question, ASK_LIMIT),
         age(ask.waiting_s)
     )
@@ -335,7 +335,7 @@ fn lost_line(ask: &LostFact) -> String {
     format!(
         "lost review {} {}: {} (waited {}, ended: {})",
         ask.id,
-        ask.task.as_deref().unwrap_or("orchestrator"),
+        ask.task.as_deref().unwrap_or("headwork"),
         shorten(&ask.question, ASK_LIMIT),
         age(ask.waited_s),
         ask.reason
@@ -1053,7 +1053,7 @@ mod tests {
         assert_eq!(
             digest.lines,
             [
-                "ask 3 orchestrator: Pick one (waiting 3h)",
+                "ask 3 headwork: Pick one (waiting 3h)",
                 "ask 8 demo-new: Close? (waiting 10m)",
                 "[Backlog] backlog #1: Pay the invoice (due 2026-11-20)",
                 "[Backlog] backlog #2: Start the survey (from 2026-11-26)",

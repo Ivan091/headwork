@@ -101,7 +101,7 @@ pub fn item_of(store: &Store, task: &Task, named: Option<i64>) -> Result<i64> {
         ),
         None => items.single().ok_or_else(|| {
             if items.live.is_empty() && items.past.is_empty() {
-                anyhow!("your task is linked to no backlog item; the orchestrator can store it with an `id`")
+                anyhow!("your task is linked to no backlog item; ask the user")
             } else {
                 anyhow!(
                     "your task works on several backlog items ({:?} now, {:?} before): pass `id`",

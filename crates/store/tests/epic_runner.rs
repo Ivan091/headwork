@@ -28,13 +28,7 @@ fn draft(text: &str) -> BacklogDraft {
 
 fn shaped(store: &mut Store, text: &str, shape: &ItemShape) -> BacklogItem {
     store
-        .add_backlog_item_shaped(
-            &draft(text),
-            Actor::Orchestrator,
-            BacklogActor::Orchestrator,
-            None,
-            shape,
-        )
+        .add_backlog_item_shaped(&draft(text), Actor::User, BacklogActor::User, None, shape)
         .unwrap()
 }
 

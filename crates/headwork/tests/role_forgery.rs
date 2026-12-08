@@ -16,7 +16,6 @@ use headwork_store::{NewSession, Store};
 use serde_json::{Value, json};
 
 const WORKER_ID: &str = "0b6c1d2e-0000-4000-8000-0000000000a1";
-const ORCHESTRATOR_ID: &str = "0b6c1d2e-0000-4000-8000-0000000000a2";
 
 /// Records a session of `role` in the store at `home`, as the launcher does before `claude` starts.
 fn record_session(home: &Path, id: &str, role: Role) {
@@ -163,10 +162,7 @@ fn a_worker_session_claiming_the_orchestrator_role_gets_the_workers_tools_only()
     }
     let reply = server.call("spawn");
     assert!(is_error(&reply), "{reply}");
-    assert!(
-        text_of(&reply).contains("is a tool of the orchestrator role"),
-        "{reply}"
-    );
+    assert!(text_of(&reply).contains("unknown tool"), "{reply}");
     server.finish();
 }
 
@@ -178,17 +174,6 @@ fn an_unknown_session_claiming_the_orchestrator_role_sees_no_tools() {
     assert_eq!(server.tools(), Vec::<String>::new());
     let reply = server.call("board");
     assert!(is_error(&reply), "{reply}");
-    server.finish();
-}
-
-#[test]
-fn an_orchestrator_session_keeps_its_tools_whatever_the_environment_claims() {
-    let root = tempfile::tempdir().unwrap();
-    let home = home_with_config(root.path());
-    record_session(&home, ORCHESTRATOR_ID, Role::Orchestrator);
-    let mut server = Server::start(&home, ORCHESTRATOR_ID, "worker");
-    let tools = server.tools();
-    assert!(tools.contains(&"spawn".to_owned()), "{tools:?}");
     server.finish();
 }
 
@@ -372,61 +357,5 @@ fn a_real_worker_claiming_the_orchestrator_role_cannot_answer_an_ask() {
     assert!(
         store.ask(ask).unwrap().unwrap().state.is_waiting(),
         "the ask still waits"
-    );
-}
-
-/// Makes the store at `home` one migration behind: the newest migration (`0054_item_touches.sql`) adds
-/// `touches`, so dropping it and lowering `user_version` by one leaves a schema the migration applies to again.
-/// `Store::open_read_only` refuses it as behind; `Store::open` migrates it.
-fn put_store_one_migration_behind(home: &Path) {
-    let path = home.join("state.db");
-    let conn = rusqlite::Connection::open(&path).unwrap();
-    let known = i64::try_from(headwork_store::MIGRATIONS.len()).unwrap();
-    conn.execute_batch("ALTER TABLE backlog_items DROP COLUMN touches")
-        .unwrap();
-    conn.pragma_update(None, "user_version", known - 1).unwrap();
-    drop(conn);
-    assert!(
-        matches!(
-            Store::open_read_only(&path),
-            Err(headwork_store::StoreError::SchemaBehind { .. })
-        ),
-        "the read only open refuses the store as behind"
-    );
-}
-
-#[test]
-fn an_orchestrator_session_on_a_store_behind_a_migration_adds_a_backlog_item_as_the_orchestrator_whatever_the_role_claims()
- {
-    let root = tempfile::tempdir().unwrap();
-    let home = home_with_config(root.path());
-    record_session(&home, ORCHESTRATOR_ID, Role::Orchestrator);
-    put_store_one_migration_behind(&home);
-    let rolled = headwork(&home)
-        .args(["backlog", "add", "me-sim", "an item"])
-        .env("HEADWORK_SESSION", ORCHESTRATOR_ID)
-        .env("HEADWORK_ROLE", "worker")
-        .output()
-        .unwrap();
-    assert!(
-        rolled.status.success(),
-        "{}",
-        String::from_utf8_lossy(&rolled.stderr)
-    );
-    let store = Store::open(&home.join("state.db")).unwrap();
-    let events = store
-        .events(headwork_store::EventFilter {
-            task: None,
-            limit: 100,
-        })
-        .unwrap();
-    let logged = events
-        .iter()
-        .find(|event| event.kind == "backlog-added")
-        .unwrap();
-    assert_eq!(
-        logged.actor,
-        Actor::Orchestrator,
-        "the item is logged as the orchestrator's, from the store the command migrated"
     );
 }

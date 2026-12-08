@@ -57,16 +57,14 @@ fn check_title_refuses_empty_multiline_and_long_titles() {
 #[test]
 fn a_new_item_gets_a_title_from_its_text_and_an_edit_sets_one() {
     let mut store = store();
-    let item = store
-        .add_backlog_item(&draft(LONG), Actor::Orchestrator)
-        .unwrap();
+    let item = store.add_backlog_item(&draft(LONG), Actor::User).unwrap();
     assert_eq!(item.title, "Cars: SQLite run history");
     let edit = BacklogEdit {
         title: Some("  Run history in SQLite ".to_owned()),
         ..BacklogEdit::default()
     };
     let edited = store
-        .edit_backlog_item(item.id, &edit, Actor::Orchestrator)
+        .edit_backlog_item(item.id, &edit, Actor::User)
         .unwrap();
     assert_eq!(edited.title, "Run history in SQLite");
     assert_eq!(edited.draft.text, LONG, "the text stays the description");
@@ -77,7 +75,7 @@ fn a_new_item_gets_a_title_from_its_text_and_an_edit_sets_one() {
                 append: Some("note".to_owned()),
                 ..BacklogEdit::default()
             },
-            Actor::Orchestrator,
+            Actor::User,
         )
         .unwrap();
     assert_eq!(
@@ -89,15 +87,13 @@ fn a_new_item_gets_a_title_from_its_text_and_an_edit_sets_one() {
 #[test]
 fn an_edit_with_a_title_over_the_limit_changes_nothing() {
     let mut store = store();
-    let item = store
-        .add_backlog_item(&draft("One"), Actor::Orchestrator)
-        .unwrap();
+    let item = store.add_backlog_item(&draft("One"), Actor::User).unwrap();
     let edit = BacklogEdit {
         title: Some("x".repeat(MAX_TITLE + 1)),
         text: Some("Changed".to_owned()),
         ..BacklogEdit::default()
     };
-    let refused = store.edit_backlog_item(item.id, &edit, Actor::Orchestrator);
+    let refused = store.edit_backlog_item(item.id, &edit, Actor::User);
     assert!(
         matches!(refused, Err(StoreError::InvalidBacklogItem(_))),
         "{refused:?}"

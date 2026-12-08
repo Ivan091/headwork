@@ -367,11 +367,11 @@ fn spawn_tab(recorder: &Recorder) -> Result<(), HostError> {
 
 #[test]
 fn spawn_in_another_workspace_closes_the_surface_and_fails() {
-    let created = r#"{"surface_id": "S-5", "workspace_id": "ORCHESTRATOR"}"#;
+    let created = r#"{"surface_id": "S-5", "workspace_id": "WORKSPACE-X"}"#;
     let recorder = Recorder::answering(&[created, "{}"]);
     let error = spawn_tab(&recorder).unwrap_err().to_string();
     assert!(
-        error.contains("ORCHESTRATOR") && error.contains(WORKSPACE),
+        error.contains("WORKSPACE-X") && error.contains(WORKSPACE),
         "{error}"
     );
     assert_eq!(
@@ -397,14 +397,14 @@ fn spawn_without_a_workspace_in_the_answer_reads_it_back_from_the_tree() {
 
 #[test]
 fn a_split_that_lands_elsewhere_is_closed_and_fails() {
-    let split = r#"{"surface_id": "S-9", "pane_id": "P-9", "workspace_id": "ORCHESTRATOR"}"#;
+    let split = r#"{"surface_id": "S-9", "pane_id": "P-9", "workspace_id": "WORKSPACE-X"}"#;
     let recorder = Recorder::answering(&[&fixture("tree.json"), split, "{}"]);
     let error = host(&recorder)
         .split(&SurfaceId(LOWER.to_owned()), true)
         .unwrap_err()
         .to_string();
     assert!(
-        error.contains("ORCHESTRATOR") && error.contains(WORKSPACE),
+        error.contains("WORKSPACE-X") && error.contains(WORKSPACE),
         "{error}"
     );
     assert_eq!(

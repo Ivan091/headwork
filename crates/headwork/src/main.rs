@@ -1,4 +1,4 @@
-//! `headwork`: the command line of the headwork orchestrator.
+//! `headwork`: the command line of headwork.
 //!
 //! `board` and `log` read the store; `spawn` creates a task and runs the queue; `launch` is what a task's pane runs.
 //! All read `$HEADWORK_HOME` (default `~/.headwork`).
@@ -25,9 +25,7 @@ use headwork::ops::hook::{Git, HookEnv, HookEvent, parse_input, run_hook, scope_
 use headwork::ops::identity::Identity;
 use headwork::ops::import::{Sources, config_section, import, missing_projects};
 use headwork::ops::install::{Stamp, install};
-use headwork::ops::launch::{
-    OrchestratorOrigin, OrchestratorStart, StartMode, exited, launch_orchestrator,
-};
+use headwork::ops::launch::{StartMode, exited};
 use headwork::ops::mcp::{Server, serve_lines};
 use headwork::ops::park::{ParkOptions, park};
 use headwork::ops::prs::refresh_dependencies;
@@ -93,7 +91,7 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
-    /// The agents working together as a graph: the orchestrator, tasks, leads and parts, subagents, helpers, jobs,
+    /// The agents working together as a graph: tasks, leads and parts, subagents, helpers, jobs,
     /// pull requests, reviews and asks, with who spawned, called, messaged, reported to and asked whom.
     Graph {
         /// Draw the graph as it stood then: an RFC 3339 date and time, a date `YYYY-MM-DD`, or a span back from now
@@ -187,15 +185,6 @@ enum Command {
         /// Seconds to wait for recaps and checkpoints before forcing what is left.
         #[arg(long, default_value_t = 300)]
         deadline: u64,
-        /// Leave the orchestrator running for the restart to end, instead of closing it as the last step.
-        #[arg(long)]
-        keep_orchestrator: bool,
-        /// Internal: close this orchestrator session once the park process `--after` has exited.
-        #[arg(long, hide = true, requires = "after")]
-        close_orchestrator: Option<String>,
-        /// Internal: the park process the closer waits for.
-        #[arg(long, hide = true)]
-        after: Option<u32>,
         /// The headwork home.
         #[arg(long)]
         home: Option<PathBuf>,
@@ -222,9 +211,9 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
-    /// After a restart: reopen parked sessions with their recaps, restart jobs, write a summary for the orchestrator.
+    /// After a restart: reopen parked sessions with their recaps, restart jobs, write a summary.
     Resume {
-        /// Started by a logon task: sessions interrupted by a crash are left to the orchestrator, which asks.
+        /// Started by a logon task: sessions interrupted by a crash are left to the user, who is asked.
         #[arg(long)]
         logon: bool,
         /// Seconds to wait for the terminal host to answer.
@@ -361,7 +350,7 @@ enum Command {
         /// The Claude session id.
         #[arg(long)]
         session: String,
-        /// The session's task, absent for the orchestrator.
+        /// The session's task, absent for a session without one.
         #[arg(long)]
         task: Option<i64>,
         /// The exit code of `claude`.
@@ -573,42 +562,6 @@ enum Command {
         /// Print JSON instead of text.
         #[arg(long)]
         json: bool,
-    },
-    /// Run the orchestrator session here, recorded in the store.
-    Orchestrator {
-        /// The session and Remote Control name; workers message it. A session brought back keeps its own name.
-        #[arg(long, default_value = headwork_core::ORCHESTRATOR_ADDRESS)]
-        name: String,
-        /// The agent definition; `orchestrator`, or `root` when only `~/.claude/agents/root.md` exists.
-        #[arg(long)]
-        agent: Option<String>,
-        /// The model; claude's own default (the user's settings) when absent.
-        #[arg(long, value_parser = one_of::<Model>())]
-        model: Option<Model>,
-        /// The effort; claude's default when absent.
-        #[arg(long, value_parser = one_of::<Effort>())]
-        effort: Option<Effort>,
-        /// The permission mode.
-        #[arg(long, default_value = "default", value_parser = one_of::<PermissionMode>())]
-        mode: PermissionMode,
-        /// The first prompt.
-        #[arg(
-            long,
-            default_value = "You are the orchestrator session. Read HANDOFF.md beside CLAUDE.md and wait for the user."
-        )]
-        prompt: String,
-        /// Run this recorded orchestrator session, as a resume does, instead of recording a new one.
-        #[arg(long)]
-        session: Option<String>,
-        /// Continue that session's conversation; without it the session starts fresh from its recap.
-        #[arg(long, requires = "session")]
-        resume: bool,
-        /// The resume's summary, named in the first prompt of an orchestrator that comes back.
-        #[arg(long, requires = "session")]
-        summary: Option<String>,
-        /// The headwork home; panes do not inherit the caller's environment.
-        #[arg(long)]
-        home: Option<PathBuf>,
     },
     /// Check the hard rules by hand.
     Rule {
@@ -1042,7 +995,7 @@ enum BacklogAction {
     Cancel {
         /// The item's id.
         id: i64,
-        /// Why; the orchestrator must give one.
+        /// Why; a cancel needs one.
         #[arg(long)]
         reason: Option<String>,
         /// Print JSON instead of text.
@@ -1287,7 +1240,7 @@ enum ConfigAction {
 /// What `rule` does.
 #[derive(Debug, Subcommand)]
 enum RuleAction {
-    /// Decide a Bash command as the orchestrator, or as a task's worker with `--task`; exits 1 on a deny.
+    /// Decide a Bash command as a worker, with a task's scope when `--task` names one; exits 1 on a deny.
     Test {
         /// The command line, or the file with `--edit`.
         command: String,
@@ -1441,21 +1394,13 @@ struct SpawnArgs {
     json: bool,
 }
 
-/// The arguments with `orchestrator` added when only the program name was given, so a bare `headwork` runs the orchestrator.
-fn with_default_command(mut args: Vec<std::ffi::OsString>) -> Vec<std::ffi::OsString> {
-    if args.len() == 1 {
-        args.push("orchestrator".into());
-    }
-    args
-}
-
 fn main() -> ExitCode {
     if let Some(code) = forward_if_launcher() {
         return code;
     }
     let matches = Cli::command()
         .version(headwork::version::text())
-        .get_matches_from(with_default_command(std::env::args_os().collect()));
+        .get_matches_from(std::env::args_os());
     let cli = Cli::from_arg_matches(&matches).unwrap_or_else(|error| error.exit());
     let mut out = io::stdout().lock();
     match run(cli, &mut out) {
@@ -1652,38 +1597,6 @@ fn run(cli: Cli, out: &mut impl Write) -> Result<ExitCode> {
             return release_notes_command(&from_tag, &to, no_store, out);
         }
         Command::Config { action } => return config_command(&action, out),
-        Command::Orchestrator {
-            name,
-            agent,
-            model,
-            effort,
-            mode,
-            prompt,
-            session,
-            resume,
-            summary,
-            home,
-        } => {
-            let origin = session.map_or(OrchestratorOrigin::New, |session| {
-                OrchestratorOrigin::Back {
-                    session,
-                    resume,
-                    summary,
-                }
-            });
-            return orchestrator_command(
-                &Home::at(home)?,
-                &OrchestratorStart {
-                    name,
-                    agent,
-                    prompt,
-                    model,
-                    effort,
-                    mode,
-                    origin,
-                },
-            );
-        }
         Command::Launch {
             task,
             resume,
@@ -1693,18 +1606,9 @@ fn run(cli: Cli, out: &mut impl Write) -> Result<ExitCode> {
         } => return launch_command(&Home::at(home)?, task, (resume, fresh, crash)),
         Command::Park {
             deadline,
-            keep_orchestrator,
-            close_orchestrator,
-            after,
             home,
             json,
-        } => {
-            let home = Home::at(home)?;
-            if let (Some(session), Some(after)) = (close_orchestrator, after) {
-                return close_orchestrator_command(&home, &session, after, json, out);
-            }
-            return park_command(&home, deadline, keep_orchestrator, json, out);
-        }
+        } => return park_command(&Home::at(home)?, deadline, json, out),
         Command::Restart {
             deadline,
             wait,
@@ -1927,7 +1831,6 @@ fn run(cli: Cli, out: &mut impl Write) -> Result<ExitCode> {
         | Command::Config { .. }
         | Command::Migrate { .. }
         | Command::ReleaseNotes { .. }
-        | Command::Orchestrator { .. }
         | Command::Hook { .. }
         | Command::Mcp { .. }
         | Command::McpMissing
@@ -1986,38 +1889,9 @@ fn standalone<T>(
     act(&mut store, &env)
 }
 
-fn close_orchestrator_command(
-    home: &Home,
-    session: &str,
-    after: u32,
-    json: bool,
-    out: &mut impl Write,
-) -> Result<ExitCode> {
-    let end = standalone(home, Actor::User, |store, env| {
-        headwork::ops::park::close_orchestrator_after(store, env, session, after)
-    })?;
-    if json {
-        json_out(out, &end)?;
-    } else {
-        writeln!(
-            out,
-            "orchestrator {session}: {}",
-            render::orchestrator_end(&end)
-        )?;
-    }
-    Ok(ExitCode::SUCCESS)
-}
-
-fn park_command(
-    home: &Home,
-    deadline: u64,
-    keep_orchestrator: bool,
-    json: bool,
-    out: &mut impl Write,
-) -> Result<ExitCode> {
+fn park_command(home: &Home, deadline: u64, json: bool, out: &mut impl Write) -> Result<ExitCode> {
     let opts = ParkOptions {
         deadline: std::time::Duration::from_secs(deadline),
-        keep_orchestrator,
         ..ParkOptions::default()
     };
     let report = standalone(home, Actor::User, |store, env| park(store, env, opts))?;
@@ -2046,11 +1920,8 @@ fn restart_command(
     );
     if !here {
         let detached = standalone(home, Actor::User, |store, env| {
-            if headwork::ops::restart::would_end_itself(
-                store,
-                env,
-                headwork::ops::restart::in_surface(),
-            )? {
+            let _ = (&*store, env);
+            if headwork::ops::restart::would_end_itself(headwork::ops::restart::in_surface()) {
                 headwork::ops::restart::start_detached(store, env, &options).map(Some)
             } else {
                 Ok(None)
@@ -2380,9 +2251,7 @@ fn dash_tailnet_command(port: u16, name: &str, out: &mut impl Write) -> Result<E
         );
     }
     if !headwork::ops::dash::is_serving(port) {
-        bail!(
-            "nothing serves port {port}: start the dashboard with `headwork dash` (or the orchestrator) first"
-        );
+        bail!("nothing serves port {port}: start the dashboard with `headwork dash` first");
     }
     let home = Home::locate()?;
     let file = token_file(home.root(), port);
@@ -2485,11 +2354,7 @@ fn graph_command(
     if query.at.is_none() {
         ctx.reconcile_lost(store)?;
     }
-    let graph = headwork::ops::graph::graph(
-        store,
-        query,
-        headwork::ops::graph::Orchestrator::of(ctx.config),
-    )?;
+    let graph = headwork::ops::graph::graph(store, query)?;
     if json {
         json_out(out, &graph)?;
     } else {
@@ -3525,7 +3390,7 @@ fn mcp_missing_command(out: &mut impl Write) -> Result<ExitCode> {
     headwork::ops::mcp_probe::record(&store, Actor::Worker, &row, &outcome)?;
     writeln!(
         out,
-        "headwork noted that the MCP server is missing for this session. Tell your lead and `orchestrator` in one line, then stop."
+        "headwork noted that the MCP server is missing for this session. Tell your lead in one line, then stop."
     )?;
     Ok(ExitCode::SUCCESS)
 }
@@ -3761,11 +3626,7 @@ fn rule_test(probe: &RuleProbe<'_>, json: bool, out: &mut impl Write) -> Result<
         .task_dir(task)?,
         (None, None) => std::env::current_dir()?,
     };
-    let role = if task.is_some() {
-        Role::Worker
-    } else {
-        Role::Orchestrator
-    };
+    let role = Role::Worker;
     let cwd = headwork::ops::slashed(&cwd);
     let mut scope = scope_for(
         &store,
@@ -4263,12 +4124,6 @@ fn usage_command(
     Ok(ExitCode::SUCCESS)
 }
 
-fn orchestrator_command(home: &Home, start: &OrchestratorStart) -> Result<ExitCode> {
-    let code = launch_orchestrator(home, start)?;
-    let code = code.and_then(|code| u8::try_from(code).ok()).unwrap_or(1);
-    Ok(ExitCode::from(code))
-}
-
 struct Notes {
     home: Home,
     config: Config,
@@ -4367,26 +4222,5 @@ fn migrate_command(action: MigrateAction, out: &mut impl Write) -> Result<ExitCo
             writeln!(out, "{said}")?;
             Ok(ExitCode::SUCCESS)
         }
-    }
-}
-
-#[cfg(test)]
-mod default_command_tests {
-    use super::with_default_command;
-
-    #[test]
-    fn bare_invocation_runs_the_orchestrator() {
-        let args = with_default_command(vec!["headwork".into()]);
-        assert_eq!(
-            args,
-            ["headwork", "orchestrator"],
-            "bare headwork gets the orchestrator command"
-        );
-    }
-
-    #[test]
-    fn explicit_arguments_are_untouched() {
-        let args = with_default_command(vec!["headwork".into(), "board".into()]);
-        assert_eq!(args, ["headwork", "board"], "an explicit command stays");
     }
 }
