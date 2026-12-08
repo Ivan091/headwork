@@ -4027,7 +4027,6 @@ fn a_leads_board_and_inbox_show_only_the_lead_and_its_parts() {
                 task_id: Some(other.id),
                 session_id: None,
                 kind: headwork_core::AskKind::Tool,
-                batched: false,
                 question: "Other?".to_owned(),
                 options: vec!["1".to_owned(), "2".to_owned()],
                 header: None,
@@ -4172,7 +4171,6 @@ fn a_lead_hears_on_its_next_prompt_which_part_waits_for_the_user() {
         task_id: Some(part.id),
         session_id: None,
         kind: headwork_core::AskKind::Review,
-        batched: false,
         question: "Ship it?".to_owned(),
         options: vec!["Ship it".to_owned(), "Drop it".to_owned()],
         header: None,
@@ -8016,7 +8014,7 @@ fn denied_rules(w: &World) -> Vec<String> {
 }
 
 #[test]
-fn a_review_ask_is_never_batched_and_needs_its_push() {
+fn a_review_ask_needs_its_push() {
     let mut w = world("enforce = true", false);
     w.start();
     w.post("SendUserFile", &json!({}));
@@ -8025,12 +8023,10 @@ fn a_review_ask_is_never_batched_and_needs_its_push() {
     assert_eq!(denied_rules(&w), ["ask-push"], "the rule");
     w.post("PushNotification", &json!({}));
     assert_eq!(w.pre("AskUserQuestion", &options).exit, 0, "after the push");
-    let ask = w.store.open_ask_of(&w.session).unwrap().unwrap();
-    assert!(!w.store.ask_batched(ask).unwrap(), "not batched");
 }
 
 #[test]
-fn a_question_is_not_batched_and_needs_its_push() {
+fn a_question_needs_its_push() {
     let mut w = world("enforce = true", false);
     w.start();
     let options = ask_input(&["Ship it (Recommended)", "Drop it"], "Ship");
@@ -8038,8 +8034,6 @@ fn a_question_is_not_batched_and_needs_its_push() {
     assert_eq!(denied_rules(&w), ["ask-push"], "the rule");
     w.post("PushNotification", &json!({}));
     assert_eq!(w.pre("AskUserQuestion", &options).exit, 0, "after the push");
-    let ask = w.store.open_ask_of(&w.session).unwrap().unwrap();
-    assert!(!w.store.ask_batched(ask).unwrap(), "not batched");
 }
 
 #[test]
@@ -8081,7 +8075,7 @@ fn opened_ask_event(w: &World) -> Value {
 }
 
 #[test]
-fn an_ask_whose_first_question_is_not_a_review_is_not_batched() {
+fn an_ask_whose_first_question_is_not_a_review_has_the_question_kind() {
     let mut w = world("enforce = true", false);
     w.start();
     w.post("SendUserFile", &json!({}));
@@ -8090,15 +8084,12 @@ fn an_ask_whose_first_question_is_not_a_review_is_not_batched() {
     assert_eq!(denied_rules(&w), ["ask-push"], "the rule");
     w.post("PushNotification", &json!({}));
     assert_eq!(w.pre("AskUserQuestion", &input).exit, 0, "after the push");
-    let ask = w.store.open_ask_of(&w.session).unwrap().unwrap();
-    assert!(!w.store.ask_batched(ask).unwrap(), "not batched");
     let data = opened_ask_event(&w);
     assert_eq!(data["kind"], "question", "{data}");
-    assert!(data.get("batched").is_none(), "{data}");
 }
 
 #[test]
-fn an_ask_whose_first_question_is_a_review_has_the_review_kind_and_is_not_batched() {
+fn an_ask_whose_first_question_is_a_review_has_the_review_kind() {
     let mut w = world("enforce = true", false);
     w.start();
     w.post("SendUserFile", &json!({}));
@@ -8107,11 +8098,8 @@ fn an_ask_whose_first_question_is_a_review_has_the_review_kind_and_is_not_batche
     assert_eq!(denied_rules(&w), ["ask-push"], "the rule");
     w.post("PushNotification", &json!({}));
     assert_eq!(w.pre("AskUserQuestion", &input).exit, 0, "after the push");
-    let ask = w.store.open_ask_of(&w.session).unwrap().unwrap();
-    assert!(!w.store.ask_batched(ask).unwrap(), "not batched");
     let data = opened_ask_event(&w);
     assert_eq!(data["kind"], "review", "{data}");
-    assert!(data.get("batched").is_none(), "{data}");
 }
 
 #[test]
@@ -9002,7 +8990,6 @@ fn an_auto_task_may_not_merge_a_deleting_pull_request_without_a_review_answer() 
         task_id: Some(w.task.id),
         session_id: None,
         kind: headwork_core::AskKind::Review,
-        batched: false,
         question: "Merge it?".to_owned(),
         options: vec!["Good, merge".to_owned(), "Drop it".to_owned()],
         header: Some("Review".to_owned()),

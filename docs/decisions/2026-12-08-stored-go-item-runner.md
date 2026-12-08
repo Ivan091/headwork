@@ -21,8 +21,8 @@ Backlog #516, child of epic #508 ("remove the night list entirely"); it replaces
   `not_before`, which the runner reads as before.
 - **Gone with the window**: `headwork night`, the `[night]` keys (now a retired table, stripped with a warning), the
   evening push of the night candidates and the candidates themselves, and the morning batching of `Review` asks: review
-  asks are raised and reminded as any other ask (user, 2026-12-08). The `asks.batched_at` column and its readers are left
-  for a follow-up under #508.
+  asks are raised and reminded as any other ask (user, 2026-12-08). The `asks.batched_at` column and its readers
+  went in migration 0053 (#518, under #508).
 - **The tick's crash resume runs at any hour** (user, 2026-12-08): stage `auto_resumes`, event and finding `auto-resume`,
   still once per 12 h per task and only in normal mode. `ResumeOccasion::Night` is `Tick`.
 - **The stall push runs at any hour** (user, 2026-12-08): a stalled task that blocks others asks for one phone push when

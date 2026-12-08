@@ -40,21 +40,9 @@ pub fn kanban(
         .collect();
     let waiting_ids = waiting_items(&open, &today);
     let board = store.board(false)?;
-    let (morning, morning_error) = match store.morning_marks() {
-        Ok(marks) => (marks, None),
-        Err(error) => (Vec::new(), Some(error.to_string())),
-    };
     let tasks: Vec<TaskCard> = lines_waiting(store, &board, prices, waiting)?
         .into_iter()
         .map(card)
-        .map(|task| TaskCard {
-            morning: morning
-                .iter()
-                .filter(|(top, _)| *top == task.id)
-                .map(|(_, mark)| mark.clone())
-                .collect(),
-            ..task
-        })
         .collect();
     let usage = store.usage_task_tokens()?;
     let spend: BTreeMap<i64, u64> = items
@@ -72,7 +60,6 @@ pub fn kanban(
         &marks,
         options,
     );
-    board.morning_error = morning_error;
     for result in store.unread_results()? {
         let item = store.backlog_item(result.item)?;
         board.unread.push(UnreadEntry::of(result, &item));
@@ -163,7 +150,6 @@ fn card(line: StatusLine) -> TaskCard {
         findings: u32::try_from(line.findings.len()).unwrap_or(u32::MAX),
         waiting_for: line.waiting_for.map(|class| class.to_string()),
         silent: line.close == headwork_core::CloseMode::Silent,
-        morning: Vec::new(),
         dead_dependency: line.dead_dependency,
         updated_at: line.updated_at,
     }

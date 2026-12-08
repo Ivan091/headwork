@@ -182,19 +182,6 @@ when nothing waits. In order:
 
 Paused and `dep_paused` items never show here, whatever their owner or date (section 10, Paused).
 
-0. Above all of them, a `Morning review (N)` heading lists the `Review` asks that carry a `batched_at` (none is batched any more since
-   2026-12-08, `docs/decisions/2026-12-08-stored-go-item-runner.md`; the reader stays until a follow-up; was `docs/decisions/2026-11-29-morning-review-batch.md`): `<kind> <id> <task>: <first words>; <pull request urls>; preview
-   <path>; on Good: <action> (waiting 8h)`, the line starting with the stored kind (`review`). A Review ask is one whose
-   first question is headed `Review` (any case); a later question headed `Review` does not make it one, for the batching, the
-   stored kind and the `ask-review-file` rule alike. The pull request urls are the task's open ones (`no pull request` when
-   none). The preview is `$.paths[0]` of the newest `SendUserFile` `tool-used` event of the asking session before the ask (at
-   most 8 paths of 512 characters are logged), cut to its first non-empty line without bidirectional overrides, zero-width
-   characters or line separators (`preview none sent` when there is none or nothing visible is left). The action is the label of the option whose first word is `Good` (`Good`,
-   `Good, ...`, `Good: ...`; `Goodbye` and `Goodness` are not), without the word, the list number and the `(Recommended)`
-   mark only (a closing parenthesis of the action stays), cleaned like the preview; `see the question` when no label says more. At most four show, then a
-   `... and N more to review` line; their lines count against the ten of `Needs you` (the heading and its lines take room
-   from the lines below). A batched ask never appears among the plain asks of line 1. `digest --json` carries `morning`
-   and `morning_total`.
 1. `ask <id> <task>: <first words> (waiting 3h)`: asks pending or open, oldest first; an ask of the orchestrator says
    `orchestrator`.
 2. `backlog #<id>: <text, 80 characters> (due D)` or `(from D)`: open items whose due date is today or past, or whose

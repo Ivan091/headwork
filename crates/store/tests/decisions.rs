@@ -109,7 +109,6 @@ fn ask(
                 task_id: Some(task.id),
                 session_id: session.map(str::to_owned),
                 kind,
-                batched: false,
                 question: question.to_owned(),
                 options: vec!["Yes".to_owned(), "No".to_owned()],
                 header: None,

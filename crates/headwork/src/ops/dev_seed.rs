@@ -169,7 +169,6 @@ fn seed_tasks(store: &mut Store, env: &Env<'_>) -> Result<usize> {
             task_id: Some(login.id),
             session_id: Some("demo-login".to_owned()),
             kind: AskKind::Question,
-            batched: false,
             question: "Should the login form remember the last user name?".to_owned(),
             options: vec![
                 "Yes, remember it".to_owned(),

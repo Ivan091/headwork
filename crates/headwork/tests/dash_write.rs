@@ -3025,7 +3025,6 @@ fn answering_an_unknown_ask_a_non_option_or_a_session_dialog_is_409() {
                 task_id: Some(task.id),
                 session_id: Some(session.id),
                 kind: headwork_core::AskKind::Question,
-                batched: false,
                 question: "Ship it?".to_owned(),
                 options: vec!["Yes".to_owned(), "No".to_owned()],
                 header: None,

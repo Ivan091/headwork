@@ -99,8 +99,6 @@ pub struct NewAsk {
     pub session_id: Option<String>,
     /// What it waits on.
     pub kind: AskKind,
-    /// Whether it is batched for the morning (`docs/decisions/2026-11-29-morning-review-batch.md`).
-    pub batched: bool,
     /// The question.
     pub question: String,
     /// The options, in order.
@@ -544,7 +542,6 @@ impl Store {
                 task_id: Some(id),
                 session_id: None,
                 kind: AskKind::Tool,
-                batched: false,
                 question: format!("Allow Fable for {name}?"),
                 options: vec![FABLE_ALLOW.to_owned(), FABLE_DECLINE.to_owned()],
                 header: None,
@@ -1176,11 +1173,7 @@ impl Store {
     pub fn open_ask(&mut self, ask: &NewAsk, actor: Actor) -> Result<AskId, StoreError> {
         let tx = self.conn.transaction()?;
         let id = insert_ask(&tx, ask, AskState::Open)?;
-        let mut data =
-            serde_json::json!({ "ask": id.0, "kind": ask.kind, "question": ask.question });
-        if ask.batched {
-            data["batched"] = serde_json::json!(true);
-        }
+        let data = serde_json::json!({ "ask": id.0, "kind": ask.kind, "question": ask.question });
         insert_event(
             &tx,
             actor,
@@ -1472,8 +1465,8 @@ impl Store {
 fn insert_ask(tx: &Transaction<'_>, ask: &NewAsk, state: AskState) -> Result<AskId, StoreError> {
     tx.execute(
         &format!(
-            "INSERT INTO asks (task_id, session_id, kind, question, options, state, created_at, batched_at, header)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, {NOW}, CASE WHEN ?7 THEN {NOW} END, ?8)"
+            "INSERT INTO asks (task_id, session_id, kind, question, options, state, created_at, header)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, {NOW}, ?7)"
         ),
         params![
             ask.task_id.map(|id| id.0),
@@ -1482,7 +1475,6 @@ fn insert_ask(tx: &Transaction<'_>, ask: &NewAsk, state: AskState) -> Result<Ask
             ask.question,
             serde_json::to_string(&ask.options)?,
             state.as_str(),
-            ask.batched,
             ask.header,
         ],
     )?;

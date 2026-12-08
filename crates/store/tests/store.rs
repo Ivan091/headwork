@@ -601,7 +601,6 @@ fn board_shows_sessions_asks_and_states() {
         task_id: Some(task.id),
         session_id: Some(session.id.clone()),
         kind: AskKind::Review,
-        batched: false,
         question: "Ship the sand render?".to_owned(),
         options: vec!["Good, ship it".to_owned(), "Drop it".to_owned()],
         header: None,
@@ -1132,7 +1131,6 @@ fn recent_tool_calls_and_open_asks() {
                 task_id: Some(task.id),
                 session_id: Some(id.clone()),
                 kind: AskKind::Question,
-                batched: false,
                 question: "Ship?".to_owned(),
                 options: vec!["Ship it".to_owned(), "Drop it".to_owned()],
                 header: None,
@@ -2774,87 +2772,12 @@ fn the_migration_files_are_numbered_by_their_place_in_the_list() {
 }
 
 #[test]
-fn a_batched_ask_is_marked_kept_out_of_the_plain_asks_and_listed_with_its_preview() {
-    let (mut store, task, session) = hook_world();
-    store
-        .append_event(
-            Actor::Hook,
-            Some(task.id),
-            Some(&session),
-            "tool-used",
-            &serde_json::json!({ "tool": "SendUserFile", "paths": ["/tmp/old.png"] }),
-        )
-        .unwrap();
-    store
-        .append_event(
-            Actor::Hook,
-            Some(task.id),
-            Some(&session),
-            "tool-used",
-            &serde_json::json!({ "tool": "SendUserFile", "paths": ["/tmp/new.png", "/tmp/other.png"] }),
-        )
-        .unwrap();
-    let new_ask = |kind| NewAsk {
-        task_id: Some(task.id),
-        session_id: Some(session.clone()),
-        kind,
-        batched: false,
-        question: "Ship it?".to_owned(),
-        options: vec!["Good, merge".to_owned(), "Drop".to_owned()],
-        header: None,
-    };
-    let plain = store
-        .open_ask(&new_ask(AskKind::Question), Actor::Hook)
-        .unwrap();
-    let review = store
-        .open_ask(
-            &NewAsk {
-                batched: true,
-                ..new_ask(AskKind::Review)
-            },
-            Actor::Hook,
-        )
-        .unwrap();
-    assert!(store.ask_batched(review).unwrap(), "batched");
-    assert!(!store.ask_batched(plain).unwrap(), "the other is not");
-    let asks = store.digest_asks().unwrap();
-    assert_eq!(
-        asks.iter().map(|ask| ask.id).collect::<Vec<_>>(),
-        [plain.0],
-        "only the plain ask"
-    );
-    let morning = store.digest_morning().unwrap();
-    assert_eq!(morning.len(), 1, "one batched ask");
-    assert_eq!(morning[0].id, review.0, "its id");
-    assert_eq!(morning[0].kind, "review", "its kind");
-    assert_eq!(
-        morning[0].preview.as_deref(),
-        Some("/tmp/new.png"),
-        "newest file"
-    );
-    assert_eq!(morning[0].options, ["Good, merge", "Drop"], "options");
-    let waiting = store.overdue_asks(0).unwrap();
-    let batched = waiting.iter().find(|ask| ask.id == review).unwrap();
-    assert!(batched.batched.is_some(), "the reminder query sees it");
-    assert!(
-        waiting
-            .iter()
-            .find(|ask| ask.id == plain)
-            .unwrap()
-            .batched
-            .is_none(),
-        "and not the plain one"
-    );
-}
-
-#[test]
 fn a_review_ask_superseded_unanswered_is_lost_with_its_reason_but_a_close_or_an_answer_is_not() {
     let (mut store, task, session) = hook_world();
     let review = |question: &str| NewAsk {
         task_id: Some(task.id),
         session_id: Some(session.clone()),
         kind: AskKind::Review,
-        batched: true,
         question: question.to_owned(),
         options: vec!["Good, merge".to_owned(), "Drop".to_owned()],
         header: None,
@@ -2873,102 +2796,6 @@ fn a_review_ask_superseded_unanswered_is_lost_with_its_reason_but_a_close_or_an_
     assert_eq!(lost.len(), 1, "only the ask the user typed past");
     assert_eq!(lost[0].question, "Typed past?", "which ask");
     assert_eq!(lost[0].reason, "the user typed past it", "why");
-}
-
-#[test]
-fn the_morning_list_holds_only_open_batched_asks_of_live_tasks_with_open_prs_and_an_earlier_preview()
- {
-    let (mut store, task, session) = hook_world();
-    let config = config();
-    let sent = |store: &Store, path: &str| {
-        store
-            .append_event(
-                Actor::Hook,
-                Some(task.id),
-                Some(&session),
-                "tool-used",
-                &serde_json::json!({ "tool": "SendUserFile", "paths": [path] }),
-            )
-            .unwrap();
-    };
-    let batched = |task_id, session_id: Option<String>, question: &str| NewAsk {
-        task_id: Some(task_id),
-        session_id,
-        kind: AskKind::Review,
-        batched: true,
-        question: question.to_owned(),
-        options: vec!["Good, merge".to_owned(), "Drop".to_owned()],
-        header: None,
-    };
-    let pause = || std::thread::sleep(std::time::Duration::from_millis(20));
-    let open = new_pr("o/r", 1);
-    let merged = new_pr("o/r", 2);
-    store
-        .record_pr(task.id, &seen(&open, "open"), Actor::Tick)
-        .unwrap();
-    store
-        .record_pr(task.id, &seen(&merged, "merged"), Actor::Tick)
-        .unwrap();
-    let answered = store
-        .open_ask(
-            &batched(task.id, Some(session.clone()), "Answered?"),
-            Actor::Hook,
-        )
-        .unwrap();
-    store.answer_ask(answered, "Drop", Actor::User).unwrap();
-    store
-        .open_ask(
-            &batched(task.id, Some(session.clone()), "Superseded?"),
-            Actor::Hook,
-        )
-        .unwrap();
-    store
-        .supersede_session_asks(&session, Actor::Hook, SupersedeReason::SessionAskedAgain)
-        .unwrap();
-    sent(&store, "/tmp/early.png");
-    pause();
-    let live = store
-        .open_ask(
-            &batched(task.id, Some(session.clone()), "Live?"),
-            Actor::Hook,
-        )
-        .unwrap();
-    pause();
-    sent(&store, "/tmp/late.png");
-    let gone = create(&mut store, &config, "me-sim", "gone");
-    store
-        .open_ask(&batched(gone.id, None, "Closed task?"), Actor::Hook)
-        .unwrap();
-    let clean = CleanupFacts {
-        pane_gone: true,
-        processes_gone: true,
-        worktree: WorktreeEnd::Removed,
-    };
-    for trigger in [
-        Trigger::Drop,
-        Trigger::BeginClosing,
-        Trigger::Cleaned(clean),
-    ] {
-        store
-            .transition(gone.id, &trigger, Actor::Orchestrator)
-            .unwrap();
-    }
-    let morning = store.digest_morning().unwrap();
-    assert_eq!(
-        morning.iter().map(|fact| fact.id).collect::<Vec<_>>(),
-        [live.0],
-        "only the live ask of the live task"
-    );
-    assert_eq!(
-        morning[0].urls,
-        std::slice::from_ref(&open.url),
-        "only the open pull request"
-    );
-    assert_eq!(
-        morning[0].preview.as_deref(),
-        Some("/tmp/early.png"),
-        "the file sent before the ask, not the one after"
-    );
 }
 
 #[test]

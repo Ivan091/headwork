@@ -1433,7 +1433,6 @@ fn open_ask(store: &mut Store, call: &Call<'_>, tool_input: &Value) -> Result<()
             task_id: call.session.task_id,
             session_id: Some(call.session.id.clone()),
             kind,
-            batched: false,
             question: question.clone(),
             options: options.clone(),
             header: Some(header.clone()),

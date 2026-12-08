@@ -396,7 +396,7 @@ mod tests {
             kind: ItemKind::Item,
             parent: None,
             deps: deps.to_vec(),
-            night_ok: false,
+            go_at: None,
             groomed: false,
             results_read_at: None,
             title: String::new(),
