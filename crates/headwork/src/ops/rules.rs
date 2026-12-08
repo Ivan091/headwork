@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result};
 use headwork_core::config::{Delivery, EXPLORE_KIND, REVIEW_KIND};
 use headwork_core::{Config, MergeMode, Platform, Role, TaskShape};
-use headwork_store::{AddedRule, Store, Task, TaskId};
+use headwork_store::{Task, TaskId};
 
 use super::slashed;
 use crate::home::Home;
@@ -92,7 +92,6 @@ pub struct RuleFiles {
     reviewer: String,
     explorer: String,
     projects: Vec<(String, String)>,
-    added: Vec<AddedRule>,
     managed: BTreeMap<String, String>,
     legacy_worker: Option<String>,
     hash: String,
@@ -114,12 +113,12 @@ pub struct Card<'a> {
 }
 
 impl RuleFiles {
-    /// Reads the rules folder; `added` are the rules added with `rule_add`, which join the files.
+    /// Reads the rules folder.
     ///
     /// # Errors
     ///
     /// Fails when a file exists and cannot be read.
-    pub fn load(home: &Home, config: &Config, added: &[AddedRule]) -> Result<Self> {
+    pub fn load(home: &Home, config: &Config) -> Result<Self> {
         let dir = home.root().join("rules");
         let read = |name: &str| read_file(&dir, name);
         let managed = read_managed(&dir)?;
@@ -151,9 +150,6 @@ impl RuleFiles {
         for (name, text) in &projects {
             all.extend(["\u{0}", name.as_str(), "\u{0}", text.as_str()]);
         }
-        for rule in added {
-            all.extend(["\u{0}", rule.scope.as_str(), "\u{0}", rule.body.as_str()]);
-        }
         Ok(Self {
             dir,
             global,
@@ -162,7 +158,6 @@ impl RuleFiles {
             reviewer,
             explorer,
             projects,
-            added: added.to_vec(),
             managed,
             legacy_worker,
             hash: format!("{:016x}", fnv1a(all.as_bytes())),
@@ -176,7 +171,7 @@ impl RuleFiles {
     }
 
     /// What the rules folder lacks or has stale: the built-in role files that are missing or are older copies headwork
-    /// wrote itself, and `added.md` when it differs from the rules added with `rule_add`. A role file edited by hand is
+    /// wrote itself. A role file edited by hand is
     /// an override and is not listed (see [`RuleFiles::overrides`]). Empty when the folder is as [`RuleFiles::render`]'s
     /// pointer says.
     #[must_use]
@@ -208,7 +203,7 @@ impl RuleFiles {
     }
 
     /// Writes what [`RuleFiles::folder_problems`] lists: missing role files, role files that are still the copy headwork
-    /// wrote (never overwriting an override) and a current `added.md`. The hash of each role file written, and of each
+    /// wrote (never overwriting an override). The hash of each role file written, and of each
     /// role file already equal to the built-in, is recorded in [`MANAGED_FILE`], merged with what is on disk. Returns the
     /// names written.
     ///
@@ -267,7 +262,7 @@ impl RuleFiles {
     }
 
     fn folder_wanted(&self) -> Vec<(&'static str, String, bool)> {
-        let mut wanted = vec![
+        vec![
             (
                 "worker.md",
                 self.legacy_worker
@@ -278,30 +273,7 @@ impl RuleFiles {
             ("lead.md", LEAD_RULES.to_owned(), true),
             ("reviewer.md", REVIEWER_RULES.to_owned(), true),
             ("explorer.md", EXPLORER_RULES.to_owned(), true),
-        ];
-        let added: Vec<String> = self
-            .added
-            .iter()
-            .map(|rule| format!("- ({}) {}", rule.scope, rule.body.trim()))
-            .collect();
-        wanted.push((
-            "added.md",
-            format!(
-                "## Rules added with rule_add
-
-{}
-",
-                added.join(
-                    "
-"
-                )
-            ),
-            false,
-        ));
-        if self.added.is_empty() {
-            wanted.pop();
-        }
-        wanted
+        ]
     }
 
     /// The worker rules' section headed `heading`, as the files hold it; empty when the worker file has no such section.
@@ -378,44 +350,27 @@ impl RuleFiles {
                 }
             }
         }
-        let project = card.map(|card| card.task.project().as_str());
-        let scopes = ["global", role.as_str()].into_iter().chain(project);
-        let added: Vec<String> = scopes
-            .flat_map(|scope| self.added.iter().filter(move |rule| rule.scope == scope))
-            .map(|rule| format!("- {}", rule.body.trim()))
-            .collect();
-        if !added.is_empty() {
-            parts.push(format!(
-                "## Rules added with rule_add\n\n{}",
-                added.join("\n")
-            ));
-        }
         let parent = card.and_then(|card| card.parent).unwrap_or("your lead");
         let text = fill(&parts.join("\n\n"), config, exe, card).replace(&slot("parent"), parent);
         if text.len() <= CONTEXT_LIMIT {
             return text;
         }
         let dir = slashed(&self.dir);
-        let added = if self.added.is_empty() {
-            String::new()
-        } else {
-            format!(", {dir}/added.md (rules added with rule_add)")
-        };
         format!(
             "headwork: your rules are longer than a hook may inject. Read them now, in this order: {dir}/global.md (if \
-             present), {dir}/{}.md, your project's file there (if present){added}.",
+             present), {dir}/{}.md, your project's file there (if present).",
             role.as_str()
         )
     }
 }
 
-/// Reads the rules as [`RuleFiles::load`] does, with the store's soft rules.
+/// Reads the rules as [`RuleFiles::load`] does and brings the rules folder up to date.
 ///
 /// # Errors
 ///
-/// Fails when the store fails or a rules file cannot be read.
-pub fn current(store: &Store, home: &Home, config: &Config) -> Result<RuleFiles> {
-    let files = RuleFiles::load(home, config, &store.active_rules()?)?;
+/// Fails when a rules file cannot be read.
+pub fn current(home: &Home, config: &Config) -> Result<RuleFiles> {
+    let files = RuleFiles::load(home, config)?;
     files.sync_folder().ok();
     Ok(files)
 }

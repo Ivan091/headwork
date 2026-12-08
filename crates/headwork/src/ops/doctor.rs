@@ -231,7 +231,7 @@ pub fn doctor(d: &Doctor<'_>) -> DoctorReport {
     if let Ok(config) = &config {
         checks.push(host_check(d, config));
         checks.push(shell_check(config));
-        checks.push(rules_folder_check(d, config, store.as_ref()));
+        checks.push(rules_folder_check(d, config));
     }
     checks.push(gh_check(d));
     checks.push(claude_check(d));
@@ -398,11 +398,8 @@ fn flows_check(d: &Doctor<'_>, config: &Config) -> Check {
     Check::fail("flows", detail, fix)
 }
 
-fn rules_folder_check(d: &Doctor<'_>, config: &Config, store: Option<&Store>) -> Check {
-    let added = store
-        .and_then(|store| store.active_rules().ok())
-        .unwrap_or_default();
-    let files = match super::rules::RuleFiles::load(d.home, config, &added) {
+fn rules_folder_check(d: &Doctor<'_>, config: &Config) -> Check {
+    let files = match super::rules::RuleFiles::load(d.home, config) {
         Ok(files) => files,
         Err(error) => {
             return Check::fail(

@@ -153,10 +153,7 @@ fn world_extra(enforce: bool, extra: &str) -> World {
         .with_claude_dir(dir.path().join(".claude"));
     let mut store = home.open_store().unwrap();
     store.sync_projects(&config).unwrap();
-    let hash = RuleFiles::load(&home, &config, &[])
-        .unwrap()
-        .hash()
-        .to_owned();
+    let hash = RuleFiles::load(&home, &config).unwrap().hash().to_owned();
     store.observe_rules(&hash, Actor::User).unwrap();
     let brief = dir.path().join("brief.md");
     std::fs::write(&brief, "# Task\n").unwrap();

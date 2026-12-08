@@ -469,7 +469,7 @@ Ship an integration epic now: its integration child starts on the children done 
 Cancel an item that is not wanted any more; kept in the store and not exported. Refused while a live task works on it: drop the task first
 
 - `<id>`: The item's id
-- `--reason`: Why; a cancel needs one
+- `--reason`: Why it is cancelled; optional, recorded with the cancel
 - `--json`: Print JSON instead of text
 
 ### `headwork backlog block`

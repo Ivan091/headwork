@@ -686,6 +686,81 @@ fn the_deadline_forces_a_mechanical_recap_and_a_job_left_running_is_reported() {
     assert!(again.is_err(), "already parked");
 }
 
+#[test]
+fn a_crash_resumes_by_hand_but_waits_for_the_host_at_logon() {
+    let mut w = world();
+    let (sand, session, pid) = w.working("sand");
+    w.store
+        .transition(
+            sand.id,
+            &Trigger::ProcessLost {
+                machine: MachineMode::Normal,
+            },
+            Actor::Tick,
+        )
+        .unwrap();
+    assert!(headwork_adapters::proc::kill_tree(pid).unwrap());
+    let claude_dir = claude_dir_with(&w, &[&session]);
+    let env = env!(w);
+    let logon = ResumeOptions {
+        logon: true,
+        wait_for_host: Duration::ZERO,
+        claude_dir: claude_dir.clone(),
+    };
+    let report = resume(
+        &mut w.store,
+        &env,
+        &headwork_adapters::git::FakeGit::new(),
+        &logon,
+    )
+    .unwrap();
+    assert!(
+        matches!(report.tasks[0].outcome, TaskOutcome::Skipped { .. }),
+        "{report:?}"
+    );
+    assert_eq!(
+        w.state(&sand),
+        TaskState::Interrupted,
+        "left until the user resumes by hand"
+    );
+    let by_hand = ResumeOptions {
+        logon: false,
+        wait_for_host: Duration::ZERO,
+        claude_dir,
+    };
+    let env = env!(w);
+    let report = resume(
+        &mut w.store,
+        &env,
+        &headwork_adapters::git::FakeGit::new(),
+        &by_hand,
+    )
+    .unwrap();
+    assert!(
+        matches!(report.tasks[0].outcome, TaskOutcome::Fresh { .. }),
+        "{report:?}"
+    );
+    assert!(
+        std::fs::read_to_string(&report.summary)
+            .unwrap()
+            .contains("crash"),
+        "the summary says it was a crash"
+    );
+    assert!(
+        panes_of(&w)
+            .iter()
+            .any(|c| c.contains("--fresh") && c.contains("--crash")),
+        "{:?}",
+        panes_of(&w)
+    );
+    let handoff =
+        std::fs::read_to_string(w.home.handoff_path(&w.store.task(sand.id).unwrap().name)).unwrap();
+    assert!(
+        handoff.contains("resumed after a crash") && handoff.contains("mechanical recap"),
+        "a crash leaves no handoff, so resume writes one: {handoff}"
+    );
+}
+
 fn panes_of(w: &World) -> Vec<String> {
     w.host
         .panes()

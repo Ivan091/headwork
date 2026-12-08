@@ -995,7 +995,7 @@ enum BacklogAction {
     Cancel {
         /// The item's id.
         id: i64,
-        /// Why; a cancel needs one.
+        /// Why it is cancelled; optional, recorded with the cancel.
         #[arg(long)]
         reason: Option<String>,
         /// Print JSON instead of text.
@@ -1920,7 +1920,6 @@ fn restart_command(
     );
     if !here {
         let detached = standalone(home, Actor::User, |store, env| {
-            let _ = (&*store, env);
             if headwork::ops::restart::would_end_itself(headwork::ops::restart::in_surface()) {
                 headwork::ops::restart::start_detached(store, env, &options).map(Some)
             } else {
@@ -3390,7 +3389,8 @@ fn mcp_missing_command(out: &mut impl Write) -> Result<ExitCode> {
     headwork::ops::mcp_probe::record(&store, Actor::Worker, &row, &outcome)?;
     writeln!(
         out,
-        "headwork noted that the MCP server is missing for this session. Tell your lead in one line, then stop."
+        "headwork noted that the MCP server is missing for this session. Say it in one line in your reply, or to \
+         your lead if you have one, then stop."
     )?;
     Ok(ExitCode::SUCCESS)
 }

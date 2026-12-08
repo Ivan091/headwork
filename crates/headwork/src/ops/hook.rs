@@ -348,7 +348,7 @@ fn task_dir(store: &Store, env: &HookEnv<'_>, task: &Task) -> Result<Option<Path
 
 fn rules_for(store: &mut Store, call: &Call<'_>) -> Result<(String, i64)> {
     let env = call.env;
-    let files = rules::current(store, env.home, env.config)?;
+    let files = rules::current(env.home, env.config)?;
     let version = store.observe_rules(files.hash(), Actor::Hook)?;
     let dir = call
         .task
@@ -574,7 +574,7 @@ fn prompt(store: &mut Store, call: &Call<'_>) -> Result<HookReply> {
     if !text.starts_with("<cross-session-message") && !notification {
         waiting.push_str(&context_nudge(store, call)?);
     }
-    let files = rules::current(store, call.env.home, call.env.config)?;
+    let files = rules::current(call.env.home, call.env.config)?;
     let version = store.observe_rules(files.hash(), Actor::Hook)?;
     if call.session.rules_seen >= version {
         if waiting.is_empty() {
@@ -744,7 +744,7 @@ headwork: the user set this task to {words}.
     );
     match mode {
         MergeMode::Auto => {
-            let files = rules::current(store, call.env.home, call.env.config)?;
+            let files = rules::current(call.env.home, call.env.config)?;
             reply.push_str(&files.worker_section(rules::MERGE_WHEN_CLEAN_HEADING));
         }
         MergeMode::Ask => reply.push_str(

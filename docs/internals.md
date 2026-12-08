@@ -234,8 +234,9 @@ Store migration numbers (`crates/store/migrations/`) are checked by `scripts/mig
 Migration notes (`docs/migrations.md`) tell another machine what a change asks of it: one TOML file per note in a repository's
 `migrations/`, read from the remote default branch (`adapters/src/notes.rs`: fetch in batch ssh mode, `git show`, never the working
 tree), parsed and checked by `core/src/migrate.rs`, recorded per machine in `migrations_applied` (migration 0023,
-`store/src/migrations.rs`) and run by `headwork migrate` (`ops/migrate.rs`: sources are the projects' main checkouts). `doctor` check `migrations-pending`, the tick
-finding `migration-pending` and `update.json` notices (after `update`, once per note) surface pending notes;
+`store/src/migrations.rs`) and run by `headwork migrate` (`ops/migrate.rs`: sources are the projects' main checkouts). `doctor` check `migrations-pending` and the tick
+finding `migration-pending` (which reaches the user through the notifier, the digest and the dashboard) surface pending notes
+(the `update.json` notices were removed on 2026-12-08);
 `scripts/check.sh` validates `migrations/` and, on a pull request, its `Migration:` line; `release.yml` lists new notes in the
 release. Every pull request body carries `Migration: migrations/<id>.toml` or `Migration: none (<reason>)`.
 The backlog (`docs/backlog.md`, migrations 0026, 0027, 0031, 0032, 0033 and 0034; it was the to-do list) lives in the store: `core/src/backlog.rs` parses and renders `backlog.md` (pure),

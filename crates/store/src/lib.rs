@@ -94,7 +94,7 @@ pub use records::{
     Task, TaskId, WorktreeRow,
 };
 pub use release::DeliveredItem;
-pub use reports::{AddedRule, EVENT_REPORT, NewPr, RecordedPr};
+pub use reports::{EVENT_REPORT, NewPr, RecordedPr};
 pub use reviews::{
     EVENT_REVIEW_FINDING, EVENT_REVIEW_QUEUED, EVENT_REVIEW_REQUESTED, EVENT_REVIEW_RESPAWNED,
     FindingBy, FindingCounts, FindingEvent, FindingRow, NewFinding, ReviewError, ReviewRow,

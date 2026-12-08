@@ -1180,7 +1180,7 @@ fn a_trigger_starts_a_detached_update_and_logs_it_even_when_the_start_fails() {
         &failing,
         Actor::User,
         None,
-        TriggeredBy::Mcp,
+        TriggeredBy::Tick,
         vec!["update".to_owned()],
     )
     .unwrap();
@@ -1194,7 +1194,7 @@ fn a_trigger_starts_a_detached_update_and_logs_it_even_when_the_start_fails() {
     assert_eq!(events[0]["by"], "close", "by");
     assert_eq!(events[0]["pid"], 77, "pid");
     assert_eq!(events[0]["note"], "inside the caller's job", "note");
-    assert_eq!(events[1]["by"], "mcp", "by");
+    assert_eq!(events[1]["by"], "tick", "by");
     assert_eq!(events[1]["error"], "no such program", "error");
 }
 

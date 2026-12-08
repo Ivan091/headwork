@@ -300,29 +300,6 @@ pub fn open_in_browser(url: &str) {
     drop(launched);
 }
 
-/// Starts the dashboard by default.
-///
-/// When `[dash]` is `enabled` and nothing listens on `port`, starts a detached `headwork dash` ([`ensure_args`]) that
-/// outlives the caller; the server takes the token saved for the port (or makes one) and, with `open`, opens its page
-/// once it has bound the port and saved the token, so no page waits on a server that is not there yet. A page already
-/// served is left alone. Returns whether a server was started; a failure to start only means the user runs `headwork dash` by hand.
-#[must_use]
-pub fn ensure(
-    config: &headwork_core::config::DashConfig,
-    home: &crate::home::Home,
-    exe: &Path,
-) -> bool {
-    if !config.enabled || is_serving(config.port) {
-        return false;
-    }
-    let mut command = std::process::Command::new(exe);
-    command
-        .args(ensure_args(config))
-        .env(crate::home::HOME_VAR, home.root())
-        .current_dir(home.root());
-    headwork_adapters::proc::spawn_detached(&mut command).is_ok()
-}
-
 /// The event the tick logs when it started the dashboard, with its `port`.
 pub const EVENT_DASH_STARTED: &str = "dash-started";
 
@@ -335,7 +312,7 @@ pub trait DashStarter: std::fmt::Debug {
     fn start(&self, home: &crate::home::Home, exe: &Path, port: u16) -> bool;
 }
 
-/// The real machine: [`is_serving`], and a detached server as [`ensure`] starts one, without `--open`.
+/// The real machine: [`is_serving`], and a detached server started without `--open`.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct SystemDash;
 
@@ -352,18 +329,6 @@ impl DashStarter for SystemDash {
             .current_dir(home.root());
         headwork_adapters::proc::spawn_detached(&mut command).is_ok()
     }
-}
-
-/// The arguments of the server [`ensure`] starts: its port, and `--open` when `[dash] open` is set.
-#[must_use]
-pub fn ensure_args(config: &headwork_core::config::DashConfig) -> Vec<String> {
-    server_args(
-        config.port,
-        ServerStart {
-            takeover: false,
-            open: config.open,
-        },
-    )
 }
 
 /// How headwork starts a `headwork dash` of its own.
@@ -1669,51 +1634,12 @@ mod tests {
     }
 
     #[test]
-    fn ensure_starts_a_server_that_opens_its_own_page_and_never_takes_over() {
-        for open in [false, true] {
-            let config = headwork_core::config::DashConfig {
-                enabled: true,
-                open,
-                port: 8742,
-            };
-            let args = ensure_args(&config);
-            assert_eq!(
-                args.iter().any(|arg| arg == "--open"),
-                open,
-                "open {open}: {args:?}"
-            );
-            assert!(
-                !args
-                    .iter()
-                    .any(|arg| arg == "--keep-token" || arg == "--takeover"),
-                "{args:?}"
-            );
-            assert_eq!(
-                args.get(..3),
-                Some(&["dash", "--port", "8742"].map(str::to_owned)[..]),
-                "{args:?}"
-            );
-        }
-    }
-
-    #[test]
     fn a_bound_port_is_serving_and_a_free_one_is_not() {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
         assert!(is_serving(port), "bound port");
         drop(listener);
         assert!(!is_serving(port), "released port");
-    }
-
-    #[test]
-    fn a_disabled_dash_is_never_started() {
-        let home = crate::home::Home::at(Some(std::env::temp_dir())).unwrap();
-        let config = headwork_core::config::DashConfig {
-            enabled: false,
-            open: true,
-            port: 1,
-        };
-        assert!(!ensure(&config, &home, Path::new("headwork")), "disabled");
     }
 
     const PORT: u16 = 8740;

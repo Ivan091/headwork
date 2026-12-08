@@ -1862,9 +1862,6 @@ pub struct DashConfig {
     /// Whether the tick also starts `headwork dash` when nothing listens on `port`.
     #[serde(skip_serializing)]
     pub enabled: bool,
-    /// Whether starting the page opens it in the default browser.
-    #[serde(skip_serializing)]
-    pub open: bool,
     /// The loopback port the page is served on.
     #[serde(skip_serializing)]
     pub port: u16,
@@ -1874,7 +1871,6 @@ impl Default for DashConfig {
     fn default() -> Self {
         Self {
             enabled: true,
-            open: true,
             port: 8740,
         }
     }

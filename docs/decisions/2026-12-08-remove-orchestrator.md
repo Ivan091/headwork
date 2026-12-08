@@ -19,3 +19,5 @@ left to do, so the code, rules, skills and docs that name it are deleted. It lan
 - The keys `[orchestrator]`, `hooks.orchestrator_writable` and `hooks.orchestrator_repos` are retired keys (ignored with
   one warning); `migrations/2026-12-08-remove-orchestrator.toml` asks the user to delete them and the orphaned
   `~/.headwork/rules/orchestrator.md`.
+- Install notices (plugin files changed, store migrated) and the migrations-pending announcement went with the orchestrator
+  on purpose. Only `update-failed` notifies; pending migration notes show in `headwork doctor`, the digest and the dashboard.

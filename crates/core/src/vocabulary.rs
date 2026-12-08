@@ -653,7 +653,8 @@ impl Resolution {
 }
 
 text_enum!(
-    /// A session's role.
+    /// A session's role. The retired orchestrator role (and `root`, `child`) is read as [`Role::Worker`], so an
+    /// `Option<Role>` carries only whether a role is present.
     Role, "role" {
         /// A task session; sessions stored by the retired orchestrator read as workers.
         Worker => "worker" | "child" | "orchestrator" | "root",

@@ -12,8 +12,8 @@
 //! The working memory is `<home>/update.json` ([`UpdateState`]), written atomically; the history is in the event log.
 //!
 //! What starts an update (`docs/autoupdate.md`, "What starts it") goes through [`trigger`]: the close of a task of
-//! `[update] project` (`update --wait 30`), the tick when a poll is due ([`headwork_core::update::poll_due`]) and the
-//! MCP tool `update`. Each starts a detached `headwork update` and logs `update-triggered`.
+//! `[update] project` (`update --wait 30`), the tick when a poll is due ([`headwork_core::update::poll_due`]).
+//! Each starts a detached `headwork update` and logs `update-triggered`.
 //!
 //! A failure worth telling (deterministic at once, transient from its third attempt) raises the standing finding
 //! `update-failed` and sends a host notification, once; a later install clears the finding.
@@ -1446,8 +1446,6 @@ pub enum TriggeredBy {
     Close,
     /// The tick found a poll due.
     Tick,
-    /// The MCP tool `update`.
-    Mcp,
 }
 
 impl TriggeredBy {
@@ -1457,7 +1455,6 @@ impl TriggeredBy {
         match self {
             Self::Close => "close",
             Self::Tick => "tick",
-            Self::Mcp => "mcp",
         }
     }
 }

@@ -24,11 +24,10 @@ connection with `query_only`; the only writes are the `POST` routes of sections 
 ships inside the binary.
 
 Open by default: the tick (stage `dash`, event `dash-started`) starts the dashboard (`ops::dash::DashStarter`). With `enabled`
-(default on) and nothing listening on `port` (8740) it starts a detached `headwork dash` and, with `open`
-(default on), opens the page in the browser with the token in its fragment (section 8a). A server already running is left
-alone and the page is not opened again; `headwork dash --open` while one runs opens its page with the token it saved.
-The tick starts it without opening the browser (`docs/decisions/2026-12-08-orchestrator-off.md`); the orchestrator that
-once started it on launch was removed on 2026-12-08.
+(default on) and nothing listening on `port` (8740) it starts a detached `headwork dash`. The tick passes no `--open`, so it
+never opens a browser (`docs/decisions/2026-12-08-orchestrator-off.md`); a server already running is left alone. To see the
+page, run `headwork dash --open`: while one runs it opens its page with the token it saved, in whose fragment the token
+travels (section 8a). The orchestrator that once started it on launch was removed on 2026-12-08.
 
 - **Server:** `tiny_http` (synchronous, no async runtime, small) on a thread pool of std threads, in a new module
   `ops/dash/`. JSON endpoints plus the static page. The graph building is pure, in `core/src/graph.rs` (facts in, nodes

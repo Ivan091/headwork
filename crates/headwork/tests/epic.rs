@@ -1248,7 +1248,7 @@ fn an_epic_explorer_s_rules_give_the_epic_section_instead_of_the_report_one() {
     let mut w = world();
     let (_, explorer) = w.spin_up("Ruled epic");
     let task = w.store.find_task(&explorer).unwrap().unwrap();
-    let files = RuleFiles::load(&w.home, &w.config, &[]).unwrap();
+    let files = RuleFiles::load(&w.home, &w.config).unwrap();
     let dir = w.dir.path().join("demo");
     let render = |epic| {
         files.render(
@@ -1550,7 +1550,7 @@ fn an_explore_part_or_an_explorer_only_linked_to_a_child_gets_no_plan_tools() {
         !names.iter().any(|name| name.starts_with("plan_")),
         "{names:?}"
     );
-    let files = RuleFiles::load(&w.home, &w.config, &[]).unwrap();
+    let files = RuleFiles::load(&w.home, &w.config).unwrap();
     let dir = w.dir.path().join("demo");
     let rules = files.render(
         Role::Worker,
@@ -2021,7 +2021,7 @@ fn an_analyzer_gets_the_analyzer_rules_section_and_a_plain_explorer_does_not() {
     let mut w = world();
     let (_, analyzer) = w.analyze_plain("Ruled idea");
     let task = w.store.find_task(&analyzer).unwrap().unwrap();
-    let files = RuleFiles::load(&w.home, &w.config, &[]).unwrap();
+    let files = RuleFiles::load(&w.home, &w.config).unwrap();
     let dir = w.dir.path().join("demo");
     let render = |epic, analyzer| {
         files.render(

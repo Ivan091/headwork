@@ -372,13 +372,9 @@ impl<'b> Run<'_, 'b> {
     /// Tells the user `text` through the notifier, as a finding of `rule` (`[notify] push` decides whether it pushes). While
     /// the host does not answer, a notice that would push is held as an [`EVENT_NOTICE_HELD`] event and sent by
     /// [`Self::held_notices`] once it does.
-    #[expect(
-        clippy::needless_pass_by_value,
-        reason = "callers hand over the formatted notice"
-    )]
-    fn tell_user(&self, rule: FindingId, text: String) -> Result<bool> {
+    fn tell_user(&self, rule: FindingId, text: &str) -> Result<bool> {
         if self.report.host_up {
-            self.notify_finding(rule, &text);
+            self.notify_finding(rule, text);
         } else if self.env().config.notify.pushes(rule) {
             let actor = self.actor();
             self.store.append_event(
@@ -1054,7 +1050,7 @@ impl<'b> Run<'_, 'b> {
 
     fn rules(&mut self) -> Result<()> {
         let env = self.env();
-        let files = rules::current(self.store, env.home, env.config)?;
+        let files = rules::current(env.home, env.config)?;
         let actor = self.actor();
         self.store.observe_rules(files.hash(), actor)?;
         for (task, session, seen) in self.store.sessions_behind_rules()? {
@@ -1108,7 +1104,7 @@ impl<'b> Run<'_, 'b> {
             let name = self.name(id)?;
             self.tell_user(
                 FindingId::SpawnTimeout,
-                format!("the tick failed {name}: its session did not start within {age} s."),
+                &format!("the tick failed {name}: its session did not start within {age} s."),
             )?;
         }
         Ok(())
@@ -1155,7 +1151,7 @@ impl<'b> Run<'_, 'b> {
                     Some(id),
                     serde_json::json!({ "skipped": "pane exists" }),
                 )?;
-                self.tell_user(FindingId::LaunchRetry, format!(
+                self.tell_user(FindingId::LaunchRetry, &format!(
                     "a pane for {name} exists though its launch timed out on the host; the tick did not retry it, \
                      someone should look."
                 ))?;
@@ -1170,7 +1166,7 @@ impl<'b> Run<'_, 'b> {
                     )?;
                     self.tell_user(
                         FindingId::LaunchRetry,
-                        format!("the tick retried the launch of {name} after a host timeout."),
+                        &format!("the tick retried the launch of {name} after a host timeout."),
                     )?;
                 }
                 Ok(LaunchRetry::ItemRespawned) => {
@@ -1179,7 +1175,7 @@ impl<'b> Run<'_, 'b> {
                         Some(id),
                         serde_json::json!({ "skipped": "item respawned" }),
                     )?;
-                    self.tell_user(FindingId::LaunchRetry, format!(
+                    self.tell_user(FindingId::LaunchRetry, &format!(
                         "{name} failed its launch on a host timeout, but its backlog item was respawned since; the tick \
                          did not retry it."
                     ))?;
@@ -1275,7 +1271,7 @@ impl<'b> Run<'_, 'b> {
             self.applied(FindingId::AutoResume, Some(id), detail)?;
             self.tell_user(
                 FindingId::AutoResume,
-                format!(
+                &format!(
                     "the tick {word} {} after its session was lost.",
                     resumed.name
                 ),
@@ -1480,7 +1476,7 @@ impl<'b> Run<'_, 'b> {
                     serde_json::json!({ "from": state, "lost": cause.as_str() }),
                 )?;
                 let name = self.name(id)?;
-                self.tell_user(FindingId::PaneLost, format!(
+                self.tell_user(FindingId::PaneLost, &format!(
                     "the tick marked {name} interrupted: its session was lost ({}) while it was {state}.",
                     cause.as_str()
                 ))?;
@@ -1726,7 +1722,7 @@ impl<'b> Run<'_, 'b> {
                 Some(id),
                 serde_json::json!({ "age_s": age }),
             )?;
-            self.tell_user(FindingId::MergedGrace, format!(
+            self.tell_user(FindingId::MergedGrace, &format!(
                 "the tick began closing {} after its pull request merged and the grace ran out.",
                 task.name
             ))?;

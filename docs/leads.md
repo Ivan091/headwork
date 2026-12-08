@@ -40,13 +40,14 @@ extra. A task the orchestrator spawns gets `lead = 1`; a part gets `lead = 0` an
 ### Where the user's loop runs
 
 - Asks: the lead (and a part) asks with `AskUserQuestion` in its own tab, as today. The blocked state, the push
-  notification and the answer stay with that tab. The orchestrator's `inbox` still lists every ask, but its rules say
-  "lead `<task>` needs you", never the question.
+  notification and the answer stay with that tab. The orchestrator's `inbox` once listed every ask with
+  "lead `<task>` needs you", never the question; the orchestrator was removed on 2026-12-08
+  (`docs/decisions/2026-12-08-remove-orchestrator.md`).
 - Reviews: the lead sends the file with `SendUserFile` and raises the `Review` ask itself. Any report or notes file handed to the user goes the same way (`rules/worker.md`, `rules/explorer.md`): the phone and the desktop app over Remote Control cannot open a local path.
 - Reports: a part sends its report to its lead by `SendMessage` (the worker rules name `{parent}`, the lead's address,
   instead of `{orchestrator}`). The lead sends the orchestrator only state changes: started, needs the user, in review
   (with the pull request URLs), finished, failed, each as `report` plus one short `SendMessage` line at the end.
-- New work for a running task goes to its lead: the user types in the lead's tab. A new task goes to the orchestrator.
+- New work for a running task goes to its lead: the user types in the lead's tab. A new task is started with `headwork spawn` (it went to the orchestrator before 2026-12-08).
 
 ## 2. Placement: one workspace per task, sessions as tabs
 

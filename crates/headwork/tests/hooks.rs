@@ -1626,7 +1626,7 @@ fn every_role_text_stays_five_percent_under_the_hook_limit() {
         ("part of a lead", LEADS, "task", true),
     ] {
         let mut w = world_of(hooks, "", false, kind);
-        let files = RuleFiles::load(&w.home, &w.config, &[]).unwrap();
+        let files = RuleFiles::load(&w.home, &w.config).unwrap();
         let task = if part {
             part_session(&mut w, "part-sizes")
         } else {
