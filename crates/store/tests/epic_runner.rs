@@ -485,3 +485,25 @@ fn a_runner_error_stands_until_a_clean_pass_and_is_logged_again_after_it() {
         );
     }
 }
+
+#[test]
+fn a_long_held_item_with_no_task_is_listed_and_a_fresh_hold_is_not() {
+    let mut db = store();
+    let item = db.add_backlog_item(&draft("Held"), Actor::User).unwrap().id;
+    db.append_event(
+        Actor::Tick,
+        None,
+        None,
+        "item-held",
+        &serde_json::json!({ "item": item, "holder": "demo-other", "hold": "migration" }),
+    )
+    .unwrap();
+    assert!(
+        db.long_held_items(24).unwrap().is_empty(),
+        "a fresh hold is not long"
+    );
+    let listed = db.long_held_items(0).unwrap();
+    assert_eq!(listed.len(), 1, "an old enough hold is listed");
+    assert_eq!(listed[0].item, item);
+    assert_eq!(listed[0].reason, "migration");
+}

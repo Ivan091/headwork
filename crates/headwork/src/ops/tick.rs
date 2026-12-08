@@ -48,6 +48,9 @@ use headwork_core::removal::RemovalDecision;
 
 /// Seconds a finding must have stood quiet before a changed actionable cause is told.
 /// The rules of findings an older build raised and this one no longer does.
+/// How long a held item waits before `item-held-long` stands.
+const HELD_LONG_HOURS: u32 = 24;
+
 const RETIRED_FINDINGS: [&str; 2] = ["config-stale", "config-drift"];
 
 const CAUSE_CHANGE_QUIET_S: u64 = 1800;
@@ -564,9 +567,42 @@ impl<'b> Run<'_, 'b> {
             )?;
         }
         self.sweep(FindingId::EpicRunnerError)?;
+        self.stalled_items()?;
         self.integration_parts()?;
         self.sweep(FindingId::EpicMigrationSecond)?;
         self.sweep(FindingId::EpicMergedEarly)
+    }
+
+    /// Keeps `epic-child-stalled` for each child of an epic in progress the runner skipped that is still open with no task,
+    /// and `item-held-long` for each open item with no task a live task has held for a day, until the item starts or ends.
+    fn stalled_items(&mut self) -> Result<()> {
+        for stalled in self.store.skipped_epic_children()? {
+            let (item, epic, reason) = (stalled.item, stalled.epic, stalled.reason);
+            self.standing(
+                &format!("epic-child-stalled:{item}"),
+                FindingId::EpicChildStalled,
+                None,
+                Status::Standing,
+                &serde_json::json!({ "item": item, "epic": epic, "reason": reason }),
+                Some(&format!(
+                    "#{item} waits for you: the runner of epic #{} skipped it ({reason}); Start it on its ticket",
+                    epic.unwrap_or_default()
+                )),
+            )?;
+        }
+        self.sweep(FindingId::EpicChildStalled)?;
+        for stalled in self.store.long_held_items(HELD_LONG_HOURS)? {
+            let (item, reason) = (stalled.item, stalled.reason);
+            self.standing(
+                &format!("item-held-long:{item}"),
+                FindingId::ItemHeldLong,
+                None,
+                Status::Standing,
+                &serde_json::json!({ "item": item, "reason": reason }),
+                Some(&format!("#{item} has been held for over a day ({reason})")),
+            )?;
+        }
+        self.sweep(FindingId::ItemHeldLong)
     }
 
     /// Keeps the standing finding `item-runner-error` while the item runner's newest status event is an

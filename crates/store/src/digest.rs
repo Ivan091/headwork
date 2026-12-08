@@ -48,7 +48,26 @@ fn age_of(column: &str) -> String {
     format!("{AGE}{column}) AS INTEGER)")
 }
 
+fn stalled_why(kind: &str, detail: &str) -> Option<String> {
+    let facts: serde_json::Value = serde_json::from_str(detail).ok()?;
+    let item = facts.get("item")?.as_i64()?;
+    let reason = facts
+        .get("reason")
+        .and_then(|reason| reason.as_str())
+        .unwrap_or("");
+    Some(if kind == FindingId::EpicChildStalled.as_str() {
+        format!("#{item} waits for you: the runner skipped it ({reason}); Start it on its ticket")
+    } else {
+        format!(
+            "#{item} has waited a day on a hold ({reason}); Start it on its ticket once the holder is done"
+        )
+    })
+}
+
 fn why_of(kind: &str, detail: &str) -> Option<String> {
+    if kind == FindingId::EpicChildStalled.as_str() || kind == FindingId::ItemHeldLong.as_str() {
+        return stalled_why(kind, detail);
+    }
     if kind != FindingId::Stuck.as_str() {
         return None;
     }

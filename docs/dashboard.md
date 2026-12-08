@@ -282,6 +282,7 @@ card button), a success reloads the board and the panel.
 | Where | Button | Route | Confirm |
 |---|---|---|---|
 | Ticket header, `analysis ready` | Start | `POST /api/items/<id>/start` | yes: the children, verdict and estimate |
+| Ticket header, a child its epic's runner skipped (`stalled`) | Start | `POST /api/items/<id>/start` | yes: names the reason |
 | Ticket header, `analysis ready` | Later | `POST /api/items/<id>/later` | no |
 | Analysis block | Re-analyze | `POST /api/items/<id>/reanalyze` with the note and the non-empty answers | no |
 | Ticket header, another decision | Unblock | `POST /api/items/<id>/unblock` | no |

@@ -611,6 +611,14 @@ error; error texts in the events and the notice are cut to one line of at most 3
 The finding stands only for errors that repeat across passes: a one-shot spawn failure is followed by a clean pass, and
 shows as the child's `task_lost` block (in the digest) and in the event log.
 
+A child the runner skipped (`epic-child-skipped`, once per child) and an item a live task has held for a day
+(`item-held`) no longer stay in the event log alone. While the item is open with no live worker task (and, for a skipped
+child, its epic is in progress) the tick stage `epics` keeps the standing finding `epic-child-stalled:<item>` or
+`item-held-long:<item>` with a notice; `epic-child-stalled` is a failure kind, so it pushes under `[notify] push = "failures"`.
+Both show in the "Needs you" digest at once, with the item, the reason and the next step, and the finding is swept when the
+item starts, ends or leaves the epic. The ticket view carries the reason as `stalled`, and the ticket page shows Start for
+it (`POST /api/items/<id>/start`, which starts a skipped child from its stored plan).
+
 ### What starts
 
 For each epic `in_progress`, in id order, the runner first reconciles stale claims (below), then `Store::epic_facts`

@@ -8714,3 +8714,115 @@ fn under_enforcement_the_reap_stage_logs_nothing_for_a_process_that_is_already_g
     );
     assert_eq!(count(&w, "reaped"), 0, "a pid that is gone is no event");
 }
+
+fn running_epic_with_skipped_child(w: &mut World) -> (i64, i64) {
+    use headwork_core::backlog::{
+        BacklogActor, BacklogDraft, BacklogOwner, BacklogStatus, ItemKind, Target,
+    };
+    use headwork_store::{BacklogMove, ItemShape};
+    let draft = BacklogDraft {
+        project: "demo".to_owned(),
+        section: None,
+        text: "Stalled epic".to_owned(),
+        notes: Vec::new(),
+        status: BacklogStatus::Backlog,
+        owner: BacklogOwner::Agent,
+        added: None,
+        not_before: None,
+        due: None,
+        done_on: None,
+        done_note: None,
+    };
+    let shape = ItemShape {
+        kind: Some(ItemKind::Epic),
+        ..ItemShape::default()
+    };
+    let epic = w
+        .store
+        .add_backlog_item_shaped(&draft, Actor::User, BacklogActor::User, None, &shape)
+        .unwrap()
+        .id;
+    let start = BacklogMove::new(Target::InProgress, BacklogActor::User, Actor::User, true)
+        .with_via(headwork_core::backlog::MoveVia::Spawn);
+    w.store.move_backlog_item(epic, &start).unwrap();
+    let child_draft = BacklogDraft {
+        text: "Skipped piece".to_owned(),
+        not_before: Some(headwork_core::backlog::BacklogDate::parse("2999-01-01").unwrap()),
+        ..draft
+    };
+    let child_shape = ItemShape {
+        parent: Some(epic),
+        ..ItemShape::default()
+    };
+    let child = w
+        .store
+        .add_backlog_item_shaped(
+            &child_draft,
+            Actor::User,
+            BacklogActor::User,
+            None,
+            &child_shape,
+        )
+        .unwrap()
+        .id;
+    w.store
+        .append_event(
+            Actor::Tick,
+            None,
+            None,
+            "epic-child-skipped",
+            &serde_json::json!({ "item": child, "epic": epic, "project": "other", "reason": "not in the epic's project" }),
+        )
+        .unwrap();
+    (epic, child)
+}
+
+#[test]
+fn a_skipped_epic_child_stands_as_a_finding_until_it_ends() {
+    use headwork_core::backlog::{BacklogActor, Target};
+    use headwork_store::BacklogMove;
+    let mut w = world();
+    let (_, child) = running_epic_with_skipped_child(&mut w);
+    run_tick(&mut w);
+    run_tick(&mut w);
+    assert_eq!(
+        w.store
+            .open_finding_keys(FindingId::EpicChildStalled)
+            .unwrap(),
+        [format!("epic-child-stalled:{child}")]
+    );
+    let digest = headwork::ops::digest::digest(&w.store, &w.config).unwrap();
+    assert!(
+        digest.render().contains(&format!("#{child} waits for you")),
+        "the digest names the child: {}",
+        digest.render()
+    );
+    let cancel = BacklogMove::new(Target::Cancelled, BacklogActor::User, Actor::User, true);
+    w.store.move_backlog_item(child, &cancel).unwrap();
+    run_tick(&mut w);
+    assert!(
+        w.store
+            .open_finding_keys(FindingId::EpicChildStalled)
+            .unwrap()
+            .is_empty(),
+        "swept once the child is cancelled"
+    );
+}
+
+#[test]
+fn a_skipped_child_of_an_epic_no_longer_running_raises_nothing() {
+    use headwork_core::backlog::{BacklogActor, Target};
+    use headwork_store::BacklogMove;
+    let mut w = world();
+    let (epic, _) = running_epic_with_skipped_child(&mut w);
+    let done = BacklogMove::new(Target::Done, BacklogActor::Headwork, Actor::Tick, true);
+    w.store.move_backlog_item(epic, &done).unwrap();
+    run_tick(&mut w);
+    assert!(
+        w.store
+            .open_finding_keys(FindingId::EpicChildStalled)
+            .unwrap()
+            .is_empty(),
+        "nothing stands for an epic no longer running"
+    );
+}
