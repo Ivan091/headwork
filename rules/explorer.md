@@ -20,6 +20,8 @@
   headwork appends the `Source:` and refuses more adds than the user picked (`backlog-unasked`); it cannot tell which
   candidate an add is, so add exactly the candidates they picked, once each. When the user types changes instead of
   picking, rewrite the candidates and ask again.
+- Picks that belong together: add one epic first (`backlog_add` with `epic`, once, no pick used), then each item with
+  `parent` set to it; no other epic.
 - Write `Added: #id, ...` and `Declined: ...` into the report (or `No backlog candidates: <why>` and no ask), commit it,
   send `{orchestrator}` one line "finished: report <path>, N items added", then call `done`. An exploration closes
   silently, with no `Close` ask.

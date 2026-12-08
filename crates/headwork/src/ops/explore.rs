@@ -5,7 +5,7 @@
 //! explorer add as many items as were picked, each with a `Source:` suffix naming its report.
 
 use anyhow::{Result, anyhow, bail};
-use headwork_core::backlog::adds_left;
+use headwork_core::backlog::{ItemKind, Relation, adds_left};
 use headwork_core::guard::ask::Precondition;
 use headwork_core::guard::grants::{brief_report, explore_report_check};
 use headwork_core::guard::{GuardPath, Places};
@@ -13,7 +13,7 @@ use headwork_core::{Actor, EXPLORE_KIND, TaskShape};
 use headwork_store::{EVENT_BACKLOG_PICKED, Store, Task};
 use serde_json::{Value, json};
 
-use super::backlog::{AddRequest, Change, add_for};
+use super::backlog::{AddRequest, Change, add_item_for, changed};
 use super::{Env, slashed};
 
 /// The header of the explorer's ask about which candidates go on the backlog.
@@ -185,14 +185,16 @@ pub fn record_backlog_picks(
     Ok(())
 }
 
-/// Adds an explorer's item, refused with `backlog-unasked` when the user's picks are used up.
+/// Adds an explorer's item or its one epic, refused with `backlog-unasked` when the user's picks are used up.
 ///
 /// The `backlog-added` event carries the task, and ` Source: <report>, task <name>` is appended when the text names no
-/// source.
+/// source. With `epic` the explorer creates the one epic that groups what the user picked: it needs a pick, is not
+/// counted against the picks, is allowed once per pick, and is related (`See also`) to the explorer's own item. A plain item
+/// may name that epic as its `parent`, and no other.
 ///
 /// # Errors
 ///
-/// Fails on the refusal, or as [`add_for`] does.
+/// Fails on the refusals, or as [`add_item_for`] does.
 pub fn add(
     store: &mut Store,
     env: &Env<'_>,
@@ -205,31 +207,50 @@ pub fn add(
             task.name
         );
     }
-    if request.shape != headwork_store::ItemShape::default() {
+    let makes_epic = request.shape.kind == Some(ItemKind::Epic);
+    let epic = store.explorer_epic(task.id)?;
+    if !request.shape.after.is_empty() || (makes_epic && request.shape.parent.is_some()) {
         bail!(
-            "an exploration adds plain items: an epic, a parent and dependencies are the orchestrator's"
+            "an exploration adds plain items and one epic for its picks: a dependency and an epic's parent are \
+             the orchestrator's"
+        );
+    }
+    if request.shape.parent.is_some() && request.shape.parent != epic {
+        bail!(
+            "an exploration's items may only name the epic it created for its picks as their parent{}",
+            epic.map_or_else(
+                || ": it has created none; add it first with `epic`".to_owned(),
+                |id| format!(": #{id}")
+            )
         );
     }
     let (picked, added) = store.backlog_pick_counts(task.id)?;
-    if adds_left(picked, added) == 0 {
+    if (makes_epic && picked == 0) || (!makes_epic && adds_left(picked, added) == 0) {
         bail!(
             "{UNASKED}: no pick is left to add. Ask the user with one AskUserQuestion whose `header` is exactly \
              `{BACKLOG_HEADER}` and whose options are the candidates (typed text picks nothing), and add only what they \
              picked; if you already asked, check the header and whether the picks are all added"
         );
     }
+    if makes_epic && let Some(id) = epic {
+        bail!("an exploration creates one epic for the user's picks and has made #{id}");
+    }
     request.text = with_source(
         &request.text,
         report_path(env, task).as_deref(),
         &task.name.to_string(),
     );
-    add_for(
+    let item = add_item_for(
         store,
         env,
         &request,
         headwork_core::backlog::BacklogActor::Explorer,
         Some(task.id),
-    )
+    )?;
+    if makes_epic && let Some(source) = store.task_items(task.id.0)?.single() {
+        store.relate_backlog_items(item.id, source, Relation::SeeAlso, env.actor)?;
+    }
+    Ok(changed(&[item]))
 }
 
 /// Whether `report` has a heading naming its open questions.
