@@ -80,6 +80,10 @@ type Row = (
     MoveKind,
 );
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "one row per allowed line of the idea flow table"
+)]
 fn allowed_rows() -> Vec<Row> {
     use BacklogStatus as S;
     let in_review = blocked(R::Decision, ReturnTo::InProgress);
@@ -149,6 +153,14 @@ fn allowed_rows() -> Vec<Row> {
         FRESH,
         S::InProgress,
         MoveKind::Start,
+    ));
+    rows.push((
+        S::Backlog,
+        Target::InProgress,
+        A::Headwork,
+        ANALYZE,
+        S::InProgress,
+        MoveKind::Analyze,
     ));
     rows.push((
         blocked(R::TaskLost, ReturnTo::InProgress),
@@ -231,10 +243,27 @@ fn refused_rows() -> Vec<(BacklogStatus, Target, A, MoveFacts<'static>, MoveRefu
             MoveRefusal::NotAnalyzed,
         ),
         (
-            S::Backlog,
+            blocked(R::Decision, ReturnTo::Backlog),
             Target::InProgress,
             A::Headwork,
             ANALYZE,
+            not(A::Headwork, "blocked", "in_progress"),
+        ),
+        (
+            blocked(R::TaskLost, ReturnTo::InProgress),
+            Target::InProgress,
+            A::Headwork,
+            ANALYZE,
+            not(A::Headwork, "blocked", "in_progress"),
+        ),
+        (
+            S::Backlog,
+            Target::InProgress,
+            A::Headwork,
+            MoveFacts {
+                analyzed: true,
+                ..ANALYZE
+            },
             not(A::Headwork, "backlog", "in_progress"),
         ),
         (
@@ -630,7 +659,7 @@ fn any_via() -> impl Strategy<Value = MoveVia> {
 
 proptest! {
     #[test]
-    fn only_the_user_or_the_orchestrator_analyzes_and_no_bare_start_skips_the_analysis(
+    fn only_the_user_the_orchestrator_or_headwork_on_a_fresh_idea_analyzes_and_no_bare_start_skips_the_analysis(
         actor in any_actor(),
         via in any_via(),
         analyzed in any::<bool>(),
@@ -652,7 +681,9 @@ proptest! {
         let found = transition(Some(&BacklogStatus::Backlog), &Target::InProgress, actor, &facts);
         if let Ok(step) = &found {
             prop_assert!(
-                step.kind != MoveKind::Analyze || matches!(actor, A::User | A::Orchestrator),
+                step.kind != MoveKind::Analyze
+                    || matches!(actor, A::User | A::Orchestrator)
+                    || (actor == A::Headwork && !analyzed),
                 "{actor} analyzed"
             );
             prop_assert!(

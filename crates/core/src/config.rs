@@ -1785,12 +1785,18 @@ impl Default for OrchestratorConfig {
 /// The address a top-level task reports to while the orchestrator is off: no session, the report on its ticket.
 pub const NO_ORCHESTRATOR_ADDRESS: &str = "headwork";
 
-/// `[dispatch]`: what the user may start at once from the dashboard (`docs/decisions/2026-12-07-start-now.md`).
+/// `[dispatch]`: what starts without a plan the user approved.
+///
+/// "Start now" from the dashboard (`docs/decisions/2026-12-07-start-now.md`), and the analysis runner's analyzers
+/// (`docs/decisions/2026-12-08-analysis-runner.md`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct DispatchConfig {
     /// The task kinds "Start now" may spawn for a ticket never analyzed; any other kind is refused.
     pub start_now_kinds: Vec<String>,
+    /// Analyzers alive at once before the analysis runner starts another for an idea never analyzed, counted inside
+    /// `[watch] many_sessions`; 0 turns the runner off.
+    pub max_analyzers: u32,
 }
 
 impl DispatchConfig {
@@ -1805,6 +1811,7 @@ impl Default for DispatchConfig {
     fn default() -> Self {
         Self {
             start_now_kinds: vec!["code".to_owned(), EXPLORE_KIND.to_owned()],
+            max_analyzers: 1,
         }
     }
 }

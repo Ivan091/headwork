@@ -346,11 +346,12 @@ fn keeps_brief(path: &Path, brief: &str) -> Result<()> {
     Ok(())
 }
 
-/// Runs the queue ([`pump_queue`]), then the item runner and the epic runner.
+/// Runs the queue ([`pump_queue`]), then the item runner, the epic runner and the analysis runner.
 ///
 /// The item runner ([`super::items::run`]) starts the items the user said go to, at any hour, then the epic runner
-/// ([`super::epic::run`]) starts the ready children of the epics in progress; their starts come back as further lines.
-/// The runners never fail the pump.
+/// ([`super::epic::run`]) starts the ready children of the epics in progress, and last the analysis runner
+/// ([`super::analysis_runner::run`]) starts an analyzer for an idea never worked on, so approved work takes the free sessions
+/// first; their starts come back as further lines. The runners never fail the pump.
 ///
 /// # Errors
 ///
@@ -360,6 +361,7 @@ pub fn pump(store: &mut Store, env: &Env<'_>, git: &dyn GitHost) -> Result<Vec<P
     let mut out = pump_queue(store, env)?;
     out.extend(super::items::run(store, env, git));
     out.extend(super::epic::run(store, env, git));
+    out.extend(super::analysis_runner::run(store, env, git));
     Ok(out)
 }
 

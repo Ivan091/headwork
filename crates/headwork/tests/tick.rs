@@ -145,6 +145,7 @@ fn world_extra(enforce: bool, extra: &str) -> World {
     );
     let mut config = Config::parse_tuned(&text, "test").unwrap();
     config.watch.exit_grace_s = 1;
+    config.dispatch.max_analyzers = 0;
     let config_text = text;
     let home = Home::at(Some(dir.path().join("home")))
         .unwrap()

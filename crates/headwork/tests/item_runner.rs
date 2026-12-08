@@ -74,7 +74,8 @@ fn world_with(items: &str, plan_folder: bool) -> World {
          worktree_new = \"builtin\"\nworktree_remove = \"builtin\"\nworktree_path = \"{{main}}-{{slug}}\"\n\
          deliver = \"pr\"\nmerge = \"deliver\"\nallowed_repos = [\"acme/demo\"]\n\n{items}"
     );
-    let config = Config::parse_tuned(&text, "test").unwrap();
+    let mut config = Config::parse_tuned(&text, "test").unwrap();
+    config.dispatch.max_analyzers = 0;
     let home = Home::at(Some(dir.path().join("home")))
         .unwrap()
         .with_claude_json(dir.path().join(".claude.json"))
