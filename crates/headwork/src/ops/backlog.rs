@@ -13,13 +13,16 @@ use anyhow::{Context, Result};
 use headwork_core::backlog::{
     self, AnalysisBrief, BacklogActor, BacklogDate, BacklogDraft, BacklogItem, BacklogOwner,
     BacklogStatus, BlockReason, ExportFacts, ExportPlan, ItemBrief, ItemKind, ItemStatus, MoveVia,
-    OutputKind, Relation, Target, Unparsed, analysis_brief, analysis_slug, block_note_from_error,
-    clean_note, item_brief, item_slug, runner_brief,
+    OutputKind, Relation, Target, TaskHolds, Unparsed, analysis_brief, analysis_slug,
+    block_note_from_error, clean_note, item_brief, item_slug, runner_brief,
 };
 use headwork_core::config::ProjectConfig;
-use headwork_core::{Actor, Config, DecidedBy, EXPLORE_KIND, ProjectName, TaskRequest, TaskState};
+use headwork_core::{
+    Actor, Config, DecidedBy, EXPLORE_KIND, ProjectName, TaskRequest, TaskState, user_go,
+};
 use headwork_store::{
-    BacklogEdit, BacklogFilter, BacklogMove, ImportCounts, ItemPlan, ItemShape, Store, Task, TaskId,
+    ALLOW_ASK_USER_ONLY, BacklogEdit, BacklogFilter, BacklogMove, ImportCounts, ItemPlan,
+    ItemShape, Store, Task, TaskId,
 };
 use serde::Serialize;
 use sha2::{Digest, Sha256};
@@ -613,14 +616,32 @@ pub fn add_item_for(
     mover: BacklogActor,
     task: Option<TaskId>,
 ) -> Result<BacklogItem> {
-    let found = backlog::normalize(request.text.trim());
     let title = request
         .title
         .as_deref()
         .map(backlog::check_title)
         .transpose()?;
+    let draft = draft_of(store, request)?;
+    let item = store.add_backlog_item_shaped(&draft, env.actor, mover, task, &request.shape)?;
+    let Some(title) = title else {
+        return Ok(item);
+    };
+    let titled = BacklogEdit {
+        title: Some(title),
+        ..BacklogEdit::default()
+    };
+    Ok(store.edit_backlog_item(item.id, &titled, env.actor)?)
+}
+
+/// The draft of a new item as `request` says: the text read as an import reads a line, the owner defaulting to the agent.
+///
+/// # Errors
+///
+/// Fails when the store cannot tell the day.
+pub(super) fn draft_of(store: &Store, request: &AddRequest) -> Result<BacklogDraft> {
+    let found = backlog::normalize(request.text.trim());
     let today = store.backlog_today()?;
-    let draft = BacklogDraft {
+    Ok(BacklogDraft {
         project: request.project.trim().to_owned(),
         section: request
             .section
@@ -635,16 +656,7 @@ pub fn add_item_for(
         due: request.due.clone().or(found.due),
         done_on: None,
         done_note: None,
-    };
-    let item = store.add_backlog_item_shaped(&draft, env.actor, mover, task, &request.shape)?;
-    let Some(title) = title else {
-        return Ok(item);
-    };
-    let titled = BacklogEdit {
-        title: Some(title),
-        ..BacklogEdit::default()
-    };
-    Ok(store.edit_backlog_item(item.id, &titled, env.actor)?)
+    })
 }
 
 /// Makes `id` depend on each of `deps`, in one transaction (all or nothing), and exports. An item in the backlog is blocked for
@@ -1087,10 +1099,7 @@ fn planned_item_request_by(
     plan: &ItemPlan,
     decided_by: DecidedBy,
 ) -> Result<TaskRequest> {
-    let kind = plan
-        .task_kind
-        .clone()
-        .unwrap_or_else(|| DEFAULT_CHILD_KIND.to_owned());
+    let kind = planned_kind(plan.task_kind.clone());
     let in_main = planned_item_project(env.config, &item.draft.project)?.is_main_only(&kind);
     let defaults = PlannedDefaults {
         kind: DEFAULT_CHILD_KIND,
@@ -1110,6 +1119,11 @@ fn planned_item_request_by(
     )
 }
 
+/// The task kind an item plans: `kind` when set, else [`DEFAULT_CHILD_KIND`].
+fn planned_kind(kind: Option<String>) -> String {
+    kind.unwrap_or_else(|| DEFAULT_CHILD_KIND.to_owned())
+}
+
 /// The project an analyzed plain item's start spawns its task in ([`spawn_planned`]): one headwork runs.
 ///
 /// Every task kind starts there, a main-only one in the main checkout, whatever `[epics] kinds` says: the user's start
@@ -1126,8 +1140,7 @@ pub(crate) fn planned_item_project<'c>(
         .ok()
         .and_then(|name| config.project(&name))
         .ok_or_else(|| {
-            Refusal::not_found(format!("`{project}` is not a project headwork runs: the item's start could not spawn its task there"))
-                .into()
+            Refusal::not_found(format!("`{project}` is not a project headwork runs")).into()
         })
 }
 
@@ -1461,6 +1474,26 @@ pub fn edit_for(
     edit: &BacklogEdit,
     task: Option<TaskId>,
 ) -> Result<Change> {
+    apply_edit(store, env, id, edit, task, StoredCommands::Check)
+}
+
+/// Whether an edit is held to the allowed commands the item already stores.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StoredCommands {
+    /// The edit's resulting kind and project must suit the stored commands.
+    Check,
+    /// The caller replaces or clears the commands in the same change and has checked them.
+    Replaced,
+}
+
+fn apply_edit(
+    store: &mut Store,
+    env: &Env<'_>,
+    id: i64,
+    edit: &BacklogEdit,
+    task: Option<TaskId>,
+    stored: StoredCommands,
+) -> Result<Change> {
     let mut edit = edit.clone();
     if let Some(text) = &edit.text {
         let found = backlog::normalize(text.trim());
@@ -1488,8 +1521,268 @@ pub fn edit_for(
         ))
         .into());
     }
+    if stored == StoredCommands::Check && (edit.project.is_some() || edit.plan.task_kind.is_some())
+    {
+        let commands = store.item_allow_ask(id)?;
+        if !commands.is_empty() {
+            require_main_only_for_commands(store, env, id, Some(&edit))?;
+        }
+    }
     let item = store.edit_backlog_item_for(id, &edit, env.actor, task)?;
     Ok(changed(&[item]))
+}
+
+/// Sets the user-only commands item `id`'s task may ask the user to allow.
+///
+/// They replace the earlier ones and none clears them. Only the user sets them, and each command must be one line
+/// without backticks that runs a configured user-only command.
+///
+/// # Errors
+///
+/// Refuses when the actor is not the user, a command is malformed or runs no user-only command, a non-empty list is set on
+/// an item whose planned kind is not main-only in its project, or the project is not one headwork runs. Fails when the item
+/// is unknown or the store fails.
+pub fn set_allow_ask(
+    store: &mut Store,
+    env: &Env<'_>,
+    id: i64,
+    commands: &[String],
+) -> Result<Change> {
+    let commands = check_allow_ask(store, env, id, None, commands)?;
+    let item = store.set_item_allow_ask(id, &commands, env.actor)?;
+    Ok(changed(&[item]))
+}
+
+/// Checks the allowed commands for item `id` without writing: the actor, each command's form, and the item's planned kind.
+///
+/// `edit` is the change that goes with them, whose project and kind count. An empty list always passes.
+fn check_allow_ask(
+    store: &Store,
+    env: &Env<'_>,
+    id: i64,
+    edit: Option<&BacklogEdit>,
+    commands: &[String],
+) -> Result<Vec<String>> {
+    if env.actor != Actor::User {
+        return Err(Refusal::guard(ALLOW_ASK_USER_ONLY.to_owned()).into());
+    }
+    let user_only = env.config.all_user_only();
+    let commands = commands
+        .iter()
+        .map(|command| user_go::check_allow_ask(command, &user_only))
+        .collect::<Result<Vec<_>, _>>()?;
+    if commands.is_empty() {
+        return Ok(commands);
+    }
+    require_main_only_for_commands(store, env, id, edit)?;
+    Ok(commands)
+}
+
+/// Refuses unless the kind item `id` plans, after `edit`, is main-only in its project, as allowed commands need.
+fn require_main_only_for_commands(
+    store: &Store,
+    env: &Env<'_>,
+    id: i64,
+    edit: Option<&BacklogEdit>,
+) -> Result<()> {
+    let item = store.backlog_item(id)?;
+    let project = edit.and_then(|edit| edit.project.as_deref()).map_or_else(
+        || item.draft.project.clone(),
+        |project| project.trim().to_owned(),
+    );
+    let kind = match edit.and_then(|edit| edit.plan.task_kind.clone()) {
+        Some(kind) => kind,
+        None => planned_kind(store.backlog_plan(id)?.task_kind),
+    };
+    if !planned_item_project(env.config, &project)?.is_main_only(&kind) {
+        return Err(Refusal::guard(format!(
+            "#{id} plans kind `{kind}`, which is not main-only in {project}, and allowed commands only work for main-only \
+             kinds: clear the allowed commands (`backlog edit {id} --no-allow-ask`) or pick a main-only kind"
+        ))
+        .into());
+    }
+    Ok(())
+}
+
+/// Changes an item and, when `commands` is given, sets its allowed commands.
+///
+/// The commands are checked first, then written in two steps: the edit, then the commands. A refused command or edit
+/// leaves both unchanged; if the second write fails after the edit was saved, the error says so.
+///
+/// # Errors
+///
+/// As [`edit`] and [`set_allow_ask`].
+pub fn edit_with_allow_ask(
+    store: &mut Store,
+    env: &Env<'_>,
+    id: i64,
+    edit_body: &BacklogEdit,
+    commands: Option<&[String]>,
+) -> Result<Change> {
+    let Some(commands) = commands else {
+        return edit(store, env, id, edit_body);
+    };
+    let checked = check_allow_ask(store, env, id, Some(edit_body), commands)?;
+    apply_edit(store, env, id, edit_body, None, StoredCommands::Replaced)?;
+    let item = store
+        .set_item_allow_ask(id, &checked, env.actor)
+        .map_err(|error| {
+            anyhow::Error::new(error).context(format!(
+                "the edit of #{id} was saved but its allowed commands were not"
+            ))
+        })?;
+    Ok(changed(&[item]))
+}
+
+/// Whether item `id` has allowed commands, so a start that carries them keeps the merge an ask.
+///
+/// # Errors
+///
+/// Fails when the item is unknown or the store fails.
+pub fn has_allow_ask(store: &Store, id: i64) -> Result<bool> {
+    Ok(!store.item_allow_ask(id)?.is_empty())
+}
+
+/// The allowed commands a start for a backlog item takes from the item, and how many it leaves out.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ItemCommands {
+    /// The item's allowed commands the start takes: all of them for a kind that is main-only in the project, none else.
+    pub commands: Vec<String>,
+    /// How many of the item's allowed commands the start left out because its kind is not main-only in the project.
+    pub left_out: usize,
+}
+
+impl ItemCommands {
+    /// The sentence for the result of a spawn that left commands out, or `None` when none were.
+    #[must_use]
+    pub fn left_out_note(&self, item: i64, project: &ProjectName, kind: &str) -> Option<String> {
+        (self.left_out > 0).then(|| {
+            format!("item #{item}'s allowed commands were left out: kind {kind} is not main-only in {project}")
+        })
+    }
+}
+
+/// The allowed commands item `item` gives a start of `kind` in `project`.
+///
+/// Its user-set ones when `kind` is main-only there (the rule of the user-go check), else none, counted in
+/// [`ItemCommands::left_out`]. An analyzer's start (`MoveVia::Analyze`) takes none and leaves none out.
+///
+/// # Errors
+///
+/// Fails when the item is unknown or the store fails.
+pub fn item_commands(
+    store: &Store,
+    config: &Config,
+    project: &ProjectName,
+    kind: &str,
+    item: i64,
+    via: MoveVia,
+) -> Result<ItemCommands> {
+    let stored = if via == MoveVia::Analyze {
+        Vec::new()
+    } else {
+        store.item_allow_ask(item)?
+    };
+    if config
+        .project(project)
+        .is_some_and(|config| config.is_main_only(kind))
+    {
+        Ok(ItemCommands {
+            commands: stored,
+            left_out: 0,
+        })
+    } else {
+        Ok(ItemCommands {
+            commands: Vec::new(),
+            left_out: stored.len(),
+        })
+    }
+}
+
+/// What a start for a backlog item runs with: the request's start holds and allowed commands joined with the item's.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ItemDefaults {
+    /// The start holds.
+    pub(crate) holds: TaskHolds,
+    /// The allowed commands.
+    pub(crate) allow_ask: Vec<String>,
+    /// How many of the item's allowed commands were left out ([`ItemCommands::left_out`]).
+    pub(crate) left_out: usize,
+}
+
+/// The start holds and the allowed commands of a task spawned for `item`: the request's own, joined with what the item
+/// holds. An explorer's task (the request names an epic) takes none of the item's planned holds, and an analyzer's start
+/// none of its allowed commands. The item's commands come only for a main-only kind ([`item_commands`]). Commands keep
+/// their order, the request's first, without repeats.
+///
+/// # Errors
+///
+/// Fails when the store does.
+pub(crate) fn item_defaults(
+    store: &Store,
+    config: &Config,
+    request: &SpawnRequest<'_>,
+    item: i64,
+    via: MoveVia,
+) -> Result<ItemDefaults> {
+    let mut holds = request.holds.clone();
+    let mut allow_ask = request.allow_ask.to_vec();
+    if request.epic.is_none() {
+        let planned = super::holds::plan_holds(&store.backlog_plan(item)?);
+        holds.migration |= planned.migration;
+        if holds.scene.is_none() {
+            holds.scene = planned.scene;
+        }
+    }
+    let stored = item_commands(
+        store,
+        config,
+        &request.request.project,
+        &request.request.kind,
+        item,
+        via,
+    )?;
+    for command in stored.commands {
+        if !allow_ask.contains(&command) {
+            allow_ask.push(command);
+        }
+    }
+    Ok(ItemDefaults {
+        holds,
+        allow_ask,
+        left_out: stored.left_out,
+    })
+}
+
+/// Refuses `--after` for an item whose order comes from item dependencies or from an integration epic it shares with the
+/// task it would wait for.
+fn refuse_task_order(
+    store: &Store,
+    env: &Env<'_>,
+    request: &SpawnRequest<'_>,
+    id: i64,
+    row: &BacklogItem,
+) -> Result<()> {
+    if request.depends_on.is_some() && !row.deps.is_empty() {
+        let ids: Vec<String> = row.deps.iter().map(|dep| format!("#{dep}")).collect();
+        return Err(Refusal::guard(format!(
+            "backlog item {id} depends on {}: its order comes from those items, so `--after` (a task dependency) \
+             is refused; remove the item dependencies or drop `--after`",
+            ids.join(", ")
+        ))
+        .into());
+    }
+    if let Some(after) = request.depends_on
+        && let Some(epic) = shared_integration_epic(store, env, row, after)?
+    {
+        return Err(Refusal::guard(format!(
+            "backlog item {id} and the task it would wait for both belong to epic #{epic}, \
+             which runs on an integration branch: order its children with item dependencies \
+             (`headwork backlog depend {id} --on <item>`), not `--after`"
+        ))
+        .into());
+    }
+    Ok(())
 }
 
 /// What spawning a task for a backlog item did.
@@ -1551,25 +1844,7 @@ pub fn spawn_linked(
         }
     };
     if let (Some(id), Some(row)) = (item, &item_row) {
-        if request.depends_on.is_some() && !row.deps.is_empty() {
-            let ids: Vec<String> = row.deps.iter().map(|dep| format!("#{dep}")).collect();
-            return Err(Refusal::guard(format!(
-                "backlog item {id} depends on {}: its order comes from those items, so `--after` (a task dependency) \
-                 is refused; remove the item dependencies or drop `--after`",
-                ids.join(", ")
-            ))
-            .into());
-        }
-        if let Some(after) = request.depends_on
-            && let Some(epic) = shared_integration_epic(store, env, row, after)?
-        {
-            return Err(Refusal::guard(format!(
-                "backlog item {id} and the task it would wait for both belong to epic #{epic}, \
-                 which runs on an integration branch: order its children with item dependencies \
-                 (`headwork backlog depend {id} --on <item>`), not `--after`"
-            ))
-            .into());
-        }
+        refuse_task_order(store, env, request, id, row)?;
         store.check_backlog_move(id, &link(None))?;
     }
     let hand = match (&plan, &item_row) {
@@ -1583,7 +1858,7 @@ pub fn spawn_linked(
         }
         _ => false,
     };
-    let spawned = spawn_for(store, env, request, hand.as_ref(), item.is_some());
+    let spawned = spawn_for(store, env, request, hand.as_ref(), item.map(|id| (id, via)));
     let (task, pumped) = match spawned {
         Ok(spawned) => spawned,
         Err(error) => {
@@ -1654,14 +1929,11 @@ fn spawn_for(
     env: &Env<'_>,
     request: &SpawnRequest<'_>,
     hand: Option<&HandStart>,
-    linked: bool,
+    linked: Option<(i64, MoveVia)>,
 ) -> Result<(Task, Vec<Pumped>)> {
-    let spawn = |store: &mut Store, request: &SpawnRequest<'_>| {
-        if linked {
-            spawn_on_item(store, env, request)
-        } else {
-            spawn(store, env, request)
-        }
+    let spawn = |store: &mut Store, request: &SpawnRequest<'_>| match linked {
+        Some((item, via)) => spawn_on_item(store, env, request, item, via),
+        None => spawn(store, env, request),
     };
     let Some(hand) = hand else {
         return spawn(store, request);

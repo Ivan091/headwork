@@ -53,6 +53,7 @@ use headwork::ops::{Env, git_host, host_for};
 use headwork_adapters::disk::SystemDisks;
 use headwork_adapters::git::Gh;
 use headwork_adapters::release::Curl;
+use headwork_core::backlog::TaskHolds;
 use headwork_core::guard::{ToolCall, check_tool};
 use headwork_core::watch::Limits;
 use headwork_core::{
@@ -1151,6 +1152,23 @@ enum BacklogAction {
         /// The planned effort; the flag table's when never set.
         #[arg(long, value_parser = one_of::<Effort>())]
         effort: Option<Effort>,
+        /// Whether the task adds a numbered store migration (`on`), so a second such task of the project waits; `off` clears it.
+        #[arg(long, value_name = "on|off", value_parser = ["on", "off"])]
+        migration: Option<String>,
+        /// The me-sim scene the task works on, so a second task on the same scene waits; an empty value clears it.
+        #[arg(long, value_name = "ID", value_parser = parse_scene_arg)]
+        scene: Option<String>,
+        /// A user-only command the item's task asks the user to allow (repeatable; replaces the earlier ones); only the user
+        /// sets it.
+        #[arg(
+            long = "allow-ask",
+            value_name = "COMMAND",
+            conflicts_with = "no_allow_ask"
+        )]
+        allow_ask: Vec<String>,
+        /// Clear the item's allowed commands; only the user sets them.
+        #[arg(long)]
+        no_allow_ask: bool,
         /// Print JSON instead of text.
         #[arg(long)]
         json: bool,
@@ -1402,9 +1420,16 @@ struct SpawnArgs {
     /// worker's first action is the `Allow` ask for it, and it runs the command only after the user's tap.
     #[arg(long = "allow-ask", value_name = "COMMAND")]
     allow_ask: Vec<String>,
+    /// The task adds a numbered store migration: it does not start while another live task of the project plans one.
+    #[arg(long)]
+    migration: bool,
+    /// The me-sim scene the task works on: it does not start while another live task of the project works on it.
+    #[arg(long, value_name = "ID", value_parser = parse_scene_arg)]
+    scene: Option<String>,
     /// The backlog item (its id from `headwork backlog`) this task comes from: it moves to in progress, linked to the task,
     /// and is done when the task merges or closes. Taken from the backlog, from in progress with no live task, or blocked as
-    /// `task_lost` or `partial` (a respawn).
+    /// `task_lost` or `partial` (a respawn). The link also brings the item's planned migration, scene and allowed commands
+    /// (the commands only for a kind that is main-only in the project).
     #[arg(long, value_name = "ID")]
     backlog: Option<i64>,
     /// Print JSON instead of text.
@@ -2571,6 +2596,23 @@ fn refuse_removed_spawn_flags(args: &SpawnArgs) -> Result<()> {
     Ok(())
 }
 
+fn item_spawn_commands(
+    store: &Store,
+    ctx: &Ctx<'_>,
+    project: &ProjectName,
+    kind: &str,
+    item: i64,
+) -> Result<headwork::ops::backlog::ItemCommands> {
+    headwork::ops::backlog::item_commands(
+        store,
+        ctx.config,
+        project,
+        kind,
+        item,
+        headwork_core::backlog::MoveVia::Spawn,
+    )
+}
+
 fn spawn_command(
     store: &mut Store,
     ctx: &Ctx<'_>,
@@ -2595,9 +2637,20 @@ fn spawn_command(
         .is_some_and(|config| config.is_main_only(&kind));
     let brief_text = std::fs::read_to_string(&args.brief)
         .with_context(|| format!("reading the brief {}", args.brief.display()))?;
+    let item_commands = args
+        .backlog
+        .map(|id| item_spawn_commands(store, ctx, &project, &kind, id))
+        .transpose()?;
     let carries_go = !args.allow_ask.is_empty()
+        || item_commands
+            .as_ref()
+            .is_some_and(|stored| !stored.commands.is_empty())
         || !headwork_core::user_go::named_user_only(&brief_text, &ctx.config.all_user_only())
             .is_empty();
+    let left_out_note = args
+        .backlog
+        .zip(item_commands)
+        .and_then(|(id, stored)| stored.left_out_note(id, &project, &kind));
     let flags = headwork::ops::flags::resolve(
         &kind,
         args.ask_close.then_some(CloseMode::Confirm),
@@ -2625,6 +2678,7 @@ fn spawn_command(
         permission_mode: PermissionMode::Auto,
         allow_ask: &args.allow_ask,
         epic: None,
+        holds: TaskHolds::new(args.migration, args.scene.as_deref()),
     };
     let spawned = ctx.with_env(|env| {
         reap(store, env)?;
@@ -2644,10 +2698,14 @@ fn spawn_command(
                 "task": spawned.task,
                 "queue": spawned.pumped,
                 "backlog_unlinked": spawned.unlinked,
+                "allow_ask_left_out": left_out_note,
             }),
         )?;
     } else {
         writeln!(out, "{} {}", spawned.task.name, spawned.task.state)?;
+        if let Some(note) = &left_out_note {
+            writeln!(out, "{note}")?;
+        }
         if let Some(why) = &spawned.unlinked {
             writeln!(out, "the task runs unlinked: {why}")?;
         }
@@ -3002,9 +3060,16 @@ fn backlog_change_command(
             merge,
             close,
             effort,
+            migration,
+            scene,
+            allow_ask,
+            no_allow_ask,
             json,
         } => {
+            let allowed = (no_allow_ask || !allow_ask.is_empty()).then_some(allow_ask);
             let plan = headwork_store::ItemPlan {
+                migration: migration.map(|word| word == "on"),
+                scene,
                 model: model.map(|model| model.as_str().to_owned()),
                 review,
                 merge,
@@ -3031,7 +3096,12 @@ fn backlog_change_command(
                     parent.map(Some)
                 },
             };
-            (act(&mut |env| list::edit(store, env, id, &edit))?, json)
+            (
+                act(&mut |env| {
+                    list::edit_with_allow_ask(store, env, id, &edit, allowed.as_deref())
+                })?,
+                json,
+            )
         }
         BacklogAction::List(_)
         | BacklogAction::Show { .. }
@@ -3462,6 +3532,11 @@ fn relay_command() -> Result<ExitCode> {
     };
     Relay::new(exe).serve(io::stdin().lock(), io::stdout().lock())?;
     Ok(ExitCode::SUCCESS)
+}
+
+/// A `--scene` value under the one scene rule; a blank value stays blank (a spawn reads it as none, an edit as "clear").
+fn parse_scene_arg(text: &str) -> Result<String, headwork_core::backlog::SceneError> {
+    headwork_core::backlog::check_scene(text).map(str::to_owned)
 }
 
 fn parse_tag(text: &str) -> Result<headwork_core::update::Version, String> {

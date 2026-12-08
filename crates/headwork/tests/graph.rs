@@ -43,6 +43,7 @@ fn store_with_task() -> (Store, TaskId) {
         depends_on: None,
         permission_mode: PermissionMode::Auto,
         shape: TaskShape::Lead,
+        holds: headwork_core::backlog::TaskHolds::default(),
     };
     let task = store
         .create_task(&config, &new, Actor::Orchestrator)

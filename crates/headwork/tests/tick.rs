@@ -183,6 +183,7 @@ fn spawn_in_main(w: &mut World, slug: &str) -> Task {
 
 fn spawn_kind(w: &mut World, slug: &str, kind: &str, in_main: bool) -> Task {
     let request = SpawnRequest {
+        holds: headwork_core::backlog::TaskHolds::default(),
         base: None,
         request: TaskRequest {
             project: ProjectName::new("demo").unwrap(),
@@ -3487,6 +3488,7 @@ fn a_dependency_closed_from_review_counts_merged_once_its_pull_request_merged() 
         .unwrap();
     let env = env_as!(w, Actor::User);
     let request = SpawnRequest {
+        holds: headwork_core::backlog::TaskHolds::default(),
         base: None,
         request: TaskRequest {
             project: ProjectName::new("demo").unwrap(),
@@ -3557,6 +3559,7 @@ fn working_part(w: &mut World, lead: &Task, part: &str) -> (Task, String) {
         depends_on: None,
         permission_mode: PermissionMode::Auto,
         shape: TaskShape::Part { parent: lead.id },
+        holds: headwork_core::backlog::TaskHolds::default(),
     };
     let task = w.store.create_task(&w.config, &new, Actor::Worker).unwrap();
     let env = Env {
@@ -3878,6 +3881,7 @@ fn a_queued_task_on_a_gone_dependency_is_told_once_and_logged_once() {
     let mut w = world();
     let gone = spawn_task(&mut w, "engine");
     let request = SpawnRequest {
+        holds: headwork_core::backlog::TaskHolds::default(),
         base: None,
         request: TaskRequest {
             project: ProjectName::new("demo").unwrap(),
@@ -8249,6 +8253,7 @@ fn the_pane_of_a_part_is_found_whatever_workspace_its_session_names() {
         depends_on: None,
         permission_mode: PermissionMode::Auto,
         shape: TaskShape::Part { parent: lead.id },
+        holds: headwork_core::backlog::TaskHolds::default(),
     };
     let part = w.store.create_task(&w.config, &new, Actor::Worker).unwrap();
     let env = Env {

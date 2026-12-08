@@ -32,7 +32,9 @@ use headwork_adapters::release::ReleaseError;
 use headwork_adapters::timed::TimedError;
 use headwork_adapters::trust::TrustError;
 use headwork_adapters::worktree::WorktreeError;
-use headwork_core::backlog::{BacklogDate, BacklogOwner, BlockReason, ItemStatus};
+use headwork_core::backlog::{
+    BacklogDate, BacklogOwner, BlockReason, ItemStatus, check_scene, parse_scene,
+};
 use headwork_core::{Actor, CloseMode, ConfigError, Effort, MergeMode, Model};
 use headwork_store::{BacklogEdit, ItemPlan, ItemShape, Store, StoreError, TaskId};
 use serde::{Deserialize, Serialize};
@@ -825,6 +827,8 @@ struct AddBody {
     review: Option<u8>,
     close: Option<String>,
     merge: Option<String>,
+    migration: Option<bool>,
+    scene: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -918,6 +922,9 @@ struct EditBody {
     merge: Option<MergeMode>,
     close: Option<CloseMode>,
     effort: Option<Effort>,
+    migration: Option<bool>,
+    scene: Option<String>,
+    allow_ask: Option<Vec<String>>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -1027,6 +1034,8 @@ pub enum WriteAction {
         id: i64,
         /// The change.
         edit: Box<BacklogEdit>,
+        /// The allowed commands to set, replacing the earlier ones; none leaves them.
+        allow_ask: Option<Vec<String>>,
     },
     /// Make an item depend on others.
     Depend {
@@ -1191,9 +1200,14 @@ impl WriteAction {
             }
             WritePath::Edit { id } => {
                 let edit: EditBody = serde_json::from_slice(body).map_err(bad)?;
+                let allow_ask = edit.allow_ask.clone();
+                for command in allow_ask.iter().flatten() {
+                    limit(command)?;
+                }
                 Ok(Self::Edit {
                     id,
                     edit: Box::new(edit.into_edit()?),
+                    allow_ask,
                 })
             }
             WritePath::Depend { id } => {
@@ -1364,6 +1378,12 @@ impl EditBody {
         if matches!(self.parent, Patch::Set(parent) if parent <= 0) {
             return Err(Refused::new(400, "item ids are positive"));
         }
+        let scene = self
+            .scene
+            .as_deref()
+            .map(|scene| check_scene(scene).map(str::to_owned))
+            .transpose()
+            .map_err(|error| Refused::new(400, error.to_string()))?;
         Ok(BacklogEdit {
             text: self.text,
             title: self.title,
@@ -1385,6 +1405,8 @@ impl EditBody {
                 merge: self.merge,
                 close: self.close,
                 effort: self.effort,
+                migration: self.migration,
+                scene,
             },
             night_ok: self.night,
             groomed: None,
@@ -1435,6 +1457,13 @@ fn plan_of(add: &AddBody) -> Result<ItemPlan, Refused> {
                 .map_err(|error| bad("merge", &error))
         })
         .transpose()?;
+    let scene = add
+        .scene
+        .as_deref()
+        .map(parse_scene)
+        .transpose()
+        .map_err(|error| Refused::new(400, error.to_string()))?
+        .flatten();
     Ok(ItemPlan {
         brief: None,
         task_kind: kind.map(str::to_owned),
@@ -1443,6 +1472,8 @@ fn plan_of(add: &AddBody) -> Result<ItemPlan, Refused> {
         merge,
         close,
         effort: None,
+        migration: add.migration,
+        scene,
     })
 }
 
@@ -1727,7 +1758,17 @@ fn act(
                 .collect();
             cancelled(&outcomes)
         }
-        WriteAction::Edit { id, edit } => changed(&backlog::edit(store, env, *id, edit)?),
+        WriteAction::Edit {
+            id,
+            edit,
+            allow_ask,
+        } => changed(&backlog::edit_with_allow_ask(
+            store,
+            env,
+            *id,
+            edit,
+            allow_ask.as_deref(),
+        )?),
         WriteAction::Depend { id, on } => changed(&backlog::depend(store, env, *id, on)?),
         WriteAction::Undepend { id, on } => changed(&backlog::undepend(store, env, *id, *on)?),
         WriteAction::Block { id, reason, note } => {
@@ -2590,6 +2631,8 @@ mod tests {
                     merge: Some(MergeMode::Ask),
                     close: Some(CloseMode::Silent),
                     effort: None,
+                    migration: None,
+                    scene: None,
                 },
             }
         );

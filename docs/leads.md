@@ -167,11 +167,12 @@ rest through Bash):
 
 | Tool | For | Limits |
 |---|---|---|
-| `part_spawn {slug, brief, model?, after?}` | a lead | its own project; a part waits behind its lead only for a main-only kind or an unmerged dependency; the model within `[models] allowed` (Fable still needs the user); `after` names another part of the same lead |
+| `part_spawn {slug, brief, model?, after?, migration?, scene?}` | a lead | its own project; a part waits behind its lead only for a main-only kind, an unmerged dependency or a start hold (two parts of one lead on one scene hold each other; a lead never holds its own part, a deliberate exception to the one-agent-per-scene rule: the lead hands its scene to the part and coordinates instead of editing it); the model within `[models] allowed` (Fable still needs the user); `after` names another part of the same lead |
 | `part_drop {name}` | a lead | its own parts |
 | `board`, `inbox` | a lead | itself and its parts |
+| `backlog_list`, `backlog_add` | a lead | `backlog_add` is a proposal: owner agent, blocked `decision` naming the lead, at most 5 per task (`PROPOSE_CAP`); the user unblocks or starts it in the dashboard |
 
-**Slots.** Sessions are not capped (`docs/decisions/2026-11-26-no-part-limit.md`; the cap keys are retired, `docs/decisions/2026-12-03-remove-dead-config-keys.md`), so a part takes a slot like every task and waits only for a main-only kind or a dependency. A part that does not
+**Slots.** Sessions are not capped (`docs/decisions/2026-11-26-no-part-limit.md`; the cap keys are retired, `docs/decisions/2026-12-03-remove-dead-config-keys.md`), so a part takes a slot like every task and waits only for a main-only kind, a dependency or a start hold (another live task of the project on its scene or with a planned store migration, `docs/backlog.md`, section 22). A part that does not
 fit waits in the queue right behind its lead's `queue_rank`, ahead of tasks queued later, so a started task finishes
 before new tasks start. The lead holds its own slot while it waits for its parts.
 
@@ -208,7 +209,8 @@ line when the task finishes or fails. This is the "task x is finished successful
 3. Parts are not capped (since 2026-11-26; the cap keys are retired).
 4. Every top-level task is a lead.
 5. A lead's close is refused while a part runs; only the orchestrator's forced close ends the parts first.
-6. Parts in another project go through the orchestrator as a new task.
+6. Parts in another project go through the orchestrator as a new task. Superseded since 2026-12-07: a lead proposes it with
+   `backlog_add`, blocked for the user's go.
 7. A part's tab shows only the part (`review`), not the full task name; its session address stays the full name.
 
 ## 8. Milestones (worker-days, one worker each)

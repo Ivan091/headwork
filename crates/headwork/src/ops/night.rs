@@ -226,6 +226,9 @@ fn candidate(
     if !ready(store, env, item)? {
         return Ok(());
     }
+    if super::holds::item_held(store, env, item)?.is_some() {
+        return Ok(());
+    }
     let NightClaim::Claimed(claimed) =
         store.claim_night_item(item.id, env.config.night.max_running, env.actor)?
     else {

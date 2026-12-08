@@ -217,6 +217,7 @@ fn world(merge: MergeMode, resolutions: &[Resolution], end: ReviewTrigger) -> Wo
         depends_on: None,
         permission_mode: PermissionMode::Auto,
         shape: TaskShape::Lead,
+        holds: headwork_core::backlog::TaskHolds::default(),
     };
     let task = store
         .create_task(&config, &request, Actor::Orchestrator)
@@ -230,6 +231,7 @@ fn world(merge: MergeMode, resolutions: &[Resolution], end: ReviewTrigger) -> Wo
         depends_on: None,
         permission_mode: PermissionMode::Auto,
         shape: TaskShape::Part { parent: task.id },
+        holds: headwork_core::backlog::TaskHolds::default(),
     };
     let part = store
         .create_task(&config, &part_request, Actor::Orchestrator)

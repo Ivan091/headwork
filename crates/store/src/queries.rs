@@ -1,5 +1,6 @@
 //! Reads and writes of tasks, sessions, asks, projects and events.
 
+use headwork_core::backlog::TaskHolds;
 use headwork_core::lifecycle::{Dependency, FableGate, SlotClaim, StartFacts, droppable};
 use headwork_core::review::Level;
 use headwork_core::{
@@ -7,7 +8,7 @@ use headwork_core::{
     PermissionMode, ProjectConfig, ProjectName, Refusal, Role, SessionState, Slug, Step, TaskName,
     TaskRequest, TaskShape, TaskState, Trigger, admit, apply,
 };
-use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
+use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehavior, params};
 
 use crate::records::{
     AskId, AskRow, Board, BoardTask, EventRecord, PrRow, ProjectRow, Task, TaskId,
@@ -66,6 +67,8 @@ pub struct NewTask {
     pub permission_mode: PermissionMode,
     /// A lead, a part of a lead, or neither.
     pub shape: TaskShape<TaskId>,
+    /// What it plans that can collide with another task, written in the same insert.
+    pub holds: TaskHolds,
 }
 
 /// A session to record.
@@ -262,7 +265,9 @@ fn log_refusal(
     let data = serde_json::json!({
         "trigger": trigger.name(), "state": task.state, "reason": refusal.to_string(),
     });
-    if !(refusal == Refusal::DependencyGone && last_refusal_is(conn, task.id, &data)?) {
+    if !(matches!(refusal, Refusal::DependencyGone | Refusal::Held(_))
+        && last_refusal_is(conn, task.id, &data)?)
+    {
         insert_event(conn, actor, Some(task.id), None, "refused", &data)?;
     }
     Ok(StoreError::Refused {
@@ -508,8 +513,9 @@ impl Store {
         tx.execute(
             &format!(
                 "INSERT INTO tasks (project, slug, kind, state, model, keep, in_main, depends_on, brief_path, queued_at,
-                     updated_at, permission_mode, effort, parent_id, lead, close_mode, review_plan, merge_mode)
-                 VALUES (?1, ?2, ?3, 'queued', ?4, ?5, ?6, ?7, ?8, {NOW}, {NOW}, ?9, ?10, ?11, ?12, ?13, ?14, ?15)"
+                     updated_at, permission_mode, effort, parent_id, lead, close_mode, review_plan, merge_mode,
+                     migration, scene)
+                 VALUES (?1, ?2, ?3, 'queued', ?4, ?5, ?6, ?7, ?8, {NOW}, {NOW}, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)"
             ),
             params![
                 request.project.as_str(),
@@ -527,6 +533,8 @@ impl Store {
                 request.close.as_str(),
                 request.review.map(Level::number),
                 request.merge.as_str(),
+                new.holds.migration,
+                new.holds.scene,
             ],
         )?;
         let id = TaskId(tx.last_insert_rowid());
@@ -742,7 +750,22 @@ impl Store {
     pub fn start_task(&mut self, id: TaskId, actor: Actor) -> Result<Step, StoreError> {
         let facts = self.start_facts(id)?;
         let trigger = Trigger::Start(facts);
-        let tx = self.conn.transaction()?;
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let queued = load_task(&tx, id)?;
+        if queued.state == TaskState::Queued
+            && let Some(hold) = crate::holds::hold_of_task(&tx, id)?
+        {
+            drop(tx);
+            return Err(log_refusal(
+                &self.conn,
+                &queued,
+                &trigger,
+                actor,
+                Refusal::Held(hold),
+            )?);
+        }
         match apply_in(&tx, id, &trigger, actor)? {
             Ok(step) => {
                 if matches!(facts.slot, SlotClaim::Review)

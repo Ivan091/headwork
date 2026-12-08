@@ -654,6 +654,7 @@ fn spawn_from_brief(w: &mut World, id: i64, slug: &str, text: &str) -> String {
     std::fs::write(&brief, text).unwrap();
     let env = env!(w);
     let request = headwork::ops::spawn::SpawnRequest {
+        holds: headwork_core::backlog::TaskHolds::default(),
         base: None,
         request: headwork_core::TaskRequest {
             project: headwork_core::ProjectName::new("demo").unwrap(),
@@ -1060,9 +1061,32 @@ fn edit_bodies_are_checked() {
         r#"{"owner":"nobody"}"#,
         r#"{"parent":0}"#,
         r#"{"merge":"sometimes"}"#,
+        r#"{"scene":"a\nb"}"#,
     ] {
         assert_eq!(refused_body("/api/items/3/edit", body), 400, "{body}");
     }
+    let long = "s".repeat(101);
+    assert_eq!(
+        refused_body("/api/items/3/edit", &format!(r#"{{"scene":"{long}"}}"#)),
+        400,
+        "a 101-character scene"
+    );
+    assert_eq!(
+        refused_body(
+            "/api/items",
+            &format!(r#"{{"text":"x","project":"demo","scene":"{long}"}}"#)
+        ),
+        400,
+        "a 101-character scene on an add"
+    );
+    assert_eq!(
+        refused_body(
+            "/api/items",
+            r#"{"text":"x","project":"demo","scene":"a\u0007b"}"#
+        ),
+        400,
+        "a control character in a scene on an add"
+    );
     let mut w = analysis_world();
     let answer = write(&mut w, &post("/api/items/99/edit", r#"{"text":"x"}"#));
     assert_eq!(answer.status, 409, "{}", answer.body);
@@ -2771,6 +2795,7 @@ fn spawn_shape(
     std::fs::write(&brief, "# Brief\n").unwrap();
     let env = env!(w);
     let request = headwork::ops::spawn::SpawnRequest {
+        holds: headwork_core::backlog::TaskHolds::default(),
         base: None,
         request: headwork_core::TaskRequest {
             project: headwork_core::ProjectName::new("demo").unwrap(),

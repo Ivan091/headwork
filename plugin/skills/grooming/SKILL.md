@@ -127,7 +127,7 @@ Two items share a wave only when all of these hold:
 |---|---|
 | Dependencies | neither depends on the other, directly or through others. Order between items is `backlog_depend` (any number, fan-in), never a wave label |
 | Touches | their touches (step 4) do not overlap, unless both are docs only. Unknown touches: read the item's plan output (`item_show`); still unknown → a Haiku subagent greps for the named function or file |
-| Store migration | at most one item adding a `crates/store/migrations/` file per project in flight, outside an integration epic, which holds one for the whole epic (docs/backlog.md, section 16) |
+| Store migration | at most one item adding a `crates/store/migrations/` file per project in flight, outside an integration epic, which holds one for the whole epic (docs/backlog.md, section 16). Headwork now holds the second start; record the plan field `migration` (and `scene`) on the item (docs/backlog.md, section 22) |
 | Gates | CPU work (builds, tests) and GPU work (renders, training) in one wave fit `[gates]` (`cpu` 3, `gpu` 2); count what already runs on `headwork gate status` |
 | Sessions | live sessions plus the wave stay well under `[watch] many_sessions` (20), and under any cap key (`[machine] max_workers`, a project's own) |
 | Deploy window | a deploy only in the window its project allows (its notes say when) |

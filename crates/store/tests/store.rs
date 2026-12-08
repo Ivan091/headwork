@@ -52,6 +52,7 @@ fn request(project: &str, slug: &str, kind: &str) -> NewTask {
         depends_on: None,
         permission_mode: PermissionMode::Auto,
         shape: headwork_core::TaskShape::Plain,
+        holds: headwork_core::backlog::TaskHolds::default(),
     }
 }
 

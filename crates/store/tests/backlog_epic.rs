@@ -95,6 +95,7 @@ fn task(store: &mut Store, config: &Config, slug: &str) -> Task {
                 depends_on: None,
                 permission_mode: PermissionMode::Auto,
                 shape: headwork_core::TaskShape::Plain,
+                holds: headwork_core::backlog::TaskHolds::default(),
             },
             Actor::Orchestrator,
         )
@@ -357,6 +358,7 @@ fn a_child_s_plan_is_stored_at_add_and_changed_field_by_field() {
                 merge: None,
                 close: Some(headwork_core::CloseMode::Confirm),
                 effort: Some(headwork_core::Effort::High),
+                ..ItemPlan::default()
             },
             ..ItemShape::default()
         },
@@ -371,6 +373,7 @@ fn a_child_s_plan_is_stored_at_add_and_changed_field_by_field() {
             merge: None,
             close: Some(headwork_core::CloseMode::Confirm),
             effort: Some(headwork_core::Effort::High),
+            ..ItemPlan::default()
         }
     );
     store

@@ -14,7 +14,7 @@ use anyhow::{Context, Result, anyhow, bail};
 use headwork_adapters::git::GitHost;
 use headwork_core::backlog::{
     BacklogActor, BacklogDraft, BacklogItem, BacklogOwner, BacklogStatus, ItemKind, ItemStatus,
-    LinkedTask, MoveVia, Target, child_refusal, holds_writes_line, integration_brief,
+    LinkedTask, MoveVia, Target, TaskHolds, child_refusal, holds_writes_line, integration_brief,
     integration_text, plan_file_name,
 };
 use headwork_core::{Model, PermissionMode, ProjectName, Slug, TaskRequest};
@@ -172,6 +172,7 @@ pub(crate) fn spawn_with_brief(
         }
     });
     let spawn = SpawnRequest {
+        holds: TaskHolds::default(),
         base: None,
         request,
         brief: &file,
@@ -400,6 +401,10 @@ pub struct PlanFields {
     pub model: Option<String>,
     /// The review level.
     pub review: Option<u64>,
+    /// Whether the task adds a numbered store migration.
+    pub migration: Option<bool>,
+    /// The me-sim scene the task works on.
+    pub scene: Option<String>,
 }
 
 impl PlanFields {
@@ -455,6 +460,11 @@ impl PlanFields {
                     .ok_or_else(|| anyhow!("`review` must be 0, 1, 2 or 3, not {level}"))
             })
             .transpose()?;
+        let scene = self
+            .scene
+            .as_deref()
+            .map(|scene| headwork_core::backlog::check_scene(scene).map(str::to_owned))
+            .transpose()?;
         Ok(ItemPlan {
             brief,
             task_kind,
@@ -463,6 +473,8 @@ impl PlanFields {
             merge: None,
             close: None,
             effort: None,
+            migration: self.migration,
+            scene,
         })
     }
 }
@@ -814,6 +826,8 @@ pub(crate) fn integration_spec(
         merge: None,
         close: None,
         effort: None,
+        migration: None,
+        scene: None,
     };
     Ok(IntegrationSpec {
         draft,

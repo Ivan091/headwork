@@ -96,8 +96,8 @@ fn ids(store: &Store) -> Vec<i64> {
 }
 
 #[test]
-fn the_migration_is_the_fiftieth() {
-    assert_eq!(MIGRATIONS.len(), 50);
+fn the_migration_is_the_fifty_first() {
+    assert_eq!(MIGRATIONS.len(), 51);
 }
 
 #[test]
@@ -196,6 +196,7 @@ fn explore_task(store: &mut Store, config: &Config, slug: &str) -> Task {
                 depends_on: None,
                 permission_mode: PermissionMode::Auto,
                 shape: headwork_core::TaskShape::Plain,
+                holds: headwork_core::backlog::TaskHolds::default(),
             },
             Actor::Orchestrator,
         )

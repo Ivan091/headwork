@@ -420,6 +420,7 @@ fn respawn(
     let stem = format!("{}-{}", plan.request.project, plan.request.slug);
     let file = write_new(&incoming, &stem, &plan.brief)?;
     let request = SpawnRequest {
+        holds: headwork_core::backlog::TaskHolds::default(),
         base: plan.part.as_ref().map(PartStart::base),
         request: plan.request,
         brief: &file,

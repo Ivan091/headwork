@@ -111,6 +111,7 @@ fn task(store: &mut Store, config: &Config, slug: &str) -> Task {
                 depends_on: None,
                 permission_mode: PermissionMode::Auto,
                 shape: headwork_core::TaskShape::Plain,
+                holds: headwork_core::backlog::TaskHolds::default(),
             },
             Actor::Orchestrator,
         )
@@ -2096,4 +2097,40 @@ fn a_retry_is_skipped_when_the_item_is_no_longer_blocked_task_lost() {
         .unwrap();
     assert_eq!(outcome, headwork_store::LaunchRetry::ItemRespawned);
     assert_eq!(store.task(worker.id).unwrap().state, TaskState::Failed);
+}
+
+#[test]
+fn an_edit_keeps_a_scene_when_absent_and_a_blank_scene_clears_it() {
+    let (mut store, _) = store();
+    let one = store.add_backlog_item(&draft("one"), Actor::User).unwrap();
+    let edit = |scene: Option<&str>| BacklogEdit {
+        plan: headwork_store::ItemPlan {
+            scene: scene.map(str::to_owned),
+            ..headwork_store::ItemPlan::default()
+        },
+        ..BacklogEdit::default()
+    };
+    store
+        .edit_backlog_item(one.id, &edit(Some(" sand ")), Actor::User)
+        .unwrap();
+    assert_eq!(
+        store.backlog_plan(one.id).unwrap().scene.as_deref(),
+        Some("sand")
+    );
+    store
+        .edit_backlog_item(one.id, &edit(None), Actor::User)
+        .unwrap();
+    assert_eq!(
+        store.backlog_plan(one.id).unwrap().scene.as_deref(),
+        Some("sand"),
+        "None keeps"
+    );
+    store
+        .edit_backlog_item(one.id, &edit(Some("  ")), Actor::User)
+        .unwrap();
+    assert_eq!(
+        store.backlog_plan(one.id).unwrap().scene,
+        None,
+        "blank clears"
+    );
 }

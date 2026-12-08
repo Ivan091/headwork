@@ -1339,6 +1339,7 @@ mod tests {
             depends_on: None,
             permission_mode: PermissionMode::Auto,
             shape: headwork_core::TaskShape::Plain,
+            holds: headwork_core::backlog::TaskHolds::default(),
         };
         store
             .create_task(config, &new, Actor::Orchestrator)
@@ -1366,6 +1367,7 @@ mod tests {
             depends_on: None,
             permission_mode: PermissionMode::Auto,
             shape: headwork_core::TaskShape::Plain,
+            holds: headwork_core::backlog::TaskHolds::default(),
         };
         store
             .create_task(&config, &new, Actor::Orchestrator)
@@ -1416,6 +1418,7 @@ mod tests {
             depends_on: None,
             permission_mode: PermissionMode::Auto,
             shape,
+            holds: headwork_core::backlog::TaskHolds::default(),
         };
         store
             .create_task(config, &new, Actor::Orchestrator)

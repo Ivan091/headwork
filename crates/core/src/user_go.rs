@@ -154,6 +154,16 @@ pub fn check_go(facts: &GoFacts<'_>) -> Result<Vec<AllowAsk>, GoRefusal> {
     }
 }
 
+/// Checks one allow-ask command on its own and returns it trimmed, as an item's allowed command is checked when set.
+///
+/// # Errors
+///
+/// Returns [`GoRefusal::Malformed`] when it is blank, holds a backtick or spans lines, and [`GoRefusal::NotUserOnly`]
+/// when it runs no user-only command.
+pub fn check_allow_ask(command: &str, user_only: &[String]) -> Result<String, GoRefusal> {
+    allow_ask(command, user_only).map(|ask| ask.command)
+}
+
 fn allow_ask(command: &str, user_only: &[String]) -> Result<AllowAsk, GoRefusal> {
     let command = command.trim();
     if command.is_empty() || command.contains('`') || command.contains(['\n', '\r']) {

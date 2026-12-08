@@ -15,7 +15,7 @@ use headwork_core::backlog::{
     BacklogActor, BacklogDraft, BacklogItem, BacklogOwner, BacklogStatus, BlockReason,
     BranchProgress, ChildBrief, ChildDep, EpicFacts, EpicLimits, EpicStep,
     INTEGRATION_REVIEW_REASON, IntegrationFacts, IntegrationStartFacts, ItemKind, ItemStatus,
-    MoveVia, PrLookup, ReplanBrief, ReplanTrigger, Start, Target, becomes_integration,
+    MoveVia, PrLookup, ReplanBrief, ReplanTrigger, Start, Target, TaskHolds, becomes_integration,
     block_note_from_error, branch_section, child_brief, child_refusal, child_slug,
     epic_branch_name, epic_step, integration_start_hold, replan_brief, replan_stuck_note,
     runner_brief, waits_reason,
@@ -482,6 +482,8 @@ fn add_replan(
             merge: None,
             close: None,
             effort: None,
+            migration: None,
+            scene: None,
         },
     };
     let causes: Vec<ReplanRow> = trigger
@@ -533,6 +535,10 @@ fn start_child(
 ) -> Result<bool> {
     if let Some(why) = integration_hold(store, env, git, epic, id)? {
         skip_once(store, env, epic.id, id, &why)?;
+        return Ok(false);
+    }
+    let item = store.backlog_item(id)?;
+    if super::super::holds::item_held(store, env, &item)?.is_some() {
         return Ok(false);
     }
     let max_parallel = env.config.epics.max_parallel_for(
@@ -925,6 +931,7 @@ fn spawn_child(
     let stem = format!("{}-{}", prepared.request.project, prepared.request.slug);
     let file = write_new(&incoming, &stem, &prepared.brief).map_err(unnamed)?;
     let request = SpawnRequest {
+        holds: TaskHolds::default(),
         request: prepared.request,
         brief: &file,
         depends_on: None,
@@ -933,7 +940,7 @@ fn spawn_child(
         epic: prepared.explore.then_some(Explored::Epic(epic.id)),
         base: prepared.part.as_ref().map(PartStart::base),
     };
-    let spawned = spawn_on_item(store, env, &request);
+    let spawned = spawn_on_item(store, env, &request, child.id, MoveVia::Spawn);
     std::fs::remove_file(&file).ok();
     spawned.map_err(named)
 }
@@ -1094,7 +1101,16 @@ pub(crate) fn planned_request(
     let slug = free_slug(store, &project, slug_base)?;
     let allow_asks = plan.brief.as_deref().is_some_and(|brief| {
         !headwork_core::user_go::named_user_only(brief, &env.config.all_user_only()).is_empty()
-    });
+    }) || !crate::ops::backlog::item_commands(
+        store,
+        env.config,
+        &project,
+        &kind,
+        defaults.item,
+        MoveVia::Spawn,
+    )?
+    .commands
+    .is_empty();
     let facts = super::super::flags::table_facts(env.config, &project, &kind, allow_asks);
     let table = headwork_core::flags::defaults(&kind, planned_review, &facts);
     let planned_reason = match defaults.decided_by {

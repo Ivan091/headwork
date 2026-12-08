@@ -122,6 +122,7 @@ macro_rules! env {
 
 fn spawn_task(w: &mut World, slug: &str, in_main: bool) -> Task {
     let request = SpawnRequest {
+        holds: headwork_core::backlog::TaskHolds::default(),
         base: None,
         request: TaskRequest {
             project: ProjectName::new("demo").unwrap(),

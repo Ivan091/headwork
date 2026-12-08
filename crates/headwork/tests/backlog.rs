@@ -526,6 +526,7 @@ macro_rules! env {
 
 fn request<'a>(brief: &'a Path, slug: &str) -> SpawnRequest<'a> {
     SpawnRequest {
+        holds: headwork_core::backlog::TaskHolds::default(),
         base: None,
         request: TaskRequest {
             project: ProjectName::new("demo").unwrap(),
@@ -1097,6 +1098,38 @@ fn the_cli_analyze_reports_each_item_in_text_and_json_and_later_parks_an_item_in
 }
 
 #[test]
+fn the_cli_sets_keeps_and_clears_an_items_scene() {
+    let m = Machine::new();
+    m.ok(&["backlog", "add", "me-sim", "Scene me"]);
+    let scene = || {
+        Store::open(&m.dir.path().join("home").join("state.db"))
+            .unwrap()
+            .backlog_plan(1)
+            .unwrap()
+            .scene
+    };
+    m.ok(&["backlog", "edit", "1", "--scene", "sand"]);
+    assert_eq!(scene().as_deref(), Some("sand"));
+    m.ok(&["backlog", "edit", "1", "--text", "Scene me again"]);
+    assert_eq!(
+        scene().as_deref(),
+        Some("sand"),
+        "an edit without --scene keeps it"
+    );
+    m.ok(&["backlog", "edit", "1", "--scene", ""]);
+    assert_eq!(scene(), None, "an empty --scene clears it");
+    for bad in ["s".repeat(101), "a\u{7}b".to_owned()] {
+        let output = m.run(&["backlog", "edit", "1", "--scene", &bad]);
+        assert!(!output.status.success(), "{bad:?} is refused");
+    }
+    let output = m.run(&["spawn", "me-sim", "x", "brief", "--scene", &"s".repeat(101)]);
+    assert!(
+        !output.status.success(),
+        "spawn refuses a 101-character scene"
+    );
+}
+
+#[test]
 fn the_cli_marks_an_item_groomed_and_unmarks_it_and_refuses_a_done_one() {
     let m = Machine::new();
     m.ok(&["backlog", "add", "me-sim", "Plan me"]);
@@ -1268,6 +1301,7 @@ fn ticket_store(m: &Machine) -> (Store, i64) {
                     depends_on: None,
                     permission_mode: PermissionMode::Auto,
                     shape: headwork_core::TaskShape::Plain,
+                    holds: headwork_core::backlog::TaskHolds::default(),
                 },
                 Actor::Orchestrator,
             )

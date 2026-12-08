@@ -104,6 +104,7 @@ main_only = ["probe"]
 
 fn request<'a>(brief: &'a Path, slug: &str, in_main: bool) -> SpawnRequest<'a> {
     SpawnRequest {
+        holds: headwork_core::backlog::TaskHolds::default(),
         base: None,
         request: TaskRequest {
             project: ProjectName::new("demo").unwrap(),
@@ -142,6 +143,33 @@ impl World {
         };
         spawn_shaped(&mut self.store, &env, &request, self.shape).unwrap()
     }
+}
+
+#[test]
+fn a_spawn_stores_its_holds_before_the_queue_pump_and_a_second_one_waits() {
+    let mut w = world("builtin");
+    let env = Env {
+        home: &w.home,
+        config: &w.config,
+        host: &w.host,
+        exe: Path::new(EXE),
+        actor: Actor::User,
+    };
+    let mut first = request(&w.brief, "first", false);
+    first.holds = headwork_core::backlog::TaskHolds::new(true, Some("sand"));
+    let (first, _) = spawn_shaped(&mut w.store, &env, &first, w.shape).unwrap();
+    assert_ne!(first.state, TaskState::Queued, "the first starts");
+    let mut second = request(&w.brief, "second", false);
+    second.holds = headwork_core::backlog::TaskHolds::new(false, Some("sand"));
+    let (second, pumped) = spawn_shaped(&mut w.store, &env, &second, w.shape).unwrap();
+    assert_eq!(second.state, TaskState::Queued, "held by the first");
+    assert!(
+        pumped.iter().any(|line| matches!(
+            &line.outcome,
+            Outcome::Waiting { reason } if reason.contains("start-held")
+        )),
+        "{pumped:?}"
+    );
 }
 
 #[test]
@@ -1174,6 +1202,7 @@ impl World {
             depends_on: None,
             permission_mode: PermissionMode::Auto,
             shape: TaskShape::Part { parent: lead.id },
+            holds: headwork_core::backlog::TaskHolds::default(),
         };
         let task = self
             .store

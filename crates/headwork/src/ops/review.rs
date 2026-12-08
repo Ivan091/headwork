@@ -214,6 +214,7 @@ pub(super) fn spawn_reviewer(
         &super::flags::table_facts(env.config, lead.project(), REVIEW_KIND, false),
     );
     let request = SpawnRequest {
+        holds: headwork_core::backlog::TaskHolds::default(),
         base: None,
         request: TaskRequest {
             project: lead.project().clone(),

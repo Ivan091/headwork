@@ -168,10 +168,11 @@ pub fn analysis_brief(brief: &AnalysisBrief<'_>) -> String {
     } else {
         out.push_str(
             "- One task does it: store its brief with `analysis_brief` (it stands alone as a worker brief: a `Goal:` \
-             line, what to change, how to tell it is done; no `Writes:` line), then verdict `single`.\n\
+             line, what to change, how to tell it is done; no `Writes:` line; plan `migration` when the task adds a numbered \
+             store migration and `scene` when it works on a me-sim scene), then verdict `single`.\n\
              - It takes several tasks: `analysis_split` makes the item an epic, then plan its children with `plan_add`, \
-             order them with `plan_depend` and check them with `plan_list`, then verdict `epic`. Never call \
-             `plan_finish`: the user reviews the plan first.\n",
+             order them with `plan_depend` and check them with `plan_list`, then verdict `epic`; plan `migration` and \
+             `scene` per child as for one task. Never call `plan_finish`: the user reviews the plan first.\n",
         );
     }
     let _infallible = write!(

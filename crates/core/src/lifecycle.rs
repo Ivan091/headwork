@@ -362,6 +362,9 @@ pub enum Refusal {
         "the task it depends on is gone (dropped, failed or closed without a merged pull request): drop this task or re-point it"
     )]
     DependencyGone,
+    /// Another live task of the project holds a planned store migration or a scene this task needs.
+    #[error("start-held: {0}")]
+    Held(crate::backlog::StartHold),
     /// The user has not allowed Fable.
     #[error("the user has not allowed Fable for this task")]
     FableNotAllowed,
@@ -425,6 +428,7 @@ impl Refusal {
             | Self::AnalysisUnfinished
             | Self::DependencyNotMerged
             | Self::DependencyGone
+            | Self::Held(_)
             | Self::FableNotAllowed
             | Self::MachineMode(_)
             | Self::SessionMismatch
@@ -566,7 +570,7 @@ impl Trigger {
 /// # Errors
 ///
 /// Returns a [`Refusal`] when the trigger does not apply to the task's state or its guard fails.
-pub const fn apply(task: &TaskSnapshot, trigger: &Trigger) -> Result<Step, Refusal> {
+pub fn apply(task: &TaskSnapshot, trigger: &Trigger) -> Result<Step, Refusal> {
     if !trigger.applies_to(task.state) {
         return Err(Refusal::WrongState {
             trigger: trigger.name(),

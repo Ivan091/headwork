@@ -11,6 +11,7 @@ mod error;
 mod graph;
 mod grill;
 mod history;
+mod holds;
 mod hooks;
 mod integration;
 mod leftovers;
@@ -39,12 +40,13 @@ use headwork_core::{Actor, MachineMode};
 use rusqlite::{Connection, OpenFlags, TransactionBehavior, params};
 
 pub use backlog::{
-    AnalysisFinish, BacklogEdit, BacklogFile, BacklogFilter, BacklogMove, EVENT_BACKLOG_ADDED,
-    EVENT_BACKLOG_DEPENDED, EVENT_BACKLOG_DONE, EVENT_BACKLOG_DROPPED, EVENT_BACKLOG_EDITED,
-    EVENT_BACKLOG_EXPORTED, EVENT_BACKLOG_IMPORTED, EVENT_BACKLOG_KIND, EVENT_BACKLOG_MOVE_REFUSED,
-    EVENT_BACKLOG_MOVED, EVENT_BACKLOG_ORDERED, EVENT_BACKLOG_PICKED, EVENT_BACKLOG_REPARENTED,
-    EVENT_BACKLOG_RESPAWNED, EVENT_BACKLOG_UNDEPENDED, EVENT_TASK_EPIC, FinishedAnalysis,
-    ImportCounts, ItemPlan, ItemShape, LostItem,
+    ALLOW_ASK_USER_ONLY, AnalysisFinish, BacklogEdit, BacklogFile, BacklogFilter, BacklogMove,
+    EVENT_BACKLOG_ADDED, EVENT_BACKLOG_DEPENDED, EVENT_BACKLOG_DONE, EVENT_BACKLOG_DROPPED,
+    EVENT_BACKLOG_EDITED, EVENT_BACKLOG_EXPORTED, EVENT_BACKLOG_IMPORTED, EVENT_BACKLOG_KIND,
+    EVENT_BACKLOG_MOVE_REFUSED, EVENT_BACKLOG_MOVED, EVENT_BACKLOG_ORDERED, EVENT_BACKLOG_PICKED,
+    EVENT_BACKLOG_REPARENTED, EVENT_BACKLOG_RESPAWNED, EVENT_BACKLOG_UNDEPENDED,
+    EVENT_ITEM_ALLOW_ASK, EVENT_ITEM_PROPOSED, EVENT_TASK_EPIC, FinishedAnalysis, ImportCounts,
+    ItemPlan, ItemShape, LostItem, Proposal,
 };
 pub use backup::{BACKUP_DIR, BACKUPS_KEPT, Backup};
 pub use digest::{
@@ -60,6 +62,7 @@ pub use error::StoreError;
 pub use graph::{EventMark, EventRange, SpendOf};
 pub use grill::{EVENT_ANALYSIS_ANSWERED, EVENT_ANALYSIS_PICKED, GoAnswer, GrillReply};
 pub use history::{HISTORY_LIMIT_MAX, HistoryCursor, HistoryFilter, HistoryPage, HistoryRow};
+pub use holds::EVENT_ITEM_HELD;
 pub use hooks::{
     EVENT_DENY, EVENT_PROMPT, EVENT_READDRESSED, EVENT_TOOL, EVENT_TOOL_PRE,
     EVENT_USER_ONLY_ALLOWED, EVENT_WOULD_DENY, HookSession, RulesVersion, SupersedeReason,

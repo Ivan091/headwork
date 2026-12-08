@@ -10,10 +10,11 @@ use std::collections::HashSet;
 use headwork_core::backlog::{
     BacklogActor, BacklogDate, BacklogDraft, BacklogItem, BacklogOwner, BacklogStatus, Block,
     BlockReason, DateEffect, DepNode, GrillPick, ItemKind, ItemMove, ItemStatus, LinkEffect,
-    LinkedEnd, LinkedTask, MakeEpicFacts, MoveFacts, MoveKind, MoveRefusal, MoveVia, ParentFacts,
-    Relation, Target, TaskEndEffect, TaskOutcome, WaitingDependencies, check_dependency,
-    check_make_epic, check_parent, check_title, dependency_block, derive_title, drop_cancels_child,
-    identity, on_analyzer_end, on_linked_end, on_task_end, transition, with_relation_note,
+    LinkedEnd, LinkedTask, MakeEpicFacts, MoveFacts, MoveKind, MoveRefusal, MoveVia, PROPOSE_CAP,
+    ParentFacts, Relation, Target, TaskEndEffect, TaskOutcome, WaitingDependencies,
+    check_dependency, check_make_epic, check_parent, check_title, dependency_block, derive_title,
+    drop_cancels_child, identity, on_analyzer_end, on_linked_end, on_task_end, proposals_left,
+    transition, with_relation_note,
 };
 use headwork_core::{Actor, CloseMode, Effort, MergeMode, TaskState};
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehavior, params};
@@ -25,6 +26,28 @@ use crate::{NOW, Store, StoreError, Task, TaskId};
 
 /// The event of a new item.
 pub const EVENT_BACKLOG_ADDED: &str = "backlog-added";
+
+/// The event of a lead's proposal (`item`, `task`, `lead_item`, `project`), in the transaction that adds and blocks it.
+pub const EVENT_ITEM_PROPOSED: &str = "item-proposed";
+
+/// A lead's proposal for [`Store::propose_backlog_item`].
+#[derive(Debug, Clone, Copy)]
+pub struct Proposal<'a> {
+    /// The item; its status is `backlog` and its owner the agent.
+    pub draft: &'a BacklogDraft,
+    /// The title, when given.
+    pub title: Option<&'a str>,
+    /// The item's shape: a plain one.
+    pub shape: &'a ItemShape,
+    /// The lead that proposes.
+    pub lead: &'a Task,
+    /// The backlog item the lead works on, named in the block note.
+    pub lead_item: Option<i64>,
+    /// Who the changes are logged for.
+    pub by: Actor,
+    /// Whether a task can work on the item.
+    pub has_project: bool,
+}
 
 /// The event an exploration's `Backlog` ask leaves: how many candidates the user picked (`{"count": N, "picks": [...]}`).
 pub const EVENT_BACKLOG_PICKED: &str = "backlog-picked";
@@ -59,6 +82,12 @@ pub const EVENT_BACKLOG_UNDEPENDED: &str = "backlog-undepended";
 
 /// The event of an item put in another place of the backlog's order (`id`, `project`, `text`, `status`).
 pub const EVENT_BACKLOG_ORDERED: &str = "backlog-ordered";
+
+/// Why the store refuses an actor but the user that sets an item's allowed commands.
+pub const ALLOW_ASK_USER_ONLY: &str = "allowed commands are set only by the user";
+
+/// The event of an item's allowed commands set by the user (`item`, `commands`).
+pub const EVENT_ITEM_ALLOW_ASK: &str = "item-allow-ask";
 
 /// The event of an item's fields changed.
 pub const EVENT_BACKLOG_EDITED: &str = "backlog-edited";
@@ -140,6 +169,10 @@ pub struct ItemPlan {
     pub close: Option<CloseMode>,
     /// The planned effort; the flag table's when absent.
     pub effort: Option<Effort>,
+    /// Whether the task adds a numbered store migration (`docs/backlog.md`, holds).
+    pub migration: Option<bool>,
+    /// The me-sim scene the task works on; on an edit `None` keeps the stored scene and a blank one clears it.
+    pub scene: Option<String>,
 }
 
 /// A move of an item's status, checked by [`transition`].
@@ -553,9 +586,9 @@ fn insert(
         &format!(
             "INSERT INTO backlog_items (project, section, text, notes, status, owner, added, not_before, due, done_on, done_note,
                                 position, blocked_reason, blocked_note, status_before_block, kind, parent_id, brief, task_kind,
-                                model, review, title, merge, close, effort, created_at, updated_at)
+                                model, review, title, merge, close, effort, migration, scene, created_at, updated_at)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22,
-                     ?23, ?24, ?25, {NOW}, {NOW})"
+                     ?23, ?24, ?25, ?26, ?27, {NOW}, {NOW})"
         ),
         params![
             draft.project,
@@ -583,6 +616,8 @@ fn insert(
             plan.merge.map(MergeMode::as_str),
             plan.close.map(CloseMode::as_str),
             plan.effort.map(Effort::as_str),
+            plan.migration.unwrap_or(false),
+            plan.scene.as_deref().map(str::trim).filter(|scene| !scene.is_empty()),
         ],
     )?;
     Ok(tx.last_insert_rowid())
@@ -1887,6 +1922,83 @@ impl Store {
         Ok(item)
     }
 
+    /// Adds the proposal of a lead in one immediate transaction: the agent item (as [`Store::add_backlog_item_shaped`]
+    /// adds it, with its title), its move to blocked `decision` with the note naming the lead, and the
+    /// [`EVENT_ITEM_PROPOSED`] event. The lead's cap ([`PROPOSE_CAP`]) is checked inside it, so two proposals at once
+    /// cannot both pass it. Everything is logged by `proposal.by` and moved as [`BacklogActor::Orchestrator`], the one guard
+    /// role that may block for a decision and add.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError::BacklogAddRefused`] when the lead already proposed the cap or the guard refuses the add,
+    /// [`StoreError::BacklogRefused`] when the block is refused, [`StoreError::InvalidBacklogItem`] for a bad title or
+    /// field, or a write error; nothing is written then.
+    pub fn propose_backlog_item(
+        &mut self,
+        proposal: &Proposal<'_>,
+    ) -> Result<BacklogItem, StoreError> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let lead = proposal.lead;
+        let proposed = event_count(&tx, lead.id, EVENT_ITEM_PROPOSED)?;
+        if proposals_left(proposed) == 0 {
+            return Err(StoreError::BacklogAddRefused(format!(
+                "a lead proposes at most {PROPOSE_CAP} items per task, and {} has proposed that many",
+                lead.name
+            )));
+        }
+        let added = add_shaped(
+            &tx,
+            proposal.draft,
+            proposal.by,
+            BacklogActor::Orchestrator,
+            Some(lead.id),
+            proposal.shape,
+        )?;
+        if let Some(title) = proposal.title {
+            let title = check_title(title).map_err(StoreError::InvalidBacklogItem)?;
+            tx.execute(
+                &format!("UPDATE backlog_items SET title = ?2, updated_at = {NOW} WHERE id = ?1"),
+                params![added.id, title],
+            )?;
+        }
+        let whose = proposal
+            .lead_item
+            .map_or_else(String::new, |id| format!(" (item #{id})"));
+        let note = format!(
+            "Proposed by lead {}{whose}: waits for the user's go; unblock or start it in the dashboard",
+            lead.name
+        );
+        let block = BacklogMove::new(
+            Target::Blocked {
+                reason: BlockReason::Decision,
+                note: Some(note),
+            },
+            BacklogActor::Orchestrator,
+            proposal.by,
+            proposal.has_project,
+        );
+        let before = load(&tx, added.id)?;
+        let step = check(&tx, &before, &block)?;
+        let blocked = write_move(&tx, &before, &step, &block)?;
+        insert_event(
+            &tx,
+            proposal.by,
+            Some(lead.id),
+            None,
+            EVENT_ITEM_PROPOSED,
+            &serde_json::json!({
+                "item": blocked.id,
+                "task": lead.name.to_string(),
+                "lead_item": proposal.lead_item,
+                "project": blocked.draft.project,
+            }),
+        )?;
+        tx.commit()?;
+        Ok(blocked)
+    }
+
     /// How many asks of `task` the user answered (`ask-answered` events).
     ///
     /// # Errors
@@ -1929,6 +2041,15 @@ impl Store {
             |row| row.get(0),
         )?;
         Ok((count, u64::try_from(added).unwrap_or(0)))
+    }
+
+    /// How many events of type `kind` the task logged.
+    ///
+    /// # Errors
+    ///
+    /// Returns a read error.
+    pub fn task_event_count(&self, task: TaskId, kind: &str) -> Result<u64, StoreError> {
+        event_count(&self.conn, task, kind)
     }
 
     /// Moves an item's status through the guard ([`transition`]) and logs `backlog-moved` in the same transaction.
@@ -2243,7 +2364,9 @@ impl Store {
                 "UPDATE backlog_items SET brief = coalesce(?2, brief), task_kind = coalesce(?3, task_kind),
                                           model = coalesce(?4, model), review = coalesce(?5, review),
                                           merge = coalesce(?6, merge), close = coalesce(?7, close),
-                                          effort = coalesce(?8, effort), updated_at = {NOW}
+                                          effort = coalesce(?8, effort), migration = coalesce(?9, migration),
+                                          scene = CASE WHEN ?10 IS NULL THEN scene WHEN trim(?10) = '' THEN NULL ELSE trim(?10) END,
+                                          updated_at = {NOW}
                  WHERE id = ?1"
             ),
             params![
@@ -2254,7 +2377,9 @@ impl Store {
                 plan.review,
                 plan.merge.map(MergeMode::as_str),
                 plan.close.map(CloseMode::as_str),
-                plan.effort.map(Effort::as_str)
+                plan.effort.map(Effort::as_str),
+                plan.migration,
+                plan.scene.as_deref().map(str::trim)
             ],
         )?;
         if let Some(night_ok) = edit.night_ok {
@@ -2275,6 +2400,71 @@ impl Store {
         event(&tx, actor, task, EVENT_BACKLOG_EDITED, &item)?;
         tx.commit()?;
         Ok(item)
+    }
+
+    /// Sets the user-only commands the item's task may ask the user to allow.
+    ///
+    /// They replace the earlier ones and none clears them. It
+    /// logs [`EVENT_ITEM_ALLOW_ASK`]; only the user sets them.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError::BacklogRefused`] when `actor` is not the user, [`StoreError::UnknownBacklogItem`] when there is
+    /// none, or a write error.
+    pub fn set_item_allow_ask(
+        &mut self,
+        id: i64,
+        commands: &[String],
+        actor: Actor,
+    ) -> Result<BacklogItem, StoreError> {
+        if actor != Actor::User {
+            return Err(refused(id, ALLOW_ASK_USER_ONLY.to_owned()));
+        }
+        let tx = self.conn.transaction()?;
+        load(&tx, id)?;
+        let stored = (!commands.is_empty())
+            .then(|| serde_json::to_string(commands))
+            .transpose()
+            .map_err(|error| refused(id, format!("allowed commands do not serialize: {error}")))?;
+        tx.execute(
+            &format!("UPDATE backlog_items SET allow_ask = ?2, updated_at = {NOW} WHERE id = ?1"),
+            params![id, stored],
+        )?;
+        let item = load(&tx, id)?;
+        insert_event(
+            &tx,
+            actor,
+            None,
+            None,
+            EVENT_ITEM_ALLOW_ASK,
+            &serde_json::json!({ "item": id, "commands": commands }),
+        )?;
+        tx.commit()?;
+        Ok(item)
+    }
+
+    /// The commands the user allowed item `id`'s task to ask for, in the order set; empty when none.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError::UnknownBacklogItem`] when there is none, or a read error.
+    pub fn item_allow_ask(&self, id: i64) -> Result<Vec<String>, StoreError> {
+        let stored: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT allow_ask FROM backlog_items WHERE id = ?1",
+                params![id],
+                |row| row.get(0),
+            )
+            .optional()?
+            .ok_or(StoreError::UnknownBacklogItem(id))?;
+        stored.map_or_else(
+            || Ok(Vec::new()),
+            |json| {
+                serde_json::from_str(&json)
+                    .map_err(|error| refused(id, format!("stored allowed commands: {error}")))
+            },
+        )
     }
 
     /// Puts item `id` right before item `before`, or last when `before` is `None`, in the order the export, the board and
@@ -2331,7 +2521,7 @@ impl Store {
         Ok(item)
     }
 
-    /// The brief, task kind, model, review level, merge mode, close mode and effort stored for an item.
+    /// The brief, task kind, model, review level, merge mode, close mode, effort, migration flag and scene stored for an item.
     ///
     /// # Errors
     ///
@@ -2339,7 +2529,7 @@ impl Store {
     pub fn backlog_plan(&self, id: i64) -> Result<ItemPlan, StoreError> {
         self.conn
             .query_row(
-                "SELECT brief, task_kind, model, review, merge, close, effort FROM backlog_items WHERE id = ?1",
+                "SELECT brief, task_kind, model, review, merge, close, effort, migration, scene FROM backlog_items WHERE id = ?1",
                 params![id],
                 |row| {
                     Ok(ItemPlan {
@@ -2350,6 +2540,8 @@ impl Store {
                         merge: parsed_column(row, 4)?,
                         close: parsed_column(row, 5)?,
                         effort: parsed_column(row, 6)?,
+                        migration: row.get::<_, bool>(7)?.then_some(true),
+                        scene: row.get(8)?,
                     })
                 },
             )
@@ -2820,4 +3012,14 @@ impl Store {
         tx.commit()?;
         Ok(())
     }
+}
+
+fn event_count(conn: &Connection, task: TaskId, kind: &str) -> Result<u64, StoreError> {
+    let count: i64 = conn.query_row(
+        "SELECT count(*) FROM events WHERE task_id = ?1 AND type = ?2",
+        params![task.0, kind],
+        |row| row.get(0),
+    )?;
+    u64::try_from(count)
+        .map_err(|_| StoreError::BacklogAddRefused(format!("a negative event count {count}")))
 }

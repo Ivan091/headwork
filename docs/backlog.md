@@ -124,7 +124,7 @@ headwork backlog reopen <id>
 headwork backlog retry <id>          # the dashboard's Retry: respawn an item blocked task_lost or partial (section 15)
 headwork backlog relate <id> --see-also <id> | --duplicate-of <id>   # a note line on each item (section 18)
 headwork backlog refine [--apply] [--json]   # open items that need cleanup, by kind; --apply makes the safe kinds (section 20)
-headwork backlog edit <id> [--text T] [--title T] [--project P] [--section S|none] [--owner O] [--not-before D|none] [--due D|none] [--append T] [--night on|off] [--groomed on|off] [--parent EPIC | --no-parent] [--model M] [--review N] [--merge ask|auto] [--close C] [--effort E]   # the --model to --effort plan fields: the flag table fills those never set
+headwork backlog edit <id> [--text T] [--title T] [--project P] [--section S|none] [--owner O] [--not-before D|none] [--due D|none] [--append T] [--night on|off] [--groomed on|off] [--parent EPIC | --no-parent] [--model M] [--review N] [--merge ask|auto] [--close C] [--effort E] [--allow-ask "<cmd>"]... [--no-allow-ask] [--migration on|off] [--scene ID]   # --allow-ask and --no-allow-ask are the user's alone (no managed session; the store refuses any other actor), each command one line without backticks that runs a configured user-only command, replacing the earlier ones; the item's task carries them as its first-action Allow ask; the --model to --effort plan fields: the flag table fills those never set
 headwork backlog integrate <epic>   # ship the finished stages of an integration epic, the rest to a follow-up epic (section 16)
 headwork backlog import [--file P] [--dry-run] [--json]
 headwork backlog export [--file P] [--json]
@@ -144,6 +144,7 @@ The orchestrator has `backlog_list` (with `status`), `backlog_add`, `backlog_ana
 fields; each returns the item lines. Workers have none of them, except an explorer (a task of kind `explore`, not a part):
 it has `backlog_list` and a narrow `backlog_add` that adds only what the user picked in its `Backlog` ask (`backlog-unasked`
 otherwise), logs `backlog-added` with its task and appends ` Source: <report>, task <name>` (`docs/decisions/2026-11-27-explore-kind.md`).
+A lead (not a part) also has `backlog_list` and `backlog_add`, whose add is a proposal: a plain item for an agent (no epic, parent, `after` or owner `user`), blocked `decision` with a note naming the lead and its item, the event `item-proposed`, at most 5 per task; the digest lists it as a blocked decision with that note until the user unblocks or starts it (`docs/decisions/2026-12-07-start-holds.md`).
 An epic explorer (section 12) also has the `plan_*` tools: `plan_add` adds its epic's children with no pick cap, and
 `plan_add` with `after`, `plan_depend` and `plan_undepend` order them. `backlog_analyze` on an epic spawns that explorer
 (section 15).
@@ -1503,6 +1504,26 @@ Phase P6 of the epic makes the ticket the place agents collaborate; a file under
 - **Guard.** `explore-no-report` no longer applies to an exploration spawned `--backlog <id>` or by the epic runner (the
   ticket holds the report); an exploration with no explicit item still needs a `Writes:` path. `done` still stores a
   `Writes:` report file as before.
+### Allowed commands
+
+`backlog_items.allow_ask` (migration 0051; a JSON array of strings, NULL when empty) holds the exact user-only commands the
+user allows the item's task to ask for (`docs/decisions/2026-12-07-start-holds.md`). Only the user sets it: `backlog edit
+<id> --allow-ask "<cmd>"` (repeatable, replacing the earlier ones) and `--no-allow-ask` with no managed `HEADWORK_SESSION`,
+and the `allow_ask` list of the dashboard's item edit. `Store::set_item_allow_ask` refuses any actor but the user with
+"allowed commands are set only by the user" and logs `item-allow-ask` (`item`, `commands`); no MCP tool takes the field, and
+`backlog_add`, `backlog_edit`, `plan_add`, `plan_edit` and the `analysis_*` tools refuse a call that names `allow_ask` with
+that message. Each command is checked when set with the spawn's own rule (`user_go::check_allow_ask`): one line, no
+backtick, not blank, and it runs a configured user-only command. The commands show on the ticket (`allow_ask` in the
+`ItemView` JSON, `allowed command:` lines in `backlog show`). A start of the item (`start_now`, `spawn_planned`, the epic
+runner's child spawn, a respawn; never an analysis) passes them as the spawn's `--allow-ask`, so the task's first action is the `Allow`
+ask; so does `spawn --backlog N` and the MCP `spawn` with `backlog`. They are added after the request's own commands,
+without repeats, and only when the spawn's kind is main-only in the project; otherwise they are left out, the event
+`item-allow-ask-skipped` is logged and the CLI or MCP result says so. An analyzer start takes none. Setting is refused
+when the item's planned kind (default `code`) is not main-only in its project, and a later edit that changes the kind or
+the project to one that is not main-only is refused while commands are stored, unless the edit clears them. The commands
+are checked before anything is written; the edit and the commands are written in two steps, not all-or-nothing. The flag
+table sees `allow_asks`, so the merge stays `ask`.
+
 ### Unread results
 
 A done item whose result the user has not looked at is unread (migration 0050, `backlog_items.results_read_at`). A result is a
@@ -1622,3 +1643,33 @@ notes and stores each proposal as a `note` output on the ticket whose title star
 The ticket page shows an Apply button on each current proposal output; it asks to confirm, then posts the mapped write. The
 explorer never edits an item itself, and a proposal the page cannot map has no button.
 
+## 22. Start holds
+
+Two plan facts keep tasks of one project from colliding: `migration` (the task adds a numbered store migration) and
+`scene` (the me-sim scene id it works on). The analyzer and an epic's explorer plan them with `analysis_brief`,
+`plan_add` and `plan_edit`; `backlog edit --migration on|off --scene ID` and the dashboard's JSON routes (`POST /api/items` and
+`/api/items/<id>/edit`) set them too; the dashboard has no form field for them. A scene has one rule in core (`check_scene`, `parse_scene`)
+for every input path (CLI, dashboard, MCP; the store only trims): trimmed, at most 100 characters, no control characters;
+blank is none on adds and spawns and clears it on edits (`--scene ""`, `""` in `plan_edit` or the edit
+route). `--migration off` (or `false`) clears the migration. Migration 0051 added both columns.
+They are stored on the item (`backlog_items.migration`, `backlog_items.scene`) and copied to the task row
+(`tasks.migration`, `tasks.scene`) at its spawn, before the queue pump, from the item's plan (start now, the start of an
+analyzed item, an epic child, a respawn), from `spawn --migration --scene ID`, the MCP `spawn` (`migration`, `scene`) or
+a lead's `part_spawn` (`migration`, `scene`). A spawn linked to an item (`spawn --backlog N`, the MCP `spawn` with `backlog`,
+start now, an analyzed start, the epic runner, a respawn) takes the item's plan in one place: `migration` is OR-ed with the
+explicit flag; an explicit `scene` wins over the planned one, else the planned one is used; an explorer task takes no planned
+holds; an analyzer start takes no allowed commands. The item's allowed commands are added only for a main-only kind
+(section "Allowed commands"). The user-go and merge checks see the merged request; the holds are written in the task's
+INSERT (`NewTask.holds`).
+
+- The rule is `core::backlog::start_hold`. A candidate is held by another live task (neither queued nor over) of the
+  same project when both plan a migration, unless both are children of one epic that runs on an integration branch (that
+  epic keeps its one migration on the branch), or when both name the same scene (compared trimmed). A lead and its parts
+  never hold each other (a deliberate exception to the one-agent-per-scene rule: the lead hands its scene to its part and
+  coordinates instead of editing it); two parts of one lead on one scene do.
+- The guard is `Store::start_task`: it refuses as `Refusal::Held` (`start-held: held: task X holds ...`), so every start
+  path is covered (the queue, the night and epic runners, a CLI spawn, the dashboard). A held task stays `queued` and
+  starts in the first pump after its holder closes. The `refused` event is logged once while the same hold repeats.
+- The night and epic runners check an item's plan before they claim it. A held item takes no night or stage slot and the
+  runner moves on; `item-held` (`item`, `holder`, `hold`) is logged once per item and holder.
+- Subagents are not seen by headwork; the rules keep covering them in prose (`docs/decisions/2026-12-07-start-holds.md`).

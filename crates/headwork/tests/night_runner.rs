@@ -522,6 +522,57 @@ fn a_start_without_a_plan_folder_still_spawns_its_task() {
 }
 
 #[test]
+fn an_item_held_by_a_live_task_is_not_claimed_and_logs_item_held_once() {
+    let mut w = world(WINDOW_OFF);
+    w.store.set_night_switch(NightSwitch::On, 7).unwrap();
+    let first = w.flagged("First migration", true);
+    let second = w.flagged("Second migration", true);
+    let free = w.flagged("Needs nothing", true);
+    for id in [first, second] {
+        w.store
+            .edit_backlog_item(
+                id,
+                &BacklogEdit {
+                    plan: ItemPlan {
+                        migration: Some(true),
+                        ..ItemPlan::default()
+                    },
+                    ..BacklogEdit::default()
+                },
+                Actor::User,
+            )
+            .unwrap();
+    }
+    for _ in 0..2 {
+        w.pump();
+    }
+    assert_eq!(
+        w.status(first),
+        BacklogStatus::InProgress,
+        "the first starts"
+    );
+    assert_eq!(
+        w.status(second),
+        BacklogStatus::Backlog,
+        "the second is not claimed"
+    );
+    assert_eq!(
+        w.status(free),
+        BacklogStatus::InProgress,
+        "the runner moves on"
+    );
+    let held = w.events("item-held");
+    assert_eq!(held.len(), 1, "{held:?}");
+    assert_eq!(held[0]["item"], serde_json::json!(second), "{held:?}");
+    assert!(
+        held[0]["holder"]
+            .as_str()
+            .is_some_and(|holder| holder.starts_with("demo-")),
+        "{held:?}"
+    );
+}
+
+#[test]
 fn the_claim_refuses_a_second_claim_and_one_past_max_running() {
     let mut w = world(WINDOW_OFF);
     let first = w.flagged("Claimed once", true);

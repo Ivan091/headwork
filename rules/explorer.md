@@ -32,7 +32,7 @@
 - Write the plan to the file on your brief's `Writes:` line: the goal, the children in order with why, the dependency
   graph, open questions. Commit and push it there as that grant allows (not when it lies in headwork's home), then store it with `item_output_add` (kind `plan`, that path).
 - Create the children with `plan_add`. Each brief stands alone as a worker brief: a `Goal:` line, what to change, how to
-  tell it is done. Give each its `kind` (default `code`), `model`, `review` level (0 to 3) and `after` for its order; a
+  tell it is done. Give each its `kind` (default `code`), `model`, `review` level (0 to 3), `migration`, `scene` and `after` for its order; a
   dependency may be any item, inside the epic or not. A child stays in the epic's project, and its `kind` is one of
   `[epics] kinds` (`code` and `explore` by default).
 - Fix the graph with `plan_edit` (a child in the backlog or blocked, no task yet), `plan_depend`, `plan_undepend` and
@@ -51,6 +51,8 @@
   `analysis_finish` writes `## Summary`, `## Verdict`, `## Estimate`, `## Questions` and `## Answers`.
 - One task does it: store its brief with `analysis_brief`. Several: `analysis_split`, then `plan_add` and `plan_depend`,
   check with `plan_list`, never `plan_finish`. Not worth doing: verdict `reject`.
+- Plan `migration` (true when the task adds a numbered store migration) and `scene` (the me-sim scene id it works on) for
+  each task that does; headwork holds a second such task of the project until the first closes.
 - Plan `review` for each task. Name `model` only when it differs from the flag table's (the default model; Opus for
   `explore` and review 3). Leave `close`, `merge` and `effort` out unless the item or the user says otherwise: the table fills them.
 - Grill the user: send the draft plan file with `SendUserFile`, then ask your questions in batched `AskUserQuestion`s
