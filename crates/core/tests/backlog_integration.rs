@@ -14,6 +14,7 @@ use headwork_core::backlog::{
     MoveVia, PrLookup, ReplanTrigger, ReturnTo, Start, Target, becomes_integration, branch_section,
     early_ready, epic_branch_name, epic_step, gate_passed, holds_writes_line, integration_brief,
     integration_start_hold, integration_text, is_github_origin, merge_hold, transition,
+    waits_reason,
 };
 use headwork_core::wait::{CheckBucket, CheckFact};
 use proptest::prelude::*;
@@ -69,6 +70,7 @@ fn child(id: i64, status: BacklogStatus, deps: Vec<ChildDep>) -> EpicChild {
         agent: true,
         not_before: None,
         skip: None,
+        foreign: false,
         block_event: None,
         block_replanned: false,
         replan_counted: false,
@@ -1321,4 +1323,47 @@ fn only_a_github_origin_has_pull_requests_to_look_for() {
     ] {
         assert!(!is_github_origin(other), "{other}");
     }
+}
+
+#[test]
+fn a_child_of_another_project_waits_for_no_epic_branch_dependency() {
+    let behind = ChildDep {
+        in_epic: false,
+        on_default: false,
+        ..done(1)
+    };
+    let own = child(5, BacklogStatus::Backlog, vec![behind]);
+    let early = child(7, depends(), vec![done(2), code_done(3)]);
+    let epic_early = facts(vec![early.clone()]);
+    assert!(early_ready(&early, &epic_early).is_some());
+    let away = EpicChild {
+        foreign: true,
+        ..early
+    };
+    assert_eq!(early_ready(&away, &epic_early), None, "never early");
+    let foreign = EpicChild {
+        id: 6,
+        foreign: true,
+        ..own.clone()
+    };
+    let epic = EpicFacts {
+        integration: true,
+        ..facts(vec![own.clone(), foreign.clone()])
+    };
+    assert_eq!(
+        waits_reason(&own, &epic),
+        Some("waits for #1 to reach the default branch".to_owned())
+    );
+    assert_eq!(waits_reason(&foreign, &epic), None);
+    assert_eq!(
+        epic_step(&epic, &LIMITS),
+        EpicStep::Run {
+            starts: vec![Start::ready(foreign.id)],
+            skipped: vec![(
+                own.id,
+                "waits for #1 to reach the default branch".to_owned()
+            )],
+            held: false,
+        }
+    );
 }

@@ -203,7 +203,7 @@ no task took, and logs `night-started`, `night-start-failed`, `night-switch`, `n
 The epic runner (`docs/backlog.md`, section 13; `ops/epic/runner.rs`, `ops::epic::run` after every `pump`'s queue and night runner, pure step
 `core::backlog::epic_step`, migration 0034 `epic_replans`; `docs/decisions/2026-11-28-epic-runner.md`) claims, spawns and links each
 ready child of an epic in progress up to `max_parallel`, adds and starts an `explore` re-plan child when a child is blocked
-`task_lost`, `partial` or `dep_cancelled` or none is open (a paused child is no cause and never starts), starts only `kinds` of the epic's project, reconciles claims left
+`task_lost`, `partial` or `dep_cancelled` or none is open (a paused child is no cause and never starts), starts only `kinds` of the child's own project (any project headwork runs), reconciles claims left
 without a task, and blocks the epic `decision` at `max_replans` re-plans (migration 0034 `epic_churn_blocks`; tick findings
 `epic-churn` and `epic-runner-error`). The kind's models come from `ModelsConfig::for_kind` and `for_part`. Parts of an explore lead are
 kind `explore` too and report to the lead.

@@ -2671,3 +2671,82 @@ fn a_hand_start_of_the_integration_child_is_refused_while_the_host_reports_an_op
     assert!(spawned.unlinked.is_none(), "{:?}", spawned.unlinked);
     assert_eq!(rig.status(integration), BacklogStatus::InProgress);
 }
+
+fn cross_world(epics: &str, other_extra: &str) -> World {
+    let extra = format!(
+        "[project.other]\nmain = \"@DIR@/other\"\nworktree_new = \"builtin\"\nworktree_remove = \"builtin\"\n\
+         worktree_path = \"{{main}}-{{slug}}\"\ndeliver = \"pr\"\nmerge = \"deliver\"\nallowed_repos = [\"acme/other\"]\n\
+         {other_extra}\n"
+    );
+    let rig = world_with(epics, &extra);
+    let other = rig.dir.path().join("other");
+    std::fs::create_dir(&other).unwrap();
+    git(&other, &["init", "-q", "-b", "master"]);
+    git(&other, &["commit", "-q", "--allow-empty", "-m", "init"]);
+    rig
+}
+
+#[test]
+fn a_child_of_another_project_starts_in_its_own_project() {
+    let mut rig = cross_world("max_parallel = 3\n", "");
+    let epic = rig.epic("Two repositories");
+    let own = rig.child(epic, "Own piece", &[]);
+    let away = rig.child(epic, "Other piece", &[]);
+    rig.move_to(away, "other");
+    let pumped = rig.pump();
+    assert_eq!(started(&pumped).len(), 2, "{pumped:?}");
+    assert_eq!(rig.events("epic-child-skipped").len(), 0, "nothing skipped");
+    assert_eq!(rig.task_of(own).unwrap().project().as_str(), "demo");
+    assert_eq!(rig.task_of(away).unwrap().project().as_str(), "other");
+}
+
+#[test]
+fn a_child_of_another_project_is_capped_by_that_project_and_refused_by_its_kind_rules() {
+    let mut rig = cross_world(
+        "max_parallel = 3
+",
+        "epic_max_parallel = 1
+",
+    );
+    let epic = rig.epic("Capped by the child's project");
+    let own = rig.child(epic, "Own piece", &[]);
+    let away = rig.child(epic, "Other piece", &[]);
+    rig.move_to(away, "other");
+    let scene = rig.child_of_kind(epic, "Scene piece", "scene", &[]);
+    rig.move_to(scene, "other");
+    let pumped = rig.pump();
+    assert_eq!(started(&pumped).len(), 1, "{pumped:?}");
+    assert!(rig.task_of(own).is_some());
+    assert_eq!(
+        rig.status(away),
+        BacklogStatus::Backlog,
+        "the other project's own stage cap of 1 holds it while one stage runs"
+    );
+    assert_eq!(rig.status(scene), BacklogStatus::Backlog);
+    let skipped = rig.events("epic-child-skipped");
+    assert_eq!(skipped.len(), 1, "{skipped:?}");
+    assert!(
+        skipped[0]["reason"]
+            .as_str()
+            .unwrap()
+            .contains("[epics] kinds")
+    );
+}
+
+#[test]
+fn a_child_of_another_project_in_an_integration_epic_runs_outside_the_epic_branch() {
+    let mut rig = cross_world("max_parallel = 3\nintegration = true\n", "");
+    let epic = rig.epic("Branch epic");
+    let away = rig.child(epic, "Other piece", &[]);
+    rig.move_to(away, "other");
+    let pumped = rig.pump();
+    assert_eq!(started(&pumped).len(), 1, "{pumped:?}");
+    assert!(
+        rig.store.epic_branch(epic).unwrap().is_none(),
+        "no part of the epic's own project started, so no branch"
+    );
+    let task = rig.task_of(away).unwrap();
+    assert_eq!(task.project().as_str(), "other");
+    assert!(rig.store.task_base(task.id).unwrap().is_none());
+    assert!(!World::brief_of(&task).contains("## Branch"));
+}

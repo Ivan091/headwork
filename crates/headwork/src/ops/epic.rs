@@ -286,8 +286,8 @@ impl Explorer<'_> {
 }
 
 /// Refuses a child the runner would never start, with the runner's own reason ([`child_refusal`]).
-fn plannable(env: &Env<'_>, epic_project: &str, project: &str, kind: Option<&str>) -> Result<()> {
-    match child_refusal(env.config, epic_project, project.trim(), kind) {
+fn plannable(env: &Env<'_>, project: &str, kind: Option<&str>) -> Result<()> {
+    match child_refusal(env.config, project.trim(), kind) {
         Some(why) => bail!("{why}"),
         None => Ok(()),
     }
@@ -548,12 +548,7 @@ pub fn add(
     plan.task_kind = plan
         .task_kind
         .or_else(|| Some(DEFAULT_CHILD_KIND.to_owned()));
-    plannable(
-        env,
-        &epic.draft.project,
-        &project,
-        plan.task_kind.as_deref(),
-    )?;
+    plannable(env, &project, plan.task_kind.as_deref())?;
     let add = AddRequest {
         project,
         text: request.text,
@@ -621,17 +616,11 @@ pub fn edit(
         );
     }
     let plan = fields.checked()?;
-    let epic = store.backlog_item(explorer.epic)?;
     let kind = match plan.task_kind.clone() {
         Some(kind) => Some(kind),
         None => store.backlog_plan(id)?.task_kind,
     };
-    plannable(
-        env,
-        &epic.draft.project,
-        &item.draft.project,
-        kind.as_deref(),
-    )?;
+    plannable(env, &item.draft.project, kind.as_deref())?;
     let edit = BacklogEdit {
         text,
         plan,

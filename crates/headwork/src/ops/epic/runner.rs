@@ -105,13 +105,8 @@ fn log_error(
     ));
 }
 
-fn child_skip(
-    config: &Config,
-    epic_project: &str,
-    project: &str,
-    kind: Option<&str>,
-) -> Option<String> {
-    child_refusal(config, epic_project, project, kind)
+fn child_skip(config: &Config, project: &str, kind: Option<&str>) -> Option<String> {
+    child_refusal(config, project, kind)
 }
 
 /// What one pass carries from epic to epic.
@@ -188,7 +183,7 @@ fn run_epic(
     let integration = is_integration(store, env, epic)?;
     for _ in 0..2 {
         let facts = store.epic_facts(epic.id, integration, |project, kind| {
-            child_skip(config, &epic.draft.project, project, kind)
+            child_skip(config, project, kind)
         })?;
         let limits = EpicLimits {
             max_parallel: config.epics.max_parallel_for(project),
@@ -270,7 +265,7 @@ fn begin(
             facts
                 .children
                 .iter()
-                .any(|child| child.id == start.child && !child.explore)
+                .any(|child| child.id == start.child && !child.explore && !child.foreign)
         });
         if parts {
             ensure_epic_branch(store, env, epic)?;
@@ -502,7 +497,7 @@ fn add_replan(
             reason: &trigger.reason(),
             causes: &causes,
         },
-        |project, kind| child_skip(env.config, &epic.draft.project, project, kind),
+        |project, kind| child_skip(env.config, project, kind),
         env.actor,
     )?;
     Ok(added.is_some())
@@ -542,7 +537,7 @@ fn start_child(
         return Ok(false);
     }
     let max_parallel = env.config.epics.max_parallel_for(
-        ProjectName::new(epic.draft.project.as_str())
+        ProjectName::new(item.draft.project.as_str())
             .ok()
             .and_then(|name| env.config.project(&name)),
     );
@@ -610,7 +605,9 @@ fn needing_sync(facts: &EpicFacts, starts: &[Start]) -> Vec<i64> {
         .filter(|start| start.early_on.is_none())
         .filter(|start| facts.integration_item != Some(start.child))
         .filter_map(|start| facts.children.iter().find(|child| child.id == start.child))
-        .filter(|child| !child.explore && child.deps.iter().any(ChildDep::reached_default))
+        .filter(|child| {
+            !child.explore && !child.foreign && child.deps.iter().any(ChildDep::reached_default)
+        })
         .map(|child| child.id)
         .collect()
 }
@@ -1024,7 +1021,11 @@ fn respawn_base(store: &Store, epic: &BacklogItem, child: &BacklogItem) -> Resul
         return Ok(RespawnBase::Epic);
     }
     let facts = store.epic_facts(epic.id, true, |_, _| None)?;
-    let Some(fact) = facts.children.iter().find(|fact| fact.id == child.id) else {
+    let Some(fact) = facts
+        .children
+        .iter()
+        .find(|fact| fact.id == child.id && !fact.foreign)
+    else {
         return Ok(RespawnBase::Epic);
     };
     let waiting: Vec<_> = fact.deps.iter().filter(|dep| !dep.done).collect();
@@ -1170,12 +1171,7 @@ fn prepare(
     early: Option<&(i64, String)>,
 ) -> Result<ChildSpawn> {
     let plan = store.backlog_plan(child.id)?;
-    if let Some(why) = child_skip(
-        env.config,
-        &epic.draft.project,
-        &child.draft.project,
-        plan.task_kind.as_deref(),
-    ) {
+    if let Some(why) = child_skip(env.config, &child.draft.project, plan.task_kind.as_deref()) {
         bail!("the runner does not start #{}: {why}", child.id);
     }
     let defaults = PlannedDefaults {
@@ -1261,7 +1257,7 @@ pub(crate) fn part_start(
     explore: bool,
     early: Option<&(i64, String)>,
 ) -> Result<Option<PartStart>> {
-    if explore {
+    if explore || child.draft.project != epic.draft.project {
         return Ok(None);
     }
     let Some(row) = store.epic_branch(epic.id)? else {
@@ -1342,7 +1338,7 @@ pub(crate) fn hand_plan(
         return Ok(None);
     }
     let facts = store.epic_facts(epic.id, true, |project, kind| {
-        child_skip(env.config, &epic.draft.project, project, kind)
+        child_skip(env.config, project, kind)
     })?;
     let child = facts.children.iter().find(|child| child.id == item.id);
     if let Some(child) = child
