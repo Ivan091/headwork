@@ -899,7 +899,7 @@ mod tests {
             kind: ItemKind::Item,
             parent: None,
             deps: Vec::new(),
-            night_ok: false,
+            go_at: None,
             groomed: false,
             results_read_at: None,
             title: String::new(),

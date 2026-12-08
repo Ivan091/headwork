@@ -832,7 +832,7 @@ fn tuning_values_are_constants_taken_from_the_defaults() {
     );
     assert_eq!(config.gates.count(GateClass::Cpu).get(), 3, "cpu");
     assert_eq!(config.gates.count(GateClass::Gpu).get(), 2, "gpu");
-    assert_eq!(config.night.max_running, 3, "night");
+    assert_eq!(config.items.max_running, 3, "items");
     assert_eq!(config.usage.keep_days, 90, "usage");
     assert_eq!(config.update.poll_min, 15, "update");
     assert_eq!(config.update.project, project("headwork"), "update project");
@@ -850,7 +850,7 @@ fn tuning_values_are_constants_taken_from_the_defaults() {
 fn a_tuning_key_in_a_config_is_ignored_and_named_as_retired() {
     let text = format!(
         "{ONLY_MACHINE}[watch]\nstuck_after_min = 99\n[hooks]\npush_settle_ms = 9999\n[reviews]\nconnect_within_min = 0\n\
-         [epics]\nmax_parallel = 1\n[digest]\npush_hour = 30\n[gates]\ncpu = 4\nheld_long_min = 1\n[night]\nmax_running = 0\n\
+         [epics]\nmax_parallel = 1\n[digest]\npush_hour = 30\n[gates]\ncpu = 4\nheld_long_min = 1\n[items]\nmax_running = 0\n\
          [leads]\npart_title = \"{{bogus}}\"\n[update]\npoll_min = 0\n[usage]\nkeep_days = 1\n"
     );
     let (config, hits) = Config::parse_reporting(&text, "t").unwrap();
@@ -867,7 +867,7 @@ fn a_tuning_key_in_a_config_is_ignored_and_named_as_retired() {
         "epics",
         "digest",
         "gates.held_long_min",
-        "night.max_running",
+        "items.max_running",
         "leads.part_title",
         "update.poll_min",
         "usage.keep_days",
@@ -893,30 +893,18 @@ fn the_gate_counts_are_keys_that_refuse_zero_and_unknown_keys() {
 }
 
 #[test]
-fn night_hours_are_keys_and_a_bad_hour_is_refused() {
-    let config = Config::parse(
-        &format!("{ONLY_MACHINE}[night]\nfrom_hour = 22\nuntil_hour = 6\n"),
-        "n",
-    )
-    .unwrap();
-    assert_eq!(
-        (config.night.from_hour, config.night.until_hour),
-        (22, 6),
-        "set"
+fn the_retired_night_table_is_stripped_and_named() {
+    let text = format!(
+        "{ONLY_MACHINE}[night]
+from_hour = 22
+until_hour = 6
+max_running = 0
+"
     );
-    for (line, key, hour) in [
-        ("from_hour = 24", "from_hour", 24),
-        ("until_hour = 25", "until_hour", 25),
-    ] {
-        let bad = format!("{ONLY_MACHINE}[night]\n{line}\n");
-        assert!(
-            matches!(
-                Config::parse(&bad, "bad").unwrap_err(),
-                ConfigError::NightHour { key: k, hour: h } if k == key && h == hour
-            ),
-            "{line}"
-        );
-    }
+    let (config, hits) = Config::parse_reporting(&text, "n").unwrap();
+    assert_eq!(config.items.max_running, 3, "the default stays");
+    let keys: Vec<_> = hits.iter().map(|hit| hit.key.as_str()).collect();
+    assert!(keys.contains(&"night"), "{keys:?}");
 }
 
 #[test]

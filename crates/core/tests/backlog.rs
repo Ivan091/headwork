@@ -26,7 +26,7 @@ fn rows(drafts: &[BacklogDraft]) -> Vec<BacklogItem> {
             kind: headwork_core::backlog::ItemKind::Item,
             parent: None,
             deps: Vec::new(),
-            night_ok: false,
+            go_at: None,
             groomed: false,
             results_read_at: None,
             title: String::new(),

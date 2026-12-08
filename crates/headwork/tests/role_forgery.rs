@@ -303,13 +303,10 @@ fn a_real_worker_claiming_the_orchestrator_role_changes_nothing_of_another_task_
     let done = worker_claiming_orchestrator(&home, &["backlog", "done", "1"]);
     assert!(!done.status.success(), "the backlog write is refused");
 
-    let night = worker_claiming_orchestrator(&home, &["night", "on"]);
-    assert!(!night.status.success(), "the night switch is refused");
-    let stderr = String::from_utf8_lossy(&night.stderr);
-    assert!(
-        stderr.contains("night is switched by the orchestrator or the user"),
-        "{stderr}"
-    );
+    let go = worker_claiming_orchestrator(&home, &["backlog", "edit", "1", "--go", "on"]);
+    assert!(!go.status.success(), "the go is refused");
+    let stderr = String::from_utf8_lossy(&go.stderr);
+    assert!(stderr.contains("only the user says go"), "{stderr}");
 
     let store = Store::open(&home.join("state.db")).unwrap();
     assert_eq!(
@@ -322,15 +319,9 @@ fn a_real_worker_claiming_the_orchestrator_role_changes_nothing_of_another_task_
         headwork_core::backlog::BacklogStatus::Done,
         "the item is not done"
     );
-    let events = store
-        .events(headwork_store::EventFilter {
-            task: None,
-            limit: 100,
-        })
-        .unwrap();
     assert!(
-        events.iter().all(|event| event.kind != "night-switch"),
-        "no night switch is logged"
+        store.backlog_item(1).unwrap().go_at.is_none(),
+        "no go is stored"
     );
 }
 
@@ -385,19 +376,17 @@ fn a_real_worker_claiming_the_orchestrator_role_cannot_answer_an_ask() {
     );
 }
 
-/// Makes the store at `home` one migration behind: the newest migration (`0051_start_holds.sql`) adds columns to
-/// `backlog_items` and `tasks`, so dropping them and lowering `user_version` by one leaves a schema the migration applies to again.
+/// Makes the store at `home` one migration behind: the newest migration (`0052_item_go.sql`) swaps `night_ok` for `go_at`
+/// and drops `night_switch`, so restoring them and lowering `user_version` by one leaves a schema the migration applies to again.
 /// `Store::open_read_only` refuses it as behind; `Store::open` migrates it.
 fn put_store_one_migration_behind(home: &Path) {
     let path = home.join("state.db");
     let conn = rusqlite::Connection::open(&path).unwrap();
     let known = i64::try_from(headwork_store::MIGRATIONS.len()).unwrap();
     conn.execute_batch(
-        "ALTER TABLE backlog_items DROP COLUMN migration;
-         ALTER TABLE backlog_items DROP COLUMN scene;
-         ALTER TABLE backlog_items DROP COLUMN allow_ask;
-         ALTER TABLE tasks DROP COLUMN migration;
-         ALTER TABLE tasks DROP COLUMN scene",
+        "ALTER TABLE backlog_items ADD COLUMN night_ok INTEGER NOT NULL DEFAULT 0;
+         ALTER TABLE backlog_items DROP COLUMN go_at;
+         CREATE TABLE night_switch (mode TEXT NOT NULL)",
     )
     .unwrap();
     conn.pragma_update(None, "user_version", known - 1).unwrap();

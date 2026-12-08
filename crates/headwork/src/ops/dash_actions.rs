@@ -10,12 +10,11 @@
 //! detached `headwork park` or `headwork resume` the orchestrator's tools start, so the write lock is never held for the
 //! minutes a park waits; the process begins the park itself, as `headwork park` does. In either mode Park refuses while
 //! a park runs or is starting ([`super::park_lock::running`]); from `parking` with none, it carries the stalled park on with a new
-//! deadline. The night switch is set. Every refusal of an op is a typed [`super::refusal::Refusal`], answered 409.
+//! deadline. Every refusal of an op is a typed [`super::refusal::Refusal`], answered 409.
 
 use anyhow::{Context, Result};
 use headwork_adapters::git::GitHost;
 use headwork_core::MachineMode;
-use headwork_core::night::NightSwitch;
 use headwork_core::vocabulary::{park_refusal, resume_refusal};
 use headwork_store::{AskId, Store, TaskId};
 use serde::{Deserialize, Serialize};
@@ -61,8 +60,6 @@ pub enum ActionPath {
     Park,
     /// `POST /api/resume`.
     Resume,
-    /// `POST /api/night`.
-    Night,
 }
 
 fn positive_id(id: &str) -> Option<i64> {
@@ -81,7 +78,6 @@ impl ActionPath {
             "/api/reap" => return Some(Self::Reap),
             "/api/park" => return Some(Self::Park),
             "/api/resume" => return Some(Self::Resume),
-            "/api/night" => return Some(Self::Night),
             _ => {}
         }
         if let Some(rest) = path.strip_prefix("/api/asks/") {
@@ -116,12 +112,11 @@ impl ActionPath {
             Self::Reap => 4,
             Self::Park => 5,
             Self::Resume => 6,
-            Self::Night => 7,
         }
     }
 
     /// How many actions there are: one more than the largest [`Self::ordinal`].
-    pub const COUNT: usize = 8;
+    pub const COUNT: usize = 7;
 
     /// One action of every kind, at the place of its [`Self::ordinal`].
     pub const ALL: [Self; Self::COUNT] = [
@@ -132,7 +127,6 @@ impl ActionPath {
         Self::Reap,
         Self::Park,
         Self::Resume,
-        Self::Night,
     ];
 
     /// The URL path that names this action. The match names every variant, so a new one does not compile until it has
@@ -147,7 +141,6 @@ impl ActionPath {
             Self::Reap => "/api/reap".to_owned(),
             Self::Park => "/api/park".to_owned(),
             Self::Resume => "/api/resume".to_owned(),
-            Self::Night => "/api/night".to_owned(),
         }
     }
 }
@@ -195,11 +188,6 @@ pub enum Action {
     },
     /// Start a detached `headwork resume`.
     Resume,
-    /// Hold night on or off.
-    Night {
-        /// The switch.
-        mode: NightSwitch,
-    },
 }
 
 #[derive(Debug, Deserialize)]
@@ -246,12 +234,6 @@ struct ParkBody {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct EmptyBody {}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct NightBody {
-    mode: String,
-}
 
 /// Why a body was refused: a message for a 400.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -322,12 +304,6 @@ impl Action {
                 let _empty: EmptyBody = serde_json::from_slice(body).map_err(bad)?;
                 Ok(Self::Resume)
             }
-            ActionPath::Night => {
-                let night: NightBody = serde_json::from_slice(body).map_err(bad)?;
-                let mode = NightSwitch::parse(&night.mode)
-                    .ok_or_else(|| BadBody("`mode` is `on` or `off`".to_owned()))?;
-                Ok(Self::Night { mode })
-            }
         }
     }
 
@@ -346,10 +322,6 @@ impl Action {
             Self::Reap { dry_run: false } => "reap",
             Self::Park { .. } => "park",
             Self::Resume => "resume",
-            Self::Night { mode } => match mode {
-                NightSwitch::On => "night-on",
-                NightSwitch::Off => "night-off",
-            },
         }
     }
 
@@ -362,16 +334,8 @@ impl Action {
             | Self::Clean { .. }
             | Self::Reap { .. }
             | Self::Park { .. }
-            | Self::Resume
-            | Self::Night { .. } => None,
+            | Self::Resume => None,
         }
-    }
-
-    /// Whether the action acts outside the store (a close, a worktree removal, a process ended or listed, a park or
-    /// resume started), so it is refused over a sandbox home. Only the night switch stays in the store. Pure.
-    #[must_use]
-    pub const fn spawns(&self) -> bool {
-        !matches!(self, Self::Night { .. })
     }
 }
 
@@ -441,9 +405,7 @@ pub fn act(
     detach: &dyn Detach,
     action: &Action,
 ) -> Result<Acted> {
-    if action.spawns() {
-        super::sandbox::refuse_outside(env.home, &format!("the dashboard's {}", action.name()))?;
-    }
+    super::sandbox::refuse_outside(env.home, &format!("the dashboard's {}", action.name()))?;
     match action {
         Action::Answer { ask, choice } => {
             let report = super::answer::answer(store, env, AskId(*ask), choice)?;
@@ -501,9 +463,6 @@ pub fn act(
                 return Err(Refusal::wrong_state(why).into());
             }
             started(store, env, detach, "resume", &serde_json::json!({}))
-        }
-        Action::Night { mode } => {
-            Acted::of(&super::night::set(store, env.config, env.actor, *mode)?)
         }
     }
 }
@@ -584,7 +543,6 @@ mod tests {
             ("/api/reap", Some(ActionPath::Reap)),
             ("/api/park", Some(ActionPath::Park)),
             ("/api/resume", Some(ActionPath::Resume)),
-            ("/api/night", Some(ActionPath::Night)),
             ("/api/tasks/7/cancel", None),
             ("/api/tasks/0/close", None),
             ("/api/tasks/-1/close", None),
@@ -703,10 +661,6 @@ mod tests {
             "a choice is folded to one line"
         );
         assert!(
-            parse(ActionPath::Night, r#"{"mode":"auto"}"#).is_err(),
-            "night is on or off"
-        );
-        assert!(
             parse(ActionPath::Park, r#"{"deadline_s":5}"#).is_err(),
             "a park deadline below the floor is refused"
         );
@@ -743,17 +697,6 @@ mod tests {
             .name(),
             "force-close",
             "force"
-        );
-        assert!(
-            !Action::Night {
-                mode: NightSwitch::On
-            }
-            .spawns(),
-            "night stays in the store"
-        );
-        assert!(
-            Action::Reap { dry_run: true }.spawns(),
-            "a reap reads the machine"
         );
     }
 }

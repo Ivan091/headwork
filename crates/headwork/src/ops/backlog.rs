@@ -694,7 +694,7 @@ pub fn undepend(store: &mut Store, env: &Env<'_>, id: i64, dep: i64) -> Result<C
 }
 
 /// Puts item `id` right before item `before`, or last, in the backlog's order: the order of the export, the board and the
-/// night runner's starts.
+/// item runner's starts.
 ///
 /// # Errors
 ///
@@ -859,7 +859,7 @@ pub fn start(store: &mut Store, env: &Env<'_>, git: &dyn GitHost, id: i64) -> Re
     Ok(change)
 }
 
-/// A start without the queue pump: what [`start`] and [`approve_item`] do to the item, and what the night runner does
+/// A start without the queue pump: what [`start`] and [`approve_item`] do to the item, and what the item runner does
 /// after its claim.
 ///
 /// The guard refuses an item never analyzed, except the user's own (`For you`), which only moves. An analyzed epic moves
@@ -1455,8 +1455,8 @@ pub fn reopen(store: &mut Store, env: &Env<'_>, id: i64) -> Result<Change> {
 ///
 /// # Errors
 ///
-/// Refuses setting the night flag on an item never analyzed (an analysis clears the flag, and only an analyzed item
-/// starts), and the groomed mark on a done or cancelled item. Fails when the item is unknown, a field cannot be written to
+/// Refuses the go from anyone but the user, the go on an item never analyzed (an analysis clears the go, and only an
+/// analyzed item starts), and the groomed mark on a done or cancelled item. Fails when the item is unknown, a field cannot be written to
 /// the file, or the store fails.
 pub fn edit(store: &mut Store, env: &Env<'_>, id: i64, edit: &BacklogEdit) -> Result<Change> {
     edit_for(store, env, id, edit, None)
@@ -1508,10 +1508,17 @@ fn apply_edit(
         .section
         .map(|section| section.map(|section| section.trim().to_owned()));
     edit.append = edit.append.map(|note| clean_note(&note));
-    if edit.night_ok == Some(true) && !store.item_analyzed(id)? {
+    if edit.go.is_some() && env.actor != Actor::User {
         return Err(Refusal::guard(format!(
-            "#{id} was never analyzed, so the night runner could never start it: run `headwork backlog analyze {id}` and \
-             set the night flag once its analysis is done"
+            "#{id}: only the user says go or takes it back, from the dashboard or with `headwork backlog edit {id} --go on|off` \
+             in their own terminal"
+        ))
+        .into());
+    }
+    if edit.go == Some(true) && !store.item_analyzed(id)? {
+        return Err(Refusal::guard(format!(
+            "#{id} was never analyzed, so the item runner could never start it: run `headwork backlog analyze {id}` and \
+             say go once its analysis is done"
         ))
         .into());
     }
@@ -2105,7 +2112,7 @@ pub fn list(
     owner: Option<BacklogOwner>,
     status: Option<&str>,
     epic: Option<i64>,
-    night: bool,
+    go: bool,
 ) -> Result<Vec<BacklogItem>> {
     let statuses = match status {
         Some(word) => statuses(word)?,
@@ -2116,7 +2123,7 @@ pub fn list(
         owner,
         statuses,
         epic,
-        night,
+        go,
     })?)
 }
 

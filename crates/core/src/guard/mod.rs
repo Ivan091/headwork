@@ -47,7 +47,7 @@ const ORCHESTRATOR_GIT: &[&str] = &["commit", "push", "merge", "rebase", "cherry
 
 /// Subcommands of the headwork CLI that change the machine's state and belong to the orchestrator or the user.
 ///
-/// A worker may run only `close` of its own task, `reap --dry-run` and the bare `night` (its read) among them, and in a
+/// A worker may run only `close` of its own task and `reap --dry-run` among them, and in a
 /// project with `install = true` also `install` and a plain `update`. `mcp` is the MCP server, which a worker's own
 /// Claude Code starts; from a worker's shell it is refused, while the hidden `mcp-missing` fallback is another word and
 /// stays open.
@@ -69,7 +69,6 @@ pub const ADMIN_COMMANDS: &[&str] = &[
     "install",
     "update",
     "reap",
-    "night",
     "mcp",
 ];
 
@@ -807,9 +806,6 @@ fn check_admin(scope: &Scope, command: &SimpleCommand) -> Option<Decision> {
         return None;
     }
     if sub == "reap" && args.iter().any(|arg| arg == "--dry-run") {
-        return None;
-    }
-    if sub == "night" && words.next().is_none() {
         return None;
     }
     Some(Decision::deny(

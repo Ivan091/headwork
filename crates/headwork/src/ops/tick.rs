@@ -58,14 +58,14 @@ const LAUNCH_RETRY_AFTER_S: u64 = 60;
 /// Seconds after which a launch failure is too old to retry; older failures are left to the user.
 const LAUNCH_RETRY_UNTIL_S: u64 = 3600;
 
-/// Seconds a task must have been interrupted before the tick resumes it at night.
-const NIGHT_RESUME_SETTLE_S: u64 = 600;
+/// Seconds a task must have been interrupted before the tick resumes it by itself.
+const AUTO_RESUME_SETTLE_S: u64 = 600;
 
-/// Seconds after one night resume of a task during which the tick resumes it no more.
-const NIGHT_RESUME_CAP_S: u64 = 12 * 3600;
+/// Seconds after one automatic resume of a task during which the tick resumes it no more.
+const AUTO_RESUME_CAP_S: u64 = 12 * 3600;
 
-/// The event of a night resume of an interrupted task, with its `outcome`.
-const EVENT_NIGHT_RESUME: &str = "night-resume";
+/// The event of an automatic resume of an interrupted task, with its `outcome`.
+const EVENT_AUTO_RESUME: &str = "auto-resume";
 
 /// The topic of the ask about a worktree that cannot be removed.
 pub(super) const WORKTREE_TOPIC: &str = "worktree";
@@ -238,7 +238,7 @@ pub fn tick(store: &mut Store, tick_env: &TickEnv<'_>) -> Result<TickReport> {
     run.stage("spawn_timeouts", Run::spawn_timeouts)?;
     run.stage("launch_retries", Run::launch_retries)?;
     run.stage("lost_sessions", Run::lost_sessions)?;
-    run.stage("night_resumes", Run::night_resumes)?;
+    run.stage("auto_resumes", Run::auto_resumes)?;
     run.stage("orphan_panes", Run::orphan_panes)?;
     run.stage("titles", |run| run.titles())?;
     run.stage("pull_requests", Run::pull_requests)?;
@@ -262,11 +262,10 @@ pub fn tick(store: &mut Store, tick_env: &TickEnv<'_>) -> Result<TickReport> {
     run.stage("config", Run::retired_config_findings)?;
     run.stage("migrations", Run::migrations)?;
     run.stage("epics", Run::epics)?;
-    run.stage("night", Run::night)?;
+    run.stage("items", Run::items)?;
     run.stage("store_backup", Run::store_backup)?;
     run.stage("refine", Run::refine)?;
     run.stage("digest", Run::digest)?;
-    run.stage("night_evening", Run::night_evening)?;
     run.stage("push_outbox", Run::push_outbox)?;
     run.stage("usage", Run::usage)?;
     run.sweep(FindingId::TickError)?;
@@ -505,20 +504,21 @@ impl<'b> Run<'_, 'b> {
         self.sweep(FindingId::EpicMergedEarly)
     }
 
-    /// Keeps the standing finding `night-error` while the night runner's newest status event is a `night-error`
-    /// (`Store::night_failing`, `docs/backlog.md`, section 17), in a stage of its own so a failing epics stage never hides it.
-    fn night(&mut self) -> Result<()> {
-        if let Some(error) = self.store.night_failing()? {
+    /// Keeps the standing finding `item-runner-error` while the item runner's newest status event is an
+    /// `item-runner-error` (`Store::item_runner_failing`, `docs/backlog.md`, section 17), in a stage of its own so a failing
+    /// epics stage never hides it.
+    fn items(&mut self) -> Result<()> {
+        if let Some(error) = self.store.item_runner_failing()? {
             self.standing(
-                "night-error",
-                FindingId::NightError,
+                "item-runner-error",
+                FindingId::ItemRunnerError,
                 None,
                 Status::Standing,
                 &serde_json::json!({ "error": error }),
-                Some(&format!("the night runner fails: {error}")),
+                Some(&format!("the item runner fails: {error}")),
             )?;
         }
-        self.sweep(FindingId::NightError)
+        self.sweep(FindingId::ItemRunnerError)
     }
 
     /// For each live part of an integration epic (`docs/decisions/2026-11-29-epic-integration-branch.md`, points 5 to 7),
@@ -790,17 +790,6 @@ impl<'b> Run<'_, 'b> {
         let env = self.env();
         let actor = self.actor();
         super::digest::push_due(self.store, env.config, actor, |text| self.notify(text)).map(drop)
-    }
-
-    /// Pushes "N items can run tonight" once a day in the hours before night starts (`docs/backlog.md`, section 17).
-    fn night_evening(&mut self) -> Result<()> {
-        if !self.report.host_up || self.over_sandbox() {
-            return Ok(());
-        }
-        let env = self.env();
-        let actor = self.actor();
-        super::night::push_evening(self.store, env.config, actor, |text| self.notify(text))
-            .map(drop)
     }
 
     /// Pushes each new line of me-studio's push outbox (`[machine] push_outbox`, `docs/video-flow.md`) to the phone: the
@@ -1116,16 +1105,15 @@ impl<'b> Run<'_, 'b> {
             .any(|pane| pane.running && pane.label == label))
     }
 
-    /// At night, with the machine in normal mode, an interrupted task is resumed once per night as a crash resume does,
-    /// so a session lost overnight does not wait for the user. Only a session found gone is resumed: one the user ended
+    /// At any hour, with the machine in normal mode, an interrupted task is resumed at most once per 12 h as a crash
+    /// resume does, so a lost session does not wait for the user. Only a session found gone is resumed: one the user ended
     /// (its `SessionEnd`) stays as it is. Leads and plain tasks come before parts; a part whose lead is not back is
     /// skipped without a trace and tried again on a later tick. The machine mode is read again before each task, so a
     /// park that starts meanwhile stops the loop.
-    fn night_resumes(&mut self) -> Result<()> {
+    fn auto_resumes(&mut self) -> Result<()> {
         if self.over_sandbox()
             || !self.report.host_up
-            || !CrashResume::Ask.allows(ResumeOccasion::Night)
-            || !super::night::status(self.store, self.env().config)?.active
+            || !CrashResume::Ask.allows(ResumeOccasion::Tick)
         {
             return Ok(());
         }
@@ -1146,11 +1134,11 @@ impl<'b> Run<'_, 'b> {
             let settled = self
                 .store
                 .seconds_since_transition_to(id, TaskState::Interrupted)?
-                .is_none_or(|age| age >= NIGHT_RESUME_SETTLE_S);
+                .is_none_or(|age| age >= AUTO_RESUME_SETTLE_S);
             let capped = self
                 .store
-                .seconds_since_event(id, EVENT_NIGHT_RESUME)?
-                .is_some_and(|age| age < NIGHT_RESUME_CAP_S);
+                .seconds_since_event(id, EVENT_AUTO_RESUME)?
+                .is_some_and(|age| age < AUTO_RESUME_CAP_S);
             if !settled || capped {
                 continue;
             }
@@ -1167,10 +1155,10 @@ impl<'b> Run<'_, 'b> {
             };
             let detail = serde_json::to_value(&resumed.outcome)?;
             self.store
-                .append_event(self.actor(), Some(id), None, EVENT_NIGHT_RESUME, &detail)?;
-            self.applied(FindingId::NightResume, Some(id), detail)?;
+                .append_event(self.actor(), Some(id), None, EVENT_AUTO_RESUME, &detail)?;
+            self.applied(FindingId::AutoResume, Some(id), detail)?;
             self.tell_orchestrator(format!(
-                "the tick {word} {} during the night after its session was lost.",
+                "the tick {word} {} after its session was lost.",
                 resumed.name
             ))?;
         }
@@ -3017,7 +3005,7 @@ impl<'b> Run<'_, 'b> {
     }
 
     /// Delivers a stall notice that needs an action as a message typed into the orchestrator's pane, so an idle
-    /// orchestrator wakes; without a live pane it is left as a notice for its next prompt. At night, a stall that blocks a
+    /// orchestrator wakes; without a live pane it is left as a notice for its next prompt. A stall that blocks a
     /// dependency chain asks for one phone push, told once when the stall is first raised or changes cause (`first`).
     fn wake_orchestrator(&mut self, id: TaskId, text: &str, first: bool) -> Result<()> {
         self.notify_finding(FindingId::Stuck, text);
@@ -3054,8 +3042,6 @@ impl<'b> Run<'_, 'b> {
         let config = self.env().config;
         let project = self.store.task(id).ok().map(|task| task.project().clone());
         config.effective_push(project.as_ref()) != headwork_core::config::PushMode::None
-            && super::night::status(self.store, config)
-                .is_ok_and(|night| night.phase() == headwork_core::night::NightPhase::Active)
             && self.store.blocks_dependents(id).unwrap_or(false)
     }
 
@@ -3114,27 +3100,9 @@ impl<'b> Run<'_, 'b> {
     fn asks(&mut self) -> Result<()> {
         let actor = self.actor();
         self.store.supersede_asks_of_closed(actor)?;
-        let config = self.env().config;
-        let push_hour = config.digest.push.then_some(config.digest.push_hour);
-        let night = super::night::status(self.store, config).ok();
         for ask in self.store.overdue_asks(self.limits.ask_remind)? {
             if !watch::ask_due(ask.age_s, ask.since_notified_s, &self.limits) {
                 continue;
-            }
-            if let Some(batched) = ask.batched {
-                let released = night.as_ref().is_some_and(|night| {
-                    headwork_core::night::batch_released(
-                        night.phase(),
-                        push_hour,
-                        batched.digest_pushed,
-                        night.local_hour,
-                        night.from_hour,
-                        night.until_hour,
-                    )
-                });
-                if !released {
-                    continue;
-                }
             }
             let who = match ask.task_id {
                 Some(id) => self.name(id)?,

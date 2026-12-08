@@ -1,8 +1,8 @@
-//! The night runner (the night list decision in `docs/decisions`) against a temporary home, the fake host and an in-process
-//! store: a pump starts the flagged, analyzed items only while night is on (the window or the switch), as headwork, up to
-//! `[night] max_running` and `[watch] many_sessions`, each after a claim; a start that fails after its claim (a plan that
-//! does not parse included) blocks the item `task_lost` and keeps the flag, a task started without its link counts as
-//! started, and a claim no task took is linked to the live task named for it or blocked by a later pass.
+//! The item runner (`docs/backlog.md`, section 17) against a temporary home, the fake host and an in-process store: a pump
+//! starts the items with the user's go that were analyzed, at any hour, as headwork, up to `[items] max_running` and
+//! `[watch] many_sessions`, each after a claim; a start that fails after its claim (a plan that does not parse included)
+//! blocks the item `task_lost` and keeps the go, a task started without its link counts as started, and a claim no task
+//! took is linked to the live task named for it or blocked by a later pass.
 
 #![expect(
     clippy::unwrap_used,
@@ -20,9 +20,8 @@ use headwork_adapters::host::fake::FakeHost;
 use headwork_core::backlog::{
     BacklogActor, BacklogDraft, BacklogOwner, BacklogStatus, BlockReason, ItemKind, MoveVia, Target,
 };
-use headwork_core::night::NightSwitch;
 use headwork_core::{Actor, Config, MachineMode};
-use headwork_store::{BacklogEdit, BacklogMove, ItemPlan, ItemShape, NightClaim, Store};
+use headwork_store::{BacklogEdit, BacklogMove, ItemClaim, ItemPlan, ItemShape, Store};
 
 const EXE: &str = "S:/bin/headwork.exe";
 
@@ -45,11 +44,11 @@ fn git(dir: &Path, args: &[&str]) {
     assert!(status.success(), "git {args:?}");
 }
 
-fn world(night: &str) -> World {
-    world_with(night, true)
+fn world(items: &str) -> World {
+    world_with(items, true)
 }
 
-fn world_with(night: &str, plan_folder: bool) -> World {
+fn world_with(items: &str, plan_folder: bool) -> World {
     let dir = tempfile::tempdir().unwrap();
     let dir_text = dir.path().display().to_string().replace('\\', "/");
     let main = dir.path().join("demo");
@@ -73,7 +72,7 @@ fn world_with(night: &str, plan_folder: bool) -> World {
         "[machine]\nhost = \"wmux\"\n\n{hooks}\
          [epics]\nintegration = false\n\n[project.demo]\nmain = \"{main_text}\"\n\
          worktree_new = \"builtin\"\nworktree_remove = \"builtin\"\nworktree_path = \"{{main}}-{{slug}}\"\n\
-         deliver = \"pr\"\nmerge = \"deliver\"\nallowed_repos = [\"acme/demo\"]\n\n{night}"
+         deliver = \"pr\"\nmerge = \"deliver\"\nallowed_repos = [\"acme/demo\"]\n\n{items}"
     );
     let config = Config::parse_tuned(&text, "test").unwrap();
     let home = Home::at(Some(dir.path().join("home")))
@@ -239,7 +238,7 @@ impl World {
             .edit_backlog_item(
                 id,
                 &BacklogEdit {
-                    night_ok: Some(on),
+                    go: Some(on),
                     ..BacklogEdit::default()
                 },
                 Actor::User,
@@ -265,78 +264,39 @@ impl World {
     }
 }
 
-const WINDOW_OFF: &str = "[night]\nfrom_hour = 3\nuntil_hour = 3\nmax_running = 2\n";
-
-fn local_hour() -> u8 {
-    Store::open_in_memory().unwrap().local_hour().unwrap()
-}
+const ITEMS: &str = "[items]\nmax_running = 2\n";
 
 #[test]
-fn a_flagged_analyzed_item_starts_while_the_switch_is_on_and_not_while_it_is_off() {
-    let mut w = world(WINDOW_OFF);
-    let id = w.flagged("Night work", true);
-    assert!(w.pump().is_empty(), "the window is off");
-    assert_eq!(w.status(id), BacklogStatus::Backlog);
-    w.store.set_night_switch(NightSwitch::Off, 7).unwrap();
-    assert!(w.pump().is_empty(), "the switch holds night off");
-    assert_eq!(w.status(id), BacklogStatus::Backlog);
-    w.store.set_night_switch(NightSwitch::On, 7).unwrap();
+fn an_item_with_a_go_starts_at_any_hour_without_a_switch() {
+    let mut w = world(ITEMS);
+    let id = w.flagged("Any hour work", true);
     let lines = w.pump();
     assert_eq!(lines.len(), 1, "{lines:?}");
     let item = w.store.backlog_item(id).unwrap();
     assert_eq!(item.draft.status, BacklogStatus::InProgress);
     assert!(item.task.is_some(), "linked to its task");
-    assert!(item.night_ok, "a start keeps the flag");
-    let started = w.events("night-started");
+    assert!(item.go_at.is_some(), "a start keeps the go");
+    let started = w.events("item-started");
     assert_eq!(started.len(), 1, "{started:?}");
     assert_eq!(started[0]["item"], serde_json::json!(id));
     assert!(started[0]["task"].is_string(), "{started:?}");
 }
 
 #[test]
-fn the_configured_window_starts_an_item_without_a_switch_and_a_closed_one_does_not() {
-    let hour = local_hour();
-    let open = format!(
-        "[night]\nfrom_hour = {hour}\nuntil_hour = {}\nmax_running = 2\n",
-        (hour + 2) % 24
-    );
-    let mut w = world(&open);
-    let id = w.flagged("Window work", true);
-    assert_eq!(w.store.night_switch().unwrap(), None, "no switch");
-    w.pump();
-    assert_eq!(
-        w.status(id),
-        BacklogStatus::InProgress,
-        "the window is open"
-    );
-    let closed = format!(
-        "[night]\nfrom_hour = {}\nuntil_hour = {}\nmax_running = 2\n",
-        (hour + 2) % 24,
-        (hour + 3) % 24
-    );
-    let mut w = world(&closed);
-    let id = w.flagged("Not yet", true);
-    w.pump();
-    assert_eq!(w.status(id), BacklogStatus::Backlog, "the window is closed");
-}
-
-#[test]
 fn an_unflagged_or_unanalyzed_item_is_left_alone() {
-    let mut w = world(WINDOW_OFF);
-    w.store.set_night_switch(NightSwitch::On, 7).unwrap();
+    let mut w = world(ITEMS);
     let raw = w.flagged("Never analyzed", false);
     let plain = w.flagged("Not flagged", true);
     w.set_flag(plain, false);
     assert!(w.pump().is_empty(), "nothing is ready");
     assert_eq!(w.status(raw), BacklogStatus::Backlog);
     assert_eq!(w.status(plain), BacklogStatus::Backlog);
-    assert!(w.events("night-started").is_empty(), "nothing started");
+    assert!(w.events("item-started").is_empty(), "nothing started");
 }
 
 #[test]
 fn an_item_of_a_project_headwork_does_not_run_is_left_alone() {
-    let mut w = world(WINDOW_OFF);
-    w.store.set_night_switch(NightSwitch::On, 7).unwrap();
+    let mut w = world(ITEMS);
     let id = w.add(
         &BacklogDraft {
             project: "elsewhere".to_owned(),
@@ -348,14 +308,13 @@ fn an_item_of_a_project_headwork_does_not_run_is_left_alone() {
     assert!(w.pump().is_empty(), "nothing starts");
     let item = w.store.backlog_item(id).unwrap();
     assert_eq!(item.draft.status, BacklogStatus::Backlog);
-    assert!(item.night_ok, "the flag stays");
-    assert!(w.events("night-start-failed").is_empty(), "never claimed");
+    assert!(item.go_at.is_some(), "the go stays");
+    assert!(w.events("item-start-failed").is_empty(), "never claimed");
 }
 
 #[test]
 fn an_item_in_review_is_approved_and_started() {
-    let mut w = world(WINDOW_OFF);
-    w.store.set_night_switch(NightSwitch::On, 7).unwrap();
+    let mut w = world(ITEMS);
     let id = w.flagged("Reviewed work", true);
     w.in_review(id);
     assert!(w.store.analysis_blocked(id).unwrap(), "in review");
@@ -364,17 +323,16 @@ fn an_item_in_review_is_approved_and_started() {
     let item = w.store.backlog_item(id).unwrap();
     assert_eq!(item.draft.status, BacklogStatus::InProgress);
     assert!(item.task.is_some(), "linked to its task");
-    assert_eq!(w.events("night-started").len(), 1);
+    assert_eq!(w.events("item-started").len(), 1);
 }
 
 #[test]
 fn an_epic_moves_to_in_progress_and_no_task_is_named_for_it() {
-    let mut w = world(WINDOW_OFF);
-    w.store.set_night_switch(NightSwitch::On, 7).unwrap();
-    let id = w.add(&draft("Night epic"), ItemKind::Epic, true);
+    let mut w = world(ITEMS);
+    let id = w.add(&draft("Epic"), ItemKind::Epic, true);
     w.pump();
     assert_eq!(w.status(id), BacklogStatus::InProgress);
-    let started = w.events("night-started");
+    let started = w.events("item-started");
     assert_eq!(started.len(), 1, "{started:?}");
     assert_eq!(started[0]["item"], serde_json::json!(id));
     assert!(started[0]["task"].is_null(), "{started:?}");
@@ -382,15 +340,14 @@ fn an_epic_moves_to_in_progress_and_no_task_is_named_for_it() {
 
 #[test]
 fn a_pump_run_by_a_worker_still_starts_items_as_headwork() {
-    let mut w = world(WINDOW_OFF);
-    w.store.set_night_switch(NightSwitch::On, 7).unwrap();
+    let mut w = world(ITEMS);
     let plain = w.flagged("Worker pumped", true);
     let reviewed = w.flagged("Worker pumped review", true);
     w.in_review(reviewed);
     w.pump_as(Actor::Worker);
     assert_eq!(w.status(plain), BacklogStatus::InProgress);
     assert_eq!(w.status(reviewed), BacklogStatus::InProgress);
-    assert!(w.events("night-start-failed").is_empty(), "nothing refused");
+    assert!(w.events("item-start-failed").is_empty(), "nothing refused");
     let claims: Vec<serde_json::Value> = w
         .events("backlog-moved")
         .into_iter()
@@ -408,8 +365,7 @@ fn a_pump_run_by_a_worker_still_starts_items_as_headwork() {
 
 #[test]
 fn the_runner_waits_while_the_machine_is_not_normal() {
-    let mut w = world(WINDOW_OFF);
-    w.store.set_night_switch(NightSwitch::On, 7).unwrap();
+    let mut w = world(ITEMS);
     let id = w.flagged("Held", true);
     w.store
         .set_machine_mode(MachineMode::Parking, Actor::User)
@@ -420,13 +376,12 @@ fn the_runner_waits_while_the_machine_is_not_normal() {
 
 #[test]
 fn max_running_bounds_the_flagged_items_in_progress_and_a_done_one_frees_a_slot() {
-    let mut w = world(WINDOW_OFF);
-    w.store.set_night_switch(NightSwitch::On, 7).unwrap();
+    let mut w = world(ITEMS);
     let ids: Vec<i64> = (1..=3)
-        .map(|n| w.flagged(&format!("Night item {n}"), true))
+        .map(|n| w.flagged(&format!("Item {n}"), true))
         .collect();
     w.pump();
-    assert_eq!(w.store.night_running().unwrap(), 2);
+    assert_eq!(w.store.go_running().unwrap(), 2);
     assert_eq!(w.status(ids[0]), BacklogStatus::InProgress);
     assert_eq!(w.status(ids[1]), BacklogStatus::InProgress);
     assert_eq!(w.status(ids[2]), BacklogStatus::Backlog);
@@ -449,18 +404,17 @@ fn max_running_bounds_the_flagged_items_in_progress_and_a_done_one_frees_a_slot(
     )
     .unwrap();
     assert!(
-        !w.store.backlog_item(ids[0]).unwrap().night_ok,
-        "a cancel clears the flag"
+        w.store.backlog_item(ids[0]).unwrap().go_at.is_none(),
+        "a cancel clears the go"
     );
     w.pump();
     assert_eq!(w.status(ids[2]), BacklogStatus::InProgress);
-    assert_eq!(w.events("night-started").len(), 3);
+    assert_eq!(w.events("item-started").len(), 3);
 }
 
 #[test]
 fn many_sessions_bounds_the_starts_of_a_pass() {
-    let mut w = world(&format!("{WINDOW_OFF}\n[watch]\nmany_sessions = 1\n"));
-    w.store.set_night_switch(NightSwitch::On, 7).unwrap();
+    let mut w = world(&format!("{ITEMS}\n[watch]\nmany_sessions = 1\n"));
     let ids: Vec<i64> = (1..=3)
         .map(|n| w.flagged(&format!("Roomy item {n}"), true))
         .collect();
@@ -468,13 +422,12 @@ fn many_sessions_bounds_the_starts_of_a_pass() {
     assert_eq!(w.status(ids[0]), BacklogStatus::InProgress);
     assert_eq!(w.status(ids[1]), BacklogStatus::Backlog);
     assert_eq!(w.status(ids[2]), BacklogStatus::Backlog);
-    assert_eq!(w.events("night-started").len(), 1);
+    assert_eq!(w.events("item-started").len(), 1);
 }
 
 #[test]
 fn a_plan_that_does_not_parse_is_blocked_task_lost_after_its_claim() {
-    let mut w = world(WINDOW_OFF);
-    w.store.set_night_switch(NightSwitch::On, 7).unwrap();
+    let mut w = world(ITEMS);
     let id = w.flagged("Broken plan", true);
     w.store
         .edit_backlog_item(
@@ -502,29 +455,27 @@ fn a_plan_that_does_not_parse_is_blocked_task_lost_after_its_claim() {
             .is_some_and(|note| note.contains("no-such-model")),
         "{block:?}"
     );
-    assert!(item.night_ok, "the flag stays");
-    let failed = w.events("night-start-failed");
+    assert!(item.go_at.is_some(), "the go stays");
+    let failed = w.events("item-start-failed");
     assert_eq!(failed.len(), 1, "{failed:?}");
     assert_eq!(failed[0]["item"], serde_json::json!(id), "{failed:?}");
 }
 
 #[test]
 fn a_start_without_a_plan_folder_still_spawns_its_task() {
-    let mut w = world_with(WINDOW_OFF, false);
-    w.store.set_night_switch(NightSwitch::On, 7).unwrap();
+    let mut w = world_with(ITEMS, false);
     let id = w.flagged("No plan folder", true);
     w.pump();
     let item = w.store.backlog_item(id).unwrap();
     assert_eq!(item.draft.status, BacklogStatus::InProgress, "{item:?}");
     assert!(item.task.is_some(), "its task is spawned");
-    assert!(item.night_ok, "the flag stays");
-    assert_eq!(w.events("night-start-failed").len(), 0);
+    assert!(item.go_at.is_some(), "the go stays");
+    assert_eq!(w.events("item-start-failed").len(), 0);
 }
 
 #[test]
 fn an_item_held_by_a_live_task_is_not_claimed_and_logs_item_held_once() {
-    let mut w = world(WINDOW_OFF);
-    w.store.set_night_switch(NightSwitch::On, 7).unwrap();
+    let mut w = world(ITEMS);
     let first = w.flagged("First migration", true);
     let second = w.flagged("Second migration", true);
     let free = w.flagged("Needs nothing", true);
@@ -574,27 +525,27 @@ fn an_item_held_by_a_live_task_is_not_claimed_and_logs_item_held_once() {
 
 #[test]
 fn the_claim_refuses_a_second_claim_and_one_past_max_running() {
-    let mut w = world(WINDOW_OFF);
+    let mut w = world(ITEMS);
     let first = w.flagged("Claimed once", true);
     let second = w.flagged("Over the limit", true);
-    let claim = w.store.claim_night_item(first, 1, Actor::Tick).unwrap();
-    assert!(matches!(claim, NightClaim::Claimed(_)), "{claim:?}");
+    let claim = w.store.claim_item(first, 1, Actor::Tick).unwrap();
+    assert!(matches!(claim, ItemClaim::Claimed(_)), "{claim:?}");
     assert_eq!(w.status(first), BacklogStatus::InProgress);
-    let again = w.store.claim_night_item(first, 0, Actor::Tick).unwrap();
-    assert!(matches!(again, NightClaim::Skipped(_)), "{again:?}");
-    let over = w.store.claim_night_item(second, 1, Actor::Tick).unwrap();
-    assert!(matches!(over, NightClaim::Skipped(_)), "{over:?}");
+    let again = w.store.claim_item(first, 0, Actor::Tick).unwrap();
+    assert!(matches!(again, ItemClaim::Skipped(_)), "{again:?}");
+    let over = w.store.claim_item(second, 1, Actor::Tick).unwrap();
+    assert!(matches!(over, ItemClaim::Skipped(_)), "{over:?}");
     assert_eq!(w.status(second), BacklogStatus::Backlog);
-    let unlimited = w.store.claim_night_item(second, 0, Actor::Tick).unwrap();
-    assert!(matches!(unlimited, NightClaim::Claimed(_)), "{unlimited:?}");
+    let unlimited = w.store.claim_item(second, 0, Actor::Tick).unwrap();
+    assert!(matches!(unlimited, ItemClaim::Claimed(_)), "{unlimited:?}");
 }
 
 #[test]
 fn a_claim_no_task_took_is_blocked_task_lost_by_the_next_pass() {
-    let mut w = world(WINDOW_OFF);
+    let mut w = world(ITEMS);
     let id = w.flagged("Cut off", true);
-    let claim = w.store.claim_night_item(id, 0, Actor::Tick).unwrap();
-    assert!(matches!(claim, NightClaim::Claimed(_)), "{claim:?}");
+    let claim = w.store.claim_item(id, 0, Actor::Tick).unwrap();
+    assert!(matches!(claim, ItemClaim::Claimed(_)), "{claim:?}");
     w.pump();
     assert_eq!(w.status(id), BacklogStatus::InProgress, "inside the grace");
     w.backdate_moves(id);
@@ -605,18 +556,17 @@ fn a_claim_no_task_took_is_blocked_task_lost_by_the_next_pass() {
     };
     assert_eq!(block.reason, BlockReason::TaskLost);
     assert_eq!(block.note.as_deref(), Some("claimed but never linked"));
-    assert!(item.night_ok, "the flag stays");
+    assert!(item.go_at.is_some(), "the go stays");
 }
 
 /// Starts flagged item `text` while every link is refused, so its task runs unlinked; returns the item and its task.
 fn unlinked_start(w: &mut World, text: &str) -> (i64, headwork_store::Task) {
-    w.store.set_night_switch(NightSwitch::On, 7).unwrap();
     let id = w.flagged(text, true);
     w.refuse_links(true);
     let lines = w.pump();
     w.refuse_links(false);
     assert_eq!(lines.len(), 1, "the queue lines are kept: {lines:?}");
-    let started = w.events("night-started");
+    let started = w.events("item-started");
     assert_eq!(started.len(), 1, "{started:?}");
     assert_eq!(started[0]["unlinked"], true, "{started:?}");
     assert_eq!(started[0]["linked"], false, "{started:?}");
@@ -627,7 +577,7 @@ fn unlinked_start(w: &mut World, text: &str) -> (i64, headwork_store::Task) {
 
 #[test]
 fn a_task_started_without_its_link_counts_as_started_and_the_reconcile_links_it() {
-    let mut w = world(WINDOW_OFF);
+    let mut w = world(ITEMS);
     let (id, task) = unlinked_start(&mut w, "Unlinked work");
     let item = w.store.backlog_item(id).unwrap();
     assert_eq!(
@@ -637,7 +587,7 @@ fn a_task_started_without_its_link_counts_as_started_and_the_reconcile_links_it(
     );
     assert!(item.task.is_none(), "not linked yet");
     assert!(
-        w.events("night-start-failed").is_empty(),
+        w.events("item-start-failed").is_empty(),
         "not a failed start"
     );
     w.backdate_moves(id);
@@ -657,7 +607,7 @@ fn a_task_started_without_its_link_counts_as_started_and_the_reconcile_links_it(
 
 #[test]
 fn the_reconcile_links_a_live_task_whose_slug_has_a_number() {
-    let mut w = world(WINDOW_OFF);
+    let mut w = world(ITEMS);
     let (id, task) = unlinked_start(&mut w, "Numbered work");
     w.sql(&format!(
         "UPDATE tasks SET slug = slug || '-2' WHERE id = {}",
@@ -676,7 +626,7 @@ fn the_reconcile_links_a_live_task_whose_slug_has_a_number() {
 #[test]
 fn the_reconcile_blocks_a_claim_whose_task_with_its_slug_is_closed_or_dropped() {
     for state in ["closed", "dropped"] {
-        let mut w = world(WINDOW_OFF);
+        let mut w = world(ITEMS);
         let (id, task) = unlinked_start(&mut w, "Ended work");
         w.sql(&format!(
             "UPDATE tasks SET state = '{state}' WHERE id = {}",
@@ -700,10 +650,10 @@ fn the_reconcile_blocks_a_claim_whose_task_with_its_slug_is_closed_or_dropped() 
 
 #[test]
 fn a_claim_whose_flag_was_cleared_inside_the_grace_is_still_settled() {
-    let mut w = world(WINDOW_OFF);
+    let mut w = world(ITEMS);
     let id = w.flagged("Unflagged after the claim", true);
-    let claim = w.store.claim_night_item(id, 0, Actor::Tick).unwrap();
-    assert!(matches!(claim, NightClaim::Claimed(_)), "{claim:?}");
+    let claim = w.store.claim_item(id, 0, Actor::Tick).unwrap();
+    assert!(matches!(claim, ItemClaim::Claimed(_)), "{claim:?}");
     w.set_flag(id, false);
     w.backdate_moves(id);
     w.pump();
@@ -715,46 +665,78 @@ fn a_claim_whose_flag_was_cleared_inside_the_grace_is_still_settled() {
 }
 
 #[test]
-fn night_ok_follows_only_a_pass_that_reached_the_candidates() {
-    let mut w = world(WINDOW_OFF);
+fn item_runner_ok_follows_only_a_pass_that_reached_the_candidates() {
+    let mut w = world(ITEMS);
     w.store
         .append_event(
             Actor::Tick,
             None,
             None,
-            "night-error",
+            "item-runner-error",
             &serde_json::json!({ "error": "disk full" }),
         )
         .unwrap();
-    w.pump();
-    assert!(w.events("night-ok").is_empty(), "the window is closed");
     w.store
         .set_machine_mode(MachineMode::Parking, Actor::User)
         .unwrap();
-    w.store.set_night_switch(NightSwitch::On, 7).unwrap();
     w.pump();
-    assert!(w.events("night-ok").is_empty(), "the machine is not normal");
+    assert!(
+        w.events("item-runner-ok").is_empty(),
+        "the machine is not normal"
+    );
     w.store
         .set_machine_mode(MachineMode::Normal, Actor::User)
         .unwrap();
     w.pump();
-    assert_eq!(w.events("night-ok").len(), 1, "a full pass");
+    assert_eq!(w.events("item-runner-ok").len(), 1, "a full pass");
 }
 
 #[test]
-fn the_night_flag_is_refused_on_an_item_never_analyzed() {
-    let mut w = world(WINDOW_OFF);
+fn the_go_is_refused_on_an_item_never_analyzed() {
+    let mut w = world(ITEMS);
     let raw = w.flagged("Raw idea", false);
     w.set_flag(raw, false);
     let ready = w.flagged("Analyzed idea", true);
     w.set_flag(ready, false);
     let on = BacklogEdit {
-        night_ok: Some(true),
+        go: Some(true),
         ..BacklogEdit::default()
     };
     let error = w.edit_as_user(raw, &on).unwrap_err();
     assert!(error.to_string().contains("backlog analyze"), "{error:#}");
-    assert!(!w.store.backlog_item(raw).unwrap().night_ok, "still off");
+    assert!(
+        w.store.backlog_item(raw).unwrap().go_at.is_none(),
+        "still off"
+    );
     w.edit_as_user(ready, &on).unwrap();
-    assert!(w.store.backlog_item(ready).unwrap().night_ok, "set");
+    assert!(w.store.backlog_item(ready).unwrap().go_at.is_some(), "set");
+}
+
+#[test]
+fn the_go_is_refused_to_anyone_but_the_user() {
+    let mut w = world(ITEMS);
+    let id = w.flagged("Orchestrator go", true);
+    w.set_flag(id, false);
+    for actor in [Actor::Orchestrator, Actor::Worker] {
+        let env = Env {
+            home: &w.home,
+            config: &w.config,
+            host: &w.host,
+            exe: Path::new(EXE),
+            actor,
+        };
+        let on = BacklogEdit {
+            go: Some(true),
+            ..BacklogEdit::default()
+        };
+        let error = headwork::ops::backlog::edit(&mut w.store, &env, id, &on).unwrap_err();
+        assert!(
+            error.to_string().contains("only the user"),
+            "{actor:?}: {error:#}"
+        );
+        assert!(
+            w.store.backlog_item(id).unwrap().go_at.is_none(),
+            "{actor:?}: still off"
+        );
+    }
 }

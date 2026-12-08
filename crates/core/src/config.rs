@@ -35,14 +35,6 @@ pub enum ConfigError {
     /// A project's `done_check` names no task kind or has no command, which would switch the gate off silently.
     #[error("project `{0}`: done_check needs at least one kind and a command")]
     EmptyDoneCheck(ProjectName),
-    /// `night.from_hour` or `night.until_hour` is not an hour of the day.
-    #[error("night.{key} ({hour}) must be from 0 to 23")]
-    NightHour {
-        /// The key, `from_hour` or `until_hour`.
-        key: &'static str,
-        /// The value.
-        hour: u8,
-    },
     /// A template names an unknown placeholder or leaves a brace open.
     #[error("project `{project}`, {field}: {problem}")]
     Template {
@@ -174,19 +166,19 @@ pub enum CrashResume {
 pub enum ResumeOccasion {
     /// The whole machine is resumed after a restart or a logon.
     Logon,
-    /// The tick resumes it overnight, with the user away.
-    Night,
+    /// The tick resumes it by itself, at any hour, with nobody asked.
+    Tick,
 }
 
 impl CrashResume {
     /// Whether a task whose session was lost to a crash is resumed by itself on `occasion`.
     ///
-    /// At logon only `always` resumes it; `ask` leaves it to the orchestrator to ask the user. At night `always` and `ask`
-    /// both do, since the user asked for unattended overnight recovery; `never` does not.
+    /// At logon only `always` resumes it; `ask` leaves it to the orchestrator to ask the user. From the tick `always` and
+    /// `ask` both do, since the user asked for unattended recovery; `never` does not.
     #[must_use]
     pub const fn allows(self, occasion: ResumeOccasion) -> bool {
         match (self, occasion) {
-            (Self::Always, _) | (Self::Ask, ResumeOccasion::Night) => true,
+            (Self::Always, _) | (Self::Ask, ResumeOccasion::Tick) => true,
             (Self::Ask, ResumeOccasion::Logon) | (Self::Never, _) => false,
         }
     }
@@ -382,9 +374,9 @@ pub struct Config {
     /// Which tick findings push to the phone.
     #[serde(default)]
     pub notify: NotifyConfig,
-    /// The night list (`docs/decisions/2026-11-29-night-list.md`).
-    #[serde(default)]
-    pub night: NightConfig,
+    /// The item runner (`docs/backlog.md`, section 17); only tests set it.
+    #[serde(default, skip_serializing)]
+    pub items: ItemsConfig,
     /// The machine-wide CPU and GPU gates (`docs/decisions/2026-11-26-gates-in-headwork.md`).
     #[serde(default)]
     pub gates: GatesConfig,
@@ -851,6 +843,11 @@ pub const RETIRED_KEYS: &[RetiredKey] = &[
         since: "2026-12-07",
         replacement: None,
     },
+    RetiredKey {
+        path: "night",
+        since: "2026-12-08",
+        replacement: None,
+    },
 ];
 
 /// The tuning knobs that became constants in code (`docs/decisions/2026-12-03-tuning-knobs-are-constants.md`): stripped like
@@ -1077,8 +1074,8 @@ pub const TUNING_KEYS: &[RetiredKey] = &[
         replacement: None,
     },
     RetiredKey {
-        path: "night.max_running",
-        since: "2026-12-03",
+        path: "items.max_running",
+        since: "2026-12-08",
         replacement: None,
     },
     RetiredKey {
@@ -1691,26 +1688,17 @@ impl Default for DigestConfig {
     }
 }
 
-/// `[night]`: the night list (`docs/decisions/2026-11-29-night-list.md`).
+/// `[items]`: the item runner (`docs/backlog.md`, section 17). A tuning knob ([`TUNING_KEYS`]): only tests set it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]
-pub struct NightConfig {
-    /// The local hour (0 to 23) from which night is on.
-    pub from_hour: u8,
-    /// The local hour (0 to 23) at which night ends; equal to `from_hour` turns the window off.
-    pub until_hour: u8,
-    /// Items with the night flag in progress at once; 0 is no limit.
-    #[serde(skip_serializing)]
+pub struct ItemsConfig {
+    /// Items with the user's go in progress at once; 0 is no limit.
     pub max_running: u32,
 }
 
-impl Default for NightConfig {
+impl Default for ItemsConfig {
     fn default() -> Self {
-        Self {
-            from_hour: 23,
-            until_hour: 7,
-            max_running: 3,
-        }
+        Self { max_running: 3 }
     }
 }
 
@@ -1956,14 +1944,6 @@ impl Config {
     }
 
     fn validate(&self) -> Result<(), ConfigError> {
-        for (key, hour) in [
-            ("from_hour", self.night.from_hour),
-            ("until_hour", self.night.until_hour),
-        ] {
-            if hour > 23 {
-                return Err(ConfigError::NightHour { key, hour });
-            }
-        }
         if self.update.enabled {
             let project = &self.update.project;
             if self.project(project).is_none() {

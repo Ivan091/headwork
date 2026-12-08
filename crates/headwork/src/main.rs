@@ -277,16 +277,6 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
-    /// Show whether night is on (the night list starts its items only then), or hold it on or off until the next
-    /// `[night] until_hour`.
-    Night {
-        /// `on` or `off`; the state is only shown when absent.
-        #[arg(value_parser = ["on", "off"])]
-        mode: Option<String>,
-        /// Print the state as JSON.
-        #[arg(long)]
-        json: bool,
-    },
     /// Inspect a review.
     Review {
         #[command(subcommand)]
@@ -818,9 +808,9 @@ struct BacklogListArgs {
     /// Only the done items whose result waits unread, whatever `--status` says.
     #[arg(long)]
     unread: bool,
-    /// Only the items on the night list.
+    /// Only the items the user said go to.
     #[arg(long)]
-    night: bool,
+    go: bool,
     /// Print JSON instead of text.
     #[arg(long)]
     json: bool,
@@ -1125,9 +1115,10 @@ enum BacklogAction {
         /// Add a sub-bullet.
         #[arg(long, value_name = "NOTE")]
         append: Option<String>,
-        /// Put the item on the night list (`on`) or take it off (`off`).
+        /// Say go (`on`: the item runner starts it once it is ready, at any hour) or take the go back (`off`); the user's
+        /// alone.
         #[arg(long, value_name = "on|off", value_parser = ["on", "off"])]
-        night: Option<String>,
+        go: Option<String>,
         /// Mark the item groomed (`on`: in an approved wave, shown in To Do) or take the mark off (`off`).
         #[arg(long, value_name = "on|off", value_parser = ["on", "off"])]
         groomed: Option<String>,
@@ -1750,7 +1741,6 @@ fn run(cli: Cli, out: &mut impl Write) -> Result<ExitCode> {
         | Command::Report { .. }
         | Command::Review { .. }
         | Command::Digest { .. }
-        | Command::Night { .. }
         | Command::ShadowReport { .. }
         | Command::Usage { .. }
         | Command::Clean { .. }
@@ -1855,7 +1845,6 @@ fn run(cli: Cli, out: &mut impl Write) -> Result<ExitCode> {
             tool_command(&mut store, &ctx, "report", &args, out)
         }
         Command::Digest { json } => digest_command(&store, &ctx, json, out),
-        Command::Night { mode, json } => night_command(&store, &ctx, mode.as_deref(), json, out),
         Command::Read { id, .. } => {
             let actor = Identity::resolve(ctx.home, &store)?.actor();
             let target = id.map_or(
@@ -2205,31 +2194,6 @@ fn digest_command(
         writeln!(out, "nothing waits on you")?;
     } else {
         out.write_all(digest.render().as_bytes())?;
-    }
-    Ok(ExitCode::SUCCESS)
-}
-
-fn night_command(
-    store: &Store,
-    ctx: &Ctx<'_>,
-    mode: Option<&str>,
-    json: bool,
-    out: &mut impl Write,
-) -> Result<ExitCode> {
-    use headwork::ops::night;
-    let status = match mode.and_then(headwork_core::night::NightSwitch::parse) {
-        Some(mode) => night::set(
-            store,
-            ctx.config,
-            Identity::resolve(ctx.home, store)?.actor(),
-            mode,
-        )?,
-        None => night::status(store, ctx.config)?,
-    };
-    if json {
-        json_out(out, &status)?;
-    } else {
-        out.write_all(status.text().as_bytes())?;
     }
     Ok(ExitCode::SUCCESS)
 }
@@ -2946,7 +2910,7 @@ fn backlog_list_command(
             filter.owner,
             filter.status.as_deref(),
             filter.epic,
-            filter.night,
+            filter.go,
         )?
     };
     if filter.json {
@@ -3051,7 +3015,7 @@ fn backlog_change_command(
             not_before,
             due,
             append,
-            night,
+            go,
             groomed,
             parent,
             no_parent,
@@ -3088,7 +3052,7 @@ fn backlog_change_command(
                 append,
                 added: None,
                 plan,
-                night_ok: night.map(|word| word == "on"),
+                go: go.map(|word| word == "on"),
                 groomed: groomed.map(|word| word == "on"),
                 parent: if no_parent {
                     Some(None)

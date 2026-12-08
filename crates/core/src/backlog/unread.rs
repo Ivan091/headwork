@@ -106,7 +106,7 @@ mod tests {
             parent: None,
             deps: Vec::new(),
             title: String::new(),
-            night_ok: false,
+            go_at: None,
             groomed: false,
             results_read_at: mark.map(str::to_owned),
             draft: BacklogDraft {

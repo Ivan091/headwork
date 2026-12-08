@@ -1,4 +1,4 @@
-//! Runs the Machine panel's script in node against a small fake page: Park and Resume, Night, the tick's asks with a confirm
+//! Runs the Machine panel's script in node against a small fake page: Park and Resume, the tick's asks with a confirm
 //! on a Delete option, and the dry-run-then-apply flow of Clean and Reap.
 
 #![expect(clippy::unwrap_used, clippy::expect_used, reason = "tests")]

@@ -1,5 +1,5 @@
-//! The night list in the store: the flag on an item and the moves that clear it, the candidates and the running count the
-//! night runner reads, its claim, and the switch that holds night on or off until a local hour.
+//! The stored go in the store: the go on an item and the moves that clear it, the candidates and the running count the
+//! item runner reads, and its claim.
 
 #![expect(
     clippy::unwrap_used,
@@ -11,10 +11,9 @@ use headwork_core::Actor;
 use headwork_core::backlog::{
     BacklogActor, BacklogDraft, BacklogStatus, BlockReason, MoveVia, Target, parse,
 };
-use headwork_core::night::NightSwitch;
 use headwork_store::{
-    BacklogEdit, BacklogFilter, BacklogMove, EventFilter, ItemShape, NIGHT_CLAIM_REASON,
-    NightClaim, Store,
+    BacklogEdit, BacklogFilter, BacklogMove, EventFilter, ITEM_CLAIM_REASON, ItemClaim, ItemShape,
+    Store,
 };
 
 fn draft(text: &str) -> BacklogDraft {
@@ -43,7 +42,7 @@ fn flag(store: &mut Store, id: i64, on: bool) {
         .edit_backlog_item(
             id,
             &BacklogEdit {
-                night_ok: Some(on),
+                go: Some(on),
                 ..BacklogEdit::default()
             },
             Actor::User,
@@ -65,11 +64,14 @@ fn move_to(store: &mut Store, id: i64, target: Target) {
 fn the_flag_is_off_by_default_and_an_edit_sets_it_clears_it_and_leaves_it_alone() {
     let mut store = Store::open_in_memory().unwrap();
     let id = add(&mut store, "Flag me");
-    assert!(!store.backlog_item(id).unwrap().night_ok, "off by default");
+    assert!(
+        store.backlog_item(id).unwrap().go_at.is_none(),
+        "off by default"
+    );
     flag(&mut store, id, true);
     let item = store.backlog_item(id).unwrap();
-    assert!(item.night_ok, "set");
-    assert!(item.line().contains("night"), "{}", item.line());
+    assert!(item.go_at.is_some(), "set");
+    assert!(item.line().contains("go"), "{}", item.line());
     store
         .edit_backlog_item(
             id,
@@ -81,13 +83,13 @@ fn the_flag_is_off_by_default_and_an_edit_sets_it_clears_it_and_leaves_it_alone(
         )
         .unwrap();
     assert!(
-        store.backlog_item(id).unwrap().night_ok,
+        store.backlog_item(id).unwrap().go_at.is_some(),
         "an edit without it keeps it"
     );
     flag(&mut store, id, false);
-    assert!(!store.backlog_item(id).unwrap().night_ok, "cleared");
+    assert!(store.backlog_item(id).unwrap().go_at.is_none(), "cleared");
     let json = serde_json::to_value(store.backlog_item(id).unwrap()).unwrap();
-    assert_eq!(json["night_ok"], serde_json::json!(false), "{json}");
+    assert_eq!(json["go_at"], serde_json::Value::Null, "{json}");
 }
 
 #[test]
@@ -98,7 +100,7 @@ fn the_filter_lists_only_flagged_items() {
     flag(&mut store, flagged, true);
     let only = store
         .backlog_items(&BacklogFilter {
-            night: true,
+            go: true,
             ..BacklogFilter::default()
         })
         .unwrap();
@@ -146,7 +148,7 @@ fn candidates_are_flagged_top_level_agent_items_ready_in_backlog_or_review_in_id
     );
     move_to(&mut store, running, Target::InProgress);
     let ids: Vec<i64> = store
-        .night_candidates()
+        .go_candidates()
         .unwrap()
         .iter()
         .map(|item| item.id)
@@ -157,66 +159,12 @@ fn candidates_are_flagged_top_level_agent_items_ready_in_backlog_or_review_in_id
         "plain {plain}, user {user}, later {later}"
     );
     assert_eq!(
-        store.night_running().unwrap(),
+        store.go_running().unwrap(),
         1,
         "only the flagged item in progress"
     );
     move_to(&mut store, ready, Target::InProgress);
-    assert_eq!(store.night_running().unwrap(), 2);
-}
-
-#[test]
-fn the_switch_holds_until_the_next_hour_and_lapses() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("state.db");
-    let store = Store::open(&path).unwrap();
-    assert_eq!(store.night_switch().unwrap(), None, "never set");
-    let hour = store.local_hour().unwrap();
-    assert!(hour < 24);
-    let on = store.set_night_switch(NightSwitch::On, 7).unwrap();
-    assert_eq!(store.night_switch().unwrap(), Some(on));
-    let off = store.set_night_switch(NightSwitch::Off, 7).unwrap();
-    assert_eq!(off.mode, NightSwitch::Off);
-    assert_eq!(
-        store.night_switch().unwrap().unwrap().mode,
-        NightSwitch::Off
-    );
-    assert!(off.until.ends_with('Z'), "{}", off.until);
-    let conn = rusqlite::Connection::open(&path).unwrap();
-    for until_hour in [0, 7, hour, (hour + 1) % 24, (hour + 23) % 24] {
-        let held = store.set_night_switch(NightSwitch::On, until_hour).unwrap();
-        let (ahead, within_a_day, local): (bool, bool, i64) = conn
-            .query_row(
-                "SELECT ?1 > strftime('%Y-%m-%dT%H:%M:%fZ', 'now'),
-                        ?1 <= strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '+1 day'),
-                        CAST(strftime('%H', ?1, 'localtime') AS INTEGER)",
-                [&held.until],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-            )
-            .unwrap();
-        assert!(
-            ahead,
-            "until_hour {until_hour}: {} is not ahead",
-            held.until
-        );
-        assert!(
-            within_a_day,
-            "until_hour {until_hour}: {} is more than a day ahead",
-            held.until
-        );
-        assert_eq!(
-            local,
-            i64::from(until_hour),
-            "until_hour {until_hour}: {}",
-            held.until
-        );
-    }
-    conn.execute(
-        "UPDATE night_switch SET until = '2000-01-01T00:00:00.000Z'",
-        [],
-    )
-    .unwrap();
-    assert_eq!(store.night_switch().unwrap(), None, "lapsed");
+    assert_eq!(store.go_running().unwrap(), 2);
 }
 
 fn analyzed(store: &Store, id: i64) {
@@ -246,30 +194,30 @@ fn a_claim_moves_a_ready_item_once_and_never_past_max_running_or_an_unanalyzed_o
     }
     analyzed(&store, first);
     analyzed(&store, second);
-    let claim = store.claim_night_item(first, 1, Actor::Tick).unwrap();
-    let NightClaim::Claimed(item) = claim else {
+    let claim = store.claim_item(first, 1, Actor::Tick).unwrap();
+    let ItemClaim::Claimed(item) = claim else {
         panic!("claimed: {claim:?}");
     };
     assert_eq!(item.draft.status, BacklogStatus::InProgress);
     assert!(item.task.is_none(), "no task yet");
-    assert!(item.night_ok, "a claim keeps the flag");
+    assert!(item.go_at.is_some(), "a claim keeps the flag");
     assert!(matches!(
-        store.claim_night_item(first, 0, Actor::Tick).unwrap(),
-        NightClaim::Skipped(_)
+        store.claim_item(first, 0, Actor::Tick).unwrap(),
+        ItemClaim::Skipped(_)
     ));
     assert!(matches!(
-        store.claim_night_item(second, 1, Actor::Tick).unwrap(),
-        NightClaim::Skipped(_)
+        store.claim_item(second, 1, Actor::Tick).unwrap(),
+        ItemClaim::Skipped(_)
     ));
     assert!(matches!(
-        store.claim_night_item(raw, 0, Actor::Tick).unwrap(),
-        NightClaim::Skipped(_)
+        store.claim_item(raw, 0, Actor::Tick).unwrap(),
+        ItemClaim::Skipped(_)
     ));
     flag(&mut store, second, false);
     assert!(
         matches!(
-            store.claim_night_item(second, 0, Actor::Tick).unwrap(),
-            NightClaim::Skipped(_)
+            store.claim_item(second, 0, Actor::Tick).unwrap(),
+            ItemClaim::Skipped(_)
         ),
         "a flag turned off is read again"
     );
@@ -308,11 +256,11 @@ fn a_claim_only_approves_a_block_its_analysis_made() {
         )
         .unwrap();
     assert!(matches!(
-        store.claim_night_item(decided, 0, Actor::Tick).unwrap(),
-        NightClaim::Skipped(_)
+        store.claim_item(decided, 0, Actor::Tick).unwrap(),
+        ItemClaim::Skipped(_)
     ));
-    let claim = store.claim_night_item(review, 0, Actor::Tick).unwrap();
-    assert!(matches!(claim, NightClaim::Claimed(_)), "{claim:?}");
+    let claim = store.claim_item(review, 0, Actor::Tick).unwrap();
+    assert!(matches!(claim, ItemClaim::Claimed(_)), "{claim:?}");
     assert_eq!(
         store.backlog_item(review).unwrap().draft.status,
         BacklogStatus::InProgress
@@ -332,25 +280,31 @@ fn a_finish_a_cancel_a_reopen_a_later_and_an_analyze_clear_the_flag_and_a_block_
     }
     move_to(&mut store, finished, Target::InProgress);
     assert!(
-        store.backlog_item(finished).unwrap().night_ok,
+        store.backlog_item(finished).unwrap().go_at.is_some(),
         "a start keeps it"
     );
     store
         .move_backlog_item(finished, &mover(Target::Done))
         .unwrap();
-    assert!(!store.backlog_item(finished).unwrap().night_ok, "done");
+    assert!(
+        store.backlog_item(finished).unwrap().go_at.is_none(),
+        "done"
+    );
     store
         .move_backlog_item(cancelled, &mover(Target::Cancelled))
         .unwrap();
     assert!(
-        !store.backlog_item(cancelled).unwrap().night_ok,
+        store.backlog_item(cancelled).unwrap().go_at.is_none(),
         "cancelled"
     );
     flag(&mut store, cancelled, true);
     store
         .move_backlog_item(cancelled, &mover(Target::Backlog))
         .unwrap();
-    assert!(!store.backlog_item(cancelled).unwrap().night_ok, "reopened");
+    assert!(
+        store.backlog_item(cancelled).unwrap().go_at.is_none(),
+        "reopened"
+    );
     move_to(&mut store, blocked, Target::InProgress);
     store
         .move_backlog_item(
@@ -362,7 +316,7 @@ fn a_finish_a_cancel_a_reopen_a_later_and_an_analyze_clear_the_flag_and_a_block_
         )
         .unwrap();
     assert!(
-        store.backlog_item(blocked).unwrap().night_ok,
+        store.backlog_item(blocked).unwrap().go_at.is_some(),
         "a block keeps it"
     );
     store
@@ -372,7 +326,7 @@ fn a_finish_a_cancel_a_reopen_a_later_and_an_analyze_clear_the_flag_and_a_block_
         )
         .unwrap();
     assert!(
-        !store.backlog_item(reanalyzed).unwrap().night_ok,
+        store.backlog_item(reanalyzed).unwrap().go_at.is_none(),
         "an analyze clears it"
     );
     store
@@ -385,7 +339,7 @@ fn a_finish_a_cancel_a_reopen_a_later_and_an_analyze_clear_the_flag_and_a_block_
         )
         .unwrap();
     assert!(
-        store.backlog_item(parked).unwrap().night_ok,
+        store.backlog_item(parked).unwrap().go_at.is_some(),
         "a block for a decision keeps it"
     );
     store
@@ -401,7 +355,7 @@ fn a_finish_a_cancel_a_reopen_a_later_and_an_analyze_clear_the_flag_and_a_block_
         .move_backlog_item(parked, &mover(Target::Backlog))
         .unwrap();
     assert!(
-        !store.backlog_item(parked).unwrap().night_ok,
+        store.backlog_item(parked).unwrap().go_at.is_none(),
         "a later clears it"
     );
 }
@@ -418,12 +372,12 @@ fn a_stale_claim_is_one_headwork_made_with_no_task_past_the_grace() {
         analyzed(&store, id);
     }
     assert!(matches!(
-        store.claim_night_item(claimed, 0, Actor::Tick).unwrap(),
-        NightClaim::Claimed(_)
+        store.claim_item(claimed, 0, Actor::Tick).unwrap(),
+        ItemClaim::Claimed(_)
     ));
     move_to(&mut store, by_hand, Target::InProgress);
     assert!(
-        store.stale_night_claims(600).unwrap().is_empty(),
+        store.stale_item_claims(600).unwrap().is_empty(),
         "inside the grace"
     );
     let conn = rusqlite::Connection::open(&path).unwrap();
@@ -433,9 +387,9 @@ fn a_stale_claim_is_one_headwork_made_with_no_task_past_the_grace() {
     )
     .unwrap();
     assert_eq!(
-        store.stale_night_claims(600).unwrap(),
+        store.stale_item_claims(600).unwrap(),
         [claimed],
-        "only the night claim past the grace"
+        "only the item claim past the grace"
     );
 }
 
@@ -462,8 +416,8 @@ fn a_stale_claim_is_found_by_its_move_whatever_its_flag_and_another_headwork_mov
     }
     assert!(
         matches!(
-            store.claim_night_item(cleared, 0, Actor::Tick).unwrap(),
-            NightClaim::Claimed(_)
+            store.claim_item(cleared, 0, Actor::Tick).unwrap(),
+            ItemClaim::Claimed(_)
         ),
         "claimed"
     );
@@ -492,10 +446,10 @@ fn a_stale_claim_is_found_by_its_move_whatever_its_flag_and_another_headwork_mov
                 && event.data["to"] == "in_progress"
         })
         .unwrap();
-    assert_eq!(claim.data["reason"], NIGHT_CLAIM_REASON, "{:?}", claim.data);
+    assert_eq!(claim.data["reason"], ITEM_CLAIM_REASON, "{:?}", claim.data);
     backdate(&path);
     assert_eq!(
-        store.stale_night_claims(600).unwrap(),
+        store.stale_item_claims(600).unwrap(),
         [cleared],
         "the claim counts with its flag cleared, a plain headwork move does not"
     );
@@ -529,25 +483,74 @@ fn a_move_that_clears_a_set_flag_says_so_in_its_event() {
             .cloned()
             .unwrap()
     };
-    assert_eq!(of(flagged)["night_cleared"], true, "{moves:?}");
-    assert!(of(plain).get("night_cleared").is_none(), "{moves:?}");
+    assert_eq!(of(flagged)["go_cleared"], true, "{moves:?}");
+    assert!(of(plain).get("go_cleared").is_none(), "{moves:?}");
 }
 
 #[test]
-fn a_night_error_stands_until_a_night_ok_and_the_same_error_is_not_logged_twice() {
+fn an_item_runner_error_stands_until_an_item_runner_ok_and_the_same_error_is_not_logged_twice() {
     let store = Store::open_in_memory().unwrap();
     let log = |kind: &str, data: serde_json::Value| {
         store
             .append_event(Actor::Tick, None, None, kind, &data)
             .unwrap();
     };
-    assert_eq!(store.night_failing().unwrap(), None);
-    assert!(!store.night_error_logged("disk full").unwrap());
-    log("night-error", serde_json::json!({ "error": "disk full" }));
-    assert!(store.night_error_logged("disk full").unwrap());
-    assert!(!store.night_error_logged("locked").unwrap());
-    assert_eq!(store.night_failing().unwrap().as_deref(), Some("disk full"));
-    log("night-ok", serde_json::json!({}));
-    assert_eq!(store.night_failing().unwrap(), None);
-    assert!(!store.night_error_logged("disk full").unwrap());
+    assert_eq!(store.item_runner_failing().unwrap(), None);
+    assert!(!store.item_runner_error_logged("disk full").unwrap());
+    log(
+        "item-runner-error",
+        serde_json::json!({ "error": "disk full" }),
+    );
+    assert!(store.item_runner_error_logged("disk full").unwrap());
+    assert!(!store.item_runner_error_logged("locked").unwrap());
+    assert_eq!(
+        store.item_runner_failing().unwrap().as_deref(),
+        Some("disk full")
+    );
+    log("item-runner-ok", serde_json::json!({}));
+    assert_eq!(store.item_runner_failing().unwrap(), None);
+    assert!(!store.item_runner_error_logged("disk full").unwrap());
+}
+
+#[test]
+fn the_migration_turns_a_night_approval_into_a_go() {
+    let mut conn = rusqlite::Connection::open_in_memory().unwrap();
+    conn.pragma_update(None, "foreign_keys", true).unwrap();
+    let before = headwork_store::MIGRATIONS
+        .iter()
+        .position(|sql| sql.contains("ADD COLUMN go_at"))
+        .unwrap();
+    for (number, sql) in headwork_store::MIGRATIONS.iter().take(before).enumerate() {
+        conn.execute_batch(sql).unwrap();
+        conn.pragma_update(None, "user_version", i64::try_from(number + 1).unwrap())
+            .unwrap();
+    }
+    conn.execute_batch(
+        "INSERT INTO projects (name, main_path, config_hash) VALUES ('demo', 'S:/demo', 'h');",
+    )
+    .unwrap();
+    for (position, night_ok) in [1, 0].into_iter().enumerate() {
+        conn.execute(
+            "INSERT INTO backlog_items (project, text, status, owner, position, created_at, updated_at, night_ok)
+             VALUES ('demo', 'x', 'backlog', 'agent', ?1, 'now', 'now', ?2)",
+            rusqlite::params![i64::try_from(position).unwrap() + 1, night_ok],
+        )
+        .unwrap();
+    }
+    headwork_store::migrate(&mut conn).unwrap();
+    let go: Vec<Option<String>> = conn
+        .prepare("SELECT go_at FROM backlog_items ORDER BY position")
+        .unwrap()
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    assert!(
+        go[0].as_deref().is_some_and(|at| at.ends_with('Z')),
+        "the approved row got a go: {go:?}"
+    );
+    assert_eq!(go[1], None, "the plain row has none");
+    let switch: Result<i64, _> =
+        conn.query_row("SELECT count(*) FROM night_switch", [], |row| row.get(0));
+    assert!(switch.is_err(), "the night switch table is gone");
 }

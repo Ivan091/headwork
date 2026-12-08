@@ -515,7 +515,7 @@ fn a_refused_dashboard_edit_leaves_the_allowed_commands_unchanged() {
     let env = env_of!(w, Actor::User);
     backlog::set_allow_ask(&mut w.store, &env, id, &allow(&[COMMAND])).unwrap();
     let body =
-        serde_json::json!({ "allow_ask": ["scripts/publish.sh --all"], "night": true }).to_string();
+        serde_json::json!({ "allow_ask": ["scripts/publish.sh --all"], "go": true }).to_string();
     let action = WriteAction::parse(
         WritePath::of(&format!("/api/items/{id}/edit")).unwrap(),
         body.as_bytes(),
@@ -671,7 +671,7 @@ fn a_refused_cli_edit_leaves_the_allowed_commands_unchanged() {
             "1",
             "--allow-ask",
             "scripts/publish.sh --all",
-            "--night",
+            "--go",
             "on",
         ],
     );

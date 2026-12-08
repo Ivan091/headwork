@@ -95,10 +95,6 @@
     }
   }
 
-  function setNight(mode) {
-    return act("night", "/api/night", { mode: mode }, "night " + mode);
-  }
-
   function startedText(noun, reply) {
     const body = reply.body || {};
     const pid = body.pid === undefined ? "" : " (pid " + body.pid + ")";
@@ -316,28 +312,6 @@
     return row;
   }
 
-  function nightText(night) {
-    if (!night) {
-      return "unknown";
-    }
-    const held = night.by === "switch" ? "held " + (night.active ? "on" : "off") + " by the switch" : "by the window " + night.from_hour + "-" + night.until_hour + " h";
-    return (night.active ? "on" : "off") + " (" + held + ", local hour " + night.local_hour + ")";
-  }
-
-  function nightSection(can) {
-    const box = make("section", "mc-box");
-    box.append(make("h3", "", "Night"));
-    box.append(make("div", "", data.night ? nightText(data.night) : "unknown: " + (data.night_error || "no config")));
-    if (can) {
-      box.append(line(
-        button("night", "Night on", "hold night on until the end of the window", () => setNight("on")),
-        button("night", "Night off", "hold night off until the end of the window", () => setNight("off")),
-        noticeOf("night"),
-      ));
-    }
-    return box;
-  }
-
   function when(text) {
     return text ? text.replace("T", " ").replace(/\.\d+Z$|Z$/, " UTC") : "";
   }
@@ -430,7 +404,7 @@
     if (reload) {
       root.append(reload);
     }
-    root.append(nightSection(can), parkSection(can), asksSection(can), sweepSection(can));
+    root.append(parkSection(can), asksSection(can), sweepSection(can));
   }
 
   async function load() {

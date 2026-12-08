@@ -30,7 +30,6 @@ use headwork_core::guard::{
 };
 use headwork_core::lifecycle::{SessionFacts, Trigger};
 use headwork_core::names::kept_text;
-use headwork_core::night::batches_ask;
 use headwork_core::review::{ParsedCommand, parse_command};
 use headwork_core::wait::{CheckFact, WaitTarget, WaitedOn, first_unwatched};
 use headwork_core::{
@@ -1352,7 +1351,6 @@ fn ask_decision(store: &Store, call: &Call<'_>, tool_input: &Value) -> Result<De
     };
     let push = match config.effective_push(call.task.map(Task::project)) {
         PushMode::None => Precondition::NotRequired,
-        PushMode::Claude if batches(store, call, &parsed)? => Precondition::NotRequired,
         PushMode::Claude
             if store.user_prompted_within(&call.session.id, config.hooks.push_window_secs)? =>
         {
@@ -1402,30 +1400,11 @@ fn ask_decision(store: &Store, call: &Call<'_>, tool_input: &Value) -> Result<De
     ))
 }
 
-/// Whether the ask is batched for the morning: its first question, the one that gives the stored kind, is a `Review` one
-/// and night is on ([`headwork_core::night::batches_ask`]); the night window and switch are the ones `headwork night`
-/// reads, and are read only for such an ask.
-fn batches(
-    store: &Store,
-    call: &Call<'_>,
-    parsed: &[(String, String, Vec<String>)],
-) -> Result<bool> {
-    let Some((_, header, _)) = parsed.first() else {
-        return Ok(false);
-    };
-    if !is_review_header(header) {
-        return Ok(false);
-    }
-    let night_on = super::night::status(store, call.env.config)?.active;
-    Ok(batches_ask(header, night_on))
-}
-
 fn open_ask(store: &mut Store, call: &Call<'_>, tool_input: &Value) -> Result<()> {
     let parsed = questions(tool_input);
     let Some((question, header, options)) = parsed.first() else {
         return Ok(());
     };
-    let batched = batches(store, call, &parsed)?;
     let kind = if is_review_header(header) {
         AskKind::Review
     } else {
@@ -1454,7 +1433,7 @@ fn open_ask(store: &mut Store, call: &Call<'_>, tool_input: &Value) -> Result<()
             task_id: call.session.task_id,
             session_id: Some(call.session.id.clone()),
             kind,
-            batched,
+            batched: false,
             question: question.clone(),
             options: options.clone(),
             header: Some(header.clone()),

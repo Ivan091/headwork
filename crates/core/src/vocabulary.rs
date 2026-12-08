@@ -813,8 +813,8 @@ text_enum!(
         /// A launch that failed on a host timeout was put back in the queue once, or left failed because a pane for the task
         /// already exists.
         LaunchRetry => "launch-retry",
-        /// An interrupted task was resumed during the night by the tick, once per night.
-        NightResume => "night-resume",
+        /// An interrupted task whose session was lost was resumed by the tick, at any hour, at most once per 12 h.
+        AutoResume => "auto-resume",
         /// A stalled session climbed one rung of the failure ladder: a nudge, a restart from its recap or an Opus retry.
         LadderStep => "ladder-step",
         /// A stalled task used up the failure ladder and was blocked `failed`; the user is told once.
@@ -892,8 +892,9 @@ text_enum!(
         /// `epic-runner-error:pass`. It stands until a pass of that epic, or a whole pass, goes through, so it covers
         /// errors that repeat; a one-shot spawn failure shows as the child's `task_lost` block.
         EpicRunnerError => "epic-runner-error",
-        /// The night runner's newest pass failed (a `night-error` event not followed by `night-ok`), key `night-error`.
-        NightError => "night-error",
+        /// The item runner's newest pass failed (an `item-runner-error` event not followed by `item-runner-ok`), key
+        /// `item-runner-error`.
+        ItemRunnerError => "item-runner-error",
         /// A part of an integration epic adds a store migration while another child holds the epic's one, key
         /// `epic-migration-second:<task>`.
         EpicMigrationSecond => "epic-migration-second",
@@ -931,7 +932,7 @@ impl FindingId {
                 | Self::GateStarved
                 | Self::EpicChurn
                 | Self::EpicRunnerError
-                | Self::NightError
+                | Self::ItemRunnerError
         )
     }
 }
