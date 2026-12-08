@@ -64,6 +64,13 @@ const AUTO_RESUME_SETTLE_S: u64 = 600;
 /// Seconds after one automatic resume of a task during which the tick resumes it no more.
 const AUTO_RESUME_CAP_S: u64 = 12 * 3600;
 
+/// The event of a notice for the user held while the host did not answer and the orchestrator is off, with its `rule`
+/// and `text`.
+pub const EVENT_NOTICE_HELD: &str = "notice-held";
+
+/// The event of a held notice sent once the host answered, with the held event's `id`: the cursor of the held notices.
+pub const EVENT_NOTICE_SENT: &str = "notice-sent";
+
 /// The event of an automatic resume of an interrupted task, with its `outcome`.
 const EVENT_AUTO_RESUME: &str = "auto-resume";
 
@@ -269,6 +276,7 @@ pub fn tick(store: &mut Store, tick_env: &TickEnv<'_>) -> Result<TickReport> {
     run.stage("refine", Run::refine)?;
     run.stage("digest", Run::digest)?;
     run.stage("push_outbox", Run::push_outbox)?;
+    run.stage("held_notices", Run::held_notices)?;
     run.stage("dash", Run::dash)?;
     run.stage("usage", Run::usage)?;
     run.sweep(FindingId::TickError)?;
@@ -359,13 +367,56 @@ impl<'b> Run<'_, 'b> {
     }
 
     /// Leaves `text` as a notice the orchestrator's next prompt carries; with `[orchestrator] enabled` false it goes to the
-    /// notifier instead, as a finding of `rule` (`[notify] push` decides whether it pushes).
+    /// notifier instead, as a finding of `rule` (`[notify] push` decides whether it pushes). While the host does not answer,
+    /// a notice that would push is held as an [`EVENT_NOTICE_HELD`] event and sent by [`Self::held_notices`] once it does.
     fn tell_orchestrator(&mut self, rule: FindingId, text: String) -> Result<bool> {
-        if !self.env().config.orchestrator.enabled {
-            self.notify_finding(rule, &text);
-            return Ok(true);
+        if self.env().config.orchestrator.enabled {
+            return self.leave_notice(text);
         }
-        self.leave_notice(text)
+        if self.report.host_up {
+            self.notify_finding(rule, &text);
+        } else if self.env().config.notify.pushes(rule) {
+            let actor = self.actor();
+            self.store.append_event(
+                actor,
+                None,
+                None,
+                EVENT_NOTICE_HELD,
+                &serde_json::json!({ "rule": rule, "text": text }),
+            )?;
+        }
+        Ok(true)
+    }
+
+    /// Sends the notices held while the host did not answer, oldest first, once it does and the orchestrator is off. The
+    /// cursor is the id of the last held event sent, kept as [`EVENT_NOTICE_SENT`]; it moves after each notification, so a
+    /// notice is sent once.
+    fn held_notices(&mut self) -> Result<()> {
+        if self.env().config.orchestrator.enabled || !self.report.host_up {
+            return Ok(());
+        }
+        let after = self
+            .store
+            .last_event_id_field(EVENT_NOTICE_SENT)?
+            .and_then(|id| id.parse::<i64>().ok())
+            .unwrap_or(0);
+        let held = self
+            .store
+            .events_of_kind_after(EVENT_NOTICE_HELD, after, 100)?;
+        let actor = self.actor();
+        for event in held {
+            if let Some(text) = event.data.get("text").and_then(serde_json::Value::as_str) {
+                self.notify(text);
+            }
+            self.store.append_event(
+                actor,
+                None,
+                None,
+                EVENT_NOTICE_SENT,
+                &serde_json::json!({ "id": event.id.to_string() }),
+            )?;
+        }
+        Ok(())
     }
 
     /// Leaves `text` as a notice the orchestrator's next prompt carries.
@@ -1840,7 +1891,9 @@ impl<'b> Run<'_, 'b> {
                     detail["respawn_error"] = serde_json::json!(error);
                     self.applied(FindingId::ReviewFailed, Some(action.lead.id), detail)?;
                     self.tell_lead(&action.lead, &text);
-                    self.tell_orchestrator(FindingId::ReviewFailed, text)?;
+                    if self.env().config.orchestrator.enabled {
+                        self.leave_notice(text)?;
+                    }
                 }
                 super::review_watch::Outcome::Stalled => {
                     let rule = if action.review.respawns == 0 {

@@ -29,6 +29,7 @@ struct State {
     states_fail_once_typed: bool,
     typed: bool,
     notify_error: Option<&'static str>,
+    ping_error: Option<&'static str>,
 }
 
 impl State {
@@ -188,6 +189,11 @@ impl FakeHost {
         self.state.borrow_mut().unreadable.push(surface.clone());
     }
 
+    /// Makes `ping` fail (`true`) or answer (`false`) from now on, as a host that is not running and then starts again.
+    pub fn set_down(&self, down: bool) {
+        self.state.borrow_mut().ping_error = down.then_some("the host is not running");
+    }
+
     /// Makes `notify` fail from now on, as a host whose notification channel is down does.
     pub fn fail_notify(&self) {
         self.state.borrow_mut().notify_error = Some("the host does not take notifications");
@@ -263,6 +269,12 @@ impl FakeHost {
 impl TerminalHost for FakeHost {
     fn ping(&self) -> Result<(), HostError> {
         self.record("ping".to_owned());
+        if let Some(message) = self.state.borrow().ping_error {
+            return Err(HostError::Failed {
+                command: "ping".to_owned(),
+                message: message.to_owned(),
+            });
+        }
         Ok(())
     }
 

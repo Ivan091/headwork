@@ -1189,3 +1189,77 @@ impl Store {
             }))
     }
 }
+
+/// One event of a kind with its id and data, oldest first: [`Store::events_of_kind_after`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KindEvent {
+    /// The event's id.
+    pub id: i64,
+    /// Its JSON data.
+    pub data: serde_json::Value,
+}
+
+impl Store {
+    /// The events of `kind` whose id is above `after`, oldest first, at most `limit`.
+    ///
+    /// # Errors
+    ///
+    /// Returns a read error.
+    pub fn events_of_kind_after(
+        &self,
+        kind: &str,
+        after: i64,
+        limit: u32,
+    ) -> Result<Vec<KindEvent>, StoreError> {
+        let mut statement = self.conn.prepare(
+            "SELECT id, data FROM events WHERE type = ?1 AND id > ?2 ORDER BY id LIMIT ?3",
+        )?;
+        let rows = statement.query_map(params![kind, after, limit], |row| {
+            let data: String = row.get(1)?;
+            Ok(KindEvent {
+                id: row.get(0)?,
+                data: serde_json::from_str(&data).unwrap_or(serde_json::Value::Null),
+            })
+        })?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+}
+
+#[cfg(test)]
+#[expect(
+    clippy::unwrap_used,
+    reason = "tests fail loudly on an unexpected error"
+)]
+mod kind_event_tests {
+    use super::*;
+
+    #[test]
+    fn events_of_a_kind_come_after_the_cursor_oldest_first() {
+        let store = Store::open_in_memory().unwrap();
+        for text in ["a", "b"] {
+            store
+                .append_event(
+                    Actor::Tick,
+                    None,
+                    None,
+                    "notice-held",
+                    &serde_json::json!({ "text": text }),
+                )
+                .unwrap();
+            store
+                .append_event(Actor::Tick, None, None, "other", &serde_json::json!({}))
+                .unwrap();
+        }
+        let all = store.events_of_kind_after("notice-held", 0, 10).unwrap();
+        let texts: Vec<&str> = all
+            .iter()
+            .map(|event| event.data["text"].as_str().unwrap())
+            .collect();
+        assert_eq!(texts, ["a", "b"], "only the kind, oldest first");
+        let rest = store
+            .events_of_kind_after("notice-held", all[0].id, 10)
+            .unwrap();
+        assert_eq!(rest.len(), 1, "after the cursor");
+        assert_eq!(rest[0].data["text"], "b");
+    }
+}

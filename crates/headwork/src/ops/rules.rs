@@ -42,8 +42,9 @@ pub const NO_ORCHESTRATOR_RULES: &str = "## No orchestrator
 headwork runs with no orchestrator session (`[orchestrator] enabled = false`). Where these rules say to send `headwork`
 a message or a report, no session takes it: your report on the ticket (`item_output_add`, kind `report`) and the
 `report` tool reach the user through the dashboard and the notifier, and a `SendMessage` to `headwork` is refused.
-Work for another project, or a piece that needs a session of its own, is proposed with `backlog_add` for the user to
-start in the dashboard. When stuck, `report` status `blocked` with the reason.";
+A lead proposes work for another project, or a piece that needs a session of its own, with `backlog_add` for the user
+to start in the dashboard; any other worker names such work in its report on the ticket. When stuck, `report` status
+`blocked` with the reason.";
 
 /// The heading of `explorer.md`'s section for a part of an exploration; the other sections are left out for a part.
 pub const EXPLORER_PART_HEADING: &str = "## You are a part of an exploration";

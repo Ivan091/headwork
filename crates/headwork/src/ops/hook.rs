@@ -1298,7 +1298,8 @@ pub const EVENT_UNSENT: &str = "message-unsent";
 /// Why such a message is stopped: what the session does instead.
 pub const UNSENT_REASON: &str = "headwork: the orchestrator is off, so no session takes this message; it is kept in the \
      event log and was not sent. Your report on the ticket (`item_output_add`, kind `report`) and the `report` tool reach \
-     the user through the dashboard and the notifier; propose other work with `backlog_add`.";
+     the user through the dashboard and the notifier. A lead proposes other work with `backlog_add`; any other \
+     worker names it in its report.";
 
 /// Stops a session message to `orchestrator`, `root` or `headwork` while the orchestrator is off: no session would take
 /// it. The message is logged as [`EVENT_UNSENT`] and the call is refused with [`UNSENT_REASON`].

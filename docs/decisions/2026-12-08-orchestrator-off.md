@@ -12,7 +12,10 @@ after a period with it off.
 - `headwork orchestrator` refuses (`ops::launch::ORCHESTRATOR_OFF`) and points at the dashboard.
 - The tick's orchestrator sinks use only the notifier. `tell_orchestrator` takes the finding it reports (spawn timeout,
   launch retry, night resume, lost pane, merged grace, review failed) and sends the text through `notify_finding`, so
-  `[notify] push` decides whether it pushes; no notice is left in `update.json`. `wake_orchestrator` keeps its
+  `[notify] push` decides whether it pushes; no notice is left in `update.json`. While the host does not answer, a
+  notice that would push is held as a `notice-held` event and sent once it answers (stage `held_notices`, cursor
+  `notice-sent`), so a lost session while wmux is down still reaches the user. A failed review respawn is told by its
+  standing `review-failed` finding alone, so it pushes once. `wake_orchestrator` keeps its
   `notify_finding(stuck)` and types nothing into a pane. `push_outbox`'s host notification is the whole delivery. A
   tick-raised ask's reminder names `headwork` as the asker.
 - The tick starts the dashboard (stage `dash`, `ops::dash::DashStarter`) when `[dash] enabled` holds and nothing serves
@@ -21,11 +24,13 @@ after a period with it off.
   `tick-error` finding.
 - Park and resume leave the orchestrator out: `park::begin_orchestrator` and `resume::orchestrator_to_resume` answer
   none. An orchestrator session still running is neither asked, recorded nor closed.
-- The graph draws no orchestrator node (`Graph::without_orchestrator`, from `GraphQuery::no_orchestrator`, set by the
-  CLI and the dashboard from the config). Edges to it go with it.
+- The graph draws no orchestrator node (`Graph::without_orchestrator`). `ops::graph::graph` takes the view
+  (`Orchestrator::of(config)`) as an argument of its own, apart from the query a URL names, so no caller can draw it by
+  forgetting a field. Edges to it go with it.
 - `{orchestrator}` and a top-level task's `{parent}` in the rules are `headwork` (`NO_ORCHESTRATOR_ADDRESS`), and every
   worker's rules gain the section "No orchestrator" (`rules::NO_ORCHESTRATOR_RULES`): the report on the ticket and the
-  `report` tool are what reach the user. The address is part of the rules hash, so a switch reaches running sessions
+  `report` tool are what reach the user; a lead proposes other work with `backlog_add`, any other worker (which has no
+  `backlog_add`) names it in its report. The address is part of the rules hash, so a switch reaches running sessions
   as a rules refresh. A `SendMessage` to `orchestrator`, `root` or `headwork` is refused by the `PreToolUse` hook with
   `hook::UNSENT_REASON` and logged as `message-unsent`, the message kept in the event; it is not a guard rule, since no
   session exists to take it.

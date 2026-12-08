@@ -7,7 +7,7 @@
 
 use std::path::Path;
 
-use headwork::ops::graph::{GraphQuery, Which, graph};
+use headwork::ops::graph::{GraphQuery, Orchestrator, Which, graph};
 use headwork::ops::usage::ingest_file;
 use headwork_core::config::ParkPolicy;
 use headwork_core::graph::EdgeKind;
@@ -111,7 +111,7 @@ fn a_subagent_transcript_and_its_meta_become_a_node_in_its_callers_box() {
     .unwrap();
     ingest_file(&mut store, &transcript, false).unwrap();
 
-    let graph = graph(&store, &GraphQuery::default()).unwrap();
+    let graph = graph(&store, &GraphQuery::default(), Orchestrator::Drawn).unwrap();
     let agent = graph.node("agent:x1").unwrap();
     assert_eq!(
         agent.details.get("description").map(String::as_str),
@@ -142,13 +142,13 @@ fn a_subagent_transcript_and_its_meta_become_a_node_in_its_callers_box() {
 #[test]
 fn graph_replays_a_past_instant_and_refuses_a_task_not_yet_queued() {
     let (store, task) = store_with_task();
-    let now = graph(&store, &GraphQuery::default()).unwrap();
+    let now = graph(&store, &GraphQuery::default(), Orchestrator::Drawn).unwrap();
     assert!(now.node(&format!("task:{}", task.0)).is_some(), "drawn now");
     let before = GraphQuery {
         at: Some("2000-01-01".to_owned()),
         ..GraphQuery::default()
     };
-    let past = graph(&store, &before).unwrap();
+    let past = graph(&store, &before, Orchestrator::Drawn).unwrap();
     assert!(
         past.node(&format!("task:{}", task.0)).is_none(),
         "not queued in 2000"
@@ -162,20 +162,24 @@ fn graph_replays_a_past_instant_and_refuses_a_task_not_yet_queued() {
         which: Which::Task("me-sim-sand".to_owned()),
         ..before
     };
-    let error = graph(&store, &one).unwrap_err().to_string();
+    let error = graph(&store, &one, Orchestrator::Drawn)
+        .unwrap_err()
+        .to_string();
     assert!(error.contains("was queued by"), "{error}");
     let future = GraphQuery {
         at: Some("2999-01-01".to_owned()),
         ..GraphQuery::default()
     };
-    let error = graph(&store, &future).unwrap_err().to_string();
+    let error = graph(&store, &future, Orchestrator::Drawn)
+        .unwrap_err()
+        .to_string();
     assert!(error.contains("in the future"), "{error}");
     let all = GraphQuery {
         which: Which::All,
         ..GraphQuery::default()
     };
     assert!(
-        graph(&store, &all)
+        graph(&store, &all, Orchestrator::Drawn)
             .unwrap()
             .node(&format!("task:{}", task.0))
             .is_some(),
@@ -194,9 +198,8 @@ fn state_at(store: &Store, at: &str, id: &str) -> Option<String> {
     let query = GraphQuery {
         at: Some(at.to_owned()),
         which: Which::All,
-        no_orchestrator: false,
     };
-    let graph = graph(store, &query).unwrap();
+    let graph = graph(store, &query, Orchestrator::Drawn).unwrap();
     graph.node(id).map(|node| {
         node.state()
             .map_or_else(String::new, |state| state.as_str().to_owned())
@@ -238,6 +241,7 @@ fn a_replay_shows_each_instant_as_the_operations_left_it() {
             which: Which::All,
             ..GraphQuery::default()
         },
+        Orchestrator::Drawn,
     )
     .unwrap()
     .nodes
@@ -358,4 +362,40 @@ fn a_meta_file_missing_at_the_first_read_is_read_once_it_is_there() {
         (Some("late".to_owned()), Some(true)),
         "a finished agent's meta is not read again"
     );
+}
+
+#[test]
+fn with_the_orchestrator_off_the_graph_leaves_out_its_node() {
+    let (mut store, _task) = store_with_task();
+    store
+        .record_session(
+            &NewSession {
+                id: "o-1".to_owned(),
+                task_id: None,
+                role: Role::Orchestrator,
+                rc_name: "orchestrator".to_owned(),
+                host: "wmux".to_owned(),
+                host_workspace: None,
+                host_surface: None,
+            },
+            Actor::User,
+        )
+        .unwrap();
+    let on = graph(&store, &GraphQuery::default(), Orchestrator::Drawn).unwrap();
+    assert!(on.node("orchestrator").is_some(), "drawn while on");
+    let off = graph(&store, &GraphQuery::default(), Orchestrator::Off).unwrap();
+    assert!(off.node("orchestrator").is_none(), "left out while off");
+}
+
+#[test]
+fn the_orchestrator_view_follows_the_config() {
+    let text = "[machine]\nhost = \"wmux\"\n";
+    let on = Config::parse(text, "test").unwrap();
+    assert_eq!(Orchestrator::of(&on), Orchestrator::Drawn, "default on");
+    let off = Config::parse(
+        &format!("{text}\n[orchestrator]\nenabled = false\n"),
+        "test",
+    )
+    .unwrap();
+    assert_eq!(Orchestrator::of(&off), Orchestrator::Off);
 }

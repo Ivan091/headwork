@@ -1786,17 +1786,7 @@ fn run(cli: Cli, out: &mut impl Write) -> Result<ExitCode> {
                 (None, true) => Which::All,
                 (None, false) => Which::Live,
             };
-            graph_command(
-                &mut store,
-                &ctx,
-                &GraphQuery {
-                    at,
-                    which,
-                    no_orchestrator: !ctx.config.orchestrator.enabled,
-                },
-                json,
-                out,
-            )
+            graph_command(&mut store, &ctx, &GraphQuery { at, which }, json, out)
         }
         Command::Log { name, limit, json } => log(&store, &ctx, name, limit, json, out),
         Command::Spawn(args) => spawn_command(&mut store, &ctx, args, out),
@@ -2495,7 +2485,11 @@ fn graph_command(
     if query.at.is_none() {
         ctx.reconcile_lost(store)?;
     }
-    let graph = headwork::ops::graph::graph(store, query)?;
+    let graph = headwork::ops::graph::graph(
+        store,
+        query,
+        headwork::ops::graph::Orchestrator::of(ctx.config),
+    )?;
     if json {
         json_out(out, &graph)?;
     } else {
