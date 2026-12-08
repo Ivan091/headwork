@@ -39,7 +39,7 @@ Grooming's ordering rules (its section 3), now against what actually runs on `bo
 count (uncapped unless a cap key is set; `many-sessions` warns past 20), the `[gates]` line (`cpu` and
 `gpu` slots held and waited for), plus any live task editing the same files. A conflict gets `after` on that task, or
 the step moves a wave. Store migrations and me-sim scenes are not checked by hand: headwork holds the second start (docs/backlog.md,
-section 21). An item-linked spawn takes the item's plan; pass `migration` and `scene` on the MCP `spawn` of a task with no item
+section 22). An item-linked spawn takes the item's plan; pass `migration` and `scene` on the MCP `spawn` of a task with no item
 plan. Use `after` only for real ordering. Order between items is an item dependency (`backlog_depend`), which holds the dependent
 `blocked` `depends` and frees it by itself. An epic is not spawned by hand: the user's start (after the analysis
 review) hands it to the epic runner, which starts its children in dependency order. A stage started by hand

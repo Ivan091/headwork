@@ -172,7 +172,7 @@ rest through Bash):
 | `board`, `inbox` | a lead | itself and its parts |
 | `backlog_list`, `backlog_add` | a lead | `backlog_add` is a proposal: owner agent, blocked `decision` naming the lead, at most 5 per task (`PROPOSE_CAP`); the user unblocks or starts it in the dashboard |
 
-**Slots.** Sessions are not capped (`docs/decisions/2026-11-26-no-part-limit.md`; the cap keys are retired, `docs/decisions/2026-12-03-remove-dead-config-keys.md`), so a part takes a slot like every task and waits only for a main-only kind, a dependency or a start hold (another live task of the project on its scene or with a planned store migration, `docs/backlog.md`, section 21). A part that does not
+**Slots.** Sessions are not capped (`docs/decisions/2026-11-26-no-part-limit.md`; the cap keys are retired, `docs/decisions/2026-12-03-remove-dead-config-keys.md`), so a part takes a slot like every task and waits only for a main-only kind, a dependency or a start hold (another live task of the project on its scene or with a planned store migration, `docs/backlog.md`, section 22). A part that does not
 fit waits in the queue right behind its lead's `queue_rank`, ahead of tasks queued later, so a started task finishes
 before new tasks start. The lead holds its own slot while it waits for its parts.
 

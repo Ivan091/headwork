@@ -14,6 +14,7 @@ use headwork::home::Home;
 use headwork::ops::Env;
 use headwork::ops::backlog::{self, AddRequest};
 use headwork::ops::dash_write::{self, ItemVerb, WriteAction, WritePath};
+use headwork::ops::detached::Detach;
 use headwork_adapters::host::fake::FakeHost;
 use headwork_core::backlog::{BacklogActor, BlockReason, Target};
 use headwork_core::{Actor, Config, Role};
@@ -146,6 +147,16 @@ fn allow(commands: &[&str]) -> Vec<String> {
         .collect()
 }
 
+/// A detach that starts nothing: no edit of an item parks or resumes.
+#[derive(Debug)]
+struct NoDetach;
+
+impl Detach for NoDetach {
+    fn detach(&self, _command: &mut Command, _log: &Path) -> anyhow::Result<u32> {
+        anyhow::bail!("an item edit starts no process")
+    }
+}
+
 #[test]
 fn the_store_takes_allowed_commands_from_the_user_only() {
     let mut w = world();
@@ -256,6 +267,7 @@ fn the_dashboard_edit_sets_and_clears_them_as_the_user() {
         &mut w.store,
         &env,
         &headwork_adapters::git::FakeGit::new(),
+        &NoDetach,
         &action,
     );
     assert_eq!(answer.status, 200, "{}", answer.body);
@@ -269,6 +281,7 @@ fn the_dashboard_edit_sets_and_clears_them_as_the_user() {
         &mut w.store,
         &env,
         &headwork_adapters::git::FakeGit::new(),
+        &NoDetach,
         &kept,
     );
     assert_eq!(answer.status, 200, "{}", answer.body);
@@ -286,6 +299,7 @@ fn the_dashboard_edit_sets_and_clears_them_as_the_user() {
         &mut w.store,
         &env,
         &headwork_adapters::git::FakeGit::new(),
+        &NoDetach,
         &bad,
     );
     assert_ne!(answer.status, 200, "{}", answer.body);
@@ -298,6 +312,7 @@ fn the_dashboard_edit_sets_and_clears_them_as_the_user() {
         &mut w.store,
         &env,
         &headwork_adapters::git::FakeGit::new(),
+        &NoDetach,
         &clear,
     );
     assert_eq!(answer.status, 200, "{}", answer.body);
@@ -382,6 +397,7 @@ fn a_respawn_of_a_lost_task_carries_the_items_allowed_commands() {
         &mut w.store,
         &env,
         &headwork_adapters::git::FakeGit::new(),
+        &NoDetach,
         &action,
     );
     assert_eq!(answer.status, 200, "{}", answer.body);
@@ -509,6 +525,7 @@ fn a_refused_dashboard_edit_leaves_the_allowed_commands_unchanged() {
         &mut w.store,
         &env,
         &headwork_adapters::git::FakeGit::new(),
+        &NoDetach,
         &action,
     );
     assert_ne!(answer.status, 200, "{}", answer.body);
@@ -795,6 +812,7 @@ fn a_later_dashboard_edit_of_the_kind_is_refused_while_commands_are_stored() {
             &mut w.store,
             &env,
             &headwork_adapters::git::FakeGit::new(),
+            &NoDetach,
             &action,
         )
     };

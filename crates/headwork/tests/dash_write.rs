@@ -2795,6 +2795,7 @@ fn spawn_shape(
     std::fs::write(&brief, "# Brief\n").unwrap();
     let env = env!(w);
     let request = headwork::ops::spawn::SpawnRequest {
+        holds: headwork_core::backlog::TaskHolds::default(),
         base: None,
         request: headwork_core::TaskRequest {
             project: headwork_core::ProjectName::new("demo").unwrap(),
