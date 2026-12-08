@@ -8632,3 +8632,84 @@ fn with_the_orchestrator_off_a_notice_made_while_the_host_is_down_is_sent_once_i
     run_tick(&mut w);
     assert_eq!(told(&w, "demo-sand"), 1, "sent once");
 }
+
+#[cfg(windows)]
+fn orphan_tail(pid: u32, image: &str) -> headwork_core::reap::Proc {
+    headwork_core::reap::Proc {
+        pid,
+        parent: Some(4_000_000_999),
+        image: image.to_owned(),
+        started: 1000,
+        cpu_ms: 0,
+        cwd: None,
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn the_reap_stage_keeps_one_standing_finding_across_ticks_until_the_process_is_gone() {
+    let mut w = world();
+    w.slots
+        .set_processes(vec![orphan_tail(4_000_000_101, "tail.exe")]);
+    run_tick(&mut w);
+    run_tick(&mut w);
+    assert_eq!(
+        w.store.open_finding_keys(FindingId::ReapStray).unwrap(),
+        ["reap-stray:4000000101"],
+        "one finding however many ticks"
+    );
+    w.slots
+        .set_processes(vec![orphan_tail(4_000_000_102, "tail.exe")]);
+    run_tick(&mut w);
+    assert_eq!(
+        w.store.open_finding_keys(FindingId::ReapStray).unwrap(),
+        ["reap-stray:4000000102"],
+        "the finding follows the process"
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn the_reap_stage_leaves_an_orphaned_program_that_is_not_an_idle_shell_alone() {
+    let mut w = world();
+    w.slots
+        .set_processes(vec![orphan_tail(4_000_000_103, "notepad.exe")]);
+    let report = run_tick(&mut w);
+    assert!(
+        !rules(&report)
+            .iter()
+            .any(|(rule, _)| *rule == FindingId::ReapStray),
+        "{:?}",
+        report.lines
+    );
+    assert!(
+        w.store
+            .open_finding_keys(FindingId::ReapStray)
+            .unwrap()
+            .is_empty(),
+        "no finding"
+    );
+    assert_eq!(count(&w, "reaped"), 0);
+}
+
+#[cfg(windows)]
+#[test]
+fn under_enforcement_the_reap_stage_logs_nothing_for_a_process_that_is_already_gone() {
+    let mut w = world_with(true);
+    w.slots
+        .set_processes(vec![orphan_tail(4_000_000_104, "tail.exe")]);
+    let report = run_tick(&mut w);
+    assert!(
+        !rules(&report).contains(&(FindingId::ReapStray, Status::Shadow)),
+        "{:?}",
+        report.lines
+    );
+    assert!(
+        w.store
+            .open_finding_keys(FindingId::ReapStray)
+            .unwrap()
+            .is_empty(),
+        "no finding"
+    );
+    assert_eq!(count(&w, "reaped"), 0, "a pid that is gone is no event");
+}
