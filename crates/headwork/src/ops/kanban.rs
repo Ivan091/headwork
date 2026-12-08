@@ -101,7 +101,7 @@ pub fn kanban(
 
 /// The items under analysis (in progress, linked to their analyzer), the blocked ones whose newest block is an analysis, and
 /// the tasks items blocked `task_lost` lost.
-fn marks(store: &Store, open: &[BacklogItem]) -> Result<Marks> {
+pub(crate) fn marks(store: &Store, open: &[BacklogItem]) -> Result<Marks> {
     let mut marks = Marks::default();
     for item in open {
         match item.draft.status.kind() {

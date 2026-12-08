@@ -975,6 +975,35 @@ fn drop_cancelled_deps_frees_an_item_blocked_for_a_cancelled_dependency() {
     last_event(&w, "drop-cancelled-deps", &[id]);
 }
 
+#[test]
+fn start_deps_analyzes_the_idea_on_the_frontier_and_refuses_an_id_off_it() {
+    let mut w = analysis_world();
+    let far = add_item(&mut w, "Far");
+    let near = add_item(&mut w, "Near");
+    let top = add_item(&mut w, "Top");
+    {
+        let env = env!(w);
+        backlog::depend(&mut w.store, &env, near, &[far]).unwrap();
+        backlog::depend(&mut w.store, &env, top, &[near]).unwrap();
+    }
+    let off = write(
+        &mut w,
+        &post(
+            &format!("/api/items/{top}/start-deps"),
+            &format!(r#"{{"ids":[{near}]}}"#),
+        ),
+    );
+    assert_eq!(off.status, 409, "{}", off.body);
+    let started = write(&mut w, &post(&format!("/api/items/{top}/start-deps"), "{}"));
+    assert_eq!(started.status, 200, "{}", started.body);
+    assert_eq!(started.body["results"][0]["item"], far);
+    assert_eq!(started.body["results"][0]["action"], "Analyze");
+    assert_eq!(started.body["results"][0]["started"], true);
+    last_event(&w, "start-deps", &[top]);
+    let again = write(&mut w, &post(&format!("/api/items/{top}/start-deps"), "{}"));
+    assert_eq!(again.status, 409, "{}", again.body);
+}
+
 fn post(path: &str, body: &str) -> WriteAction {
     WriteAction::parse(WritePath::of(path).unwrap(), body.as_bytes()).unwrap()
 }

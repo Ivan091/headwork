@@ -17,8 +17,8 @@ use serde::Serialize;
 use crate::TaskState;
 use crate::TaskStatus;
 use crate::backlog::{
-    BacklogDate, BacklogItem, BacklogStatus, Block, BlockReason, ItemKind, ItemStatus, ReturnTo,
-    UnreadResult,
+    BacklogDate, BacklogItem, BacklogStatus, Block, BlockReason, DepAction, DepFacts, DepParent,
+    DepWork, ItemKind, ItemStatus, ReturnTo, UnreadResult, dep_action,
 };
 use crate::{ChecksState, Mergeable};
 
@@ -161,12 +161,85 @@ pub struct Finished {
 }
 
 /// One dependency of a card: the item it waits on and where that item stands.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct DepLabel {
     /// The item's id.
     pub id: i64,
     /// Its status; an item that is gone is left out.
     pub status: ItemStatus,
+    /// Its title, or its text when it has none.
+    pub title: String,
+    /// Where it stands in a few words (`idea`, `analyzed`, `working`).
+    pub label: String,
+    /// What starts it, when something does.
+    pub action: Option<DepAction>,
+    /// Why "start all" leaves it out.
+    pub skip: Option<String>,
+}
+
+impl DepLabel {
+    /// The label of `dep` as a dependency of a card.
+    #[must_use]
+    pub fn of(dep: &BacklogItem, facts: &DepFacts) -> Self {
+        let state = dep_action(facts);
+        Self {
+            id: dep.id,
+            status: dep.draft.status.kind(),
+            title: if dep.title.is_empty() {
+                dep.draft.text.clone()
+            } else {
+                dep.title.clone()
+            },
+            label: state.label,
+            action: state.action,
+            skip: state.skip,
+        }
+    }
+}
+
+/// What [`dep_action`] reads of `dep`: its status, its marks, its linked task's state, its epic and its `not_before`.
+#[must_use]
+pub fn dep_facts(
+    dep: &BacklogItem,
+    all: &[BacklogItem],
+    marks: &Marks,
+    today: &BacklogDate,
+) -> DepFacts {
+    let epics: BTreeMap<i64, &BacklogItem> = all
+        .iter()
+        .filter(|item| item.kind == ItemKind::Epic)
+        .map(|item| (item.id, item))
+        .collect();
+    let started = started_epics(&epics, marks);
+    DepFacts {
+        status: dep.draft.status.kind(),
+        reason: dep.draft.status.block().map(|block| block.reason),
+        owner: dep.draft.owner,
+        analyzed: marks.analyzed.contains(&dep.id),
+        analysis_ready: marks.analysis_ready.contains(&dep.id),
+        work: (dep.draft.status.kind() == ItemStatus::InProgress).then(|| {
+            if marks.analyzing.contains(&dep.id) {
+                DepWork::Analyzing
+            } else {
+                dep.task
+                    .as_ref()
+                    .map_or(DepWork::NoTask, |task| DepWork::of(task.state))
+            }
+        }),
+        parent: dep
+            .parent
+            .filter(|parent| epics.contains_key(parent))
+            .map(|id| DepParent {
+                id,
+                started: started.contains(&id),
+            }),
+        held_until: dep
+            .draft
+            .not_before
+            .as_ref()
+            .filter(|date| *date > today)
+            .map(ToString::to_string),
+    }
 }
 
 /// One item on the board.
@@ -797,10 +870,7 @@ fn card(
             .deps
             .iter()
             .filter_map(|id| all.iter().find(|other| other.id == *id))
-            .map(|other| DepLabel {
-                id: other.id,
-                status: other.draft.status.kind(),
-            })
+            .map(|other| DepLabel::of(other, &dep_facts(other, all, marks, today)))
             .collect(),
         waiting: waiting.contains(&item.id),
         held: item

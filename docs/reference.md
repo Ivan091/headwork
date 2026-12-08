@@ -450,6 +450,14 @@ Analyze items, each on its own: an `explore` analyzer linked to the item writes 
 - `--note`: Your words for a re-analysis, added to each item as a note line and quoted in the brief
 - `--json`: Print JSON instead of text
 
+### `headwork backlog start-deps`
+
+Start the dependencies of an item that waits, each on its own: what its state allows (analyze an idea, start an analyzed item, approve an analysis, retry a lost task, start the epic of a child). Without `--only` it runs the ready frontier minus the paused and the held
+
+- `<id>`: The item that waits
+- `--only`: Start only these dependencies, which must stand on the item's frontier; a paused one is resumed
+- `--json`: Print JSON instead of text
+
 ### `headwork backlog later`
 
 Park an item blocked for a decision (an analysis under review) back in the backlog

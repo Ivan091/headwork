@@ -97,6 +97,7 @@ const ITEM_ACTIONS: &[&str] = &[
     "drop-cancelled-deps",
     "read",
     "unread",
+    "start-deps",
     "edit",
     "depend",
     "undepend",

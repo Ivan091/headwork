@@ -369,5 +369,54 @@ const buttons = () => find((node) => node.tag === "button" && node.className ===
   await settle();
   results.readOnlyOpenWrites = markWrites().slice(guardBefore);
 
+  sandbox.window.headworkCanWrite = () => true;
+  const waitsWrites = [];
+  sandbox.window.headworkWrite = async (path, body) => {
+    waitsWrites.push([path, body]);
+    return {
+      status: 200,
+      body: { results: [{ item: 3, action: "Analyze", started: true, note: "analyzer started" }, { item: 5, action: "Start epic #9", started: false, refused: "no slot" }] },
+    };
+  };
+  const dep = (id, label, action, skip) => ({ id, text: "dep " + id, status: "backlog", task: null, task_state: null, label, action, skip });
+  const waiting = {
+    ...base,
+    status: "blocked",
+    blocked_reason: "depends",
+    deps: [dep(3, "idea", { kind: "analyze" }, null)],
+    frontier: [
+      dep(3, "idea", { kind: "analyze" }, null),
+      dep(4, "paused", { kind: "resume" }, "paused"),
+      dep(5, "in epic #9 (not started)", { kind: "start_epic", epic: 9 }, null),
+      dep(6, "working", null, null),
+    ],
+  };
+  served = waiting;
+  probe.open(7, waiting);
+  const boxes = () => find((node) => node.tag === "input");
+  results.waitsDependsField = named("tk-facts")[0].children.filter((node) => node.tag === "dd").map(text).filter((entry) => entry.includes("#3"));
+  results.waitsBoxes = boxes().map((box) => [box.checked, Boolean(box.disabled)]);
+  results.waitsButton = buttons().filter((entry) => entry[0].startsWith("Start selected")).map((entry) => [entry[0], entry[1]]);
+  boxes()[0].checked = false;
+  boxes()[0].handlers.change();
+  results.waitsButtonAllOff = buttons().filter((entry) => entry[0].startsWith("Start selected")).map((entry) => [entry[0], entry[1]]);
+  boxes()[0].checked = true;
+  boxes()[0].handlers.change();
+  let asked = "";
+  sandbox.window.confirm = (question) => {
+    asked = question;
+    return true;
+  };
+  await press("Start selected (2)");
+  await settle();
+  await settle();
+  results.waitsConfirm = asked;
+  results.waitsPost = waitsWrites;
+  results.waitsResults = named("tk-wait-result").map(text);
+  sandbox.window.headworkCanWrite = () => false;
+  probe.open(7, waiting);
+  results.waitsReadOnly = named("tk-waits").length;
+  sandbox.window.confirm = () => true;
+
   process.stdout.write(JSON.stringify(results));
 })();

@@ -299,6 +299,17 @@
     return out;
   }
 
+  /** One line per open dependency of a card that waits: `#12 Title - label`; empty for any other chip. */
+  function waitsTitle(card) {
+    if (!(card.stage_label || "").startsWith("waits for ") || !(card.deps || []).length) {
+      return "";
+    }
+    return card.deps
+      .filter((dep) => dep.status !== "done" && dep.status !== "cancelled")
+      .map((dep) => "#" + dep.id + " " + clip(dep.title || "", 80) + " - " + (dep.label || dep.status))
+      .join("\n");
+  }
+
   function warningOf(card) {
     const item = card.item;
     const task = card.task;
@@ -600,7 +611,7 @@
       chips.append(...pauseChips(card));
     }
     if (card.stage_label && !isPaused(item)) {
-      chips.append(chip(card.stage_label, "stage"));
+      chips.append(chip(card.stage_label, "stage", waitsTitle(card)));
     }
     const assignee = assigneeOf(card);
     if (assignee) {

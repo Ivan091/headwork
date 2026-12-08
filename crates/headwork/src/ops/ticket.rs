@@ -266,6 +266,27 @@ pub fn render(view: &ItemView, viewer: Viewer) -> String {
             .map(|dep| format!("blocks {}", reference(dep))),
     );
     section(&mut text, "Dependencies", &deps);
+    let frontier: Vec<String> = view
+        .frontier
+        .iter()
+        .map(|dep| {
+            let action = dep
+                .action
+                .map(|action| format!(" -> {}", action.verb()))
+                .unwrap_or_default();
+            let skip = dep
+                .skip
+                .as_deref()
+                .map(|skip| format!(" ({skip})"))
+                .unwrap_or_default();
+            format!(
+                "{} <{}>{action}{skip}",
+                reference(dep),
+                dep.label.as_deref().unwrap_or("")
+            )
+        })
+        .collect();
+    section(&mut text, "Ready to start", &frontier);
     let children: Vec<String> = view.children.iter().map(reference).collect();
     section(&mut text, "Children", &children);
     let tasks: Vec<String> = view
@@ -487,6 +508,7 @@ mod tests {
             task_id: None,
             task: None,
             deps: Vec::new(),
+            frontier: Vec::new(),
             dependents: Vec::new(),
             children: Vec::new(),
             tasks: Vec::new(),
