@@ -1125,7 +1125,7 @@ fn an_explore_child_of_a_legacy_epic_writes_the_epics_plan_file_that_exists() {
         "",
     );
     let epic = rig.epic("Old epic");
-    let notes = rig.dir.path().join("notes").join("epics");
+    let notes = rig.dir.path().join("home").join("epics");
     std::fs::create_dir_all(&notes).unwrap();
     std::fs::write(
         notes.join(format!("{epic}-old-epic.md")),

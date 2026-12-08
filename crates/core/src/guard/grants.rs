@@ -277,8 +277,8 @@ pub fn explore_report_check(
     }
     Err(
         "explore-no-report: a task of kind `explore` ends in a report and the brief names none; add a line \
-         `Writes: <path under [hooks] brief_writable>` (for example `Writes: S:/Code/notes/<slug>-<date>.md`), \
-         or link the exploration to a backlog item (`--backlog <id>`), whose ticket then holds the report"
+         `--backlog <id>` to link the exploration to a backlog item, whose ticket then holds the report as an output, \
+         or add a line `Writes: <path under [hooks] brief_writable>`"
             .to_owned(),
     )
 }
@@ -511,7 +511,10 @@ Writes: S:/Code/notes/x.md",
             assert_eq!(got.is_ok(), *ok, "{brief}");
             if let Err(message) = got {
                 assert!(
-                    message.contains("explore-no-report") && message.contains("Writes:"),
+                    message.contains("explore-no-report")
+                        && message.contains("Writes:")
+                        && message.contains("--backlog")
+                        && !message.contains("S:/Code/notes"),
                     "{message}"
                 );
             }

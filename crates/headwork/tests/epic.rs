@@ -92,6 +92,15 @@ fn world() -> World {
 }
 
 impl World {
+    fn home_dir(&self) -> String {
+        self.dir
+            .path()
+            .join("home")
+            .display()
+            .to_string()
+            .replace('\\', "/")
+    }
+
     fn notes(&self) -> String {
         self.dir
             .path()
@@ -262,7 +271,7 @@ fn analyzing_an_epic_spawns_its_explorer_linked_to_it_with_the_plan_file_on_its_
         &json!({ "ids": [epic], "note": "split the store part out" }),
     );
     let name = format!("demo-idea-{epic}-backlog-workflow-v2");
-    let plan = format!("{}/ideas/{epic}-backlog-workflow-v2.md", w.notes());
+    let plan = format!("{}/ideas/{epic}-backlog-workflow-v2.md", w.home_dir());
     let spawned = &started[0]["spawned"];
     assert_eq!(started[0]["item"], json!(epic), "{started}");
     assert_eq!(spawned["task"], json!(name), "{started}");
@@ -438,36 +447,38 @@ fn an_analysis_without_a_brief_writable_folder_keeps_its_file_in_the_home_and_st
 }
 
 #[test]
-fn an_analysis_with_a_root_exports_the_file_and_stores_meta_too() {
+fn an_analysis_with_a_root_stays_in_the_home_and_stores_meta_too() {
     let mut w = world();
     let (id, analyzer) = w.analyze_plain("Rooted idea");
     let task = w.store.find_task(&analyzer).unwrap().unwrap();
     let brief = std::fs::read_to_string(&task.brief_path).unwrap();
-    assert!(
-        brief.contains("Commit and push the plan file, send the finished plan file"),
-        "{brief}"
-    );
+    assert!(!brief.contains("Commit and push the plan file"), "{brief}");
+    assert!(!brief.contains(&w.notes()), "{brief}");
     w.grill(&analyzer, "Park");
     let finished = w.worker_ok(
         &analyzer,
         "analysis_finish",
         &json!({ "summary": "Small.", "verdict": "reject", "estimate": "S" }),
     );
-    let path = format!("{}/ideas/{id}-rooted-idea.md", w.notes());
+    let path = format!("{}/ideas/{id}-rooted-idea.md", w.home_dir());
     assert_eq!(finished["plan_file"], json!(path));
     assert!(Path::new(&path).is_file());
     let outputs = w.store.item_outputs(id).unwrap();
     let plan = outputs
         .newest(headwork_core::backlog::OutputKind::Plan)
         .unwrap();
-    assert_eq!(plan.path.as_deref(), Some(path.as_str()));
+    assert_eq!(plan.path, None, "a home file is not exported");
     assert_eq!(plan.meta["summary"], json!("Small."));
     assert!(
-        finished["next"]
+        !finished["next"]
             .as_str()
             .unwrap()
             .contains("commit and push"),
         "{finished}"
+    );
+    assert!(
+        !Path::new(&w.notes()).exists(),
+        "nothing under the brief_writable root"
     );
 }
 
@@ -629,12 +640,9 @@ Writes: S:/elsewhere/x.md
         .unwrap()
         .unwrap();
     let brief = std::fs::read_to_string(&task.brief_path).unwrap();
-    let analysis = format!("{}/ideas/{id}-planned-idea.md", w.notes());
+    let analysis = format!("{}/ideas/{id}-planned-idea.md", w.home_dir());
     assert!(brief.starts_with("Goal: do the planned work"), "{brief}");
-    assert!(
-        brief.contains(&format!("The item's analysis, read only: {analysis}")),
-        "{brief}"
-    );
+    assert!(!brief.contains(&analysis), "{brief}");
     assert!(
         !brief.contains("Writes: S:/elsewhere") && !brief.contains(&format!("Writes: {analysis}")),
         "{brief}"
@@ -699,12 +707,10 @@ fn the_start_after_review_spawns_a_plain_item_s_task_from_its_plan() {
     let spawned = w.store.find_task(&task).unwrap().unwrap();
     assert_eq!(spawned.kind, "code", "the default kind of a plan");
     let brief = std::fs::read_to_string(&spawned.brief_path).unwrap();
-    let analysis = format!("{}/ideas/{id}-ship-it.md", w.notes());
+    let analysis = format!("{}/ideas/{id}-ship-it.md", w.home_dir());
     assert!(brief.starts_with("Goal: Ship it"), "{brief}");
-    assert!(
-        brief.contains(&analysis) && !brief.contains(&format!("Writes: {analysis}")),
-        "{brief}"
-    );
+    assert!(!brief.contains(&format!("Writes: {analysis}")), "{brief}");
+    assert!(!brief.contains(&w.notes()), "{brief}");
     assert!(!w.store.is_analyzer(id, spawned.id).unwrap());
 }
 
@@ -1642,7 +1648,7 @@ fn analysis_finish_checks_the_verdict_writes_the_fixed_headings_and_starts_the_i
         BacklogStatus::InProgress,
         "a refused done moves nothing"
     );
-    let path = format!("{}/ideas/{id}-voice-ideas.md", w.notes());
+    let path = format!("{}/ideas/{id}-voice-ideas.md", w.home_dir());
     std::fs::create_dir_all(Path::new(&path).parent().unwrap()).unwrap();
     std::fs::write(
         &path,
@@ -2112,7 +2118,7 @@ fn analysis_finish_writes_the_plan_file_headwork_named_even_when_a_note_starts_w
         "analysis_finish",
         &json!({ "summary": "Small.", "verdict": "reject", "estimate": "S" }),
     );
-    let path = format!("{}/ideas/{id}-noted-idea.md", w.notes());
+    let path = format!("{}/ideas/{id}-noted-idea.md", w.home_dir());
     assert_eq!(finished["plan_file"], json!(path));
     assert!(Path::new(&path).is_file());
     assert!(
@@ -2523,11 +2529,7 @@ fn analysis_finish_stores_the_plan_file_as_a_plan_output() {
         std::fs::read_to_string(&path).unwrap(),
         "the body is the plan file text"
     );
-    assert_eq!(
-        plan.path.as_deref(),
-        Some(path.as_str()),
-        "the path is the plan file"
-    );
+    assert_eq!(plan.path, None, "a home file is not exported");
     assert!(
         plan.body.contains("Small."),
         "the summary is in it: {}",
@@ -2645,7 +2647,7 @@ fn a_linked_exploration_needs_no_writes_line_and_finishes_with_a_stored_report()
     assert_eq!(report.body, "# Findings\n\nThe cache is cold.\n");
     let path = report.path.clone().unwrap();
     assert!(
-        path.starts_with(&format!("{}/reports/", w.notes())),
+        path.starts_with(&format!("{}/reports/", w.home_dir())),
         "exported under the notes folder: {path}"
     );
     assert_eq!(

@@ -39,10 +39,10 @@ pub(crate) use runner::{
 };
 pub(crate) use runner::{PartStart, PlannedDefaults, Respawn, planned_request, respawn_request};
 
-/// The folder under the first `[hooks] brief_writable` root that holds the epics' plan notes.
+/// The folder under the headwork home that holds the epics' plan notes.
 pub const PLAN_DIR: &str = "epics";
 
-/// The folder under the first `[hooks] brief_writable` root that holds the items' analyses (`docs/backlog.md`, section 15).
+/// The folder under the headwork home that holds the items' analyses (`docs/backlog.md`, section 15).
 pub const IDEAS_DIR: &str = "ideas";
 
 pub use headwork_core::backlog::DEFAULT_CHILD_KIND;
@@ -93,30 +93,21 @@ pub struct NotesFile {
     pub exported: bool,
 }
 
-/// A file for `item` under `dir` below the first `[hooks] brief_writable` root, else below the headwork home:
-/// `<root or home>/<dir>/<id>-<slug>.md`. The one fallback every notes folder shares.
+/// A file for `item` under `dir` below the headwork home: `<home>/<dir>/<id>-<slug>.md`, never committed. The ticket holds
+/// the notes as an output; no `[hooks] brief_writable` root is written to.
 #[must_use]
 pub fn notes_file(env: &Env<'_>, dir: &str, item: &BacklogItem) -> NotesFile {
-    let root = env
-        .config
-        .hooks
-        .brief_writable
-        .first()
-        .map(|dir| slashed(&env.home.expand(dir)));
-    let exported = root.is_some();
-    let root = root.unwrap_or_else(|| slashed(env.home.root()));
     NotesFile {
         path: format!(
             "{}/{dir}/{}",
-            root.trim_end_matches('/'),
+            slashed(env.home.root()).trim_end_matches('/'),
             plan_file_name(item.id, &item.draft.text)
         ),
-        exported,
+        exported: false,
     }
 }
 
-/// The plan notes file of an epic: `<first [hooks] brief_writable root>/epics/<id>-<slug>.md`, else
-/// `<home>/epics/<id>-<slug>.md`.
+/// The plan notes file of an epic: `<home>/epics/<id>-<slug>.md`.
 #[must_use]
 pub fn plan_path(env: &Env<'_>, epic: &BacklogItem) -> String {
     notes_file(env, PLAN_DIR, epic).path
@@ -135,8 +126,7 @@ pub fn epic_plan_file(env: &Env<'_>, epic: &BacklogItem) -> String {
     analysis_file(env, epic).path
 }
 
-/// The analysis file of an item: `<first [hooks] brief_writable root>/ideas/<id>-<slug>.md` (exported), or
-/// `<home>/ideas/<id>-<slug>.md` when no root is set (home-local, never committed).
+/// The analysis file of an item: `<home>/ideas/<id>-<slug>.md`
 #[must_use]
 pub fn analysis_file(env: &Env<'_>, item: &BacklogItem) -> NotesFile {
     notes_file(env, IDEAS_DIR, item)

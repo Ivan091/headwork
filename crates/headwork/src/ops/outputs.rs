@@ -640,9 +640,8 @@ pub fn store_plan(
 ///
 /// The `Writes:` file of its brief when it has one (not for an analyzer, whose file is its plan, nor when the item holds
 /// a non-report output at that path), else
-/// `<first [hooks] brief_writable root>/reports/<item id>-<slug of the title>.md` (so reports with other titles do not
-/// replace each other, and one with the same title is a new version); `<home>/reports/...` when no root is set (never
-/// committed); `None` for a task that is not an exploration.
+/// `<home>/reports/<item id>-<slug of the title>.md` (so reports with other titles do not replace each other, and one with
+/// the same title is a new version; never committed); `None` for a task that is not an exploration.
 ///
 /// # Errors
 ///
@@ -671,13 +670,9 @@ pub fn explorer_report_path(
     if let Some(path) = writes {
         return Ok(Some(path));
     }
-    let root = env.config.hooks.brief_writable.first().map_or_else(
-        || slashed(env.home.root()),
-        |dir| slashed(&env.home.expand(dir)),
-    );
     Ok(Some(format!(
         "{}/{REPORTS_DIR}/{}",
-        root.trim_end_matches('/'),
+        slashed(env.home.root()).trim_end_matches('/'),
         headwork_core::backlog::plan_file_name(item, title)
     )))
 }
