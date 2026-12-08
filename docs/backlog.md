@@ -558,7 +558,7 @@ explorer's task as the acting task and `actor_epic` its epic, logs its events wi
 
 A `kind` is a kebab-case word that the runner starts (one of `kinds`, never `review`, `silent`, a kind main-only
 in the project or one an `extra_writable` entry applies to) and a `model` a known model name. `plan_add` refuses a `project`
-headwork does not run or other than the epic's, `plan_add` and `plan_edit` refuse a brief holding a `Writes:` line, and
+headwork does not run, `plan_add` and `plan_edit` refuse a brief holding a `Writes:` line, and
 `plan_add` and `plan_depend` refuse the epic itself as a dependency of its child.
 
 ### Guard rows

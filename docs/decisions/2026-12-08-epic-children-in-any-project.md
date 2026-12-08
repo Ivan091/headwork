@@ -1,6 +1,6 @@
 # 2026-12-08: An epic's children start in any project headwork runs
 
-Backlog #512 (epic #521). `core::backlog::child_refusal` no longer refuses a child of another project than its epic's; it
+Backlog #512 (epic #521). It supersedes the rule of `2026-11-28-epic-runner.md` that a child starts only in the epic's project. `core::backlog::child_refusal` no longer refuses a child of another project than its epic's; it
 refuses only a project headwork does not run and a kind that project refuses, so the epic runner, `plan_add` and `plan_edit`
 share one rule. The runner reads the stage cap (`epic_max_parallel`, else `max_parallel`) from the child's project when it
 claims it.

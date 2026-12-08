@@ -35,7 +35,8 @@
   graph, open questions. Commit and push it there as that grant allows (not when it lies in headwork's home), then store it with `item_output_add` (kind `plan`, that path).
 - Create the children with `plan_add`. Each brief stands alone as a worker brief: a `Goal:` line, what to change, how to
   tell it is done. Give each its `kind` (default `code`), `model`, `review` level (0 to 3), `migration`, `scene` and `after` for its order; a
-  dependency may be any item, inside the epic or not. A child stays in the epic's project, and its `kind` is one of
+  dependency may be any item, inside the epic or not. A child is of the epic's project unless `project` names another project headwork runs (it then runs on that
+  repository's default branch, outside the epic's branch), and its `kind` is one of
   `[epics] kinds` (`code` and `explore` by default).
 - Fix the graph with `plan_edit` (a child in the backlog or blocked, no task yet), `plan_depend`, `plan_undepend` and
   `plan_cancel` (a child in the backlog or blocked). Check `plan_list` at the end.
