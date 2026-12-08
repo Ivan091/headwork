@@ -194,12 +194,11 @@ pub fn default_close(kind: &str) -> CloseMode {
 
 /// The merge mode of a start at `review` that names none.
 ///
-/// `auto` at level 1 or 2 when `check_merge` lets it stand and the kind is not a `done_check` kind, else `ask`. A review
-/// that cannot start (`reviews_run` false) counts as none. Level-3 work never takes `auto` from the table.
+/// `auto` at any review level when `check_merge` lets it stand and the kind is not a `done_check` kind, else `ask`. A
+/// review that cannot start (`reviews_run` false) counts as none. Level 3 stands only where `strict_guarded` holds.
 #[must_use]
 pub const fn default_merge(review: Option<Level>, facts: MergeFacts) -> MergeMode {
-    let light = matches!(review, Some(Level::Light | Level::Standard));
-    if light
+    if review.is_some()
         && facts.reviews_run
         && !facts.done_check
         && facts.refusal(MergeMode::Auto, review).is_none()
@@ -402,7 +401,7 @@ mod tests {
     }
 
     #[test]
-    fn the_merge_row_asks_unless_a_light_review_vets_a_plain_merge() {
+    fn the_merge_row_asks_unless_a_review_vets_a_plain_merge() {
         let plain = PLAIN;
         let table = [
             (None, plain, MergeMode::Ask),
@@ -415,7 +414,7 @@ mod tests {
                     strict_guarded: true,
                     ..plain
                 },
-                MergeMode::Ask,
+                MergeMode::Auto,
             ),
             (
                 Some(Level::Light),

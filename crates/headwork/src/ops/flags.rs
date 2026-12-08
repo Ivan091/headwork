@@ -363,7 +363,11 @@ mod tests {
         assert_eq!(merge(auto, Some(2)), MergeMode::Auto);
         assert_eq!(merge(auto, Some(1)), MergeMode::Auto);
         assert_eq!(merge(auto, None), MergeMode::Ask);
-        assert_eq!(merge(auto, Some(3)), MergeMode::Ask);
+        assert_eq!(
+            merge(auto, Some(3)),
+            MergeMode::Ask,
+            "unguarded level 3 keeps the ask"
+        );
         assert_eq!(
             merge(
                 MergeFacts {
@@ -372,8 +376,8 @@ mod tests {
                 },
                 Some(3)
             ),
-            MergeMode::Ask,
-            "a default never makes level-3 work auto"
+            MergeMode::Auto,
+            "guarded level-3 work merges unasked by default"
         );
         assert_eq!(
             merge(
