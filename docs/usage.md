@@ -1,6 +1,6 @@
 # Usage: tokens spent by every Claude session
 
-Status: plan of 2026-11-22; U1 built (`headwork usage`, migration 0018); U2 built (hook and tick reads, `board` and `status` tokens, the orchestrator's `usage` tool, `usage-total` at close); U3 built (`[usage.prices]`, the estimate in every view, doctor check `usage-prices`); U4 built (the tick's daily roll-up, helper `claude` sessions named and counted under their task). Done. The user's request: "a logging system to track how much tokens are spent by
+Status: plan of 2026-11-22; U1 built (`headwork usage`, migration 0018); U2 built (hook and tick reads, `board` and `status` tokens, `usage-total` at close; the orchestrator's `usage` tool was removed on 2026-12-08); U3 built (`[usage.prices]`, the estimate in every view, doctor check `usage-prices`); U4 built (the tick's daily roll-up, helper `claude` sessions named and counted under their task). Done. The user's request: "a logging system to track how much tokens are spent by
 type and so on". The user's answers to the open points are in section 10 and are worked into the sections above.
 
 ## 1. What to answer
@@ -9,7 +9,7 @@ type and so on". The user's answers to the open points are in section 10 and are
   their subagents and helpers?
 - Which projects, task kinds, models and effort levels spend the most, per day and per week?
 - How well does caching work (cache reads against fresh input and cache writes), and where does it break?
-- What does the orchestrator itself cost per day?
+- What does the orchestrator itself cost per day? (It was removed on 2026-12-08.)
 - What would it cost at API prices (an estimate: the account may be on a subscription)?
 - How much do Claude sessions outside headwork spend, by folder?
 
@@ -157,7 +157,7 @@ CREATE TABLE usage_files (
 | token type | input, cache write 5m, cache write 1h, cache read, output (thinking shown as a part of output), web searches and fetches |
 | project, task, kind | the session's task |
 | lead tree | a lead's own rows, each part's, and the roll-up (as `status` rolls up states) |
-| role | orchestrator, lead, part, worker, helper, subagent (`agent_type`: general-purpose, Explore, fork, workflow-subagent, ...), unmanaged |
+| role | lead, part, worker, helper, subagent (`agent_type`: general-purpose, Explore, fork, workflow-subagent, ...), unmanaged |
 | model | the answering model; set beside the task's requested model, a fallback is visible |
 | effort, speed | per response |
 | time | day, hour, or `--since` like `shadow-report` |
@@ -210,10 +210,9 @@ web_search_per_1000 = 0.0
   `--json` the lines are in `delegation`, shares as whole percents or null.
 - `board` and `status`: one short column per task with total tokens (`1.2M`) and the estimate (`$4.10`), a lead showing
   its roll-up.
-- The orchestrator MCP tool `usage` (same arguments), so "what did today cost" is answered in one call; a worker's
-  `board` shows its own task only, as today.
-- At close: an event `usage-total` with the task's figures, and the line in the close report, so the orchestrator's
-  "finished" line can carry it.
+- `headwork usage` (same arguments), so "what did today cost" is answered in one call; a worker's
+  `board` shows its own task only, as today. (An orchestrator MCP tool `usage` was built and removed on 2026-12-08.)
+- At close: an event `usage-total` with the task's figures, and the line in the close report, so the "finished" line can carry it.
 
 ## 8. Helper tabs and sessions outside headwork
 
@@ -229,7 +228,7 @@ web_search_per_1000 = 0.0
 | | What | Done when |
 |---|---|---|
 | U1 | the new migration, `core::usage` parser, `ops::usage::ingest` for managed and unmanaged transcripts, `headwork usage` with `--by`, `--since`, `--unmanaged`, `--backfill` | the backfill fills the table from this machine's transcripts; totals for one task match a hand count of its transcript |
-| U2 | `Stop`, `SessionEnd` and tick reads; `board` and `status` columns (tokens); orchestrator `usage` tool; `usage-total` at close | a fresh task's tokens show on `board` within one turn |
+| U2 | `Stop`, `SessionEnd` and tick reads; `board` and `status` columns (tokens); `usage-total` at close | a fresh task's tokens show on `board` within one turn |
 | U3 | `[usage.prices]`, the dollar estimate in every view, doctor check `usage-prices` | `headwork usage` prints dollars for every priced model and `?` with a list for the rest |
 | U4 | `keep_days` roll-up into `usage_daily` in the tick; helper sessions (`--session-id`) | totals for a period are the same before and after its roll-up; a helper's tokens count under its task |
 
@@ -244,7 +243,7 @@ tables, CLI tests on a temporary `HEADWORK_HOME` with fixture transcripts.
    and 8).
 3. Detail: one row per response for 90 days, then a daily roll-up per session, subagent type, model and effort
    (section 3).
-4. Where it shows: `headwork usage`, the orchestrator's `usage` tool, a column on `board` and `status`, and the total at
+4. Where it shows: `headwork usage`, a column on `board` and `status`, and the total at
    close (section 7); no HTML page.
 
 ## Deferred

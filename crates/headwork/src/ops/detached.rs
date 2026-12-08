@@ -1,4 +1,4 @@
-//! The detached `headwork park` and `headwork resume` the orchestrator's MCP tools and the dashboard start.
+//! The detached `headwork park` and `headwork resume` the dashboard starts.
 //!
 //! One place builds the command line, starts the process with its output appended to `<home>/<command>.log`, and logs
 //! the [`EVENT_DETACHED`] event, so both callers start it the same way.
@@ -120,8 +120,8 @@ pub fn start(
     })
 }
 
-/// The detached `headwork park` or `headwork resume` the orchestrator's tools start: the tool's arguments as flags,
-/// and no surface variables, so the run does not count as running in the orchestrator's pane.
+/// The detached `headwork park` or `headwork resume` the dashboard starts: the arguments as flags, and no surface
+/// variables, so the run does not count as running in a pane.
 pub(crate) fn detached_command(exe: &Path, home: &Path, command: &str, args: &Value) -> Command {
     let mut process = Command::new(exe);
     process.arg(command);
@@ -129,9 +129,6 @@ pub(crate) fn detached_command(exe: &Path, home: &Path, command: &str, args: &Va
         && let Some(seconds) = args.get("deadline_s").and_then(Value::as_u64)
     {
         process.args(["--deadline", &seconds.to_string()]);
-    }
-    if command == "park" && args.get("keep_orchestrator").and_then(Value::as_bool) == Some(true) {
-        process.arg("--keep-orchestrator");
     }
     for var in crate::ops::resume::SURFACE_VARS {
         process.env_remove(var);
@@ -158,19 +155,8 @@ mod tests {
         let cases = [
             (serde_json::json!({}), vec!["park", "--home", "S:/home"]),
             (
-                serde_json::json!({ "deadline_s": 30, "keep_orchestrator": true }),
-                vec![
-                    "park",
-                    "--deadline",
-                    "30",
-                    "--keep-orchestrator",
-                    "--home",
-                    "S:/home",
-                ],
-            ),
-            (
-                serde_json::json!({ "keep_orchestrator": false }),
-                vec!["park", "--home", "S:/home"],
+                serde_json::json!({ "deadline_s": 30 }),
+                vec!["park", "--deadline", "30", "--home", "S:/home"],
             ),
         ];
         for (args, expected) in cases {
@@ -189,7 +175,7 @@ mod tests {
             exe,
             home,
             "resume",
-            &serde_json::json!({ "keep_orchestrator": true }),
+            &serde_json::json!({ "deadline_s": 30 }),
         );
         assert_eq!(
             args_of(&resume),

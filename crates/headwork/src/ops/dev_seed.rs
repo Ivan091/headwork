@@ -101,7 +101,7 @@ fn create(
     shape: TaskShape<TaskId>,
 ) -> Result<Task> {
     let new = new_task(env, project, slug, shape)?;
-    Ok(store.create_task(env.config, &new, Actor::Orchestrator)?)
+    Ok(store.create_task(env.config, &new, Actor::User)?)
 }
 
 fn session(store: &mut Store, id: &str, task: Option<TaskId>, role: Role) -> Result<()> {
@@ -135,7 +135,6 @@ fn working(store: &mut Store, task: &Task, session_id: &str) -> Result<()> {
 }
 
 fn seed_tasks(store: &mut Store, env: &Env<'_>) -> Result<usize> {
-    session(store, "demo-orchestrator", None, Role::Orchestrator)?;
     let lead = create(store, env, APP, "search", TaskShape::Lead)?;
     working(store, &lead, "demo-lead")?;
     let index = create(

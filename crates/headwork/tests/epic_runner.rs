@@ -139,13 +139,7 @@ impl World {
 
     fn add(&mut self, text: &str, shape: &ItemShape) -> i64 {
         self.store
-            .add_backlog_item_shaped(
-                &draft(text),
-                Actor::Orchestrator,
-                BacklogActor::Orchestrator,
-                None,
-                shape,
-            )
+            .add_backlog_item_shaped(&draft(text), Actor::User, BacklogActor::User, None, shape)
             .unwrap()
             .id
     }
@@ -212,7 +206,7 @@ impl World {
 
     fn drop_child_task(&mut self, id: i64) {
         let task = self.task_of(id).unwrap();
-        self.store.drop_task(task.id, Actor::Orchestrator).unwrap();
+        self.store.drop_task(task.id, Actor::User).unwrap();
         assert_eq!(
             self.status(id).block().map(|block| block.reason),
             Some(BlockReason::TaskLost),
@@ -571,9 +565,7 @@ fn a_plan_complete_re_plan_explorer_finishes_the_epic_though_its_own_child_is_op
         "finished with the epic"
     );
     assert_eq!(own.draft.done_note.as_deref(), Some("finished the epic"));
-    rig.store
-        .drop_task(explorer.id, Actor::Orchestrator)
-        .unwrap();
+    rig.store.drop_task(explorer.id, Actor::User).unwrap();
     assert_eq!(
         rig.status(replan.id),
         BacklogStatus::Done,
@@ -1572,9 +1564,7 @@ fn plan_finish_on_an_integration_epic_adds_the_integration_child_which_finishes_
     assert_eq!(item.parent, Some(epic));
     assert_eq!(rig.store.backlog_plan(integration).unwrap().review, Some(1));
     assert_eq!(rig.status(replan.id), BacklogStatus::Done, "own child done");
-    rig.store
-        .drop_task(explorer.id, Actor::Orchestrator)
-        .unwrap();
+    rig.store.drop_task(explorer.id, Actor::User).unwrap();
     let pumped = rig.pump();
     assert_eq!(started(&pumped).len(), 1, "{pumped:?}");
     let task = rig.task_of(integration).unwrap();
@@ -1703,9 +1693,7 @@ fn a_re_planned_child_holds_the_integration_child_again_and_a_second_plan_finish
         rig.status(integration).block().map(|block| block.reason),
         Some(BlockReason::Depends)
     );
-    rig.store
-        .drop_task(first_explorer.id, Actor::Orchestrator)
-        .unwrap();
+    rig.store.drop_task(first_explorer.id, Actor::User).unwrap();
     rig.fail(a);
     rig.pump();
     let second = rig.children(epic).last().unwrap().clone();
@@ -2119,7 +2107,7 @@ Done when tests pass.
             config: &self.config,
             host: &self.host,
             exe: Path::new(EXE),
-            actor: Actor::Orchestrator,
+            actor: Actor::User,
         };
         headwork::ops::backlog::spawn_linked(
             &mut self.store,
@@ -2562,9 +2550,7 @@ fn integration_startable(rig: &mut World) -> (i64, i64, Task) {
     let explorer = rig.task_of(replan.id).unwrap();
     let (is_error, text) = rig.worker_tool(&explorer, "plan_finish", &serde_json::json!({}));
     assert!(!is_error, "{text}");
-    rig.store
-        .drop_task(explorer.id, Actor::Orchestrator)
-        .unwrap();
+    rig.store.drop_task(explorer.id, Actor::User).unwrap();
     (epic, integration, rogue)
 }
 
@@ -2585,7 +2571,7 @@ fn the_runner_skips_the_integration_child_while_another_task_works_on_the_epic_b
     assert_eq!(skips.len(), 1, "logged once: {skips:?}");
     let reason = skips[0]["reason"].as_str().unwrap();
     assert!(reason.contains(rogue.slug().as_str()), "{reason}");
-    rig.store.drop_task(rogue.id, Actor::Orchestrator).unwrap();
+    rig.store.drop_task(rogue.id, Actor::User).unwrap();
     let pumped = rig.pump();
     assert_eq!(started(&pumped).len(), 1, "{pumped:?}");
     assert!(rig.task_of(integration).is_some());
@@ -2604,7 +2590,7 @@ fn a_hand_start_of_the_integration_child_is_refused_while_another_task_works_on_
         "{refused}"
     );
     assert_eq!(rig.status(integration), BacklogStatus::Backlog);
-    rig.store.drop_task(rogue.id, Actor::Orchestrator).unwrap();
+    rig.store.drop_task(rogue.id, Actor::User).unwrap();
     let spawned = rig
         .hand_spawn(integration, "integrate-by-hand", None)
         .unwrap();
@@ -2628,7 +2614,7 @@ fn the_runner_skips_the_integration_child_while_the_host_reports_an_open_pull_re
  {
     let mut rig = integration_world();
     let (epic, integration, rogue) = integration_startable(&mut rig);
-    rig.store.drop_task(rogue.id, Actor::Orchestrator).unwrap();
+    rig.store.drop_task(rogue.id, Actor::User).unwrap();
     let branch = rig.store.epic_branch(epic).unwrap().unwrap().branch;
     rig.git_host.set(&branch, epic_pr(PrState::Open));
     let pumped = rig.pump();
@@ -2653,7 +2639,7 @@ fn a_hand_start_of_the_integration_child_is_refused_while_the_host_reports_an_op
  {
     let mut rig = integration_world();
     let (epic, integration, rogue) = integration_startable(&mut rig);
-    rig.store.drop_task(rogue.id, Actor::Orchestrator).unwrap();
+    rig.store.drop_task(rogue.id, Actor::User).unwrap();
     let branch = rig.store.epic_branch(epic).unwrap().unwrap().branch;
     rig.git_host.set(&branch, epic_pr(PrState::Open));
     let refused = rig

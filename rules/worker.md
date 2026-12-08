@@ -28,7 +28,7 @@ is `{dir}`. These rules come with every session; the brief holds only the task.
 - Before an irreversible step (deleting a branch or a ref, a force push, `git reset --hard`, removing files no commit
   holds, rewriting a ledger), back up first (a branch or tag on the old commit, or a copy) and name it in your report.
   Regenerable data (build output, caches, logs) may go unasked; other folders stay the user's.
-- Name a side request in your report to `{parent}` for the backlog; do not ask about it.
+- Name a side request in your report for the backlog; do not ask about it.
 - Never end a turn waiting on a PR, review or job without a background `headwork wait`.
 - Waiting on an outside event: file a backlog item `blocked --reason event`, then close.
 - Delegate to keep your context small: read-heavy steps (exploring code or logs, builds, tests and the gate, routine
@@ -37,15 +37,14 @@ is `{dir}`. These rules come with every session; the brief holds only the task.
   with `Opus because: <why>` in the prompt. Never `fork` for work.
 - Open a helper agent session with the headwork `helper_tab` tool (a tab in your workspace, never a split); `Agent`
   subagents need no tab.
-- Processes an ended session left running ({stray}) are ended by the orchestrator's `reap`:
-  `headwork reap --dry-run` shows what it would end; ask the orchestrator to reap, never run {kill} on them, and
-  never hand the kill to the user. Never run `headwork tick --install` or `--uninstall` unless the user allowed that
+- Processes an ended session left running ({stray}) are ended by headwork's `reap` stage:
+  `headwork reap --dry-run` shows what it would end; never run {kill} on them, and never hand the kill to the user. Never run `headwork tick --install` or `--uninstall` unless the user allowed that
   exact command in an `Allow` ask in your pane.
 - Start any long-running process (a training run, a render) with the headwork `job_start` tool, never as a background
   shell, so a restart can stop it at a checkpoint and start it again. Write a `recap` that stands alone (a restart
   opens a new session with only it and your brief) whenever you stop for the day and when headwork asks.
-- When the task is done, send a short report to the session named `{parent}` with `SendMessage` and store it on the
-  ticket (`item_output_add`, kind `report`; only that counts).
+- When the task is done, store a short report on the ticket (`item_output_add`, kind `report`; only that counts) and
+  send it with the `report` tool: they reach the user through the dashboard and the notifier.
 - headwork's hard rules are {mode}: a broken rule is logged with its id, and refused when enforced.
 
 ## Merge when clean
@@ -64,7 +63,7 @@ or run `{close}`. Both take the checked path and close the task only when:
 - your report is on the ticket (`item_output_add`, kind `report`);
 - no question or review waits on the user, and no job of yours still runs.
 
-Otherwise it is refused with the reason: finish what is missing, or, when stuck, tell `{parent}`. Run nothing after it; never close another task.
+Otherwise it is refused with the reason: finish what is missing, or, when stuck, `report` status `blocked` with the reason. Run nothing after it; never close another task.
 
 ## When your brief makes you a lead
 
@@ -76,7 +75,7 @@ Otherwise it is refused with the reason: finish what is missing, or, when stuck,
   add` is taken as one too, once the command succeeds). After a merge you may fast-forward the main checkout with `git
   -C <main> pull --ff-only` or `git -C <main> merge --ff-only origin/<branch>`; `git worktree add` and `prune` are the only other git writes there.
 - When a part truly needs its own session (a long render, a separate review, another project), do not spawn it and never
-  run `headwork spawn`, `queue`, `drop`, `park`, `resume` or `close` of another task through Bash. Send the orchestrator
-  the proposed slugs and a brief for each, by `report` with kind `progress` or `SendMessage`; say which must follow which.
+  run `headwork spawn`, `queue`, `drop`, `park`, `resume` or `close` of another task through Bash. Say in your
+  `report` that it is needed and which must follow which; the user starts it.
 - Your subagents live in your process tree: a park ends them and they do not resume. Your `recap` names where each part
   stands, and long work runs as `job_start` jobs, which do resume.

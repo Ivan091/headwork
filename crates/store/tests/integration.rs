@@ -40,13 +40,7 @@ fn draft(text: &str) -> BacklogDraft {
 
 fn shaped(store: &mut Store, text: &str, shape: &ItemShape) -> i64 {
     store
-        .add_backlog_item_shaped(
-            &draft(text),
-            Actor::Orchestrator,
-            BacklogActor::Orchestrator,
-            None,
-            shape,
-        )
+        .add_backlog_item_shaped(&draft(text), Actor::User, BacklogActor::User, None, shape)
         .unwrap()
         .id
 }
@@ -106,7 +100,7 @@ fn task(store: &mut Store, config: &Config, slug: &str) -> Task {
                 shape: TaskShape::Lead,
                 holds: headwork_core::backlog::TaskHolds::default(),
             },
-            Actor::Orchestrator,
+            Actor::User,
         )
         .unwrap()
 }
@@ -714,7 +708,7 @@ fn the_epic_migration_slot_is_freed_only_by_a_cancelled_lost_or_clear_done_holde
         "all still hold one"
     );
     db.set_adds_migration(respawn_task.id, false).unwrap();
-    db.drop_task(lost_task.id, Actor::Orchestrator).unwrap();
+    db.drop_task(lost_task.id, Actor::User).unwrap();
     let finish = BacklogMove::new(Target::Done, BacklogActor::Headwork, Actor::Tick, true);
     db.move_backlog_item(done_item, &finish).unwrap();
     db.move_backlog_item(clear_item, &finish).unwrap();
@@ -741,7 +735,7 @@ fn the_epic_migration_slot_is_freed_only_by_a_cancelled_lost_or_clear_done_holde
         [(done_ep, "epic-t-done".to_owned(), "demo".to_owned())]
     );
     let (cancel_ep, cancelled, task) = holder(&mut db, "t-cancelled");
-    db.drop_task(task.id, Actor::Orchestrator).unwrap();
+    db.drop_task(task.id, Actor::User).unwrap();
     let cancel = BacklogMove::new(Target::Cancelled, BacklogActor::User, Actor::User, true);
     db.move_backlog_item(cancelled, &cancel).unwrap();
     assert_eq!(
@@ -1028,14 +1022,14 @@ fn integrating_an_epic_now_moves_its_open_children_to_a_follow_up_epic() {
     };
     let integrate = draft("Integrate epic");
     let rest = draft("The epic, the rest");
-    let no_branch = db.integrate_epic_now(ep, (&integrate, plan()), &rest, Actor::Orchestrator);
+    let no_branch = db.integrate_epic_now(ep, (&integrate, plan()), &rest, Actor::User);
     assert!(
         matches!(no_branch, Err(StoreError::NoEpicBranch(_))),
         "{no_branch:?}"
     );
     db.record_epic_branch(ep, "me-sim", "epic-1-the-epic")
         .unwrap();
-    let nothing_done = db.integrate_epic_now(ep, (&integrate, plan()), &rest, Actor::Orchestrator);
+    let nothing_done = db.integrate_epic_now(ep, (&integrate, plan()), &rest, Actor::User);
     assert!(
         matches!(nothing_done, Err(StoreError::BacklogAddRefused(_))),
         "no finished stage yet: {nothing_done:?}"
@@ -1061,7 +1055,7 @@ fn integrating_an_epic_now_moves_its_open_children_to_a_follow_up_epic() {
     let live = child(&mut db, ep, "Live", "code", &[]);
     db.move_backlog_item(live, &running).unwrap();
     let refused = db
-        .integrate_epic_now(ep, (&integrate, plan()), &rest, Actor::Orchestrator)
+        .integrate_epic_now(ep, (&integrate, plan()), &rest, Actor::User)
         .unwrap_err()
         .to_string();
     assert!(refused.contains(&format!("#{live}")), "{refused}");
@@ -1073,7 +1067,7 @@ fn integrating_an_epic_now_moves_its_open_children_to_a_follow_up_epic() {
     db.move_backlog_item(live, &finish).unwrap();
 
     let shipped = db
-        .integrate_epic_now(ep, (&integrate, plan()), &rest, Actor::Orchestrator)
+        .integrate_epic_now(ep, (&integrate, plan()), &rest, Actor::User)
         .unwrap();
     assert_eq!(shipped.moved, vec![b, c]);
     let follow = shipped.follow_up.unwrap();
@@ -1248,7 +1242,7 @@ fn integrate(db: &mut Store, ep: i64) -> Result<headwork_store::IntegratedNow, S
         ep,
         (&draft("Integrate epic"), integrate_plan()),
         &draft("The epic, the rest"),
-        Actor::Orchestrator,
+        Actor::User,
     )
 }
 
@@ -1292,8 +1286,7 @@ fn integrating_now_refuses_an_epic_not_in_progress_and_one_with_a_live_explorer(
     let (ep, _) = shippable(&mut db);
     let open = child(&mut db, ep, "Open", "code", &[]);
     let explorer = started(&mut db, &config, "t-explorer");
-    db.set_task_epic(explorer.id, ep, Actor::Orchestrator)
-        .unwrap();
+    db.set_task_epic(explorer.id, ep, Actor::User).unwrap();
     assert!(refusal(integrate(&mut db, ep)).contains("explorer"));
     assert_eq!(
         db.backlog_item(open).unwrap().parent,
@@ -1564,7 +1557,7 @@ fn integrating_now_keeps_an_integration_child_that_has_not_started() {
             ep,
             (&draft("Integrate epic"), integrate_plan()),
             &rest,
-            Actor::Orchestrator,
+            Actor::User,
         )
         .unwrap();
     assert!(shipped.reused);
@@ -1630,7 +1623,7 @@ fn integrating_now_refuses_an_integration_child_that_started_and_replaces_a_canc
             ep,
             (&draft("Integrate epic"), integrate_plan()),
             &rest,
-            Actor::Orchestrator,
+            Actor::User,
         )
         .unwrap_err()
         .to_string();
@@ -1646,7 +1639,7 @@ fn integrating_now_refuses_an_integration_child_that_started_and_replaces_a_canc
             ep,
             (&draft("Integrate epic"), integrate_plan()),
             &rest,
-            Actor::Orchestrator,
+            Actor::User,
         )
         .unwrap();
     assert!(!replaced.reused);
@@ -1674,9 +1667,9 @@ fn live_tasks_on_an_epic_branch_are_those_with_a_worktree_on_it_or_a_base_for_th
             format!("me-sim-{}", based.slug().as_str())
         ]
     );
-    db.drop_task(based.id, Actor::Orchestrator).unwrap();
+    db.drop_task(based.id, Actor::User).unwrap();
     assert_eq!(db.live_tasks_on_epic(ep, branch).unwrap().len(), 1);
-    db.drop_task(on_branch.id, Actor::Orchestrator).unwrap();
+    db.drop_task(on_branch.id, Actor::User).unwrap();
     assert_eq!(
         db.live_tasks_on_epic(ep, branch).unwrap(),
         Vec::<String>::new()

@@ -1,8 +1,8 @@
 //! Closed sets of words stored as text: task and machine states, models, actors.
 //!
 //! A word may have older spellings after `|`: they still parse, from a store, an environment or an event log written
-//! before a rename, and are never written. The orchestrator and its workers were called root and children until
-//! 2026-11-14.
+//! before a rename or a removal, and are never written. Workers were called children until 2026-11-14; the orchestrator
+//! session was removed on 2026-12-08 and what it stored reads as a user's or a worker's.
 
 use std::fmt;
 use std::str::FromStr;
@@ -123,7 +123,7 @@ text_enum!(
         Closing => "closing",
         /// Everything is gone and verified.
         Closed => "closed",
-        /// Dropped by the orchestrator or the user; closing follows at once.
+        /// Dropped by the user; closing follows at once.
         Dropped => "dropped",
         /// The session never started.
         Failed => "failed",
@@ -288,12 +288,10 @@ text_enum!(
 text_enum!(
     /// Who caused an event.
     Actor, "actor" {
-        /// The orchestrator session.
-        Orchestrator => "orchestrator" | "root",
         /// A worker session.
         Worker => "worker" | "child",
-        /// A person at the CLI.
-        User => "user",
+        /// A person at the CLI; also what events written by the retired orchestrator session read as.
+        User => "user" | "orchestrator" | "root",
         /// The watchdog tick.
         Tick => "tick",
         /// A Claude Code hook.
@@ -655,26 +653,17 @@ impl Resolution {
 }
 
 text_enum!(
-    /// A session's role.
+    /// A session's role. The retired orchestrator role (and `root`, `child`) is read as [`Role::Worker`], so an
+    /// `Option<Role>` carries only whether a role is present.
     Role, "role" {
-        /// The coordinating session.
-        Orchestrator => "orchestrator" | "root",
-        /// A task session.
-        Worker => "worker" | "child",
+        /// A task session; sessions stored by the retired orchestrator read as workers.
+        Worker => "worker" | "child" | "orchestrator" | "root",
     }
 );
 
 text_enum!(
     /// A hard rule a hook enforces; every decision in the event log names one.
     RuleId, "rule" {
-        /// The orchestrator edits a file outside the headwork home, the temp folder and the configured writable folders.
-        OrchestratorEdit => "orchestrator-edit" | "root-edit",
-        /// The orchestrator commits, pushes, merges or rebases, or merges or opens a pull request.
-        OrchestratorGit => "orchestrator-git" | "root-git",
-        /// The orchestrator runs a build tool.
-        OrchestratorBuild => "orchestrator-build" | "root-build",
-        /// The orchestrator runs a project's delivery or worktree script.
-        OrchestratorDelivery => "orchestrator-delivery" | "root-delivery",
         /// A session runs a command only the user runs (publish, upload, release, login).
         UserOnly => "user-only",
         /// A worker edits a file outside its worktree, the temp folder and the configured writable folders.
@@ -703,7 +692,7 @@ text_enum!(
         WorkerHookCli => "worker-hook-cli",
         /// A worker or an explorer reads a dashboard token file or sends a write to the dashboard's loopback API.
         WorkerDashWrite => "worker-dash-write",
-        /// A worker runs an orchestrator command of the headwork CLI (spawn, queue, park, close of another task...) or the
+        /// A worker runs an admin command of the headwork CLI (spawn, queue, park, close of another task...) or the
         /// MCP server (`headwork mcp`), directly or behind a launcher (`cmd /c`, `powershell -Command`, `Start-Process`,
         /// `iex`, `bash -c`) or a wrapper (`nice`, `timeout`, ...); changes `HEADWORK_HOME` for headwork (open to a line
         /// of `headwork dash` alone); writes `HEADWORK_SESSION` or `HEADWORK_ROLE` anywhere on the line, whatever the
@@ -778,11 +767,7 @@ impl RuleId {
             | Self::WorkerAdmin
             | Self::HeavyUngated
             | Self::WorkerHookCli => RuleMode::Enforce,
-            Self::OrchestratorEdit
-            | Self::OrchestratorGit
-            | Self::OrchestratorBuild
-            | Self::OrchestratorDelivery
-            | Self::WorkerEditOutside
+            Self::WorkerEditOutside
             | Self::WorkerDefaultBranch
             | Self::WorkerForcePush
             | Self::WorkerFable
@@ -956,8 +941,6 @@ text_enum!(
 text_enum!(
     /// Whose tokens a usage row counts, fixed when the row is written (`docs/usage.md`, section 3).
     UsageRole, "usage role" {
-        /// The orchestrator session.
-        Orchestrator => "orchestrator",
         /// A lead task's session.
         Lead => "lead",
         /// A part of a lead.
@@ -967,7 +950,7 @@ text_enum!(
         /// A helper session a worker opened with `helper_tab`.
         Helper => "helper",
         /// A Claude session headwork did not start.
-        Unmanaged => "unmanaged",
+        Unmanaged => "unmanaged" | "orchestrator",
     }
 );
 
@@ -1099,7 +1082,17 @@ mod tests {
 
     #[test]
     fn old_role_spellings_parse_and_new_ones_are_written() {
-        assert_eq!("root".parse::<Role>(), Ok(Role::Orchestrator), "root");
+        assert_eq!("root".parse::<Role>(), Ok(Role::Worker), "root");
+        assert_eq!(
+            "orchestrator".parse::<Actor>(),
+            Ok(Actor::User),
+            "removed orchestrator actor"
+        );
+        assert_eq!(
+            "orchestrator".parse::<UsageRole>(),
+            Ok(UsageRole::Unmanaged),
+            "removed orchestrator usage"
+        );
         assert_eq!("child".parse::<Role>(), Ok(Role::Worker), "child");
         assert_eq!("child".parse::<Actor>(), Ok(Actor::Worker), "actor");
         assert_eq!(
@@ -1107,12 +1100,7 @@ mod tests {
             Ok(RuleId::WorkerEditOutside),
             "rule id"
         );
-        assert_eq!(Role::Orchestrator.as_str(), "orchestrator", "role written");
-        assert_eq!(
-            RuleId::OrchestratorGit.as_str(),
-            "orchestrator-git",
-            "rule written"
-        );
+        assert_eq!(Role::Worker.as_str(), "worker", "role written");
         for rule in RuleId::ALL {
             assert_eq!(rule.as_str().parse::<RuleId>(), Ok(*rule), "{rule}");
         }

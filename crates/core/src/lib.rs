@@ -40,9 +40,8 @@ pub mod watch;
 pub use admission::{AdmissionRefusal, Admitted, TaskRequest, admit};
 pub use config::{
     BacklogConfig, Config, ConfigError, DigestConfig, DispatchConfig, EXPLORE_KIND, GatesConfig,
-    ItemsConfig, LayoutConfig, LayoutMode, LeadsConfig, NO_ORCHESTRATOR_ADDRESS,
-    OrchestratorConfig, ProjectConfig, ProjectOverlay, REVIEW_KIND, ReviewsConfig, SILENT_KIND,
-    UnsettledFallback, UpdateConfig, takes_integration,
+    ItemsConfig, LayoutConfig, LayoutMode, LeadsConfig, ProjectConfig, ProjectOverlay, REVIEW_KIND,
+    ReviewsConfig, SILENT_KIND, UnsettledFallback, UpdateConfig, takes_integration,
 };
 pub use flags::{
     DecidedBy, FlagDecision, FlagPrompt, Flags, MergeRefusal, PlanMoment, PlannedReview,
@@ -53,10 +52,7 @@ pub use lead::{
     QueueEntry, QueueKey, ShapeError, StatusFacts, TaskShape, TaskStatus, queue_order, status,
 };
 pub use lifecycle::{Refusal, SlotClaim, Step, TaskSnapshot, Trigger, apply};
-pub use names::{
-    LEGACY_ORCHESTRATOR_ADDRESS, NameError, ORCHESTRATOR_ADDRESS, ProjectName, Slug, TaskName,
-    is_orchestrator_address, orchestrator_address,
-};
+pub use names::{NameError, ProjectName, Slug, TaskName};
 pub use platform::Platform;
 pub use vocabulary::{
     Actor, AskKind, AskState, ChecksState, CloseMode, Effort, FindingId, FindingVerdict, JobState,

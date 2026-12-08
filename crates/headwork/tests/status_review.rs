@@ -40,9 +40,7 @@ fn an_open_review_shows_level_flow_and_round_and_none_shows_null() {
         shape: TaskShape::Lead,
         holds: headwork_core::backlog::TaskHolds::default(),
     };
-    let task = store
-        .create_task(&config, &request, Actor::Orchestrator)
-        .unwrap();
+    let task = store.create_task(&config, &request, Actor::User).unwrap();
     let prices = UsageConfig::default();
     assert_eq!(
         status(&store, false, &prices).unwrap()[0].review,

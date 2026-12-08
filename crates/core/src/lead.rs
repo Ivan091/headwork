@@ -206,12 +206,12 @@ pub enum TaskStatus {
     Interrupted,
     /// Stopped for a restart.
     Parked,
-    /// Dropped by the user or the orchestrator.
+    /// Dropped by the user.
     Dropped,
 }
 
 impl TaskStatus {
-    /// The words the orchestrator tells the user.
+    /// The words that tell the user.
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {

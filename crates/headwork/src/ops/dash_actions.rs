@@ -1,13 +1,12 @@
 //! The dashboard's task and machine actions (`docs/dashboard.md`, section 8c).
 //!
-//! These are the operations only the orchestrator ran before, each a `POST` route behind the admission, write lock and
-//! [`super::dash_write::EVENT_DASH_WRITE`] event of section 8a, each calling the op the CLI and the orchestrator's tools
-//! call, as the user.
+//! These are the operations the dashboard runs, each a `POST` route behind the admission, write lock and
+//! [`super::dash_write::EVENT_DASH_WRITE`] event of section 8a, each calling the op the CLI calls, as the user.
 //!
 //! An ask the tick raised is answered by one of its options ([`super::answer::answer`]); a task is closed, force-closed
 //! ([`super::close::close`], [`super::close::close_forced`]) or dropped with its parts and closed; `clean` and `reap` run
 //! as a dry run or for real, the dry run being what the page lists in its confirm; `park` and `resume` start the same
-//! detached `headwork park` or `headwork resume` the orchestrator's tools start, so the write lock is never held for the
+//! detached `headwork park` or `headwork resume` the dashboard starts, so the write lock is never held for the
 //! minutes a park waits; the process begins the park itself, as `headwork park` does. In either mode Park refuses while
 //! a park runs or is starting ([`super::park_lock::running`]); from `parking` with none, it carries the stalled park on with a new
 //! deadline. Every refusal of an op is a typed [`super::refusal::Refusal`], answered 409.

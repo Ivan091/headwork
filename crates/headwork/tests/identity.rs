@@ -71,19 +71,9 @@ fn a_recorded_worker_acts_as_a_worker() {
 }
 
 #[test]
-fn a_recorded_orchestrator_acts_as_the_orchestrator() {
-    let root = tempfile::tempdir().unwrap();
-    record(root.path(), "s-1", Role::Orchestrator);
-    let identity = Identity::at_session(&home(root.path()), Some("s-1".to_owned()));
-    assert_eq!(identity.actor(), Actor::Orchestrator);
-    assert_eq!(identity.session(), Some("s-1"));
-    assert_eq!(identity.role(), Some(Role::Orchestrator));
-}
-
-#[test]
 fn an_unknown_session_acts_as_a_worker_with_no_role() {
     let root = tempfile::tempdir().unwrap();
-    record(root.path(), "s-1", Role::Orchestrator);
+    record(root.path(), "s-1", Role::Worker);
     let identity = Identity::at_session(&home(root.path()), Some("nobody".to_owned()));
     assert_eq!(identity.actor(), Actor::Worker);
     assert_eq!(identity.role(), None);
@@ -125,12 +115,12 @@ fn an_unreadable_store_makes_a_named_session_a_worker() {
 #[test]
 fn of_session_reads_an_ended_sessions_role_and_treats_empty_as_no_session() {
     let root = tempfile::tempdir().unwrap();
-    record(root.path(), "s-1", Role::Orchestrator);
+    record(root.path(), "s-1", Role::Worker);
     let mut store = Store::open(&root.path().join("state.db")).unwrap();
     store.session_ended("s-1", Some(0)).unwrap();
     assert_eq!(
         Identity::of_session(&store, Some("s-1".to_owned())).unwrap(),
-        Identity::recorded("s-1", Role::Orchestrator)
+        Identity::recorded("s-1", Role::Worker)
     );
     assert_eq!(
         Identity::of_session(&store, Some(String::new())).unwrap(),

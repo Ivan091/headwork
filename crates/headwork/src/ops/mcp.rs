@@ -1,9 +1,9 @@
-//! The MCP server (design section 3.3): JSON-RPC over stdio, newline-delimited, offering the orchestrator's or a worker's tools
-//! by the identity the store records for the session the launcher named.
+//! The MCP server (design section 3.3): JSON-RPC over stdio, newline-delimited, offering a worker's tools by the
+//! identity the store records for the session the launcher named.
 //!
 //! The role is read once and checked again on every call. It comes from the store's row of the session that
-//! `HEADWORK_SESSION` names, never from `HEADWORK_ROLE` ([`Identity::resolve`]), so `HEADWORK_ROLE=orchestrator headwork mcp`
-//! in a worker's shell still gets the worker's tools. A session without an identity is unmanaged: it sees no tools and
+//! `HEADWORK_SESSION` names, never from `HEADWORK_ROLE` ([`Identity::resolve`]), so a role named in the environment of a
+//! worker's shell changes nothing. A session without an identity is unmanaged: it sees no tools and
 //! every call is refused. A worker's tools also need the session row of a task.
 
 use std::io::{BufRead, Write};
@@ -16,19 +16,16 @@ use headwork_core::config::ParkPolicy;
 use headwork_core::gate::GateClass;
 use headwork_core::lifecycle::Trigger;
 use headwork_core::{
-    CloseMode, Effort, MachineMode, MergeMode, Model, PermissionMode, ProjectName, RecapKind, Role,
-    Slug, TaskRequest, TaskShape, TaskState, Words, user_go,
+    CloseMode, MachineMode, MergeMode, Model, PermissionMode, ProjectName, RecapKind, Role, Slug,
+    TaskRequest, TaskShape, TaskState, Words, user_go,
 };
 use headwork_store::{Board, NewPr, NewRecap, Store, StoreError, Task, TaskId};
 use serde_json::{Value, json};
 
-use super::close::{
-    OwnExit, begin_own_close, close, close_dropped_part, close_forced, end_closing,
-};
+use super::close::{OwnExit, begin_own_close, close_dropped_part, end_closing};
 use super::identity::Identity;
 use super::jobs::{self, Registration};
 use super::review_loop;
-use super::rules;
 use super::spawn::{SpawnRequest, pump, spawn_shaped};
 use super::{Env, close::reap};
 
@@ -41,13 +38,8 @@ pub const STATUSES: [&str; 4] = ["progress", "review", "blocked", "done"];
 struct ToolDef {
     name: &'static str,
     description: &'static str,
-    roles: &'static [Role],
     schema: fn() -> Value,
 }
-
-const BOTH: &[Role] = &[Role::Orchestrator, Role::Worker];
-const ORCHESTRATOR: &[Role] = &[Role::Orchestrator];
-const WORKER: &[Role] = &[Role::Worker];
 
 /// The worker tools only a lead's session sees and may call.
 const LEAD_TOOLS: &[&str] = &["part_spawn", "part_drop"];
@@ -78,7 +70,7 @@ const ITEM_FIELD_TOOLS: &[&str] = &[
     "analysis_finish",
 ];
 
-/// The orchestrator tools an explorer (a task of kind `explore`, not a part) and a lead also see and may call.
+/// The backlog tools an explorer (a task of kind `explore`, not a part) and a lead see and may call.
 const EXPLORER_TOOLS: &[&str] = &["backlog_list", "backlog_add"];
 
 /// The worker tools only an epic explorer (an explorer linked to an epic, `docs/backlog.md`, section 12) sees and may call.
@@ -123,18 +115,7 @@ const REVIEWER_TOOLS: &[&str] = &[
 /// Over a sandbox home ([`Home::is_sandbox`]) each answers with a refusal before it runs, whatever the caller's role; the
 /// other tools stay inside the store or, like [`SANDBOX_HOST_TOOLS`], reach the made-up terminal host only.
 const SANDBOX_REFUSED_TOOLS: &[&str] = &[
-    "spawn",
-    "drop",
-    "close",
-    "answer",
-    "queue",
-    "clean",
-    "reap",
-    "update",
     "migrate_list",
-    "migrate_mark",
-    "park",
-    "resume",
     "part_spawn",
     "part_drop",
     "job_register",
@@ -142,11 +123,6 @@ const SANDBOX_REFUSED_TOOLS: &[&str] = &[
     "job_stop",
     "job_forget",
     "worktree_add",
-    "backlog_start",
-    "backlog_analyze",
-    "backlog_unblock",
-    "backlog_retry",
-    "backlog_integrate",
     "item_unblock",
     "review_start",
     "review_resolve",
@@ -165,51 +141,9 @@ const TOOLS: &[ToolDef] = &[
     ToolDef {
         name: "board",
         description: "Tasks by state, queue order, pull requests, slots and machine mode.",
-        roles: BOTH,
         schema: || {
             object(
                 json!({ "all": { "type": "boolean", "description": "Include closed tasks." } }),
-                &[],
-            )
-        },
-    },
-    ToolDef {
-        name: "status",
-        description: concat!(
-            "One line per top-level task, rolled up from its parts: working, needs you, in review <PR URLs>, finished, ",
-            "failed. What you tell the user unless asked for more.",
-        ),
-        roles: ORCHESTRATOR,
-        schema: || {
-            object(
-                json!({ "all": { "type": "boolean", "description": "Include closed tasks." } }),
-                &[],
-            )
-        },
-    },
-    ToolDef {
-        name: "usage",
-        description: concat!(
-            "Tokens spent by every Claude session, by type (input, cache writes, cache reads, output), grouped by task, ",
-            "project, kind, model, effort, role, agent, folder, day or session. Reads the transcripts changed since the ",
-            "last read first.",
-        ),
-        roles: ORCHESTRATOR,
-        schema: || {
-            object(
-                json!({
-                    "by": {
-                        "type": "string",
-                        "enum": ["task", "project", "kind", "model", "effort", "role", "agent", "folder", "day", "session", "delegation"],
-                        "description": "The grouping; task by default."
-                    },
-                    "since": { "type": "string", "description": "A span back from now (24h, 7d), a date or an RFC 3339 time." },
-                    "task": { "type": "string", "description": "Only this task and its parts, as <project>-<slug>." },
-                    "unmanaged": {
-                        "type": "boolean",
-                        "description": "Break sessions headwork did not start down instead of one unmanaged line."
-                    }
-                }),
                 &[],
             )
         },
@@ -217,7 +151,6 @@ const TOOLS: &[ToolDef] = &[
     ToolDef {
         name: "inbox",
         description: "Everything waiting on the user, oldest first, each with the worker's name.",
-        roles: BOTH,
         schema: || object(json!({}), &[]),
     },
     ToolDef {
@@ -226,7 +159,6 @@ const TOOLS: &[ToolDef] = &[
             "One backlog item with its fields, dependencies, children, tasks, pull requests, reviews, asks, recaps, reports ",
             "and outputs (facts, `body_chars`, a short `excerpt`; `item_output_show` reads one body). Read only."
         ),
-        roles: BOTH,
         schema: || {
             object(
                 json!({ "id": { "type": "integer", "description": "The backlog item's id." } }),
@@ -237,16 +169,15 @@ const TOOLS: &[ToolDef] = &[
     ToolDef {
         name: "item_output_add",
         description: concat!(
-            "Store an output on a backlog item. A worker's goes on its own task's item (no `id`); the orchestrator names `id`. ",
+            "Store an output on a backlog item. A worker's goes on its own task's item (no `id`); an explorer or a lead names `id`. ",
             "Give `body`, or `path` alone to store that file's text. A preview or render needs an existing `path`: it is ",
             "referenced, not copied. A body with a `path` under the writable notes folders is exported to that file. The same ",
             "kind and path (or title) replaces the older output, which stays in the history."
         ),
-        roles: BOTH,
         schema: || {
             object(
                 json!({
-                    "id": { "type": "integer", "description": "Orchestrator only." },
+                    "id": { "type": "integer", "description": "The item to store on, when your task is not linked to one." },
                     "kind": { "type": "string", "enum": ["report", "plan", "decision", "preview", "render", "note",
                         "pr_summary", "review_summary", "link"] },
                     "title": { "type": "string" },
@@ -262,7 +193,6 @@ const TOOLS: &[ToolDef] = &[
     ToolDef {
         name: "item_output_show",
         description: "One output in full, by its id from `item_show`. Read only.",
-        roles: BOTH,
         schema: || {
             object(
                 json!({ "id": { "type": "integer", "description": "The output's id." } }),
@@ -273,192 +203,10 @@ const TOOLS: &[ToolDef] = &[
     ToolDef {
         name: "item_output_list",
         description: "The outputs stored on a backlog item, current and replaced, newest first; an epic adds its children's. Read only.",
-        roles: BOTH,
         schema: || {
             object(
                 json!({ "id": { "type": "integer", "description": "Item id." } }),
                 &["id"],
-            )
-        },
-    },
-    ToolDef {
-        name: "spawn",
-        description: "Create a task from a brief and start it in its own pane when a slot is free; otherwise it queues.",
-        roles: ORCHESTRATOR,
-        schema: || {
-            object(
-                json!({
-                    "project": { "type": "string" },
-                    "slug": { "type": "string", "description": "kebab-case, unique among live tasks" },
-                    "brief": { "type": "string", "description": "The brief's text; it must stand alone." },
-                    "model": { "type": "string", "enum": Model::WORDS },
-                    "effort": { "type": "string", "enum": Effort::WORDS },
-                    "kind": {
-                        "type": "string",
-                        "description": "The task kind: it picks flow, grants, main-only. Kind `silent` still means `close: silent`."
-                    },
-                    "ask_close": {
-                        "type": "boolean",
-                        "description": "Ask the user before closing, even when the task is clean. Otherwise it closes when clean."
-                    },
-                    "review": {
-                        "type": "integer",
-                        "minimum": 0,
-                        "maximum": 3,
-                        "description": "Planned review: 0 none, 1 light, 2 standard, 3 strict. Follow the decision table in your rules."
-                    },
-                    "merge": {
-                        "type": "string",
-                        "enum": MergeMode::WORDS,
-                        "description": SPAWN_MERGE_HELP
-                    },
-                    "after": { "type": "string", "description": "Name of a task that must be merged first." },
-                    "migration": { "type": "boolean", "description": MIGRATION_HELP },
-                    "scene": { "type": "string", "description": SCENE_HELP },
-                    "backlog": {
-                        "type": "integer",
-                        "description": concat!(
-                            "The id of the backlog item this task comes from (`backlog_list`): it moves to in progress, linked to ",
-                            "the task, and is done when the task merges or closes. Taken from backlog, from in progress with no live ",
-                            "task, or from blocked as task_lost or partial (a respawn); refused before the task starts otherwise. ",
-                            "A link refused after ",
-                            "the task started leaves it running unlinked and the result says why (`backlog_unlinked`). The link ",
-                            "also brings the item's planned migration, scene and allowed commands (the commands only for a kind ",
-                            "that is main-only in the project).",
-                        ),
-                    },
-                    "allow_ask": {
-                        "type": "array",
-                        "items": { "type": "string" },
-                        "description": concat!(
-                            "User-only commands the user explicitly asked this worker to run, each exactly as the user ",
-                            "asked. The worker's first action is the `Allow` ask for them; it runs a command only after ",
-                            "the user's tap; more than four become several asks. The kind must be main-only. A brief may ",
-                            "forbid any user-only command without this (\"never run `x`\").",
-                        ),
-                    },
-                }),
-                &["project", "slug", "brief"],
-            )
-        },
-    },
-    ToolDef {
-        name: "drop",
-        description: "Drop a task and close it; the user's words are recorded in the event log.",
-        roles: ORCHESTRATOR,
-        schema: || {
-            object(
-                json!({ "name": { "type": "string" }, "user_words": { "type": "string" } }),
-                &["name", "user_words"],
-            )
-        },
-    },
-    ToolDef {
-        name: "close",
-        description: concat!(
-            "Close a task without dropping it: a keep task, or one stuck after done. `force` finishes a task stuck in ",
-            "closing whose pull requests are all merged, or a dropped one with none, and that has no live job: a worktree ",
-            "the remove command refuses is then kept on disk instead of blocking the close. It is refused for any other task.",
-        ),
-        roles: ORCHESTRATOR,
-        schema: || {
-            object(
-                json!({
-                    "name": { "type": "string" },
-                    "force": {
-                        "type": "boolean",
-                        "description": concat!(
-                            "Finish a task stuck in closing whose pull requests are all merged, or a dropped one with none, ",
-                            "and that has no live job.",
-                        ),
-                    },
-                }),
-                &["name"],
-            )
-        },
-    },
-    ToolDef {
-        name: "answer",
-        description: concat!(
-            "Pass on the user's answer to an ask the tick raised (the inbox lists it with its id and options, and no ",
-            "session's dialog takes it), such as keeping or deleting a closing task's worktree. Ask the user first with ",
-            "AskUserQuestion, offering the ask's own options, and pass on only the option the user picked: never choose ",
-            "for the user, least of all `Delete`. `choice` is the option's number from 1 or its whole text. The answer ",
-            "is recorded as yours and carried out at once.",
-        ),
-        roles: ORCHESTRATOR,
-        schema: || {
-            object(
-                json!({
-                    "ask": { "type": "integer", "description": "The ask's id. Omit it when exactly one such ask waits." },
-                    "choice": { "type": "string", "description": "The option the user picked: its number from 1 or its text." },
-                }),
-                &["choice"],
-            )
-        },
-    },
-    ToolDef {
-        name: "queue",
-        description: "Put these queued tasks first, in this order, and start every queued task that fits.",
-        roles: ORCHESTRATOR,
-        schema: || {
-            object(
-                json!({ "order": { "type": "array", "items": { "type": "string" } } }),
-                &[],
-            )
-        },
-    },
-    ToolDef {
-        name: "clean",
-        description: concat!(
-            "Remove the worktrees of merged and closed tasks (through each project's own remove command, never a dirty ",
-            "one) and Claude Code agent worktrees whose agent is gone and whose work landed; list the ones left and why. ",
-            "`gc` also runs plain `git gc` in each main checkout where no main-only job or task runs. Use it for cleanup ",
-            "instead of handing deletions to the user.",
-        ),
-        roles: ORCHESTRATOR,
-        schema: || {
-            object(
-                json!({
-                    "dry_run": { "type": "boolean", "description": "Report the plan and change nothing." },
-                    "gc": { "type": "boolean", "description": "Also run `git gc` where the main checkout is quiet." },
-                }),
-                &[],
-            )
-        },
-    },
-    ToolDef {
-        name: "reap",
-        description: concat!(
-            "End what ended sessions left running (the processes their launcher and claude started) and orphaned tail ",
-            "and bash idle for over 10 minutes; never claude, me-studio, headwork or a registered job, nor what they ",
-            "started. Lists what it ended and what it left. Use it for orphan processes instead of handing kills to the user.",
-        ),
-        roles: ORCHESTRATOR,
-        schema: || {
-            object(
-                json!({ "dry_run": { "type": "boolean", "description": "Report what would be ended and end nothing." } }),
-                &[],
-            )
-        },
-    },
-    ToolDef {
-        name: "update",
-        description: concat!(
-            "Install headwork's newest release (or the release `to` names, newer or older) through `headwork update`: ",
-            "a detached run that checks the download, smoke-tests it on a copy of the store, installs it and hands over ",
-            "to the new build; this returns at once with its pid, and the event log and `headwork doctor` show how it ",
-            "ended. `dry_run` answers here with the decision and changes nothing. Updates normally start by themselves ",
-            "after a headwork task closes; use this when the user asks, or for a rollback with `to`.",
-        ),
-        roles: ORCHESTRATOR,
-        schema: || {
-            object(
-                json!({
-                    "to": { "type": "string", "description": "A release tag such as v0.1.7: install it, newer or older." },
-                    "dry_run": { "type": "boolean", "description": "Say what an update would do and change nothing." },
-                }),
-                &[],
             )
         },
     },
@@ -468,23 +216,7 @@ const TOOLS: &[ToolDef] = &[
             "The migration notes of this machine's repositories (`headwork migrate list`): pending, applied, skipped, not ",
             "applicable. Apply a pending one with `headwork migrate apply <repo>/<id>` in a main-folder task.",
         ),
-        roles: BOTH,
         schema: || object(json!({ "fetch": { "type": "boolean" } }), &[]),
-    },
-    ToolDef {
-        name: "migrate_mark",
-        description: "Record a migration note as applied or skipped without running it, with the reason (`headwork migrate mark`).",
-        roles: ORCHESTRATOR,
-        schema: || {
-            object(
-                json!({
-                    "note": { "type": "string", "description": "<repo>/<id>, or the id when only one repository has it." },
-                    "state": { "type": "string", "enum": ["applied", "skipped"] },
-                    "reason": { "type": "string" },
-                }),
-                &["note", "state", "reason"],
-            )
-        },
     },
     ToolDef {
         name: "backlog_list",
@@ -492,7 +224,6 @@ const TOOLS: &[ToolDef] = &[
             "The backlog list (kept in the store): one line per item with its id, project, text, owner, ",
             "status, dates and the task spawned for it. Open items (backlog, in progress, blocked) by default.",
         ),
-        roles: BOTH,
         schema: || {
             object(
                 json!({
@@ -517,7 +248,6 @@ const TOOLS: &[ToolDef] = &[
             "`For you` is the user's. A lead's add is a proposal: a plain item for an agent, added blocked for the user's go ",
             "(they unblock or start it in the dashboard), at most 5 per task; full brief-like text and the project it belongs to.",
         ),
-        roles: BOTH,
         schema: || {
             object(
                 json!({
@@ -532,7 +262,7 @@ const TOOLS: &[ToolDef] = &[
                     "after": {
                         "type": "array",
                         "items": { "type": "integer" },
-                        "description": "Items this one waits for: it is blocked until each is done. Orchestrator only.",
+                        "description": "Items this one waits for: it is blocked until each is done.",
                     },
                     "epic": { "type": "boolean", "description": "An epic (a group of items). An exploration adds one for its picks." },
                     "parent": { "type": "integer", "description": "The epic this item belongs to; an exploration's own epic only." },
@@ -542,183 +272,9 @@ const TOOLS: &[ToolDef] = &[
         },
     },
     ToolDef {
-        name: "backlog_depend",
-        description: concat!(
-            "Make a backlog item wait for others: it is blocked (`depends`) until each is done, and ",
-            "freed when the last is. Refused for itself, an item not in the backlog or blocked, a blocked item that does not ",
-            "return to the backlog, a cancelled dependency, and a cycle.",
-        ),
-        roles: ORCHESTRATOR,
-        schema: || {
-            object(
-                json!({
-                    "id": { "type": "integer", "description": "The item that waits." },
-                    "on": { "type": "array", "items": { "type": "integer" }, "description": "The items it waits for." },
-                }),
-                &["id", "on"],
-            )
-        },
-    },
-    ToolDef {
-        name: "backlog_relate",
-        description: concat!(
-            "Relate two backlog items: a note line on each, `See also #N` for `see-also`, or ",
-            "`Duplicate of #N` on `id` and `Duplicated by #M` on `to` for `duplicate`. Nothing else changes (cancel or merge ",
-            "the copy yourself); a note already there is not added twice.",
-        ),
-        roles: ORCHESTRATOR,
-        schema: || {
-            object(
-                json!({
-                    "id": { "type": "integer", "description": "The item that gets the first note." },
-                    "to": { "type": "integer", "description": "The other item." },
-                    "relation": { "type": "string", "enum": ["see-also", "duplicate"], "description": "`duplicate`: `id` repeats `to`." },
-                }),
-                &["id", "to", "relation"],
-            )
-        },
-    },
-    ToolDef {
-        name: "backlog_undepend",
-        description: concat!(
-            "Remove a dependency of a backlog item; its dependency block is settled again: with ",
-            "nothing left to wait for the item goes back to what it was, else it is blocked for the dependency that still ",
-            "waits (`dep_cancelled` while one is cancelled).",
-        ),
-        roles: ORCHESTRATOR,
-        schema: || {
-            object(
-                json!({
-                    "id": { "type": "integer", "description": "The item that waited." },
-                    "on": { "type": "integer", "description": "The item it no longer waits for." },
-                }),
-                &["id", "on"],
-            )
-        },
-    },
-    ToolDef {
-        name: "backlog_done",
-        description: concat!(
-            "Mark a backlog item no live task works on done today, with a note. An item a task works on ",
-            "is finished by headwork when the task merges or closes.",
-        ),
-        roles: ORCHESTRATOR,
-        schema: || {
-            object(
-                json!({
-                    "id": { "type": "integer" },
-                    "note": { "type": "string", "description": "What was done." },
-                }),
-                &["id"],
-            )
-        },
-    },
-    ToolDef {
-        name: "backlog_start",
-        description: concat!(
-            "Start an analyzed backlog item: backlog to in progress. Refused for an item never ",
-            "analyzed (use `backlog_analyze`, or `spawn` with `backlog`), except a `For you` item, which only moves. An ",
-            "analyzed plain item spawns its task from its stored plan (`spawned` names it); an analyzed epic moves and the ",
-            "epic runner starts its ready children. Refused for an item whose project headwork does not run.",
-        ),
-        roles: ORCHESTRATOR,
-        schema: || object(json!({ "id": { "type": "integer" } }), &["id"]),
-    },
-    ToolDef {
-        name: "backlog_analyze",
-        description: concat!(
-            "Analyze backlog items, each on its own: spawn an `explore` analyzer linked to the item (in progress) that writes ",
-            "its analysis (Summary, Verdict, Estimate, Questions) under the first `[hooks] brief_writable` folder, ",
-            "`ideas/<id>-<slug>.md`; an epic's analyzer also plans its children. When the analyzer ends, the item is blocked ",
-            "`decision` (\"analysis ready\") for the user's review: `backlog_unblock` starts it, `backlog_analyze` again ",
-            "re-analyzes it (with the user's words as `note`), `backlog_later` parks it, `backlog_cancel` drops it. Refused ",
-            "per item for an epic's child, a `For you` item, a project headwork does not run, a live task.",
-        ),
-        roles: ORCHESTRATOR,
-        schema: || {
-            object(
-                json!({
-                    "ids": { "type": "array", "items": { "type": "integer" }, "description": "The items to analyze." },
-                    "note": { "type": "string", "description": "The user's words for a re-analysis, added as a note line." },
-                }),
-                &["ids"],
-            )
-        },
-    },
-    ToolDef {
-        name: "backlog_later",
-        description: concat!(
-            "Park a backlog item blocked for a decision (an analysis under review) back in the backlog, its link ended. ",
-            "Refused while a live task works on it.",
-        ),
-        roles: ORCHESTRATOR,
-        schema: || object(json!({ "id": { "type": "integer" } }), &["id"]),
-    },
-    ToolDef {
-        name: "backlog_integrate",
-        description: concat!(
-            "Ship an integration epic now: add its integration child on the stages done so far and move the epic's open ",
-            "children (backlog or blocked) to a new follow-up epic, dependencies kept, so a feature ships in parts. Refused ",
-            "while a stage is in progress or started on the epic branch, an open child holds the epic's migration, an explorer ",
-            "is live, the epic's integration child has started or is done, or no stage is done. An unstarted integration ",
-            "child is kept (the moved children leave its dependencies).",
-        ),
-        roles: ORCHESTRATOR,
-        schema: || object(json!({ "epic": { "type": "integer" } }), &["epic"]),
-    },
-    ToolDef {
-        name: "backlog_cancel",
-        description: concat!(
-            "Cancel a backlog item the user no longer wants, relaying the user's reason. Refused for a ",
-            "done item, and while a live task works on it: drop the task first.",
-        ),
-        roles: ORCHESTRATOR,
-        schema: || {
-            object(
-                json!({
-                    "id": { "type": "integer" },
-                    "reason": { "type": "string", "description": "Why, in the user's words." },
-                }),
-                &["id", "reason"],
-            )
-        },
-    },
-    ToolDef {
-        name: "backlog_block",
-        description: concat!(
-            "Block a backlog or in-progress item until something happens: `decision` (it needs the user's call) or `event` ",
-            "(it waits for something outside), with a note; `backlog_unblock` returns it to where it was. `paused` puts an ",
-            "open item off on purpose when the user says so: any open item no live task works on, blocked ones too; an epic ",
-            "pauses its open children with it; items depending on it wait as `dep_paused`; only `backlog_unblock` resumes it, ",
-            "to the status or block it had. Never pick, start or groom a paused item.",
-        ),
-        roles: ORCHESTRATOR,
-        schema: || {
-            object(
-                json!({
-                    "id": { "type": "integer" },
-                    "reason": { "type": "string", "enum": ["decision", "event", "paused"] },
-                    "note": { "type": "string", "description": "The decision, the event it waits for, or why it is paused." },
-                }),
-                &["id", "reason", "note"],
-            )
-        },
-    },
-    ToolDef {
-        name: "backlog_unblock",
-        description: concat!(
-            "Take a blocked backlog item back to the status it had before its block. An item ",
-            "blocked by its analysis is the user's start after the review: an epic's runner starts its children, a plain ",
-            "item spawns its task from its stored plan (`spawned`).",
-        ),
-        roles: ORCHESTRATOR,
-        schema: || object(json!({ "id": { "type": "integer" } }), &["id"]),
-    },
-    ToolDef {
         name: "item_block",
         description: "Block the backlog item your task works on until something outside it happens: `decision` (the \
                       user's call) or `event`, with a note; then finish with `done`. `item_unblock` takes it back.",
-        roles: WORKER,
         schema: || {
             object(
                 json!({
@@ -733,7 +289,6 @@ const TOOLS: &[ToolDef] = &[
     ToolDef {
         name: "item_unblock",
         description: "Undo `item_block` on your task's item.",
-        roles: WORKER,
         schema: || {
             object(
                 json!({ "id": { "type": "integer", "description": "Optional." } }),
@@ -747,7 +302,6 @@ const TOOLS: &[ToolDef] = &[
             "Your epic (id, text, status) and its children: id, text, status with its block, dependencies, task kind, model, ",
             "review level, whether a brief is stored, and the linked task with its state.",
         ),
-        roles: WORKER,
         schema: || object(json!({}), &[]),
     },
     ToolDef {
@@ -760,7 +314,6 @@ const TOOLS: &[ToolDef] = &[
             "one headwork runs. `after` names the items it waits for (any item); with one not done it starts blocked ",
             "(`depends`). Refused with the runner's own reason for a child it would never start.",
         ),
-        roles: WORKER,
         schema: || {
             object(
                 json!({
@@ -787,7 +340,6 @@ const TOOLS: &[ToolDef] = &[
             "Change a child of your epic that is in the backlog or blocked and has no task yet: its text, brief, task kind, ",
             "model, review level, `migration` or `scene`, under `plan_add`'s rules (a kind the runner starts, no `Writes:` line). ",
         ),
-        roles: WORKER,
         schema: || {
             object(
                 json!({
@@ -810,7 +362,6 @@ const TOOLS: &[ToolDef] = &[
             "Make a child of your epic wait for each of `on` (any items, all or nothing); a child in the backlog is blocked ",
             "(`depends`) while one is not done. Refused for a cancelled dependency or a cycle.",
         ),
-        roles: WORKER,
         schema: || {
             object(
                 json!({
@@ -824,7 +375,6 @@ const TOOLS: &[ToolDef] = &[
     ToolDef {
         name: "plan_undepend",
         description: "Remove a dependency of a child of your epic; its block is settled again.",
-        roles: WORKER,
         schema: || {
             object(
                 json!({
@@ -838,7 +388,6 @@ const TOOLS: &[ToolDef] = &[
     ToolDef {
         name: "plan_cancel",
         description: "Cancel a child of your epic that is in the backlog or blocked and no task works on.",
-        roles: WORKER,
         schema: || {
             object(
                 json!({
@@ -858,7 +407,6 @@ const TOOLS: &[ToolDef] = &[
             "the epic: it adds the integration child, which merges the epic branch into the default branch once every ",
             "other child is done, and finishes your own child; when that child exists already, it only finishes your own.",
         ),
-        roles: WORKER,
         schema: || {
             object(
                 json!({ "note": { "type": "string", "description": "Why the epic is done." } }),
@@ -876,7 +424,6 @@ const TOOLS: &[ToolDef] = &[
             "Refused for an epic. Then `analysis_finish` with verdict ",
             "`single`.",
         ),
-        roles: WORKER,
         schema: || {
             object(
                 json!({
@@ -905,7 +452,6 @@ const TOOLS: &[ToolDef] = &[
             "Make the item you analyze an epic, once and never back, when it takes several tasks; the `plan_*` tools then ",
             "reach it: add its children with `plan_add`, then `analysis_finish` with verdict `epic`.",
         ),
-        roles: WORKER,
         schema: || object(json!({}), &[]),
     },
     ToolDef {
@@ -917,7 +463,6 @@ const TOOLS: &[ToolDef] = &[
             "and Drop cancels it (an epic with its open children no live task works on). ",
             "Verdict `single` needs `analysis_brief`, `epic` needs `analysis_split` and children; Go with `reject` is refused.",
         ),
-        roles: WORKER,
         schema: || {
             object(
                 json!({
@@ -936,88 +481,9 @@ const TOOLS: &[ToolDef] = &[
         },
     },
     ToolDef {
-        name: "backlog_reopen",
-        description: "Take a done or cancelled backlog item back to the backlog.",
-        roles: ORCHESTRATOR,
-        schema: || object(json!({ "id": { "type": "integer" } }), &["id"]),
-    },
-    ToolDef {
-        name: "backlog_retry",
-        description: "Respawn a blocked top-level plain backlog item whose task was lost or ended partial, as the dashboard's retry does.",
-        roles: ORCHESTRATOR,
-        schema: || object(json!({ "id": { "type": "integer" } }), &["id"]),
-    },
-    ToolDef {
-        name: "backlog_edit",
-        description: "Change an item (text, title, project, section, owner, dates, a note, groomed mark; the go is the user's alone).",
-        roles: ORCHESTRATOR,
-        schema: || {
-            object(
-                json!({
-                    "id": { "type": "integer" },
-                    "text": { "type": "string" },
-                    "title": { "type": "string", "maxLength": 70, "description": TITLE_HELP },
-                    "project": { "type": "string" },
-                    "section": { "type": "string", "description": "`none` takes the item out of its section." },
-                    "owner": { "type": "string", "enum": BacklogOwner::WORDS },
-                    "not_before": { "type": "string", "description": "YYYY-MM-DD, or `none` to clear it." },
-                    "due": { "type": "string", "description": "YYYY-MM-DD, or `none` to clear it." },
-                    "append": { "type": "string", "description": "A note line to add." },
-                    "groomed": { "type": "boolean", "description": "Groomed: in an approved wave (true) or not (false); open items only." },
-                    "parent": { "type": "integer", "description": "Make the item a child of this epic; 0 takes it out of its epic." },
-                }),
-                &["id"],
-            )
-        },
-    },
-    ToolDef {
-        name: "item_read",
-        description: "Mark results read for the user: an item, or `all`.",
-        roles: ORCHESTRATOR,
-        schema: || {
-            object(
-                json!({
-                    "id": { "type": "integer" },
-                    "all": { "type": "boolean", "description": "Every one." },
-                }),
-                &[],
-            )
-        },
-    },
-    ToolDef {
-        name: "item_unread",
-        description: "Mark results unread again.",
-        roles: ORCHESTRATOR,
-        schema: || object(json!({ "id": { "type": "integer" } }), &["id"]),
-    },
-    ToolDef {
-        name: "rules",
-        description: "The rules added at run time that are still active.",
-        roles: ORCHESTRATOR,
-        schema: || object(json!({}), &[]),
-    },
-    ToolDef {
-        name: "rule_add",
-        description: "Add a soft rule for `global`, `orchestrator`, `worker` or a project; every session gets it on its next prompt.",
-        roles: ORCHESTRATOR,
-        schema: || {
-            object(
-                json!({ "scope": { "type": "string" }, "text": { "type": "string" } }),
-                &["scope", "text"],
-            )
-        },
-    },
-    ToolDef {
-        name: "rule_retire",
-        description: "Retire a rule added with rule_add; every session gets the change on its next prompt.",
-        roles: ORCHESTRATOR,
-        schema: || object(json!({ "id": { "type": "integer" } }), &["id"]),
-    },
-    ToolDef {
         name: "report",
         description: "Report progress. `blocked` and `done` let you end a turn unfinished; `review` with `pr` moves the \
                       task to in_review.",
-        roles: WORKER,
         schema: || {
             object(
                 json!({
@@ -1039,7 +505,6 @@ const TOOLS: &[ToolDef] = &[
                       while a pull request is open, a question waits on the user, a job runs, or no report is on the \
                       ticket (a `report` output from `item_output_add`, or the `report` tool sent as `done` or `blocked`). \
                       A lead whose task is not clean asks the user a `Close` AskUserQuestion first.",
-        roles: WORKER,
         schema: || {
             object(
                 json!({
@@ -1064,14 +529,12 @@ const TOOLS: &[ToolDef] = &[
         description: "Write what a new session needs to carry on without this conversation: done and left, decisions and \
                       why, open questions, the next step, files, branches, pull requests, what runs, standing constraints. \
                       A park asks for it; a resume starts from it.",
-        roles: BOTH,
         schema: || object(json!({ "text": { "type": "string" } }), &["text"]),
     },
     ToolDef {
         name: "job_register",
         description: "Register a long process you started so a park can stop it and a resume restart it. Policies and \
                       `gate` as for job_start; a `gate` job warns when the pid holds no slot.",
-        roles: WORKER,
         schema: || {
             object(
                 json!({
@@ -1093,7 +556,6 @@ const TOOLS: &[ToolDef] = &[
         description: "Start a long process (training run, render) detached and registered, so it survives your turn; use \
                       this, not a background shell. Park policy: `checkpoint` waits for a fresh `checkpoint_path` file, \
                       `rerun` stops now and restarts, `finish` runs on. A `gate` (cpu, gpu) waits for a slot first.",
-        roles: WORKER,
         schema: || {
             object(
                 json!({
@@ -1113,7 +575,6 @@ const TOOLS: &[ToolDef] = &[
         name: "helper_tab",
         description: "Open a short-lived helper agent (such as `claude -p ...`) as a tab in your workspace. In-process \
                       subagents need no tab.",
-        roles: WORKER,
         schema: || {
             object(
                 json!({
@@ -1128,7 +589,6 @@ const TOOLS: &[ToolDef] = &[
         name: "worktree_add",
         description: "Make a helper worktree beside your own; the slug is also its branch. Removed when your task closes. \
                       Never make worktrees by hand.",
-        roles: WORKER,
         schema: || {
             object(
                 json!({ "slug": { "type": "string", "description": "kebab-case, such as `press-shapes`." } }),
@@ -1142,7 +602,6 @@ const TOOLS: &[ToolDef] = &[
                       workspace. Its task is `<your slug>-<slug>` in your project. Parts are limited only by the machine and \
                       project slots (and `[leads] max_parts` when the user sets it); one that does not fit waits in the queue right \
                       behind you. Fable needs the user's approval.",
-        roles: WORKER,
         schema: || {
             object(
                 json!({
@@ -1205,7 +664,6 @@ const TOOLS: &[ToolDef] = &[
         description: "A lead's or part's tool: start the review the user asked for with `review <level>` in your tab. \
                       It pins your HEAD (commit everything first), makes a read-only worktree for it and starts the \
                       reviewer lead as a part `review` (a part's beside it). Refused when the user asked for none.",
-        roles: WORKER,
         schema: || object(json!({}), &[]),
     },
     ToolDef {
@@ -1214,7 +672,6 @@ const TOOLS: &[ToolDef] = &[
                       item is the finding's number, `fixed` (note: the commit) or `disputed` (note: the reason; at \
                       level 2 and 3 with evidence; cite the brief or a user decision as `file:line` in the note). A finding \
                       the reviewer kept is fixed, never disputed again. It pins your new HEAD for the re-check.",
-        roles: WORKER,
         schema: || {
             object(
                 json!({
@@ -1240,7 +697,6 @@ const TOOLS: &[ToolDef] = &[
         description: "A reviewer lead's tool: the nodes of your review that may start now, each with its model and the \
                       exact prompt for its fresh subagent; they are marked running. Empty while running nodes hold \
                       the rest back; `next` says what to do.",
-        roles: WORKER,
         schema: || object(json!({}), &[]),
     },
     ToolDef {
@@ -1250,7 +706,6 @@ const TOOLS: &[ToolDef] = &[
                       `item` as `review_next` handed it out, and `verdict` when it checked one finding or `verdicts` \
                       (one {id, verdict} per finding of its `checks`) when it checked several; a subagent that failed \
                       gives `failed` with why.",
-        roles: WORKER,
         schema: || {
             object(
                 json!({
@@ -1293,7 +748,6 @@ const TOOLS: &[ToolDef] = &[
         name: "review_deliver",
         description: "A reviewer lead's tool: once every node of the round is over, mark the findings that go on as \
                       delivered and get them numbered, with the implementing lead's address to send them to.",
-        roles: WORKER,
         schema: || object(json!({}), &[]),
     },
     ToolDef {
@@ -1302,7 +756,6 @@ const TOOLS: &[ToolDef] = &[
                       re-check subagent per resolve call: `fix` accepted or rejected, or `dispute` accepts, keeps or cited, \
                       with a note (`cited` needs `citation`, the \
                       `file:line` you confirmed). headwork applies the level's dispute rule and says what comes next.",
-        roles: WORKER,
         schema: || {
             object(
                 json!({
@@ -1329,13 +782,11 @@ const TOOLS: &[ToolDef] = &[
         name: "review_finish",
         description: "A reviewer lead's tool: finish the review once nothing is left to fix, re-check, ask or run; \
                       then tell the implementing lead the outcome and close yourself with `done`.",
-        roles: WORKER,
         schema: || object(json!({}), &[]),
     },
     ToolDef {
         name: "part_drop",
         description: "A lead's tool: drop one of your parts and close it.",
-        roles: WORKER,
         schema: || {
             object(
                 json!({
@@ -1348,20 +799,17 @@ const TOOLS: &[ToolDef] = &[
     },
     ToolDef {
         name: "job_status",
-        description: "The registered jobs that are not over: your own for a worker, all for the orchestrator.",
-        roles: BOTH,
+        description: "The registered jobs that are not over: your own.",
         schema: || object(json!({}), &[]),
     },
     ToolDef {
         name: "job_stop",
         description: "Stop one of your registered jobs now and record it as stopped.",
-        roles: WORKER,
         schema: || object(json!({ "id": { "type": "integer" } }), &["id"]),
     },
     ToolDef {
         name: "job_forget",
         description: "Mark a job over without touching any process (it ended unseen, or its pid is reused). Workers: own jobs.",
-        roles: BOTH,
         schema: || {
             object(
                 json!({
@@ -1371,42 +819,6 @@ const TOOLS: &[ToolDef] = &[
                 &["id", "reason"],
             )
         },
-    },
-    ToolDef {
-        name: "park",
-        description: "Park the machine before a restart: every session writes a recap, jobs stop at a checkpoint, the \
-                      panes close, and last it closes you (`/exit`, so your Remote Control session is archived) \
-                      unless `keep_orchestrator`; the resume opens a new orchestrator from your recap. It runs in the \
-                      background and answers `{started, pid, log, read}`, plus `warning` when the start's event could \
-                      not be logged: read `board` for the machine mode and the `log` \
-                      file for the run's output. It is refused when the machine is parked or resuming, or while \
-                      another park runs or is starting. Write your own recap first, in the same turn: the \
-                      park takes it as yours; without one it asks you for it. The park notice and the \
-                      mechanical recap name each backlog item in progress with its task: put them in your recap, so \
-                      the resume's `## Backlog` section reads against it.",
-        roles: ORCHESTRATOR,
-        schema: || {
-            object(
-                json!({
-                    "deadline_s": {
-                        "type": "integer",
-                        "description": "Seconds to wait for recaps and checkpoints; 300 when absent.",
-                    },
-                    "keep_orchestrator": {
-                        "type": "boolean",
-                        "description": "Leave this orchestrator session running for the restart to end; false when absent.",
-                    },
-                }),
-                &[],
-            )
-        },
-    },
-    ToolDef {
-        name: "resume",
-        description: "Bring parked sessions back after a restart and restart jobs. It runs in the background and \
-                      writes a summary file.",
-        roles: ORCHESTRATOR,
-        schema: || object(json!({}), &[]),
     },
 ];
 
@@ -1543,18 +955,17 @@ impl<'a> Server<'a> {
     }
 
     fn listed(&self) -> Vec<Value> {
-        let Some((_, role)) = self.identity.managed() else {
+        let Some(_) = self.identity.managed() else {
             return Vec::new();
         };
         let lead = self.is_lead();
         let under_review = self.is_reviewed();
         let reviewer = self.is_reviewer();
-        let sees_backlog = role == Role::Orchestrator || self.is_explorer() || lead;
+        let sees_backlog = self.is_explorer() || lead;
         let plans = self.epic_explorer().ok().flatten().is_some();
         let analyzes = self.analyzer_task().ok().flatten().is_some();
         TOOLS
             .iter()
-            .filter(|tool| tool.roles.contains(&role))
             .filter(|tool| lead || !LEAD_TOOLS.contains(&tool.name))
             .filter(|tool| under_review || !REVIEWED_TOOLS.contains(&tool.name))
             .filter(|tool| reviewer || !REVIEWER_TOOLS.contains(&tool.name))
@@ -1606,15 +1017,8 @@ impl<'a> Server<'a> {
             bail!("this session is not managed by headwork: its tools are unavailable");
         };
         let session = session.to_owned();
-        let tool = TOOLS
-            .iter()
-            .find(|tool| tool.name == name)
-            .ok_or_else(|| anyhow!("unknown tool `{name}`"))?;
-        if !tool.roles.contains(&role) {
-            bail!(
-                "`{name}` is a tool of the {} role; you are the {role}",
-                tool.roles[0]
-            );
+        if !TOOLS.iter().any(|tool| tool.name == name) {
+            bail!("unknown tool `{name}`");
         }
         if LEAD_TOOLS.contains(&name) && !self.is_lead() {
             bail!("`{name}` is a lead's tool; your task is not a lead");
@@ -1637,8 +1041,8 @@ impl<'a> Server<'a> {
         match name {
             plan if EPIC_TOOLS.contains(&plan) => self.epic_tool(plan, args),
             analysis if ANALYSIS_TOOLS.contains(&analysis) => self.analysis_tool(analysis, args),
-            "board" => self.board(&session, role, args),
-            "inbox" => self.inbox(&session, role),
+            "board" => self.board(&session, args),
+            "inbox" => self.inbox(&session),
             "item_show" => {
                 let mut view = self.store.item_view(backlog_id(args)?)?;
                 super::outputs::mark_missing(&mut view.outputs);
@@ -1666,29 +1070,12 @@ impl<'a> Server<'a> {
                 super::outputs::mark_missing(&mut found);
                 to_text(&found)
             }
-            "item_output_add" => self.item_output_add(&session, role, args),
-            "status" => self.status(args),
-            "usage" => self.usage(args),
+            "item_output_add" => self.item_output_add(&session, args),
             "part_spawn" | "part_drop" | "review_start" | "review_resolve" => {
                 self.lead_tool(name, &session, args)
             }
             "review_next" | "review_node_done" | "review_deliver" | "review_verdict"
             | "review_finish" => self.reviewer_tool(name, &session, args),
-            "spawn" => self.spawn(args),
-            "drop" => self.drop_task(args),
-            "close" => self.close_task(args),
-            "answer" => self.answer(args),
-            "queue" => self.queue(args),
-            "clean" => self.clean(args),
-            "reap" => {
-                let options = super::reap::ReapOptions {
-                    dry_run: flag(args, "dry_run"),
-                };
-                to_text(&super::reap::reap(self.store, &self.env, options)?)
-            }
-            "rules" => to_text(&self.store.active_rules()?),
-            "rule_add" => self.rule_add(args),
-            "rule_retire" => self.rule_retire(args),
             "report" => {
                 let task = self.own_task(&session)?;
                 self.report(&session, &task, args)
@@ -1698,11 +1085,8 @@ impl<'a> Server<'a> {
                 self.done(&session, task, args)
             }
             "recap" => {
-                let task = match role {
-                    Role::Orchestrator => None,
-                    Role::Worker => Some(self.own_task(&session)?),
-                };
-                self.recap(&session, task.as_ref(), args)
+                let task = self.own_task(&session)?;
+                self.recap(&session, Some(&task), args)
             }
             "job_register" => {
                 let task = self.own_task(&session)?;
@@ -1731,40 +1115,11 @@ impl<'a> Server<'a> {
                 self.job_stop(&task, args)
             }
             "job_forget" => self.job_forget(&session, role, args),
-            "update" => self.update(args),
             "migrate_list" => self.migrate_list(args),
-            "migrate_mark" => self.migrate_mark(args),
             "item_block" | "item_unblock" => self.item_tool(name, &session, args),
-            "item_read" => {
-                let target = if flag(args, "all") {
-                    super::unread::ReadTarget::All
-                } else {
-                    super::unread::ReadTarget::Item(backlog_id(args)?)
-                };
-                let changed = super::unread::read(self.store, self.identity.actor(), target)?;
-                to_text(&json!({ "read": changed }))
-            }
-            "item_unread" => {
-                let item =
-                    super::unread::unread(self.store, self.identity.actor(), backlog_id(args)?)?;
-                to_text(&json!({ "unread": [item.id] }))
-            }
             backlog if backlog.starts_with("backlog_") => self.backlog_tool(backlog, args),
-            "park" => {
-                self.park_admissible()?;
-                self.start_detached("park", args)
-            }
-            "resume" => self.start_detached("resume", args),
             other => bail!("unknown tool `{other}`"),
         }
-    }
-
-    fn clean(&mut self, args: &Value) -> Result<String> {
-        let options = super::clean::CleanOptions {
-            dry_run: flag(args, "dry_run"),
-            gc: flag(args, "gc"),
-        };
-        to_text(&super::clean::clean(self.store, &self.env, options)?)
     }
 
     fn lead_tool(&mut self, name: &str, session: &str, args: &Value) -> Result<String> {
@@ -1834,7 +1189,7 @@ impl<'a> Server<'a> {
             && !self.is_lead()
         {
             bail!(
-                "`{name}` is an orchestrator's tool, an explorer's (a task of kind `explore`) and a lead's; your task is none of them"
+                "`{name}` is a tool of an explorer (a task of kind `explore`) or a lead; your task is none of them"
             );
         }
         Ok(())
@@ -2011,29 +1366,29 @@ impl<'a> Server<'a> {
 
     fn is_explorer(&self) -> bool {
         match self.identity.managed() {
-            Some((session, Role::Worker)) => self
+            Some((session, _)) => self
                 .own_task(session)
                 .is_ok_and(|task| super::explore::is_explorer(&task)),
-            Some(_) | None => false,
+            None => false,
         }
     }
 
     /// Whether the calling session is a worker whose task can be reviewed: a lead, or a part that is no reviewer.
     fn is_reviewed(&self) -> bool {
         match self.identity.managed() {
-            Some((session, Role::Worker)) => self
+            Some((session, _)) => self
                 .own_task(session)
                 .is_ok_and(|task| super::review::reviewable(&task)),
-            Some(_) | None => false,
+            None => false,
         }
     }
 
     fn is_reviewer(&self) -> bool {
         match self.identity.managed() {
-            Some((session, Role::Worker)) => self
+            Some((session, _)) => self
                 .own_task(session)
                 .is_ok_and(|task| task.kind == headwork_core::config::REVIEW_KIND),
-            Some(_) | None => false,
+            None => false,
         }
     }
 
@@ -2168,20 +1523,6 @@ impl<'a> Server<'a> {
         to_text(&report)
     }
 
-    fn migrate_mark(&mut self, args: &Value) -> Result<String> {
-        let state = headwork_core::migrate::Settled::parse(&text(args, "state")?)
-            .ok_or_else(|| anyhow!("`state` is `applied` or `skipped`"))?;
-        super::migrate::mark(
-            self.store,
-            self.env.home,
-            self.env.config,
-            &text(args, "note")?,
-            state,
-            &text(args, "reason")?,
-            self.env.actor,
-        )
-    }
-
     fn backlog_list(&self, args: &Value) -> Result<String> {
         let word = |key| args.get(key).and_then(Value::as_str);
         let items = super::backlog::list(
@@ -2250,100 +1591,10 @@ impl<'a> Server<'a> {
         to_text(&super::backlog::add(self.store, &self.env, &request)?)
     }
 
-    fn backlog_done(&mut self, args: &Value) -> Result<String> {
-        let note = args.get("note").and_then(Value::as_str);
-        self.backlog_move(args, Target::Done, note)
-    }
-
     fn backlog_tool(&mut self, name: &str, args: &Value) -> Result<String> {
         match name {
             "backlog_list" => self.backlog_list(args),
             "backlog_add" => self.backlog_add(args),
-            "backlog_depend" => {
-                let on: Vec<i64> = args
-                    .get("on")
-                    .and_then(Value::as_array)
-                    .context("`on` is a list of item ids")?
-                    .iter()
-                    .map(|id| id.as_i64().context("`on` holds item ids as integers"))
-                    .collect::<Result<_>>()?;
-                if on.is_empty() {
-                    bail!("`on` must name at least one item id");
-                }
-                to_text(&super::backlog::depend(
-                    self.store,
-                    &self.env,
-                    backlog_id(args)?,
-                    &on,
-                )?)
-            }
-            "backlog_undepend" => self.backlog_undepend(args),
-            "backlog_relate" => self.backlog_relate(args),
-            "backlog_done" => self.backlog_done(args),
-            "backlog_edit" => self.backlog_edit(args),
-            "backlog_start" => to_text(&super::backlog::start(
-                self.store,
-                &self.env,
-                self.git,
-                backlog_id(args)?,
-            )?),
-            "backlog_cancel" => {
-                let reason = text(args, "reason")?;
-                self.backlog_move(args, Target::Cancelled, Some(&reason))
-            }
-            "backlog_block" => {
-                let reason = text(args, "reason")?.parse()?;
-                let note = text(args, "note")?;
-                to_text(&super::backlog::block(
-                    self.store,
-                    &self.env,
-                    None,
-                    backlog_id(args)?,
-                    reason,
-                    Some(&note),
-                )?)
-            }
-            "backlog_unblock" => to_text(&super::backlog::unblock(
-                self.store,
-                &self.env,
-                self.git,
-                backlog_id(args)?,
-            )?),
-            "backlog_integrate" => to_text(&super::epic::integrate_now(
-                self.store,
-                &self.env,
-                args.get("epic")
-                    .and_then(Value::as_i64)
-                    .context("`epic` is an epic's id")?,
-            )?),
-            "backlog_later" => to_text(&super::backlog::later(
-                self.store,
-                &self.env,
-                backlog_id(args)?,
-            )?),
-            "backlog_analyze" => {
-                let ids: Vec<i64> = args
-                    .get("ids")
-                    .and_then(Value::as_array)
-                    .context("`ids` is a list of item ids")?
-                    .iter()
-                    .map(|id| id.as_i64().context("`ids` holds item ids as integers"))
-                    .collect::<Result<_>>()?;
-                if ids.is_empty() {
-                    bail!("`ids` must name at least one item id");
-                }
-                let note = args.get("note").and_then(Value::as_str);
-                to_text(&super::backlog::analyze(
-                    self.store, &self.env, self.git, &ids, note,
-                )?)
-            }
-            "backlog_reopen" => self.backlog_move(args, Target::Backlog, None),
-            "backlog_retry" => to_text(&super::resume_backlog::retry(
-                self.store,
-                &self.env,
-                self.git,
-                backlog_id(args)?,
-            )?),
             other => bail!("unknown tool `{other}`"),
         }
     }
@@ -2425,190 +1676,6 @@ impl<'a> Server<'a> {
         }
     }
 
-    fn backlog_move(
-        &mut self,
-        args: &Value,
-        target: Target,
-        reason: Option<&str>,
-    ) -> Result<String> {
-        to_text(&super::backlog::move_item(
-            self.store,
-            &self.env,
-            None,
-            backlog_id(args)?,
-            target,
-            reason,
-        )?)
-    }
-
-    fn backlog_undepend(&mut self, args: &Value) -> Result<String> {
-        let on = args
-            .get("on")
-            .and_then(Value::as_i64)
-            .context("`on` is an item id")?;
-        to_text(&super::backlog::undepend(
-            self.store,
-            &self.env,
-            backlog_id(args)?,
-            on,
-        )?)
-    }
-
-    fn backlog_relate(&mut self, args: &Value) -> Result<String> {
-        let to = args
-            .get("to")
-            .and_then(Value::as_i64)
-            .context("`to` is an item id")?;
-        let relation = args
-            .get("relation")
-            .and_then(Value::as_str)
-            .context("`relation` is `see-also` or `duplicate`")?
-            .parse()?;
-        to_text(&super::backlog::relate(
-            self.store,
-            &self.env,
-            backlog_id(args)?,
-            to,
-            relation,
-        )?)
-    }
-
-    fn backlog_edit(&mut self, args: &Value) -> Result<String> {
-        let optional = |key| args.get(key).and_then(Value::as_str);
-        let date = |key| -> Result<Option<Option<headwork_core::backlog::BacklogDate>>> {
-            optional(key)
-                .map(|word| {
-                    if word == "none" {
-                        Ok(None)
-                    } else {
-                        Ok(Some(word.parse()?))
-                    }
-                })
-                .transpose()
-        };
-        let edit = headwork_store::BacklogEdit {
-            text: optional("text").map(str::to_owned),
-            title: optional("title").map(str::to_owned),
-            project: optional("project").map(str::to_owned),
-            section: optional("section").map(|word| (word != "none").then(|| word.to_owned())),
-            owner: optional("owner").map(str::parse).transpose()?,
-            not_before: date("not_before")?,
-            due: date("due")?,
-            append: optional("append").map(str::to_owned),
-            added: None,
-            plan: headwork_store::ItemPlan::default(),
-            go: None,
-            groomed: args.get("groomed").and_then(Value::as_bool),
-            parent: args
-                .get("parent")
-                .and_then(Value::as_i64)
-                .map(|epic| (epic != 0).then_some(epic)),
-        };
-        to_text(&super::backlog::edit(
-            self.store,
-            &self.env,
-            backlog_id(args)?,
-            &edit,
-        )?)
-    }
-
-    fn update(&self, args: &Value) -> Result<String> {
-        let to = match args.get("to") {
-            None | Some(Value::Null) => None,
-            Some(Value::String(tag)) => Some(
-                headwork_core::update::Version::from_tag(tag)
-                    .ok_or_else(|| anyhow!("`to` is `{tag}`, not a release tag such as v0.1.7"))?,
-            ),
-            Some(other) => bail!("`to` must be a release tag such as v0.1.7, not {other}"),
-        };
-        if flag(args, "dry_run") {
-            let install_dir = self.env.home.expand(super::update::DEFAULT_DIR);
-            let releases = headwork_adapters::release::Curl::discovered();
-            let env = super::update::UpdateEnv {
-                home: self.env.home,
-                config: self.env.config,
-                releases: &releases,
-                builds: &super::update::SystemBuilds,
-                disks: &headwork_adapters::disk::SystemDisks,
-                clock: &super::update::SystemClock,
-                install_dir: &install_dir,
-                asset: headwork_adapters::release::asset_name()?,
-                actor: self.env.actor,
-                host: None,
-            };
-            let options = super::update::UpdateOptions {
-                dry_run: true,
-                wait_min: None,
-                to,
-            };
-            return Ok(super::update::update(&env, options)?.to_string());
-        }
-        let mut command = vec!["update".to_owned()];
-        if let Some(to) = to {
-            command.extend(["--to".to_owned(), to.tag()]);
-        }
-        let detached = super::update::Detached {
-            home: self.env.home,
-            exe: self.env.exe,
-        };
-        let triggered = super::update::trigger(
-            self.store,
-            &detached,
-            self.env.actor,
-            None,
-            super::update::TriggeredBy::Orchestrator,
-            command,
-        )?;
-        match (&triggered.started, &triggered.error) {
-            (Some(started), _) => to_text(&json!({
-                "started": format!("headwork {}", triggered.args.join(" ")),
-                "pid": started.pid,
-                "note": started.note,
-                "read": "the event log (update-installed, update-failed) and `headwork doctor` (check update) say how it ended",
-            })),
-            (None, error) => bail!(
-                "`headwork {}` did not start: {}",
-                triggered.args.join(" "),
-                error.as_deref().unwrap_or("no reason given")
-            ),
-        }
-    }
-
-    /// Refuses a park the machine's mode does not allow, or one while another runs or is starting
-    /// ([`super::park_lock::running`]), before any process starts, as the dashboard's Park does.
-    fn park_admissible(&self) -> Result<()> {
-        if let Some(why) = headwork_core::vocabulary::park_refusal(self.store.machine_mode()?) {
-            bail!("{why}");
-        }
-        if super::park_lock::running(self.env.home.root())? {
-            bail!(
-                "a park is running or starting: wait for it to finish; `board` shows the machine mode"
-            );
-        }
-        Ok(())
-    }
-
-    fn start_detached(&self, command: &'static str, args: &Value) -> Result<String> {
-        let started = super::detached::start(
-            &*self.store,
-            &self.env,
-            &super::detached::SystemDetach,
-            command,
-            args,
-            None,
-        )?;
-        let mut answer = json!({
-            "started": started.started,
-            "pid": started.pid,
-            "log": started.log,
-            "read": "`board` shows the machine mode",
-        });
-        if let Some(warning) = started.warning {
-            answer["warning"] = json!(warning);
-        }
-        to_text(&answer)
-    }
-
     fn store_report(&mut self, task: &Task) -> Option<String> {
         let warning = match super::outputs::store_done_outputs(self.store, &self.env, task) {
             Ok(stored) => stored
@@ -2636,7 +1703,7 @@ impl<'a> Server<'a> {
         warning
     }
 
-    fn item_output_add(&mut self, session: &str, role: Role, args: &Value) -> Result<String> {
+    fn item_output_add(&mut self, session: &str, args: &Value) -> Result<String> {
         let kind: OutputKind = text(args, "kind")?.parse()?;
         let title = text(args, "title")?;
         if title.trim() == super::analysis::ANSWERS_OUTPUT_TITLE {
@@ -2645,18 +1712,13 @@ impl<'a> Server<'a> {
             );
         }
         let optional = |key: &str| args.get(key).and_then(Value::as_str);
-        let (item, task_id, created_by) = if role == Role::Orchestrator {
-            (backlog_id(args)?, None, "orchestrator".to_owned())
-        } else {
-            let task = self.own_task(session)?;
-            let named = args.get("id").and_then(Value::as_i64);
-            let item = super::outputs::item_of(self.store, &task, named)
-                .map_err(|error| anyhow!("item_output_add: {error:#}"))?;
-            (item, Some(task.id.0), task.name.to_string())
-        };
+        let task = self.own_task(session)?;
+        let named = args.get("id").and_then(Value::as_i64);
+        let item = super::outputs::item_of(self.store, &task, named)
+            .map_err(|error| anyhow!("item_output_add: {error:#}"))?;
+        let (task_id, created_by) = (Some(task.id.0), task.name.to_string());
         let default_path = match (kind, optional("path"), optional("body")) {
-            (OutputKind::Report, None, Some(_)) if role != Role::Orchestrator => {
-                let task = self.own_task(session)?;
+            (OutputKind::Report, None, Some(_)) => {
                 super::outputs::explorer_report_path(self.store, &self.env, &task, item, &title)?
             }
             _ => None,
@@ -2705,19 +1767,16 @@ impl<'a> Server<'a> {
     /// Whether the calling session is a worker whose task is a lead.
     fn is_lead(&self) -> bool {
         match self.identity.managed() {
-            Some((session, Role::Worker)) => self
+            Some((session, _)) => self
                 .own_task(session)
                 .is_ok_and(|task| task.shape.is_lead()),
-            Some(_) | None => false,
+            None => false,
         }
     }
 
-    /// The tasks a session's `board` and `inbox` show: for a lead or a part, the lead and its parts; `None` for the
-    /// orchestrator and a plain worker, who see the whole machine.
-    fn group(&self, session: &str, role: Role) -> Result<Option<Vec<TaskId>>> {
-        if role != Role::Worker {
-            return Ok(None);
-        }
+    /// The tasks a session's `board` and `inbox` show: for a lead or a part, the lead and its parts; `None` for a plain
+    /// worker, who sees the whole machine.
+    fn group(&self, session: &str) -> Result<Option<Vec<TaskId>>> {
         let task = self.own_task(session)?;
         let lead = match task.shape {
             TaskShape::Lead => task.id,
@@ -2729,9 +1788,9 @@ impl<'a> Server<'a> {
         Ok(Some(ids))
     }
 
-    fn scoped_board(&self, session: &str, role: Role, all: bool) -> Result<Board> {
+    fn scoped_board(&self, session: &str, all: bool) -> Result<Board> {
         let mut board = self.store.board(all)?;
-        if let Some(ids) = self.group(session, role)? {
+        if let Some(ids) = self.group(session)? {
             let own = self.own_task(session)?;
             board.tasks.retain(|entry| ids.contains(&entry.task.id));
             board.projects.retain(|row| &row.name == own.project());
@@ -2740,58 +1799,20 @@ impl<'a> Server<'a> {
         Ok(board)
     }
 
-    fn board(&mut self, session: &str, role: Role, args: &Value) -> Result<String> {
+    fn board(&mut self, session: &str, args: &Value) -> Result<String> {
         let all = args.get("all").and_then(Value::as_bool).unwrap_or(false);
         super::lost::reconcile(self.store, &self.env)?;
         let board = super::board_json::board_value(
             self.env.home,
             self.env.config,
             self.store,
-            self.scoped_board(session, role, all)?,
+            self.scoped_board(session, all)?,
         )?;
-        let board = to_text(&board)?;
-        Ok(if role == Role::Orchestrator {
-            format!(
-                "{}{board}",
-                super::digest::section(self.store, self.env.config)
-            )
-        } else {
-            board
-        })
+        to_text(&board)
     }
 
-    fn status(&mut self, args: &Value) -> Result<String> {
-        super::lost::reconcile(self.store, &self.env)?;
-        let waiting = super::gate::waiting_tasks(self.env.home, &self.env.config.gates);
-        let lines = to_text(&super::status::status_waiting(
-            self.store,
-            flag(args, "all"),
-            &self.env.config.usage,
-            &waiting,
-        )?)?;
-        Ok(format!(
-            "{}{lines}",
-            super::digest::section(self.store, self.env.config)
-        ))
-    }
-
-    fn usage(&mut self, args: &Value) -> Result<String> {
-        let word = |key| args.get(key).and_then(Value::as_str).map(str::to_owned);
-        let options = super::usage::UsageOptions {
-            by: word("by").as_deref().unwrap_or("task").parse()?,
-            since: word("since"),
-            task: word("task"),
-            unmanaged: flag(args, "unmanaged"),
-        };
-        let files = super::usage::transcripts(self.env.home.claude_dir());
-        let ingested = super::usage::ingest(self.store, &files, false)?;
-        let mut report = super::usage::report(self.store, &options, &self.env.config.usage)?;
-        report.ingest = Some(ingested);
-        to_text(&report)
-    }
-
-    fn inbox(&self, session: &str, role: Role) -> Result<String> {
-        let board = self.scoped_board(session, role, false)?;
+    fn inbox(&self, session: &str) -> Result<String> {
+        let board = self.scoped_board(session, false)?;
         let mut items: Vec<Value> = Vec::new();
         for entry in &board.tasks {
             for ask in &entry.asks {
@@ -2805,121 +1826,13 @@ impl<'a> Server<'a> {
         to_text(&items)
     }
 
-    fn spawn(&mut self, args: &Value) -> Result<String> {
-        let project = ProjectName::new(text(args, "project")?)?;
-        let slug = Slug::new(text(args, "slug")?)?;
-        let brief = text(args, "brief")?;
-        reject_removed(args, SPAWN_REMOVED)?;
-        let kind = args
-            .get("kind")
-            .and_then(Value::as_str)
-            .map_or_else(|| "task".to_owned(), str::to_owned);
-        let in_main = self
-            .env
-            .config
-            .project(&project)
-            .is_some_and(|config| config.is_main_only(&kind));
-        let item = backlog_arg(args)?;
-        let item_commands = item
-            .map(|id| self.item_commands(id, &project, &kind))
-            .transpose()?;
-        let carries_go = brief_carries_go(args, &brief, self.env.config)?
-            || item_commands
-                .as_ref()
-                .is_some_and(|stored| !stored.commands.is_empty());
-        let left_out_note = item
-            .zip(item_commands)
-            .and_then(|(id, stored)| stored.left_out_note(id, &project, &kind));
-        let flags = spawn_flags(args, &kind, &project, carries_go, self.env.config)?;
-        let model: Option<Model> = args
-            .get("model")
-            .and_then(Value::as_str)
-            .map(str::parse)
-            .transpose()?;
-        let effort: Option<Effort> = args
-            .get("effort")
-            .and_then(Value::as_str)
-            .map(str::parse)
-            .transpose()?;
-        let depends_on = match args.get("after").and_then(Value::as_str) {
-            Some(name) => Some(
-                self.store
-                    .find_task(name)?
-                    .with_context(|| format!("no task named `{name}`"))?
-                    .id,
-            ),
-            None => None,
-        };
-        let allow_ask = allow_asks(args)?;
-        let holds = holds_arg(args)?;
-        let incoming = self.env.home.root().join("incoming");
-        std::fs::create_dir_all(&incoming).context("creating the incoming briefs folder")?;
-        let file = incoming.join(format!("{project}-{slug}.md"));
-        std::fs::write(&file, brief).with_context(|| format!("writing {}", file.display()))?;
-        let request = SpawnRequest {
-            holds,
-            base: None,
-            request: TaskRequest {
-                project,
-                slug,
-                kind,
-                model,
-                effort,
-                in_main,
-                keep: false,
-                close: flags.close,
-                review: flags.review,
-                decision: None,
-                merge: flags.merge,
-            },
-            brief: &file,
-            depends_on,
-            permission_mode: PermissionMode::Auto,
-            allow_ask: &allow_ask,
-            epic: None,
-        };
-        reap(self.store, &self.env)?;
-        let result = super::backlog::spawn_linked(
-            self.store,
-            &self.env,
-            self.git,
-            &request,
-            item,
-            headwork_core::backlog::MoveVia::Spawn,
-        );
-        std::fs::remove_file(&file).ok();
-        let spawned = result?;
-        to_text(&json!({
-            "task": spawned.task,
-            "queue": spawned.pumped,
-            "backlog_unlinked": spawned.unlinked,
-            "allow_ask_left_out": left_out_note,
-        }))
-    }
-
-    fn item_commands(
-        &self,
-        item: i64,
-        project: &ProjectName,
-        kind: &str,
-    ) -> Result<super::backlog::ItemCommands> {
-        super::backlog::item_commands(
-            self.store,
-            self.env.config,
-            project,
-            kind,
-            item,
-            headwork_core::backlog::MoveVia::Spawn,
-        )
-    }
-
     fn part_spawn(&mut self, lead: &Task, args: &Value) -> Result<String> {
         let project = lead.project().clone();
         if let Some(asked) = args.get("project").and_then(Value::as_str)
             && asked != project.as_str()
         {
             bail!(
-                "a part runs in its lead's project `{project}`; work in `{asked}` goes to the orchestrator as a new task"
+                "a part runs in its lead's project `{project}`; work in `{asked}` goes to the user as a new task"
             );
         }
         let word = text(args, "slug")?;
@@ -3052,114 +1965,6 @@ impl<'a> Server<'a> {
         to_text(&report)
     }
 
-    fn named(&self, args: &Value) -> Result<Task> {
-        let name = text(args, "name")?;
-        self.store
-            .find_task(&name)?
-            .with_context(|| format!("no task named `{name}`"))
-    }
-
-    fn drop_task(&mut self, args: &Value) -> Result<String> {
-        let task = self.named(args)?;
-        let words = text(args, "user_words")?;
-        let report = super::close::drop_and_close(self.store, &self.env, task.id, &words)?;
-        pump(self.store, &self.env, self.git)?;
-        to_text(&report.close)
-    }
-
-    fn close_task(&mut self, args: &Value) -> Result<String> {
-        let task = self.named(args)?;
-        let report = if args.get("force").and_then(Value::as_bool).unwrap_or(false) {
-            close_forced(self.store, &self.env, self.git, task.id)?
-        } else {
-            close(self.store, &self.env, task.id, None)?
-        };
-        super::prs::refresh_dependencies(self.store, &self.env, self.git)?;
-        pump(self.store, &self.env, self.git)?;
-        to_text(&report)
-    }
-
-    fn answer(&mut self, args: &Value) -> Result<String> {
-        let ask = match args.get("ask") {
-            Some(ask) => headwork_store::AskId(ask.as_i64().context("`ask` must be an ask's id")?),
-            None => super::answer::only_waiting(self.store)?,
-        };
-        let choice = text(args, "choice")?;
-        let report = super::answer::answer(self.store, &self.env, ask, &choice)?;
-        pump(self.store, &self.env, self.git)?;
-        to_text(&report)
-    }
-
-    fn queue(&mut self, args: &Value) -> Result<String> {
-        let names: Vec<String> = args
-            .get("order")
-            .and_then(Value::as_array)
-            .map(|items| {
-                items
-                    .iter()
-                    .filter_map(Value::as_str)
-                    .map(str::to_owned)
-                    .collect()
-            })
-            .unwrap_or_default();
-        if !names.is_empty() {
-            let ids = names
-                .iter()
-                .map(|name| {
-                    self.store
-                        .find_task(name)?
-                        .map(|task| task.id)
-                        .with_context(|| format!("no task named `{name}`"))
-                })
-                .collect::<Result<Vec<_>>>()?;
-            self.store.set_queue_order(&ids, self.env.actor)?;
-        }
-        reap(self.store, &self.env)?;
-        super::prs::refresh_dependencies(self.store, &self.env, self.git)?;
-        to_text(&pump(self.store, &self.env, self.git)?)
-    }
-
-    fn rule_add(&mut self, args: &Value) -> Result<String> {
-        let scope = text(args, "scope")?;
-        let scope = scope
-            .parse::<Role>()
-            .map_or(scope, |role| role.as_str().to_owned());
-        let body = text(args, "text")?;
-        let known = matches!(scope.as_str(), "global" | "orchestrator" | "worker")
-            || self
-                .env
-                .config
-                .projects
-                .keys()
-                .any(|project| project.as_str() == scope);
-        if !known {
-            bail!(
-                "unknown scope `{scope}`: use global, orchestrator, worker or a configured project"
-            );
-        }
-        if body.trim().is_empty() {
-            bail!("a rule needs text");
-        }
-        let id = self.store.add_rule(&scope, &body, self.env.actor)?;
-        let version = self.bump_rules()?;
-        to_text(&json!({ "id": id, "scope": scope, "rules_version": version }))
-    }
-
-    fn rule_retire(&mut self, args: &Value) -> Result<String> {
-        let id = args
-            .get("id")
-            .and_then(Value::as_i64)
-            .ok_or_else(|| anyhow!("`id` must be an integer"))?;
-        self.store.retire_rule(id, self.env.actor)?;
-        let version = self.bump_rules()?;
-        to_text(&json!({ "retired": id, "rules_version": version }))
-    }
-
-    fn bump_rules(&mut self) -> Result<i64> {
-        let files = rules::current(self.store, self.env.home, self.env.config, self.env.host)?;
-        Ok(self.store.observe_rules(files.hash(), self.env.actor)?)
-    }
-
     fn report(&mut self, session: &str, task: &Task, args: &Value) -> Result<String> {
         let status = text(args, "status")?;
         if !STATUSES.contains(&status.as_str()) {
@@ -3260,7 +2065,7 @@ impl<'a> Server<'a> {
 
     fn done(&mut self, session: &str, task: Task, args: &Value) -> Result<String> {
         if task.keep {
-            bail!("a keep task does not finish by itself: the orchestrator or the user closes it");
+            bail!("a keep task does not finish by itself: the user closes it");
         }
         if self.store.open_ask_of(session)?.is_some() {
             bail!("a question to the user is still open: wait for the answer before `done`");
@@ -3502,18 +2307,6 @@ fn migration_arg(args: &Value) -> Result<Option<bool>> {
     }
 }
 
-/// The optional backlog item id `backlog` of a spawn call.
-fn backlog_arg(args: &Value) -> Result<Option<i64>> {
-    args.get("backlog")
-        .filter(|value| !value.is_null())
-        .map(|value| {
-            value
-                .as_i64()
-                .ok_or_else(|| anyhow!("`backlog` is a backlog item's id, an integer"))
-        })
-        .transpose()
-}
-
 /// The start holds a spawn call plans: its `migration` and `scene`.
 fn holds_arg(args: &Value) -> Result<TaskHolds> {
     Ok(TaskHolds::new(
@@ -3571,35 +2364,6 @@ fn optional_bool(args: &Value, key: &str) -> Result<bool> {
 fn flag(args: &Value, key: &str) -> bool {
     args.get(key).and_then(Value::as_bool).unwrap_or(false)
 }
-
-const SPAWN_REMOVED: &[(&str, &str)] = &[
-    (
-        "decided_by",
-        "removed: nobody records who chose the flags; leave it out",
-    ),
-    (
-        "reason",
-        "removed: nobody records why the flags were chosen; leave it out",
-    ),
-    (
-        "flag_reason",
-        "removed: nobody records why the flags were chosen; leave it out",
-    ),
-    (
-        "keep",
-        "removed: a task closes when it is done; use `ask_close` to be asked first",
-    ),
-    (
-        "in_main",
-        "removed: a kind that is main-only for the project runs in its main checkout; pass that `kind`",
-    ),
-    ("mode", "removed: workers always run in auto mode"),
-    ("depends_on", "renamed: use `after`"),
-    (
-        "close",
-        "replaced: pass `ask_close: true` to be asked before closing; kind `silent` closes silently",
-    ),
-];
 
 const PART_SPAWN_REMOVED: &[(&str, &str)] = &[
     (
@@ -3736,7 +2500,7 @@ mod tests {
     #![expect(clippy::unwrap_used, reason = "tests")]
 
     use super::{
-        BacklogOwner, Effort, GateClass, MergeMode, Model, ParkPolicy, SANDBOX_HOST_TOOLS,
+        BacklogOwner, GateClass, MergeMode, Model, ParkPolicy, SANDBOX_HOST_TOOLS,
         SANDBOX_REFUSED_TOOLS, TOOLS, TaskOutcome, Value, Words, parse_pr,
     };
 
@@ -3758,9 +2522,8 @@ mod tests {
 
     #[test]
     fn tool_enums_match_the_words_of_their_types() {
-        let expected: [(&str, &[&str]); 6] = [
+        let expected: [(&str, &[&str]); 5] = [
             ("model", Model::WORDS),
-            ("effort", Effort::WORDS),
             ("merge", MergeMode::WORDS),
             ("gate", GateClass::WORDS),
             ("outcome", TaskOutcome::WORDS),
@@ -3784,7 +2547,7 @@ mod tests {
             }
         }
         assert!(
-            checked >= 6,
+            checked >= 5,
             "the schemas name at least one enum per type, saw {checked}"
         );
     }
@@ -3793,26 +2556,13 @@ mod tests {
     fn every_tool_is_classified_for_a_sandbox_home_as_store_host_or_refused() {
         const STORE: &[&str] = &[
             "board",
-            "status",
-            "usage",
             "inbox",
             "item_show",
             "item_output_add",
             "item_output_show",
             "item_output_list",
-            "item_read",
-            "item_unread",
             "backlog_list",
             "backlog_add",
-            "backlog_depend",
-            "backlog_relate",
-            "backlog_undepend",
-            "backlog_done",
-            "backlog_later",
-            "backlog_cancel",
-            "backlog_block",
-            "backlog_reopen",
-            "backlog_edit",
             "item_block",
             "plan_list",
             "plan_add",
@@ -3824,9 +2574,6 @@ mod tests {
             "analysis_brief",
             "analysis_split",
             "analysis_finish",
-            "rules",
-            "rule_add",
-            "rule_retire",
             "report",
             "done",
             "recap",

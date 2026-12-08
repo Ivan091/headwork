@@ -40,8 +40,8 @@ fn plain(store: &mut Store, text: &str) -> i64 {
     store
         .add_backlog_item_shaped(
             &draft(text),
-            Actor::Orchestrator,
-            BacklogActor::Orchestrator,
+            Actor::User,
+            BacklogActor::User,
             None,
             &ItemShape::default(),
         )
@@ -73,7 +73,7 @@ fn task(store: &mut Store, config: &Config, slug: &str) -> Task {
                 shape: headwork_core::TaskShape::Plain,
                 holds: headwork_core::backlog::TaskHolds::default(),
             },
-            Actor::Orchestrator,
+            Actor::User,
         )
         .unwrap()
 }
@@ -81,13 +81,7 @@ fn task(store: &mut Store, config: &Config, slug: &str) -> Task {
 fn start(via: MoveVia, link: Option<TaskId>) -> BacklogMove<'static> {
     BacklogMove {
         link,
-        ..BacklogMove::new(
-            Target::InProgress,
-            BacklogActor::Orchestrator,
-            Actor::Orchestrator,
-            true,
-        )
-        .with_via(via)
+        ..BacklogMove::new(Target::InProgress, BacklogActor::User, Actor::User, true).with_via(via)
     }
 }
 
@@ -103,7 +97,7 @@ fn roles(store: &Store, item: i64) -> Vec<(i64, String)> {
 
 fn close_analyzer(store: &mut Store, analyzer: &Task) {
     store
-        .transition(analyzer.id, &Trigger::ForceClose, Actor::Orchestrator)
+        .transition(analyzer.id, &Trigger::ForceClose, Actor::User)
         .unwrap();
     store
         .transition(
@@ -160,13 +154,13 @@ fn a_spawn_links_a_worker_a_respawn_links_a_respawn_and_a_relink_changes_nothing
     assert_eq!(roles(&store, id), [(first.id.0, "worker".to_owned())]);
     let second = task(&mut store, &config, "second");
     store
-        .count_respawn(id, Some(first.id), second.id, Actor::Orchestrator)
+        .count_respawn(id, Some(first.id), second.id, Actor::User)
         .unwrap();
     store
-        .count_respawn(id, Some(first.id), second.id, Actor::Orchestrator)
+        .count_respawn(id, Some(first.id), second.id, Actor::User)
         .unwrap();
     store
-        .count_respawn(id, None, first.id, Actor::Orchestrator)
+        .count_respawn(id, None, first.id, Actor::User)
         .unwrap();
     assert_eq!(
         roles(&store, id),
@@ -194,9 +188,7 @@ fn an_analyze_links_an_analyzer_and_a_later_task_is_a_worker() {
     let (mut store, config) = store();
     let id = plain(&mut store, "Weigh it");
     let analyzer = task(&mut store, &config, "weigh");
-    store
-        .set_task_epic(analyzer.id, id, Actor::Orchestrator)
-        .unwrap();
+    store.set_task_epic(analyzer.id, id, Actor::User).unwrap();
     store
         .move_backlog_item(id, &start(MoveVia::Analyze, Some(analyzer.id)))
         .unwrap();
@@ -336,9 +328,7 @@ fn item_view_gathers_what_every_linked_task_left_behind() {
     let id = plain(&mut store, "Ticket under test");
     let other = plain(&mut store, "Other");
     let analyzer = task(&mut store, &config, "weigh");
-    store
-        .set_task_epic(analyzer.id, id, Actor::Orchestrator)
-        .unwrap();
+    store.set_task_epic(analyzer.id, id, Actor::User).unwrap();
     store
         .move_backlog_item(id, &start(MoveVia::Analyze, Some(analyzer.id)))
         .unwrap();
@@ -354,11 +344,11 @@ fn item_view_gathers_what_every_linked_task_left_behind() {
         .move_backlog_item(id, &start(MoveVia::Spawn, Some(worker.id)))
         .unwrap();
     store
-        .add_backlog_dependency(other, id, Actor::Orchestrator, None)
+        .add_backlog_dependency(other, id, Actor::User, None)
         .unwrap();
     let respawned = task(&mut store, &config, "work-2");
     store
-        .count_respawn(id, Some(worker.id), respawned.id, Actor::Orchestrator)
+        .count_respawn(id, Some(worker.id), respawned.id, Actor::User)
         .unwrap();
     store
         .record_pr(

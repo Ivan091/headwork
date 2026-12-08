@@ -102,7 +102,7 @@ fn allowed_rows() -> Vec<Row> {
         (
             None,
             Target::Backlog,
-            A::Orchestrator,
+            A::User,
             PLAIN,
             S::Backlog,
             MoveKind::Add,
@@ -142,7 +142,7 @@ fn allowed_rows() -> Vec<Row> {
         (
             Some(S::Backlog),
             Target::InProgress,
-            A::Orchestrator,
+            A::User,
             PLAIN,
             S::InProgress,
             MoveKind::Start,
@@ -158,7 +158,7 @@ fn allowed_rows() -> Vec<Row> {
         (
             Some(S::InProgress),
             Target::InProgress,
-            A::Orchestrator,
+            A::User,
             PLAIN,
             S::InProgress,
             MoveKind::Relink,
@@ -214,7 +214,7 @@ fn allowed_rows() -> Vec<Row> {
         (
             Some(S::InProgress),
             Target::Done,
-            A::Orchestrator,
+            A::User,
             PLAIN,
             S::Done,
             MoveKind::Finish,
@@ -262,7 +262,7 @@ fn allowed_rows() -> Vec<Row> {
         (
             Some(S::InProgress),
             block(R::Event),
-            A::Orchestrator,
+            A::User,
             LIVE,
             event_progress(),
             MoveKind::Block,
@@ -294,7 +294,7 @@ fn allowed_rows() -> Vec<Row> {
         (
             Some(S::Backlog),
             block(R::Event),
-            A::Orchestrator,
+            A::User,
             PLAIN,
             blocked(R::Event, ReturnTo::Backlog),
             MoveKind::Block,
@@ -302,7 +302,7 @@ fn allowed_rows() -> Vec<Row> {
         (
             Some(S::Backlog),
             block(R::Decision),
-            A::Orchestrator,
+            A::User,
             PLAIN,
             decided_backlog(),
             MoveKind::Block,
@@ -342,7 +342,7 @@ fn allowed_rows() -> Vec<Row> {
         (
             Some(decided_backlog()),
             Target::Unblock,
-            A::Orchestrator,
+            A::User,
             PLAIN,
             S::Backlog,
             MoveKind::Unblock,
@@ -366,7 +366,7 @@ fn allowed_rows() -> Vec<Row> {
         (
             Some(partial()),
             Target::InProgress,
-            A::Orchestrator,
+            A::User,
             PLAIN,
             S::InProgress,
             MoveKind::Respawn,
@@ -406,7 +406,7 @@ fn allowed_rows() -> Vec<Row> {
         (
             Some(S::Backlog),
             Target::Cancelled,
-            A::Orchestrator,
+            A::User,
             REASON,
             S::Cancelled,
             MoveKind::Cancel,
@@ -414,7 +414,7 @@ fn allowed_rows() -> Vec<Row> {
         (
             Some(S::InProgress),
             Target::Cancelled,
-            A::Orchestrator,
+            A::User,
             REASON,
             S::Cancelled,
             MoveKind::Cancel,
@@ -454,7 +454,7 @@ fn allowed_rows() -> Vec<Row> {
         (
             Some(S::Done),
             Target::Backlog,
-            A::Orchestrator,
+            A::User,
             PLAIN,
             S::Backlog,
             MoveKind::Reopen,
@@ -462,7 +462,7 @@ fn allowed_rows() -> Vec<Row> {
         (
             Some(S::Cancelled),
             Target::Backlog,
-            A::Orchestrator,
+            A::User,
             PLAIN,
             S::Backlog,
             MoveKind::Reopen,
@@ -539,9 +539,9 @@ fn refused_rows() -> Vec<(
         (
             None,
             block(R::Depends),
-            A::Orchestrator,
+            A::User,
             PLAIN,
-            not(A::Orchestrator, "new", "blocked"),
+            not(A::User, "new", "blocked"),
         ),
         (
             None,
@@ -588,14 +588,14 @@ fn refused_rows() -> Vec<(
         (
             Some(S::InProgress),
             Target::Done,
-            A::Orchestrator,
+            A::User,
             LIVE,
             MoveRefusal::FinishedByTask(task()),
         ),
         (
             Some(lost()),
             Target::Done,
-            A::Orchestrator,
+            A::User,
             LIVE,
             MoveRefusal::FinishedByTask(task()),
         ),
@@ -647,14 +647,14 @@ fn refused_rows() -> Vec<(
         (
             Some(S::InProgress),
             Target::InProgress,
-            A::Orchestrator,
+            A::User,
             LIVE,
             MoveRefusal::TaskWorks(task()),
         ),
         (
             Some(lost()),
             Target::InProgress,
-            A::Orchestrator,
+            A::User,
             LIVE,
             MoveRefusal::TaskWorks(task()),
         ),
@@ -668,9 +668,9 @@ fn refused_rows() -> Vec<(
         (
             Some(blocked(R::Decision, ReturnTo::InProgress)),
             Target::InProgress,
-            A::Orchestrator,
+            A::User,
             PLAIN,
-            not(A::Orchestrator, "blocked", "in_progress"),
+            not(A::User, "blocked", "in_progress"),
         ),
         (
             Some(blocked(R::Event, ReturnTo::Backlog)),
@@ -682,9 +682,9 @@ fn refused_rows() -> Vec<(
         (
             Some(S::Done),
             Target::InProgress,
-            A::Orchestrator,
+            A::User,
             PLAIN,
-            not(A::Orchestrator, "done", "in_progress"),
+            not(A::User, "done", "in_progress"),
         ),
         (
             Some(S::Cancelled),
@@ -706,10 +706,10 @@ fn refused_rows() -> Vec<(
         (
             Some(S::InProgress),
             block(R::Depends),
-            A::Orchestrator,
+            A::User,
             PLAIN,
             MoveRefusal::Reason {
-                actor: A::Orchestrator,
+                actor: A::User,
                 reason: R::Depends,
             },
         ),
@@ -784,9 +784,9 @@ fn refused_rows() -> Vec<(
         (
             Some(S::Cancelled),
             block(R::Event),
-            A::Orchestrator,
+            A::User,
             PLAIN,
-            not(A::Orchestrator, "cancelled", "blocked"),
+            not(A::User, "cancelled", "blocked"),
         ),
         (
             Some(S::Backlog),
@@ -826,19 +826,12 @@ fn refused_rows() -> Vec<(
         (
             Some(S::InProgress),
             Target::Cancelled,
-            A::Orchestrator,
+            A::User,
             MoveFacts {
                 reason: Some("the user said so"),
                 ..LIVE
             },
             MoveRefusal::DropTaskFirst(task()),
-        ),
-        (
-            Some(S::Backlog),
-            Target::Cancelled,
-            A::Orchestrator,
-            PLAIN,
-            MoveRefusal::ReasonRequired,
         ),
         (
             Some(S::Done),
@@ -850,7 +843,7 @@ fn refused_rows() -> Vec<(
         (
             Some(S::Done),
             Target::Cancelled,
-            A::Orchestrator,
+            A::User,
             REASON,
             MoveRefusal::CancelDone,
         ),
@@ -892,9 +885,9 @@ fn refused_rows() -> Vec<(
         (
             Some(S::InProgress),
             Target::Backlog,
-            A::Orchestrator,
+            A::User,
             PLAIN,
-            not(A::Orchestrator, "in_progress", "backlog"),
+            not(A::User, "in_progress", "backlog"),
         ),
         (
             Some(lost()),
@@ -934,9 +927,9 @@ fn refused_rows() -> Vec<(
         (
             Some(S::Done),
             Target::InProgress,
-            A::Orchestrator,
+            A::User,
             LIVE,
-            not(A::Orchestrator, "done", "in_progress"),
+            not(A::User, "done", "in_progress"),
         ),
         (
             Some(S::Backlog),
@@ -964,7 +957,7 @@ b",
         (
             Some(S::Backlog),
             Target::Done,
-            A::Orchestrator,
+            A::User,
             MoveFacts {
                 reason: Some(
                     "one
@@ -977,7 +970,7 @@ two",
         (
             Some(S::Backlog),
             block_with("see [docs]"),
-            A::Orchestrator,
+            A::User,
             PLAIN,
             MoveRefusal::Bracket("note"),
         ),
@@ -1045,9 +1038,11 @@ two",
         (
             Some(S::Backlog),
             Target::Cancelled,
-            A::Orchestrator,
+            A::Worker,
             MoveFacts {
                 reason: Some("   "),
+                in_grilled_epic: true,
+                via: MoveVia::Grill,
                 ..PLAIN
             },
             MoveRefusal::ReasonRequired,
@@ -1096,7 +1091,7 @@ fn a_block_keeps_its_note_and_where_it_came_from() {
             reason: R::Event,
             note: Some("the release".to_owned()),
         },
-        A::Orchestrator,
+        A::User,
         &PLAIN,
     )
     .ok()
@@ -1277,7 +1272,7 @@ fn each_move_says_what_it_does_to_the_link_and_the_done_date() {
         (
             Some(S::InProgress),
             Target::InProgress,
-            A::Orchestrator,
+            A::User,
             PLAIN,
             LinkEffect::Set,
             DateEffect::Keep,
@@ -1285,7 +1280,7 @@ fn each_move_says_what_it_does_to_the_link_and_the_done_date() {
         (
             Some(lost.clone()),
             Target::InProgress,
-            A::Orchestrator,
+            A::User,
             PLAIN,
             LinkEffect::Set,
             DateEffect::Keep,
@@ -1349,7 +1344,7 @@ fn each_move_says_what_it_does_to_the_link_and_the_done_date() {
         (
             Some(S::Cancelled),
             Target::Backlog,
-            A::Orchestrator,
+            A::User,
             PLAIN,
             LinkEffect::Clear,
             DateEffect::Clear,
@@ -1381,7 +1376,7 @@ fn each_move_says_what_it_does_to_the_link_and_the_done_date() {
         (
             Some(S::InProgress),
             block(R::Event),
-            A::Orchestrator,
+            A::User,
             LIVE,
             LinkEffect::Keep,
             DateEffect::Keep,
@@ -1631,7 +1626,7 @@ fn headwork_turns_a_depends_block_into_dep_cancelled_and_keeps_where_it_returns_
 #[test]
 fn only_headwork_swaps_a_depends_block_and_no_other_block_is_swapped() {
     let from = blocked(R::Depends, ReturnTo::Backlog);
-    for actor in [A::User, A::Orchestrator, A::Explorer, A::Worker] {
+    for actor in [A::User, A::User, A::Explorer, A::Worker] {
         assert!(
             transition(Some(&from), &block(R::DepCancelled), actor, &OWN).is_err(),
             "{actor}"
@@ -1653,7 +1648,7 @@ fn headwork_swaps_dep_cancelled_back_to_depends_and_no_one_else_does() {
     let step = transition(Some(&from), &block(R::Depends), A::Headwork, &PLAIN)
         .unwrap_or_else(|refusal| unreachable!("{refusal}"));
     assert_eq!(step.to, blocked(R::Depends, ReturnTo::Backlog));
-    for actor in [A::User, A::Orchestrator, A::Explorer] {
+    for actor in [A::User, A::User, A::Explorer] {
         assert!(
             transition(Some(&from), &block(R::Depends), actor, &PLAIN).is_err(),
             "{actor}"
@@ -1684,7 +1679,7 @@ fn a_start_or_respawn_is_refused_for_any_actor_while_a_dependency_is_open_or_can
     ];
     let lost = blocked(R::TaskLost, ReturnTo::InProgress);
     for facts in &waiting {
-        for actor in [A::User, A::Orchestrator, A::Headwork] {
+        for actor in [A::User, A::User, A::Headwork] {
             for from in [&BacklogStatus::Backlog, &lost] {
                 assert!(
                     matches!(
@@ -1707,7 +1702,7 @@ fn a_relink_is_refused_while_a_dependency_waits() {
         open_dependencies: 1,
         ..PLAIN
     };
-    for actor in [A::User, A::Orchestrator, A::Headwork] {
+    for actor in [A::User, A::User, A::Headwork] {
         assert!(
             matches!(
                 transition(
@@ -1748,7 +1743,7 @@ fn an_unblock_of_a_dependency_block_is_refused_while_a_dependency_waits_and_othe
     for facts in &waiting {
         for reason in [R::Depends, R::DepCancelled] {
             let from = blocked(reason, ReturnTo::Backlog);
-            for actor in [A::User, A::Orchestrator, A::Headwork] {
+            for actor in [A::User, A::User, A::Headwork] {
                 assert!(
                     matches!(
                         transition(Some(&from), &Target::Unblock, actor, facts),
@@ -1923,7 +1918,7 @@ fn the_user_and_the_orchestrator_pause_any_open_item_no_live_task_works_on() {
         (blocked(R::DepPaused, ReturnTo::Backlog), ReturnTo::Backlog),
         (blocked(R::Event, ReturnTo::Backlog), ReturnTo::Backlog),
     ];
-    for actor in [A::User, A::Orchestrator] {
+    for actor in [A::User, A::User] {
         for (from, before) in &table {
             let step = transition(Some(from), &block(R::Paused), actor, &PLAIN)
                 .unwrap_or_else(|refusal| unreachable!("{from}: {refusal}"));
@@ -1954,7 +1949,7 @@ fn a_pause_is_refused_while_a_task_works_on_it_or_on_a_child_and_for_anyone_else
         transition(
             Some(&BacklogStatus::InProgress),
             &block(R::Paused),
-            A::Orchestrator,
+            A::User,
             &busy_epic
         ),
         Err(MoveRefusal::ChildrenWork(2))
@@ -2000,7 +1995,7 @@ fn only_the_user_and_the_orchestrator_unpause_to_the_status_or_the_block_it_had(
         ..PLAIN
     };
     assert_eq!(
-        moved_to(&from, &Target::Unblock, A::Orchestrator, &was_lost),
+        moved_to(&from, &Target::Unblock, A::User, &was_lost),
         BacklogStatus::Blocked(Block {
             reason: R::TaskLost,
             note: Some("task headwork-x dropped".to_owned()),
@@ -2077,7 +2072,7 @@ fn a_paused_item_is_never_started_analyzed_or_respawned() {
         MoveVia::EarlyStart,
     ] {
         let facts = MoveFacts { via, ..PLAIN };
-        for actor in [A::User, A::Orchestrator, A::Headwork] {
+        for actor in [A::User, A::User, A::Headwork] {
             assert!(
                 transition(Some(&from), &Target::InProgress, actor, &facts).is_err(),
                 "{via:?} by {actor}"

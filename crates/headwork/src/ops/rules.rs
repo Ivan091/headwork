@@ -1,33 +1,28 @@
-//! The soft rules hooks inject: `global.md`, the role's `orchestrator.md` or `worker.md`, and the project's
-//! `<project>.md`.
+//! The soft rules hooks inject: `global.md`, `worker.md` and the project's `<project>.md`.
 //!
-//! Each file comes from the rules folder (`<home>/rules`); `orchestrator.md` and `worker.md`
-//! fall back to `root.md` and `child.md` there, their names before 2026-11-14, then to the copies built into the binary
-//! from the repository's `rules/`. Placeholders such as `{name}` and `{close}` are filled per session, and
-//! `{orchestrator}` with the orchestrator's address, which is part of the hash so a new address reaches every session.
+//! Each file comes from the rules folder (`<home>/rules`); `worker.md` falls back to `child.md` there, its name before
+//! 2026-11-14, then to the copy built into the binary from the repository's `rules/`. Placeholders such as `{name}` and
+//! `{close}` are filled per session.
 //! `{stray}`, `{kill}` and `{tick_install}` take the words of the OS headwork runs on ([`Platform`]).
 //! A role file headwork wrote is recorded by hash in `.managed` and refreshed while it still matches; any other copy is an
 //! override and stays.
 //! A keep task's rules lose their "Closing yourself" section.
 //!
 //! Leads (`docs/leads.md`): a lead's rules are `worker.md` and `lead.md`; a lead's and a part's `worker.md` lose the
-//! "When your brief makes you a lead" section, which is the convention for plain workers. `{parent}` is where the
-//! worker reports: its lead's address for a part, the orchestrator's for a lead or a plain worker.
+//! "When your brief makes you a lead" section, which is the convention for plain workers. `{parent}` is a part's
+//! lead's address.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
-use headwork_adapters::host::TerminalHost;
 use headwork_core::config::{Delivery, EXPLORE_KIND, REVIEW_KIND};
 use headwork_core::{Config, MergeMode, Platform, Role, TaskShape};
-use headwork_store::{AddedRule, Store, Task, TaskId};
+use headwork_store::{Task, TaskId};
 
 use super::slashed;
 use crate::home::Home;
 
-/// The built-in `orchestrator.md`.
-pub const ORCHESTRATOR_RULES: &str = include_str!("../../../../rules/orchestrator.md");
 /// The built-in `worker.md`.
 pub const WORKER_RULES: &str = include_str!("../../../../rules/worker.md");
 /// The built-in `lead.md`, added to a lead's worker rules.
@@ -35,16 +30,11 @@ pub const LEAD_RULES: &str = include_str!("../../../../rules/lead.md");
 /// The built-in `explorer.md`, added to the rules of a task of kind `explore`.
 pub const EXPLORER_RULES: &str = include_str!("../../../../rules/explorer.md");
 
-/// What a worker's rules gain while `[orchestrator] enabled` is false, when `{orchestrator}` and a top-level task's
-/// `{parent}` are `headwork`, no session.
-pub const NO_ORCHESTRATOR_RULES: &str = "## No orchestrator
+/// What the rules of a part of a lead gain: where it sends its report.
+pub const PART_RULES: &str = "## You are a part of a lead
 
-headwork runs with no orchestrator session (`[orchestrator] enabled = false`). Where these rules say to send `headwork`
-a message or a report, no session takes it: your report on the ticket (`item_output_add`, kind `report`) and the
-`report` tool reach the user through the dashboard and the notifier, and a `SendMessage` to `headwork` is refused.
-A lead proposes work for another project, or a piece that needs a session of its own, with `backlog_add` for the user
-to start in the dashboard; any other worker names such work in its report on the ticket. When stuck, `report` status
-`blocked` with the reason.";
+Your lead is the session `{parent}`. Send it your report and tell it when you are stuck with `SendMessage`; the lead
+passes on to the user what matters.";
 
 /// The heading of `explorer.md`'s section for a part of an exploration; the other sections are left out for a part.
 pub const EXPLORER_PART_HEADING: &str = "## You are a part of an exploration";
@@ -97,16 +87,12 @@ pub const CONTEXT_LIMIT: usize = 10_000;
 pub struct RuleFiles {
     dir: PathBuf,
     global: Option<String>,
-    orchestrator: String,
     worker: String,
     lead: String,
     reviewer: String,
     explorer: String,
-    address: String,
     projects: Vec<(String, String)>,
-    added: Vec<AddedRule>,
     managed: BTreeMap<String, String>,
-    legacy_orchestrator: Option<String>,
     legacy_worker: Option<String>,
     hash: String,
 }
@@ -118,7 +104,7 @@ pub struct Card<'a> {
     pub task: &'a Task,
     /// Its folder: the worktree, or the main checkout.
     pub dir: &'a Path,
-    /// For a part, its lead's address (the lead's task name); `None` reports to the orchestrator.
+    /// For a part, its lead's address (the lead's task name); `None` for a task that is no part.
     pub parent: Option<&'a str>,
     /// Whether the task explores an epic: its explorer rules are the epic section instead of the report one.
     pub epic: bool,
@@ -127,13 +113,12 @@ pub struct Card<'a> {
 }
 
 impl RuleFiles {
-    /// Reads the rules folder; `added` are the rules added with `rule_add`, which join the files, and `address` is where
-    /// workers send their messages to the orchestrator (see [`orchestrator_address`]).
+    /// Reads the rules folder.
     ///
     /// # Errors
     ///
     /// Fails when a file exists and cannot be read.
-    pub fn load(home: &Home, config: &Config, added: &[AddedRule], address: &str) -> Result<Self> {
+    pub fn load(home: &Home, config: &Config) -> Result<Self> {
         let dir = home.root().join("rules");
         let read = |name: &str| read_file(&dir, name);
         let managed = read_managed(&dir)?;
@@ -141,14 +126,6 @@ impl RuleFiles {
             Ok(read(name)?.filter(|text| !is_managed(&managed, name, text)))
         };
         let global = read("global.md")?;
-        let own_orchestrator = own("orchestrator.md")?;
-        let legacy_orchestrator = match own_orchestrator {
-            Some(_) => None,
-            None => read("root.md")?,
-        };
-        let orchestrator = own_orchestrator
-            .or_else(|| legacy_orchestrator.clone())
-            .unwrap_or_else(|| ORCHESTRATOR_RULES.to_owned());
         let own_worker = own("worker.md")?;
         let legacy_worker = match own_worker {
             Some(_) => None,
@@ -167,28 +144,21 @@ impl RuleFiles {
             }
         }
         let mut all = format!(
-            "{}\u{0}{orchestrator}\u{0}{worker}\u{0}{lead}\u{0}{reviewer}\u{0}{explorer}\u{0}{address}",
+            "{}\u{0}{worker}\u{0}{lead}\u{0}{reviewer}\u{0}{explorer}\u{0}{PART_RULES}",
             global.as_deref().unwrap_or_default()
         );
         for (name, text) in &projects {
             all.extend(["\u{0}", name.as_str(), "\u{0}", text.as_str()]);
         }
-        for rule in added {
-            all.extend(["\u{0}", rule.scope.as_str(), "\u{0}", rule.body.as_str()]);
-        }
         Ok(Self {
             dir,
             global,
-            orchestrator,
             worker,
             lead,
             reviewer,
             explorer,
-            address: address.to_owned(),
             projects,
-            added: added.to_vec(),
             managed,
-            legacy_orchestrator,
             legacy_worker,
             hash: format!("{:016x}", fnv1a(all.as_bytes())),
         })
@@ -201,7 +171,7 @@ impl RuleFiles {
     }
 
     /// What the rules folder lacks or has stale: the built-in role files that are missing or are older copies headwork
-    /// wrote itself, and `added.md` when it differs from the rules added with `rule_add`. A role file edited by hand is
+    /// wrote itself. A role file edited by hand is
     /// an override and is not listed (see [`RuleFiles::overrides`]). Empty when the folder is as [`RuleFiles::render`]'s
     /// pointer says.
     #[must_use]
@@ -233,7 +203,7 @@ impl RuleFiles {
     }
 
     /// Writes what [`RuleFiles::folder_problems`] lists: missing role files, role files that are still the copy headwork
-    /// wrote (never overwriting an override) and a current `added.md`. The hash of each role file written, and of each
+    /// wrote (never overwriting an override). The hash of each role file written, and of each
     /// role file already equal to the built-in, is recorded in [`MANAGED_FILE`], merged with what is on disk. Returns the
     /// names written.
     ///
@@ -292,14 +262,7 @@ impl RuleFiles {
     }
 
     fn folder_wanted(&self) -> Vec<(&'static str, String, bool)> {
-        let mut wanted = vec![
-            (
-                "orchestrator.md",
-                self.legacy_orchestrator
-                    .clone()
-                    .unwrap_or_else(|| ORCHESTRATOR_RULES.to_owned()),
-                true,
-            ),
+        vec![
             (
                 "worker.md",
                 self.legacy_worker
@@ -310,30 +273,7 @@ impl RuleFiles {
             ("lead.md", LEAD_RULES.to_owned(), true),
             ("reviewer.md", REVIEWER_RULES.to_owned(), true),
             ("explorer.md", EXPLORER_RULES.to_owned(), true),
-        ];
-        let added: Vec<String> = self
-            .added
-            .iter()
-            .map(|rule| format!("- ({}) {}", rule.scope, rule.body.trim()))
-            .collect();
-        wanted.push((
-            "added.md",
-            format!(
-                "## Rules added with rule_add
-
-{}
-",
-                added.join(
-                    "
-"
-                )
-            ),
-            false,
-        ));
-        if self.added.is_empty() {
-            wanted.pop();
-        }
-        wanted
+        ]
     }
 
     /// The worker rules' section headed `heading`, as the files hold it; empty when the worker file has no such section.
@@ -363,7 +303,6 @@ impl RuleFiles {
             parts.push(global.clone());
         }
         match role {
-            Role::Orchestrator => parts.push(self.orchestrator.clone()),
             Role::Worker => {
                 let keep = card.is_some_and(|card| card.task.keep);
                 let shape = card.map_or(TaskShape::Plain, |card| card.task.shape);
@@ -398,8 +337,8 @@ impl RuleFiles {
                 if let Some(card) = card.filter(|card| card.task.kind == EXPLORE_KIND) {
                     parts.push(explorer_rules(&self.explorer, shape, card.focus()));
                 }
-                if self.address == headwork_core::NO_ORCHESTRATOR_ADDRESS {
-                    parts.push(NO_ORCHESTRATOR_RULES.to_owned());
+                if card.is_some_and(|card| card.parent.is_some()) {
+                    parts.push(PART_RULES.to_owned());
                 }
                 if let Some(card) = card
                     && let Some((_, text)) = self
@@ -411,81 +350,29 @@ impl RuleFiles {
                 }
             }
         }
-        let project = card.map(|card| card.task.project().as_str());
-        let scopes = ["global", role.as_str()].into_iter().chain(project);
-        let added: Vec<String> = scopes
-            .flat_map(|scope| self.added.iter().filter(move |rule| rule.scope == scope))
-            .map(|rule| format!("- {}", rule.body.trim()))
-            .collect();
-        if !added.is_empty() {
-            parts.push(format!(
-                "## Rules added by the orchestrator\n\n{}",
-                added.join("\n")
-            ));
-        }
-        let parent = card.and_then(|card| card.parent).unwrap_or(&self.address);
-        let text = fill(&parts.join("\n\n"), config, exe, card)
-            .replace(&slot("parent"), parent)
-            .replace(&slot("orchestrator"), &self.address);
+        let parent = card.and_then(|card| card.parent).unwrap_or("your lead");
+        let text = fill(&parts.join("\n\n"), config, exe, card).replace(&slot("parent"), parent);
         if text.len() <= CONTEXT_LIMIT {
             return text;
         }
         let dir = slashed(&self.dir);
-        let added = if self.added.is_empty() {
-            String::new()
-        } else {
-            format!(", {dir}/added.md (rules added with rule_add)")
-        };
         format!(
             "headwork: your rules are longer than a hook may inject. Read them now, in this order: {dir}/global.md (if \
-             present), {dir}/{}.md, your project's file there (if present){added}.",
+             present), {dir}/{}.md, your project's file there (if present).",
             role.as_str()
         )
     }
 }
 
-/// Reads the rules as [`RuleFiles::load`] does, with the store's soft rules and the orchestrator's address.
+/// Reads the rules as [`RuleFiles::load`] does and brings the rules folder up to date.
 ///
 /// # Errors
 ///
-/// Fails when the store fails or a rules file cannot be read.
-pub fn current(
-    store: &Store,
-    home: &Home,
-    config: &Config,
-    host: &dyn TerminalHost,
-) -> Result<RuleFiles> {
-    let address = if config.orchestrator.enabled {
-        orchestrator_address(store, host)?
-    } else {
-        headwork_core::NO_ORCHESTRATOR_ADDRESS.to_owned()
-    };
-    let files = RuleFiles::load(home, config, &store.active_rules()?, &address)?;
+/// Fails when a rules file cannot be read.
+pub fn current(home: &Home, config: &Config) -> Result<RuleFiles> {
+    let files = RuleFiles::load(home, config)?;
     files.sync_folder().ok();
     Ok(files)
-}
-
-/// Where workers send their messages to the orchestrator.
-///
-/// The name of the live orchestrator session in the store, else the `-n` name of an unmanaged `claude -n orchestrator`
-/// or `claude -n root` the host runs, else `orchestrator`. The host is asked only when the store knows no live
-/// orchestrator; a host that does not answer counts as running none.
-///
-/// # Errors
-///
-/// Fails when the store fails.
-pub fn orchestrator_address(store: &Store, host: &dyn TerminalHost) -> Result<String> {
-    if let Some(session) = store.live_orchestrator_session()? {
-        return Ok(session.rc_name);
-    }
-    let panes = host.panes().unwrap_or_default();
-    Ok(headwork_core::orchestrator_address(
-        None,
-        panes
-            .iter()
-            .filter(|pane| pane.running)
-            .map(|pane| pane.command.as_str()),
-    ))
 }
 
 /// Drops the "Closing yourself" section, up to the next heading of the same level or the end.

@@ -65,8 +65,6 @@ pub const EVENT_DENY: &str = "deny";
 pub const EVENT_WOULD_DENY: &str = "would-deny";
 /// The event that records a user-only command the user allowed for one task.
 pub const EVENT_USER_ONLY_ALLOWED: &str = "user-only-allowed";
-/// The event of a session message to an orchestrator address that a `PreToolUse` hook sent on to the live address.
-pub const EVENT_READDRESSED: &str = "readdressed";
 
 type RawHookSession = (String, Option<i64>, String, String, i64, Option<String>);
 
@@ -75,7 +73,7 @@ type RawHookSession = (String, Option<i64>, String, String, i64, Option<String>)
 pub struct HookSession {
     /// The Claude session id.
     pub id: String,
-    /// The task, none for the orchestrator.
+    /// The task, none for a session without a task.
     pub task_id: Option<TaskId>,
     /// The role.
     pub role: Role,

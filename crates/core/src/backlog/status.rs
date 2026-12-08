@@ -56,7 +56,7 @@ text_enum!(
         Event => "event",
         /// A dependency was cancelled.
         DepCancelled => "dep_cancelled",
-        /// The user put it off on purpose, for later; only the user and the orchestrator resume it (`backlog unblock`).
+        /// The user put it off on purpose, for later; only the user resume it (`backlog unblock`).
         Paused => "paused",
         /// A dependency is paused.
         DepPaused => "dep_paused",
@@ -251,13 +251,12 @@ impl Serialize for BacklogStatus {
 }
 
 impl BacklogActor {
-    /// Who moves an item for an event's actor: the user and the orchestrator as themselves, a worker as an explorer when
+    /// Who moves an item for an event's actor: the user as themselves, a worker as an explorer when
     /// it acts as the exploration adding its picks (`explorer`) and else as a worker, the tick and hooks as headwork.
     #[must_use]
     pub const fn from_actor(actor: crate::Actor, explorer: bool) -> Self {
         match actor {
             crate::Actor::User => Self::User,
-            crate::Actor::Orchestrator => Self::Orchestrator,
             crate::Actor::Worker if explorer => Self::Explorer,
             crate::Actor::Worker => Self::Worker,
             crate::Actor::Tick | crate::Actor::Hook => Self::Headwork,
@@ -268,10 +267,9 @@ impl BacklogActor {
 text_enum!(
     /// Who moves an item (`docs/backlog.md`, section 10).
     BacklogActor, "backlog actor" {
-        /// The user at the CLI, with no `HEADWORK_SESSION`.
-        User => "user",
-        /// The orchestrator, through its tools or the CLI it runs.
-        Orchestrator => "orchestrator",
+        /// The user at the CLI, with no `HEADWORK_SESSION`, or on the dashboard; the retired orchestrator's moves read as
+        /// the user's.
+        User => "user" | "orchestrator",
         /// The explore task linked to an epic, for that epic's children only.
         Explorer => "explorer",
         /// The task linked to the item, for that item only.
@@ -598,8 +596,8 @@ pub enum MoveRefusal {
     /// A pause of an epic while a live task works on one of its children.
     #[error("{0} of its children have a live task: finish or drop them first, then pause the epic")]
     ChildrenWork(usize),
-    /// An unpause by anyone but the user or the orchestrator.
-    #[error("it is paused: only the user or the orchestrator resumes it, with `backlog unblock`")]
+    /// An unpause by anyone but the user.
+    #[error("it is paused: only the user resumes it, with `backlog unblock`")]
     PausedByUser,
     /// A start or link while a live task already works on it.
     #[error("task {0} already works on it")]
@@ -616,8 +614,8 @@ pub enum MoveRefusal {
     /// A done note whose parentheses do not pair up, which would break the `(done D: note)` group it is written into.
     #[error("the {0} must pair its parentheses")]
     Parentheses(&'static str),
-    /// The orchestrator cancelling without saying why.
-    #[error("the orchestrator cancels an item only with a reason (the user's words)")]
+    /// A cancel without a reason.
+    #[error("an item is cancelled only with a reason (the user's words)")]
     ReasonRequired,
     /// A done item cancelled.
     #[error("it is done: a done item is never cancelled")]
@@ -748,7 +746,7 @@ fn balanced(field: &'static str, text: Option<&str>) -> Result<(), MoveRefusal> 
 /// `from` is the item's status, `None` for an item not yet added. A worker may only block its own in-progress item for a
 /// decision or an event and unblock it; an explorer may add items and touch only its epic's children; only headwork
 /// finishes an item a live task works on; a cancel of such an item is refused until its task is dropped; a done item is
-/// never cancelled; the orchestrator cancels only with a reason.
+/// never cancelled.
 ///
 /// # Errors
 ///
@@ -789,7 +787,7 @@ fn decide(
     }
     let Some(from) = from else {
         return match (to, actor) {
-            (Target::Backlog, A::User | A::Orchestrator | A::Explorer | A::Headwork) => {
+            (Target::Backlog, A::User | A::Explorer | A::Headwork) => {
                 Ok(moved(None, BacklogStatus::Backlog, MoveKind::Add))
             }
             (
@@ -860,7 +858,7 @@ fn decide(
     }
 }
 
-/// Back to the status before the block: a paused item only by the user or the orchestrator ([`unpause`]), a dependency
+/// Back to the status before the block: a paused item only by the user ([`unpause`]), a dependency
 /// block only once no dependency waits.
 fn unblock(
     from: &BacklogStatus,
@@ -874,10 +872,7 @@ fn unblock(
         BacklogStatus::Blocked(block)
             if matches!(
                 actor,
-                BacklogActor::Headwork
-                    | BacklogActor::Worker
-                    | BacklogActor::Orchestrator
-                    | BacklogActor::User
+                BacklogActor::Headwork | BacklogActor::Worker | BacklogActor::User
             ) =>
         {
             if block.reason.is_dependency()
@@ -913,20 +908,16 @@ fn to_backlog(
     let kind = Some(from.kind());
     let refuse = || not_allowed(actor, kind, &Target::Backlog);
     match from {
-        BacklogStatus::Done | BacklogStatus::Cancelled
-            if matches!(actor, A::User | A::Orchestrator) =>
-        {
+        BacklogStatus::Done | BacklogStatus::Cancelled if matches!(actor, A::User) => {
             Ok(moved(kind, BacklogStatus::Backlog, MoveKind::Reopen))
         }
         BacklogStatus::Blocked(Block {
             reason: BlockReason::Decision,
             ..
-        }) if matches!(actor, A::User | A::Orchestrator) && facts.analysis_block => {
-            facts.live_task.map_or_else(
-                || Ok(moved(kind, BacklogStatus::Backlog, MoveKind::Later)),
-                |task| Err(MoveRefusal::TaskWorks(task.to_owned())),
-            )
-        }
+        }) if matches!(actor, A::User) && facts.analysis_block => facts.live_task.map_or_else(
+            || Ok(moved(kind, BacklogStatus::Backlog, MoveKind::Later)),
+            |task| Err(MoveRefusal::TaskWorks(task.to_owned())),
+        ),
         BacklogStatus::Backlog => Err(MoveRefusal::Already(ItemStatus::Backlog)),
         BacklogStatus::Done
         | BacklogStatus::Cancelled
@@ -1039,7 +1030,7 @@ fn finish_epic(
     }
 }
 
-/// An analyzer's spawn: the user or the orchestrator moves an item in the backlog, or blocked for a decision, a lost task
+/// An analyzer's spawn: the user moves an item in the backlog, or blocked for a decision, a lost task
 /// or a partial one (a re-analysis), to in progress, linked to the analyzer, under a start's checks. headwork (the
 /// analysis runner) moves only an item in the backlog that was never analyzed: a re-analysis stays the user's.
 fn analyze(
@@ -1056,7 +1047,7 @@ fn analyze(
             })
     );
     let actor_allowed = match actor {
-        BacklogActor::User | BacklogActor::Orchestrator => true,
+        BacklogActor::User => true,
         BacklogActor::Headwork => matches!(from, BacklogStatus::Backlog) && !facts.analyzed,
         BacklogActor::Explorer | BacklogActor::Worker => false,
     };
@@ -1254,7 +1245,7 @@ fn block(
     ))
 }
 
-/// A pause (`docs/backlog.md`, section 10, "Paused"): the user or the orchestrator blocks an open item as `paused`, from the
+/// A pause (`docs/backlog.md`, section 10, "Paused"): the user blocks an open item as `paused`, from the
 /// backlog, from in progress or from any other block, keeping the status an unblock returns it to; the block it leaves is
 /// kept on the pause's event and put back by the unpause ([`MoveFacts::before_pause`]). Refused while a live task works on
 /// it, while a live task works on one of an epic's children, and for an item already paused.
@@ -1264,7 +1255,7 @@ fn pause(
     actor: BacklogActor,
     facts: &MoveFacts<'_>,
 ) -> Result<ItemMove, MoveRefusal> {
-    if !matches!(actor, BacklogActor::User | BacklogActor::Orchestrator) {
+    if !matches!(actor, BacklogActor::User) {
         return Err(MoveRefusal::Reason {
             actor,
             reason: BlockReason::Paused,
@@ -1305,14 +1296,14 @@ fn pause(
     ))
 }
 
-/// An unpause: only the user and the orchestrator lift a `paused` block, back to the block the item had when it was
+/// An unpause: only the user lift a `paused` block, back to the block the item had when it was
 /// paused ([`MoveFacts::before_pause`]) or else to the status before the block. Dependencies are settled after it.
 fn unpause(
     block: &Block,
     actor: BacklogActor,
     facts: &MoveFacts<'_>,
 ) -> Result<ItemMove, MoveRefusal> {
-    if !matches!(actor, BacklogActor::User | BacklogActor::Orchestrator) {
+    if !matches!(actor, BacklogActor::User) {
         return Err(MoveRefusal::PausedByUser);
     }
     let to = match facts.before_pause {
@@ -1373,22 +1364,16 @@ fn start(
     }
     let kind = match from {
         BacklogStatus::Backlog
-            if matches!(actor, A::User | A::Orchestrator)
-                && facts.via == MoveVia::Plain
-                && !facts.analyzed =>
+            if matches!(actor, A::User) && facts.via == MoveVia::Plain && !facts.analyzed =>
         {
             return Err(MoveRefusal::NotAnalyzed);
         }
-        BacklogStatus::Backlog if matches!(actor, A::User | A::Orchestrator | A::Headwork) => {
-            MoveKind::Start
-        }
-        BacklogStatus::InProgress if matches!(actor, A::User | A::Orchestrator | A::Headwork) => {
-            MoveKind::Relink
-        }
+        BacklogStatus::Backlog if matches!(actor, A::User | A::Headwork) => MoveKind::Start,
+        BacklogStatus::InProgress if matches!(actor, A::User | A::Headwork) => MoveKind::Relink,
         BacklogStatus::Blocked(Block {
             reason: BlockReason::TaskLost | BlockReason::Partial,
             ..
-        }) if matches!(actor, A::User | A::Orchestrator | A::Headwork) => MoveKind::Respawn,
+        }) if matches!(actor, A::User | A::Headwork) => MoveKind::Respawn,
         BacklogStatus::Backlog
         | BacklogStatus::InProgress
         | BacklogStatus::Blocked(_)
@@ -1426,8 +1411,7 @@ fn block_allowed(
     use BacklogActor as A;
     use BlockReason as R;
     let allowed = match (before, actor) {
-        (ReturnTo::InProgress, A::Worker | A::Orchestrator | A::User)
-        | (ReturnTo::Backlog, A::Orchestrator | A::User) => {
+        (ReturnTo::InProgress, A::Worker | A::User) | (ReturnTo::Backlog, A::User) => {
             matches!(reason, R::Decision | R::Event)
         }
         (ReturnTo::InProgress, A::Headwork) => {
@@ -1489,7 +1473,7 @@ fn finish(
         (BacklogStatus::InProgress, A::Headwork) => Ok(MoveKind::Finish),
         (
             BacklogStatus::Backlog | BacklogStatus::InProgress | BacklogStatus::Blocked(_),
-            A::User | A::Orchestrator,
+            A::User,
         ) => facts.live_task.map_or(Ok(MoveKind::Finish), |task| {
             Err(MoveRefusal::FinishedByTask(task.to_owned()))
         }),
@@ -1508,16 +1492,11 @@ fn cancel(
         (BacklogStatus::Cancelled, _) => Err(MoveRefusal::Already(ItemStatus::Cancelled)),
         (
             BacklogStatus::Backlog | BacklogStatus::InProgress | BacklogStatus::Blocked(_),
-            A::User | A::Orchestrator,
+            A::User,
         )
         | (BacklogStatus::Backlog | BacklogStatus::Blocked(_), A::Explorer) => {
             if let Some(task) = facts.live_task {
                 return Err(MoveRefusal::DropTaskFirst(task.to_owned()));
-            }
-            if actor == A::Orchestrator
-                && facts.reason.is_none_or(|reason| reason.trim().is_empty())
-            {
-                return Err(MoveRefusal::ReasonRequired);
             }
             Ok(())
         }

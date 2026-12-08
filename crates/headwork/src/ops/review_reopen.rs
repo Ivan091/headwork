@@ -215,7 +215,7 @@ pub fn reopen(
     note: Option<&str>,
 ) -> Result<Vec<Reopened>> {
     if env.actor == Actor::Worker {
-        bail!("reopening a review finding is for the user and the orchestrator");
+        bail!("reopening a review finding is for the user");
     }
     let note = note.map(str::trim).filter(|note| !note.is_empty());
     let ids: BTreeSet<i64> = findings.iter().copied().collect();

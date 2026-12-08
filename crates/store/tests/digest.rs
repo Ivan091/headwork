@@ -48,7 +48,7 @@ fn task(store: &mut Store, config: &Config, slug: &str) -> Task {
                 shape: headwork_core::TaskShape::Plain,
                 holds: headwork_core::backlog::TaskHolds::default(),
             },
-            Actor::Orchestrator,
+            Actor::User,
         )
         .unwrap()
 }

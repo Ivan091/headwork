@@ -123,7 +123,7 @@ pub struct StoredAsk {
 }
 
 impl Store {
-    /// Whether the task was ever dropped, by the orchestrator or the user.
+    /// Whether the task was ever dropped, by the user.
     ///
     /// # Errors
     ///

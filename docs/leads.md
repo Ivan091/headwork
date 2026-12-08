@@ -4,6 +4,8 @@ Status: plan of 2026-11-21; L1 (store and core), L2 (placement), L3 (MCP tools a
 convention) into a role headwork knows, and changes who the user talks to. Research behind it: `docs/cmux.md`
 ("Workspace groups", "Tabs in one workspace"), and the wmux notes below.
 
+Note of 2026-12-08: this plan is design history. The orchestrator session it names was removed (`docs/decisions/2026-12-08-remove-orchestrator.md`). Read "the orchestrator" below as the user working in the dashboard or the CLI (tasks, the queue, status, forced close, drop, park and resume), the tick (`clean`, `reap`, stalls, notices) and the notifier (what reaches the user unprompted). A lead's state reports go through `report` and the ticket; a lead proposes other work with `backlog_add`. `rules/orchestrator.md` and `{orchestrator}` no longer exist; `{parent}` names a part's lead.
+
 ## 1. The model
 
 The user's words (2026-11-21): the user talks mostly to the lead workers, not to the main orchestrator. The orchestrator
@@ -38,13 +40,14 @@ extra. A task the orchestrator spawns gets `lead = 1`; a part gets `lead = 0` an
 ### Where the user's loop runs
 
 - Asks: the lead (and a part) asks with `AskUserQuestion` in its own tab, as today. The blocked state, the push
-  notification and the answer stay with that tab. The orchestrator's `inbox` still lists every ask, but its rules say
-  "lead `<task>` needs you", never the question.
+  notification and the answer stay with that tab. The orchestrator's `inbox` once listed every ask with
+  "lead `<task>` needs you", never the question; the orchestrator was removed on 2026-12-08
+  (`docs/decisions/2026-12-08-remove-orchestrator.md`).
 - Reviews: the lead sends the file with `SendUserFile` and raises the `Review` ask itself. Any report or notes file handed to the user goes the same way (`rules/worker.md`, `rules/explorer.md`): the phone and the desktop app over Remote Control cannot open a local path.
 - Reports: a part sends its report to its lead by `SendMessage` (the worker rules name `{parent}`, the lead's address,
   instead of `{orchestrator}`). The lead sends the orchestrator only state changes: started, needs the user, in review
   (with the pull request URLs), finished, failed, each as `report` plus one short `SendMessage` line at the end.
-- New work for a running task goes to its lead: the user types in the lead's tab. A new task goes to the orchestrator.
+- New work for a running task goes to its lead: the user types in the lead's tab. A new task is started with `headwork spawn` (it went to the orchestrator before 2026-12-08).
 
 ## 2. Placement: one workspace per task, sessions as tabs
 
@@ -139,10 +142,10 @@ never opens a workspace of its own). The part's worktree is made by the project'
 
 **close** (`ops/close.rs`). A lead's `done` or close is refused while any part is live (`lead-parts-live`); a part
 closes like a worker, and `place::release` closes only its tab, since the lead's tab still holds a session. The lead's
-close then closes the workspace with it, and its helpers with it, as today. `close --force` by the orchestrator on a lead
+close then closes the workspace with it, and its helpers with it, as today. `close --force` by the user on a lead
 first drops or force-closes its parts.
 
-**drop.** Dropping a lead drops its live parts first (cascade); dropping a part is the lead's or the orchestrator's.
+**drop.** Dropping a lead drops its live parts first (cascade); dropping a part is the lead's or the user's.
 
 **park and resume** (`ops/park.rs`, `ops/resume.rs`). Park needs nothing new: it parks every live task. Resume opens a new session for each (the recap carries the knowledge, never the old conversation) and brings back each lead before its parts (ordered by `parent_id`, then age), so the lead's `ensure_workspace` reopens the
 workspace and the parts become tabs in it again, in the order they were made. A part whose lead is not resumed (it
@@ -153,10 +156,9 @@ failed), `stray-tab` (a part's surface outside its lead's workspace). The tick s
 also gets a line in the lead's next prompt (the `UserPromptSubmit` hook already injects rules; it adds "part `<name>`
 waits for the user").
 
-**board and status.** `board` prints each lead with its parts indented under it, each with its tab. The orchestrator's
-MCP `board` stays machine-wide; a lead's `board` and `inbox` show only itself and its parts. A new `status` (CLI and
-orchestrator MCP tool) prints one line per top-level task, rolled up from its parts: `<task>: working`, `needs you`,
-`in review <PR URLs>`, `finished`, `failed`. That line is all the orchestrator tells the user unless asked for more.
+**board and status.** `board` prints each lead with its parts indented under it, each with its tab. The dashboard's and the
+CLI's `board` stay machine-wide; a lead's `board` and `inbox` show only itself and its parts. A new `status` (CLI) prints one line per top-level task, rolled up from its parts: `<task>: working`, `needs you`,
+`in review <PR URLs>`, `finished`, `failed`. That line is the one-line status of a task.
 
 **clean, reap.** No change: they work per task and per worktree.
 
@@ -183,10 +185,9 @@ whose it is, and the live-name uniqueness check stays as it is. Its tab shows on
 **Rules and grants.**
 
 - `rules/lead.md` (new, added to a lead's worker rules): you are the user's counterpart for this task; confirm scope
-  with the user, start parts with `part_spawn`, take your parts' reports, tell the orchestrator only state changes,
+  with the user, start parts with `part_spawn`, take your parts' reports, report only state changes,
   close only after every part has closed.
-- `rules/worker.md` gets `{parent}`: a part's report goes to its lead; a lead's and a plain worker's to the
-  orchestrator.
+- `rules/worker.md` gets `{parent}`: a part's report goes to its lead; a lead's and a plain worker's to the ticket (`report`).
 - `rules/orchestrator.md`: "Briefing a lead" becomes "Dispatching": the brief is the user's request; status in one line;
   send the user to the lead; never relay an ask's text.
 - Guard: no new scope. A lead keeps the worker scope (its worktree, its helper worktrees, which include worktrees it
@@ -208,8 +209,8 @@ line when the task finishes or fails. This is the "task x is finished successful
 2. The lead starts its parts itself, with `part_spawn`.
 3. Parts are not capped (since 2026-11-26; the cap keys are retired).
 4. Every top-level task is a lead.
-5. A lead's close is refused while a part runs; only the orchestrator's forced close ends the parts first.
-6. Parts in another project go through the orchestrator as a new task. Superseded since 2026-12-07: a lead proposes it with
+5. A lead's close is refused while a part runs; only the user's forced close ends the parts first.
+6. Parts in another project go through a new task. Superseded since 2026-12-07: a lead proposes it with
    `backlog_add`, blocked for the user's go.
 7. A part's tab shows only the part (`review`), not the full task name; its session address stays the full name.
 

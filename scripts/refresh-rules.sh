@@ -16,7 +16,7 @@ backup="$home/rules.bak-$stamp"
 without_cr() { tr -d '\r'; }
 
 backed_up=0
-for name in orchestrator lead worker reviewer explorer; do
+for name in lead worker reviewer explorer; do
     file="$rules/$name.md"
     [ -f "$file" ] || continue
     current="$(without_cr <"$file")"

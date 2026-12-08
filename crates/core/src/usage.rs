@@ -277,11 +277,10 @@ pub fn complete_len(bytes: &[u8]) -> usize {
         .map_or(0, |at| at.saturating_add(1))
 }
 
-/// The usage role of a session headwork knows: the orchestrator, or by its task's shape a lead, a part or a worker.
+/// The usage role of a session headwork knows: by its task's shape a lead, a part or a worker.
 #[must_use]
 pub const fn usage_role(session: Role, lead: bool, part: bool) -> UsageRole {
     match session {
-        Role::Orchestrator => UsageRole::Orchestrator,
         Role::Worker if lead => UsageRole::Lead,
         Role::Worker if part => UsageRole::Part,
         Role::Worker => UsageRole::Worker,
@@ -914,11 +913,6 @@ mod tests {
 
     #[test]
     fn roles_follow_the_task_shape() {
-        assert_eq!(
-            usage_role(Role::Orchestrator, false, false),
-            UsageRole::Orchestrator,
-            "orchestrator"
-        );
         assert_eq!(
             usage_role(Role::Worker, true, false),
             UsageRole::Lead,

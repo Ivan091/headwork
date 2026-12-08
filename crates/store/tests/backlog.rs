@@ -57,13 +57,8 @@ fn link(store: &mut Store, id: i64, task: TaskId) -> Result<BacklogItem, StoreEr
         id,
         &BacklogMove {
             link: Some(task),
-            ..BacklogMove::new(
-                Target::InProgress,
-                BacklogActor::Orchestrator,
-                Actor::Orchestrator,
-                true,
-            )
-            .with_via(MoveVia::Spawn)
+            ..BacklogMove::new(Target::InProgress, BacklogActor::User, Actor::User, true)
+                .with_via(MoveVia::Spawn)
         },
     )
 }
@@ -113,7 +108,7 @@ fn task(store: &mut Store, config: &Config, slug: &str) -> Task {
                 shape: headwork_core::TaskShape::Plain,
                 holds: headwork_core::backlog::TaskHolds::default(),
             },
-            Actor::Orchestrator,
+            Actor::User,
         )
         .unwrap()
 }
@@ -133,9 +128,7 @@ fn kinds(store: &Store) -> Vec<String> {
 
 fn close(store: &mut Store, task: &Task, first: &[Trigger]) {
     for trigger in first {
-        store
-            .transition(task.id, trigger, Actor::Orchestrator)
-            .unwrap();
+        store.transition(task.id, trigger, Actor::User).unwrap();
     }
     store
         .transition(
@@ -153,13 +146,11 @@ fn close(store: &mut Store, task: &Task, first: &[Trigger]) {
 #[test]
 fn an_added_item_goes_last_and_is_listed_by_filter() {
     let (mut store, _) = store();
-    let first = store
-        .add_backlog_item(&draft("one"), Actor::Orchestrator)
-        .unwrap();
+    let first = store.add_backlog_item(&draft("one"), Actor::User).unwrap();
     let mut mine = draft("For you: two");
     mine.owner = BacklogOwner::User;
     mine.project = "headwork".to_owned();
-    let second = store.add_backlog_item(&mine, Actor::Orchestrator).unwrap();
+    let second = store.add_backlog_item(&mine, Actor::User).unwrap();
     assert!(second.position > first.position, "new items go last");
     let all = store.backlog_items(&BacklogFilter::default()).unwrap();
     assert_eq!(
@@ -187,10 +178,6 @@ fn an_added_item_goes_last_and_is_listed_by_filter() {
 }
 
 #[test]
-#[expect(
-    clippy::too_many_lines,
-    reason = "one walk through every command move, checked against its event"
-)]
 fn finishing_cancelling_and_reopening_go_through_the_guard() {
     let (mut store, _) = store();
     let one = store.add_backlog_item(&draft("one"), Actor::User).unwrap();
@@ -242,29 +229,11 @@ fn finishing_cancelling_and_reopening_go_through_the_guard() {
     );
     let unblocked = by_user(&mut store, one.id, Target::Unblock, None).unwrap();
     assert_eq!(unblocked.draft.status, BacklogStatus::InProgress);
-    let orchestrator = store.move_backlog_item(
-        one.id,
-        &BacklogMove::new(
-            Target::Cancelled,
-            BacklogActor::Orchestrator,
-            Actor::Orchestrator,
-            true,
-        ),
-    );
-    assert!(
-        matches!(&orchestrator, Err(StoreError::BacklogRefused { reason, .. }) if reason.contains("with a reason")),
-        "{orchestrator:?}"
-    );
     let cancelled = store
         .move_backlog_item(
             one.id,
-            &BacklogMove::new(
-                Target::Cancelled,
-                BacklogActor::Orchestrator,
-                Actor::Orchestrator,
-                true,
-            )
-            .with_reason(Some("the user said so")),
+            &BacklogMove::new(Target::Cancelled, BacklogActor::User, Actor::User, true)
+                .with_reason(Some("the user said so")),
         )
         .unwrap();
     assert_eq!(cancelled.draft.status, BacklogStatus::Cancelled);
@@ -292,7 +261,7 @@ fn finishing_cancelling_and_reopening_go_through_the_guard() {
             pair("backlog", "in_progress", "user"),
             pair("in_progress", "blocked", "user"),
             pair("blocked", "in_progress", "user"),
-            pair("in_progress", "cancelled", "orchestrator"),
+            pair("in_progress", "cancelled", "user"),
         ],
         "each move logs backlog-moved, in order"
     );
@@ -451,7 +420,7 @@ fn the_export_record_keeps_the_last_hash() {
 fn a_linked_item_is_refused_to_a_second_live_task_and_blocked_when_the_first_drops() {
     let (mut store, config) = store();
     let item = store
-        .add_backlog_item(&draft("Do it"), Actor::Orchestrator)
+        .add_backlog_item(&draft("Do it"), Actor::User)
         .unwrap();
     let first = task(&mut store, &config, "first");
     let linked = link(&mut store, item.id, first.id).unwrap();
@@ -463,7 +432,7 @@ fn a_linked_item_is_refused_to_a_second_live_task_and_blocked_when_the_first_dro
         matches!(&refused, Err(StoreError::BacklogRefused { reason, .. }) if reason == "task me-sim-first already works on it"),
         "{refused:?}"
     );
-    store.drop_task(first.id, Actor::Orchestrator).unwrap();
+    store.drop_task(first.id, Actor::User).unwrap();
     let blocked = store.backlog_item(item.id).unwrap();
     assert_eq!(
         (blocked.draft.status, blocked.task),
@@ -505,7 +474,7 @@ fn merged_pr(store: &mut Store, worker: &Task, number: i64, state: &str) {
 fn a_closed_task_finishes_its_item_with_its_name_and_merged_pull_requests() {
     let (mut store, config) = store();
     let item = store
-        .add_backlog_item(&draft("Do it"), Actor::Orchestrator)
+        .add_backlog_item(&draft("Do it"), Actor::User)
         .unwrap();
     let worker = task(&mut store, &config, "worker");
     link(&mut store, item.id, worker.id).unwrap();
@@ -678,7 +647,7 @@ fn a_blocked_item_loses_its_link_and_keeps_its_block_when_the_task_ends() {
     )
     .unwrap();
     assert!(blocked.task.is_some(), "a block keeps the live link");
-    store.drop_task(worker.id, Actor::Orchestrator).unwrap();
+    store.drop_task(worker.id, Actor::User).unwrap();
     let after = store.backlog_item(id).unwrap();
     assert_eq!(after.task, None, "the link ends");
     assert_eq!(after.draft.status, blocked.draft.status, "the block stays");
@@ -753,9 +722,7 @@ fn an_item_that_is_done_cannot_be_linked() {
 }
 
 fn linked(store: &mut Store, config: &Config, slug: &str, text: &str) -> (Task, i64) {
-    let item = store
-        .add_backlog_item(&draft(text), Actor::Orchestrator)
-        .unwrap();
+    let item = store.add_backlog_item(&draft(text), Actor::User).unwrap();
     let worker = task(store, config, slug);
     link(store, item.id, worker.id).unwrap();
     (worker, item.id)
@@ -791,7 +758,7 @@ fn a_hand_finish_or_cancel_of_an_item_a_live_task_works_on_is_refused() {
         matches!(&cancel, Err(StoreError::BacklogRefused { reason, .. }) if reason.contains("drop the task first")),
         "{cancel:?}"
     );
-    store.drop_task(worker.id, Actor::Orchestrator).unwrap();
+    store.drop_task(worker.id, Actor::User).unwrap();
     let cancelled = by_user(&mut store, id, Target::Cancelled, Some("not needed")).unwrap();
     assert_eq!(
         (cancelled.draft.status, cancelled.draft.done_note.as_deref()),
@@ -922,7 +889,7 @@ fn pick_counts_are_the_newest_pick_and_the_adds_after_it() {
         )
         .unwrap();
     store
-        .add_backlog_item(&draft("another task's"), Actor::Orchestrator)
+        .add_backlog_item(&draft("another task's"), Actor::User)
         .unwrap();
     assert_eq!(left(&store, task.id), 1);
     store
@@ -1008,7 +975,7 @@ fn a_merged_item_stays_done_when_its_task_is_dropped_and_loses_the_link() {
     let (worker, id) = linked(&mut store, &config, "dropped", "Merged then dropped");
     merged_pr(&mut store, &worker, 3, "merged");
     to_merged(&mut store, &worker);
-    store.drop_task(worker.id, Actor::Orchestrator).unwrap();
+    store.drop_task(worker.id, Actor::User).unwrap();
     let item = store.backlog_item(id).unwrap();
     assert_eq!(
         (
@@ -1060,7 +1027,7 @@ fn a_task_dropped_after_it_took_its_merged_item_back_finishes_the_item() {
         BacklogStatus::InProgress,
         "taken back"
     );
-    store.drop_task(worker.id, Actor::Orchestrator).unwrap();
+    store.drop_task(worker.id, Actor::User).unwrap();
     let item = store.backlog_item(id).unwrap();
     assert_eq!(
         (
@@ -1105,13 +1072,13 @@ fn an_unlink_at_a_task_end_is_a_logged_move() {
 
 fn add(store: &mut Store, text: &str) -> i64 {
     store
-        .add_backlog_item(&draft(text), Actor::Orchestrator)
+        .add_backlog_item(&draft(text), Actor::User)
         .unwrap()
         .id
 }
 
 fn depend(store: &mut Store, item: i64, dep: i64) -> Result<BacklogItem, StoreError> {
-    store.add_backlog_dependency(item, dep, Actor::Orchestrator, None)
+    store.add_backlog_dependency(item, dep, Actor::User, None)
 }
 
 fn status_of(store: &Store, id: i64) -> BacklogStatus {
@@ -1139,13 +1106,7 @@ fn event_kinds(store: &Store) -> Vec<String> {
 }
 
 fn shaped_add(store: &mut Store, text: &str, shape: &ItemShape) -> Result<BacklogItem, StoreError> {
-    store.add_backlog_item_shaped(
-        &draft(text),
-        Actor::Orchestrator,
-        BacklogActor::Orchestrator,
-        None,
-        shape,
-    )
+    store.add_backlog_item_shaped(&draft(text), Actor::User, BacklogActor::User, None, shape)
 }
 
 #[test]
@@ -1360,7 +1321,7 @@ fn a_relink_is_refused_while_a_dependency_was_reopened_after_the_item_started() 
     link(&mut store, b, first.id).unwrap();
     by_user(&mut store, a, Target::Backlog, None).unwrap();
     assert_eq!(status_of(&store, b), BacklogStatus::InProgress);
-    store.drop_task(first.id, Actor::Orchestrator).unwrap();
+    store.drop_task(first.id, Actor::User).unwrap();
     assert_eq!(
         status_of(&store, b).block().unwrap().reason,
         BlockReason::TaskLost
@@ -1635,7 +1596,7 @@ fn a_merged_task_frees_the_dependants_of_its_item_and_a_dropped_one_leaves_them_
     to_merged(&mut store, &worker);
     assert_eq!(status_of(&store, merged_item), BacklogStatus::Done);
     assert_eq!(status_of(&store, after_merged), BacklogStatus::Backlog);
-    store.drop_task(dropped.id, Actor::Orchestrator).unwrap();
+    store.drop_task(dropped.id, Actor::User).unwrap();
     assert_eq!(
         status_of(&store, dropped_item).block().unwrap().reason,
         BlockReason::TaskLost
@@ -1759,13 +1720,13 @@ fn a_refused_dependency_at_add_writes_nothing() {
 fn a_counted_respawn_adds_one_and_logs_the_old_and_the_new_task() {
     let (mut store, config) = store();
     let item = store
-        .add_backlog_item(&draft("Do it"), Actor::Orchestrator)
+        .add_backlog_item(&draft("Do it"), Actor::User)
         .unwrap();
     let first = task(&mut store, &config, "first");
     let second = task(&mut store, &config, "second");
     assert_eq!(store.backlog_respawns(item.id).unwrap(), 0);
     let count = store
-        .count_respawn(item.id, Some(first.id), second.id, Actor::Orchestrator)
+        .count_respawn(item.id, Some(first.id), second.id, Actor::User)
         .unwrap();
     assert_eq!((count, store.backlog_respawns(item.id).unwrap()), (1, 1));
     let events = kinds(&store);
@@ -1774,7 +1735,7 @@ fn a_counted_respawn_adds_one_and_logs_the_old_and_the_new_task() {
         "{events:?}"
     );
     assert!(matches!(
-        store.count_respawn(999, None, second.id, Actor::Orchestrator),
+        store.count_respawn(999, None, second.id, Actor::User),
         Err(StoreError::UnknownBacklogItem(999))
     ));
 }
@@ -1783,21 +1744,21 @@ fn a_counted_respawn_adds_one_and_logs_the_old_and_the_new_task() {
 fn items_lost_since_a_mark_name_the_task_they_lost_and_skip_older_losses_and_other_blocks() {
     let (mut store, config) = store();
     let old = store
-        .add_backlog_item(&draft("Lost before"), Actor::Orchestrator)
+        .add_backlog_item(&draft("Lost before"), Actor::User)
         .unwrap();
     let recent = store
-        .add_backlog_item(&draft("Lost after"), Actor::Orchestrator)
+        .add_backlog_item(&draft("Lost after"), Actor::User)
         .unwrap();
     let other = store
-        .add_backlog_item(&draft("Blocked for a decision"), Actor::Orchestrator)
+        .add_backlog_item(&draft("Blocked for a decision"), Actor::User)
         .unwrap();
     let before = task(&mut store, &config, "before");
     let after = task(&mut store, &config, "after");
     link(&mut store, old.id, before.id).unwrap();
     link(&mut store, recent.id, after.id).unwrap();
-    store.drop_task(before.id, Actor::Orchestrator).unwrap();
+    store.drop_task(before.id, Actor::User).unwrap();
     let mark = store.last_event_id().unwrap();
-    store.drop_task(after.id, Actor::Orchestrator).unwrap();
+    store.drop_task(after.id, Actor::User).unwrap();
     by_user(
         &mut store,
         other.id,
@@ -1823,13 +1784,13 @@ fn items_lost_since_a_mark_name_the_task_they_lost_and_skip_older_losses_and_oth
 fn the_blocked_task_is_the_one_the_newest_block_names_and_none_without_one() {
     let (mut store, config) = store();
     let item = store
-        .add_backlog_item(&draft("Lost twice"), Actor::Orchestrator)
+        .add_backlog_item(&draft("Lost twice"), Actor::User)
         .unwrap();
     assert_eq!(store.blocked_task(item.id).unwrap(), None, "never blocked");
     let first = task(&mut store, &config, "first");
     let second = task(&mut store, &config, "second");
     link(&mut store, item.id, first.id).unwrap();
-    store.drop_task(first.id, Actor::Orchestrator).unwrap();
+    store.drop_task(first.id, Actor::User).unwrap();
     assert_eq!(
         store.blocked_task(item.id).unwrap(),
         Some(first.id),
@@ -1837,7 +1798,7 @@ fn the_blocked_task_is_the_one_the_newest_block_names_and_none_without_one() {
     );
     by_user(&mut store, item.id, Target::Unblock, None).unwrap();
     link(&mut store, item.id, second.id).unwrap();
-    store.drop_task(second.id, Actor::Orchestrator).unwrap();
+    store.drop_task(second.id, Actor::User).unwrap();
     assert_eq!(
         store.blocked_task(item.id).unwrap(),
         Some(second.id),
@@ -1871,23 +1832,23 @@ fn an_event_mark_before_a_time_is_the_last_event_before_it_and_gates_the_items_l
     assert_eq!(Store::open_in_memory().unwrap().last_event_id().unwrap(), 0);
     let (mut store, config) = store();
     let first = store
-        .add_backlog_item(&draft("Lost early"), Actor::Orchestrator)
+        .add_backlog_item(&draft("Lost early"), Actor::User)
         .unwrap();
     let second = store
-        .add_backlog_item(&draft("Lost late"), Actor::Orchestrator)
+        .add_backlog_item(&draft("Lost late"), Actor::User)
         .unwrap();
     let early = task(&mut store, &config, "early");
     let late = task(&mut store, &config, "late");
     link(&mut store, first.id, early.id).unwrap();
     link(&mut store, second.id, late.id).unwrap();
     pause();
-    store.drop_task(early.id, Actor::Orchestrator).unwrap();
+    store.drop_task(early.id, Actor::User).unwrap();
     pause();
     store
         .append_event(Actor::Tick, None, None, "probe", &serde_json::json!({}))
         .unwrap();
     pause();
-    store.drop_task(late.id, Actor::Orchestrator).unwrap();
+    store.drop_task(late.id, Actor::User).unwrap();
     let events = store
         .events(EventFilter {
             task: None,
@@ -1920,7 +1881,7 @@ fn a_task_was_dropped_stays_true_after_it_closes_and_is_false_for_a_task_never_d
     let dropped = task(&mut store, &config, "dropped");
     let failed = task(&mut store, &config, "other");
     assert!(!store.task_was_dropped(dropped.id).unwrap());
-    store.drop_task(dropped.id, Actor::Orchestrator).unwrap();
+    store.drop_task(dropped.id, Actor::User).unwrap();
     assert!(store.task_was_dropped(dropped.id).unwrap());
     store
         .transition(dropped.id, &Trigger::BeginClosing, Actor::Tick)
@@ -2016,7 +1977,7 @@ fn a_refused_retry_changes_nothing_and_logs_no_retry() {
 fn an_item_blocked_with_no_task_in_the_event_is_found_by_the_move_logged_for_the_task() {
     let (mut store, config) = store();
     let item = store
-        .add_backlog_item(&draft("Claimed by a runner"), Actor::Orchestrator)
+        .add_backlog_item(&draft("Claimed by a runner"), Actor::User)
         .unwrap()
         .id;
     let worker = task(&mut store, &config, "runner");

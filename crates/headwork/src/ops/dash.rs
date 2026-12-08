@@ -29,7 +29,7 @@ use crate::ops::dash_write::{self, WriteHeaders, WritePath, Writes};
 use crate::ops::install::Stamp;
 use serde::Serialize;
 
-use crate::ops::graph::{GraphQuery, Orchestrator, Which, graph};
+use crate::ops::graph::{GraphQuery, Which, graph};
 
 /// The port `headwork dash` listens on unless told otherwise.
 pub const DEFAULT_PORT: u16 = 8740;
@@ -300,33 +300,10 @@ pub fn open_in_browser(url: &str) {
     drop(launched);
 }
 
-/// Starts the dashboard by default.
-///
-/// When `[dash]` is `enabled` and nothing listens on `port`, starts a detached `headwork dash` ([`ensure_args`]) that
-/// outlives the caller; the server takes the token saved for the port (or makes one) and, with `open`, opens its page
-/// once it has bound the port and saved the token, so no page waits on a server that is not there yet. A page already
-/// served is left alone. Returns whether a server was started; a failure to start only means the user runs `headwork dash` by hand.
-#[must_use]
-pub fn ensure(
-    config: &headwork_core::config::DashConfig,
-    home: &crate::home::Home,
-    exe: &Path,
-) -> bool {
-    if !config.enabled || is_serving(config.port) {
-        return false;
-    }
-    let mut command = std::process::Command::new(exe);
-    command
-        .args(ensure_args(config))
-        .env(crate::home::HOME_VAR, home.root())
-        .current_dir(home.root());
-    headwork_adapters::proc::spawn_detached(&mut command).is_ok()
-}
-
-/// The event the tick logs when it started the dashboard while the orchestrator is off, with its `port`.
+/// The event the tick logs when it started the dashboard, with its `port`.
 pub const EVENT_DASH_STARTED: &str = "dash-started";
 
-/// How the tick keeps the dashboard running while `[orchestrator] enabled` is false: whether a page is served on a port,
+/// How the tick keeps the dashboard running: whether a page is served on a port,
 /// and starting a server there. [`SystemDash`] in production, a fake in tests.
 pub trait DashStarter: std::fmt::Debug {
     /// Whether something listens on the loopback `port`.
@@ -335,7 +312,7 @@ pub trait DashStarter: std::fmt::Debug {
     fn start(&self, home: &crate::home::Home, exe: &Path, port: u16) -> bool;
 }
 
-/// The real machine: [`is_serving`], and a detached server as [`ensure`] starts one, without `--open`.
+/// The real machine: [`is_serving`], and a detached server started without `--open`.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct SystemDash;
 
@@ -352,18 +329,6 @@ impl DashStarter for SystemDash {
             .current_dir(home.root());
         headwork_adapters::proc::spawn_detached(&mut command).is_ok()
     }
-}
-
-/// The arguments of the server [`ensure`] starts: its port, and `--open` when `[dash] open` is set.
-#[must_use]
-pub fn ensure_args(config: &headwork_core::config::DashConfig) -> Vec<String> {
-    server_args(
-        config.port,
-        ServerStart {
-            takeover: false,
-            open: config.open,
-        },
-    )
 }
 
 /// How headwork starts a `headwork dash` of its own.
@@ -672,15 +637,6 @@ fn history_query(query: &str) -> Result<HistoryQuery, String> {
     Ok(HistoryQuery { filter })
 }
 
-/// Whether the graph of the home holding the store at `db` draws the orchestrator; a config that does not load draws it, as
-/// the dashboard draws everything else it can read.
-pub(crate) fn orchestrator_view(db: &Path) -> Orchestrator {
-    db.parent()
-        .and_then(|root| crate::home::Home::at(Some(root.to_path_buf())).ok())
-        .and_then(|home| home.load_config().ok())
-        .map_or(Orchestrator::Drawn, |config| Orchestrator::of(&config))
-}
-
 fn kanban_answer(db: &Path, query: &KanbanQuery) -> Result<headwork_core::kanban::Kanban> {
     let store = Store::open_read_only(db)?;
     let home = db
@@ -927,7 +883,7 @@ pub fn answer(db: &Path, route: &Route) -> Answer {
         Route::BadRequest(why) => Answer::error(400, why),
         Route::Graph(query) => match Store::open_read_only(db)
             .map_err(anyhow::Error::from)
-            .and_then(|store| graph(&store, query, orchestrator_view(db)))
+            .and_then(|store| graph(&store, query))
         {
             Ok(graph) => Answer::json(200, &graph),
             Err(error) => Answer::error(400, &format!("{error:#}")),
@@ -1100,7 +1056,6 @@ fn node_details(db: &Path, id: &str) -> Result<Option<NodeDetails>> {
             at: None,
             which: Which::All,
         },
-        orchestrator_view(db),
     )?;
     let Some(node) = view.node(id).cloned() else {
         return Ok(None);
@@ -1138,7 +1093,6 @@ fn node_details(db: &Path, id: &str) -> Result<Option<NodeDetails>> {
         Shape::Lead(_) | Shape::Worker(_) | Shape::Part(_) => task.map(SpendOf::Task),
         Shape::Subagent(_) => id.strip_prefix("agent:").map(SpendOf::Agent),
         Shape::User
-        | Shape::Orchestrator(_)
         | Shape::Helper
         | Shape::Review(_)
         | Shape::ReviewNode(_)
@@ -1610,66 +1564,6 @@ mod tests {
     use crate::ops::slashed;
 
     #[test]
-    fn the_graph_route_leaves_the_orchestrator_out_when_the_home_switches_it_off() {
-        let dir = tempfile::tempdir().unwrap();
-        let home = crate::home::Home::at(Some(dir.path().join("home"))).unwrap();
-        let mut store = home.open_store().unwrap();
-        store
-            .record_session(
-                &headwork_store::NewSession {
-                    id: "o-1".to_owned(),
-                    task_id: None,
-                    role: headwork_core::Role::Orchestrator,
-                    rc_name: "orchestrator".to_owned(),
-                    host: "wmux".to_owned(),
-                    host_workspace: None,
-                    host_surface: None,
-                },
-                headwork_core::Actor::User,
-            )
-            .unwrap();
-        drop(store);
-        let db = home.store_path();
-        let drawn = |db: &Path| -> bool {
-            let reply = answer(db, &Route::Graph(GraphQuery::default()));
-            assert_eq!(
-                reply.status,
-                200,
-                "{}",
-                String::from_utf8_lossy(&reply.body)
-            );
-            let graph: serde_json::Value = serde_json::from_slice(&reply.body).unwrap();
-            graph["nodes"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|node| node["id"] == "orchestrator")
-        };
-        assert_eq!(
-            orchestrator_view(&db),
-            Orchestrator::Drawn,
-            "no config: drawn"
-        );
-        assert!(drawn(&db), "drawn with no config");
-        std::fs::write(
-            home.root().join("config.toml"),
-            "[machine]
-host = \"wmux\"
-
-[orchestrator]
-enabled = false
-",
-        )
-        .unwrap();
-        assert_eq!(
-            orchestrator_view(&db),
-            Orchestrator::Off,
-            "the home's config"
-        );
-        assert!(!drawn(&db), "left out while off");
-    }
-
-    #[test]
     fn the_token_watcher_notes_adoptions_restores_and_the_first_failure_but_never_the_token() {
         use crate::ops::dash_write::Followed;
         let failure: Result<Followed> = Err(anyhow!("access denied"));
@@ -1740,51 +1634,12 @@ enabled = false
     }
 
     #[test]
-    fn ensure_starts_a_server_that_opens_its_own_page_and_never_takes_over() {
-        for open in [false, true] {
-            let config = headwork_core::config::DashConfig {
-                enabled: true,
-                open,
-                port: 8742,
-            };
-            let args = ensure_args(&config);
-            assert_eq!(
-                args.iter().any(|arg| arg == "--open"),
-                open,
-                "open {open}: {args:?}"
-            );
-            assert!(
-                !args
-                    .iter()
-                    .any(|arg| arg == "--keep-token" || arg == "--takeover"),
-                "{args:?}"
-            );
-            assert_eq!(
-                args.get(..3),
-                Some(&["dash", "--port", "8742"].map(str::to_owned)[..]),
-                "{args:?}"
-            );
-        }
-    }
-
-    #[test]
     fn a_bound_port_is_serving_and_a_free_one_is_not() {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
         assert!(is_serving(port), "bound port");
         drop(listener);
         assert!(!is_serving(port), "released port");
-    }
-
-    #[test]
-    fn a_disabled_dash_is_never_started() {
-        let home = crate::home::Home::at(Some(std::env::temp_dir())).unwrap();
-        let config = headwork_core::config::DashConfig {
-            enabled: false,
-            open: true,
-            port: 1,
-        };
-        assert!(!ensure(&config, &home, Path::new("headwork")), "disabled");
     }
 
     const PORT: u16 = 8740;
@@ -2369,9 +2224,7 @@ enabled = false
             shape: TaskShape::Plain,
             holds: headwork_core::backlog::TaskHolds::default(),
         };
-        let task = store
-            .create_task(&config, &new, Actor::Orchestrator)
-            .unwrap();
+        let task = store.create_task(&config, &new, Actor::User).unwrap();
         let mut draft = headwork_core::backlog::parse(
             "## me-sim
 
@@ -2387,12 +2240,7 @@ enabled = false
                 item.id,
                 &BacklogMove {
                     link: Some(task.id),
-                    ..BacklogMove::new(
-                        Target::InProgress,
-                        BacklogActor::Orchestrator,
-                        Actor::Orchestrator,
-                        true,
-                    )
+                    ..BacklogMove::new(Target::InProgress, BacklogActor::User, Actor::User, true)
                 },
             )
             .unwrap();

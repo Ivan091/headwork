@@ -18,7 +18,7 @@ pub const MAX_BLOCKS: u32 = 3;
 pub struct StopFacts<'a> {
     /// The role.
     pub role: Role,
-    /// The task's state; `None` for the orchestrator.
+    /// The task's state; `None` for a session without a task.
     pub task: Option<TaskState>,
     /// Stops already blocked in a row since the last prompt.
     pub blocked_in_row: u32,

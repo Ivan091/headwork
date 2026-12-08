@@ -9,9 +9,9 @@ user's answers are in section 11 and are worked into the sections above.
 
 ## 1. What to answer
 
-- Who is working right now, on what, under whom: the orchestrator, each task's lead, its parts, their subagents and
+- Who is working right now, on what, under whom: each task's lead, its parts, their subagents and
   helpers.
-- Who talks to whom: spawns, session messages, reports to the orchestrator, asks to the user and their answers.
+- Who talks to whom: spawns, session messages, reports, asks to the user and their answers.
 - Where a task is stuck: a session waiting on the user, a review with open findings, a job that runs on, a pull request
   waiting for its gate.
 - How a task unfolded: replay the event log and watch the graph grow, talk and shrink.
@@ -23,12 +23,11 @@ user's answers are in section 11 and are worked into the sections above.
 connection with `query_only`; the only writes are the `POST` routes of sections 8a and 8c, each behind the dashboard's token. No Node, no build step, no extra service; the page
 ships inside the binary.
 
-Open by default: starting the orchestrator (`headwork orchestrator`, `resume`) runs `ops::dash::ensure`. With `enabled`
-(default on) and nothing listening on `port` (8740) it starts a detached `headwork dash` and, with `open`
-(default on), opens the page in the browser with the token in its fragment (section 8a). A server already running is left
-alone and the page is not opened again; `headwork dash --open` while one runs opens its page with the token it saved.
-With `[orchestrator] enabled = false` no orchestrator starts it, so the tick does (stage `dash`, event `dash-started`),
-without opening the browser (`docs/decisions/2026-12-08-orchestrator-off.md`).
+Open by default: the tick (stage `dash`, event `dash-started`) starts the dashboard (`ops::dash::DashStarter`). With `enabled`
+(default on) and nothing listening on `port` (8740) it starts a detached `headwork dash`. The tick passes no `--open`, so it
+never opens a browser (`docs/decisions/2026-12-08-orchestrator-off.md`); a server already running is left alone. To see the
+page, run `headwork dash --open`: while one runs it opens its page with the token it saved, in whose fragment the token
+travels (section 8a). The orchestrator that once started it on launch was removed on 2026-12-08.
 
 - **Server:** `tiny_http` (synchronous, no async runtime, small) on a thread pool of std threads, in a new module
   `ops/dash/`. JSON endpoints plus the static page. The graph building is pure, in `core/src/graph.rs` (facts in, nodes
@@ -51,7 +50,6 @@ panel on click.
 | Kind | From | Label | Notes |
 |---|---|---|---|
 | `user` | one fixed node | you | asks point at it; drawn apart, at the top |
-| `orchestrator` | `sessions` with role `orchestrator` | its `rc_name` | the hub; one node across restarts, with each session listed in its details |
 | `lead` / `worker` | `tasks`: a lead task, or a plain task | `<project>-<slug>` | one node per task, holding its newest session; coloured by the task's state (`queued`, `working`, `in_review`, `merged`, ...); every session it went through (park, resume, restart) is listed in the details panel (`session`, `earlier_sessions`); lead is drawn larger |
 | `part` | `tasks`: a task with a lead | `<project>-<slug>` | the same one node, hanging off its lead by a `part-of` line, not nested |
 | `subagent` | the `agents` table (section 5) | agent type | hangs off its caller by a `called` line; description, model and depth in details; `seen`, `running` or `done` now by its meta file's `finished`, `running`/`done` at a past instant; the live view keeps only those still running; D2 collapses them into a count badge |
@@ -70,13 +68,12 @@ Projects are not nodes: tasks are coloured or grouped by project (a filter, sect
 
 | Edge | From | Meaning |
 |---|---|---|
-| `spawned` | orchestrator or user → task (`task-created` event, actor) | who made a top-level task (a part has `part-of`); the orchestrator's other lines (messages, reports) end on the task too, never on a session |
+| `spawned` | user → task (`task-created` event, actor) | who made a top-level task (a part has `part-of`) |
 | `part-of` | part's task → lead's task (`tasks.parent_id`) | a dotted line; nothing is nested |
 | `depends-on` | task → task (`tasks.depends_on`), part → part (`after`) | dashed |
 | `called` | task → subagent, or parent subagent → nested one (`agents.parent_agent_id`) | thin |
 | `opened` | task → helper, task → job | thin |
 | `message` | task → task, external or subagent (`SendMessage`) | counted from the receiver's `prompt` event when it is a session headwork runs, labelled with the sender's last summary; else from the sender's event; animated pulse when it happens |
-| `report` | task → orchestrator (`report` events) | carries the last status |
 | `asked` | task → ask → user while open, task → user once answered or superseded | red while open; weight is the ask count |
 | `reviews` | review → the task under review | the review loop; findings per node come in D4 |
 | `ran` | review → review-node (`review_nodes`) | the flow's nodes as they run |
@@ -162,9 +159,9 @@ messages pulse and nodes appear in the order they happened.
 
 ## 7. The page
 
-- **Canvas:** the graph, force layout (the user node and the orchestrator start pinned top and in the middle, but the crossing reducer below may move them); each task one node, its parts joined
-  to it by lines. Toggle a hierarchical layout (orchestrator → tasks → parts → subagents).
-- **Colour by state:** working green (a working task or live orchestrator also has a ring moving outward, still under `prefers-reduced-motion`), needs_user red, in_review amber, queued grey, closed faded (hidden by default
+- **Canvas:** the graph, force layout (the user node starts pinned top and in the middle, but the crossing reducer below may move them); each task one node, its parts joined
+  to it by lines. Toggle a hierarchical layout (tasks → parts → subagents).
+- **Colour by state:** working green (a working task also has a ring moving outward, still under `prefers-reduced-motion`), needs_user red, in_review amber, queued grey, closed faded (hidden by default
   in live view). The header checkbox "hide done" hides every faded node (closed or merged tasks, done jobs and subagents,
   merged or closed pull requests, finished reviews, answered asks); it is on at first load, and a choice stored in
   localStorage wins. Node size by tokens (log scale) when "size by cost" is on.
@@ -449,7 +446,7 @@ The idea flow's buttons (`docs/backlog.md`, section 15; phase F3 of the proposal
 | `/api/items/<id>/start-deps` | `{ids?}` | `ops::backlog::start_deps`: runs the action of each ready-frontier dependency of the item (Analyze, Start, Approve, Retry, Start epic, Resume) on its own through the existing ops; `results` per dependency, 200 when at least one started, 409 when none did. Without `ids` the whole frontier minus the paused and the held; an id off the frontier is refused. The `Start selected` button of the ticket's `Waits for` block (`docs/backlog.md`, section 11) |
 | `/api/items/<id>/drop-cancelled-deps` | `{}` | removes the cancelled dependencies of an item and unblocks it; refused with 409 unless the item is blocked `dep_cancelled` (the `Drop dependency` button of a Needs you card) |
 | `/api/items/<id>/retry` | `{}` | `ops::resume_backlog::retry`: the resume's respawn (brief, handoff, undo, respawn count) for a plain top-level item blocked `task_lost` or `partial` that was analyzed or whose lost task's brief file is still there, admitted by the core guard `retry_refusal`; an item that lost its analyzer, an epic, an epic's child and an item never analyzed with no brief left are refused with 409 (re-analyze it) |
-| `/api/tasks/<id>/cancel` | `{}` | `ops::close::drop_and_close` (the op of `/api/tasks/<id>/drop` and the orchestrator's `drop`, section 8c): drops any task that is not over and its parts, records one `drop-reason` event (`cancelled from the dashboard`), closes it and pumps the queue; answers `{task, state, pending, parts, dropped}` (the close's state and what it still waits on, the parts and the tasks the drop took). A task already dropped is only closed, with no second drop or `drop-reason`; a close that fails after the drop says `was dropped, but closing it failed: press Close on the task`. The Cancel task button of a card, the ticket and an unlinked task (a Cancel item button on a card and the ticket cancels the item itself, `POST /api/items/cancel`). The item it worked on is then blocked `task_lost` and can be retried |
+| `/api/tasks/<id>/cancel` | `{}` | `ops::close::drop_and_close` (the op of `/api/tasks/<id>/drop` section 8c): drops any task that is not over and its parts, records one `drop-reason` event (`cancelled from the dashboard`), closes it and pumps the queue; answers `{task, state, pending, parts, dropped}` (the close's state and what it still waits on, the parts and the tasks the drop took). A task already dropped is only closed, with no second drop or `drop-reason`; a close that fails after the drop says `was dropped, but closing it failed: press Close on the task`. The Cancel task button of a card, the ticket and an unlinked task (a Cancel item button on a card and the ticket cancels the item itself, `POST /api/items/cancel`). The item it worked on is then blocked `task_lost` and can be retried |
 | `/api/items/<id>/unblock` | `{}` | `backlog unblock` |
 | `/api/items/<id>/reopen` | `{}` | `backlog reopen` |
 | `/api/items/<id>/read` | `{}` | `ops::unread::read` (actor user): marks the item's results read, an epic's children with it; logged as a `dash-write` of action `read`, and the store logs `item-read`. The ticket's `Mark read` button, and opening a report, plan or decision output on an unread item |
@@ -499,7 +496,7 @@ The token is 32 bytes from the system's random source (two version-4 UUIDs, 244 
 saved (or the file does not hold one), so a page or a phone link opened once keeps writing across restarts, updates,
 `park` and `resume`. `headwork dash` prints `http://127.0.0.1:<port>/#t=<token>`; with `--open` the server opens that address
 itself, after it has bound the port and saved its token, so the page never races a server that is not up yet and is
-writable even when the save failed. The caller that starts the server for the orchestrator (`ops::dash::ensure`) makes
+writable even when the save failed. The caller that starts the server (`ops::dash::DashStarter`, the tick) makes
 and saves nothing: it starts `headwork dash --port <port>`, with `--open` when `open` is set. The replacement an update
 starts (`--takeover`) takes the saved token like any start; `--keep-token`, which older servers still pass it, is accepted
 and ignored. The token never travels in an environment variable, which children would inherit, and is never logged:
@@ -545,7 +542,7 @@ after it (`docs/decisions/2026-12-07-dash-home-reach.md`), so `--tailnet`, `--op
 port, which would print, open, rotate or serve with the user's kept token, are refused, while
 `HEADWORK_HOME=$TMP/h headwork dash --port 8799` previews over a home of the worker's own
 (`core/src/guard/dash_write.rs`; shadow until `worker-dash-write` is in `[hooks] enforce_rules` or `[hooks] enforce` is on; the
-orchestrator and unmanaged sessions are not covered; a Read of a token file is guarded too, and a PowerShell call gets all
+unmanaged sessions are not covered; a Read of a token file is guarded too, and a PowerShell call gets all
 three checks, `$env:HEADWORK_HOME = '..'` counting as the throwaway home only when it comes before the dash). `dash/token.js` runs first: it
 moves the token into the tab's `sessionStorage`, takes it out of the address bar, and offers `headworkWrite(path, body)`
 and `headworkCanWrite()`; a tab opened without it stays read only.
@@ -563,7 +560,7 @@ task, an analyze its analyzer, and a cancel drops the item's own live task first
 
 ## 8c. Task and machine actions
 
-What only the orchestrator could do (epic #223, child C4; `docs/decisions/2026-12-07-dashboard-task-actions.md`) are
+What only the orchestrator could do before it was removed (epic #223, child C4; `docs/decisions/2026-12-07-dashboard-task-actions.md`) are
 routes too, `POST`, JSON in and out (`ops/dash_actions.rs`), with section 8a's admission, write lock, body limits, status
 mapping and `dash-write` event; the event's `action` names a dry run and a force apart (`clean-dry-run`, `reap-dry-run`,
 `force-close`) and carries `task` for a close or a drop. Each runs the op of the CLI as the user and, for a task action, the
@@ -574,10 +571,10 @@ store and are refused over a sandbox home.
 |---|---|---|
 | `/api/asks/<id>/answer` | `{choice}` | `ops::answer::answer` (`headwork answer`): `choice` is an option's number from 1 or its whole text; the answer is recorded as the user's and carried out at once (a closing task's worktree kept or deleted, the close finished). 409 for an unknown ask, one asked in a session's own dialog, one that no longer waits, or a choice that names none of its options |
 | `/api/tasks/<id>/close` | `{force?}` | `ops::close::close` (`headwork close`), a lead's parts first; with `force`, `close_forced` (`headwork close --force`): only a task stuck in `closing` whose pull requests are all merged, or a dropped one with none, with no live job (409 otherwise, with the reason). Then the dependencies are refreshed |
-| `/api/tasks/<id>/drop` | `{reason?}` | `ops::close::drop_and_close`, the op of Cancel task and the orchestrator's `drop`: drops the task and its parts, records the reason as a `drop-reason` event (`dropped from the dashboard` when none), and closes it; answers `{task, parts, dropped, close}`. A task already dropped (an earlier drop whose close failed) is only closed, with no second `drop-reason`; a close that fails after the drop says so (`was dropped, but closing it failed: press Close on the task`). 409 for a task that is over. `/api/tasks/<id>/cancel` (section 8a) stays the board's Cancel task |
+| `/api/tasks/<id>/drop` | `{reason?}` | `ops::close::drop_and_close`, the op of Cancel task: drops the task and its parts, records the reason as a `drop-reason` event (`dropped from the dashboard` when none), and closes it; answers `{task, parts, dropped, close}`. A task already dropped (an earlier drop whose close failed) is only closed, with no second `drop-reason`; a close that fails after the drop says so (`was dropped, but closing it failed: press Close on the task`). 409 for a task that is over. `/api/tasks/<id>/cancel` (section 8a) stays the board's Cancel task |
 | `/api/clean` | `{dry_run, gc?}` | `ops::clean::clean` (`headwork clean [--dry-run] [--gc]`), answering its report; `dry_run` is required, so `{}` is 400. A dry run whose report holds a failure (a project that cannot be read) is a `warning` beside a 200, so the page can still list and confirm; a real run's failed removal or `git gc` is 500, its body still holding the report |
 | `/api/reap` | `{dry_run}` | `ops::reap::reap` (`headwork reap [--dry-run]`), answering its report (`ended`, `spared`, `shells_judged`); `dry_run` is required. As for clean: a dry run's failure is a warning, a real run's failed kill is 500 with the report |
-| `/api/park` | `{deadline_s?}` | from `normal`, only starts the detached `headwork park --deadline N --home <home>` (`ops/detached.rs`, the orchestrator's `park` tool's own start; `deadline_s` 30 to 3,600, else 300); the dashboard records no park. The process begins the park itself (`Store::begin_park`, a compare-and-set from `normal`), as `headwork park` by hand does, so a process that dies before it begins leaves the machine `normal` and nothing is taken back. The live process holds the file lock `<home>/park.lock` for its whole run, and a second park process that cannot get it refuses ("a park is already running"). A detached start first writes `<home>/park.starting` with the current time (removed when the spawn fails); for 30 s after it (`PARK_START_GRACE`) a free lock still counts as a park starting. In any mode, Park is 409 ("a park is running or starting") while the lock is held or the marker is that young, and never starts a second process; the park process removes the marker once it holds the lock. A Park while the machine is `parking` with neither (the park is stalled: its process died) moves the deadline (`extend_park`) and starts a process that carries it on. 409 when `parked` or `resuming`. Answers `{started: "park", pid, log}`, with a `warning` when the process started but its `detached` event could not be logged; the process writes its output to `<home>/park.log`; logs `detached` |
+| `/api/park` | `{deadline_s?}` | from `normal`, only starts the detached `headwork park --deadline N --home <home>` (`ops/detached.rs`; `deadline_s` 30 to 3,600, else 300); the dashboard records no park. The process begins the park itself (`Store::begin_park`, a compare-and-set from `normal`), as `headwork park` by hand does, so a process that dies before it begins leaves the machine `normal` and nothing is taken back. The live process holds the file lock `<home>/park.lock` for its whole run, and a second park process that cannot get it refuses ("a park is already running"). A detached start first writes `<home>/park.starting` with the current time (removed when the spawn fails); for 30 s after it (`PARK_START_GRACE`) a free lock still counts as a park starting. In any mode, Park is 409 ("a park is running or starting") while the lock is held or the marker is that young, and never starts a second process; the park process removes the marker once it holds the lock. A Park while the machine is `parking` with neither (the park is stalled: its process died) moves the deadline (`extend_park`) and starts a process that carries it on. 409 when `parked` or `resuming`. Answers `{started: "park", pid, log}`, with a `warning` when the process started but its `detached` event could not be logged; the process writes its output to `<home>/park.log`; logs `detached` |
 | `/api/resume` | `{}` | starts the detached `headwork resume --home <home>` (output in `<home>/resume.log`) and logs `detached`; answers `{started: "resume", pid, log}`, with a `warning` when the process started but its `detached` event could not be logged; 409 while a park runs |
 
 The page's Machine panel reads `GET /api/machine` (section 6) and offers these: the mode, Park and
@@ -593,7 +590,7 @@ ends "The last park stopped before it finished: this carries it on"; while `park
 `/api/tasks/<id>/drop` has no button of its own: it is
 the API form of Cancel task that records the caller's reason, for a script or a later page.
 
-**Park and resume with no orchestrator.** Both skip the orchestrator when none lives: the park asks no one for its recap
+**Park and resume.** Neither handles an orchestrator any more: the park asks no one for its recap
 and closes no pane of it, the resume opens none. The user hears of them from headwork itself: a finished park sends a host
 notification (sessions parked, safe to restart or not; `park::parked_notice`), the resume sends one naming its summary
 file `recaps/park-<id>.md`, and the Machine panel shows the mode and that summary.
@@ -604,8 +601,8 @@ first, listing what it would end and what it spares, with the reason.
 
 ## 8b. From the phone, over Tailscale
 
-Backlog #432 (epic #223, grill decision 2): every dashboard action works from the phone, so the orchestrator session can
-go. The PC's own dashboard is reached over the user's tailnet; there is no server copy (the cancelled #308) and no public
+Backlog #432 (epic #223, grill decision 2): every dashboard action works from the phone, so the orchestrator session could
+go (it was removed on 2026-12-08). The PC's own dashboard is reached over the user's tailnet; there is no server copy (the cancelled #308) and no public
 endpoint. Decision: `docs/decisions/2026-12-04-dashboard-over-tailscale.md`.
 
 How it is wired:
@@ -667,14 +664,14 @@ D1 first; D2 and D3 in order; D4 last. Each milestone is usable on its own: D1 g
 - **Neo4j export:** `headwork graph export --cypher` writes the D1 graph as Cypher `MERGE` statements for ad-hoc queries
   in Neo4j Browser.
 - **Obsidian export:** one note per task with `[[links]]`, for a static map in Obsidian's graph view.
-- An `orchestrator` MCP tool that returns the dashboard's URL; a line in `board` when the dashboard runs.
+- A line in `board` when the dashboard runs.
 
 ## 11. The user's answers (2026-11-22)
 
 1. Where: built into headwork, a local page served by the binary (section 2); a Neo4j or Obsidian export is later
    (section 10).
 2. Time: live, plus a slider that replays the event log (section 6).
-3. Nodes: the orchestrator, leads and parts; subagents and helpers; reviews and their nodes; jobs, pull requests and
+3. Nodes: leads and parts (the orchestrator node of the first design was removed on 2026-12-08); subagents and helpers; reviews and their nodes; jobs, pull requests and
    asks to the user, with the user as a node (section 3).
 4. Actions: read only first, actions in a later milestone (sections 8 and 10).
 

@@ -98,7 +98,7 @@ fn seconds(value: Option<i64>) -> Result<Option<u64>, StoreError> {
 /// A session that ended, as `reap` reads it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EndedSession {
-    /// Its Remote Control name: the task's name, or the orchestrator's.
+    /// Its Remote Control name: the task's name.
     pub name: String,
     /// The launcher process.
     pub launcher_pid: Option<u32>,
@@ -114,7 +114,7 @@ pub struct EndedSession {
     pub ended: Option<u64>,
     /// Its last recorded event, in seconds since the unix epoch.
     pub last_seen: Option<u64>,
-    /// The worktree folders of its task, the task's own and its helpers'; none for a main-only task or the orchestrator.
+    /// The worktree folders of its task, the task's own and its helpers'; none for a main-only task.
     pub folders: Vec<String>,
 }
 
@@ -426,46 +426,6 @@ impl Store {
         Ok(age.and_then(|age| u64::try_from(age).ok()).unwrap_or(0))
     }
 
-    /// The orchestrator's newest session that has not ended.
-    ///
-    /// # Errors
-    ///
-    /// Returns a read error.
-    pub fn live_orchestrator_session(&self) -> Result<Option<SessionRow>, StoreError> {
-        self.conn
-            .query_row(
-                &format!(
-                    "SELECT {SESSION_COLUMNS} FROM sessions WHERE role = 'orchestrator' AND state IN ('starting', 'live')
-                     ORDER BY started_at DESC, rowid DESC LIMIT 1"
-                ),
-                [],
-                read_session,
-            )
-            .optional()?
-            .map(into_row)
-            .transpose()
-    }
-
-    /// The orchestrator session with this Claude session id, in any state; `None` when the id is unknown or names a
-    /// worker's session.
-    ///
-    /// # Errors
-    ///
-    /// Returns a read error.
-    pub fn orchestrator_session(&self, id: &str) -> Result<Option<SessionRow>, StoreError> {
-        self.conn
-            .query_row(
-                &format!(
-                    "SELECT {SESSION_COLUMNS} FROM sessions WHERE id = ?1 AND role = 'orchestrator'"
-                ),
-                params![id],
-                read_session,
-            )
-            .optional()?
-            .map(into_row)
-            .transpose()
-    }
-
     /// Records where the host put a session.
     ///
     /// # Errors
@@ -506,7 +466,7 @@ impl Store {
         Ok(())
     }
 
-    /// Records the host surface a session runs in when only the surface is known, such as an orchestrator started by
+    /// Records the host surface a session runs in when only the surface is known, such as a session started by
     /// hand in a pane the host told it about. The workspace and pane stay as they were.
     ///
     /// # Errors

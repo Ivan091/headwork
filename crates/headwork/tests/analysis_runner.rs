@@ -120,13 +120,7 @@ impl World {
 
     fn add(&mut self, draft: &BacklogDraft, shape: &ItemShape) -> i64 {
         self.store
-            .add_backlog_item_shaped(
-                draft,
-                Actor::Orchestrator,
-                BacklogActor::Orchestrator,
-                None,
-                shape,
-            )
+            .add_backlog_item_shaped(draft, Actor::User, BacklogActor::User, None, shape)
             .unwrap()
             .id
     }

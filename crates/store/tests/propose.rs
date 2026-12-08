@@ -48,9 +48,7 @@ fn lead(store: &mut Store, config: &Config, slug: &str) -> Task {
         shape: TaskShape::Lead,
         holds: headwork_core::backlog::TaskHolds::default(),
     };
-    store
-        .create_task(config, &new, Actor::Orchestrator)
-        .unwrap()
+    store.create_task(config, &new, Actor::User).unwrap()
 }
 
 fn draft(text: &str) -> BacklogDraft {

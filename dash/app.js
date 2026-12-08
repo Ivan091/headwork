@@ -84,9 +84,6 @@
     if (kind === "user") {
       return "violet";
     }
-    if (kind === "orchestrator") {
-      return state === "ended" ? "faded" : "blue";
-    }
     let word = state || "";
     if (kind === "pr" && word === "open") {
       word = "open-pr";
@@ -103,9 +100,6 @@
   }
 
   function isWorking(node) {
-    if (node.kind === "orchestrator") {
-      return node.state === "live";
-    }
     return TASK_KINDS.includes(node.kind) && tone(node.kind, node.state) === "green";
   }
 
@@ -146,7 +140,6 @@
         },
       },
       { selector: "node[kind = 'user']", style: { shape: "star", width: 34, height: 34 } },
-      { selector: "node[kind = 'orchestrator']", style: { shape: "hexagon", width: 40, height: 40, "font-size": 12 } },
       { selector: "node[kind = 'lead']", style: { shape: "ellipse", width: 30, height: 30, "font-size": 11 } },
       { selector: "node[kind = 'worker'], node[kind = 'part']", style: { shape: "ellipse" } },
       { selector: "node[kind = 'subagent'], node[kind = 'helper']", style: { "font-size": 8 } },
@@ -178,7 +171,6 @@
       },
       { selector: "edge.show", style: { label: "data(shown)", "z-index": 5 } },
       { selector: "edge[kind = 'message']", style: { "line-color": c.blue, "target-arrow-color": c.blue } },
-      { selector: "edge[kind = 'report']", style: { "line-color": c.green, "target-arrow-color": c.green } },
       { selector: "edge[kind = 'asked']", style: { "line-color": c.red, "target-arrow-color": c.red } },
       { selector: "edge[kind = 'depends-on']", style: { "line-style": "dashed" } },
       { selector: "edge[kind = 'part-of']", style: { "line-style": "dotted" } },
@@ -412,7 +404,7 @@
     }
     if (!firstGraph) {
       for (const edge of graph.edges) {
-        const talk = edge.kind === "message" || edge.kind === "report" || edge.kind === "asked" || edge.kind === "spawned";
+        const talk = edge.kind === "message" || edge.kind === "asked" || edge.kind === "spawned";
         const was = before.get(edge.id);
         if (talk && edge.at && was !== edge.at) {
           cy.getElementById(edge.id).flashClass("pulse", PULSE_MS);
@@ -459,7 +451,7 @@
         const offByKind = toggle && !byId(toggle).checked;
         const offByProject = project && node.data("project") && node.data("project") !== project;
         const kind = node.data("kind");
-        const done = hideDone.checked && kind !== "user" && kind !== "orchestrator" && tone(kind, node.data("state")) === "faded";
+        const done = hideDone.checked && kind !== "user" && tone(kind, node.data("state")) === "faded";
         node.toggleClass("hidden", Boolean(offByKind || offByProject || done));
       }
       for (const edge of cy.edges()) {
@@ -507,7 +499,7 @@
     const visible = cy.elements().not(".hidden");
     const force = layoutSelect.value !== "breadthfirst";
     const options = !force
-        ? { name: "breadthfirst", directed: true, roots: "#orchestrator", spacingFactor: 1.2, animate: false }
+        ? { name: "breadthfirst", directed: true, roots: "#user", spacingFactor: 1.2, animate: false }
         : {
             name: "fcose",
             quality: "default",
@@ -980,7 +972,6 @@
   const SVG = "http://www.w3.org/2000/svg";
   const SHAPES = {
     star: "M17 1 L20.5 7.5 L28 8.5 L22.5 13.5 L24 21 L17 17.5 L10 21 L11.5 13.5 L6 8.5 L13.5 7.5 Z",
-    hexagon: "M10 9 L14 2 L20 2 L24 9 L20 16 L14 16 Z",
     ellipse: "M17 3 A8 6 0 1 0 17.01 3 Z",
     "round-rectangle": "M11 4 H23 V14 H11 Z",
     tag: "M10 4 H21 L25 9 L21 14 H10 Z",
@@ -990,7 +981,6 @@
   };
   const NODE_ROWS = [
     ["star", "you (the user)", "violet"],
-    ["hexagon", "the orchestrator", "blue"],
     ["ellipse", "a task: a lead (larger), worker or part, with its sessions", "green"],
     ["ellipse", "a subagent or helper (smaller)", "green"],
     ["round-rectangle", "a job", "green"],
@@ -1013,7 +1003,6 @@
     ["dashed", "#amber", "a backlog item waits for another"],
     ["dotted", "#line", "a task tracks its item; an item belongs to its epic"],
     ["", "#blue", "message between sessions (count on the line)"],
-    ["", "#green", "report to the orchestrator"],
     ["", "#red", "ask to the user"],
     ["dashed", "#line", "a task waits for another"],
     ["", "#violet", "talk happening now (pulse)"],
@@ -1092,7 +1081,7 @@
         ring.classList.add("ring");
         svg.appendChild(ring);
       },
-      "ring moving outward: the task or orchestrator is working now",
+      "ring moving outward: the task is working now",
     );
     add(box, "p", "A “⚠ n” in a task's label counts its open tick findings; “n asks waiting” on you counts open asks.").className =
       "note";

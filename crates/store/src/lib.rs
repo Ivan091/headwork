@@ -71,9 +71,8 @@ pub use grill::{EVENT_ANALYSIS_ANSWERED, EVENT_ANALYSIS_PICKED, GoAnswer, GrillR
 pub use history::{HISTORY_LIMIT_MAX, HistoryCursor, HistoryFilter, HistoryPage, HistoryRow};
 pub use holds::EVENT_ITEM_HELD;
 pub use hooks::{
-    EVENT_DENY, EVENT_PROMPT, EVENT_READDRESSED, EVENT_TOOL, EVENT_TOOL_PRE,
-    EVENT_USER_ONLY_ALLOWED, EVENT_WOULD_DENY, HookSession, RulesVersion, SupersedeReason,
-    TurnSoFar,
+    EVENT_DENY, EVENT_PROMPT, EVENT_TOOL, EVENT_TOOL_PRE, EVENT_USER_ONLY_ALLOWED,
+    EVENT_WOULD_DENY, HookSession, RulesVersion, SupersedeReason, TurnSoFar,
 };
 pub use integration::{
     EVENT_EPIC_REBASE_DUE, EVENT_GATE_RELEASED, EpicBranch, IntegratedNow, IntegrationPart,
@@ -95,7 +94,7 @@ pub use records::{
     Task, TaskId, WorktreeRow,
 };
 pub use release::DeliveredItem;
-pub use reports::{AddedRule, EVENT_REPORT, NewPr, RecordedPr};
+pub use reports::{EVENT_REPORT, NewPr, RecordedPr};
 pub use reviews::{
     EVENT_REVIEW_FINDING, EVENT_REVIEW_QUEUED, EVENT_REVIEW_REQUESTED, EVENT_REVIEW_RESPAWNED,
     FindingBy, FindingCounts, FindingEvent, FindingRow, NewFinding, ReviewError, ReviewRow,

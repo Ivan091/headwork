@@ -8,7 +8,7 @@
 //! take the space; the workspace closes once
 //! nothing in it holds a session. The choice is [`headwork_core::layout::place`]; this module reads the workspace from
 //! the host as it is now, so panes the user closed or rearranged by hand count as they stand. Workers already open
-//! are never moved, and a pane that still holds a session (another worker's tab, the orchestrator) never closes.
+//! are never moved, and a pane that still holds a session (another worker's tab) never closes.
 //! `tabs` mode adds tabs. `workspaces` mode gives each worker a workspace of its own, titled with the task's name and
 //! holding one full-screen pane: the fresh workspace's shell is replaced, nothing splits or stacks, and the workspace
 //! closes with its worker.

@@ -37,7 +37,7 @@ pub struct RolledUp {
 /// Whose tokens a row counts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct UsageTag {
-    /// The task, none for the orchestrator and unmanaged sessions.
+    /// The task, none for unmanaged sessions.
     pub task: Option<TaskId>,
     /// The role.
     pub role: UsageRole,

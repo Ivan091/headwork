@@ -35,13 +35,7 @@ fn draft(text: &str) -> BacklogDraft {
 
 fn shaped(store: &mut Store, text: &str, shape: &ItemShape) -> i64 {
     store
-        .add_backlog_item_shaped(
-            &draft(text),
-            Actor::Orchestrator,
-            BacklogActor::Orchestrator,
-            None,
-            shape,
-        )
+        .add_backlog_item_shaped(&draft(text), Actor::User, BacklogActor::User, None, shape)
         .unwrap()
         .id
 }
@@ -74,7 +68,7 @@ fn task(store: &mut Store, config: &Config, slug: &str) -> Task {
                 shape: headwork_core::TaskShape::Plain,
                 holds: headwork_core::backlog::TaskHolds::default(),
             },
-            Actor::Orchestrator,
+            Actor::User,
         )
         .unwrap()
 }
@@ -99,7 +93,7 @@ const fn output<'a>(
 }
 
 fn add(store: &mut Store, new: &NewOutput<'_>) -> headwork_store::ItemOutput {
-    store.add_output(new, Actor::Orchestrator).unwrap()
+    store.add_output(new, Actor::User).unwrap()
 }
 
 #[test]
@@ -214,18 +208,12 @@ fn different_titles_both_stay_current_and_newest_picks_the_latest() {
 fn refused_outputs() {
     let (mut store, _) = store();
     let id = plain(&mut store, "Item");
-    let unknown = store.add_output(
-        &output(9999, OutputKind::Note, "T", "b"),
-        Actor::Orchestrator,
-    );
+    let unknown = store.add_output(&output(9999, OutputKind::Note, "T", "b"), Actor::User);
     assert!(
         matches!(unknown, Err(StoreError::UnknownBacklogItem(9999))),
         "unknown item: {unknown:?}"
     );
-    let untitled = store.add_output(
-        &output(id, OutputKind::Note, "  ", "b"),
-        Actor::Orchestrator,
-    );
+    let untitled = store.add_output(&output(id, OutputKind::Note, "  ", "b"), Actor::User);
     assert!(
         matches!(
             untitled,
@@ -239,7 +227,7 @@ fn refused_outputs() {
             meta: Some(&meta),
             ..output(id, OutputKind::Note, "T", "b")
         },
-        Actor::Orchestrator,
+        Actor::User,
     );
     assert!(
         matches!(bad, Err(StoreError::OutputRefused(OutputRefusal::BadMeta))),
@@ -323,13 +311,8 @@ fn link(store: &mut Store, item: i64, worker: &Task) {
             item,
             &BacklogMove {
                 link: Some(worker.id),
-                ..BacklogMove::new(
-                    Target::InProgress,
-                    BacklogActor::Orchestrator,
-                    Actor::Orchestrator,
-                    true,
-                )
-                .with_via(MoveVia::Spawn)
+                ..BacklogMove::new(Target::InProgress, BacklogActor::User, Actor::User, true)
+                    .with_via(MoveVia::Spawn)
             },
         )
         .unwrap();
@@ -337,7 +320,7 @@ fn link(store: &mut Store, item: i64, worker: &Task) {
 
 fn end_task_and_release(store: &mut Store, item: i64, worker: &Task) {
     store
-        .transition(worker.id, &Trigger::ForceClose, Actor::Orchestrator)
+        .transition(worker.id, &Trigger::ForceClose, Actor::User)
         .unwrap();
     store
         .transition(

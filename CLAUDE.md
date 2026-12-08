@@ -24,9 +24,8 @@ crates/
                         runtime, worktrees, releases (curl, fake), timed runs
   headwork/             the binary: CLI (board, log, spawn, queue, close, import, launch, hook, mcp, tick, install) over a small
                         lib (home, ops)
-plugin/                 the Claude Code plugin: hooks.json (each hook calls `headwork hook <event>`), .mcp.json (`headwork mcp`),
-                        skills/ (the orchestrator's grooming and planning)
-rules/                  built-in orchestrator and worker rules, injected at SessionStart
+plugin/                 the Claude Code plugin: hooks.json (each hook calls `headwork hook <event>`), .mcp.json (`headwork mcp`)
+rules/                  built-in worker, lead and explorer rules, injected at SessionStart
 flows/                  built-in review flows (TOML graphs) and their node prompts, embedded in the binary
 tests/fixtures/         config fixtures: me-sim, me-studio and a generic work repository
 scripts/check.sh        the quality gate; reruns itself under `headwork gate run cpu` when the installed headwork knows gates
@@ -70,7 +69,7 @@ cargo run -p headwork -- backlog add <project> <text> [--section S] [--owner O] 
 cargo run -p headwork -- backlog refine [--apply] [--json]   # open items that need cleanup by kind; --apply makes the safe kinds (docs/backlog.md, section 20)
 cargo run -p headwork -- backlog import [--file P] [--dry-run] | export [--file P]   # backlog.md into the store (never deletes) and back out (backs up a hand-edited file)
 cargo run -p headwork -- digest [--json]   # "Needs you": asks, backlog items due, migration notes, waiting pull requests, old findings (docs/backlog.md, section 8)
-cargo run -p headwork -- park [--deadline S] [--keep-orchestrator]   # recaps, jobs stopped at checkpoints, panes closed, the orchestrator last: safe to restart
+cargo run -p headwork -- park [--deadline S]   # recaps, jobs stopped at checkpoints, panes closed: safe to restart
 cargo run -p headwork -- restart [--deadline S] [--wait S]   # park, end the tick and dash processes, name what holds a task folder, start the tick, resume (docs/operations.md)
 cargo run -p headwork -- resume [--logon] [--wait S]   # after the restart: panes back with their recaps, jobs restarted
 cargo run -p headwork -- gate run cpu|gpu -- <cmd...>   # wait for a machine-wide slot, run the command holding it, exit with its code
@@ -94,7 +93,6 @@ target/release/headwork.exe install       # install this build into ~/.local/bin
 cargo run -p headwork -- clean [--dry-run] [--gc]   # remove worktrees of merged/closed tasks, finished agent worktrees and closed tasks' close locks; gc quiet main checkouts
 cargo run -p headwork -- shadow-report [--since 24h|7d|2026-11-19|<RFC 3339>]   # would-deny events by rule id, optionally from a time on
 cargo run -p headwork -- usage [--by task|model|role|agent|day|delegation|...] [--since 7d] [--task N] [--unmanaged] [--backfill] [--gaps]   # tokens by type (docs/usage.md)
-cargo run -p headwork -- orchestrator      # run the orchestrator session, recorded in the store (old name: root)
 ```
 
 On macOS the terminal host is cmux: `[machine] host = "cmux"`; `docs/cmux.md` maps every host operation to its cmux call.

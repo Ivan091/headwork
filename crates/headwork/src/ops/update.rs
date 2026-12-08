@@ -12,13 +12,11 @@
 //! The working memory is `<home>/update.json` ([`UpdateState`]), written atomically; the history is in the event log.
 //!
 //! What starts an update (`docs/autoupdate.md`, "What starts it") goes through [`trigger`]: the close of a task of
-//! `[update] project` (`update --wait 30`), the tick when a poll is due ([`headwork_core::update::poll_due`]) and the
-//! orchestrator's MCP tool `update`. Each starts a detached `headwork update` and logs `update-triggered`.
+//! `[update] project` (`update --wait 30`), the tick when a poll is due ([`headwork_core::update::poll_due`]).
+//! Each starts a detached `headwork update` and logs `update-triggered`.
 //!
 //! A failure worth telling (deterministic at once, transient from its third attempt) raises the standing finding
-//! `update-failed`, sends a host notification and leaves a notice for the orchestrator's next prompt
-//! ([`take_notices`]); an install that changed plugin files or migrated the store leaves a notice too. Each is told
-//! once; a later install clears the finding.
+//! `update-failed` and sends a host notification, once; a later install clears the finding.
 
 use std::fmt;
 use std::fs::File;
@@ -49,8 +47,6 @@ use crate::home::{CLAUDE_JSON_VAR, HOME_VAR, Home};
 pub const CLOSE_WAIT_MIN: u64 = 30;
 /// The folder holding the installed `headwork` unless `--dir` names another.
 pub const DEFAULT_DIR: &str = "~/.local/bin";
-/// How many notices `update.json` keeps for the orchestrator; older ones are dropped.
-pub const KEPT_NOTICES: usize = 10;
 
 /// The lock one update holds while it runs; `headwork install` waits for it too.
 pub const LOCK_FILE: &str = "update.lock";
@@ -61,10 +57,6 @@ pub const LOCK_FILE: &str = "update.lock";
 /// child process between its `fork` and `exec` (an `flock` on unix belongs to the open file, which a forked child
 /// shares until `exec` closes it).
 pub const LOCK_GRACE: Duration = Duration::from_secs(2);
-/// How long a prompt hook waits for the lock before it leaves the notices for the next prompt.
-///
-/// Long enough for a forked child to `exec` and close its shared copy of a released lock, short enough for a hook.
-pub const NOTICE_GRACE: Duration = Duration::from_millis(500);
 /// Touched by an update that found the lock taken, so the holder runs again.
 pub const PENDING_FILE: &str = "update.pending";
 /// The working memory: last poll, `ETag`, the newest release seen, the last failure and result.
@@ -156,18 +148,6 @@ pub struct LastResult {
     pub outcome: String,
 }
 
-/// Something the orchestrator is told at its next prompt, once.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Notice {
-    /// When, in UTC.
-    pub at: String,
-    /// What to tell.
-    pub text: String,
-    /// What left it when not `headwork update`, such as `tick`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub source: Option<String>,
-}
-
 /// `<home>/update.json`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UpdateState {
@@ -186,12 +166,6 @@ pub struct UpdateState {
     /// The newest outcome.
     #[serde(default)]
     pub last_result: Option<LastResult>,
-    /// Notices waiting for the orchestrator's next prompt, oldest first.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub notices: Vec<Notice>,
-    /// Migration notes the orchestrator was told are pending, so each is told once.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub migrations_told: Vec<String>,
 }
 
 impl UpdateState {
@@ -239,34 +213,6 @@ impl UpdateState {
         self.last_failure.as_ref().filter(|failure| {
             failure.kind == FailureKind::Deterministic || failure.attempts >= REPORT_TRANSIENT_FROM
         })
-    }
-
-    /// Leaves a notice for the pending migration notes not told before.
-    pub fn tell_migrations(&mut self, now_ms: u64, pending: &[String]) {
-        let mut told: std::collections::BTreeSet<String> =
-            self.migrations_told.iter().cloned().collect();
-        if let Some(text) = super::migrate::announcement(pending, &mut told) {
-            self.notice(now_ms, text);
-            self.migrations_told = told.into_iter().collect();
-        }
-    }
-
-    fn notice(&mut self, now_ms: u64, text: String) {
-        self.notices.push(Notice {
-            at: update::format_utc(now_ms),
-            text,
-            source: None,
-        });
-        let extra = self.notices.len().saturating_sub(KEPT_NOTICES);
-        self.notices.drain(..extra);
-    }
-
-    /// Leaves a notice from the tick.
-    pub fn tick_notice(&mut self, now_ms: u64, text: String) {
-        self.notice(now_ms, text);
-        if let Some(last) = self.notices.last_mut() {
-            last.source = Some(TICK_SOURCE.to_owned());
-        }
     }
 
     fn result(&mut self, now_ms: u64, outcome: impl Into<String>) {
@@ -1010,7 +956,6 @@ fn record_failure(
             tell_failure(env, &mut env.home.open_store()?, &told)?
         };
         if new {
-            state.notice(now, report.to_string());
             state.save(env.home)?;
         }
     }
@@ -1026,7 +971,7 @@ struct Told<'a> {
 }
 
 /// Logs `update-failed` and raises the standing finding; the first time it stands, also sends a host notification and
-/// returns `true`, so the caller leaves a notice for the orchestrator.
+/// returns `true`.
 fn tell_failure(env: &UpdateEnv<'_>, store: &mut Store, told: &Told<'_>) -> Result<bool> {
     store.append_event(env.actor, None, None, "update-failed", told.data)?;
     let key = failure_key(told.tag, told.kind);
@@ -1469,14 +1414,6 @@ pub fn after(env: &UpdateEnv<'_>, from: &str, this: ThisBuild<'_>) -> Result<Aft
     store.resolve_findings(FindingId::UpdateFailed, &[], env.actor)?;
     drop(store);
     let mut state = UpdateState::load(env.home);
-    if let Some(text) = install_notice(from, this, &checkout, env.home) {
-        state.notice(env.clock.now_ms(), text);
-    }
-    if let Ok(store) = env.home.open_store()
-        && let Ok(pending) = super::migrate::pending(&store, env.home, env.config, true)
-    {
-        state.tell_migrations(env.clock.now_ms(), &pending);
-    }
     let pending = env.home.root().join(PENDING_FILE);
     let asked = pending.exists();
     drop(std::fs::remove_file(&pending));
@@ -1501,94 +1438,6 @@ pub fn after(env: &UpdateEnv<'_>, from: &str, this: ThisBuild<'_>) -> Result<Aft
     })
 }
 
-/// What the orchestrator is told after an install: only when plugin files changed (sessions started before keep the old
-/// hooks) or the new build migrated the store.
-fn install_notice(
-    from: &str,
-    this: ThisBuild<'_>,
-    checkout: &Forward,
-    home: &Home,
-) -> Option<String> {
-    let name = this
-        .release
-        .map_or_else(|| format!("headwork {}", this.text), Version::tag);
-    let mut parts = Vec::new();
-    if matches!(
-        checkout,
-        Forward::Forwarded {
-            plugin_changed: true,
-            ..
-        }
-    ) {
-        parts.push(format!(
-            "it changed plugin files: sessions started before {name} keep the old hooks until park and resume"
-        ));
-    }
-    let schema = |text: &str| BuildLine::parse(&format!("headwork {text}")).map(|line| line.schema);
-    if let (Some(old), Some(new)) = (schema(from), schema(this.text))
-        && new > old
-    {
-        parts.push(format!(
-            "it migrated the store from schema {old} to {new} (a copy of the old one is in {})",
-            super::slashed(&home.root().join("backups"))
-        ));
-    }
-    (!parts.is_empty()).then(|| format!("{name} is installed; {}.", parts.join("; ")))
-}
-
-/// The `source` of a notice the tick left.
-pub const TICK_SOURCE: &str = "tick";
-
-/// Leaves a notice from the tick for the orchestrator's next prompt, waiting briefly for an update that holds the lock.
-/// Returns whether it was left.
-///
-/// # Errors
-///
-/// Fails when the lock or `update.json` cannot be handled.
-pub fn leave_tick_notice(home: &Home, now_ms: u64, text: String) -> Result<bool> {
-    let Some(_lock) = UpdateLock::take_waiting(home, NOTICE_GRACE)? else {
-        return Ok(false);
-    };
-    let mut state = UpdateState::load(home);
-    state.tick_notice(now_ms, text);
-    state.save(home)?;
-    Ok(true)
-}
-
-/// Takes the notices waiting for the orchestrator's next prompt, oldest first, so each is told once.
-///
-/// Empty when none wait, or while an update holds the lock: they wait for the prompt after.
-///
-/// # Errors
-///
-/// Fails when the lock or `update.json` cannot be handled.
-pub fn take_notices(home: &Home) -> Result<Vec<String>> {
-    Ok(take_notice_entries(home)?
-        .into_iter()
-        .map(|notice| notice.text)
-        .collect())
-}
-
-/// [`take_notices`] with each notice's source.
-///
-/// # Errors
-///
-/// Fails when the lock or `update.json` cannot be handled.
-pub fn take_notice_entries(home: &Home) -> Result<Vec<Notice>> {
-    if UpdateState::load(home).notices.is_empty() {
-        return Ok(Vec::new());
-    }
-    let Some(_lock) = UpdateLock::take_waiting(home, NOTICE_GRACE)? else {
-        return Ok(Vec::new());
-    };
-    let mut state = UpdateState::load(home);
-    let notices = std::mem::take(&mut state.notices);
-    if !notices.is_empty() {
-        state.save(home)?;
-    }
-    Ok(notices)
-}
-
 /// What started an update.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "kebab-case")]
@@ -1597,8 +1446,6 @@ pub enum TriggeredBy {
     Close,
     /// The tick found a poll due.
     Tick,
-    /// The orchestrator's MCP tool `update`.
-    Orchestrator,
 }
 
 impl TriggeredBy {
@@ -1608,7 +1455,6 @@ impl TriggeredBy {
         match self {
             Self::Close => "close",
             Self::Tick => "tick",
-            Self::Orchestrator => "orchestrator",
         }
     }
 }

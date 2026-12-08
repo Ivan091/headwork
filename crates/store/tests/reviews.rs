@@ -41,9 +41,7 @@ fn store_with_task() -> (Store, TaskId) {
         shape: headwork_core::TaskShape::Lead,
         holds: headwork_core::backlog::TaskHolds::default(),
     };
-    let task = store
-        .create_task(&config, &request, Actor::Orchestrator)
-        .unwrap();
+    let task = store.create_task(&config, &request, Actor::User).unwrap();
     (store, task.id)
 }
 

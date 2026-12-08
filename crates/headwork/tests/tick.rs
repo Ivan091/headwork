@@ -153,15 +153,7 @@ fn world_extra(enforce: bool, extra: &str) -> World {
         .with_claude_dir(dir.path().join(".claude"));
     let mut store = home.open_store().unwrap();
     store.sync_projects(&config).unwrap();
-    let address = if config.orchestrator.enabled {
-        "orchestrator"
-    } else {
-        headwork_core::NO_ORCHESTRATOR_ADDRESS
-    };
-    let hash = RuleFiles::load(&home, &config, &[], address)
-        .unwrap()
-        .hash()
-        .to_owned();
+    let hash = RuleFiles::load(&home, &config).unwrap().hash().to_owned();
     store.observe_rules(&hash, Actor::User).unwrap();
     let brief = dir.path().join("brief.md");
     std::fs::write(&brief, "# Task\n").unwrap();
@@ -398,10 +390,12 @@ fn a_session_that_never_starts_fails_after_the_spawn_timeout() {
         "shadow mode leaves the pane alone: {:?}",
         w.host.calls()
     );
-    let notices = UpdateState::load(&w.home).notices;
-    assert_eq!(notices.len(), 1, "the orchestrator is told: {notices:?}");
-    assert_eq!(notices[0].source.as_deref(), Some("tick"), "from the tick");
-    assert!(notices[0].text.contains("demo-sand"), "{notices:?}");
+    assert_eq!(
+        told(&w, "demo-sand"),
+        1,
+        "the user is told: {:?}",
+        w.host.calls()
+    );
 }
 
 #[test]
@@ -436,13 +430,8 @@ fn a_vanished_pane_interrupts_the_task() {
         [(FindingId::PaneLost, Status::Applied)],
         "finding"
     );
-    let notices = UpdateState::load(&w.home).notices;
-    assert_eq!(notices.len(), 1, "{notices:?}");
-    assert_eq!(notices[0].source.as_deref(), Some("tick"), "from the tick");
-    assert!(
-        notices[0].text.contains("demo-sand") && notices[0].text.contains("interrupted"),
-        "{notices:?}"
-    );
+    assert_eq!(told(&w, "demo-sand"), 1, "{:?}", w.host.calls());
+    assert_eq!(told(&w, "interrupted"), 1, "{:?}", w.host.calls());
 }
 
 #[test]
@@ -841,13 +830,8 @@ fn enforcing_starts_closing_a_merged_task_that_reported() {
         "closing"
     );
     assert_ne!(state(&w, &task), TaskState::Merged, "left merged");
-    let notices = UpdateState::load(&w.home).notices;
-    assert_eq!(notices.len(), 1, "{notices:?}");
-    assert_eq!(notices[0].source.as_deref(), Some("tick"), "from the tick");
-    assert!(
-        notices[0].text.contains("demo-sand") && notices[0].text.contains("closing"),
-        "{notices:?}"
-    );
+    assert_eq!(told(&w, "demo-sand"), 1, "{:?}", w.host.calls());
+    assert_eq!(told(&w, "closing"), 1, "{:?}", w.host.calls());
 }
 
 #[test]
@@ -2923,7 +2907,7 @@ fn a_closing_task_with_a_live_idle_session_is_reported_stuck() {
     w.limits.stuck_after = 0;
     let (task, session) = working(&mut w, "sand");
     w.store
-        .transition(task.id, &Trigger::ForceClose, Actor::Orchestrator)
+        .transition(task.id, &Trigger::ForceClose, Actor::User)
         .unwrap();
     assert_eq!(state(&w, &task), TaskState::Closing, "closing");
     run_tick(&mut w);
@@ -3289,10 +3273,10 @@ fn dropped_dirty(w: &mut World, slug: &str) -> (Task, PathBuf) {
     let task = spawn_task(w, slug);
     start(w, &task, FAKE_PID_BASE, FAKE_PID_BASE);
     w.store
-        .transition(task.id, &Trigger::Drop, Actor::Orchestrator)
+        .transition(task.id, &Trigger::Drop, Actor::User)
         .unwrap();
     w.store
-        .transition(task.id, &Trigger::BeginClosing, Actor::Orchestrator)
+        .transition(task.id, &Trigger::BeginClosing, Actor::User)
         .unwrap();
     let dir = PathBuf::from(w.store.worktree_of(task.id).unwrap().unwrap().path);
     std::fs::write(dir.join("scratch.txt"), "unsaved").unwrap();
@@ -3357,20 +3341,20 @@ fn the_user_answers_keep_at_the_cli_and_the_dropped_task_closes() {
 }
 
 #[test]
-fn the_orchestrator_passes_on_delete_and_the_worktree_goes() {
+fn the_user_passes_on_delete_and_the_worktree_goes() {
     use headwork::ops::answer::answer;
     let mut w = world();
     let (task, dir) = dropped_dirty_asked(&mut w, "sand");
     run_tick(&mut w);
     let ask = worktree_ask(&w, &task);
-    let env = env_as!(w, Actor::Orchestrator);
+    let env = env_as!(w, Actor::User);
     let report = answer(&mut w.store, &env, ask, DELETE_WORKTREE).unwrap();
-    assert_eq!(report.by, Actor::Orchestrator, "who answered");
+    assert_eq!(report.by, Actor::User, "who answered");
     assert_eq!(report.close.unwrap().state, TaskState::Closed, "closed");
     assert!(!dir.exists(), "deleted on the Delete answer");
     assert_eq!(
         answered_by(&w),
-        [(Actor::Orchestrator, DELETE_WORKTREE.to_owned())],
+        [(Actor::User, DELETE_WORKTREE.to_owned())],
         "recorded"
     );
 }
@@ -3448,7 +3432,7 @@ fn an_ask_of_a_sessions_own_dialog_is_not_answered_by_id() {
             Actor::Hook,
         )
         .unwrap();
-    let env = env_as!(w, Actor::Orchestrator);
+    let env = env_as!(w, Actor::User);
     let refused = answer(&mut w.store, &env, ask, "1").unwrap_err();
     assert!(refused.to_string().contains("own dialog"), "{refused}");
 }
@@ -3459,7 +3443,7 @@ fn force_keeps_the_worktree_of_a_dropped_task_with_no_pull_request() {
     let mut w = world();
     let (task, dir) = dropped_dirty_asked(&mut w, "sand");
     run_tick(&mut w);
-    let env = env_as!(w, Actor::Orchestrator);
+    let env = env_as!(w, Actor::User);
     let report = close_forced(&mut w.store, &env, &w.git, task.id).unwrap();
     assert_eq!(report.state, TaskState::Closed, "{report:?}");
     assert!(dir.exists(), "kept, never deleted");
@@ -3477,7 +3461,7 @@ fn force_still_refuses_a_task_that_was_not_dropped_and_has_no_pull_request() {
     let mut w = world();
     let (task, dir) = dirty_closing_asked(&mut w, "sand");
     run_tick(&mut w);
-    let env = env_as!(w, Actor::Orchestrator);
+    let env = env_as!(w, Actor::User);
     let refused = close_forced(&mut w.store, &env, &w.git, task.id).unwrap_err();
     assert!(refused.to_string().contains("was not dropped"), "{refused}");
     assert!(dir.exists(), "nothing deleted");
@@ -3510,7 +3494,7 @@ fn a_dependency_closed_from_review_counts_merged_once_its_pull_request_merged() 
         )
         .unwrap();
     w.store
-        .transition(first.id, &Trigger::ForceClose, Actor::Orchestrator)
+        .transition(first.id, &Trigger::ForceClose, Actor::User)
         .unwrap();
     let env = env_as!(w, Actor::User);
     let request = SpawnRequest {
@@ -3938,7 +3922,7 @@ fn a_queued_task_on_a_gone_dependency_is_told_once_and_logged_once() {
     let dependent = spawn_shaped(&mut w.store, &env, &request, w.shape)
         .unwrap()
         .0;
-    w.store.drop_task(gone.id, Actor::Orchestrator).unwrap();
+    w.store.drop_task(gone.id, Actor::User).unwrap();
 
     let first = run_tick(&mut w);
     assert!(
@@ -4015,9 +3999,7 @@ fn the_tick_pushes_the_digest_once_a_day_when_something_waits_on_the_user() {
             .items
             .remove(0);
     draft.status = headwork_core::backlog::BacklogStatus::Backlog;
-    w.store
-        .add_backlog_item(&draft, Actor::Orchestrator)
-        .unwrap();
+    w.store.add_backlog_item(&draft, Actor::User).unwrap();
     run_tick(&mut w);
     assert!(notified(&w, "Needs you"), "{:?}", w.host.calls());
     assert_eq!(count(&w, "digest-pushed"), 1, "logged");
@@ -4533,13 +4515,7 @@ fn outbox_push_skips_in_none_mode_sends_the_newest_on_an_unknown_cursor_and_leav
         1,
         "an unknown cursor sends the newest line only"
     );
-    let notices = headwork::ops::update::take_notices(&w.home).unwrap();
-    assert!(
-        notices
-            .iter()
-            .any(|notice| notice.contains("Hourly runs failing")),
-        "{notices:?}"
-    );
+    assert!(notified(&w, "Hourly runs failing"), "{:?}", w.host.calls());
     assert_eq!(
         w.store
             .last_event_id_field("push-outbox-sent")
@@ -5246,7 +5222,7 @@ mod integration_epics {
     #[test]
     fn the_migration_slot_passes_on_when_its_holder_is_cancelled() {
         let (mut w, epic, first, second) = two_parts_adding_migrations();
-        w.store.drop_task(first.0.id, Actor::Orchestrator).unwrap();
+        w.store.drop_task(first.0.id, Actor::User).unwrap();
         let cancel = BacklogMove::new(Target::Cancelled, BacklogActor::User, Actor::User, true);
         w.store.move_backlog_item(first.1, &cancel).unwrap();
         run_tick(&mut w);
@@ -5339,8 +5315,8 @@ mod integration_epics {
         let (mut w, epic, first, second) = two_parts_adding_migrations();
         let done = BacklogMove::new(Target::Done, BacklogActor::Headwork, Actor::Tick, true);
         w.store.move_backlog_item(first.1, &done).unwrap();
-        w.store.drop_task(first.0.id, Actor::Orchestrator).unwrap();
-        w.store.drop_task(second.0.id, Actor::Orchestrator).unwrap();
+        w.store.drop_task(first.0.id, Actor::User).unwrap();
+        w.store.drop_task(second.0.id, Actor::User).unwrap();
         w.branches
             .add_branch_on_fetch(EPIC_BRANCH, &["db/migrations/0001_a.sql"]);
         let before = w.branches.fetched().len();
@@ -5475,10 +5451,10 @@ mod review_part_failure {
     }
 
     fn notices_with(w: &World, needle: &str) -> usize {
-        UpdateState::load(&w.home)
-            .notices
+        w.host
+            .calls()
             .iter()
-            .filter(|notice| notice.text.contains(needle))
+            .filter(|call| call.contains(needle))
             .count()
     }
 
@@ -5773,7 +5749,7 @@ unsettled_timeout_min = 0
         assert_eq!(
             notices_with(&w, "review 1 of demo-plan failed"),
             1,
-            "the orchestrator was told"
+            "the user was told"
         );
         assert_eq!(
             w.store.open_finding_keys(FindingId::ReviewFailed).unwrap(),
@@ -5795,9 +5771,8 @@ unsettled_timeout_min = 0
     }
 
     #[test]
-    fn with_the_orchestrator_off_a_failed_review_pushes_once() {
-        let extra = format!("{REVIEWS}\n[orchestrator]\nenabled = false\n");
-        let mut w = world_extra(false, &extra);
+    fn a_failed_review_pushes_once() {
+        let mut w = world_extra(false, REVIEWS);
         let (lead, _, part) = running_review(&mut w);
         fail_launch(&mut w, &part);
         run_tick(&mut w);
@@ -5824,10 +5799,6 @@ unsettled_timeout_min = 0
             1,
             "the standing finding alone pushes: {:?}",
             w.host.calls()
-        );
-        assert!(
-            UpdateState::load(&w.home).notices.is_empty(),
-            "no notice for an orchestrator"
         );
     }
 
@@ -6332,7 +6303,7 @@ unsettled_timeout_min = 0
         assert!(
             notices_with(&w, "its replacement could not start") == 1,
             "the notice says why: {:?}",
-            UpdateState::load(&w.home).notices
+            w.host.calls()
         );
     }
 
@@ -7313,27 +7284,6 @@ mod nudges {
     }
 }
 
-fn wake_pane(w: &mut World) -> SurfaceId {
-    let (_, session) = working(w, "orch");
-    let surface = stuck_surface(w, &session);
-    db(w)
-        .execute(
-            "UPDATE sessions SET role = 'orchestrator', task_id = NULL WHERE id = ?1",
-            [&session],
-        )
-        .unwrap();
-    surface
-}
-
-fn wake_typed(w: &World, surface: &SurfaceId, needle: &str) -> usize {
-    let prefix = format!("send {surface} ");
-    w.host
-        .calls()
-        .iter()
-        .filter(|c| c.starts_with(&prefix) && c.contains(needle))
-        .count()
-}
-
 fn wake_merged_quiet(w: &mut World) -> Task {
     w.limits.stuck_after = 0;
     let (task, _) = working(w, "sand");
@@ -7344,38 +7294,16 @@ fn wake_merged_quiet(w: &mut World) -> Task {
 }
 
 #[test]
-fn a_stall_that_needs_an_action_is_typed_into_the_orchestrator_pane() {
+fn a_stall_that_needs_an_action_is_told_to_the_user() {
     let mut w = world();
-    let orchestrator = wake_pane(&mut w);
     wake_merged_quiet(&mut w);
-    assert_eq!(
-        wake_typed(&w, &orchestrator, "looks stuck"),
-        1,
-        "{:?}",
-        w.host.calls()
-    );
-    assert_eq!(
-        wake_typed(&w, &orchestrator, "nothing pending"),
-        1,
-        "names the cause"
-    );
-    assert!(
-        w.host
-            .calls()
-            .iter()
-            .any(|c| c.starts_with(&format!("send-key {orchestrator} "))),
-        "Enter was sent"
-    );
-    assert!(
-        UpdateState::load(&w.home).notices.is_empty(),
-        "no second copy as a notice"
-    );
+    assert_eq!(told(&w, "looks stuck"), 1, "{:?}", w.host.calls());
+    assert_eq!(told(&w, "nothing pending"), 1, "names the cause");
 }
 
 #[test]
 fn a_stall_that_needs_an_action_is_told_again_after_one_hour() {
     let mut w = world();
-    let orchestrator = wake_pane(&mut w);
     wake_merged_quiet(&mut w);
     let age = |w: &World, minutes: u32| {
         db(w)
@@ -7390,21 +7318,12 @@ fn a_stall_that_needs_an_action_is_told_again_after_one_hour() {
     };
     age(&w, 50);
     run_tick(&mut w);
-    assert_eq!(wake_typed(&w, &orchestrator, "Still open"), 0, "not yet");
+    assert_eq!(told(&w, "Still open"), 0, "not yet");
     age(&w, 70);
     run_tick(&mut w);
-    assert_eq!(
-        wake_typed(&w, &orchestrator, "Still open"),
-        1,
-        "{:?}",
-        w.host.calls()
-    );
+    assert_eq!(told(&w, "Still open"), 1, "{:?}", w.host.calls());
     run_tick(&mut w);
-    assert_eq!(
-        wake_typed(&w, &orchestrator, "Still open"),
-        1,
-        "told once for the hour"
-    );
+    assert_eq!(told(&w, "Still open"), 1, "told once for the hour");
     db(&w)
         .execute(
             "UPDATE events SET at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-70 minutes') WHERE type = 'finding-told'",
@@ -7412,127 +7331,37 @@ fn a_stall_that_needs_an_action_is_told_again_after_one_hour() {
         )
         .unwrap();
     run_tick(&mut w);
-    assert_eq!(
-        wake_typed(&w, &orchestrator, "Still open"),
-        2,
-        "an hour later"
-    );
+    assert_eq!(told(&w, "Still open"), 2, "an hour later");
 }
 
 #[test]
-fn a_cause_that_turns_into_one_needing_an_action_wakes_the_orchestrator() {
+fn a_cause_that_turns_into_one_needing_an_action_is_told() {
     let mut w = world();
-    let orchestrator = wake_pane(&mut w);
     w.limits.stuck_after = 0;
     let (task, session) = working(&mut w, "sand");
     open_ask(&mut w, &task, &session);
     run_tick(&mut w);
     run_tick(&mut w);
-    assert_eq!(
-        wake_typed(&w, &orchestrator, "looks stuck"),
-        0,
-        "waiting on the user"
-    );
+    assert_eq!(told(&w, "looks stuck"), 0, "waiting on the user");
     let ask = w.store.open_ask_for_task(task.id).unwrap().unwrap();
     w.store
         .answer_ask(headwork_store::AskId(ask.0), "A", Actor::User)
         .unwrap();
     age_findings(&w, 1);
     run_tick(&mut w);
-    assert_eq!(
-        wake_typed(&w, &orchestrator, "nothing pending"),
-        1,
-        "{:?}",
-        w.host.calls()
-    );
+    assert_eq!(told(&w, "nothing pending"), 1, "{:?}", w.host.calls());
 }
 
 #[test]
-fn a_stall_without_an_orchestrator_pane_is_left_as_a_notice() {
+fn an_informational_stall_stays_silent() {
     let mut w = world();
-    wake_merged_quiet(&mut w);
-    let notices = UpdateState::load(&w.home).notices;
-    assert_eq!(notices.len(), 1, "{notices:?}");
-    assert!(notices[0].text.contains("looks stuck"), "{notices:?}");
-}
-
-#[test]
-fn an_informational_stall_stays_silent_for_the_orchestrator() {
-    let mut w = world();
-    let orchestrator = wake_pane(&mut w);
     w.limits.stuck_after = 0;
     let (task, session) = working(&mut w, "sand");
     open_ask(&mut w, &task, &session);
     run_tick(&mut w);
     run_tick(&mut w);
     run_tick(&mut w);
-    assert_eq!(
-        wake_typed(&w, &orchestrator, "looks stuck"),
-        0,
-        "{:?}",
-        w.host.calls()
-    );
-    assert!(
-        UpdateState::load(&w.home).notices.is_empty(),
-        "no notice is left"
-    );
-}
-
-#[test]
-fn a_stall_that_blocks_a_chain_asks_for_a_push() {
-    for blocks in [false, true] {
-        let mut w = world();
-        let orchestrator = wake_pane(&mut w);
-        w.limits.stuck_after = 0;
-        let (task, _) = working(&mut w, "sand");
-        if blocks {
-            let next = spawn_task(&mut w, "next");
-            db(&w)
-                .execute(
-                    "UPDATE tasks SET depends_on = ?1 WHERE id = ?2",
-                    [task.id.0, next.id.0],
-                )
-                .unwrap();
-        }
-        run_tick(&mut w);
-        run_tick(&mut w);
-        run_tick(&mut w);
-        assert_eq!(
-            wake_typed(&w, &orchestrator, "looks stuck"),
-            1,
-            "blocks {blocks}"
-        );
-        assert_eq!(
-            wake_typed(&w, &orchestrator, "Push to the user's phone"),
-            usize::from(blocks),
-            "blocks {blocks}: {:?}",
-            w.host.calls()
-        );
-    }
-}
-
-#[test]
-fn a_project_with_push_none_gets_no_push_line_for_a_stall() {
-    let mut w = world_extra(
-        false,
-        "push = \"none\"
-",
-    );
-    let orchestrator = wake_pane(&mut w);
-    w.limits.stuck_after = 0;
-    let (task, _) = working(&mut w, "sand");
-    let next = spawn_task(&mut w, "next");
-    db(&w)
-        .execute(
-            "UPDATE tasks SET depends_on = ?1 WHERE id = ?2",
-            [task.id.0, next.id.0],
-        )
-        .unwrap();
-    run_tick(&mut w);
-    run_tick(&mut w);
-    run_tick(&mut w);
-    assert_eq!(wake_typed(&w, &orchestrator, "looks stuck"), 1);
-    assert_eq!(wake_typed(&w, &orchestrator, "Push to the user's phone"), 0);
+    assert_eq!(told(&w, "looks stuck"), 0, "{:?}", w.host.calls());
 }
 
 fn add_demo_items(w: &mut World, texts: &[&str]) -> Vec<i64> {
@@ -7545,12 +7374,7 @@ fn add_demo_items(w: &mut World, texts: &[&str]) -> Vec<i64> {
     headwork_core::backlog::parse(&format!("## demo\n\n{body}"))
         .items
         .into_iter()
-        .map(|draft| {
-            w.store
-                .add_backlog_item(&draft, Actor::Orchestrator)
-                .unwrap()
-                .id
-        })
+        .map(|draft| w.store.add_backlog_item(&draft, Actor::User).unwrap().id)
         .collect()
 }
 
@@ -7613,8 +7437,8 @@ fn an_item_a_live_task_works_on_is_left_to_that_task() {
     let ids = add_demo_items(&mut w, &["Taken"]);
     let spawned = headwork_store::BacklogMove::new(
         headwork_core::backlog::Target::InProgress,
-        headwork_core::backlog::BacklogActor::Orchestrator,
-        Actor::Orchestrator,
+        headwork_core::backlog::BacklogActor::User,
+        Actor::User,
         true,
     )
     .with_via(headwork_core::backlog::MoveVia::Spawn);
@@ -7651,11 +7475,7 @@ fn done_cancelled_and_other_project_items_stay_as_they_are() {
     )
     .items
     .remove(0);
-    let foreign = w
-        .store
-        .add_backlog_item(&other, Actor::Orchestrator)
-        .unwrap()
-        .id;
+    let foreign = w.store.add_backlog_item(&other, Actor::User).unwrap().id;
     for (id, target) in [(ids[0], Target::Done), (ids[1], Target::Cancelled)] {
         let request =
             headwork_store::BacklogMove::new(target, BacklogActor::User, Actor::User, true);
@@ -7757,8 +7577,8 @@ fn a_name_skips_an_item_a_live_task_holds_and_an_epic_and_still_finishes_the_res
         link: Some(dune.id),
         ..headwork_store::BacklogMove::new(
             Target::InProgress,
-            BacklogActor::Orchestrator,
-            Actor::Orchestrator,
+            BacklogActor::User,
+            Actor::User,
             true,
         )
         .with_via(MoveVia::Spawn)
@@ -7873,12 +7693,10 @@ fn a_launch_that_timed_out_on_the_host_is_retried_after_sixty_seconds() {
         "queued, then started by the same tick"
     );
     assert_eq!(report.started.len(), 1, "{:?}", report.started);
-    let notices = UpdateState::load(&w.home).notices;
     assert!(
-        notices
-            .iter()
-            .any(|n| n.text.contains("retried the launch of demo-sand")),
-        "{notices:?}"
+        notified(&w, "retried the launch of demo-sand"),
+        "{:?}",
+        w.host.calls()
     );
 }
 
@@ -7957,12 +7775,10 @@ fn a_launch_is_not_retried_while_a_pane_for_the_task_exists() {
     assert_eq!(skipped.data["skipped"], "pane exists", "{skipped:?}");
     run_tick(&mut w);
     assert_eq!(count(&w, "launch-retry"), 1, "counted as the one attempt");
-    let notices = UpdateState::load(&w.home).notices;
     assert!(
-        notices
-            .iter()
-            .any(|n| n.text.contains("a pane for demo-sand exists")),
-        "{notices:?}"
+        notified(&w, "a pane for demo-sand exists"),
+        "{:?}",
+        w.host.calls()
     );
 }
 
@@ -7999,11 +7815,7 @@ fn a_lost_task_is_resumed_at_any_hour_once_per_cap() {
         "{:?}",
         report.lines
     );
-    let notices = UpdateState::load(&w.home).notices;
-    assert!(
-        notices.iter().any(|n| n.text.contains("demo-sand")),
-        "{notices:?}"
-    );
+    assert!(notified(&w, "demo-sand"), "{:?}", w.host.calls());
     let child = sleeper();
     let pid = child.id();
     w.children.push(child);
@@ -8040,8 +7852,8 @@ fn a_retried_launch_takes_its_backlog_item_back_linked_to_the_task() {
         link: Some(task.id),
         ..headwork_store::BacklogMove::new(
             headwork_core::backlog::Target::InProgress,
-            headwork_core::backlog::BacklogActor::Orchestrator,
-            Actor::Orchestrator,
+            headwork_core::backlog::BacklogActor::User,
+            Actor::User,
             true,
         )
         .with_via(headwork_core::backlog::MoveVia::Spawn)
@@ -8085,8 +7897,8 @@ fn link_item(w: &mut World, item: i64, task: &Task) {
         link: Some(task.id),
         ..headwork_store::BacklogMove::new(
             headwork_core::backlog::Target::InProgress,
-            headwork_core::backlog::BacklogActor::Orchestrator,
-            Actor::Orchestrator,
+            headwork_core::backlog::BacklogActor::User,
+            Actor::User,
             true,
         )
         .with_via(headwork_core::backlog::MoveVia::Spawn)
@@ -8431,11 +8243,11 @@ fn the_reap_stage_names_an_orphaned_idle_shell_in_shadow_and_ends_nothing() {
 }
 
 fn world_off() -> World {
-    world_extra(false, "\n[orchestrator]\nenabled = false\n")
+    world_extra(false, "")
 }
 
 #[test]
-fn with_the_orchestrator_off_a_spawn_timeout_goes_to_the_notifier_and_leaves_no_notice() {
+fn a_spawn_timeout_goes_to_the_notifier_and_leaves_no_notice() {
     let mut w = world_off();
     let task = spawn_task(&mut w, "sand");
     run_tick(&mut w);
@@ -8447,11 +8259,6 @@ fn with_the_orchestrator_off_a_spawn_timeout_goes_to_the_notifier_and_leaves_no_
         [(FindingId::SpawnTimeout, Status::Applied)],
         "the same finding"
     );
-    let notices = UpdateState::load(&w.home).notices;
-    assert!(
-        notices.is_empty(),
-        "no orchestrator to read it: {notices:?}"
-    );
     assert!(
         notified(&w, "demo-sand"),
         "the notifier tells the user: {:?}",
@@ -8460,7 +8267,7 @@ fn with_the_orchestrator_off_a_spawn_timeout_goes_to_the_notifier_and_leaves_no_
 }
 
 #[test]
-fn with_the_orchestrator_off_a_stall_is_notified_and_typed_into_no_pane() {
+fn a_stall_is_notified_and_typed_into_no_pane() {
     let mut w = world_off();
     w.limits.stuck_after = 0;
     let (_task, _session) = working(&mut w, "sand");
@@ -8472,10 +8279,6 @@ fn with_the_orchestrator_off_a_stall_is_notified_and_typed_into_no_pane() {
         "unchanged screen"
     );
     assert!(notified(&w, "stuck"), "{:?}", w.host.calls());
-    assert!(
-        UpdateState::load(&w.home).notices.is_empty(),
-        "no notice left for an orchestrator"
-    );
     assert!(
         !w.host
             .calls()
@@ -8491,7 +8294,7 @@ fn dash_started(w: &World) -> usize {
 }
 
 #[test]
-fn with_the_orchestrator_off_the_tick_starts_the_dashboard_when_nothing_serves_it() {
+fn the_tick_starts_the_dashboard_when_nothing_serves_it() {
     let mut w = world_off();
     run_tick(&mut w);
     assert_eq!(
@@ -8510,22 +8313,8 @@ fn with_the_orchestrator_off_the_tick_starts_the_dashboard_when_nothing_serves_i
 }
 
 #[test]
-fn with_the_orchestrator_on_the_tick_starts_no_dashboard() {
-    let mut w = world();
-    run_tick(&mut w);
-    assert!(
-        w.dash.started.borrow().is_empty(),
-        "the orchestrator starts it"
-    );
-    assert_eq!(dash_started(&w), 0);
-}
-
-#[test]
-fn with_the_orchestrator_off_a_disabled_dashboard_is_not_started() {
-    let mut w = world_extra(
-        false,
-        "\n[orchestrator]\nenabled = false\n\n[dash]\nenabled = false\n",
-    );
+fn a_disabled_dashboard_is_not_started() {
+    let mut w = world_extra(false, "\n[dash]\nenabled = false\n");
     run_tick(&mut w);
     assert!(w.dash.started.borrow().is_empty(), "the user turned it off");
 }
@@ -8547,7 +8336,7 @@ fn a_dashboard_that_does_not_start_is_a_tick_error() {
 }
 
 #[test]
-fn with_the_orchestrator_off_an_outbox_line_is_pushed_once_with_no_notice() {
+fn an_outbox_line_is_pushed_once_with_no_notice() {
     let mut w = world_off();
     let outbox = w.dir.path().join("studio-push-outbox.jsonl");
     w.config.machine.push_outbox = Some(outbox.display().to_string());
@@ -8561,10 +8350,6 @@ fn with_the_orchestrator_off_an_outbox_line_is_pushed_once_with_no_notice() {
             .as_deref(),
         Some("a"),
         "the cursor moves"
-    );
-    assert!(
-        UpdateState::load(&w.home).notices.is_empty(),
-        "no notice for an orchestrator"
     );
     run_tick(&mut w);
     assert_eq!(pushed(&w), 1, "not sent again");
@@ -8596,7 +8381,7 @@ fn a_dashboard_tick_error_clears_once_a_page_is_served() {
 }
 
 #[test]
-fn a_sandbox_tick_starts_no_dashboard_with_the_orchestrator_off() {
+fn a_sandbox_tick_starts_no_dashboard() {
     let mut w = world_off();
     let sandbox = w.dir.path().join("checkout/target/headwork-dev/demo");
     std::fs::create_dir_all(&sandbox).unwrap();
@@ -8612,7 +8397,7 @@ fn a_sandbox_tick_starts_no_dashboard_with_the_orchestrator_off() {
 }
 
 #[test]
-fn with_the_orchestrator_off_a_notice_made_while_the_host_is_down_is_sent_once_it_answers() {
+fn a_notice_made_while_the_host_is_down_is_sent_once_it_answers() {
     let mut w = world_off();
     let task = spawn_task(&mut w, "sand");
     run_tick(&mut w);

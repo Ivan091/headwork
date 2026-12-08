@@ -27,7 +27,7 @@ const BEAT: Duration = Duration::from_millis(300);
 
 /// One session to ask: where to type, and how to tell it left.
 pub struct ExitTarget<'a> {
-    /// The task it works on, absent for the orchestrator or a session no task owns.
+    /// The task it works on, absent for a session no task owns.
     pub task: Option<TaskId>,
     /// The Claude session id the events are logged under.
     pub session: String,

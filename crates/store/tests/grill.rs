@@ -39,8 +39,8 @@ fn item(store: &mut Store, text: &str) -> i64 {
     store
         .add_backlog_item_shaped(
             &draft(text),
-            Actor::Orchestrator,
-            BacklogActor::Orchestrator,
+            Actor::User,
+            BacklogActor::User,
             None,
             &ItemShape::default(),
         )
@@ -72,25 +72,18 @@ fn task(store: &mut Store, config: &Config, slug: &str) -> Task {
                 shape: headwork_core::TaskShape::Plain,
                 holds: headwork_core::backlog::TaskHolds::default(),
             },
-            Actor::Orchestrator,
+            Actor::User,
         )
         .unwrap()
 }
 
 fn analyze(store: &mut Store, config: &Config, id: i64, slug: &str) -> Task {
     let analyzer = task(store, config, slug);
-    store
-        .set_task_epic(analyzer.id, id, Actor::Orchestrator)
-        .unwrap();
+    store.set_task_epic(analyzer.id, id, Actor::User).unwrap();
     let request = BacklogMove {
         link: Some(analyzer.id),
-        ..BacklogMove::new(
-            Target::InProgress,
-            BacklogActor::Orchestrator,
-            Actor::Orchestrator,
-            true,
-        )
-        .with_via(MoveVia::Analyze)
+        ..BacklogMove::new(Target::InProgress, BacklogActor::User, Actor::User, true)
+            .with_via(MoveVia::Analyze)
     };
     store.move_backlog_item(id, &request).unwrap();
     analyzer
@@ -260,13 +253,8 @@ fn a_re_analysis_grills_again() {
         .unwrap();
     let again = BacklogMove {
         link: Some(analyzer.id),
-        ..BacklogMove::new(
-            Target::InProgress,
-            BacklogActor::Orchestrator,
-            Actor::Orchestrator,
-            true,
-        )
-        .with_via(MoveVia::Analyze)
+        ..BacklogMove::new(Target::InProgress, BacklogActor::User, Actor::User, true)
+            .with_via(MoveVia::Analyze)
     };
     store.move_backlog_item(id, &again).unwrap();
     assert_eq!(
@@ -501,13 +489,7 @@ fn a_same_title_output_replaces_its_older_copy_and_other_decisions_never_do() {
 fn epic_with_children(store: &mut Store, count: usize) -> (i64, Vec<i64>) {
     let shaped = |store: &mut Store, text: &str, shape: &ItemShape| {
         store
-            .add_backlog_item_shaped(
-                &draft(text),
-                Actor::Orchestrator,
-                BacklogActor::Orchestrator,
-                None,
-                shape,
-            )
+            .add_backlog_item_shaped(&draft(text), Actor::User, BacklogActor::User, None, shape)
             .unwrap()
             .id
     };

@@ -11,7 +11,7 @@ use std::process::Command;
 use headwork::home::Home;
 use headwork::ops::Env;
 use headwork::ops::close::close_surface_or_workspace;
-use headwork::ops::launch::{StartMode, claude_command, exited, orchestrator_agent};
+use headwork::ops::launch::{StartMode, claude_command, exited};
 use headwork::ops::place::IDLE_LABEL;
 use headwork::ops::spawn::{Outcome, SpawnRequest, pump, spawn_shaped};
 use headwork_adapters::host::fake::FakeHost;
@@ -943,31 +943,6 @@ fn a_spawn_naming_no_model_or_effort_takes_the_flag_table_s() {
         (task.model, task.effort),
         (w.config.models.default, Some(Effort::Low)),
         "level 1: the default model at the effort the settings give"
-    );
-}
-
-#[test]
-fn the_orchestrator_agent_is_orchestrator_unless_only_root_exists() {
-    let claude = tempfile::tempdir().unwrap();
-    let dir = tempfile::tempdir().unwrap();
-    assert_eq!(
-        orchestrator_agent(claude.path(), dir.path()),
-        "orchestrator",
-        "nothing defined"
-    );
-    std::fs::create_dir(claude.path().join("agents")).unwrap();
-    std::fs::write(claude.path().join("agents/root.md"), "x").unwrap();
-    assert_eq!(
-        orchestrator_agent(claude.path(), dir.path()),
-        "root",
-        "only the old agent"
-    );
-    std::fs::create_dir_all(dir.path().join(".claude/agents")).unwrap();
-    std::fs::write(dir.path().join(".claude/agents/orchestrator.md"), "x").unwrap();
-    assert_eq!(
-        orchestrator_agent(claude.path(), dir.path()),
-        "orchestrator",
-        "the project's agent"
     );
 }
 

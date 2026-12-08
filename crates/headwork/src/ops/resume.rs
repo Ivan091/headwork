@@ -2,19 +2,19 @@
 //!
 //! Each parked (and, by hand, interrupted) task gets its pane again in its project's workspace, running
 //! `headwork launch --fresh`: a new Claude session under the same name that starts from the task's brief and its
-//! recap, never the old conversation, so the context stays small. The orchestrator comes back the same way. What a
-//! session knew therefore travels in its recap (`park`, `recap`). Jobs that asked to be restarted run again, and a
-//! summary for the orchestrator is written to `recaps/park-<id>.md`.
+//! recap, never the old conversation, so the context stays small. What a session knew therefore
+//! travels in its recap (`park`, `recap`). Jobs that asked to be restarted run again, and a summary is written to
+//! `recaps/park-<id>.md`.
 //!
-//! Every session, the orchestrator too, comes back in the permission mode it was last in: the last `permissionMode`
+//! Every session comes back in the permission mode it was last in: the last `permissionMode`
 //! its transcript records (the user may have switched it with shift+tab), else the one its hooks last reported, else
-//! the task's (or `headwork orchestrator`'s) default.
+//! the task's default.
 //!
 //! A lead comes back before its parts (`docs/leads.md`, section 4), so its workspace is open again when each part
 //! becomes a tab in it, in the order the parts were made; a part whose lead did not come back waits for it.
 //!
 //! Resume is run by hand, or by whatever the user schedules at logon (`--logon`, which leaves a crashed
-//! session to the orchestrator's question); headwork installs nothing itself.
+//! session to the user); headwork installs nothing itself.
 
 use headwork_adapters::git::GitHost;
 use std::fmt::Write as _;
@@ -22,23 +22,23 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
-use headwork_adapters::host::{SurfaceId, Target, TerminalHost};
+use headwork_adapters::host::{SurfaceId, TerminalHost};
 use headwork_core::backlog::{BacklogSection, render_backlog_section};
 use headwork_core::config::{CrashResume, HostKind, ParkPolicy, ResumeOccasion};
 use headwork_core::exit::ExitMode;
 use headwork_core::lifecycle::Trigger;
-use headwork_core::{JobState, MachineMode, PermissionMode, PlaceKind, RecapKind, Role, TaskState};
-use headwork_store::{NewSession, Place, SessionRow, Store, Task};
+use headwork_core::{JobState, MachineMode, PermissionMode, RecapKind, Role, TaskState};
+use headwork_store::{NewSession, SessionRow, Store, Task};
 use serde::Serialize;
 
 use super::exit::ExitTarget;
 use super::place::{self, Opening};
-use super::{Env, jobs, park, resume_backlog, spawn};
+use super::{Env, jobs, resume_backlog, spawn};
 
 /// How a resume runs.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResumeOptions {
-    /// Started by a logon task: interrupted sessions are left to the orchestrator, which asks whether to resume them.
+    /// Started by a logon task: interrupted sessions are left to the user, who is asked whether to resume them.
     pub logon: bool,
     /// How long to wait for the terminal host to answer.
     pub wait_for_host: Duration,
@@ -104,9 +104,7 @@ pub struct ResumeReport {
     pub tasks: Vec<ResumedTask>,
     /// The jobs.
     pub jobs: Vec<RestartedJob>,
-    /// The orchestrator session, when there was one to bring back or one still runs.
-    pub orchestrator: Option<TaskOutcome>,
-    /// The summary file for the orchestrator.
+    /// The summary file.
     pub summary: String,
     /// Tasks started from the queue afterwards.
     pub queue_started: usize,
@@ -181,7 +179,7 @@ pub fn resume(
     if let Some(why) = headwork_core::vocabulary::resume_refusal(store.machine_mode()?) {
         bail!("{why}");
     }
-    if opts.logon && nothing_parked(store, env)? {
+    if opts.logon && nothing_parked(store)? {
         return Ok(ResumeReport::nothing_parked());
     }
     wait_for_host(env.host, opts.wait_for_host)?;
@@ -192,26 +190,7 @@ pub fn resume(
         None => store.last_event_id()?,
     };
     store.set_machine_mode(MachineMode::Resuming, env.actor)?;
-    let orchestrator = orchestrator_to_resume(store, env, park.as_ref().map(|p| p.id), was_parked)?;
-    if let Some(OrchestratorPlan::Back {
-        session,
-        crash: true,
-    }) = &orchestrator
-        && store.live_orchestrator_session()?.is_none()
-    {
-        store.append_event(
-            env.actor,
-            None,
-            Some(&session.id),
-            "orchestrator-unmanaged",
-            &serde_json::json!({ "during": "resume" }),
-        )?;
-    }
-    close_restored_panes(
-        store,
-        env,
-        orchestrator.as_ref().and_then(OrchestratorPlan::session),
-    )?;
+    close_restored_panes(store, env)?;
 
     let (tasks, task_notes) = restore_tasks(store, env, opts)?;
 
@@ -223,7 +202,6 @@ pub fn resume(
         was_parked,
         &tasks,
         &jobs,
-        orchestrator.as_ref(),
     )?;
     store.finish_resume(
         park.as_ref().map(|p| p.id),
@@ -250,8 +228,6 @@ pub fn resume(
             &serde_json::json!({ "error": format!("{error:#}") }),
         )?;
     }
-    let orchestrator =
-        orchestrator.map(|plan| resume_orchestrator(store, env, opts, plan, &summary));
     let pumped = settled.pumped;
     drop(env.host.notify(&format!(
             "headwork resumed {} session(s); summary at {}",
@@ -268,7 +244,6 @@ pub fn resume(
         park: park.map(|p| p.id),
         tasks,
         jobs,
-        orchestrator,
         summary: super::slashed(&summary),
         queue_started: pumped
             .iter()
@@ -278,22 +253,16 @@ pub fn resume(
     })
 }
 
-/// Whether a logon resume has nothing to do: no park left unresumed, no parked or interrupted task and no orchestrator
-/// session the store still counts as live. Running it again after a resume, or on a machine that never parked, stops here.
-fn nothing_parked(store: &Store, env: &Env<'_>) -> Result<bool> {
+/// Whether a logon resume has nothing to do: no park left unresumed and no parked or interrupted task.
+/// Running it again after a resume, or on a machine that never parked, stops here.
+fn nothing_parked(store: &Store) -> Result<bool> {
     if store.machine_mode()? != MachineMode::Normal {
         return Ok(false);
     }
     let unresumed = store
         .current_park()?
         .is_some_and(|park| park.resumed_at.is_none());
-    if unresumed || !to_resume(store)?.is_empty() {
-        return Ok(false);
-    }
-    Ok(matches!(
-        orchestrator_to_resume(store, env, None, false),
-        Ok(None | Some(OrchestratorPlan::StillRuns))
-    ))
+    Ok(!unresumed && to_resume(store)?.is_empty())
 }
 
 impl ResumeReport {
@@ -304,7 +273,6 @@ impl ResumeReport {
             park: None,
             tasks: Vec::new(),
             jobs: Vec::new(),
-            orchestrator: None,
             summary: String::new(),
             queue_started: 0,
             backlog: BacklogSection::default(),
@@ -318,7 +286,7 @@ impl ResumeReport {
     }
 }
 
-/// Adds the `## Backlog` section to the summary file the orchestrator reads.
+/// Adds the `## Backlog` section to the summary file.
 fn append_backlog(summary: &Path, section: &BacklogSection) -> Result<()> {
     use std::io::Write as _;
     let mut file = std::fs::OpenOptions::new()
@@ -428,8 +396,7 @@ fn restore_one(
         return Ok(ResumedTask {
             name: task.name.to_string(),
             outcome: TaskOutcome::Skipped {
-                reason: "interrupted by a crash; the orchestrator asks whether to resume it"
-                    .to_owned(),
+                reason: "interrupted by a crash; the user decides whether to resume it".to_owned(),
             },
             open_question: None,
         });
@@ -687,7 +654,6 @@ fn write_summary(
     was_parked: bool,
     tasks: &[ResumedTask],
     jobs: &[RestartedJob],
-    orchestrator: Option<&OrchestratorPlan>,
 ) -> Result<PathBuf> {
     let dir = env.home.recaps_dir();
     std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
@@ -741,210 +707,9 @@ fn write_summary(
             let _ = writeln!(text, "{line}");
         }
     }
-    if let Some(OrchestratorPlan::Back { session, .. }) = orchestrator {
-        let _ = writeln!(text, "\n## Orchestrator\n");
-        if let Some(recap) = store.latest_session_recap(&session.id)? {
-            let _ = writeln!(text, "Your recap ({}, {}):\n", recap.kind, recap.created_at);
-            let _ = writeln!(text, "{}", recap.body.trim_end());
-        } else {
-            let body = super::recap::orchestrator_mechanical(store, "no recap was written")
-                .unwrap_or_else(|error| {
-                    format!("the recap could not be built from the store: {error:#}")
-                });
-            text.push_str("You left no recap of your own; this one was built from the store:\n\n");
-            text.push_str(body.trim_end());
-            text.push('\n');
-        }
-    }
     std::fs::write(&path, text).with_context(|| format!("writing {}", path.display()))?;
     Ok(path)
 }
-
-/// What becomes of the orchestrator session.
-#[derive(Debug)]
-enum OrchestratorPlan {
-    /// Another orchestrator session still runs; it is left alone.
-    StillRuns,
-    /// This session comes back: the one the park found running, or one a crash cut off.
-    Back {
-        /// The session.
-        session: Box<SessionRow>,
-        /// It was cut off by a crash, not parked.
-        crash: bool,
-    },
-}
-
-impl OrchestratorPlan {
-    const fn session(&self) -> Option<&str> {
-        match self {
-            Self::StillRuns => None,
-            Self::Back { session, .. } => Some(session.id.as_str()),
-        }
-    }
-}
-
-/// The orchestrator session to bring back. After a park it is the one the park recorded; otherwise an orchestrator the store still
-/// counts as running whose processes are gone, else one the store knows that the host shows running outside headwork (wmux
-/// reopens Claude panes after a reboot with a plain `claude --resume <id>`), which comes back under headwork. The
-/// orchestrator comes back at logon too, always: it is the session that asks about the rest.
-fn orchestrator_to_resume(
-    store: &Store,
-    env: &Env<'_>,
-    park: Option<i64>,
-    was_parked: bool,
-) -> Result<Option<OrchestratorPlan>> {
-    if !env.config.orchestrator.enabled {
-        return Ok(None);
-    }
-    let live = store.live_orchestrator_session()?;
-    if live
-        .as_ref()
-        .is_some_and(|session| park::session_alive(env.home, session))
-    {
-        return Ok(Some(OrchestratorPlan::StillRuns));
-    }
-    let parked = match park.filter(|_| was_parked) {
-        Some(id) => store.park_orchestrator(id)?,
-        None => None,
-    };
-    if let Some(id) = parked {
-        return Ok(store
-            .session(&id)?
-            .map(|(session, _)| OrchestratorPlan::Back {
-                session: Box::new(session),
-                crash: false,
-            }));
-    }
-    let session = match live {
-        Some(session) => Some(session),
-        None => park::unmanaged_orchestrator(store, env)?.map(|(session, _)| session),
-    };
-    Ok(session.map(|session| OrchestratorPlan::Back {
-        session: Box::new(session),
-        crash: true,
-    }))
-}
-
-fn resume_orchestrator(
-    store: &mut Store,
-    env: &Env<'_>,
-    opts: &ResumeOptions,
-    plan: OrchestratorPlan,
-    summary: &Path,
-) -> TaskOutcome {
-    let OrchestratorPlan::Back { session, crash } = plan else {
-        return TaskOutcome::Skipped {
-            reason: "an orchestrator session still runs".to_owned(),
-        };
-    };
-    match open_orchestrator(store, env, opts, &session, summary) {
-        Ok(outcome) => outcome,
-        Err(error) => {
-            let error = format!("{error:#}");
-            drop(store.append_event(
-                env.actor,
-                None,
-                Some(&session.id),
-                "orchestrator-resume-failed",
-                &serde_json::json!({ "error": error, "crash": crash }),
-            ));
-            TaskOutcome::Failed { error }
-        }
-    }
-}
-
-/// Opens the orchestrator's pane in the `orchestrator` workspace, in the folder it ran in, as a new orchestrator session
-/// that starts from the recap in the summary.
-fn open_orchestrator(
-    store: &mut Store,
-    env: &Env<'_>,
-    opts: &ResumeOptions,
-    old: &SessionRow,
-    summary: &Path,
-) -> Result<TaskOutcome> {
-    let dir = store.session_dir(&old.id)?.with_context(|| {
-        format!(
-            "the folder orchestrator session {} ran in is unknown (it was started before headwork recorded it); start the \
-             orchestrator with `headwork orchestrator`",
-            old.id
-        )
-    })?;
-    let dir = PathBuf::from(dir);
-    let mode = parked_mode(opts, Some(old));
-    let session = uuid::Uuid::new_v4().to_string();
-    store.record_session(
-        &NewSession {
-            id: session.clone(),
-            task_id: None,
-            role: Role::Orchestrator,
-            rc_name: old.rc_name.clone(),
-            host: env.config.machine.host.as_str().to_owned(),
-            host_workspace: None,
-            host_surface: None,
-        },
-        env.actor,
-    )?;
-    store.set_session_dir(&session, &super::slashed(&dir))?;
-    let mut argv = vec![
-        env.exe.display().to_string(),
-        "orchestrator".to_owned(),
-        "--session".to_owned(),
-        session.clone(),
-    ];
-    if let Some(mode) = mode {
-        argv.extend(["--mode".to_owned(), mode.as_str().to_owned()]);
-    }
-    argv.extend([
-        "--summary".to_owned(),
-        super::slashed(summary),
-        "--home".to_owned(),
-        env.home.root().display().to_string(),
-    ]);
-    let opened = env
-        .host
-        .ensure_workspace(ORCHESTRATOR_WORKSPACE, &dir)
-        .map_err(anyhow::Error::from)
-        .and_then(|(workspace, fresh)| {
-            let target = place::tab(env.host, &workspace, fresh)?;
-            let pane = env
-                .host
-                .spawn(&workspace, &dir, ORCHESTRATOR_WORKSPACE, &argv, &target)?;
-            Ok((workspace, target, pane))
-        });
-    let (workspace, target, pane) = match opened {
-        Ok(opened) => opened,
-        Err(error) => {
-            store.session_ended(&session, None)?;
-            return Err(error);
-        }
-    };
-    let pane_id = match &target {
-        Target::Pane { pane, .. } => Some(pane.as_str()),
-        Target::Tab => None,
-    };
-    store.set_session_place(
-        &session,
-        &Place {
-            workspace: workspace.as_str(),
-            surface: pane.surface.as_str(),
-            pane: pane_id,
-            kind: Some(if pane_id.is_some() {
-                PlaceKind::Pane
-            } else {
-                PlaceKind::Tab
-            }),
-        },
-        env.actor,
-    )?;
-    store.session_ended(&old.id, None)?;
-    Ok(TaskOutcome::Fresh {
-        surface: pane.surface.to_string(),
-        reason: FRESH_REASON.to_owned(),
-    })
-}
-
-/// The workspace, and the pane label, a resumed orchestrator opens in.
-pub const ORCHESTRATOR_WORKSPACE: &str = "orchestrator";
 
 fn chrono_free_stamp() -> u64 {
     std::time::SystemTime::now()
@@ -976,20 +741,14 @@ fn session_for(store: &mut Store, env: &Env<'_>, task: &Task) -> Result<(String,
 
 /// Whether a resume started now would close the host surface `surface`.
 ///
-/// It does when the surface runs a session the resume brings back, such as an orchestrator the host restored outside
+/// It does when the surface runs a session the resume brings back, such as a session the host restored outside
 /// headwork that runs the resume itself. Such a resume must run detached, or closing that surface ends it halfway.
 ///
 /// # Errors
 ///
 /// Fails when the store fails.
 pub fn would_close(store: &Store, env: &Env<'_>, surface: &str) -> Result<bool> {
-    let park = store.current_park()?;
-    let was_parked = store.machine_mode()? == MachineMode::Parked;
-    let orchestrator = orchestrator_to_resume(store, env, park.map(|p| p.id), was_parked)?;
-    let ids = resumed_sessions(
-        store,
-        orchestrator.as_ref().and_then(OrchestratorPlan::session),
-    )?;
+    let ids = resumed_sessions(store)?;
     let Ok(states) = env.host.surface_states() else {
         return Ok(false);
     };
@@ -1049,9 +808,9 @@ pub fn start_detached(
     Ok(pid)
 }
 
-/// The Claude sessions a resume brings back: the orchestrator's and those of the parked and interrupted tasks.
-fn resumed_sessions(store: &Store, orchestrator: Option<&str>) -> Result<Vec<String>> {
-    let mut ids: Vec<String> = orchestrator.map(str::to_owned).into_iter().collect();
+/// The Claude sessions a resume brings back: those of the parked and interrupted tasks.
+fn resumed_sessions(store: &Store) -> Result<Vec<String>> {
+    let mut ids: Vec<String> = Vec::new();
     for state in [TaskState::Parked, TaskState::Interrupted] {
         for id in store.tasks_in(state)? {
             ids.extend(store.session_of(id)?.map(|session| session.id));
@@ -1067,8 +826,8 @@ fn resumed_sessions(store: &Store, orchestrator: Option<&str>) -> Result<Vec<Str
 /// [`ExitMode::Outside`] ladder in one pass, and its `claude` counts as gone once the host no longer shows the session
 /// in that pane (a host that stops answering counts as showing it). Only then are the panes closed, which ends a
 /// `claude` that stayed.
-fn close_restored_panes(store: &Store, env: &Env<'_>, orchestrator: Option<&str>) -> Result<()> {
-    let ids = resumed_sessions(store, orchestrator)?;
+fn close_restored_panes(store: &Store, env: &Env<'_>) -> Result<()> {
+    let ids = resumed_sessions(store)?;
     let states = match env.host.surface_states() {
         Ok(states) => states,
         Err(error) => {

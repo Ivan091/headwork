@@ -3,7 +3,6 @@
 //! The sources are every configured project's main checkout. Each source's notes are read from its remote default branch, never
 //! the working tree. What the machine did with each note is kept in the store.
 
-use std::collections::BTreeSet;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
@@ -769,57 +768,10 @@ pub fn pending(store: &Store, home: &Home, config: &Config, fetch: bool) -> Resu
         .collect())
 }
 
-/// The line the orchestrator is told, for notes it was not told about yet; `None` when there are none.
-///
-/// `told` holds the addresses told before and gains the new ones.
-#[must_use]
-pub fn announcement(pending: &[String], told: &mut BTreeSet<String>) -> Option<String> {
-    let fresh: Vec<&String> = pending.iter().filter(|a| !told.contains(*a)).collect();
-    if fresh.is_empty() {
-        return None;
-    }
-    let text = format!(
-        "{} migration note(s) pending: {}; `headwork migrate list` shows them, `headwork migrate apply <note>` runs one",
-        fresh.len(),
-        fresh
-            .iter()
-            .map(|a| a.as_str())
-            .collect::<Vec<_>>()
-            .join(", ")
-    );
-    told.extend(fresh.into_iter().cloned());
-    Some(text)
-}
-
 #[cfg(test)]
 #[expect(clippy::unwrap_used, reason = "tests fail loudly on a bad fixture")]
 mod tests {
     use super::*;
-
-    fn pending(items: &[&str]) -> Vec<String> {
-        items.iter().map(|s| (*s).to_owned()).collect()
-    }
-
-    #[test]
-    fn a_note_is_announced_once() {
-        let mut told = BTreeSet::new();
-        let first = announcement(&pending(&["a/x", "a/y"]), &mut told).unwrap();
-        assert!(
-            first.starts_with("2 migration note(s) pending: a/x, a/y"),
-            "{first}"
-        );
-        assert_eq!(
-            announcement(&pending(&["a/x", "a/y"]), &mut told),
-            None,
-            "told already"
-        );
-        let next = announcement(&pending(&["a/x", "b/z"]), &mut told).unwrap();
-        assert!(
-            next.starts_with("1 migration note(s) pending: b/z"),
-            "{next}"
-        );
-        assert_eq!(announcement(&[], &mut told), None, "nothing pending");
-    }
 
     fn entry(repo: &str, id: &str) -> Entry {
         Entry {

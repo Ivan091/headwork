@@ -205,26 +205,26 @@ pub fn reachable_line(tools: &[String]) -> String {
 }
 
 /// What a session does when its headwork tools are missing at any time: tell headwork through the CLI, then its lead (when
-/// it has one) and `orchestrator` in one line.
+/// it has one) in one line, else say it in its reply.
 #[must_use]
 pub fn missing_instruction(exe: &str, lead: Option<&str>) -> String {
     let whom = lead.map_or_else(
-        || "`orchestrator`".to_owned(),
-        |lead| format!("`{lead}` and `orchestrator`"),
+        || "say the same one line in your reply".to_owned(),
+        |lead| format!("send `{lead}` the same one line"),
     );
-    format!("run `{exe} mcp-missing` in bash to tell headwork, send {whom} the same one line")
+    format!("run `{exe} mcp-missing` in bash to tell headwork, {whom}")
 }
 
 /// The section a session whose server is not reachable gets: what is wrong, whom to tell, and the CLI fallback.
 #[must_use]
 pub fn unreachable_section(task: &str, lead: Option<&str>, error: &str, exe: &str) -> String {
     let whom = lead.map_or_else(
-        || "`orchestrator`".to_owned(),
-        |lead| format!("your lead `{lead}` and to `orchestrator`"),
+        || "say".to_owned(),
+        |lead| format!("`SendMessage` to your lead `{lead}`"),
     );
     format!(
         "headwork MCP server: NOT reachable ({error}). The headwork tools (`report`, `done`, `review_next` and the rest) \
-         will be missing from this session. Do this at once: `SendMessage` to {whom} the one line \"{task}: the headwork \
+         will be missing from this session. Do this at once: {whom} the one line \"{task}: the headwork \
          MCP server is unreachable at start ({error})\", then stop: end your turn without working. If the tools are \
          missing later, {}. Until they are back, `{exe} report --status <progress|blocked|review|done> --summary \"...\" \
          [--link URL] [--pr URL]`, `{exe} recap --write -` (the text on standard input) do what `report` and `recap` \

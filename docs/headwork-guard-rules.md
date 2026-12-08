@@ -18,7 +18,7 @@ These are the rules the user's machine already enforced.
 `heavy-ungated` joined them with backlog #178 (`docs/decisions/2026-12-07-promote-heavy-ungated.md`).
 
 `worker-admin` and `worker-hook-cli` joined them with backlog #458 (M2, the role-forgery hole; the user's decision of
-2026-12-04): `worker-admin` refuses the orchestrator's CLI commands, `headwork mcp` among them, also behind a launcher
+2026-12-04): `worker-admin` refuses the CLI commands that act outside a worker's task, `headwork mcp` among them, also behind a launcher
 (`cmd /c`, `powershell -Command`, `Start-Process`, `iex`, `bash -lc`) or a wrapper (`nice`, `timeout`, `stdbuf`, ...);
 a line that changes `HEADWORK_HOME` for headwork (open only on a line whose headwork commands are all `headwork dash`);
 any line that writes `HEADWORK_SESSION` or `HEADWORK_ROLE`, whatever its program (reads stay open in Bash); in
@@ -35,7 +35,7 @@ or a command of assignments alone stays refused; `HEADWORK_ROLE` stays closed
 
 | Rule | Note |
 |---|---|
-| `orchestrator-edit`, `orchestrator-git`, `orchestrator-build`, `orchestrator-delivery` | go with the orchestrator-only rules of #223 |
+| `orchestrator-edit`, `orchestrator-git`, `orchestrator-build`, `orchestrator-delivery` | removed on 2026-12-08 with the orchestrator (`docs/decisions/2026-12-08-remove-orchestrator.md`) |
 | `worker-edit-outside`, `worker-default-branch`, `worker-force-push`, `worker-fable`, `subagent-opus`, `worker-long-job` | |
 | `worker-backlog-cli`, `worker-dash-write` | `worker-backlog-cli` does not fire on a `headwork backlog` command that itself assigns `HEADWORK_HOME` only to literal sandbox homes, on a line whose every `HEADWORK_HOME` write is one (`docs/decisions/2026-12-06-sandbox-tick.md`); a bare `headwork backlog` on the same line still counts. `worker-dash-write` lets a `headwork dash` (also `cargo run` with or without `--`) through only when a throwaway `HEADWORK_HOME` reaches that command: in front of it or a launcher of it, or set earlier in its own shell or an enclosing one; an assignment in front of another command, after the dash, in a pipeline, subshell or child shell, or undone by `unset`, `export -n`, `env -u` or `env -i` does not count (backlog #467, `docs/decisions/2026-12-07-dash-home-reach.md`) |
 | `stop-wait-unwatched`, `reviewer-write`, `explore-write`, `explore-questions-unasked`, `review-unstarted`, `review-unfinished`, `epic-merge-hold`, `merge-ask-unanswered` | |

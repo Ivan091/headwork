@@ -13,13 +13,10 @@ use std::time::{Duration, Instant};
 use headwork::home::Home;
 use headwork::ops::Env;
 use headwork::ops::jobs::{Registration, register};
-use headwork::ops::launch::{
-    OrchestratorOrigin, OrchestratorStart, StartMode, claude_command, first_prompt,
-    orchestrator_prompt,
-};
-use headwork::ops::park::{OrchestratorEnd, ParkOptions, RecapSource, park};
-use headwork::ops::recap::{mechanical, orchestrator_mechanical};
-use headwork::ops::resume::{ResumeOptions, TaskOutcome, last_mode, resume, would_close};
+use headwork::ops::launch::{StartMode, claude_command, first_prompt};
+use headwork::ops::park::{ParkOptions, RecapSource, park};
+use headwork::ops::recap::mechanical;
+use headwork::ops::resume::{ResumeOptions, TaskOutcome, last_mode, resume};
 use headwork::ops::spawn::{SpawnRequest, pump, spawn};
 use headwork_adapters::host::fake::FakeHost;
 use headwork_adapters::host::{SurfaceState, TerminalHost};
@@ -28,11 +25,9 @@ use headwork_core::config::ParkPolicy;
 use headwork_core::lifecycle::SessionFacts;
 use headwork_core::{
     Actor, AskKind, Config, JobState, MachineMode, Model, PermissionMode, ProjectName, RecapKind,
-    Role, SessionState, Slug, TaskRequest, TaskShape, TaskState, Trigger,
+    Slug, TaskRequest, TaskShape, TaskState, Trigger,
 };
-use headwork_store::{
-    EVENT_TOOL, EventFilter, NewAsk, NewRecap, NewSession, NewTask, PrSeen, Store, Task,
-};
+use headwork_store::{EVENT_TOOL, EventFilter, NewAsk, NewRecap, NewTask, PrSeen, Store, Task};
 
 const EXE: &str = "S:/bin/headwork.exe";
 const SLEEPER_ROLE: &str = "HEADWORK_PARK_ROLE";
@@ -279,22 +274,7 @@ const fn quick(deadline_ms: u64) -> ParkOptions {
     ParkOptions {
         deadline: Duration::from_millis(deadline_ms),
         poll: Duration::from_millis(50),
-        keep_orchestrator: false,
     }
-}
-
-const fn keeping(deadline_ms: u64) -> ParkOptions {
-    ParkOptions {
-        keep_orchestrator: true,
-        ..quick(deadline_ms)
-    }
-}
-
-fn orchestrator_panes(w: &World) -> usize {
-    panes_of(w)
-        .iter()
-        .filter(|c| c.contains(" orchestrator "))
-        .count()
 }
 
 fn job(label: &str, policy: ParkPolicy, pid: u32, checkpoint: Option<&Path>) -> Registration {
@@ -707,7 +687,7 @@ fn the_deadline_forces_a_mechanical_recap_and_a_job_left_running_is_reported() {
 }
 
 #[test]
-fn a_crash_resumes_by_hand_but_waits_for_the_root_at_logon() {
+fn a_crash_resumes_by_hand_but_waits_for_the_host_at_logon() {
     let mut w = world();
     let (sand, session, pid) = w.working("sand");
     w.store
@@ -741,7 +721,7 @@ fn a_crash_resumes_by_hand_but_waits_for_the_root_at_logon() {
     assert_eq!(
         w.state(&sand),
         TaskState::Interrupted,
-        "left for the orchestrator to ask"
+        "left until the user resumes by hand"
     );
     let by_hand = ResumeOptions {
         logon: false,
@@ -781,21 +761,6 @@ fn a_crash_resumes_by_hand_but_waits_for_the_root_at_logon() {
     );
 }
 
-fn fresh_orchestrator(line: &str, old: &str) -> String {
-    assert!(
-        !line.contains("--resume"),
-        "never continues the old conversation: {line}"
-    );
-    let id = line
-        .split("--session ")
-        .nth(1)
-        .and_then(|rest| rest.split_whitespace().next())
-        .unwrap()
-        .to_owned();
-    assert_ne!(id, old, "a new session: {line}");
-    id
-}
-
 fn panes_of(w: &World) -> Vec<String> {
     w.host
         .panes()
@@ -831,39 +796,6 @@ fn resume_refuses_while_a_park_runs() {
 }
 
 impl World {
-    /// A running orchestrator session in the user's own pane, as `headwork orchestrator` records it.
-    fn orchestrator(&mut self) -> (String, u32, PathBuf) {
-        let pid = self.sleeper();
-        let (id, dir) = self.orchestrator_as(pid);
-        (id, pid, dir)
-    }
-
-    /// An orchestrator session whose launcher and `claude` are recorded as `pid`.
-    fn orchestrator_as(&mut self, pid: u32) -> (String, PathBuf) {
-        let id = format!("orchestrator-{}-{pid}", self.children.len());
-        self.store
-            .record_session(
-                &NewSession {
-                    id: id.clone(),
-                    task_id: None,
-                    role: Role::Orchestrator,
-                    rc_name: "orchestrator".to_owned(),
-                    host: "wmux".to_owned(),
-                    host_workspace: None,
-                    host_surface: None,
-                },
-                Actor::User,
-            )
-            .unwrap();
-        self.store.session_launched(&id, pid, pid, "job").unwrap();
-        let dir = self.dir.path().join("code");
-        std::fs::create_dir_all(&dir).unwrap();
-        self.store
-            .set_session_dir(&id, &dir.display().to_string().replace('\\', "/"))
-            .unwrap();
-        (id, dir)
-    }
-
     fn seen_in(&self, workspace: &str, session: &str) -> String {
         let surface = self.host.add_restored_surface(workspace);
         self.host.add_state(SurfaceState {
@@ -877,316 +809,11 @@ impl World {
 }
 
 impl World {
-    /// The orchestrator in `surface` was asked to exit twice after every worker's pane closed, then its processes
-    /// ended, its pane closed and its session recorded over.
-    fn assert_closed_last(&self, surface: &str, orchestrator: &str, pid: u32) {
-        let calls = self.host.calls();
-        let exit = calls
-            .iter()
-            .position(|c| c == &format!("send {surface} /exit"));
-        let worker_closed = calls
-            .iter()
-            .rposition(|c| c.starts_with("close-") && c.split(' ').nth(1) != Some(surface));
-        assert!(
-            exit.is_some() && worker_closed.is_some() && exit > worker_closed,
-            "/exit is typed into its pane after the workers' panes close: {calls:?}"
-        );
-        assert!(
-            calls
-                .iter()
-                .any(|c| c == &format!("send-key {surface} Escape")),
-            "the second ask interrupts: {calls:?}"
-        );
-        assert!(
-            calls.contains(&format!("close-surface {surface}")),
-            "its pane is closed: {calls:?}"
-        );
-        assert_eq!(
-            self.session_events_of(orchestrator, "exit-asked"),
-            3,
-            "the own ladder: /exit, then after Escape, then Ctrl+C twice"
-        );
-        assert_eq!(self.events_of("orchestrator-closed"), 1, "logged");
-        assert!(dead(pid), "the park ends the orchestrator");
-        assert_eq!(
-            self.store.session(orchestrator).unwrap().unwrap().0.state,
-            SessionState::Ended,
-            "its session is over"
-        );
-    }
-}
-
-#[test]
-fn park_asks_the_root_for_a_recap_closes_it_last_and_resume_brings_exactly_one_back() {
-    let mut w = world();
-    let (sand, sand_session, _) = w.working("sand");
-    let (orchestrator, root_pid, root_dir) = w.orchestrator();
-    let surface = w.seen_in("Workspace 1", &orchestrator);
-    let record = w.store.begin_park(60, Actor::User).unwrap();
-    w.store
-        .add_recap(
-            &NewRecap {
-                task_id: None,
-                session_id: Some(&orchestrator),
-                kind: RecapKind::Session,
-                body: "coordinating sand; the user waits on nothing",
-            },
-            Actor::Orchestrator,
-        )
-        .unwrap();
-    let env = env!(w);
-    let report = park(&mut w.store, &env, quick(400)).unwrap();
-    assert_eq!(report.park, record.id, "the park carries on");
-    let parked_root = report.orchestrator.clone().unwrap();
-    assert_eq!(
-        parked_root.session, orchestrator,
-        "the orchestrator is recorded"
-    );
-    assert_eq!(parked_root.recap, RecapSource::Session, "{report:?}");
-    assert!(
-        w.host
-            .calls()
-            .iter()
-            .any(|c| c.starts_with(&format!("send {surface} ")) && c.contains("recap")),
-        "the orchestrator is asked for a recap: {:?}",
-        w.host.calls()
-    );
-    assert_eq!(w.events_of("orchestrator-asked"), 1, "the ask is logged");
-    assert_eq!(
-        parked_root.end,
-        OrchestratorEnd::Ended,
-        "the fake pane ignores /exit, so its processes are ended: {report:?}"
-    );
-    w.assert_closed_last(&surface, &orchestrator, root_pid);
-    assert_eq!(w.state(&sand), TaskState::Parked, "the worker is parked");
-    assert!(report.safe_to_restart, "{report:?}");
-    let restored = w.seen_in("Workspace 1", &orchestrator);
-    let claude_dir = claude_dir_with(&w, &[&sand_session, &orchestrator]);
-    let env = env!(w);
-    let opts = ResumeOptions {
-        logon: true,
-        wait_for_host: Duration::ZERO,
-        claude_dir,
-    };
-    let report = resume(
-        &mut w.store,
-        &env,
-        &headwork_adapters::git::FakeGit::new(),
-        &opts,
-    )
-    .unwrap();
-    assert!(
-        matches!(report.orchestrator, Some(TaskOutcome::Fresh { .. })),
-        "{report:?}"
-    );
-    let line = panes_of(&w)
-        .into_iter()
-        .find(|c| c.contains(" orchestrator "))
-        .unwrap();
-    let fresh = fresh_orchestrator(&line, &orchestrator);
-    assert_eq!(orchestrator_panes(&w), 1, "exactly one orchestrator opens");
-    assert!(
-        w.host
-            .calls()
-            .contains(&format!("close-surface {restored}")),
-        "the pane the host restored for the orchestrator is closed: {:?}",
-        w.host.calls()
-    );
-    let placed = w.store.session(&fresh).unwrap().unwrap().0;
-    assert!(placed.host_surface.is_some(), "the new pane is recorded");
-    assert_eq!(
-        w.store.session_dir(&fresh).unwrap().unwrap(),
-        root_dir.display().to_string().replace('\\', "/"),
-        "same folder"
-    );
-    let summary = std::fs::read_to_string(&report.summary).unwrap();
-    assert!(summary.contains("## Orchestrator"), "{summary}");
-    assert!(summary.contains("coordinating sand"), "{summary}");
-}
-
-#[test]
-fn an_orchestrator_whose_transcript_is_gone_starts_fresh_and_a_running_one_is_left_alone() {
-    let mut w = world();
-    let (orchestrator, root_pid, _) = w.orchestrator();
-    let env = env!(w);
-    let report = park(&mut w.store, &env, keeping(200)).unwrap();
-    let parked_root = report.orchestrator.clone().unwrap();
-    assert_eq!(parked_root.end, OrchestratorEnd::Kept, "{report:?}");
-    assert!(
-        is_alive(root_pid).unwrap(),
-        "--keep-orchestrator leaves it running"
-    );
-    assert_eq!(w.events_of("orchestrator-kept"), 1, "logged");
-    assert_eq!(w.events_of("exit-asked"), 0, "not asked to exit");
-    assert_eq!(parked_root.recap, RecapSource::Mechanical, "{report:?}");
-    assert!(parked_root.problem.is_some(), "its pane is unknown");
-    assert_eq!(
-        w.events_of("orchestrator-unasked"),
-        1,
-        "why it was not asked is logged"
-    );
-    let mechanical = w
-        .store
-        .latest_session_recap(&orchestrator)
-        .unwrap()
-        .unwrap();
-    assert!(
-        mechanical.body.contains("its pane is unknown"),
-        "the mechanical recap says why: {}",
-        mechanical.body
-    );
-
-    let opts = ResumeOptions {
-        logon: false,
-        wait_for_host: Duration::ZERO,
-        claude_dir: claude_dir_with(&w, &[]),
-    };
-    let report = resume(
-        &mut w.store,
-        &env,
-        &headwork_adapters::git::FakeGit::new(),
-        &opts,
-    )
-    .unwrap();
-    assert!(
-        matches!(&report.orchestrator, Some(TaskOutcome::Skipped { reason }) if reason.contains("still runs")),
-        "the orchestrator never stopped: {report:?}"
-    );
-
-    assert!(headwork_adapters::proc::kill_tree(root_pid).unwrap());
-    assert!(dead(root_pid), "a crash ends the orchestrator");
-    let logon = ResumeOptions {
-        logon: true,
-        ..opts
-    };
-    let report = resume(
-        &mut w.store,
-        &env,
-        &headwork_adapters::git::FakeGit::new(),
-        &logon,
-    )
-    .unwrap();
-    assert!(
-        matches!(report.orchestrator, Some(TaskOutcome::Fresh { .. })),
-        "a crashed orchestrator comes back at logon: {report:?}"
-    );
-    let line = panes_of(&w)
-        .into_iter()
-        .find(|c| c.contains(" orchestrator "))
-        .unwrap();
-    assert!(!line.contains("--resume"), "{line}");
-    assert!(!line.contains(&orchestrator), "a new session: {line}");
-    assert_eq!(orchestrator_panes(&w), 1, "exactly one orchestrator opens");
-}
-
-impl World {
-    /// The orchestrator's prompt hook firing: the start of one of its turns.
-    fn prompted(&self, session: &str) {
-        self.store
-            .append_event(
-                Actor::Hook,
-                None,
-                Some(session),
-                "prompt",
-                &serde_json::json!({ "cross_session": false, "from": null }),
-            )
-            .unwrap();
-    }
-
-    fn orchestrator_recap(&mut self, session: &str, body: &str) {
-        self.store
-            .add_recap(
-                &NewRecap {
-                    task_id: None,
-                    session_id: Some(session),
-                    kind: RecapKind::Session,
-                    body,
-                },
-                Actor::Orchestrator,
-            )
-            .unwrap();
-    }
-}
-
-#[test]
-fn park_takes_the_recap_the_orchestrator_wrote_in_the_turn_that_started_it() {
-    let mut w = world();
-    let (orchestrator, _, _) = w.orchestrator();
-    let surface = w.seen_in("Workspace 1", &orchestrator);
-    w.prompted(&orchestrator);
-    w.orchestrator_recap(&orchestrator, "coordinating sand before the restart");
-    let env = env!(w);
-    let started = Instant::now();
-    let report = park(&mut w.store, &env, keeping(5_000)).unwrap();
-    let parked = report.orchestrator.clone().unwrap();
-    assert_eq!(parked.recap, RecapSource::Session, "{report:?}");
-    assert_eq!(parked.problem, None, "{report:?}");
-    assert!(
-        started.elapsed() < Duration::from_secs(4),
-        "the park does not wait for a recap it already has"
-    );
-    assert!(
-        !w.host
-            .calls()
-            .iter()
-            .any(|c| c.starts_with(&format!("send {surface} "))),
-        "the orchestrator is not asked again: {:?}",
-        w.host.calls()
-    );
-    assert_eq!(w.events_of("recap-adopted"), 1, "logged");
-    let recap = w
-        .store
-        .orchestrator_park_recap(report.park, &orchestrator)
-        .unwrap()
-        .unwrap();
-    assert_eq!(recap.kind, RecapKind::Session, "its own recap");
-    assert_eq!(
-        recap.body, "coordinating sand before the restart",
-        "its own words"
-    );
-}
-
-#[test]
-fn a_recap_from_before_the_orchestrators_latest_turn_does_not_count_and_it_is_asked() {
-    let mut w = world();
-    let (orchestrator, _, _) = w.orchestrator();
-    let surface = w.seen_in("Workspace 1", &orchestrator);
-    w.orchestrator_recap(&orchestrator, "an old recap");
-    std::thread::sleep(Duration::from_millis(20));
-    w.prompted(&orchestrator);
-    let env = env!(w);
-    let report = park(&mut w.store, &env, quick(300)).unwrap();
-    let parked = report.orchestrator.clone().unwrap();
-    assert_eq!(
-        parked.recap,
-        RecapSource::Mechanical,
-        "it never answered: {report:?}"
-    );
-    assert!(
-        w.host
-            .calls()
-            .iter()
-            .any(|c| c.starts_with(&format!("send {surface} ")) && c.contains("recap")),
-        "the orchestrator is asked for a recap: {:?}",
-        w.host.calls()
-    );
-    assert_eq!(w.events_of("recap-adopted"), 0, "nothing adopted");
-    assert_eq!(w.events_of("orchestrator-asked"), 1, "the ask is logged");
-}
-
-impl World {
-    /// An orchestrator session the store recorded and saw end, whose conversation the host runs again outside headwork
-    /// in the surface returned, as wmux does after a reboot with a plain `claude --resume <id>`.
-    fn unmanaged_orchestrator(&mut self) -> (String, String) {
-        let (id, pid, _) = self.orchestrator();
-        assert!(
-            headwork_adapters::proc::kill_tree(pid).unwrap(),
-            "the sleeper is ended"
-        );
-        assert!(dead(pid), "the managed process is gone");
-        self.store
-            .set_session_state(&id, SessionState::Ended, Actor::Hook)
-            .unwrap();
+    /// A crashed task whose conversation the host runs again outside headwork in the surface returned, as wmux does after a
+    /// reboot with a plain `claude --resume <id>`.
+    fn unmanaged_session(&mut self) -> (String, String) {
+        let (task, id, pid) = self.working("sand");
+        self.crash(&task, pid);
         let surface = self.seen_in("Workspace 1", &id);
         (id, surface)
     }
@@ -1202,150 +829,6 @@ impl World {
             .filter(|event| event.kind == kind)
             .count()
     }
-}
-
-#[test]
-fn park_records_an_orchestrator_running_outside_headwork_and_resume_brings_it_back_under_headwork()
-{
-    let mut w = world();
-    let (_, sand_session, _) = w.working("sand");
-    let (orchestrator, surface) = w.unmanaged_orchestrator();
-    let env = env!(w);
-    let report = park(&mut w.store, &env, quick(200)).unwrap();
-    let parked = report.orchestrator.clone().unwrap();
-    assert_eq!(
-        parked.session, orchestrator,
-        "the park records it: {report:?}"
-    );
-    assert_eq!(
-        parked.recap,
-        RecapSource::Mechanical,
-        "it has no recap tool"
-    );
-    assert!(
-        parked
-            .problem
-            .as_deref()
-            .is_some_and(|p| p.contains("outside headwork")),
-        "{report:?}"
-    );
-    assert!(
-        !w.host
-            .calls()
-            .iter()
-            .any(|c| c.starts_with(&format!("send {surface} ")) && c.contains("recap")),
-        "it is not asked for a recap it cannot write: {:?}",
-        w.host.calls()
-    );
-    assert_eq!(w.events_of("orchestrator-unmanaged"), 1, "logged");
-    assert_eq!(
-        parked.end,
-        OrchestratorEnd::Ended,
-        "its pane is closed: {report:?}"
-    );
-    assert!(
-        w.host.calls().contains(&format!("send {surface} /exit"))
-            && w.host.calls().contains(&format!("close-surface {surface}")),
-        "asked to exit, then its pane closed: {:?}",
-        w.host.calls()
-    );
-    let surface = w.seen_in("Workspace 1", &orchestrator);
-
-    let claude_dir = claude_dir_with(&w, &[&sand_session, &orchestrator]);
-    let env = env!(w);
-    let opts = ResumeOptions {
-        logon: false,
-        wait_for_host: Duration::ZERO,
-        claude_dir,
-    };
-    assert!(
-        would_close(&w.store, &env, &surface).unwrap(),
-        "a resume started in its surface must detach"
-    );
-    let report = resume(
-        &mut w.store,
-        &env,
-        &headwork_adapters::git::FakeGit::new(),
-        &opts,
-    )
-    .unwrap();
-    assert!(
-        matches!(report.orchestrator, Some(TaskOutcome::Fresh { .. })),
-        "{report:?}"
-    );
-    let line = panes_of(&w)
-        .into_iter()
-        .find(|c| c.contains(" orchestrator "))
-        .unwrap();
-    let fresh = fresh_orchestrator(&line, &orchestrator);
-    assert_eq!(orchestrator_panes(&w), 1, "exactly one orchestrator opens");
-    assert!(
-        w.host.calls().contains(&format!("close-surface {surface}")),
-        "the copy the host restored after the restart is closed: {:?}",
-        w.host.calls()
-    );
-    assert!(
-        w.store.session(&fresh).unwrap().is_some(),
-        "the new session is recorded"
-    );
-    let summary = std::fs::read_to_string(&report.summary).unwrap();
-    assert!(summary.contains("ran outside headwork"), "{summary}");
-    assert!(
-        summary.contains("## Tasks")
-            && summary.contains("demo-sand")
-            && summary.contains("## Recent log"),
-        "a mechanical orchestrator recap built from the store: {summary}"
-    );
-}
-
-#[test]
-fn a_resume_without_a_park_brings_an_orchestrator_the_host_restored_back_under_headwork() {
-    let mut w = world();
-    let (orchestrator, surface) = w.unmanaged_orchestrator();
-    let other = w.seen_in("Workspace 2", "someone-else");
-    let claude_dir = claude_dir_with(&w, &[&orchestrator]);
-    let env = env!(w);
-    assert!(
-        would_close(&w.store, &env, &surface).unwrap(),
-        "its own surface"
-    );
-    assert!(
-        !would_close(&w.store, &env, &other).unwrap(),
-        "another surface"
-    );
-    let opts = ResumeOptions {
-        logon: true,
-        wait_for_host: Duration::ZERO,
-        claude_dir,
-    };
-    let report = resume(
-        &mut w.store,
-        &env,
-        &headwork_adapters::git::FakeGit::new(),
-        &opts,
-    )
-    .unwrap();
-    assert!(
-        matches!(report.orchestrator, Some(TaskOutcome::Fresh { .. })),
-        "{report:?}"
-    );
-    assert!(
-        w.host.calls().contains(&format!("close-surface {surface}")),
-        "{:?}",
-        w.host.calls()
-    );
-    assert_eq!(w.events_of("orchestrator-unmanaged"), 1, "logged");
-    let line = panes_of(&w)
-        .into_iter()
-        .find(|c| c.contains(" orchestrator "))
-        .unwrap();
-    let fresh = fresh_orchestrator(&line, &orchestrator);
-    let placed = w.store.session(&fresh).unwrap().unwrap().0;
-    assert_eq!(
-        placed.state,
-        SessionState::Starting,
-        "back under headwork: {placed:?}"
-    );
 }
 
 const LEADS: &str = "\n[leads]\nenabled = true\n";
@@ -1615,75 +1098,6 @@ fn a_worker_whose_transcript_is_gone_comes_back_in_the_mode_its_hooks_reported()
     );
 }
 
-#[test]
-fn an_orchestrator_comes_back_in_the_mode_its_transcript_last_records() {
-    let mut w = world();
-    let (orchestrator, _) = w.unmanaged_orchestrator();
-    let claude_dir = claude_dir_with(&w, &[&orchestrator]);
-    transcript(
-        &claude_dir,
-        &orchestrator,
-        concat!(
-            r#"{"type":"permission-mode","permissionMode":"default"}"#,
-            "
-",
-            r#"{"type":"permission-mode","permissionMode":"auto"}"#,
-            "
-"
-        ),
-    );
-    let env = env!(w);
-    let opts = ResumeOptions {
-        logon: true,
-        wait_for_host: Duration::ZERO,
-        claude_dir,
-    };
-    resume(
-        &mut w.store,
-        &env,
-        &headwork_adapters::git::FakeGit::new(),
-        &opts,
-    )
-    .unwrap();
-    let line = panes_of(&w)
-        .into_iter()
-        .find(|c| c.contains(" orchestrator "))
-        .unwrap();
-    fresh_orchestrator(&line, &orchestrator);
-    assert!(line.contains("--mode auto --summary"), "{line}");
-}
-
-#[test]
-fn an_orchestrator_whose_transcript_is_gone_comes_back_in_the_mode_its_hooks_reported() {
-    let mut w = world();
-    let (orchestrator, _) = w.unmanaged_orchestrator();
-    w.store
-        .set_session_mode(&orchestrator, PermissionMode::Auto, Actor::Hook)
-        .unwrap();
-    let env = env!(w);
-    let opts = ResumeOptions {
-        logon: true,
-        wait_for_host: Duration::ZERO,
-        claude_dir: claude_dir_with(&w, &[]),
-    };
-    let report = resume(
-        &mut w.store,
-        &env,
-        &headwork_adapters::git::FakeGit::new(),
-        &opts,
-    )
-    .unwrap();
-    assert!(
-        matches!(report.orchestrator, Some(TaskOutcome::Fresh { .. })),
-        "{report:?}"
-    );
-    let line = panes_of(&w)
-        .into_iter()
-        .find(|c| c.contains(" orchestrator "))
-        .unwrap();
-    assert!(line.contains("--mode auto --summary"), "{line}");
-}
-
 fn record_reused(store: &mut Store, session: &str, launcher: u32, claude: u32) {
     let earlier = |pid: u32| {
         headwork_adapters::proc::identify(pid).map(|now| headwork_core::process::ProcessIdentity {
@@ -1933,74 +1347,6 @@ fn the_mechanical_recap_lists_prs_parts_and_jobs_and_leaves_tool_events_out_of_t
 }
 
 #[test]
-fn the_orchestrators_mechanical_recap_says_none_for_an_empty_board_and_lists_each_section() {
-    let mut w = world();
-    let empty = orchestrator_mechanical(&w.store, "r").unwrap();
-    assert!(empty.contains("## Tasks\n\nnone\n"), "{empty}");
-    assert!(
-        !empty.contains("## Queue") && !empty.contains("## Asks without a task"),
-        "{empty}"
-    );
-    assert!(
-        !empty.contains("## Rules") && !empty.contains("## Registered jobs"),
-        "{empty}"
-    );
-
-    let (sand, session, _) = w.working("sand");
-    let queued = plain_task(&mut w, "later");
-    assert_eq!(queued.state, TaskState::Queued);
-    w.store
-        .open_ask(
-            &NewAsk {
-                task_id: None,
-                session_id: None,
-                kind: AskKind::Question,
-                question: "Which video next?".to_owned(),
-                options: vec!["A".to_owned(), "B".to_owned()],
-                header: None,
-            },
-            Actor::Orchestrator,
-        )
-        .unwrap();
-    w.store
-        .add_rule("worker", "never touch the render queue", Actor::User)
-        .unwrap();
-    let pid = w.sleeper();
-    let env = env!(w);
-    register(
-        &mut w.store,
-        &env,
-        &sand,
-        &session,
-        &job("train", ParkPolicy::Rerun, pid, None),
-    )
-    .unwrap();
-    let text = orchestrator_mechanical(&w.store, "r").unwrap();
-    assert!(
-        text.starts_with("# Recap of the orchestrator (r)"),
-        "{text}"
-    );
-    assert!(text.contains("- demo-sand (task, "), "{text}");
-    assert!(
-        text.contains("## Queue, in start order\n\n- demo-later\n"),
-        "{text}"
-    );
-    assert!(
-        text.contains("## Asks without a task\n\n- Which video next? (options: A | B)"),
-        "{text}"
-    );
-    assert!(
-        text.contains("(still active)\n\n- [worker] never touch the render queue"),
-        "{text}"
-    );
-    assert!(
-        text.contains("## Registered jobs not over\n\n- `train` (rerun, "),
-        "{text}"
-    );
-    assert!(text.contains("## Recent log, oldest first"), "{text}");
-}
-
-#[test]
 fn fresh_prompts_tell_the_session_to_ask_its_open_question_again() {
     let mut w = world();
     let task = plain_task(&mut w, "sand");
@@ -2018,74 +1364,6 @@ fn fresh_prompts_tell_the_session_to_ask_its_open_question_again() {
         assert!(prompt.contains(&format!("after a {cause}")), "{prompt}");
         assert!(prompt.contains("handoffs"), "{prompt}");
     }
-    let start = |resume: bool| OrchestratorStart {
-        name: "orchestrator".to_owned(),
-        agent: None,
-        prompt: "NEW PROMPT".to_owned(),
-        model: None,
-        effort: None,
-        mode: PermissionMode::Auto,
-        origin: OrchestratorOrigin::Back {
-            session: "s".to_owned(),
-            resume,
-            summary: Some("S:/summary.md".to_owned()),
-        },
-    };
-    let fresh = orchestrator_prompt(&start(false));
-    assert!(
-        fresh.contains("started again after a restart as a new session so your context is fresh"),
-        "{fresh}"
-    );
-    assert!(
-        fresh.contains("Read HANDOFF.md beside CLAUDE.md."),
-        "{fresh}"
-    );
-    assert!(fresh.contains("S:/summary.md"), "{fresh}");
-    assert!(
-        fresh.contains("ask it again with AskUserQuestion"),
-        "{fresh}"
-    );
-    let resumed = orchestrator_prompt(&start(true));
-    assert!(resumed.starts_with("Resumed after a restart."), "{resumed}");
-    assert!(
-        resumed.contains("ask it again with AskUserQuestion"),
-        "{resumed}"
-    );
-}
-
-#[test]
-fn an_orchestrator_resume_ends_the_old_session_and_the_new_one_starts_in_its_mode() {
-    let mut w = world();
-    let (old, _) = w.unmanaged_orchestrator();
-    w.store
-        .set_session_mode(&old, PermissionMode::Plan, Actor::Hook)
-        .unwrap();
-    let env = env!(w);
-    let opts = ResumeOptions {
-        logon: true,
-        wait_for_host: Duration::ZERO,
-        claude_dir: claude_dir_with(&w, &[&old]),
-    };
-    resume(
-        &mut w.store,
-        &env,
-        &headwork_adapters::git::FakeGit::new(),
-        &opts,
-    )
-    .unwrap();
-    assert_eq!(
-        w.store.session(&old).unwrap().unwrap().0.state,
-        SessionState::Ended
-    );
-    let line = panes_of(&w)
-        .into_iter()
-        .find(|c| c.contains(" orchestrator "))
-        .unwrap();
-    let new = fresh_orchestrator(&line, &old);
-    let (row, task) = w.store.session(&new).unwrap().unwrap();
-    assert_eq!(task, None);
-    assert_eq!(row.rc_name, "orchestrator");
-    assert!(line.contains("--mode plan --summary"), "{line}");
 }
 
 #[test]
@@ -2279,122 +1557,6 @@ fn a_gated_job_whose_pid_already_waits_takes_no_slot() {
     assert!(!slots.join("cpu").join("slot-1").exists(), "no slot taken");
 }
 
-fn detached_argv(w: &World) -> Vec<String> {
-    let events = w
-        .store
-        .events(EventFilter {
-            task: None,
-            limit: 500,
-        })
-        .unwrap();
-    let event = events.iter().find(|e| e.kind == "detached").unwrap();
-    event.data["argv"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|arg| arg.as_str().unwrap().to_owned())
-        .collect()
-}
-
-#[test]
-fn a_park_running_under_the_orchestrator_hands_its_close_to_a_detached_closer() {
-    let mut w = world();
-    let own = std::process::id();
-    let (orchestrator, _) = w.orchestrator_as(own);
-    let surface = w.seen_in("Workspace 1", &orchestrator);
-    let exe = std::env::current_exe().unwrap();
-    let env = Env {
-        home: &w.home,
-        config: &w.config,
-        host: &w.host,
-        exe: &exe,
-        actor: Actor::User,
-    };
-    let report = park(&mut w.store, &env, quick(200)).unwrap();
-    let parked = report.orchestrator.clone().unwrap();
-    assert!(
-        matches!(parked.end, OrchestratorEnd::Detached { .. }),
-        "a park under the orchestrator's pid cannot end it itself: {report:?}"
-    );
-    let home = w.home.root().display().to_string();
-    assert_eq!(
-        detached_argv(&w),
-        [
-            "park",
-            "--close-orchestrator",
-            orchestrator.as_str(),
-            "--after",
-            own.to_string().as_str(),
-            "--home",
-            home.as_str(),
-        ],
-        "the closer waits for this park, in this home"
-    );
-    assert!(
-        !w.host.calls().contains(&format!("send {surface} /exit")),
-        "the park itself types nothing: {:?}",
-        w.host.calls()
-    );
-    assert_ne!(
-        w.store.session(&orchestrator).unwrap().unwrap().0.state,
-        SessionState::Ended,
-        "the closer ends it later"
-    );
-}
-
-#[test]
-fn a_closer_that_does_not_start_is_reported_and_the_orchestrator_is_left() {
-    let mut w = world();
-    let (orchestrator, _) = w.orchestrator_as(std::process::id());
-    let env = env!(w);
-    let report = park(&mut w.store, &env, quick(200)).unwrap();
-    let parked = report.orchestrator.clone().unwrap();
-    assert!(
-        matches!(&parked.end, OrchestratorEnd::Failed { problem } if problem.contains("did not start")),
-        "{report:?}"
-    );
-    assert_eq!(w.events_of("orchestrator-closed"), 1, "logged");
-    assert!(
-        report.safe_to_restart,
-        "the restart ends it anyway: {report:?}"
-    );
-    assert_ne!(
-        w.store.session(&orchestrator).unwrap().unwrap().0.state,
-        SessionState::Ended,
-        "left running"
-    );
-}
-
-#[test]
-fn the_closer_waits_for_the_park_to_exit_before_it_closes_the_orchestrator() {
-    let mut w = world();
-    let (orchestrator, root_pid, _) = w.orchestrator();
-    let surface = w.seen_in("Workspace 1", &orchestrator);
-    let park_pid = w.sleeper();
-    let started = Instant::now();
-    let killer = std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_millis(1_500));
-        headwork_adapters::proc::kill_tree(park_pid).unwrap()
-    });
-    let env = env!(w);
-    let end =
-        headwork::ops::park::close_orchestrator_after(&mut w.store, &env, &orchestrator, park_pid)
-            .unwrap();
-    assert!(killer.join().unwrap(), "the park stand-in ran until killed");
-    assert!(
-        started.elapsed() >= Duration::from_millis(1_400),
-        "nothing is closed while the park runs: {:?}",
-        started.elapsed()
-    );
-    assert_eq!(end, OrchestratorEnd::Ended, "the fake pane ignores /exit");
-    assert!(dead(root_pid), "then the orchestrator is ended");
-    assert!(
-        w.host.calls().contains(&format!("close-surface {surface}")),
-        "and its pane closed: {:?}",
-        w.host.calls()
-    );
-}
-
 impl World {
     fn session_events_of(&self, session: &str, kind: &str) -> usize {
         self.store
@@ -2514,8 +1676,8 @@ fn typed_into(w: &World, surface: &str) -> Vec<String> {
         .collect()
 }
 
-fn resume_restored(w: &mut World, orchestrator: &str) {
-    let claude_dir = claude_dir_with(w, &[orchestrator]);
+fn resume_restored(w: &mut World, session: &str) {
+    let claude_dir = claude_dir_with(w, &[session]);
     let env = env!(w);
     let opts = ResumeOptions {
         logon: true,
@@ -2534,10 +1696,10 @@ fn resume_restored(w: &mut World, orchestrator: &str) {
 #[test]
 fn a_restored_pane_whose_session_leaves_on_exit_is_closed_after_one_step() {
     let mut w = world();
-    let (orchestrator, surface) = w.unmanaged_orchestrator();
+    let (session, surface) = w.unmanaged_session();
     w.host
         .leave_on_exit(&headwork_adapters::host::SurfaceId(surface.clone()));
-    resume_restored(&mut w, &orchestrator);
+    resume_restored(&mut w, &session);
     assert_eq!(
         typed_into(&w, &surface),
         ["Escape", "Ctrl('u')", "/exit", "Enter"],
@@ -2556,9 +1718,9 @@ fn a_restored_pane_whose_session_leaves_on_exit_is_closed_after_one_step() {
 #[test]
 fn a_restored_pane_whose_host_stops_answering_gets_the_whole_ladder_then_closes() {
     let mut w = world();
-    let (orchestrator, surface) = w.unmanaged_orchestrator();
+    let (session, surface) = w.unmanaged_session();
     w.host.fail_states_once_typed();
-    resume_restored(&mut w, &orchestrator);
+    resume_restored(&mut w, &session);
     assert_eq!(
         typed_into(&w, &surface),
         [
@@ -2755,12 +1917,7 @@ fn epic_child_with_tokens(w: &mut World, epic: i64, slug: &str, input: u64) -> (
             child.id,
             &BacklogMove {
                 link: Some(task.id),
-                ..BacklogMove::new(
-                    Target::InProgress,
-                    BacklogActor::Orchestrator,
-                    Actor::Orchestrator,
-                    true,
-                )
+                ..BacklogMove::new(Target::InProgress, BacklogActor::User, Actor::User, true)
             },
         )
         .unwrap();
@@ -3165,32 +2322,6 @@ fn an_item_whose_task_comes_back_is_listed_as_back_in_progress() {
     );
     let summary = std::fs::read_to_string(&report.summary).unwrap();
     assert!(summary.contains("Back in progress"), "{summary}");
-}
-
-#[test]
-fn the_park_notice_and_the_mechanical_recap_name_the_items_in_progress_and_their_tasks() {
-    let mut w = world();
-    let item = backlog_item(&mut w, "Buff the\nbrass", None);
-    let (task, _, _) = w.working("buff");
-    link_item(&mut w, item, &task);
-    let prompt = headwork::ops::park::orchestrator_park_prompt(&w.store);
-    assert!(
-        prompt.starts_with(headwork::ops::park::ORCHESTRATOR_PARK_PROMPT),
-        "{prompt}"
-    );
-    assert!(
-        prompt.contains(&format!("#{item} Buff the brass (task demo-buff")),
-        "{prompt}"
-    );
-    assert!(!prompt.contains('\n'), "{prompt}");
-    let recap = orchestrator_mechanical(&w.store, "test").unwrap();
-    assert!(recap.contains("## Backlog in progress"), "{recap}");
-    assert!(recap.contains("task demo-buff"), "{recap}");
-    let other = world();
-    assert_eq!(
-        headwork::ops::park::orchestrator_park_prompt(&other.store),
-        headwork::ops::park::ORCHESTRATOR_PARK_PROMPT
-    );
 }
 
 #[test]
@@ -3847,25 +2978,6 @@ fn a_logon_resume_acts_on_an_interrupted_task_with_no_park_and_a_normal_machine(
 }
 
 #[test]
-fn a_logon_resume_acts_on_a_crashed_orchestrator_with_no_park_and_a_normal_machine() {
-    let mut w = world();
-    let (orchestrator, root_pid, _) = w.orchestrator();
-    assert!(headwork_adapters::proc::kill_tree(root_pid).unwrap());
-    assert!(w.store.current_park().unwrap().is_none());
-    let env = env!(w);
-    let opts = logon_options(&w, &[&orchestrator]);
-    let report = resume(
-        &mut w.store,
-        &env,
-        &headwork_adapters::git::FakeGit::new(),
-        &opts,
-    )
-    .unwrap();
-    assert!(!report.is_nothing_parked(), "{report:?}");
-    assert!(report.orchestrator.is_some(), "{report:?}");
-}
-
-#[test]
 fn a_logon_resume_acts_when_the_machine_is_parked_even_with_no_park_row_and_no_tasks() {
     let mut w = world();
     w.store
@@ -4066,16 +3178,8 @@ fn the_detached_restart_has_no_surface_variables_and_runs_here() {
 
 #[test]
 fn a_restart_detaches_from_a_pane_but_runs_inline_elsewhere() {
-    let w = world();
-    let env = env!(w);
-    assert!(
-        headwork::ops::restart::would_end_itself(&w.store, &env, true).unwrap(),
-        "in a pane"
-    );
-    assert!(
-        !headwork::ops::restart::would_end_itself(&w.store, &env, false).unwrap(),
-        "no pane and no orchestrator above it"
-    );
+    assert!(headwork::ops::restart::would_end_itself(true), "in a pane");
+    assert!(!headwork::ops::restart::would_end_itself(false), "no pane");
 }
 
 #[test]
@@ -4112,12 +3216,8 @@ fn notices(w: &World, prefix: &str) -> Vec<String> {
 }
 
 #[test]
-fn a_park_and_resume_with_no_orchestrator_notify_and_leave_the_summary_for_the_machine_panel() {
+fn a_park_and_resume_notify_and_leave_the_summary_for_the_machine_panel() {
     let mut w = world();
-    assert!(
-        w.store.live_orchestrator_session().unwrap().is_none(),
-        "no orchestrator session is in the store"
-    );
     let (sand, session, _pid) = w.working("sand");
     w.store
         .add_recap(
@@ -4132,7 +3232,6 @@ fn a_park_and_resume_with_no_orchestrator_notify_and_leave_the_summary_for_the_m
         .unwrap();
     let env = env!(w);
     let parked = park(&mut w.store, &env, quick(5_000)).unwrap();
-    assert!(parked.orchestrator.is_none(), "{parked:?}");
     assert!(parked.safe_to_restart, "{parked:?}");
     assert_eq!(w.store.machine_mode().unwrap(), MachineMode::Parked);
     let parked_notices = notices(&w, "headwork park");
@@ -4148,7 +3247,6 @@ fn a_park_and_resume_with_no_orchestrator_notify_and_leave_the_summary_for_the_m
     );
 
     let resumed = resume_report(&mut w, &[&session]);
-    assert!(resumed.orchestrator.is_none(), "{resumed:?}");
     assert_eq!(resumed.park, Some(parked.park));
     assert!(
         resumed
@@ -4258,81 +3356,4 @@ fn a_parked_notice_the_host_refuses_is_logged_and_the_park_still_finishes() {
         .filter(|event| event.kind == "park-notify-failed")
         .count();
     assert_eq!(failed, 1, "the refused notice is an event");
-}
-
-#[test]
-fn with_the_orchestrator_off_park_and_resume_leave_a_running_orchestrator_alone() {
-    let mut w = world_with("\n[orchestrator]\nenabled = false\n");
-    let (sand, sand_session, _) = w.working("sand");
-    let (orchestrator, root_pid, _) = w.orchestrator();
-    let surface = w.seen_in("Workspace 1", &orchestrator);
-    let env = env!(w);
-    let report = park(&mut w.store, &env, quick(400)).unwrap();
-    assert!(
-        report.orchestrator.is_none(),
-        "no orchestrator parked: {report:?}"
-    );
-    assert!(
-        !w.host
-            .calls()
-            .iter()
-            .any(|c| c.starts_with(&format!("send {surface} "))),
-        "the orchestrator is not asked for a recap: {:?}",
-        w.host.calls()
-    );
-    assert_eq!(w.events_of("orchestrator-asked"), 0, "no ask logged");
-    assert!(
-        is_alive(root_pid).unwrap(),
-        "its processes are left running"
-    );
-    assert_eq!(w.state(&sand), TaskState::Parked, "the worker is parked");
-    let claude_dir = claude_dir_with(&w, &[&sand_session]);
-    let env = env!(w);
-    let opts = ResumeOptions {
-        logon: true,
-        wait_for_host: Duration::ZERO,
-        claude_dir,
-    };
-    let report = resume(
-        &mut w.store,
-        &env,
-        &headwork_adapters::git::FakeGit::new(),
-        &opts,
-    )
-    .unwrap();
-    assert!(
-        report.orchestrator.is_none(),
-        "none brought back: {report:?}"
-    );
-    assert_eq!(orchestrator_panes(&w), 0, "no orchestrator pane opens");
-}
-
-#[test]
-fn with_the_orchestrator_off_launching_it_refuses_with_a_pointer_to_the_dashboard() {
-    let w = world_with("\n[orchestrator]\nenabled = false\n");
-    std::fs::create_dir_all(w.home.root()).unwrap();
-    std::fs::write(
-        w.home.root().join("config.toml"),
-        format!(
-            "[machine]\nhost = \"wmux\"\n\n[orchestrator]\nenabled = {}\n",
-            w.config.orchestrator.enabled
-        ),
-    )
-    .unwrap();
-    let start = OrchestratorStart {
-        name: "orchestrator".to_owned(),
-        agent: None,
-        prompt: "NEW PROMPT".to_owned(),
-        model: None,
-        effort: None,
-        mode: PermissionMode::Auto,
-        origin: OrchestratorOrigin::New,
-    };
-    let error = headwork::ops::launch::launch_orchestrator(&w.home, &start)
-        .unwrap_err()
-        .to_string();
-    assert_eq!(error, headwork::ops::launch::ORCHESTRATOR_OFF);
-    assert!(error.contains("headwork dash"), "{error}");
-    let sessions = w.store.live_orchestrator_session().unwrap();
-    assert!(sessions.is_none(), "no session recorded");
 }

@@ -139,7 +139,7 @@ pub struct CloseFacts {
     pub open_ask: bool,
     /// A job of the task still runs.
     pub running_job: bool,
-    /// The worker sent its report to the orchestrator.
+    /// The worker sent its report.
     pub report_sent: bool,
     /// Parts of the task, a lead, that are not closed yet.
     pub live_parts: u32,
@@ -173,7 +173,7 @@ pub struct FinishFacts {
     pub open_ask: bool,
     /// A job of the task still runs.
     pub running_job: bool,
-    /// The worker sent its report to the orchestrator.
+    /// The worker sent its report.
     pub report_sent: bool,
     /// Parts of the task, a lead, that are not closed yet.
     pub live_parts: u32,
@@ -256,11 +256,11 @@ pub enum Trigger {
     Close(CloseFacts),
     /// The worker finishes a task that has no merged pull request to close through: `working` → `closing`.
     Finish(FinishFacts),
-    /// The orchestrator or the user drops the task: any state that is not closing or over → `dropped`.
+    /// The user drops the task: any state that is not closing or over → `dropped`.
     Drop,
     /// `dropped` → `closing`, at once.
     BeginClosing,
-    /// The orchestrator or the user closes a task without dropping it, such as a keep task or one stuck after `done`: any
+    /// The user closes a task without dropping it, such as a keep task or one stuck after `done`: any
     /// state that is not closing or over → `closing`.
     ForceClose,
     /// Pane, processes and worktree are verified gone: `closing` → `closed`.
@@ -348,7 +348,7 @@ pub enum Refusal {
     #[error(
         "analysis-unfinished: this task analyzes a backlog item that is still under analysis: call `analysis_finish` \
          (with the questions you could not settle, or verdict `reject`) before `done`; if the analyzer cannot go on, the \
-         orchestrator or the user drops or force-closes it and the item blocks for review or re-analysis"
+         user drops or force-closes it and the item blocks for review or re-analysis"
     )]
     AnalysisUnfinished,
     /// Another task of the same main-only kind runs in the project.
@@ -384,7 +384,7 @@ pub enum Refusal {
     #[error("the project merges by hand; only the git host can mark the task merged")]
     HumanMergeOnly,
     /// Keep tasks do not close on their own.
-    #[error("a keep task closes only when the orchestrator closes it")]
+    #[error("a keep task closes only when the user closes it")]
     KeepTask,
     /// An ask waits on the user.
     #[error("an ask of the task still waits on the user")]
@@ -392,8 +392,8 @@ pub enum Refusal {
     /// A job still runs.
     #[error("a job of the task still runs")]
     RunningJob,
-    /// The report to the orchestrator is missing.
-    #[error("the task has not sent its report to the orchestrator")]
+    /// The report is missing.
+    #[error("the task has not sent its report")]
     ReportMissing,
     /// The task's pull request is still open.
     #[error("the task's pull request is still open: merge it, or have it closed, before finishing")]

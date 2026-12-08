@@ -1,7 +1,7 @@
 //! `restart`: park everything, stop headwork's own tick and dashboard processes, name what still holds a task folder,
 //! start the tick again and resume what was parked.
 //!
-//! The park is [`super::park`]'s and the resume [`super::resume`]'s, so the orchestrator is closed last and comes back
+//! The park is [`super::park`]'s and the resume [`super::resume`]'s, so every session comes back
 //! from its recap. A park that is not safe stops the restart before anything is ended; the machine stays parked and
 //! `headwork resume` undoes it. After the first process is ended every step runs whatever the one before came to, so
 //! the tick is started and the resume attempted even when a kill failed; what failed is in
@@ -344,14 +344,10 @@ pub fn detached_command(env: &Env<'_>, options: &RestartOptions) -> std::process
     process
 }
 
-/// Whether a restart run here would end its own process: `in_surface` (it runs in a terminal pane) or it runs under
-/// the orchestrator's `claude`, which the park closes.
-///
-/// # Errors
-///
-/// Fails when the store fails.
-pub fn would_end_itself(store: &Store, env: &Env<'_>, in_surface: bool) -> Result<bool> {
-    Ok(in_surface || super::park::inside_orchestrator(store, env)?)
+/// Whether a restart run here would end its own process: `in_surface` (it runs in a terminal pane).
+#[must_use]
+pub const fn would_end_itself(in_surface: bool) -> bool {
+    in_surface
 }
 
 /// Whether a surface variable of the terminal host is set: this process runs in a pane.

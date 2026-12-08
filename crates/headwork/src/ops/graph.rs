@@ -26,34 +26,13 @@ pub struct GraphQuery {
     pub which: Which,
 }
 
-/// Whether the graph draws the orchestrator: `[orchestrator] enabled`, a config policy apart from the query a URL names.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Orchestrator {
-    /// Drawn with its sessions, messages and reports.
-    Drawn,
-    /// Left out with every edge to or from it.
-    Off,
-}
-
-impl Orchestrator {
-    /// The view `config` asks for.
-    #[must_use]
-    pub const fn of(config: &headwork_core::Config) -> Self {
-        if config.orchestrator.enabled {
-            Self::Drawn
-        } else {
-            Self::Off
-        }
-    }
-}
-
 /// The graph the query asks for.
 ///
 /// # Errors
 ///
 /// Fails on a time that does not parse or lies in the future, a task name no task had by the instant, or a read
 /// error.
-pub fn graph(store: &Store, query: &GraphQuery, orchestrator: Orchestrator) -> Result<Graph> {
+pub fn graph(store: &Store, query: &GraphQuery) -> Result<Graph> {
     let at = query
         .at
         .as_deref()
@@ -77,9 +56,5 @@ pub fn graph(store: &Store, query: &GraphQuery, orchestrator: Orchestrator) -> R
             },
         },
     };
-    let drawn = build(&facts, at.as_deref(), scope);
-    Ok(match orchestrator {
-        Orchestrator::Drawn => drawn,
-        Orchestrator::Off => drawn.without_orchestrator(),
-    })
+    Ok(build(&facts, at.as_deref(), scope))
 }

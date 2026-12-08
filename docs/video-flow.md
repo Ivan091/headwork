@@ -18,10 +18,9 @@ The tick stage `push_outbox` reads the file and takes every parseable line after
   streaks are history, and a burst of them would be a flood.
 - A missing file is quiet; an unreadable one is a `tick-error` finding.
 
-Each new line goes out as the host notification and as a notice the orchestrator's next prompt carries (the `push =
-"claude"` path: the orchestrator's `PushNotification` reaches the phone). The cursor is the event `push-outbox-sent`,
-whose `id` field is the last line sent, so no migration is needed. It moves only after the host notification and the notice
-both went out: a failure (a host error, the update lock busy) retries that line at the next tick, so delivery is at least
+Each new line goes out as the host notification (the notice the orchestrator's next prompt carried, and its `PushNotification` path, were removed on 2026-12-08). The cursor is the event `push-outbox-sent`,
+whose `id` field is the last line sent, so no migration is needed. It moves only after the host notification
+went out: a failure (a host error, the update lock busy) retries that line at the next tick, so delivery is at least
 once. With the host down the cursor stays and the backlog goes out when it is back.
 
 ## 2. The done check
@@ -38,8 +37,7 @@ appended, for at most 60 seconds, and reads the exit code (`core::video_flow::do
 | no `scenes` for a task of a listed kind | refused, `done-check-scenes` |
 
 Every refusal and every "could not tell" logs `done-check-refused` or `done-check-unsure`. `done_check` needs at least one
-kind and a command (a config error otherwise). The check lives in the `done` tool: `headwork close` by the user or the
-orchestrator and the tick's merged-grace close are deliberate decisions and do not run it. The waiting lines are read from
+kind and a command (a config error otherwise). The check lives in the `done` tool: `headwork close` by the user and the tick's merged-grace close are deliberate decisions and do not run it. The waiting lines are read from
 `pipeline-ack --json`; another command only has its exit code.
 
 The me-sim video tasks:

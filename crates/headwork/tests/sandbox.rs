@@ -484,7 +484,7 @@ fn mcp_serve_runs_the_store_tools_over_a_sandbox_home() {
     let answers = serve(
         &checkout,
         &home,
-        Some("demo-orchestrator"),
+        Some("demo-login"),
         None,
         &[
             rpc(1, "initialize", serde_json::json!({})),
@@ -492,20 +492,15 @@ fn mcp_serve_runs_the_store_tools_over_a_sandbox_home() {
             call(3, "board", serde_json::json!({})),
             call(
                 4,
-                "backlog_add",
-                serde_json::json!({ "project": "demo-app", "text": "Try the sandbox server" }),
-            ),
-            call(
-                5,
-                "spawn",
-                serde_json::json!({ "project": "demo-app", "slug": "x", "brief": "b" }),
+                "job_start",
+                serde_json::json!({ "label": "x", "argv": ["node", "-e", "0"] }),
             ),
         ],
     );
-    assert_eq!(answers.len(), 5, "{answers:?}");
+    assert_eq!(answers.len(), 4, "{answers:?}");
     assert_eq!(answers[0]["result"]["serverInfo"]["name"], "headwork");
     let names = tool_names(&answers[1]);
-    for tool in ["board", "backlog_add", "spawn"] {
+    for tool in ["board", "report", "job_start"] {
         assert!(names.iter().any(|name| name == tool), "{tool} is listed");
     }
     assert_eq!(answers[2]["result"]["isError"], false, "{}", answers[2]);
@@ -514,18 +509,14 @@ fn mcp_serve_runs_the_store_tools_over_a_sandbox_home() {
         "the board shows the demo data: {}",
         answer_text(&answers[2])
     );
-    assert_eq!(answers[3]["result"]["isError"], false, "{}", answers[3]);
-    assert_eq!(answers[4]["result"]["isError"], true, "spawn stays refused");
-    assert!(
-        answer_text(&answers[4]).contains("sandbox home"),
-        "{}",
-        answer_text(&answers[4])
+    assert_eq!(
+        answers[3]["result"]["isError"], true,
+        "job_start stays refused"
     );
-    let listed = checkout.run(Some(&home), &["backlog", "list"]);
     assert!(
-        stdout(&listed).contains("Try the sandbox server"),
-        "the tool wrote the sandbox store: {}",
-        stdout(&listed)
+        answer_text(&answers[3]).contains("sandbox home"),
+        "{}",
+        answer_text(&answers[3])
     );
 }
 
@@ -582,17 +573,7 @@ fn a_seeded_session_gives_its_role_to_mcp_serve_over_a_sandbox_home_only() {
     let checkout = Checkout::new();
     let home = checkout.init(&["demo"]);
     let list = [rpc(1, "tools/list", serde_json::json!({}))];
-    let orchestrator =
-        tool_names(&serve(&checkout, &home, Some("demo-orchestrator"), None, &list)[0]);
     let worker = tool_names(&serve(&checkout, &home, Some("demo-login"), None, &list)[0]);
-    assert!(
-        orchestrator.contains(&"backlog_add".to_owned()),
-        "{orchestrator:?}"
-    );
-    assert!(
-        !orchestrator.contains(&"done".to_owned()),
-        "{orchestrator:?}"
-    );
     assert!(worker.contains(&"done".to_owned()), "{worker:?}");
     assert!(!worker.contains(&"backlog_add".to_owned()), "{worker:?}");
     let forged = tool_names(
@@ -652,29 +633,7 @@ fn every_refused_mcp_tool_answers_with_the_sandbox_refusal_and_the_done_check_do
             .map(|(at, name)| call(u64::try_from(at).unwrap() + 1, name, serde_json::json!({})))
             .collect()
     };
-    let cases: [(&str, &[&str]); 3] = [
-        (
-            "demo-orchestrator",
-            &[
-                "spawn",
-                "drop",
-                "close",
-                "answer",
-                "queue",
-                "clean",
-                "reap",
-                "update",
-                "migrate_list",
-                "migrate_mark",
-                "park",
-                "resume",
-                "backlog_start",
-                "backlog_analyze",
-                "backlog_unblock",
-                "backlog_retry",
-                "backlog_integrate",
-            ],
-        ),
+    let cases: [(&str, &[&str]); 2] = [
         (
             "demo-login",
             &[

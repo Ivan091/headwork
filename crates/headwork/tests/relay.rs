@@ -12,8 +12,11 @@ use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::time::{Duration, UNIX_EPOCH};
 
 use headwork::ops::install::{clean, install};
-use headwork_core::{Actor, Role};
-use headwork_store::{NewSession, Store};
+use headwork_core::{
+    Actor, CloseMode, Config, MergeMode, PermissionMode, ProjectName, Role, Slug, TaskRequest,
+    TaskShape,
+};
+use headwork_store::{NewSession, NewTask, Store};
 use serde_json::{Value, json};
 
 /// Records a session of `role` in the store at `home`, as the launcher does before `claude` starts: the MCP server takes
@@ -26,6 +29,47 @@ fn record_session(home: &Path, id: &str, role: Role) {
                 id: id.to_owned(),
                 task_id: None,
                 role,
+                rc_name: id.to_owned(),
+                host: "fake".to_owned(),
+                host_workspace: None,
+                host_surface: None,
+            },
+            Actor::User,
+        )
+        .unwrap();
+}
+
+fn record_task_session(home: &Path, id: &str) {
+    let mut store = Store::open(&home.join("state.db")).unwrap();
+    let config = Config::parse_tuned(&fixture("config.toml"), "config.toml").unwrap();
+    store.sync_projects(&config).unwrap();
+    let new = NewTask {
+        request: TaskRequest {
+            project: ProjectName::new("me-sim").unwrap(),
+            slug: Slug::new("sand").unwrap(),
+            kind: "scene".to_owned(),
+            model: None,
+            effort: None,
+            in_main: false,
+            keep: false,
+            close: CloseMode::Confirm,
+            review: None,
+            decision: None,
+            merge: MergeMode::Ask,
+        },
+        brief_path: "briefs/sand.md".to_owned(),
+        depends_on: None,
+        permission_mode: PermissionMode::Auto,
+        shape: TaskShape::Plain,
+        holds: headwork_core::backlog::TaskHolds::default(),
+    };
+    let task = store.create_task(&config, &new, Actor::User).unwrap();
+    store
+        .record_session(
+            &NewSession {
+                id: id.to_owned(),
+                task_id: Some(task.id),
+                role: Role::Worker,
                 rc_name: id.to_owned(),
                 host: "fake".to_owned(),
                 host_workspace: None,
@@ -106,11 +150,7 @@ fn the_relay_switches_to_a_new_build_between_calls() {
     let bin = root.path().join("bin");
     let first = build_dated(&root.path().join("build-1"), 1_000_000);
     let installed = install(&first, &bin, |_| Ok(())).unwrap().target;
-    record_session(
-        &home,
-        "0b6c1d2e-0000-4000-8000-00000000000a",
-        Role::Orchestrator,
-    );
+    record_session(&home, "0b6c1d2e-0000-4000-8000-00000000000a", Role::Worker);
 
     let mut child = Command::new(&installed)
         .arg("mcp")
@@ -143,8 +183,8 @@ fn the_relay_switches_to_a_new_build_between_calls() {
     session.send(&json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" }));
     let before = tool_names(&session.read());
     assert!(
-        before.contains(&"spawn".to_owned()),
-        "the orchestrator's tools: {before:?}"
+        before.contains(&"report".to_owned()),
+        "the worker tools: {before:?}"
     );
 
     let second = build_dated(&root.path().join("build-2"), 2_000_000);
@@ -203,11 +243,7 @@ fn the_server_reads_the_config_again_before_each_call() {
     std::fs::create_dir(&home).unwrap();
     let config = fixture("config.toml");
     std::fs::write(home.join("config.toml"), &config).unwrap();
-    record_session(
-        &home,
-        "0b6c1d2e-0000-4000-8000-00000000000b",
-        Role::Orchestrator,
-    );
+    record_task_session(&home, "0b6c1d2e-0000-4000-8000-00000000000b");
     let mut child = Command::new(env!("CARGO_BIN_EXE_headwork"))
         .args(["mcp", "--serve"])
         .env("HEADWORK_HOME", &home)

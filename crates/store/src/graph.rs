@@ -5,8 +5,8 @@ use std::str::FromStr;
 
 use headwork_core::graph::{
     AgentFact, AskFact, Change, DepFact, Facts, FindingFact, HelperFact, ItemFact, JobFact,
-    MessageFact, PrFact, ReceivedFact, ReportFact, ReviewFact, ReviewFindingFact, ReviewNodeFact,
-    SessionFact, Spend, TaskFact,
+    MessageFact, PrFact, ReceivedFact, ReviewFact, ReviewFindingFact, ReviewNodeFact, SessionFact,
+    Spend, TaskFact,
 };
 use headwork_core::review::Level;
 use headwork_core::usage::Tokens;
@@ -17,7 +17,6 @@ use serde::Serialize;
 use crate::hooks::{EVENT_ASK_SUPERSEDED, EVENT_PROMPT, EVENT_TOOL};
 use crate::park::{EVENT_JOB_FORGOTTEN, EVENT_JOB_STARTED, EVENT_JOB_STATE};
 use crate::queries::{EVENT_TASK_CREATED, EVENT_TRANSITION};
-use crate::reports::EVENT_REPORT;
 use crate::tick::EVENT_PR_STATE;
 use crate::usage::EVENT_HELPER_SESSION;
 use crate::{Store, StoreError};
@@ -144,7 +143,6 @@ fn read_facts(conn: &Connection) -> Result<Facts, StoreError> {
         review_nodes: review_nodes(conn)?,
         messages: rows(conn, MESSAGES, params![EVENT_TOOL], message)?,
         received: rows(conn, RECEIVED, params![EVENT_PROMPT], received)?,
-        reports: rows(conn, REPORTS, params![EVENT_REPORT], report)?,
         transitions,
         pr_changes,
         job_changes,
@@ -466,7 +464,7 @@ fn tasks(conn: &Connection) -> Result<Vec<TaskFact>, StoreError> {
                 close: word(&task.close_mode, at)?,
                 created_by: task
                     .actor
-                    .map_or(Ok(Actor::Orchestrator), |actor| word(&actor, at))?,
+                    .map_or(Ok(Actor::User), |actor| word(&actor, at))?,
                 queued_at: task.queued_at,
                 last_report: task.last_report,
             })
@@ -881,20 +879,6 @@ fn received(row: &Row<'_>) -> rusqlite::Result<ReceivedFact> {
     })
 }
 
-const REPORTS: &str =
-    "SELECT session_id, COALESCE(json_extract(data, '$.status'), ''), at FROM events
-     WHERE type = ?1 AND session_id IS NOT NULL AND json_valid(data)
-         AND COALESCE(json_type(data, '$.status'), 'null') IN ('text', 'null')
-     ORDER BY id";
-
-fn report(row: &Row<'_>) -> rusqlite::Result<ReportFact> {
-    Ok(ReportFact {
-        session: row.get(0)?,
-        status: row.get(1)?,
-        at: row.get(2)?,
-    })
-}
-
 #[cfg(test)]
 #[expect(clippy::unwrap_used, reason = "tests fail loudly on a bad fixture")]
 mod tests {
@@ -932,9 +916,7 @@ mod tests {
             shape: TaskShape::Plain,
             holds: headwork_core::backlog::TaskHolds::default(),
         };
-        let task = store
-            .create_task(&config, &new, Actor::Orchestrator)
-            .unwrap();
+        let task = store.create_task(&config, &new, Actor::User).unwrap();
         let pr = NewPr {
             repo: "o/r".to_owned(),
             number: 5,

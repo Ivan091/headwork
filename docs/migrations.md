@@ -15,7 +15,7 @@ user for the rest. The hand-written `briefs/mac-adopt-headwork-flow.md` and past
 | headwork config (`~/.headwork/config.toml`, versioned in claude_config as `machines/<m>/headwork.toml`) | yes | a new or renamed key needs a step in `confirm` form; the file is hand-written |
 | me-studio | the machine that publishes | `%LOCALAPPDATA%\me-studio` (binary from `deploy.sh`, ledger, logs), schtasks "me-studio dashboard", hourly release task, Credential Manager logins |
 | me-sim | any machine that renders or trains | `~/.config/me-sim`, `C:/Users/User/me-sim-night/`, `S:/Youtube/` media, toolchains |
-| code-home (`S:/Code`) | read by orchestrators | `core.hooksPath hooks`; notes only |
+| code-home (`S:/Code`) | read by sessions | `core.hooksPath hooks`; notes only |
 | me-sim-site | no (GitHub Pages) | none: exempt |
 
 Every repository also has the `_local/` rule from `AGENTS.md`; today `scripts/migrate_local.py` is the one migration
@@ -93,7 +93,7 @@ user first, with an optional `backup` that runs before it) or `user` (the user d
 
 ## 4. How a machine finds what it has not applied
 
-- `headwork migrate` (new command, also MCP tools for the orchestrator): `list` (pending, applied, skipped,
+- `headwork migrate` (new command; the MCP tool `migrate_list` is for workers too): `list` (pending, applied, skipped,
   not applicable, invalid), `show <id>`, `apply <id>` (runs agent steps; stops at the first confirm or user step and
   prints the ask), `mark <id> applied|skipped --reason`, `check [<path>]`.
 - Source of truth is GitHub: the notes are read from each repository's default branch on GitHub, never from a
@@ -115,9 +115,10 @@ user first, with an optional `backup` that runs before it) or `user` (the user d
   `apply` runs it, which records it applied without running a step; `mark` does the same by hand.
 - Surfacing: `doctor` check `migrations-pending` (warn); tick finding `migration-pending` (reports only, never runs
   steps, like the standing findings; a repository that cannot be fetched or read is a `tick-error` finding with the reason,
-  and one whose notes cannot be read keeps its standing findings); `update` leaves a line in `update.json` notices, so the orchestrator's
-  next prompt says "2 migration notes pending: ...".
-- Who applies them: the orchestrator spawns one main-folder task per repository (`<project>-migrate`), which runs
+  and one whose notes cannot be read keeps its standing findings); the finding reaches the user through the notifier, and the digest and the dashboard list the pending notes under "Needs you"
+  (the `update.json` notices and the orchestrator's next prompt were removed on 2026-12-08).
+- Who applies them: the user starts one main-folder task per repository (`<project>-migrate`; the orchestrator did before
+  2026-12-08), which runs
   `headwork migrate apply`, asks the user for each confirm and user step, and reports. Without headwork (a bare new
   machine) `docs/other-machine.md` stays the bootstrap; its last step is `headwork migrate list`.
 
@@ -156,7 +157,7 @@ step may be `headwork config check`. `migrate list` runs after `update`.
 | `claude-config-migrations` | claude_config | `AGENTS.md` rule (section 2 table in short, the `Migration:` line); `commit`, `create-pr`, `contribute`, `ship-pr`, `sync-config` skills; `docs/other-machine.md` ends with `headwork migrate list`; `migrations/` backfilled from the Mac brief (install profile, `--settings`, mac machine file); the Box Mac's repo noted as out of scope | 1 |
 | `me-studio-migrations` | me-studio | `ship.sh` `Migration:` line and `migrate check`; `migrations/`; notes for the dashboard task, hourly release, ledger location, `deploy.sh` | 1 |
 | `me-sim-migrations` | me-sim | `ship.sh` the same; `migrations/`; `_local/` adoption if any ignored folders exist | 1 |
-| (orchestrator, no task) | code-home | mark `briefs/mac-adopt-headwork-flow.md` superseded once the notes exist | — |
+| (no task) | code-home | mark `briefs/mac-adopt-headwork-flow.md` superseded once the notes exist | — |
 
 me-sim-site: exempt, no machine state.
 
@@ -168,7 +169,7 @@ me-sim-site: exempt, no machine state.
 | Note format | TOML (headwork already parses TOML flows) | Markdown with front matter (nicer to read, harder to validate) |
 | Applied record | local: the headwork store (user's choice, 2026-11-25) | `machines/<m>/migrations.toml` on GitHub |
 | Agent steps | run without asking when `kind = "agent"` | ask before every step |
-| Who applies | orchestrator spawns `<project>-migrate` tasks on a notice | the tick runs agent steps itself |
+| Who applies | the user starts `<project>-migrate` tasks on a notice (the orchestrator did, until 2026-12-08) | the tick runs agent steps itself |
 | Enforcement | `Migration:` line in every PR + validator + trigger heuristic in headwork's gate | line only |
 
 ## 10. What is built (headwork)
@@ -179,8 +180,8 @@ me-sim-site: exempt, no machine state.
 | Applied record: table `migrations_applied` (repo, note id, state, actor, at, output, reason), events `migration-applied` and `migration-skipped` | `crates/store/migrations/0023_migrations_applied.sql`, `crates/store/src/migrations.rs` |
 | Reading a repository: `git fetch` of the default branch in batch ssh mode, `git ls-tree` and `git show` on `origin/<default>:migrations/`, never the working tree | `crates/adapters/src/notes.rs` |
 | Sources, list, apply, mark, check, announcements | `crates/headwork/src/ops/migrate.rs` |
-| Surfacing | `doctor` check `migrations-pending` (no fetch), tick stage `migrations` with the standing finding `migration-pending` (fetches, runs nothing), `update.json` notices after `update` and `config sync` (each note told once) |
-| MCP | `migrate_list` (orchestrator and workers), `migrate_mark` (orchestrator) |
+| Surfacing | `doctor` check `migrations-pending` (no fetch), tick stage `migrations` with the standing finding `migration-pending` (fetches, runs nothing; reaches the user through the notifier), the digest and the dashboard |
+| MCP | `migrate_list` (workers); `migrate_mark` was the orchestrator's and is gone |
 | Gate | `scripts/check.sh` step "migration notes": `migrate check .`, and on a pull request the `Migration:` line (`scripts/migration-line.sh`, `.github/pull_request_template.md`) |
 | Release | `scripts/release-migration-notes.sh`, called by `release.yml`, appends a "Migration notes" section |
 | Backfilled notes | `migrations/2026-11-22-public-history.toml`, `migrations/2026-11-25-config-sync-adopt.toml` (from `briefs/mac-adopt-headwork-flow.md`) |
@@ -197,7 +198,7 @@ headwork migrate check [<path>] [--json]
 
 A note is addressed as `<repo>/<id>`; a bare id works while only one repository has it. Repository keys: a project's name. A
 folder already listed is skipped. When a key is already taken by another folder it gets a suffix `-2`, `-3`, so one key never
-names two repositories (a project named `notes` and an orchestrator folder `Notes` give `notes` and `notes-notes`).
+names two repositories (a project named `notes` and a folder `Notes` give `notes` and `notes-notes`).
 
 `apply` fetches first and refuses to run when the note's repository failed to fetch or read (an applied note must come from
 the newest notes; `--from` resumes from the refs already fetched). It exits 1 and prints the problems for a note that is

@@ -1,4 +1,4 @@
-//! The per-task flags the orchestrator and leads choose: whether the task closes silently and whether a review is planned
+//! The per-task flags the analyzer and leads choose: whether the task closes silently and whether a review is planned
 //! (`docs/decisions.md`, 2026-11-23, silent and review chosen per task).
 
 use std::fmt;

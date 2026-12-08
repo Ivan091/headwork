@@ -295,7 +295,7 @@ fn spawn_checked(
             .map(|lead| store.task(lead).map(|lead| lead.name.to_string()))
             .transpose()?;
         let epic = super::epic::explored_epic(store, &task)?.is_some();
-        let rules = rules::current(store, env.home, env.config, env.host)?.render(
+        let rules = rules::current(env.home, env.config)?.render(
             Role::Worker,
             env.config,
             env.exe,

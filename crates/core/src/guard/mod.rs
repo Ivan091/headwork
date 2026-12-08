@@ -19,7 +19,7 @@ mod worktree_add;
 
 use serde::Serialize;
 
-use crate::{ORCHESTRATOR_ADDRESS, Role, RuleId};
+use crate::{Role, RuleId};
 pub use epic_merge::{MergeTarget, merge_pr_arg, merge_target};
 use grants::{ForceKind, GrantedGit, PushForm, classify_push, granted_git};
 pub use merge_ask::{DeletedFiles, merge_ask};
@@ -36,40 +36,21 @@ pub const CLOSE_HEADER: &str = "Close";
 /// The global skills that deliver a change; a project with its own delivery command forbids them.
 pub const DELIVERY_SKILLS: &[&str] = &["commit", "push", "create-pr", "contribute", "ship"];
 
-/// Build tools the orchestrator may not run.
+/// Build tools a worker runs only through `headwork gate run` or `heavy.sh`.
 pub const BUILD_TOOLS: &[&str] = &[
     "cargo", "mvnd", "mvn", "npm", "pnpm", "yarn", "gradle", "gradlew", "make", "rustc", "dotnet",
     "go",
 ];
 
-/// Git subcommands the orchestrator may not run.
-const ORCHESTRATOR_GIT: &[&str] = &["commit", "push", "merge", "rebase", "cherry-pick", "am"];
-
-/// Subcommands of the headwork CLI that change the machine's state and belong to the orchestrator or the user.
+/// Subcommands of the headwork CLI that change the machine's state and belong to the user.
 ///
 /// A worker may run only `close` of its own task and `reap --dry-run` among them, and in a
 /// project with `install = true` also `install` and a plain `update`. `mcp` is the MCP server, which a worker's own
 /// Claude Code starts; from a worker's shell it is refused, while the hidden `mcp-missing` fallback is another word and
 /// stays open.
 pub const ADMIN_COMMANDS: &[&str] = &[
-    "spawn",
-    "queue",
-    "drop",
-    "close",
-    "park",
-    "resume",
-    "import",
-    "tick",
-    "retitle",
-    "orchestrator",
-    "root",
-    "launch",
-    "finish",
-    "exited",
-    "install",
-    "update",
-    "reap",
-    "mcp",
+    "spawn", "queue", "drop", "close", "park", "resume", "import", "tick", "retitle", "launch",
+    "finish", "exited", "install", "update", "reap", "mcp",
 ];
 
 /// The variables that tell the headwork CLI and MCP server which session calls and which store it acts on.
@@ -260,16 +241,13 @@ pub struct Scope {
     pub role: Option<Role>,
     /// The session's working folder.
     pub cwd: String,
-    /// Folders the session may write: a worker's worktree or main checkout, the temp folder, the headwork home for
-    /// the orchestrator, and the configured extras.
+    /// Folders the session may write: a worker's worktree or main checkout, the temp folder and the configured extras.
     pub writable: Vec<GuardPath>,
     /// Folders a worker may read and never write.
     pub read_only: Vec<GuardPath>,
     /// Files and folders outside its folder a worker may write, and commit in the repository that holds them: its
     /// project's `extra_writable` for its task kind and the files its brief lists on a `Writes:` line (see [`grants`]).
     pub extra_writable: Vec<GuardPath>,
-    /// Delivery and worktree scripts the orchestrator may not run, such as `scripts/ship.sh`.
-    pub scripts: Vec<String>,
     /// Commands only the user runs.
     pub user_only: Vec<String>,
     /// Commands that must run as registered jobs, never in the background.
@@ -458,13 +436,6 @@ fn check_write(scope: &Scope, role: Role, tool: &str, path: &str) -> Decision {
             .any(|grant| target.is_within(grant));
     let inside = granted || scope.writable.iter().any(|root| target.is_within(root));
     match role {
-        Role::Orchestrator if !inside => Decision::deny(
-            RuleId::OrchestratorEdit,
-            format!(
-                "the orchestrator owns no code: {tool} on {path} is outside the headwork home and the scratchpad; \
-                 spawn a worker for project work"
-            ),
-        ),
         Role::Worker if scope.read_only.iter().any(|root| target.is_within(root)) => {
             Decision::deny(
                 RuleId::WorkerReadOnly,
@@ -481,7 +452,7 @@ fn check_write(scope: &Scope, role: Role, tool: &str, path: &str) -> Decision {
                 scope.cwd
             ),
         ),
-        Role::Orchestrator | Role::Worker => Decision::Allow,
+        Role::Worker => Decision::Allow,
     }
 }
 
@@ -529,7 +500,6 @@ fn check_bash(scope: &Scope, role: Role, line: &str, background: bool) -> Decisi
             _ => {}
         }
         let decision = match role {
-            Role::Orchestrator => check_orchestrator_command(scope, command),
             Role::Worker => check_worker_command(
                 scope,
                 command,
@@ -577,46 +547,6 @@ fn user_only(scope: &Scope, command: &SimpleCommand) -> Option<Decision> {
                 format!("`{pattern}` is the user's alone (publishing, uploads, releases, logins); {ask}"),
             )
         })
-}
-
-fn check_orchestrator_command(scope: &Scope, command: &SimpleCommand) -> Decision {
-    if let Some(decision) = user_only(scope, command) {
-        return decision;
-    }
-    let name = command.program_name();
-    if name == "git"
-        && let Some((sub, _)) = git_subcommand(command)
-        && ORCHESTRATOR_GIT.contains(&sub.as_str())
-    {
-        return Decision::deny(
-            RuleId::OrchestratorGit,
-            format!("the orchestrator owns no code: `git {sub}` belongs in a worker session"),
-        );
-    }
-    if name == "gh" {
-        let args: Vec<&str> = command.args().iter().map(String::as_str).collect();
-        if let ["pr", verb @ ("merge" | "create"), ..] = args.as_slice() {
-            return Decision::deny(
-                RuleId::OrchestratorGit,
-                format!(
-                    "the orchestrator owns no code: `gh pr {verb}` belongs in a worker session"
-                ),
-            );
-        }
-    }
-    if BUILD_TOOLS.contains(&name.as_str()) {
-        return Decision::deny(
-            RuleId::OrchestratorBuild,
-            format!("the orchestrator owns no code: `{name}` builds belong in a worker session"),
-        );
-    }
-    if let Some(script) = scope.scripts.iter().find(|script| command.runs(script)) {
-        return Decision::deny(
-            RuleId::OrchestratorDelivery,
-            format!("the orchestrator owns no code: `{script}` runs in a worker session"),
-        );
-    }
-    Decision::Allow
 }
 
 fn check_worker_command(
@@ -773,7 +703,7 @@ fn check_explorer_pr(command: &SimpleCommand) -> Option<Decision> {
     ))
 }
 
-/// A worker running an orchestrator command of the headwork CLI, other than closing its own task.
+/// A worker running an admin command of the headwork CLI, other than closing its own task.
 fn check_admin(scope: &Scope, command: &SimpleCommand) -> Option<Decision> {
     let args = headwork_args(command)?;
     if args
@@ -811,7 +741,7 @@ fn check_admin(scope: &Scope, command: &SimpleCommand) -> Option<Decision> {
     Some(Decision::deny(
         RuleId::WorkerAdmin,
         format!(
-            "`headwork {sub}` is the orchestrator's: ask the orchestrator (session `{ORCHESTRATOR_ADDRESS}`) to do it; \
+            "`headwork {sub}` is the user's: ask the user to do it, or to start it from the dashboard; \
              a worker only closes itself, with `headwork close <its own name>`"
         ),
     ))
@@ -899,8 +829,7 @@ fn identity_deny(changed: &str) -> Decision {
         RuleId::WorkerAdmin,
         format!(
             "the command changes {changed} for headwork, which names the session and store it acts for: run headwork with \
-             the environment your session was started with; what is the orchestrator's, ask the orchestrator (session \
-             `{ORCHESTRATOR_ADDRESS}`) to do; {SANDBOX_HINT}"
+             the environment your session was started with; what is the user's, ask the user to do; {SANDBOX_HINT}"
         ),
     )
 }
@@ -977,7 +906,7 @@ fn written_session(line: &str, accounted: usize) -> Option<Decision> {
 }
 
 /// Whether the command's own words assign `HEADWORK_HOME` at least once and only to sandbox homes: the store it runs
-/// over is made up, so `headwork mcp --serve` there is a trial, not the orchestrator's server.
+/// over is made up, so `headwork mcp --serve` there is a trial, not the real server.
 fn assigns_only_sandbox_homes(command: &SimpleCommand) -> bool {
     let mut homes = command
         .own_assignments()
@@ -1104,7 +1033,7 @@ fn check_stdin_shell(parsed: &[SimpleCommand], line: &str) -> Option<Decision> {
 
 /// A worker's PowerShell line: the dashboard's rule, any mention of one of [`IDENTITY_VARIABLES`]
 /// ([`powershell_identity`]), a shell fed from stdin naming headwork, and per command the Bash reader finds in it the
-/// user-only commands, the identity variables, the orchestrator's commands, the backlog CLI and `headwork hook`, as in
+/// user-only commands, the identity variables, the admin commands, the backlog CLI and `headwork hook`, as in
 /// Bash. A sandbox home never opens `HEADWORK_HOME` here: workers run dev builds from Bash.
 fn check_worker_powershell(scope: &Scope, line: &str) -> Option<Decision> {
     let parsed = powershell_commands(line);
@@ -1153,7 +1082,7 @@ fn powershell_identity(line: &str, line_dash: bool) -> Option<Decision> {
 }
 
 /// Whether `headwork update` runs with only `--dry-run`, `--json` and `--wait <minutes>`: what a worker of a project
-/// that installs may run. `--to` (a chosen release, a rollback), `--dir` and `--after` stay the orchestrator's and the
+/// that installs may run. `--to` (a chosen release, a rollback), `--dir` and `--after` stay the user's and the
 /// user's.
 fn plain_update(args: &[String]) -> bool {
     let Some(at) = args.iter().position(|arg| arg == "update") else {
@@ -1307,12 +1236,11 @@ fn check_git_outside(
     let reason = match granted_git(&scope.extra_writable, &scope.places, &folder, sub, args) {
         GrantedGit::Allowed => return GitPlace::Granted,
         GrantedGit::Beyond(why) => format!(
-            "`git {sub}` in {folder} reaches beyond the paths this task may write there: {why}; ask the orchestrator \
-             (session `{ORCHESTRATOR_ADDRESS}`) for anything else"
+            "`git {sub}` in {folder} reaches beyond the paths this task may write there: {why}; ask the user for anything else"
         ),
         GrantedGit::Unrelated => format!(
             "`git {sub}` would change {folder}, outside this task's folder ({}); change only your own worktree, or \
-             ask the orchestrator (session `{ORCHESTRATOR_ADDRESS}`)",
+             ask the user",
             scope.cwd
         ),
     };

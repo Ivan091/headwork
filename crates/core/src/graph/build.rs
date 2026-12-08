@@ -3,13 +3,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::{
-    AgentFact, AgentState, AskFact, Change, Edge, EdgeKind, Facts, Graph, Node, ORCHESTRATOR_NODE,
-    Scope, SessionFact, Shape, TaskFact, USER_NODE, change_at, task_node,
+    AgentFact, AgentState, AskFact, Change, Edge, EdgeKind, Facts, Graph, Node, Scope, SessionFact,
+    Shape, TaskFact, USER_NODE, change_at, task_node,
 };
-use crate::names::{bare_address, is_orchestrator_address};
+use crate::names::bare_address;
 use crate::vocabulary::{
-    Actor, AskState, FindingVerdict, JobState, NodeState, PullState, ReviewState, Role,
-    SessionState, TaskState,
+    Actor, AskState, FindingVerdict, JobState, NodeState, PullState, ReviewState, Role, TaskState,
 };
 
 /// The longest text of an item's label, in characters.
@@ -39,14 +38,6 @@ pub(super) fn external_node(address: &str) -> String {
 
 const fn is_over(state: TaskState) -> bool {
     matches!(state, TaskState::Closed | TaskState::Dropped)
-}
-
-/// Whether a row that started at `start` and ended at `end` is there at `at`; now (no `at`), while it has no end.
-fn alive(start: &str, end: Option<&str>, at: Option<&str>) -> bool {
-    at.map_or_else(
-        || end.is_none(),
-        |at| start <= at && end.is_none_or(|end| end > at),
-    )
 }
 
 fn details<const N: usize>(pairs: [(&str, Option<String>); N]) -> BTreeMap<String, String> {
@@ -273,7 +264,7 @@ impl<'f> Draw<'f> {
         self.addresses.insert(name, place);
     }
 
-    /// Where every session, helper, task name, orchestrator name and subagent id points.
+    /// Where every session, helper, task name, and subagent id points.
     fn place(&mut self) {
         let facts = self.facts;
         for task in &facts.tasks {
@@ -285,14 +276,10 @@ impl<'f> Draw<'f> {
             self.claim(&task.name, place);
         }
         for session in &facts.sessions {
-            let place = if session.role == Role::Orchestrator {
-                Place::Drawn(ORCHESTRATOR_NODE.to_owned())
-            } else {
-                session
-                    .task
-                    .filter(|task| self.is_drawn(*task))
-                    .map_or(Place::Hidden, |task| Place::Drawn(task_node(task)))
-            };
+            let place = session
+                .task
+                .filter(|task| self.is_drawn(*task))
+                .map_or(Place::Hidden, |task| Place::Drawn(task_node(task)));
             self.sessions.insert(&session.id, place.clone());
             self.claim(&session.rc_name, place);
         }
@@ -321,9 +308,6 @@ impl<'f> Draw<'f> {
 
     fn of_address(&self, address: &str) -> Option<Place> {
         let bare = bare_address(address);
-        if is_orchestrator_address(bare) {
-            return Some(Place::Drawn(ORCHESTRATOR_NODE.to_owned()));
-        }
         self.addresses.get(bare).cloned()
     }
 
@@ -331,9 +315,6 @@ impl<'f> Draw<'f> {
     /// then, else the newest started by then), else whatever the name points at in this view.
     fn of_address_at(&self, address: &str, when: &str) -> Option<Place> {
         let bare = bare_address(address);
-        if is_orchestrator_address(bare) {
-            return Some(Place::Drawn(ORCHESTRATOR_NODE.to_owned()));
-        }
         let holders = self.by_name.get(bare).map_or(&[][..], Vec::as_slice);
         let started: Vec<&&SessionFact> = holders
             .iter()
@@ -359,7 +340,7 @@ impl<'f> Draw<'f> {
 
     fn is_session_name(&self, address: &str) -> bool {
         let bare = bare_address(address);
-        is_orchestrator_address(bare) || self.by_name.contains_key(bare)
+        self.by_name.contains_key(bare)
     }
 }
 
@@ -378,7 +359,6 @@ pub fn build(facts: &Facts, at: Option<&str>, scope: Scope) -> Graph {
         tokens: None,
         badges: BTreeMap::new(),
     });
-    orchestrator(&draw, &mut canvas);
     for task in &facts.tasks {
         if let Some(state) = draw.drawn.get(&task.id) {
             task_node_of(&draw, task, *state, &mut canvas);
@@ -390,7 +370,6 @@ pub fn build(facts: &Facts, at: Option<&str>, scope: Scope) -> Graph {
     prs(&draw, &mut canvas);
     reviews(&draw, &mut canvas);
     messages(&draw, &mut canvas);
-    reports(&draw, &mut canvas);
     asks(&draw, &mut canvas);
     items(&draw, &mut canvas);
     spend_and_badges(&draw, &mut canvas);
@@ -446,55 +425,6 @@ fn drawn_tasks(
                 .collect()
         }
     }
-}
-
-fn orchestrator(draw: &Draw<'_>, canvas: &mut Canvas) {
-    let sessions: Vec<&SessionFact> = draw
-        .facts
-        .sessions
-        .iter()
-        .filter(|session| session.role == Role::Orchestrator && draw.until(&session.started_at))
-        .collect();
-    let live: Vec<&SessionFact> = sessions
-        .iter()
-        .copied()
-        .filter(|session| alive(&session.started_at, session.ended_at.as_deref(), draw.at))
-        .collect();
-    let newest = live
-        .iter()
-        .copied()
-        .max_by(|left, right| left.started_at.cmp(&right.started_at))
-        .or_else(|| {
-            sessions
-                .iter()
-                .copied()
-                .max_by(|left, right| left.started_at.cmp(&right.started_at))
-        });
-    let listed = sessions
-        .iter()
-        .map(|session| session.id.as_str())
-        .collect::<Vec<_>>()
-        .join(", ");
-    canvas.put(Node {
-        id: ORCHESTRATOR_NODE.to_owned(),
-        shape: Shape::Orchestrator(if live.is_empty() {
-            SessionState::Ended
-        } else {
-            SessionState::Live
-        }),
-        label: newest.map_or_else(
-            || ORCHESTRATOR_NODE.to_owned(),
-            |session| session.rc_name.clone(),
-        ),
-        start: sessions
-            .iter()
-            .map(|session| session.started_at.clone())
-            .min(),
-        end: None,
-        details: details([("sessions", (!listed.is_empty()).then_some(listed))]),
-        tokens: None,
-        badges: BTreeMap::new(),
-    });
 }
 
 fn task_node_of(draw: &Draw<'_>, task: &TaskFact, state: TaskState, canvas: &mut Canvas) {
@@ -556,21 +486,23 @@ fn task_node_of(draw: &Draw<'_>, task: &TaskFact, state: TaskState, canvas: &mut
             None,
             Some(&task.queued_at),
         );
-    } else {
-        let maker = if task.created_by == Actor::User {
-            USER_NODE
-        } else {
-            ORCHESTRATOR_NODE
-        };
-        canvas.link(EdgeKind::Spawned, maker, &id, None, Some(&task.queued_at));
+    } else if task.created_by == Actor::User {
+        canvas.link(
+            EdgeKind::Spawned,
+            USER_NODE,
+            &id,
+            None,
+            Some(&task.queued_at),
+        );
     }
     if let Some(other) = task.depends_on {
         canvas.link(EdgeKind::DependsOn, &id, &task_node(other), None, None);
     }
 }
 
-/// Where a subagent is drawn and in what state, or none when this view leaves it out: its caller is not drawn, it is
-/// the orchestrator's in a single-task view, it had not responded yet at the instant (or has no times at all), or,
+/// Where a subagent is drawn and in what state, or none when this view leaves it out:
+/// its caller is not drawn, it had not responded yet at the
+/// instant (or has no times at all), or,
 /// in the live view, it finished or its caller ended.
 fn agent_shown<'d>(draw: &'d Draw<'_>, agent: &AgentFact) -> Option<(&'d String, AgentState)> {
     let caller = draw.of_session(&agent.session)?;
@@ -880,25 +812,6 @@ fn external(canvas: &mut Canvas, address: &str, at: &str) -> String {
     id
 }
 
-fn reports(draw: &Draw<'_>, canvas: &mut Canvas) {
-    for report in draw
-        .facts
-        .reports
-        .iter()
-        .filter(|report| draw.until(&report.at))
-    {
-        if let Some(from) = draw.of_session(&report.session) {
-            canvas.link(
-                EdgeKind::Report,
-                from,
-                ORCHESTRATOR_NODE,
-                Some(report.status.clone()),
-                Some(&report.at),
-            );
-        }
-    }
-}
-
 /// Whether an ask was open at `at` (now when none). An ask that left `pending` and `open` without a closing time is
 /// taken as closed when it was made.
 fn ask_open(ask: &AskFact, at: Option<&str>) -> bool {
@@ -923,9 +836,6 @@ fn asks(draw: &Draw<'_>, canvas: &mut Canvas) {
         let Some(asker) = asker else {
             continue;
         };
-        if matches!(draw.scope, Scope::Task(_)) && asker == ORCHESTRATOR_NODE {
-            continue;
-        }
         let label = ask
             .header
             .clone()
@@ -1019,17 +929,6 @@ fn spend_and_badges(draw: &Draw<'_>, canvas: &mut Canvas) {
             }
             if draw.at.is_none() {
                 node.tokens = spend.tasks.get(&task).copied();
-            }
-        } else if id == ORCHESTRATOR_NODE {
-            if draw.at.is_none() {
-                let total: u64 = draw
-                    .facts
-                    .sessions
-                    .iter()
-                    .filter(|session| session.role == Role::Orchestrator)
-                    .filter_map(|session| spend.sessions.get(&session.id))
-                    .sum();
-                node.tokens = (total > 0).then_some(total);
             }
         } else if let Some(agent) = id.strip_prefix("agent:") {
             if draw.at.is_none() {

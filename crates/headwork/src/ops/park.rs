@@ -36,46 +36,6 @@ pub const PARK_PROMPT: &str = "headwork: the machine is about to restart. Reach 
     standing constraints and wishes from this conversation. Register any long process with `job_register`. Do not \
     start new work.";
 
-/// What the orchestrator is told when a park begins. The park closes it as its last step (unless `--keep-orchestrator`),
-/// and the resume opens a new orchestrator session.
-pub const ORCHESTRATOR_PARK_PROMPT: &str = "headwork: the machine is about to restart. Call the headwork `recap` tool once. \
-    After the restart a new orchestrator session with an empty context takes over from your recap, the board and the \
-    log alone, so write it to continue from without this conversation: what the user asked for and what became of each \
-    request; what each task is doing and why it was shaped that way; the decisions you took and why; what waits on the \
-    user; your exact next step; and the user's standing constraints and preferences. Do not start new work.";
-
-const PROMPT_ITEMS: usize = 20;
-
-/// The park notice with the backlog items in progress added on one line.
-///
-/// Each is `#<id> <text> (task <name>)`, so the recap the orchestrator writes names the work and its task. The plain
-/// notice when no item is in progress, and a sentence saying so when the store cannot be read. At most 20
-/// items are listed, then a count of the rest.
-#[must_use]
-pub fn orchestrator_park_prompt(store: &Store) -> String {
-    let items = match recap::in_progress_items(store) {
-        Ok(items) => items,
-        Err(error) => {
-            return format!(
-                "{ORCHESTRATOR_PARK_PROMPT} The backlog items in progress could not be read: {error:#}."
-            );
-        }
-    };
-    if items.is_empty() {
-        return ORCHESTRATOR_PARK_PROMPT.to_owned();
-    }
-    let mut listed = items
-        .iter()
-        .take(PROMPT_ITEMS)
-        .cloned()
-        .collect::<Vec<_>>()
-        .join("; ");
-    if items.len() > PROMPT_ITEMS {
-        let _ = write!(listed, "; and {} more", items.len() - PROMPT_ITEMS);
-    }
-    format!("{ORCHESTRATOR_PARK_PROMPT} Backlog items in progress: {listed}.")
-}
-
 /// How a park waits.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ParkOptions {
@@ -83,8 +43,6 @@ pub struct ParkOptions {
     pub deadline: Duration,
     /// How often to look.
     pub poll: Duration,
-    /// Leave the orchestrator running for the restart to end, instead of closing it as the park's last step.
-    pub keep_orchestrator: bool,
 }
 
 impl Default for ParkOptions {
@@ -92,7 +50,6 @@ impl Default for ParkOptions {
         Self {
             deadline: Duration::from_secs(300),
             poll: Duration::from_secs(2),
-            keep_orchestrator: false,
         }
     }
 }
@@ -137,44 +94,6 @@ pub struct ParkedJob {
     pub left_running: bool,
 }
 
-/// The orchestrator session of a park.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct ParkedOrchestrator {
-    /// Its Claude session id, which the resume brings back.
-    pub session: String,
-    /// Whose recap it left.
-    pub recap: RecapSource,
-    /// Why it could not be asked for its recap, when it could not.
-    pub problem: Option<String>,
-    /// What became of it at the end of the park.
-    pub end: OrchestratorEnd,
-}
-
-/// What became of the orchestrator at the end of a park.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "kebab-case", tag = "how")]
-pub enum OrchestratorEnd {
-    /// `--keep-orchestrator`: it runs on until the restart ends it.
-    Kept,
-    /// It no longer ran.
-    Gone,
-    /// It left on `/exit`, so Claude Code archived its Remote Control session.
-    Exited,
-    /// It did not leave on `/exit` within the grace, so its processes or its pane were ended.
-    Ended,
-    /// The park runs inside the orchestrator (its pane, or a process it started), so a detached `headwork park
-    /// --close-orchestrator` closes it once the park has exited.
-    Detached {
-        /// The closer's process id.
-        pid: u32,
-    },
-    /// It could not be closed.
-    Failed {
-        /// Why.
-        problem: String,
-    },
-}
-
 /// What a park did.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ParkReport {
@@ -182,8 +101,6 @@ pub struct ParkReport {
     pub park: i64,
     /// The sessions, in the order they were parked.
     pub sessions: Vec<ParkedSession>,
-    /// The orchestrator session, when one was running; closed last unless kept.
-    pub orchestrator: Option<ParkedOrchestrator>,
     /// The jobs.
     pub jobs: Vec<ParkedJob>,
     /// Everything stopped cleanly: it is safe to restart.
@@ -225,7 +142,6 @@ pub fn park(store: &mut Store, env: &Env<'_>, opts: ParkOptions) -> Result<ParkR
     let began = SystemTime::now();
     let limit = Instant::now() + opts.deadline;
     let targets = begin_sessions(store, env)?;
-    let orchestrator = begin_orchestrator(store, env, record.id)?;
     let mut parked_jobs = stop_fast_jobs(store, env)?;
 
     loop {
@@ -240,15 +156,6 @@ pub fn park(store: &mut Store, env: &Env<'_>, opts: ParkOptions) -> Result<ParkR
                 waiting = true;
             }
         }
-        if let Some(orchestrator) = &orchestrator
-            && orchestrator.expects_recap
-            && session_alive(env.home, &orchestrator.session)
-            && store
-                .orchestrator_park_recap(record.id, &orchestrator.session.id)?
-                .is_none()
-        {
-            waiting = true;
-        }
         if !waiting || Instant::now() >= limit {
             break;
         }
@@ -261,17 +168,9 @@ pub fn park(store: &mut Store, env: &Env<'_>, opts: ParkOptions) -> Result<ParkR
     for target in &targets {
         sessions.push(finish_session(store, env, record.id, target)?);
     }
-    let mut parked_orchestrator = orchestrator
-        .as_ref()
-        .map(|orchestrator| finish_orchestrator(store, env, record.id, orchestrator))
-        .transpose()?;
     let safe =
         sessions.iter().all(|s| s.problem.is_none()) && parked_jobs.iter().all(|j| !j.left_running);
     store.finish_park(record.id, env.actor)?;
-    if let (Some(target), Some(parked)) = (&orchestrator, &mut parked_orchestrator) {
-        parked.end = end_orchestrator(store, env, target, opts.keep_orchestrator)?;
-    }
-    let orchestrator = parked_orchestrator;
     if let Err(error) = env
         .host
         .notify(&parked_notice(record.id, &sessions, &parked_jobs))
@@ -287,7 +186,6 @@ pub fn park(store: &mut Store, env: &Env<'_>, opts: ParkOptions) -> Result<ParkR
     Ok(ParkReport {
         park: record.id,
         sessions,
-        orchestrator,
         jobs: parked_jobs,
         safe_to_restart: safe,
     })
@@ -295,7 +193,7 @@ pub fn park(store: &mut Store, env: &Env<'_>, opts: ParkOptions) -> Result<ParkR
 
 /// The notification a finished park sends.
 ///
-/// It reaches the user with no orchestrator session to tell them: how many sessions were parked and whether it is safe
+/// It reaches the user: how many sessions were parked and whether it is safe
 /// to restart, naming how many sessions and how many jobs did not stop. Pure.
 #[must_use]
 pub fn parked_notice(park: i64, sessions: &[ParkedSession], jobs: &[ParkedJob]) -> String {
@@ -610,427 +508,6 @@ fn stop_session(
     }
     store.set_session_state(&session.id, SessionState::Ended, env.actor)?;
     Ok(problem)
-}
-
-struct OrchestratorTarget {
-    session: SessionRow,
-    expects_recap: bool,
-    problem: Option<String>,
-}
-
-/// Records the running orchestrator session on the park and asks it for its recap. It is not stopped here: it is
-/// closed as the park's very last step ([`end_orchestrator`]), after every worker.
-///
-/// A recap it wrote in the turn that started the park (the `park` tool asks for one first) is that recap, and it is
-/// not asked again. Otherwise it gets the park notice in its pane; when that cannot be done, the reason is logged
-/// (`orchestrator-unasked`) and it gets a mechanical recap at the end. With `[orchestrator] enabled` false the park leaves
-/// the orchestrator out: none is recorded, asked or closed.
-fn begin_orchestrator(
-    store: &mut Store,
-    env: &Env<'_>,
-    park: i64,
-) -> Result<Option<OrchestratorTarget>> {
-    if !env.config.orchestrator.enabled {
-        return Ok(None);
-    }
-    let Some(session) = store
-        .live_orchestrator_session()?
-        .filter(|session| session_alive(env.home, session))
-    else {
-        return begin_unmanaged_orchestrator(store, env, park);
-    };
-    store.set_park_orchestrator(park, &session.id, env.actor)?;
-    if store
-        .adopt_orchestrator_recap(park, &session.id, env.actor)?
-        .is_some()
-    {
-        return Ok(Some(OrchestratorTarget {
-            session,
-            expects_recap: false,
-            problem: None,
-        }));
-    }
-    let surface = orchestrator_surface(env, &session);
-    let prompt = orchestrator_park_prompt(store);
-    let problem = surface.as_ref().map_or_else(
-        || Some("its pane is unknown, so it was not asked for a recap".to_owned()),
-        |surface| {
-            env.host
-                .send_text(surface, &prompt)
-                .and_then(|()| env.host.send_key(surface, Key::Enter))
-                .err()
-                .map(|error| format!("the park notice did not reach it: {error}"))
-        },
-    );
-    let data = serde_json::json!({ "park": park, "surface": surface, "problem": problem });
-    let kind = if problem.is_none() {
-        "orchestrator-asked"
-    } else {
-        "orchestrator-unasked"
-    };
-    store.append_event(env.actor, None, Some(&session.id), kind, &data)?;
-    Ok(Some(OrchestratorTarget {
-        expects_recap: problem.is_none(),
-        session,
-        problem,
-    }))
-}
-
-/// Records an orchestrator that runs outside headwork on the park, so the resume opens a new session for it from a mechanical recap.
-/// It has no headwork tools, so it is not asked for a recap and gets a mechanical one.
-fn begin_unmanaged_orchestrator(
-    store: &mut Store,
-    env: &Env<'_>,
-    park: i64,
-) -> Result<Option<OrchestratorTarget>> {
-    let Some((session, surface)) = unmanaged_orchestrator(store, env)? else {
-        return Ok(None);
-    };
-    store.set_park_orchestrator(park, &session.id, env.actor)?;
-    store.append_event(
-        env.actor,
-        None,
-        Some(&session.id),
-        "orchestrator-unmanaged",
-        &serde_json::json!({ "surface": surface, "during": "park" }),
-    )?;
-    Ok(Some(OrchestratorTarget {
-        session,
-        expects_recap: false,
-        problem: Some(UNMANAGED_PROBLEM.to_owned()),
-    }))
-}
-
-/// Why an orchestrator found running outside headwork leaves no recap of its own.
-const UNMANAGED_PROBLEM: &str = "it runs outside headwork (restored by the host or started without `headwork \
-    orchestrator`), so it has no `recap` tool; the resume opens a new session from a mechanical recap";
-
-/// An orchestrator session the store knows that runs outside headwork: the host sees its Claude session in a surface,
-/// but the store does not count it as running (the host reopened it after a restart with a plain `claude --resume`,
-/// or it was started without `headwork orchestrator`). A host that does not answer counts as showing none.
-///
-/// # Errors
-///
-/// Fails when the store fails.
-pub(super) fn unmanaged_orchestrator(
-    store: &Store,
-    env: &Env<'_>,
-) -> Result<Option<(SessionRow, SurfaceId)>> {
-    let Ok(states) = env.host.surface_states() else {
-        return Ok(None);
-    };
-    for state in states {
-        let Some(id) = state.session_id else {
-            continue;
-        };
-        if let Some(session) = store.orchestrator_session(&id)?
-            && !session_alive(env.home, &session)
-        {
-            return Ok(Some((session, state.surface)));
-        }
-    }
-    Ok(None)
-}
-
-/// The surface the orchestrator runs in: where headwork placed it, else where the host sees its Claude session.
-pub(super) fn orchestrator_surface(env: &Env<'_>, session: &SessionRow) -> Option<SurfaceId> {
-    if let Some(surface) = &session.host_surface {
-        return Some(SurfaceId(surface.clone()));
-    }
-    env.host
-        .surface_states()
-        .ok()?
-        .into_iter()
-        .find(|state| state.session_id.as_deref() == Some(session.id.as_str()))
-        .map(|state| state.surface)
-}
-
-fn finish_orchestrator(
-    store: &mut Store,
-    env: &Env<'_>,
-    park: i64,
-    orchestrator: &OrchestratorTarget,
-) -> Result<ParkedOrchestrator> {
-    let recap = if store
-        .orchestrator_park_recap(park, &orchestrator.session.id)?
-        .is_some()
-    {
-        RecapSource::Session
-    } else {
-        let reason = match orchestrator.problem.as_deref() {
-            _ if orchestrator.expects_recap => {
-                "the orchestrator wrote no recap before the deadline".to_owned()
-            }
-            Some(UNMANAGED_PROBLEM) => {
-                "the orchestrator ran outside headwork, so it could not write a recap".to_owned()
-            }
-            Some(problem) => format!("the orchestrator could not be asked for a recap: {problem}"),
-            None => "the orchestrator could not be asked for a recap".to_owned(),
-        };
-        let body = recap::orchestrator_mechanical(store, &reason).unwrap_or_else(|error| {
-            format!("the recap could not be built from the store: {error:#}")
-        });
-        let body = format!("{}{body}", super::digest::section(store, env.config));
-        store.add_park_recap(
-            park,
-            &NewRecap {
-                task_id: None,
-                session_id: Some(&orchestrator.session.id),
-                kind: RecapKind::Mechanical,
-                body: &body,
-            },
-            env.actor,
-        )?;
-        RecapSource::Mechanical
-    };
-    Ok(ParkedOrchestrator {
-        session: orchestrator.session.id.clone(),
-        recap,
-        problem: orchestrator.problem.clone(),
-        end: OrchestratorEnd::Kept,
-    })
-}
-
-/// The park's very last step: closes the orchestrator so Claude Code archives its Remote Control session, unless
-/// `keep` says to leave it for the restart. When the park runs inside the orchestrator (in its pane, or as a process
-/// its `claude` started, such as the `park` tool's detached run), closing it here would end the park halfway, so a
-/// detached `headwork park --close-orchestrator` does it once this process has exited.
-///
-/// # Errors
-///
-/// Fails when the store fails.
-fn end_orchestrator(
-    store: &mut Store,
-    env: &Env<'_>,
-    target: &OrchestratorTarget,
-    keep: bool,
-) -> Result<OrchestratorEnd> {
-    let id = &target.session.id;
-    if keep {
-        store.append_event(
-            env.actor,
-            None,
-            Some(id),
-            "orchestrator-kept",
-            &serde_json::json!({ "reason": "--keep-orchestrator" }),
-        )?;
-        return Ok(OrchestratorEnd::Kept);
-    }
-    if !runs_inside(env, &target.session) {
-        return close_orchestrator(store, env, id);
-    }
-    let mut closer = closer_command(env, id);
-    let argv: Vec<String> = closer
-        .get_args()
-        .map(|arg| arg.to_string_lossy().into_owned())
-        .collect();
-    match headwork_adapters::proc::spawn_detached(&mut closer) {
-        Ok((pid, _)) => {
-            store.append_event(
-                env.actor,
-                None,
-                Some(id),
-                "detached",
-                &serde_json::json!({
-                    "command": "park --close-orchestrator",
-                    "argv": argv,
-                    "pid": pid,
-                    "reason": "the park runs inside the orchestrator it closes",
-                }),
-            )?;
-            Ok(OrchestratorEnd::Detached { pid })
-        }
-        Err(error) => {
-            let end = OrchestratorEnd::Failed {
-                problem: format!("the detached closer did not start: {error}"),
-            };
-            log_closed(store, env, id, &end)?;
-            Ok(end)
-        }
-    }
-}
-
-/// Whether this process runs inside the orchestrator `session`: in its surface, or under one of its processes, so
-/// ending the orchestrator would end it too.
-fn runs_inside(env: &Env<'_>, session: &SessionRow) -> bool {
-    let own_surface = super::resume::own_surface();
-    if let Some(own) = own_surface
-        && orchestrator_surface(env, session).is_some_and(|surface| surface.as_str() == own)
-    {
-        return true;
-    }
-    let roots: Vec<u32> = session
-        .processes()
-        .iter()
-        .map(|record| record.pid)
-        .collect();
-    if roots.is_empty() {
-        return false;
-    }
-    let (procs, _) = headwork_adapters::proc::snapshot();
-    headwork_core::reap::descends_from(&procs, std::process::id(), &roots)
-}
-
-/// Whether this process runs inside the live orchestrator, so a park that ends it would end this process too.
-///
-/// # Errors
-///
-/// Fails when the store fails.
-pub fn inside_orchestrator(store: &Store, env: &Env<'_>) -> Result<bool> {
-    Ok(store
-        .live_orchestrator_session()?
-        .is_some_and(|session| runs_inside(env, &session)))
-}
-
-/// `headwork park --close-orchestrator <session> --after <this pid>`, to run detached and outside any surface.
-fn closer_command(env: &Env<'_>, session: &str) -> std::process::Command {
-    let mut process = std::process::Command::new(env.exe);
-    process
-        .args(["park", "--close-orchestrator", session, "--after"])
-        .arg(std::process::id().to_string())
-        .arg("--home")
-        .arg(env.home.root())
-        .current_dir(env.home.root());
-    for var in super::resume::SURFACE_VARS {
-        process.env_remove(var);
-    }
-    process
-}
-
-/// How long the detached closer waits for the park that started it to exit.
-pub const CLOSER_WAIT: Duration = Duration::from_secs(120);
-
-/// The detached closer: closes the orchestrator `session` once the park process `after` is gone.
-///
-/// It waits up to [`CLOSER_WAIT`] first, because while the park runs, ending the orchestrator's process tree would
-/// reach this process through it.
-///
-/// # Errors
-///
-/// Fails when the store fails.
-pub fn close_orchestrator_after(
-    store: &mut Store,
-    env: &Env<'_>,
-    session: &str,
-    after: u32,
-) -> Result<OrchestratorEnd> {
-    wait_until(CLOSER_WAIT, || {
-        !headwork_adapters::proc::is_alive(after).unwrap_or(false)
-    });
-    close_orchestrator(store, env, session)
-}
-
-/// Closes the orchestrator session `id` so Claude Code archives its Remote Control session.
-///
-/// It climbs the [`ExitMode::Own`] ladder in its pane (a plain `/exit` first, so the turn that wrote its recap ends
-/// first; then after Escape and a cleared line, so an open dialog does not take the Enter; then Ctrl+C twice), and
-/// then ends what is left of it and closes its pane. One running outside headwork has no recorded processes: it counts as gone when
-/// the host no longer shows its Claude session, and closing its pane ends it.
-///
-/// # Errors
-///
-/// Fails when the store fails.
-pub fn close_orchestrator(store: &mut Store, env: &Env<'_>, id: &str) -> Result<OrchestratorEnd> {
-    let Some((session, _)) = store.session(id)? else {
-        return Ok(OrchestratorEnd::Gone);
-    };
-    let managed = session_alive(env.home, &session);
-    let surface = if managed {
-        orchestrator_surface(env, &session)
-    } else {
-        unmanaged_surface(env, id)
-    };
-    if !managed && surface.is_none() {
-        log_closed(store, env, id, &OrchestratorEnd::Gone)?;
-        return Ok(OrchestratorEnd::Gone);
-    }
-    let records = session.processes();
-    let gone = || {
-        if managed {
-            !records
-                .iter()
-                .any(|record| super::session_procs::runs(env.home, record))
-        } else {
-            unmanaged_surface(env, id).is_none()
-        }
-    };
-    let left = match &surface {
-        Some(surface) => super::exit::ask_one(
-            store,
-            env,
-            ExitMode::Own,
-            &ExitTarget {
-                task: None,
-                session: id.to_owned(),
-                surface: surface.clone(),
-                gone: Box::new(&gone),
-            },
-        )?
-        .left(),
-        None => false,
-    };
-    let mut problem = None;
-    if !left && managed {
-        super::session_procs::end(env.home, &records)?.log(store, env.actor, None, id)?;
-        if !wait_until(Duration::from_secs(10), &gone) {
-            problem = Some("processes of the orchestrator are still alive".to_owned());
-        }
-    }
-    if let Some(surface) = &surface
-        && surface_shown(env, surface)
-        && let Err(error) = env.host.close_surface(surface)
-    {
-        problem.get_or_insert_with(|| format!("its pane did not close: {error}"));
-    }
-    if managed {
-        store.set_session_state(id, SessionState::Ended, env.actor)?;
-    }
-    let end = match problem {
-        Some(problem) => OrchestratorEnd::Failed { problem },
-        None if left => OrchestratorEnd::Exited,
-        None => OrchestratorEnd::Ended,
-    };
-    log_closed(store, env, id, &end)?;
-    Ok(end)
-}
-
-/// Whether the host still shows `surface` in any workspace or pane; a host that does not answer counts as showing it.
-fn surface_shown(env: &Env<'_>, surface: &SurfaceId) -> bool {
-    let Ok(workspaces) = env.host.workspaces() else {
-        return true;
-    };
-    let in_workspace = workspaces.iter().any(|workspace| {
-        env.host
-            .surfaces(&workspace.id)
-            .map_or(true, |surfaces| surfaces.contains(surface))
-    });
-    in_workspace
-        || env.host.panes().map_or(true, |panes| {
-            panes
-                .iter()
-                .any(|pane| &pane.surface == surface && pane.running)
-        })
-}
-
-/// The surface where the host shows the Claude session `id`, for an orchestrator running outside headwork.
-fn unmanaged_surface(env: &Env<'_>, id: &str) -> Option<SurfaceId> {
-    env.host
-        .surface_states()
-        .ok()?
-        .into_iter()
-        .find(|state| state.session_id.as_deref() == Some(id))
-        .map(|state| state.surface)
-}
-
-fn log_closed(store: &Store, env: &Env<'_>, id: &str, end: &OrchestratorEnd) -> Result<()> {
-    store.append_event(
-        env.actor,
-        None,
-        Some(id),
-        "orchestrator-closed",
-        &serde_json::to_value(end)?,
-    )?;
-    Ok(())
 }
 
 #[cfg(test)]

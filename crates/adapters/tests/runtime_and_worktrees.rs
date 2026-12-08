@@ -22,7 +22,6 @@ fn argv_for_a_new_worker() {
         model: Some(Model::Haiku),
         effort: None,
         permission_mode: PermissionMode::Auto,
-        agent: None,
         plugin_dir: None,
         prompt: "Read your brief.",
     };
@@ -57,7 +56,6 @@ fn effort_becomes_the_effort_flag() {
         model: Some(Model::Sonnet),
         effort: Some(Effort::Xhigh),
         permission_mode: PermissionMode::Auto,
-        agent: None,
         plugin_dir: None,
         prompt: "p",
     };
@@ -71,16 +69,15 @@ fn effort_becomes_the_effort_flag() {
 }
 
 #[test]
-fn argv_for_a_resumed_orchestrator_without_remote_control() {
+fn argv_for_a_resumed_session_without_remote_control() {
     let launch = ClaudeLaunch {
         session_id: "0f8e",
         resume: true,
-        name: "orchestrator",
+        name: "me-sim-sand",
         remote_control: false,
         model: Some(Model::Opus),
         effort: Some(Effort::High),
         permission_mode: PermissionMode::Default,
-        agent: Some("orchestrator"),
         plugin_dir: Some("S:/x/plugin"),
         prompt: "Resumed.",
     };
@@ -89,11 +86,6 @@ fn argv_for_a_resumed_orchestrator_without_remote_control() {
     assert!(
         !argv.iter().any(|a| a == "--remote-control"),
         "no remote control"
-    );
-    assert!(
-        argv.windows(2)
-            .any(|pair| pair == ["--agent", "orchestrator"]),
-        "agent"
     );
     assert!(
         argv.windows(2)
@@ -112,12 +104,11 @@ fn argv_without_a_model_leaves_it_to_claude() {
     let launch = ClaudeLaunch {
         session_id: "0f8e",
         resume: false,
-        name: "orchestrator",
+        name: "me-sim-sand",
         remote_control: true,
         model: None,
         effort: None,
         permission_mode: PermissionMode::Default,
-        agent: Some("orchestrator"),
         plugin_dir: None,
         prompt: "Hi.",
     };

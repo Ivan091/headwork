@@ -219,9 +219,7 @@ fn world(merge: MergeMode, resolutions: &[Resolution], end: ReviewTrigger) -> Wo
         shape: TaskShape::Lead,
         holds: headwork_core::backlog::TaskHolds::default(),
     };
-    let task = store
-        .create_task(&config, &request, Actor::Orchestrator)
-        .unwrap();
+    let task = store.create_task(&config, &request, Actor::User).unwrap();
     let part_request = NewTask {
         request: TaskRequest {
             slug: Slug::new("feature-review").unwrap(),
@@ -234,7 +232,7 @@ fn world(merge: MergeMode, resolutions: &[Resolution], end: ReviewTrigger) -> Wo
         holds: headwork_core::backlog::TaskHolds::default(),
     };
     let part = store
-        .create_task(&config, &part_request, Actor::Orchestrator)
+        .create_task(&config, &part_request, Actor::User)
         .unwrap();
     let (review, findings) = add_review(&mut store, task.id, part.id, resolutions, end);
     World {

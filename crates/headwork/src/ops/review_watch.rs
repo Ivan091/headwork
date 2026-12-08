@@ -85,7 +85,7 @@ pub struct Action {
     pub outcome: Outcome,
 }
 
-/// The notice the implementing lead and the orchestrator get when a review failed.
+/// The notice the implementing lead gets when a review failed.
 #[must_use]
 pub fn failed_notice(action: &Action) -> String {
     let why = match &action.outcome {

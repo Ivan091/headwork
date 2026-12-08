@@ -40,8 +40,8 @@ fn add(store: &mut Store, text: &str) -> i64 {
     store
         .add_backlog_item_shaped(
             &draft(text),
-            Actor::Orchestrator,
-            BacklogActor::Orchestrator,
+            Actor::User,
+            BacklogActor::User,
             None,
             &ItemShape::default(),
         )
@@ -67,21 +67,21 @@ fn finish_linked(store: &mut Store, id: i64) {
         .unwrap();
 }
 
-fn store_output(store: &mut Store, item: i64, kind: OutputKind, title: &str, by: &str) {
+fn store_output(store: &mut Store, item: i64, kind: OutputKind, title: &str, task: Option<&Task>) {
     store
         .add_output(
             &NewOutput {
                 item_id: item,
-                task_id: None,
+                task_id: task.map(|task| task.id.0),
                 kind,
                 title,
                 body: "body",
                 url: None,
                 path: None,
                 meta: None,
-                created_by: by,
+                created_by: "explorer",
             },
-            Actor::Orchestrator,
+            Actor::User,
         )
         .unwrap();
 }
@@ -101,23 +101,15 @@ fn the_fifty_second_migration_is_listed() {
 }
 
 #[test]
-fn an_item_is_unread_only_when_done_with_an_orchestrator_result() {
-    let mut store = store();
+fn an_item_is_unread_only_when_done_with_an_explore_result() {
+    let (mut store, config) = (store(), config());
+    let explorer = explore_task(&mut store, &config, "explorer");
     let open = add(&mut store, "Open");
     let done = add(&mut store, "Done");
     let worker_only = add(&mut store, "Worker report");
     for item in [open, done, worker_only] {
-        store_output(
-            &mut store,
-            item,
-            OutputKind::Report,
-            "Report",
-            if item == worker_only {
-                "some-task"
-            } else {
-                "orchestrator"
-            },
-        );
+        let by = (item != worker_only).then_some(&explorer);
+        store_output(&mut store, item, OutputKind::Report, "Report", by);
     }
     finish(&mut store, done);
     finish(&mut store, worker_only);
@@ -129,14 +121,15 @@ fn an_item_is_unread_only_when_done_with_an_orchestrator_result() {
 
 #[test]
 fn marking_read_hides_it_and_a_new_output_or_marking_unread_shows_it_again() {
-    let mut store = store();
+    let (mut store, config) = (store(), config());
+    let explorer = explore_task(&mut store, &config, "explorer");
     let item = add(&mut store, "Explored");
     store_output(
         &mut store,
         item,
         OutputKind::Report,
         "First",
-        "orchestrator",
+        Some(&explorer),
     );
     finish(&mut store, item);
     assert_eq!(
@@ -151,7 +144,7 @@ fn marking_read_hides_it_and_a_new_output_or_marking_unread_shows_it_again() {
         item,
         OutputKind::Plan,
         "Later plan",
-        "orchestrator",
+        Some(&explorer),
     );
     assert_eq!(ids(&store), vec![item], "a newer output");
     store.mark_all_results_read(Actor::User).unwrap();
@@ -198,7 +191,7 @@ fn explore_task(store: &mut Store, config: &Config, slug: &str) -> Task {
                 shape: headwork_core::TaskShape::Plain,
                 holds: headwork_core::backlog::TaskHolds::default(),
             },
-            Actor::Orchestrator,
+            Actor::User,
         )
         .unwrap()
 }
@@ -209,13 +202,8 @@ fn link(store: &mut Store, item: i64, worker: &Task) {
             item,
             &BacklogMove {
                 link: Some(worker.id),
-                ..BacklogMove::new(
-                    Target::InProgress,
-                    BacklogActor::Orchestrator,
-                    Actor::Orchestrator,
-                    true,
-                )
-                .with_via(MoveVia::Spawn)
+                ..BacklogMove::new(Target::InProgress, BacklogActor::User, Actor::User, true)
+                    .with_via(MoveVia::Spawn)
             },
         )
         .unwrap();
@@ -248,7 +236,7 @@ fn a_user_answer_marks_the_item_read_and_a_later_report_flips_it_back() {
         item,
         OutputKind::Report,
         "Findings",
-        "orchestrator",
+        Some(&explorer),
     );
     let ask = open_ask(&mut store, Some(&explorer));
     store.answer_ask(ask, "Go", Actor::Hook).unwrap();
@@ -261,7 +249,7 @@ fn a_user_answer_marks_the_item_read_and_a_later_report_flips_it_back() {
         item,
         OutputKind::Report,
         "Later",
-        "orchestrator",
+        Some(&explorer),
     );
     assert_eq!(ids(&store), vec![item], "a later report is unread again");
 }

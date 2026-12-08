@@ -52,7 +52,7 @@ impl Identity {
     }
 
     /// The caller of `headwork mcp --serve`: [`Self::resolve`], except that over a sandbox home the session
-    /// `HEADWORK_SESSION` names is looked up in the sandbox store too, so a seeded worker, analyzer or orchestrator can try
+    /// `HEADWORK_SESSION` names is looked up in the sandbox store too, so a seeded worker or analyzer can try
     /// its tools. The sandbox's sessions are made up, so the role forges nothing outside it; every other command keeps the
     /// user as the actor over a sandbox.
     ///
@@ -69,12 +69,12 @@ impl Identity {
     /// The caller of a session, its role the one the store records for that session; `HEADWORK_ROLE` is never read.
     ///
     /// The launcher sets `HEADWORK_ROLE` next to `HEADWORK_SESSION`, but any shell of a session can change it, so a
-    /// worker could claim the orchestrator's role with an assignment. The session row is written by the launcher before
+    /// worker could claim another role with an assignment. The session row is written by the launcher before
     /// `claude` starts, so it is the record of who the session is. A session the store does not know keeps its id and
     /// gets no role: unmanaged, it sees no tools and the CLI refuses it a backlog write. No session, or an empty id, is
     /// the user.
     ///
-    /// An ended session keeps its stored role. The id of a live orchestrator session is as readable in the store as an
+    /// An ended session keeps its stored role. The id of a live session is as readable in the store as an
     /// ended one, so filtering by state would narrow nothing; what holds is the guard's refusal to change
     /// `HEADWORK_SESSION`.
     ///
@@ -155,17 +155,13 @@ impl Identity {
         matches!(self.0, Caller::Unreadable(_))
     }
 
-    /// Who acts for this identity: the orchestrator, a worker, or the user when no session is named.
+    /// Who acts for this identity: a worker, or the user when no session is named.
     ///
     /// A session the store does not know acts as a worker, the role with the fewest rights, never as the user: only the
     /// user's own shell names no session.
     #[must_use]
     pub const fn actor(&self) -> Actor {
         match &self.0 {
-            Caller::Recorded {
-                role: Role::Orchestrator,
-                ..
-            } => Actor::Orchestrator,
             Caller::Recorded {
                 role: Role::Worker, ..
             }

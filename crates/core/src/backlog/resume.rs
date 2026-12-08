@@ -64,7 +64,7 @@ pub enum ResumeAction {
     Dropped,
     /// Lost, and headwork may start a task for it once.
     Respawn,
-    /// Lost, with nothing to respawn from: the orchestrator briefs it.
+    /// Lost, with nothing to respawn from: the user briefs it.
     NeedsRespawn,
     /// Lost, and already respawned: it stays blocked.
     Spent,
