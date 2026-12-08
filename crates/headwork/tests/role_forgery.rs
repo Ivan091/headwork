@@ -375,14 +375,14 @@ fn a_real_worker_claiming_the_orchestrator_role_cannot_answer_an_ask() {
     );
 }
 
-/// Makes the store at `home` one migration behind: the newest migration (`0053_drop_ask_batched.sql`) drops `asks.batched_at`,
-/// so restoring it and lowering `user_version` by one leaves a schema the migration applies to again.
+/// Makes the store at `home` one migration behind: the newest migration (`0054_item_touches.sql`) adds
+/// `touches`, so dropping it and lowering `user_version` by one leaves a schema the migration applies to again.
 /// `Store::open_read_only` refuses it as behind; `Store::open` migrates it.
 fn put_store_one_migration_behind(home: &Path) {
     let path = home.join("state.db");
     let conn = rusqlite::Connection::open(&path).unwrap();
     let known = i64::try_from(headwork_store::MIGRATIONS.len()).unwrap();
-    conn.execute_batch("ALTER TABLE asks ADD COLUMN batched_at TEXT")
+    conn.execute_batch("ALTER TABLE backlog_items DROP COLUMN touches")
         .unwrap();
     conn.pragma_update(None, "user_version", known - 1).unwrap();
     drop(conn);

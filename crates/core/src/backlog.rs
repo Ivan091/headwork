@@ -24,6 +24,7 @@ mod refine;
 mod relation;
 mod resume;
 mod status;
+mod touches;
 mod unread;
 
 pub use analysis::{
@@ -75,6 +76,7 @@ pub use status::{
     LinkedEnd, MoveFacts, MoveKind, MoveRefusal, MoveVia, ReturnTo, Target, TaskEndEffect,
     TaskOutcome, drop_cancels_child, on_analyzer_end, on_linked_end, on_task_end, transition,
 };
+pub use touches::{TOUCH_MAX_CHARS, TOUCHES_MAX, TouchesError, parse_touches, touches_overlap};
 pub use unread::{ResultOutput, UnreadResult, unread_count, unread_items};
 
 /// The project of items that sit outside every `##` heading, and of the Done and Cancelled (or Dropped) sections.

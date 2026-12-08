@@ -110,7 +110,8 @@ impl<'a> Analyzer<'a> {
 /// Stores the plan of the analyzer's plain item for a single-task verdict, and exports.
 ///
 /// The plan is its brief (required, under `plan_add`'s rules: no `Writes:` line), task kind (`code` when absent), model
-/// and review level.
+/// and review level, and its `touches`: the path globs the task changes, checked by `parse_touches` and stored for the
+/// shadow would-hold (nothing is refused for an overlap).
 ///
 /// # Errors
 ///
@@ -122,6 +123,7 @@ pub fn brief(
     analyzer: &Analyzer<'_>,
     brief: &str,
     fields: &PlanFields,
+    touches: &[String],
 ) -> Result<Change> {
     let item = analyzer.item(store)?;
     if item.kind == ItemKind::Epic {
@@ -130,6 +132,7 @@ pub fn brief(
             item.id
         );
     }
+    let touches = headwork_core::backlog::parse_touches(touches)?;
     let fields = PlanFields {
         brief: Some(brief.to_owned()),
         ..fields.clone()
@@ -143,7 +146,9 @@ pub fn brief(
         plan,
         ..BacklogEdit::default()
     };
-    edit_for(store, env, item.id, &edit, Some(analyzer.task.id))
+    let change = edit_for(store, env, item.id, &edit, Some(analyzer.task.id))?;
+    store.set_item_touches(item.id, &touches)?;
+    Ok(change)
 }
 
 /// What `analysis_split` did.
