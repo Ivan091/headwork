@@ -328,10 +328,15 @@ enabled = false
             ])
             .output()
             .unwrap();
+        let shown = headwork(home.path(), &["config", "show", "--origin"]);
+        let log = headwork(home.path(), &["log"]);
         assert!(
             left.stdout.is_empty(),
-            "left: {}",
-            String::from_utf8_lossy(&left.stdout)
+            "left: {}\nconfig: {}\nlog: {}\nout: {}",
+            String::from_utf8_lossy(&left.stdout),
+            stdout(&shown),
+            stdout(&log),
+            stdout(&output)
         );
     }
 }
