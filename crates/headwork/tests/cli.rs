@@ -277,7 +277,27 @@ fn tick_runs_in_shadow_mode_on_an_empty_store() {
 enabled = false
 ";
     std::fs::write(home.path().join("config.toml"), config).unwrap();
-    let output = headwork(home.path(), &["tick", "--json"]);
+    let mut child = Command::new(env!("CARGO_BIN_EXE_headwork"))
+        .args(["tick", "--json"])
+        .env("HEADWORK_HOME", home.path())
+        .env("HEADWORK_CLAUDE_JSON", home.path().join(".claude.json"))
+        .env("HEADWORK_CLAUDE_DIR", home.path().join(".claude"))
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let started = std::time::Instant::now();
+    while child.try_wait().unwrap().is_none() {
+        if started.elapsed() > std::time::Duration::from_secs(90) {
+            let tree = Command::new("powershell")
+                .args(["-NoProfile", "-Command", "Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId,Name,CommandLine | Format-List | Out-String -Width 300"])
+                .output()
+                .unwrap();
+            panic!("tick hangs: {}", String::from_utf8_lossy(&tree.stdout));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    }
+    let output = child.wait_with_output().unwrap();
     assert!(output.status.success(), "{}", stderr(&output));
     let json: serde_json::Value = serde_json::from_str(&stdout(&output)).unwrap();
     assert_eq!(json["enforce"], false, "shadow by default");
