@@ -153,6 +153,24 @@ impl Probe for SystemProbe {
     }
 }
 
+/// How doctor asks a dashboard server on a port: whether it accepts the write token saved for that port, and whether
+/// anything listens there.
+#[derive(Debug, Clone, Copy)]
+pub struct DashProbe {
+    /// The saved token the server on the port accepts ([`super::dash_write::accepted_token`]).
+    pub accepted: fn(&Path, u16) -> Option<super::dash_write::Token>,
+    /// Whether anything listens on the loopback port ([`super::dash::is_serving`]).
+    pub serving: fn(u16) -> bool,
+}
+
+impl DashProbe {
+    /// The real server.
+    pub const SYSTEM: Self = Self {
+        accepted: super::dash_write::accepted_token,
+        serving: super::dash::is_serving,
+    };
+}
+
 /// How to build the terminal host once the config is known.
 pub type HostFactory = fn(&Config) -> Result<Box<dyn TerminalHost>>;
 
@@ -173,6 +191,8 @@ pub struct Doctor<'a> {
     pub host: HostFactory,
     /// The operating system, which decides the tick scheduler checked.
     pub platform: Platform,
+    /// The dashboard, asked while the orchestrator is off.
+    pub dash: DashProbe,
 }
 
 /// Runs every check.
@@ -230,8 +250,17 @@ pub fn doctor(d: &Doctor<'_>) -> DoctorReport {
             checks.push(leftovers_check(config, store));
         }
     }
+    if let Ok(config) = &config
+        && !config.orchestrator.enabled
+    {
+        let host_up = checks
+            .iter()
+            .any(|check| check.id == "host" && check.status == Status::Ok);
+        checks.push(notifier_check(config, host_up));
+        checks.push(dash_check(config, d.home.root(), d.dash));
+    }
     if let Some(store) = &store {
-        checks.extend(store_checks(d, store));
+        checks.extend(store_checks(d, store, config.as_ref().ok()));
         let enforce = config.as_ref().is_ok_and(|config| config.hooks.enforce);
         checks.push(tick_check(store, enforce));
         checks.push(tick_hung_check(d));
@@ -966,9 +995,73 @@ fn migrations_check(d: &Doctor<'_>, config: &Config, store: &Store) -> Check {
     }
 }
 
-fn store_checks(d: &Doctor<'_>, store: &Store) -> Vec<Check> {
+/// With the orchestrator off, the tick's host notifications are how the user hears of failures: the host must answer.
+fn notifier_check(config: &Config, host_up: bool) -> Check {
+    if host_up {
+        Check::ok(
+            "notifier",
+            format!(
+                "the orchestrator is off; the tick notifies through {}",
+                config.machine.host.as_str()
+            ),
+        )
+    } else {
+        Check::fail(
+            "notifier",
+            format!(
+                "the orchestrator is off and {} does not answer, so no notification reaches you",
+                config.machine.host.as_str()
+            ),
+            "start the terminal host (see the `host` check), or set `[orchestrator] enabled = true`",
+        )
+    }
+}
+
+/// With the orchestrator off, the dashboard is where the user makes, starts and answers tickets: it must be served with a
+/// write token the server accepts.
+fn dash_check(config: &Config, home: &Path, probe: DashProbe) -> Check {
+    let port = config.dash.port;
+    if !config.dash.enabled {
+        return Check::fail(
+            "dash",
+            "the orchestrator is off and `[dash] enabled` is false, so nothing starts the dashboard",
+            "set `[dash] enabled = true`, or `[orchestrator] enabled = true`",
+        );
+    }
+    if (probe.accepted)(home, port).is_some() {
+        return Check::ok(
+            "dash",
+            format!(
+                "the orchestrator is off; the dashboard serves port {port} and accepts the saved write token"
+            ),
+        );
+    }
+    let found = if (probe.serving)(port) {
+        format!("something serves port {port}, but it accepts no write token saved for that port")
+    } else {
+        format!("no dashboard serves port {port}")
+    };
+    Check::fail(
+        "dash",
+        format!("the orchestrator is off and {found}: the dashboard is read only or gone"),
+        "run `headwork dash` (the tick starts one within its next run when nothing serves the port), or stop the server \
+         on that port so headwork can start its own",
+    )
+}
+
+fn store_checks(d: &Doctor<'_>, store: &Store, config: Option<&Config>) -> Vec<Check> {
     let mut checks = Vec::new();
+    let off = config.is_some_and(|config| !config.orchestrator.enabled);
     checks.push(match store.live_orchestrator_session() {
+        Ok(Some(root)) if off => Check::warn(
+            "orchestrator",
+            format!(
+                "orchestrator session {} runs though `[orchestrator] enabled` is false",
+                root.rc_name
+            ),
+            "end that session, or set `[orchestrator] enabled = true`",
+        ),
+        Ok(None) if off => Check::ok("orchestrator", "off by config: no orchestrator session"),
         Ok(Some(root)) => Check::ok(
             "orchestrator",
             format!("orchestrator session {} is in the store", root.rc_name),
@@ -1206,5 +1299,105 @@ fn shadow_count(store: &Store) -> Check {
             )
         }
         Err(error) => Check::warn("shadow", format!("{error}"), "check the store"),
+    }
+}
+
+#[cfg(test)]
+#[expect(
+    clippy::unwrap_used,
+    reason = "tests fail loudly on an unexpected error"
+)]
+mod tests {
+    use super::*;
+    use crate::ops::dash_write::Token;
+
+    fn off_config() -> Config {
+        Config::parse_tuned(
+            "[machine]\nhost = \"wmux\"\n\n[orchestrator]\nenabled = false\n",
+            "test",
+        )
+        .unwrap()
+    }
+
+    #[expect(clippy::unnecessary_wraps, reason = "the probe's signature")]
+    fn token(_home: &Path, _port: u16) -> Option<Token> {
+        Some(Token::random())
+    }
+
+    const fn no_token(_home: &Path, _port: u16) -> Option<Token> {
+        None
+    }
+
+    const fn serving(_port: u16) -> bool {
+        true
+    }
+
+    const fn gone(_port: u16) -> bool {
+        false
+    }
+
+    #[test]
+    fn the_dashboard_check_passes_only_with_an_accepted_write_token() {
+        let config = off_config();
+        let home = Path::new("home");
+        let rows = [
+            (
+                DashProbe {
+                    accepted: token,
+                    serving,
+                },
+                Status::Ok,
+                "accepts",
+            ),
+            (
+                DashProbe {
+                    accepted: no_token,
+                    serving,
+                },
+                Status::Fail,
+                "accepts no write token",
+            ),
+            (
+                DashProbe {
+                    accepted: no_token,
+                    serving: gone,
+                },
+                Status::Fail,
+                "no dashboard serves",
+            ),
+        ];
+        for (probe, want, words) in rows {
+            let check = dash_check(&config, home, probe);
+            assert_eq!(check.status, want, "{words}: {}", check.detail);
+            assert!(check.detail.contains(words), "{words}: {}", check.detail);
+        }
+    }
+
+    #[test]
+    fn a_disabled_dashboard_fails_whatever_serves_the_port() {
+        let config = Config::parse_tuned(
+            "[machine]
+host = \"wmux\"
+
+[orchestrator]
+enabled = false
+
+[dash]
+enabled = false
+",
+            "test",
+        )
+        .unwrap();
+        let probe = DashProbe {
+            accepted: token,
+            serving,
+        };
+        let check = dash_check(&config, Path::new("home"), probe);
+        assert_eq!(check.status, Status::Fail, "{}", check.detail);
+        assert!(
+            check.detail.contains("nothing starts the dashboard"),
+            "{}",
+            check.detail
+        );
     }
 }

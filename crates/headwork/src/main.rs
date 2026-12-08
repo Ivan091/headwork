@@ -1786,7 +1786,17 @@ fn run(cli: Cli, out: &mut impl Write) -> Result<ExitCode> {
                 (None, true) => Which::All,
                 (None, false) => Which::Live,
             };
-            graph_command(&mut store, &ctx, &GraphQuery { at, which }, json, out)
+            graph_command(
+                &mut store,
+                &ctx,
+                &GraphQuery {
+                    at,
+                    which,
+                    no_orchestrator: !ctx.config.orchestrator.enabled,
+                },
+                json,
+                out,
+            )
         }
         Command::Log { name, limit, json } => log(&store, &ctx, name, limit, json, out),
         Command::Spawn(args) => spawn_command(&mut store, &ctx, args, out),
@@ -3861,6 +3871,7 @@ fn tick_command(
                     updates: &headwork::ops::update::NoUpdates,
                     slots: &slots,
                     branches: &branches,
+                    dash: &headwork::ops::dash::SystemDash,
                 },
             )
         })?
@@ -3886,6 +3897,7 @@ fn tick_command(
                     updates: &updates,
                     slots: &slots,
                     branches: &headwork_adapters::branch_diff::SystemBranchDiff,
+                    dash: &headwork::ops::dash::SystemDash,
                 },
             )
         })?
@@ -4126,6 +4138,7 @@ fn doctor_command(
         disks: &SystemDisks,
         host: headwork::ops::configured_host,
         platform: Platform::current(),
+        dash: headwork::ops::doctor::DashProbe::SYSTEM,
     });
     if json {
         json_out(out, &report)?;

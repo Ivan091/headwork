@@ -27,6 +27,8 @@ Open by default: starting the orchestrator (`headwork orchestrator`, `resume`) r
 (default on) and nothing listening on `port` (8740) it starts a detached `headwork dash` and, with `open`
 (default on), opens the page in the browser with the token in its fragment (section 8a). A server already running is left
 alone and the page is not opened again; `headwork dash --open` while one runs opens its page with the token it saved.
+With `[orchestrator] enabled = false` no orchestrator starts it, so the tick does (stage `dash`, event `dash-started`),
+without opening the browser (`docs/decisions/2026-12-08-orchestrator-off.md`).
 
 - **Server:** `tiny_http` (synchronous, no async runtime, small) on a thread pool of std threads, in a new module
   `ops/dash/`. JSON endpoints plus the static page. The graph building is pure, in `core/src/graph.rs` (facts in, nodes

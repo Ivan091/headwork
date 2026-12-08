@@ -35,6 +35,16 @@ pub const LEAD_RULES: &str = include_str!("../../../../rules/lead.md");
 /// The built-in `explorer.md`, added to the rules of a task of kind `explore`.
 pub const EXPLORER_RULES: &str = include_str!("../../../../rules/explorer.md");
 
+/// What a worker's rules gain while `[orchestrator] enabled` is false, when `{orchestrator}` and a top-level task's
+/// `{parent}` are `headwork`, no session.
+pub const NO_ORCHESTRATOR_RULES: &str = "## No orchestrator
+
+headwork runs with no orchestrator session (`[orchestrator] enabled = false`). Where these rules say to send `headwork`
+a message or a report, no session takes it: your report on the ticket (`item_output_add`, kind `report`) and the
+`report` tool reach the user through the dashboard and the notifier, and a `SendMessage` to `headwork` is refused.
+Work for another project, or a piece that needs a session of its own, is proposed with `backlog_add` for the user to
+start in the dashboard. When stuck, `report` status `blocked` with the reason.";
+
 /// The heading of `explorer.md`'s section for a part of an exploration; the other sections are left out for a part.
 pub const EXPLORER_PART_HEADING: &str = "## You are a part of an exploration";
 
@@ -387,6 +397,9 @@ impl RuleFiles {
                 if let Some(card) = card.filter(|card| card.task.kind == EXPLORE_KIND) {
                     parts.push(explorer_rules(&self.explorer, shape, card.focus()));
                 }
+                if self.address == headwork_core::NO_ORCHESTRATOR_ADDRESS {
+                    parts.push(NO_ORCHESTRATOR_RULES.to_owned());
+                }
                 if let Some(card) = card
                     && let Some((_, text)) = self
                         .projects
@@ -441,7 +454,11 @@ pub fn current(
     config: &Config,
     host: &dyn TerminalHost,
 ) -> Result<RuleFiles> {
-    let address = orchestrator_address(store, host)?;
+    let address = if config.orchestrator.enabled {
+        orchestrator_address(store, host)?
+    } else {
+        headwork_core::NO_ORCHESTRATOR_ADDRESS.to_owned()
+    };
     let files = RuleFiles::load(home, config, &store.active_rules()?, &address)?;
     files.sync_folder().ok();
     Ok(files)

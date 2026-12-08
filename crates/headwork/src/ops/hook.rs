@@ -1265,6 +1265,12 @@ fn pre_tool(store: &mut Store, call: &Call<'_>) -> Result<HookReply> {
     }
     if tool == "SendMessage"
         && reply.exit == 0
+        && let Some(unsent) = unsent_without_orchestrator(store, call, tool_input)?
+    {
+        return Ok(unsent);
+    }
+    if tool == "SendMessage"
+        && reply.exit == 0
         && let Some(input) = readdress(store, call, tool_input)?
     {
         return Ok(HookReply {
@@ -1283,6 +1289,46 @@ fn pre_tool(store: &mut Store, call: &Call<'_>) -> Result<HookReply> {
         });
     }
     Ok(reply)
+}
+
+/// The event of a session message to the orchestrator or to `headwork` stopped while `[orchestrator] enabled` is false,
+/// with its `to` and `message`.
+pub const EVENT_UNSENT: &str = "message-unsent";
+
+/// Why such a message is stopped: what the session does instead.
+pub const UNSENT_REASON: &str = "headwork: the orchestrator is off, so no session takes this message; it is kept in the \
+     event log and was not sent. Your report on the ticket (`item_output_add`, kind `report`) and the `report` tool reach \
+     the user through the dashboard and the notifier; propose other work with `backlog_add`.";
+
+/// Stops a session message to `orchestrator`, `root` or `headwork` while the orchestrator is off: no session would take
+/// it. The message is logged as [`EVENT_UNSENT`] and the call is refused with [`UNSENT_REASON`].
+fn unsent_without_orchestrator(
+    store: &Store,
+    call: &Call<'_>,
+    tool_input: &Value,
+) -> Result<Option<HookReply>> {
+    if call.env.config.orchestrator.enabled {
+        return Ok(None);
+    }
+    let Some(to) = tool_input.get("to").and_then(Value::as_str) else {
+        return Ok(None);
+    };
+    let bare = headwork_core::names::bare_address(to);
+    if !is_orchestrator_address(bare) && bare != headwork_core::NO_ORCHESTRATOR_ADDRESS {
+        return Ok(None);
+    }
+    store.append_event(
+        Actor::Hook,
+        call.session.task_id,
+        Some(&call.session.id),
+        EVENT_UNSENT,
+        &json!({ "to": to, "message": tool_input.get("message") }),
+    )?;
+    Ok(Some(HookReply {
+        stdout: None,
+        stderr: Some(UNSENT_REASON.to_owned()),
+        exit: 2,
+    }))
 }
 
 /// A session message to `orchestrator` or `root`, the orchestrator's old name, goes to the orchestrator's live address

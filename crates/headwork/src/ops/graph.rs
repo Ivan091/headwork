@@ -24,6 +24,8 @@ pub struct GraphQuery {
     pub at: Option<String>,
     /// Which tasks.
     pub which: Which,
+    /// Leave the orchestrator out: `[orchestrator] enabled` is false.
+    pub no_orchestrator: bool,
 }
 
 /// The graph the query asks for.
@@ -56,5 +58,10 @@ pub fn graph(store: &Store, query: &GraphQuery) -> Result<Graph> {
             },
         },
     };
-    Ok(build(&facts, at.as_deref(), scope))
+    let drawn = build(&facts, at.as_deref(), scope);
+    Ok(if query.no_orchestrator {
+        drawn.without_orchestrator()
+    } else {
+        drawn
+    })
 }

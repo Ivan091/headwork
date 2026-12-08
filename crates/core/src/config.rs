@@ -386,6 +386,9 @@ pub struct Config {
     /// The dashboard's dispatch of tickets (`docs/backlog.md`, section 15).
     #[serde(default)]
     pub dispatch: DispatchConfig,
+    /// Whether headwork runs with an orchestrator session (`docs/decisions/2026-12-08-orchestrator-off.md`).
+    #[serde(default)]
+    pub orchestrator: OrchestratorConfig,
     /// Projects by name.
     #[serde(default, rename = "project")]
     pub projects: BTreeMap<ProjectName, ProjectConfig>,
@@ -1761,6 +1764,27 @@ impl Default for EpicsConfig {
     }
 }
 
+/// `[orchestrator]`: whether headwork runs with an orchestrator session (`docs/decisions/2026-12-08-orchestrator-off.md`).
+///
+/// Off, `headwork orchestrator` refuses, the tick tells the user through the notifier alone and keeps the dashboard
+/// running, park and resume leave the orchestrator out, the graph draws no orchestrator node, and a top-level task reports
+/// to `headwork`: its report on the ticket. On is the behaviour before the switch.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct OrchestratorConfig {
+    /// Whether the orchestrator session is part of the flow.
+    pub enabled: bool,
+}
+
+impl Default for OrchestratorConfig {
+    fn default() -> Self {
+        Self { enabled: true }
+    }
+}
+
+/// The address a top-level task reports to while the orchestrator is off: no session, the report on its ticket.
+pub const NO_ORCHESTRATOR_ADDRESS: &str = "headwork";
+
 /// `[dispatch]`: what the user may start at once from the dashboard (`docs/decisions/2026-12-07-start-now.md`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]
@@ -1845,7 +1869,8 @@ impl Default for GatesConfig {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct DashConfig {
-    /// Whether starting the orchestrator also starts `headwork dash` when nothing listens on `port`.
+    /// Whether starting the orchestrator (or, with `[orchestrator] enabled` false, the tick) also starts `headwork dash`
+    /// when nothing listens on `port`.
     #[serde(skip_serializing)]
     pub enabled: bool,
     /// Whether starting the orchestrator opens the page in the default browser.

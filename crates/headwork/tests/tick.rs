@@ -52,6 +52,26 @@ struct World {
     updates: FakeStarter,
     slots: headwork::ops::waiting::FakeSlots,
     branches: headwork_adapters::branch_diff::FakeBranchDiff,
+    dash: FakeDash,
+}
+
+/// Answers whether a dashboard is served and records the servers the tick starts instead of starting them.
+#[derive(Debug, Default)]
+struct FakeDash {
+    serving: std::cell::Cell<bool>,
+    fails: std::cell::Cell<bool>,
+    started: std::cell::RefCell<Vec<u16>>,
+}
+
+impl headwork::ops::dash::DashStarter for FakeDash {
+    fn serving(&self, _port: u16) -> bool {
+        self.serving.get()
+    }
+
+    fn start(&self, _home: &Home, _exe: &Path, port: u16) -> bool {
+        self.started.borrow_mut().push(port);
+        !self.fails.get()
+    }
 }
 
 /// Records the updates the tick starts instead of starting them.
@@ -132,7 +152,12 @@ fn world_extra(enforce: bool, extra: &str) -> World {
         .with_claude_dir(dir.path().join(".claude"));
     let mut store = home.open_store().unwrap();
     store.sync_projects(&config).unwrap();
-    let hash = RuleFiles::load(&home, &config, &[], "orchestrator")
+    let address = if config.orchestrator.enabled {
+        "orchestrator"
+    } else {
+        headwork_core::NO_ORCHESTRATOR_ADDRESS
+    };
+    let hash = RuleFiles::load(&home, &config, &[], address)
         .unwrap()
         .hash()
         .to_owned();
@@ -162,6 +187,7 @@ fn world_extra(enforce: bool, extra: &str) -> World {
         updates: FakeStarter::default(),
         slots: headwork::ops::waiting::FakeSlots::default(),
         branches: headwork_adapters::branch_diff::FakeBranchDiff::new(),
+        dash: FakeDash::default(),
     }
 }
 
@@ -235,6 +261,7 @@ fn run_tick(w: &mut World) -> TickReport {
             updates: &w.updates,
             slots: &w.slots,
             branches: &w.branches,
+            dash: &w.dash,
         },
     )
     .unwrap()
@@ -8363,4 +8390,120 @@ fn the_reap_stage_names_an_orphaned_idle_shell_in_shadow_and_ends_nothing() {
             .is_empty(),
         "resolved once the process is gone"
     );
+}
+
+fn world_off() -> World {
+    world_extra(false, "\n[orchestrator]\nenabled = false\n")
+}
+
+#[test]
+fn with_the_orchestrator_off_a_spawn_timeout_goes_to_the_notifier_and_leaves_no_notice() {
+    let mut w = world_off();
+    let task = spawn_task(&mut w, "sand");
+    run_tick(&mut w);
+    w.limits.spawn_timeout = 0;
+    let report = run_tick(&mut w);
+    assert_eq!(state(&w, &task), TaskState::Failed, "after the timeout");
+    assert_eq!(
+        rules(&report),
+        [(FindingId::SpawnTimeout, Status::Applied)],
+        "the same finding"
+    );
+    let notices = UpdateState::load(&w.home).notices;
+    assert!(
+        notices.is_empty(),
+        "no orchestrator to read it: {notices:?}"
+    );
+    assert!(
+        notified(&w, "demo-sand"),
+        "the notifier tells the user: {:?}",
+        w.host.calls()
+    );
+}
+
+#[test]
+fn with_the_orchestrator_off_a_stall_is_notified_and_typed_into_no_pane() {
+    let mut w = world_off();
+    w.limits.stuck_after = 0;
+    let (_task, _session) = working(&mut w, "sand");
+    run_tick(&mut w);
+    let second = run_tick(&mut w);
+    assert_eq!(
+        rules(&second),
+        [(FindingId::Stuck, Status::Standing)],
+        "unchanged screen"
+    );
+    assert!(notified(&w, "stuck"), "{:?}", w.host.calls());
+    assert!(
+        UpdateState::load(&w.home).notices.is_empty(),
+        "no notice left for an orchestrator"
+    );
+    assert!(
+        !w.host
+            .calls()
+            .iter()
+            .any(|call| call.starts_with("send-text") && call.contains("headwork:")),
+        "nothing typed: {:?}",
+        w.host.calls()
+    );
+}
+
+fn dash_started(w: &World) -> usize {
+    count(w, headwork::ops::dash::EVENT_DASH_STARTED)
+}
+
+#[test]
+fn with_the_orchestrator_off_the_tick_starts_the_dashboard_when_nothing_serves_it() {
+    let mut w = world_off();
+    run_tick(&mut w);
+    assert_eq!(
+        *w.dash.started.borrow(),
+        [8740],
+        "started on the configured port"
+    );
+    assert_eq!(dash_started(&w), 1, "logged");
+    w.dash.serving.set(true);
+    run_tick(&mut w);
+    assert_eq!(
+        w.dash.started.borrow().len(),
+        1,
+        "a served page is left alone"
+    );
+}
+
+#[test]
+fn with_the_orchestrator_on_the_tick_starts_no_dashboard() {
+    let mut w = world();
+    run_tick(&mut w);
+    assert!(
+        w.dash.started.borrow().is_empty(),
+        "the orchestrator starts it"
+    );
+    assert_eq!(dash_started(&w), 0);
+}
+
+#[test]
+fn with_the_orchestrator_off_a_disabled_dashboard_is_not_started() {
+    let mut w = world_extra(
+        false,
+        "\n[orchestrator]\nenabled = false\n\n[dash]\nenabled = false\n",
+    );
+    run_tick(&mut w);
+    assert!(w.dash.started.borrow().is_empty(), "the user turned it off");
+}
+
+#[test]
+fn a_dashboard_that_does_not_start_is_a_tick_error() {
+    let mut w = world_off();
+    w.dash.fails.set(true);
+    let report = run_tick(&mut w);
+    assert!(
+        report
+            .lines
+            .iter()
+            .any(|line| line.rule == FindingId::TickError && line.detail.contains("did not start")),
+        "{:?}",
+        report.lines
+    );
+    assert_eq!(dash_started(&w), 0, "nothing logged as started");
 }

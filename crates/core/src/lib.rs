@@ -40,8 +40,9 @@ pub mod watch;
 pub use admission::{AdmissionRefusal, Admitted, TaskRequest, admit};
 pub use config::{
     BacklogConfig, Config, ConfigError, DigestConfig, DispatchConfig, EXPLORE_KIND, GatesConfig,
-    ItemsConfig, LayoutConfig, LayoutMode, LeadsConfig, ProjectConfig, ProjectOverlay, REVIEW_KIND,
-    ReviewsConfig, SILENT_KIND, UnsettledFallback, UpdateConfig, takes_integration,
+    ItemsConfig, LayoutConfig, LayoutMode, LeadsConfig, NO_ORCHESTRATOR_ADDRESS,
+    OrchestratorConfig, ProjectConfig, ProjectOverlay, REVIEW_KIND, ReviewsConfig, SILENT_KIND,
+    UnsettledFallback, UpdateConfig, takes_integration,
 };
 pub use flags::{
     DecidedBy, FlagDecision, FlagPrompt, Flags, MergeRefusal, PlanMoment, PlannedReview,

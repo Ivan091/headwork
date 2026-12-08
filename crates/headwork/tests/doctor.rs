@@ -10,7 +10,7 @@
 use std::path::{Path, PathBuf};
 
 use headwork::home::Home;
-use headwork::ops::doctor::{Doctor, DoctorReport, Probe, Status, doctor};
+use headwork::ops::doctor::{DashProbe, Doctor, DoctorReport, Probe, Status, doctor};
 use headwork::ops::shadow::shadow_report;
 use headwork_adapters::disk::FakeDisks;
 use headwork_adapters::host::TerminalHost;
@@ -145,6 +145,7 @@ fn run_on(install: &Install, probe: &FakeProbe, platform: Platform) -> DoctorRep
         disks: &install.disks,
         host: fake_host,
         platform,
+        dash: NO_DASH,
     })
 }
 
@@ -881,4 +882,131 @@ fn a_stale_daily_store_copy_is_a_warning_and_a_fresh_one_is_fine() {
     std::fs::write(backups.join(format!("daily-{}.db", now_ms())), "").unwrap();
     let report = run(&install, &FakeProbe::default());
     assert_eq!(status(&report, "store-backup"), Status::Ok, "fresh");
+}
+
+/// A machine where no dashboard runs.
+const NO_DASH: DashProbe = DashProbe {
+    accepted: |_, _| None,
+    serving: |_| false,
+};
+
+fn switch_orchestrator_off(install: &Install) {
+    let path = install.home.root().join("config.toml");
+    let text = std::fs::read_to_string(&path).unwrap();
+    write(&path, &format!("{text}\n[orchestrator]\nenabled = false\n"));
+}
+
+#[test]
+fn with_the_orchestrator_on_doctor_checks_no_notifier_or_dashboard() {
+    let install = install();
+    let report = run(&install, &FakeProbe::default());
+    assert!(
+        report
+            .checks
+            .iter()
+            .all(|check| check.id != "notifier" && check.id != "dash"),
+        "today's checks only"
+    );
+}
+
+#[test]
+fn with_the_orchestrator_off_doctor_checks_the_notifier_and_the_dashboard() {
+    let install = install();
+    switch_orchestrator_off(&install);
+    let report = run(&install, &FakeProbe::default());
+    assert_eq!(
+        status(&report, "notifier"),
+        Status::Ok,
+        "the fake host answers"
+    );
+    assert_eq!(
+        status(&report, "dash"),
+        Status::Fail,
+        "nothing serves the port"
+    );
+    assert!(
+        detail(&report, "dash").contains("no dashboard serves port"),
+        "{}",
+        detail(&report, "dash")
+    );
+    assert_eq!(
+        status(&report, "orchestrator"),
+        Status::Ok,
+        "no session is what off means"
+    );
+    assert!(!report.healthy(), "a missing dashboard fails doctor");
+}
+
+fn silent_host(_config: &Config) -> anyhow::Result<Box<dyn TerminalHost>> {
+    anyhow::bail!("no host")
+}
+
+#[test]
+fn with_the_orchestrator_off_a_host_that_does_not_answer_fails_the_notifier() {
+    let install = install();
+    switch_orchestrator_off(&install);
+    let exe = std::env::current_exe().unwrap();
+    let report = doctor(&Doctor {
+        home: &install.home,
+        exe: &exe,
+        claude_dir: &install.claude,
+        probe: &FakeProbe::default(),
+        disks: &install.disks,
+        host: silent_host,
+        platform: Platform::Windows,
+        dash: NO_DASH,
+    });
+    assert_eq!(status(&report, "notifier"), Status::Fail);
+}
+
+#[test]
+fn an_orchestrator_session_while_it_is_off_warns() {
+    let install = install();
+    switch_orchestrator_off(&install);
+    let mut store = install.home.open_store().unwrap();
+    store
+        .record_session(
+            &NewSession {
+                id: "o-1".to_owned(),
+                task_id: None,
+                role: Role::Orchestrator,
+                rc_name: "orchestrator".to_owned(),
+                host: "wmux".to_owned(),
+                host_workspace: None,
+                host_surface: None,
+            },
+            Actor::User,
+        )
+        .unwrap();
+    store.session_launched("o-1", 10, 11, "job").unwrap();
+    drop(store);
+    let report = run(&install, &FakeProbe::default());
+    assert_eq!(status(&report, "orchestrator"), Status::Warn);
+}
+
+#[test]
+fn with_the_orchestrator_off_a_dashboard_that_accepts_the_token_passes() {
+    let install = install();
+    switch_orchestrator_off(&install);
+    let exe = std::env::current_exe().unwrap();
+    let report = doctor(&Doctor {
+        home: &install.home,
+        exe: &exe,
+        claude_dir: &install.claude,
+        probe: &FakeProbe::default(),
+        disks: &install.disks,
+        host: fake_host,
+        platform: Platform::Windows,
+        dash: DashProbe {
+            accepted: |_, _| Some(headwork::ops::dash_write::Token::random()),
+            serving: |_| true,
+        },
+    });
+    assert_eq!(
+        status(&report, "dash"),
+        Status::Ok,
+        "{}",
+        detail(&report, "dash")
+    );
+    assert_eq!(status(&report, "notifier"), Status::Ok);
 }

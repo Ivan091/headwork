@@ -194,6 +194,7 @@ fn state_at(store: &Store, at: &str, id: &str) -> Option<String> {
     let query = GraphQuery {
         at: Some(at.to_owned()),
         which: Which::All,
+        no_orchestrator: false,
     };
     let graph = graph(store, &query).unwrap();
     graph.node(id).map(|node| {

@@ -9082,3 +9082,40 @@ fn the_park_tool_refuses_while_parked_or_while_a_park_runs_or_starts_and_starts_
     drop(lock);
     assert_eq!(detached_events(&w), 0, "nothing was started");
 }
+
+#[test]
+fn with_the_orchestrator_off_rules_name_headwork_and_a_message_to_it_is_refused() {
+    let mut w = world_in("", "\n[orchestrator]\nenabled = false\n", false);
+    let text = context(&w.start());
+    assert!(text.contains("the session named `headwork`"), "{text}");
+    assert!(text.contains("## No orchestrator"), "{text}");
+    assert!(!text.contains("the session named `orchestrator`"), "{text}");
+    let message = |to: &str| json!({ "to": to, "message": "done" });
+    for to in ["orchestrator", "root", "headwork", "orchestrator [ab12]"] {
+        let reply = w.pre("SendMessage", &message(to));
+        assert_eq!(reply.exit, 2, "{to}: refused");
+        assert_eq!(
+            reply.stderr.as_deref(),
+            Some(headwork::ops::hook::UNSENT_REASON),
+            "{to}: says what to do instead"
+        );
+    }
+    assert_eq!(
+        w.pre("SendMessage", &message("me-sim-x")),
+        HookReply::default(),
+        "messages to workers are left alone"
+    );
+    let unsent = w
+        .events()
+        .iter()
+        .filter(|event| event.kind == headwork::ops::hook::EVENT_UNSENT)
+        .count();
+    assert_eq!(unsent, 4, "each stopped message logged");
+}
+
+#[test]
+fn with_the_orchestrator_on_the_rules_have_no_section_about_its_absence() {
+    let mut w = world("", false);
+    let text = context(&w.start());
+    assert!(!text.contains("## No orchestrator"), "{text}");
+}

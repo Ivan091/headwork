@@ -150,6 +150,8 @@ pub struct TickEnv<'a> {
     pub slots: &'a dyn super::waiting::SlotProbe,
     /// The files a part's branch adds against its base; [`headwork_adapters::branch_diff::SystemBranchDiff`] in production.
     pub branches: &'a dyn BranchDiff,
+    /// Keeps the dashboard running while the orchestrator is off; [`super::dash::SystemDash`] in production.
+    pub dash: &'a dyn super::dash::DashStarter,
 }
 
 /// Event: the tick took away a gate slot or waiter file whose process is gone.
@@ -267,6 +269,7 @@ pub fn tick(store: &mut Store, tick_env: &TickEnv<'_>) -> Result<TickReport> {
     run.stage("refine", Run::refine)?;
     run.stage("digest", Run::digest)?;
     run.stage("push_outbox", Run::push_outbox)?;
+    run.stage("dash", Run::dash)?;
     run.stage("usage", Run::usage)?;
     run.sweep(FindingId::TickError)?;
     run.sweep(FindingId::TickHung)?;
@@ -355,7 +358,18 @@ impl<'b> Run<'_, 'b> {
         Ok(is_new)
     }
 
-    fn tell_orchestrator(&mut self, text: String) -> Result<bool> {
+    /// Leaves `text` as a notice the orchestrator's next prompt carries; with `[orchestrator] enabled` false it goes to the
+    /// notifier instead, as a finding of `rule` (`[notify] push` decides whether it pushes).
+    fn tell_orchestrator(&mut self, rule: FindingId, text: String) -> Result<bool> {
+        if !self.env().config.orchestrator.enabled {
+            self.notify_finding(rule, &text);
+            return Ok(true);
+        }
+        self.leave_notice(text)
+    }
+
+    /// Leaves `text` as a notice the orchestrator's next prompt carries.
+    fn leave_notice(&mut self, text: String) -> Result<bool> {
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |since| u64::try_from(since.as_millis()).unwrap_or(0));
@@ -797,6 +811,7 @@ impl<'b> Run<'_, 'b> {
     /// cursor is the id of the last line sent, kept as the event `push-outbox-sent`; it moves only after the host
     /// notification and the notice both went out, so a failure retries that line at the next tick: delivery is at least
     /// once, a line may be told twice, never lost. A missing file is quiet; a host that is down sends nothing and moves nothing.
+    /// With `[orchestrator] enabled` false the host notification alone is the delivery.
     fn push_outbox(&mut self) -> Result<()> {
         let env = self.env();
         let Some(path) = env.config.machine.push_outbox.as_deref() else {
@@ -823,7 +838,9 @@ impl<'b> Run<'_, 'b> {
                     entry.id
                 );
             }
-            if !self.tell_orchestrator(format!("Push to the user's phone: {text}"))? {
+            if self.env().config.orchestrator.enabled
+                && !self.leave_notice(format!("Push to the user's phone: {text}"))?
+            {
                 return Ok(());
             }
             self.store.append_event(
@@ -926,6 +943,38 @@ impl<'b> Run<'_, 'b> {
         Ok(super::exit::ask_one(self.store, self.env(), ExitMode::Outside, &target)?.left())
     }
 
+    /// Starts the dashboard when the orchestrator is off, `[dash] enabled` holds and nothing serves its port: with no
+    /// orchestrator session to start it, the dashboard is how the user makes, starts and answers tickets. It opens no
+    /// browser. A server that does not start is a `tick-error` finding, cleared once a page is served.
+    fn dash(&mut self) -> Result<()> {
+        let env = self.env();
+        if env.config.orchestrator.enabled || !env.config.dash.enabled || self.over_sandbox() {
+            return Ok(());
+        }
+        let port = env.config.dash.port;
+        if self.t.dash.serving(port) {
+            return Ok(());
+        }
+        if self.t.dash.start(env.home, env.exe, port) {
+            let actor = self.actor();
+            self.store.append_event(
+                actor,
+                None,
+                None,
+                super::dash::EVENT_DASH_STARTED,
+                &serde_json::json!({ "port": port }),
+            )?;
+            return Ok(());
+        }
+        self.error(
+            "dash",
+            None,
+            &format!(
+                "the orchestrator is off and no dashboard serves port {port}, and `headwork dash` did not start; run it by hand"
+            ),
+        )
+    }
+
     /// Whether the tick runs over a sandbox home, where the stages that reach outside the store (git in a checkout, the
     /// machine's config and migration repositories, the gate slots, the transcripts, starting tasks) are left out.
     const fn over_sandbox(&self) -> bool {
@@ -992,9 +1041,10 @@ impl<'b> Run<'_, 'b> {
                 serde_json::json!({ "after_s": age }),
             )?;
             let name = self.name(id)?;
-            self.tell_orchestrator(format!(
-                "the tick failed {name}: its session did not start within {age} s."
-            ))?;
+            self.tell_orchestrator(
+                FindingId::SpawnTimeout,
+                format!("the tick failed {name}: its session did not start within {age} s."),
+            )?;
         }
         Ok(())
     }
@@ -1040,7 +1090,7 @@ impl<'b> Run<'_, 'b> {
                     Some(id),
                     serde_json::json!({ "skipped": "pane exists" }),
                 )?;
-                self.tell_orchestrator(format!(
+                self.tell_orchestrator(FindingId::LaunchRetry, format!(
                     "a pane for {name} exists though its launch timed out on the host; the tick did not retry it, \
                      someone should look."
                 ))?;
@@ -1053,9 +1103,10 @@ impl<'b> Run<'_, 'b> {
                         Some(id),
                         serde_json::json!({ "after_s": failure.failed_age_s, "relinked": relinked }),
                     )?;
-                    self.tell_orchestrator(format!(
-                        "the tick retried the launch of {name} after a host timeout."
-                    ))?;
+                    self.tell_orchestrator(
+                        FindingId::LaunchRetry,
+                        format!("the tick retried the launch of {name} after a host timeout."),
+                    )?;
                 }
                 Ok(LaunchRetry::ItemRespawned) => {
                     self.applied(
@@ -1063,7 +1114,7 @@ impl<'b> Run<'_, 'b> {
                         Some(id),
                         serde_json::json!({ "skipped": "item respawned" }),
                     )?;
-                    self.tell_orchestrator(format!(
+                    self.tell_orchestrator(FindingId::LaunchRetry, format!(
                         "{name} failed its launch on a host timeout, but its backlog item was respawned since; the tick \
                          did not retry it."
                     ))?;
@@ -1157,10 +1208,13 @@ impl<'b> Run<'_, 'b> {
             self.store
                 .append_event(self.actor(), Some(id), None, EVENT_AUTO_RESUME, &detail)?;
             self.applied(FindingId::AutoResume, Some(id), detail)?;
-            self.tell_orchestrator(format!(
-                "the tick {word} {} after its session was lost.",
-                resumed.name
-            ))?;
+            self.tell_orchestrator(
+                FindingId::AutoResume,
+                format!(
+                    "the tick {word} {} after its session was lost.",
+                    resumed.name
+                ),
+            )?;
         }
         Ok(())
     }
@@ -1361,7 +1415,7 @@ impl<'b> Run<'_, 'b> {
                     serde_json::json!({ "from": state, "lost": cause.as_str() }),
                 )?;
                 let name = self.name(id)?;
-                self.tell_orchestrator(format!(
+                self.tell_orchestrator(FindingId::PaneLost, format!(
                     "the tick marked {name} interrupted: its session was lost ({}) while it was {state}.",
                     cause.as_str()
                 ))?;
@@ -1607,7 +1661,7 @@ impl<'b> Run<'_, 'b> {
                 Some(id),
                 serde_json::json!({ "age_s": age }),
             )?;
-            self.tell_orchestrator(format!(
+            self.tell_orchestrator(FindingId::MergedGrace, format!(
                 "the tick began closing {} after its pull request merged and the grace ran out.",
                 task.name
             ))?;
@@ -1786,7 +1840,7 @@ impl<'b> Run<'_, 'b> {
                     detail["respawn_error"] = serde_json::json!(error);
                     self.applied(FindingId::ReviewFailed, Some(action.lead.id), detail)?;
                     self.tell_lead(&action.lead, &text);
-                    self.tell_orchestrator(text)?;
+                    self.tell_orchestrator(FindingId::ReviewFailed, text)?;
                 }
                 super::review_watch::Outcome::Stalled => {
                     let rule = if action.review.respawns == 0 {
@@ -3009,6 +3063,9 @@ impl<'b> Run<'_, 'b> {
     /// dependency chain asks for one phone push, told once when the stall is first raised or changes cause (`first`).
     fn wake_orchestrator(&mut self, id: TaskId, text: &str, first: bool) -> Result<()> {
         self.notify_finding(FindingId::Stuck, text);
+        if !self.env().config.orchestrator.enabled {
+            return Ok(());
+        }
         let push = first && self.stall_pushes(id);
         let text = if push {
             format!("Push to the user's phone: {text}")
@@ -3016,7 +3073,7 @@ impl<'b> Run<'_, 'b> {
             text.to_owned()
         };
         if !self.type_into_orchestrator(&format!("headwork: {text}")) {
-            self.tell_orchestrator(text)?;
+            self.tell_orchestrator(FindingId::Stuck, text)?;
         }
         Ok(())
     }
@@ -3106,7 +3163,8 @@ impl<'b> Run<'_, 'b> {
             }
             let who = match ask.task_id {
                 Some(id) => self.name(id)?,
-                None => "orchestrator".to_owned(),
+                None if self.env().config.orchestrator.enabled => "orchestrator".to_owned(),
+                None => headwork_core::NO_ORCHESTRATOR_ADDRESS.to_owned(),
             };
             self.notify(&format!(
                 "{who} has waited {} min for your answer: {}",

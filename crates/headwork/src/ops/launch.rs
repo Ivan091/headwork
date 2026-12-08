@@ -427,6 +427,11 @@ pub fn orchestrator_prompt(start: &OrchestratorStart) -> String {
     }
 }
 
+/// Why `headwork orchestrator` refuses while `[orchestrator] enabled` is false.
+pub const ORCHESTRATOR_OFF: &str = "the orchestrator is off (`[orchestrator] enabled = false` in config.toml): make, \
+     start and answer tickets in the dashboard (`headwork dash --open`, or its tailnet address on the phone); set \
+     `enabled = true` to bring the orchestrator back";
+
 /// Runs the orchestrator session in the current folder as a store session.
 ///
 /// It gets its identity in the environment and returns the exit code of `claude`. The Remote Control name is
@@ -437,9 +442,13 @@ pub fn orchestrator_prompt(start: &OrchestratorStart) -> String {
 ///
 /// # Errors
 ///
-/// Fails when the store or config cannot be read, a session to bring back is unknown, or `claude` does not start.
+/// Fails when the store or config cannot be read, the orchestrator is off ([`ORCHESTRATOR_OFF`]), a session to bring back
+/// is unknown, or `claude` does not start.
 pub fn launch_orchestrator(home: &Home, start: &OrchestratorStart) -> Result<Option<i32>> {
     let config = home.load_config()?;
+    if !config.orchestrator.enabled {
+        anyhow::bail!(ORCHESTRATOR_OFF);
+    }
     let mut store = home.open_store()?;
     let (id, resume, name) = match &start.origin {
         OrchestratorOrigin::New => {

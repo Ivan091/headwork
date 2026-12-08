@@ -712,6 +712,15 @@ impl Graph {
     pub fn edges_of(&self, kind: EdgeKind) -> impl Iterator<Item = &Edge> {
         self.edges.iter().filter(move |edge| edge.kind == kind)
     }
+
+    /// The graph with no orchestrator node and no edge to or from it, as drawn while `[orchestrator] enabled` is false.
+    #[must_use]
+    pub fn without_orchestrator(mut self) -> Self {
+        self.nodes.retain(|node| node.id != ORCHESTRATOR_NODE);
+        self.edges
+            .retain(|edge| edge.source != ORCHESTRATOR_NODE && edge.target != ORCHESTRATOR_NODE);
+        self
+    }
 }
 
 /// The id of a task's node.

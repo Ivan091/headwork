@@ -323,6 +323,37 @@ pub fn ensure(
     headwork_adapters::proc::spawn_detached(&mut command).is_ok()
 }
 
+/// The event the tick logs when it started the dashboard while the orchestrator is off, with its `port`.
+pub const EVENT_DASH_STARTED: &str = "dash-started";
+
+/// How the tick keeps the dashboard running while `[orchestrator] enabled` is false: whether a page is served on a port,
+/// and starting a server there. [`SystemDash`] in production, a fake in tests.
+pub trait DashStarter: std::fmt::Debug {
+    /// Whether something listens on the loopback `port`.
+    fn serving(&self, port: u16) -> bool;
+    /// Starts a detached `headwork dash --port <port>` over `home` that opens no browser; whether it started.
+    fn start(&self, home: &crate::home::Home, exe: &Path, port: u16) -> bool;
+}
+
+/// The real machine: [`is_serving`], and a detached server as [`ensure`] starts one, without `--open`.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct SystemDash;
+
+impl DashStarter for SystemDash {
+    fn serving(&self, port: u16) -> bool {
+        is_serving(port)
+    }
+
+    fn start(&self, home: &crate::home::Home, exe: &Path, port: u16) -> bool {
+        let mut command = std::process::Command::new(exe);
+        command
+            .args(server_args(port, ServerStart::default()))
+            .env(crate::home::HOME_VAR, home.root())
+            .current_dir(home.root());
+        headwork_adapters::proc::spawn_detached(&mut command).is_ok()
+    }
+}
+
 /// The arguments of the server [`ensure`] starts: its port, and `--open` when `[dash] open` is set.
 #[must_use]
 pub fn ensure_args(config: &headwork_core::config::DashConfig) -> Vec<String> {
@@ -641,6 +672,14 @@ fn history_query(query: &str) -> Result<HistoryQuery, String> {
     Ok(HistoryQuery { filter })
 }
 
+/// Whether the home of the store at `db` runs with the orchestrator off; a config that does not load counts as on.
+fn orchestrator_off(db: &Path) -> bool {
+    db.parent()
+        .and_then(|root| crate::home::Home::at(Some(root.to_path_buf())).ok())
+        .and_then(|home| home.load_config().ok())
+        .is_some_and(|config| !config.orchestrator.enabled)
+}
+
 fn kanban_answer(db: &Path, query: &KanbanQuery) -> Result<headwork_core::kanban::Kanban> {
     let store = Store::open_read_only(db)?;
     let home = db
@@ -887,8 +926,15 @@ pub fn answer(db: &Path, route: &Route) -> Answer {
         Route::BadRequest(why) => Answer::error(400, why),
         Route::Graph(query) => match Store::open_read_only(db)
             .map_err(anyhow::Error::from)
-            .and_then(|store| graph(&store, query))
-        {
+            .and_then(|store| {
+                graph(
+                    &store,
+                    &GraphQuery {
+                        no_orchestrator: orchestrator_off(db),
+                        ..query.clone()
+                    },
+                )
+            }) {
             Ok(graph) => Answer::json(200, &graph),
             Err(error) => Answer::error(400, &format!("{error:#}")),
         },
@@ -1059,6 +1105,7 @@ fn node_details(db: &Path, id: &str) -> Result<Option<NodeDetails>> {
         &GraphQuery {
             at: None,
             which: Which::All,
+            no_orchestrator: orchestrator_off(db),
         },
     )?;
     let Some(node) = view.node(id).cloned() else {
@@ -1712,6 +1759,7 @@ mod tests {
                 Route::Graph(GraphQuery {
                     at: Some("2026-11-23".to_owned()),
                     which: Which::Task("headwork-lead".to_owned()),
+                    no_orchestrator: false,
                 }),
             ),
             (
