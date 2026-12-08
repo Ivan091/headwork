@@ -249,3 +249,39 @@ fn children_of_one_integration_epic_do_not_hold_each_other_but_other_epics_do() 
     store.start_task(sibling.id, Actor::Tick).unwrap();
     assert_held(&mut store, &stranger, &first);
 }
+
+#[test]
+fn item_touches_round_trip_and_the_shadow_would_hold_logs_once() {
+    let (mut store, _config) = store();
+    let item = epic(&mut store, "touch the store");
+    assert!(store.item_touches(item).unwrap().is_empty(), "none planned");
+    let touches = vec!["crates/store/**".to_owned()];
+    store.set_item_touches(item, &touches).unwrap();
+    assert_eq!(store.item_touches(item).unwrap(), touches, "stored");
+    assert!(
+        store
+            .log_item_would_hold(
+                Actor::Tick,
+                item,
+                "me-sim-first",
+                "crates/store/**",
+                "crates/store/src/a.rs"
+            )
+            .unwrap(),
+        "first log"
+    );
+    assert!(
+        !store
+            .log_item_would_hold(
+                Actor::Tick,
+                item,
+                "me-sim-first",
+                "crates/store/**",
+                "crates/store/src/a.rs"
+            )
+            .unwrap(),
+        "the same would-hold is not logged again"
+    );
+    store.set_item_touches(item, &[]).unwrap();
+    assert!(store.item_touches(item).unwrap().is_empty(), "cleared");
+}

@@ -886,6 +886,14 @@ const TOOLS: &[ToolDef] = &[
                     "review": { "type": "integer", "minimum": 0, "maximum": 3, "description": "The planned review level." },
                     "migration": { "type": "boolean", "description": MIGRATION_HELP },
                     "scene": { "type": "string", "description": SCENE_HELP },
+                    "touches": {
+                        "type": "array",
+                        "items": { "type": "string" },
+                        "description": concat!(
+                            "Path globs the task changes (`crates/store/**`, `docs/backlog.md`; at most 20). A claim that ",
+                            "overlaps a live task of the project is logged as a shadow `item-held`; nothing is refused.",
+                        ),
+                    },
                 }),
                 &["brief"],
             )
@@ -1883,6 +1891,7 @@ impl<'a> Server<'a> {
                 &analyzer,
                 &text(args, "brief")?,
                 &plan_fields(args)?,
+                &strings(args, "touches")?,
             )?),
             "analysis_split" => to_text(&analysis::split(self.store, &self.env, &analyzer)?),
             "analysis_finish" => {

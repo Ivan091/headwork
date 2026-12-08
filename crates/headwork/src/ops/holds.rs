@@ -3,7 +3,7 @@
 
 use anyhow::Result;
 use headwork_core::backlog::BacklogItem;
-use headwork_core::backlog::{StartHold, TaskHolds};
+use headwork_core::backlog::{StartHold, TaskHolds, touches_overlap};
 use headwork_store::{ItemPlan, Store};
 
 use super::Env;
@@ -34,5 +34,22 @@ pub fn item_held(
     if let Some(hold) = &hold {
         store.log_item_held(env.actor, item.id, hold)?;
     }
+    log_touches_would_hold(store, env, item)?;
     Ok(hold)
+}
+
+/// The shadow would-hold of planned touches: logs `item-held` with `shadow: true` for the first live task of the project
+/// whose planned touches overlap `item`'s. It never holds anything.
+fn log_touches_would_hold(store: &mut Store, env: &Env<'_>, item: &BacklogItem) -> Result<()> {
+    let mine = store.item_touches(item.id)?;
+    if mine.is_empty() {
+        return Ok(());
+    }
+    for (holder, theirs) in store.live_touches(&item.draft.project, item.id)? {
+        if let Some((left, right)) = touches_overlap(&mine, &theirs) {
+            store.log_item_would_hold(env.actor, item.id, &holder, left, right)?;
+            break;
+        }
+    }
+    Ok(())
 }

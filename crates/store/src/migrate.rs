@@ -59,6 +59,7 @@ pub const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0051_start_holds.sql"),
     include_str!("../migrations/0052_item_go.sql"),
     include_str!("../migrations/0053_drop_ask_batched.sql"),
+    include_str!("../migrations/0054_item_touches.sql"),
 ];
 
 /// The migrations (by index in [`MIGRATIONS`]) that rebuild a table other tables reference. SQLite refuses to commit the
