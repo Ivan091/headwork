@@ -259,7 +259,6 @@ fn rule_test_decides_a_command_without_a_task() {
 }
 
 #[test]
-#[expect(clippy::panic, reason = "temporary diagnosis of a hang")]
 fn tick_runs_in_shadow_mode_on_an_empty_store() {
     let home = tempfile::tempdir().unwrap();
     let config = fixture("config.toml")
@@ -272,73 +271,15 @@ fn tick_runs_in_shadow_mode_on_an_empty_store() {
         .replace(
             "roots = [\"~/.claude/projects\", \"{temp}\", \"S:/Code\"]",
             "roots = []",
-        )
-        + "
-[dash]
-enabled = false
-";
+        );
     std::fs::write(home.path().join("config.toml"), config).unwrap();
-    let out_path = home.path().join("tick.out");
-    let err_path = home.path().join("tick.err");
-    let mut child = Command::new(env!("CARGO_BIN_EXE_headwork"))
-        .args(["tick", "--json"])
-        .env("HEADWORK_HOME", home.path())
-        .env("HEADWORK_CLAUDE_JSON", home.path().join(".claude.json"))
-        .env("HEADWORK_CLAUDE_DIR", home.path().join(".claude"))
-        .stdout(std::fs::File::create(&out_path).unwrap())
-        .stderr(std::fs::File::create(&err_path).unwrap())
-        .spawn()
-        .unwrap();
-    let tick_pid = child.id();
-    let started = std::time::Instant::now();
-    let status = loop {
-        if let Some(status) = child.try_wait().unwrap() {
-            break status;
-        }
-        if started.elapsed() > std::time::Duration::from_secs(90) {
-            drop(child.kill());
-            panic!(
-                "tick hangs: out={} err={}",
-                std::fs::read_to_string(&out_path).unwrap_or_default(),
-                std::fs::read_to_string(&err_path).unwrap_or_default()
-            );
-        }
-        std::thread::sleep(std::time::Duration::from_millis(200));
-    };
-    let output = Output {
-        status,
-        stdout: std::fs::read(&out_path).unwrap(),
-        stderr: std::fs::read(&err_path).unwrap(),
-    };
+    let _dashboard_port = std::net::TcpListener::bind("127.0.0.1:8740");
+    let output = headwork(home.path(), &["tick", "--json"]);
     assert!(output.status.success(), "{}", stderr(&output));
     let json: serde_json::Value = serde_json::from_str(&stdout(&output)).unwrap();
     assert_eq!(json["enforce"], false, "shadow by default");
     assert_eq!(json["host_up"], false, "the host is not there");
     assert!(home.path().join("tick.lock").exists(), "the lock file");
-    if cfg!(windows) {
-        std::thread::sleep(std::time::Duration::from_secs(2));
-        let left = Command::new("powershell")
-            .args([
-                "-NoProfile",
-                "-Command",
-                &format!(
-                    "Get-CimInstance Win32_Process -Filter 'ParentProcessId={tick_pid}' | \
-                     ForEach-Object {{ $_.ProcessId.ToString() + ' ' + $_.CommandLine }}"
-                ),
-            ])
-            .output()
-            .unwrap();
-        let shown = headwork(home.path(), &["config", "show", "--origin"]);
-        let log = headwork(home.path(), &["log"]);
-        assert!(
-            left.stdout.is_empty(),
-            "left: {}\nconfig: {}\nlog: {}\nout: {}",
-            String::from_utf8_lossy(&left.stdout),
-            stdout(&shown),
-            stdout(&log),
-            stdout(&output)
-        );
-    }
 }
 
 #[test]
@@ -357,8 +298,7 @@ fn spawn_with_review_and_merge_auto_stores_the_mode_and_logs_it() {
     let home = tempfile::tempdir().unwrap();
     let config = fixture("config.toml").replace(
         "[machine]",
-        "[machine]
-host_bin = \"S:/no-such-host/wmux.js\"",
+        "[machine]\nhost_bin = \"S:/no-such-host/wmux.js\"",
     );
     std::fs::write(home.path().join("config.toml"), config).unwrap();
     std::fs::write(
