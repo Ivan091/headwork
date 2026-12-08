@@ -7257,6 +7257,87 @@ fn an_explorer_creates_one_epic_for_its_picks_and_parents_them() {
 }
 
 #[test]
+fn an_explorers_epic_is_related_to_its_own_item_and_a_new_pick_allows_a_new_epic() {
+    use headwork_core::backlog::{
+        BacklogActor, BacklogDraft, BacklogOwner, BacklogStatus, MoveVia, Target,
+    };
+    use headwork_store::{BacklogMove, ItemShape};
+    let mut w = explore_world();
+    w.start();
+    let draft = BacklogDraft {
+        project: "demo".to_owned(),
+        section: None,
+        text: "Explore it".to_owned(),
+        notes: Vec::new(),
+        status: BacklogStatus::Backlog,
+        owner: BacklogOwner::Agent,
+        added: None,
+        not_before: None,
+        due: None,
+        done_on: None,
+        done_note: None,
+    };
+    let source = w
+        .store
+        .add_backlog_item_shaped(
+            &draft,
+            Actor::User,
+            BacklogActor::User,
+            None,
+            &ItemShape::default(),
+        )
+        .unwrap()
+        .id;
+    let start = BacklogMove {
+        link: Some(w.task.id),
+        ..BacklogMove::new(Target::InProgress, BacklogActor::User, Actor::User, true)
+            .with_via(MoveVia::Spawn)
+    };
+    w.store.move_backlog_item(source, &start).unwrap();
+    let identity = worker_identity(&w);
+    let epic_args = json!({ "project": "demo", "text": "Group.", "epic": true });
+    answer_backlog(&mut w, "Guard x");
+    for extra in [json!({ "parent": source }), json!({ "after": [source] })] {
+        let mut arguments = epic_args.clone();
+        arguments
+            .as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        let (is_error, text) = w.tool(identity.clone(), "backlog_add", &arguments);
+        assert!(is_error && text.contains("orchestrator"), "{extra}: {text}");
+    }
+    let (is_error, text) = w.tool(identity.clone(), "backlog_add", &epic_args);
+    assert!(!is_error, "{text}");
+    let items = w
+        .store
+        .backlog_items(&headwork_store::BacklogFilter::default())
+        .unwrap();
+    let epic = items
+        .iter()
+        .find(|item| item.kind == headwork_core::backlog::ItemKind::Epic)
+        .unwrap();
+    let source_item = items.iter().find(|item| item.id == source).unwrap();
+    assert!(
+        epic.draft.notes.contains(&format!("See also #{source}")),
+        "{:?}",
+        epic.draft.notes
+    );
+    assert!(
+        source_item
+            .draft
+            .notes
+            .contains(&format!("See also #{}", epic.id)),
+        "{:?}",
+        source_item.draft.notes
+    );
+    let (is_error, text) = w.tool(identity.clone(), "backlog_add", &epic_args);
+    assert!(is_error && text.contains("one epic"), "{text}");
+    answer_backlog(&mut w, "Fix y");
+    let (is_error, text) = w.tool(identity, "backlog_add", &epic_args);
+    assert!(!is_error, "a new pick allows a new epic: {text}");
+}
+
+#[test]
 fn an_explorer_edits_only_the_scratchpad_and_its_report_in_shadow() {
     let mut w = explore_world();
     w.start();
