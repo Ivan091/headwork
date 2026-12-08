@@ -259,6 +259,7 @@ fn rule_test_decides_a_command_without_a_task() {
 }
 
 #[test]
+#[expect(clippy::panic, reason = "temporary diagnosis of a hang")]
 fn tick_runs_in_shadow_mode_on_an_empty_store() {
     let home = tempfile::tempdir().unwrap();
     let config = fixture("config.toml")
@@ -290,7 +291,15 @@ enabled = false
     while child.try_wait().unwrap().is_none() {
         if started.elapsed() > std::time::Duration::from_secs(90) {
             let tree = Command::new("powershell")
-                .args(["-NoProfile", "-Command", "Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId,Name,CommandLine | Format-List | Out-String -Width 300"])
+                .args([
+                    "-NoProfile",
+                    "-Command",
+                    concat!(
+                        "Get-CimInstance Win32_Process | ",
+                        "Select-Object ProcessId,ParentProcessId,Name,CommandLine | ",
+                        "Format-List | Out-String -Width 300"
+                    ),
+                ])
                 .output()
                 .unwrap();
             panic!("tick hangs: {}", String::from_utf8_lossy(&tree.stdout));
