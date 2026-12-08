@@ -8,7 +8,7 @@
 
 use std::io::{BufRead, Write};
 
-use anyhow::{Context, Result, anyhow, bail, ensure};
+use anyhow::{Context, Result, anyhow, bail};
 use headwork_adapters::git::GitHost;
 use headwork_core::backlog::{BacklogOwner, TaskHolds};
 use headwork_core::backlog::{ItemStatus, OutputKind, Target, TaskOutcome};
@@ -101,8 +101,10 @@ const PLAN_MODEL_HELP: &str = concat!(
 const MIGRATION_HELP: &str =
     "Whether the task adds a numbered store migration; a second such task of the project waits.";
 /// The help text of a plan's or part's `scene` field.
-const SCENE_HELP: &str =
-    "The me-sim scene id the task works on; a second task on the same scene waits.";
+const SCENE_HELP: &str = concat!(
+    "The me-sim scene id the task works on (at most 100 characters, no control characters); ",
+    "a second task on the same scene waits. A blank value is none on a new task and clears the scene on `plan_edit`."
+);
 
 /// The worker tools only an item's analyzer (`docs/backlog.md`, section 15) sees and may call; each call checks that its item is
 /// still under analysis.
@@ -320,7 +322,9 @@ const TOOLS: &[ToolDef] = &[
                             "the task, and is done when the task merges or closes. Taken from backlog, from in progress with no live ",
                             "task, or from blocked as task_lost or partial (a respawn); refused before the task starts otherwise. ",
                             "A link refused after ",
-                            "the task started leaves it running unlinked and the result says why (`backlog_unlinked`).",
+                            "the task started leaves it running unlinked and the result says why (`backlog_unlinked`). The link ",
+                            "also brings the item's planned migration, scene and allowed commands (the commands only for a kind ",
+                            "that is main-only in the project).",
                         ),
                     },
                     "allow_ask": {
@@ -1153,6 +1157,7 @@ const TOOLS: &[ToolDef] = &[
                         "type": "string",
                         "description": "Another part of yours (its word or full name) whose pull request must merge first.",
                     },
+                    "migration": { "type": "boolean", "description": MIGRATION_HELP },
                     "scene": { "type": "string", "description": SCENE_HELP },
                     "project": {
                         "type": "string",
@@ -2805,7 +2810,17 @@ impl<'a> Server<'a> {
             .config
             .project(&project)
             .is_some_and(|config| config.is_main_only(&kind));
-        let carries_go = brief_carries_go(args, &brief, self.env.config)?;
+        let item = backlog_arg(args)?;
+        let item_commands = item
+            .map(|id| self.item_commands(id, &project, &kind))
+            .transpose()?;
+        let carries_go = brief_carries_go(args, &brief, self.env.config)?
+            || item_commands
+                .as_ref()
+                .is_some_and(|stored| !stored.commands.is_empty());
+        let left_out_note = item
+            .zip(item_commands)
+            .and_then(|(id, stored)| stored.left_out_note(id, &project, &kind));
         let flags = spawn_flags(args, &kind, &project, carries_go, self.env.config)?;
         let model: Option<Model> = args
             .get("model")
@@ -2827,11 +2842,11 @@ impl<'a> Server<'a> {
             None => None,
         };
         let allow_ask = allow_asks(args)?;
+        let holds = holds_arg(args)?;
         let incoming = self.env.home.root().join("incoming");
         std::fs::create_dir_all(&incoming).context("creating the incoming briefs folder")?;
         let file = incoming.join(format!("{project}-{slug}.md"));
         std::fs::write(&file, brief).with_context(|| format!("writing {}", file.display()))?;
-        let holds = holds_arg(args)?;
         let request = SpawnRequest {
             holds,
             base: None,
@@ -2854,14 +2869,6 @@ impl<'a> Server<'a> {
             allow_ask: &allow_ask,
             epic: None,
         };
-        let item = match args.get("backlog").filter(|value| !value.is_null()) {
-            None => None,
-            Some(value) => Some(
-                value
-                    .as_i64()
-                    .ok_or_else(|| anyhow!("`backlog` is a backlog item's id, an integer"))?,
-            ),
-        };
         reap(self.store, &self.env)?;
         let result = super::backlog::spawn_linked(
             self.store,
@@ -2877,7 +2884,24 @@ impl<'a> Server<'a> {
             "task": spawned.task,
             "queue": spawned.pumped,
             "backlog_unlinked": spawned.unlinked,
+            "allow_ask_left_out": left_out_note,
         }))
+    }
+
+    fn item_commands(
+        &self,
+        item: i64,
+        project: &ProjectName,
+        kind: &str,
+    ) -> Result<super::backlog::ItemCommands> {
+        super::backlog::item_commands(
+            self.store,
+            self.env.config,
+            project,
+            kind,
+            item,
+            headwork_core::backlog::MoveVia::Spawn,
+        )
     }
 
     fn part_spawn(&mut self, lead: &Task, args: &Value) -> Result<String> {
@@ -2930,11 +2954,11 @@ impl<'a> Server<'a> {
         }
         let (kind, in_main, model) = part_kind(lead, carries_go, model, &self.env.config.models);
         let flags = spawn_flags(args, &kind, &project, carries_go, config)?;
+        let holds = holds_arg(args)?;
         let incoming = self.env.home.root().join("incoming");
         std::fs::create_dir_all(&incoming).context("creating the incoming briefs folder")?;
         let file = incoming.join(format!("{project}-{slug}.md"));
         std::fs::write(&file, brief).with_context(|| format!("writing {}", file.display()))?;
-        let holds = holds_arg(args)?;
         let request = SpawnRequest {
             holds,
             base: None,
@@ -3469,6 +3493,18 @@ fn migration_arg(args: &Value) -> Result<Option<bool>> {
     }
 }
 
+/// The optional backlog item id `backlog` of a spawn call.
+fn backlog_arg(args: &Value) -> Result<Option<i64>> {
+    args.get("backlog")
+        .filter(|value| !value.is_null())
+        .map(|value| {
+            value
+                .as_i64()
+                .ok_or_else(|| anyhow!("`backlog` is a backlog item's id, an integer"))
+        })
+        .transpose()
+}
+
 /// The start holds a spawn call plans: its `migration` and `scene`.
 fn holds_arg(args: &Value) -> Result<TaskHolds> {
     Ok(TaskHolds::new(
@@ -3477,24 +3513,13 @@ fn holds_arg(args: &Value) -> Result<TaskHolds> {
     ))
 }
 
-/// The longest `scene` a tool call may name.
-const SCENE_MAX_CHARS: usize = 100;
-
-/// The optional string `scene` of a tool call: a string of at most [`SCENE_MAX_CHARS`] characters with no control
-/// characters; a blank string passes through.
+/// The optional string `scene` of a tool call, under the one scene rule ([`headwork_core::backlog::check_scene`]); a blank
+/// string passes through as an empty id, which `plan_edit` reads as "clear".
 fn scene_arg(args: &Value) -> Result<Option<String>> {
     match args.get("scene") {
         None | Some(Value::Null) => Ok(None),
         Some(Value::String(scene)) => {
-            ensure!(
-                scene.chars().count() <= SCENE_MAX_CHARS,
-                "`scene` is at most {SCENE_MAX_CHARS} characters"
-            );
-            ensure!(
-                !scene.chars().any(char::is_control),
-                "`scene` holds no control characters"
-            );
-            Ok(Some(scene.clone()))
+            Ok(Some(headwork_core::backlog::check_scene(scene)?.to_owned()))
         }
         Some(_) => bail!("`scene` must be a string"),
     }

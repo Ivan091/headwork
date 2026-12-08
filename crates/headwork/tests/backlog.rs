@@ -1118,6 +1118,15 @@ fn the_cli_sets_keeps_and_clears_an_items_scene() {
     );
     m.ok(&["backlog", "edit", "1", "--scene", ""]);
     assert_eq!(scene(), None, "an empty --scene clears it");
+    for bad in ["s".repeat(101), "a\u{7}b".to_owned()] {
+        let output = m.run(&["backlog", "edit", "1", "--scene", &bad]);
+        assert!(!output.status.success(), "{bad:?} is refused");
+    }
+    let output = m.run(&["spawn", "me-sim", "x", "brief", "--scene", &"s".repeat(101)]);
+    assert!(
+        !output.status.success(),
+        "spawn refuses a 101-character scene"
+    );
 }
 
 #[test]
@@ -1292,6 +1301,7 @@ fn ticket_store(m: &Machine) -> (Store, i64) {
                     depends_on: None,
                     permission_mode: PermissionMode::Auto,
                     shape: headwork_core::TaskShape::Plain,
+                    holds: headwork_core::backlog::TaskHolds::default(),
                 },
                 Actor::Orchestrator,
             )

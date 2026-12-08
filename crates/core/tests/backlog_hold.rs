@@ -2,7 +2,10 @@
 
 #![expect(clippy::expect_used, reason = "tests fail loudly")]
 
-use headwork_core::backlog::{HoldCandidate, HoldFacts, HoldKind, TaskHolds, start_hold};
+use headwork_core::backlog::{
+    HoldCandidate, HoldFacts, HoldKind, SCENE_MAX_CHARS, SceneError, TaskHolds, check_scene,
+    parse_scene, start_hold,
+};
 
 fn facts(id: i64, project: &str, migration: bool, scene: Option<&str>) -> HoldFacts {
     HoldFacts {
@@ -187,4 +190,40 @@ fn a_planned_item_is_held_by_a_live_task_and_never_confused_with_task_zero() {
         Some(HoldKind::Migration),
         "a task whose parent is 0 holds an item"
     );
+}
+
+#[test]
+fn the_scene_rule_trims_and_blank_is_none() {
+    let cases = [
+        ("sand-cascade", Some("sand-cascade")),
+        ("  sand-cascade \t", Some("sand-cascade")),
+        ("", None),
+        ("   ", None),
+    ];
+    for (text, want) in cases {
+        assert_eq!(parse_scene(text), Ok(want.map(str::to_owned)), "{text:?}");
+    }
+}
+
+#[test]
+fn the_scene_rule_refuses_long_ids_and_control_characters() {
+    let longest = "a".repeat(SCENE_MAX_CHARS);
+    assert_eq!(parse_scene(&longest), Ok(Some(longest.clone())));
+    assert_eq!(
+        parse_scene(&format!(" {longest} ")),
+        Ok(Some(longest.clone()))
+    );
+    assert_eq!(
+        parse_scene(&format!("{longest}b")),
+        Err(SceneError::TooLong)
+    );
+    assert_eq!(parse_scene("a\nb"), Err(SceneError::ControlCharacter));
+    assert_eq!(parse_scene("a\u{7}"), Err(SceneError::ControlCharacter));
+    assert_eq!(parse_scene("a\u{85}b"), Err(SceneError::ControlCharacter));
+}
+
+#[test]
+fn check_scene_keeps_a_blank_id_for_an_edit_to_clear() {
+    assert_eq!(check_scene("  "), Ok(""));
+    assert_eq!(check_scene(" x "), Ok("x"));
 }

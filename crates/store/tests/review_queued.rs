@@ -52,6 +52,7 @@ fn create(
         depends_on: None,
         permission_mode: PermissionMode::Auto,
         shape,
+        holds: headwork_core::backlog::TaskHolds::default(),
     };
     store
         .create_task(config, &request, Actor::Orchestrator)

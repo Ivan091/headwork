@@ -777,6 +777,7 @@ fn mcp_missing_needs_a_known_session_and_records_a_failed_probe_on_its_task() {
                 depends_on: None,
                 permission_mode: PermissionMode::Auto,
                 shape: TaskShape::Lead,
+                holds: headwork_core::backlog::TaskHolds::default(),
             },
             Actor::User,
         )
@@ -856,6 +857,7 @@ fn report_and_recap_write_work_from_the_cli_for_the_callers_own_task() {
                 depends_on: None,
                 permission_mode: PermissionMode::Auto,
                 shape: TaskShape::Lead,
+                holds: headwork_core::backlog::TaskHolds::default(),
             },
             Actor::User,
         )
@@ -1104,6 +1106,7 @@ mod wait {
             depends_on: None,
             permission_mode: PermissionMode::Auto,
             shape: headwork_core::TaskShape::Plain,
+            holds: headwork_core::backlog::TaskHolds::default(),
         };
         store
             .create_task(config, &request, Actor::Orchestrator)
@@ -1501,6 +1504,7 @@ fn review_show_prints_a_findings_history_from_open_to_fix_accepted() {
             depends_on: None,
             permission_mode: PermissionMode::Auto,
             shape: TaskShape::Lead,
+            holds: headwork_core::backlog::TaskHolds::default(),
         };
         let task = store
             .create_task(&config, &request, Actor::Orchestrator)

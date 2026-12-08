@@ -208,6 +208,7 @@ impl World {
             depends_on: None,
             permission_mode: PermissionMode::Auto,
             shape: TaskShape::Part { parent: lead.id },
+            holds: headwork_core::backlog::TaskHolds::default(),
         };
         let task = self
             .store
@@ -1752,6 +1753,7 @@ fn plain_task(w: &mut World, slug: &str) -> Task {
         depends_on: None,
         permission_mode: PermissionMode::Auto,
         shape: TaskShape::Plain,
+        holds: headwork_core::backlog::TaskHolds::default(),
     };
     w.store.create_task(&w.config, &new, Actor::User).unwrap()
 }

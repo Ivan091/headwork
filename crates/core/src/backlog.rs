@@ -44,7 +44,10 @@ pub use epic::{
     is_github_origin, item_brief, item_slug, plan_file_name, replan_brief, replan_stuck_note,
     runner_brief, short_slug, waits_reason,
 };
-pub use hold::{HoldCandidate, HoldFacts, HoldKind, StartHold, TaskHolds, start_hold};
+pub use hold::{
+    HoldCandidate, HoldFacts, HoldKind, SCENE_MAX_CHARS, SceneError, StartHold, TaskHolds,
+    check_scene, parse_scene, start_hold,
+};
 pub use integration::{
     BranchProgress, GateRun, INTEGRATION_REVIEW_REASON, IntegrationFacts, MergeChecks, MergeFacts,
     becomes_integration, branch_section, epic_branch_name, gate_passed, integration_brief,

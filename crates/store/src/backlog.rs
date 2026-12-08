@@ -1941,12 +1941,8 @@ impl Store {
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let lead = proposal.lead;
-        let proposed: i64 = tx.query_row(
-            "SELECT count(*) FROM events WHERE task_id = ?1 AND type = ?2",
-            params![lead.id.0, EVENT_ITEM_PROPOSED],
-            |row| row.get(0),
-        )?;
-        if proposals_left(u64::try_from(proposed).unwrap_or(0)) == 0 {
+        let proposed = event_count(&tx, lead.id, EVENT_ITEM_PROPOSED)?;
+        if proposals_left(proposed) == 0 {
             return Err(StoreError::BacklogAddRefused(format!(
                 "a lead proposes at most {PROPOSE_CAP} items per task, and {} has proposed that many",
                 lead.name
@@ -2053,12 +2049,7 @@ impl Store {
     ///
     /// Returns a read error.
     pub fn task_event_count(&self, task: TaskId, kind: &str) -> Result<u64, StoreError> {
-        let count: i64 = self.conn.query_row(
-            "SELECT count(*) FROM events WHERE task_id = ?1 AND type = ?2",
-            params![task.0, kind],
-            |row| row.get(0),
-        )?;
-        Ok(u64::try_from(count).unwrap_or(0))
+        event_count(&self.conn, task, kind)
     }
 
     /// Moves an item's status through the guard ([`transition`]) and logs `backlog-moved` in the same transaction.
@@ -3021,4 +3012,14 @@ impl Store {
         tx.commit()?;
         Ok(())
     }
+}
+
+fn event_count(conn: &Connection, task: TaskId, kind: &str) -> Result<u64, StoreError> {
+    let count: i64 = conn.query_row(
+        "SELECT count(*) FROM events WHERE task_id = ?1 AND type = ?2",
+        params![task.0, kind],
+        |row| row.get(0),
+    )?;
+    u64::try_from(count)
+        .map_err(|_| StoreError::BacklogAddRefused(format!("a negative event count {count}")))
 }

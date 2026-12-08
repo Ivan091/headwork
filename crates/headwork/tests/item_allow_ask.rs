@@ -410,7 +410,7 @@ fn a_respawn_of_a_lost_task_carries_the_items_allowed_commands() {
 }
 
 #[test]
-fn a_start_of_an_item_whose_kind_is_not_main_only_is_refused_not_dropped() {
+fn a_start_of_an_item_whose_kind_is_not_main_only_leaves_the_commands_out() {
     let mut w = world();
     let id = add_item(&mut w, "Publish the wheel video");
     w.store
@@ -430,15 +430,30 @@ fn a_start_of_an_item_whose_kind_is_not_main_only_is_refused_not_dropped() {
     w.store
         .set_item_allow_ask(id, &allow(&[COMMAND]), Actor::User)
         .unwrap();
-    let error = backlog::start_now(
+    backlog::start_now(
         &mut w.store,
         &env,
         &headwork_adapters::git::FakeGit::new(),
         id,
     )
-    .unwrap_err();
-    assert!(format!("{error:#}").contains("not main-only"), "{error:#}");
-    assert!(w.store.backlog_item(id).unwrap().task.is_none());
+    .unwrap();
+    let task = w.store.backlog_item(id).unwrap().task.unwrap();
+    let stored = w.store.find_task(&task.name).unwrap().unwrap();
+    let brief = std::fs::read_to_string(&stored.brief_path).unwrap();
+    assert!(!brief.contains("## First action"), "{brief}");
+    let events = w
+        .store
+        .events(EventFilter {
+            task: Some(headwork_store::TaskId(stored.id.0)),
+            limit: 50,
+        })
+        .unwrap();
+    assert!(
+        events
+            .iter()
+            .any(|event| event.kind == "item-allow-ask-skipped"),
+        "{events:?}"
+    );
 }
 
 #[test]
@@ -510,14 +525,17 @@ impl Machine {
         let home = dir.path().join("home");
         std::fs::create_dir(&home).unwrap();
         std::fs::create_dir(dir.path().join("demo")).unwrap();
+        std::fs::create_dir(dir.path().join("other")).unwrap();
         std::fs::write(
             home.join("config.toml"),
             format!(
                 concat!(
                     "[machine]\nhost = \"wmux\"\n\n[project.demo]\nmain = \"{}\"\n",
                     "user_only = [\"scripts/publish.sh\"]\nmain_only = [\"code\"]\n",
+                    "\n[project.other]\nmain = \"{}\"\n",
                 ),
-                forward(&dir.path().join("demo"))
+                forward(&dir.path().join("demo")),
+                forward(&dir.path().join("other"))
             ),
         )
         .unwrap();
@@ -714,5 +732,120 @@ fn a_spawn_for_an_item_takes_its_planned_migration_and_allowed_commands() {
             headwork::ops::spawn::Outcome::Waiting { reason } if reason.contains("start-held")
         )),
         "{pumped:?}"
+    );
+}
+
+fn kind_edit(kind: &str) -> headwork_store::BacklogEdit {
+    headwork_store::BacklogEdit {
+        plan: ItemPlan {
+            task_kind: Some(kind.to_owned()),
+            ..ItemPlan::default()
+        },
+        ..headwork_store::BacklogEdit::default()
+    }
+}
+
+#[test]
+fn a_later_kind_edit_is_refused_while_commands_are_stored_unless_it_clears_them() {
+    let mut w = world();
+    let id = add_item(&mut w, "Publish the wheel video");
+    let env = env_of!(w, Actor::User);
+    backlog::set_allow_ask(&mut w.store, &env, id, &allow(&[COMMAND])).unwrap();
+    let error = backlog::edit(&mut w.store, &env, id, &kind_edit("explore")).unwrap_err();
+    let text = format!("{error:#}");
+    assert!(
+        text.contains("#1")
+            && text.contains("`explore`")
+            && text.contains("demo")
+            && text.contains("--no-allow-ask"),
+        "{text}"
+    );
+    assert_eq!(
+        w.store.backlog_plan(id).unwrap().task_kind.as_deref(),
+        Some("code")
+    );
+    assert_eq!(w.store.item_allow_ask(id).unwrap(), allow(&[COMMAND]));
+    backlog::edit(&mut w.store, &env, id, &kind_edit("code")).unwrap();
+    backlog::edit_with_allow_ask(&mut w.store, &env, id, &kind_edit("explore"), Some(&[])).unwrap();
+    assert_eq!(
+        w.store.backlog_plan(id).unwrap().task_kind.as_deref(),
+        Some("explore")
+    );
+    assert_eq!(
+        w.store.item_allow_ask(id).unwrap(),
+        allow(&[]),
+        "no allowed commands remain"
+    );
+}
+
+#[test]
+fn a_later_dashboard_edit_of_the_kind_is_refused_while_commands_are_stored() {
+    let mut w = world();
+    let id = add_item(&mut w, "Publish the wheel video");
+    let env = env_of!(w, Actor::User);
+    backlog::set_allow_ask(&mut w.store, &env, id, &allow(&[COMMAND])).unwrap();
+    let run = |w: &mut World, body: &str| {
+        let env = env_of!(w, Actor::User);
+        let action = WriteAction::parse(
+            WritePath::of(&format!("/api/items/{id}/edit")).unwrap(),
+            body.as_bytes(),
+        )
+        .unwrap();
+        dash_write::run(
+            &mut w.store,
+            &env,
+            &headwork_adapters::git::FakeGit::new(),
+            &action,
+        )
+    };
+    let refused = run(&mut w, r#"{"task_kind":"explore"}"#);
+    assert_ne!(refused.status, 200, "{}", refused.body);
+    assert_eq!(w.store.item_allow_ask(id).unwrap(), allow(&[COMMAND]));
+    let cleared = run(&mut w, r#"{"task_kind":"explore","allow_ask":[]}"#);
+    assert_eq!(cleared.status, 200, "{}", cleared.body);
+    assert_eq!(
+        w.store.item_allow_ask(id).unwrap(),
+        allow(&[]),
+        "no allowed commands remain"
+    );
+}
+
+#[test]
+fn a_later_cli_project_edit_is_refused_while_commands_are_stored_unless_it_clears_them() {
+    let m = Machine::new();
+    assert!(
+        m.run(None, &["backlog", "add", "demo", "Publish the wheel video"])
+            .status
+            .success()
+    );
+    assert!(
+        m.run(None, &["backlog", "edit", "1", "--allow-ask", COMMAND])
+            .status
+            .success()
+    );
+    let refused = m.run(None, &["backlog", "edit", "1", "--project", "other"]);
+    assert!(!refused.status.success());
+    let text = String::from_utf8_lossy(&refused.stderr).into_owned();
+    assert!(text.contains("--no-allow-ask"), "{text}");
+    let shown = String::from_utf8(m.run(None, &["backlog", "show", "1", "--json"]).stdout).unwrap();
+    assert!(
+        shown.contains(COMMAND) && shown.contains("\"demo\""),
+        "{shown}"
+    );
+    let cleared = m.run(
+        None,
+        &[
+            "backlog",
+            "edit",
+            "1",
+            "--project",
+            "other",
+            "--no-allow-ask",
+        ],
+    );
+    assert!(
+        cleared.status.success(),
+        "{}",
+        String::from_utf8_lossy(&cleared.stderr)
     );
 }

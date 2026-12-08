@@ -13,7 +13,7 @@ use headwork_adapters::git::GitHost;
 use std::path::Path;
 
 use anyhow::{Context, Result, ensure};
-use headwork_core::backlog::TaskHolds;
+use headwork_core::backlog::{MoveVia, TaskHolds};
 use headwork_core::config::{EXPLORE_KIND, TaskVars};
 use headwork_core::lifecycle::Trigger;
 use headwork_core::user_go::{self, GoFacts};
@@ -21,6 +21,7 @@ use headwork_core::{PermissionMode, Role, TaskName, TaskRequest, TaskShape};
 use headwork_store::{NewSession, NewTask, Store, StoreError, Task, TaskId};
 use serde::Serialize;
 
+use super::backlog::item_defaults;
 use super::explore;
 use super::place::{self, Opening};
 use super::rules::{self, Card};
@@ -124,7 +125,10 @@ pub fn spawn(
     spawn_shaped(store, env, new, shape)
 }
 
-/// [`spawn`] for a task linked to a backlog item: an exploration then needs no `Writes:` report path.
+/// [`spawn`] for a task linked to backlog item `item`: an exploration then needs no `Writes:` report path.
+///
+/// The request is joined with the item's planned holds and allowed commands (`item_defaults`) before the task exists.
+/// Commands left out for a kind that is not main-only are logged as `item-allow-ask-skipped` on the task.
 ///
 /// # Errors
 ///
@@ -133,9 +137,31 @@ pub fn spawn_on_item(
     store: &mut Store,
     env: &Env<'_>,
     new: &SpawnRequest<'_>,
+    item: i64,
+    via: MoveVia,
 ) -> Result<(Task, Vec<Pumped>)> {
+    let defaults = item_defaults(store, env.config, new, item, via)?;
+    let merged = SpawnRequest {
+        holds: defaults.holds,
+        allow_ask: &defaults.allow_ask,
+        ..new.clone()
+    };
     let shape = TaskShape::Lead;
-    spawn_checked(store, env, new, shape, true)
+    let spawned = spawn_checked(store, env, &merged, shape, true)?;
+    if defaults.left_out > 0 {
+        store.append_event(
+            env.actor,
+            Some(spawned.0.id),
+            None,
+            "item-allow-ask-skipped",
+            &serde_json::json!({
+                "item": item,
+                "kind": new.request.kind,
+                "commands": defaults.left_out,
+            }),
+        )?;
+    }
+    Ok(spawned)
 }
 
 /// Creates the task in the given shape, copies its brief, and runs the queue: [`spawn`] for a top-level task, a lead's
@@ -232,7 +258,18 @@ fn spawn_checked(
         section => format!("{}\n\n{section}", brief.trim_end()),
     };
     keeps_brief(&brief_path, &brief)?;
-    let task = create_held(store, env, new, shape, &brief_path)?;
+    let task = store.create_task(
+        env.config,
+        &NewTask {
+            request: with_table_flags(env, new.request.clone()),
+            brief_path: slashed(&brief_path),
+            depends_on: new.depends_on,
+            permission_mode: new.permission_mode,
+            shape,
+            holds: new.holds.clone(),
+        },
+        env.actor,
+    )?;
     record_origin(store, env, task.id, new)?;
     let task = store.task(task.id)?;
     if !asks.is_empty() {
@@ -276,28 +313,6 @@ fn spawn_checked(
         .with_context(|| format!("writing {}", brief_path.display()))?;
     let pumped = pump_queue(store, env)?;
     Ok((store.task(task.id)?, pumped))
-}
-
-/// Creates the queued task of `new` with its start holds in the same insert.
-fn create_held(
-    store: &mut Store,
-    env: &Env<'_>,
-    new: &SpawnRequest<'_>,
-    shape: TaskShape<TaskId>,
-    brief_path: &Path,
-) -> Result<Task> {
-    Ok(store.create_task_held(
-        env.config,
-        &NewTask {
-            request: with_table_flags(env, new.request.clone()),
-            brief_path: slashed(brief_path),
-            depends_on: new.depends_on,
-            permission_mode: new.permission_mode,
-            shape,
-        },
-        &new.holds,
-        env.actor,
-    )?)
 }
 
 /// Records what a task is for: the epic an explorer plans and the base a part of an integration epic starts from.

@@ -32,7 +32,9 @@ use headwork_adapters::release::ReleaseError;
 use headwork_adapters::timed::TimedError;
 use headwork_adapters::trust::TrustError;
 use headwork_adapters::worktree::WorktreeError;
-use headwork_core::backlog::{BacklogDate, BacklogOwner, BlockReason, ItemStatus};
+use headwork_core::backlog::{
+    BacklogDate, BacklogOwner, BlockReason, ItemStatus, check_scene, parse_scene,
+};
 use headwork_core::{Actor, CloseMode, ConfigError, Effort, MergeMode, Model};
 use headwork_store::{BacklogEdit, ItemPlan, ItemShape, Store, StoreError, TaskId};
 use serde::{Deserialize, Serialize};
@@ -1376,6 +1378,12 @@ impl EditBody {
         if matches!(self.parent, Patch::Set(parent) if parent <= 0) {
             return Err(Refused::new(400, "item ids are positive"));
         }
+        let scene = self
+            .scene
+            .as_deref()
+            .map(|scene| check_scene(scene).map(str::to_owned))
+            .transpose()
+            .map_err(|error| Refused::new(400, error.to_string()))?;
         Ok(BacklogEdit {
             text: self.text,
             title: self.title,
@@ -1398,7 +1406,7 @@ impl EditBody {
                 close: self.close,
                 effort: self.effort,
                 migration: self.migration,
-                scene: self.scene.map(|scene| scene.trim().to_owned()),
+                scene,
             },
             night_ok: self.night,
             groomed: None,
@@ -1449,6 +1457,13 @@ fn plan_of(add: &AddBody) -> Result<ItemPlan, Refused> {
                 .map_err(|error| bad("merge", &error))
         })
         .transpose()?;
+    let scene = add
+        .scene
+        .as_deref()
+        .map(parse_scene)
+        .transpose()
+        .map_err(|error| Refused::new(400, error.to_string()))?
+        .flatten();
     Ok(ItemPlan {
         brief: None,
         task_kind: kind.map(str::to_owned),
@@ -1458,7 +1473,7 @@ fn plan_of(add: &AddBody) -> Result<ItemPlan, Refused> {
         close,
         effort: None,
         migration: add.migration,
-        scene: word(add.scene.as_ref()).map(str::to_owned),
+        scene,
     })
 }
 

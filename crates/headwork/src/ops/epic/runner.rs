@@ -32,7 +32,6 @@ use headwork_store::{
 
 use super::{DEFAULT_CHILD_KIND, epic_plan_file, free_slug, write_new};
 use crate::ops::Env;
-use crate::ops::backlog::item_defaults;
 use crate::ops::refusal::Refusal;
 use crate::ops::spawn::{Explored, PartBase, Pumped, SpawnRequest, spawn_on_item};
 
@@ -941,14 +940,7 @@ fn spawn_child(
         epic: prepared.explore.then_some(Explored::Epic(epic.id)),
         base: prepared.part.as_ref().map(PartStart::base),
     };
-    let (holds, allowed) =
-        item_defaults(store, &request, Some(child.id), MoveVia::Spawn).map_err(named)?;
-    let request = SpawnRequest {
-        holds,
-        allow_ask: &allowed,
-        ..request
-    };
-    let spawned = spawn_on_item(store, env, &request);
+    let spawned = spawn_on_item(store, env, &request, child.id, MoveVia::Spawn);
     std::fs::remove_file(&file).ok();
     spawned.map_err(named)
 }
@@ -1109,7 +1101,16 @@ pub(crate) fn planned_request(
     let slug = free_slug(store, &project, slug_base)?;
     let allow_asks = plan.brief.as_deref().is_some_and(|brief| {
         !headwork_core::user_go::named_user_only(brief, &env.config.all_user_only()).is_empty()
-    }) || !store.item_allow_ask(defaults.item)?.is_empty();
+    }) || !crate::ops::backlog::item_commands(
+        store,
+        env.config,
+        &project,
+        &kind,
+        defaults.item,
+        MoveVia::Spawn,
+    )?
+    .commands
+    .is_empty();
     let facts = super::super::flags::table_facts(env.config, &project, &kind, allow_asks);
     let table = headwork_core::flags::defaults(&kind, planned_review, &facts);
     let planned_reason = match defaults.decided_by {

@@ -248,6 +248,7 @@ fn new_task(store: &mut Store, config: &headwork_core::Config, slug: &str) -> he
                 depends_on: None,
                 permission_mode: PermissionMode::Auto,
                 shape: TaskShape::Lead,
+                holds: headwork_core::backlog::TaskHolds::default(),
             },
             Actor::User,
         )

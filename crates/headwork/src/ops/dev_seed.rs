@@ -89,6 +89,7 @@ fn new_task(env: &Env<'_>, project: &str, slug: &str, shape: TaskShape<TaskId>) 
         depends_on: None,
         permission_mode: PermissionMode::Auto,
         shape,
+        holds: headwork_core::backlog::TaskHolds::default(),
     })
 }
 

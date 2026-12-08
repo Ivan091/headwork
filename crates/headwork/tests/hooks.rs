@@ -3016,6 +3016,7 @@ impl World {
             shape: headwork_core::TaskShape::Part {
                 parent: self.task.id,
             },
+            holds: headwork_core::backlog::TaskHolds::default(),
         };
         self.store
             .create_task(&self.config, &new, Actor::Worker)

@@ -104,6 +104,7 @@ fn task(store: &mut Store, config: &Config, slug: &str) -> Task {
                 depends_on: None,
                 permission_mode: PermissionMode::Auto,
                 shape: TaskShape::Lead,
+                holds: headwork_core::backlog::TaskHolds::default(),
             },
             Actor::Orchestrator,
         )

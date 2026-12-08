@@ -27,7 +27,7 @@ fn store() -> (Store, Config) {
 
 fn create(store: &mut Store, config: &Config, slug: &str, holds: &TaskHolds) -> Task {
     store
-        .create_task_held(
+        .create_task(
             config,
             &NewTask {
                 request: TaskRequest {
@@ -47,15 +47,15 @@ fn create(store: &mut Store, config: &Config, slug: &str, holds: &TaskHolds) -> 
                 depends_on: None,
                 permission_mode: PermissionMode::Auto,
                 shape: headwork_core::TaskShape::Plain,
+                holds: holds.clone(),
             },
-            holds,
             Actor::Orchestrator,
         )
         .unwrap()
 }
 
 #[test]
-fn create_task_held_writes_the_holds_with_the_task() {
+fn create_task_writes_the_holds_with_the_task() {
     let (mut store, config) = store();
     let first = create(
         &mut store,

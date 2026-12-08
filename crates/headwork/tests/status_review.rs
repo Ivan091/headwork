@@ -38,6 +38,7 @@ fn an_open_review_shows_level_flow_and_round_and_none_shows_null() {
         depends_on: None,
         permission_mode: PermissionMode::Auto,
         shape: TaskShape::Lead,
+        holds: headwork_core::backlog::TaskHolds::default(),
     };
     let task = store
         .create_task(&config, &request, Actor::Orchestrator)

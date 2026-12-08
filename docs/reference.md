@@ -93,7 +93,7 @@ Create a task and start it in its own pane when a slot is free; otherwise it wai
 - `--allow-ask`: A user-only command the user asked this worker to run, exactly as the user asked for it; repeatable. The worker's first action is the `Allow` ask for it, and it runs the command only after the user's tap
 - `--migration`: The task adds a numbered store migration: it does not start while another live task of the project plans one
 - `--scene`: The me-sim scene the task works on: it does not start while another live task of the project works on it
-- `--backlog`: The backlog item (its id from `headwork backlog`) this task comes from: it moves to in progress, linked to the task, and is done when the task merges or closes. Taken from the backlog, from in progress with no live task, or blocked as `task_lost` or `partial` (a respawn)
+- `--backlog`: The backlog item (its id from `headwork backlog`) this task comes from: it moves to in progress, linked to the task, and is done when the task merges or closes. Taken from the backlog, from in progress with no live task, or blocked as `task_lost` or `partial` (a respawn). The link also brings the item's planned migration, scene and allowed commands (the commands only for a kind that is main-only in the project)
 - `--json`: Print JSON instead of text
 
 ### `headwork queue`

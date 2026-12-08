@@ -1098,6 +1098,7 @@ fn a_worker_without_a_linked_item_is_refused() {
                 depends_on: None,
                 permission_mode: headwork_core::PermissionMode::Auto,
                 shape: headwork_core::TaskShape::Plain,
+                holds: headwork_core::backlog::TaskHolds::default(),
             },
             Actor::Orchestrator,
         )
@@ -1344,6 +1345,7 @@ fn lead_task(
                 depends_on: None,
                 permission_mode: headwork_core::PermissionMode::Auto,
                 shape,
+                holds: headwork_core::backlog::TaskHolds::default(),
             },
             Actor::Orchestrator,
         )

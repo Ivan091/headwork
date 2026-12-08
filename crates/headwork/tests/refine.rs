@@ -280,6 +280,7 @@ fn a_merged_pull_request_that_names_an_item_is_found_and_an_unreadable_one_is_co
                 depends_on: None,
                 permission_mode: headwork_core::PermissionMode::Auto,
                 shape: TaskShape::Plain,
+                holds: headwork_core::backlog::TaskHolds::default(),
             },
             Actor::User,
         )

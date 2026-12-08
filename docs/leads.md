@@ -167,7 +167,7 @@ rest through Bash):
 
 | Tool | For | Limits |
 |---|---|---|
-| `part_spawn {slug, brief, model?, after?, scene?}` | a lead | its own project; a part waits behind its lead only for a main-only kind, an unmerged dependency or a start hold (two parts of one lead on one scene hold each other; a lead never holds its own part); the model within `[models] allowed` (Fable still needs the user); `after` names another part of the same lead |
+| `part_spawn {slug, brief, model?, after?, migration?, scene?}` | a lead | its own project; a part waits behind its lead only for a main-only kind, an unmerged dependency or a start hold (two parts of one lead on one scene hold each other; a lead never holds its own part, a deliberate exception to the one-agent-per-scene rule: the lead hands its scene to the part and coordinates instead of editing it); the model within `[models] allowed` (Fable still needs the user); `after` names another part of the same lead |
 | `part_drop {name}` | a lead | its own parts |
 | `board`, `inbox` | a lead | itself and its parts |
 | `backlog_list`, `backlog_add` | a lead | `backlog_add` is a proposal: owner agent, blocked `decision` naming the lead, at most 5 per task (`PROPOSE_CAP`); the user unblocks or starts it in the dashboard |

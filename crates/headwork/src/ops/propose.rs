@@ -3,13 +3,10 @@
 
 use anyhow::{Result, bail};
 use headwork_core::backlog::BacklogOwner;
-use headwork_store::{EVENT_ITEM_PROPOSED, ItemShape, Proposal, Store, Task};
+use headwork_store::{ItemShape, Proposal, Store, Task};
 
 use super::Env;
 use super::backlog::{AddRequest, Change, changed, draft_of};
-
-/// The event of a proposal: `{"item": N, "task": name, "lead_item": N or null, "project": name}`.
-pub const EVENT_PROPOSED: &str = EVENT_ITEM_PROPOSED;
 
 /// Adds `request` as the proposal of the lead `task`: an agent item blocked `decision`, with a note naming the lead and its
 /// item, and logs `item-proposed`.

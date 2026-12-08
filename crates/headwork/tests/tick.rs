@@ -3559,6 +3559,7 @@ fn working_part(w: &mut World, lead: &Task, part: &str) -> (Task, String) {
         depends_on: None,
         permission_mode: PermissionMode::Auto,
         shape: TaskShape::Part { parent: lead.id },
+        holds: headwork_core::backlog::TaskHolds::default(),
     };
     let task = w.store.create_task(&w.config, &new, Actor::Worker).unwrap();
     let env = Env {
@@ -8252,6 +8253,7 @@ fn the_pane_of_a_part_is_found_whatever_workspace_its_session_names() {
         depends_on: None,
         permission_mode: PermissionMode::Auto,
         shape: TaskShape::Part { parent: lead.id },
+        holds: headwork_core::backlog::TaskHolds::default(),
     };
     let part = w.store.create_task(&w.config, &new, Actor::Worker).unwrap();
     let env = Env {

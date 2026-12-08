@@ -517,6 +517,7 @@ fn a_lead_gets_a_workspace_and_its_part_a_tab_in_the_real_cmux() {
                 depends_on: None,
                 permission_mode: PermissionMode::Auto,
                 shape: TaskShape::Part { parent: lead.id },
+                holds: headwork_core::backlog::TaskHolds::default(),
             },
             Actor::Worker,
         )

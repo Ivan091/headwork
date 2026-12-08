@@ -67,6 +67,8 @@ pub struct NewTask {
     pub permission_mode: PermissionMode,
     /// A lead, a part of a lead, or neither.
     pub shape: TaskShape<TaskId>,
+    /// What it plans that can collide with another task, written in the same insert.
+    pub holds: TaskHolds,
 }
 
 /// A session to record.
@@ -494,22 +496,6 @@ impl Store {
         new: &NewTask,
         actor: Actor,
     ) -> Result<Task, StoreError> {
-        self.create_task_held(config, new, &TaskHolds::default(), actor)
-    }
-
-    /// [`Store::create_task`] for a task that plans `holds` (a store migration, a me-sim scene): they are written in the
-    /// same insert, so the queued task is never visible without them.
-    ///
-    /// # Errors
-    ///
-    /// As [`Store::create_task`].
-    pub fn create_task_held(
-        &mut self,
-        config: &Config,
-        new: &NewTask,
-        holds: &TaskHolds,
-        actor: Actor,
-    ) -> Result<Task, StoreError> {
         let request = &new.request;
         let tx = self.conn.transaction()?;
         let name_taken: bool = tx.query_row(
@@ -547,8 +533,8 @@ impl Store {
                 request.close.as_str(),
                 request.review.map(Level::number),
                 request.merge.as_str(),
-                holds.migration,
-                holds.scene,
+                new.holds.migration,
+                new.holds.scene,
             ],
         )?;
         let id = TaskId(tx.last_insert_rowid());

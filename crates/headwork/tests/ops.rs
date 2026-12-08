@@ -1202,6 +1202,7 @@ impl World {
             depends_on: None,
             permission_mode: PermissionMode::Auto,
             shape: TaskShape::Part { parent: lead.id },
+            holds: headwork_core::backlog::TaskHolds::default(),
         };
         let task = self
             .store

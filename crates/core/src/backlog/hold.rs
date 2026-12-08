@@ -15,8 +15,49 @@ pub struct TaskHolds {
     pub scene: Option<String>,
 }
 
+/// The longest scene id a task may name, in characters, after trimming.
+pub const SCENE_MAX_CHARS: usize = 100;
+
+/// Why a scene id is refused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum SceneError {
+    /// The id is longer than [`SCENE_MAX_CHARS`].
+    #[error("`scene` is at most {SCENE_MAX_CHARS} characters")]
+    TooLong,
+    /// The id holds a control character.
+    #[error("`scene` holds no control characters")]
+    ControlCharacter,
+}
+
+/// The scene id `text` names, trimmed: at most [`SCENE_MAX_CHARS`] characters and no control characters. A blank text gives
+/// an empty id, which an edit reads as "clear the scene".
+///
+/// # Errors
+///
+/// [`SceneError`] when the trimmed id is too long or holds a control character.
+pub fn check_scene(text: &str) -> Result<&str, SceneError> {
+    let scene = text.trim();
+    if scene.chars().count() > SCENE_MAX_CHARS {
+        return Err(SceneError::TooLong);
+    }
+    if scene.chars().any(char::is_control) {
+        return Err(SceneError::ControlCharacter);
+    }
+    Ok(scene)
+}
+
+/// The scene id `text` names, or none when it is blank; the one rule every input path applies.
+///
+/// # Errors
+///
+/// [`SceneError`] as [`check_scene`].
+pub fn parse_scene(text: &str) -> Result<Option<String>, SceneError> {
+    check_scene(text).map(|scene| (!scene.is_empty()).then(|| scene.to_owned()))
+}
+
 impl TaskHolds {
-    /// The holds of a task that plans `migration` and names `scene`; a blank scene is none.
+    /// The holds of a task that plans `migration` and names `scene`; a blank scene is none. Input paths check the scene
+    /// with [`parse_scene`] first.
     #[must_use]
     pub fn new(migration: bool, scene: Option<&str>) -> Self {
         Self {

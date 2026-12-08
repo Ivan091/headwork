@@ -460,6 +460,11 @@ impl PlanFields {
                     .ok_or_else(|| anyhow!("`review` must be 0, 1, 2 or 3, not {level}"))
             })
             .transpose()?;
+        let scene = self
+            .scene
+            .as_deref()
+            .map(|scene| headwork_core::backlog::check_scene(scene).map(str::to_owned))
+            .transpose()?;
         Ok(ItemPlan {
             brief,
             task_kind,
@@ -469,7 +474,7 @@ impl PlanFields {
             close: None,
             effort: None,
             migration: self.migration,
-            scene: self.scene.as_deref().map(|scene| scene.trim().to_owned()),
+            scene,
         })
     }
 }

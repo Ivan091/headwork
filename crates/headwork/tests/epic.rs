@@ -1434,6 +1434,7 @@ fn new_task(
         depends_on: None,
         permission_mode: headwork_core::PermissionMode::Auto,
         shape,
+        holds: headwork_core::backlog::TaskHolds::default(),
     }
 }
 
