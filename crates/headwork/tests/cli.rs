@@ -290,19 +290,13 @@ enabled = false
     let started = std::time::Instant::now();
     while child.try_wait().unwrap().is_none() {
         if started.elapsed() > std::time::Duration::from_secs(90) {
-            let tree = Command::new("powershell")
-                .args([
-                    "-NoProfile",
-                    "-Command",
-                    concat!(
-                        "Get-CimInstance Win32_Process | ",
-                        "Select-Object ProcessId,ParentProcessId,Name,CommandLine | ",
-                        "Format-List | Out-String -Width 300"
-                    ),
-                ])
-                .output()
-                .unwrap();
-            panic!("tick hangs: {}", String::from_utf8_lossy(&tree.stdout));
+            child.kill().unwrap();
+            let log = headwork(home.path(), &["log"]);
+            panic!(
+                "tick hangs: {} {}",
+                String::from_utf8_lossy(&log.stdout),
+                String::from_utf8_lossy(&log.stderr)
+            );
         }
         std::thread::sleep(std::time::Duration::from_millis(200));
     }
