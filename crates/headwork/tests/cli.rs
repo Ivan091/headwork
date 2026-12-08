@@ -298,7 +298,8 @@ fn spawn_with_review_and_merge_auto_stores_the_mode_and_logs_it() {
     let home = tempfile::tempdir().unwrap();
     let config = fixture("config.toml").replace(
         "[machine]",
-        "[machine]\nhost_bin = \"S:/no-such-host/wmux.js\"",
+        "[machine]
+host_bin = \"S:/no-such-host/wmux.js\"",
     );
     std::fs::write(home.path().join("config.toml"), config).unwrap();
     std::fs::write(
