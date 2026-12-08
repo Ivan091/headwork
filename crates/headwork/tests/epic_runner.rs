@@ -2774,5 +2774,5 @@ fn an_integration_epic_gives_its_own_part_the_branch_and_its_foreign_child_none_
     let away_task = rig.task_of(away).unwrap();
     assert!(rig.store.task_base(away_task.id).unwrap().is_none());
     assert!(!World::brief_of(&away_task).contains("## Branch"));
-    assert!(rig.events("epic-branch-synced").is_empty());
+    assert_eq!(rig.events("epic-branch-synced").len(), 0, "no sync");
 }
