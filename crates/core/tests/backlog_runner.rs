@@ -23,6 +23,7 @@ fn child(id: i64, status: BacklogStatus) -> EpicChild {
         agent: true,
         not_before: None,
         skip: None,
+        foreign: false,
         block_event: None,
         block_replanned: false,
         replan_counted: false,

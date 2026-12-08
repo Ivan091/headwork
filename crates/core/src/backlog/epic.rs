@@ -467,9 +467,12 @@ pub struct EpicChild {
     pub agent: bool,
     /// The first day it may start.
     pub not_before: Option<BacklogDate>,
-    /// Why the runner may not start it, when it may not: its project is not one headwork runs or not the epic's, or
-    /// its task kind is not one the runner starts ([`child_kind_refusal`]).
+    /// Why the runner may not start it, when it may not: its project is not one headwork runs, or its task kind is not one
+    /// the runner starts ([`child_kind_refusal`]).
     pub skip: Option<String>,
+    /// Whether it is of a project other than the epic's: it runs on its own repository's default branch, outside the epic's
+    /// integration branch and its merge hold.
+    pub foreign: bool,
     /// The id of the `backlog-moved` event into its current block, when blocked.
     pub block_event: Option<i64>,
     /// Whether its current block already caused a re-plan.
@@ -688,27 +691,17 @@ pub const DEFAULT_CHILD_KIND: &str = "code";
 
 /// Why the runner does not start, and an explorer may not plan, a child: the one rule both share.
 ///
-/// The child is of `project` and task `kind` (its stored kind, [`DEFAULT_CHILD_KIND`] when unset) in an epic of
-/// `epic_project`; it is refused for a project headwork does not run, one other than the epic's, or a kind
-/// [`child_kind_refusal`] refuses. `plan_add`, `plan_edit` and the runner all call it.
+/// The child is of `project` and task `kind` (its stored kind, [`DEFAULT_CHILD_KIND`] when unset); it is refused for a
+/// project headwork does not run, or a kind [`child_kind_refusal`] refuses in that project. A child of any project
+/// headwork runs may start, whatever the epic's project. `plan_add`, `plan_edit` and the runner all call it.
 #[must_use]
-pub fn child_refusal(
-    config: &crate::Config,
-    epic_project: &str,
-    project: &str,
-    kind: Option<&str>,
-) -> Option<String> {
+pub fn child_refusal(config: &crate::Config, project: &str, kind: Option<&str>) -> Option<String> {
     let Some(project_config) = crate::ProjectName::new(project)
         .ok()
         .and_then(|name| config.project(&name))
     else {
         return Some(format!("`{project}` is not a project headwork runs"));
     };
-    if project != epic_project {
-        return Some(format!(
-            "`{project}` is not the epic's project `{epic_project}`: the epic runner starts children of the epic's project only"
-        ));
-    }
     let kind = kind.unwrap_or(DEFAULT_CHILD_KIND);
     child_kind_refusal(
         kind,
@@ -801,6 +794,7 @@ pub fn early_ready(child: &EpicChild, facts: &EpicFacts) -> Option<(i64, String)
         && !child.explore
         && facts.integration_item != Some(child.id)
         && child.agent
+        && !child.foreign
         && child.skip.is_none()
         && child
             .not_before
@@ -917,7 +911,11 @@ const fn plan_checked(facts: &EpicFacts) -> bool {
 /// default branch yet ([`ChildDep::waits_for_default`]).
 #[must_use]
 pub fn waits_reason(child: &EpicChild, facts: &EpicFacts) -> Option<String> {
-    if !facts.integration || child.explore || facts.integration_item == Some(child.id) {
+    if !facts.integration
+        || child.explore
+        || child.foreign
+        || facts.integration_item == Some(child.id)
+    {
         return None;
     }
     child

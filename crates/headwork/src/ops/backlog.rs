@@ -14,7 +14,7 @@ use headwork_core::backlog::{
     self, AnalysisBrief, BacklogActor, BacklogDate, BacklogDraft, BacklogItem, BacklogOwner,
     BacklogStatus, BlockReason, ExportFacts, ExportPlan, ItemBrief, ItemKind, ItemStatus, MoveVia,
     OutputKind, Relation, Target, TaskHolds, Unparsed, analysis_brief, analysis_slug,
-    block_note_from_error, clean_note, item_brief, item_slug, runner_brief,
+    block_note_from_error, child_refusal, clean_note, item_brief, item_slug, runner_brief,
 };
 use headwork_core::config::ProjectConfig;
 use headwork_core::{
@@ -868,14 +868,12 @@ pub fn start(store: &mut Store, env: &Env<'_>, git: &dyn GitHost, id: i64) -> Re
 ///
 /// # Errors
 ///
-/// Refuses an epic's child, and as [`move_item`]; for a plain item, as [`spawn_planned`].
+/// Refuses an epic's child its runner would start, and as [`move_item`]; for a plain item or a skipped child, as
+/// [`spawn_planned`].
 pub fn start_item(store: &mut Store, env: &Env<'_>, git: &dyn GitHost, id: i64) -> Result<Change> {
     let item = store.backlog_item(id)?;
     if let Some(parent) = item.parent {
-        return Err(Refusal::guard(format!(
-            "#{id} belongs to epic #{parent}: its runner starts it once the epic is started"
-        ))
-        .into());
+        return start_child_by_hand(store, env, git, &item, parent);
     }
     if item.draft.owner == BacklogOwner::User
         || !store.item_analyzed(id)?
@@ -884,6 +882,27 @@ pub fn start_item(store: &mut Store, env: &Env<'_>, git: &dyn GitHost, id: i64) 
         return move_item(store, env, None, id, Target::InProgress, None);
     }
     spawn_item(store, env, git, &item)
+}
+
+/// The user's start of epic child `item`: only a child the runner skipped ([`child_refusal`]) starts this way, from its
+/// stored plan; any other waits for its runner.
+fn start_child_by_hand(
+    store: &mut Store,
+    env: &Env<'_>,
+    git: &dyn GitHost,
+    item: &BacklogItem,
+    parent: i64,
+) -> Result<Change> {
+    let id = item.id;
+    let plan = store.backlog_plan(id)?;
+    let skipped = child_refusal(env.config, &item.draft.project, plan.task_kind.as_deref());
+    if skipped.is_none() || item.draft.owner == BacklogOwner::User {
+        return Err(Refusal::guard(format!(
+            "#{id} belongs to epic #{parent}: its runner starts it once the epic is started"
+        ))
+        .into());
+    }
+    spawn_item(store, env, git, item)
 }
 
 /// [`spawn_planned`] of `item`, as the change of the item it linked.
@@ -2150,7 +2169,7 @@ fn release_claim(store: &mut Store, env: &Env<'_>, id: i64, error: &anyhow::Erro
     drop(store.move_backlog_item(id, &block));
 }
 
-/// The stage cap a start by hand of `item` as a task of `kind` is checked against: its epic project's `max_parallel_for`,
+/// The stage cap a start by hand of `item` as a task of `kind` is checked against: the item's own project's `max_parallel_for`,
 /// or `None` for an item outside an epic or an `explore` task. The store applies it in the move itself
 /// ([`BacklogMove::with_epic_cap`]), so a tick's claim cannot slip a stage in between, and names the live stages.
 fn stage_cap(store: &Store, env: &Env<'_>, item: &BacklogItem, kind: &str) -> Result<Option<u32>> {
@@ -2164,7 +2183,7 @@ fn stage_cap(store: &Store, env: &Env<'_>, item: &BacklogItem, kind: &str) -> Re
     if epic.kind != ItemKind::Epic {
         return Ok(None);
     }
-    let project = ProjectName::new(epic.draft.project.as_str())
+    let project = ProjectName::new(item.draft.project.as_str())
         .ok()
         .and_then(|name| env.config.project(&name));
     Ok(Some(env.config.epics.max_parallel_for(project)))

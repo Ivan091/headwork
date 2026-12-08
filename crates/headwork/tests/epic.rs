@@ -592,6 +592,37 @@ fn a_plain_item_s_analyzer_gets_no_plan_tools_and_its_close_puts_the_item_in_rev
 }
 
 #[test]
+fn a_start_spawns_an_epic_child_the_runner_skipped_and_refuses_one_it_would_start() {
+    let mut w = world();
+    let epic = w.add_epic("Holder");
+    w.ok(
+        "backlog_add",
+        &json!({ "project": "demo", "text": "Skipped kind", "parent": epic }),
+    );
+    let skipped = w.last_item();
+    w.store
+        .edit_backlog_item(
+            skipped,
+            &headwork_store::BacklogEdit {
+                plan: headwork_store::ItemPlan {
+                    task_kind: Some("scene".to_owned()),
+                    ..headwork_store::ItemPlan::default()
+                },
+                ..headwork_store::BacklogEdit::default()
+            },
+            Actor::User,
+        )
+        .unwrap();
+    let (is_error, text) = w.tool("backlog_start", &json!({ "id": skipped }));
+    assert!(!is_error, "{text}");
+    assert_eq!(w.status(skipped).kind(), ItemStatus::InProgress);
+    assert!(
+        w.store.backlog_item(skipped).unwrap().task.is_some(),
+        "linked to the task the start spawned"
+    );
+}
+
+#[test]
 fn a_start_refuses_an_epic_s_child_and_a_stored_brief_never_writes_the_analysis() {
     let mut w = world();
     let epic = w.add_epic("Holder");
@@ -1272,15 +1303,18 @@ fn plan_add_refuses_bad_dependencies_other_projects_and_kinds_and_takes_section_
         is_error && text.contains("not a project headwork runs"),
         "{text}"
     );
-    let (is_error, text) = w.worker(
+    w.worker_ok(
         &explorer,
         "plan_add",
         &json!({ "text": "Beta", "brief": "Goal: beta", "project": "beta" }),
     );
-    assert!(
-        is_error && text.contains("not the epic's project"),
-        "{text}"
+    let beta = w.last_item();
+    assert_eq!(
+        w.store.backlog_item(beta).unwrap().draft.project,
+        "beta",
+        "a child of another project headwork runs is planned"
     );
+    w.worker_ok(&explorer, "plan_cancel", &json!({ "id": beta }));
     for (kind, why) in [
         ("review", "never started by the epic runner"),
         ("scene", "[epics] kinds"),

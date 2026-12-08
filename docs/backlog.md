@@ -550,7 +550,7 @@ explorer's task as the acting task and `actor_epic` its epic, logs its events wi
 | Tool | What it does |
 |---|---|
 | `plan_list` | the epic (id, text, project, status) and every child: status with its block, `deps`, `task_kind`, `model`, `review`, `has_brief`, the linked task and its state |
-| `plan_add` | a child of the epic (`text`, required `brief` with no `Writes:` line, `kind` default `code`, `model`, `review` 0 to 3, `merge` (`ask` or `auto`; `auto` refused with `review` 0), `close`, `effort`, `after`, `project` (only the epic's, its default), `section` default the epic's, `owner`); refused with the runner's own reason (`core::backlog::child_refusal`) for a child the runner would never start; a dependency may be any item, and an open one leaves the child blocked `depends`; the `Backlog` pick cap does not apply |
+| `plan_add` | a child of the epic (`text`, required `brief` with no `Writes:` line, `kind` default `code`, `model`, `review` 0 to 3, `merge` (`ask` or `auto`; `auto` refused with `review` 0), `close`, `effort`, `after`, `project` (any project headwork runs, the epic's by default), `section` default the epic's, `owner`); refused with the runner's own reason (`core::backlog::child_refusal`) for a child the runner would never start; a dependency may be any item, and an open one leaves the child blocked `depends`; the `Backlog` pick cap does not apply |
 | `plan_edit` | the text, brief, kind, model, review, merge, close or effort of a child in `backlog` or `blocked` with no live task, under `plan_add`'s rules |
 | `plan_depend`, `plan_undepend` | a child's dependencies, through the dependency guard, with the task as `added_by_task` |
 | `plan_cancel` | a child in `backlog` or `blocked` with no live task, through the guard; never drops a task |
@@ -624,19 +624,22 @@ gathers the facts and the pure `core::backlog::epic_step` decides:
 | a re-plan trigger | a re-plan child is added and started in the same pass |
 | a ready `explore` child not yet counted toward the churn cap, with `max_replans` re-plans counted | churn: the epic is blocked `decision`, so a chain of planned explorers is capped too |
 | a ready `explore` child | it starts alone |
-| otherwise | ready children start in export order while fewer than the project's cap (`epic_max_parallel`, else `max_parallel`) non-`explore` children are `in_progress` |
+| otherwise | ready children start in export order while fewer than the cap of the child's own project (`epic_max_parallel`, else `max_parallel`) non-`explore` children of the epic are `in_progress` |
 
 In an integration epic (section 16) a child blocked `depends` may also start early, on its one code-done dependency's branch.
 
 A child is ready when it is in `backlog` (so every dependency is done: one open, cancelled or paused blocks it `depends`,
 `dep_cancelled` or `dep_paused`), owned by an agent (a child the user owns is theirs to do) and past its `not_before` (that day counts).
-The runner starts a ready child only in the epic's own project, which headwork runs, and of a task kind it starts: one of
+The runner starts a ready child in any project headwork runs, the epic's or another, and of a task kind it starts in that
+project: one of
 `kinds` (default `["code", "explore"]`, any layer; the config is refused without `explore`, the kind of every
 re-plan), and never `review` or `silent`, a kind main-only in that project, or one an entry of its `extra_writable` applies
 to, even when listed: an entry with no `kinds` applies to every kind, so the runner starts nothing in such a project. An
 explorer's plan alone is no go for widening what a worker may do. One pure rule, `core::backlog::child_refusal`, decides it
 for the runner and for `plan_add` and `plan_edit`, which refuse such a child with the same reason. Any other ready child is
-skipped and logged once per child as `epic-child-skipped` with the reason. `max_parallel` (default 3, 0 for no limit) counts children of every task kind but `explore`, including a child whose
+skipped and logged once per child as `epic-child-skipped` with the reason. A child of another project than its epic's runs
+on its own repository's default branch: it gets no base, no `## Branch` section and no epic-branch sync, and the epic's merge hold
+and integration child do not concern it; a dependency of it never waits for the epic branch. `max_parallel` (default 3, 0 for no limit) counts children of every task kind but `explore`, including a child whose
 task waits in `queued`. With `many_sessions` set, a pass starts at most `many_sessions` minus the sessions live at
 its start: the room is shared by every epic of the pass and lowered only by a start that leaves a task holding its child;
 when it leaves no room for a ready child the pass logs `epic-held` (reason `many-sessions`) once. Worker caps and gates
@@ -1005,7 +1008,9 @@ drop, a session without the plugin) reaches this table.
 
 `backlog start` (`backlog_start`) on an analyzed item in the backlog (after a later) does the same as a start from Review:
 an epic moves to `in_progress` with no explorer (its plan exists) and the pump runs; a plain item spawns from its plan. An
-epic's child is refused (`#N belongs to epic #P: its runner starts it once the epic is started`). A plain item spawns
+epic's child is refused (`#N belongs to epic #P: its runner starts it once the epic is started`) unless the runner skipped it
+(`child_refusal` refuses it: a kind outside `[epics] kinds`, `review`, `silent`, main-only or `extra_writable` in its project) and
+an agent owns it: then the user's start spawns its task from its stored plan, linked to it, whatever the epic's state. A plain item spawns
 from its stored plan, else (no `analysis_brief` stored) the kind's defaults and a generic brief: `planned_request` (the epic
 runner's request builder) with the planned kind (`code` when unset), model, review level, close, effort and merge, the
 flag table's for any left out, slug

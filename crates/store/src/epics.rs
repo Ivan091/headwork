@@ -249,6 +249,7 @@ fn gather(
             agent: child.draft.owner == BacklogOwner::Agent,
             not_before: child.draft.not_before.clone(),
             skip: skip(&child.draft.project, kind.as_deref()),
+            foreign: child.draft.project != item.draft.project,
             block_replanned: blocked && block_replanned(conn, child.id, block_event)?,
             replan_counted: replan_counted(conn, child.id)?,
             block_event,
