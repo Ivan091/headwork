@@ -1,4 +1,4 @@
-//! Planned touches: parsing and overlap (`docs/decisions/2026-12-08-touches-shadow-hold.md`).
+//! Planned touches: parsing and overlap (`docs/decisions`, touches shadow hold).
 
 #![expect(clippy::unwrap_used, reason = "tests")]
 
