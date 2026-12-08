@@ -144,6 +144,8 @@ The orchestrator has `backlog_list` (with `status`), `backlog_add`, `backlog_ana
 fields; each returns the item lines. Workers have none of them, except an explorer (a task of kind `explore`, not a part):
 it has `backlog_list` and a narrow `backlog_add` that adds only what the user picked in its `Backlog` ask (`backlog-unasked`
 otherwise), logs `backlog-added` with its task and appends ` Source: <report>, task <name>` (`docs/decisions/2026-11-27-explore-kind.md`).
+It may also create one epic for its picks (`epic`, once per pick, not counted against them, related `See also` to its own item) and
+set it as the `parent` of its items (`docs/decisions/2026-12-08-explorer-creates-epic.md`).
 A lead (not a part) also has `backlog_list` and `backlog_add`, whose add is a proposal: a plain item for an agent (no epic, parent, `after` or owner `user`), blocked `decision` with a note naming the lead and its item, the event `item-proposed`, at most 5 per task; the digest lists it as a blocked decision with that note until the user unblocks or starts it (`docs/decisions/2026-12-07-start-holds.md`).
 An epic explorer (section 12) also has the `plan_*` tools: `plan_add` adds its epic's children with no pick cap, and
 `plan_add` with `after`, `plan_depend` and `plan_undepend` order them. `backlog_analyze` on an epic spawns that explorer
@@ -470,7 +472,7 @@ A block that is not `depends`, `dep_cancelled` or `dep_paused` is never lifted b
 The user and the orchestrator change dependencies (`backlog depend`, `backlog undepend`, `backlog add --after`, and the
 tools `backlog_depend`, `backlog_undepend`, `backlog_add` with `after`); an epic explorer orders its own epic's children
 (`plan_add` with `after`, `plan_depend`, `plan_undepend`, section 12); any other worker is refused, and an exploration's
-`backlog_add` adds plain items only.
+`backlog_add` adds plain items, plus one epic for its picks and that epic as `parent`; never a dependency.
 
 ### Epics
 

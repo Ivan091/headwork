@@ -654,6 +654,7 @@ fn event(
         "project": item.draft.project,
         "text": item.draft.text,
         "status": item.draft.status.kind(),
+        "kind": item.kind.as_str(),
     });
     insert_event(tx, actor, task, None, kind, &data)
 }
@@ -2036,7 +2037,8 @@ impl Store {
             .and_then(serde_json::Value::as_u64)
             .unwrap_or(0);
         let added: i64 = self.conn.query_row(
-            "SELECT count(*) FROM events WHERE task_id = ?1 AND type = ?2 AND id > ?3",
+            "SELECT count(*) FROM events WHERE task_id = ?1 AND type = ?2 AND id > ?3
+               AND COALESCE(json_extract(data, '$.kind'), 'item') != 'epic'",
             params![task.0, EVENT_BACKLOG_ADDED, id],
             |row| row.get(0),
         )?;
@@ -2050,6 +2052,26 @@ impl Store {
     /// Returns a read error.
     pub fn task_event_count(&self, task: TaskId, kind: &str) -> Result<u64, StoreError> {
         event_count(&self.conn, task, kind)
+    }
+
+    /// The epic `task` added after its newest `backlog-picked` event: the one epic an exploration may create for the items
+    /// the user picked. `None` when it added none since that pick.
+    ///
+    /// # Errors
+    ///
+    /// Returns a read error.
+    pub fn explorer_epic(&self, task: TaskId) -> Result<Option<i64>, StoreError> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT json_extract(data, '$.id') FROM events
+                 WHERE task_id = ?1 AND type = ?2 AND json_extract(data, '$.kind') = 'epic'
+                   AND id > COALESCE((SELECT MAX(id) FROM events WHERE task_id = ?1 AND type = ?3), 0)
+                 ORDER BY id DESC LIMIT 1",
+                params![task.0, EVENT_BACKLOG_ADDED, EVENT_BACKLOG_PICKED],
+                |row| row.get(0),
+            )
+            .optional()?)
     }
 
     /// Moves an item's status through the guard ([`transition`]) and logs `backlog-moved` in the same transaction.

@@ -534,8 +534,8 @@ const TOOLS: &[ToolDef] = &[
                         "items": { "type": "integer" },
                         "description": "Items this one waits for: it is blocked until each is done. Orchestrator only.",
                     },
-                    "epic": { "type": "boolean", "description": "Add an epic (a group of items, one level deep). Orchestrator only." },
-                    "parent": { "type": "integer", "description": "The epic this item belongs to. Orchestrator only." },
+                    "epic": { "type": "boolean", "description": "An epic (a group of items). An exploration adds one for its picks." },
+                    "parent": { "type": "integer", "description": "The epic this item belongs to; an exploration's own epic only." },
                 }),
                 &["project", "text"],
             )

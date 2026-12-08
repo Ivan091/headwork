@@ -7178,26 +7178,82 @@ Do the thing.
 }
 
 #[test]
-fn an_explorer_adds_plain_items_only_never_an_epic_a_parent_or_a_dependency() {
+fn an_explorer_adds_no_dependency_and_no_parent_but_its_own_epic() {
     let mut w = explore_world();
     w.start();
-    answer_backlog(&mut w, "Guard x, Fix y");
     let identity = worker_identity(&w);
-    for extra in [
-        json!({ "epic": true }),
-        json!({ "parent": 1 }),
-        json!({ "after": [1] }),
-    ] {
+    let (is_error, text) = w.tool(
+        identity.clone(),
+        "backlog_add",
+        &json!({ "project": "demo", "text": "Group.", "epic": true }),
+    );
+    assert!(is_error && text.contains("backlog-unasked"), "{text}");
+    answer_backlog(&mut w, "Guard x, Fix y");
+    for extra in [json!({ "parent": 1 }), json!({ "after": [1] })] {
         let mut arguments = json!({ "project": "demo", "text": "Guard x." });
         arguments
             .as_object_mut()
             .unwrap()
             .extend(extra.as_object().unwrap().clone());
         let (is_error, text) = w.tool(identity.clone(), "backlog_add", &arguments);
-        assert!(is_error && text.contains("plain items"), "{extra}: {text}");
+        assert!(is_error, "{extra}: {text}");
     }
     let (is_error, text) = add_item(&mut w, "Guard x.");
     assert!(!is_error, "the picks are still unused: {text}");
+}
+
+#[test]
+fn an_explorer_creates_one_epic_for_its_picks_and_parents_them() {
+    let mut w = explore_world();
+    w.start();
+    answer_backlog(&mut w, "Guard x, Fix y");
+    let identity = worker_identity(&w);
+    let (is_error, text) = w.tool(
+        identity.clone(),
+        "backlog_add",
+        &json!({ "project": "demo", "text": "Group of x and y.", "epic": true }),
+    );
+    assert!(!is_error, "{text}");
+    let epic = w
+        .store
+        .backlog_items(&headwork_store::BacklogFilter::default())
+        .unwrap()
+        .into_iter()
+        .find(|item| item.kind == headwork_core::backlog::ItemKind::Epic)
+        .unwrap();
+    let (is_error, text) = w.tool(
+        identity.clone(),
+        "backlog_add",
+        &json!({ "project": "demo", "text": "Second group.", "epic": true }),
+    );
+    assert!(is_error && text.contains("one epic"), "{text}");
+    let (is_error, text) = w.tool(
+        identity.clone(),
+        "backlog_add",
+        &json!({ "project": "demo", "text": "Guard x.", "parent": epic.id + 100 }),
+    );
+    assert!(is_error && text.contains("parent"), "{text}");
+    for text in ["Guard x.", "Fix y."] {
+        let (is_error, reply) = w.tool(
+            identity.clone(),
+            "backlog_add",
+            &json!({ "project": "demo", "text": text, "parent": epic.id }),
+        );
+        assert!(!is_error, "{reply}");
+    }
+    let (is_error, text) = add_item(&mut w, "A third one.");
+    assert!(
+        is_error && text.contains("backlog-unasked"),
+        "the epic did not use a pick: {text}"
+    );
+    let children = w
+        .store
+        .backlog_items(&headwork_store::BacklogFilter::default())
+        .unwrap()
+        .into_iter()
+        .filter(|item| item.parent == Some(epic.id))
+        .count();
+    assert_eq!(children, 2);
 }
 
 #[test]
