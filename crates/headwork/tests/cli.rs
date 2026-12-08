@@ -289,6 +289,7 @@ enabled = false
         .stderr(std::fs::File::create(&err_path).unwrap())
         .spawn()
         .unwrap();
+    let tick_pid = child.id();
     let started = std::time::Instant::now();
     let status = loop {
         if let Some(status) = child.try_wait().unwrap() {
@@ -320,9 +321,9 @@ enabled = false
             .args([
                 "-NoProfile",
                 "-Command",
-                concat!(
-                    "Get-CimInstance Win32_Process -Filter \"Name='headwork.exe'\" | ",
-                    "ForEach-Object { $_.ProcessId.ToString() + ' ' + $_.CommandLine }"
+                &format!(
+                    "Get-CimInstance Win32_Process -Filter 'ParentProcessId={tick_pid}' | \
+                     ForEach-Object {{ $_.ProcessId.ToString() + ' ' + $_.CommandLine }}"
                 ),
             ])
             .output()
