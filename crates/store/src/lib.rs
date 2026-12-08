@@ -3,6 +3,7 @@
 //! Every state change goes through [`Store`], which asks [`headwork_core`] for the decision and writes the result and
 //! its event in one transaction. Refusals are logged as events too, so a wrong deny can be debugged from the log.
 
+mod analyses;
 mod backlog;
 mod backup;
 mod digest;
@@ -39,6 +40,10 @@ use std::path::Path;
 use headwork_core::{Actor, MachineMode};
 use rusqlite::{Connection, OpenFlags, TransactionBehavior, params};
 
+pub use analyses::{
+    AnalysisClaim, CLAIM_HOLD_S as ANALYSIS_CLAIM_HOLD_S, EVENT_ANALYSIS_CLAIMED,
+    EVENT_ANALYSIS_RUNNER_ERROR, EVENT_ANALYSIS_RUNNER_OK,
+};
 pub use backlog::{
     ALLOW_ASK_USER_ONLY, AnalysisFinish, BacklogEdit, BacklogFile, BacklogFilter, BacklogMove,
     EVENT_BACKLOG_ADDED, EVENT_BACKLOG_DEPENDED, EVENT_BACKLOG_DONE, EVENT_BACKLOG_DROPPED,

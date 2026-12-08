@@ -1,5 +1,6 @@
 //! What the commands do, against a store, a config and a [`TerminalHost`], so it can be tested with the fake host.
 
+pub mod analyses;
 pub mod analysis;
 pub mod answer;
 pub mod backlog;

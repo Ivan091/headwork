@@ -80,6 +80,10 @@ type Row = (
     MoveKind,
 );
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "one row per allowed line of the idea flow table"
+)]
 fn allowed_rows() -> Vec<Row> {
     use BacklogStatus as S;
     let in_review = blocked(R::Decision, ReturnTo::InProgress);
@@ -149,6 +153,14 @@ fn allowed_rows() -> Vec<Row> {
         FRESH,
         S::InProgress,
         MoveKind::Start,
+    ));
+    rows.push((
+        S::Backlog,
+        Target::InProgress,
+        A::Headwork,
+        ANALYZE,
+        S::InProgress,
+        MoveKind::Analyze,
     ));
     rows.push((
         blocked(R::TaskLost, ReturnTo::InProgress),
@@ -231,11 +243,18 @@ fn refused_rows() -> Vec<(BacklogStatus, Target, A, MoveFacts<'static>, MoveRefu
             MoveRefusal::NotAnalyzed,
         ),
         (
-            S::Backlog,
+            blocked(R::Decision, ReturnTo::Backlog),
             Target::InProgress,
             A::Headwork,
             ANALYZE,
-            not(A::Headwork, "backlog", "in_progress"),
+            not(A::Headwork, "blocked", "in_progress"),
+        ),
+        (
+            blocked(R::TaskLost, ReturnTo::InProgress),
+            Target::InProgress,
+            A::Headwork,
+            ANALYZE,
+            not(A::Headwork, "blocked", "in_progress"),
         ),
         (
             S::Backlog,

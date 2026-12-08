@@ -1,0 +1,536 @@
+//! The analysis runner (`docs/backlog.md`, section 17a) against a temporary home, the fake host and an in-process store: a
+//! pump starts an analyzer for an idea never worked on, in backlog order, as headwork, one at a time by default (`[dispatch]
+//! max_analyzers`, 0 turns it off), inside `[watch] many_sessions`, only in `normal` mode, and never twice for one item: a
+//! grill Park, an earlier analysis or a linked task keeps it out for good. Each start is a claim first, which holds the slot
+//! against a second pump.
+
+#![expect(
+    clippy::unwrap_used,
+    reason = "tests fail loudly on an unexpected error"
+)]
+
+use std::path::Path;
+use std::process::Command;
+
+use headwork::home::Home;
+use headwork::ops::Env;
+use headwork::ops::spawn::{Pumped, pump};
+use headwork_adapters::git::FakeGit;
+use headwork_adapters::host::fake::FakeHost;
+use headwork_core::backlog::{
+    BacklogActor, BacklogDate, BacklogDraft, BacklogOwner, BacklogStatus, BlockReason, ItemKind,
+    Target,
+};
+use headwork_core::{Actor, Config, MachineMode};
+use headwork_store::{AnalysisClaim, BacklogMove, ItemShape, Store};
+
+const EXE: &str = "S:/bin/headwork.exe";
+
+struct World {
+    _dir: tempfile::TempDir,
+    home: Home,
+    config: Config,
+    store: Store,
+    host: FakeHost,
+}
+
+fn git(dir: &Path, args: &[&str]) {
+    let status = Command::new("git")
+        .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .unwrap()
+        .status;
+    assert!(status.success(), "git {args:?}");
+}
+
+fn world(extra: &str) -> World {
+    let dir = tempfile::tempdir().unwrap();
+    let dir_text = dir.path().display().to_string().replace('\\', "/");
+    let main = dir.path().join("demo");
+    std::fs::create_dir(&main).unwrap();
+    git(&main, &["init", "-q", "-b", "master"]);
+    git(&main, &["commit", "-q", "--allow-empty", "-m", "init"]);
+    let origin = dir.path().join("origin.git");
+    std::fs::create_dir(&origin).unwrap();
+    git(&origin, &["init", "-q", "--bare", "-b", "master"]);
+    let origin_text = origin.display().to_string().replace('\\', "/");
+    git(&main, &["remote", "add", "origin", &origin_text]);
+    git(&main, &["push", "-q", "origin", "master"]);
+    git(&main, &["fetch", "-q", "origin"]);
+    let main_text = main.display().to_string().replace('\\', "/");
+    let text = format!(
+        "[machine]\nhost = \"wmux\"\n\n[hooks]\nbrief_writable = [\"{dir_text}/notes\"]\n\n\
+         [epics]\nintegration = false\n\n[project.demo]\nmain = \"{main_text}\"\n\
+         worktree_new = \"builtin\"\nworktree_remove = \"builtin\"\nworktree_path = \"{{main}}-{{slug}}\"\n\
+         deliver = \"pr\"\nmerge = \"deliver\"\nallowed_repos = [\"acme/demo\"]\n\n{extra}"
+    );
+    let config = Config::parse_tuned(&text, "test").unwrap();
+    let home = Home::at(Some(dir.path().join("home")))
+        .unwrap()
+        .with_claude_json(dir.path().join(".claude.json"))
+        .with_claude_dir(dir.path().join(".claude"));
+    let mut store = home.open_store().unwrap();
+    store.sync_projects(&config).unwrap();
+    World {
+        _dir: dir,
+        home,
+        config,
+        store,
+        host: FakeHost::new(),
+    }
+}
+
+fn draft(project: &str, text: &str) -> BacklogDraft {
+    BacklogDraft {
+        project: project.to_owned(),
+        section: None,
+        text: text.to_owned(),
+        notes: Vec::new(),
+        status: BacklogStatus::Backlog,
+        owner: BacklogOwner::Agent,
+        added: None,
+        not_before: None,
+        due: None,
+        done_on: None,
+        done_note: None,
+    }
+}
+
+impl World {
+    fn pump(&mut self) -> Vec<Pumped> {
+        self.pump_as(Actor::Tick)
+    }
+
+    fn pump_as(&mut self, actor: Actor) -> Vec<Pumped> {
+        let env = Env {
+            home: &self.home,
+            config: &self.config,
+            host: &self.host,
+            exe: Path::new(EXE),
+            actor,
+        };
+        pump(&mut self.store, &env, &FakeGit::new()).unwrap()
+    }
+
+    fn idea(&mut self, text: &str) -> i64 {
+        self.add(&draft("demo", text), &ItemShape::default())
+    }
+
+    fn add(&mut self, draft: &BacklogDraft, shape: &ItemShape) -> i64 {
+        self.store
+            .add_backlog_item_shaped(
+                draft,
+                Actor::Orchestrator,
+                BacklogActor::Orchestrator,
+                None,
+                shape,
+            )
+            .unwrap()
+            .id
+    }
+
+    fn status(&self, id: i64) -> BacklogStatus {
+        self.store.backlog_item(id).unwrap().draft.status
+    }
+
+    fn analyzer_of(&self, id: i64) -> Option<headwork_store::Task> {
+        self.store
+            .analyzer_task(id)
+            .unwrap()
+            .map(|task| self.store.task(task).unwrap())
+    }
+
+    fn sql(&self, statement: &str) {
+        rusqlite::Connection::open(self.home.root().join("state.db"))
+            .unwrap()
+            .execute_batch(statement)
+            .unwrap();
+    }
+
+    /// Ends every task, as a close does, so no analyzer holds a slot.
+    fn end_tasks(&self) {
+        self.sql("UPDATE tasks SET state = 'closed'; UPDATE sessions SET state = 'ended';");
+    }
+
+    fn events(&self, kind: &str) -> Vec<serde_json::Value> {
+        self.store
+            .events(headwork_store::EventFilter {
+                task: None,
+                limit: 1000,
+            })
+            .unwrap()
+            .into_iter()
+            .filter(|event| event.kind == kind)
+            .map(|event| event.data)
+            .collect()
+    }
+
+    /// Puts item `id` where a grill Park leaves it: its analysis logged, back in the backlog with no task.
+    fn park_at_grill(&self, id: i64) {
+        self.store
+            .append_event(
+                Actor::Worker,
+                None,
+                None,
+                "backlog-moved",
+                &serde_json::json!({ "item": id, "to": "blocked", "kind": "analysis" }),
+            )
+            .unwrap();
+        self.sql(&format!(
+            "UPDATE backlog_items SET status = 'backlog', task_id = NULL, blocked_reason = NULL WHERE id = {id};"
+        ));
+        self.end_tasks();
+    }
+}
+
+#[test]
+fn the_first_idea_in_backlog_order_gets_one_analyzer_and_the_rest_wait() {
+    let mut w = world("");
+    let ids: Vec<i64> = (1..=3).map(|n| w.idea(&format!("Idea {n}"))).collect();
+    w.pump();
+    assert_eq!(w.status(ids[0]), BacklogStatus::InProgress);
+    let analyzer = w.analyzer_of(ids[0]).unwrap();
+    assert_eq!(analyzer.kind, "explore", "an analyzer is an explore task");
+    assert_eq!(w.status(ids[1]), BacklogStatus::Backlog);
+    assert_eq!(w.status(ids[2]), BacklogStatus::Backlog);
+    w.pump();
+    assert_eq!(
+        w.status(ids[1]),
+        BacklogStatus::Backlog,
+        "one analyzer at a time"
+    );
+    let started = w.events("analysis-started");
+    assert_eq!(started.len(), 1, "{started:?}");
+    assert_eq!(started[0]["item"], serde_json::json!(ids[0]));
+    assert_eq!(
+        started[0]["task"],
+        serde_json::json!(analyzer.name.to_string())
+    );
+}
+
+#[test]
+fn the_next_idea_starts_once_the_analyzer_ends() {
+    let mut w = world("");
+    let first = w.idea("First idea");
+    let second = w.idea("Second idea");
+    w.pump();
+    w.park_at_grill(first);
+    w.pump();
+    assert_eq!(w.status(second), BacklogStatus::InProgress);
+    assert_eq!(w.events("analysis-started").len(), 2);
+}
+
+#[test]
+fn a_grill_park_is_never_analyzed_again() {
+    let mut w = world("");
+    let id = w.idea("Parked idea");
+    w.pump();
+    w.park_at_grill(id);
+    assert_eq!(w.status(id), BacklogStatus::Backlog);
+    for _ in 0..3 {
+        w.pump();
+    }
+    assert_eq!(
+        w.status(id),
+        BacklogStatus::Backlog,
+        "a park is final for the runner"
+    );
+    assert_eq!(w.events("analysis-started").len(), 1, "analyzed once");
+}
+
+#[test]
+fn an_analyzer_that_ended_without_a_pick_is_not_restarted() {
+    let mut w = world("");
+    let id = w.idea("Abandoned analysis");
+    w.pump();
+    w.sql(&format!(
+        "UPDATE backlog_items SET status = 'backlog', task_id = NULL WHERE id = {id};"
+    ));
+    w.end_tasks();
+    w.pump();
+    assert_eq!(w.status(id), BacklogStatus::Backlog);
+    assert_eq!(w.events("analysis-started").len(), 1);
+}
+
+#[test]
+fn max_analyzers_zero_turns_the_runner_off() {
+    let mut w = world("[dispatch]\nmax_analyzers = 0\n");
+    let id = w.idea("Quiet idea");
+    w.pump();
+    assert_eq!(w.status(id), BacklogStatus::Backlog);
+    assert_eq!(
+        w.events("analysis-started"),
+        Vec::<serde_json::Value>::new(),
+        "nothing started"
+    );
+    assert_eq!(
+        w.events("analysis-claimed"),
+        Vec::<serde_json::Value>::new(),
+        "nothing claimed"
+    );
+}
+
+#[test]
+fn max_analyzers_bounds_the_analyzers_and_many_sessions_bounds_a_pass() {
+    let mut w = world("[dispatch]\nmax_analyzers = 2\n");
+    let ids: Vec<i64> = (1..=3).map(|n| w.idea(&format!("Wide idea {n}"))).collect();
+    w.pump();
+    assert_eq!(w.status(ids[0]), BacklogStatus::InProgress);
+    assert_eq!(w.status(ids[1]), BacklogStatus::InProgress);
+    assert_eq!(w.status(ids[2]), BacklogStatus::Backlog);
+    assert_eq!(w.store.analyzers_holding().unwrap(), 2);
+
+    let mut narrow = world("[dispatch]\nmax_analyzers = 3\n\n[watch]\nmany_sessions = 1\n");
+    let ids: Vec<i64> = (1..=3)
+        .map(|n| narrow.idea(&format!("Narrow idea {n}")))
+        .collect();
+    narrow.pump();
+    assert_eq!(narrow.status(ids[0]), BacklogStatus::InProgress);
+    assert_eq!(narrow.status(ids[1]), BacklogStatus::Backlog);
+    assert_eq!(narrow.events("analysis-started").len(), 1);
+}
+
+#[test]
+fn an_analyzer_the_user_started_holds_the_slot() {
+    let mut w = world("");
+    let first = w.idea("Runner's pick");
+    let second = w.idea("User's pick");
+    let env = Env {
+        home: &w.home,
+        config: &w.config,
+        host: &w.host,
+        exe: Path::new(EXE),
+        actor: Actor::User,
+    };
+    let results =
+        headwork::ops::backlog::analyze(&mut w.store, &env, &FakeGit::new(), &[second], None)
+            .unwrap();
+    assert!(results[0].spawned.is_some(), "{results:?}");
+    w.pump();
+    assert_eq!(
+        w.status(first),
+        BacklogStatus::Backlog,
+        "the cap counts the user's analyzer"
+    );
+    assert_eq!(
+        w.events("analysis-started"),
+        Vec::<serde_json::Value>::new(),
+        "nothing started"
+    );
+}
+
+#[test]
+fn the_runner_waits_while_the_machine_is_not_normal() {
+    let mut w = world("");
+    let id = w.idea("Held idea");
+    w.store
+        .set_machine_mode(MachineMode::Parking, Actor::User)
+        .unwrap();
+    w.pump();
+    assert_eq!(w.status(id), BacklogStatus::Backlog);
+    w.store
+        .set_machine_mode(MachineMode::Normal, Actor::User)
+        .unwrap();
+    w.pump();
+    assert_eq!(w.status(id), BacklogStatus::InProgress);
+}
+
+#[test]
+fn a_pump_run_by_a_worker_still_starts_the_analyzer_as_headwork() {
+    let mut w = world("");
+    let id = w.idea("Worker pumped idea");
+    w.pump_as(Actor::Worker);
+    assert_eq!(w.status(id), BacklogStatus::InProgress);
+    let moved: Vec<serde_json::Value> = w
+        .events("backlog-moved")
+        .into_iter()
+        .filter(|data| data["item"] == id && data["kind"] == "analyze")
+        .collect();
+    assert_eq!(moved.len(), 1, "{moved:?}");
+    assert_eq!(moved[0]["actor"], "headwork");
+}
+
+#[test]
+fn items_that_are_not_ideas_are_left_alone() {
+    let mut w = world("");
+    let mut later = draft("demo", "Not yet");
+    later.not_before = Some(BacklogDate::parse("2999-01-01").unwrap());
+    let not_before = w.add(&later, &ItemShape::default());
+    let mut mine = draft("demo", "For the user");
+    mine.owner = BacklogOwner::User;
+    let user_owned = w.add(&mine, &ItemShape::default());
+    let unknown = w.add(
+        &draft("elsewhere", "Unknown project"),
+        &ItemShape::default(),
+    );
+    let epic = w.add(
+        &draft("demo", "An epic"),
+        &ItemShape {
+            kind: Some(ItemKind::Epic),
+            ..ItemShape::default()
+        },
+    );
+    let child = w.add(
+        &draft("demo", "A child"),
+        &ItemShape {
+            parent: Some(epic),
+            ..ItemShape::default()
+        },
+    );
+    let dep = w.add(&draft("demo", "A dependency"), &ItemShape::default());
+    let waiting = w.add(
+        &draft("demo", "Waits on it"),
+        &ItemShape {
+            after: vec![dep],
+            ..ItemShape::default()
+        },
+    );
+    let paused = w.idea("Paused idea");
+    w.store
+        .move_backlog_item(
+            paused,
+            &BacklogMove::new(
+                Target::Blocked {
+                    reason: BlockReason::Paused,
+                    note: None,
+                },
+                BacklogActor::User,
+                Actor::User,
+                true,
+            ),
+        )
+        .unwrap();
+    let analyzed = w.idea("Analyzed before");
+    w.store
+        .append_event(
+            Actor::Worker,
+            None,
+            None,
+            "backlog-moved",
+            &serde_json::json!({ "item": analyzed, "kind": "analysis" }),
+        )
+        .unwrap();
+    let worked = w.idea("Worked on before");
+    w.store
+        .append_event(
+            Actor::Tick,
+            None,
+            None,
+            "backlog-moved",
+            &serde_json::json!({ "item": worked, "kind": "start", "task": 4242 }),
+        )
+        .unwrap();
+    let candidates: Vec<i64> = w
+        .store
+        .analysis_candidates()
+        .unwrap()
+        .iter()
+        .map(|item| item.id)
+        .collect();
+    for id in [
+        not_before, user_owned, child, waiting, paused, analyzed, worked,
+    ] {
+        assert!(
+            !candidates.contains(&id),
+            "#{id} is no idea: {candidates:?}"
+        );
+    }
+    assert!(
+        candidates.contains(&unknown),
+        "the project is the runner's to check"
+    );
+    w.pump();
+    assert_eq!(
+        w.status(unknown),
+        BacklogStatus::Backlog,
+        "a project headwork does not run"
+    );
+    let started: Vec<serde_json::Value> = w.events("analysis-started");
+    assert_eq!(started.len(), 1, "{started:?}");
+    assert!(
+        [epic, dep].contains(&started[0]["item"].as_i64().unwrap()),
+        "only the epic or the dependency is an idea: {started:?}"
+    );
+}
+
+#[test]
+fn the_claim_holds_the_slot_refuses_a_second_and_frees_it_after_the_hold() {
+    let mut w = world("");
+    let first = w.idea("Claimed idea");
+    let second = w.idea("Second claimed idea");
+    assert_eq!(
+        w.store.claim_analysis(first, 1, Actor::Tick).unwrap(),
+        AnalysisClaim::Claimed
+    );
+    assert_eq!(
+        w.store.analyzers_holding().unwrap(),
+        1,
+        "the claim holds a slot"
+    );
+    assert!(matches!(
+        w.store.claim_analysis(first, 2, Actor::Tick).unwrap(),
+        AnalysisClaim::Skipped(_)
+    ));
+    assert!(matches!(
+        w.store.claim_analysis(second, 1, Actor::Tick).unwrap(),
+        AnalysisClaim::Skipped(_)
+    ));
+    assert!(matches!(
+        w.store.claim_analysis(second, 0, Actor::Tick).unwrap(),
+        AnalysisClaim::Skipped(_)
+    ));
+    w.pump();
+    assert_eq!(
+        w.status(first),
+        BacklogStatus::Backlog,
+        "a second pump stops at the claim"
+    );
+    assert_eq!(w.status(second), BacklogStatus::Backlog);
+    w.sql("UPDATE events SET at = '2000-01-01T00:00:00.000Z' WHERE type = 'analysis-claimed';");
+    assert_eq!(
+        w.store.analyzers_holding().unwrap(),
+        0,
+        "an old claim frees its slot"
+    );
+    w.pump();
+    assert_eq!(w.status(first), BacklogStatus::InProgress);
+    assert_eq!(
+        w.store.analyzers_holding().unwrap(),
+        1,
+        "the linked analyzer, not its claim"
+    );
+}
+
+#[test]
+fn a_start_that_fails_after_its_claim_is_logged_once_and_holds_the_slot() {
+    let mut w = world("");
+    let id = w.idea("Failing idea");
+    w.sql(
+        "CREATE TRIGGER refuse_tasks BEFORE INSERT ON tasks BEGIN SELECT RAISE(ABORT, 'no tasks for the test'); END;",
+    );
+    w.pump();
+    w.pump();
+    assert_eq!(w.status(id), BacklogStatus::Backlog);
+    let errors = w.events("analysis-runner-error");
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert!(
+        errors[0]["error"]
+            .as_str()
+            .unwrap()
+            .contains(&format!("#{id}")),
+        "{errors:?}"
+    );
+    assert_eq!(
+        w.events("analysis-claimed").len(),
+        1,
+        "no retry inside the hold"
+    );
+    w.sql(
+        "DROP TRIGGER refuse_tasks; UPDATE events SET at = '2000-01-01T00:00:00.000Z' WHERE type = 'analysis-claimed';",
+    );
+    w.pump();
+    assert_eq!(w.status(id), BacklogStatus::InProgress);
+    assert_eq!(w.events("analysis-runner-ok").len(), 1, "the streak ends");
+}

@@ -1054,7 +1054,12 @@ fn analyze(
                 ..
             })
     );
-    if !from_allowed || !matches!(actor, BacklogActor::User | BacklogActor::Orchestrator) {
+    let actor_allowed = match actor {
+        BacklogActor::User | BacklogActor::Orchestrator => true,
+        BacklogActor::Headwork => matches!(from, BacklogStatus::Backlog),
+        BacklogActor::Explorer | BacklogActor::Worker => false,
+    };
+    if !from_allowed || !actor_allowed {
         return Err(not_allowed(actor, Some(from.kind()), &Target::InProgress));
     }
     if let Some(task) = facts.live_task {

@@ -824,6 +824,7 @@ rule keeps one line, as the hook limit leaves it little room.
 | From | To | Who | Kind |
 |---|---|---|---|
 | `backlog`; `blocked` (`decision`, `task_lost`, `partial`) | `in_progress` with `via analyze` | user, orchestrator; refused with `TaskWorks` while a live task is linked, `NoProject`, `Dependencies` as a start | `analyze` (links the analyzer) |
+| `backlog` | `in_progress` with `via analyze` | headwork: the analysis runner (section 17a); a re-analysis from a block is `NotAllowed` to it; `TaskWorks`, `NoProject`, `Dependencies` as above | `analyze` |
 | `backlog` (never analyzed) | `in_progress` with `via plain` | user, orchestrator: refused, `NotAnalyzed` ("it was never analyzed: run `backlog analyze` first, or spawn a task for it with `spawn --backlog`") | |
 | `backlog` | `in_progress` with `via spawn`, or by headwork | as section 10 | `start` |
 | `in_progress` | `blocked` (`decision`) with `via analysis` | headwork when the ending task is the one linked to it (`linked_to_actor`), the analyzer on its own item (`analysis_finish`) | `analysis` (ends the link) |
@@ -1342,6 +1343,54 @@ the Retry. A move that clears a set go says so with `go_cleared: true` in its `b
 
 Review asks are no longer batched for a morning push (since 2026-12-08): they are raised and reminded like any ask
 (section 8).
+
+## 17a. The analysis runner
+
+Decision: `docs/decisions/2026-12-08-analysis-runner.md` (backlog #513, from the #509 exploration, finding 3). No migration.
+
+An idea the user or an agent adds is analyzed by default: the analysis runner (`ops::analyses::run`, last in
+`spawn::pump`, after the item runner and the epic runner, so approved work takes the free sessions first) starts an
+analyzer for it as `backlog analyze` does, at any hour, and the analyzer's grill asks the user Go, Park or Drop. Nothing
+past the analysis starts without the user's word: the go (section 17) is still the precondition for the work itself.
+
+An idea (`Store::analysis_candidates`, in the backlog's order: `position`, then id) is an item that is
+
+- top-level and owned by an agent (a `For you` item and an epic's child are never analyzed);
+- in `backlog`, so not paused (Pause is the user's opt-out), blocked, or waiting on a dependency;
+- past its `not_before`, with every dependency done, in a project headwork runs (another project's item is skipped
+  silently, as in the item runner);
+- never worked on: no `backlog-moved` event ever linked a task to it (an analyzer, a Start now, a spawn), and no analysis
+  of it was ever logged (a move of kind `analysis`).
+
+The last rule is what keeps an idea from being analyzed in a loop: a grill Park moves the item back to `backlog`, but its
+analysis is logged, so the runner never takes it again. The same holds for an analyzer that ended without a pick, a
+Start now and any task that ran. Only the user's own `backlog analyze` brings such an item back.
+
+Caps, all of which apply at once:
+
+- `[dispatch] max_analyzers` (default 1; 0 turns the runner off): the analyzers that hold a slot
+  (`Store::analyzers_holding`): every live analyzer, whoever started it (the user's `backlog analyze` included), plus
+  fresh claims no analyzer took yet;
+- `[watch] many_sessions` minus the live sessions bounds the starts of one pass;
+- the machine in `normal` mode only (not while parking or parked);
+- worker caps, gates and start holds, as for any spawn.
+
+Each start is a claim first (`Store::claim_analysis`): one immediate transaction reads the item again, checks it is
+still an idea, that no fresh claim holds it, and that fewer than `max_analyzers` hold a slot, then logs
+`analysis-claimed` (`item`). The claim holds its slot until the analyzer's `analyze` move links it, or for 10 minutes
+(`ANALYSIS_CLAIM_HOLD_S`) when none does, so two pumps at once never start more than the cap, and a start that fails
+after its claim is tried again at most every 10 minutes. The guard lets headwork make the `analyze` move from
+`backlog` only (section 15, Guard rows). The runner always acts as headwork (`Actor::Tick`), whoever ran the pump.
+
+Events:
+
+- `analysis-claimed` (`item`) per claim;
+- `analysis-started` (`item`, `task`: the analyzer) per start;
+- `analysis-runner-error` (`error`) when a pass or a start fails; the same error once until the next error-free pass. A
+  failed start ends the pass;
+- `analysis-runner-ok` after a full pass with no error that follows an `analysis-runner-error`.
+
+The board's Analyze column, which shows the runner's queue and the analyzers at work, is backlog #514.
 
 ## 18. Refinement edits: project, parent, related items
 
