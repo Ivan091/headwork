@@ -659,7 +659,7 @@ fn any_via() -> impl Strategy<Value = MoveVia> {
 
 proptest! {
     #[test]
-    fn only_the_user_or_the_orchestrator_analyzes_and_no_bare_start_skips_the_analysis(
+    fn only_the_user_the_orchestrator_or_headwork_on_a_fresh_idea_analyzes_and_no_bare_start_skips_the_analysis(
         actor in any_actor(),
         via in any_via(),
         analyzed in any::<bool>(),
@@ -681,7 +681,9 @@ proptest! {
         let found = transition(Some(&BacklogStatus::Backlog), &Target::InProgress, actor, &facts);
         if let Ok(step) = &found {
             prop_assert!(
-                step.kind != MoveKind::Analyze || matches!(actor, A::User | A::Orchestrator),
+                step.kind != MoveKind::Analyze
+                    || matches!(actor, A::User | A::Orchestrator)
+                    || (actor == A::Headwork && !analyzed),
                 "{actor} analyzed"
             );
             prop_assert!(
