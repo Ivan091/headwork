@@ -13,17 +13,19 @@
 //! good, and only the user's own `backlog analyze` brings it back.
 //!
 //! Each start is a claim first ([`Store::claim_analysis`]), which holds the slot until the analyzer is linked, so two pumps
-//! never start more than the cap. A start refused after its claim keeps the slot for
-//! [`ANALYSIS_CLAIM_HOLD_S`](headwork_store::ANALYSIS_CLAIM_HOLD_S) seconds, so a failing start is tried again at most that
-//! often; its error is logged once as `analysis-runner-error`.
+//! never start more than the cap. A start refused after its claim is recorded ([`Store::analysis_start_failed`]): the slot
+//! is free at once, that idea waits [`ANALYSIS_RETRY_AFTER_S`](headwork_store::ANALYSIS_RETRY_AFTER_S) seconds, and the
+//! pass goes on with the next idea, so one idea that cannot start never holds up the others. Its error is logged once as
+//! `analysis-runner-error`; `analysis-runner-ok` follows only a pass that tried every idea, with none waiting out a failed
+//! start.
 
-use anyhow::Result;
+use anyhow::{Result, anyhow};
 use headwork_adapters::git::GitHost;
 use headwork_core::backlog::{BacklogItem, block_note_from_error};
 use headwork_core::{Actor, MachineMode};
 use headwork_store::{AnalysisClaim, EVENT_ANALYSIS_RUNNER_ERROR, EVENT_ANALYSIS_RUNNER_OK, Store};
 
-use super::backlog::{analyze, planned_item_project};
+use super::backlog::{Started, analyze, planned_item_project};
 use super::spawn::Pumped;
 use crate::ops::Env;
 
@@ -78,7 +80,8 @@ fn log_error(store: &Store, env: &Env<'_>, error: &str, failed: &mut bool) {
     ));
 }
 
-/// One pass; returns whether it reached the candidates (the machine is normal and the runner is on).
+/// One pass; returns whether it was a full one: the machine is normal, the runner is on, every idea was tried (no cap or
+/// room stopped the pass early) and none waits out a failed start. Only a full pass can tell the runner works again.
 fn pass(
     store: &mut Store,
     env: &Env<'_>,
@@ -95,44 +98,37 @@ fn pass(
     let room = usize::try_from(limit)
         .unwrap_or(usize::MAX)
         .saturating_sub(live);
-    if limit != 0 && room == 0 {
-        return Ok(true);
-    }
     let mut started = 0_usize;
     for item in store.analysis_candidates()? {
-        if limit != 0 && started >= room {
-            break;
+        if (limit != 0 && started >= room) || store.analyzers_holding()? >= max {
+            return Ok(false);
         }
-        if store.analyzers_holding()? >= max {
-            break;
-        }
-        match candidate(store, env, git, &item) {
+        match candidate(store, env, git, &item, failed) {
             Ok(Some(queue)) => {
                 started += 1;
                 out.extend(queue);
             }
             Ok(None) => {}
-            Err(error) => {
-                log_error(
-                    store,
-                    env,
-                    &format!("the analysis of #{} did not start: {error:#}", item.id),
-                    failed,
-                );
-                break;
-            }
+            Err(error) => log_error(
+                store,
+                env,
+                &format!("the analysis of #{} did not start: {error:#}", item.id),
+                failed,
+            ),
         }
     }
-    Ok(true)
+    Ok(!store.analysis_retry_waiting()?)
 }
 
 /// Claims a slot for idea `item` and starts its analyzer; returns the queue lines, or `None` when the item is not one to
-/// analyze here (a project headwork does not run) or the claim skipped it.
+/// analyze here (a project headwork does not run) or the claim skipped it. A start refused after the claim is recorded
+/// ([`Store::analysis_start_failed`]) before its error is returned, so the slot is free for the next idea.
 fn candidate(
     store: &mut Store,
     env: &Env<'_>,
     git: &dyn GitHost,
     item: &BacklogItem,
+    failed: &mut bool,
 ) -> Result<Option<Vec<Pumped>>> {
     if planned_item_project(env.config, &item.draft.project).is_err() {
         return Ok(None);
@@ -142,24 +138,46 @@ fn candidate(
     else {
         return Ok(None);
     };
-    let result = analyze(store, env, git, &[item.id], None)?
-        .into_iter()
-        .next()
-        .ok_or_else(|| anyhow::anyhow!("no analyze result for #{}", item.id))?;
-    let Some(spawned) = result.spawned else {
-        anyhow::bail!(
-            "{}",
-            result
-                .refused
-                .unwrap_or_else(|| "refused with no reason".to_owned())
-        );
+    let spawned = match start(store, env, git, item.id) {
+        Ok(spawned) => spawned,
+        Err(error) => {
+            let note = block_note_from_error(&format!("{error:#}"));
+            store.analysis_start_failed(item.id, &note, env.actor)?;
+            return Err(error);
+        }
     };
-    store.append_event(
+    if let Err(error) = store.append_event(
         env.actor,
         None,
         None,
         EVENT_ANALYSIS_STARTED,
         &serde_json::json!({ "item": item.id, "task": spawned.task }),
-    )?;
+    ) {
+        log_error(
+            store,
+            env,
+            &format!(
+                "the analyzer of #{} started, but its event failed: {error:#}",
+                item.id
+            ),
+            failed,
+        );
+    }
     Ok(Some(spawned.queue))
+}
+
+/// Starts the analyzer of item `id` as `backlog analyze` does.
+fn start(store: &mut Store, env: &Env<'_>, git: &dyn GitHost, id: i64) -> Result<Started> {
+    let result = analyze(store, env, git, &[id], None)?
+        .into_iter()
+        .next()
+        .ok_or_else(|| anyhow!("no analyze result for #{id}"))?;
+    result.spawned.ok_or_else(|| {
+        anyhow!(
+            "{}",
+            result
+                .refused
+                .unwrap_or_else(|| "refused with no reason".to_owned())
+        )
+    })
 }

@@ -145,6 +145,7 @@ fn world_extra(enforce: bool, extra: &str) -> World {
     );
     let mut config = Config::parse_tuned(&text, "test").unwrap();
     config.watch.exit_grace_s = 1;
+    config.dispatch.max_analyzers = 0;
     let config_text = text;
     let home = Home::at(Some(dir.path().join("home")))
         .unwrap()
@@ -7560,7 +7561,6 @@ fn item_status(w: &World, id: i64) -> headwork_core::backlog::BacklogStatus {
 #[test]
 fn a_merged_pull_request_finishes_the_open_items_it_names_and_only_those() {
     let mut w = world();
-    w.config.dispatch.max_analyzers = 0;
     let (task, _) = working(&mut w, "sand");
     let ids = add_demo_items(&mut w, &["Named", "Also named", "Not named", "Gone later"]);
     let url = "https://github.com/acme/demo/pull/7";
@@ -7683,7 +7683,6 @@ fn done_cancelled_and_other_project_items_stay_as_they_are() {
 #[test]
 fn a_text_that_cannot_be_read_is_a_tick_error_and_is_read_again_next_tick() {
     let mut w = world();
-    w.config.dispatch.max_analyzers = 0;
     let (_, _) = working(&mut w, "sand");
     let ids = add_demo_items(&mut w, &["Named"]);
     w.git.set_text(
@@ -7751,7 +7750,6 @@ fn a_task_closed_before_the_tick_saw_the_merge_still_finishes_the_items_it_names
 fn a_name_skips_an_item_a_live_task_holds_and_an_epic_and_still_finishes_the_rest() {
     use headwork_core::backlog::{BacklogActor, BacklogStatus, ItemKind, MoveVia, Target};
     let mut w = world();
-    w.config.dispatch.max_analyzers = 0;
     let (_, _) = working(&mut w, "sand");
     let (dune, _) = working(&mut w, "dune");
     let held = add_demo_items(&mut w, &["Held"])[0];

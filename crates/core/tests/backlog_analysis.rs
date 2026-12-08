@@ -259,6 +259,16 @@ fn refused_rows() -> Vec<(BacklogStatus, Target, A, MoveFacts<'static>, MoveRefu
         (
             S::Backlog,
             Target::InProgress,
+            A::Headwork,
+            MoveFacts {
+                analyzed: true,
+                ..ANALYZE
+            },
+            not(A::Headwork, "backlog", "in_progress"),
+        ),
+        (
+            S::Backlog,
+            Target::InProgress,
             A::Worker,
             MoveFacts {
                 linked_to_actor: true,

@@ -1040,7 +1040,8 @@ fn finish_epic(
 }
 
 /// An analyzer's spawn: the user or the orchestrator moves an item in the backlog, or blocked for a decision, a lost task
-/// or a partial one (a re-analysis), to in progress, linked to the analyzer, under a start's checks.
+/// or a partial one (a re-analysis), to in progress, linked to the analyzer, under a start's checks. headwork (the
+/// analysis runner) moves only an item in the backlog that was never analyzed: a re-analysis stays the user's.
 fn analyze(
     from: &BacklogStatus,
     actor: BacklogActor,
@@ -1056,7 +1057,7 @@ fn analyze(
     );
     let actor_allowed = match actor {
         BacklogActor::User | BacklogActor::Orchestrator => true,
-        BacklogActor::Headwork => matches!(from, BacklogStatus::Backlog),
+        BacklogActor::Headwork => matches!(from, BacklogStatus::Backlog) && !facts.analyzed,
         BacklogActor::Explorer | BacklogActor::Worker => false,
     };
     if !from_allowed || !actor_allowed {

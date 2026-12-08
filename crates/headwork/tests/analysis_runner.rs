@@ -19,10 +19,10 @@ use headwork_adapters::git::FakeGit;
 use headwork_adapters::host::fake::FakeHost;
 use headwork_core::backlog::{
     BacklogActor, BacklogDate, BacklogDraft, BacklogOwner, BacklogStatus, BlockReason, ItemKind,
-    Target,
+    MoveVia, Target,
 };
 use headwork_core::{Actor, Config, MachineMode};
-use headwork_store::{AnalysisClaim, BacklogMove, ItemShape, Store};
+use headwork_store::{AnalysisClaim, AnalysisFinish, BacklogMove, ItemShape, Store, TaskId};
 
 const EXE: &str = "S:/bin/headwork.exe";
 
@@ -167,21 +167,64 @@ impl World {
             .collect()
     }
 
-    /// Puts item `id` where a grill Park leaves it: its analysis logged, back in the backlog with no task.
-    fn park_at_grill(&self, id: i64) {
+    /// The analysis block of item `id` that its analyzer's end makes, by `actor` as `mover`.
+    fn analysis_block(
+        id: i64,
+        task: TaskId,
+        mover: BacklogActor,
+        actor: Actor,
+    ) -> BacklogMove<'static> {
+        BacklogMove {
+            actor_task: Some(task),
+            ..BacklogMove::new(
+                Target::Blocked {
+                    reason: BlockReason::Decision,
+                    note: Some(format!("analysis ready: #{id}")),
+                },
+                mover,
+                actor,
+                true,
+            )
+            .with_via(MoveVia::Analysis)
+        }
+    }
+
+    /// Parks item `id` at the grill through the store's own analysis finish (`analysis_finish` with the pick Park): the
+    /// analysis block by its analyzer, then the later `via grill`; then the analyzer closes.
+    fn park_at_grill(&mut self, id: i64) {
+        let task = self.store.analyzer_task(id).unwrap().unwrap();
+        let finish = AnalysisFinish {
+            block: Self::analysis_block(id, task, BacklogActor::Worker, Actor::Worker),
+            then: Some(BacklogMove {
+                actor_task: Some(task),
+                ..BacklogMove::new(Target::Backlog, BacklogActor::Worker, Actor::Worker, true)
+                    .with_via(MoveVia::Grill)
+            }),
+            cancel_children: None,
+        };
+        self.store.finish_analysis(id, &finish).unwrap();
+        self.end_tasks();
+    }
+
+    /// Ends the analyzer of item `id` with no pick, as its task end does (the analysis block by headwork), then the user
+    /// moves the item back to the backlog (`backlog later`).
+    fn end_without_a_pick(&mut self, id: i64) {
+        let task = self.store.analyzer_task(id).unwrap().unwrap();
         self.store
-            .append_event(
-                Actor::Worker,
-                None,
-                None,
-                "backlog-moved",
-                &serde_json::json!({ "item": id, "to": "blocked", "kind": "analysis" }),
+            .move_backlog_item(
+                id,
+                &Self::analysis_block(id, task, BacklogActor::Headwork, Actor::Tick),
             )
             .unwrap();
-        self.sql(&format!(
-            "UPDATE backlog_items SET status = 'backlog', task_id = NULL, blocked_reason = NULL WHERE id = {id};"
-        ));
         self.end_tasks();
+        let env = Env {
+            home: &self.home,
+            config: &self.config,
+            host: &self.host,
+            exe: Path::new(EXE),
+            actor: Actor::User,
+        };
+        headwork::ops::backlog::later(&mut self.store, &env, id).unwrap();
     }
 }
 
@@ -245,10 +288,8 @@ fn an_analyzer_that_ended_without_a_pick_is_not_restarted() {
     let mut w = world("");
     let id = w.idea("Abandoned analysis");
     w.pump();
-    w.sql(&format!(
-        "UPDATE backlog_items SET status = 'backlog', task_id = NULL WHERE id = {id};"
-    ));
-    w.end_tasks();
+    w.end_without_a_pick(id);
+    assert_eq!(w.status(id), BacklogStatus::Backlog);
     w.pump();
     assert_eq!(w.status(id), BacklogStatus::Backlog);
     assert_eq!(w.events("analysis-started").len(), 1);
@@ -353,6 +394,10 @@ fn a_pump_run_by_a_worker_still_starts_the_analyzer_as_headwork() {
 }
 
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one item per rule of what an idea is"
+)]
 fn items_that_are_not_ideas_are_left_alone() {
     let mut w = world("");
     let mut later = draft("demo", "Not yet");
@@ -422,6 +467,26 @@ fn items_that_are_not_ideas_are_left_alone() {
             &serde_json::json!({ "item": worked, "kind": "start", "task": 4242 }),
         )
         .unwrap();
+    let mut by_status = Vec::new();
+    for (status, reason) in [
+        ("in_progress", None),
+        ("done", None),
+        ("cancelled", None),
+        ("blocked", Some("decision")),
+        ("blocked", Some("task_lost")),
+        ("blocked", Some("event")),
+    ] {
+        let id = w.idea(&format!("An item {status} {}", reason.unwrap_or("plain")));
+        let (reason, before) = reason.map_or_else(
+            || ("NULL".to_owned(), "NULL"),
+            |reason| (format!("'{reason}'"), "'backlog'"),
+        );
+        w.sql(&format!(
+            "UPDATE backlog_items SET status = '{status}', blocked_reason = {reason}, status_before_block = {before}
+             WHERE id = {id};"
+        ));
+        by_status.push(id);
+    }
     let candidates: Vec<i64> = w
         .store
         .analysis_candidates()
@@ -431,7 +496,10 @@ fn items_that_are_not_ideas_are_left_alone() {
         .collect();
     for id in [
         not_before, user_owned, child, waiting, paused, analyzed, worked,
-    ] {
+    ]
+    .into_iter()
+    .chain(by_status)
+    {
         assert!(
             !candidates.contains(&id),
             "#{id} is no idea: {candidates:?}"
@@ -504,33 +572,81 @@ fn the_claim_holds_the_slot_refuses_a_second_and_frees_it_after_the_hold() {
 }
 
 #[test]
-fn a_start_that_fails_after_its_claim_is_logged_once_and_holds_the_slot() {
+fn a_start_that_fails_frees_the_slot_for_the_next_idea_and_waits_an_hour() {
     let mut w = world("");
-    let id = w.idea("Failing idea");
-    w.sql(
-        "CREATE TRIGGER refuse_tasks BEFORE INSERT ON tasks BEGIN SELECT RAISE(ABORT, 'no tasks for the test'); END;",
+    let first = w.idea("Failing idea");
+    let second = w.idea("Good idea");
+    w.sql(&format!(
+        "CREATE TRIGGER refuse_first BEFORE INSERT ON tasks WHEN NEW.slug GLOB 'idea-{first}-*'
+         BEGIN SELECT RAISE(ABORT, 'no task for the first idea'); END;"
+    ));
+    w.pump();
+    assert_eq!(w.status(first), BacklogStatus::Backlog);
+    assert_eq!(
+        w.status(second),
+        BacklogStatus::InProgress,
+        "the failed idea holds up nothing"
     );
-    w.pump();
-    w.pump();
-    assert_eq!(w.status(id), BacklogStatus::Backlog);
+    let failures = w.events("analysis-start-failed");
+    assert_eq!(failures.len(), 1, "{failures:?}");
+    assert_eq!(failures[0]["item"], serde_json::json!(first));
     let errors = w.events("analysis-runner-error");
     assert_eq!(errors.len(), 1, "{errors:?}");
     assert!(
         errors[0]["error"]
             .as_str()
             .unwrap()
-            .contains(&format!("#{id}")),
+            .contains(&format!("#{first}")),
         "{errors:?}"
+    );
+    w.park_at_grill(second);
+    w.sql("DROP TRIGGER refuse_first;");
+    w.pump();
+    assert_eq!(
+        w.status(first),
+        BacklogStatus::Backlog,
+        "it waits out the hour"
     );
     assert_eq!(
         w.events("analysis-claimed").len(),
-        1,
-        "no retry inside the hold"
+        2,
+        "no retry inside the hour"
     );
+    assert_eq!(
+        w.events("analysis-runner-ok"),
+        Vec::<serde_json::Value>::new(),
+        "an idea waiting out a failed start proves nothing"
+    );
+    w.sql("UPDATE events SET at = '2000-01-01T00:00:00.000Z' WHERE type IN ('analysis-claimed', 'analysis-start-failed');");
+    w.pump();
+    assert_eq!(w.status(first), BacklogStatus::InProgress);
+    assert_eq!(w.events("analysis-runner-ok").len(), 1, "the streak ends");
+}
+
+#[test]
+fn a_start_that_fails_is_logged_once_and_ends_no_streak_while_it_waits() {
+    let mut w = world("");
+    let id = w.idea("Failing idea");
     w.sql(
-        "DROP TRIGGER refuse_tasks; UPDATE events SET at = '2000-01-01T00:00:00.000Z' WHERE type = 'analysis-claimed';",
+        "CREATE TRIGGER refuse_tasks BEFORE INSERT ON tasks BEGIN SELECT RAISE(ABORT, 'no tasks for the test'); END;",
     );
     w.pump();
-    assert_eq!(w.status(id), BacklogStatus::InProgress);
-    assert_eq!(w.events("analysis-runner-ok").len(), 1, "the streak ends");
+    assert_eq!(
+        w.store.analyzers_holding().unwrap(),
+        0,
+        "a failed start frees its slot"
+    );
+    w.pump();
+    assert_eq!(w.status(id), BacklogStatus::Backlog);
+    assert_eq!(w.events("analysis-runner-error").len(), 1);
+    assert_eq!(
+        w.events("analysis-claimed").len(),
+        1,
+        "no retry inside the hour"
+    );
+    assert_eq!(
+        w.events("analysis-runner-ok"),
+        Vec::<serde_json::Value>::new(),
+        "the second pump tried nothing, so it ends no streak"
+    );
 }

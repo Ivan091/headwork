@@ -275,7 +275,7 @@ analyzer also blocks its item for review with `analysis_finish`, section 15) and
 | (new) | `backlog` | user, orchestrator, explorer (`plan_add` for its epic's children, `backlog_add` for picks), headwork |
 | (new) | `blocked` (`depends`) | explorer, on its epic's children (a `plan_add` with an open dependency is added, then settled to `depends`) |
 | `backlog` | `in_progress` | user (`backlog start`), orchestrator (`backlog_start`, `spawn --backlog`), headwork; refused for an item whose project headwork does not run; a bare start (`via plain`) by the user or the orchestrator of an item never analyzed is refused (`NotAnalyzed`), a spawn (`via spawn`) and headwork pass (section 15) |
-| `backlog`, `blocked` (`decision`, `task_lost`, `partial`) | `in_progress` | user, orchestrator: `backlog analyze` (`via analyze`, move kind `analyze`, section 15) |
+| `backlog`, `blocked` (`decision`, `task_lost`, `partial`) | `in_progress` | user, orchestrator: `backlog analyze` (`via analyze`, move kind `analyze`, section 15); headwork, the analysis runner, only from `backlog` and only for an item never analyzed (section 17a) |
 | `in_progress` | `blocked` (`decision`) | headwork at the end of the item's analyzer, a worker on its own item (`via analysis`, move kind `analysis`, the link ended, section 15) |
 | `blocked` (`decision`) by an analysis (the newest move into the block is of kind `analysis`) | `backlog` | user and orchestrator (`backlog later`, `backlog_later`), refused while a live task is linked; the link ended (move kind `later`, section 15); any other `decision` block (the runner's churn block, a worker's or a hand block) is refused |
 | `in_progress` (an epic) | `done` | its explorer (`plan_finish`), only while none of its children is open; the link to the explorer ends |
@@ -777,7 +777,8 @@ old task), one flag decision for a planned review (`planned by the epic explorer
 ## 15. Ideas and analysis (idea flow F1, F2)
 
 Design: `S:/Code/notes/kanban-idea-flow-proposal-2026-11-28.md`, sections 2, 3, 6 and 11, with the user's answers at its
-end (Q1: every idea goes through Analyze first; Q5: no limit on analyzers, no `[analysis]` config key). Decisions:
+end (Q1: every idea goes through Analyze first; Q5: no limit on analyzers, no `[analysis]` config key, superseded on 2026-12-08
+by the analysis runner's `[dispatch] max_analyzers`, default 1, section 17a). Decisions:
 `docs/decisions/2026-11-29-idea-flow-f1.md` and `docs/decisions/2026-11-29-idea-flow-f2.md`. No store migration: every fact
 below is a column that exists or an event the store already logs. The dashboard columns come later.
 
@@ -803,7 +804,8 @@ The board's columns map onto the rows above: To Do (groomed, and the planned chi
 queued, working, pull request open, merged and closing), Needs you (blocked `decision` and the other blocks that wait on the user and can be acted on from the page),
 On hold (blocks that wait on something else, parked and task-less items) and Paused (paused and `dep_paused`); an open item not groomed is an idea, listed in the
 Backlog tab and no card; Done leaves the board. The orchestrator rule: it adds the user's ideas with `backlog_add`, and analyzes (`backlog_analyze`) or
-starts one only on the user's word. The analyzer itself pushes the user and asks at its grill (below), so the orchestrator
+starts one only on the user's word. Since 2026-12-08 the analysis runner (section 17a) analyzes each new agent idea by itself, one at a time; the
+orchestrator does not duplicate it. The analyzer itself pushes the user and asks at its grill (below), so the orchestrator
 pushes nothing when `analysis_finish` lands; the skills `headwork:grooming` and `headwork:planning` hold the steps, the
 rule keeps one line, as the hook limit leaves it little room.
 
@@ -824,7 +826,7 @@ rule keeps one line, as the hook limit leaves it little room.
 | From | To | Who | Kind |
 |---|---|---|---|
 | `backlog`; `blocked` (`decision`, `task_lost`, `partial`) | `in_progress` with `via analyze` | user, orchestrator; refused with `TaskWorks` while a live task is linked, `NoProject`, `Dependencies` as a start | `analyze` (links the analyzer) |
-| `backlog` | `in_progress` with `via analyze` | headwork: the analysis runner (section 17a); a re-analysis from a block is `NotAllowed` to it; `TaskWorks`, `NoProject`, `Dependencies` as above | `analyze` |
+| `backlog`, never analyzed | `in_progress` with `via analyze` | headwork: the analysis runner (section 17a); an analyzed item and a re-analysis from a block are `NotAllowed` to it; `TaskWorks`, `NoProject`, `Dependencies` as above | `analyze` |
 | `backlog` (never analyzed) | `in_progress` with `via plain` | user, orchestrator: refused, `NotAnalyzed` ("it was never analyzed: run `backlog analyze` first, or spawn a task for it with `spawn --backlog`") | |
 | `backlog` | `in_progress` with `via spawn`, or by headwork | as section 10 | `start` |
 | `in_progress` | `blocked` (`decision`) with `via analysis` | headwork when the ending task is the one linked to it (`linked_to_actor`), the analyzer on its own item (`analysis_finish`) | `analysis` (ends the link) |
@@ -1040,7 +1042,8 @@ calls it.
 
 `rules/orchestrator.md` and the skills `headwork:grooming` and `headwork:planning` follow this model: they read the stored
 status, owner and dependencies (no class table), order items with `backlog_depend` and epics, and never analyze or start
-on their own: ideas are added with `backlog_add`, and `backlog_analyze` and `backlog_start` run on the user's word. The
+on their own: ideas are added with `backlog_add`, and `backlog_analyze` and `backlog_start` run on the user's word (the
+analysis runner, section 17a, analyzes new ideas by itself; the orchestrator does not duplicate it). The
 analyzer tells the user itself at its grill (section 15, "The grill"), so the orchestrator pushes nothing when an analysis
 lands; grooming only batches the Start, Later, Re-analyze or Cancel choice for Review items in its one ask
 (`plugin/skills/grooming/SKILL.md`, section 2; `docs/decisions/2026-11-29-skills-follow-backlog-v2.md`,
@@ -1348,7 +1351,7 @@ Review asks are no longer batched for a morning push (since 2026-12-08): they ar
 
 Decision: `docs/decisions/2026-12-08-analysis-runner.md` (backlog #513, from the #509 exploration, finding 3). No migration.
 
-An idea the user or an agent adds is analyzed by default: the analysis runner (`ops::analyses::run`, last in
+An idea the user or an agent adds is analyzed by default: the analysis runner (`ops::analysis_runner::run`, last in
 `spawn::pump`, after the item runner and the epic runner, so approved work takes the free sessions first) starts an
 analyzer for it as `backlog analyze` does, at any hour, and the analyzer's grill asks the user Go, Park or Drop. Nothing
 past the analysis starts without the user's word: the go (section 17) is still the precondition for the work itself.
@@ -1378,17 +1381,20 @@ Caps, all of which apply at once:
 Each start is a claim first (`Store::claim_analysis`): one immediate transaction reads the item again, checks it is
 still an idea, that no fresh claim holds it, and that fewer than `max_analyzers` hold a slot, then logs
 `analysis-claimed` (`item`). The claim holds its slot until the analyzer's `analyze` move links it, or for 10 minutes
-(`ANALYSIS_CLAIM_HOLD_S`) when none does, so two pumps at once never start more than the cap, and a start that fails
-after its claim is tried again at most every 10 minutes. The guard lets headwork make the `analyze` move from
-`backlog` only (section 15, Guard rows). The runner always acts as headwork (`Actor::Tick`), whoever ran the pump.
+(`ANALYSIS_CLAIM_HOLD_S`) when none does, so two pumps at once never start more than the cap. A start that fails after
+its claim logs `analysis-start-failed` (`item`, `error`): that frees the slot at once, the idea waits an hour
+(`ANALYSIS_RETRY_AFTER_S`) before it is tried again, and the pass goes on with the next idea, so one idea that cannot
+start never holds up the others. The guard lets headwork make the `analyze` move only from `backlog` and only for an
+item never analyzed (section 15, Guard rows), so the once-only rule holds in core as well as in the store's query. The runner always acts as headwork (`Actor::Tick`), whoever ran the pump.
 
 Events:
 
 - `analysis-claimed` (`item`) per claim;
 - `analysis-started` (`item`, `task`: the analyzer) per start;
-- `analysis-runner-error` (`error`) when a pass or a start fails; the same error once until the next error-free pass. A
-  failed start ends the pass;
-- `analysis-runner-ok` after a full pass with no error that follows an `analysis-runner-error`.
+- `analysis-start-failed` (`item`, `error`) per start that failed after its claim;
+- `analysis-runner-error` (`error`) when a pass or a start fails; the same error once until the next error-free pass;
+- `analysis-runner-ok` after a full pass with no error that follows an `analysis-runner-error`. A full pass tried every
+  idea (no cap or room stopped it early), and no idea waits out a failed start.
 
 The board's Analyze column, which shows the runner's queue and the analyzers at work, is backlog #514.
 
