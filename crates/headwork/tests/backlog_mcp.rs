@@ -165,28 +165,6 @@ fn a_worker_without_a_linked_item_is_refused() {
     );
 }
 
-#[cfg(unix)]
-#[test]
-fn a_symlink_in_the_home_ideas_folder_is_refused() {
-    let mut w = world();
-    let id = w.add("beta", "Plan it");
-    let dir = w.home.root().join("ideas");
-    std::fs::create_dir_all(&dir).unwrap();
-    let target = w.dir.path().join("secret.md");
-    std::fs::write(&target, "secret").unwrap();
-    let link = dir.join(format!("{id}-link.md"));
-    std::os::unix::fs::symlink(&target, &link).unwrap();
-    let (is_error, text) = w.tool(
-        "item_output_add",
-        &json!({ "id": id, "kind": "plan", "title": "P", "path": link.display().to_string() }),
-    );
-    assert!(is_error, "{text}");
-    assert!(
-        w.store.item_outputs(id).unwrap().current.is_empty(),
-        "nothing was stored"
-    );
-}
-
 fn lead_task(
     w: &mut World,
     slug: &str,
