@@ -213,11 +213,13 @@ impl RuleFiles {
     pub fn sync_folder(&self) -> Result<Vec<String>> {
         let problems = self.folder_problems();
         let wanted = self.folder_wanted();
+        let stale = self.stale_managed();
         let unrecorded = |name: &str, text: &str, role: bool| {
             role && std::fs::read_to_string(self.dir.join(name))
                 .is_ok_and(|found| found == text && !is_managed(&self.managed, name, &found))
         };
         if problems.is_empty()
+            && stale.is_empty()
             && !wanted
                 .iter()
                 .any(|(name, text, role)| unrecorded(name, text, *role))
@@ -227,6 +229,16 @@ impl RuleFiles {
         std::fs::create_dir_all(&self.dir)
             .with_context(|| format!("creating {}", self.dir.display()))?;
         let mut managed = read_managed(&self.dir)?;
+        for name in &stale {
+            let path = self.dir.join(name);
+            if std::fs::read_to_string(&path).is_ok_and(|found| is_managed(&managed, name, &found))
+            {
+                std::fs::remove_file(&path)
+                    .with_context(|| format!("removing {}", path.display()))?;
+            }
+            managed.remove(name);
+            self.write_managed(&managed)?;
+        }
         for (name, text, role) in &wanted {
             if problems.iter().any(|problem| problem == name) {
                 let path = self.dir.join(name);
@@ -242,6 +254,42 @@ impl RuleFiles {
             }
         }
         Ok(problems)
+    }
+
+    /// The names in [`MANAGED_FILE`] of built-in role files that no longer exist.
+    #[must_use]
+    pub fn stale_managed(&self) -> Vec<String> {
+        let wanted = self.folder_wanted();
+        self.managed
+            .keys()
+            .filter(|name| !wanted.iter().any(|(built_in, _, _)| built_in == name))
+            .cloned()
+            .collect()
+    }
+
+    /// The files in the rules folder that headwork does not inject: neither a built-in role file, `global.md`, the legacy
+    /// `child.md`, nor the file of a configured project.
+    #[must_use]
+    pub fn orphans(&self) -> Vec<String> {
+        let wanted = self.folder_wanted();
+        let mut names: Vec<String> = std::fs::read_dir(&self.dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|entry| entry.path().is_file())
+            .filter_map(|entry| entry.file_name().into_string().ok())
+            .filter(|name| name != MANAGED_FILE)
+            .filter(|name| !matches!(name.as_str(), "global.md" | "child.md"))
+            .filter(|name| !wanted.iter().any(|(built_in, _, _)| built_in == name))
+            .filter(|name| {
+                !self
+                    .projects
+                    .iter()
+                    .any(|(project, _)| format!("{project}.md") == *name)
+            })
+            .collect();
+        names.sort();
+        names
     }
 
     fn write_managed(&self, managed: &BTreeMap<String, String>) -> Result<()> {

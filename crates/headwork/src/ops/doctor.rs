@@ -427,6 +427,18 @@ fn rules_folder_check(d: &Doctor<'_>, config: &Config) -> Check {
     };
     let problems = files.folder_problems();
     let overrides = files.overrides();
+    let orphans = files.orphans();
+    if !orphans.is_empty() {
+        return Check::warn(
+            "rules-folder",
+            format!(
+                "{} holds files headwork does not inject: {}",
+                files.dir().display(),
+                orphans.join(", ")
+            ),
+            "they are not injected into any session; move what you still need into a project's CLAUDE.md, then delete the file",
+        );
+    }
     if !overrides.is_empty() {
         return Check::warn(
             "rules-folder",

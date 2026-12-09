@@ -1,0 +1,13 @@
+id = "2026-12-09-delete-added-rules"
+title = "Delete the stored rules file added.md after its last rule moved into me-sim's CLAUDE.md"
+since = "2026-12-09"
+requires = ["headwork"]
+why = """headwork no longer injects ~/.headwork/rules/added.md, the file `rule_add` wrote; `headwork doctor` warns about it. \
+Its one rule still in force now lives in me-sim's CLAUDE.md (item 530, C15), the others are code or retired. Once that \
+change is merged and pulled in me-sim, delete ~/.headwork/rules/added.md. The next install also drops the stale \
+orchestrator.md line from ~/.headwork/rules/.managed and deletes that file when it is an unedited copy."""
+check = 'test ! -f ~/.headwork/rules/added.md'
+
+[[step]]
+kind = "confirm"
+run = "rm ~/.headwork/rules/added.md"
