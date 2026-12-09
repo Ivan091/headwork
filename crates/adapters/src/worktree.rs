@@ -91,9 +91,9 @@ impl Worktrees {
     /// Makes the task's worktree: `git worktree add -b <branch> <worktree>` for `builtin`, else the template. A task with
     /// a base ([`TaskVars::base`]) fetches `origin` first and starts its branch from that ref.
     ///
-    /// A `builtin` worktree tries a new branch first; when git refuses because the branch exists, it reuses one left by an earlier task when it is empty (no commits beyond
-    /// the main checkout's `HEAD` or its upstream): it is reset to `HEAD` with `-B`. A branch with commits of its own is never reset;
-    /// git refuses to make the worktree then.
+    /// A `builtin` worktree tries a new branch first. When git refuses because the branch exists, the worktree reuses a branch
+    /// an earlier task left when it is empty (no commits beyond the main checkout's `HEAD` or its upstream): it is reset to
+    /// `HEAD` with `-B`. A branch with commits of its own is never reset; git refuses to make the worktree then.
     ///
     /// # Errors
     ///

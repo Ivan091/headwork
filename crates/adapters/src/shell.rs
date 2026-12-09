@@ -50,7 +50,8 @@ fn git_bash() -> Option<PathBuf> {
         .find(|candidate| candidate.is_file() && !is_wsl_bash(candidate))
 }
 
-/// `bin/bash.exe` in an ancestor of `git --exec-path`, such as `C:/Program Files/Git/mingw64/libexec/git-core`. Git is asked once per process.
+/// `bin/bash.exe` in an ancestor of `git --exec-path`, such as `C:/Program Files/Git/mingw64/libexec/git-core`.
+/// Git is asked once per process.
 fn beside_git() -> Vec<PathBuf> {
     static BESIDE_GIT: OnceLock<Vec<PathBuf>> = OnceLock::new();
     BESIDE_GIT.get_or_init(ask_git_for_bash).clone()
