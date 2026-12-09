@@ -34,6 +34,8 @@
   let again = false;
   let lastLoad = 0;
   let outline = null;
+  let outlineOff = false;
+  let pressedOutside = false;
   let unreadOpen = false;
 
   function make(tag, className, text) {
@@ -775,6 +777,19 @@
     );
   }
 
+  const CONTROL_SELECTOR = ".kb-card, .kb-toolbar, .kb-cap, .kb-strip, button, a, input, select, label, summary";
+
+  function onBlankBoard(target) {
+    return Boolean(target) && typeof target.closest === "function" && target.closest(CONTROL_SELECTOR) === null;
+  }
+
+  function setOutlineOff(value) {
+    if (outlineOff !== value) {
+      outlineOff = value;
+      render();
+    }
+  }
+
   function toolbar() {
     const bar = make("div", "kb-toolbar");
     const label = make("label", "kb-switch");
@@ -847,7 +862,7 @@
     const sets = visibleSets(text);
     root.replaceChildren();
     const openId = openItemId();
-    outline = openId === null ? null : outlineOf(openId);
+    outline = openId === null || outlineOff ? null : outlineOf(openId);
     root.append(toolbar());
     if (outline) {
       root.append(outlineStrip(sets));
@@ -966,6 +981,23 @@
   };
 
   document.addEventListener("dash-change", schedule);
+  document.addEventListener("dash-ticket", (event) => {
+    if (event.detail && event.detail.open) {
+      outlineOff = false;
+    }
+    render();
+  });
+  root.addEventListener("pointerdown", (event) => {
+    pressedOutside = onBlankBoard(event.target);
+  });
+  root.addEventListener("click", (event) => {
+    const outside = pressedOutside && onBlankBoard(event.target);
+    pressedOutside = false;
+    if (outside && openItemId() !== null) {
+      setOutlineOff(true);
+    }
+  });
+  byId("ticket").addEventListener("pointerdown", () => setOutlineOff(false));
   projectSelect.addEventListener("change", load);
   searchInput.addEventListener("input", render);
   graphButton.addEventListener("click", () => setView("graph"));

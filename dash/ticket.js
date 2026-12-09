@@ -318,6 +318,7 @@
   function show(id) {
     if (state && state.id === id) {
       unhide();
+      document.dispatchEvent(new CustomEvent("dash-ticket", { detail: { open: true } }));
       return;
     }
     away = false;
@@ -332,6 +333,7 @@
     }
     render();
     load();
+    document.dispatchEvent(new CustomEvent("dash-ticket", { detail: { open: true } }));
   }
 
   function close(keepHash) {
@@ -347,6 +349,7 @@
     if (!keepHash) {
       history.replaceState(null, "", "#board");
     }
+    document.dispatchEvent(new CustomEvent("dash-ticket", { detail: { open: false } }));
   }
 
   function field(list, name, value) {

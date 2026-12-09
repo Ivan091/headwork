@@ -60,6 +60,7 @@ const elements = {};
 const writes = [];
 const listeners = {};
 const hashes = [];
+const dispatched = [];
 const sandbox = {
   document: {
     getElementById: (id) => (elements[id] = elements[id] || new Element("aside")),
@@ -68,7 +69,9 @@ const sandbox = {
     addEventListener: (name, handler) => {
       listeners[name] = handler;
     },
-    dispatchEvent() {},
+    dispatchEvent: (event) => {
+      dispatched.push([event.type, event.detail]);
+    },
   },
   window: {
     addEventListener() {},
@@ -84,7 +87,13 @@ const sandbox = {
     },
   },
   location: { hash: "" },
-  Event: function Event() {},
+  Event: function Event(type) {
+    this.type = type;
+  },
+  CustomEvent: function CustomEvent(type, init) {
+    this.type = type;
+    this.detail = init.detail;
+  },
   fetch: () => new Promise(() => {}),
   setTimeout: () => 0,
   confirm: () => true,
@@ -482,7 +491,9 @@ const buttons = () => find((node) => node.tag === "button" && node.className ===
   listeners["dash-view"]();
   results.backOnBoard = [root.hidden, probe.away(), hashes[hashes.length - 1]];
   results.tabAfterReturn = named("tk-tab").filter((tab) => tab.className.split(" ").includes("on")).map(text);
+  dispatched.length = 0;
   listeners.keydown({ key: "Escape" });
+  results.escTellsTheBoard = dispatched.filter((entry) => entry[0] === "dash-ticket");
   results.escAfterReturn = [root.hidden, hashes[hashes.length - 1], named("tk-tab").length];
 
   process.stdout.write(JSON.stringify(results));

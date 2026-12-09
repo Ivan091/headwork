@@ -257,6 +257,8 @@ board scrolls sideways when the six columns no longer fit.
   current in every view) whose click opens the board with the strip expanded. A GET never marks anything read: only the two
   POST routes of section 8a do.
 
+With a ticket open, the board outlines its dependencies: the open card is ringed, its upstream cards (what it waits on) are marked ↑ blue, its downstream cards (what waits on it) ↓ amber, every other card is dimmed, and a strip above the columns counts them. The outline is page state, not in the URL: a click on the board outside any card, strip, button or toolbar control hides it (the press and the click must both land there, so a text selection or divider drag that ends on the board does not count) and the panel stays open; a press inside the panel, opening a ticket (card click, Enter, `#item=`) brings it back, and closing the ticket (`Esc`, `✕`) removes it at once through the `dash-ticket` document event.
+
 ## 7b. The analysis block and the board's buttons
 
 The Review panel moved into the ticket panel (section 7e): a card in Needs you no longer opens a panel of its own; its click opens
@@ -368,7 +370,7 @@ page. Its width is its own: 520 px by default, dragged on the left edge (the div
 resizes) and remembered under `headwork-ticket-width`, apart from the graph's node panel (`--side-w`, `headwork-side-width`). There is no full-width
 button. The layout follows the real width: below about 760 px the sidebar sits above the text and the body scrolls as one; from 760 px the sidebar
 is a column beside the text (a CSS container query on `#ticket`), each side scrolling on its own. `Esc` or `✕` closes it for good, the URL goes
-back to `#board`. Switching to another tab (graph, history, backlog, machine) only hides it: the open ticket, tab, filter, opened outputs and
+back to `#board` and the board drops its dependency outline (section 7a) at once. Switching to another tab (graph, history, backlog, machine) only hides it: the open ticket, tab, filter, opened outputs and
 scroll offsets stay, no reload is scheduled while it is hidden, and back on the board it comes back with `#item=<id>` in the URL and reads the
 ticket once. A page reload reopens the ticket from `#item=<id>` at the Description tab, top (nothing is kept in `sessionStorage`).
 The scroll offsets of the real scroll containers (`.tk-body` narrow, `.tk-main` and `.tk-side` wide) survive every refresh. It is one view of one source,
