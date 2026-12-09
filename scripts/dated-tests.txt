@@ -15,7 +15,7 @@ crates/headwork/tests/hooks.rs 10
 crates/headwork/tests/park_resume.rs 3
 crates/headwork/tests/refine.rs 3
 crates/headwork/tests/relay.rs 1
-crates/headwork/tests/tick.rs 1
+crates/headwork/tests/tick.rs 3
 crates/headwork/tests/update.rs 26
 crates/store/tests/backlog.rs 2
 crates/store/tests/digest.rs 3
@@ -24,5 +24,5 @@ crates/store/tests/history.rs 12
 crates/store/tests/integration.rs 1
 crates/store/tests/reviews.rs 1
 crates/store/tests/store.rs 23
-crates/store/tests/ticket.rs 18
+crates/store/tests/ticket.rs 19
 crates/store/tests/usage.rs 24

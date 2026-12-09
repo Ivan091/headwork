@@ -463,7 +463,9 @@ pub fn run(
     reason = "tests fail loudly on an unexpected error"
 )]
 mod tests {
-    use headwork_adapters::git::{CheckBucket, CheckInfo, FakeGit, GitHostError, PrInfo, PrState};
+    use headwork_adapters::git::{
+        CheckBucket, CheckInfo, FakeGit, GitHostError, PrComment, PrInfo, PrState,
+    };
 
     use super::*;
 
@@ -587,6 +589,14 @@ mod tests {
         fn pr_text_by_url(&self, _: &str) -> Result<String, GitHostError> {
             Err(down())
         }
+
+        fn pr_comments(&self, _: &str) -> Result<Vec<PrComment>, GitHostError> {
+            Err(down())
+        }
+
+        fn current_user(&self) -> Result<String, GitHostError> {
+            Err(down())
+        }
     }
 
     fn down() -> GitHostError {
@@ -659,6 +669,14 @@ mod tests {
         }
 
         fn pr_text_by_url(&self, _: &str) -> Result<String, GitHostError> {
+            Err(down())
+        }
+
+        fn pr_comments(&self, _: &str) -> Result<Vec<PrComment>, GitHostError> {
+            Err(down())
+        }
+
+        fn current_user(&self) -> Result<String, GitHostError> {
             Err(down())
         }
     }

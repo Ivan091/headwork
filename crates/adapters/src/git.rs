@@ -10,6 +10,8 @@ use std::time::Duration;
 
 use serde::Deserialize;
 
+use headwork_core::pr_comments::CommentKind;
+
 use crate::timed::{self, TimedError};
 
 /// Why the git host could not answer.
@@ -66,6 +68,31 @@ pub use headwork_core::wait::CheckBucket;
 /// One check of a pull request.
 pub use headwork_core::wait::CheckFact as CheckInfo;
 
+/// One comment on a pull request, as the host reports it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PrComment {
+    /// The host's global id of the comment, unique across kinds.
+    pub id: String,
+    /// The number the host's REST interface knows the comment by, when it told.
+    pub database_id: Option<i64>,
+    /// Where on the pull request it sits.
+    pub kind: CommentKind,
+    /// The id of the review thread it belongs to; only a [`CommentKind::Thread`] comment has one.
+    pub thread_id: Option<String>,
+    /// Whether its thread is resolved; false outside a thread.
+    pub resolved: bool,
+    /// The login of its author; `ghost` for an account that was deleted.
+    pub author: String,
+    /// What it says.
+    pub body: String,
+    /// The file it is on, in a thread.
+    pub path: Option<String>,
+    /// The line it is on, in a thread, when the host still knows it.
+    pub line: Option<i64>,
+    /// When it was written (RFC 3339).
+    pub created_at: String,
+}
+
 /// A git host that knows pull requests.
 pub trait GitHost: fmt::Debug {
     /// Whether the host can be asked about a repository whose `origin` is `origin_url`.
@@ -119,6 +146,22 @@ pub trait GitHost: fmt::Debug {
     ///
     /// Returns [`GitHostError`] when the host cannot answer.
     fn pr_text_by_url(&self, url: &str) -> Result<String, GitHostError>;
+
+    /// Every comment on the pull request at `url` that a person could have left: its conversation comments, the
+    /// bodies of its reviews (reviews without a body left out) and the comments of its review threads, in one request.
+    /// Each carries the id of its thread when it sits in one. At most the first 100 of each list are read.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GitHostError`] when the host cannot answer, including when it cannot resolve the URL.
+    fn pr_comments(&self, url: &str) -> Result<Vec<PrComment>, GitHostError>;
+
+    /// The login of the account the host is signed in as.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GitHostError`] when the host cannot answer.
+    fn current_user(&self) -> Result<String, GitHostError>;
 }
 
 /// The `gh` CLI.
@@ -445,6 +488,196 @@ impl GitHost for Gh {
             source,
         })
     }
+
+    fn pr_comments(&self, url: &str) -> Result<Vec<PrComment>, GitHostError> {
+        let (host, owner, name, number) =
+            split_pr_url(url).ok_or_else(|| GitHostError::Failed {
+                command: "api graphql".to_owned(),
+                message: format!("`{url}` is not a pull request URL"),
+            })?;
+        let mut args = vec!["api".to_owned()];
+        if host != "github.com" {
+            args.push("--hostname".to_owned());
+            args.push(host);
+        }
+        args.extend([
+            "graphql".to_owned(),
+            "-f".to_owned(),
+            format!("query={COMMENTS_QUERY}"),
+            "-f".to_owned(),
+            format!("owner={owner}"),
+            "-f".to_owned(),
+            format!("name={name}"),
+            "-F".to_owned(),
+            format!("number={number}"),
+        ]);
+        let shown = format!("api graphql {owner}/{name}#{number}");
+        let text = self.run_gh(&args, &shown)?;
+        parse_pr_comments(&text).map_err(|source| GitHostError::Parse {
+            command: shown,
+            source,
+        })
+    }
+
+    fn current_user(&self) -> Result<String, GitHostError> {
+        let args = ["api", "user", "--jq", ".login"].map(str::to_owned);
+        let text = self.run_gh(&args, "api user")?;
+        Ok(text.trim().to_owned())
+    }
+}
+
+impl Gh {
+    fn run_gh(&self, args: &[String], shown: &str) -> Result<String, GitHostError> {
+        let mut command = Command::new(&self.program);
+        command.args(args);
+        let ran = timed::run(&mut command, GH_TIMEOUT).map_err(|error| match error {
+            TimedError::Start { source, .. } => GitHostError::Run(source),
+            TimedError::TimedOut { .. } => GitHostError::Failed {
+                command: shown.to_owned(),
+                message: error.to_string(),
+            },
+        })?;
+        if !ran.success() {
+            return Err(GitHostError::Failed {
+                command: shown.to_owned(),
+                message: ran.stderr.trim().to_owned(),
+            });
+        }
+        Ok(ran.stdout)
+    }
+}
+
+const COMMENTS_QUERY: &str = "query($owner: String!, $name: String!, $number: Int!) { \
+repository(owner: $owner, name: $name) { pullRequest(number: $number) { \
+comments(first: 100) { nodes { id databaseId author { login } body createdAt } } \
+reviews(first: 100) { nodes { id databaseId author { login } body createdAt } } \
+reviewThreads(first: 100) { nodes { id isResolved path line originalLine \
+comments(first: 100) { nodes { id databaseId author { login } body createdAt } } } } } } }";
+
+/// The host, owner, repository and number a pull request URL names.
+fn split_pr_url(url: &str) -> Option<(String, String, String, i64)> {
+    let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
+    let mut parts = rest.split('/');
+    let host = parts.next()?;
+    let owner = parts.next()?;
+    let name = parts.next()?;
+    let pull = parts.next()?;
+    let number = parts.next()?.parse().ok()?;
+    (pull == "pull" && !host.is_empty() && !owner.is_empty() && !name.is_empty())
+        .then(|| (host.to_owned(), owner.to_owned(), name.to_owned(), number))
+}
+
+#[derive(Deserialize)]
+struct RawComments {
+    data: RawData,
+}
+
+#[derive(Deserialize)]
+struct RawData {
+    repository: Option<RawRepository>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawRepository {
+    pull_request: Option<RawPull>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawPull {
+    comments: Nodes<RawComment>,
+    reviews: Nodes<RawComment>,
+    review_threads: Nodes<RawThread>,
+}
+
+#[derive(Deserialize)]
+struct Nodes<T> {
+    #[serde(default = "Vec::new")]
+    nodes: Vec<T>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawComment {
+    id: String,
+    database_id: Option<i64>,
+    author: Option<RawAuthor>,
+    #[serde(default)]
+    body: String,
+    #[serde(default)]
+    created_at: String,
+}
+
+#[derive(Deserialize)]
+struct RawAuthor {
+    login: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawThread {
+    id: String,
+    #[serde(default)]
+    is_resolved: bool,
+    path: Option<String>,
+    line: Option<i64>,
+    original_line: Option<i64>,
+    comments: Nodes<RawComment>,
+}
+
+/// Reads the answer of the comments query into the comments: conversation comments, then reviews with a body, then
+/// the comments of each review thread.
+///
+/// # Errors
+///
+/// Returns the parser's error, including for an answer without the pull request (`gh` prints the errors of a query it
+/// could not run as JSON too).
+pub fn parse_pr_comments(text: &str) -> Result<Vec<PrComment>, serde_json::Error> {
+    let raw: RawComments = serde_json::from_str(text)?;
+    let pull = raw
+        .data
+        .repository
+        .and_then(|repository| repository.pull_request)
+        .ok_or_else(|| serde::de::Error::custom("the answer holds no pull request"))?;
+    let plain = |raw: RawComment, kind: CommentKind| PrComment {
+        id: raw.id,
+        database_id: raw.database_id,
+        kind,
+        thread_id: None,
+        resolved: false,
+        author: raw.author.map_or_else(|| "ghost".to_owned(), |a| a.login),
+        body: raw.body,
+        path: None,
+        line: None,
+        created_at: raw.created_at,
+    };
+    let mut found: Vec<PrComment> = pull
+        .comments
+        .nodes
+        .into_iter()
+        .map(|raw| plain(raw, CommentKind::Issue))
+        .collect();
+    found.extend(
+        pull.reviews
+            .nodes
+            .into_iter()
+            .filter(|raw| !raw.body.trim().is_empty())
+            .map(|raw| plain(raw, CommentKind::Review)),
+    );
+    for thread in pull.review_threads.nodes {
+        let line = thread.line.or(thread.original_line);
+        for raw in thread.comments.nodes {
+            found.push(PrComment {
+                thread_id: Some(thread.id.clone()),
+                resolved: thread.is_resolved,
+                path: thread.path.clone(),
+                line,
+                ..plain(raw, CommentKind::Thread)
+            });
+        }
+    }
+    Ok(found)
 }
 
 #[derive(Deserialize)]
@@ -609,6 +842,10 @@ pub struct FakeGit {
     texts_down: std::cell::Cell<bool>,
     lookups_down: std::cell::Cell<bool>,
     checks: RefCell<HashMap<i64, Vec<CheckInfo>>>,
+    comments: RefCell<HashMap<String, Vec<PrComment>>>,
+    comments_down: std::cell::Cell<bool>,
+    user: RefCell<Option<String>>,
+    reads: RefCell<Vec<String>>,
 }
 
 impl FakeGit {
@@ -644,6 +881,31 @@ impl FakeGit {
     /// Sets the pull request of a branch.
     pub fn set(&self, branch: &str, pr: PrInfo) {
         self.prs.borrow_mut().insert(branch.to_owned(), pr);
+    }
+
+    /// Sets the comments of the pull request at `url`.
+    pub fn set_comments(&self, url: &str, comments: Vec<PrComment>) {
+        self.comments.borrow_mut().insert(url.to_owned(), comments);
+    }
+
+    /// Makes every read of a pull request's comments or of the signed-in login fail (`down`) or work again.
+    pub fn set_comments_down(&self, down: bool) {
+        self.comments_down.set(down);
+    }
+
+    /// Sets the login the host is signed in as; `me` until then.
+    pub fn set_user(&self, login: &str) {
+        *self.user.borrow_mut() = Some(login.to_owned());
+    }
+
+    /// How many times the comments of the pull request at `url` were read.
+    #[must_use]
+    pub fn comment_reads(&self, url: &str) -> usize {
+        self.reads
+            .borrow()
+            .iter()
+            .filter(|read| *read == url)
+            .count()
     }
 }
 
@@ -710,6 +972,31 @@ impl GitHost for FakeGit {
             });
         }
         Ok(self.texts.borrow().get(url).cloned().unwrap_or_default())
+    }
+
+    fn pr_comments(&self, url: &str) -> Result<Vec<PrComment>, GitHostError> {
+        self.reads.borrow_mut().push(url.to_owned());
+        if self.comments_down.get() {
+            return Err(GitHostError::Failed {
+                command: "api graphql".to_owned(),
+                message: "comments unavailable".to_owned(),
+            });
+        }
+        Ok(self.comments.borrow().get(url).cloned().unwrap_or_default())
+    }
+
+    fn current_user(&self) -> Result<String, GitHostError> {
+        if self.comments_down.get() {
+            return Err(GitHostError::Failed {
+                command: "api user".to_owned(),
+                message: "user unavailable".to_owned(),
+            });
+        }
+        Ok(self
+            .user
+            .borrow()
+            .clone()
+            .unwrap_or_else(|| "me".to_owned()))
     }
 }
 

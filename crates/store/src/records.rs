@@ -237,6 +237,8 @@ pub struct BoardTask {
     pub asks: Vec<AskRow>,
     /// Its latest pull request.
     pub pr: Option<PrRow>,
+    /// The comments the user left on its pull requests that count, by state.
+    pub pr_comments: crate::pr_comments::CommentCounts,
     /// For a queued task, the task it depends on and that state when that task is gone and never merges.
     pub dead_dependency: Option<String>,
     /// The tokens it spent (`docs/usage.md`); a lead's include its parts'.

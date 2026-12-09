@@ -374,6 +374,9 @@ pub struct Config {
     /// Which tick findings push to the phone.
     #[serde(default)]
     pub notify: NotifyConfig,
+    /// The comments the user leaves on a task's pull request (`docs/internals.md`, "PR comments").
+    #[serde(default)]
+    pub pr_comments: PrCommentsConfig,
     /// The item runner (`docs/backlog.md`, section 17); only tests set it.
     #[serde(default, skip_serializing)]
     pub items: ItemsConfig,
@@ -1636,6 +1639,25 @@ impl Default for BacklogConfig {
             stale_days: crate::backlog::DEFAULT_STALE_DAYS,
             refine: true,
             refine_days: 7,
+        }
+    }
+}
+
+/// `[pr_comments]`: whose comments on a task's pull request headwork reads (`docs/internals.md`, "PR comments").
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct PrCommentsConfig {
+    /// The GitHub logins whose comments count as the user's. Empty means the login `gh api user` reports, asked once and kept.
+    pub users: Vec<String>,
+    /// Days after a pull request merged or closed that the tick still reads its comments.
+    pub after_merge_days: u32,
+}
+
+impl Default for PrCommentsConfig {
+    fn default() -> Self {
+        Self {
+            users: Vec::new(),
+            after_merge_days: 14,
         }
     }
 }
