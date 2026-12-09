@@ -360,11 +360,10 @@ event) and never fails the hook.
 
 ## Retired config keys
 
-`RETIRED_KEYS` in `crates/core/src/config.rs` lists every config key that is no longer read (`project.*.heavy_slots`,
-`project.*.heavy_gate`, the session caps `machine.max_workers`, `machine.max_children`, `machine.idle_overflow`,
-`project.*.max_workers`, `project.*.max_children` and `leads.max_parts`, `machine.notify_ntfy`, `backlog.file`, `backlog.leave_pointer`, `hooks.orchestrator_repos`, `hooks.orchestrator_writable`, `[orchestrator]`, `reviews.unsettled_timeout_min`
-and `reviews.unsettled_fallback`) or has a new spelling (`hooks.root_writable`, the `[todo]` section), each with the date it
-was retired. `Config::parse` strips them from the merged table before
+`RETIRED_KEYS` in `crates/core/src/config.rs` lists every config key that is no longer read (the session caps `machine.max_workers`, `machine.idle_overflow`,
+`project.*.max_workers` and `leads.max_parts`, `machine.notify_ntfy`, `backlog.file`, `backlog.leave_pointer`, `hooks.orchestrator_repos`, `hooks.orchestrator_writable`, `[orchestrator]`, `reviews.unsettled_timeout_min`
+and `reviews.unsettled_fallback`), each with the date it
+was retired. The 2026-11-25 entries (`project.*.heavy_slots`, `project.*.heavy_gate`, `hooks.root_writable`, the `max_children` caps, the `[todo]` section) are dropped: those keys are plain unknown-key errors again. `Config::parse` strips them from the merged table before
 checking it, so a config that still holds one keeps loading; a
 renamed key moves its value to the new key unless that is set. A list entry stays for one release window, then goes
 (backlog B15), after which the key is a plain unknown-key error.
