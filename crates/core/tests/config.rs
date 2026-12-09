@@ -977,7 +977,7 @@ fn rule_modes_in_code_keep_the_users_open_decisions_logging() {
     assert_eq!(enforced, 13, "the rules the machine already enforced");
 }
 
-fn rename_entry() -> headwork_core::config::RetiredKey {
+const fn rename_entry() -> headwork_core::config::RetiredKey {
     headwork_core::config::RetiredKey {
         path: "old_section",
         since: "2026-01-01",
