@@ -1613,12 +1613,12 @@ requests (title, body, commit messages, read through the git host; one the host 
 |---|---|---|---|
 | `delivered-unlinked` | a merged pull request names the item as `backlog #N`, or a done item's text, notes or done note says `ends`, `supersedes`, `replaces`, `delivers`, `closes` or `resolves #N`; no live task holds it | done, with the evidence as note | no |
 | `superseded-by-text` | its text says `until #N`, `superseded by #N`, `replaced by #N`, `obsolete once #N`, or (with `interim`) names `#N`, and #N is done | cancel, superseded by #N | no |
-| `date-in-text` | a `YYYY-MM-DD` in the text (standing alone: not inside a file name, and not after `before`, `by`, `until`, `due` or `deadline`), status `backlog`, no `not_before` and no `due` | set `not_before` to the first date | yes |
+| `date-in-text` | a `YYYY-MM-DD` in the text (standing alone: not inside a file name, and not after `before`, `by`, `until`, `due` or `deadline`), status `backlog`, no `not_before` and no `due` | set `not_before` to the first date later than `added` (a date on or before it is a record, not a wait) | yes |
 | `waits-in-text` | status `backlog`, owner `agent`, no live task, and the text says (whole words) `needs the user's`, `needs your`, `waits for|on the user`, `waiting for|on`, `waits for|on`, `when ... exists`, or `late|early|mid <month>` | block `decision` when it waits on the user's goal, budget, choice or approval, else `event`, with the clause as note | yes |
 | `dep-done-with-condition` | status `backlog`, every dependency done, and the text adds `only if`, `only when` or `unless` | block `event` with the condition | no |
 | `stale-age` | status `backlog`, `added` more than `stale_days` (14) ago, no task, notes, dates, parent or dependency | ask: date, cancel or keep | no |
 | `shared-source-group` | three or more open items with no epic cite the same `Source:` note | group under one epic (one finding, on the lowest id) | no |
-| `project-mismatch` | the text names exactly one other project and never its own | move to that project | no |
+| `project-mismatch` | the text names exactly one other project and never its own, and its epic is not filed in its own project | move to that project | no |
 
 Epics, done items, cancelled items and paused or `dep_paused` items never get a finding (they are left out of the shared-source groups too). Only the two kinds the item's own words decide are safe. `--apply`
 makes only those, through the existing verbs (`backlog edit --not-before`, and a block by `MoveVia::Refine`, which the guard
