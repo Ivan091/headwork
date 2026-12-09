@@ -59,6 +59,8 @@ pub enum ActionPath {
     Park,
     /// `POST /api/resume`.
     Resume,
+    /// `POST /api/console`: open the console, or focus the live one.
+    Console,
 }
 
 fn positive_id(id: &str) -> Option<i64> {
@@ -77,6 +79,7 @@ impl ActionPath {
             "/api/reap" => return Some(Self::Reap),
             "/api/park" => return Some(Self::Park),
             "/api/resume" => return Some(Self::Resume),
+            "/api/console" => return Some(Self::Console),
             _ => {}
         }
         if let Some(rest) = path.strip_prefix("/api/asks/") {
@@ -111,11 +114,12 @@ impl ActionPath {
             Self::Reap => 4,
             Self::Park => 5,
             Self::Resume => 6,
+            Self::Console => 7,
         }
     }
 
     /// How many actions there are: one more than the largest [`Self::ordinal`].
-    pub const COUNT: usize = 7;
+    pub const COUNT: usize = 8;
 
     /// One action of every kind, at the place of its [`Self::ordinal`].
     pub const ALL: [Self; Self::COUNT] = [
@@ -126,6 +130,7 @@ impl ActionPath {
         Self::Reap,
         Self::Park,
         Self::Resume,
+        Self::Console,
     ];
 
     /// The URL path that names this action. The match names every variant, so a new one does not compile until it has
@@ -140,6 +145,7 @@ impl ActionPath {
             Self::Reap => "/api/reap".to_owned(),
             Self::Park => "/api/park".to_owned(),
             Self::Resume => "/api/resume".to_owned(),
+            Self::Console => "/api/console".to_owned(),
         }
     }
 }
@@ -187,6 +193,8 @@ pub enum Action {
     },
     /// Start a detached `headwork resume`.
     Resume,
+    /// Open the console in the host, or focus the live one (`headwork console`).
+    Console,
 }
 
 #[derive(Debug, Deserialize)]
@@ -303,6 +311,10 @@ impl Action {
                 let _empty: EmptyBody = serde_json::from_slice(body).map_err(bad)?;
                 Ok(Self::Resume)
             }
+            ActionPath::Console => {
+                let _empty: EmptyBody = serde_json::from_slice(body).map_err(bad)?;
+                Ok(Self::Console)
+            }
         }
     }
 
@@ -321,6 +333,7 @@ impl Action {
             Self::Reap { dry_run: false } => "reap",
             Self::Park { .. } => "park",
             Self::Resume => "resume",
+            Self::Console => "console",
         }
     }
 
@@ -333,7 +346,8 @@ impl Action {
             | Self::Clean { .. }
             | Self::Reap { .. }
             | Self::Park { .. }
-            | Self::Resume => None,
+            | Self::Resume
+            | Self::Console => None,
         }
     }
 }
@@ -462,6 +476,16 @@ pub fn act(
                 return Err(Refusal::wrong_state(why).into());
             }
             started(store, env, detach, "resume", &serde_json::json!({}))
+        }
+        Action::Console => {
+            let opened = super::console::open(
+                env.home,
+                store,
+                env.host,
+                env.exe,
+                super::console::ConsoleStart::default(),
+            )?;
+            Acted::of(&opened)
         }
     }
 }
