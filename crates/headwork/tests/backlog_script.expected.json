@@ -2,9 +2,11 @@
     "rows": 4,
     "analyzeButtons": 3,
     "startButtons": 2,
-    "toDoButtons": 4,
+    "goButtons": 3,
+    "headingNotes": [
+        0
+    ],
     "analyzedBadges": 1,
-    "headingNotes": [0],
     "analyzedOnly": 1,
     "notAnalyzed": 3,
     "textMatch": 1,
@@ -18,13 +20,13 @@
     "startMessages": [
         "done"
     ],
-    "toDoPosted": [
+    "goPosted": [
         {
             "path": "/api/items/2/start",
             "body": {}
         },
         {
-            "path": "/api/items/1/groom",
+            "path": "/api/items/1/start-now",
             "body": {}
         }
     ],
@@ -42,7 +44,7 @@
     "selectionButtons": [
         "Analyze selected",
         "Start selected",
-        "To Do selected",
+        "Go selected",
         "Cancel selected"
     ],
     "analyzeSelectedPosted": [
@@ -64,14 +66,6 @@
     ],
     "startSelectedMessage": [
         "started #2; stopped at #3: belongs to epic",
-        "done"
-    ],
-    "toDoSelectedPosted": [
-        "/api/items/2/groom",
-        "/api/items/3/groom"
-    ],
-    "toDoSelectedMessage": [
-        "moved to To Do: #2; stopped at #3: cancelled",
         "done"
     ],
     "emptyProjects": [
@@ -109,7 +103,7 @@
         ]
     },
     "startNow": {
-        "buttons": 1,
+        "buttons": 3,
         "posted": [
             {
                 "path": "/api/items/1/start-now",
@@ -165,7 +159,7 @@
             0,
             0
         ],
-        "toDoButtons": 1,
+        "goButtons": 1,
         "childMatchShowsEpic": 3
     },
     "waiting": {

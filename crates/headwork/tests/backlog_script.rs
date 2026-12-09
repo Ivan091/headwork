@@ -34,7 +34,7 @@ fn the_backlog_tab_without_the_token_offers_no_buttons() {
     assert_eq!(got["rows"], 4, "rows");
     assert_eq!(got["analyzeButtons"], 0, "no Analyze");
     assert_eq!(got["startButtons"], 0, "no Start");
-    assert_eq!(got["toDoButtons"], 0, "no To Do");
+    assert_eq!(got["goButtons"], 0, "no Go");
     assert_eq!(
         got["headingNotes"],
         serde_json::json!([0]),
@@ -47,7 +47,7 @@ fn the_backlog_tab_edits_flags_go_and_reorders_through_its_controls() {
     let got = run("edit");
     assert_eq!(
         got["goBoxes"],
-        serde_json::json!([false, false, true]),
+        serde_json::json!([false, false, false]),
         "go boxes"
     );
     assert_eq!(

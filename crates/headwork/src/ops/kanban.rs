@@ -50,7 +50,8 @@ pub fn kanban(
         .filter_map(|item| item.task.as_ref())
         .map(|task| (task.id, all_models(&usage.tree(TaskId(task.id))).total()))
         .collect();
-    let marks = marks(store, &open)?;
+    let mut marks = marks(store, &open)?;
+    marks.analysis_queue.clone_from(&options.analysis_queue);
     let mut board = build(
         &items,
         &tasks,

@@ -153,8 +153,6 @@ pub struct ItemLine {
     pub blocked: Option<String>,
     /// Whether the user said go.
     pub go: bool,
-    /// Whether grooming approved it.
-    pub groomed: bool,
     /// The task linked to it, with its state.
     pub task: Option<String>,
     /// The day it was done or cancelled.
@@ -426,9 +424,6 @@ fn item_line(item: &ItemLine, counts: Option<&(usize, usize)>) -> String {
     if item.go {
         facts.push("go".to_owned());
     }
-    if item.groomed {
-        facts.push("groomed".to_owned());
-    }
     if let Some(task) = &item.task {
         facts.push(format!("task {task}"));
     }
@@ -499,7 +494,6 @@ mod tests {
             deps: Vec::new(),
             blocked: None,
             go: false,
-            groomed: false,
             task: None,
             finished: None,
             finished_note: None,

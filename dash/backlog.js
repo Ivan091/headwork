@@ -53,7 +53,7 @@
 
   function isIdea(item) {
     const waits = item.status === "blocked" && item.blocked_reason === "depends";
-    return (item.status === "backlog" || waits) && !item.parent && !item.groomed;
+    return (item.status === "backlog" || waits) && !item.parent && !item.go_at;
   }
 
   function isChildOfIdea(item) {
@@ -173,26 +173,6 @@
     }
     const started = done.length ? "started " + done.map((id) => "#" + id).join(", ") : "none started";
     return finish(done, { text: started + (stopped ? "; stopped at " + stopped : ""), failed: stopped !== null }, "bar");
-  }
-
-  function groom(id, owner) {
-    return send(itemPath(id, "groom"), {}, [id], owner);
-  }
-
-  async function groomAll(ids) {
-    message = null;
-    const done = [];
-    let stopped = null;
-    for (const id of ids) {
-      const result = await post(itemPath(id, "groom"), {});
-      if (result.failed) {
-        stopped = "#" + id + ": " + result.text;
-        break;
-      }
-      done.push(id);
-    }
-    const moved = done.length ? "moved to To Do: " + done.map((id) => "#" + id).join(", ") : "none moved";
-    return finish(done, { text: moved + (stopped ? "; stopped at " + stopped : ""), failed: stopped !== null }, "bar");
   }
 
   function startGroom() {
@@ -459,11 +439,14 @@
       }
       if (startable.has(item.id)) {
         acts.append(button("Start", "start it from its analysis", () => start(item.id, "item")));
-      } else if (item.owner !== "user" && item.kind !== "epic" && item.status === "backlog" && !analyzed.has(item.id)) {
-        acts.append(button("Start now", "start its task at once with no analysis, from its flags or the defaults", () => startNow(item.id, "item", null)));
       }
-      const move = item.kind === "epic" ? "mark the epic groomed: it and its children move" : "mark it groomed: it moves";
-      acts.append(button("To Do", move + " to the board's To Do", () => groom(item.id, "item")));
+      if (item.owner !== "user" && !item.go_at) {
+        if (analyzed.has(item.id) || item.kind === "epic") {
+          acts.append(button("Go", "say go: the item runner starts it once it is ready", () => goFlag([item.id], true)));
+        } else if (item.status === "backlog") {
+          acts.append(button("Go", "start its task at once with no analysis, from its flags or the defaults", () => startNow(item.id, "item", null)));
+        }
+      }
       acts.append(button("Cancel", "cancel this idea", () => cancel([item.id], "item")));
       acts.append(
         button("Edit", "edit its fields and dependencies", () => {
@@ -708,8 +691,7 @@
       if (ready.length) {
         bar.append(button("Start selected", "start the analyzed ones of the selection", () => startAll(ready)));
       }
-      bar.append(button("To Do selected", "mark the selection groomed: it moves to the board's To Do", () => groomAll(ids)));
-      bar.append(button("Go", "say go on the analyzed ones of the selection", () => goFlag(ids, true)));
+      bar.append(button("Go selected", "say go on the analyzed ones of the selection", () => goFlag(ids, true)));
       bar.append(button("Clear go", "clear the go of the selection", () => goFlag(ids, false)));
       bar.append(button("Cancel selected", "cancel the selection", () => cancel(ids, "bar")));
     }

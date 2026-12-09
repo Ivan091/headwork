@@ -179,7 +179,7 @@ const stageCard = (id, status, extra, flags) => ({
 const analyzing = [stageCard(11, "in_progress", {}, { analyzer: true, stage_label: "analyzing" })];
 const progress = [
   stageCard(12, "in_progress", {}, { stage_label: "working" }),
-  stageCard(13, "backlog", {}, { planned: true, stage_label: "groomed" }),
+  stageCard(13, "backlog", {}, { planned: true, stage_label: "go" }),
   stageCard(17, "blocked", { blocked_reason: "depends" }, {
     planned: true,
     stage_label: "waits for 2 (1 working, 1 idea)",
@@ -201,8 +201,9 @@ const blocked = [stageCard(16, "blocked", { blocked_reason: "event" }, { stage_l
 const staged = {
   today: "2026-11-28",
   columns: [
+    { key: "analyze", count: 1, cards: analyzing },
     { key: "todo", count: 2, cards: progress.filter((card) => card.planned) },
-    { key: "in_progress", count: 2, cards: analyzing.concat(progress.filter((card) => !card.planned)) },
+    { key: "in_progress", count: 1, cards: progress.filter((card) => !card.planned) },
     { key: "needs_you", count: 5, cards: review },
     { key: "on_hold", count: 1, cards: blocked },
     { key: "paused", count: 0, cards: [] },
@@ -293,7 +294,7 @@ results.morningColumn = find((node) => node.className.startsWith("kb-card")).map
   results.plannedChipTitles = find((node) => node.className === "chip stage" && node.title && node.title.includes("#6")).map((node) => node.title);
   results.cancelledDependencyChips = chipsOfCard(19);
   results.stageLabels = texts("chip stage");
-  results.needsYouCards = find((node) => node.className.startsWith("kb-col"))[2].children.length;
+  results.needsYouCards = find((node) => node.className.startsWith("kb-col"))[3].children.length;
   results.analyzedChips = find((node) => node.className.startsWith("chip")).map((node) => node.textContent).filter((text) => text.includes("analyzed"));
   results.readyChip = find((node) => node.className === "chip status-review").map((node) => node.textContent);
   const dietBoard = {

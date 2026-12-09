@@ -1100,9 +1100,6 @@ enum BacklogAction {
         /// alone.
         #[arg(long, value_name = "on|off", value_parser = ["on", "off"])]
         go: Option<String>,
-        /// Mark the item groomed (`on`: in an approved wave, shown in To Do) or take the mark off (`off`).
-        #[arg(long, value_name = "on|off", value_parser = ["on", "off"])]
-        groomed: Option<String>,
         /// Make the item a child of epic <ID>.
         #[arg(long, value_name = "ID", conflicts_with = "no_parent")]
         parent: Option<i64>,
@@ -2244,7 +2241,10 @@ fn board(
             store,
             &ctx.config.usage,
             &waiting,
-            &headwork_core::kanban::Options::default(),
+            &headwork_core::kanban::Options {
+                analysis_queue: headwork::ops::analysis_runner::queue_head(store, ctx.config)?,
+                ..headwork_core::kanban::Options::default()
+            },
         )?;
         if items {
             out.write_all(render::items(&kanban).as_bytes())?;
@@ -2970,7 +2970,6 @@ fn backlog_change_command(
             due,
             append,
             go,
-            groomed,
             parent,
             no_parent,
             model,
@@ -3007,7 +3006,6 @@ fn backlog_change_command(
                 added: None,
                 plan,
                 go: go.map(|word| word == "on"),
-                groomed: groomed.map(|word| word == "on"),
                 parent: if no_parent {
                     Some(None)
                 } else {

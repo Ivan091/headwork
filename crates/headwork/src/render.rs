@@ -1526,7 +1526,7 @@ mod tests {
     }
 
     #[test]
-    fn the_items_text_lists_the_five_stages_in_order() {
+    fn the_items_text_lists_the_six_stages_in_order() {
         let kanban = headwork_core::kanban::build(
             &[],
             &[],
@@ -1543,7 +1543,14 @@ mod tests {
             .collect();
         assert_eq!(
             names,
-            ["To Do", "In progress", "Needs you", "On hold", "Paused"],
+            [
+                "Analyze",
+                "To Do",
+                "In progress",
+                "Needs you",
+                "On hold",
+                "Paused"
+            ],
             "{text}"
         );
     }

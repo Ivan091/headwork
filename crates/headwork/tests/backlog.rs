@@ -1115,41 +1115,6 @@ fn the_cli_sets_keeps_and_clears_an_items_scene() {
 }
 
 #[test]
-fn the_cli_marks_an_item_groomed_and_unmarks_it_and_refuses_a_done_one() {
-    let m = Machine::new();
-    m.ok(&["backlog", "add", "me-sim", "Plan me"]);
-    m.ok(&["backlog", "add", "me-sim", "Finish me"]);
-    let marked = m.ok(&["backlog", "edit", "1", "--groomed", "on"]);
-    assert!(marked.contains("groomed"), "{marked}");
-    let json: serde_json::Value =
-        serde_json::from_str(&m.ok(&["backlog", "list", "--json"])).unwrap();
-    assert_eq!(json[0]["groomed"], serde_json::json!(true), "{json}");
-    assert_eq!(json[1]["groomed"], serde_json::json!(false), "{json}");
-    m.ok(&["backlog", "edit", "1", "--groomed", "off"]);
-    let json: serde_json::Value =
-        serde_json::from_str(&m.ok(&["backlog", "list", "--json"])).unwrap();
-    assert_eq!(
-        json[0]["groomed"],
-        serde_json::json!(false),
-        "off clears it"
-    );
-    assert!(
-        !m.run(&["backlog", "edit", "1", "--groomed", "maybe"])
-            .status
-            .success(),
-        "only on or off"
-    );
-    m.ok(&["backlog", "done", "2"]);
-    let refused = m.run(&["backlog", "edit", "2", "--groomed", "on"]);
-    assert!(!refused.status.success(), "a done item takes no mark");
-    let why = String::from_utf8_lossy(&refused.stderr);
-    assert!(
-        why.contains("only an open item takes the groomed mark"),
-        "{why}"
-    );
-}
-
-#[test]
 fn the_cli_gives_an_item_the_go_and_lists_the_items_with_it() {
     let m = Machine::new();
     m.ok(&["backlog", "add", "me-sim", "Stored go work"]);

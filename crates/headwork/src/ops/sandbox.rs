@@ -102,7 +102,6 @@ mod tests {
             (item(ItemVerb::Retry), true),
             (item(ItemVerb::Later), false),
             (item(ItemVerb::Reopen), false),
-            (item(ItemVerb::Groom), false),
             (item(ItemVerb::DropCancelledDeps), false),
             (item(ItemVerb::Read), false),
             (item(ItemVerb::Unread), false),

@@ -275,7 +275,6 @@ fn item_line(item: &BacklogItem, plan: Option<PlanLine>) -> ItemLine {
             )
         }),
         go: item.go_at.is_some(),
-        groomed: item.groomed,
         task: item
             .task
             .as_ref()
