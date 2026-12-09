@@ -9241,3 +9241,172 @@ fn a_failing_read_is_a_tick_error_and_clears_when_it_works_again() {
         "cleared"
     );
 }
+
+mod comment_lines {
+    use super::*;
+
+    const IDLE_SCREEN: &str = "────\n> \n────\n  ? for shortcuts";
+    const BUSY_SCREEN: &str = "✻ Thinking… (esc to interrupt)\n────\n> \n────";
+
+    fn comment_world() -> (World, Task, SurfaceId) {
+        let mut w = world();
+        let (task, session) = working(&mut w, "sand");
+        w.git.set("sand", pr(PrState::Open));
+        w.git.set_user("Ivan091");
+        let surface = SurfaceId(
+            w.store
+                .session_of(task.id)
+                .unwrap()
+                .unwrap()
+                .host_surface
+                .unwrap(),
+        );
+        drop(session);
+        run_tick(&mut w);
+        (w, task, surface)
+    }
+
+    fn typed(w: &World) -> Vec<String> {
+        w.host
+            .calls()
+            .into_iter()
+            .filter(|call| call.starts_with("send ") && call.contains("headwork: PR #"))
+            .collect()
+    }
+
+    #[test]
+    fn a_new_comment_is_typed_into_an_idle_pane_once() {
+        let (mut w, task, surface) = comment_world();
+        w.host.set_screen(&surface, IDLE_SCREEN);
+        w.git.set_comments(
+            PR_URL,
+            vec![remark("IC_1", "Ivan091", "please\nrename this")],
+        );
+        run_tick(&mut w);
+        let id = w.store.task_pr_comments(task.id, None).unwrap()[0].id;
+        let lines = typed(&w);
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert_eq!(
+            lines[0],
+            format!(
+                "send {surface} headwork: PR #7 comment from Ivan091: please rename this (pr_reply {id})"
+            )
+        );
+        let calls = w.host.calls();
+        let at = calls.iter().position(|call| *call == lines[0]).unwrap();
+        assert_eq!(calls[at + 1], format!("send-key {surface} Enter"));
+        assert_eq!(count(&w, "pr-comment-delivered"), 1);
+        run_tick(&mut w);
+        assert_eq!(typed(&w).len(), 1, "typed once");
+    }
+
+    #[test]
+    fn a_busy_pane_is_left_alone_and_the_comment_waits() {
+        let (mut w, task, surface) = comment_world();
+        w.host.set_screen(&surface, BUSY_SCREEN);
+        w.git
+            .set_comments(PR_URL, vec![remark("IC_1", "Ivan091", "rename")]);
+        run_tick(&mut w);
+        assert!(typed(&w).is_empty(), "{:?}", typed(&w));
+        assert_eq!(w.store.new_pr_comments(task.id).unwrap().len(), 1);
+        assert_eq!(count(&w, "pr-comment-delivered"), 0);
+        w.host.set_screen(&surface, IDLE_SCREEN);
+        run_tick(&mut w);
+        assert_eq!(typed(&w).len(), 1, "typed once the pane is idle");
+    }
+
+    fn line_error(w: &World, task: &Task) -> bool {
+        let session = w.store.session_of(task.id).unwrap().unwrap().id;
+        w.store
+            .open_finding_keys(FindingId::TickError)
+            .unwrap()
+            .contains(&format!("tick-error:pr-comment-line:{session}"))
+    }
+
+    #[test]
+    fn a_pane_that_refuses_text_keeps_the_comment_new_and_is_a_tick_error() {
+        let (mut w, task, surface) = comment_world();
+        w.host.set_screen(&surface, IDLE_SCREEN);
+        w.host.fail_texts(&surface);
+        w.git
+            .set_comments(PR_URL, vec![remark("IC_1", "Ivan091", "rename")]);
+        run_tick(&mut w);
+        assert_eq!(w.store.new_pr_comments(task.id).unwrap().len(), 1);
+        assert_eq!(count(&w, "pr-comment-delivered"), 0);
+        assert!(line_error(&w, &task));
+    }
+
+    #[test]
+    fn a_failed_enter_still_marks_the_comment_delivered_and_is_a_tick_error() {
+        let (mut w, task, surface) = comment_world();
+        w.host.set_screen(&surface, IDLE_SCREEN);
+        w.host.fail_keys(&surface);
+        w.git
+            .set_comments(PR_URL, vec![remark("IC_1", "Ivan091", "rename")]);
+        run_tick(&mut w);
+        assert_eq!(typed(&w).len(), 1, "the line was typed");
+        assert_eq!(w.store.new_pr_comments(task.id).unwrap().len(), 0);
+        assert_eq!(count(&w, "pr-comment-delivered"), 1);
+        assert!(line_error(&w, &task));
+        run_tick(&mut w);
+        assert_eq!(typed(&w).len(), 1, "never typed twice");
+    }
+
+    #[test]
+    fn a_pane_that_cannot_be_read_is_a_tick_error_and_the_comment_waits() {
+        let (mut w, task, surface) = comment_world();
+        w.host.fail_screen(&surface);
+        w.git
+            .set_comments(PR_URL, vec![remark("IC_1", "Ivan091", "rename")]);
+        run_tick(&mut w);
+        assert_eq!(typed(&w).len(), 0);
+        assert_eq!(w.store.new_pr_comments(task.id).unwrap().len(), 1);
+        assert!(line_error(&w, &task));
+    }
+
+    #[test]
+    fn at_most_five_lines_are_typed_a_tick_and_the_rest_wait() {
+        let (mut w, task, surface) = comment_world();
+        w.host.set_screen(&surface, IDLE_SCREEN);
+        let many = (0..7)
+            .map(|n| remark(&format!("IC_{n}"), "Ivan091", &format!("note {n}")))
+            .collect();
+        w.git.set_comments(PR_URL, many);
+        run_tick(&mut w);
+        assert_eq!(typed(&w).len(), 5);
+        assert_eq!(w.store.new_pr_comments(task.id).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn a_task_without_a_live_session_gets_no_line() {
+        let (mut w, task, surface) = comment_world();
+        w.host.set_screen(&surface, IDLE_SCREEN);
+        w.store
+            .set_session_state(
+                &w.store.session_of(task.id).unwrap().unwrap().id,
+                SessionState::Ended,
+                Actor::Tick,
+            )
+            .unwrap();
+        w.git
+            .set_comments(PR_URL, vec![remark("IC_1", "Ivan091", "rename")]);
+        run_tick(&mut w);
+        assert_eq!(typed(&w).len(), 0);
+        assert_eq!(w.store.new_pr_comments(task.id).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_comment_that_does_not_count_is_never_typed() {
+        let (mut w, _, surface) = comment_world();
+        w.host.set_screen(&surface, IDLE_SCREEN);
+        w.git.set_comments(
+            PR_URL,
+            vec![
+                remark("IC_1", "stranger", "hi"),
+                remark("IC_2", "Ivan091", "done\n<!-- headwork:agent -->"),
+            ],
+        );
+        run_tick(&mut w);
+        assert_eq!(typed(&w).len(), 0);
+    }
+}

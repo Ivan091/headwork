@@ -32,6 +32,7 @@ use headwork_core::guard::{
 };
 use headwork_core::lifecycle::{SessionFacts, Trigger};
 use headwork_core::names::kept_text;
+use headwork_core::pr_comments::{DeliveredVia, takes_comments};
 use headwork_core::review::{ParsedCommand, parse_command};
 use headwork_core::wait::{CheckFact, WaitTarget, WaitedOn, first_unwatched};
 use headwork_core::{
@@ -545,7 +546,8 @@ fn tag_between(text: &str, open: &str, close: &str) -> Option<String> {
 fn prompt(store: &mut Store, call: &Call<'_>) -> Result<HookReply> {
     let text = call.text("prompt").unwrap_or_default();
     let kind = Notice::of(text);
-    let notification = kind.is_some();
+    let typed_comment = headwork_core::pr_comments::is_typed_line(text);
+    let notification = kind.is_some() || typed_comment;
     let from = text
         .strip_prefix("<cross-session-message")
         .and_then(|rest| rest.split_once("from-name=\""))
@@ -561,7 +563,8 @@ fn prompt(store: &mut Store, call: &Call<'_>) -> Result<HookReply> {
             "from": from,
             "notification": notification,
             "agent": kind.as_ref().and_then(Notice::agent),
-            "neutral": matches!(kind, Some(Notice::Reminder)),
+            "neutral": typed_comment || matches!(kind, Some(Notice::Reminder)),
+            "pr_comment": typed_comment,
         }),
     )?;
     if !text.starts_with("<cross-session-message")
@@ -985,12 +988,17 @@ fn names_delivery(command: &str, deliver: &str) -> bool {
         .is_some_and(|name| !name.is_empty() && command.contains(name))
 }
 
-/// The fact of the rule `merge-ask-unanswered`, decided by `guard::merge_ask`: whether a `Review` ask of the task is answered.
+/// The facts of the rules `merge-ask-unanswered` and `merge-auto-comment`, decided by `guard::merge_ask`: whether a
+/// `Review` ask of the task is answered and how many comments of the user's wait for a `pr_reply`.
 fn merge_ask_facts(store: &Store, task: &Task) -> MergeAsk {
     let answered = store
         .review_answered(task.id)
         .map_err(|error| error.to_string());
-    headwork_core::guard::merge_ask(task.merge, answered)
+    let comments = store
+        .unanswered_pr_comments(task.id)
+        .map(|rows| rows.len())
+        .map_err(|error| error.to_string());
+    headwork_core::guard::merge_ask(task.merge, answered, comments)
 }
 
 /// The pull request base and the merge hold of a task of an integration epic (rule `epic-merge-hold`), or [`EpicPr::NotEpic`] for a
@@ -1906,7 +1914,7 @@ impl Waited {
     }
 }
 
-fn stop(store: &Store, call: &Call<'_>) -> Result<HookReply> {
+fn stop(store: &mut Store, call: &Call<'_>) -> Result<HookReply> {
     let turn = store.turn_so_far(&call.session.id)?;
     let transcript_message = if call.text("last_assistant_message").is_none() {
         call.text("transcript_path")
@@ -1952,6 +1960,14 @@ fn stop(store: &Store, call: &Call<'_>) -> Result<HookReply> {
             }
         }
     };
+    let (fresh, unanswered) = match call.task {
+        Some(task) if takes_comments(task.state, &task.kind) => (
+            store.new_pr_comments(task.id)?,
+            store.unanswered_pr_comments(task.id)?.len(),
+        ),
+        Some(_) | None => (Vec::new(), 0),
+    };
+    let listed = (!fresh.is_empty()).then(|| super::pr_comments::describe(&fresh));
     let facts = StopFacts {
         role: call.session.role,
         task: call.task.map(|task| task.state),
@@ -1997,11 +2013,25 @@ fn stop(store: &Store, call: &Call<'_>) -> Result<HookReply> {
         merged_pr,
         waiting_on,
         wait_running: !live_waits.is_empty(),
+        new_comments: listed.as_deref(),
+        unanswered_comments: u32::try_from(unanswered).unwrap_or(u32::MAX),
         last_message,
     };
     let decision = check_stop(&facts);
+    let delivers = decision
+        .verdict()
+        .is_some_and(|verdict| verdict.rule == RuleId::StopPrComment);
     let tail = last_message.map(|message| tail_chars(message, 200));
-    decide(store, call, HookEvent::Stop, "", tail.as_deref(), &decision)
+    let reply = decide(store, call, HookEvent::Stop, "", tail.as_deref(), &decision)?;
+    if delivers && reply.exit == 2 {
+        store.mark_pr_comments_delivered(
+            &fresh,
+            DeliveredVia::Stop,
+            Some(&call.session.id),
+            Actor::Hook,
+        )?;
+    }
+    Ok(reply)
 }
 
 /// The `SessionEnd` reasons after which `claude` keeps running with a new conversation: `/clear` and `/resume`.

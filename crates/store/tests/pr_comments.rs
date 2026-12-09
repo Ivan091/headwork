@@ -7,7 +7,7 @@
 
 use std::path::Path;
 
-use headwork_core::pr_comments::{CommentKind, CommentState, Counting};
+use headwork_core::pr_comments::{CommentKind, CommentState, Counting, DeliveredVia};
 use headwork_core::{
     Actor, CloseMode, Config, MergeMode, PermissionMode, PrFacts, ProjectName, Slug, TaskRequest,
 };
@@ -284,4 +284,91 @@ fn the_board_carries_the_count_of_each_task() {
         .find(|line| line.task.id == one.id)
         .unwrap();
     assert_eq!((line.pr_comments.new, line.pr_comments.total()), (1, 1));
+}
+
+#[test]
+fn a_comment_is_delivered_once_then_answered_and_the_reply_is_our_own() {
+    let (mut store, config) = setup();
+    let task = task(&mut store, &config, "sand");
+    let pr = open_pr(&mut store, &task, 1, "open");
+    let url = "https://github.com/o/r/pull/1";
+    store
+        .record_pr_comment(pr, &comment("IC_1", "me", Counting::Counts), Actor::Tick)
+        .unwrap();
+    store
+        .record_pr_comment(
+            pr,
+            &comment("IC_2", "other", Counting::Stranger),
+            Actor::Tick,
+        )
+        .unwrap();
+    assert_eq!(store.tasks_with_new_pr_comments().unwrap(), [task.id]);
+    assert_eq!(store.new_pr_comments_on(url, None).unwrap().len(), 1);
+    assert_eq!(
+        store.new_pr_comments_on(url, Some(task.id)).unwrap().len(),
+        1
+    );
+    assert_eq!(
+        store
+            .new_pr_comments_on("https://github.com/o/r/pull/9", None)
+            .unwrap()
+            .len(),
+        0
+    );
+    let fresh = store.new_pr_comments(task.id).unwrap();
+    assert_eq!(
+        store
+            .mark_pr_comments_delivered(&fresh, DeliveredVia::Stop, Some("s"), Actor::Hook)
+            .unwrap(),
+        1
+    );
+    assert_eq!(
+        store
+            .mark_pr_comments_delivered(&fresh, DeliveredVia::Wait, None, Actor::Hook)
+            .unwrap(),
+        0,
+        "a delivery is first-come: the second channel marks nothing"
+    );
+    assert_eq!(store.tasks_with_new_pr_comments().unwrap().len(), 0);
+    assert_eq!(store.new_pr_comments(task.id).unwrap().len(), 0);
+    let waiting = store.unanswered_pr_comments(task.id).unwrap();
+    assert_eq!(waiting.len(), 1, "delivered is not answered");
+    assert_eq!(waiting[0].state(), CommentState::Delivered);
+    store
+        .answer_pr_comment(&waiting[0], "IC_reply", Some("s"), Actor::Worker)
+        .unwrap();
+    assert_eq!(store.unanswered_pr_comments(task.id).unwrap().len(), 0);
+    let answered = store.pr_comment(waiting[0].id).unwrap().unwrap();
+    assert_eq!(answered.state(), CommentState::Answered);
+    assert!(store.comment_is_own(pr, "IC_reply").unwrap());
+    let kinds: Vec<String> = store
+        .events(EventFilter {
+            task: Some(task.id),
+            limit: 50,
+        })
+        .unwrap()
+        .into_iter()
+        .map(|event| event.kind)
+        .filter(|kind| kind.starts_with("pr-comment"))
+        .collect();
+    let of = |name: &str| kinds.iter().filter(|kind| *kind == name).count();
+    assert_eq!(of("pr-comment-delivered"), 1);
+    assert_eq!(of("pr-comment-answered"), 1);
+}
+
+#[test]
+fn answering_a_comment_that_was_never_delivered_delivers_it_too() {
+    let (mut store, config) = setup();
+    let task = task(&mut store, &config, "sand");
+    let pr = open_pr(&mut store, &task, 1, "open");
+    store
+        .record_pr_comment(pr, &comment("IC_1", "me", Counting::Counts), Actor::Tick)
+        .unwrap();
+    let row = store.new_pr_comments(task.id).unwrap().remove(0);
+    store
+        .answer_pr_comment(&row, "IC_reply", None, Actor::Worker)
+        .unwrap();
+    let after = store.pr_comment(row.id).unwrap().unwrap();
+    assert!(after.delivered_at.is_some() && after.answered_at.is_some());
+    assert!(store.pr_comment(9999).unwrap().is_none());
 }

@@ -1621,6 +1621,8 @@ fn stop_table() {
         waiting_on: None,
         merged_pr: false,
         wait_running: false,
+        new_comments: None,
+        unanswered_comments: 0,
         last_message: Some("Done with step 3."),
     };
     let table: &[(StopFacts<'_>, Option<RuleId>, &str)] = &[
@@ -1739,6 +1741,8 @@ fn stop_while_waiting_on_background_work() {
         merged_pr: false,
         waiting_on: None,
         wait_running: false,
+        new_comments: None,
+        unanswered_comments: 0,
         last_message: Some("The build runs in the background."),
     };
     assert_eq!(stop(waiting), None, "waiting on background work");
@@ -1779,6 +1783,8 @@ fn stop_while_a_job_runs() {
         reviewer_busy: false,
         waiting_on: None,
         wait_running: false,
+        new_comments: None,
+        unanswered_comments: 0,
         last_message: Some("Training runs; I will look at the next checkpoint."),
     };
     assert_eq!(stop(waiting), None, "waiting on its own running job");
@@ -1915,6 +1921,8 @@ fn stop_while_waiting_unwatched() {
         reviewer_busy: false,
         waiting_on: Some(PR_157),
         wait_running: false,
+        new_comments: None,
+        unanswered_comments: 0,
         last_message: Some("The pull request waits for its checks."),
     };
     let table: &[(StopFacts<'_>, Option<RuleId>, &str)] = &[
@@ -2099,6 +2107,8 @@ fn the_unwatched_stop_names_the_exact_command() {
         reviewer_busy: false,
         waiting_on: Some(PR_157),
         wait_running: false,
+        new_comments: None,
+        unanswered_comments: 0,
         last_message: None,
     };
     let reason = match check_stop(&facts) {
@@ -2367,6 +2377,8 @@ fn a_lead_waiting_on_a_live_part_may_stop() {
         reviewer_busy: false,
         waiting_on: None,
         wait_running: false,
+        new_comments: None,
+        unanswered_comments: 0,
         last_message: Some("The review part runs; I wait for its report."),
     };
     assert_eq!(stop(waiting), None, "a lead waits for its part");
@@ -2461,6 +2473,8 @@ fn a_lead_with_an_unstarted_review_may_not_stop() {
         reviewer_busy: false,
         waiting_on: None,
         wait_running: false,
+        new_comments: None,
+        unanswered_comments: 0,
         last_message: Some("Starting the review."),
     };
     assert_eq!(
@@ -2505,6 +2519,8 @@ fn a_reviewer_lead_with_work_left_may_not_stop_unless_it_asks() {
         reviewer_busy: true,
         waiting_on: None,
         wait_running: false,
+        new_comments: None,
+        unanswered_comments: 0,
         last_message: Some("Nodes are running."),
     };
     assert_eq!(
@@ -4240,4 +4256,207 @@ fn the_review_header_ignores_case_and_padding_only() {
     assert!(is_review_header(" REVIEW "), "padded");
     assert!(!is_review_header("Reviews"), "longer");
     assert!(!is_review_header(""), "empty");
+}
+
+#[test]
+fn stop_with_comments_of_the_user() {
+    let base = StopFacts {
+        role: Role::Worker,
+        task: Some(TaskState::InReview),
+        blocked_in_row: 0,
+        asked: false,
+        reported: false,
+        keep: false,
+        running_job: false,
+        waiting_background: false,
+        waiting_part: false,
+        user_present: false,
+        review_requested: false,
+        reviewer_busy: false,
+        waiting_on: None,
+        wait_running: true,
+        new_comments: None,
+        unanswered_comments: 0,
+        last_message: Some("Waiting for the merge."),
+    };
+    assert_eq!(stop(base), None, "a watched in_review worker may stop");
+    let new = StopFacts {
+        new_comments: Some("PR #3 comment from Ivan091 (pr_reply 9):\nrename it"),
+        unanswered_comments: 1,
+        ..base
+    };
+    let decision = check_stop(&new);
+    assert_eq!(rule(&decision), Some(RuleId::StopPrComment));
+    assert!(
+        decision
+            .verdict()
+            .is_some_and(|verdict| verdict.reason.contains("pr_reply 9")),
+        "the refusal lists the comment: {decision:?}"
+    );
+    let delivered = StopFacts {
+        new_comments: None,
+        unanswered_comments: 2,
+        ..base
+    };
+    assert_eq!(
+        stop(delivered),
+        Some(RuleId::StopUnfinished),
+        "an unanswered comment is work left, a running wait or not"
+    );
+    for (facts, want, what) in [
+        (
+            StopFacts {
+                asked: true,
+                ..delivered
+            },
+            None,
+            "a worker that asked the user may stop",
+        ),
+        (StopFacts { keep: true, ..new }, None, "a keep task"),
+        (
+            StopFacts {
+                role: Role::Worker,
+                task: None,
+                ..new
+            },
+            None,
+            "no task",
+        ),
+        (
+            StopFacts {
+                task: Some(TaskState::Merged),
+                ..new
+            },
+            Some(RuleId::StopPrComment),
+            "a merged task still answers",
+        ),
+        (
+            StopFacts {
+                blocked_in_row: MAX_BLOCKS,
+                ..new
+            },
+            None,
+            "the block limit",
+        ),
+    ] {
+        assert_eq!(stop(facts), want, "{what}");
+    }
+}
+
+#[test]
+fn raw_pull_request_comments_are_refused_for_pr_reply() {
+    let rule_of = |scope: &Scope, command: &str| match check_tool(scope, &bash(command)) {
+        Decision::Allow => None,
+        Decision::Deny(verdict) => Some(verdict.rule),
+    };
+    let refused = Some(RuleId::PrCommentRaw);
+    let sand = worker("sand");
+    let table = [
+        ("gh pr comment 5 --body hi", refused),
+        ("gh pr comment 5 -F body.md", refused),
+        ("gh -R o/r pr comment 5 -b hi", refused),
+        ("gh pr review 5 --comment -b hi", refused),
+        ("gh pr review 5 --approve", refused),
+        ("gh api repos/o/r/issues/5/comments -f body=hi", refused),
+        (
+            "gh api -X POST repos/o/r/pulls/5/comments -f body=hi",
+            refused,
+        ),
+        (
+            "gh api --method POST /repos/o/r/pulls/5/comments/9/replies -f body=hi",
+            refused,
+        ),
+        (
+            "gh api graphql -f query='mutation { addPullRequestReviewThreadReply(input: {}) { clientMutationId } }'",
+            refused,
+        ),
+        (
+            "gh api graphql -f query='mutation { resolveReviewThread(input: {threadId: \"x\"}) { clientMutationId } }'",
+            refused,
+        ),
+        (
+            "gh api graphql -f query='mutation { addComment(input: {}) { clientMutationId } }'",
+            refused,
+        ),
+        (
+            "gh api graphql -f query='mutation { addPullRequestReviewComment(input: {}) { clientMutationId } }'",
+            refused,
+        ),
+        ("gh api repos/o/r/issues/5/comments -fbody=hi", refused),
+        (
+            "gh api repos/o/r/issues/5/comments --raw-field=body=hi",
+            refused,
+        ),
+        (
+            "gh api repos/o/r/issues/5/comments --field body=hi",
+            refused,
+        ),
+        (
+            "gh api -H 'Accept: x' -f body=hi repos/o/r/issues/5/comments",
+            refused,
+        ),
+        ("gh api -XPOST repos/o/r/issues/5/comments", refused),
+        ("gh api --method=POST repos/o/r/issues/5/comments", refused),
+        ("gh issue comment 5 --body hi", refused),
+        ("gh pr close 5 --comment bye", refused),
+        ("gh pr close 5 -c bye", refused),
+        ("gh pr close 5", None),
+        ("gh pr view 5 -c", None),
+        ("gh issue view 5", None),
+        ("gh api repos/o/r/issues/5/comments", None),
+        (
+            "gh api -X GET repos/o/r/pulls/5/comments -f per_page=100",
+            None,
+        ),
+        (
+            concat!(
+                "gh api graphql -f query='{ repository(owner: \"o\", name: \"r\") { pullRequest(number: 5) { ",
+                "comments(first: 5) { nodes { body } } } } }'"
+            ),
+            None,
+        ),
+        ("gh api repos/o/r/pulls/5", None),
+        ("gh api repos/o/r/pulls/5 -X PATCH -f title=t", None),
+        ("gh pr view 5 --comments", None),
+        ("gh pr create --title t", None),
+        ("gh pr checks 5", None),
+        ("echo gh pr comment 5", None),
+    ];
+    for (command, expected) in table {
+        assert_eq!(rule_of(&sand, command), expected, "{command}");
+    }
+    assert_eq!(
+        rule_of(&Scope::default(), "gh pr comment 5 --body hi"),
+        None,
+        "an unmanaged session is never refused"
+    );
+    let decision = check_tool(&sand, &bash("gh pr comment 5 --body hi"));
+    assert!(
+        decision
+            .verdict()
+            .is_some_and(|verdict| verdict.reason.contains("pr_reply")),
+        "the refusal names the tool: {decision:?}"
+    );
+    assert_eq!(
+        RuleId::PrCommentRaw.mode(),
+        headwork_core::vocabulary::RuleMode::Log,
+        "shadow like every new rule"
+    );
+}
+
+#[test]
+fn an_unanswered_comment_holds_a_merge_on_auto_like_a_review_ask() {
+    let mut commented = worker("sand");
+    commented.merge_ask = MergeAsk::Comments(2);
+    let decision = check_tool(&commented, &bash("gh pr merge 5 --squash"));
+    assert!(
+        matches!(&decision, Decision::Deny(verdict)
+            if verdict.rule == RuleId::MergeAutoComment && verdict.reason.contains('2')),
+        "{decision:?}"
+    );
+    assert_eq!(
+        check_tool(&commented, &bash("gh pr view 5")),
+        Decision::Allow,
+        "reading is allowed"
+    );
 }

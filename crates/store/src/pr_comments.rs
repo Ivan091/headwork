@@ -2,7 +2,10 @@
 //! the ones that count as the user's are marked by having no skip reason.
 
 use headwork_core::Actor;
-use headwork_core::pr_comments::{CommentKind, CommentState, Counting, EVENT_PR_COMMENT_SEEN};
+use headwork_core::pr_comments::{
+    CommentKind, CommentState, Counting, DeliveredVia, EVENT_PR_COMMENT_ANSWERED,
+    EVENT_PR_COMMENT_DELIVERED, EVENT_PR_COMMENT_SEEN,
+};
 use rusqlite::{OptionalExtension, Row, params};
 
 use crate::queries::insert_event;
@@ -346,6 +349,166 @@ impl Store {
             }
         }
         Ok(found)
+    }
+
+    /// The counting comments of a task that no `pr_reply` answered yet, oldest first: the new ones and the delivered ones.
+    ///
+    /// # Errors
+    ///
+    /// Returns a read error.
+    pub fn unanswered_pr_comments(&self, task: TaskId) -> Result<Vec<PrCommentRow>, StoreError> {
+        Ok(self
+            .task_pr_comments(task, None)?
+            .into_iter()
+            .filter(|row| row.answered_at.is_none())
+            .collect())
+    }
+
+    /// The counting comments of a task that were not delivered yet, oldest first.
+    ///
+    /// # Errors
+    ///
+    /// Returns a read error.
+    pub fn new_pr_comments(&self, task: TaskId) -> Result<Vec<PrCommentRow>, StoreError> {
+        self.task_pr_comments(task, Some(CommentState::New))
+    }
+
+    /// The tasks that have a counting comment not delivered yet, in the order of their oldest one.
+    ///
+    /// # Errors
+    ///
+    /// Returns a read error.
+    pub fn tasks_with_new_pr_comments(&self) -> Result<Vec<TaskId>, StoreError> {
+        let mut statement = self.conn.prepare(
+            "SELECT p.task_id FROM pr_comments c JOIN prs p ON p.id = c.pr_id
+             WHERE c.skipped IS NULL AND c.delivered_at IS NULL AND c.answered_at IS NULL
+             GROUP BY p.task_id ORDER BY MIN(c.created_at), MIN(c.id)",
+        )?;
+        let rows = statement.query_map([], |row| Ok(TaskId(row.get(0)?)))?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// The counting comments on the pull request at `url` that were not delivered yet, oldest first; only those of `task`
+    /// when given.
+    ///
+    /// # Errors
+    ///
+    /// Returns a read error.
+    pub fn new_pr_comments_on(
+        &self,
+        url: &str,
+        task: Option<TaskId>,
+    ) -> Result<Vec<PrCommentRow>, StoreError> {
+        let mut statement = self.conn.prepare(&format!(
+            "SELECT {COLUMNS} FROM pr_comments c JOIN prs p ON p.id = c.pr_id
+             WHERE p.url = ?1 AND c.skipped IS NULL AND c.delivered_at IS NULL AND c.answered_at IS NULL
+               AND (?2 IS NULL OR p.task_id = ?2)
+             ORDER BY c.created_at, c.id"
+        ))?;
+        let rows = statement.query_map(params![url, task.map(|task| task.0)], read_row)?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// One stored comment by its row.
+    ///
+    /// # Errors
+    ///
+    /// Returns a read error.
+    pub fn pr_comment(&self, id: i64) -> Result<Option<PrCommentRow>, StoreError> {
+        Ok(self
+            .conn
+            .query_row(
+                &format!(
+                    "SELECT {COLUMNS} FROM pr_comments c JOIN prs p ON p.id = c.pr_id WHERE c.id = ?1"
+                ),
+                params![id],
+                read_row,
+            )
+            .optional()?)
+    }
+
+    /// Marks comments as delivered to the task's agent, logging `pr-comment-delivered` for each that was not yet; a
+    /// comment already delivered keeps its first time. `via` names the channel.
+    ///
+    /// # Errors
+    ///
+    /// Returns the SQLite error.
+    pub fn mark_pr_comments_delivered(
+        &mut self,
+        comments: &[PrCommentRow],
+        via: DeliveredVia,
+        session: Option<&str>,
+        actor: Actor,
+    ) -> Result<usize, StoreError> {
+        let tx = self.conn.transaction()?;
+        let mut marked = 0;
+        for comment in comments {
+            let changed = tx.execute(
+                &format!("UPDATE pr_comments SET delivered_at = {NOW} WHERE id = ?1 AND delivered_at IS NULL"),
+                params![comment.id],
+            )?;
+            if changed == 0 {
+                continue;
+            }
+            marked += 1;
+            let data = serde_json::json!({
+                "comment": comment.id, "pr": comment.pr_url, "number": comment.pr_number, "via": via.as_str(),
+            });
+            insert_event(
+                &tx,
+                actor,
+                Some(comment.task),
+                session,
+                EVENT_PR_COMMENT_DELIVERED,
+                &data,
+            )?;
+        }
+        tx.commit()?;
+        Ok(marked)
+    }
+
+    /// Records that the agent answered a comment with the host comment `reply_gh_id`: the comment is answered (and
+    /// delivered, when it never was), the reply is stored as headwork's own so it never counts, and
+    /// `pr-comment-answered` is logged.
+    ///
+    /// # Errors
+    ///
+    /// Returns the SQLite error.
+    pub fn answer_pr_comment(
+        &mut self,
+        comment: &PrCommentRow,
+        reply_gh_id: &str,
+        session: Option<&str>,
+        actor: Actor,
+    ) -> Result<(), StoreError> {
+        let tx = self.conn.transaction()?;
+        tx.execute(
+            &format!(
+                "INSERT INTO pr_comments (pr_id, gh_id, kind, author, body, created_at, seen_at, own, skipped)
+                 VALUES (?1, ?2, 'issue', '', '', {NOW}, {NOW}, 1, 'own')
+                 ON CONFLICT (pr_id, gh_id) DO UPDATE SET own = 1, skipped = 'own'"
+            ),
+            params![comment.pr_id, reply_gh_id],
+        )?;
+        tx.execute(
+            &format!(
+                "UPDATE pr_comments SET answered_at = {NOW}, delivered_at = COALESCE(delivered_at, {NOW}) WHERE id = ?1"
+            ),
+            params![comment.id],
+        )?;
+        let data = serde_json::json!({
+            "comment": comment.id, "pr": comment.pr_url, "number": comment.pr_number, "reply": reply_gh_id,
+        });
+        insert_event(
+            &tx,
+            actor,
+            Some(comment.task),
+            session,
+            EVENT_PR_COMMENT_ANSWERED,
+            &data,
+        )?;
+        tx.commit()?;
+        Ok(())
     }
 
     /// How many counting comments each task has in each state; tasks without any are left out.

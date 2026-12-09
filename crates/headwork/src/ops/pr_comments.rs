@@ -5,10 +5,15 @@ use std::collections::BTreeMap;
 
 use anyhow::Result;
 use headwork_adapters::git::{GitHost, PrComment};
+use headwork_adapters::host::{Key, SurfaceId};
 use headwork_core::Actor;
 use headwork_core::config::PrCommentsConfig;
-use headwork_core::pr_comments::counting;
-use headwork_store::{SeenComment, Store, TaskId};
+use headwork_core::pr_comments::{Delivered, counting};
+use headwork_core::pr_comments::{DeliveredVia, takes_comments};
+use headwork_core::watch;
+use headwork_store::{PrCommentRow, SeenComment, Store, TaskId};
+
+use super::{Env, park};
 
 /// What the stage could not read.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -125,4 +130,114 @@ pub fn poll(
         }
     }
     Ok(polled)
+}
+
+/// A stored comment as it is handed to the agent.
+#[must_use]
+pub fn delivery(row: &PrCommentRow) -> Delivered<'_> {
+    Delivered {
+        id: row.id,
+        pr: row.pr_number,
+        author: &row.author,
+        body: &row.body,
+        path: row.path.as_deref(),
+        line: row.line,
+        thread: row.thread_id.as_deref(),
+    }
+}
+
+/// The comments over as blocks, separated by blank lines, for a refusal or a wait's output.
+#[must_use]
+pub fn describe(rows: &[PrCommentRow]) -> String {
+    rows.iter()
+        .map(|row| delivery(row).block())
+        .collect::<Vec<_>>()
+        .join("\n\n")
+}
+
+/// The most lines one tick types into one pane.
+const MAX_LINES: usize = 5;
+
+/// What one run of [`type_new`] did.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Typed {
+    /// How many comments were typed and marked delivered.
+    pub typed: usize,
+    /// The reads and sends that failed.
+    pub failures: Vec<Failure>,
+}
+
+/// Types each new counting comment of a task whose session is idle at its prompt.
+///
+/// One line each, `headwork: PR #N comment from <user>: <body> (pr_reply <id>)`; the comment is marked delivered once
+/// the line is in the pane (also when Enter then fails, so it is never typed twice) and `pr-comment-delivered` is
+/// logged.
+///
+/// A task that takes no comments, has no live session or surface, or shows no idle prompt keeps its comments for the
+/// Stop hook, a wait or a later tick. A pane that cannot be read or typed into is a [`Failure`] and the others are still
+/// tried.
+///
+/// # Errors
+///
+/// Fails when the store fails.
+pub fn type_new(store: &mut Store, env: &Env<'_>, actor: Actor) -> Result<Typed> {
+    let mut done = Typed::default();
+    for id in store.tasks_with_new_pr_comments()? {
+        let task = store.task(id)?;
+        if !takes_comments(task.state, &task.kind) {
+            continue;
+        }
+        let Some(session) = store
+            .session_of(id)?
+            .filter(|session| park::session_alive(env.home, session))
+        else {
+            continue;
+        };
+        let Some(surface) = session
+            .host_surface
+            .as_deref()
+            .map(|s| SurfaceId(s.to_owned()))
+        else {
+            continue;
+        };
+        let failed = |message: String| Failure {
+            key: format!("pr-comment-line:{}", session.id),
+            task: Some(id),
+            message,
+        };
+        match env.host.read_screen(&surface, 60) {
+            Ok(screen) if watch::idle_prompt(&screen) => {}
+            Ok(_) => continue,
+            Err(error) => {
+                done.failures.push(failed(error.to_string()));
+                continue;
+            }
+        }
+        let mut comments = store.new_pr_comments(id)?;
+        comments.truncate(MAX_LINES);
+        for comment in comments {
+            if let Err(error) = env
+                .host
+                .send_text(&surface, &delivery(&comment).typed_line())
+            {
+                done.failures.push(failed(error.to_string()));
+                break;
+            }
+            let entered = env.host.send_key(&surface, Key::Enter);
+            store.mark_pr_comments_delivered(
+                std::slice::from_ref(&comment),
+                DeliveredVia::Line,
+                Some(&session.id),
+                actor,
+            )?;
+            done.typed += 1;
+            if let Err(error) = entered {
+                done.failures.push(failed(format!(
+                    "the comment line was typed but Enter failed: {error}"
+                )));
+                break;
+            }
+        }
+    }
+    Ok(done)
 }

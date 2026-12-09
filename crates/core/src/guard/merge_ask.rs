@@ -1,5 +1,6 @@
-//! The rule `merge-ask-unanswered`: a task whose merge mode is `ask` does not merge before the user answered its `Review`
-//! ask, so the asks that remain once every task merges by itself stay real. A merge is a `gh pr merge` or a run of the
+//! The rules `merge-ask-unanswered` and `merge-auto-comment`: a task whose merge mode is `ask` does not merge before the
+//! user answered its `Review` ask, and a task on `merge: auto` does not merge while a comment of the user's on its pull
+//! requests has no `pr_reply`, so the asks that remain once every task merges by itself stay real. A merge is a `gh pr merge` or a run of the
 //! project's own delivery command (`scripts/ship.sh`) without `--no-merge`. A fact that cannot be read refuses the merge.
 
 use super::shell::SimpleCommand;
@@ -12,10 +13,22 @@ const SCRIPT_LAUNCHERS: [&str; 3] = ["bash", "sh", "zsh"];
 
 /// Whether a task's merge waits on the user's `Review` answer.
 ///
-/// `answered` is whether a `Review` ask of the task has the user's answer. An answered ask releases every merge, and a
-/// task on `merge: auto` waits on nothing.
+/// `answered` is whether a `Review` ask of the task has the user's answer; `unanswered_comments` is how many comments
+/// of the user's on the task's pull requests have no `pr_reply` yet; they hold an `auto` task whatever a `Review` answer
+/// said before, and a failed read of them holds it too. An answered ask releases every other merge.
 #[must_use]
-pub fn merge_ask(mode: MergeMode, answered: Result<bool, String>) -> MergeAsk {
+pub fn merge_ask(
+    mode: MergeMode,
+    answered: Result<bool, String>,
+    unanswered_comments: Result<usize, String>,
+) -> MergeAsk {
+    if mode == MergeMode::Auto {
+        match unanswered_comments {
+            Err(error) => return MergeAsk::CommentsUnread(error),
+            Ok(count) if count > 0 => return MergeAsk::Comments(count),
+            Ok(_) => {}
+        }
+    }
     match (mode, answered) {
         (MergeMode::Auto, _) | (_, Ok(true)) => MergeAsk::Clear,
         (MergeMode::Ask, Ok(false)) => MergeAsk::Unanswered,
@@ -66,6 +79,19 @@ pub(super) fn check_merge_ask(scope: &Scope, command: &SimpleCommand) -> Option<
             RuleId::MergeAskUnanswered,
             "this task's merge mode is `ask`: ask the user with a `Review` question and merge only after they answer",
         )),
+        MergeAsk::Comments(count) => Some(Decision::deny(
+            RuleId::MergeAutoComment,
+            format!(
+                "{count} comment(s) of the user on this task's pull requests are not answered: answer each with `pr_reply` before you merge"
+            ),
+        )),
+        MergeAsk::CommentsUnread(error) => Some(Decision::deny(
+            RuleId::MergeAutoComment,
+            format!(
+                "could not read whether comments of the user's are unanswered: {error}; read them with `item_show` and \
+                 answer each with `pr_reply`"
+            ),
+        )),
         MergeAsk::Unread(error) => Some(Decision::deny(
             RuleId::MergeAskUnanswered,
             format!(
@@ -98,8 +124,28 @@ mod tests {
         ];
         for (mode, answered, want) in table {
             let label = format!("{mode} {answered:?}");
-            assert_eq!(merge_ask(mode, answered), want, "{label}");
+            assert_eq!(merge_ask(mode, answered, Ok(0)), want, "{label}");
         }
+        assert_eq!(
+            merge_ask(Auto, Ok(false), Ok(2)),
+            MergeAsk::Comments(2),
+            "unanswered comments hold auto"
+        );
+        assert_eq!(
+            merge_ask(Auto, Ok(true), Ok(2)),
+            MergeAsk::Comments(2),
+            "a Review answer does not release them"
+        );
+        assert_eq!(
+            merge_ask(Auto, Ok(false), Err("locked".to_owned())),
+            MergeAsk::CommentsUnread("locked".to_owned()),
+            "an unread count holds"
+        );
+        assert_eq!(
+            merge_ask(Ask, Ok(false), Ok(2)),
+            MergeAsk::Unanswered,
+            "ask stays the ask rule's"
+        );
     }
 
     #[test]
