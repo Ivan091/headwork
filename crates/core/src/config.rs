@@ -1120,11 +1120,13 @@ impl RetiredHit {
 /// Removes every [`RETIRED_KEYS`] entry from a merged config table, moving renamed values to their new key, and
 /// returns what it found, in table order per entry.
 pub fn strip_retired_keys(table: &mut toml::Table) -> Vec<RetiredHit> {
-    RETIRED_KEYS
-        .iter()
-        .chain(TUNING_KEYS)
-        .flat_map(|entry| strip_entry(table, entry))
-        .collect()
+    let entries: Vec<RetiredKey> = RETIRED_KEYS.iter().chain(TUNING_KEYS).copied().collect();
+    strip_entries(table, &entries)
+}
+
+/// Removes the given entries from a config table like [`strip_retired_keys`] does for the built-in ones.
+pub fn strip_entries(table: &mut toml::Table, entries: &[RetiredKey]) -> Vec<RetiredHit> {
+    entries.iter().flat_map(|entry| strip_entry(table, entry)).collect()
 }
 
 fn strip_entry(table: &mut toml::Table, entry: &RetiredKey) -> Vec<RetiredHit> {

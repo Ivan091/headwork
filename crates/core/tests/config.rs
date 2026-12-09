@@ -976,3 +976,28 @@ fn rule_modes_in_code_keep_the_users_open_decisions_logging() {
         .count();
     assert_eq!(enforced, 13, "the rules the machine already enforced");
 }
+
+fn rename_entry() -> headwork_core::config::RetiredKey {
+    headwork_core::config::RetiredKey {
+        path: "old_section",
+        since: "2026-01-01",
+        replacement: Some("backlog"),
+    }
+}
+
+#[test]
+fn a_renamed_key_moves_its_value_to_the_new_key() {
+    let mut table: toml::Table = "[old_section]\nfile = \"x\"\n".parse().unwrap();
+    let hits = headwork_core::config::strip_entries(&mut table, &[rename_entry()]);
+    assert_eq!(hits.len(), 1, "{hits:?}");
+    assert!(!table.contains_key("old_section"), "the old key is gone");
+    assert_eq!(table["backlog"]["file"].as_str(), Some("x"), "the value moved");
+}
+
+#[test]
+fn a_renamed_key_never_overrides_the_current_one() {
+    let mut table: toml::Table = "[old_section]\nfile = \"old\"\n[backlog]\nfile = \"new\"\n".parse().unwrap();
+    headwork_core::config::strip_entries(&mut table, &[rename_entry()]);
+    assert!(!table.contains_key("old_section"), "the old key is gone");
+    assert_eq!(table["backlog"]["file"].as_str(), Some("new"), "the current value wins");
+}
