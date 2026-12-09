@@ -733,10 +733,11 @@ text_enum!(
         /// A part of an integration epic runs `gh pr merge` while its dependencies are not done or a second store migration
         /// of the epic is in it, or opens its pull request against another branch than the epic's.
         EpicMergeHold => "epic-merge-hold",
-        /// A task whose merge mode is `ask` runs `gh pr merge` before the user answered its `Review` ask.
+        /// A task whose merge mode is `ask` runs `gh pr merge` or the project's delivery command without `--no-merge`
+        /// before the user answered its `Review` ask.
         MergeAskUnanswered => "merge-ask-unanswered",
-        /// A task on `merge: auto` runs `gh pr merge` on a pull request that deletes files before the user answered its
-        /// `Review` ask.
+        /// Retired 2026-12-09 (one merge flow): no check produces it; kept so `enforce_rules` lists and events that hold it
+        /// still read.
         MergeAutoDeletes => "merge-auto-deletes",
     }
 );
@@ -752,7 +753,7 @@ pub enum RuleMode {
 
 impl RuleId {
     /// The rule's mode, set here and promoted by a reviewed change once `headwork shadow-report` shows it fires only on real
-    /// breaches. `merge-auto-deletes`, `ask-push` and `worker-git-outside` stay `Log` until the user decides (backlog #354).
+    /// breaches. `ask-push` and `worker-git-outside` stay `Log` until the user decides (backlog #354).
     #[must_use]
     pub const fn mode(self) -> RuleMode {
         match self {

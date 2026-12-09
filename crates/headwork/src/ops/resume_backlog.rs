@@ -500,11 +500,15 @@ fn item_plan(store: &Store, env: &Env<'_>, item: &BacklogItem, old: Option<&Task
         .filter(|brief| !brief.trim().is_empty())
         .or_else(|| old.and_then(task_brief))
         .ok_or_else(|| Refusal::wrong_state(format!("#{} has no stored brief", item.id)))?;
+    let kept_merge = match old {
+        Some(task) if store.merge_chosen_by_user(task.id)? => Some(task.merge),
+        _ => None,
+    };
     let defaults = PlannedDefaults {
         kind: old.map_or(DEFAULT_CHILD_KIND, |task| task.kind.as_str()),
         model: old.map(|task| task.model),
         in_main: old.is_some_and(|task| task.in_main),
-        merge: old.map(|task| task.merge),
+        merge: kept_merge,
         item: item.id,
         decided_by: DecidedBy::Judged,
     };

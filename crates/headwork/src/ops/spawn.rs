@@ -183,7 +183,7 @@ pub fn spawn_shaped(
 /// else, for the effort, the one the session's settings give the model.
 fn with_table_flags(env: &Env<'_>, mut request: TaskRequest) -> TaskRequest {
     let model = request.model.unwrap_or_else(|| {
-        let facts = super::flags::table_facts(env.config, &request.project, &request.kind, false);
+        let facts = super::flags::table_facts(env.config, &request.project, &request.kind);
         headwork_core::flags::default_model(
             &request.kind,
             request.review,

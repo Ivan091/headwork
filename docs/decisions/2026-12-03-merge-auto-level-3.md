@@ -53,3 +53,5 @@ worker rules prescribe.
 
 To enforce it, add `merge-auto-deletes` to `[hooks] enforce_rules` and to the rule list in claude-config
 `docs/headwork-guard-rules.md` (outside this repository).
+
+Superseded 2026-12-09 by `2026-12-09-one-merge-flow.md`.

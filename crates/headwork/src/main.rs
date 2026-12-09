@@ -1373,8 +1373,8 @@ struct SpawnArgs {
     #[arg(long, value_name = "N", value_parser = clap::value_parser!(u8).range(0..=3))]
     review: Option<u8>,
     /// Whether the worker merges its own pull request once the review passed and the gate is green: `ask` or
-    /// `auto` (needs a `--review` and no `--allow-ask`; at 3 also an enforced `merge-auto-deletes` and `deliver = "pr"`);
-    /// absent, the flag table's: `auto` at review 1 or 2 where it may stand and the kind is no `done_check` kind, else `ask`.
+    /// `auto` (refused only in a project with `merge = "human"`);
+    /// absent, the flag table's: `auto` at every review level unless the kind is a `done_check` kind, else `ask`.
     #[arg(long, value_parser = one_of::<MergeMode>())]
     merge: Option<MergeMode>,
     /// Removed: nobody records who chose the flags.
@@ -2530,18 +2530,10 @@ fn spawn_command(
         .config
         .project(&project)
         .is_some_and(|config| config.is_main_only(&kind));
-    let brief_text = std::fs::read_to_string(&args.brief)
-        .with_context(|| format!("reading the brief {}", args.brief.display()))?;
     let item_commands = args
         .backlog
         .map(|id| item_spawn_commands(store, ctx, &project, &kind, id))
         .transpose()?;
-    let carries_go = !args.allow_ask.is_empty()
-        || item_commands
-            .as_ref()
-            .is_some_and(|stored| !stored.commands.is_empty())
-        || !headwork_core::user_go::named_user_only(&brief_text, &ctx.config.all_user_only())
-            .is_empty();
     let left_out_note = args
         .backlog
         .zip(item_commands)
@@ -2551,7 +2543,7 @@ fn spawn_command(
         args.ask_close.then_some(CloseMode::Confirm),
         args.review,
         args.merge,
-        headwork::ops::flags::merge_facts(ctx.config, &project, &kind, carries_go),
+        headwork::ops::flags::merge_facts(ctx.config, &project, &kind),
     )?;
     let request = SpawnRequest {
         base: None,

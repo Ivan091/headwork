@@ -1055,7 +1055,7 @@ pub(crate) struct PlannedDefaults<'a> {
     pub(crate) model: Option<Model>,
     /// Whether the task runs in the main checkout.
     pub(crate) in_main: bool,
-    /// The merge mode a replaced task had, kept over the plan's and the configured default.
+    /// The merge mode a replaced task had when the user chose it, kept over the plan's and the table's default.
     pub(crate) merge: Option<MergeMode>,
     /// The backlog item the task starts from, named in a `flags-refused` event.
     pub(crate) item: i64,
@@ -1100,19 +1100,7 @@ pub(crate) fn planned_request(
         .transpose()
         .map_err(|level| anyhow!("the planned review level {level} is not 0 to 3"))?;
     let slug = free_slug(store, &project, slug_base)?;
-    let allow_asks = plan.brief.as_deref().is_some_and(|brief| {
-        !headwork_core::user_go::named_user_only(brief, &env.config.all_user_only()).is_empty()
-    }) || !crate::ops::backlog::item_commands(
-        store,
-        env.config,
-        &project,
-        &kind,
-        defaults.item,
-        MoveVia::Spawn,
-    )?
-    .commands
-    .is_empty();
-    let facts = super::super::flags::table_facts(env.config, &project, &kind, allow_asks);
+    let facts = super::super::flags::table_facts(env.config, &project, &kind);
     let table = headwork_core::flags::defaults(&kind, planned_review, &facts);
     let planned_reason = match defaults.decided_by {
         DecidedBy::User => USER_PLANNED_REVIEW,
@@ -1127,9 +1115,7 @@ pub(crate) fn planned_request(
         decided_by,
         reason: reason.to_owned(),
     });
-    let (merge, refused) = facts
-        .merge
-        .planned_merge(defaults.merge, plan.merge, table.review);
+    let (merge, refused) = facts.merge.planned_merge(defaults.merge, plan.merge);
     if let Some(refusal) = refused {
         store.append_event(
             env.actor,
@@ -1242,9 +1228,8 @@ pub(crate) fn set_integration_review(env: &Env<'_>, request: &mut TaskRequest) -
         decided_by: DecidedBy::Judged,
         reason: INTEGRATION_REVIEW_REASON.to_owned(),
     });
-    request.merge =
-        super::super::flags::merge_facts(env.config, &request.project, &request.kind, false)
-            .unnamed_mode(request.review);
+    request.merge = super::super::flags::merge_facts(env.config, &request.project, &request.kind)
+        .unnamed_mode();
     Ok(())
 }
 

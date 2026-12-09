@@ -34,3 +34,5 @@ pure table that supplies every flag a plan or a spawn leaves out.
   table unless the item says otherwise (`rules/explorer.md`).
 - `MergeFacts` moved from `ops::flags` to `core::flags` and gained `done_check`. It replaces the fixed `default_merge: Ask`,
   so `planned_merge` and `unnamed_mode` fall back to the table and no longer fall back to `ask`.
+
+Update 2026-12-09: the merge row is now `auto` at every review level and kind except `done_check` kinds and `merge = "human"` projects; `strict_guarded` and the allowed asks left `MergeFacts` (`2026-12-09-one-merge-flow.md`).

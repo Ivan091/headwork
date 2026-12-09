@@ -1447,7 +1447,7 @@ fn analyze_one(
     let table = headwork_core::flags::defaults(
         EXPLORE_KIND,
         Some(None),
-        &super::flags::table_facts(env.config, &project, EXPLORE_KIND, false),
+        &super::flags::table_facts(env.config, &project, EXPLORE_KIND),
     );
     let request = TaskRequest {
         project,

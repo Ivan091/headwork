@@ -901,7 +901,11 @@ kinds = [\"code\", \"explore\"]
         ),
         "level 3: Opus at high effort"
     );
-    assert_eq!(strict.merge, headwork_core::MergeMode::Ask, "level 3 asks");
+    assert_eq!(
+        strict.merge,
+        headwork_core::MergeMode::Auto,
+        "level 3 merges unasked"
+    );
     let named = rig.task_of(named).unwrap();
     assert_eq!(
         named.model,
@@ -911,8 +915,8 @@ kinds = [\"code\", \"explore\"]
     let quiet = rig.task_of(quiet).unwrap();
     assert_eq!(
         (quiet.review_plan, quiet.merge),
-        (None, headwork_core::MergeMode::Ask),
-        "a planned review of 0 stands and asks"
+        (None, headwork_core::MergeMode::Auto),
+        "a planned review of 0 stands and merges unasked"
     );
     let explore = rig.task_of(explore).unwrap();
     assert_eq!(
@@ -927,9 +931,9 @@ kinds = [\"code\", \"explore\"]
 }
 
 #[test]
-fn a_planned_merge_mode_stands_where_it_may() {
+fn a_planned_merge_mode_stands_at_every_review_level() {
     let mut rig = world_with(
-        "max_parallel = 5
+        "max_parallel = 6
 kinds = [\"code\", \"explore\"]
 ",
         REVIEWS_RUN,
@@ -950,17 +954,20 @@ kinds = [\"code\", \"explore\"]
         ..ItemShape::default()
     };
     let auto = headwork_core::MergeMode::Auto;
+    let ask = headwork_core::MergeMode::Ask;
     let reviewed = rig.add("Reviewed", &planned(Some(2), Some(auto)));
     let strict = rig.add("Strict", &planned(Some(3), Some(auto)));
+    let chosen_ask = rig.add("Chosen ask", &planned(Some(1), Some(ask)));
     let unreviewed = rig.add("Unreviewed", &planned(Some(0), Some(auto)));
     let unplanned = rig.add("Unplanned", &planned(None, Some(auto)));
     let plain = rig.add("Plain", &planned(Some(2), None));
     let pumped = rig.pump();
-    assert_eq!(started(&pumped).len(), 5, "{pumped:?}");
+    assert_eq!(started(&pumped).len(), 6, "{pumped:?}");
     let mode = |rig: &World, id| rig.task_of(id).unwrap().merge;
     assert_eq!(mode(&rig, reviewed), auto);
-    assert_eq!(mode(&rig, strict), headwork_core::MergeMode::Ask);
-    assert_eq!(mode(&rig, unreviewed), headwork_core::MergeMode::Ask);
+    assert_eq!(mode(&rig, strict), auto, "level 3 merges unasked too");
+    assert_eq!(mode(&rig, unreviewed), auto, "level 0 merges unasked too");
+    assert_eq!(mode(&rig, chosen_ask), ask, "a plan's `ask` stands");
     assert_eq!(
         mode(&rig, unplanned),
         auto,
@@ -968,20 +975,7 @@ kinds = [\"code\", \"explore\"]
     );
     assert_eq!(mode(&rig, plain), auto, "the flag table's merge at level 2");
     let refused = rig.events("flags-refused");
-    let of = |item: i64| {
-        refused
-            .iter()
-            .find(|event| event["item"] == item)
-            .cloned()
-            .unwrap_or_default()
-    };
-    let level_three = headwork_core::MergeRefusal::LevelThree.to_string();
-    assert_eq!(of(strict)["reason"], level_three.as_str(), "{refused:?}");
-    assert_eq!(of(strict)["from"], "plan", "{refused:?}");
-    assert_eq!(of(strict)["words"], "merge auto", "{refused:?}");
-    let no_review = headwork_core::MergeRefusal::NoReview.to_string();
-    assert_eq!(of(unreviewed)["reason"], no_review.as_str(), "{refused:?}");
-    assert_eq!(refused.len(), 2, "the kept plans log nothing: {refused:?}");
+    assert!(refused.is_empty(), "no plan is refused: {refused:?}");
 }
 
 const OTHER_PROJECTS: &str = "[project.broken]\nmain = \"@DIR@/missing\"\nworktree_new = \"builtin\"\n\

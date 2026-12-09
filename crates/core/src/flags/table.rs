@@ -28,17 +28,9 @@ pub struct TableFacts<'a> {
 
 /// The facts about a start, besides its review, that decide its merge mode and whether a named `merge: auto` may stand.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[expect(
-    clippy::struct_excessive_bools,
-    reason = "four independent facts check_merge and the table read, not a state machine"
-)]
 pub struct MergeFacts {
     /// Who merges the project's pull requests.
     pub policy: MergePolicy,
-    /// The task has `allow_ask` commands (publishing, uploads, releases).
-    pub allow_asks: bool,
-    /// Level-3 work may merge unasked ([`crate::flags::strict_guarded`]).
-    pub strict_guarded: bool,
     /// The kind is one of the project's `done_check` kinds, whose result the user judges before it merges.
     pub done_check: bool,
     /// A planned review can start: reviews and leads are enabled. Without it a planned review is never requested, so
@@ -47,48 +39,41 @@ pub struct MergeFacts {
 }
 
 impl MergeFacts {
-    /// Why `mode` may not stand for `review` with these facts.
+    /// Why `mode` may not stand with these facts.
     #[must_use]
-    pub const fn refusal(self, mode: MergeMode, review: Option<Level>) -> Option<MergeRefusal> {
-        match check_merge(
-            mode,
-            self.policy,
-            review,
-            self.allow_asks,
-            self.strict_guarded,
-        ) {
+    pub const fn refusal(self, mode: MergeMode) -> Option<MergeRefusal> {
+        match check_merge(mode, self.policy) {
             Ok(()) => None,
             Err(refusal) => Some(refusal),
         }
     }
 
     /// The merge mode of a start from a plan: the replaced task's mode `kept` (a respawn keeps what the user or the hook
-    /// set), else the `planned` one, when `check_merge` lets it stand for `review`, else [`Self::unnamed_mode`]; with the
+    /// set), else the `planned` one, when `check_merge` lets it stand, else [`Self::unnamed_mode`]; with the
     /// refusal when a named mode was dropped, for a `flags-refused` event.
     #[must_use]
     pub const fn planned_merge(
         self,
         kept: Option<MergeMode>,
         planned: Option<MergeMode>,
-        review: Option<Level>,
     ) -> (MergeMode, Option<MergeRefusal>) {
         let named = match kept {
             Some(mode) => Some(mode),
             None => planned,
         };
         match named {
-            Some(mode) => match self.refusal(mode, review) {
+            Some(mode) => match self.refusal(mode) {
                 None => (mode, None),
-                Some(refusal) => (self.unnamed_mode(review), Some(refusal)),
+                Some(refusal) => (self.unnamed_mode(), Some(refusal)),
             },
-            None => (self.unnamed_mode(review), None),
+            None => (self.unnamed_mode(), None),
         }
     }
 
     /// The merge mode of a start that names none: [`default_merge`].
     #[must_use]
-    pub const fn unnamed_mode(self, review: Option<Level>) -> MergeMode {
-        default_merge(review, self)
+    pub const fn unnamed_mode(self) -> MergeMode {
+        default_merge(self)
     }
 }
 
@@ -130,7 +115,7 @@ pub fn defaults(kind: &str, review: Option<Option<Level>>, facts: &TableFacts<'_
         effort: default_effort(review),
         review,
         close: default_close(kind),
-        merge: default_merge(review, facts.merge),
+        merge: default_merge(facts.merge),
     }
 }
 
@@ -192,17 +177,13 @@ pub fn default_close(kind: &str) -> CloseMode {
     }
 }
 
-/// The merge mode of a start at `review` that names none.
+/// The merge mode of a start that names none.
 ///
-/// `auto` at any review level when `check_merge` lets it stand and the kind is not a `done_check` kind, else `ask`. A
-/// review that cannot start (`reviews_run` false) counts as none. Level 3 stands only where `strict_guarded` holds.
+/// `auto` for every review level and kind, else `ask` for a `done_check` kind (the user's Good on the render) and for a
+/// project whose merges are the human's.
 #[must_use]
-pub const fn default_merge(review: Option<Level>, facts: MergeFacts) -> MergeMode {
-    if review.is_some()
-        && facts.reviews_run
-        && !facts.done_check
-        && facts.refusal(MergeMode::Auto, review).is_none()
-    {
+pub const fn default_merge(facts: MergeFacts) -> MergeMode {
+    if !facts.done_check && facts.refusal(MergeMode::Auto).is_none() {
         MergeMode::Auto
     } else {
         MergeMode::Ask
@@ -219,8 +200,6 @@ mod tests {
 
     const PLAIN: MergeFacts = MergeFacts {
         policy: MergePolicy::Deliver,
-        allow_asks: false,
-        strict_guarded: false,
         done_check: false,
         reviews_run: true,
     };
@@ -336,7 +315,7 @@ mod tests {
                 Model::Opus,
                 Some(Effort::High),
                 CloseMode::Silent,
-                MergeMode::Ask
+                MergeMode::Auto
             ),
             "explore at level 3"
         );
@@ -363,13 +342,13 @@ mod tests {
         let unplanned = defaults("code", None, &off);
         assert_eq!(
             (unplanned.review, unplanned.merge),
-            (None, MergeMode::Ask),
-            "no review is planned where none can start"
+            (None, MergeMode::Auto),
+            "no review is planned where none can start, and the merge still defaults to auto"
         );
         assert_eq!(
             defaults("code", Some(Some(Level::Light)), &off).merge,
-            MergeMode::Ask,
-            "a planned review that cannot start does not vet a merge"
+            MergeMode::Auto,
+            "a planned review that cannot start leaves the merge auto"
         );
         models.by_kind.insert("render".to_owned(), Model::Haiku);
         let render = defaults("render", Some(Some(Level::Strict)), &facts(&models));
@@ -401,60 +380,41 @@ mod tests {
     }
 
     #[test]
-    fn the_merge_row_asks_unless_a_review_vets_a_plain_merge() {
-        let plain = PLAIN;
-        let table = [
-            (None, plain, MergeMode::Ask),
-            (Some(Level::Light), plain, MergeMode::Auto),
-            (Some(Level::Standard), plain, MergeMode::Auto),
-            (Some(Level::Strict), plain, MergeMode::Ask),
-            (
-                Some(Level::Strict),
-                MergeFacts {
-                    strict_guarded: true,
-                    ..plain
-                },
-                MergeMode::Auto,
-            ),
-            (
-                Some(Level::Light),
-                MergeFacts {
-                    done_check: true,
-                    ..plain
-                },
-                MergeMode::Ask,
-            ),
-            (
-                Some(Level::Light),
-                MergeFacts {
-                    reviews_run: false,
-                    ..plain
-                },
-                MergeMode::Ask,
-            ),
-            (
-                Some(Level::Light),
-                MergeFacts {
-                    allow_asks: true,
-                    ..plain
-                },
-                MergeMode::Ask,
-            ),
-            (
-                Some(Level::Light),
-                MergeFacts {
-                    policy: MergePolicy::Human,
-                    ..plain
-                },
-                MergeMode::Ask,
-            ),
+    fn the_merge_row_is_auto_except_for_done_check_kinds_and_human_policy() {
+        let levels = [
+            None,
+            Some(Level::Light),
+            Some(Level::Standard),
+            Some(Level::Strict),
         ];
-        for (review, facts, expected) in table {
-            assert_eq!(
-                default_merge(review, facts),
-                expected,
-                "{review:?} {facts:?}"
-            );
+        let models = ModelsConfig::default();
+        for review in levels {
+            for policy in [MergePolicy::Deliver, MergePolicy::Human] {
+                for done_check in [false, true] {
+                    for reviews_run in [false, true] {
+                        let merge = MergeFacts {
+                            policy,
+                            done_check,
+                            reviews_run,
+                        };
+                        let expected = if done_check || policy == MergePolicy::Human {
+                            MergeMode::Ask
+                        } else {
+                            MergeMode::Auto
+                        };
+                        assert_eq!(default_merge(merge), expected, "{review:?} {merge:?}");
+                        let flags = defaults(
+                            "code",
+                            Some(review),
+                            &TableFacts {
+                                merge,
+                                ..facts(&models)
+                            },
+                        );
+                        assert_eq!(flags.merge, expected, "defaults {review:?} {merge:?}");
+                    }
+                }
+            }
         }
     }
 }

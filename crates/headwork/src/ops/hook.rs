@@ -26,8 +26,8 @@ use headwork_core::guard::ask::{AskFacts, Precondition, Question, check_ask};
 use headwork_core::guard::grants::brief_grants;
 use headwork_core::guard::stop::{StopFacts, check_stop};
 use headwork_core::guard::{
-    ALLOW_HEADER, CLOSE_HEADER, DEFAULT_BRANCHES, Decision, EpicPr, GuardPath, MergeAsk,
-    MergeTarget, Places, Scope, SimpleCommand, ToolCall, check_tool, commands, repo_from_url,
+    ALLOW_HEADER, CLOSE_HEADER, DEFAULT_BRANCHES, Decision, EpicPr, GuardPath, MergeAsk, Places,
+    Scope, SimpleCommand, ToolCall, check_tool, commands, repo_from_url,
 };
 use headwork_core::lifecycle::{SessionFacts, Trigger};
 use headwork_core::names::kept_text;
@@ -139,12 +139,6 @@ pub trait GitProbe: std::fmt::Debug {
     ///
     /// Returns why the checks could not be read.
     fn pr_checks(&self, dir: &str, pr: Option<&str>) -> Result<Vec<CheckFact>, String>;
-    /// The files the pull request `merge` names deletes, seen from `dir`.
-    ///
-    /// # Errors
-    ///
-    /// Returns why the pull request could not be read.
-    fn pr_deleted_files(&self, dir: &str, merge: &MergeTarget) -> Result<Vec<String>, String>;
     /// Whether the pull request at `url` is merged now, as the git host says.
     ///
     /// # Errors
@@ -202,16 +196,6 @@ impl GitProbe for Git {
     fn pr_checks(&self, dir: &str, pr: Option<&str>) -> Result<Vec<CheckFact>, String> {
         Gh::default()
             .checks_within(Some(Path::new(dir)), pr, HOOK_GH_TIMEOUT)
-            .map_err(|error| error.to_string())
-    }
-
-    fn pr_deleted_files(&self, dir: &str, merge: &MergeTarget) -> Result<Vec<String>, String> {
-        Gh::default()
-            .deleted_files(
-                Some(Path::new(dir)),
-                merge.pr.as_deref(),
-                merge.repo.as_deref(),
-            )
             .map_err(|error| error.to_string())
     }
 
@@ -683,7 +667,6 @@ fn review_trigger(store: &mut Store, call: &Call<'_>, prompt: &str) -> Result<St
     let level = command.level;
     match store.request_review(task.id, &flow, level, &command.focus, Actor::Hook) {
         Ok(review) => {
-            let merge_note = merge_back_to_ask(store, call, task)?;
             let focus = if command.focus.is_empty() {
                 String::new()
             } else {
@@ -691,7 +674,7 @@ fn review_trigger(store: &mut Store, call: &Call<'_>, prompt: &str) -> Result<St
             };
             Ok(format!(
                 "\nheadwork: the user asked for a level-{level} review (review {}) with the flow `{flow}`.{focus} Commit your \
-                 work, then call the headwork `review_start` tool now.\n{merge_note}",
+                 work, then call the headwork `review_start` tool now.\n",
                 review.id
             ))
         }
@@ -720,7 +703,7 @@ fn flag_prompt(store: &mut Store, call: &Call<'_>, prompt: &str) -> Result<Strin
     if !task.shape.is_lead() {
         return Ok(String::new());
     }
-    let mut reply = format!(
+    let reply = format!(
         "
 headwork: the user set this task to {}.
 ",
@@ -730,7 +713,6 @@ headwork: the user set this task to {}.
         store.set_task_close(task.id, mode, headwork_core::DecidedBy::User, Actor::User)?;
     } else {
         store.set_review_plan(task.id, None, headwork_core::DecidedBy::User, Actor::User)?;
-        reply.push_str(&merge_back_to_ask(store, call, task)?);
     }
     Ok(reply)
 }
@@ -745,7 +727,7 @@ fn merge_prompt(
     mode: MergeMode,
 ) -> Result<String> {
     let task = store.task(task.id)?;
-    if let Some(refusal) = super::flags::merge_refusal(store, call.env.config, &task, mode)? {
+    if let Some(refusal) = super::flags::merge_refusal(call.env.config, &task, mode) {
         store.append_event(
             Actor::Hook,
             Some(task.id),
@@ -777,30 +759,6 @@ headwork: the user set this task to {words}.
         ),
     }
     Ok(reply)
-}
-
-/// After the task's review changed (`no review`, or a review asked for): when the task is on `merge auto` and
-/// `check_merge` now refuses it, sets it back to `ask` and says why.
-fn merge_back_to_ask(store: &mut Store, call: &Call<'_>, task: &Task) -> Result<String> {
-    let task = store.task(task.id)?;
-    if task.merge != MergeMode::Auto {
-        return Ok(String::new());
-    }
-    let Some(refusal) =
-        super::flags::merge_refusal(store, call.env.config, &task, MergeMode::Auto)?
-    else {
-        return Ok(String::new());
-    };
-    store.set_task_merge(
-        task.id,
-        MergeMode::Ask,
-        headwork_core::DecidedBy::User,
-        Actor::Hook,
-    )?;
-    Ok(format!(
-        "headwork: merge is back to ask: {refusal}. The `Merge when clean` rules no longer apply; raise the `Review` ask.
-"
-    ))
 }
 
 /// For a lead, one line per part that waits on the user (its state is `needs_user` or an ask of it waits), so the
@@ -955,13 +913,23 @@ fn task_facts(
     scope.task_name = Some(task.name.to_string());
     scope.reviewer = task.kind == REVIEW_KIND;
     scope.explorer = task.kind == EXPLORE_KIND;
-    if command.is_some_and(|command| names_program(command, "gh")) {
+    let deliver = env
+        .config
+        .project(task.project())
+        .and_then(|project| match &project.deliver {
+            Delivery::Command(text) => Some(text.as_str()),
+            Delivery::Pr => None,
+        });
+    scope.deliver_command = deliver.map(str::to_owned);
+    let mentions_delivery = command
+        .zip(deliver)
+        .is_some_and(|(command, deliver)| names_delivery(command, deliver));
+    let mentions_gh = command.is_some_and(|command| names_program(command, "gh"));
+    if mentions_gh || mentions_delivery {
+        scope.merge_ask = merge_ask_facts(store, task);
+    }
+    if mentions_gh {
         let merging = command.and_then(headwork_core::guard::merge_target);
-        scope.merge_ask = merge_ask_facts(
-            store,
-            task,
-            merging.as_ref().map(|merge| (env.git, dir, merge)),
-        );
         scope.epic_pr = epic_merge_facts(
             store,
             task,
@@ -974,19 +942,21 @@ fn task_facts(
     Ok(())
 }
 
-/// The facts of the rules `merge-ask-unanswered` and `merge-auto-deletes`, decided by `guard::merge_ask`: whether a
-/// `Review` ask of the task is answered and, read only when that can matter, the files the merged pull request deletes.
-fn merge_ask_facts(
-    store: &Store,
-    task: &Task,
-    merging: Option<(&dyn GitProbe, &str, &MergeTarget)>,
-) -> MergeAsk {
+/// Whether `command` names the project's delivery command `deliver` (its script, by file name).
+fn names_delivery(command: &str, deliver: &str) -> bool {
+    deliver
+        .split_whitespace()
+        .next()
+        .and_then(|script| script.rsplit(['/', '\\']).next())
+        .is_some_and(|name| !name.is_empty() && command.contains(name))
+}
+
+/// The fact of the rule `merge-ask-unanswered`, decided by `guard::merge_ask`: whether a `Review` ask of the task is answered.
+fn merge_ask_facts(store: &Store, task: &Task) -> MergeAsk {
     let answered = store
         .review_answered(task.id)
         .map_err(|error| error.to_string());
-    headwork_core::guard::merge_ask(task.merge, answered, || {
-        merging.map(|(git, dir, merge)| git.pr_deleted_files(dir, merge))
-    })
+    headwork_core::guard::merge_ask(task.merge, answered)
 }
 
 /// The pull request base and the merge hold of a task of an integration epic (rule `epic-merge-hold`), or [`EpicPr::NotEpic`] for a

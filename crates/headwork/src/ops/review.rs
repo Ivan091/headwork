@@ -211,7 +211,7 @@ pub(super) fn spawn_reviewer(
     let table = headwork_core::flags::defaults(
         REVIEW_KIND,
         Some(None),
-        &super::flags::table_facts(env.config, lead.project(), REVIEW_KIND, false),
+        &super::flags::table_facts(env.config, lead.project(), REVIEW_KIND),
     );
     let request = SpawnRequest {
         holds: headwork_core::backlog::TaskHolds::default(),

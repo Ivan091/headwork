@@ -450,6 +450,25 @@ impl Store {
         Ok(age.map(seconds))
     }
 
+    /// Whether the user chose the task's merge mode: a `flags-set` event of the task names a merge mode decided by the
+    /// user (their `merge ask` or `merge auto` in the tab). A mode the table defaulted or a plan named is not.
+    ///
+    /// # Errors
+    ///
+    /// Returns a read error.
+    pub fn merge_chosen_by_user(&self, task: TaskId) -> Result<bool, StoreError> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT 1 FROM events WHERE task_id = ?1 AND type = 'flags-set'
+                 AND json_extract(data, '$.merge') IS NOT NULL AND json_extract(data, '$.decided_by') = 'user' LIMIT 1",
+                params![task.0],
+                |_| Ok(()),
+            )
+            .optional()?
+            .is_some())
+    }
+
     /// The host surfaces of every session of a task that is not closed.
     ///
     /// # Errors

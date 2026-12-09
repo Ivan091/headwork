@@ -27,9 +27,8 @@
 ## Silent or confirm, and review
 
 - `part_spawn` takes `review` (0 to 3) and `ask_close` (ask the user before the part closes). Review 0: no code; 1: ordinary;
-  2: schema, hooks, MCP; 3: security, concurrency, ledger; unsure: lower. `merge: auto` (review 1-2, or 3 where headwork
-  allows it; not publishing, ledger or release work; a PR that deletes files keeps the ask) merges a reviewed, green PR
-  unasked. A planned review starts by itself at your first `report` with status `review` or at `done`.
+  2: schema, hooks, MCP; 3: security, concurrency, ledger; unsure: lower. `merge: auto`, the default at every level, merges a
+  reviewed, green PR unasked; only the user's `merge ask` waits. A planned review starts by itself at your first `report` with status `review` or at `done`.
 
 ## Fixing review findings
 

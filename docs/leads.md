@@ -105,6 +105,10 @@ CREATE INDEX tasks_parent ON tasks(parent_id);
 - `core` gets a `TaskShape` enum (`Lead`, `Part { parent }`, `Plain`) built from the two columns, so a part with
   `lead = 1` cannot be represented.
 
+Merging: a part and its lead follow the one merge flow (`docs/decisions/2026-12-09-one-merge-flow.md`): `merge: auto` at every review level
+unless the user says `merge ask`, the project is `merge = "human"` or the kind is a `done_check` kind; the lead's rules no longer
+keep the ask for level 3, publishing or release work, or a pull request that deletes files.
+
 Config, `[leads]`:
 
 ```toml
