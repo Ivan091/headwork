@@ -360,7 +360,14 @@ input has focus).
 ## 7e. The ticket panel
 
 A click on a board card (or Enter on it), or a URL `#item=<id>`, opens the ticket panel: an `aside#ticket` on the right of the
-page (520 px; the `⤢` button widens it, `Esc` or `✕` closes it, the URL goes back to `#board`). It is one view of one source,
+page. Its width is its own: 520 px by default, dragged on the left edge (the divider; 280 px up to 85% of the window, re-clamped when the window
+resizes) and remembered under `headwork-ticket-width`, apart from the graph's node panel (`--side-w`, `headwork-side-width`). There is no full-width
+button. The layout follows the real width: below about 760 px the sidebar sits above the text and the body scrolls as one; from 760 px the sidebar
+is a column beside the text (a CSS container query on `#ticket`), each side scrolling on its own. `Esc` or `✕` closes it for good, the URL goes
+back to `#board`. Switching to another tab (graph, history, backlog, machine) only hides it: the open ticket, tab, filter, opened outputs and
+scroll offsets stay, no reload is scheduled while it is hidden, and back on the board it comes back with `#item=<id>` in the URL and reads the
+ticket once. A page reload reopens the ticket from `#item=<id>` at the Description tab, top (nothing is kept in `sessionStorage`).
+The scroll offsets of the real scroll containers (`.tk-body` narrow, `.tk-main` and `.tk-side` wide) survive every refresh. It is one view of one source,
 `GET /api/items/<id>` (`Store::item_view`), read again on the stream's `change` line at most once a second, and while no input
 of the panel has the focus. The files are `dash/ticket.js`, `dash/ticket.css` and `dash/markdown.js` (loaded before
 `kanban.js`, which calls `window.ticketOpen` and exposes `window.kanbanCardOf(id)` for the stage label and the task's
