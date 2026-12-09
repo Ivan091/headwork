@@ -21,3 +21,24 @@ left to do, so the code, rules, skills and docs that name it are deleted. It lan
   `~/.headwork/rules/orchestrator.md`.
 - Install notices (plugin files changed, store migrated) and the migrations-pending announcement went with the orchestrator
   on purpose. Only `update-failed` notifies; pending migration notes show in `headwork doctor`, the digest and the dashboard.
+
+## Known issue for the release notes
+
+The change that removed the orchestrator (PR #340, ticket #383) was merged, but its task could not be closed by the
+worker session, so the task stayed `in_review` and its review part stayed in `closing`:
+
+- The installed `headwork` was 2026.12.3 (schema 50), while the live store `~/.headwork/state.db` was already at schema 54.
+  Every command that opens the store, `headwork close <name>` included, refuses with "the database schema is version 54,
+  newer than the 50 this headwork knows; update headwork", and the MCP `done` tool failed with
+  `no such column: t.night_ok` (an old build reading a newer store).
+- Cause: something migrated the live store with a build newer than the installed one (a dev build or an earlier release run
+  against `~/.headwork`), and the installed binary was not updated afterwards.
+- To fix after the release: install the new release (`headwork update`), then close task
+  `headwork-e223-383-223-c10-remove-the` and its review part `headwork-e223-383-223-c10-remove-the-review` (`headwork close
+  <name>`, or `close --force` while stuck in `closing`; the pull request is merged and no job runs). The report is already
+  on ticket #383 (output 423).
+- The release must carry the migration note `migrations/2026-12-08-remove-orchestrator.toml` (confirm step); until the
+  release the orchestrator code still runs on every machine, as the deletion only takes effect with the next hand-made
+  release.
+- `headwork release-notes` prints only pull request titles and migration note titles, so copy this section into the body of
+  the release by hand when dispatching `release.yml`.
