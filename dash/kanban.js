@@ -3,6 +3,7 @@
 (function () {
   const RELOAD_MS = 1000;
   const COLUMNS = {
+    analyze: "Analyze",
     todo: "To Do",
     in_progress: "In progress",
     needs_you: "Needs you",

@@ -668,6 +668,10 @@ fn kanban_answer(db: &Path, query: &KanbanQuery) -> Result<headwork_core::kanban
         &headwork_core::kanban::Options {
             project: query.project.clone(),
             recent_days: query.recent_days,
+            analysis_queue: config
+                .as_ref()
+                .and_then(|config| super::analysis_runner::queue_head(&store, config).ok())
+                .unwrap_or_default(),
         },
     )
 }
@@ -2822,7 +2826,7 @@ mod tests {
             .iter()
             .map(|column| column["cards"].as_array().unwrap().len())
             .sum();
-        assert_eq!(on_board, 0, "the open item is not groomed, so no card");
+        assert_eq!(on_board, 0, "the open item has no go, so no card");
     }
 
     #[test]
@@ -2965,7 +2969,7 @@ mod tests {
             String::from_utf8_lossy(&reply.body)
         );
         let body: serde_json::Value = serde_json::from_slice(&reply.body).unwrap();
-        assert_eq!(body["columns"].as_array().unwrap().len(), 5, "five columns");
+        assert_eq!(body["columns"].as_array().unwrap().len(), 6, "six columns");
         assert_eq!(
             body["recent"].as_array().unwrap().len(),
             0,
@@ -2973,7 +2977,7 @@ mod tests {
         );
         assert_eq!(
             body["columns"][0]["count"], 0,
-            "an ungroomed item is no card"
+            "an item with no go is no card"
         );
         assert_eq!(body["epics"].as_array().unwrap().len(), 0, "no epics");
         assert_eq!(body["unlinked"].as_array().unwrap().len(), 0, "no tasks");

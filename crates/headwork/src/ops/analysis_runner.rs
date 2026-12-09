@@ -19,9 +19,12 @@
 //! `analysis-runner-error`; `analysis-runner-ok` follows only a pass that tried every idea, with none waiting out a failed
 //! start.
 
+use std::collections::BTreeSet;
+
 use anyhow::{Result, anyhow};
 use headwork_adapters::git::GitHost;
 use headwork_core::backlog::{BacklogItem, block_note_from_error};
+use headwork_core::config::Config;
 use headwork_core::{Actor, MachineMode};
 use headwork_store::{AnalysisClaim, EVENT_ANALYSIS_RUNNER_ERROR, EVENT_ANALYSIS_RUNNER_OK, Store};
 
@@ -31,6 +34,23 @@ use crate::ops::Env;
 
 /// The event of an analyzer the analysis runner started (`item`, `task`).
 pub const EVENT_ANALYSIS_STARTED: &str = "analysis-started";
+
+/// The head of the runner's queue, which the board's Analyze column shows: the first `[dispatch] max_analyzers` (at least 1) ideas
+/// of [`Store::analysis_candidates`] in a project headwork runs.
+///
+/// # Errors
+///
+/// Returns the store's failure.
+pub fn queue_head(store: &Store, config: &Config) -> Result<BTreeSet<i64>> {
+    let width = usize::try_from(config.dispatch.max_analyzers.max(1)).unwrap_or(usize::MAX);
+    Ok(store
+        .analysis_candidates()?
+        .into_iter()
+        .filter(|item| planned_item_project(config, &item.draft.project).is_ok())
+        .take(width)
+        .map(|item| item.id)
+        .collect())
+}
 
 /// Starts analyzers for ideas never worked on, up to the caps, and returns the queue lines of the spawns.
 ///

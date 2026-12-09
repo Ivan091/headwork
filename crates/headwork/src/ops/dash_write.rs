@@ -449,8 +449,6 @@ pub enum ItemVerb {
     Unblock,
     /// Take a done or cancelled item back to the backlog.
     Reopen,
-    /// Mark an open item groomed, so it stands in the board's To Do column.
-    Groom,
     /// Drop every cancelled dependency of an item blocked `dep_cancelled`.
     DropCancelledDeps,
     /// Mark the results of a finished item read (an epic's children with it).
@@ -470,7 +468,6 @@ impl ItemVerb {
             Self::Retry => "retry",
             Self::Unblock => "unblock",
             Self::Reopen => "reopen",
-            Self::Groom => "groom",
             Self::DropCancelledDeps => "drop-cancelled-deps",
             Self::Read => "read",
             Self::Unread => "unread",
@@ -487,7 +484,6 @@ impl ItemVerb {
         Self::Retry,
         Self::Unblock,
         Self::Reopen,
-        Self::Groom,
         Self::DropCancelledDeps,
         Self::Read,
         Self::Unread,
@@ -507,16 +503,15 @@ impl ItemVerb {
             Self::Retry => 3,
             Self::Unblock => 4,
             Self::Reopen => 5,
-            Self::Groom => 6,
-            Self::DropCancelledDeps => 7,
-            Self::Read => 8,
-            Self::Unread => 9,
-            Self::StartDeps => 10,
+            Self::DropCancelledDeps => 6,
+            Self::Read => 7,
+            Self::Unread => 8,
+            Self::StartDeps => 9,
         }
     }
 
     /// How many verbs there are: one more than the largest [`Self::ordinal`].
-    pub const COUNT: usize = 11;
+    pub const COUNT: usize = 10;
 
     fn of(word: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|verb| verb.word() == word)
@@ -1134,7 +1129,6 @@ impl WriteAction {
                 verb:
                     ItemVerb::Later
                     | ItemVerb::Reopen
-                    | ItemVerb::Groom
                     | ItemVerb::DropCancelledDeps
                     | ItemVerb::Read
                     | ItemVerb::Unread
@@ -1445,7 +1439,6 @@ impl EditBody {
                 scene,
             },
             go: self.go,
-            groomed: None,
             parent: self.parent.into_edit(|parent| parent),
         })
     }
@@ -1876,7 +1869,6 @@ fn act(
                 ItemVerb::Later => backlog::later(store, env, id)?,
                 ItemVerb::Unblock => backlog::unblock(store, env, git, id)?,
                 ItemVerb::Reopen => backlog::reopen(store, env, id)?,
-                ItemVerb::Groom => groom(store, env, id)?,
                 ItemVerb::DropCancelledDeps => drop_cancelled_dependencies(store, env, id)?,
                 ItemVerb::Retry => return retried(&resume_backlog::retry(store, env, git, id)?),
                 ItemVerb::Read | ItemVerb::Unread => return mark_results(store, env, id, *verb),
@@ -1899,19 +1891,6 @@ fn acted(acted: Acted) -> WriteAnswer {
         warnings: acted.warnings,
     }
     .answer(acted.body, 200)
-}
-
-/// Marks an open item groomed.
-fn groom(store: &mut Store, env: &Env<'_>, id: i64) -> Result<Change> {
-    backlog::edit(
-        store,
-        env,
-        id,
-        &BacklogEdit {
-            groomed: Some(true),
-            ..BacklogEdit::default()
-        },
-    )
 }
 
 /// Marks the results of `id` read or unread as the user, with no change of status to export.
@@ -2360,13 +2339,6 @@ mod tests {
                 Some(WritePath::Item {
                     id: 7,
                     verb: ItemVerb::Start,
-                }),
-            ),
-            (
-                "/api/items/5/groom",
-                Some(WritePath::Item {
-                    id: 5,
-                    verb: ItemVerb::Groom,
                 }),
             ),
             (

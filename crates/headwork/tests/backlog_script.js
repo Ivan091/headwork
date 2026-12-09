@@ -127,14 +127,14 @@ const checkRow = (index) => {
 (async () => {
   const results = {};
   serve(
-    [idea(1), idea(2), idea(3, { owner: "user" }), idea(4, { status: "done" }), idea(5, { parent: 9 }), idea(6), idea(7, { groomed: true })],
+    [idea(1), idea(2), idea(3, { owner: "user" }), idea(4, { status: "done" }), idea(5, { parent: 9 }), idea(6), idea(7, { go_at: "2026-11-29T00:00:00Z" })],
     [2],
     [2, 3]
   );
   results.rows = rows();
   results.analyzeButtons = acts("Analyze").length;
   results.startButtons = exact("Start").length;
-  results.toDoButtons = acts("To Do").length;
+  results.goButtons = exact("Go").length;
   results.headingNotes = find((node) => node.className === "bl-head").map((head) => head.children.filter((c) => c.className === "note").length);
   results.analyzedBadges = find((node) => node.className === "chip analyzed").length;
 
@@ -144,7 +144,7 @@ const checkRow = (index) => {
   }
 
   if (process.argv[3] === "edit") {
-    serve([idea(1, { deps: [2], not_before: "2026-12-20" }), idea(2), idea(3, { go_at: "2026-12-08T10:00:00Z" })], [1, 3], []);
+    serve([idea(1, { deps: [2], not_before: "2026-12-20" }), idea(2), idea(3)], [1, 3], []);
     const go = () => find((node) => node.tag === "input" && node.type === "checkbox" && node.title.startsWith("go #"));
     results.goBoxes = go().map((box) => box.checked);
     go()[1].checked = true;
@@ -154,7 +154,7 @@ const checkRow = (index) => {
     checkRow(0);
     checkRow(1);
     probe.render();
-    exact("Go")[0].click();
+    exact("Go selected")[0].click();
     await settle();
     results.flagSelected = posted.splice(0);
     checkRow(0);
@@ -223,9 +223,9 @@ const checkRow = (index) => {
   results.startPosted = posted.slice();
   results.startMessages = messages();
 
-  acts("To Do")[0].click();
+  exact("Go")[0].click();
   await settle();
-  results.toDoPosted = posted.slice();
+  results.goPosted = posted.slice();
 
   serve([idea(1), idea(2)], [], [2]);
   acts("Cancel")[0].click();
@@ -269,18 +269,6 @@ const checkRow = (index) => {
   results.startSelectedMessage = messages();
   delete state.replies["/api/items/3/start"];
 
-  serve([idea(2), idea(3), idea(4)], [], []);
-  state.replies["/api/items/3/groom"] = { status: 409, body: { error: "cancelled" } };
-  checkRow(0);
-  checkRow(1);
-  checkRow(2);
-  probe.render();
-  acts("To Do selected")[0].click();
-  await settle();
-  results.toDoSelectedPosted = posted.map((one) => one.path);
-  results.toDoSelectedMessage = messages();
-  delete state.replies["/api/items/3/groom"];
-
   serve([], [], []);
   results.emptyProjects = find((node) => node.tag === "select" && node.title === "project").map((node) => node.children.length);
   textBox().value = "first idea";
@@ -296,13 +284,13 @@ const checkRow = (index) => {
   results.addDone = { posted: posted.slice(), kept: textBox().value, messages: messages() };
 
   serve([idea(1), idea(2), idea(3, { owner: "user" }), idea(4, { kind: "epic" })], [2], [2]);
-  results.startNow = { buttons: exact("Start now").length };
-  exact("Start now")[0].click();
+  results.startNow = { buttons: exact("Go").length };
+  exact("Go")[0].click();
   await settle();
   results.startNow.posted = posted.slice();
   state.confirm = false;
   posted.length = 0;
-  exact("Start now")[0].click();
+  exact("Go")[0].click();
   await settle();
   results.startNow.declined = posted.length;
   state.confirm = true;
@@ -329,7 +317,7 @@ const checkRow = (index) => {
     epic(10),
     idea(11, { parent: 10, deps: [12] }),
     idea(12, { parent: 10 }),
-    epic(20, { groomed: true }),
+    epic(20, { go_at: "2026-11-29T00:00:00Z" }),
     idea(21, { parent: 20 }),
   ];
   serve(nestedItems, [], []);
@@ -353,7 +341,7 @@ const checkRow = (index) => {
       box.walk((node) => node.tag === "input" && (count += 1));
       return count;
     }),
-    toDoButtons: acts("To Do").length,
+    goButtons: exact("Go").length,
   };
   probe.filter.text = "idea 12";
   probe.render();
@@ -362,7 +350,7 @@ const checkRow = (index) => {
   probe.render();
 
   const waiting = (id, extra) => idea(id, { status: "blocked", blocked_reason: "depends", deps: [31], ...extra });
-  serve([idea(31), waiting(32), waiting(33, { groomed: true })], [], []);
+  serve([idea(31), waiting(32), waiting(33, { go_at: "2026-11-29T00:00:00Z" })], [], []);
   const waitingRows = find((node) => node.className.startsWith("bl-row"));
   results.waiting = {
     rows: waitingRows.length,

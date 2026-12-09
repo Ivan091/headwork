@@ -412,9 +412,6 @@ pub struct BacklogItem {
     /// When the user said go: the item runner starts it once it is ready, at any hour (`docs/backlog.md`, section 17); none
     /// without a go. Not exported.
     pub go_at: Option<String>,
-    /// Whether grooming put it in an approved wave, or the user marked it by hand: an open item with it stands in the
-    /// board's To Do column (`docs/backlog.md`, "The groomed mark"); not exported.
-    pub groomed: bool,
     /// When the user last marked the results of this item read; none when never (`docs/backlog.md`, "Unread results"); not
     /// exported.
     pub results_read_at: Option<String>,
@@ -458,9 +455,6 @@ impl BacklogItem {
         }
         if self.go_at.is_some() {
             facts.push("go".to_owned());
-        }
-        if self.groomed {
-            facts.push("groomed".to_owned());
         }
         if let Some(task) = &self.task {
             facts.push(format!("task {}, {}", task.name, task.state));
@@ -1589,7 +1583,6 @@ mod tests {
             deps: Vec::new(),
             title: derive_title(&draft.text),
             go_at: None,
-            groomed: false,
             results_read_at: None,
             draft: draft.clone(),
         }

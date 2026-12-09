@@ -474,31 +474,6 @@ pub enum MoveKind {
 }
 
 impl MoveKind {
-    /// Whether a move of this kind takes the groomed mark off the item (`docs/backlog.md`, "The groomed mark"): an unblock,
-    /// a later or a reopen sends it back to be groomed again, and a finish or a cancel ends it, so no done or cancelled item
-    /// keeps the mark.
-    #[must_use]
-    pub const fn ends_grooming(self) -> bool {
-        match self {
-            Self::Unblock
-            | Self::Later
-            | Self::Reopen
-            | Self::Finish
-            | Self::MergeFinish
-            | Self::Cancel => true,
-            Self::Add
-            | Self::Start
-            | Self::EarlyStart
-            | Self::Relink
-            | Self::Respawn
-            | Self::Block
-            | Self::Unfinish
-            | Self::Unlink
-            | Self::Analyze
-            | Self::Analysis => false,
-        }
-    }
-
     /// Whether a move of this kind ends the user's go on the item (`docs/backlog.md`, section 17), so the store clears its
     /// `go_at` with the move.
     ///
