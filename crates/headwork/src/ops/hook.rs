@@ -1265,7 +1265,7 @@ pub const CONSOLE_CONFIG_BACKUP: &str = "config.toml.console-backup";
 
 /// Before the console edits `<home>/config.toml`, copies it to [`CONSOLE_CONFIG_BACKUP`], so a failing `config check`
 /// can be undone. A copy that fails is noted and never stops the edit.
-fn keep_config_copy(store: &mut Store, call: &Call<'_>, path: &str) -> Result<()> {
+fn keep_config_copy(store: &Store, call: &Call<'_>, path: &str) -> Result<()> {
     let config = call.env.home.config_path();
     let places = Places {
         home: Some(slashed(&call.env.home.expand("~"))),
@@ -1300,7 +1300,11 @@ const UNSENT_ADDRESSES: &[&str] = &["console", "headwork"];
 
 /// Stops a worker's session message to `console` or `headwork`: the console is not a channel and no session is
 /// `headwork`. The message is logged as [`EVENT_UNSENT`] and the call is refused with [`UNSENT_REASON`].
-fn unsent_to_console(store: &Store, call: &Call<'_>, tool_input: &Value) -> Result<Option<HookReply>> {
+fn unsent_to_console(
+    store: &Store,
+    call: &Call<'_>,
+    tool_input: &Value,
+) -> Result<Option<HookReply>> {
     if call.session.role != Role::Worker {
         return Ok(None);
     }

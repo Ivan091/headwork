@@ -204,10 +204,10 @@ pub(crate) fn board_with(
             text,
             "\nsessions without a task\n  console  {}  {}",
             console.state,
-            console
-                .host_surface
-                .as_deref()
-                .map_or_else(|| "in a terminal".to_owned(), |surface| format!("surface {surface}"))
+            console.host_surface.as_deref().map_or_else(
+                || "in a terminal".to_owned(),
+                |surface| format!("surface {surface}")
+            )
         );
     }
     if !board.other_asks.is_empty() {

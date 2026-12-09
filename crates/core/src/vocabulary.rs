@@ -1127,7 +1127,11 @@ mod tests {
         );
         assert_eq!(Role::Worker.as_str(), "worker", "role written");
         assert_eq!("console".parse::<Role>(), Ok(Role::Console), "console role");
-        assert_eq!("console".parse::<Actor>(), Ok(Actor::Console), "console actor");
+        assert_eq!(
+            "console".parse::<Actor>(),
+            Ok(Actor::Console),
+            "console actor"
+        );
         assert_eq!(
             "console".parse::<UsageRole>(),
             Ok(UsageRole::Console),

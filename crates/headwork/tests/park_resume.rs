@@ -3375,3 +3375,53 @@ fn a_parked_notice_the_host_refuses_is_logged_and_the_park_still_finishes() {
         .count();
     assert_eq!(failed, 1, "the refused notice is an event");
 }
+
+#[test]
+fn park_leaves_the_console_running_and_its_pane_untouched() {
+    let mut w = world();
+    let pid = w.sleeper();
+    w.store
+        .record_session(
+            &headwork_store::NewSession {
+                id: "console-1".to_owned(),
+                task_id: None,
+                role: headwork_core::Role::Console,
+                rc_name: "console".to_owned(),
+                host: "wmux".to_owned(),
+                host_workspace: None,
+                host_surface: None,
+            },
+            Actor::User,
+        )
+        .unwrap();
+    w.store
+        .set_session_place(
+            "console-1",
+            &headwork_store::Place {
+                workspace: "ws-console",
+                surface: "surf-console",
+                pane: None,
+                kind: None,
+            },
+            Actor::User,
+        )
+        .unwrap();
+    w.store
+        .session_launched("console-1", pid, pid, "job")
+        .unwrap();
+    let env = env!(w);
+    let report = park(&mut w.store, &env, quick(400)).unwrap();
+    assert!(report.safe_to_restart, "{report:?}");
+    assert!(
+        w.host
+            .calls()
+            .iter()
+            .all(|call| !call.contains("surf-console") && !call.contains("ws-console")),
+        "{:?}",
+        w.host.calls()
+    );
+    assert!(is_alive(pid).unwrap(), "the console's launcher still runs");
+    let row = w.store.live_console_session().unwrap().unwrap();
+    assert_eq!(row.id, "console-1", "the row stays live");
+    assert!(report.sessions.is_empty(), "{report:?}");
+}

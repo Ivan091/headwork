@@ -418,9 +418,6 @@ pub const fn parity(path: WritePath) -> Parity {
             ItemVerb::Unblock => Parity::Tool("backlog_unblock"),
             ItemVerb::Reopen => Parity::Tool("backlog_reopen"),
             ItemVerb::Read | ItemVerb::Unread => Parity::Tool("backlog_read"),
-            ItemVerb::Groom => {
-                Parity::Excluded("marks an item for the board's To Do column: a dashboard view")
-            }
             ItemVerb::DropCancelledDeps => {
                 Parity::Excluded("a dashboard shortcut: `backlog_undepend` removes each one")
             }

@@ -94,7 +94,9 @@ pub fn console_dir(home: &Home) -> Result<PathBuf> {
 }
 
 /// The live console session: the newest console row not ended whose launcher still runs, or that has not recorded one
-/// yet. A row whose launcher is gone is marked ended, so a console closed with its pane never blocks the next.
+/// yet.
+///
+/// A row whose launcher is gone is marked ended, so a console closed with its pane never blocks the next.
 ///
 /// # Errors
 ///
@@ -185,7 +187,7 @@ fn focus(host: &dyn TerminalHost, row: &SessionRow) -> Result<ConsoleOpened> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ConsoleHere {
     /// A console runs already; this one did not start.
-    Running(SessionRow),
+    Running(Box<SessionRow>),
     /// The console ran here and `claude` exited with this code.
     Exited(Option<i32>),
 }
@@ -202,7 +204,7 @@ pub fn run_here(home: &Home, start: ConsoleStart, workspace: Option<&str>) -> Re
     let config = home.load_config()?;
     let mut store = home.open_store()?;
     if let Some(row) = live_console(&mut store)? {
-        return Ok(ConsoleHere::Running(row));
+        return Ok(ConsoleHere::Running(Box::new(row)));
     }
     let dir = console_dir(home)?;
     let id = if start.resume {

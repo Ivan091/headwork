@@ -19,6 +19,7 @@ use headwork::ops::clean::{CleanOptions, clean};
 use headwork::ops::close::{
     CloseReport, close, close_forced, close_own, finish_after, reap, self_exit_after,
 };
+use headwork::ops::console::{ConsoleHere, ConsoleOpened, ConsoleStart};
 use headwork::ops::doctor::{Doctor, SystemProbe, doctor};
 use headwork::ops::effort;
 use headwork::ops::graph::{GraphQuery, Which};
@@ -26,7 +27,6 @@ use headwork::ops::hook::{Git, HookEnv, HookEvent, parse_input, run_hook, scope_
 use headwork::ops::identity::Identity;
 use headwork::ops::import::{Sources, config_section, import, missing_projects};
 use headwork::ops::install::{Stamp, install};
-use headwork::ops::console::{ConsoleHere, ConsoleOpened, ConsoleStart};
 use headwork::ops::launch::{StartMode, exited};
 use headwork::ops::mcp::{Server, serve_lines};
 use headwork::ops::park::{ParkOptions, park};
@@ -1647,7 +1647,14 @@ fn run(cli: Cli, out: &mut impl Write) -> Result<ExitCode> {
                 effort,
                 resume,
             };
-            return console_command(&Home::at(home)?, start, here, json, workspace.as_deref(), out);
+            return console_command(
+                &Home::at(home)?,
+                start,
+                here,
+                json,
+                workspace.as_deref(),
+                out,
+            );
         }
         Command::Restore { copy, json } => return restore_command(copy, json, out),
         Command::Gate { action } => return gate_command(action, out),
@@ -4182,7 +4189,9 @@ fn console_command(
             "a console runs already (session {session}) in a terminal headwork cannot focus; switch to it there"
         ),
         ConsoleOpened::Opened { workspace, surface } => {
-            format!("opened the console in workspace `headwork console` ({workspace}, surface {surface})")
+            format!(
+                "opened the console in workspace `headwork console` ({workspace}, surface {surface})"
+            )
         }
     };
     writeln!(out, "{line}")?;

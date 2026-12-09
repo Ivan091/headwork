@@ -115,7 +115,10 @@ fn check_admin(command: &SimpleCommand) -> Option<Decision> {
     }
     Some(Decision::deny(
         RuleId::ConsoleAdmin,
-        format!("`headwork {sub}` changes headwork outside the console's tools: {}", admin_hint(sub)),
+        format!(
+            "`headwork {sub}` changes headwork outside the console's tools: {}",
+            admin_hint(sub)
+        ),
     ))
 }
 

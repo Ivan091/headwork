@@ -67,7 +67,11 @@ fn console() -> Scope {
         ],
         read_only: Vec::new(),
         extra_writable: Vec::new(),
-        scripts: vec!["scripts/ship.sh".to_owned(), "scripts/new-worktree.sh".to_owned()],
+        scripts: vec![
+            "scripts/ship.sh".to_owned(),
+            "scripts/new-worktree.sh".to_owned(),
+        ],
+        deliver_command: None,
         user_only: vec!["scripts/publish-now.sh".to_owned()],
         long_jobs: Vec::new(),
         own_delivery: false,
@@ -107,7 +111,10 @@ fn console_bash_table() {
         ("headwork backlog list", None),
         ("headwork backlog output list 90", None),
         ("headwork backlog refine", None),
-        ("headwork backlog refine --apply", Some(RuleId::ConsoleAdmin)),
+        (
+            "headwork backlog refine --apply",
+            Some(RuleId::ConsoleAdmin),
+        ),
         ("headwork status --all", None),
         ("headwork config check", None),
         ("headwork reap --dry-run", None),
@@ -115,7 +122,10 @@ fn console_bash_table() {
         ("headwork spawn --help", None),
         ("cat ~/.headwork/config.toml", None),
         ("git commit -m x", Some(RuleId::ConsoleGit)),
-        ("git -C S:/Code/me-sim/me-sim push", Some(RuleId::ConsoleGit)),
+        (
+            "git -C S:/Code/me-sim/me-sim push",
+            Some(RuleId::ConsoleGit),
+        ),
         ("git rebase master", Some(RuleId::ConsoleGit)),
         ("gh pr create --fill", Some(RuleId::ConsoleGit)),
         ("gh pr merge 12 --squash", Some(RuleId::ConsoleGit)),
@@ -132,10 +142,16 @@ fn console_bash_table() {
             "scripts/new-worktree.sh sand",
             Some(RuleId::ConsoleDelivery),
         ),
-        ("headwork spawn headwork x brief", Some(RuleId::ConsoleAdmin)),
+        (
+            "headwork spawn headwork x brief",
+            Some(RuleId::ConsoleAdmin),
+        ),
         ("headwork queue", Some(RuleId::ConsoleAdmin)),
         ("headwork drop headwork-x", Some(RuleId::ConsoleAdmin)),
-        ("headwork close headwork-x --force", Some(RuleId::ConsoleAdmin)),
+        (
+            "headwork close headwork-x --force",
+            Some(RuleId::ConsoleAdmin),
+        ),
         ("headwork park", Some(RuleId::ConsoleAdmin)),
         ("headwork update", Some(RuleId::ConsoleAdmin)),
         ("headwork tick --install", Some(RuleId::ConsoleAdmin)),
@@ -168,7 +184,9 @@ fn console_admin_refusals_name_the_tool() {
         let decision = check_tool(&scope, &bash(command));
         let reason = decision.verdict().map(|verdict| verdict.reason.clone());
         assert!(
-            reason.as_deref().is_some_and(|reason| reason.contains(hint)),
+            reason
+                .as_deref()
+                .is_some_and(|reason| reason.contains(hint)),
             "{command}: {reason:?}"
         );
     }
@@ -184,9 +202,18 @@ fn console_write_table() {
         ),
         (&config, None),
         ("../config.toml", None),
-        ("S:/Code/me-sim/me-sim/src/lib.rs", Some(RuleId::ConsoleEdit)),
-        ("C:/Users/User/.headwork/state.db", Some(RuleId::ConsoleEdit)),
-        ("C:/Users/User/.headwork/console/notes.md", Some(RuleId::ConsoleEdit)),
+        (
+            "S:/Code/me-sim/me-sim/src/lib.rs",
+            Some(RuleId::ConsoleEdit),
+        ),
+        (
+            "C:/Users/User/.headwork/state.db",
+            Some(RuleId::ConsoleEdit),
+        ),
+        (
+            "C:/Users/User/.headwork/console/notes.md",
+            Some(RuleId::ConsoleEdit),
+        ),
         ("C:/Users/User/.claude/CLAUDE.md", Some(RuleId::ConsoleEdit)),
     ];
     let scope = console();
@@ -2697,7 +2724,10 @@ fn a_worker_or_an_explorer_never_runs_a_hook_from_its_shell() {
         ("headwork backlog list", None),
         ("headwork backlog output list 90", None),
         ("headwork backlog refine", None),
-        ("headwork backlog refine --apply", Some(RuleId::ConsoleAdmin)),
+        (
+            "headwork backlog refine --apply",
+            Some(RuleId::ConsoleAdmin),
+        ),
         ("echo headwork hook post-tool-use", None),
         ("grep hook docs/backlog.md", None),
     ];

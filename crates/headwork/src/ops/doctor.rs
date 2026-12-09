@@ -360,12 +360,16 @@ fn console_check(store: &Store) -> Check {
             format!(
                 "a console runs (session {}{})",
                 row.id,
-                row.host_surface
-                    .as_deref()
-                    .map_or_else(|| ", in a terminal".to_owned(), |surface| format!(", surface {surface}"))
+                row.host_surface.as_deref().map_or_else(
+                    || ", in a terminal".to_owned(),
+                    |surface| format!(", surface {surface}")
+                )
             ),
         ),
-        Ok(_) => Check::ok("console", "no console runs; open one with `headwork console`"),
+        Ok(_) => Check::ok(
+            "console",
+            "no console runs; open one with `headwork console`",
+        ),
         Err(error) => Check::warn("console", format!("{error}"), "check the store"),
     }
 }
