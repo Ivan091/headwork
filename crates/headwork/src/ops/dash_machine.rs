@@ -1,8 +1,8 @@
 //! `GET /api/machine` (`docs/dashboard.md`, section 8c), read only.
 //!
 //! What the dashboard's Machine panel shows beside its task and machine actions: the machine mode, the
-//! newest park with the text of its resume summary, and the asks the tick raised that wait on the user, each with its
-//! options for the Answer buttons.
+//! newest park with the text of its resume summary, the asks the tick raised that wait on the user, each with its
+//! options for the Answer buttons, and the live console.
 
 use std::io::Read as _;
 use std::path::{Component, Path};
@@ -30,6 +30,17 @@ pub struct MachineView {
     pub park: Option<ParkView>,
     /// The asks the tick raised that wait on an answer, oldest first.
     pub asks: Vec<TickAsk>,
+    /// The console's session while one runs (`headwork console`); "Open console" focuses it instead of a second one.
+    pub console: Option<ConsoleView>,
+}
+
+/// The live console, as the Machine panel shows it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ConsoleView {
+    /// Its session id.
+    pub session: String,
+    /// The host surface it runs in; none for a console started with `--here` outside the host.
+    pub surface: Option<String>,
 }
 
 /// One park and what its resume left.
@@ -119,11 +130,19 @@ pub fn machine(db: &Path) -> Result<MachineView> {
             options: ask.options,
         });
     }
+    let console = store
+        .live_console_session()?
+        .filter(super::console::launcher_alive)
+        .map(|row| ConsoleView {
+            session: row.id,
+            surface: row.host_surface,
+        });
     Ok(MachineView {
         mode: mode.to_string(),
         park_running,
         park,
         asks,
+        console,
     })
 }
 

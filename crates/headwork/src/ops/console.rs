@@ -103,14 +103,18 @@ pub fn live_console(store: &mut Store) -> Result<Option<SessionRow>> {
     let Some(row) = store.live_console_session()? else {
         return Ok(None);
     };
-    let alive = row
-        .launcher()
-        .is_none_or(|launcher| proc::recorded_liveness(&launcher) == Liveness::Alive);
-    if alive {
+    if launcher_alive(&row) {
         return Ok(Some(row));
     }
     store.session_ended(&row.id, None)?;
     Ok(None)
+}
+
+/// Whether a console row's launcher still runs, or it has not recorded one yet (its pane just opened).
+#[must_use]
+pub fn launcher_alive(row: &SessionRow) -> bool {
+    row.launcher()
+        .is_none_or(|launcher| proc::recorded_liveness(&launcher) == Liveness::Alive)
 }
 
 /// Opens the console in the host, or brings the live one to the front.

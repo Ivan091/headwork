@@ -265,6 +265,8 @@ pub struct Board {
     pub other_asks: Vec<AskRow>,
     /// The tick findings that stand, oldest first.
     pub findings: Vec<crate::OpenFinding>,
+    /// The console's session while it has not ended: a session without a task (`headwork console`).
+    pub console: Option<SessionRow>,
 }
 
 /// An event from the log.
