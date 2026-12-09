@@ -6,7 +6,7 @@ Backlog #540, part 1: the store, the runners and the CLI. The dashboard UI is pa
   than its limit is flagged (`over`). Two limits gate the runners: `in_progress` (no new pull while the column holds at
   least its limit) and `needs_you` (no new pull while at least that many items wait on the user). The limits cover the whole
   board, not one project.
-- They live in SQLite (`column_limits`, migration 0055, seeded `in_progress` = 5), because `config.toml` is hand-written and
+- They live in SQLite (`column_limits`, migration 0056, seeded `in_progress` = 5), because `config.toml` is hand-written and
   headwork never writes it (`2026-12-07-retire-config-sync.md`). `headwork limit [show] [--json]`, `limit set <column> <n>`
   and `limit clear <column>` change them; each change logs `column-limit-set` or `column-limit-cleared`. The column key is
   `core::wip::ColumnKey`, so an unknown key cannot be set.
