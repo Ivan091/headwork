@@ -6,6 +6,10 @@
     reason = "tests fail loudly on an unexpected error"
 )]
 
+mod common;
+
+use common::git;
+use headwork_adapters::spawn::Logged;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -100,17 +104,6 @@ struct World {
     slots: FakeSlots,
 }
 
-fn git(dir: &Path, args: &[&str]) {
-    let status = Command::new("git")
-        .args(["-c", "user.name=t", "-c", "user.email=t@t"])
-        .args(args)
-        .current_dir(dir)
-        .output()
-        .unwrap()
-        .status;
-    assert!(status.success(), "git {args:?}");
-}
-
 fn world(hooks: &str, keep: bool) -> World {
     world_in(hooks, "", keep)
 }
@@ -141,7 +134,7 @@ fn world_flagged(
     close: CloseMode,
     review: Option<Level>,
 ) -> World {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = common::tempdir();
     let dir_text = dir.path().display().to_string().replace('\\', "/");
     let hooks = hooks.replace("@DIR@", &dir_text);
     let hooks = if hooks.contains("mcp_probe") {
@@ -151,9 +144,7 @@ fn world_flagged(
     };
     let project = project.replace("@DIR@", &dir_text);
     let main = dir.path().join("demo");
-    std::fs::create_dir(&main).unwrap();
-    git(&main, &["init", "-q", "-b", "master"]);
-    git(&main, &["commit", "-q", "--allow-empty", "-m", "init"]);
+    common::new_repo(&main);
     let main_text = main.display().to_string().replace('\\', "/");
     let text = format!(
         "[machine]\nhost = \"wmux\"\n\n[hooks]\nplugin_dir = \"S:/plugin\"\npush_settle_ms = 0\n{hooks}\n\n\
@@ -1613,7 +1604,7 @@ fn unknown_sessions_are_left_alone() {
 
 const SIZE_MARGIN_PERCENT: usize = 5;
 
-const EXPLORE_HOOKS: &str = "brief_writable = [\"C:/\", \"/\", \"\\\\\"]";
+const EXPLORE_HOOKS: &str = "brief_writable = [\"@DIR@\", \"C:/\", \"/\", \"\\\\\"]";
 
 #[test]
 fn every_role_text_stays_five_percent_under_the_hook_limit() {
@@ -4161,7 +4152,7 @@ stop_presence_secs = 0\n[leads]\nenabled = true\n\n[reviews]\nenabled = true\nle
         Command::new("git")
             .args(["rev-parse", "HEAD"])
             .current_dir(&tree)
-            .output()
+            .output_logged()
             .unwrap()
             .stdout,
     )
@@ -4179,7 +4170,7 @@ stop_presence_secs = 0\n[leads]\nenabled = true\n\n[reviews]\nenabled = true\nle
     let branch = Command::new("git")
         .args(["symbolic-ref", "-q", "HEAD"])
         .current_dir(&checkout)
-        .output()
+        .output_logged()
         .unwrap();
     assert!(!branch.status.success(), "the review worktree is detached");
     let brief = std::fs::read_to_string(w.home.brief_path(&part.name)).unwrap();
@@ -4811,7 +4802,7 @@ fn a_review_report_starts_a_planned_review_on_the_committed_head_even_with_a_dir
         Command::new("git")
             .args(["rev-parse", "HEAD"])
             .current_dir(&tree)
-            .output()
+            .output_logged()
             .unwrap()
             .stdout,
     )
@@ -7306,7 +7297,7 @@ enabled = true
             Command::new("git")
                 .args(["rev-parse", name])
                 .current_dir(dir)
-                .output()
+                .output_logged()
                 .unwrap()
                 .stdout,
         )

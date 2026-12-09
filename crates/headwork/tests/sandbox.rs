@@ -6,6 +6,9 @@
     reason = "tests fail loudly on an unexpected error"
 )]
 
+mod common;
+
+use headwork_adapters::spawn::Logged;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
@@ -18,11 +21,11 @@ struct Checkout {
 
 impl Checkout {
     fn new() -> Self {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = common::tempdir();
         let ran = Command::new("git")
             .args(["init", "-q"])
             .current_dir(dir.path())
-            .output()
+            .output_logged()
             .unwrap();
         assert!(ran.status.success(), "git init");
         Self { dir }
@@ -55,7 +58,7 @@ impl Checkout {
     }
 
     fn run(&self, home: Option<&Path>, args: &[&str]) -> Output {
-        self.command(home, args).output().unwrap()
+        self.command(home, args).output_logged().unwrap()
     }
 
     fn init(&self, args: &[&str]) -> PathBuf {
@@ -278,7 +281,7 @@ fn a_recorded_orchestrator_session_gives_no_rights_over_a_sandbox_home() {
         )
         .env(ENV_SESSION, "demo-orchestrator")
         .env(ENV_ROLE, "orchestrator")
-        .output()
+        .output_logged()
         .unwrap();
     assert!(!spawn.status.success(), "spawn stays refused");
     assert!(
@@ -292,7 +295,7 @@ fn a_recorded_orchestrator_session_gives_no_rights_over_a_sandbox_home() {
             &["backlog", "add", "demo-app", "Try a new idea"],
         )
         .env(ENV_SESSION, "no-such-session")
-        .output()
+        .output_logged()
         .unwrap();
     assert!(
         add.status.success(),
@@ -306,7 +309,7 @@ fn a_recorded_orchestrator_session_gives_no_rights_over_a_sandbox_home() {
 fn a_sandbox_path_that_links_to_another_home_is_refused() {
     let checkout = Checkout::new();
     checkout.init(&["demo"]);
-    let other = tempfile::tempdir().unwrap();
+    let other = common::tempdir();
     std::fs::write(other.path().join("config.toml"), "[machine]\n").unwrap();
     let link = checkout.root().join("target/headwork-dev/evil");
     std::os::unix::fs::symlink(other.path(), &link).unwrap();
@@ -333,7 +336,7 @@ fn a_sandbox_path_that_links_to_another_home_is_refused() {
 #[test]
 fn a_sandbox_home_with_a_linked_file_inside_is_refused() {
     let checkout = Checkout::new();
-    let other = tempfile::tempdir().unwrap();
+    let other = common::tempdir();
     let real = other.path().join("state.db");
     std::fs::write(&real, "the user's store").unwrap();
     let symlinked = checkout.init(&["symlinked", "--empty"]);
@@ -613,7 +616,7 @@ fn a_seeded_session_gives_its_role_to_mcp_serve_over_a_sandbox_home_only() {
             &["backlog", "add", "demo-app", "Through the CLI"],
         )
         .env(ENV_SESSION, "demo-login")
-        .output()
+        .output_logged()
         .unwrap();
     assert!(
         add.status.success(),

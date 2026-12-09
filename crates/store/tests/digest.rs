@@ -6,6 +6,8 @@
     reason = "tests fail loudly on an unexpected error"
 )]
 
+mod common;
+
 use std::path::Path;
 
 use headwork_core::lifecycle::SessionFacts;
@@ -296,7 +298,7 @@ fn merged_for_you_lists_the_merges_of_auto_tasks_only_grouped_in_event_order() {
 
 #[test]
 fn merged_for_you_reads_the_mode_stored_at_merge_time_and_leaves_out_a_day_old_merge() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = common::tempdir();
     let path = dir.path().join("state.db");
     let config = {
         let fixture =
@@ -364,7 +366,7 @@ fn merged_for_you_reads_the_mode_stored_at_merge_time_and_leaves_out_a_day_old_m
 
 #[test]
 fn closed_for_you_leaves_out_a_close_older_than_a_day_and_keeps_an_orphan_event_out() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = common::tempdir();
     let path = dir.path().join("state.db");
     let config = {
         let fixture =

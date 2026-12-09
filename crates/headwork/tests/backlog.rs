@@ -6,6 +6,9 @@
     reason = "tests fail loudly on an unexpected error"
 )]
 
+mod common;
+
+use headwork_adapters::spawn::Logged;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
@@ -38,7 +41,7 @@ struct Machine {
 
 impl Machine {
     fn new() -> Self {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = common::tempdir();
         let home = dir.path().join("home");
         std::fs::create_dir(&home).unwrap();
         std::fs::write(
@@ -96,7 +99,7 @@ host = \"wmux\"
         if let Some(role) = role {
             command.env("HEADWORK_ROLE", role);
         }
-        command.output().unwrap()
+        command.output_logged().unwrap()
     }
 
     fn run_as(&self, cwd: &Path, role: Option<&str>, args: &[&str]) -> Output {
@@ -121,7 +124,7 @@ host = \"wmux\"
             }
             command.env("HEADWORK_SESSION", id);
         }
-        command.output().unwrap()
+        command.output_logged().unwrap()
     }
 
     fn record_session(&self, id: &str, role: Role) {
@@ -462,30 +465,10 @@ struct World {
     brief: PathBuf,
 }
 
-fn git(dir: &Path, args: &[&str]) {
-    let status = Command::new("git")
-        .args([
-            "-c",
-            "user.name=t",
-            "-c",
-            "user.email=t@t",
-            "-c",
-            "commit.gpgsign=false",
-        ])
-        .args(args)
-        .current_dir(dir)
-        .output()
-        .unwrap()
-        .status;
-    assert!(status.success(), "git {args:?}");
-}
-
 fn world() -> World {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = common::tempdir();
     let main = dir.path().join("demo");
-    std::fs::create_dir(&main).unwrap();
-    git(&main, &["init", "-q", "-b", "master"]);
-    git(&main, &["commit", "-q", "--allow-empty", "-m", "init"]);
+    common::new_repo(&main);
     let text = format!(
         "[machine]\nhost = \"wmux\"\n\n[project.demo]\nmain = \"{}\"\n\
          worktree_new = \"builtin\"\nworktree_remove = \"builtin\"\nworktree_path = \"{{main}}-{{slug}}\"\n\
@@ -946,7 +929,7 @@ fn cli(w: &World, args: &[&str]) -> Output {
         .env("HEADWORK_CLAUDE_DIR", w.dir.path().join(".claude"))
         .env_remove("HEADWORK_ROLE")
         .env_remove("HEADWORK_SESSION")
-        .output()
+        .output_logged()
         .unwrap()
 }
 

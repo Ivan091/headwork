@@ -5,6 +5,8 @@
     reason = "tests fail loudly on an unexpected error"
 )]
 
+mod common;
+
 use std::path::Path;
 
 use headwork_core::review::{
@@ -852,7 +854,7 @@ fn a_changed_note_alone_is_an_event() {
 fn the_ask_header_column_exists_and_holds_the_header() {
     use headwork_core::AskKind;
     use headwork_store::NewAsk;
-    let dir = tempfile::tempdir().unwrap();
+    let dir = common::tempdir();
     let path = dir.path().join("state.db");
     let mut store = Store::open(&path).unwrap();
     let ask = store

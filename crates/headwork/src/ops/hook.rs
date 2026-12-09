@@ -5,6 +5,7 @@
 //! (`hooks.enforce = false`) the call still goes ahead; enforced, the hook exits 2 with the reason on stderr, the
 //! form that blocks in every permission mode.
 
+use headwork_adapters::spawn::Logged;
 use std::io::{Read as _, Seek as _, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -155,7 +156,7 @@ impl Git {
             .arg("-C")
             .arg(dir)
             .args(args)
-            .output()
+            .output_logged()
             .ok()?;
         output
             .status

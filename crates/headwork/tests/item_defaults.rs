@@ -7,6 +7,9 @@
     reason = "tests fail loudly on an unexpected error"
 )]
 
+mod common;
+
+use headwork_adapters::spawn::Logged;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -37,30 +40,10 @@ fn forward(path: &Path) -> String {
     path.display().to_string().replace('\\', "/")
 }
 
-fn git(dir: &Path, args: &[&str]) {
-    let status = Command::new("git")
-        .args([
-            "-c",
-            "user.name=t",
-            "-c",
-            "user.email=t@t",
-            "-c",
-            "commit.gpgsign=false",
-        ])
-        .args(args)
-        .current_dir(dir)
-        .output()
-        .unwrap()
-        .status;
-    assert!(status.success(), "git {args:?}");
-}
-
 fn world() -> World {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = common::tempdir();
     let main = dir.path().join("demo");
-    std::fs::create_dir(&main).unwrap();
-    git(&main, &["init", "-q", "-b", "master"]);
-    git(&main, &["commit", "-q", "--allow-empty", "-m", "init"]);
+    common::new_repo(&main);
     let text = format!(
         "[machine]\nhost = \"wmux\"\n\n[project.demo]\nmain = \"{}\"\nworktree_new = \"builtin\"\nworktree_remove = \"builtin\"\n\
          worktree_path = \"{{main}}-{{slug}}\"\ndeliver = \"pr\"\nmerge = \"deliver\"\nallowed_repos = [\"acme/demo\"]\n\
@@ -376,7 +359,7 @@ fn an_explicit_allow_ask_on_a_kind_that_is_not_main_only_is_still_refused() {
 
 #[test]
 fn the_cli_refuses_merge_auto_for_an_item_with_commands() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = common::tempdir();
     let root = dir.path().join("home");
     std::fs::create_dir(&root).unwrap();
     std::fs::create_dir(dir.path().join("demo")).unwrap();
@@ -397,7 +380,7 @@ fn the_cli_refuses_merge_auto_for_an_item_with_commands() {
             .env("HEADWORK_CLAUDE_DIR", dir.path().join(".claude"))
             .env_remove("HEADWORK_ROLE")
             .env_remove("HEADWORK_SESSION")
-            .output()
+            .output_logged()
             .unwrap()
     };
     assert!(

@@ -6,6 +6,8 @@
     reason = "tests fail loudly on an unexpected error"
 )]
 
+mod common;
+
 use std::path::Path;
 
 use headwork_core::backlog::{
@@ -363,7 +365,7 @@ fn foreign_key_violations(path: &Path) -> i64 {
 
 #[test]
 fn the_migration_keeps_rows_that_reference_items() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = common::tempdir();
     let path = dir.path().join("state.db");
     let conn = rusqlite::Connection::open(&path).unwrap();
     conn.pragma_update(None, "foreign_keys", true).unwrap();

@@ -6,6 +6,8 @@
     reason = "tests fail loudly on an unexpected error"
 )]
 
+mod common;
+
 use std::io::{BufRead, BufReader, Write};
 use std::path::Path;
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
@@ -140,7 +142,7 @@ fn text_of(reply: &Value) -> String {
 
 #[test]
 fn a_worker_session_claiming_the_orchestrator_role_gets_the_workers_tools_only() {
-    let root = tempfile::tempdir().unwrap();
+    let root = common::tempdir();
     let home = home_with_config(root.path());
     record_session(&home, WORKER_ID, Role::Worker);
     let mut server = Server::start(&home, WORKER_ID, "orchestrator");
@@ -168,7 +170,7 @@ fn a_worker_session_claiming_the_orchestrator_role_gets_the_workers_tools_only()
 
 #[test]
 fn an_unknown_session_claiming_the_orchestrator_role_sees_no_tools() {
-    let root = tempfile::tempdir().unwrap();
+    let root = common::tempdir();
     let home = home_with_config(root.path());
     let mut server = Server::start(&home, "no-such-session", "orchestrator");
     assert_eq!(server.tools(), Vec::<String>::new());
@@ -179,7 +181,7 @@ fn an_unknown_session_claiming_the_orchestrator_role_sees_no_tools() {
 
 #[test]
 fn the_backlog_cli_refuses_an_unknown_session_claiming_the_orchestrator_role() {
-    let root = tempfile::tempdir().unwrap();
+    let root = common::tempdir();
     let home = home_with_config(root.path());
     let output = headwork(&home)
         .args(["backlog", "add", "me-sim", "x"])
@@ -242,7 +244,7 @@ fn new_task(store: &mut Store, config: &headwork_core::Config, slug: &str) -> he
 
 #[test]
 fn a_real_worker_claiming_the_orchestrator_role_changes_nothing_of_another_task_or_the_backlog() {
-    let root = tempfile::tempdir().unwrap();
+    let root = common::tempdir();
     let home = home_with_config(root.path());
     let config = headwork_core::Config::parse_tuned(
         &std::fs::read_to_string(home.join("config.toml")).unwrap(),
@@ -330,7 +332,7 @@ fn record_worker_s_mine(home: &Path) {
 
 #[test]
 fn a_real_worker_claiming_the_orchestrator_role_cannot_answer_an_ask() {
-    let root = tempfile::tempdir().unwrap();
+    let root = common::tempdir();
     let home = home_with_config(root.path());
     record_worker_s_mine(&home);
     let ask = {

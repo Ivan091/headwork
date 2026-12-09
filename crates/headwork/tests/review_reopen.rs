@@ -7,6 +7,8 @@
     reason = "tests fail loudly on an unexpected error"
 )]
 
+mod common;
+
 use std::path::Path;
 use std::process::{Command, Output};
 
@@ -191,7 +193,7 @@ fn add_review(
 }
 
 fn world(merge: MergeMode, resolutions: &[Resolution], end: ReviewTrigger) -> World {
-    let home = tempfile::tempdir().unwrap();
+    let home = common::tempdir();
     std::fs::write(home.path().join("config.toml"), fixture("config.toml")).unwrap();
     assert!(
         headwork(home.path(), &["board"]).status.success(),

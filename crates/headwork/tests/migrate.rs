@@ -5,6 +5,10 @@
     reason = "tests fail loudly on an unexpected error"
 )]
 
+mod common;
+
+use common::git;
+use headwork_adapters::spawn::Logged;
 use std::path::Path;
 
 use headwork_core::migrate::MACHINE_PLACEHOLDER as PLACEHOLDER;
@@ -20,22 +24,6 @@ const STEPS: &str = "id = \"steps\"\ntitle = \"Three kinds\"\ncheck = \"false\"\
 const BROKEN: &str =
     "id = \"broken\"\ntitle = \"Bad\"\n\n[[step]]\nkind = \"agent\"\nrun = \"sudo ls\"\n";
 
-fn git(dir: &Path, args: &[&str]) {
-    let done = Command::new("git")
-        .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
-        .args([
-            "-c",
-            "commit.gpgsign=false",
-            "-c",
-            "core.hooksPath=/dev/null",
-        ])
-        .args(args)
-        .current_dir(dir)
-        .output()
-        .unwrap();
-    assert!(done.status.success(), "git {args:?}: {done:?}");
-}
-
 fn forward(path: &Path) -> String {
     path.display().to_string().replace('\\', "/")
 }
@@ -49,7 +37,7 @@ struct Machine {
 
 impl Machine {
     fn new() -> Self {
-        let root = tempfile::tempdir().unwrap();
+        let root = common::tempdir();
         let origin = root.path().join("origin");
         std::fs::create_dir_all(origin.join("migrations")).unwrap();
         git(&origin, &["init", "-q", "-b", "main"]);
@@ -79,7 +67,7 @@ impl Machine {
             .unwrap()
             .replace("host = \"wmux\"", &format!("host = \"{host}\""))
             .replace("S:/Code/me-sim/me-sim", &forward(&clone));
-        let home = tempfile::tempdir().unwrap();
+        let home = common::tempdir();
         std::fs::write(home.path().join("config.toml"), config).unwrap();
         Self {
             home,
@@ -98,7 +86,7 @@ impl Machine {
                 self.home.path().join(".claude.json"),
             )
             .env("HEADWORK_CLAUDE_DIR", self.home.path().join(".claude"))
-            .output()
+            .output_logged()
             .unwrap()
     }
 
@@ -258,7 +246,7 @@ fn head(machine: &Machine) -> String {
     let output = Command::new("git")
         .args(["rev-parse", "HEAD"])
         .current_dir(&machine.clone)
-        .output()
+        .output_logged()
         .unwrap();
     String::from_utf8(output.stdout).unwrap()
 }
@@ -439,7 +427,7 @@ fn show_tells_how_a_settled_note_was_settled() {
 fn two_projects_on_one_checkout_are_one_source() {
     use headwork::home::Home;
     use headwork::ops::migrate::sources;
-    let dir = tempfile::tempdir().unwrap();
+    let dir = common::tempdir();
     let home = Home::at(Some(dir.path().join("home"))).unwrap();
     let main = format!("{}/p/notes", forward(dir.path()));
     let project = |name: &str| {

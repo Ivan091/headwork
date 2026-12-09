@@ -9,6 +9,8 @@
     reason = "tests fail loudly when a process does not start"
 )]
 
+mod common;
+
 use std::path::PathBuf;
 use std::process::Command;
 use std::time::{Duration, Instant};
@@ -70,7 +72,7 @@ fn helper_parent() {
 
 #[test]
 fn tree_ends_with_its_parent() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = common::tempdir();
     let pid_file = dir.path().join("sleeper.pid");
     let mut command = helper("helper_parent");
     command.env(ROLE, "parent").env(PID_FILE, &pid_file);

@@ -5,6 +5,8 @@
     reason = "tests fail loudly on an unexpected error"
 )]
 
+mod common;
+
 use headwork::home::Home;
 use headwork::ops::rules::RuleFiles;
 use headwork_core::Config;
@@ -14,7 +16,7 @@ fn config() -> Config {
 }
 
 fn setup() -> (tempfile::TempDir, Home, Config) {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = common::tempdir();
     let home = Home::at(Some(dir.path().join("home"))).unwrap();
     (dir, home, config())
 }

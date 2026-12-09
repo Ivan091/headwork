@@ -1,9 +1,10 @@
 //! Task worktrees, made and removed by the project's configured command or by git itself (`builtin`).
 
+use crate::spawn::Logged;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::mpsc;
+use std::sync::{OnceLock, mpsc};
 use std::time::{Duration, Instant};
 
 use headwork_core::config::{TaskVars, TemplateProblem, WorktreeCommand};
@@ -65,6 +66,7 @@ pub struct Worktrees {
     shell: PathBuf,
     main: PathBuf,
     timeout: Duration,
+    ssh: OnceLock<String>,
 }
 
 impl Worktrees {
@@ -75,6 +77,7 @@ impl Worktrees {
             shell: shell.into(),
             main: main.into(),
             timeout: COMMAND_TIMEOUT,
+            ssh: OnceLock::new(),
         }
     }
 
@@ -88,9 +91,9 @@ impl Worktrees {
     /// Makes the task's worktree: `git worktree add -b <branch> <worktree>` for `builtin`, else the template. A task with
     /// a base ([`TaskVars::base`]) fetches `origin` first and starts its branch from that ref.
     ///
-    /// A `builtin` worktree reuses a branch of that name left by an earlier task when it is empty (no commits beyond
-    /// the main checkout's `HEAD` or its upstream): it is reset to `HEAD` with `-B`. A branch with commits of its own is never reset;
-    /// git refuses to make the worktree then.
+    /// A `builtin` worktree tries a new branch first. When git refuses because the branch exists, the worktree reuses a branch
+    /// an earlier task left when it is empty (no commits beyond the main checkout's `HEAD` or its upstream): it is reset to
+    /// `HEAD` with `-B`. A branch with commits of its own is never reset; git refuses to make the worktree then.
     ///
     /// # Errors
     ///
@@ -102,19 +105,25 @@ impl Worktrees {
     ) -> Result<(), WorktreeError> {
         match command {
             WorktreeCommand::Builtin => {
-                let flag =
-                    if self.branch_exists(vars.branch)? && self.branch_is_empty(vars.branch)? {
-                        self.git(&["worktree", "prune"])?;
-                        "-B"
-                    } else {
-                        "-b"
-                    };
-                let mut args = vec!["worktree", "add", flag, vars.branch, vars.worktree];
-                if let Some(base) = vars.base {
+                if vars.base.is_some() {
                     self.fetch_origin()?;
-                    args.push(base);
                 }
-                self.git(&args)
+                let add = |flag| {
+                    let mut args = vec!["worktree", "add", flag, vars.branch, vars.worktree];
+                    args.extend(vars.base);
+                    args
+                };
+                match self.git(&add("-b")) {
+                    Err(refused @ WorktreeError::Failed { .. }) => {
+                        if self.branch_exists(vars.branch)? && self.branch_is_empty(vars.branch)? {
+                            self.git(&["worktree", "prune"])?;
+                            self.git(&add("-B"))
+                        } else {
+                            Err(refused)
+                        }
+                    }
+                    other => other,
+                }
             }
             WorktreeCommand::Command(template) => {
                 if vars.base.is_some() {
@@ -145,8 +154,10 @@ impl Worktrees {
         if !self.branch_is_empty(branch)? {
             return Ok(BranchEnd::Kept);
         }
-        self.git(&["worktree", "prune"])?;
-        self.git(&["branch", "-D", branch])?;
+        if self.git(&["branch", "-D", branch]).is_err() {
+            self.git(&["worktree", "prune"])?;
+            self.git(&["branch", "-D", branch])?;
+        }
         Ok(BranchEnd::Deleted)
     }
 
@@ -274,10 +285,16 @@ impl Worktrees {
             Command::new("git")
                 .args(["fetch", "--quiet", remote])
                 .env("GIT_TERMINAL_PROMPT", "0")
-                .env("GIT_SSH_COMMAND", crate::ssh::batch_command_in(&self.main)),
+                .env("GIT_SSH_COMMAND", self.ssh_command()),
             &shown,
         )?;
         Ok(true)
+    }
+
+    pub(crate) fn ssh_command(&self) -> String {
+        self.ssh
+            .get_or_init(|| crate::ssh::batch_command_in(&self.main))
+            .clone()
     }
 
     pub(crate) fn succeeds(&self, args: &[&str]) -> Result<bool, WorktreeError> {
@@ -572,7 +589,7 @@ impl Worktrees {
             .args(["gc", "--quiet"])
             .current_dir(&self.main)
             .stdin(Stdio::null())
-            .output()
+            .output_logged()
             .map_err(|source| WorktreeError::Run {
                 program: "git".to_owned(),
                 source,
@@ -629,7 +646,7 @@ impl Worktrees {
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
-            .spawn()
+            .spawn_logged()
             .map_err(run_error)?;
         let stdout = drain(child.stdout.take());
         let stderr = drain(child.stderr.take());

@@ -6,6 +6,8 @@
     reason = "tests fail loudly on an unexpected error"
 )]
 
+mod common;
+
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
@@ -143,7 +145,7 @@ fn tool_names(reply: &Value) -> Vec<String> {
 
 #[test]
 fn the_relay_switches_to_a_new_build_between_calls() {
-    let root = tempfile::tempdir().unwrap();
+    let root = common::tempdir();
     let home = root.path().join("home");
     std::fs::create_dir(&home).unwrap();
     std::fs::write(home.join("config.toml"), fixture("config.toml")).unwrap();
@@ -238,7 +240,7 @@ fn board_projects(session: &mut Session, id: u64) -> Vec<String> {
 
 #[test]
 fn the_server_reads_the_config_again_before_each_call() {
-    let root = tempfile::tempdir().unwrap();
+    let root = common::tempdir();
     let home = root.path().join("home");
     std::fs::create_dir(&home).unwrap();
     let config = fixture("config.toml");

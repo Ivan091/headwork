@@ -14,6 +14,7 @@
 //!
 //! Every later build must keep accepting `mcp --serve`, since relays of older builds start it.
 
+use headwork_adapters::spawn::Logged;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
@@ -172,7 +173,7 @@ impl Inner {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit())
-            .spawn()
+            .spawn_logged()
             .with_context(|| format!("starting {} mcp {SERVE_FLAG}", exe.display()))?;
         let input = child.stdin.take().context("the server's stdin")?;
         let output = BufReader::new(child.stdout.take().context("the server's stdout")?);

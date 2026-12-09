@@ -98,6 +98,12 @@ cargo run -p headwork -- usage [--by task|model|role|agent|day|delegation|...] [
 On macOS the terminal host is cmux: `[machine] host = "cmux"`; `docs/cmux.md` maps every host operation to its cmux call.
 On either OS `[machine] host = "zellij"` selects Zellij; `docs/zellij.md` maps every host operation to its Zellij call.
 
+`HEADWORK_SPAWN_LOG=<file>` makes every external command the crates start append one line to that file, program and first argument
+(`headwork_adapters::spawn`); count with `sort <file> | uniq -c | sort -rn`. Tests keep their temporary folders in
+`target/tmp` (`TMP`, `TEMP` and `TMPDIR` point there under `scripts/check.sh` and nextest) and take git repositories from
+`crates/headwork/tests/common` (`common::tempdir`, `common::git`, `common::new_repo`), which copy a template built once.
+The counts per test binary are in `docs/decisions/2026-12-09-spawn-budget.md`.
+
 The binary reads `$HEADWORK_HOME` (default `~/.headwork`): `config.toml` and `state.db`. Build output stays in the
 repository's own `target/` on S:; C: has little free space.
 

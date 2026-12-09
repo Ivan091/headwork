@@ -1,5 +1,6 @@
 //! The files a branch adds against its base, for the tick's one-store-migration-per-epic check.
 
+use crate::spawn::Logged;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -52,7 +53,7 @@ fn git(worktree: &Path, args: &[&str]) -> io::Result<String> {
         .arg(worktree)
         .args(args)
         .stdin(Stdio::null())
-        .output()?;
+        .output_logged()?;
     if !output.status.success() {
         return Err(io::Error::other(format!(
             "git {} failed: {}",

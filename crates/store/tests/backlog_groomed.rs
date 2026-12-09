@@ -5,6 +5,8 @@
     reason = "tests fail loudly on an unexpected error"
 )]
 
+mod common;
+
 use std::path::Path;
 
 use headwork_core::backlog::{
@@ -127,7 +129,7 @@ fn block(store: &mut Store, id: i64, reason: BlockReason) {
 
 #[test]
 fn the_migration_adds_the_column_with_default_off() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = common::tempdir();
     let path = dir.path().join("state.db");
     let conn = rusqlite::Connection::open(&path).unwrap();
     conn.pragma_update(None, "foreign_keys", true).unwrap();

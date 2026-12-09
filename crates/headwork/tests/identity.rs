@@ -5,6 +5,8 @@
     reason = "tests fail loudly on an unexpected error"
 )]
 
+mod common;
+
 use std::path::Path;
 
 use headwork::home::Home;
@@ -40,14 +42,14 @@ fn actor(root: &Path, session: Option<&str>) -> Actor {
 
 #[test]
 fn a_named_session_without_a_store_acts_as_a_worker() {
-    let root = tempfile::tempdir().unwrap();
+    let root = common::tempdir();
     assert_eq!(actor(root.path(), Some("s-1")), Actor::Worker);
     assert!(!root.path().join("state.db").exists());
 }
 
 #[test]
 fn no_session_acts_as_the_user_and_creates_no_store() {
-    let root = tempfile::tempdir().unwrap();
+    let root = common::tempdir();
     assert_eq!(actor(root.path(), None), Actor::User);
     assert!(
         !root.path().join("state.db").exists(),
@@ -57,7 +59,7 @@ fn no_session_acts_as_the_user_and_creates_no_store() {
 
 #[test]
 fn an_empty_session_acts_as_the_user() {
-    let root = tempfile::tempdir().unwrap();
+    let root = common::tempdir();
     assert_eq!(actor(root.path(), Some("")), Actor::User);
     record(root.path(), "s-1", Role::Worker);
     assert_eq!(actor(root.path(), Some("")), Actor::User);
@@ -65,14 +67,14 @@ fn an_empty_session_acts_as_the_user() {
 
 #[test]
 fn a_recorded_worker_acts_as_a_worker() {
-    let root = tempfile::tempdir().unwrap();
+    let root = common::tempdir();
     record(root.path(), "s-1", Role::Worker);
     assert_eq!(actor(root.path(), Some("s-1")), Actor::Worker);
 }
 
 #[test]
 fn an_unknown_session_acts_as_a_worker_with_no_role() {
-    let root = tempfile::tempdir().unwrap();
+    let root = common::tempdir();
     record(root.path(), "s-1", Role::Worker);
     let identity = Identity::at_session(&home(root.path()), Some("nobody".to_owned()));
     assert_eq!(identity.actor(), Actor::Worker);
@@ -84,7 +86,7 @@ fn an_unknown_session_acts_as_a_worker_with_no_role() {
 
 #[test]
 fn an_unreadable_store_is_told_apart_from_an_unknown_session() {
-    let garbage = tempfile::tempdir().unwrap();
+    let garbage = common::tempdir();
     std::fs::write(
         garbage.path().join("state.db"),
         b"not a database at all, just bytes",
@@ -99,11 +101,11 @@ fn an_unreadable_store_is_told_apart_from_an_unknown_session() {
 
 #[test]
 fn an_unreadable_store_makes_a_named_session_a_worker() {
-    let directory = tempfile::tempdir().unwrap();
+    let directory = common::tempdir();
     std::fs::create_dir(directory.path().join("state.db")).unwrap();
     assert_eq!(actor(directory.path(), Some("s-1")), Actor::Worker);
 
-    let garbage = tempfile::tempdir().unwrap();
+    let garbage = common::tempdir();
     std::fs::write(
         garbage.path().join("state.db"),
         b"not a database at all, just bytes",
@@ -114,7 +116,7 @@ fn an_unreadable_store_makes_a_named_session_a_worker() {
 
 #[test]
 fn of_session_reads_an_ended_sessions_role_and_treats_empty_as_no_session() {
-    let root = tempfile::tempdir().unwrap();
+    let root = common::tempdir();
     record(root.path(), "s-1", Role::Worker);
     let mut store = Store::open(&root.path().join("state.db")).unwrap();
     store.session_ended("s-1", Some(0)).unwrap();

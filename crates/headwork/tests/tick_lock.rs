@@ -6,11 +6,13 @@
     reason = "tests fail loudly on an unexpected error"
 )]
 
+mod common;
+
 use headwork::ops::tick_lock::{Acquired, acquire, hung};
 
 #[test]
 fn a_second_run_sees_the_first_holder_and_the_lock_frees_on_drop() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = common::tempdir();
     let Acquired::Held(lock) = acquire(dir.path(), 1000).unwrap() else {
         panic!("the lock was free");
     };
@@ -28,7 +30,7 @@ fn a_second_run_sees_the_first_holder_and_the_lock_frees_on_drop() {
 
 #[test]
 fn only_a_lock_held_past_the_threshold_is_hung_and_it_stays_held() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = common::tempdir();
     assert_eq!(hung(dir.path(), 10_000).unwrap(), None, "nobody holds it");
     let Acquired::Held(_lock) = acquire(dir.path(), 1000).unwrap() else {
         panic!("the lock was free");

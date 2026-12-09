@@ -9,6 +9,9 @@
     reason = "tests fail loudly on an unexpected error"
 )]
 
+mod common;
+
+use common::git;
 use std::path::Path;
 
 use headwork::home::Home;
@@ -35,7 +38,7 @@ const GIB: u64 = 1024 * 1024 * 1024;
 fn the_tick_sees_a_pane_no_task_owns_in_the_real_host() {
     let host = Wmux::new(Cli::locate(None));
     host.ping().unwrap();
-    let dir = tempfile::tempdir().unwrap();
+    let dir = common::tempdir();
     let main = dir.path().join("demo");
     std::fs::create_dir(&main).unwrap();
     let text = format!(
@@ -104,24 +107,6 @@ fn the_tick_sees_a_pane_no_task_owns_in_the_real_host() {
     );
 }
 
-fn git(dir: &Path, args: &[&str]) {
-    let status = std::process::Command::new("git")
-        .args([
-            "-c",
-            "user.name=t",
-            "-c",
-            "user.email=t@t",
-            "-c",
-            "commit.gpgsign=false",
-        ])
-        .args(args)
-        .current_dir(dir)
-        .output()
-        .unwrap()
-        .status;
-    assert!(status.success(), "git {args:?}");
-}
-
 /// Spawns six tasks into a workspace named `headwork-test` with bash as the launcher: each pane runs bash on the
 /// `launch` script the repository holds, which sleeps. Four fill the workspace as a grid of four equal quarters, the
 /// fifth stacks as a tab, a closing worker's pane goes, and the sixth splits the half its neighbour grew into back into
@@ -142,7 +127,7 @@ fn workers_split_panes_and_take_them_away_in_the_real_host() {
             .all(|w| w.title != "headwork-test"),
         "a workspace named headwork-test is already open"
     );
-    let dir = tempfile::tempdir().unwrap();
+    let dir = common::tempdir();
     let main = dir.path().join("demo");
     std::fs::create_dir(&main).unwrap();
     git(&main, &["init", "-q", "-b", "master"]);
@@ -295,7 +280,7 @@ fn open_two(layout: &str) -> Vec<(String, Shape)> {
             .all(|w| w.title != "headwork-test"),
         "a workspace named headwork-test is already open"
     );
-    let dir = tempfile::tempdir().unwrap();
+    let dir = common::tempdir();
     let main = dir.path().join("demo");
     std::fs::create_dir(&main).unwrap();
     git(&main, &["init", "-q", "-b", "master"]);
@@ -452,7 +437,7 @@ fn a_lead_gets_a_workspace_and_its_part_a_tab_in_the_real_cmux() {
             .all(|w| w.title != "headwork-test-lead"),
         "a workspace named headwork-test-lead is already open"
     );
-    let dir = tempfile::tempdir().unwrap();
+    let dir = common::tempdir();
     let main = dir.path().join("demo");
     std::fs::create_dir(&main).unwrap();
     git(&main, &["init", "-q", "-b", "master"]);

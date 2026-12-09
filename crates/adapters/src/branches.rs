@@ -119,7 +119,7 @@ impl Worktrees {
             Command::new("git")
                 .args(args)
                 .env("GIT_TERMINAL_PROMPT", "0")
-                .env("GIT_SSH_COMMAND", crate::ssh::batch_command_in(self.main())),
+                .env("GIT_SSH_COMMAND", self.ssh_command()),
             &shown,
         )
         .map(drop)
@@ -222,7 +222,7 @@ impl Worktrees {
                 .arg(path)
                 .args(["push", "--quiet", "origin", &refspec])
                 .env("GIT_TERMINAL_PROMPT", "0")
-                .env("GIT_SSH_COMMAND", crate::ssh::batch_command_in(self.main())),
+                .env("GIT_SSH_COMMAND", self.ssh_command()),
             &format!("git push origin {refspec}"),
         )?;
         let head = self.resolve(path, "HEAD")?;

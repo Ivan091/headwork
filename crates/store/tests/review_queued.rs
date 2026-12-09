@@ -5,6 +5,8 @@
     reason = "tests fail loudly on an unexpected error"
 )]
 
+mod common;
+
 use std::path::Path;
 
 use headwork_core::lifecycle::SessionFacts;
@@ -59,7 +61,7 @@ fn create(
 
 fn fixture() -> Fixture {
     let config = config();
-    let dir = tempfile::tempdir().unwrap();
+    let dir = common::tempdir();
     let path = dir.path().join("state.db");
     let mut store = Store::open(&path).unwrap();
     store.sync_projects(&config).unwrap();

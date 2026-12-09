@@ -5,6 +5,8 @@
     reason = "tests fail loudly on an unexpected error"
 )]
 
+mod common;
+
 use std::path::Path;
 
 use headwork_core::config::ParkPolicy;
@@ -81,7 +83,7 @@ fn migrations_bring_a_new_database_to_the_latest_version() {
 
 #[test]
 fn reopening_keeps_data_and_newer_schemas_are_refused() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = common::tempdir();
     let path = dir.path().join("state.db");
     let config = config();
     {
@@ -121,7 +123,7 @@ fn old_store(path: &Path, version: usize) {
 
 #[test]
 fn opening_an_older_store_copies_it_before_migrating() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = common::tempdir();
     let path = dir.path().join("state.db");
     let from = MIGRATIONS.len() - 1;
     old_store(&path, from);
@@ -173,7 +175,7 @@ fn opening_an_older_store_copies_it_before_migrating() {
 
 #[test]
 fn a_new_store_is_not_copied() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = common::tempdir();
     let store = Store::open(&dir.path().join("state.db")).unwrap();
     assert_eq!(store.backup(), None, "nothing to copy");
     assert!(!dir.path().join(BACKUP_DIR).exists(), "no backup folder");
@@ -181,7 +183,7 @@ fn a_new_store_is_not_copied() {
 
 #[test]
 fn a_failed_copy_does_not_stop_the_migration() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = common::tempdir();
     let path = dir.path().join("state.db");
     old_store(&path, MIGRATIONS.len() - 1);
     std::fs::write(dir.path().join(BACKUP_DIR), "a file where the folder goes").unwrap();
@@ -200,7 +202,7 @@ fn a_failed_copy_does_not_stop_the_migration() {
 
 #[test]
 fn migration_9_renames_root_and_child_in_a_store_that_holds_them() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = common::tempdir();
     let path = dir.path().join("state.db");
     {
         let conn = rusqlite::Connection::open(&path).unwrap();
@@ -272,7 +274,7 @@ fn migration_9_renames_root_and_child_in_a_store_that_holds_them() {
 
 #[test]
 fn migration_10_ends_the_sessions_and_jobs_of_closed_tasks() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = common::tempdir();
     let path = dir.path().join("state.db");
     {
         let conn = rusqlite::Connection::open(&path).unwrap();
@@ -1355,7 +1357,7 @@ fn a_placed_session_records_its_pane_and_holds_its_surface_while_live() {
 fn concurrent_writers_wait_for_each_other_instead_of_failing() {
     const WRITERS: usize = 8;
     const ROUNDS: usize = 40;
-    let dir = tempfile::tempdir().unwrap();
+    let dir = common::tempdir();
     let path = dir.path().join("state.db");
     let start = std::sync::Arc::new(std::sync::Barrier::new(WRITERS));
     let writers: Vec<_> = (0..WRITERS)
@@ -1439,7 +1441,7 @@ fn lead_with_parts(store: &mut Store, config: &Config, parts: &[&str]) -> (Task,
 
 #[test]
 fn migration_13_leaves_every_existing_task_plain() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = common::tempdir();
     let path = dir.path().join("state.db");
     {
         let conn = rusqlite::Connection::open(&path).unwrap();
@@ -1479,7 +1481,7 @@ fn on_disk(dir: &tempfile::TempDir) -> (Store, Config, rusqlite::Connection) {
 
 #[test]
 fn a_part_that_is_also_a_lead_cannot_be_read() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = common::tempdir();
     let (mut store, config, raw) = on_disk(&dir);
     let (_, parts) = lead_with_parts(&mut store, &config, &["review"]);
     raw.execute_batch("UPDATE tasks SET lead = 1 WHERE slug = 'big-review'")
@@ -1553,7 +1555,7 @@ fn a_part_goes_only_under_a_live_lead_of_its_own_project() {
 
 #[test]
 fn a_waiting_part_queues_right_behind_its_lead() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = common::tempdir();
     let (mut store, config, raw) = on_disk(&dir);
     let early = create(&mut store, &config, "me-sim", "early");
     let (lead, parts) = lead_with_parts(&mut store, &config, &["a"]);
@@ -1740,7 +1742,7 @@ fn a_session_found_gone_or_ended_records_its_end_once() {
 
 #[test]
 fn migration_15_dates_recorded_pids_and_backfills_the_end_of_ended_sessions() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = common::tempdir();
     let path = dir.path().join("state.db");
     old_store(&path, 14);
     let conn = rusqlite::Connection::open(&path).unwrap();
@@ -1894,7 +1896,7 @@ fn the_pr_rows_migration_moves_rows_named_before_the_re_creation_to_the_archive(
         .iter()
         .position(|sql| *sql == PR_ROWS_BY_TASK)
         .unwrap();
-    let dir = tempfile::tempdir().unwrap();
+    let dir = common::tempdir();
     let path = dir.path().join("state.db");
     {
         let conn = rusqlite::Connection::open(&path).unwrap();
@@ -2004,7 +2006,7 @@ fn task_flags_default_set_and_log() {
 #[test]
 fn migration_22_makes_kind_silent_tasks_silent() {
     use headwork_core::CloseMode;
-    let dir = tempfile::tempdir().unwrap();
+    let dir = common::tempdir();
     let path = dir.path().join("state.db");
     old_store(&path, 21);
     rusqlite::Connection::open(&path)
@@ -2274,7 +2276,7 @@ fn an_idle_mark_on_a_working_task_frees_its_slot() {
 
 #[test]
 fn the_backlog_migration_renames_the_tables_and_the_event_types_and_keeps_the_rows() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = common::tempdir();
     let path = dir.path().join("state.db");
     old_store(&path, 26);
     let conn = rusqlite::Connection::open(&path).unwrap();
@@ -2366,7 +2368,7 @@ fn the_backlog_migration_renames_the_tables_and_the_event_types_and_keeps_the_ro
 
 #[test]
 fn the_status_migration_maps_each_old_state_and_keeps_ids_and_links() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = common::tempdir();
     let path = dir.path().join("state.db");
     old_store(&path, 30);
     let conn = rusqlite::Connection::open(&path).unwrap();
@@ -2468,7 +2470,7 @@ fn the_status_migration_maps_each_old_state_and_keeps_ids_and_links() {
 
 #[test]
 fn a_backlog_block_is_all_or_nothing_and_a_bad_row_names_its_item() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = common::tempdir();
     let path = dir.path().join("state.db");
     old_store(&path, 30);
     let conn = rusqlite::Connection::open(&path).unwrap();
@@ -2509,7 +2511,7 @@ fn a_backlog_block_is_all_or_nothing_and_a_bad_row_names_its_item() {
 
 #[test]
 fn migration_32_reads_existing_items_as_plain_items_with_no_dependencies() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = common::tempdir();
     let path = dir.path().join("state.db");
     old_store(&path, 31);
     rusqlite::Connection::open(&path)
@@ -2534,7 +2536,7 @@ fn migration_32_reads_existing_items_as_plain_items_with_no_dependencies() {
 
 #[test]
 fn migration_38_lets_findings_be_reviewer_kept_and_cited_accepted_and_keeps_old_rows() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = common::tempdir();
     let path = dir.path().join("state.db");
     let before = MIGRATIONS.len() - 1;
     old_store(&path, before);
