@@ -1,5 +1,6 @@
 //! Task worktrees, made and removed by the project's configured command or by git itself (`builtin`).
 
+use crate::spawn::Logged;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -572,7 +573,7 @@ impl Worktrees {
             .args(["gc", "--quiet"])
             .current_dir(&self.main)
             .stdin(Stdio::null())
-            .output()
+            .output_logged()
             .map_err(|source| WorktreeError::Run {
                 program: "git".to_owned(),
                 source,
@@ -629,7 +630,7 @@ impl Worktrees {
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
-            .spawn()
+            .spawn_logged()
             .map_err(run_error)?;
         let stdout = drain(child.stdout.take());
         let stderr = drain(child.stderr.take());

@@ -220,13 +220,14 @@ impl NoteRepo {
 #[expect(clippy::unwrap_used, reason = "tests fail loudly on a bad fixture")]
 mod tests {
     use super::*;
+    use crate::spawn::Logged;
 
     fn git(dir: &Path, args: &[&str]) {
         let done = Command::new("git")
             .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
             .args(args)
             .current_dir(dir)
-            .output()
+            .output_logged()
             .unwrap();
         assert!(done.status.success(), "git {args:?}: {done:?}");
     }

@@ -6,6 +6,7 @@
     reason = "tests fail loudly on an unexpected error"
 )]
 
+use headwork_adapters::spawn::Logged;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
@@ -96,7 +97,7 @@ host = \"wmux\"
         if let Some(role) = role {
             command.env("HEADWORK_ROLE", role);
         }
-        command.output().unwrap()
+        command.output_logged().unwrap()
     }
 
     fn run_as(&self, cwd: &Path, role: Option<&str>, args: &[&str]) -> Output {
@@ -121,7 +122,7 @@ host = \"wmux\"
             }
             command.env("HEADWORK_SESSION", id);
         }
-        command.output().unwrap()
+        command.output_logged().unwrap()
     }
 
     fn record_session(&self, id: &str, role: Role) {
@@ -474,7 +475,7 @@ fn git(dir: &Path, args: &[&str]) {
         ])
         .args(args)
         .current_dir(dir)
-        .output()
+        .output_logged()
         .unwrap()
         .status;
     assert!(status.success(), "git {args:?}");
@@ -946,7 +947,7 @@ fn cli(w: &World, args: &[&str]) -> Output {
         .env("HEADWORK_CLAUDE_DIR", w.dir.path().join(".claude"))
         .env_remove("HEADWORK_ROLE")
         .env_remove("HEADWORK_SESSION")
-        .output()
+        .output_logged()
         .unwrap()
 }
 

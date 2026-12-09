@@ -5,6 +5,7 @@
     reason = "tests fail loudly on an unexpected error"
 )]
 
+use headwork_adapters::spawn::Logged;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
@@ -102,7 +103,7 @@ fn git_in(dir: &Path, args: &[&str]) {
         ])
         .args(args)
         .current_dir(dir)
-        .output()
+        .output_logged()
         .unwrap()
         .status;
     assert!(status.success(), "git {args:?}");
@@ -513,7 +514,7 @@ fn the_board_command_shows_a_task_whose_process_is_gone_as_interrupted() {
         .env("HEADWORK_HOME", w.home.root())
         .env("HEADWORK_CLAUDE_JSON", w.home.root().join(".claude.json"))
         .env("HEADWORK_CLAUDE_DIR", w.home.root().join(".claude"))
-        .output()
+        .output_logged()
         .unwrap();
     let text = String::from_utf8_lossy(&output.stdout);
     assert!(
@@ -1327,7 +1328,7 @@ fn git_ok(dir: &Path, args: &[&str]) -> String {
         ])
         .args(args)
         .current_dir(dir)
-        .output()
+        .output_logged()
         .unwrap();
     assert!(out.status.success(), "git {args:?}: {out:?}");
     String::from_utf8(out.stdout).unwrap().trim().to_owned()
@@ -6255,7 +6256,7 @@ unsettled_timeout_min = 0
             let out = Command::new("git")
                 .args(["rev-parse", "HEAD"])
                 .current_dir(dir)
-                .output()
+                .output_logged()
                 .unwrap();
             String::from_utf8(out.stdout).unwrap().trim().to_owned()
         };

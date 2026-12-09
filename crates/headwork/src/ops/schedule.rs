@@ -7,6 +7,7 @@
 //! logged on, so creating it needs no admin rights. It runs the installed `headwork` (`~/.local/bin`), which hot reload
 //! replaces in place, so a new build needs no new task. Sessions run these only after the user's `Allow` tap.
 
+use headwork_adapters::spawn::Logged;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -62,7 +63,7 @@ impl Scheduler for Schtasks {
     fn schtasks(&self, args: &[String]) -> Result<(bool, String)> {
         let output = Command::new("schtasks")
             .args(args)
-            .output()
+            .output_logged()
             .context("running `schtasks`")?;
         let mut text = String::from_utf8_lossy(&output.stdout).into_owned();
         text.push_str(&String::from_utf8_lossy(&output.stderr));

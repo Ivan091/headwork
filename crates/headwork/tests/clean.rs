@@ -6,6 +6,7 @@
     reason = "tests fail loudly on an unexpected error"
 )]
 
+use headwork_adapters::spawn::Logged;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -49,7 +50,7 @@ fn git(dir: &Path, args: &[&str]) {
         ])
         .args(args)
         .current_dir(dir)
-        .output()
+        .output_logged()
         .unwrap();
     assert!(
         output.status.success(),
@@ -67,7 +68,7 @@ fn branch_exists(main: &Path, branch: &str) -> bool {
             &format!("refs/heads/{branch}"),
         ])
         .current_dir(main)
-        .output()
+        .output_logged()
         .unwrap()
         .status
         .success()

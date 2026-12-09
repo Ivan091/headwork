@@ -4,6 +4,7 @@
 //! `bash.exe`, whose git has none of the user's SSH keys and waits forever on a prompt. The default is therefore Git
 //! Bash, found beside the `git` on `PATH`, in Git's install folders, or on `PATH`, and never WSL's.
 
+use crate::spawn::Logged;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -54,7 +55,7 @@ fn beside_git() -> Vec<PathBuf> {
         .arg("--exec-path")
         .stdin(Stdio::null())
         .stderr(Stdio::null())
-        .output()
+        .output_logged()
     else {
         return Vec::new();
     };

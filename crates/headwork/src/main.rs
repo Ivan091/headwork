@@ -6,6 +6,7 @@
 mod render;
 mod sandboxed;
 
+use headwork_adapters::spawn::Logged;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -3295,7 +3296,7 @@ fn import_command(
         let origin = std::process::Command::new("git")
             .args(["remote", "get-url", "origin"])
             .current_dir(&main)
-            .output()
+            .output_logged()
             .ok()
             .filter(|output| output.status.success())
             .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_owned());
@@ -3507,7 +3508,7 @@ fn install_command(dir: &str, json: bool, out: &mut impl Write) -> Result<ExitCo
 fn verify_installed(target: &Path) -> Result<()> {
     let output = std::process::Command::new(target)
         .arg("--version")
-        .output()
+        .output_logged()
         .with_context(|| format!("running {} --version", target.display()))?;
     let text = String::from_utf8_lossy(&output.stdout);
     if output.status.success() && text.starts_with("headwork ") {

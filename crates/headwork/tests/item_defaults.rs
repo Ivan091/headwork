@@ -7,6 +7,7 @@
     reason = "tests fail loudly on an unexpected error"
 )]
 
+use headwork_adapters::spawn::Logged;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -49,7 +50,7 @@ fn git(dir: &Path, args: &[&str]) {
         ])
         .args(args)
         .current_dir(dir)
-        .output()
+        .output_logged()
         .unwrap()
         .status;
     assert!(status.success(), "git {args:?}");
@@ -397,7 +398,7 @@ fn the_cli_refuses_merge_auto_for_an_item_with_commands() {
             .env("HEADWORK_CLAUDE_DIR", dir.path().join(".claude"))
             .env_remove("HEADWORK_ROLE")
             .env_remove("HEADWORK_SESSION")
-            .output()
+            .output_logged()
             .unwrap()
     };
     assert!(

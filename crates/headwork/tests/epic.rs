@@ -7,6 +7,7 @@
     reason = "tests fail loudly on an unexpected error"
 )]
 
+use headwork_adapters::spawn::Logged;
 use std::path::Path;
 use std::process::Command;
 
@@ -42,7 +43,7 @@ fn git(dir: &Path, args: &[&str]) {
         .args(["-c", "user.name=t", "-c", "user.email=t@t"])
         .args(args)
         .current_dir(dir)
-        .output()
+        .output_logged()
         .unwrap()
         .status;
     assert!(status.success(), "git {args:?}");

@@ -8,6 +8,7 @@
 //! only writes are the backlog's `POST` routes of [`super::dash_write`], each admitted by its origin, fetch site, JSON
 //! type and the dashboard's token, kept across runs.
 
+use headwork_adapters::spawn::Logged;
 use std::fmt::Write as _;
 use std::io::Write;
 use std::net::{IpAddr, SocketAddr};
@@ -291,11 +292,13 @@ pub fn open_in_browser(url: &str) {
     let launched = if cfg!(windows) {
         std::process::Command::new("cmd")
             .args(["/C", "start", "", url])
-            .spawn()
+            .spawn_logged()
     } else if cfg!(target_os = "macos") {
-        std::process::Command::new("open").arg(url).spawn()
+        std::process::Command::new("open").arg(url).spawn_logged()
     } else {
-        std::process::Command::new("xdg-open").arg(url).spawn()
+        std::process::Command::new("xdg-open")
+            .arg(url)
+            .spawn_logged()
     };
     drop(launched);
 }

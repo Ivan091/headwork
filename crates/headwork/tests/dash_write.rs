@@ -6,6 +6,7 @@
     reason = "tests fail loudly on an unexpected error"
 )]
 
+use headwork_adapters::spawn::Logged;
 use std::io::{Read, Write};
 use std::net::{IpAddr, Ipv4Addr, TcpStream};
 use std::path::{Path, PathBuf};
@@ -55,7 +56,7 @@ fn git(dir: &Path, args: &[&str]) {
         ])
         .args(args)
         .current_dir(dir)
-        .output()
+        .output_logged()
         .unwrap()
         .status;
     assert!(status.success(), "git {args:?}");
@@ -1682,7 +1683,7 @@ fn dash_cli(home: &Path, args: &[&str]) -> std::process::Output {
     Command::new(std::env!("CARGO_BIN_EXE_headwork"))
         .args(args)
         .env("HEADWORK_HOME", home)
-        .output()
+        .output_logged()
         .unwrap()
 }
 

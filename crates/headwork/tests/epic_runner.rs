@@ -7,6 +7,7 @@
     reason = "tests fail loudly on an unexpected error"
 )]
 
+use headwork_adapters::spawn::Logged;
 use std::path::Path;
 use std::process::Command;
 
@@ -41,7 +42,7 @@ fn git(dir: &Path, args: &[&str]) {
         .args(["-c", "user.name=t", "-c", "user.email=t@t"])
         .args(args)
         .current_dir(dir)
-        .output()
+        .output_logged()
         .unwrap()
         .status;
     assert!(status.success(), "git {args:?}");
@@ -1294,7 +1295,7 @@ impl World {
             .args(["rev-parse", "--verify", "--quiet"])
             .arg(format!("refs/heads/{branch}"))
             .current_dir(self.dir.path().join("origin.git"))
-            .output()
+            .output_logged()
             .unwrap()
             .status
             .success()
@@ -1740,7 +1741,7 @@ fn origin_git(rig: &World, args: &[&str]) -> String {
     let output = Command::new("git")
         .args(args)
         .current_dir(rig.dir.path().join("origin.git"))
-        .output()
+        .output_logged()
         .unwrap();
     String::from_utf8_lossy(&output.stdout).trim().to_owned()
 }
@@ -1749,7 +1750,7 @@ fn out_of(dir: &Path, args: &[&str]) -> String {
     let output = Command::new("git")
         .args(args)
         .current_dir(dir)
-        .output()
+        .output_logged()
         .unwrap();
     String::from_utf8_lossy(&output.stdout).trim().to_owned()
 }
@@ -2378,7 +2379,7 @@ fn cli(rig: &World, args: &[&str]) -> std::process::Output {
         .env("HEADWORK_CLAUDE_DIR", rig.dir.path().join(".claude"))
         .env_remove("HEADWORK_ROLE")
         .env_remove("HEADWORK_SESSION")
-        .output()
+        .output_logged()
         .unwrap()
 }
 

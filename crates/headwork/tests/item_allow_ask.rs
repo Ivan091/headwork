@@ -7,6 +7,7 @@
     reason = "tests fail loudly on an unexpected error"
 )]
 
+use headwork_adapters::spawn::Logged;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
@@ -49,7 +50,7 @@ fn git(dir: &Path, args: &[&str]) {
         ])
         .args(args)
         .current_dir(dir)
-        .output()
+        .output_logged()
         .unwrap()
         .status;
     assert!(status.success(), "git {args:?}");
@@ -580,7 +581,7 @@ impl Machine {
                 .env("HEADWORK_ROLE", role.to_string())
                 .env("HEADWORK_SESSION", id);
         }
-        command.output().unwrap()
+        command.output_logged().unwrap()
     }
 
     fn record_session(&self, id: &str, role: Role) {

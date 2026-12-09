@@ -7,6 +7,7 @@
     reason = "tests fail loudly on an unexpected error, and the host factory has a fixed signature"
 )]
 
+use headwork_adapters::spawn::Logged;
 use std::path::{Path, PathBuf};
 
 use headwork::home::Home;
@@ -719,7 +720,7 @@ fn install_with_note() -> Install {
             ])
             .args(args)
             .current_dir(dir)
-            .output()
+            .output_logged()
             .unwrap();
         assert!(done.status.success(), "git {args:?}: {done:?}");
     };

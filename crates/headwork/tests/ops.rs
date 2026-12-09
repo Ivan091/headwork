@@ -5,6 +5,7 @@
     reason = "tests fail loudly on an unexpected error"
 )]
 
+use headwork_adapters::spawn::Logged;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -46,7 +47,7 @@ fn git(dir: &Path, args: &[&str]) {
         ])
         .args(args)
         .current_dir(dir)
-        .output()
+        .output_logged()
         .unwrap()
         .status;
     assert!(status.success(), "git {args:?}");
@@ -462,7 +463,7 @@ fn the_exited_command_does_the_launchers_exit_work() {
         .arg(w.home.root())
         .env("HEADWORK_CLAUDE_JSON", w.home.root().join(".claude.json"))
         .env("HEADWORK_CLAUDE_DIR", w.home.root().join(".claude"))
-        .output()
+        .output_logged()
         .unwrap();
     assert!(
         output.status.success(),

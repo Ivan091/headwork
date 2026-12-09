@@ -4,6 +4,7 @@
 //! The folders are [`headwork_adapters::gate`]; the decisions [`headwork_core::gate`]. A gate never fails a command it
 //! could not gate: a slot root it cannot write, or a store it cannot record in, runs the command anyway.
 
+use headwork_adapters::spawn::Logged;
 use std::ffi::OsString;
 use std::fmt::Write as _;
 use std::io::Write;
@@ -276,7 +277,7 @@ fn program_path(program: &std::ffi::OsStr, config: Option<&Config>) -> PathBuf {
 /// Runs the command with this process's standard streams and returns its exit code: the code itself when it fits a
 /// byte, 128 plus the signal for one a signal ended, else 1.
 fn run_child(command: &mut Command, err: &mut impl Write) -> Result<u8> {
-    let status = match command.status() {
+    let status = match command.status_logged() {
         Ok(status) => status,
         Err(error) => {
             writeln!(
@@ -317,7 +318,7 @@ fn worktree() -> String {
         .args(["rev-parse", "--show-toplevel"])
         .stdin(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
-        .output()
+        .output_logged()
         .ok()
         .filter(|output| output.status.success())
         .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_owned())

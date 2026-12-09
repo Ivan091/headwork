@@ -8,6 +8,7 @@
 //! CLI), `HOME` and `HEADWORK_HOME`. A launchd job does not descend from cmux: cmux's socket must be in `automation`
 //! mode (`docs/cmux.md`, "Outside a cmux terminal"). Sessions run these only after the user's `Allow` tap.
 
+use headwork_adapters::spawn::Logged;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -64,7 +65,7 @@ impl Launchctl for SystemLaunchctl {
     fn launchctl(&self, args: &[String]) -> Result<(bool, String)> {
         let output = Command::new("launchctl")
             .args(args)
-            .output()
+            .output_logged()
             .context("running `launchctl`")?;
         let mut text = String::from_utf8_lossy(&output.stdout).into_owned();
         text.push_str(&String::from_utf8_lossy(&output.stderr));
@@ -74,7 +75,7 @@ impl Launchctl for SystemLaunchctl {
     fn domain(&self) -> Result<String> {
         let output = Command::new("id")
             .arg("-u")
-            .output()
+            .output_logged()
             .context("running `id -u`")?;
         let uid = String::from_utf8_lossy(&output.stdout).trim().to_owned();
         if !output.status.success() || uid.is_empty() || !uid.bytes().all(|b| b.is_ascii_digit()) {

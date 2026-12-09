@@ -6,6 +6,7 @@
     reason = "tests fail loudly on an unexpected error"
 )]
 
+use headwork_adapters::spawn::Logged;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -105,7 +106,7 @@ fn git(dir: &Path, args: &[&str]) {
         .args(["-c", "user.name=t", "-c", "user.email=t@t"])
         .args(args)
         .current_dir(dir)
-        .output()
+        .output_logged()
         .unwrap()
         .status;
     assert!(status.success(), "git {args:?}");
@@ -4161,7 +4162,7 @@ stop_presence_secs = 0\n[leads]\nenabled = true\n\n[reviews]\nenabled = true\nle
         Command::new("git")
             .args(["rev-parse", "HEAD"])
             .current_dir(&tree)
-            .output()
+            .output_logged()
             .unwrap()
             .stdout,
     )
@@ -4179,7 +4180,7 @@ stop_presence_secs = 0\n[leads]\nenabled = true\n\n[reviews]\nenabled = true\nle
     let branch = Command::new("git")
         .args(["symbolic-ref", "-q", "HEAD"])
         .current_dir(&checkout)
-        .output()
+        .output_logged()
         .unwrap();
     assert!(!branch.status.success(), "the review worktree is detached");
     let brief = std::fs::read_to_string(w.home.brief_path(&part.name)).unwrap();
@@ -4811,7 +4812,7 @@ fn a_review_report_starts_a_planned_review_on_the_committed_head_even_with_a_dir
         Command::new("git")
             .args(["rev-parse", "HEAD"])
             .current_dir(&tree)
-            .output()
+            .output_logged()
             .unwrap()
             .stdout,
     )
@@ -7306,7 +7307,7 @@ enabled = true
             Command::new("git")
                 .args(["rev-parse", name])
                 .current_dir(dir)
-                .output()
+                .output_logged()
                 .unwrap()
                 .stdout,
         )

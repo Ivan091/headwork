@@ -2,6 +2,7 @@
 
 #![expect(clippy::unwrap_used, reason = "tests fail loudly when git fails")]
 
+use headwork_adapters::spawn::Logged;
 use std::path::Path;
 use std::process::Command;
 
@@ -131,7 +132,7 @@ fn git(dir: &Path, args: &[&str]) {
         ])
         .args(args)
         .current_dir(dir)
-        .output()
+        .output_logged()
         .unwrap()
         .status;
     assert!(status.success(), "git {args:?}");
@@ -280,7 +281,7 @@ fn head_of(dir: &Path, reference: &str) -> String {
     let output = Command::new("git")
         .args(["rev-parse", reference])
         .current_dir(dir)
-        .output()
+        .output_logged()
         .unwrap();
     assert!(output.status.success(), "{reference}");
     String::from_utf8(output.stdout).unwrap().trim().to_owned()

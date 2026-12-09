@@ -5,6 +5,7 @@
     reason = "tests fail loudly on an unexpected error"
 )]
 
+use headwork_adapters::spawn::Logged;
 use std::path::Path;
 
 use headwork_core::migrate::MACHINE_PLACEHOLDER as PLACEHOLDER;
@@ -31,7 +32,7 @@ fn git(dir: &Path, args: &[&str]) {
         ])
         .args(args)
         .current_dir(dir)
-        .output()
+        .output_logged()
         .unwrap();
     assert!(done.status.success(), "git {args:?}: {done:?}");
 }
@@ -98,7 +99,7 @@ impl Machine {
                 self.home.path().join(".claude.json"),
             )
             .env("HEADWORK_CLAUDE_DIR", self.home.path().join(".claude"))
-            .output()
+            .output_logged()
             .unwrap()
     }
 
@@ -258,7 +259,7 @@ fn head(machine: &Machine) -> String {
     let output = Command::new("git")
         .args(["rev-parse", "HEAD"])
         .current_dir(&machine.clone)
-        .output()
+        .output_logged()
         .unwrap();
     String::from_utf8(output.stdout).unwrap()
 }

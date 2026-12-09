@@ -4,6 +4,7 @@
 //! machine offers (programs, the process list, the terminal host, disks) comes in through [`Probe`] and the other
 //! arguments of [`Doctor`], so the checks run against fakes in tests.
 
+use headwork_adapters::spawn::Logged;
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -132,7 +133,7 @@ pub struct SystemProbe;
 
 impl Probe for SystemProbe {
     fn run(&self, program: &str, args: &[&str]) -> Option<String> {
-        let output = Command::new(program).args(args).output().ok()?;
+        let output = Command::new(program).args(args).output_logged().ok()?;
         output.status.success().then(|| {
             let mut text = String::from_utf8_lossy(&output.stdout).into_owned();
             text.push_str(&String::from_utf8_lossy(&output.stderr));

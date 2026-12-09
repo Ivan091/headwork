@@ -5,6 +5,7 @@
 //! holding it, ends every descendant, except a detached program started with breakaway (`spawn_detached`). On unix
 //! the child leads its own process group, and ending the group ends the tree.
 
+use crate::spawn::Logged;
 use std::io;
 use std::process::{Child, Command, ExitStatus};
 
@@ -76,7 +77,7 @@ impl OwnedChild {
     /// reported by [`OwnedChild::ownership`].
     pub fn spawn(command: &mut Command) -> Result<Self, ProcError> {
         imp::prepare(command);
-        let child = command.spawn().map_err(|source| ProcError::Spawn {
+        let child = command.spawn_logged().map_err(|source| ProcError::Spawn {
             program: command.get_program().to_string_lossy().into_owned(),
             source,
         })?;
@@ -299,7 +300,7 @@ pub fn git_bash_parents() -> Option<std::collections::HashMap<u32, Option<u32>>>
         return Some(std::collections::HashMap::new());
     }
     GIT_BASH_PS.iter().find_map(|program| {
-        let output = Command::new(program).arg("-el").output().ok()?;
+        let output = Command::new(program).arg("-el").output_logged().ok()?;
         output
             .status
             .success()
@@ -319,7 +320,7 @@ pub fn git_bash_pids() -> Option<std::collections::HashSet<u32>> {
             .arg("-el")
             .stdin(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
-            .output()
+            .output_logged()
             .ok()?;
         output
             .status
@@ -407,6 +408,8 @@ mod imp {
     use std::os::windows::io::AsRawHandle;
     use std::process::{Child, Command};
 
+    use crate::spawn::Logged;
+
     use win32job::{ExtendedLimitInfo, Job};
 
     use super::{Ownership, ProcError};
@@ -461,12 +464,12 @@ mod imp {
         command.creation_flags(
             CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP | CREATE_BREAKAWAY_FROM_JOB,
         );
-        match command.spawn() {
+        match command.spawn_logged() {
             Ok(child) => Ok((child.id(), None)),
             Err(breakaway) => {
                 command.creation_flags(CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP);
                 let child = command
-                    .spawn()
+                    .spawn_logged()
                     .map_err(|source| ProcError::Spawn { program, source })?;
                 Ok((
                     child.id(),
@@ -479,7 +482,7 @@ mod imp {
     pub(super) fn kill_tree(pid: u32) -> Result<bool, ProcError> {
         let status = Command::new("taskkill")
             .args(["/PID", &pid.to_string(), "/T", "/F"])
-            .output()
+            .output_logged()
             .map_err(|source| ProcError::Tool {
                 tool: "taskkill",
                 source,
@@ -491,7 +494,7 @@ mod imp {
     pub(super) fn kill_one(pid: u32) -> Result<bool, ProcError> {
         let status = Command::new("taskkill")
             .args(["/PID", &pid.to_string(), "/F"])
-            .output()
+            .output_logged()
             .map_err(|source| ProcError::Tool {
                 tool: "taskkill",
                 source,
@@ -503,7 +506,7 @@ mod imp {
     pub(super) fn is_alive(pid: u32) -> Result<bool, ProcError> {
         let output = Command::new("tasklist")
             .args(["/FI", &format!("PID eq {pid}"), "/NH", "/FO", "CSV"])
-            .output()
+            .output_logged()
             .map_err(|source| ProcError::Tool {
                 tool: "tasklist",
                 source,
@@ -515,7 +518,7 @@ mod imp {
     pub(super) fn pids_named(image: &str) -> Result<Vec<u32>, ProcError> {
         let output = Command::new("tasklist")
             .args(["/FI", &format!("IMAGENAME eq {image}"), "/NH", "/FO", "CSV"])
-            .output()
+            .output_logged()
             .map_err(|source| ProcError::Tool {
                 tool: "tasklist",
                 source,
@@ -533,6 +536,8 @@ mod imp {
     use std::io::IsTerminal;
     use std::os::unix::process::CommandExt;
     use std::process::{Child, Command};
+
+    use crate::spawn::Logged;
 
     use rustix::io::Errno;
     use rustix::process::{Pid, Signal};
@@ -594,7 +599,7 @@ mod imp {
             .stderr(stderr)
             .process_group(0);
         let child = command
-            .spawn()
+            .spawn_logged()
             .map_err(|source| ProcError::Spawn { program, source })?;
         Ok((child.id(), None))
     }
@@ -661,7 +666,7 @@ mod imp {
     pub(super) fn pids_named(image: &str) -> Result<Vec<u32>, ProcError> {
         let output = Command::new("pgrep")
             .args(["-x", image])
-            .output()
+            .output_logged()
             .map_err(|source| ProcError::Tool {
                 tool: "pgrep",
                 source,
