@@ -22,6 +22,7 @@ mod migrate;
 mod migrations;
 mod outputs;
 mod park;
+mod pr_comments;
 mod queries;
 mod queue;
 mod records;
@@ -89,6 +90,7 @@ pub use migrate::{MIGRATIONS, migrate};
 pub use migrations::{EVENT_MIGRATION_APPLIED, EVENT_MIGRATION_SKIPPED, MigrationRow};
 pub use outputs::{EVENT_OUTPUT_ADDED, ItemOutput, ItemOutputs, NewOutput, Replaces, TaskItems};
 pub use park::{JobRow, NewJob, NewRecap, ParkRow, RecapRow};
+pub use pr_comments::{CommentCounts, PolledPr, PrCommentRow, SeenComment};
 pub use queries::{
     EVENT_ALLOW_ASK, EVENT_FLAGS_REFUSED, EVENT_FLAGS_SET, EVENT_LAUNCH_RETRY, EventFilter,
     FABLE_ALLOW, LaunchRetry, NewAsk, NewSession, NewTask,
@@ -112,8 +114,8 @@ pub use tick::{
     TopicAsk, WaitingAsk,
 };
 pub use ticket::{
-    DecidedFinding, ItemAsk, ItemPr, ItemRecap, ItemRef, ItemReport, ItemReview, ItemTaskView,
-    ItemView, Reopen,
+    DecidedFinding, ItemAsk, ItemComment, ItemPr, ItemRecap, ItemRef, ItemReport, ItemReview,
+    ItemTaskView, ItemView, Reopen,
 };
 pub use unread::{EVENT_ITEM_READ, EVENT_ITEM_UNREAD};
 pub use usage::{

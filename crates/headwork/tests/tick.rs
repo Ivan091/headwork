@@ -9110,5 +9110,134 @@ fn a_restart_rung_is_not_resumed_by_the_ladder_while_dispatch_is_paused() {
         state(&w, &task),
         TaskState::Spawning,
         "the ladder resumes it"
+const PR_URL: &str = "https://github.com/acme/demo/pull/7";
+
+fn remark(id: &str, author: &str, body: &str) -> headwork_adapters::git::PrComment {
+    headwork_adapters::git::PrComment {
+        id: id.to_owned(),
+        database_id: Some(1),
+        kind: headwork_core::pr_comments::CommentKind::Issue,
+        thread_id: None,
+        resolved: false,
+        author: author.to_owned(),
+        body: body.to_owned(),
+        path: None,
+        line: None,
+        created_at: "2026-12-01T10:00:00Z".to_owned(),
+    }
+}
+
+#[test]
+fn a_users_comment_is_recorded_and_counted_and_the_others_are_recorded_only() {
+    let mut w = world();
+    let (task, _) = working(&mut w, "sand");
+    w.git.set("sand", pr(PrState::Open));
+    w.git.set_user("Ivan091");
+    run_tick(&mut w);
+    let pr_id = w.store.prs_to_poll(14).unwrap()[0].pr_id;
+    w.store.mark_comment_own(pr_id, "IC_own").unwrap();
+    w.git.set_comments(
+        PR_URL,
+        vec![
+            remark("IC_user", "Ivan091", "please rename this"),
+            remark("IC_marked", "Ivan091", "done\n<!-- headwork:agent -->"),
+            remark("IC_bot", "github-actions[bot]", "coverage"),
+            remark("IC_own", "Ivan091", "posted by headwork"),
+            remark("IC_other", "stranger", "drive-by"),
+        ],
+    );
+    let report = run_tick(&mut w);
+    assert!(
+        !rules(&report).contains(&(FindingId::TickError, Status::Standing)),
+        "{:?}",
+        report.lines
+    );
+    let counted = w.store.task_pr_comments(task.id, None).unwrap();
+    assert_eq!(
+        counted
+            .iter()
+            .map(|row| row.gh_id.as_str())
+            .collect::<Vec<_>>(),
+        ["IC_user"],
+        "only the user's own plain comment counts"
+    );
+    assert_eq!(count(&w, "pr-comment-seen"), 1);
+    run_tick(&mut w);
+    assert_eq!(count(&w, "pr-comment-seen"), 1, "seen once");
+    assert_eq!(w.git.comment_reads(PR_URL), 3, "read on every tick");
+}
+
+#[test]
+fn the_configured_users_replace_the_signed_in_login() {
+    let mut w = world_extra(false, "[pr_comments]\nusers = [\"reviewer\"]\n");
+    let (task, _) = working(&mut w, "sand");
+    w.git.set("sand", pr(PrState::Open));
+    w.git.set_user("Ivan091");
+    run_tick(&mut w);
+    w.git.set_comments(
+        PR_URL,
+        vec![
+            remark("IC_1", "Ivan091", "mine"),
+            remark("IC_2", "reviewer", "theirs"),
+        ],
+    );
+    run_tick(&mut w);
+    let counted = w.store.task_pr_comments(task.id, None).unwrap();
+    assert_eq!(counted.len(), 1);
+    assert_eq!(counted[0].author, "reviewer");
+}
+
+#[test]
+fn a_merged_pull_request_past_the_window_is_not_read() {
+    let mut w = world();
+    let (task, _) = working(&mut w, "sand");
+    w.git.set_user("Ivan091");
+    let mut merged = pr(PrState::Merged);
+    merged.facts.merged_at = Some("2020-01-01T00:00:00Z".to_owned());
+    w.git.set("sand", merged);
+    w.git
+        .set_comments(PR_URL, vec![remark("IC_1", "Ivan091", "late")]);
+    run_tick(&mut w);
+    run_tick(&mut w);
+    assert_eq!(w.git.comment_reads(PR_URL), 0, "past the window");
+    assert_eq!(w.store.task_pr_comments(task.id, None).unwrap().len(), 0);
+}
+
+#[test]
+fn a_pull_request_merged_inside_the_window_is_still_read_whatever_its_task_state() {
+    let mut w = world();
+    let (task, _) = working(&mut w, "sand");
+    w.git.set_user("Ivan091");
+    w.git.set("sand", pr(PrState::Merged));
+    w.git
+        .set_comments(PR_URL, vec![remark("IC_1", "Ivan091", "after the merge")]);
+    run_tick(&mut w);
+    assert_eq!(state(&w, &task), TaskState::Merged);
+    assert_eq!(w.store.task_pr_comments(task.id, None).unwrap().len(), 1);
+}
+
+#[test]
+fn a_failing_read_is_a_tick_error_and_clears_when_it_works_again() {
+    let mut w = world();
+    working(&mut w, "sand");
+    w.git.set("sand", pr(PrState::Open));
+    w.git.set_user("Ivan091");
+    run_tick(&mut w);
+    w.git.set_comments_down(true);
+    let report = run_tick(&mut w);
+    assert!(
+        rules(&report).contains(&(FindingId::TickError, Status::Standing)),
+        "{:?}",
+        report.lines
+    );
+    w.git.set_comments_down(false);
+    run_tick(&mut w);
+    assert!(
+        w.store
+            .open_finding_keys(FindingId::TickError)
+            .unwrap()
+            .iter()
+            .all(|key| !key.contains("pr-comments")),
+        "cleared"
     );
 }

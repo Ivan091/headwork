@@ -526,6 +526,19 @@
     return row;
   }
 
+  function commentLine(comment) {
+    const row = make("div", "tk-ref");
+    const link = make("a", "", "#" + comment.pr_number);
+    link.href = comment.pr_url;
+    link.target = "_blank";
+    link.rel = "noopener noreferrer";
+    const place = comment.path ? " " + comment.path + (comment.line ? ":" + comment.line : "") : "";
+    const first = String(comment.body || "").split("\n")[0];
+    const text = first.length > 80 ? first.slice(0, 80) + "…" : first;
+    row.append(link, make("span", "tk-dim", " " + comment.state + " · " + comment.author + place + " · " + text));
+    return row;
+  }
+
   function sidebarOf(data, card) {
     const list = make("dl", "tk-facts");
     const live = data.tasks.find((task) => task.is_live);
@@ -572,6 +585,7 @@
     field(list, "Created", data.added || "");
     field(list, "Tokens", tokens ? String(tokens) : "");
     field(list, "Pull requests", data.prs.map(prLine));
+    field(list, "PR comments", (data.comments || []).map(commentLine));
     field(
       list,
       "Tasks",
