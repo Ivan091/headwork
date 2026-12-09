@@ -14,7 +14,7 @@ session lost while the user slept.
   task's link, so items the epic runner or night runner blocked without naming the task are included. The retry acts whatever
   `hooks.enforce` says, like a spawn timeout, and the backlog file is exported afterwards.
 - Skipped, still logged as `launch-retry` with `skipped`: `"pane exists"` when the task's session surface or a running pane labelled
-  `<project>/<slug>` is on the host (a host timeout may still have opened the pane; the task stays failed and the orchestrator is told
+  `<project>/<slug>` is on the host (a host timeout may still have opened the pane; the task stays failed and the notifier tells the user
   to look), and `"item respawned"` when the item was already respawned to another task, so a second task for it is not started.
 - Night resume: the tick stage `night_resumes` resumes an `interrupted` task through `resume_interrupted` (the crash resume, no logon
   gating) only while night is active and the machine mode is normal, re-checked before each task so a park stops it. Only a task whose

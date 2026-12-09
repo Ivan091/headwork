@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 
-use headwork_core::{Actor, AskKind, AskState, FindingId, PrFacts, TaskState};
+use headwork_core::{Actor, AskKind, AskState, FindingId, PrFacts, TaskState, Trigger};
 use rusqlite::{OptionalExtension, params};
 use serde::Serialize;
 
@@ -380,6 +380,29 @@ impl Store {
             host_timeout,
             failed_age_s: seconds(age),
         }))
+    }
+
+    /// The failure of a task whose newest move to `failed` came from a spawn timeout, as a retryable failure: the pane may
+    /// still exist, so `host_timeout` is set and the error is `spawn-timeout`. None for any other way of failing.
+    ///
+    /// # Errors
+    ///
+    /// Returns a read error.
+    pub fn spawn_timeout_failure(&self, task: TaskId) -> Result<Option<LaunchFailure>, StoreError> {
+        if self
+            .trigger_of_transition_to(task, TaskState::Failed)?
+            .as_deref()
+            != Some(Trigger::SpawnTimedOut.name())
+        {
+            return Ok(None);
+        }
+        Ok(self
+            .seconds_since_transition_to(task, TaskState::Failed)?
+            .map(|failed_age_s| LaunchFailure {
+                error: "spawn-timeout".to_owned(),
+                host_timeout: true,
+                failed_age_s,
+            }))
     }
 
     /// Whether the user answered the task's `Close` ask "keep it open" after the newest go (or without any go).

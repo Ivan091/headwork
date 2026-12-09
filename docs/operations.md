@@ -154,7 +154,7 @@ Automatic resume, at any hour: while the machine mode is normal (checked again b
 `interrupted` task whose newest interrupt came from `process-lost`, not from a session the user ended, 10 minutes after it became
 interrupted and at most once per 12 h (event `auto-resume`). The retired `machine.resume_after_crash` no longer changes it: `ask` does not stop the resume, because the user asked for unattended
 recovery and nobody may be there to answer. A task with no free room (no slot, full overflow, project or part cap, busy main-only kind) is left silently and tried on a
-later tick. Launch retry: a task that failed at its first start on a host timeout is requeued once, 60 s to 1 h later
+later tick. Launch retry: a task that failed at its first start on a host timeout or a spawn timeout is requeued once, 60 s to 1 h later
 (`docs/internals.md`).
 
 The orchestrator is gone, so park and resume handle workers and jobs only. See `docs/decisions.md` (2026-11-14, the root

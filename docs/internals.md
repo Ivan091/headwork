@@ -28,7 +28,7 @@ asks are superseded, at close and by the tick. A running task whose session ende
 becomes `interrupted` through `ops/lost.rs`, called by the `SessionEnd` hook, `board` and the tick alike.
 Two recoveries need no user (`docs/decisions/2026-11-30-launch-retry-and-night-resume.md`; the resume now runs at any hour, `docs/decisions/2026-12-08-stored-go-item-runner.md`). Tick stage `launch_retries`: a task that
 failed at its first start (no `state_before_park`) on a typed host timeout (`host_timeout: true` in its newest `launch-error`, the one right
-before the move to `failed`) and has stood failed between 60 s and 1 h is put back in the queue once ever. In one store transaction it
+before the move to `failed`) or by a `spawn-timeout` (`docs/decisions/2026-12-09-retry-spawn-timeout.md`) and has stood failed between 60 s and 1 h is put back in the queue once ever. In one store transaction it
 logs `launch-retry`, moves `failed` to `queued` (trigger `retry-launch`), ends the task's old session rows and moves the backlog items
 blocked `task_lost` back to in progress, linked to the task (found by the task's link, so items the epic runner or item runner blocked
 without naming the task come too). It adds the finding `launch-retry` and a notice. It is skipped, and still logged as `launch-retry`
