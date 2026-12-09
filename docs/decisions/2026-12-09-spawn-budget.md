@@ -74,5 +74,5 @@ the recap); that is production code and belongs to the next child.
 `headwork tick` against the sandbox home (`headwork dev init`, fake hosts): 3 spawns, all `git -C`. One real tick on this
 machine, run once with the counter build before any other change: 233 spawns: 49 `node wmux.js`, 36 `gh pr`, 32 `git show`,
 32 `git cat-file`, 29 `git -C`, 15 `git rev-parse`, 12 `git symbolic-ref`, 6 `git fetch`. The real tick's count depends on
-the live sessions and pull requests, so a second run is not comparable; it was not repeated, since `headwork tick` is the
-user's to run.
+the live sessions and pull requests, so a second run is not comparable: the one after the changes spawned 1 process (`git --exec-path`) and
+reported nothing to do. It was not repeated, since `headwork tick` is the user's to run.
