@@ -9997,4 +9997,53 @@ mod comment_sessions {
             "{typed:?}"
         );
     }
+
+    #[test]
+    fn a_review_task_is_never_relaunched_for_a_comment() {
+        let mut w = world();
+        let task = spawn_kind(&mut w, "sand", headwork_core::REVIEW_KIND, false);
+        let child = sleeper();
+        let pid = child.id();
+        w.children.push(child);
+        let session = start(&mut w, &task, pid, pid);
+        w.git.set("sand", pr(PrState::Open));
+        w.git.set_user("Ivan091");
+        run_tick(&mut w);
+        w.store
+            .set_session_state(&session, SessionState::Ended, Actor::Tick)
+            .unwrap();
+        run_tick(&mut w);
+        w.git
+            .set_comments(PR_URL, vec![remark("IC_1", "Ivan091", "rename")]);
+        run_tick(&mut w);
+        assert_eq!(count(&w, "pr-comment-relaunch"), 0, "a review is no worker");
+    }
+
+    #[test]
+    fn a_follow_up_whose_task_failed_is_respawned_with_its_item_and_keeps_the_comments() {
+        let mut w = world();
+        closed_with_merged_pr(&mut w);
+        w.git
+            .set_comments(PR_URL, vec![remark("IC_1", "Ivan091", "first")]);
+        run_tick(&mut w);
+        let linked = items(&w)[0].task.clone().unwrap();
+        w.store
+            .transition(TaskId(linked.id), &Trigger::LaunchFailed, Actor::Worker)
+            .unwrap();
+        w.git.set_comments(
+            PR_URL,
+            vec![
+                remark("IC_1", "Ivan091", "first"),
+                remark("IC_2", "Ivan091", "second"),
+            ],
+        );
+        run_tick(&mut w);
+        run_tick(&mut w);
+        assert_eq!(count(&w, "pr-comment-followup"), 1, "no second item");
+        assert_eq!(items(&w).len(), 1, "one item");
+        let current = items(&w)[0].task.clone().unwrap();
+        assert!(current.is_live(), "the item got a live task again");
+        let routed = w.store.task_pr_comments(TaskId(current.id), None).unwrap();
+        assert_eq!(routed.len(), 2, "both comments follow it");
+    }
 }
