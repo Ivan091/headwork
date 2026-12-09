@@ -1110,8 +1110,9 @@ impl<'b> Run<'_, 'b> {
         Ok(())
     }
 
-    /// A task whose first launch failed on a host timeout may have had its pane opened all the same, so it is put back in
-    /// the queue once, after `LAUNCH_RETRY_AFTER_S`, when no pane for it exists. A pane that exists counts as the attempt
+    /// A task whose first launch failed on a host timeout, or whose session did not start in time (`spawn-timeout`), may
+    /// have had its pane opened all the same, so it is put back in the queue once, after `LAUNCH_RETRY_AFTER_S`, when no
+    /// pane for it exists. A pane that exists counts as the attempt
     /// and is told to the user. Resumes (`state_before_park` set) and failures older than `LAUNCH_RETRY_UNTIL_S`
     /// are left alone.
     fn launch_retries(&mut self) -> Result<()> {
@@ -1128,8 +1129,12 @@ impl<'b> Run<'_, 'b> {
             {
                 continue;
             }
-            let Some(failure) = self.store.launch_failure(id)? else {
-                continue;
+            let failure = match self.store.launch_failure(id)? {
+                Some(failure) => failure,
+                None => match self.store.spawn_timeout_failure(id)? {
+                    Some(failure) => failure,
+                    None => continue,
+                },
             };
             if !failure.host_timeout
                 || !(LAUNCH_RETRY_AFTER_S..=LAUNCH_RETRY_UNTIL_S).contains(&failure.failed_age_s)
@@ -1152,7 +1157,7 @@ impl<'b> Run<'_, 'b> {
                     serde_json::json!({ "skipped": "pane exists" }),
                 )?;
                 self.tell_user(FindingId::LaunchRetry, &format!(
-                    "a pane for {name} exists though its launch timed out on the host; the tick did not retry it, \
+                    "a pane for {name} exists though its launch timed out; the tick did not retry it, \
                      someone should look."
                 ))?;
                 continue;

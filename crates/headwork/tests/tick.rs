@@ -7782,6 +7782,73 @@ fn a_launch_is_not_retried_while_a_pane_for_the_task_exists() {
     );
 }
 
+fn time_out_spawn(w: &mut World, task: &Task, age_s: u32) {
+    w.store
+        .transition(task.id, &Trigger::SpawnTimedOut, Actor::Tick)
+        .unwrap();
+    sql_for(
+        w,
+        &format!(
+            "UPDATE events SET at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-{age_s} seconds') WHERE task_id = {} AND
+             type = 'transition' AND json_extract(data, '$.to') = 'failed'",
+            task.id.0
+        ),
+    );
+}
+
+#[test]
+fn a_spawn_timeout_is_retried_once() {
+    let mut w = world();
+    let task = spawn_task(&mut w, "sand");
+    close_pane(&w, &task);
+    time_out_spawn(&mut w, &task, 90);
+    let report = run_tick(&mut w);
+    assert!(retried(&report), "{:?}", report.lines);
+    assert_ne!(state(&w, &task), TaskState::Failed, "requeued");
+    assert_eq!(count(&w, "launch-retry"), 1, "logged once");
+    close_pane(&w, &task);
+    time_out_spawn(&mut w, &task, 90);
+    let report = run_tick(&mut w);
+    assert_eq!(
+        state(&w, &task),
+        TaskState::Failed,
+        "second timeout stays failed"
+    );
+    assert!(!retried(&report), "{:?}", report.lines);
+    assert_eq!(count(&w, "launch-retry"), 1, "one attempt ever");
+}
+
+#[test]
+fn a_spawn_timeout_is_not_retried_too_soon_or_too_late() {
+    let mut w = world();
+    let soon = spawn_task(&mut w, "sand");
+    close_pane(&w, &soon);
+    time_out_spawn(&mut w, &soon, 30);
+    let late = spawn_task(&mut w, "rock");
+    close_pane(&w, &late);
+    time_out_spawn(&mut w, &late, 3700);
+    let report = run_tick(&mut w);
+    assert_eq!(state(&w, &soon), TaskState::Failed, "too soon");
+    assert_eq!(state(&w, &late), TaskState::Failed, "too old");
+    assert!(!retried(&report), "{:?}", report.lines);
+}
+
+#[test]
+fn a_spawn_timeout_with_a_pane_left_is_skipped_and_told() {
+    let mut w = world();
+    let task = spawn_task(&mut w, "sand");
+    time_out_spawn(&mut w, &task, 90);
+    let report = run_tick(&mut w);
+    assert_eq!(state(&w, &task), TaskState::Failed, "left failed");
+    assert!(retried(&report), "{:?}", report.lines);
+    assert_eq!(count(&w, "launch-retry"), 1, "the skip counts");
+    assert!(
+        notified(&w, "a pane for demo-sand exists"),
+        "{:?}",
+        w.host.calls()
+    );
+}
+
 fn lost_task(w: &mut World, slug: &str) -> Task {
     let (task, _) = working(w, slug);
     close_pane(w, &task);
