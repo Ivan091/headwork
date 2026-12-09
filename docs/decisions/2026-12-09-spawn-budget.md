@@ -1,0 +1,78 @@
+# The test suite's spawn budget and temp folders (2026-12-09)
+
+Backlog epic #503, child 1. Microsoft Defender spends CPU on every short-lived process and on files in `%TEMP%`;
+`S:\Code` is excluded from its scans and `%TEMP%` is not.
+
+- Counter: every external command the crates start goes through `headwork_adapters::spawn::Logged`
+  (`output_logged`, `status_logged`, `spawn_logged`). With `HEADWORK_SPAWN_LOG=<file>` set it appends one line per spawn:
+  the program's name and its first argument. The shared test git helper logs the same way. Count with
+  `sort <file> | uniq -c | sort -rn`; per binary, run `HEADWORK_SPAWN_LOG=<file> cargo test -p <crate> --test <binary>`.
+- Temp files: tests write nothing under `%TEMP%`. `scripts/check.sh` exports `TMP`, `TEMP` and `TMPDIR` as
+  `<checkout>/target/tmp` before cargo runs, `.config/nextest.toml` sets the same for nextest (`relative-to = "target"`),
+  and the integration tests take their folders from `tests/common` (`tempfile::Builder::tempdir_in(CARGO_TARGET_TMPDIR)`).
+  Checked: the whole suite run with `TMP`, `TEMP` and `TMPDIR` pointing at an empty folder outside the checkout left it empty.
+- Git: the 16 per-file `git()` helpers and the `git init` plus empty commit in every world are one `common::git` and a
+  template repository copied per test (`target/tmp/repo-template-<kind>-v1`, built once under a rename so parallel test
+  processes share it; the variant with an origin copies a bare repository too and rewrites the copy's `origin` URL).
+  `git init --template=` leaves out the sample hooks, so a test that needs a hook folder makes it.
+- Two spawns also went from the code, not only the tests: `default_shell` asked `git --exec-path` on every call (once per
+  process now), and a builtin worktree add tried `-b` first and checked whether the branch exists only after git refused
+  (one `rev-parse` less per task). Deleting an empty branch prunes only when `branch -D` fails, and one `Worktrees` reads
+  `core.sshCommand` once instead of before every fetch and push.
+
+## Spawns per test binary, before and after
+
+Before is the counter alone, no other change. A binary missing from the table starts no process. `git` counts the lines
+that start with `git`; the rest are `ps`, `tasklist`, `taskkill`, `bash` and the headwork binary itself.
+
+| binary | spawns before | spawns after | git before | git after | git change |
+|---|---|---|---|---|---|
+| branch_diff (adapters) | 114 | 98 | 114 | 98 | -14% |
+| lib (adapters) | 29 | 29 | 27 | 27 | 0% |
+| proc (adapters) | 13 | 13 | 0 | 0 | - |
+| runtime_and_worktrees (adapters) | 83 | 75 | 79 | 71 | -10% |
+| sync_branch (adapters) | 238 | 224 | 238 | 224 | -5% |
+| zellij (adapters) | 24 | 1 | 24 | 1 | -95% |
+| analysis_runner (headwork) | 129 | 16 | 129 | 16 | -87% |
+| backlog (headwork) | 183 | 161 | 36 | 14 | -61% |
+| backlog_mcp (headwork) | 10 | 0 | 10 | 0 | -100% |
+| clean (headwork) | 249 | 181 | 238 | 170 | -28% |
+| cli (headwork) | 77 | 77 | 62 | 62 | 0% |
+| close_import (headwork) | 915 | 621 | 843 | 549 | -34% |
+| dash_write (headwork) | 490 | 195 | 458 | 163 | -64% |
+| doctor (headwork) | 992 | 951 | 992 | 951 | -4% |
+| epic (headwork) | 469 | 150 | 468 | 149 | -68% |
+| epic_runner (headwork) | 1366 | 662 | 1361 | 657 | -51% |
+| gate (headwork) | 41 | 41 | 26 | 26 | 0% |
+| hooks (headwork) | 2252 | 992 | 2227 | 967 | -56% |
+| item_allow_ask (headwork) | 45 | 20 | 27 | 2 | -92% |
+| item_defaults (headwork) | 18 | 5 | 15 | 2 | -86% |
+| item_runner (headwork) | 194 | 28 | 193 | 27 | -86% |
+| lib (headwork) | 4 | 4 | 1 | 1 | 0% |
+| mcp_probe (headwork) | 5 | 5 | 0 | 0 | - |
+| migrate (headwork) | 1209 | 1209 | 1156 | 1156 | 0% |
+| ops (headwork) | 276 | 70 | 274 | 68 | -75% |
+| park_resume (headwork) | 671 | 269 | 612 | 213 | -65% |
+| relay (headwork) | 2 | 2 | 0 | 0 | - |
+| relay_serve (headwork) | 1 | 1 | 0 | 0 | - |
+| sandbox (headwork) | 74 | 74 | 33 | 33 | 0% |
+| tick (headwork) | 3995 | 2675 | 3891 | 2571 | -33% |
+| update (headwork) | 49 | 49 | 49 | 49 | 0% |
+
+The six binaries the brief names, git spawns: hooks 2227 to 967 (-56%), epic 468 to 149 (-68%), epic_runner 1361 to 657
+(-51%), dash_write 458 to 163 (-64%), park_resume 612 to 213 (-65%), close_import 843 to 549 (-35%).
+
+close_import is not halved. Its tests close real worktrees, so what is left is the close itself: the recap runs
+`rev-parse --abbrev-ref HEAD`, `log -1` and `status --short`, the removal `worktree prune`, `worktree list`,
+`worktree remove`, the branch cleanup `rev-parse --verify`, `merge-base --is-ancestor`, `worktree prune` and `branch -D`,
+and the hook probe another `rev-parse --abbrev-ref HEAD`: eleven git processes per closed task that no test helper can
+remove. Halving needs the close path itself to spawn less (read `HEAD` and the branch ref from the files, one `status` for
+the recap); that is production code and belongs to the next child.
+
+## One tick
+
+`headwork tick` against the sandbox home (`headwork dev init`, fake hosts): 3 spawns, all `git -C`. One real tick on this
+machine, run once with the counter build before any other change: 233 spawns: 49 `node wmux.js`, 36 `gh pr`, 32 `git show`,
+32 `git cat-file`, 29 `git -C`, 15 `git rev-parse`, 12 `git symbolic-ref`, 6 `git fetch`. The real tick's count depends on
+the live sessions and pull requests, so a second run is not comparable; it was not repeated, since `headwork tick` is the
+user's to run.
