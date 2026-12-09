@@ -1,4 +1,4 @@
-//! The WIP limits of the board's columns in the store (`docs/decisions/2026-12-10-column-wip-limits.md`): the seeded
+//! The WIP limits of the board's columns in the store (`docs/decisions/*-column-wip-limits.md`): the seeded
 //! limit, set and clear with their events, a value that survives reopening the file, and the claims of the three
 //! runners that stop at the In progress limit and go on once there is room.
 
