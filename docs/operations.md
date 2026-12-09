@@ -227,7 +227,7 @@ with no ask this turn and no user at the pane. A target is watched by a live `he
 reason names the first unwatched target and the commands for it: for a pull request `headwork wait --checks <url>` while
 CI runs, or `headwork wait --pr <url> --merged` for a merge by someone else. Any live wait still excuses
 `stop-unfinished`. Other background work does not excuse it; a lead's live part wakes it by message, so a part is no
-target. A pull request recorded merged or closed is no target. It starts
+target. A pull request recorded merged or closed is no target, and neither is an open one the git host says merged (`GitProbe::pr_merged`); a worker that stops with a merged pull request and nothing else open gets the `Log` rule `stop-merged-not-done` ("call `done`"), checked after the enforced `stop-unfinished`. It starts
 as a `Log` rule in `RuleId::mode`; promoting it is a reviewed change
 (`docs/decisions/2026-11-30-headwork-wait.md`).
 
