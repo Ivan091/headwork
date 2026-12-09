@@ -151,6 +151,25 @@ pub fn claude_command_with(
     Ok(command)
 }
 
+/// [`claude_command_with`] for a session about to start: its prompt names the task's undelivered pull request comments
+/// as the store holds them now.
+///
+/// # Errors
+///
+/// As [`claude_command`], and when the store cannot be read.
+pub fn command_for(
+    home: &Home,
+    config: &Config,
+    store: &Store,
+    task: &Task,
+    session: &SessionRow,
+    placed: (&Path, &Path),
+    mode: StartMode,
+) -> Result<Command> {
+    let comments = store.new_pr_comments(task.id)?;
+    claude_command_with(home, config, task, session, placed, (mode, &comments))
+}
+
 /// The plugin folder sessions load, expanded, when the config names one.
 #[must_use]
 pub fn plugin_dir(home: &Home, config: &Config) -> Option<String> {
@@ -317,9 +336,7 @@ fn start(
         PathBuf::from(worktree.path)
     };
     let exe = std::env::current_exe().context("finding the headwork program")?;
-    let comments = store.new_pr_comments(task.id)?;
-    let mut command =
-        claude_command_with(home, config, task, session, (&dir, &exe), (mode, &comments))?;
+    let mut command = command_for(home, config, store, task, session, (&dir, &exe), mode)?;
     let child = OwnedChild::spawn(&mut command)?;
     let tree = match child.ownership() {
         Ownership::Job => "job".to_owned(),

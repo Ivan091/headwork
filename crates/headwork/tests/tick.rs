@@ -9813,4 +9813,188 @@ mod comment_sessions {
             "a new item for the new comment"
         );
     }
+
+    #[test]
+    fn a_real_relaunch_starts_a_session_whose_command_carries_the_comments() {
+        let (mut w, task) = interrupted_from_review("");
+        let before = w.store.session_of(task.id).unwrap().unwrap().id;
+        w.git.set_comments(
+            PR_URL,
+            vec![remark("IC_1", "Ivan091", "please rename this")],
+        );
+        run_tick(&mut w);
+        assert_eq!(count(&w, "pr-comment-relaunch"), 1, "relaunched");
+        let session = w.store.session_of(task.id).unwrap().unwrap();
+        assert_ne!(session.id, before, "a new session");
+        let task = w.store.task(task.id).unwrap();
+        let command = headwork::ops::launch::command_for(
+            &w.home,
+            &w.config,
+            &w.store,
+            &task,
+            &session,
+            (Path::new("S:/x"), Path::new("S:/bin/headwork.exe")),
+            StartMode::Fresh { crash: false },
+        )
+        .unwrap();
+        let args: Vec<String> = command
+            .get_args()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
+        assert!(
+            args.iter()
+                .any(|arg| arg.contains("please rename this") && arg.contains("pr_reply")),
+            "{args:?}"
+        );
+        let panes = w
+            .host
+            .calls()
+            .into_iter()
+            .filter(|call| call.starts_with("spawn ") && call.contains("demo/sand"))
+            .count();
+        assert_eq!(panes, 2, "the first pane and the relaunch pane");
+    }
+
+    #[test]
+    fn no_relaunch_when_the_pull_request_is_no_longer_open() {
+        let (mut w, task) = interrupted_from_review("");
+        w.store
+            .record_pr(
+                task.id,
+                &PrSeen {
+                    repo: "acme/demo",
+                    number: 7,
+                    url: PR_URL,
+                    state: "merged",
+                },
+                Actor::Tick,
+            )
+            .unwrap();
+        w.git
+            .set_comments(PR_URL, vec![remark("IC_1", "Ivan091", "late")]);
+        run_tick(&mut w);
+        assert_eq!(count(&w, "pr-comment-relaunch"), 0, "merged pull request");
+        assert_eq!(state(&w, &task), TaskState::Interrupted, "left alone");
+    }
+
+    #[test]
+    fn no_relaunch_for_a_task_that_was_not_in_review() {
+        let mut w = world();
+        let (task, session) = working(&mut w, "sand");
+        w.git.set_user("Ivan091");
+        w.store
+            .record_pr(
+                task.id,
+                &PrSeen {
+                    repo: "acme/demo",
+                    number: 7,
+                    url: PR_URL,
+                    state: "open",
+                },
+                Actor::Tick,
+            )
+            .unwrap();
+        w.store
+            .set_session_state(&session, SessionState::Ended, Actor::Tick)
+            .unwrap();
+        run_tick(&mut w);
+        assert_eq!(state(&w, &task), TaskState::Interrupted);
+        w.git
+            .set_comments(PR_URL, vec![remark("IC_1", "Ivan091", "rename")]);
+        run_tick(&mut w);
+        assert_eq!(count(&w, "pr-comment-relaunch"), 0, "it was working");
+    }
+
+    #[test]
+    fn nothing_is_relaunched_or_filed_while_the_host_is_down() {
+        let (mut w, task) = interrupted_from_review("");
+        w.git
+            .set_comments(PR_URL, vec![remark("IC_1", "Ivan091", "rename")]);
+        w.host.set_down(true);
+        run_tick(&mut w);
+        assert_eq!(count(&w, "pr-comment-relaunch"), 0, "host down");
+        assert_eq!(state(&w, &task), TaskState::Interrupted, "not failed");
+        w.host.set_down(false);
+        run_tick(&mut w);
+        assert_eq!(count(&w, "pr-comment-relaunch"), 1, "back up");
+    }
+
+    #[test]
+    fn a_follow_up_whose_task_was_dropped_still_collects_the_comments_through_its_item() {
+        let mut w = world();
+        closed_with_merged_pr(&mut w);
+        w.git
+            .set_comments(PR_URL, vec![remark("IC_1", "Ivan091", "first")]);
+        run_tick(&mut w);
+        let linked = items(&w)[0].task.clone().unwrap();
+        w.store
+            .transition(TaskId(linked.id), &Trigger::Drop, Actor::User)
+            .unwrap();
+        w.git.set_comments(
+            PR_URL,
+            vec![
+                remark("IC_1", "Ivan091", "first"),
+                remark("IC_2", "Ivan091", "second"),
+            ],
+        );
+        run_tick(&mut w);
+        assert_eq!(count(&w, "pr-comment-followup"), 1, "no second item");
+        let all = items(&w);
+        assert_eq!(all.len(), 1, "one follow-up item");
+        let current = all[0].task.clone().unwrap();
+        assert!(current.is_live(), "the item has a live task again");
+        let routed = w.store.task_pr_comments(TaskId(current.id), None).unwrap();
+        assert_eq!(routed.len(), 2, "both comments follow the item's live task");
+    }
+
+    #[test]
+    fn a_routed_comment_is_typed_into_the_pane_of_its_new_task_only() {
+        const IDLE: &str = "────\n> \n────\n  ? for shortcuts";
+        let mut w = world();
+        let (old, _) = working(&mut w, "sand");
+        w.git.set("sand", pr(PrState::Open));
+        w.git.set_user("Ivan091");
+        let (new, _) = working(&mut w, "silt");
+        run_tick(&mut w);
+        w.git
+            .set_comments(PR_URL, vec![remark("IC_1", "Ivan091", "rename")]);
+        w.host.set_screen(
+            &SurfaceId(
+                w.store
+                    .session_of(old.id)
+                    .unwrap()
+                    .unwrap()
+                    .host_surface
+                    .unwrap(),
+            ),
+            "✻ Thinking… (esc to interrupt)\n────\n> \n────",
+        );
+        run_tick(&mut w);
+        let rows = w.store.task_pr_comments(old.id, None).unwrap();
+        assert_eq!(rows.len(), 1);
+        w.store
+            .route_pr_comments(&rows, new.id, Actor::Tick)
+            .unwrap();
+        let surface = SurfaceId(
+            w.store
+                .session_of(new.id)
+                .unwrap()
+                .unwrap()
+                .host_surface
+                .unwrap(),
+        );
+        w.host.set_screen(&surface, IDLE);
+        run_tick(&mut w);
+        let typed: Vec<String> = w
+            .host
+            .calls()
+            .into_iter()
+            .filter(|call| call.starts_with("send ") && call.contains("headwork: PR #"))
+            .collect();
+        assert_eq!(typed.len(), 1, "{typed:?}");
+        assert!(
+            typed[0].starts_with(&format!("send {surface} ")),
+            "{typed:?}"
+        );
+    }
 }

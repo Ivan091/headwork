@@ -548,8 +548,8 @@ impl Store {
         Ok(counts)
     }
 
-    /// The counting comments nobody handles: not delivered, not routed, on a merged or closed pull request whose task is
-    /// closed and was not dropped. Oldest first.
+    /// The counting comments nobody handles: not delivered, not routed (or routed to a task that is over), on a merged or
+    /// closed pull request whose task is closed and was not dropped. Oldest first.
     ///
     /// # Errors
     ///
@@ -557,7 +557,9 @@ impl Store {
     pub fn orphaned_pr_comments(&self) -> Result<Vec<PrCommentRow>, StoreError> {
         let mut statement = self.conn.prepare(&format!(
             "SELECT {COLUMNS} FROM pr_comments c JOIN prs p ON p.id = c.pr_id JOIN tasks t ON t.id = p.task_id
-             WHERE c.skipped IS NULL AND c.delivered_at IS NULL AND c.answered_at IS NULL AND c.routed_task IS NULL
+             LEFT JOIN tasks r ON r.id = c.routed_task
+             WHERE c.skipped IS NULL AND c.delivered_at IS NULL AND c.answered_at IS NULL
+               AND (c.routed_task IS NULL OR r.state IN ('dropped', 'failed', 'closed'))
                AND p.state != 'open' AND t.state = 'closed'
                AND NOT EXISTS (SELECT 1 FROM events d WHERE d.task_id = t.id AND d.type = 'transition' AND json_valid(d.data)
                                AND json_extract(d.data, '$.to') = 'dropped')
