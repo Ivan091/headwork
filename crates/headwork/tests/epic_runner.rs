@@ -1952,6 +1952,7 @@ fn a_failed_sync_logs_the_epic_error_once_holds_only_the_part_that_needs_it_and_
     let free = rig.child(epic, "Free piece", &[]);
     master_commit(&rig, "from_master.txt", "master moved");
     let hook = rig.dir.path().join("origin.git/hooks/pre-receive");
+    std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
     std::fs::write(
         &hook,
         "#!/bin/sh

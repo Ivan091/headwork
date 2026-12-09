@@ -61,13 +61,7 @@ fn world() -> World {
 fn world_with(extra: &str) -> World {
     let dir = common::tempdir();
     let main = dir.path().join("demo");
-    std::fs::create_dir(&main).unwrap();
-    git(&main, &["init", "-q", "-b", "master"]);
-    git(&main, &["config", "user.name", "t"]);
-    git(&main, &["config", "user.email", "t@t"]);
-    std::fs::write(main.join("tracked.txt"), "one\n").unwrap();
-    git(&main, &["add", "."]);
-    git(&main, &["commit", "-q", "-m", "init"]);
+    common::new_repo_with_tracked_file(&main);
     let main_text = main.display().to_string().replace('\\', "/");
     let text = format!(
         "[machine]\nhost = \"wmux\"\n\n[project.demo]\nmain = \"{main_text}\"\n\

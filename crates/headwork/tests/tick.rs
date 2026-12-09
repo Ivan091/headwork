@@ -22,7 +22,7 @@ use headwork::ops::tick::{
     DELETE_WORKTREE, KEEP_WORKTREE, Status, TRUST_FOLDER, TickEnv, TickReport, tick,
 };
 use headwork::ops::update::{Started, UpdateLock, UpdateStarter, UpdateState};
-use headwork_adapters::disk::FakeDisks;
+use headwork_adapters::disk::{FakeDisks, volume_of};
 use headwork_adapters::git::{FakeGit, PrInfo, PrState};
 use headwork_adapters::host::fake::{FAKE_PID_BASE, FakeHost};
 use headwork_adapters::host::{SurfaceId, TerminalHost};
@@ -1475,6 +1475,10 @@ fn notified(w: &World, needle: &str) -> bool {
 #[test]
 fn low_disk_space_warns_once_and_clears_when_space_returns() {
     let mut w = world();
+    let volumes = [volume_of(w.dir.path()), volume_of(&home_dir())]
+        .into_iter()
+        .collect::<std::collections::BTreeSet<_>>()
+        .len();
     w.disks.set(w.dir.path(), 10 * GIB);
     w.disks.set(&home_dir(), 10 * GIB);
     let report = run_tick(&mut w);
@@ -1486,11 +1490,11 @@ fn low_disk_space_warns_once_and_clears_when_space_returns() {
     assert!(!report.queue_paused, "a warning keeps the queue running");
     assert!(notified(&w, "GB left"), "{:?}", w.host.calls());
     run_tick(&mut w);
-    assert_eq!(count(&w, "finding"), 1, "logged once");
+    assert_eq!(count(&w, "finding"), volumes, "logged once per volume");
     w.disks.set(w.dir.path(), 100 * GIB);
     w.disks.set(&home_dir(), 100 * GIB);
     run_tick(&mut w);
-    assert_eq!(count(&w, "finding-cleared"), 1, "cleared");
+    assert_eq!(count(&w, "finding-cleared"), volumes, "cleared per volume");
 }
 
 #[test]

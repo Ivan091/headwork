@@ -1604,7 +1604,7 @@ fn unknown_sessions_are_left_alone() {
 
 const SIZE_MARGIN_PERCENT: usize = 5;
 
-const EXPLORE_HOOKS: &str = "brief_writable = [\"C:/\", \"/\", \"\\\\\"]";
+const EXPLORE_HOOKS: &str = "brief_writable = [\"@DIR@\", \"C:/\", \"/\", \"\\\\\"]";
 
 #[test]
 fn every_role_text_stays_five_percent_under_the_hook_limit() {

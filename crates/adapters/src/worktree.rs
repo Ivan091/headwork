@@ -89,7 +89,7 @@ impl Worktrees {
     /// Makes the task's worktree: `git worktree add -b <branch> <worktree>` for `builtin`, else the template. A task with
     /// a base ([`TaskVars::base`]) fetches `origin` first and starts its branch from that ref.
     ///
-    /// A `builtin` worktree reuses a branch of that name left by an earlier task when it is empty (no commits beyond
+    /// A `builtin` worktree tries a new branch first; when git refuses because the branch exists, it reuses one left by an earlier task when it is empty (no commits beyond
     /// the main checkout's `HEAD` or its upstream): it is reset to `HEAD` with `-B`. A branch with commits of its own is never reset;
     /// git refuses to make the worktree then.
     ///
@@ -103,19 +103,25 @@ impl Worktrees {
     ) -> Result<(), WorktreeError> {
         match command {
             WorktreeCommand::Builtin => {
-                let flag =
-                    if self.branch_exists(vars.branch)? && self.branch_is_empty(vars.branch)? {
-                        self.git(&["worktree", "prune"])?;
-                        "-B"
-                    } else {
-                        "-b"
-                    };
-                let mut args = vec!["worktree", "add", flag, vars.branch, vars.worktree];
-                if let Some(base) = vars.base {
+                if vars.base.is_some() {
                     self.fetch_origin()?;
-                    args.push(base);
                 }
-                self.git(&args)
+                let add = |flag| {
+                    let mut args = vec!["worktree", "add", flag, vars.branch, vars.worktree];
+                    args.extend(vars.base);
+                    args
+                };
+                match self.git(&add("-b")) {
+                    Err(refused @ WorktreeError::Failed { .. }) => {
+                        if self.branch_exists(vars.branch)? && self.branch_is_empty(vars.branch)? {
+                            self.git(&["worktree", "prune"])?;
+                            self.git(&add("-B"))
+                        } else {
+                            Err(refused)
+                        }
+                    }
+                    other => other,
+                }
             }
             WorktreeCommand::Command(template) => {
                 if vars.base.is_some() {
@@ -146,8 +152,10 @@ impl Worktrees {
         if !self.branch_is_empty(branch)? {
             return Ok(BranchEnd::Kept);
         }
-        self.git(&["worktree", "prune"])?;
-        self.git(&["branch", "-D", branch])?;
+        if self.git(&["branch", "-D", branch]).is_err() {
+            self.git(&["worktree", "prune"])?;
+            self.git(&["branch", "-D", branch])?;
+        }
         Ok(BranchEnd::Deleted)
     }
 

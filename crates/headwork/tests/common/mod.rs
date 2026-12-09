@@ -66,7 +66,7 @@ fn copy_tree(from: &Path, to: &Path) {
     }
 }
 
-fn template(kind: &str, build: fn(&Path)) -> PathBuf {
+fn template(kind: &str, build: fn(&Path, &Path)) -> PathBuf {
     let root = Path::new(env!("CARGO_TARGET_TMPDIR"));
     let ready = root.join(format!("repo-template-{kind}-{TEMPLATE_VERSION}"));
     if ready.exists() {
@@ -79,7 +79,7 @@ fn template(kind: &str, build: fn(&Path)) -> PathBuf {
     ));
     drop(std::fs::remove_dir_all(&building));
     std::fs::create_dir_all(&building).unwrap();
-    build(&building);
+    build(&building, &ready);
     if std::fs::rename(&building, &ready).is_err() {
         drop(std::fs::remove_dir_all(&building));
     }
@@ -94,11 +94,19 @@ fn init_main(main: &Path) {
     git(main, &["commit", "-q", "--allow-empty", "-m", "init"]);
 }
 
-fn build_plain(into: &Path) {
+fn build_plain(into: &Path, _ready: &Path) {
     init_main(&into.join("main"));
 }
 
-fn build_with_origin(into: &Path) {
+fn build_tracked(into: &Path, _ready: &Path) {
+    let main = into.join("main");
+    init_main(&main);
+    std::fs::write(main.join("tracked.txt"), "one\n").unwrap();
+    git(&main, &["add", "."]);
+    git(&main, &["commit", "-q", "-m", "tracked"]);
+}
+
+fn build_with_origin(into: &Path, ready: &Path) {
     let main = into.join("main");
     init_main(&main);
     let origin = into.join("origin.git");
@@ -110,12 +118,28 @@ fn build_with_origin(into: &Path) {
     git(&main, &["remote", "add", "origin", &forward(&origin)]);
     git(&main, &["push", "-q", "origin", "master"]);
     git(&main, &["fetch", "-q", "origin"]);
+    git(
+        &main,
+        &[
+            "remote",
+            "set-url",
+            "origin",
+            &forward(&ready.join("origin.git")),
+        ],
+    );
 }
 
 /// Makes `main` a repository on `master` with one empty commit, by copying a template.
 pub(crate) fn new_repo(main: &Path) {
     static PLAIN: OnceLock<PathBuf> = OnceLock::new();
     let template = PLAIN.get_or_init(|| template("plain", build_plain));
+    copy_tree(&template.join("main"), main);
+}
+
+/// As [`new_repo`], plus a second commit that adds `tracked.txt` holding `one`.
+pub(crate) fn new_repo_with_tracked_file(main: &Path) {
+    static TRACKED: OnceLock<PathBuf> = OnceLock::new();
+    let template = TRACKED.get_or_init(|| template("tracked", build_tracked));
     copy_tree(&template.join("main"), main);
 }
 
