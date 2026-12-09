@@ -8748,3 +8748,50 @@ fn a_skipped_child_of_an_epic_no_longer_running_raises_nothing() {
         "nothing stands for an epic no longer running"
     );
 }
+
+#[test]
+fn a_merged_task_linked_to_no_item_stays_open_with_a_tick_error_and_no_report() {
+    let mut w = world();
+    let task = merged(&mut w, "sand");
+    w.limits.merged_grace = 0;
+    run_tick(&mut w);
+    assert_eq!(state(&w, &task), TaskState::Merged, "left open");
+    assert_eq!(
+        w.store.open_finding_keys(FindingId::TickError).unwrap(),
+        ["tick-error:merged-grace-report:demo-sand"],
+        "the error stands"
+    );
+}
+
+#[test]
+fn a_merged_task_refused_for_another_reason_gets_no_report_written() {
+    let mut w = world();
+    let ids = add_demo_items(&mut w, &["Sand"]);
+    let task = merged(&mut w, "sand");
+    link_item(&mut w, ids[0], &task);
+    let session = w.store.session_of(task.id).unwrap().unwrap();
+    open_ask(&mut w, &task, &session.id);
+    w.limits.merged_grace = 0;
+    run_tick(&mut w);
+    assert_eq!(state(&w, &task), TaskState::Merged, "the ask holds it");
+    assert!(
+        !w.store.report_sent(task.id).unwrap(),
+        "no report written for a close that would be refused"
+    );
+}
+
+#[test]
+fn enforcing_closes_a_merged_task_the_same_way() {
+    let mut w = world_with(true);
+    let task = merged(&mut w, "sand");
+    let session = w.store.session_of(task.id).unwrap().unwrap();
+    reported(&w, &task, &session.id);
+    w.limits.merged_grace = 0;
+    let report = run_tick(&mut w);
+    assert_eq!(
+        rules(&report)[0],
+        (FindingId::MergedGrace, Status::Applied),
+        "closing"
+    );
+    assert_ne!(state(&w, &task), TaskState::Merged, "left merged");
+}

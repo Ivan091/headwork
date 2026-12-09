@@ -46,6 +46,7 @@ struct FixedGit {
     deleted: Result<Vec<String>, String>,
     diffs: std::cell::RefCell<Vec<headwork_core::guard::MergeTarget>>,
     merged_urls: std::cell::RefCell<Vec<String>>,
+    merged_down: bool,
 }
 
 impl FixedGit {
@@ -57,6 +58,7 @@ impl FixedGit {
             deleted: Ok(Vec::new()),
             diffs: std::cell::RefCell::new(Vec::new()),
             merged_urls: std::cell::RefCell::new(Vec::new()),
+            merged_down: false,
         }
     }
 }
@@ -89,6 +91,9 @@ impl GitProbe for FixedGit {
     }
 
     fn pr_merged(&self, url: &str) -> Result<bool, String> {
+        if self.merged_down {
+            return Err("gh is down".to_owned());
+        }
         Ok(self.merged_urls.borrow().iter().any(|merged| merged == url))
     }
 }
@@ -8530,4 +8535,32 @@ fn a_leads_board_and_inbox_show_only_the_lead_and_its_parts() {
         !text.contains("Other?"),
         "another task's ask stays out: {text}"
     );
+}
+
+#[test]
+fn a_host_that_cannot_say_leaves_the_pull_request_an_unwatched_wait() {
+    let mut w = world(NO_PRESENCE, false);
+    w.start();
+    open_pr(&mut w, 157);
+    w.git.merged_urls.borrow_mut().push(pr_url(157));
+    w.git.merged_down = true;
+    w.hook(HookEvent::UserPromptSubmit, &json!({ "prompt": "go" }));
+    w.hook(
+        HookEvent::Stop,
+        &json!({ "last_assistant_message": "Waiting." }),
+    );
+    assert_eq!(unwatched_stops(&w), 1, "{:?}", w.denies());
+    assert_eq!(merged_not_done_stops(&w), 0, "{:?}", w.denies());
+}
+
+#[test]
+fn a_merged_pull_request_beside_an_open_one_leaves_the_open_one_the_wait() {
+    let mut w = world(NO_PRESENCE, false);
+    w.start();
+    open_pr(&mut w, 157);
+    open_pr(&mut w, 158);
+    w.git.merged_urls.borrow_mut().push(pr_url(158));
+    let reason = stop_deny(&mut w, "go").unwrap();
+    assert!(reason.contains("157"), "{reason}");
+    assert_eq!(merged_not_done_stops(&w), 0, "{:?}", w.denies());
 }
