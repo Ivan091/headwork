@@ -8371,3 +8371,101 @@ fn a_path_output_stored_by_the_task_meets_the_review_file_rule_without_send_user
         "the stored file counts"
     );
 }
+
+impl World {
+    fn unrelated_task(&mut self, slug: &str) -> Task {
+        let new = headwork_store::NewTask {
+            request: TaskRequest {
+                project: ProjectName::new("demo").unwrap(),
+                slug: Slug::new(slug).unwrap(),
+                kind: "task".to_owned(),
+                model: Some(Model::Haiku),
+                effort: None,
+                in_main: false,
+                keep: false,
+                close: CloseMode::Silent,
+                review: None,
+                decision: None,
+                merge: MergeMode::Ask,
+            },
+            brief_path: self.dir.path().join("brief.md").display().to_string(),
+            depends_on: None,
+            permission_mode: PermissionMode::Auto,
+            shape: headwork_core::TaskShape::Plain,
+            holds: headwork_core::backlog::TaskHolds::default(),
+        };
+        self.store
+            .create_task(&self.config, &new, Actor::User)
+            .unwrap()
+    }
+}
+
+fn board_names(text: &str) -> Vec<String> {
+    let board: Value = serde_json::from_str(text).unwrap();
+    board["tasks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|task| task["name"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+#[test]
+fn a_workers_board_never_shows_a_task_whose_session_ended_as_working() {
+    let mut w = world("", true);
+    w.start();
+    let session = w.session.clone();
+    w.store
+        .set_session_state(&session, SessionState::Ended, Actor::Hook)
+        .unwrap();
+    let (is_error, text) = w.tool(worker_identity(&w), "board", &json!({}));
+    assert!(!is_error, "{text}");
+    let board: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(board["tasks"][0]["state"], "interrupted", "{text}");
+    assert_eq!(w.state(), TaskState::Interrupted, "recorded");
+}
+
+#[test]
+fn a_plain_workers_board_is_the_machines_and_its_inbox_is_empty_without_asks() {
+    let mut w = world("", false);
+    w.start();
+    w.unrelated_task("other");
+    let (is_error, text) = w.tool(worker_identity(&w), "board", &json!({}));
+    assert!(!is_error, "{text}");
+    let mut names = board_names(&text);
+    names.sort();
+    assert_eq!(names, ["demo-other", "demo-sand"], "{text}");
+    let (is_error, text) = w.tool(worker_identity(&w), "inbox", &json!({}));
+    assert!(!is_error && text.trim() == "[]", "{text}");
+}
+
+#[test]
+fn a_leads_board_and_inbox_show_only_the_lead_and_its_parts() {
+    let mut w = world(LEADS, false);
+    w.start();
+    let (is_error, text) = part_spawn(&mut w, &json!({ "slug": "review", "brief": "Review it." }));
+    assert!(!is_error, "{text}");
+    let other = w.unrelated_task("other");
+    let (_, text) = w.tool(worker_identity(&w), "board", &json!({}));
+    let mut lead = board_names(&text);
+    lead.sort();
+    assert_eq!(lead, ["demo-sand", "demo-sand-review"], "the lead's board");
+    w.store
+        .open_ask(
+            &headwork_store::NewAsk {
+                task_id: Some(other.id),
+                session_id: None,
+                kind: headwork_core::AskKind::Tool,
+                question: "Other?".to_owned(),
+                options: vec!["1".to_owned(), "2".to_owned()],
+                header: None,
+            },
+            Actor::Hook,
+        )
+        .unwrap();
+    let (_, text) = w.tool(worker_identity(&w), "inbox", &json!({}));
+    assert!(
+        !text.contains("Other?"),
+        "another task's ask stays out: {text}"
+    );
+}
