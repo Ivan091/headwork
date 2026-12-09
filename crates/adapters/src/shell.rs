@@ -7,6 +7,7 @@
 use crate::spawn::Logged;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::OnceLock;
 
 /// The shell to run templates with: the configured one, else [`default_shell`].
 #[must_use]
@@ -49,8 +50,13 @@ fn git_bash() -> Option<PathBuf> {
         .find(|candidate| candidate.is_file() && !is_wsl_bash(candidate))
 }
 
-/// `bin/bash.exe` in an ancestor of `git --exec-path`, such as `C:/Program Files/Git/mingw64/libexec/git-core`.
+/// `bin/bash.exe` in an ancestor of `git --exec-path`, such as `C:/Program Files/Git/mingw64/libexec/git-core`. Git is asked once per process.
 fn beside_git() -> Vec<PathBuf> {
+    static BESIDE_GIT: OnceLock<Vec<PathBuf>> = OnceLock::new();
+    BESIDE_GIT.get_or_init(ask_git_for_bash).clone()
+}
+
+fn ask_git_for_bash() -> Vec<PathBuf> {
     let Ok(output) = Command::new("git")
         .arg("--exec-path")
         .stdin(Stdio::null())
