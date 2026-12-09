@@ -209,6 +209,8 @@ pub enum Route {
     },
     /// The finished items, newest first, in pages: `/api/history?project=&epic=&outcome=&from=&to=&q=&after=&limit=`.
     History(HistoryQuery),
+    /// The board and the backlog as one Markdown download, read only: `/api/snapshot.md` ([`super::snapshot`]).
+    Snapshot,
     /// Server-sent events: a `change` naming the newest event id whenever the log grows: `/api/stream`.
     Stream,
     /// A backlog write: `POST` to a path of [`WritePath`], answered by [`Writes::answer`].
@@ -466,6 +468,13 @@ pub fn route_reached(method: &str, url: &str, reached: Option<Reach<'_>>) -> Rou
     }
     if path == "/api/backlog" {
         return backlog_query(query).map_or_else(Route::BadRequest, Route::Backlog);
+    }
+    if path == "/api/snapshot.md" {
+        return if query.is_empty() {
+            Route::Snapshot
+        } else {
+            Route::BadRequest("no parameters".to_owned())
+        };
     }
     if path == "/api/kanban" {
         return kanban_query(query).map_or_else(Route::BadRequest, Route::Kanban);
@@ -934,12 +943,44 @@ pub fn answer(db: &Path, route: &Route) -> Answer {
             Ok(page) => Answer::json(200, &page),
             Err(error) => Answer::error(500, &format!("{error:#}")),
         },
+        Route::Snapshot => snapshot_answer(db),
         Route::Stream => Answer::error(500, "the stream is served by its own thread"),
         Route::Node(id) => match node_details(db, id) {
             Ok(Some(details)) => Answer::json(200, &details),
             Ok(None) => Answer::error(404, "no such node"),
             Err(error) => Answer::error(500, &format!("{error:#}")),
         },
+    }
+}
+
+const MARKDOWN: &str = "text/markdown; charset=utf-8";
+
+/// The snapshot of the board and the backlog as a download: read through a read-only connection, named by the time it
+/// was taken.
+fn snapshot_answer(db: &Path) -> Answer {
+    let made = (|| -> Result<String> {
+        let store = Store::open_read_only(db)?;
+        let home = db
+            .parent()
+            .map(|root| crate::home::Home::at(Some(root.to_path_buf())))
+            .ok_or_else(|| anyhow!("the store has no home folder"))??;
+        let config = home.load_config()?;
+        super::snapshot::markdown(&store, &home, &config, false)
+    })();
+    match made {
+        Ok(text) => Answer {
+            status: 200,
+            content_type: MARKDOWN,
+            body: text.into_bytes(),
+            headers: vec![(
+                "Content-Disposition",
+                format!(
+                    "attachment; filename=\"headwork-snapshot-{}.md\"",
+                    super::snapshot::stamp()
+                ),
+            )],
+        },
+        Err(error) => Answer::error(500, &format!("{error:#}")),
     }
 }
 
@@ -2652,6 +2693,49 @@ mod tests {
             Route::MethodNotAllowed
         );
         assert_eq!(route("GET", "/api/history", None, 8740), Route::BadHost);
+    }
+
+    #[test]
+    fn the_snapshot_route_is_get_only_and_answers_a_markdown_download() {
+        let host = Some("127.0.0.1:8740");
+        assert_eq!(
+            route("GET", "/api/snapshot.md", host, 8740),
+            Route::Snapshot
+        );
+        assert!(matches!(
+            route("GET", "/api/snapshot.md?x=1", host, 8740),
+            Route::BadRequest(_)
+        ));
+        assert_eq!(
+            route("POST", "/api/snapshot.md", host, 8740),
+            Route::MethodNotAllowed
+        );
+        assert_eq!(route("GET", "/api/snapshot.md", None, 8740), Route::BadHost);
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("state.db");
+        drop(Store::open(&db).unwrap());
+        std::fs::copy(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/config.toml"),
+            dir.path().join("config.toml"),
+        )
+        .unwrap();
+        let reply = answer(&db, &Route::Snapshot);
+        assert_eq!(
+            reply.status,
+            200,
+            "{}",
+            String::from_utf8_lossy(&reply.body)
+        );
+        assert_eq!(reply.content_type, "text/markdown; charset=utf-8");
+        let (field, value) = &reply.headers[0];
+        assert_eq!(*field, "Content-Disposition");
+        assert!(
+            value.starts_with("attachment; filename=\"headwork-snapshot-")
+                && value.ends_with(".md\""),
+            "{value}"
+        );
+        let body = String::from_utf8(reply.body).unwrap();
+        assert!(body.starts_with("# headwork snapshot"), "{body}");
     }
 
     #[test]

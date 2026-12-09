@@ -69,6 +69,7 @@ cargo run -p headwork -- backlog add <project> <text> [--section S] [--owner O] 
 cargo run -p headwork -- backlog refine [--apply] [--json]   # open items that need cleanup by kind; --apply makes the safe kinds (docs/backlog.md, section 20)
 cargo run -p headwork -- backlog import [--file P] [--dry-run] | export [--file P]   # backlog.md into the store (never deletes) and back out (backs up a hand-edited file)
 cargo run -p headwork -- digest [--json]   # "Needs you": asks, backlog items due, migration notes, waiting pull requests, old findings (docs/backlog.md, section 8)
+cargo run -p headwork -- snapshot [--out P | --stdout] [--all] [--json]   # the board and the backlog as one Markdown file to share; read only, default <home>/snapshots/<stamp>.md (docs/internals.md, "The snapshot")
 cargo run -p headwork -- park [--deadline S]   # recaps, jobs stopped at checkpoints, panes closed: safe to restart
 cargo run -p headwork -- restart [--deadline S] [--wait S]   # park, end the tick and dash processes, name what holds a task folder, start the tick, resume (docs/operations.md)
 cargo run -p headwork -- resume [--logon] [--wait S]   # after the restart: panes back with their recaps, jobs restarted

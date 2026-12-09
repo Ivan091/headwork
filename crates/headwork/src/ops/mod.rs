@@ -75,6 +75,7 @@ pub mod sandbox;
 pub mod schedule;
 pub mod session_procs;
 pub mod shadow;
+pub mod snapshot;
 pub mod spawn;
 pub mod status;
 pub mod store_backup;

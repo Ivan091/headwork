@@ -87,7 +87,8 @@ text, and adds the ones the store lacks.
 
 ## 4. Export
 
-`headwork backlog export --file P` writes the store to the file, on demand only: no change, close or tick exports (the
+`headwork backlog export --file P` writes the store to the `backlog.md` sync file, on demand only; `headwork snapshot` is the
+shareable view of the board and the backlog (`docs/internals.md`, "The snapshot"). No change, close or tick exports (the
 automatic export and the `[backlog] file` key were removed on 2026-12-07, `docs/decisions/2026-12-07-remove-backlog-export.md`).
 
 1. Render. When the content hashes to `backlog_files.export_hash` and the file exists, nothing is written (a file edited by

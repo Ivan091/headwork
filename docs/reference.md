@@ -203,6 +203,15 @@ Show what waits on the user: asks, backlog items due, migration notes, pull requ
 
 - `--json`: Print the digest as JSON
 
+### `headwork snapshot`
+
+Write one Markdown file with the board and the backlog, to share. Read only; `backlog export` stays the `backlog.md` sync file
+
+- `--out`: The file to write, or a folder to put the stamped file in; default `<home>/snapshots/<YYYY-MM-DD-HHMMSS>.md`
+- `--stdout`: Print the Markdown instead of writing a file
+- `--all`: Include closed tasks on the board
+- `--json`: Print `{ path, bytes }` as JSON
+
 ### `headwork review`
 
 Inspect a review
@@ -547,7 +556,7 @@ Read a `backlog.md` and add the items the store lacks (matched by text); never d
 
 ### `headwork backlog export`
 
-Write the store's items to `backlog.md` now, when the content changed since the last export
+Write the items to the `backlog.md` sync file when they changed; `headwork snapshot` is the shareable view
 
 - `--file`: The file
 - `--json`: Print JSON instead of text
