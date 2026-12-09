@@ -45,6 +45,7 @@ pub mod launchd;
 pub mod leftovers;
 pub mod lost;
 pub mod mcp;
+pub mod mcp_console;
 pub mod mcp_probe;
 pub mod migrate;
 pub mod output_view;

@@ -35,10 +35,10 @@ pub const PROTOCOL_VERSION: &str = "2025-06-18";
 /// The statuses a `report` may carry.
 pub const STATUSES: [&str; 4] = ["progress", "review", "blocked", "done"];
 
-struct ToolDef {
-    name: &'static str,
-    description: &'static str,
-    schema: fn() -> Value,
+pub(super) struct ToolDef {
+    pub(super) name: &'static str,
+    pub(super) description: &'static str,
+    pub(super) schema: fn() -> Value,
 }
 
 /// The worker tools only a lead's session sees and may call.
@@ -137,7 +137,7 @@ const SANDBOX_REFUSED_TOOLS: &[&str] = &[
 #[cfg(test)]
 const SANDBOX_HOST_TOOLS: &[&str] = &["helper_tab"];
 
-const TOOLS: &[ToolDef] = &[
+pub(super) const TOOLS: &[ToolDef] = &[
     ToolDef {
         name: "board",
         description: "Tasks by state, queue order, pull requests, slots and machine mode.",
@@ -826,17 +826,17 @@ const TOOLS: &[ToolDef] = &[
     clippy::needless_pass_by_value,
     reason = "call sites build the properties inline with json!"
 )]
-fn object(properties: Value, required: &[&str]) -> Value {
+pub(super) fn object(properties: Value, required: &[&str]) -> Value {
     json!({ "type": "object", "properties": properties, "required": required })
 }
 
 /// The server: a store, the environment commands act in, and who is calling.
 #[derive(Debug)]
 pub struct Server<'a> {
-    store: &'a mut Store,
-    env: Env<'a>,
-    git: &'a dyn GitHost,
-    identity: Identity,
+    pub(super) store: &'a mut Store,
+    pub(super) env: Env<'a>,
+    pub(super) git: &'a dyn GitHost,
+    pub(super) identity: Identity,
     closing: Option<Task>,
 }
 
@@ -955,9 +955,12 @@ impl<'a> Server<'a> {
     }
 
     fn listed(&self) -> Vec<Value> {
-        let Some(_) = self.identity.managed() else {
+        let Some((_, role)) = self.identity.managed() else {
             return Vec::new();
         };
+        if role == Role::Console {
+            return super::mcp_console::listed();
+        }
         let lead = self.is_lead();
         let under_review = self.is_reviewed();
         let reviewer = self.is_reviewer();
@@ -1011,12 +1014,17 @@ impl<'a> Server<'a> {
         reply
     }
 
-    #[expect(clippy::too_many_lines, reason = "one arm per tool")]
     fn dispatch(&mut self, name: &str, args: &Value) -> Result<String> {
         let Some((session, role)) = self.identity.managed() else {
             bail!("this session is not managed by headwork: its tools are unavailable");
         };
         let session = session.to_owned();
+        if role == Role::Console {
+            return self.console_dispatch(&session, name, args);
+        }
+        if super::mcp_console::is_console_only(name) {
+            bail!("`{name}` is a tool of the console; a worker does not call it");
+        }
         if !TOOLS.iter().any(|tool| tool.name == name) {
             bail!("unknown tool `{name}`");
         }
@@ -1043,33 +1051,9 @@ impl<'a> Server<'a> {
             analysis if ANALYSIS_TOOLS.contains(&analysis) => self.analysis_tool(analysis, args),
             "board" => self.board(&session, args),
             "inbox" => self.inbox(&session),
-            "item_show" => {
-                let mut view = self.store.item_view(backlog_id(args)?)?;
-                super::outputs::mark_missing(&mut view.outputs);
-                super::dep_view::annotate(self.store, &mut view)?;
-                super::review_reopen::annotate(self.store, &mut view.reviews)?;
-                let mut shown = serde_json::to_value(&view)?;
-                shown["outputs"] =
-                    serde_json::to_value(super::outputs::OutputsDigest::of(&view.outputs))?;
-                to_text(&shown)
-            }
-            "item_output_show" => {
-                let id = backlog_id(args)?;
-                let mut output = self.store.output(id).map_err(|error| {
-                    if matches!(error, StoreError::UnknownOutput(_)) {
-                        anyhow!("item_output_show: no output {id}")
-                    } else {
-                        anyhow!(error)
-                    }
-                })?;
-                output.missing = super::outputs::file_missing(&output);
-                to_text(&output)
-            }
-            "item_output_list" => {
-                let mut found = self.store.item_outputs(backlog_id(args)?)?;
-                super::outputs::mark_missing(&mut found);
-                to_text(&found)
-            }
+            "item_show" => self.item_show(args),
+            "item_output_show" => self.item_output_show(args),
+            "item_output_list" => self.item_output_list(args),
             "item_output_add" => self.item_output_add(&session, args),
             "part_spawn" | "part_drop" | "review_start" | "review_resolve" => {
                 self.lead_tool(name, &session, args)
@@ -1120,6 +1104,35 @@ impl<'a> Server<'a> {
             backlog if backlog.starts_with("backlog_") => self.backlog_tool(backlog, args),
             other => bail!("unknown tool `{other}`"),
         }
+    }
+
+    pub(super) fn item_show(&self, args: &Value) -> Result<String> {
+        let mut view = self.store.item_view(backlog_id(args)?)?;
+        super::outputs::mark_missing(&mut view.outputs);
+        super::dep_view::annotate(self.store, &mut view)?;
+        super::review_reopen::annotate(self.store, &mut view.reviews)?;
+        let mut shown = serde_json::to_value(&view)?;
+        shown["outputs"] = serde_json::to_value(super::outputs::OutputsDigest::of(&view.outputs))?;
+        to_text(&shown)
+    }
+
+    pub(super) fn item_output_show(&self, args: &Value) -> Result<String> {
+        let id = backlog_id(args)?;
+        let mut output = self.store.output(id).map_err(|error| {
+            if matches!(error, StoreError::UnknownOutput(_)) {
+                anyhow!("item_output_show: no output {id}")
+            } else {
+                anyhow!(error)
+            }
+        })?;
+        output.missing = super::outputs::file_missing(&output);
+        to_text(&output)
+    }
+
+    pub(super) fn item_output_list(&self, args: &Value) -> Result<String> {
+        let mut found = self.store.item_outputs(backlog_id(args)?)?;
+        super::outputs::mark_missing(&mut found);
+        to_text(&found)
     }
 
     fn lead_tool(&mut self, name: &str, session: &str, args: &Value) -> Result<String> {
@@ -1467,7 +1480,7 @@ impl<'a> Server<'a> {
         to_text(&value)
     }
 
-    fn job_status(&mut self, session: &str, role: Role) -> Result<String> {
+    pub(super) fn job_status(&mut self, session: &str, role: Role) -> Result<String> {
         if !self.env.home.is_sandbox() {
             jobs::refresh(self.store, self.env.actor)?;
         }
@@ -1513,7 +1526,7 @@ impl<'a> Server<'a> {
         to_text(&jobs::forget(self.store, id, reason, self.env.actor)?)
     }
 
-    fn migrate_list(&self, args: &Value) -> Result<String> {
+    pub(super) fn migrate_list(&self, args: &Value) -> Result<String> {
         let report = super::migrate::report(
             self.store,
             self.env.home,
@@ -1523,7 +1536,7 @@ impl<'a> Server<'a> {
         to_text(&report)
     }
 
-    fn backlog_list(&self, args: &Value) -> Result<String> {
+    pub(super) fn backlog_list(&self, args: &Value) -> Result<String> {
         let word = |key| args.get(key).and_then(Value::as_str);
         let items = super::backlog::list(
             self.store,
@@ -1777,6 +1790,9 @@ impl<'a> Server<'a> {
     /// The tasks a session's `board` and `inbox` show: for a lead or a part, the lead and its parts; `None` for a plain
     /// worker, who sees the whole machine.
     fn group(&self, session: &str) -> Result<Option<Vec<TaskId>>> {
+        if matches!(self.identity.managed(), Some((_, Role::Console))) {
+            return Ok(None);
+        }
         let task = self.own_task(session)?;
         let lead = match task.shape {
             TaskShape::Lead => task.id,
@@ -1799,7 +1815,7 @@ impl<'a> Server<'a> {
         Ok(board)
     }
 
-    fn board(&mut self, session: &str, args: &Value) -> Result<String> {
+    pub(super) fn board(&mut self, session: &str, args: &Value) -> Result<String> {
         let all = args.get("all").and_then(Value::as_bool).unwrap_or(false);
         super::lost::reconcile(self.store, &self.env)?;
         let board = super::board_json::board_value(
@@ -1811,7 +1827,7 @@ impl<'a> Server<'a> {
         to_text(&board)
     }
 
-    fn inbox(&self, session: &str) -> Result<String> {
+    pub(super) fn inbox(&self, session: &str) -> Result<String> {
         let board = self.scoped_board(session, false)?;
         let mut items: Vec<Value> = Vec::new();
         for entry in &board.tasks {
@@ -2410,7 +2426,7 @@ fn allow_asks(args: &Value) -> Result<Vec<String>> {
     }
 }
 
-fn to_text(value: &impl serde::Serialize) -> Result<String> {
+pub(super) fn to_text(value: &impl serde::Serialize) -> Result<String> {
     Ok(serde_json::to_string_pretty(value)?)
 }
 

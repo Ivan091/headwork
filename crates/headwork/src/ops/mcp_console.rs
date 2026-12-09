@@ -1,0 +1,738 @@
+//! The console's MCP tools: the tier a session of role `console` sees and calls, in place of a worker's.
+//!
+//! The console acts only on the user's words, through the ops the dashboard runs. Each write here builds the body of the
+//! matching dashboard route, parses it with [`WriteAction::parse`] and runs it with [`dash_write::run`], so the checks, the
+//! op and the logged event are the dashboard's, with the actor `console`. [`parity`] maps every dashboard route to a tool
+//! or to a named exclusion; a route added without a mapping does not compile.
+
+use anyhow::{Result, anyhow, bail};
+use headwork_core::Role;
+use headwork_store::EventFilter;
+use serde_json::{Value, json};
+
+use super::dash_actions::ActionPath;
+use super::dash_write::{self, ItemVerb, WriteAction, WritePath};
+use super::detached::SystemDetach;
+use super::mcp::{Server, TOOLS, ToolDef, object, to_text};
+use super::spawn::pump;
+
+/// Every tool of the console, in the order it lists them.
+pub const CONSOLE_TOOL_NAMES: &[&str] = &[
+    "board",
+    "inbox",
+    "status",
+    "item_show",
+    "item_output_show",
+    "item_output_list",
+    "backlog_list",
+    "migrate_list",
+    "job_status",
+    "log",
+    "usage",
+    "digest",
+    "backlog_add",
+    "backlog_edit",
+    "backlog_depend",
+    "backlog_undepend",
+    "backlog_start",
+    "backlog_analyze",
+    "backlog_later",
+    "backlog_block",
+    "backlog_unblock",
+    "backlog_reopen",
+    "backlog_retry",
+    "backlog_cancel",
+    "backlog_order",
+    "backlog_read",
+    "task_close",
+    "task_drop",
+    "task_cancel",
+    "queue",
+    "answer",
+    "clean",
+    "reap",
+    "review_reopen",
+];
+
+fn id_schema(what: &str) -> Value {
+    json!({ "type": "integer", "description": what })
+}
+
+fn ids_schema(what: &str) -> Value {
+    json!({ "type": "array", "items": { "type": "integer" }, "description": what })
+}
+
+fn item_only() -> Value {
+    object(json!({ "id": id_schema("The backlog item.") }), &["id"])
+}
+
+const CONSOLE_TOOLS: &[ToolDef] = &[
+    ToolDef {
+        name: "status",
+        description: "One line per top-level task, rolled up from its parts. Read only.",
+        schema: || {
+            object(
+                json!({ "all": { "type": "boolean", "description": "Include closed tasks." } }),
+                &[],
+            )
+        },
+    },
+    ToolDef {
+        name: "log",
+        description: "The newest events, all or of one task, oldest first. Read only.",
+        schema: || {
+            object(
+                json!({
+                    "task": { "type": "string", "description": "A task name; all tasks when absent." },
+                    "limit": { "type": "integer", "description": "How many, 1 to 500; 50 when absent." },
+                }),
+                &[],
+            )
+        },
+    },
+    ToolDef {
+        name: "usage",
+        description: "Tokens by type, grouped. Read only.",
+        schema: || {
+            object(
+                json!({
+                    "by": { "type": "string", "description": "role (default), task, model, agent, day, delegation." },
+                    "since": { "type": "string", "description": "A span back from now, a date or an RFC 3339 time." },
+                    "task": { "type": "string", "description": "One task and its parts." },
+                    "unmanaged": { "type": "boolean" },
+                }),
+                &[],
+            )
+        },
+    },
+    ToolDef {
+        name: "digest",
+        description: "What waits on the user, as the digest shows it. Read only.",
+        schema: || object(json!({}), &[]),
+    },
+    ToolDef {
+        name: "backlog_add",
+        description: "Add an idea to a project's backlog, as the dashboard does. The flags are the item's plan.",
+        schema: || {
+            object(
+                json!({
+                    "project": { "type": "string" },
+                    "text": { "type": "string" },
+                    "notes": { "type": "array", "items": { "type": "string" } },
+                    "section": { "type": "string" },
+                    "kind": { "type": "string" },
+                    "model": { "type": "string" },
+                    "review": { "type": "integer" },
+                    "close": { "type": "string" },
+                    "merge": { "type": "string" },
+                    "migration": { "type": "boolean" },
+                    "scene": { "type": "string" },
+                }),
+                &["project", "text"],
+            )
+        },
+    },
+    ToolDef {
+        name: "backlog_edit",
+        description: "Change an item's fields. A null clears `section`, `not_before`, `due` and `parent`. Never sets allowed commands or go.",
+        schema: || {
+            object(
+                json!({
+                    "id": id_schema("The backlog item."),
+                    "text": { "type": "string" },
+                    "title": { "type": "string" },
+                    "project": { "type": "string" },
+                    "section": { "type": ["string", "null"] },
+                    "owner": { "type": "string" },
+                    "not_before": { "type": ["string", "null"] },
+                    "due": { "type": ["string", "null"] },
+                    "append": { "type": "string", "description": "A note line to add." },
+                    "parent": { "type": ["integer", "null"] },
+                    "brief": { "type": "string" },
+                    "task_kind": { "type": "string" },
+                    "model": { "type": "string" },
+                    "review": { "type": "integer" },
+                    "merge": { "type": "string" },
+                    "close": { "type": "string" },
+                    "effort": { "type": "string" },
+                    "migration": { "type": "boolean" },
+                    "scene": { "type": "string" },
+                }),
+                &["id"],
+            )
+        },
+    },
+    ToolDef {
+        name: "backlog_depend",
+        description: "Make an item depend on other items.",
+        schema: || {
+            object(
+                json!({ "id": id_schema("The item that waits."), "on": ids_schema("The items it waits for.") }),
+                &["id", "on"],
+            )
+        },
+    },
+    ToolDef {
+        name: "backlog_undepend",
+        description: "Remove one dependency of an item.",
+        schema: || {
+            object(
+                json!({ "id": id_schema("The item."), "on": id_schema("The dependency to remove.") }),
+                &["id", "on"],
+            )
+        },
+    },
+    ToolDef {
+        name: "backlog_start",
+        description: "Start an item: unblock an analysis under review, else start the item. `now` starts an item never analyzed at once.",
+        schema: || {
+            object(
+                json!({ "id": id_schema("The backlog item."), "now": { "type": "boolean" } }),
+                &["id"],
+            )
+        },
+    },
+    ToolDef {
+        name: "backlog_analyze",
+        description: "Start the analysis of items, with an optional note from the user.",
+        schema: || {
+            object(
+                json!({ "ids": ids_schema("The items."), "note": { "type": "string" } }),
+                &["ids"],
+            )
+        },
+    },
+    ToolDef {
+        name: "backlog_later",
+        description: "Park an analysis under review back in the backlog.",
+        schema: item_only,
+    },
+    ToolDef {
+        name: "backlog_block",
+        description: "Block an item for a decision or an event.",
+        schema: || {
+            object(
+                json!({
+                    "id": id_schema("The backlog item."),
+                    "reason": { "type": "string", "enum": ["decision", "event"] },
+                    "note": { "type": "string" },
+                }),
+                &["id", "reason", "note"],
+            )
+        },
+    },
+    ToolDef {
+        name: "backlog_unblock",
+        description: "Take a blocked item back to where it was.",
+        schema: item_only,
+    },
+    ToolDef {
+        name: "backlog_reopen",
+        description: "Take a done or cancelled item back to the backlog.",
+        schema: item_only,
+    },
+    ToolDef {
+        name: "backlog_retry",
+        description: "Respawn the task of an item whose task was lost or ended partial.",
+        schema: item_only,
+    },
+    ToolDef {
+        name: "backlog_cancel",
+        description: "Cancel items. Destructive: ask the user first, in your own question, and call it only after their yes.",
+        schema: || {
+            object(
+                json!({ "ids": ids_schema("The items."), "reason": { "type": "string" } }),
+                &["ids"],
+            )
+        },
+    },
+    ToolDef {
+        name: "backlog_order",
+        description: "Put an item before another, or last.",
+        schema: || {
+            object(
+                json!({ "id": id_schema("The item."), "before": id_schema("The item it goes before; last when absent.") }),
+                &["id"],
+            )
+        },
+    },
+    ToolDef {
+        name: "backlog_read",
+        description: "Mark the results of a finished item read, or unread with `unread`.",
+        schema: || {
+            object(
+                json!({ "id": id_schema("The backlog item."), "unread": { "type": "boolean" } }),
+                &["id"],
+            )
+        },
+    },
+    ToolDef {
+        name: "task_close",
+        description: "Close a task, verified. `force` finishes one stuck in closing. Ask the user first, in your own question.",
+        schema: || {
+            object(
+                json!({ "task": id_schema("The task's row id."), "force": { "type": "boolean" } }),
+                &["task"],
+            )
+        },
+    },
+    ToolDef {
+        name: "task_drop",
+        description: "Drop a task and its parts, and close it. Destructive: ask the user first, in your own question.",
+        schema: || {
+            object(
+                json!({ "task": id_schema("The task's row id."), "reason": { "type": "string" } }),
+                &["task"],
+            )
+        },
+    },
+    ToolDef {
+        name: "task_cancel",
+        description: "Drop a task, whatever it works on, and close it. Destructive: ask the user first, in your own question.",
+        schema: || {
+            object(
+                json!({ "task": id_schema("The task's row id.") }),
+                &["task"],
+            )
+        },
+    },
+    ToolDef {
+        name: "queue",
+        description: "Order the queue by task names, then start every queued task that fits.",
+        schema: || {
+            object(
+                json!({ "order": { "type": "array", "items": { "type": "string" }, "description": "Task names, first first." } }),
+                &[],
+            )
+        },
+    },
+    ToolDef {
+        name: "answer",
+        description: concat!(
+            "Answer an ask the tick raised, by its option's number or text. Only for those asks, and only after the user ",
+            "picked the option in your own AskUserQuestion."
+        ),
+        schema: || {
+            object(
+                json!({ "ask": id_schema("The ask."), "choice": { "type": "string" } }),
+                &["ask", "choice"],
+            )
+        },
+    },
+    ToolDef {
+        name: "clean",
+        description: "Remove worktrees of merged or closed tasks. `dry_run` is required: true lists the plan and changes nothing.",
+        schema: || {
+            object(
+                json!({ "dry_run": { "type": "boolean" }, "gc": { "type": "boolean" } }),
+                &["dry_run"],
+            )
+        },
+    },
+    ToolDef {
+        name: "reap",
+        description: "End what ended sessions left running. `dry_run` is required: true lists them and ends nothing.",
+        schema: || object(json!({ "dry_run": { "type": "boolean" } }), &["dry_run"]),
+    },
+    ToolDef {
+        name: "review_reopen",
+        description: "Reverse a review finding decided without the user.",
+        schema: || {
+            object(
+                json!({ "finding": id_schema("The finding."), "note": { "type": "string" } }),
+                &["finding"],
+            )
+        },
+    },
+];
+
+fn definition(name: &str) -> Option<&'static ToolDef> {
+    CONSOLE_TOOLS
+        .iter()
+        .chain(TOOLS.iter())
+        .find(|tool| tool.name == name)
+}
+
+fn is_own(name: &str) -> bool {
+    CONSOLE_TOOLS.iter().any(|tool| tool.name == name)
+}
+
+/// Whether `name` is a console tool no worker has: a worker is refused it by name.
+#[must_use]
+pub fn is_console_only(name: &str) -> bool {
+    is_own(name) && !TOOLS.iter().any(|tool| tool.name == name)
+}
+
+pub(super) fn listed() -> Vec<Value> {
+    CONSOLE_TOOL_NAMES
+        .iter()
+        .filter_map(|name| definition(name))
+        .map(|tool| {
+            json!({
+                "name": tool.name,
+                "description": tool.description,
+                "inputSchema": (tool.schema)(),
+            })
+        })
+        .collect()
+}
+
+/// What a dashboard route is to the console.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Parity {
+    /// The console tool that runs the same op.
+    Tool(&'static str),
+    /// The route has no tool, and why.
+    Excluded(&'static str),
+}
+
+const NOT_SPAWNED: &str = "starts an explorer: the console does not spawn";
+const USER_OWN: &str = "the user's own step: typed in their terminal";
+
+/// The console tool for a dashboard route, or why it has none. The matches name every route, verb and action, so a
+/// new one does not compile until it is mapped.
+#[must_use]
+pub const fn parity(path: WritePath) -> Parity {
+    match path {
+        WritePath::Add => Parity::Tool("backlog_add"),
+        WritePath::Analyze | WritePath::Reanalyze { .. } => Parity::Tool("backlog_analyze"),
+        WritePath::Cancel => Parity::Tool("backlog_cancel"),
+        WritePath::Groom => Parity::Excluded(NOT_SPAWNED),
+        WritePath::Go => {
+            Parity::Excluded("go is only the user's word: the op refuses any other actor")
+        }
+        WritePath::Order => Parity::Tool("backlog_order"),
+        WritePath::Edit { .. } => Parity::Tool("backlog_edit"),
+        WritePath::Depend { .. } => Parity::Tool("backlog_depend"),
+        WritePath::Undepend { .. } => Parity::Tool("backlog_undepend"),
+        WritePath::Block { .. } => Parity::Tool("backlog_block"),
+        WritePath::CancelTask { .. } => Parity::Tool("task_cancel"),
+        WritePath::ReopenFinding { .. } => Parity::Tool("review_reopen"),
+        WritePath::RereadOutput { .. } => {
+            Parity::Excluded("re-reads a file from disk into an output: a dashboard button")
+        }
+        WritePath::Item { verb, .. } => match verb {
+            ItemVerb::Start | ItemVerb::StartNow => Parity::Tool("backlog_start"),
+            ItemVerb::Later => Parity::Tool("backlog_later"),
+            ItemVerb::Retry => Parity::Tool("backlog_retry"),
+            ItemVerb::Unblock => Parity::Tool("backlog_unblock"),
+            ItemVerb::Reopen => Parity::Tool("backlog_reopen"),
+            ItemVerb::Read | ItemVerb::Unread => Parity::Tool("backlog_read"),
+            ItemVerb::Groom => {
+                Parity::Excluded("marks an item for the board's To Do column: a dashboard view")
+            }
+            ItemVerb::DropCancelledDeps => {
+                Parity::Excluded("a dashboard shortcut: `backlog_undepend` removes each one")
+            }
+            ItemVerb::StartDeps => {
+                Parity::Excluded("starts several tasks at once: the console does not spawn")
+            }
+        },
+        WritePath::Action(action) => match action {
+            ActionPath::Answer { .. } => Parity::Tool("answer"),
+            ActionPath::Close { .. } => Parity::Tool("task_close"),
+            ActionPath::Drop { .. } => Parity::Tool("task_drop"),
+            ActionPath::Clean => Parity::Tool("clean"),
+            ActionPath::Reap => Parity::Tool("reap"),
+            ActionPath::Park | ActionPath::Resume => Parity::Excluded(USER_OWN),
+            ActionPath::Console => Parity::Excluded("opens the console itself"),
+        },
+    }
+}
+
+fn without(args: &Value, keys: &[&str]) -> Value {
+    let mut body = args.clone();
+    if let Some(object) = body.as_object_mut() {
+        for key in keys {
+            object.remove(*key);
+        }
+    }
+    body
+}
+
+fn integer(args: &Value, key: &str) -> Result<i64> {
+    args.get(key)
+        .and_then(Value::as_i64)
+        .ok_or_else(|| anyhow!("`{key}` is required and must be an integer"))
+}
+
+fn flag(args: &Value, key: &str) -> bool {
+    args.get(key).and_then(Value::as_bool).unwrap_or(false)
+}
+
+fn word<'a>(args: &'a Value, key: &str) -> Option<&'a str> {
+    args.get(key).and_then(Value::as_str)
+}
+
+/// The route and body of the dashboard write a console write tool stands for.
+fn route(name: &str, args: &Value) -> Result<Option<(WritePath, Value)>> {
+    let item = |verb| -> Result<(WritePath, Value)> {
+        Ok((
+            WritePath::Item {
+                id: integer(args, "id")?,
+                verb,
+            },
+            json!({}),
+        ))
+    };
+    let task_action =
+        |action: fn(i64) -> ActionPath, drop: &[&str]| -> Result<(WritePath, Value)> {
+            Ok((
+                WritePath::Action(action(integer(args, "task")?)),
+                without(args, drop),
+            ))
+        };
+    Ok(Some(match name {
+        "backlog_add" => (WritePath::Add, args.clone()),
+        "backlog_edit" => {
+            if args.get("allow_ask").is_some() {
+                bail!("{}", headwork_store::ALLOW_ASK_USER_ONLY);
+            }
+            (
+                WritePath::Edit {
+                    id: integer(args, "id")?,
+                },
+                without(args, &["id"]),
+            )
+        }
+        "backlog_depend" => (
+            WritePath::Depend {
+                id: integer(args, "id")?,
+            },
+            without(args, &["id"]),
+        ),
+        "backlog_undepend" => (
+            WritePath::Undepend {
+                id: integer(args, "id")?,
+            },
+            without(args, &["id"]),
+        ),
+        "backlog_start" => item(if flag(args, "now") {
+            ItemVerb::StartNow
+        } else {
+            ItemVerb::Start
+        })?,
+        "backlog_analyze" => (WritePath::Analyze, args.clone()),
+        "backlog_later" => item(ItemVerb::Later)?,
+        "backlog_block" => (
+            WritePath::Block {
+                id: integer(args, "id")?,
+            },
+            without(args, &["id"]),
+        ),
+        "backlog_unblock" => item(ItemVerb::Unblock)?,
+        "backlog_reopen" => item(ItemVerb::Reopen)?,
+        "backlog_retry" => item(ItemVerb::Retry)?,
+        "backlog_cancel" => (WritePath::Cancel, args.clone()),
+        "backlog_order" => (WritePath::Order, args.clone()),
+        "backlog_read" => item(if flag(args, "unread") {
+            ItemVerb::Unread
+        } else {
+            ItemVerb::Read
+        })?,
+        "task_close" => task_action(|task| ActionPath::Close { task }, &["task"])?,
+        "task_drop" => {
+            let (path, mut body) = task_action(|task| ActionPath::Drop { task }, &["task"])?;
+            if body.get("reason").is_none() {
+                body["reason"] = json!("dropped from the console");
+            }
+            (path, body)
+        }
+        "task_cancel" => (
+            WritePath::CancelTask {
+                id: integer(args, "task")?,
+            },
+            json!({}),
+        ),
+        "answer" => (
+            WritePath::Action(ActionPath::Answer {
+                ask: integer(args, "ask")?,
+            }),
+            without(args, &["ask"]),
+        ),
+        "clean" => (WritePath::Action(ActionPath::Clean), args.clone()),
+        "reap" => (WritePath::Action(ActionPath::Reap), args.clone()),
+        "review_reopen" => (
+            WritePath::ReopenFinding {
+                id: integer(args, "finding")?,
+            },
+            without(args, &["finding"]),
+        ),
+        _ => return Ok(None),
+    }))
+}
+
+impl Server<'_> {
+    pub(super) fn console_dispatch(
+        &mut self,
+        session: &str,
+        name: &str,
+        args: &Value,
+    ) -> Result<String> {
+        if !CONSOLE_TOOL_NAMES.contains(&name) {
+            bail!("`{name}` is not a console tool");
+        }
+        if name == "migrate_list" {
+            super::sandbox::refuse_outside(self.env.home, "the `migrate_list` tool")?;
+        }
+        if let Some((path, body)) = route(name, args)? {
+            return self.console_write(path, &body);
+        }
+        match name {
+            "board" => self.board(session, args),
+            "inbox" => self.inbox(session),
+            "item_show" => self.item_show(args),
+            "item_output_show" => self.item_output_show(args),
+            "item_output_list" => self.item_output_list(args),
+            "backlog_list" => self.backlog_list(args),
+            "migrate_list" => self.migrate_list(args),
+            "job_status" => self.job_status(session, Role::Console),
+            "status" => self.console_status(args),
+            "log" => self.console_log(args),
+            "usage" => self.console_usage(args),
+            "digest" => to_text(&super::digest::digest(self.store, self.env.config)?),
+            "queue" => self.console_queue(args),
+            other => bail!("unknown tool `{other}`"),
+        }
+    }
+
+    fn console_write(&mut self, path: WritePath, body: &Value) -> Result<String> {
+        let action = WriteAction::parse(path, body.to_string().as_bytes())
+            .map_err(|refused| anyhow!("{}", refused.message))?;
+        let answer = dash_write::run(self.store, &self.env, self.git, &SystemDetach, &action);
+        if answer.status >= 400 {
+            bail!("{}", to_text(&answer.body)?);
+        }
+        to_text(&answer.body)
+    }
+
+    fn console_status(&mut self, args: &Value) -> Result<String> {
+        if !self.env.home.is_sandbox() {
+            super::lost::reconcile(self.store, &self.env)?;
+        }
+        let waiting = super::gate::waiting_tasks(self.env.home, &self.env.config.gates);
+        let lines = super::status::status_waiting(
+            self.store,
+            flag(args, "all"),
+            &self.env.config.usage,
+            &waiting,
+        )?;
+        to_text(&lines)
+    }
+
+    fn console_log(&self, args: &Value) -> Result<String> {
+        let task = word(args, "task")
+            .map(|name| {
+                self.store
+                    .find_task(name)?
+                    .map(|task| task.id)
+                    .ok_or_else(|| anyhow!("no task named `{name}`"))
+            })
+            .transpose()?;
+        let limit = u32::try_from(
+            args.get("limit")
+                .and_then(Value::as_i64)
+                .unwrap_or(50)
+                .clamp(1, 500),
+        )?;
+        to_text(&self.store.events(EventFilter { task, limit })?)
+    }
+
+    fn console_usage(&self, args: &Value) -> Result<String> {
+        let options = super::usage::UsageOptions {
+            by: word(args, "by").unwrap_or("role").parse()?,
+            since: word(args, "since").map(str::to_owned),
+            task: word(args, "task").map(str::to_owned),
+            unmanaged: flag(args, "unmanaged"),
+        };
+        to_text(&super::usage::report(
+            self.store,
+            &options,
+            &self.env.config.usage,
+        )?)
+    }
+
+    fn console_queue(&mut self, args: &Value) -> Result<String> {
+        super::sandbox::refuse_outside(self.env.home, "the `queue` tool")?;
+        let names: Vec<&str> = match args.get("order") {
+            None | Some(Value::Null) => Vec::new(),
+            Some(Value::Array(items)) => items
+                .iter()
+                .map(|item| {
+                    item.as_str()
+                        .ok_or_else(|| anyhow!("`order` holds task names as strings"))
+                })
+                .collect::<Result<_>>()?,
+            Some(_) => bail!("`order` is a list of task names"),
+        };
+        if !names.is_empty() {
+            let ids = names
+                .iter()
+                .map(|name| {
+                    self.store
+                        .find_task(name)?
+                        .map(|task| task.id)
+                        .ok_or_else(|| anyhow!("no task named `{name}`"))
+                })
+                .collect::<Result<Vec<_>>>()?;
+            self.store.set_queue_order(&ids, self.env.actor)?;
+        }
+        super::close::reap(self.store, &self.env)?;
+        super::prs::refresh_dependencies(self.store, &self.env, self.git)?;
+        to_text(&pump(self.store, &self.env, self.git)?)
+    }
+}
+
+#[cfg(test)]
+#[expect(clippy::unwrap_used, reason = "tests fail loudly on a bad fixture")]
+mod tests {
+    use super::*;
+
+    fn every_route() -> Vec<WritePath> {
+        dash_write::route_samples()
+            .iter()
+            .map(|path| WritePath::of(path).unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn every_dashboard_write_maps_to_a_console_tool_or_a_named_exclusion() {
+        let routes = every_route();
+        assert!(
+            routes.len() > WritePath::COUNT,
+            "the verbs and actions are expanded"
+        );
+        for route in routes {
+            match parity(route) {
+                Parity::Tool(name) => assert!(
+                    CONSOLE_TOOL_NAMES.contains(&name) && is_own(name),
+                    "{route:?} maps to `{name}`, which the console tier lacks"
+                ),
+                Parity::Excluded(reason) => {
+                    assert!(!reason.is_empty(), "{route:?} is excluded without a reason");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn every_console_write_tool_has_a_route_and_every_listed_tool_a_definition() {
+        for name in CONSOLE_TOOL_NAMES {
+            assert!(definition(name).is_some(), "`{name}` has no definition");
+        }
+        assert_eq!(listed().len(), CONSOLE_TOOL_NAMES.len(), "all are listed");
+        let mapped: Vec<&str> = every_route()
+            .into_iter()
+            .filter_map(|route| match parity(route) {
+                Parity::Tool(name) => Some(name),
+                Parity::Excluded(_) => None,
+            })
+            .collect();
+        for name in CONSOLE_TOOL_NAMES {
+            let written = route(name, &json!({ "id": 1, "task": 1, "ask": 1, "finding": 1 }))
+                .unwrap()
+                .is_some();
+            assert_eq!(written, mapped.contains(name), "`{name}` write mapping");
+        }
+    }
+}
