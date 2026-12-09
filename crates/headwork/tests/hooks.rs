@@ -1816,23 +1816,41 @@ fn mcp_tools_follow_the_role() {
     assert!(w.tool_names(Identity::user()).is_empty(), "unmanaged");
 }
 
-const WORKER_TOOLS_BUDGET: usize = 7_700;
-
-fn listed_bytes(w: &mut World, identity: Identity) -> usize {
+fn listed_bytes(w: &mut World, identity: Identity) -> (usize, usize) {
     let message = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" });
     let reply = w.rpc(identity, &message);
-    reply["result"]["tools"].to_string().len()
+    let tools = &reply["result"]["tools"];
+    (tools.to_string().len(), tools.as_array().unwrap().len())
 }
 
 #[test]
 fn mcp_tool_list_stays_within_its_byte_budget() {
+    let mut measured = Vec::new();
     let mut w = world("", false);
     let identity = worker_identity(&w);
-    let worker = listed_bytes(&mut w, identity);
-    assert!(
-        worker <= WORKER_TOOLS_BUDGET,
-        "worker tools/list is {worker} bytes, budget {WORKER_TOOLS_BUDGET}"
-    );
+    measured.push(("worker", 7_700, listed_bytes(&mut w, identity)));
+    let mut w = world(REVIEWS, false);
+    w.start();
+    let identity = worker_identity(&w);
+    measured.push(("lead", 14_450, listed_bytes(&mut w, identity)));
+    let mut w = world(REVIEWS, false);
+    let (_, identity) = planned_part(&mut w);
+    measured.push(("worker under review", 9_150, listed_bytes(&mut w, identity)));
+    let mut w = world(REVIEWS, false);
+    let part = started_review(&mut w, 1);
+    let identity = reviewer(&w, &part);
+    measured.push(("reviewer part", 11_000, listed_bytes(&mut w, identity)));
+    let mut w = explore_world();
+    let identity = worker_identity(&w);
+    measured.push(("explorer", 14_450, listed_bytes(&mut w, identity)));
+    let over: Vec<String> = measured
+        .iter()
+        .filter(|(_, budget, (bytes, _))| bytes > budget)
+        .map(|(role, budget, (bytes, tools))| {
+            format!("{role}: {bytes} bytes, {tools} tools, budget {budget}")
+        })
+        .collect();
+    assert!(over.is_empty(), "tools/list over its budget: {over:?}");
 }
 
 #[test]
