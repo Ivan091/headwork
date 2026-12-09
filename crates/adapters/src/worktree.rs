@@ -4,7 +4,7 @@ use crate::spawn::Logged;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::mpsc;
+use std::sync::{OnceLock, mpsc};
 use std::time::{Duration, Instant};
 
 use headwork_core::config::{TaskVars, TemplateProblem, WorktreeCommand};
@@ -66,6 +66,7 @@ pub struct Worktrees {
     shell: PathBuf,
     main: PathBuf,
     timeout: Duration,
+    ssh: OnceLock<String>,
 }
 
 impl Worktrees {
@@ -76,6 +77,7 @@ impl Worktrees {
             shell: shell.into(),
             main: main.into(),
             timeout: COMMAND_TIMEOUT,
+            ssh: OnceLock::new(),
         }
     }
 
@@ -283,10 +285,16 @@ impl Worktrees {
             Command::new("git")
                 .args(["fetch", "--quiet", remote])
                 .env("GIT_TERMINAL_PROMPT", "0")
-                .env("GIT_SSH_COMMAND", crate::ssh::batch_command_in(&self.main)),
+                .env("GIT_SSH_COMMAND", self.ssh_command()),
             &shown,
         )?;
         Ok(true)
+    }
+
+    pub(crate) fn ssh_command(&self) -> String {
+        self.ssh
+            .get_or_init(|| crate::ssh::batch_command_in(&self.main))
+            .clone()
     }
 
     pub(crate) fn succeeds(&self, args: &[&str]) -> Result<bool, WorktreeError> {
