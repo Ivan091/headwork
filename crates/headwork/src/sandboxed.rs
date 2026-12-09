@@ -62,6 +62,7 @@ const fn explicit_home(command: &Command) -> Option<&PathBuf> {
         | Command::Job { .. }
         | Command::Retitle { .. }
         | Command::Digest { .. }
+        | Command::Snapshot { .. }
         | Command::Read { .. }
         | Command::Unread { .. }
         | Command::Review { .. }
@@ -95,7 +96,7 @@ const fn explicit_home(command: &Command) -> Option<&PathBuf> {
 /// The name of `command` when it acts outside the store, so it does not run over a sandbox home; `None` for one that
 /// stays inside it. Pure.
 ///
-/// Allowed: reading the store (`board`, `status`, `graph`, `log`, `digest`, `recap`, `jobs`, `review show`,
+/// Allowed: reading the store (`board`, `status`, `graph`, `log`, `digest`, `snapshot`, `recap`, `jobs`, `review show`,
 /// `shadow-report`, `usage` from what is stored, `restore` listing, `flow check`, `config show` and `reference`, `rule
 /// test`), changing it (`backlog` but the subcommands that spawn or ask git, `review reopen`), the
 /// dashboard off the default port without `--open` or `--takeover`, and `dev`. Over a sandbox home those run on the fake
@@ -109,6 +110,7 @@ pub(crate) const fn outside(command: &Command) -> Option<&'static str> {
         | Command::Log { .. }
         | Command::Jobs { .. }
         | Command::Digest { .. }
+        | Command::Snapshot { .. }
         | Command::Read { .. }
         | Command::Unread { .. }
         | Command::Recap { .. }

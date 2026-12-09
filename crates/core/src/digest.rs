@@ -768,7 +768,6 @@ mod tests {
             parent: None,
             deps: Vec::new(),
             go_at: None,
-            groomed: false,
             results_read_at: None,
             title: String::new(),
             draft: BacklogDraft {

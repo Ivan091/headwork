@@ -93,7 +93,6 @@ const ITEM_ACTIONS: &[&str] = &[
     "unblock",
     "reopen",
     "reanalyze",
-    "groom",
     "drop-cancelled-deps",
     "read",
     "unread",

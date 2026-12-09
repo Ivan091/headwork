@@ -1372,6 +1372,7 @@ fn stop_table() {
         review_requested: false,
         reviewer_busy: false,
         waiting_on: None,
+        merged_pr: false,
         wait_running: false,
         last_message: Some("Done with step 3."),
     };
@@ -1488,6 +1489,7 @@ fn stop_while_waiting_on_background_work() {
         user_present: false,
         review_requested: false,
         reviewer_busy: false,
+        merged_pr: false,
         waiting_on: None,
         wait_running: false,
         last_message: Some("The build runs in the background."),
@@ -1526,6 +1528,7 @@ fn stop_while_a_job_runs() {
         waiting_part: false,
         user_present: false,
         review_requested: false,
+        merged_pr: false,
         reviewer_busy: false,
         waiting_on: None,
         wait_running: false,
@@ -1548,6 +1551,102 @@ const PR_157: WaitTarget<'static> = WaitTarget::Pr {
 };
 
 #[test]
+fn stop_after_the_pull_request_merged() {
+    let merged = StopFacts {
+        role: Role::Worker,
+        task: Some(TaskState::Merged),
+        blocked_in_row: 0,
+        asked: false,
+        reported: false,
+        keep: false,
+        running_job: false,
+        waiting_background: false,
+        waiting_part: false,
+        user_present: false,
+        merged_pr: true,
+        review_requested: false,
+        reviewer_busy: false,
+        waiting_on: None,
+        wait_running: false,
+        last_message: Some("Merged."),
+    };
+    let table: &[(StopFacts<'_>, Option<RuleId>, &str)] = &[
+        (
+            merged,
+            Some(RuleId::StopMergedNotDone),
+            "a merged task whose worker stops without done",
+        ),
+        (
+            StopFacts {
+                task: Some(TaskState::InReview),
+                ..merged
+            },
+            Some(RuleId::StopMergedNotDone),
+            "the store still says in review though the host says merged",
+        ),
+        (
+            StopFacts {
+                reported: true,
+                ..merged
+            },
+            None,
+            "it reported",
+        ),
+        (
+            StopFacts {
+                merged_pr: false,
+                ..merged
+            },
+            None,
+            "no pull request merged",
+        ),
+        (
+            StopFacts {
+                running_job: true,
+                ..merged
+            },
+            None,
+            "a job still runs",
+        ),
+        (
+            StopFacts {
+                waiting_part: true,
+                ..merged
+            },
+            None,
+            "a part is still live",
+        ),
+        (
+            StopFacts {
+                keep: true,
+                ..merged
+            },
+            None,
+            "a keep task",
+        ),
+        (
+            StopFacts {
+                user_present: true,
+                ..merged
+            },
+            None,
+            "the user is at the pane",
+        ),
+        (
+            StopFacts {
+                waiting_on: Some(PR_157),
+                ..merged
+            },
+            Some(RuleId::StopWaitUnwatched),
+            "another pull request still waits unwatched",
+        ),
+    ];
+    for (facts, expected, why) in table {
+        assert_eq!(stop(*facts), *expected, "{why}");
+    }
+}
+
+#[test]
 #[expect(
     clippy::too_many_lines,
     reason = "one table of every unwatched stop case"
@@ -1564,6 +1663,7 @@ fn stop_while_waiting_unwatched() {
         waiting_background: false,
         waiting_part: false,
         user_present: false,
+        merged_pr: false,
         review_requested: false,
         reviewer_busy: false,
         waiting_on: Some(PR_157),
@@ -1746,6 +1846,7 @@ fn the_unwatched_stop_names_the_exact_command() {
         running_job: false,
         waiting_background: false,
         waiting_part: false,
+        merged_pr: false,
         user_present: false,
         review_requested: false,
         reviewer_busy: false,
@@ -2013,6 +2114,7 @@ fn a_lead_waiting_on_a_live_part_may_stop() {
         running_job: false,
         waiting_background: false,
         waiting_part: true,
+        merged_pr: false,
         user_present: false,
         review_requested: false,
         reviewer_busy: false,
@@ -2105,6 +2207,7 @@ fn a_lead_with_an_unstarted_review_may_not_stop() {
         keep: false,
         running_job: false,
         waiting_background: false,
+        merged_pr: false,
         waiting_part: true,
         user_present: true,
         review_requested: true,
@@ -2147,6 +2250,7 @@ fn a_reviewer_lead_with_work_left_may_not_stop_unless_it_asks() {
         reported: true,
         keep: false,
         running_job: false,
+        merged_pr: false,
         waiting_background: false,
         waiting_part: false,
         user_present: false,

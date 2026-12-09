@@ -196,6 +196,7 @@ whose it is, and the live-name uniqueness check stays as it is. Its tab shows on
   worker with background work: it may stop and wait for the part's message. A live part excuses `stop-unfinished`, not
   `stop-wait-unwatched`: a part is no wait target, and the lead's own open pull request, running review or running job
   still needs its own live `headwork wait` (`docs/operations.md`, "Waiting in the background").
+  Once the lead's own pull request merged, `stop-merged-not-done` (`Log`) tells it to call `done`.
 
 ## 6. Messages between them
 

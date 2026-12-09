@@ -328,3 +328,23 @@ fn with_two_launch_failures_the_newest_one_is_used() {
     assert_eq!(failure.error, "second");
     assert!(!failure.host_timeout, "the flag of the newest error");
 }
+
+#[test]
+fn a_spawn_timeout_is_a_retryable_failure_and_a_launch_failure_is_not() {
+    let (mut store, config) = store();
+    let worker = task(&mut store, &config, "slow");
+    store.start_task(worker.id, Actor::Tick).unwrap();
+    assert_eq!(store.spawn_timeout_failure(worker.id).unwrap(), None);
+    store
+        .transition(worker.id, &Trigger::SpawnTimedOut, Actor::Tick)
+        .unwrap();
+    let failure = store.spawn_timeout_failure(worker.id).unwrap().unwrap();
+    assert_eq!(failure.error, "spawn-timeout");
+    assert!(failure.host_timeout);
+    let other = task(&mut store, &config, "broken");
+    store.start_task(other.id, Actor::Tick).unwrap();
+    store
+        .transition(other.id, &Trigger::LaunchFailed, Actor::Tick)
+        .unwrap();
+    assert_eq!(store.spawn_timeout_failure(other.id).unwrap(), None);
+}

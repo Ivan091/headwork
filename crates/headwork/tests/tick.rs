@@ -783,18 +783,87 @@ fn reported(w: &World, task: &Task, session: &str) {
 }
 
 #[test]
-fn shadow_mode_only_reports_a_merged_task_past_its_grace() {
+fn shadow_mode_still_closes_a_merged_task_past_its_grace() {
     let mut w = world();
     let task = merged(&mut w, "sand");
     let session = w.store.session_of(task.id).unwrap().unwrap();
     reported(&w, &task, &session.id);
     w.limits.merged_grace = 0;
     let report = run_tick(&mut w);
-    assert_eq!(state(&w, &task), TaskState::Merged, "untouched");
     assert_eq!(
-        rules(&report),
-        [(FindingId::MergedGrace, Status::Shadow)],
-        "would close"
+        rules(&report)[0],
+        (FindingId::MergedGrace, Status::Applied),
+        "closing"
+    );
+    assert_ne!(state(&w, &task), TaskState::Merged, "left merged");
+    run_tick(&mut w);
+    assert_eq!(state(&w, &task), TaskState::Closed, "closed");
+}
+
+#[test]
+fn shadow_mode_writes_a_report_from_the_merged_pull_request_and_closes() {
+    let mut w = world();
+    let ids = add_demo_items(&mut w, &["Sand"]);
+    let task = merged(&mut w, "sand");
+    link_item(&mut w, ids[0], &task);
+    let url = w.store.recorded_prs(task.id).unwrap()[0].url.clone();
+    w.git
+        .set_text(&url, "Add sand\n\nThe body of the pull request");
+    w.limits.merged_grace = 0;
+    let report = run_tick(&mut w);
+    assert_eq!(
+        rules(&report)[0],
+        (FindingId::MergedGrace, Status::Applied),
+        "closing without a worker report"
+    );
+    assert!(w.store.report_sent(task.id).unwrap(), "a report exists");
+    let outputs = w.store.item_outputs(ids[0]).unwrap();
+    let written = outputs
+        .current
+        .iter()
+        .find(|output| output.kind == "report")
+        .unwrap();
+    assert!(
+        written.body.contains("The body of the pull request"),
+        "{written:?}"
+    );
+    assert_eq!(written.created_by, "tick", "{written:?}");
+}
+
+#[test]
+fn a_merged_task_whose_pull_request_cannot_be_read_stays_open_with_a_tick_error() {
+    let mut w = world();
+    let ids = add_demo_items(&mut w, &["Sand"]);
+    let task = merged(&mut w, "sand");
+    link_item(&mut w, ids[0], &task);
+    w.git.set_texts_down(true);
+    w.limits.merged_grace = 0;
+    run_tick(&mut w);
+    assert_eq!(state(&w, &task), TaskState::Merged, "left open");
+    assert!(!w.store.report_sent(task.id).unwrap(), "no report");
+    assert_eq!(
+        w.store.open_finding_keys(FindingId::TickError).unwrap(),
+        ["tick-error:merged-grace-report:demo-sand"],
+        "the error stands"
+    );
+}
+
+#[test]
+fn merged_idle_names_the_shadow_stage_only_when_the_stage_does_not_act() {
+    use headwork::ops::tick::merged_idle_reason;
+    assert_eq!(
+        merged_idle_reason(true, None),
+        "the close has not run yet",
+        "an acting stage"
+    );
+    assert!(
+        merged_idle_reason(false, None).starts_with("shadow:"),
+        "a stage in shadow"
+    );
+    assert_eq!(
+        merged_idle_reason(false, Some("no report".to_owned())),
+        "no report",
+        "a refusal wins"
     );
 }
 
@@ -1198,21 +1267,22 @@ fn a_second_finisher_leaves_a_claimed_close_alone() {
 }
 
 #[test]
-fn shadow_mode_leaves_a_lingering_process_of_a_closing_task() {
+fn shadow_mode_still_ends_a_lingering_process_of_a_closing_task() {
     let mut w = world();
     w.limits.closing_grace = 0;
     let mut child = sleeper();
-    let task = closing_with(&mut w, "sand", child.id());
+    let pid = child.id();
+    let task = closing_with(&mut w, "sand", pid);
     let report = run_tick(&mut w);
     assert_eq!(
         rules(&report),
-        [(FindingId::LeftoverProcess, Status::Shadow)],
-        "would end"
+        [(FindingId::LeftoverProcess, Status::Applied)],
+        "ended"
     );
-    assert!(is_alive(child.id()).unwrap(), "still running");
-    assert_eq!(state(&w, &task), TaskState::Closing, "still closing");
-    child.kill().unwrap();
+    assert!(wait_dead(pid), "the sleeper is gone");
     child.wait().unwrap();
+    run_tick(&mut w);
+    assert_eq!(state(&w, &task), TaskState::Closed, "closed");
 }
 
 #[test]
@@ -7752,6 +7822,73 @@ fn a_launch_is_not_retried_while_a_pane_for_the_task_exists() {
     );
 }
 
+fn time_out_spawn(w: &mut World, task: &Task, age_s: u32) {
+    w.store
+        .transition(task.id, &Trigger::SpawnTimedOut, Actor::Tick)
+        .unwrap();
+    sql_for(
+        w,
+        &format!(
+            "UPDATE events SET at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-{age_s} seconds') WHERE task_id = {} AND
+             type = 'transition' AND json_extract(data, '$.to') = 'failed'",
+            task.id.0
+        ),
+    );
+}
+
+#[test]
+fn a_spawn_timeout_is_retried_once() {
+    let mut w = world();
+    let task = spawn_task(&mut w, "sand");
+    close_pane(&w, &task);
+    time_out_spawn(&mut w, &task, 90);
+    let report = run_tick(&mut w);
+    assert!(retried(&report), "{:?}", report.lines);
+    assert_ne!(state(&w, &task), TaskState::Failed, "requeued");
+    assert_eq!(count(&w, "launch-retry"), 1, "logged once");
+    close_pane(&w, &task);
+    time_out_spawn(&mut w, &task, 90);
+    let report = run_tick(&mut w);
+    assert_eq!(
+        state(&w, &task),
+        TaskState::Failed,
+        "second timeout stays failed"
+    );
+    assert!(!retried(&report), "{:?}", report.lines);
+    assert_eq!(count(&w, "launch-retry"), 1, "one attempt ever");
+}
+
+#[test]
+fn a_spawn_timeout_is_not_retried_too_soon_or_too_late() {
+    let mut w = world();
+    let soon = spawn_task(&mut w, "sand");
+    close_pane(&w, &soon);
+    time_out_spawn(&mut w, &soon, 30);
+    let late = spawn_task(&mut w, "rock");
+    close_pane(&w, &late);
+    time_out_spawn(&mut w, &late, 3700);
+    let report = run_tick(&mut w);
+    assert_eq!(state(&w, &soon), TaskState::Failed, "too soon");
+    assert_eq!(state(&w, &late), TaskState::Failed, "too old");
+    assert!(!retried(&report), "{:?}", report.lines);
+}
+
+#[test]
+fn a_spawn_timeout_with_a_pane_left_is_skipped_and_told() {
+    let mut w = world();
+    let task = spawn_task(&mut w, "sand");
+    time_out_spawn(&mut w, &task, 90);
+    let report = run_tick(&mut w);
+    assert_eq!(state(&w, &task), TaskState::Failed, "left failed");
+    assert!(retried(&report), "{:?}", report.lines);
+    assert_eq!(count(&w, "launch-retry"), 1, "the skip counts");
+    assert!(
+        notified(&w, "a pane for demo-sand exists"),
+        "{:?}",
+        w.host.calls()
+    );
+}
+
 fn lost_task(w: &mut World, slug: &str) -> Task {
     let (task, _) = working(w, slug);
     close_pane(w, &task);
@@ -8580,4 +8717,51 @@ fn a_skipped_child_of_an_epic_no_longer_running_raises_nothing() {
             .is_empty(),
         "nothing stands for an epic no longer running"
     );
+}
+
+#[test]
+fn a_merged_task_linked_to_no_item_stays_open_with_a_tick_error_and_no_report() {
+    let mut w = world();
+    let task = merged(&mut w, "sand");
+    w.limits.merged_grace = 0;
+    run_tick(&mut w);
+    assert_eq!(state(&w, &task), TaskState::Merged, "left open");
+    assert_eq!(
+        w.store.open_finding_keys(FindingId::TickError).unwrap(),
+        ["tick-error:merged-grace-report:demo-sand"],
+        "the error stands"
+    );
+}
+
+#[test]
+fn a_merged_task_refused_for_another_reason_gets_no_report_written() {
+    let mut w = world();
+    let ids = add_demo_items(&mut w, &["Sand"]);
+    let task = merged(&mut w, "sand");
+    link_item(&mut w, ids[0], &task);
+    let session = w.store.session_of(task.id).unwrap().unwrap();
+    open_ask(&mut w, &task, &session.id);
+    w.limits.merged_grace = 0;
+    run_tick(&mut w);
+    assert_eq!(state(&w, &task), TaskState::Merged, "the ask holds it");
+    assert!(
+        !w.store.report_sent(task.id).unwrap(),
+        "no report written for a close that would be refused"
+    );
+}
+
+#[test]
+fn enforcing_closes_a_merged_task_the_same_way() {
+    let mut w = world_with(true);
+    let task = merged(&mut w, "sand");
+    let session = w.store.session_of(task.id).unwrap().unwrap();
+    reported(&w, &task, &session.id);
+    w.limits.merged_grace = 0;
+    let report = run_tick(&mut w);
+    assert_eq!(
+        rules(&report)[0],
+        (FindingId::MergedGrace, Status::Applied),
+        "closing"
+    );
+    assert_ne!(state(&w, &task), TaskState::Merged, "left merged");
 }

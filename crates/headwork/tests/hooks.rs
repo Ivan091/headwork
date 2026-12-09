@@ -50,6 +50,8 @@ struct FixedGit {
     deleted: Result<Vec<String>, String>,
     diffs: std::cell::RefCell<Vec<headwork_core::guard::MergeTarget>>,
     probed: std::cell::Cell<usize>,
+    merged_urls: std::cell::RefCell<Vec<String>>,
+    merged_down: bool,
 }
 
 impl FixedGit {
@@ -61,6 +63,8 @@ impl FixedGit {
             deleted: Ok(Vec::new()),
             diffs: std::cell::RefCell::new(Vec::new()),
             probed: std::cell::Cell::new(0),
+            merged_urls: std::cell::RefCell::new(Vec::new()),
+            merged_down: false,
         }
     }
 }
@@ -91,6 +95,13 @@ impl GitProbe for FixedGit {
     ) -> Result<Vec<String>, String> {
         self.diffs.borrow_mut().push(merge.clone());
         self.deleted.clone()
+    }
+
+    fn pr_merged(&self, url: &str) -> Result<bool, String> {
+        if self.merged_down {
+            return Err("gh is down".to_owned());
+        }
+        Ok(self.merged_urls.borrow().iter().any(|merged| merged == url))
     }
 }
 
@@ -1810,23 +1821,41 @@ fn mcp_tools_follow_the_role() {
     assert!(w.tool_names(Identity::user()).is_empty(), "unmanaged");
 }
 
-const WORKER_TOOLS_BUDGET: usize = 7_700;
-
-fn listed_bytes(w: &mut World, identity: Identity) -> usize {
+fn listed_bytes(w: &mut World, identity: Identity) -> (usize, usize) {
     let message = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" });
     let reply = w.rpc(identity, &message);
-    reply["result"]["tools"].to_string().len()
+    let tools = &reply["result"]["tools"];
+    (tools.to_string().len(), tools.as_array().unwrap().len())
 }
 
 #[test]
 fn mcp_tool_list_stays_within_its_byte_budget() {
+    let mut measured = Vec::new();
     let mut w = world("", false);
     let identity = worker_identity(&w);
-    let worker = listed_bytes(&mut w, identity);
-    assert!(
-        worker <= WORKER_TOOLS_BUDGET,
-        "worker tools/list is {worker} bytes, budget {WORKER_TOOLS_BUDGET}"
-    );
+    measured.push(("worker", 7_700, listed_bytes(&mut w, identity)));
+    let mut w = world(REVIEWS, false);
+    w.start();
+    let identity = worker_identity(&w);
+    measured.push(("lead", 14_450, listed_bytes(&mut w, identity)));
+    let mut w = world(REVIEWS, false);
+    let (_, identity) = planned_part(&mut w);
+    measured.push(("worker under review", 9_150, listed_bytes(&mut w, identity)));
+    let mut w = world(REVIEWS, false);
+    let part = started_review(&mut w, 1);
+    let identity = reviewer(&w, &part);
+    measured.push(("reviewer part", 11_000, listed_bytes(&mut w, identity)));
+    let mut w = explore_world();
+    let identity = worker_identity(&w);
+    measured.push(("explorer", 14_450, listed_bytes(&mut w, identity)));
+    let over: Vec<String> = measured
+        .iter()
+        .filter(|(_, budget, (bytes, _))| bytes > budget)
+        .map(|(role, budget, (bytes, tools))| {
+            format!("{role}: {bytes} bytes, {tools} tools, budget {budget}")
+        })
+        .collect();
+    assert!(over.is_empty(), "tools/list over its budget: {over:?}");
 }
 
 #[test]
@@ -7795,6 +7824,44 @@ fn a_working_task_with_a_running_job_needs_a_wait_to_stop() {
     assert_eq!(unwatched_stops(&w), 1, "a live wait on the job excuses it");
 }
 
+fn merged_not_done_stops(w: &World) -> usize {
+    w.denies()
+        .iter()
+        .filter(|(_, rule)| rule == "stop-merged-not-done")
+        .count()
+}
+
+#[test]
+fn a_pull_request_the_host_says_merged_is_no_unwatched_wait() {
+    let mut w = world(NO_PRESENCE, false);
+    w.start();
+    w.store
+        .transition(
+            w.task.id,
+            &Trigger::ReviewOpened { repo_allowed: true },
+            Actor::Hook,
+        )
+        .unwrap();
+    open_pr(&mut w, 157);
+    w.git.merged_urls.borrow_mut().push(pr_url(157));
+    let stop = json!({ "last_assistant_message": "Merged." });
+    w.hook(HookEvent::UserPromptSubmit, &json!({ "prompt": "go" }));
+    w.hook(HookEvent::Stop, &stop);
+    assert_eq!(unwatched_stops(&w), 0, "{:?}", w.denies());
+    assert_eq!(merged_not_done_stops(&w), 1, "{:?}", w.denies());
+}
+
+#[test]
+fn a_merged_task_is_told_to_call_done() {
+    let mut w = merged_world();
+    w.hook(HookEvent::UserPromptSubmit, &json!({ "prompt": "go" }));
+    w.hook(
+        HookEvent::Stop,
+        &json!({ "last_assistant_message": "Merged." }),
+    );
+    assert_eq!(merged_not_done_stops(&w), 1, "{:?}", w.denies());
+}
+
 fn merged_world() -> World {
     let mut w = world(NO_PRESENCE, false);
     w.start();
@@ -8376,4 +8443,130 @@ fn a_bash_command_without_a_git_or_gh_word_asks_git_nothing() {
     assert_eq!(w.git.probed.get(), 0, "no git word, no git probe");
     pre_bash_in(&mut w, &cwd, "bash -c \"git status\"");
     assert_eq!(w.git.probed.get(), 1, "a git word asks for the branch once");
+}
+
+impl World {
+    fn unrelated_task(&mut self, slug: &str) -> Task {
+        let new = headwork_store::NewTask {
+            request: TaskRequest {
+                project: ProjectName::new("demo").unwrap(),
+                slug: Slug::new(slug).unwrap(),
+                kind: "task".to_owned(),
+                model: Some(Model::Haiku),
+                effort: None,
+                in_main: false,
+                keep: false,
+                close: CloseMode::Silent,
+                review: None,
+                decision: None,
+                merge: MergeMode::Ask,
+            },
+            brief_path: self.dir.path().join("brief.md").display().to_string(),
+            depends_on: None,
+            permission_mode: PermissionMode::Auto,
+            shape: headwork_core::TaskShape::Plain,
+            holds: headwork_core::backlog::TaskHolds::default(),
+        };
+        self.store
+            .create_task(&self.config, &new, Actor::User)
+            .unwrap()
+    }
+}
+
+fn board_names(text: &str) -> Vec<String> {
+    let board: Value = serde_json::from_str(text).unwrap();
+    board["tasks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|task| task["name"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+#[test]
+fn a_workers_board_never_shows_a_task_whose_session_ended_as_working() {
+    let mut w = world("", true);
+    w.start();
+    let session = w.session.clone();
+    w.store
+        .set_session_state(&session, SessionState::Ended, Actor::Hook)
+        .unwrap();
+    let (is_error, text) = w.tool(worker_identity(&w), "board", &json!({}));
+    assert!(!is_error, "{text}");
+    let board: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(board["tasks"][0]["state"], "interrupted", "{text}");
+    assert_eq!(w.state(), TaskState::Interrupted, "recorded");
+}
+
+#[test]
+fn a_plain_workers_board_is_the_machines_and_its_inbox_is_empty_without_asks() {
+    let mut w = world("", false);
+    w.start();
+    w.unrelated_task("other");
+    let (is_error, text) = w.tool(worker_identity(&w), "board", &json!({}));
+    assert!(!is_error, "{text}");
+    let mut names = board_names(&text);
+    names.sort();
+    assert_eq!(names, ["demo-other", "demo-sand"], "{text}");
+    let (is_error, text) = w.tool(worker_identity(&w), "inbox", &json!({}));
+    assert!(!is_error && text.trim() == "[]", "{text}");
+}
+
+#[test]
+fn a_leads_board_and_inbox_show_only_the_lead_and_its_parts() {
+    let mut w = world(LEADS, false);
+    w.start();
+    let (is_error, text) = part_spawn(&mut w, &json!({ "slug": "review", "brief": "Review it." }));
+    assert!(!is_error, "{text}");
+    let other = w.unrelated_task("other");
+    let (_, text) = w.tool(worker_identity(&w), "board", &json!({}));
+    let mut lead = board_names(&text);
+    lead.sort();
+    assert_eq!(lead, ["demo-sand", "demo-sand-review"], "the lead's board");
+    w.store
+        .open_ask(
+            &headwork_store::NewAsk {
+                task_id: Some(other.id),
+                session_id: None,
+                kind: headwork_core::AskKind::Tool,
+                question: "Other?".to_owned(),
+                options: vec!["1".to_owned(), "2".to_owned()],
+                header: None,
+            },
+            Actor::Hook,
+        )
+        .unwrap();
+    let (_, text) = w.tool(worker_identity(&w), "inbox", &json!({}));
+    assert!(
+        !text.contains("Other?"),
+        "another task's ask stays out: {text}"
+    );
+}
+
+#[test]
+fn a_host_that_cannot_say_leaves_the_pull_request_an_unwatched_wait() {
+    let mut w = world(NO_PRESENCE, false);
+    w.start();
+    open_pr(&mut w, 157);
+    w.git.merged_urls.borrow_mut().push(pr_url(157));
+    w.git.merged_down = true;
+    w.hook(HookEvent::UserPromptSubmit, &json!({ "prompt": "go" }));
+    w.hook(
+        HookEvent::Stop,
+        &json!({ "last_assistant_message": "Waiting." }),
+    );
+    assert_eq!(unwatched_stops(&w), 1, "{:?}", w.denies());
+    assert_eq!(merged_not_done_stops(&w), 0, "{:?}", w.denies());
+}
+
+#[test]
+fn a_merged_pull_request_beside_an_open_one_leaves_the_open_one_the_wait() {
+    let mut w = world(NO_PRESENCE, false);
+    w.start();
+    open_pr(&mut w, 157);
+    open_pr(&mut w, 158);
+    w.git.merged_urls.borrow_mut().push(pr_url(158));
+    let reason = stop_deny(&mut w, "go").unwrap();
+    assert!(reason.contains("157"), "{reason}");
+    assert_eq!(merged_not_done_stops(&w), 0, "{:?}", w.denies());
 }

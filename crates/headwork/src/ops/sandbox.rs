@@ -50,6 +50,10 @@ impl GitProbe for OfflineGit {
     fn pr_deleted_files(&self, _dir: &str, _merge: &MergeTarget) -> Result<Vec<String>, String> {
         Err("a sandbox home asks no git host".to_owned())
     }
+
+    fn pr_merged(&self, _url: &str) -> Result<bool, String> {
+        Err("a sandbox home asks no git host".to_owned())
+    }
 }
 
 #[cfg(test)]
@@ -102,7 +106,6 @@ mod tests {
             (item(ItemVerb::Retry), true),
             (item(ItemVerb::Later), false),
             (item(ItemVerb::Reopen), false),
-            (item(ItemVerb::Groom), false),
             (item(ItemVerb::DropCancelledDeps), false),
             (item(ItemVerb::Read), false),
             (item(ItemVerb::Unread), false),

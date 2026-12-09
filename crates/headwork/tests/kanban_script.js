@@ -8,6 +8,7 @@ class Element {
     this.tag = tag;
     this.children = [];
     this.handlers = {};
+    this.parent = null;
     this.className = "";
     this.textContent = "";
     this.dataset = {};
@@ -19,11 +20,29 @@ class Element {
   }
 
   append(...nodes) {
+    nodes.forEach((node) => (node.parent = this));
     this.children.push(...nodes);
   }
 
   replaceChildren(...nodes) {
+    nodes.forEach((node) => (node.parent = this));
     this.children = nodes;
+  }
+
+  matches(selector) {
+    return selector.split(",").some((part) => {
+      const name = part.trim();
+      return name.startsWith(".") ? this.className.split(" ").includes(name.slice(1)) : this.tag === name;
+    });
+  }
+
+  closest(selector) {
+    for (let node = this; node; node = node.parent) {
+      if (node.matches(selector)) {
+        return node;
+      }
+    }
+    return null;
   }
 
   addEventListener(name, handler) {
@@ -43,12 +62,15 @@ class Element {
 }
 
 const elements = {};
+const documentListeners = {};
 const sandbox = {
   document: {
     getElementById: (id) => (elements[id] = elements[id] || new Element("div")),
     createElement: (tag) => new Element(tag),
     body: { dataset: {} },
-    addEventListener() {},
+    addEventListener: (name, handler) => {
+      documentListeners[name] = handler;
+    },
     dispatchEvent() {},
   },
   window: { dispatchEvent() {} },
@@ -179,7 +201,7 @@ const stageCard = (id, status, extra, flags) => ({
 const analyzing = [stageCard(11, "in_progress", {}, { analyzer: true, stage_label: "analyzing" })];
 const progress = [
   stageCard(12, "in_progress", {}, { stage_label: "working" }),
-  stageCard(13, "backlog", {}, { planned: true, stage_label: "groomed" }),
+  stageCard(13, "backlog", {}, { planned: true, stage_label: "go" }),
   stageCard(17, "blocked", { blocked_reason: "depends" }, {
     planned: true,
     stage_label: "waits for 2 (1 working, 1 idea)",
@@ -201,8 +223,9 @@ const blocked = [stageCard(16, "blocked", { blocked_reason: "event" }, { stage_l
 const staged = {
   today: "2026-11-28",
   columns: [
+    { key: "analyze", count: 1, cards: analyzing },
     { key: "todo", count: 2, cards: progress.filter((card) => card.planned) },
-    { key: "in_progress", count: 2, cards: analyzing.concat(progress.filter((card) => !card.planned)) },
+    { key: "in_progress", count: 1, cards: progress.filter((card) => !card.planned) },
     { key: "needs_you", count: 5, cards: review },
     { key: "on_hold", count: 1, cards: blocked },
     { key: "paused", count: 0, cards: [] },
@@ -293,7 +316,7 @@ results.morningColumn = find((node) => node.className.startsWith("kb-card")).map
   results.plannedChipTitles = find((node) => node.className === "chip stage" && node.title && node.title.includes("#6")).map((node) => node.title);
   results.cancelledDependencyChips = chipsOfCard(19);
   results.stageLabels = texts("chip stage");
-  results.needsYouCards = find((node) => node.className.startsWith("kb-col"))[2].children.length;
+  results.needsYouCards = find((node) => node.className.startsWith("kb-col"))[3].children.length;
   results.analyzedChips = find((node) => node.className.startsWith("chip")).map((node) => node.textContent).filter((text) => text.includes("analyzed"));
   results.readyChip = find((node) => node.className === "chip status-review").map((node) => node.textContent);
   const dietBoard = {
@@ -481,5 +504,68 @@ results.morningColumn = find((node) => node.className.startsWith("kb-card")).map
   sandbox.window.headworkCanWrite = () => false;
   probe.render();
   results.readOnlyTaskButtons = rowLabels();
+  const outlinedBoard = {
+    ...staged,
+    columns: [
+      {
+        key: "todo",
+        count: 3,
+        cards: [
+          stageCard(200, "backlog", {}),
+          stageCard(201, "backlog", {}, { deps: [{ id: 200, status: "backlog" }] }),
+          stageCard(202, "backlog", {}, { deps: [{ id: 201, status: "backlog" }] }),
+        ],
+      },
+    ],
+  };
+  const outlineState = () => ({
+    classes: find((node) => node.className.startsWith("kb-card")).map((node) => (node.className.match(/ol-[a-z]+/) || [""])[0]),
+    strip: find((node) => node.className === "kb-outline-strip").length,
+  });
+  const fire = (name, target) => root.handlers[name]({ target });
+  const blank = new Element("div");
+  root.append(blank);
+  const panelPress = () => elements.ticket.handlers.pointerdown({});
+  probe.setBoard(outlinedBoard);
+  sandbox.location.hash = "#item=201";
+  probe.render();
+  results.outlineShown = outlineState();
+  fire("pointerdown", blank);
+  fire("click", blank);
+  results.outlineAfterBoardClick = outlineState();
+  panelPress();
+  results.outlineAfterPanelPress = outlineState();
+  const toolbarTarget = find((node) => node.className === "kb-switch")[0];
+  fire("pointerdown", toolbarTarget);
+  fire("click", toolbarTarget);
+  results.outlineAfterToolbarClick = outlineState();
+  const cardTarget = find((node) => node.className.startsWith("kb-card"))[0];
+  fire("pointerdown", cardTarget);
+  fire("click", cardTarget);
+  results.outlineAfterCardClick = outlineState();
+  documentListeners["dash-ticket"]({ detail: { open: true } });
+  fire("click", blank);
+  results.outlineAfterClickWithoutPress = outlineState();
+  fire("pointerdown", blank);
+  fire("click", blank);
+  documentListeners["dash-ticket"]({ detail: { open: true } });
+  results.outlineAfterTicketOpened = outlineState();
+  fire("pointerdown", blank);
+  fire("click", blank);
+  sandbox.location.hash = "#board";
+  documentListeners["dash-ticket"]({ detail: { open: false } });
+  results.outlineAfterClose = outlineState();
+  sandbox.location.hash = "#item=201";
+  documentListeners["dash-ticket"]({ detail: { open: true } });
+  results.outlineBackOnReopen = outlineState();
+  sandbox.window.ticketOpen = (id) => {
+    sandbox.location.hash = "#item=" + id;
+    documentListeners["dash-ticket"]({ detail: { open: true } });
+  };
+  fire("pointerdown", blank);
+  fire("click", blank);
+  find((node) => node.className.startsWith("kb-card"))[2].click();
+  results.outlineMovesToClickedCard = outlineState();
+  sandbox.location.hash = "";
   process.stdout.write(JSON.stringify(results));
 })();

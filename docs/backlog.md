@@ -87,7 +87,8 @@ text, and adds the ones the store lacks.
 
 ## 4. Export
 
-`headwork backlog export --file P` writes the store to the file, on demand only: no change, close or tick exports (the
+`headwork backlog export --file P` writes the store to the `backlog.md` sync file, on demand only; `headwork snapshot` is the
+shareable view of the board and the backlog (`docs/internals.md`, "The snapshot"). No change, close or tick exports (the
 automatic export and the `[backlog] file` key were removed on 2026-12-07, `docs/decisions/2026-12-07-remove-backlog-export.md`).
 
 1. Render. When the content hashes to `backlog_files.export_hash` and the file exists, nothing is written (a file edited by
@@ -124,7 +125,7 @@ headwork backlog reopen <id>
 headwork backlog retry <id>          # the dashboard's Retry: respawn an item blocked task_lost or partial (section 15)
 headwork backlog relate <id> --see-also <id> | --duplicate-of <id>   # a note line on each item (section 18)
 headwork backlog refine [--apply] [--json]   # open items that need cleanup, by kind; --apply makes the safe kinds (section 20)
-headwork backlog edit <id> [--text T] [--title T] [--project P] [--section S|none] [--owner O] [--not-before D|none] [--due D|none] [--append T] [--go on|off] [--groomed on|off] [--parent EPIC | --no-parent] [--model M] [--review N] [--merge ask|auto] [--close C] [--effort E] [--allow-ask "<cmd>"]... [--no-allow-ask] [--migration on|off] [--scene ID]   # --allow-ask and --no-allow-ask are the user's alone (no managed session; the store refuses any other actor), each command one line without backticks that runs a configured user-only command, replacing the earlier ones; the item's task carries them as its first-action Allow ask; the --model to --effort plan fields: the flag table fills those never set
+headwork backlog edit <id> [--text T] [--title T] [--project P] [--section S|none] [--owner O] [--not-before D|none] [--due D|none] [--append T] [--go on|off] [--parent EPIC | --no-parent] [--model M] [--review N] [--merge ask|auto] [--close C] [--effort E] [--allow-ask "<cmd>"]... [--no-allow-ask] [--migration on|off] [--scene ID]   # --allow-ask and --no-allow-ask are the user's alone (no managed session; the store refuses any other actor), each command one line without backticks that runs a configured user-only command, replacing the earlier ones; the item's task carries them as its first-action Allow ask; the --model to --effort plan fields: the flag table fills those never set
 headwork backlog integrate <epic>   # ship the finished stages of an integration epic, the rest to a follow-up epic (section 16)
 headwork backlog import [--file P] [--dry-run] [--json]
 headwork backlog export [--file P] [--json]
@@ -353,24 +354,24 @@ stored status for it: the item stays `blocked`, with a note and the status to re
 - **Older builds**: migration 0048 widens the check on `blocked_reason`; an older headwork refuses the migrated store (`SchemaTooNew`), and cannot
   import a `backlog.md` exported with `[blocked: paused ...]` tags.
 
-### The groomed mark
+### The go and the board's columns
 
-`groomed` is a stored flag on a backlog item (migration 0049, `groomed INTEGER NOT NULL DEFAULT 0`), not a status
-(decision: `docs/decisions/2026-12-05-board-five-columns.md`). It says that grooming has put the item in a wave the user approved, and it
-makes the card a To Do card on the board; an item without it is an idea, no card, listed in the dashboard's Backlog tab (`docs/dashboard.md`, sections 7a and 7d). `BacklogItem` serialises it as `groomed: bool`.
+The board's To Do column is built from the user's stored go (`backlog_items.go_at`, migration 0052; section 17), and its Analyze
+column in front of it from the analysis runner (section 17a). The per-item flag of migration 0049 is gone (migration 0055 drops
+the column; decision: `docs/decisions/2026-12-09-analyze-column.md`).
 
-- **Set**: by the user: `headwork backlog edit <id> --groomed on|off` (the orchestrator's grooming skill, which set it for an approved wave, was removed on 2026-12-08).
-  The dashboard's Backlog tab has a To Do button per idea (`POST /api/items/<id>/groom`, `docs/dashboard.md`, section 8a) that sets it.
-  Refused on a done or cancelled item.
-- **Cleared**: by `unblock`, `later` and `reopen` (the item is sent back to grooming), and by finish, merge-finish and cancel, so no
-  done or cancelled item keeps it. The `backlog-moved` event then says `groomed_cleared: true`. An item dropped from a wave, or sent
-  back, gets `groomed: false` from the user.
-- **Epics**: grooming an epic (the mark on the epic) puts its open children in To Do as `planned` cards (`waits for #N` while a
-  dependency is open), like the children of a started epic; the children follow their epic and carry no mark of their own. The Backlog tab
-  lists an ungroomed backlog epic's children nested under it.
-- **Moot once a task starts**: an in-progress item is placed by its task, and a start keeps the mark.
-- **No other effect**: statuses, block reasons, the digest, the item runner and the guard rows ignore it. It is not exported to
-  `backlog.md` (no tag), and `backlog list` shows it as `groomed`.
+- **Analyze**: the items under their analyzer (in progress, linked to it; chip `analyzing`) and the head of the runner's queue
+  (chip `next`): the first `[dispatch] max_analyzers` (at least 1) of `Store::analysis_candidates` in a project headwork runs
+  (`ops::analysis_runner::queue_head`, handed to `core::kanban` as `Marks::analysis_queue`). An idea behind the head is no card.
+- **To Do**: the open `backlog` items with a go (chip `go`), and the planned children of an epic that is started or has a go
+  (`waits for #N` while a dependency is open); the children follow their epic and carry no go of their own. A go is cleared by the
+  moves that end it (`MoveKind::ends_go`), so a finished, cancelled, reopened or analyzed-again item leaves To Do.
+- **Idea**: an open top-level item with no go. It is no card (unless it heads the analysis queue) and is listed in the dashboard's
+  Backlog tab (`docs/dashboard.md`, sections 7a and 7d). One blocked `depends` that returns to the backlog and has no go is still an idea.
+- **Go** (the Backlog tab's button, `docs/dashboard.md`, section 7d): on an analyzed item it sets the go through `POST /api/items/go`
+  (the path of `backlog edit --go on`), and the item runner starts it once it is ready; on an idea never analyzed it does Start now
+  (`POST /api/items/<id>/start-now`), since the go is refused before an analysis.
+- **Moot once a task starts**: an in-progress item is placed by its task, and a start keeps the go.
 
 ### Surfaces (P2)
 
@@ -390,8 +391,8 @@ makes the card a To Do card on the board; an item without it is an idea, no card
   `blocked #<id> (<reason>): <text> - <note>` after the dated items, and are in the digest's "Needs you"; `depends`
   and `event` blocks wait on something else and do not.
 - **Kanban**: paused and `dep_paused` items sit in the Paused column (`docs/dashboard.md`).
-- **Backlog tab**: the dashboard lists the ungroomed ideas (status `backlog`, no groomed mark) with project, owner and stage filters, an Add idea box
-  and To Do, Analyze, Start and Cancel per row and for a selection (`docs/dashboard.md`, section 7d); the old drawer is gone.
+- **Backlog tab**: the dashboard lists the ideas (status `backlog`, no go) with project, owner and stage filters, an Add idea box
+  and Go, Analyze, Start and Cancel per row and for a selection (`docs/dashboard.md`, section 7d); the old drawer is gone.
 
 ## 11. Dependencies and epics (P3)
 
@@ -803,9 +804,9 @@ the event stays in the log, so a later, a text edit, a cancel and a reopen all k
 
 ### Stages (idea flow F6)
 
-The board's columns map onto the rows above: To Do (groomed, and the planned children of a started epic), In progress (analyzing,
+The board's columns map onto the rows above: Analyze (the items under their analyzer and the head of the analysis runner's queue), To Do (the items with a go, and the planned children of a started epic or one with a go), In progress (
 queued, working, pull request open, merged and closing), Needs you (blocked `decision` and the other blocks that wait on the user and can be acted on from the page),
-On hold (blocks that wait on something else, parked and task-less items) and Paused (paused and `dep_paused`); an open item not groomed is an idea, listed in the
+On hold (blocks that wait on something else, parked and task-less items) and Paused (paused and `dep_paused`); an open item with no go is an idea, listed in the
 Backlog tab and no card; Done leaves the board. Ideas are started only on the user's word (the dashboard or `headwork backlog`); since 2026-12-08 the analysis runner (section 17a) analyzes each new agent idea by itself, one at a time. The analyzer itself pushes
 the user and asks at its grill (below), so nothing else pushes when `analysis_finish` lands.
 
@@ -1613,12 +1614,12 @@ requests (title, body, commit messages, read through the git host; one the host 
 |---|---|---|---|
 | `delivered-unlinked` | a merged pull request names the item as `backlog #N`, or a done item's text, notes or done note says `ends`, `supersedes`, `replaces`, `delivers`, `closes` or `resolves #N`; no live task holds it | done, with the evidence as note | no |
 | `superseded-by-text` | its text says `until #N`, `superseded by #N`, `replaced by #N`, `obsolete once #N`, or (with `interim`) names `#N`, and #N is done | cancel, superseded by #N | no |
-| `date-in-text` | a `YYYY-MM-DD` in the text (standing alone: not inside a file name, and not after `before`, `by`, `until`, `due` or `deadline`), status `backlog`, no `not_before` and no `due` | set `not_before` to the first date | yes |
+| `date-in-text` | a `YYYY-MM-DD` in the text (standing alone: not inside a file name, and not after `before`, `by`, `until`, `due` or `deadline`), status `backlog`, no `not_before` and no `due` | set `not_before` to the first date later than `added` (a date on or before it is a record, not a wait) | yes |
 | `waits-in-text` | status `backlog`, owner `agent`, no live task, and the text says (whole words) `needs the user's`, `needs your`, `waits for|on the user`, `waiting for|on`, `waits for|on`, `when ... exists`, or `late|early|mid <month>` | block `decision` when it waits on the user's goal, budget, choice or approval, else `event`, with the clause as note | yes |
 | `dep-done-with-condition` | status `backlog`, every dependency done, and the text adds `only if`, `only when` or `unless` | block `event` with the condition | no |
 | `stale-age` | status `backlog`, `added` more than `stale_days` (14) ago, no task, notes, dates, parent or dependency | ask: date, cancel or keep | no |
 | `shared-source-group` | three or more open items with no epic cite the same `Source:` note | group under one epic (one finding, on the lowest id) | no |
-| `project-mismatch` | the text names exactly one other project and never its own | move to that project | no |
+| `project-mismatch` | the text names exactly one other project and never its own, and its epic is not filed in its own project | move to that project | no |
 
 Epics, done items, cancelled items and paused or `dep_paused` items never get a finding (they are left out of the shared-source groups too). Only the two kinds the item's own words decide are safe. `--apply`
 makes only those, through the existing verbs (`backlog edit --not-before`, and a block by `MoveVia::Refine`, which the guard

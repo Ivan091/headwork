@@ -709,7 +709,7 @@ impl LayoutConfig {
 /// every use is reported once per config hash.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RetiredKey {
-    /// The dotted key path; a `*` segment matches any table name or key, such as the project in `project.*.heavy_slots`.
+    /// The dotted key path; a `*` segment matches any table name or key, such as the project in `project.*.max_workers`.
     pub path: &'static str,
     /// When the key was retired, so the entry can be dropped after a release window.
     pub since: &'static str,
@@ -751,28 +751,8 @@ pub const RETIRED_KEYS: &[RetiredKey] = &[
         replacement: None,
     },
     RetiredKey {
-        path: "project.*.heavy_slots",
-        since: "2026-11-25",
-        replacement: None,
-    },
-    RetiredKey {
-        path: "project.*.heavy_gate",
-        since: "2026-11-25",
-        replacement: None,
-    },
-    RetiredKey {
-        path: "hooks.root_writable",
-        since: "2026-11-25",
-        replacement: None,
-    },
-    RetiredKey {
         path: "machine.max_workers",
         since: "2026-12-03",
-        replacement: None,
-    },
-    RetiredKey {
-        path: "machine.max_children",
-        since: "2026-11-25",
         replacement: None,
     },
     RetiredKey {
@@ -788,11 +768,6 @@ pub const RETIRED_KEYS: &[RetiredKey] = &[
     RetiredKey {
         path: "project.*.max_workers",
         since: "2026-12-03",
-        replacement: None,
-    },
-    RetiredKey {
-        path: "project.*.max_children",
-        since: "2026-11-25",
         replacement: None,
     },
     RetiredKey {
@@ -819,11 +794,6 @@ pub const RETIRED_KEYS: &[RetiredKey] = &[
         path: "reviews.enabled",
         since: "2026-12-07",
         replacement: None,
-    },
-    RetiredKey {
-        path: "todo",
-        since: "2026-11-25",
-        replacement: Some("backlog"),
     },
     RetiredKey {
         path: "backlog.file",
@@ -1128,7 +1098,7 @@ fn explicit_project_keys(table: &toml::Table) -> BTreeMap<String, Vec<String>> {
 /// A retired key a configuration set.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RetiredHit {
-    /// The key as the configuration spelled it, such as `project.me-sim.heavy_slots`.
+    /// The key as the configuration spelled it, such as `project.me-sim.max_workers`.
     pub key: String,
     /// When it was retired.
     pub since: &'static str,

@@ -19,7 +19,7 @@ cmux calls end after 60 s. While a tick runs, `<home>/tick.started` holds its pi
 lock held for over 15 minutes exits 1 with `tick-hung` (a standing finding, and `doctor` check `tick-hung`) and never
 takes the lock from the live process.
 
-It only reports until `[hooks] enforce = true`.
+Stages that act on the machine run only with `[hooks] enforce = true`, and the tick reports each as a `shadow` finding until then. Two stages act whatever `enforce` says, being the same checked close `done` makes and touching only the task's own session and worktree: the merged-grace close and the ending of a closing task's own session and processes (`TickStage` in `crates/core/src/watch.rs`, `docs/decisions/2026-12-09-tick-stage-modes-in-code.md`). Reaping strays, runaway kills, nudges and the closing of dropped tasks stay behind `enforce`. A merged task that never reported gets a `report` output written by the tick from its merged pull request before the close; if the pull request cannot be read the task stays open with a `tick-error`.
 
 On Windows the task runs no console window (`ops/windowless.rs`): `tick --install` writes `headworkw.exe` beside the
 program, a copy of it whose PE header names the GUI subsystem, and the task runs `headworkw.exe tick`. A program named
@@ -154,7 +154,7 @@ Automatic resume, at any hour: while the machine mode is normal (checked again b
 `interrupted` task whose newest interrupt came from `process-lost`, not from a session the user ended, 10 minutes after it became
 interrupted and at most once per 12 h (event `auto-resume`). The retired `machine.resume_after_crash` no longer changes it: `ask` does not stop the resume, because the user asked for unattended
 recovery and nobody may be there to answer. A task with no free room (no slot, full overflow, project or part cap, busy main-only kind) is left silently and tried on a
-later tick. Launch retry: a task that failed at its first start on a host timeout is requeued once, 60 s to 1 h later
+later tick. Launch retry: a task that failed at its first start on a host timeout or a spawn timeout is requeued once, 60 s to 1 h later
 (`docs/internals.md`).
 
 The orchestrator is gone, so park and resume handle workers and jobs only. See `docs/decisions.md` (2026-11-14, the root
@@ -227,7 +227,7 @@ with no ask this turn and no user at the pane. A target is watched by a live `he
 reason names the first unwatched target and the commands for it: for a pull request `headwork wait --checks <url>` while
 CI runs, or `headwork wait --pr <url> --merged` for a merge by someone else. Any live wait still excuses
 `stop-unfinished`. Other background work does not excuse it; a lead's live part wakes it by message, so a part is no
-target. A pull request recorded merged or closed is no target. It starts
+target. A pull request recorded merged or closed is no target, and neither is an open one the git host says merged (`GitProbe::pr_merged`); a worker that stops with a merged pull request and nothing else open gets the `Log` rule `stop-merged-not-done` ("call `done`"), checked after the enforced `stop-unfinished`. It starts
 as a `Log` rule in `RuleId::mode`; promoting it is a reviewed change
 (`docs/decisions/2026-11-30-headwork-wait.md`).
 
@@ -322,7 +322,7 @@ turn enforcement on before that.
 as midnight UTC, or a span back from now such as `24h`, `7d`); text and `--json` both carry the window. Each rule's
 mode (`Log` or `Enforce`) is a constant in code, `RuleId::mode`, listed in `docs/headwork-guard-rules.md`; the retired
 `[hooks] enforce_rules` and `enforce` still win where set, and the config warning lists them as droppable
-(unknown ids are a config error; the tick's closing and removing still wait for `enforce`; settling a review an older build left in `asking` does not,
+(unknown ids are a config error; the tick's closing of dropped tasks and removing still wait for `enforce`, while the merged-grace close and the ending of a closing task's own session do not; settling a review an older build left in `asking` does not,
 since it is policy, not a deny, `docs/review-flows.md` section 16);
 `doctor` and `shadow-report` show the rules that block. A worker that started background work (a background
 `Bash`, `Monitor`, `Agent` or `Workflow`) since its last prompt may stop: it waits for the notification.
@@ -360,11 +360,10 @@ event) and never fails the hook.
 
 ## Retired config keys
 
-`RETIRED_KEYS` in `crates/core/src/config.rs` lists every config key that is no longer read (`project.*.heavy_slots`,
-`project.*.heavy_gate`, the session caps `machine.max_workers`, `machine.max_children`, `machine.idle_overflow`,
-`project.*.max_workers`, `project.*.max_children` and `leads.max_parts`, `machine.notify_ntfy`, `backlog.file`, `backlog.leave_pointer`, `hooks.orchestrator_repos`, `hooks.orchestrator_writable`, `[orchestrator]`, `reviews.unsettled_timeout_min`
-and `reviews.unsettled_fallback`) or has a new spelling (`hooks.root_writable`, the `[todo]` section), each with the date it
-was retired. `Config::parse` strips them from the merged table before
+`RETIRED_KEYS` in `crates/core/src/config.rs` lists every config key that is no longer read (the session caps `machine.max_workers`, `machine.idle_overflow`,
+`project.*.max_workers` and `leads.max_parts`, `machine.notify_ntfy`, `backlog.file`, `backlog.leave_pointer`, `hooks.orchestrator_repos`, `hooks.orchestrator_writable`, `[orchestrator]`, `reviews.unsettled_timeout_min`
+and `reviews.unsettled_fallback`), each with the date it
+was retired. The 2026-11-25 entries (`project.*.heavy_slots`, `project.*.heavy_gate`, `hooks.root_writable`, the `max_children` caps, the `[todo]` section) are dropped: those keys are plain unknown-key errors again. `Config::parse` strips them from the merged table before
 checking it, so a config that still holds one keeps loading; a
 renamed key moves its value to the new key unless that is set. A list entry stays for one release window, then goes
 (backlog B15), after which the key is a plain unknown-key error.

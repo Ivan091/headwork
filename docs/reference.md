@@ -203,6 +203,15 @@ Show what waits on the user: asks, backlog items due, migration notes, pull requ
 
 - `--json`: Print the digest as JSON
 
+### `headwork snapshot`
+
+Write one Markdown file with the board and the backlog, to share. Read only; `backlog export` stays the `backlog.md` sync file
+
+- `--out`: The file to write, or a folder to put the stamped file in; default `<home>/snapshots/<YYYY-MM-DD-HHMMSS>.md`
+- `--stdout`: Print the Markdown instead of writing a file
+- `--all`: Include closed tasks on the board
+- `--json`: Print `{ path, bytes }` as JSON
+
 ### `headwork review`
 
 Inspect a review
@@ -523,7 +532,6 @@ Change an item
 - `--due`: The new due day, `YYYY-MM-DD`, or `none` to clear it
 - `--append`: Add a sub-bullet
 - `--go` (on|off): Say go (`on`: the item runner starts it once it is ready, at any hour) or take the go back (`off`); the user's alone
-- `--groomed` (on|off): Mark the item groomed (`on`: in an approved wave, shown in To Do) or take the mark off (`off`)
 - `--parent`: Make the item a child of epic <ID>
 - `--no-parent`: Take the item out of its epic
 - `--model` (haiku|sonnet|opus|fable): The planned model; the flag table's when never set
@@ -547,7 +555,7 @@ Read a `backlog.md` and add the items the store lacks (matched by text); never d
 
 ### `headwork backlog export`
 
-Write the store's items to `backlog.md` now, when the content changed since the last export
+Write the items to the `backlog.md` sync file when they changed; `headwork snapshot` is the shareable view
 
 - `--file`: The file
 - `--json`: Print JSON instead of text

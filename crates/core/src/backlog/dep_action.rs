@@ -94,7 +94,7 @@ impl DepWork {
 pub struct DepParent {
     /// The epic's id.
     pub id: i64,
-    /// Whether the epic is started or groomed, so its runner starts the children.
+    /// Whether the epic is started or has a go, so its runner starts the children.
     pub started: bool,
 }
 
@@ -397,7 +397,6 @@ mod tests {
             parent: None,
             deps: deps.to_vec(),
             go_at: None,
-            groomed: false,
             results_read_at: None,
             title: String::new(),
             draft: BacklogDraft {

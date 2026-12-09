@@ -15,6 +15,23 @@ class Element {
     this.value = "";
     this.hidden = false;
     this.classList = { add() {}, remove() {}, toggle() {} };
+    this.scrollTop = 0;
+  }
+
+  querySelector(selector) {
+    const name = selector.slice(1);
+    let found = null;
+    this.children.forEach((child) => {
+      if (found) {
+        return;
+      }
+      if (child.className.split(" ").includes(name)) {
+        found = child;
+      } else {
+        found = child.querySelector(selector);
+      }
+    });
+    return found;
   }
 
   append(...nodes) {
@@ -41,13 +58,20 @@ class Element {
 
 const elements = {};
 const writes = [];
+const listeners = {};
+const hashes = [];
+const dispatched = [];
 const sandbox = {
   document: {
     getElementById: (id) => (elements[id] = elements[id] || new Element("aside")),
     createElement: (tag) => new Element(tag),
     body: { dataset: { view: "board" }, classList: { add() {}, remove() {} } },
-    addEventListener() {},
-    dispatchEvent() {},
+    addEventListener: (name, handler) => {
+      listeners[name] = handler;
+    },
+    dispatchEvent: (event) => {
+      dispatched.push([event.type, event.detail]);
+    },
   },
   window: {
     addEventListener() {},
@@ -57,9 +81,19 @@ const sandbox = {
       return { status: 200, body: {} };
     },
   },
-  history: { replaceState() {} },
+  history: {
+    replaceState: (state, title, url) => {
+      hashes.push(url);
+    },
+  },
   location: { hash: "" },
-  Event: function Event() {},
+  Event: function Event(type) {
+    this.type = type;
+  },
+  CustomEvent: function CustomEvent(type, init) {
+    this.type = type;
+    this.detail = init.detail;
+  },
   fetch: () => new Promise(() => {}),
   setTimeout: () => 0,
   confirm: () => true,
@@ -436,6 +470,31 @@ const buttons = () => find((node) => node.tag === "button" && node.className ===
   probe.open(7, waiting);
   results.waitsReadOnly = named("tk-waits").length;
   sandbox.window.confirm = () => true;
+
+  probe.open(7, rich);
+  probe.select("reports");
+  results.noWideButton = find((node) => node.tag === "button" && (node.textContent === "⤢" || node.textContent === "⤡")).length;
+  named("tk-body")[0].scrollTop = 120;
+  probe.select("reports");
+  results.narrowScrollKept = named("tk-body")[0].scrollTop;
+  named("tk-main")[0].scrollTop = 40;
+  named("tk-side")[0].scrollTop = 15;
+  probe.select("reports");
+  results.columnsScrollKept = [named("tk-main")[0].scrollTop, named("tk-side")[0].scrollTop];
+  probe.select("reports");
+  hashes.length = 0;
+  sandbox.document.body.dataset.view = "backlog";
+  listeners["dash-view"]();
+  results.hiddenOffBoard = [root.hidden, probe.away(), named("tk-tab").length > 0];
+  sandbox.document.body.dataset.view = "board";
+  hashes.push("#board");
+  listeners["dash-view"]();
+  results.backOnBoard = [root.hidden, probe.away(), hashes[hashes.length - 1]];
+  results.tabAfterReturn = named("tk-tab").filter((tab) => tab.className.split(" ").includes("on")).map(text);
+  dispatched.length = 0;
+  listeners.keydown({ key: "Escape" });
+  results.escTellsTheBoard = dispatched.filter((entry) => entry[0] === "dash-ticket");
+  results.escAfterReturn = [root.hidden, hashes[hashes.length - 1], named("tk-tab").length];
 
   process.stdout.write(JSON.stringify(results));
 })();

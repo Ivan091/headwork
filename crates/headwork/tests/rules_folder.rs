@@ -191,3 +191,59 @@ fn refresh_rules_removes_old_builtin_copies_keeps_edited_ones_and_fails_without_
     let again = run();
     assert!(again.status.success(), "idempotent");
 }
+
+#[test]
+fn a_stale_record_is_pruned_and_an_unused_file_is_named() {
+    let (dir, home, config) = setup();
+    let rules = dir.path().join("home/rules");
+    std::fs::create_dir_all(&rules).unwrap();
+    let managed_text = "the orchestrator rules";
+    std::fs::write(rules.join("orchestrator.md"), managed_text).unwrap();
+    std::fs::write(rules.join("added.md"), "stored rules").unwrap();
+    std::fs::write(rules.join("global.md"), "global").unwrap();
+    let hash = format!(
+        "{:016x}",
+        headwork::ops::rules::fnv1a(managed_text.as_bytes())
+    );
+    std::fs::write(rules.join(".managed"), format!("orchestrator.md {hash}\n")).unwrap();
+    let files = RuleFiles::load(&home, &config).unwrap();
+    assert_eq!(
+        files.orphans(),
+        ["added.md", "orchestrator.md"],
+        "unused files are named"
+    );
+    files.sync_folder().unwrap();
+    assert!(
+        !rules.join("orchestrator.md").exists(),
+        "the managed copy is deleted"
+    );
+    assert!(
+        rules.join("added.md").exists(),
+        "added.md is left to the user"
+    );
+    let record = std::fs::read_to_string(rules.join(".managed")).unwrap();
+    assert!(
+        !record.contains("orchestrator.md"),
+        "the record is pruned: {record}"
+    );
+    let again = RuleFiles::load(&home, &config).unwrap();
+    assert_eq!(again.orphans(), ["added.md"], "only added.md is left");
+}
+
+#[test]
+fn an_edited_copy_of_a_removed_rule_stays_and_is_named() {
+    let (dir, home, config) = setup();
+    let rules = dir.path().join("home/rules");
+    std::fs::create_dir_all(&rules).unwrap();
+    std::fs::write(rules.join("orchestrator.md"), "edited by hand").unwrap();
+    std::fs::write(rules.join(".managed"), "orchestrator.md 0000000000000000\n").unwrap();
+    let files = RuleFiles::load(&home, &config).unwrap();
+    files.sync_folder().unwrap();
+    assert!(
+        rules.join("orchestrator.md").exists(),
+        "the edited copy stays"
+    );
+    let again = RuleFiles::load(&home, &config).unwrap();
+    assert_eq!(again.orphans(), ["orchestrator.md"], "and is named");
+    assert!(again.stale_managed().is_empty(), "the record is gone");
+}

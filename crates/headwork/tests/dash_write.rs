@@ -884,7 +884,7 @@ fn read_and_unread_move_the_mark_and_log_the_write() {
     let id = add_item(&mut w, "Explored");
     let env = env!(w);
     backlog::finish(&mut w.store, &env, id, Some("done")).unwrap();
-    let groomed = write(
+    let ticket = write(
         &mut w,
         &WriteAction::Groom {
             project: "demo".to_owned(),
@@ -892,7 +892,7 @@ fn read_and_unread_move_the_mark_and_log_the_write() {
     );
     let explorer = w
         .store
-        .find_task(groomed.body["spawned"]["task"].as_str().unwrap())
+        .find_task(ticket.body["spawned"]["task"].as_str().unwrap())
         .unwrap()
         .unwrap();
     w.store
@@ -932,18 +932,35 @@ fn read_and_unread_move_the_mark_and_log_the_write() {
 }
 
 #[test]
-fn groom_marks_an_open_item_and_refuses_a_cancelled_one() {
+fn the_go_button_sets_the_go_of_an_analyzed_item_and_starts_an_idea_never_analyzed() {
     let mut w = analysis_world();
-    let id = add_item(&mut w, "Plan it");
-    assert!(!w.store.backlog_item(id).unwrap().groomed);
-    let answer = item_write(&mut w, id, ItemVerb::Groom);
-    assert_eq!(answer.status, 200, "{}", answer.body);
-    assert!(w.store.backlog_item(id).unwrap().groomed);
-    last_event(&w, "groom", &[id]);
-    let env = env!(w);
-    backlog::cancel(&mut w.store, &env, id, None).unwrap();
-    let refused = item_write(&mut w, id, ItemVerb::Groom);
+    let analyzed = in_review(&mut w, "Analyzed");
+    let idea = add_item(&mut w, "Never analyzed");
+    let go = write(
+        &mut w,
+        &WriteAction::Go {
+            ids: vec![analyzed],
+            on: true,
+        },
+    );
+    assert_eq!(go.status, 200, "{}", go.body);
+    assert!(w.store.backlog_item(analyzed).unwrap().go_at.is_some());
+    let refused = write(
+        &mut w,
+        &WriteAction::Go {
+            ids: vec![idea],
+            on: true,
+        },
+    );
     assert_eq!(refused.status, 409, "{}", refused.body);
+    assert!(w.store.backlog_item(idea).unwrap().go_at.is_none());
+    let started = item_write(&mut w, idea, ItemVerb::StartNow);
+    assert_eq!(started.status, 200, "{}", started.body);
+    assert_eq!(status(&w, idea), BacklogStatus::InProgress);
+    assert!(
+        WritePath::of("/api/items/1/groom").is_none(),
+        "the groom item action is gone"
+    );
 }
 
 #[test]
@@ -2173,7 +2190,7 @@ fn the_board_shows_an_item_under_analysis_in_analyzing_and_the_finished_one_in_r
         },
     );
     assert_eq!(answer.status, 200, "{}", answer.body);
-    assert_eq!(column_of(&board_of(&w), id), Some("in_progress"));
+    assert_eq!(column_of(&board_of(&w), id), Some("analyze"));
     close_analyzer(&mut w, &analyzer_of(&answer));
     let board = board_of(&w);
     assert_eq!(column_of(&board, id), Some("needs_you"));

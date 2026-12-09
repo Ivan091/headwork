@@ -112,7 +112,7 @@ const TODAY: &str = "date('now', 'localtime')";
 
 pub(crate) const COLUMNS: &str = "t.id, t.project, t.section, t.text, t.notes, t.status, t.owner, t.added, t.not_before, t.due, \
                        t.done_on, t.done_note, t.task_id, k.project, k.slug, k.state, t.position, t.blocked_reason, \
-                       t.blocked_note, t.status_before_block, t.kind, t.parent_id, t.go_at, t.title, t.groomed, t.results_read_at";
+                       t.blocked_note, t.status_before_block, t.kind, t.parent_id, t.go_at, t.title, t.results_read_at";
 
 /// Which items to list; an absent field matches everything.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -291,8 +291,6 @@ pub struct BacklogEdit {
     pub plan: ItemPlan,
     /// The user's go: `true` sets it now, `false` takes it back.
     pub go: Option<bool>,
-    /// The new groomed mark (`docs/backlog.md`, "The groomed mark"); refused on a done or cancelled item.
-    pub groomed: Option<bool>,
     /// The new epic; `Some(None)` takes the item out of its epic.
     pub parent: Option<Option<i64>>,
 }
@@ -340,7 +338,6 @@ pub(crate) struct RawBacklogItem {
     parent: Option<i64>,
     go_at: Option<String>,
     title: String,
-    groomed: bool,
     results_read_at: Option<String>,
 }
 
@@ -368,8 +365,7 @@ impl RawBacklogItem {
             parent: row.get(21)?,
             go_at: row.get(22)?,
             title: row.get(23)?,
-            groomed: row.get(24)?,
-            results_read_at: row.get(25)?,
+            results_read_at: row.get(24)?,
         })
     }
 
@@ -409,7 +405,6 @@ impl RawBacklogItem {
                 self.title
             },
             go_at: self.go_at,
-            groomed: self.groomed,
             results_read_at: self.results_read_at,
             draft: BacklogDraft {
                 project: self.project,
@@ -1088,16 +1083,6 @@ pub(crate) fn write_move_logged(
     });
     if go_cleared && let Some(fields) = data.as_object_mut() {
         fields.insert("go_cleared".to_owned(), serde_json::Value::Bool(true));
-    }
-    let groomed_cleared = before.groomed && step.kind.ends_grooming();
-    if groomed_cleared {
-        tx.execute(
-            "UPDATE backlog_items SET groomed = 0 WHERE id = ?1",
-            params![id],
-        )?;
-        if let Some(fields) = data.as_object_mut() {
-            fields.insert("groomed_cleared".to_owned(), serde_json::Value::Bool(true));
-        }
     }
     let (pausing, unpausing) = mark_pause(&mut data, before, step);
     insert_event(
@@ -2410,12 +2395,6 @@ impl Store {
                     "UPDATE backlog_items SET go_at = CASE WHEN ?2 THEN coalesce(go_at, {NOW}) END, updated_at = {NOW} WHERE id = ?1"
                 ),
                 params![id, go],
-            )?;
-        }
-        if let Some(groomed) = edit.groomed {
-            tx.execute(
-                &format!("UPDATE backlog_items SET groomed = ?2, updated_at = {NOW} WHERE id = ?1"),
-                params![id, groomed],
             )?;
         }
         let item = load(&tx, id)?;

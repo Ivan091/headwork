@@ -237,6 +237,12 @@ pub struct RefineFacts<'a> {
 #[must_use]
 pub fn refine(facts: &RefineFacts<'_>) -> Vec<Finding> {
     let done_ids: BTreeSet<i64> = facts.done.iter().map(|item| item.id).collect();
+    let project_of: BTreeMap<i64, &str> = facts
+        .open
+        .iter()
+        .chain(facts.done)
+        .map(|item| (item.id, item.draft.project.as_str()))
+        .collect();
     let mut findings = Vec::new();
     for item in facts
         .open
@@ -252,7 +258,7 @@ pub fn refine(facts: &RefineFacts<'_>) -> Vec<Finding> {
             findings.extend(dep_condition(item, &done_ids));
             findings.extend(stale(item, facts));
         }
-        findings.extend(project_mismatch(item, facts.projects));
+        findings.extend(project_mismatch(item, facts.projects, &project_of));
     }
     findings.extend(shared_source(facts.open));
     findings.sort_by_key(|finding| (finding.item, finding.kind));
@@ -324,7 +330,9 @@ fn date_in_text(item: &BacklogItem) -> Option<Finding> {
     {
         return None;
     }
-    let date = dates_in(&draft.text).into_iter().next()?;
+    let date = dates_in(&draft.text)
+        .into_iter()
+        .find(|date| draft.added.as_ref().is_none_or(|added| date > added))?;
     Some(Finding::new(
         RefineKind::DateInText,
         item.id,
@@ -522,7 +530,15 @@ fn source_of(item: &BacklogItem) -> Option<String> {
         })
 }
 
-fn project_mismatch(item: &BacklogItem, projects: &[String]) -> Option<Finding> {
+fn project_mismatch(
+    item: &BacklogItem,
+    projects: &[String],
+    project_of: &BTreeMap<i64, &str>,
+) -> Option<Finding> {
+    let epic_project = item.parent.and_then(|parent| project_of.get(&parent));
+    if epic_project.is_some_and(|epic| epic.eq_ignore_ascii_case(&item.draft.project)) {
+        return None;
+    }
     let lower = item.draft.text.to_ascii_lowercase();
     let mentions = |name: &str| mentions_name(&lower, &name.to_ascii_lowercase());
     if projects
@@ -677,7 +693,6 @@ mod tests {
             parent: None,
             deps: Vec::new(),
             go_at: None,
-            groomed: false,
             results_read_at: None,
             title: String::new(),
             draft: BacklogDraft {
@@ -926,6 +941,59 @@ mod tests {
         );
         assert_eq!(kinds(&findings, 263).len(), 0, "no finding");
         assert_eq!(kinds(&findings, 264).len(), 0, "no finding");
+    }
+
+    #[test]
+    fn a_child_of_an_epic_in_its_own_project_is_not_in_the_wrong_one() {
+        let text = "me-sim scene lock for the analysis runner";
+        let mut epic = item(223, "headwork", "the runner epic");
+        epic.kind = ItemKind::Epic;
+        let mut other_epic = item(224, "me-sim", "the me-sim epic");
+        other_epic.kind = ItemKind::Epic;
+        let mut same = item(381, "headwork", text);
+        same.parent = Some(223);
+        let orphan = item(382, "headwork", text);
+        let mut foreign = item(383, "headwork", text);
+        foreign.parent = Some(224);
+        let mut unknown = item(384, "headwork", text);
+        unknown.parent = Some(999);
+        let findings = run(
+            &[epic, other_epic, same, orphan, foreign, unknown],
+            &[],
+            &[],
+        );
+        assert_eq!(kinds(&findings, 381).len(), 0, "no finding");
+        assert_eq!(kinds(&findings, 382), [RefineKind::ProjectMismatch]);
+        assert_eq!(kinds(&findings, 383), [RefineKind::ProjectMismatch]);
+        assert_eq!(kinds(&findings, 384), [RefineKind::ProjectMismatch]);
+    }
+
+    #[test]
+    fn a_date_on_or_before_the_day_it_was_added_is_not_a_not_before() {
+        let text = "User request, 2026-12-08: retire the old runner";
+        let mut same_day = item(519, "headwork", text);
+        same_day.draft.added = Some(date("2026-12-08"));
+        let mut day_before = item(520, "headwork", text);
+        day_before.draft.added = Some(date("2026-12-07"));
+        let mut between = item(
+            521,
+            "headwork",
+            "since 2026-11-01 the lock fails; recheck 2026-12-20",
+        );
+        between.draft.added = Some(date("2026-12-01"));
+        let findings = run(&[same_day, day_before, between], &[], &[]);
+        assert_eq!(kinds(&findings, 519).len(), 0, "no finding");
+        assert_eq!(kinds(&findings, 520), [RefineKind::DateInText]);
+        let finding = findings
+            .iter()
+            .find(|finding| finding.item == 521)
+            .expect("a finding for 521");
+        assert_eq!(
+            finding.change,
+            Change::SetNotBefore {
+                date: date("2026-12-20")
+            }
+        );
     }
 
     #[test]

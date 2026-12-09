@@ -2095,3 +2095,29 @@ fn an_edit_keeps_a_scene_when_absent_and_a_blank_scene_clears_it() {
         "blank clears"
     );
 }
+
+#[test]
+fn a_spawn_timeout_failure_is_retried_in_one_step_with_its_item() {
+    let (mut store, config) = store();
+    let (worker, id) = linked(&mut store, &config, "slow", "Start me");
+    store.start_task(worker.id, Actor::Tick).unwrap();
+    store
+        .transition(worker.id, &Trigger::SpawnTimedOut, Actor::Tick)
+        .unwrap();
+    let failure = store.spawn_timeout_failure(worker.id).unwrap().unwrap();
+    let outcome = store
+        .retry_launch(worker.id, Actor::Tick, &failure)
+        .unwrap();
+    assert_eq!(
+        outcome,
+        headwork_store::LaunchRetry::Requeued { relinked: vec![id] }
+    );
+    assert_eq!(store.task(worker.id).unwrap().state, TaskState::Queued);
+    assert_eq!(
+        store.backlog_item(id).unwrap().draft.status,
+        BacklogStatus::InProgress
+    );
+    let retries = events_of(&store, worker.id, headwork_store::EVENT_LAUNCH_RETRY);
+    assert_eq!(retries.len(), 1, "{retries:?}");
+    assert_eq!(retries[0]["error"], "spawn-timeout");
+}

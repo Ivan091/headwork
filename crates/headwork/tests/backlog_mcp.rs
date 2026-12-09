@@ -17,15 +17,18 @@ use headwork::ops::mcp::Server;
 use headwork_adapters::git::FakeGit;
 use headwork_adapters::host::fake::FakeHost;
 use headwork_core::TaskState;
-use headwork_core::backlog::{BacklogOwner, BlockReason};
+use headwork_core::backlog::{
+    BacklogActor, BacklogDraft, BacklogOwner, BacklogStatus, BlockReason, ItemStatus, MoveVia,
+    Target,
+};
 use headwork_core::lifecycle::{SessionFacts, Trigger};
 use headwork_core::{Actor, Config, Role};
 use headwork_store::NewSession;
-use headwork_store::{BacklogFilter, Store};
+use headwork_store::{BacklogFilter, BacklogMove, ItemShape, Store};
 use serde_json::{Value, json};
 
 struct World {
-    _dir: tempfile::TempDir,
+    dir: tempfile::TempDir,
     home: Home,
     config: Config,
     store: Store,
@@ -51,7 +54,7 @@ fn world() -> World {
     let mut store = home.open_store().unwrap();
     store.sync_projects(&config).unwrap();
     World {
-        _dir: dir,
+        dir,
         home,
         config,
         store,
@@ -321,4 +324,388 @@ fn the_sixth_proposal_of_a_task_is_refused_naming_the_cap() {
             .len(),
         5
     );
+}
+
+fn draft(project: &str, text: &str) -> BacklogDraft {
+    BacklogDraft {
+        project: project.to_owned(),
+        section: None,
+        text: text.to_owned(),
+        notes: Vec::new(),
+        status: BacklogStatus::Backlog,
+        owner: BacklogOwner::Agent,
+        added: None,
+        not_before: None,
+        due: None,
+        done_on: None,
+        done_note: None,
+    }
+}
+
+impl World {
+    fn add_item(&mut self, project: &str, text: &str) -> i64 {
+        self.store
+            .add_backlog_item_shaped(
+                &draft(project, text),
+                Actor::User,
+                BacklogActor::User,
+                None,
+                &ItemShape::default(),
+            )
+            .unwrap()
+            .id
+    }
+
+    fn start_on(&mut self, id: i64, task: &str) {
+        let task = self.store.find_task(task).unwrap().unwrap();
+        let start = BacklogMove {
+            link: Some(task.id),
+            ..BacklogMove::new(Target::InProgress, BacklogActor::User, Actor::User, true)
+                .with_via(MoveVia::Spawn)
+        };
+        self.store.move_backlog_item(id, &start).unwrap();
+    }
+
+    fn plain_worker(&mut self, slug: &str, text: &str) -> i64 {
+        lead_task(self, slug, headwork_core::TaskShape::Plain);
+        let id = self.add_item("demo", text);
+        self.start_on(id, &format!("demo-{slug}"));
+        id
+    }
+}
+
+fn ok(w: &mut World, task: &str, name: &str, arguments: &Value) -> Value {
+    let (is_error, text) = w.worker_tool(task, name, arguments);
+    assert!(!is_error, "{name}: {text}");
+    serde_json::from_str(&text).unwrap()
+}
+
+#[test]
+fn a_worker_reads_any_item_with_item_show_and_the_tool_is_listed() {
+    let mut w = world();
+    w.plain_worker("own", "Own work");
+    let id = w.add_item("beta", "Show me");
+    let shown = ok(&mut w, "demo-own", "item_show", &json!({ "id": id }));
+    assert_eq!(shown["text"], "Show me");
+    assert_eq!(shown["project"], "beta");
+    assert_eq!(shown["tasks"], json!([]));
+    let (is_error, text) = w.worker_tool("demo-own", "item_show", &json!({ "id": 999 }));
+    assert!(
+        is_error && text.contains("no backlog item with id 999"),
+        "{text}"
+    );
+    let (is_error, _) = w.worker_tool("demo-own", "item_show", &json!({}));
+    assert!(is_error, "an id is required");
+    let names = worker_tool_names(&mut w, "demo-own");
+    for tool in [
+        "item_show",
+        "item_output_add",
+        "item_output_show",
+        "item_output_list",
+        "item_block",
+        "item_unblock",
+    ] {
+        assert!(names.iter().any(|name| name == tool), "{tool}: {names:?}");
+    }
+}
+
+#[test]
+fn a_worker_stores_and_lists_outputs_on_its_own_item_only() {
+    let mut w = world();
+    let own = w.plain_worker("own", "Keep a report");
+    let other = w.plain_worker("other", "Another thing");
+    let stored = ok(
+        &mut w,
+        "demo-own",
+        "item_output_add",
+        &json!({ "kind": "note", "title": "Mine", "body": "text" }),
+    );
+    assert_eq!(stored["output"]["kind"], "note", "{stored}");
+    assert_eq!(stored["output"]["created_by"], "demo-own", "{stored}");
+    let outputs = w.store.item_outputs(own).unwrap();
+    assert_eq!(outputs.current.len(), 1, "stored on its own item");
+    assert_eq!(outputs.current[0].task.as_deref(), Some("demo-own"));
+    let listed = ok(
+        &mut w,
+        "demo-own",
+        "item_output_list",
+        &json!({ "id": own }),
+    );
+    assert_eq!(listed["current"][0]["title"], "Mine", "{listed}");
+    assert_eq!(listed["current"][0]["body"], "text", "{listed}");
+    ok(
+        &mut w,
+        "demo-own",
+        "item_output_add",
+        &json!({ "id": own, "kind": "note", "title": "Again", "body": "text" }),
+    );
+    let (is_error, text) = w.worker_tool(
+        "demo-own",
+        "item_output_add",
+        &json!({ "id": other, "kind": "note", "title": "Theirs", "body": "text" }),
+    );
+    assert!(is_error && text.contains("does not work on item"), "{text}");
+    assert_eq!(
+        w.store.item_outputs(other).unwrap().current.len(),
+        0,
+        "nothing stored"
+    );
+}
+
+#[test]
+fn item_show_trims_outputs_and_item_output_show_returns_one_body() {
+    let mut w = world();
+    let id = w.plain_worker("own", "Keep a note");
+    ok(
+        &mut w,
+        "demo-own",
+        "item_output_add",
+        &json!({ "kind": "note", "title": "Long", "body": "é".repeat(500) }),
+    );
+    let stored = ok(
+        &mut w,
+        "demo-own",
+        "item_output_add",
+        &json!({ "kind": "note", "title": "Long", "body": "second" }),
+    );
+    assert!(stored["output"].get("body").is_none(), "{stored}");
+    assert_eq!(stored["output"]["body_chars"], 6, "{stored}");
+    let first = stored["replaced"].as_i64().unwrap();
+    let shown = ok(&mut w, "demo-own", "item_show", &json!({ "id": id }));
+    let current = &shown["outputs"]["current"][0];
+    assert_eq!(current["excerpt"], "second", "{shown}");
+    assert_eq!(current["body_chars"], 6, "{shown}");
+    assert!(current.get("body").is_none(), "{shown}");
+    let old = &shown["outputs"]["history"][0];
+    assert_eq!(old["id"], first, "{shown}");
+    assert_eq!(old["body_chars"], 500, "{shown}");
+    let full = ok(
+        &mut w,
+        "demo-own",
+        "item_output_show",
+        &json!({ "id": first }),
+    );
+    assert_eq!(
+        full["body"].as_str().unwrap().chars().count(),
+        500,
+        "{full}"
+    );
+    let (is_error, text) = w.worker_tool("demo-own", "item_output_show", &json!({ "id": 9999 }));
+    assert!(is_error && text.contains("no output 9999"), "{text}");
+}
+
+#[test]
+fn an_excerpt_is_cut_at_a_character_boundary() {
+    let mut w = world();
+    let id = w.plain_worker("own", "Keep a note");
+    ok(
+        &mut w,
+        "demo-own",
+        "item_output_add",
+        &json!({ "kind": "note", "title": "Long", "body": "é".repeat(900) }),
+    );
+    let shown = ok(&mut w, "demo-own", "item_show", &json!({ "id": id }));
+    let current = &shown["outputs"]["current"][0];
+    assert_eq!(current["excerpt"].as_str().unwrap().chars().count(), 400);
+    assert_eq!(current["body_chars"], 900, "{shown}");
+}
+
+#[test]
+fn a_worker_reads_any_output_in_full() {
+    let mut w = world();
+    w.plain_worker("own", "Keep a report");
+    let other = w.plain_worker("other", "Elsewhere");
+    let stored = ok(
+        &mut w,
+        "demo-other",
+        "item_output_add",
+        &json!({ "id": other, "kind": "note", "title": "Theirs", "body": "full text" }),
+    );
+    let id = stored["output"]["id"].as_i64().unwrap();
+    let (is_error, text) = w.worker_tool("demo-own", "item_output_show", &json!({ "id": id }));
+    assert!(!is_error && text.contains("full text"), "{text}");
+}
+
+#[test]
+fn a_path_only_text_output_outside_brief_writable_is_refused() {
+    let mut w = world();
+    let id = w.plain_worker("own", "Keep a report");
+    let file = w.dir.path().join("report.md");
+    std::fs::write(&file, "text").unwrap();
+    let (is_error, text) = w.worker_tool(
+        "demo-own",
+        "item_output_add",
+        &json!({ "kind": "report", "title": "R", "path": file.display().to_string().replace('\\', "/") }),
+    );
+    assert!(is_error && text.contains("brief_writable"), "{text}");
+    assert_eq!(
+        w.store.item_outputs(id).unwrap().current.len(),
+        0,
+        "nothing stored"
+    );
+}
+
+#[test]
+fn a_path_only_plan_in_the_home_ideas_folder_is_stored_without_brief_writable() {
+    let mut w = world();
+    let id = w.plain_worker("own", "Plan it");
+    let dir = w.home.root().join("ideas");
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join(format!("{id}-plan-it.md"));
+    std::fs::write(&file, "the plan text").unwrap();
+    let (is_error, text) = w.worker_tool(
+        "demo-own",
+        "item_output_add",
+        &json!({ "kind": "plan", "title": "P", "path": file.display().to_string().replace('\\', "/") }),
+    );
+    assert!(!is_error, "{text}");
+    let outputs = w.store.item_outputs(id).unwrap().current;
+    assert_eq!(outputs.len(), 1);
+    assert_eq!(outputs[0].body, "the plan text");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_symlink_in_the_home_ideas_folder_is_refused() {
+    let mut w = world();
+    let id = w.plain_worker("own", "Plan it");
+    let dir = w.home.root().join("ideas");
+    std::fs::create_dir_all(&dir).unwrap();
+    let target = w.dir.path().join("secret.md");
+    std::fs::write(&target, "secret").unwrap();
+    let link = dir.join(format!("{id}-link.md"));
+    std::os::unix::fs::symlink(&target, &link).unwrap();
+    let (is_error, text) = w.worker_tool(
+        "demo-own",
+        "item_output_add",
+        &json!({ "kind": "plan", "title": "P", "path": link.display().to_string() }),
+    );
+    assert!(is_error, "{text}");
+    assert_eq!(
+        w.store.item_outputs(id).unwrap().current.len(),
+        0,
+        "nothing stored"
+    );
+}
+
+#[test]
+fn a_worker_with_several_items_names_one_or_stores_on_the_live_one() {
+    let mut w = world();
+    let live = w.plain_worker("multi", "Work on a");
+    let past = w.add_item("demo", "Also b");
+    let never = w.add_item("demo", "Never touched");
+    let task = w.store.find_task("demo-multi").unwrap().unwrap();
+    w.store
+        .count_respawn(past, None, task.id, Actor::User)
+        .unwrap();
+    let items = w.store.task_items(task.id.0).unwrap();
+    assert_eq!(items.live, vec![live]);
+    assert_eq!(items.past, vec![past]);
+    let store = |w: &mut World, args: Value| w.worker_tool("demo-multi", "item_output_add", &args);
+    let (is_error, text) = store(
+        &mut w,
+        json!({ "kind": "note", "title": "Bare", "body": "x" }),
+    );
+    assert!(!is_error, "{text}");
+    assert_eq!(w.store.item_outputs(live).unwrap().current.len(), 1);
+    let (is_error, text) = store(
+        &mut w,
+        json!({ "id": past, "kind": "note", "title": "Past", "body": "x" }),
+    );
+    assert!(!is_error, "{text}");
+    assert_eq!(w.store.item_outputs(past).unwrap().current.len(), 1);
+    let (is_error, text) = store(
+        &mut w,
+        json!({ "id": never, "kind": "note", "title": "Never", "body": "x" }),
+    );
+    assert!(is_error && text.contains("does not work on item"), "{text}");
+    assert_eq!(
+        w.store.item_outputs(never).unwrap().current.len(),
+        0,
+        "nothing stored"
+    );
+}
+
+#[test]
+fn a_worker_with_two_live_items_must_name_one() {
+    let mut w = world();
+    let first = w.plain_worker("pair", "Work on a");
+    let second = w.add_item("demo", "Second");
+    w.start_on(second, "demo-pair");
+    let (is_error, text) = w.worker_tool(
+        "demo-pair",
+        "item_output_add",
+        &json!({ "kind": "note", "title": "Bare", "body": "x" }),
+    );
+    assert!(is_error && text.contains("pass `id`"), "{text}");
+    for item in [first, second] {
+        let (is_error, text) = w.worker_tool(
+            "demo-pair",
+            "item_output_add",
+            &json!({ "id": item, "kind": "note", "title": "Named", "body": "x" }),
+        );
+        assert!(!is_error, "{text}");
+        assert_eq!(w.store.item_outputs(item).unwrap().current.len(), 1);
+    }
+}
+
+#[test]
+fn a_null_meta_is_treated_as_absent() {
+    let mut w = world();
+    let id = w.plain_worker("own", "Keep a note");
+    let (is_error, text) = w.worker_tool(
+        "demo-own",
+        "item_output_add",
+        &json!({ "kind": "note", "title": "N", "body": "b", "meta": null }),
+    );
+    assert!(!is_error, "{text}");
+    assert_eq!(w.store.item_outputs(id).unwrap().current[0].meta, json!({}));
+}
+
+#[test]
+fn a_worker_blocks_and_unblocks_its_own_item_and_nobody_elses() {
+    let mut w = world();
+    let own = w.plain_worker("own", "Wait for the release");
+    let other = w.plain_worker("other", "Another thing");
+    let (is_error, text) = w.worker_tool(
+        "demo-own",
+        "item_block",
+        &json!({ "reason": "event", "note": "the release is out Friday" }),
+    );
+    assert!(!is_error, "{text}");
+    let status = w.store.backlog_item(own).unwrap().draft.status;
+    assert_eq!(status.kind(), ItemStatus::Blocked, "{status:?}");
+    assert_eq!(status.block().unwrap().reason, BlockReason::Event);
+    let (is_error, text) = w.worker_tool(
+        "demo-own",
+        "item_block",
+        &json!({ "id": other, "reason": "event", "note": "x" }),
+    );
+    assert!(is_error && text.contains("its own task"), "{text}");
+    let (is_error, text) = w.worker_tool(
+        "demo-own",
+        "item_block",
+        &json!({ "reason": "task_lost", "note": "x" }),
+    );
+    assert!(is_error, "{text}");
+    let (is_error, text) = w.worker_tool("demo-own", "item_unblock", &json!({}));
+    assert!(!is_error, "{text}");
+    assert_eq!(
+        w.store.backlog_item(own).unwrap().draft.status,
+        BacklogStatus::InProgress
+    );
+}
+
+#[test]
+fn a_workers_body_only_report_gets_no_default_path_and_no_file() {
+    let mut w = world();
+    w.plain_worker("own", "Weigh the cache");
+    let stored = ok(
+        &mut w,
+        "demo-own",
+        "item_output_add",
+        &json!({ "kind": "report", "title": "Findings", "body": "# Findings\n" }),
+    );
+    assert!(stored["output"]["path"].is_null(), "{stored}");
+    assert!(!w.home.root().join("reports").exists());
 }

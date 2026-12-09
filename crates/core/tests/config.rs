@@ -163,42 +163,6 @@ fn retired_paths(text: &str) -> Vec<String> {
 }
 
 #[test]
-fn renamed_keys_load_as_their_new_spelling_and_are_named() {
-    let text = format!(
-        "{}
-[hooks]
-root_writable = [\"~/old\"]
-[todo]
-file = \"S:/x/backlog.md\"
-",
-        fixture("config.toml")
-    );
-    Config::parse(&text, "old keys").unwrap();
-    assert_eq!(
-        retired_paths(&text),
-        ["hooks.root_writable", "todo", "backlog.file"],
-        "every old key"
-    );
-    assert!(
-        retired_paths(&fixture("config.toml")).is_empty(),
-        "the fixture is current"
-    );
-}
-
-#[test]
-fn a_renamed_key_never_overrides_the_current_one() {
-    let text = "[machine]
-host = \"wmux\"
-[todo]
-file = \"S:/x/todo.md\"
-[backlog]
-file = \"S:/x/backlog.md\"
-";
-    Config::parse(text, "both").unwrap();
-    assert_eq!(retired_paths(text), ["todo", "backlog.file"]);
-}
-
-#[test]
 fn the_backlog_export_and_notes_repository_keys_load_as_retired() {
     let text = "[machine]
 host = \"wmux\"
@@ -236,7 +200,6 @@ unsettled_fallback = \"accept\"
                 "[machine]",
                 "[machine]
 max_workers = 10
-max_children = 7
 idle_overflow = 2
 notify_ntfy = \"https://ntfy.sh/x\"",
                 1,
@@ -244,8 +207,7 @@ notify_ntfy = \"https://ntfy.sh/x\"",
             .replacen(
                 "[project.work-service]",
                 "[project.work-service]
-max_workers = 3
-max_children = 2",
+max_workers = 3",
                 1,
             )
     );
@@ -253,11 +215,9 @@ max_children = 2",
     let retired = retired_paths(&text);
     for key in [
         "machine.max_workers",
-        "machine.max_children",
         "machine.idle_overflow",
         "machine.notify_ntfy",
         "project.work-service.max_workers",
-        "project.work-service.max_children",
         "leads.max_parts",
         "reviews.unsettled_timeout_min",
         "reviews.unsettled_fallback",
@@ -273,7 +233,6 @@ fn every_retired_key_path_is_stripped_before_parsing_and_reported() {
     for entry in headwork_core::config::RETIRED_KEYS
         .iter()
         .chain(headwork_core::config::TUNING_KEYS)
-        .filter(|entry| entry.path != "todo")
     {
         let concrete = entry.path.replace('*', "me-sim");
         let (section, key) = concrete.rsplit_once('.').unwrap_or((entry.path, "file"));
@@ -285,7 +244,7 @@ fn every_retired_key_path_is_stripped_before_parsing_and_reported() {
         let key = if key == "me-sim" { "file" } else { key };
         let value = if key.ends_with("writable") {
             "[]"
-        } else if key == "heavy_gate" || key == "file" {
+        } else if key == "file" {
             "\"x\""
         } else {
             "1"
@@ -314,41 +273,6 @@ fn every_retired_key_path_is_stripped_before_parsing_and_reported() {
         assert_eq!(hits[0].since, entry.since, "{}", entry.path);
         assert_eq!(hits[0].replacement.is_some(), entry.replacement.is_some());
     }
-}
-
-#[test]
-fn heavy_keys_are_ignored_and_named_as_retired() {
-    let text = format!(
-        "{}
-[project.extra]
-main = \"S:/x\"
-heavy_slots = 2
-heavy_gate = \"scripts/heavy.sh\"
-",
-        fixture("config.toml").replace(
-            "[project.me-sim]",
-            "[project.me-sim]
-heavy_slots = 1"
-        )
-    );
-    Config::parse(
-        &fixture("config.toml").replace(
-            "[project.me-sim]",
-            "[project.me-sim]
-heavy_slots = 1",
-        ),
-        "test",
-    )
-    .unwrap();
-    let retired = retired_paths(&text);
-    for key in [
-        "project.me-sim.heavy_slots",
-        "project.extra.heavy_slots",
-        "project.extra.heavy_gate",
-    ] {
-        assert!(retired.contains(&key.to_owned()), "{key}: {retired:?}");
-    }
-    assert!(retired_paths("not [toml").is_empty(), "unparsable text");
 }
 
 #[test]

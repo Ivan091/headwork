@@ -110,7 +110,7 @@ fn count(store: &Store, kind: &str) -> usize {
 #[test]
 fn apply_changes_only_the_safe_kinds_and_a_second_run_changes_nothing() {
     let mut w = world();
-    let dated = add(&mut w, "re-check GPU resets around 2026-11-30");
+    let dated = add(&mut w, "re-check GPU resets around 2099-11-30");
     let waiting = add(&mut w, "W3 directions: needs the user's goal and budget");
     let ended = add(&mut w, "a review stuck in asking");
     let first = add(&mut w, "settle disputes; this also ends #3");
@@ -147,7 +147,7 @@ fn apply_changes_only_the_safe_kinds_and_a_second_run_changes_nothing() {
     let dated = w.store.backlog_item(dated).unwrap();
     assert_eq!(
         dated.draft.not_before.as_ref().map(ToString::to_string),
-        Some("2026-11-30".to_owned())
+        Some("2099-11-30".to_owned())
     );
     let waiting = w.store.backlog_item(waiting).unwrap();
     assert!(matches!(
@@ -213,7 +213,7 @@ fn a_change_the_user_undid_is_not_made_again() {
 fn a_safe_change_the_store_refuses_is_listed_and_the_others_go_on() {
     let mut w = world();
     let finished = add(&mut w, "already done");
-    let dated = add(&mut w, "re-check around 2026-11-30");
+    let dated = add(&mut w, "re-check around 2099-11-30");
     backlog::finish(&mut w.store, &user_env!(w), finished, Some("ok")).unwrap();
     let env = env!(w);
     let bad = RefineFinding {

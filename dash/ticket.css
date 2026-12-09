@@ -4,7 +4,8 @@
   z-index: 30;
   display: flex;
   flex-direction: column;
-  width: var(--side-w, 520px);
+  width: var(--ticket-w, 520px);
+  container-type: inline-size;
   max-width: 85vw;
   box-sizing: border-box;
   padding: 12px 14px;
@@ -15,10 +16,6 @@
 
 #ticket[hidden] {
   display: none;
-}
-
-#ticket.wide {
-  width: min(1100px, 85vw);
 }
 
 .tk-head {
@@ -94,42 +91,49 @@
 .tk-body {
   flex: 1;
   display: flex;
-  gap: 14px;
-  min-height: 0;
-  margin-top: 10px;
-}
-
-.tk-main {
-  flex: 1;
-  min-width: 0;
-  overflow: auto;
-}
-
-.tk-side {
-  flex: none;
-  width: 190px;
-  overflow: auto;
-  font-size: 12px;
-}
-
-#ticket:not(.wide) .tk-body {
   flex-direction: column;
   justify-content: flex-start;
   align-content: flex-start;
+  gap: 14px;
+  min-height: 0;
+  margin-top: 10px;
   overflow: auto;
 }
 
-#ticket:not(.wide) .tk-side {
+.tk-main {
+  flex: none;
+  min-width: 0;
+  overflow: visible;
+}
+
+.tk-side {
   order: -1;
   flex: none;
   width: auto;
   max-height: 11rem;
+  overflow: auto;
+  font-size: 12px;
   border-bottom: 1px solid var(--line);
 }
 
-#ticket:not(.wide) .tk-main {
-  overflow: visible;
-  flex: none;
+@container (min-width: 760px) {
+  .tk-body {
+    flex-direction: row;
+    overflow: visible;
+  }
+
+  .tk-main {
+    flex: 1;
+    overflow: auto;
+  }
+
+  .tk-side {
+    order: 0;
+    flex: none;
+    width: 190px;
+    max-height: none;
+    border-bottom: 0;
+  }
 }
 
 .tk-tabs {

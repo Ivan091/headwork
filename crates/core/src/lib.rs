@@ -28,6 +28,7 @@ pub mod restart;
 pub mod review;
 pub mod sandbox;
 pub mod slots;
+pub mod snapshot;
 pub mod stuck;
 pub mod update;
 pub mod usage;

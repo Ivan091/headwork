@@ -298,6 +298,29 @@ pub fn idle_prompt(screen: &str) -> bool {
         .is_some_and(|rest| rest.trim().is_empty())
 }
 
+/// An acting stage of the tick whose mode is fixed in code, as `RuleId::mode` fixes a guard rule's.
+///
+/// Every other acting stage (reaping strays, ending runaway writers, nudges) stays behind `hooks.enforce`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TickStage {
+    /// The checked close of a merged task whose session idled through the merged grace.
+    MergedGrace,
+    /// The ending of a closing task's own session and processes.
+    ClosingSession,
+}
+
+impl TickStage {
+    /// Whether the stage acts, given `hooks.enforce`: the stages listed here always act, being the same checked close
+    /// `done` makes and touching only the task's own session and worktree.
+    #[must_use]
+    pub const fn acts(self, enforce: bool) -> bool {
+        let _ = enforce;
+        match self {
+            Self::MergedGrace | Self::ClosingSession => true,
+        }
+    }
+}
+
 /// How a merged task's session has behaved since the merge.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MergedSession {
@@ -378,6 +401,14 @@ impl TickStamp {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_closing_stages_act_without_enforce() {
+        for stage in [TickStage::MergedGrace, TickStage::ClosingSession] {
+            assert!(stage.acts(false), "{stage:?} acts in shadow");
+            assert!(stage.acts(true), "{stage:?} acts under enforce");
+        }
+    }
+
     #[test]
     fn many_sessions_needs_more_than_the_limit() {
         assert!(many_sessions(21, 20), "over the limit");

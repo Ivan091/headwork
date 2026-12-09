@@ -1630,7 +1630,7 @@ pub fn reopen(store: &mut Store, env: &Env<'_>, id: i64) -> Result<Change> {
 /// # Errors
 ///
 /// Refuses the go from anyone but the user, the go on an item never analyzed (an analysis clears the go, and only an
-/// analyzed item starts), and the groomed mark on a done or cancelled item. Fails when the item is unknown, a field cannot be written to
+/// analyzed item starts). Fails when the item is unknown, a field cannot be written to
 /// the file, or the store fails.
 pub fn edit(store: &mut Store, env: &Env<'_>, id: i64, edit: &BacklogEdit) -> Result<Change> {
     edit_for(store, env, id, edit, None)
@@ -1693,12 +1693,6 @@ fn apply_edit(
         return Err(Refusal::guard(format!(
             "#{id} was never analyzed, so the item runner could never start it: run `headwork backlog analyze {id}` and \
              say go once its analysis is done"
-        ))
-        .into());
-    }
-    if edit.groomed == Some(true) && !store.backlog_item(id)?.draft.status.is_open() {
-        return Err(Refusal::guard(format!(
-            "#{id} is done or cancelled, and only an open item takes the groomed mark: reopen it first"
         ))
         .into());
     }

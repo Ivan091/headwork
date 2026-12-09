@@ -1261,6 +1261,48 @@ impl Store {
             .collect()
     }
 
+    /// Runs `read` inside one deferred transaction, so every query it makes sees the same committed state, and ends it
+    /// without writing anything.
+    ///
+    /// # Errors
+    ///
+    /// Returns what `read` returns, or the SQLite error that starts or ends the transaction.
+    pub fn read_consistent<T, E: From<StoreError>>(
+        &self,
+        read: impl FnOnce(&Self) -> Result<T, E>,
+    ) -> Result<T, E> {
+        self.conn
+            .execute_batch("BEGIN DEFERRED")
+            .map_err(StoreError::from)?;
+        let result = read(self);
+        let ended = self
+            .conn
+            .execute_batch("ROLLBACK")
+            .map_err(StoreError::from);
+        let value = result?;
+        ended?;
+        Ok(value)
+    }
+
+    /// Seconds since each task last changed, by task id, as SQLite's clock sees them.
+    ///
+    /// # Errors
+    ///
+    /// Returns a read error.
+    pub fn task_ages(&self) -> Result<std::collections::BTreeMap<i64, u64>, StoreError> {
+        let mut statement = self.conn.prepare(&format!(
+            "SELECT id, MAX(0, CAST(strftime('%s', {NOW}) AS INTEGER) - CAST(strftime('%s', updated_at) AS INTEGER)) FROM tasks"
+        ))?;
+        let rows =
+            statement.query_map([], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)))?;
+        let mut ages = std::collections::BTreeMap::new();
+        for row in rows {
+            let (id, seconds) = row?;
+            ages.insert(id, u64::try_from(seconds).unwrap_or(0));
+        }
+        Ok(ages)
+    }
+
     /// The board: the machine mode, projects, and every task that is not closed (all tasks with `all`), each with
     /// its latest session, waiting asks and latest pull request.
     ///

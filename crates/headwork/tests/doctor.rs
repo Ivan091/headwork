@@ -442,7 +442,7 @@ fn retired_keys_are_flagged_under_config_keys() {
         text.replacen(
             "[project.me-sim]",
             "[project.me-sim]
-heavy_slots = 2",
+max_workers = 2",
             1,
         ),
     )
@@ -451,11 +451,11 @@ heavy_slots = 2",
     assert_eq!(
         status(&report, "config-keys"),
         Status::Warn,
-        "heavy_slots set"
+        "max_workers set"
     );
     let found = detail(&report, "config-keys");
     assert!(
-        found.contains("project.me-sim.heavy_slots (retired "),
+        found.contains("project.me-sim.max_workers (retired "),
         "{found}"
     );
 }
@@ -468,8 +468,8 @@ fn loading_a_config_with_retired_keys_logs_one_event_per_key_per_config_hash() {
     let retired = text.replacen(
         "[project.me-sim]",
         "[project.me-sim]
-heavy_slots = 2
-heavy_gate = \"x\"",
+max_workers = 2
+remote_control = true",
         1,
     );
     std::fs::write(&path, &retired).unwrap();
@@ -490,7 +490,7 @@ heavy_gate = \"x\"",
     install.home.load_config().unwrap();
     install.home.load_config().unwrap();
     assert_eq!(count(&install), 2, "two keys, once each");
-    std::fs::write(&path, retired.replace("heavy_slots = 2", "heavy_slots = 3")).unwrap();
+    std::fs::write(&path, retired.replace("max_workers = 2", "max_workers = 3")).unwrap();
     install.home.load_config().unwrap();
     assert_eq!(count(&install), 4, "a new config hash reports again");
 }

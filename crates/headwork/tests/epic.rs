@@ -3471,3 +3471,40 @@ fn spawn_as_user(
         "backlog_unlinked": spawned.unlinked,
     }))?)
 }
+
+impl World {
+    fn listed_bytes(&mut self, task: &str) -> (usize, usize) {
+        let identity = self.worker_identity(task);
+        let env = Env {
+            home: &self.home,
+            config: &self.config,
+            host: &self.host,
+            exe: Path::new(EXE),
+            actor: Actor::Worker,
+        };
+        let message = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" });
+        let reply = Server::new(&mut self.store, env, &self.prs, identity)
+            .handle(&message)
+            .unwrap();
+        let tools = &reply["result"]["tools"];
+        (tools.to_string().len(), tools.as_array().unwrap().len())
+    }
+}
+
+#[test]
+fn mcp_tool_list_of_the_planning_roles_stays_within_its_byte_budget() {
+    let mut w = world();
+    let (_, explorer) = w.spin_up("Visible plan");
+    let mut measured = vec![("epic explorer", 18_800, w.listed_bytes(&explorer))];
+    let mut w = world();
+    let (_, analyzer) = w.analyze_plain("Weigh the idea");
+    measured.push(("analyzer", 13_450, w.listed_bytes(&analyzer)));
+    let over: Vec<String> = measured
+        .iter()
+        .filter(|(_, budget, (bytes, _))| bytes > budget)
+        .map(|(role, budget, (bytes, tools))| {
+            format!("{role}: {bytes} bytes, {tools} tools, budget {budget}")
+        })
+        .collect();
+    assert!(over.is_empty(), "tools/list over its budget: {over:?}");
+}
