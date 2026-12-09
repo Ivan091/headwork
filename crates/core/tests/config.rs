@@ -980,7 +980,7 @@ fn rule_modes_in_code_keep_the_users_open_decisions_logging() {
 const fn rename_entry() -> headwork_core::config::RetiredKey {
     headwork_core::config::RetiredKey {
         path: "old_section",
-        since: "2026-01-01",
+        since: "rename-test",
         replacement: Some("backlog"),
     }
 }
