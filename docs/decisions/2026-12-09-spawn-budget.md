@@ -76,3 +76,41 @@ machine, run once with the counter build before any other change: 233 spawns: 49
 32 `git cat-file`, 29 `git -C`, 15 `git rev-parse`, 12 `git symbolic-ref`, 6 `git fetch`. The real tick's count depends on
 the live sessions and pull requests, so a second run is not comparable: the one after the changes spawned 1 process (`git --exec-path`) and
 reported nothing to do. It was not repeated, since `headwork tick` is the user's to run.
+
+## Child 2: fewer processes in the tick and the hooks (2026-12-09)
+
+Backlog epic #503, child 2. What changed in production code, and the spawns per test binary after it (same counter, `cargo
+test -p headwork --test <binary>`):
+
+| binary | spawns before child 2 | after | git before | git after |
+|---|---|---|---|---|
+| migrate | 1209 | 255 | 1156 | 197 |
+| tick | 2675 | 1036 | 2571 | 975 |
+| hooks | 992 | 911 | 967 | 887 |
+| park_resume | 269 | 183 | 213 | 176 |
+
+- Migrations stage: `has_origin` and `default_ref` read `.git/config`, `refs/remotes/origin/HEAD` and `packed-refs`
+  (`headwork_adapters::gitfiles`); the default ref is resolved once per repository. The fetch stays on every tick. The notes
+  of a repository come from one `git cat-file --batch` (the tree, each blob, and `HEAD:<path>` for each note) instead of
+  `ls-tree`, `show` and `cat-file -e` per note. The last read is kept in `<home>/migrations-cache.json` (no store
+  migration) with the default ref's sha and `HEAD`'s sha; when both are unchanged and every note read, `read_source` does
+  not run git at all. `HEAD`'s sha is part of the key because each note's `in_head` depends on it.
+- Branch reads: `rev-parse --abbrev-ref HEAD` (hook probe, recap, `NoteRepo::branch`), `branch --show-current`
+  (`current_branch`), `symbolic-ref HEAD` (`fetch_upstream`) and `remote -v` (hook probe) read `HEAD` and `config`, following
+  the `.git` file and `commondir` of a linked worktree. They fall back to the git call for `GIT_DIR`, reftable, an unborn
+  branch, a config with `include` sections, or any file that cannot be read.
+- wmux: read-only answers (`agent list`, `list-workspaces`, `list-panes`) are reused for 10 s inside one `Wmux`, and every
+  mutating command forgets them, so the tick asks `agent list` once. `spawn` reads the list fresh. `rename-surface` is skipped
+  when the title equals the one headwork last gave the surface (`<home>/titles.json`); a title the user changed by hand is
+  no longer re-asserted by the tick, only by `headwork retitle`. `wmux ping` stays: its tests pin its answer.
+- Pull requests: the tick's `Gh::snapshotting()` answers `pr_for_branch` and `pr_by_url` from one `gh pr list --state all
+  --limit 100` per github.com repository. A branch the list does not show is `Ok(None)` when the list was complete (fewer
+  than 100) and a `gh pr view` otherwise; a URL not in the list, and any other host, is a `gh pr view`.
+- Processes: Windows `is_alive`, `pids_named`, `kill_tree` and `kill_one` use `sysinfo` (`TerminateProcess`), so `tasklist`
+  and `taskkill` are no longer started. `snapshot` runs Git Bash's `ps -el` only when a Git for Windows program whose parent
+  is gone is running.
+- Hooks: a Bash command asks git for the branch and remotes only when `git` is a word of its own in it, and `gh` for the
+  merge facts only when `gh` is (`names_program`), not when `github`, `digit` or `high` appear.
+
+One real tick was not run for these numbers: `headwork tick` is the user's to run, and the number of spawns of one depends on
+the live sessions and pull requests. `HEADWORK_SPAWN_LOG=<file> headwork tick` then `sort <file> | uniq -c | sort -rn` gives it.

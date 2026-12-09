@@ -49,6 +49,7 @@ struct FixedGit {
     asked: std::cell::RefCell<Vec<Option<String>>>,
     deleted: Result<Vec<String>, String>,
     diffs: std::cell::RefCell<Vec<headwork_core::guard::MergeTarget>>,
+    probed: std::cell::Cell<usize>,
 }
 
 impl FixedGit {
@@ -59,12 +60,14 @@ impl FixedGit {
             asked: std::cell::RefCell::new(Vec::new()),
             deleted: Ok(Vec::new()),
             diffs: std::cell::RefCell::new(Vec::new()),
+            probed: std::cell::Cell::new(0),
         }
     }
 }
 
 impl GitProbe for FixedGit {
     fn branch(&self, _dir: &str) -> Option<String> {
+        self.probed.set(self.probed.get() + 1);
         Some(self.branch.to_owned())
     }
 
@@ -8361,4 +8364,16 @@ fn a_path_output_stored_by_the_task_meets_the_review_file_rule_without_send_user
         0,
         "the stored file counts"
     );
+}
+
+#[test]
+fn a_bash_command_without_a_git_or_gh_word_asks_git_nothing() {
+    let mut w = world("", false);
+    let cwd = w.worktree();
+    for command in ["cat github.md", "echo digit high through", "cargo test"] {
+        pre_bash_in(&mut w, &cwd, command);
+    }
+    assert_eq!(w.git.probed.get(), 0, "no git word, no git probe");
+    pre_bash_in(&mut w, &cwd, "bash -c \"git status\"");
+    assert_eq!(w.git.probed.get(), 1, "a git word asks for the branch once");
 }

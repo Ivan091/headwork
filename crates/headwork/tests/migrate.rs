@@ -452,3 +452,70 @@ fn two_projects_on_one_checkout_are_one_source() {
         .collect();
     assert_eq!(keys, ["demo"], "{keys:?}");
 }
+
+fn spawn_lines(machine: &Machine, log: &Path) -> Vec<String> {
+    std::fs::remove_file(log).ok();
+    let output = Command::new(env!("CARGO_BIN_EXE_headwork"))
+        .args(["migrate", "list", "--no-fetch"])
+        .env("HEADWORK_HOME", machine.home.path())
+        .env(
+            "HEADWORK_CLAUDE_JSON",
+            machine.home.path().join(".claude.json"),
+        )
+        .env("HEADWORK_CLAUDE_DIR", machine.home.path().join(".claude"))
+        .env(headwork_adapters::spawn::LOG_VARIABLE, log)
+        .output_logged()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    std::fs::read_to_string(log)
+        .unwrap_or_default()
+        .lines()
+        .map(str::to_owned)
+        .collect()
+}
+
+fn batch_reads(lines: &[String]) -> usize {
+    lines
+        .iter()
+        .filter(|line| line.starts_with("git cat-file"))
+        .count()
+}
+
+#[test]
+fn an_unchanged_default_ref_is_not_read_again() {
+    let machine = Machine::new();
+    let log = machine.home.path().join("spawns.log");
+    let first = spawn_lines(&machine, &log);
+    assert!(
+        batch_reads(&first) >= 1,
+        "one batch reads a repository's notes: {first:?}"
+    );
+    assert!(
+        first
+            .iter()
+            .all(|line| !line.starts_with("git show") && !line.starts_with("git ls-tree")),
+        "{first:?}"
+    );
+    let second = spawn_lines(&machine, &log);
+    assert!(
+        second.is_empty(),
+        "the second read starts nothing: {second:?}"
+    );
+    assert!(machine.list().contains("pending         me-sim/steps"));
+
+    std::fs::write(
+        machine.origin.join("migrations/later.toml"),
+        CHECKED.replace("checked", "later"),
+    )
+    .unwrap();
+    git(&machine.origin, &["add", "."]);
+    git(&machine.origin, &["commit", "-q", "-m", "later"]);
+    git(&machine.clone, &["fetch", "-q", "origin"]);
+    let third = spawn_lines(&machine, &log);
+    assert_eq!(
+        batch_reads(&third),
+        1,
+        "a moved default ref is read again: {third:?}"
+    );
+    assert!(machine.list().contains("me-sim/later"));
+}

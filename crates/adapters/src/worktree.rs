@@ -167,6 +167,12 @@ impl Worktrees {
     ///
     /// Returns a [`WorktreeError`] when git cannot read it.
     pub fn current_branch(&self, dir: &Path) -> Result<Option<String>, WorktreeError> {
+        if let Some(head) = crate::gitfiles::dirs(dir).and_then(|dirs| dirs.head()) {
+            return Ok(match head {
+                crate::gitfiles::Head::Branch(branch) => Some(branch),
+                crate::gitfiles::Head::Detached(_) => None,
+            });
+        }
         let output = self.output(
             Command::new("git")
                 .arg("-C")
@@ -261,12 +267,16 @@ impl Worktrees {
     ///
     /// Returns a [`WorktreeError`] when git fails or times out, for instance without network.
     pub fn fetch_upstream(&self) -> Result<bool, WorktreeError> {
-        let head = self.output(
-            Command::new("git").args(["symbolic-ref", "-q", "HEAD"]),
-            "git symbolic-ref HEAD",
-        );
-        let Ok(head) = head else {
-            return Ok(false);
+        let head = match crate::gitfiles::dirs(&self.main).and_then(|dirs| dirs.head()) {
+            Some(crate::gitfiles::Head::Branch(branch)) => format!("refs/heads/{branch}"),
+            Some(crate::gitfiles::Head::Detached(_)) => return Ok(false),
+            None => match self.output(
+                Command::new("git").args(["symbolic-ref", "-q", "HEAD"]),
+                "git symbolic-ref HEAD",
+            ) {
+                Ok(head) => head,
+                Err(_) => return Ok(false),
+            },
         };
         let remote = self.output(
             Command::new("git").args([
