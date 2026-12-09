@@ -70,6 +70,7 @@ header label {
 }
 
 select,
+a.button,
 input[type="search"],
 button {
   font: inherit;
@@ -568,4 +569,9 @@ body[data-view="backlog"] #backlog-tab {
   flex-wrap: wrap;
   gap: 8px;
   flex-basis: 100%;
+}
+
+a.button {
+  cursor: pointer;
+  text-decoration: none;
 }

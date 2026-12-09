@@ -353,3 +353,26 @@ Decisions and review outcomes (migration 0042): answering an ask stores a `decis
 ## Pull request facts
 
 The `prs` row of a task holds, besides the state, what the git host said when the tick last asked (migration 0041): `title`, `branch`, `head_sha`, `checks_state` (`pending`, `passing`, `failing`, `none`), `checks_url`, `review_state` (`approved`, `changes_requested`, `review_required`, `none`), `mergeable` (`mergeable`, `conflicting`, `unknown`) and `merged_at`. They come from the same `gh pr view --json` call that reads the state (`statusCheckRollup`, `reviewDecision`, `mergeable`, `mergedAt` added), so a lookup costs no extra request; `PrInfo.facts` carries them, `FakeGit` returns whatever a test sets, and `Store::record_pr_facts` writes them after `record_pr`. A merged pull request is not asked again, so its last facts stay. The checks fold as failing before pending before passing; an empty rollup is `none`. They show in `headwork backlog show <id>` and `item_show` (the pull request lines and the JSON `prs`), in the `PR` part of a `headwork board` line (`checks failing`, `conflicts`) and as chips on the dashboard kanban cards (`pr_badges`).
+
+## The snapshot
+
+`headwork snapshot [--out P | --stdout] [--all] [--json]` writes one Markdown file with the board and the backlog, to
+paste or share. It is read only: no store write, no event, no tick stage, no commit, and it writes into a repository only
+when the user names that path. `headwork backlog export` stays the `backlog.md` sync file (import checks, hashes,
+backups); the snapshot is the view.
+
+- Without `--out` the file is `<home>/snapshots/<YYYY-MM-DD-HHMMSS>.md`, the folder created. `--out` takes a file or a
+  folder (a folder gets the stamped name). `--stdout` prints it. `--json` prints `{ path, bytes }`. `--all` adds closed
+  tasks to the board. It runs over sandbox homes too.
+- `ops::snapshot::collect` reads the typed facts (`Store::board`, `backlog_items`, `backlog_plan`, `backlog_history`, the
+  digest, the gates line) inside one deferred transaction (`Store::read_consistent`), and `core::snapshot::render` turns
+  them into text. The renderer is pure and never sees the board JSON.
+- Sections: header (time, version, machine mode, live and waiting workers, gates, open findings); Needs you (the digest,
+  open asks with options, waiting pull requests); Board (tasks by state, parts under their lead: project, item, kind,
+  model and effort, session, pull request with checks, review, age); Backlog per project (in progress, blocked,
+  backlog; epics with children indented and a done count; deps, dates, block reason and note, go, groomed, linked task;
+  a `<details>` block with the plan fields and the brief's goal line); Recently done or cancelled (14 days).
+- It holds no token, no full brief and no recap. Agent-written text is cut to 300 characters, on one line, with `<`
+  escaped.
+- The dashboard serves the same text at `GET /api/snapshot.md` (`docs/dashboard.md`); the header's "snapshot" link
+  downloads it.

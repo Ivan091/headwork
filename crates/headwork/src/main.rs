@@ -266,6 +266,21 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
+    /// Write one Markdown file with the board and the backlog, to share. Read only; `backlog export` stays the `backlog.md` sync file.
+    Snapshot {
+        /// The file to write, or a folder to put the stamped file in; default `<home>/snapshots/<YYYY-MM-DD-HHMMSS>.md`.
+        #[arg(long = "out", value_name = "PATH", conflicts_with = "stdout")]
+        out: Option<PathBuf>,
+        /// Print the Markdown instead of writing a file.
+        #[arg(long, conflicts_with = "json")]
+        stdout: bool,
+        /// Include closed tasks on the board.
+        #[arg(long)]
+        all: bool,
+        /// Print `{ path, bytes }` as JSON.
+        #[arg(long)]
+        json: bool,
+    },
     /// Inspect a review.
     Review {
         #[command(subcommand)]
@@ -1142,7 +1157,7 @@ enum BacklogAction {
         #[arg(long)]
         json: bool,
     },
-    /// Write the store's items to `backlog.md` now, when the content changed since the last export.
+    /// Write the items to the `backlog.md` sync file when they changed; `headwork snapshot` is the shareable view.
     Export {
         /// The file.
         #[arg(long)]
@@ -1658,6 +1673,7 @@ fn run(cli: Cli, out: &mut impl Write) -> Result<ExitCode> {
         | Command::Report { .. }
         | Command::Review { .. }
         | Command::Digest { .. }
+        | Command::Snapshot { .. }
         | Command::ShadowReport { .. }
         | Command::Usage { .. }
         | Command::Clean { .. }
@@ -1762,6 +1778,12 @@ fn run(cli: Cli, out: &mut impl Write) -> Result<ExitCode> {
             tool_command(&mut store, &ctx, "report", &args, out)
         }
         Command::Digest { json } => digest_command(&store, &ctx, json, out),
+        Command::Snapshot {
+            out: target,
+            stdout,
+            all,
+            json,
+        } => snapshot_command(&store, &ctx, target.as_deref(), stdout, all, json, out),
         Command::Read { id, .. } => {
             let actor = Identity::resolve(ctx.home, &store)?.actor();
             let target = id.map_or(
@@ -2077,6 +2099,33 @@ fn digest_command(
         writeln!(out, "nothing waits on you")?;
     } else {
         out.write_all(digest.render().as_bytes())?;
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn snapshot_command(
+    store: &Store,
+    ctx: &Ctx<'_>,
+    target: Option<&Path>,
+    stdout: bool,
+    all: bool,
+    json: bool,
+    out: &mut impl Write,
+) -> Result<ExitCode> {
+    let text = headwork::ops::snapshot::markdown(store, ctx.home, ctx.config, all)?;
+    if stdout {
+        out.write_all(text.as_bytes())?;
+        return Ok(ExitCode::SUCCESS);
+    }
+    let path = headwork::ops::snapshot::target(ctx.home, target);
+    let bytes = headwork::ops::snapshot::write(&path, &text)?;
+    if json {
+        json_out(
+            out,
+            &serde_json::json!({ "path": path.display().to_string(), "bytes": bytes }),
+        )?;
+    } else {
+        writeln!(out, "{} ({bytes} bytes)", path.display())?;
     }
     Ok(ExitCode::SUCCESS)
 }
