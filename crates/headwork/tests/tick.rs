@@ -8817,8 +8817,16 @@ mod comment_lines {
         assert_eq!(typed(&w).len(), 1, "typed once the pane is idle");
     }
 
+    fn line_error(w: &World, task: &Task) -> bool {
+        let session = w.store.session_of(task.id).unwrap().unwrap().id;
+        w.store
+            .open_finding_keys(FindingId::TickError)
+            .unwrap()
+            .contains(&format!("tick-error:pr-comment-line:{session}"))
+    }
+
     #[test]
-    fn a_pane_that_refuses_text_keeps_the_comment_new() {
+    fn a_pane_that_refuses_text_keeps_the_comment_new_and_is_a_tick_error() {
         let (mut w, task, surface) = comment_world();
         w.host.set_screen(&surface, IDLE_SCREEN);
         w.host.fail_texts(&surface);
@@ -8827,6 +8835,35 @@ mod comment_lines {
         run_tick(&mut w);
         assert_eq!(w.store.new_pr_comments(task.id).unwrap().len(), 1);
         assert_eq!(count(&w, "pr-comment-delivered"), 0);
+        assert!(line_error(&w, &task));
+    }
+
+    #[test]
+    fn a_failed_enter_still_marks_the_comment_delivered_and_is_a_tick_error() {
+        let (mut w, task, surface) = comment_world();
+        w.host.set_screen(&surface, IDLE_SCREEN);
+        w.host.fail_keys(&surface);
+        w.git
+            .set_comments(PR_URL, vec![remark("IC_1", "Ivan091", "rename")]);
+        run_tick(&mut w);
+        assert_eq!(typed(&w).len(), 1, "the line was typed");
+        assert_eq!(w.store.new_pr_comments(task.id).unwrap().len(), 0);
+        assert_eq!(count(&w, "pr-comment-delivered"), 1);
+        assert!(line_error(&w, &task));
+        run_tick(&mut w);
+        assert_eq!(typed(&w).len(), 1, "never typed twice");
+    }
+
+    #[test]
+    fn a_pane_that_cannot_be_read_is_a_tick_error_and_the_comment_waits() {
+        let (mut w, task, surface) = comment_world();
+        w.host.fail_screen(&surface);
+        w.git
+            .set_comments(PR_URL, vec![remark("IC_1", "Ivan091", "rename")]);
+        run_tick(&mut w);
+        assert_eq!(typed(&w).len(), 0);
+        assert_eq!(w.store.new_pr_comments(task.id).unwrap().len(), 1);
+        assert!(line_error(&w, &task));
     }
 
     #[test]
