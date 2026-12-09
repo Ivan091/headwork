@@ -173,6 +173,7 @@ fn a_complete_install_is_healthy() {
         dash: DashProbe {
             accepted: |_, _| Some(headwork::ops::dash_write::Token::random()),
             serving: |_| true,
+            smoke: false,
         },
     });
     assert!(report.healthy(), "{:?}", report.checks);
@@ -895,6 +896,7 @@ fn a_stale_daily_store_copy_is_a_warning_and_a_fresh_one_is_fine() {
 const NO_DASH: DashProbe = DashProbe {
     accepted: |_, _| None,
     serving: |_| false,
+    smoke: false,
 };
 
 #[test]
@@ -955,6 +957,7 @@ fn a_dashboard_that_accepts_the_token_passes() {
         dash: DashProbe {
             accepted: |_, _| Some(headwork::ops::dash_write::Token::random()),
             serving: |_| true,
+            smoke: false,
         },
     });
     assert_eq!(

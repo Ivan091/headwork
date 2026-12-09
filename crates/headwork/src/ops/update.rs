@@ -283,6 +283,7 @@ impl Builds for SystemBuilds {
             Command::new(program)
                 .args(["doctor", "--json"])
                 .env(HOME_VAR, home)
+                .env(super::doctor::SMOKE_VAR, "1")
                 .env(CLAUDE_JSON_VAR, home.join(".claude.json")),
             Duration::from_secs(180),
         )?;

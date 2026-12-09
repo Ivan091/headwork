@@ -161,6 +161,9 @@ pub struct DashProbe {
     pub accepted: fn(&Path, u16) -> Option<super::dash_write::Token>,
     /// Whether anything listens on the loopback port ([`super::dash::is_serving`]).
     pub serving: fn(u16) -> bool,
+    /// Whether this run is the smoke test of a downloaded build ([`SMOKE_VAR`]): its copy of the home holds no write
+    /// token and must not touch the live dashboard's port, so the dashboard is not probed.
+    pub smoke: bool,
 }
 
 impl DashProbe {
@@ -168,8 +171,21 @@ impl DashProbe {
     pub const SYSTEM: Self = Self {
         accepted: super::dash_write::accepted_token,
         serving: super::dash::is_serving,
+        smoke: false,
     };
+
+    /// The real server, or no probe when `smoke_var` is set: [`SMOKE_VAR`] is exported by `headwork update` alone.
+    #[must_use]
+    pub fn system(smoke_var: Option<std::ffi::OsString>) -> Self {
+        Self {
+            smoke: smoke_var.is_some_and(|value| value == "1"),
+            ..Self::SYSTEM
+        }
+    }
 }
+
+/// Set to `1` by `headwork update` on the `doctor` it runs over the smoke copy of the home.
+pub const SMOKE_VAR: &str = "HEADWORK_DOCTOR_SMOKE";
 
 /// How to build the terminal host once the config is known.
 pub type HostFactory = fn(&Config) -> Result<Box<dyn TerminalHost>>;
@@ -1020,6 +1036,12 @@ fn dash_check(config: &Config, home: &Path, probe: DashProbe) -> Check {
             "set `[dash] enabled = true`",
         );
     }
+    if probe.smoke {
+        return Check::ok(
+            "dash",
+            format!("not probed: the smoke copy holds no write token and must not use port {port}"),
+        );
+    }
     if (probe.accepted)(home, port).is_some() {
         return Check::ok(
             "dash",
@@ -1305,6 +1327,7 @@ mod tests {
                 DashProbe {
                     accepted: token,
                     serving,
+                    smoke: false,
                 },
                 Status::Ok,
                 "accepts",
@@ -1313,6 +1336,7 @@ mod tests {
                 DashProbe {
                     accepted: no_token,
                     serving,
+                    smoke: false,
                 },
                 Status::Fail,
                 "accepts no write token",
@@ -1321,6 +1345,7 @@ mod tests {
                 DashProbe {
                     accepted: no_token,
                     serving: gone,
+                    smoke: false,
                 },
                 Status::Fail,
                 "no dashboard serves",
@@ -1331,6 +1356,25 @@ mod tests {
             assert_eq!(check.status, want, "{words}: {}", check.detail);
             assert!(check.detail.contains(words), "{words}: {}", check.detail);
         }
+    }
+
+    #[test]
+    fn the_smoke_run_does_not_probe_the_dashboard() {
+        let config = off_config();
+        let probe = DashProbe {
+            accepted: no_token,
+            serving: gone,
+            smoke: true,
+        };
+        let check = dash_check(&config, Path::new("home"), probe);
+        assert_eq!(check.status, Status::Ok, "{}", check.detail);
+        assert!(check.detail.contains("not probed"), "{}", check.detail);
+        let from_env = DashProbe::system(Some("1".into()));
+        assert!(from_env.smoke, "the variable set to 1 means a smoke run");
+        assert!(
+            !DashProbe::system(None).smoke,
+            "no variable means a real run"
+        );
     }
 
     #[test]
@@ -1348,6 +1392,7 @@ enabled = false
         let probe = DashProbe {
             accepted: token,
             serving,
+            smoke: false,
         };
         let check = dash_check(&config, Path::new("home"), probe);
         assert_eq!(check.status, Status::Fail, "{}", check.detail);

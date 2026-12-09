@@ -3993,7 +3993,9 @@ fn doctor_command(
         disks: &SystemDisks,
         host: headwork::ops::configured_host,
         platform: Platform::current(),
-        dash: headwork::ops::doctor::DashProbe::SYSTEM,
+        dash: headwork::ops::doctor::DashProbe::system(std::env::var_os(
+            headwork::ops::doctor::SMOKE_VAR,
+        )),
     });
     if json {
         json_out(out, &report)?;
