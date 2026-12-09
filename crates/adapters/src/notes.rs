@@ -4,10 +4,13 @@
 //! sees a note before it pulls and whatever branch its checkout is on. The fetch never prompts: ssh runs in batch mode
 //! ([`crate::ssh::batch_command_in`]).
 
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{ChildStdin, ChildStdout, Command, Stdio};
 use std::time::Duration;
 
+use crate::gitfiles;
+use crate::spawn::Logged;
 use crate::timed::{self, TimedError};
 
 /// The folder of notes, at a repository's root.
@@ -75,7 +78,10 @@ impl NoteRepo {
     /// Whether the checkout has a remote named `origin`; one without has no notes to read.
     #[must_use]
     pub fn has_origin(&self) -> bool {
-        self.git(&["remote", "get-url", "origin"]).is_ok()
+        match gitfiles::dirs(&self.dir).map(|dirs| dirs.remote_url("origin")) {
+            Some(Ok(url)) => url.is_some(),
+            Some(Err(_)) | None => self.git(&["remote", "get-url", "origin"]).is_ok(),
+        }
     }
 
     /// The remote ref of the default branch, such as `origin/master`: what `origin/HEAD` points at, else `origin/main`
@@ -85,6 +91,20 @@ impl NoteRepo {
     ///
     /// Fails when git cannot run or no such ref exists.
     pub fn default_ref(&self) -> Result<String, NotesError> {
+        if let Some(dirs) = gitfiles::dirs(&self.dir) {
+            if let Some(target) = dirs.symbolic_target("refs/remotes/origin/HEAD")
+                && let Some(short) = target.strip_prefix("refs/remotes/")
+                && !short.is_empty()
+            {
+                return Ok(short.to_owned());
+            }
+            for candidate in ["origin/main", "origin/master"] {
+                if dirs.ref_sha(&format!("refs/remotes/{candidate}")).is_some() {
+                    return Ok(candidate.to_owned());
+                }
+            }
+            return Err(NotesError::NoDefaultBranch(self.dir.clone()));
+        }
         if let Ok(head) = self.git(&["symbolic-ref", "-q", "--short", "refs/remotes/origin/HEAD"]) {
             let head = head.trim();
             if !head.is_empty() {
@@ -100,6 +120,22 @@ impl NoteRepo {
             }
         }
         Err(NotesError::NoDefaultBranch(self.dir.clone()))
+    }
+
+    /// The commit a remote ref such as `origin/main` points at, read from the repository's files.
+    #[must_use]
+    pub fn sha_of(&self, reference: &str) -> Option<String> {
+        gitfiles::dirs(&self.dir)?.ref_sha(&format!("refs/remotes/{reference}"))
+    }
+
+    /// The commit `HEAD` points at, read from the repository's files.
+    #[must_use]
+    pub fn head_sha(&self) -> Option<String> {
+        let dirs = gitfiles::dirs(&self.dir)?;
+        match dirs.head()? {
+            gitfiles::Head::Branch(branch) => dirs.ref_sha(&format!("refs/heads/{branch}")),
+            gitfiles::Head::Detached(sha) => Some(sha),
+        }
     }
 
     /// Fetches the default branch from `origin`.
@@ -149,6 +185,38 @@ impl NoteRepo {
         Ok(files)
     }
 
+    /// Every `*.toml` file in `migrations/` at `reference`, sorted by path, with its text and whether the same path is in
+    /// `HEAD`, all read through one `git cat-file --batch` process.
+    ///
+    /// # Errors
+    ///
+    /// Fails when git does not start or answers in a form this reader does not know.
+    pub fn read_all(&self, reference: &str) -> Result<Vec<NoteFile>, NotesError> {
+        let failed = |output: String| NotesError::Failed {
+            command: "git cat-file --batch".to_owned(),
+            output,
+        };
+        let mut command = Command::new("git");
+        command
+            .args(["cat-file", "--batch"])
+            .current_dir(&self.dir)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
+        let mut child = command
+            .spawn_logged()
+            .map_err(|source| failed(source.to_string()))?;
+        let result = match (child.stdin.take(), child.stdout.take()) {
+            (Some(stdin), Some(stdout)) => batch_notes(stdin, BufReader::new(stdout), reference),
+            _ => Err("no pipes".to_owned()),
+        };
+        if result.is_err() {
+            drop(child.kill());
+        }
+        drop(child.wait());
+        result.map_err(failed)
+    }
+
     /// The text of `path` at `reference`.
     ///
     /// # Errors
@@ -180,6 +248,9 @@ impl NoteRepo {
     ///
     /// Fails when git fails.
     pub fn branch(&self) -> Result<String, NotesError> {
+        if let Some(branch) = gitfiles::dirs(&self.dir).and_then(|dirs| dirs.abbrev_head()) {
+            return Ok(branch);
+        }
         Ok(self
             .git(&["rev-parse", "--abbrev-ref", "HEAD"])?
             .trim()
@@ -214,6 +285,105 @@ impl NoteRepo {
             })
         }
     }
+}
+
+/// One note file as read from the remote ref.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NoteFile {
+    /// Its path in the repository, such as `migrations/a.toml`.
+    pub path: String,
+    /// Its text, or why it could not be read.
+    pub text: Result<String, String>,
+    /// Whether the same path exists in the checkout's `HEAD`.
+    pub in_head: bool,
+}
+
+/// One reply of `git cat-file --batch`: the header's words, and the body unless the object is missing.
+fn batch_reply(
+    reader: &mut BufReader<ChildStdout>,
+) -> Result<(Vec<String>, Option<Vec<u8>>), String> {
+    let mut header = String::new();
+    if reader.read_line(&mut header).map_err(|e| e.to_string())? == 0 {
+        return Err("git ended early".to_owned());
+    }
+    let words: Vec<String> = header.split_whitespace().map(str::to_owned).collect();
+    if words.get(1).map(String::as_str) == Some("missing") {
+        return Ok((words, None));
+    }
+    let size: usize = words
+        .get(2)
+        .and_then(|size| size.parse().ok())
+        .ok_or_else(|| format!("unknown reply `{}`", header.trim()))?;
+    let mut body = vec![0_u8; size + 1];
+    reader.read_exact(&mut body).map_err(|e| e.to_string())?;
+    body.truncate(size);
+    Ok((words, Some(body)))
+}
+
+fn batch_ask(
+    stdin: &mut ChildStdin,
+    reader: &mut BufReader<ChildStdout>,
+    object: &str,
+) -> Result<(Vec<String>, Option<Vec<u8>>), String> {
+    writeln!(stdin, "{object}").map_err(|e| e.to_string())?;
+    stdin.flush().map_err(|e| e.to_string())?;
+    batch_reply(reader)
+}
+
+fn tree_entries(tree: &[u8]) -> Result<Vec<(String, String)>, String> {
+    let mut entries = Vec::new();
+    let mut rest = tree;
+    while !rest.is_empty() {
+        let space = rest.iter().position(|b| *b == b' ').ok_or("bad tree")?;
+        let nul = rest.iter().position(|b| *b == 0).ok_or("bad tree")?;
+        let mode = String::from_utf8_lossy(rest.get(..space).ok_or("bad tree")?).into_owned();
+        let name =
+            String::from_utf8_lossy(rest.get(space + 1..nul).ok_or("bad tree")?).into_owned();
+        let raw = rest.get(nul + 1..nul + 21).ok_or("bad tree")?;
+        let sha = raw
+            .iter()
+            .fold(String::new(), |hex, byte| format!("{hex}{byte:02x}"));
+        if mode.starts_with("100") {
+            entries.push((name, sha));
+        }
+        rest = rest.get(nul + 21..).ok_or("bad tree")?;
+    }
+    Ok(entries)
+}
+
+fn batch_notes(
+    mut stdin: ChildStdin,
+    mut reader: BufReader<ChildStdout>,
+    reference: &str,
+) -> Result<Vec<NoteFile>, String> {
+    let (_, tree) = batch_ask(&mut stdin, &mut reader, &format!("{reference}:{NOTES_DIR}"))?;
+    let Some(tree) = tree else {
+        return Ok(Vec::new());
+    };
+    let mut names: Vec<(String, String)> = tree_entries(&tree)?
+        .into_iter()
+        .filter(|(name, _)| {
+            Path::new(name)
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("toml"))
+        })
+        .collect();
+    names.sort();
+    let mut files = Vec::new();
+    for (name, sha) in names {
+        let path = format!("{NOTES_DIR}/{name}");
+        let (_, body) = batch_ask(&mut stdin, &mut reader, &sha)?;
+        let text = body
+            .map(|body| String::from_utf8_lossy(&body).into_owned())
+            .ok_or_else(|| format!("{path} is missing at {reference}"));
+        let (_, head) = batch_ask(&mut stdin, &mut reader, &format!("HEAD:{path}"))?;
+        files.push(NoteFile {
+            path,
+            text,
+            in_head: head.is_some(),
+        });
+    }
+    Ok(files)
 }
 
 #[cfg(test)]
@@ -289,6 +459,36 @@ mod tests {
         assert!(!repo.in_head("migrations/b.toml"), "b is not pulled yet");
         assert!(!repo.dirty().unwrap(), "clean");
         assert_eq!(repo.branch().unwrap(), "main", "branch");
+    }
+
+    #[test]
+    fn one_batch_reads_every_note_and_whether_it_is_in_head() {
+        let (root, repo) = fixture();
+        let origin = root.path().join("origin");
+        std::fs::write(origin.join("migrations/b.toml"), "id = \"b\"\n").unwrap();
+        git(&origin, &["add", "."]);
+        git(&origin, &["commit", "-q", "-m", "second"]);
+        repo.fetch().unwrap();
+        let reference = repo.default_ref().unwrap();
+        let files = repo.read_all(&reference).unwrap();
+        let seen: Vec<(&str, Option<&str>, bool)> = files
+            .iter()
+            .map(|file| (file.path.as_str(), file.text.as_deref().ok(), file.in_head))
+            .collect();
+        assert_eq!(
+            seen,
+            [
+                ("migrations/a.toml", Some("id = \"a\"\n"), true),
+                ("migrations/b.toml", Some("id = \"b\"\n"), false),
+            ],
+            "sorted toml files, b not pulled yet"
+        );
+        assert_eq!(repo.sha_of(&reference).unwrap().len(), 40, "default sha");
+        assert_ne!(repo.sha_of(&reference), repo.head_sha(), "head is behind");
+        assert!(
+            repo.read_all("origin/nowhere").unwrap().is_empty(),
+            "no such ref"
+        );
     }
 
     #[test]

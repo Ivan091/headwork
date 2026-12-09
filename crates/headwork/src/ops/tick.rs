@@ -1508,7 +1508,7 @@ impl<'b> Run<'_, 'b> {
 
     fn titles(&self) -> Result<()> {
         if self.report.host_up {
-            super::title::retitle(self.store, self.env(), None)?;
+            super::title::reassert(self.store, self.env())?;
         }
         Ok(())
     }

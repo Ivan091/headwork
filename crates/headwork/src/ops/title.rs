@@ -1,11 +1,13 @@
 //! The title of a worker's pane or tab: the task name by default, from `[layout] title`.
 //!
 //! wmux keeps a title set with `rename-surface` apart from the one a program sets by escape sequence, so Claude's own
-//! title never replaces it. It is set when a pane opens (spawn and resume), re-asserted on every tick in case the
-//! user renamed or wmux restored a surface, and `headwork retitle` sets it for sessions started before this existed.
+//! title never replaces it. It is set when a pane opens (spawn and resume), re-asserted on every tick when it changed (the
+//! last title given to each surface is kept in `titles.json`), and `headwork retitle` sets it for every session.
 //!
 //! A lead's part is a tab in its lead's workspace, whose title already names the task, so its tab follows
 //! `[leads] part_title` instead (default `{part}`, the part's slug after its lead's).
+
+use std::collections::BTreeMap;
 
 use anyhow::Result;
 use headwork_adapters::host::SurfaceId;
@@ -68,6 +70,22 @@ pub fn role_of(task: &Task) -> &'static str {
     }
 }
 
+/// The file in the headwork home that keeps the title headwork last gave each surface.
+pub const CACHE_FILE: &str = "titles.json";
+
+fn load_titles(env: &Env<'_>) -> BTreeMap<String, String> {
+    std::fs::read_to_string(env.home.root().join(CACHE_FILE))
+        .ok()
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or_default()
+}
+
+fn save_titles(env: &Env<'_>, titles: &BTreeMap<String, String>) {
+    if let Ok(text) = serde_json::to_string(titles) {
+        drop(std::fs::write(env.home.root().join(CACHE_FILE), text));
+    }
+}
+
 /// Gives a task's surface its title.
 ///
 /// # Errors
@@ -76,7 +94,41 @@ pub fn role_of(task: &Task) -> &'static str {
 pub fn set(store: &Store, env: &Env<'_>, task: &Task, surface: &SurfaceId) -> Result<String> {
     let title = title_of(store, env, task)?;
     env.host.rename_surface(surface, &title)?;
+    let mut titles = load_titles(env);
+    titles.insert(surface.as_str().to_owned(), title.clone());
+    save_titles(env, &titles);
     Ok(title)
+}
+
+/// The tick's re-assertion of every live session's titles.
+///
+/// A surface keeps its title when headwork already gave it exactly that one, so a tick renames only what changed.
+/// A surface that is no longer live is forgotten. A title the user changed by hand stays until `headwork retitle`
+/// sets it again.
+///
+/// # Errors
+///
+/// Fails when the store fails; a surface the host refuses is left as it was.
+pub fn reassert(store: &Store, env: &Env<'_>) -> Result<()> {
+    let known = load_titles(env);
+    let mut titles = BTreeMap::new();
+    for (id, surface) in store.live_task_surfaces()? {
+        let task = store.task(id)?;
+        let title = title_of(store, env, &task)?;
+        let unchanged = known.get(&surface) == Some(&title);
+        if unchanged
+            || env
+                .host
+                .rename_surface(&SurfaceId(surface.clone()), &title)
+                .is_ok()
+        {
+            titles.insert(surface, title);
+        }
+    }
+    if titles != known {
+        save_titles(env, &titles);
+    }
+    Ok(())
 }
 
 /// Gives the surface of every live session of a task, or of every task when `only` is `None`, its title.

@@ -3732,7 +3732,7 @@ fn tick_command(
             )
         })?
     } else {
-        let git = Gh::default();
+        let git = Gh::snapshotting();
         let updates = headwork::ops::update::Detached {
             home: ctx.home,
             exe: ctx.exe,

@@ -8,6 +8,7 @@ pub mod branches;
 pub mod disk;
 pub mod gate;
 pub mod git;
+pub mod gitfiles;
 pub mod host;
 pub mod notes;
 pub mod proc;

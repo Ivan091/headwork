@@ -86,7 +86,10 @@ pub fn mechanical(store: &Store, env: &Env<'_>, task: &Task, reason: &str) -> Re
     let _ = writeln!(text, "- brief: {}", task.brief_path);
     let _ = writeln!(text, "- folder: {}", super::slashed(&dir));
     if dir.is_dir() {
-        if let Some(branch) = git_text(&dir, &["rev-parse", "--abbrev-ref", "HEAD"]) {
+        if let Some(branch) = headwork_adapters::gitfiles::dirs(&dir)
+            .and_then(|dirs| dirs.abbrev_head())
+            .or_else(|| git_text(&dir, &["rev-parse", "--abbrev-ref", "HEAD"]))
+        {
             let _ = writeln!(text, "- branch: {branch}");
         }
         if let Some(head) = git_text(&dir, &["log", "-1", "--format=%h %s"]) {
