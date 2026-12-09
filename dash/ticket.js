@@ -34,7 +34,8 @@
   let loading = false;
   let again = false;
   let lastLoad = 0;
-  let wide = false;
+  let away = false;
+  let kept = null;
 
   function make(tag, className, text) {
     const element = document.createElement(tag);
@@ -197,7 +198,7 @@
   }
 
   async function load() {
-    if (!state) {
+    if (!state || away) {
       return;
     }
     if (loading) {
@@ -241,8 +242,65 @@
     }
   }
 
+  const SCROLLERS = [".tk-body", ".tk-main", ".tk-side"];
+
+  function scrollOffsets() {
+    const offsets = {};
+    SCROLLERS.forEach((selector) => {
+      const element = root.querySelector ? root.querySelector(selector) : null;
+      if (element) {
+        offsets[selector] = element.scrollTop;
+      }
+    });
+    return offsets;
+  }
+
+  function restoreOffsets(offsets) {
+    SCROLLERS.forEach((selector) => {
+      const element = root.querySelector ? root.querySelector(selector) : null;
+      if (element && offsets[selector] > 0) {
+        element.scrollTop = offsets[selector];
+      }
+    });
+  }
+
+  function hide() {
+    if (!state || away) {
+      return;
+    }
+    kept = scrollOffsets();
+    away = true;
+    if (timer) {
+      clearTimeout(timer);
+      timer = null;
+    }
+    root.hidden = true;
+    document.body.classList.remove("ticket-open");
+  }
+
+  function unhide() {
+    if (!state || !away) {
+      return;
+    }
+    away = false;
+    root.hidden = false;
+    document.body.classList.add("ticket-open");
+    try {
+      history.replaceState(null, "", "#item=" + state.id);
+    } catch (error) {
+      root.title = String(error);
+    }
+    const offsets = kept || {};
+    kept = null;
+    restoreOffsets(offsets);
+    if (typeof requestAnimationFrame === "function") {
+      requestAnimationFrame(() => restoreOffsets(offsets));
+    }
+    load();
+  }
+
   function schedule() {
-    if (!state || timer) {
+    if (!state || timer || away) {
       return;
     }
     const wait = Math.max(0, RELOAD_MS - (Date.now() - lastLoad));
@@ -259,8 +317,11 @@
 
   function show(id) {
     if (state && state.id === id) {
+      unhide();
       return;
     }
+    away = false;
+    kept = null;
     state = { id: id, data: null, error: null, analysis: null, analysisError: null, tab: "description", filter: "all", notice: null };
     root.hidden = false;
     document.body.classList.add("ticket-open");
@@ -278,6 +339,8 @@
       return;
     }
     state = null;
+    away = false;
+    kept = null;
     root.hidden = true;
     document.body.classList.remove("ticket-open");
     root.replaceChildren();
@@ -695,10 +758,6 @@
     top.append(make("span", "tk-key", "#" + data.id));
     const tools = make("span", "tk-tools");
     tools.append(
-      button(wide ? "⤡" : "⤢", wide ? "narrow" : "full width", () => {
-        wide = !wide;
-        render();
-      }, "tk-icon"),
       button("✕", "close (Esc)", () => close(false), "tk-icon"),
     );
     top.append(tools);
@@ -1313,12 +1372,10 @@
   }
 
   function render() {
-    root.className = wide ? "wide" : "";
     if (!state) {
       return;
     }
-    const keep = root.querySelector ? root.querySelector(".tk-main") : null;
-    const scroll = keep ? keep.scrollTop : 0;
+    const offsets = away ? kept || {} : scrollOffsets();
     root.replaceChildren();
     if (state.error) {
       const head = make("div", "tk-head");
@@ -1354,13 +1411,15 @@
     main.append(bar, tabs.find((tab) => tab[0] === state.tab)[2](data));
     body.append(main, sidebarOf(data, card));
     root.append(body);
-    main.scrollTop = scroll;
+    if (!away) {
+      restoreOffsets(offsets);
+    }
   }
 
   function fromHash() {
     const id = itemOf(location.hash);
     if (id === null) {
-      if (state) {
+      if (state && !away) {
         close(true);
       }
       return;
@@ -1375,8 +1434,13 @@
   });
   document.addEventListener("dash-change", schedule);
   document.addEventListener("dash-view", () => {
-    if (state && document.body.dataset.view !== "board") {
-      close(true);
+    if (!state) {
+      return;
+    }
+    if (document.body.dataset.view !== "board") {
+      hide();
+    } else {
+      unhide();
     }
   });
   window.addEventListener("hashchange", fromHash);
@@ -1393,6 +1457,7 @@
       render();
     },
     close: () => close(true),
+    away: () => away,
   };
   fromHash();
 })();
