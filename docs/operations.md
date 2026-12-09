@@ -19,7 +19,7 @@ cmux calls end after 60 s. While a tick runs, `<home>/tick.started` holds its pi
 lock held for over 15 minutes exits 1 with `tick-hung` (a standing finding, and `doctor` check `tick-hung`) and never
 takes the lock from the live process.
 
-It only reports until `[hooks] enforce = true`.
+Stages that act on the machine run only with `[hooks] enforce = true`, and the tick reports each as a `shadow` finding until then. Two stages act whatever `enforce` says, being the same checked close `done` makes and touching only the task's own session and worktree: the merged-grace close and the ending of a closing task's own session and processes (`TickStage` in `crates/core/src/watch.rs`, `docs/decisions/2026-12-09-tick-stage-modes-in-code.md`). Reaping strays, runaway kills, nudges and the closing of dropped tasks stay behind `enforce`. A merged task that never reported gets a `report` output written by the tick from its merged pull request before the close; if the pull request cannot be read the task stays open with a `tick-error`.
 
 On Windows the task runs no console window (`ops/windowless.rs`): `tick --install` writes `headworkw.exe` beside the
 program, a copy of it whose PE header names the GUI subsystem, and the task runs `headworkw.exe tick`. A program named
@@ -322,7 +322,7 @@ turn enforcement on before that.
 as midnight UTC, or a span back from now such as `24h`, `7d`); text and `--json` both carry the window. Each rule's
 mode (`Log` or `Enforce`) is a constant in code, `RuleId::mode`, listed in `docs/headwork-guard-rules.md`; the retired
 `[hooks] enforce_rules` and `enforce` still win where set, and the config warning lists them as droppable
-(unknown ids are a config error; the tick's closing and removing still wait for `enforce`; settling a review an older build left in `asking` does not,
+(unknown ids are a config error; the tick's closing of dropped tasks and removing still wait for `enforce`, while the merged-grace close and the ending of a closing task's own session do not; settling a review an older build left in `asking` does not,
 since it is policy, not a deny, `docs/review-flows.md` section 16);
 `doctor` and `shadow-report` show the rules that block. A worker that started background work (a background
 `Bash`, `Monitor`, `Agent` or `Workflow`) since its last prompt may stop: it waits for the notification.

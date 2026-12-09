@@ -12,7 +12,7 @@ use std::str::FromStr;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
-use headwork_adapters::git::{Gh, HOOK_GH_TIMEOUT};
+use headwork_adapters::git::{Gh, GitHost, HOOK_GH_TIMEOUT};
 use headwork_adapters::host::{Choice, SurfaceId, TerminalHost};
 use headwork_core::MergeMode;
 use headwork_core::backlog::MergeChecks;
@@ -143,6 +143,12 @@ pub trait GitProbe: std::fmt::Debug {
     ///
     /// Returns why the pull request could not be read.
     fn pr_deleted_files(&self, dir: &str, merge: &MergeTarget) -> Result<Vec<String>, String>;
+    /// Whether the pull request at `url` is merged now, as the git host says.
+    ///
+    /// # Errors
+    ///
+    /// Returns why the pull request could not be read.
+    fn pr_merged(&self, url: &str) -> Result<bool, String>;
 }
 
 /// The real git.
@@ -195,6 +201,13 @@ impl GitProbe for Git {
                 merge.pr.as_deref(),
                 merge.repo.as_deref(),
             )
+            .map_err(|error| error.to_string())
+    }
+
+    fn pr_merged(&self, url: &str) -> Result<bool, String> {
+        Gh::default()
+            .pr_by_url(url)
+            .map(|pr| pr.is_some_and(|pr| pr.state == PullState::Merged))
             .map_err(|error| error.to_string())
     }
 }
@@ -1738,14 +1751,18 @@ fn allowed_patterns(config: &Config, asked: &Value, response: &Value) -> Vec<Str
 /// leads that is running or re-checking, its running job.
 struct Waited {
     prs: Vec<headwork_store::RecordedPr>,
+    merged: bool,
     review: Option<i64>,
     job: Option<i64>,
 }
 
 impl Waited {
     fn of(store: &Store, task: &Task) -> Result<Self> {
-        let prs = store
-            .recorded_prs(task.id)?
+        let recorded = store.recorded_prs(task.id)?;
+        let merged = recorded
+            .iter()
+            .any(|pr| pr.state == PullState::Merged.as_str());
+        let prs = recorded
             .into_iter()
             .rev()
             .filter(|pr| pr.state == PullState::Open.as_str())
@@ -1759,6 +1776,7 @@ impl Waited {
             .map(|review| review.id);
         Ok(Self {
             prs,
+            merged,
             review,
             job: super::jobs::running_job_id(store, task.id)?,
         })
@@ -1804,7 +1822,25 @@ fn stop(store: &Store, call: &Call<'_>) -> Result<HookReply> {
         Some(task) if task.kind != REVIEW_KIND => Some(Waited::of(store, task)?),
         Some(_) | None => None,
     };
-    let targets = waited.as_ref().map(Waited::targets).unwrap_or_default();
+    let mut targets = waited.as_ref().map(Waited::targets).unwrap_or_default();
+    let mut merged_pr = waited.as_ref().is_some_and(|waited| waited.merged)
+        || call
+            .task
+            .is_some_and(|task| task.state == TaskState::Merged);
+    let waiting_on = loop {
+        let Some(target) = first_unwatched(&targets, &waited_on) else {
+            break None;
+        };
+        match target {
+            WaitTarget::Pr { url, .. } if call.env.git.pr_merged(url) == Ok(true) => {
+                merged_pr = true;
+                targets.retain(|other| *other != target);
+            }
+            WaitTarget::Pr { .. } | WaitTarget::Review(_) | WaitTarget::Job(_) => {
+                break Some(target);
+            }
+        }
+    };
     let facts = StopFacts {
         role: call.session.role,
         task: call.task.map(|task| task.state),
@@ -1847,7 +1883,8 @@ fn stop(store: &Store, call: &Call<'_>) -> Result<HookReply> {
             }
             Some(_) | None => false,
         },
-        waiting_on: first_unwatched(&targets, &waited_on),
+        merged_pr,
+        waiting_on,
         wait_running: !live_waits.is_empty(),
         last_message,
     };

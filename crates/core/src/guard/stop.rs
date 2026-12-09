@@ -47,6 +47,9 @@ pub struct StopFacts<'a> {
     /// The first thing the task waits on that no live `headwork wait` watches: an open pull request, else the open
     /// review it leads, else its running job.
     pub waiting_on: Option<WaitTarget<'a>>,
+    /// A pull request of the task has merged: the store records one merged, or the git host says a pull request the
+    /// store still has open is.
+    pub merged_pr: bool,
     /// Some `headwork wait` of the task is registered and its process still runs, whatever it waits on.
     pub wait_running: bool,
     /// The last assistant message of the turn.
@@ -117,6 +120,21 @@ pub fn check_stop(facts: &StopFacts<'_>) -> Decision {
             RuleId::StopUnfinished,
             "your task is still working: carry on, ask the user with AskUserQuestion if you are blocked, call the headwork \
              `report` tool with `blocked` or `done`, or close yourself when it is finished",
+        );
+    }
+    let merged_not_done = unwatched
+        && facts.merged_pr
+        && !facts.reported
+        && !facts.running_job
+        && !facts.wait_running
+        && !facts.waiting_background
+        && !facts.waiting_part
+        && !facts.reviewer_busy;
+    if merged_not_done {
+        return Decision::deny(
+            RuleId::StopMergedNotDone,
+            "your pull request merged and nothing is left open: call the headwork `done` tool to close the task \
+             before you stop",
         );
     }
     Decision::Allow

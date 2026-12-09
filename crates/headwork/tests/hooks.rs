@@ -45,6 +45,7 @@ struct FixedGit {
     asked: std::cell::RefCell<Vec<Option<String>>>,
     deleted: Result<Vec<String>, String>,
     diffs: std::cell::RefCell<Vec<headwork_core::guard::MergeTarget>>,
+    merged_urls: std::cell::RefCell<Vec<String>>,
 }
 
 impl FixedGit {
@@ -55,6 +56,7 @@ impl FixedGit {
             asked: std::cell::RefCell::new(Vec::new()),
             deleted: Ok(Vec::new()),
             diffs: std::cell::RefCell::new(Vec::new()),
+            merged_urls: std::cell::RefCell::new(Vec::new()),
         }
     }
 }
@@ -84,6 +86,10 @@ impl GitProbe for FixedGit {
     ) -> Result<Vec<String>, String> {
         self.diffs.borrow_mut().push(merge.clone());
         self.deleted.clone()
+    }
+
+    fn pr_merged(&self, url: &str) -> Result<bool, String> {
+        Ok(self.merged_urls.borrow().iter().any(|merged| merged == url))
     }
 }
 
@@ -7817,6 +7823,44 @@ fn a_working_task_with_a_running_job_needs_a_wait_to_stop() {
     w.hook(HookEvent::UserPromptSubmit, &json!({ "prompt": "again" }));
     w.hook(HookEvent::Stop, &stop);
     assert_eq!(unwatched_stops(&w), 1, "a live wait on the job excuses it");
+}
+
+fn merged_not_done_stops(w: &World) -> usize {
+    w.denies()
+        .iter()
+        .filter(|(_, rule)| rule == "stop-merged-not-done")
+        .count()
+}
+
+#[test]
+fn a_pull_request_the_host_says_merged_is_no_unwatched_wait() {
+    let mut w = world(NO_PRESENCE, false);
+    w.start();
+    w.store
+        .transition(
+            w.task.id,
+            &Trigger::ReviewOpened { repo_allowed: true },
+            Actor::Hook,
+        )
+        .unwrap();
+    open_pr(&mut w, 157);
+    w.git.merged_urls.borrow_mut().push(pr_url(157));
+    let stop = json!({ "last_assistant_message": "Merged." });
+    w.hook(HookEvent::UserPromptSubmit, &json!({ "prompt": "go" }));
+    w.hook(HookEvent::Stop, &stop);
+    assert_eq!(unwatched_stops(&w), 0, "{:?}", w.denies());
+    assert_eq!(merged_not_done_stops(&w), 1, "{:?}", w.denies());
+}
+
+#[test]
+fn a_merged_task_is_told_to_call_done() {
+    let mut w = merged_world();
+    w.hook(HookEvent::UserPromptSubmit, &json!({ "prompt": "go" }));
+    w.hook(
+        HookEvent::Stop,
+        &json!({ "last_assistant_message": "Merged." }),
+    );
+    assert_eq!(merged_not_done_stops(&w), 1, "{:?}", w.denies());
 }
 
 fn merged_world() -> World {
